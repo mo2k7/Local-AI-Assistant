@@ -199,6 +199,28 @@ git commit -m "feat(siri): wire IOSGeminiService + IOSToolExecutor to AIAgentCor
 
 ---
 
+## 7b. XCUITest target + accessibility identifiers
+
+`tests/e2e/*.swift` expects a `AIAgentUITests` XCUITest target with the `ui/AIAgentUITests.xctestplan` test plan attached. In Xcode:
+
+- **File → New → Target → UI Testing Bundle** → name `AIAgentUITests`, parent `AIAgentUI`.
+- Add `tests/e2e/*.swift` as the test sources. Remove the auto-generated placeholder.
+- Select the new target, **Build Phases → Compile Sources** — ensure all 6 Swift files are in the list.
+- **Scheme → Edit Scheme → Test** → add `AIAgentUITests` + select `AIAgentUITests.xctestplan` from the drop-down.
+
+The XCUI tests query views by ~30 accessibility identifiers (see `tests/e2e/XCUIHelpers.swift` for the full list, e.g. `onboarding.container`, `permissionCard.actionButton`, `simulator.fireButton`). These identifiers need to be added to the matching views — this is a fill-in step across:
+
+- `ui/AIAgentUI/Views/Onboarding/FolderAccessOnboardingView.swift` — identifiers with the `onboarding.*` prefix
+- `ui/AIAgentUI/Views/Settings/GrantedFoldersSettingsView.swift` — `grantedFolders.*` prefix
+- `ui/AIAgentUI/Views/Siri/PermissionCard.swift` + `PermissionCardVariants.swift` — `permissionCard.*` prefix
+- `ui/AIAgentUI/Views/Siri/SiriAgentView.swift` — `siriAgentView.*` prefix
+- `ui/AIAgentUI/Debug/SiriSimulatorView.swift` — `simulator.*` prefix
+- `ui/AIAgentUI/Views/InlineSettingsView.swift` — `debug.*` + `settings.*` prefix
+
+Apply `.accessibilityIdentifier("<id>")` to the matching view. The test helper `XCUIHelpers.Identifiers` struct documents each expected ID.
+
+The **app also needs to honor launch arguments** from the test plan: `-UI_TEST`, `-DEBUG_SIMULATOR`, `-FIXTURE_NAME`, `-PERMISSION_MODE`, and `AIAGENT_PRE_GRANTED_FOLDERS` environment variable. Add a `UITestLaunchArgumentsReader` in `AIAgentUIApp.swift` that parses these at `init` and routes them to the appropriate singletons (e.g., pre-populates `GrantStore`, toggles `SiriSimulatorController.permissionMode`, pre-selects the fixture name).
+
 ## 8. Deferred (Phase 2)
 
 These are out-of-scope for the Wave 5 wiring:

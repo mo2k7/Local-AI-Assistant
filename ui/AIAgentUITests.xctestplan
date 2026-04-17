@@ -1,0 +1,45 @@
+{
+  "version": 1,
+  "configurations": [
+    {
+      "id": "SiriE2E",
+      "name": "Siri E2E",
+      "options": {
+        "environmentVariableEntries": [
+          { "key": "AIAGENT_UI_TEST_MODE", "value": "1" }
+        ],
+        "commandLineArgumentEntries": [
+          { "argument": "-UI_TEST 1" },
+          { "argument": "-DEBUG_SIMULATOR 1" }
+        ]
+      }
+    }
+  ],
+  "defaultOptions": {
+    "targetForVariableExpansion": {
+      "containerPath": "container:AIAgent.xcodeproj",
+      "identifier": "AIAgentUI",
+      "name": "AIAgentUI"
+    },
+    "testTimeoutsEnabled": true,
+    "maximumTestExecutionTimeAllowance": 300,
+    "codeCoverage": {
+      "targets": [
+        {
+          "containerPath": "container:AIAgent.xcodeproj",
+          "identifier": "AIAgentUI",
+          "name": "AIAgentUI"
+        }
+      ]
+    }
+  },
+  "testTargets": [
+    {
+      "target": {
+        "containerPath": "container:AIAgent.xcodeproj",
+        "identifier": "AIAgentUITests",
+        "name": "AIAgentUITests"
+      }
+    }
+  ]
+}
