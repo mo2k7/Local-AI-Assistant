@@ -29,6 +29,12 @@ public enum PermissionError: Error, Equatable, Sendable {
     /// The broker could not derive a resource from the tool args — only
     /// surfaces in tests that pass ambiguous dicts.
     case resourceUnresolvable(tool: String)
+    /// The user has disabled this tool in Settings (Phase 2 P2.5). The
+    /// broker surfaces this before any tier resolution so a disabled
+    /// tool never prompts a permission card. `reason` is a user-facing
+    /// string suitable for direct display in Siri snippets / Live
+    /// Activities.
+    case toolDisabledByUser(tool: String, reason: String)
 }
 
 // MARK: - Async user-response contract
@@ -206,6 +212,13 @@ public final class PermissionBroker: @unchecked Sendable {
     private let attestationRequestor: LLMAttestationRequestor?
     private let userResponseProvider: PermissionUserResponseProvider
     private let auditSink: PermissionAuditSink
+    /// Optional per-tool allowlist checker (Phase 2 P2.5). When
+    /// non-nil, the broker consults it as Step 0 of `authorize(...)` —
+    /// a blocked tool short-circuits with
+    /// ``PermissionError/toolDisabledByUser(tool:reason:)`` before any
+    /// tier resolution or grant lookup runs. Passing `nil` preserves
+    /// pre-Wave-5 behaviour (no allowlist enforcement).
+    private let allowlistChecker: ToolAllowlistChecker?
 
     /// Timeout applied to `userResponseProvider.awaitResponse` when the broker
     /// surfaces a permission card. 120s matches the Siri session-retention
@@ -234,7 +247,8 @@ public final class PermissionBroker: @unchecked Sendable {
         userResponseProvider: PermissionUserResponseProvider = DefaultUserResponseProvider(),
         auditSink: PermissionAuditSink = NoOpAuditSink(),
         userResponseTimeout: Duration = .seconds(120),
-        policyVersion: String = "1.0"
+        policyVersion: String = "1.0",
+        allowlistChecker: ToolAllowlistChecker? = nil
     ) {
         self.grantStore = grantStore
         self.tierResolver = tierResolver
@@ -244,6 +258,7 @@ public final class PermissionBroker: @unchecked Sendable {
         self.auditSink = auditSink
         self.userResponseTimeout = userResponseTimeout
         self.policyVersion = policyVersion
+        self.allowlistChecker = allowlistChecker
     }
 
     // MARK: Authorize
@@ -263,6 +278,15 @@ public final class PermissionBroker: @unchecked Sendable {
         sessionID: UUID,
         llmAttestation: PermissionReason? = nil
     ) async throws -> AuthorizationToken {
+        // Step 0 (Phase 2 P2.5): user allowlist gate.  Short-circuits
+        // before tier resolution so disabled tools never prompt a card
+        // and never run.  Nil checker means "no allowlist policy" —
+        // preserves pre-Wave-5 behaviour.
+        if let checker = allowlistChecker,
+           let reason = checker.checkAllowed(tool: tool) {
+            throw PermissionError.toolDisabledByUser(tool: tool, reason: reason)
+        }
+
         // Step 1: tier resolution.
         let tier = await tierResolver.resolveTier(
             tool: tool,

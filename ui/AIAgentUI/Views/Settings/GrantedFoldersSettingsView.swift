@@ -68,10 +68,12 @@ struct GrantedFoldersSettingsView: View {
                             Text("Revoke all folder access")
                         }
                     }
+                    .accessibilityIdentifier("grantedFolders.revokeAll")
                 }
             }
         }
         .listStyle(.insetGrouped)
+        .accessibilityIdentifier("grantedFolders.list")
         .navigationTitle("Granted Folders")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear(perform: reload)
@@ -187,6 +189,7 @@ struct GrantedFolderRow: View {
             }
             .buttonStyle(.bordered)
             .tint(.red)
+            .accessibilityIdentifier("grantedFolders.row.revokeButton")
         }
         .padding(.vertical, 4)
         .confirmationDialog(

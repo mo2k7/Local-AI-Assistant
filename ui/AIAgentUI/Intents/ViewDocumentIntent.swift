@@ -23,9 +23,19 @@ import AppIntents
 import Foundation
 import SwiftUI
 
-// TODO(Wave 5): adopt `@AssistantIntent(schema: .files.openFile)` and
-// promote `filePath` to a `FileEntity`/`DocumentEntity` AppEntity once
-// the supporting entity type is wired (spec §2.2 row 8).
+// TODO(iOS 26 macro): @AppIntent(schema: .files.openFile)
+//
+// Schema-macro adoption investigation (Wave 5 polish):
+//   * iOS 26 exposes `@AppIntent(schema: .files.openFile)`, mapped to
+//     the `OpenIntent` protocol.  `OpenIntent` requires a `target`
+//     property that is a `FileEntity`/`AppEntity`, not a plain
+//     `String` path (we currently carry `filePath: String`).
+//   * Task scope defers the full entity reshape; this TODO carries the
+//     exact attribute form for the follow-up.  The
+//     `originatingSchema: "files.openFile"` hint is already threaded
+//     through `EngineAdapter.submitQuery`.
+// Resolution: adopt `@AppIntent(schema: .files.openFile)` in the same
+// pass that promotes `filePath: String` → `FileEntity`.
 
 /// Reads a document and returns a preview as Siri dialog.
 /// Triggered from Shortcuts or follow-up actions after a file search.

@@ -110,6 +110,12 @@ public final class ToolExecutorBrokerAdapter: ToolExecutorProtocol, @unchecked S
                     tool: tool,
                     underlying: "could not derive resource identifier from tool args"
                 )
+            case .toolDisabledByUser(let tool, let reason):
+                // Phase 2 P2.5 allowlist denial: the user has disabled
+                // this tool in Settings. Surface as a permission denial
+                // so the engine's DispositionRouter emits the reason to
+                // the LLM, which can then adapt (§7.5 plan-mode bridge).
+                throw AgentError.permissionDenied(tool: tool, resource: reason)
             }
         }
     }

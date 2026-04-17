@@ -128,6 +128,7 @@ struct PermissionCard: View {
                 resource: resource,
                 onAutoApprove: { post(.allowed(scope: .single)) }
             )
+            .accessibilityIdentifier("permissionCard.t1")
         case .t2:
             T2Card(
                 reason: reason,
@@ -136,6 +137,7 @@ struct PermissionCard: View {
                 onAllow: { scope in post(.allowed(scope: scope)) },
                 onDeny: { post(.denied) }
             )
+            .accessibilityIdentifier("permissionCard.t2")
         case .t3:
             T3WarningCard(
                 reason: reason,
@@ -144,6 +146,7 @@ struct PermissionCard: View {
                 onAllow: { post(.allowed(scope: .single)) },
                 onDeny: { post(.denied) }
             )
+            .accessibilityIdentifier("permissionCard.t3")
         case .t4:
             T4CriticalOverlay(
                 reason: reason,
@@ -153,6 +156,7 @@ struct PermissionCard: View {
                 onConfirm: { post(.allowed(scope: .single)) },
                 onDeny: { post(.denied) }
             )
+            .accessibilityIdentifier("permissionCard.t4")
         }
     }
 

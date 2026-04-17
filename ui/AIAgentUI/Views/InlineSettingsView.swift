@@ -754,6 +754,28 @@ struct InlineSettingsView: View {
                                 }
                             }
                             .buttonStyle(.plain)
+                            .accessibilityIdentifier("settings.privacy.grantedFolders")
+
+                            // P2.6 — Grant Cache Tuning admin surface.
+                            // Surfaces `GrantUsageAnalyzer` recommendations
+                            // so the user (or an admin persona) can apply
+                            // adjusted expiry defaults. See
+                            // `GrantAutoTuneAdminView` for layout + wiring.
+                            NavigationLink {
+                                GrantAutoTuneAdminView()
+                            } label: {
+                                HStack {
+                                    Image(systemName: "slider.horizontal.3")
+                                        .foregroundStyle(.blue)
+                                    Text("Grant Cache Tuning")
+                                    Spacer()
+                                    Image(systemName: "chevron.right")
+                                        .font(.system(size: 12, weight: .semibold))
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("settings.privacy.grantAutoTune")
                         }
                     }
                     #endif
@@ -980,6 +1002,7 @@ struct VersionRow: View {
         }
         .contentShape(Rectangle())
         .onTapGesture { registerTap() }
+        .accessibilityIdentifier("debug.versionRow")
         .sheet(isPresented: $showDebugMenu) {
             DebugMenuPlaceholder()
         }
@@ -1075,6 +1098,7 @@ struct DebugMenuPlaceholder: View {
                         .foregroundStyle(.secondary)
                         .padding()
                 }
+                .accessibilityIdentifier("debug.menu.siriSimulator")
             } header: {
                 Text("Siri")
             }

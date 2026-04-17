@@ -177,8 +177,10 @@ struct SiriAgentView: View {
             if let reason = display.permissionReason,
                #available(iOS 17.0, *) {
                 richPermissionCard(reason: reason)
+                    .accessibilityIdentifier("siriAgentView.permissionCard")
             } else if let legacy = display.legacyPermissionPrompt {
                 legacyPermissionCard(legacy)
+                    .accessibilityIdentifier("siriAgentView.permissionCard")
             }
 
             contentArea(display)
@@ -193,11 +195,13 @@ struct SiriAgentView: View {
 
             if display.hasError, let msg = display.errorMessage {
                 ErrorBanner(message: msg)
+                    .accessibilityIdentifier("siriAgentView.errorBanner")
             }
         }
         .padding(16)
         .background(Color(.systemBackground))
         .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .accessibilityIdentifier("siriAgentView.root")
     }
 
     // MARK: Display resolution
@@ -289,6 +293,7 @@ struct SiriAgentView: View {
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
+                        .accessibilityIdentifier("siriAgentView.currentAction")
                 }
             }
             .padding(.horizontal, 10)
@@ -332,6 +337,7 @@ struct SiriAgentView: View {
                     .lineLimit(display.isCompleted ? 20 : 8)
                     .lineSpacing(2)
                     .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("siriAgentView.responseText")
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)

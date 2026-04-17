@@ -166,6 +166,7 @@ struct T2Card: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(.blue)
+                .accessibilityIdentifier("permissionCard.actionButton")
 
                 Button(role: .cancel) {
                     onDeny()
@@ -176,6 +177,7 @@ struct T2Card: View {
                         .padding(.vertical, 10)
                 }
                 .buttonStyle(.bordered)
+                .accessibilityIdentifier("permissionCard.denyButton")
             }
             .padding(.top, 4)
 
@@ -281,6 +283,7 @@ struct T3WarningCard: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(.red)
+                .accessibilityIdentifier("permissionCard.actionButton")
 
                 Button(role: .cancel) {
                     onDeny()
@@ -291,6 +294,7 @@ struct T3WarningCard: View {
                         .padding(.vertical, 10)
                 }
                 .buttonStyle(.bordered)
+                .accessibilityIdentifier("permissionCard.denyButton")
             }
             .padding(.top, 4)
         }
@@ -428,6 +432,7 @@ struct T4CriticalOverlay: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(.red)
+                .accessibilityIdentifier("permissionCard.actionButton")
 
                 Button(role: .cancel) {
                     onDeny()
@@ -438,6 +443,7 @@ struct T4CriticalOverlay: View {
                         .padding(.vertical, 12)
                 }
                 .buttonStyle(.bordered)
+                .accessibilityIdentifier("permissionCard.denyButton")
             }
 
             if armed {

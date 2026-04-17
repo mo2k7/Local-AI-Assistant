@@ -34,10 +34,22 @@ import Foundation
 
 // MARK: - Quick File Search
 //
-// TODO(Wave 5): adopt `@AssistantIntent(schema: .files.search)` once
-// the SDK exposes the Apple Intelligence schema macro in the project
-// target.  Spec §2.2 row 5.  The intent body already always-delegates,
-// so macro adoption is purely annotative.
+// TODO(iOS 26 macro): @AppIntent(schema: .files.search) — NOT POSSIBLE YET
+//
+// Schema-macro adoption investigation (Wave 5 polish):
+//   * The iOS 26 SDK exposes `@AppIntent(schema:)` (renamed from the
+//     Wave-3 `@AssistantIntent(schema:)`; the older attribute is
+//     deprecated).
+//   * `AssistantSchemas.FilesIntent` does NOT expose a `.search`
+//     accessor — only `.openFile`, `.createFolder`, `.deleteFiles`,
+//     `.renameFile`, `.moveFiles`.  Spec §2.2 row 5 pre-dates the
+//     shipped SDK.
+//   * Browser has `.search`, but that shape requires
+//     `ShowInAppSearchResultsIntent` conformance (associated
+//     `Criteria`, static `searchScopes`), which is out-of-scope here.
+// Resolution: keep as plain `AppIntent` until either (a) Files adds a
+// search schema, or (b) we reshape this intent into the Browser search
+// schema — a follow-up task.
 
 /// File search entry point.  When Apple Intelligence parses "find my
 /// resume" it routes here — but we do NOT just run `search_files`.
@@ -99,9 +111,20 @@ struct QuickFileSearchIntent: AppIntent {
 
 // MARK: - Web Search
 //
-// TODO(Wave 5): adopt `@AssistantIntent(schema: .browser.search)` once
-// the SDK exposes the Apple Intelligence schema macro in the project
-// target.  Spec §2.2 row 6.
+// TODO(iOS 26 macro): @AppIntent(schema: .browser.search)
+//
+// Schema-macro adoption investigation (Wave 5 polish):
+//   * iOS 26 exposes `@AppIntent(schema: .browser.search)`, which maps
+//     to the `ShowInAppSearchResultsIntent` protocol.  That protocol
+//     requires an associated `Criteria: SearchCriteria` type and a
+//     static `searchScopes` declaration (plus the `criteria` property
+//     takes the place of our current free-form `query` string).
+//   * The task scope explicitly defers "full schema-shape conformance"
+//     to a follow-up, so we keep plain `AppIntent` for now.  The
+//     `originatingSchema: "browser.search"` routing hint already
+//     tells the engine what Apple Intelligence intended.
+// Resolution: adopt the macro in the same pass that reshapes
+// `@Parameter var query: String` into a `SearchCriteria` type.
 
 /// Web search entry point.  "Look up X online" routes here via Apple
 /// Intelligence; we hand the query (+ routing hint) to the full agent
@@ -163,9 +186,19 @@ struct WebSearchIntent: AppIntent {
 
 // MARK: - Create Note
 //
-// TODO(Wave 5): adopt `@AssistantIntent(schema: .notes.create)` once
-// the SDK exposes the Apple Intelligence schema macro in the project
-// target.  Spec §2.2 row 7.
+// TODO(iOS 26 macro): @AppIntent(schema: .notes.create) — NOT POSSIBLE YET
+//
+// Schema-macro adoption investigation (Wave 5 polish):
+//   * `AssistantSchemas.Intent` does NOT expose a `.notes` root in the
+//     iOS 26 SDK.  The closest shipped schemas are
+//     `.journal.createEntry`, `.wordProcessor.create`, and
+//     `.reader.*` — none of which match the "quick note" intent shape.
+//   * Until Apple ships a notes schema root, keep as plain
+//     `AppIntent`.  The `originatingSchema: "notes.create"` hint is
+//     still threaded through `EngineAdapter.submitQuery` so the
+//     always-delegate prompt carries the right routing.
+// Resolution: re-evaluate when a Notes schema ships (tracked with
+// this TODO in the file).
 
 /// Note creation entry point.  "Jot down…" routes here via Apple
 /// Intelligence; the full agent decides whether to just `manage_notes`

@@ -69,19 +69,31 @@ public struct SessionContext: Sendable {
     public let preferences: EnginePreferences
     public let historyJSON: String
     public let toolsJSON: String
+    /// Stable identifier of the Siri App Intent that initiated this
+    /// session (e.g. `"AskAgentIntent"`, `"QuickFileSearchIntent"`).
+    /// Nil when the engine is driven from a code path that isn't an
+    /// App Intent (in-app chat, test harnesses, etc.) — in that case
+    /// the engine skips the donation hook at `.complete`.
+    ///
+    /// Added in Wave 5 for the Phase 2 P2.3 IntentDonation feedback
+    /// loop so the engine can forward `(intentName, originalQuery,
+    /// sessionID)` to ``IntentDonor/donateIfReady(intent:originalQuery:sessionID:)``.
+    public let intentName: String?
 
     public init(
         sessionID: UUID = UUID(),
         originalQuery: String,
         preferences: EnginePreferences = EnginePreferences(),
         historyJSON: String = "[]",
-        toolsJSON: String = "[]"
+        toolsJSON: String = "[]",
+        intentName: String? = nil
     ) {
         self.sessionID = sessionID
         self.originalQuery = originalQuery
         self.preferences = preferences
         self.historyJSON = historyJSON
         self.toolsJSON = toolsJSON
+        self.intentName = intentName
     }
 }
 
@@ -133,6 +145,11 @@ public final class SiriAgentEngine: @unchecked Sendable {
     private let progressStore: ProgressStore?
     private let clock: any BudgetClock
     private let logger: EngineLogger
+    /// Optional donor that observes successful engine runs and feeds
+    /// phrasing signatures to ``IntentDonor/donateIfReady(...)``.  When
+    /// nil (test harnesses, headless CLI), the engine silently skips
+    /// the donation hook.  See Wave 5 spec §A.2 P2.3.
+    private let intentDonor: IntentDonor?
 
     // MARK: Init
 
@@ -144,7 +161,8 @@ public final class SiriAgentEngine: @unchecked Sendable {
         broker: PermissionBroker = .shared,
         progressStore: ProgressStore? = nil,
         clock: any BudgetClock = SystemBudgetClock(),
-        logger: EngineLogger = SilentEngineLogger()
+        logger: EngineLogger = SilentEngineLogger(),
+        intentDonor: IntentDonor? = .shared
     ) {
         self.hostContext = hostContext
         self.session = session
@@ -156,6 +174,7 @@ public final class SiriAgentEngine: @unchecked Sendable {
         self.progressStore = progressStore
         self.clock = clock
         self.logger = logger
+        self.intentDonor = intentDonor
     }
 
     // MARK: - Public entry point
@@ -280,6 +299,12 @@ public final class SiriAgentEngine: @unchecked Sendable {
                         ? "The agent finished, but no text was returned."
                         : final
                     await emit(.complete(finalText: terminal))
+                    // Phase 2 P2.3 donation hook — opt-in: nil intentName
+                    // or nil donor both cleanly short-circuit.
+                    await donateOnSuccess(
+                        intentName: session.intentName,
+                        originalQuery: session.originalQuery
+                    )
                     return .completed(dialog: terminal, finalText: terminal)
 
                 case .error(let message):
@@ -300,6 +325,10 @@ public final class SiriAgentEngine: @unchecked Sendable {
                 ? "The agent finished, but no text was returned."
                 : responseText
             await emit(.complete(finalText: terminal))
+            await donateOnSuccess(
+                intentName: session.intentName,
+                originalQuery: session.originalQuery
+            )
             return .completed(dialog: terminal, finalText: terminal)
 
         } catch is CancellationError {
@@ -373,6 +402,32 @@ public final class SiriAgentEngine: @unchecked Sendable {
             // siriCeilingReached — should be handled by escalation path.
             return .escalated(dialog: dialog, markerID: session.sessionID)
         }
+    }
+
+    // MARK: - Intent donation hook (Phase 2 P2.3)
+
+    /// Forward a successful engine run to the ``IntentDonor`` so
+    /// Siri can learn the user's personal phrasing of this intent.
+    ///
+    /// Called from the success paths of ``consumeLLMStream`` — both
+    /// the explicit `.complete(...)` case and the fallthrough when
+    /// the LLM stream ends without an explicit completion event.
+    ///
+    /// Cleanly no-ops when either side of the pair is missing:
+    ///   - `intentName == nil`: session wasn't initiated from an
+    ///     App Intent (in-app chat, unit test) — nothing to donate.
+    ///   - `intentDonor == nil`: engine constructed without a donor
+    ///     dependency (headless smoke tests).
+    ///
+    /// Errors thrown by the donor are swallowed inside the actor;
+    /// a donation failure must never surface to the user.
+    func donateOnSuccess(intentName: String?, originalQuery: String) async {
+        guard let donor = intentDonor, let intentName else { return }
+        await donor.donateIfReady(
+            intent: intentName,
+            originalQuery: originalQuery,
+            sessionID: session.sessionID
+        )
     }
 
     // MARK: - Progress-store glue

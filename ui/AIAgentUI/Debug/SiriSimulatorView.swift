@@ -56,6 +56,7 @@ public struct SiriSimulatorView: View {
                 replayControls
             }
             .padding()
+            .accessibilityIdentifier("simulator.root")
         }
         .navigationTitle("Siri Simulator — DEBUG")
     }
@@ -77,14 +78,17 @@ public struct SiriSimulatorView: View {
     private var timingControls: some View {
         VStack(alignment: .leading, spacing: 6) {
             Toggle("Simulated clock", isOn: $controller.simulatedClockEnabled)
+                .accessibilityIdentifier("simulator.simulatedClockToggle")
             HStack {
                 Text("LLM delay")
                 Slider(value: $controller.llmDelay, in: 0...30)
+                    .accessibilityIdentifier("simulator.llmDelaySlider")
                 Text("\(controller.llmDelay, specifier: "%.1f")s")
                     .monospacedDigit()
                     .foregroundStyle(.secondary)
             }
             Toggle("Escalate at T=8s", isOn: $controller.escalationEnabled)
+                .accessibilityIdentifier("simulator.escalationToggle")
         }
     }
 
@@ -98,6 +102,7 @@ public struct SiriSimulatorView: View {
                 }
             }
             .pickerStyle(.segmented)
+            .accessibilityIdentifier("simulator.permissionModePicker")
         }
     }
 
@@ -111,8 +116,10 @@ public struct SiriSimulatorView: View {
         HStack {
             Button("Fire") { Task { await controller.fire() } }
                 .buttonStyle(.borderedProminent)
+                .accessibilityIdentifier("simulator.fireButton")
             Button("Cancel") { Task { await controller.cancel() } }
                 .buttonStyle(.bordered)
+                .accessibilityIdentifier("simulator.cancelButton")
         }
     }
 
@@ -130,6 +137,7 @@ public struct SiriSimulatorView: View {
                         .foregroundStyle(.secondary)
                 }
         }
+        .accessibilityIdentifier("simulator.snippetPreview")
     }
 
     /// Scrollable event log.
@@ -152,6 +160,7 @@ public struct SiriSimulatorView: View {
             .frame(maxHeight: 180)
             .padding(6)
             .background(.gray.opacity(0.1), in: RoundedRectangle(cornerRadius: 8))
+            .accessibilityIdentifier("simulator.eventLog")
         }
     }
 
@@ -183,12 +192,14 @@ public struct SiriSimulatorView: View {
                 }
             }
             .pickerStyle(.menu)
+            .accessibilityIdentifier("simulator.fixturePicker")
             Button("Replay selected") {
                 guard let name = controller.selectedFixture else { return }
                 Task { await controller.replay(name) }
             }
             .buttonStyle(.bordered)
             .disabled(controller.selectedFixture == nil)
+            .accessibilityIdentifier("simulator.replayButton")
         }
     }
 }

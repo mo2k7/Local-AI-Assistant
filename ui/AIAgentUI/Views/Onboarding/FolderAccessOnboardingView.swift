@@ -122,6 +122,7 @@ struct FolderAccessOnboardingView: View {
                 .padding(.horizontal, 20)
                 .padding(.top, 12)
                 .padding(.bottom, 100) // leave room for the sticky footer
+                .accessibilityIdentifier("onboarding.container")
             }
             .scrollIndicators(.hidden)
             .safeAreaInset(edge: .bottom) {
@@ -136,6 +137,7 @@ struct FolderAccessOnboardingView: View {
                     Button("Skip for now") {
                         skip()
                     }
+                    .accessibilityIdentifier("onboarding.skipToolbarButton")
                 }
             }
             .fileImporter(
@@ -182,6 +184,7 @@ struct FolderAccessOnboardingView: View {
                         isSelected: selected.contains(folder),
                         toggle: { toggle(folder) }
                     )
+                    .accessibilityIdentifier(Self.accessibilityID(for: folder))
                 }
             }
         }
@@ -245,12 +248,14 @@ struct FolderAccessOnboardingView: View {
             }
             .buttonStyle(.borderedProminent)
             .disabled(isProcessing)
+            .accessibilityIdentifier("onboarding.continueButton")
 
             Button("Skip") {
                 skip()
             }
             .buttonStyle(.bordered)
             .disabled(isProcessing)
+            .accessibilityIdentifier("onboarding.skipButton")
         }
     }
 
@@ -331,6 +336,17 @@ struct FolderAccessOnboardingView: View {
     private func skip() {
         onFinish()
         dismiss()
+    }
+
+    /// Accessibility identifier for the Wave-5 XCUI flow tests.  The
+    /// test suite (see `tests/e2e/XCUIHelpers.swift`, `AID.onboarding…`)
+    /// looks up each recommended-folder row by a deterministic string.
+    fileprivate static func accessibilityID(for folder: RecommendedFolder) -> String {
+        switch folder {
+        case .documents:   return "onboarding.recommended.documents"
+        case .downloads:   return "onboarding.recommended.downloads"
+        case .iCloudDrive: return "onboarding.recommended.iCloudDrive"
+        }
     }
 
     /// Write a `.resource`-scoped grant to `GrantStore` so the broker
