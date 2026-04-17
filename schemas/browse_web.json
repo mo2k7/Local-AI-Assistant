@@ -98,5 +98,13 @@
       "description": "Subject identifiers for compliance_action=delete_subject_data."
     }
   },
-  "additionalProperties": false
+  "additionalProperties": false,
+  "security": {
+    "tier": "T0",
+    "note": "T0 for allowlisted domains. Runtime TierResolver upgrades to T1 for new domains and T2 for sensitive domain categories (banking, health, government). Blocked-domain list refuses outright.",
+    "upgrade_when": {
+      "sensitive_domain_categories": ["banking", "health", "government", "adult"],
+      "blocked_domains": []
+    }
+  }
 }

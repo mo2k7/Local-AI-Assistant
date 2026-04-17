@@ -33,5 +33,22 @@
     "additionalProperties": false,
     "required": [
         "path"
-    ]
+    ],
+    "security": {
+        "tier": "T0",
+        "note": "Upgrades to T2 when a new folder (no pre-granted bookmark) is required; PermissionBroker performs the upgrade dynamically via TierResolver.",
+        "needs_folder_access": true,
+        "upgrade_when": {
+            "path_patterns": {
+                "sensitive": [
+                    "^~/Library/",
+                    "\\.env$",
+                    "id_rsa",
+                    "^/System/",
+                    "^~/\\.ssh",
+                    "\\.keychain$"
+                ]
+            }
+        }
+    }
 }

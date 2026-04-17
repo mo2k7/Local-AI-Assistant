@@ -16,5 +16,12 @@
     }
   },
   "additionalProperties": false,
-  "required": ["path"]
+  "required": ["path"],
+  "security": {
+    "tier": "T2",
+    "note": "create_directory (spec alias: create_dir) is T2. Nested 3+ levels deep upgrades to T3 via TierResolver.",
+    "upgrade_when": {
+      "nested_depth_threshold": 3
+    }
+  }
 }

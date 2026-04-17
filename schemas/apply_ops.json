@@ -32,5 +32,22 @@
     }
   },
   "additionalProperties": false,
-  "required": ["plan_id"]
+  "required": ["plan_id"],
+  "security": {
+    "tier": "T3",
+    "upgrade_when": {
+      "bulk_threshold": 10,
+      "irreversible_actions": ["hard_delete", "overwrite"],
+      "path_patterns": {
+        "sensitive": [
+          "^~/Library/",
+          "\\.env$",
+          "id_rsa",
+          "^/System/",
+          "^~/\\.ssh",
+          "\\.keychain$"
+        ]
+      }
+    }
+  }
 }

@@ -62,5 +62,9 @@
     }
   },
   "additionalProperties": false,
-  "required": ["prompt"]
+  "required": ["prompt"],
+  "security": {
+    "tier": "T1",
+    "note": "generate_image (spec alias: gen_image) shows a notice banner while generating. Auto-approved after 3s unless denied."
+  }
 }

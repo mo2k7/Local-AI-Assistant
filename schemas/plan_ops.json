@@ -38,5 +38,9 @@
     }
   },
   "additionalProperties": false,
-  "required": ["ops"]
+  "required": ["ops"],
+  "security": {
+    "tier": "T0",
+    "note": "plan_ops only proposes operations; it does not execute. apply_ops (T3) is what actually runs the plan."
+  }
 }

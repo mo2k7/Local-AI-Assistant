@@ -74,5 +74,20 @@
     "additionalProperties": false,
     "required": [
         "action"
-    ]
+    ],
+    "security": {
+        "tier": "T1",
+        "note": "Tier varies per action (resolved at runtime): read=T0, create=T1, update=T2, delete=T3. Bulk delete (>10 note_ids via reorder/delete path) upgrades to T4.",
+        "per_action_tier": {
+            "read": "T0",
+            "create": "T1",
+            "update": "T2",
+            "delete": "T3",
+            "reorder": "T1"
+        },
+        "upgrade_when": {
+            "bulk_threshold": 10,
+            "irreversible_actions": ["delete"]
+        }
+    }
 }

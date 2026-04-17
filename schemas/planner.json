@@ -54,6 +54,10 @@
     }
   },
   "required": ["mode", "goal"],
-  "additionalProperties": false
+  "additionalProperties": false,
+  "security": {
+    "tier": "T0",
+    "note": "Planner is analysis/evaluation only — it does not execute operations, so no permission gate is needed for the planner call itself."
+  }
 }
 

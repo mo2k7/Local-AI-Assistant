@@ -16,6 +16,35 @@ from typing import Any, Optional, Sequence
 from agent_host.contracts.types.errors import SystemPromptLoadError  # noqa: F401
 
 
+# ---------------------------------------------------------------------------
+# Permission Attestation Protocol
+#
+# Canonical system-prompt section appended to every runtime prompt so the LLM
+# understands the `request_permission` pseudo-tool and the T0-T4 security
+# tier model. Verbatim from spec §5.5
+# (`docs/superpowers/specs/2026-04-16-siri-intents-design.md`). The text is
+# exposed as a constant so `test_system_prompt_attestation_section.py` can
+# assert the canonical wording stays stable across refactors.
+# ---------------------------------------------------------------------------
+PERMISSION_ATTESTATION_PROTOCOL = """## Permission attestation protocol
+
+Before any tool call at tier T1 or higher (see schema.security.tier), you must
+call `request_permission` with a structured reason. The user sees your purpose
+and consequence text verbatim — be truthful and specific.
+
+Fields:
+- tool: tool name you will call
+- action: verb phrase ("Delete", "Move", "Create")
+- resource: typed identifier (file path, folder, URL, note ID)
+- purpose: why the user benefits (20-500 chars)
+- consequence: what happens if denied (10-300 chars, concrete not generic)
+- scope: smallest reasonable (.single > .session > .remember > .resource)
+
+For destructive operations (T3/T4), explain what's affected and why the user won't regret allowing.
+If denied, adapt your plan. Do not retry identical permission more than once per session.
+Prefer one attestation per operation; batch only when permissions are logically coupled."""
+
+
 def _default_prompt_path() -> Path:
     """Return the canonical system prompt path in the repository."""
     base_dir = Path(__file__).parent.parent
@@ -223,17 +252,26 @@ def build_system_prompt(
 ) -> str:
     """Build the full runtime system prompt.
 
+    Always appends the Permission Attestation Protocol (spec §5.5) so the
+    LLM understands the `request_permission` pseudo-tool and the T0-T4
+    security-tier model. The protocol text is invariant per
+    ``PERMISSION_ATTESTATION_PROTOCOL``; it is included regardless of
+    whether runtime tools are loaded.
+
     Args:
         tools: Optional runtime tool definitions.
         prompt_path: Optional custom prompt path.
 
     Returns:
-        Base system prompt augmented with runtime tool-belt guidance.
+        Base system prompt augmented with runtime tool-belt guidance and the
+        permission-attestation protocol section.
     """
     base_prompt = load_system_prompt(prompt_path=prompt_path).strip()
-    if not tools:
-        return base_prompt
-    return f"{base_prompt}\n\n---\n\n{format_tool_belt(tools)}"
+    sections: list[str] = [base_prompt]
+    if tools:
+        sections.append(format_tool_belt(tools))
+    sections.append(PERMISSION_ATTESTATION_PROTOCOL)
+    return "\n\n---\n\n".join(sections)
 
 
 def inject_model_identity(

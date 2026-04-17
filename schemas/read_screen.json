@@ -11,5 +11,9 @@
     }
   },
   "additionalProperties": false,
-  "required": []
+  "required": [],
+  "security": {
+    "tier": "T3",
+    "note": "Screen capture is always T3 regardless of context — the user may have sensitive content visible. Forces an action-verb attestation card before each capture."
+  }
 }

@@ -15,5 +15,20 @@
     }
   },
   "additionalProperties": false,
-  "required": ["path"]
+  "required": ["path"],
+  "security": {
+    "tier": "T2",
+    "note": "Opening files is confirmable. Non-http/non-file URL schemes (tel:, mailto:, custom:) upgrade to T3; app-launch variants also upgrade to T3.",
+    "upgrade_when": {
+      "path_patterns": {
+        "sensitive": [
+          "^tel:",
+          "^mailto:",
+          "^sms:",
+          "^facetime:"
+        ]
+      },
+      "app_launch_forces_t3": true
+    }
+  }
 }

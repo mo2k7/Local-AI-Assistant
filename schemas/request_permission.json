@@ -1,0 +1,84 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "request_permission",
+  "title": "request_permission",
+  "description": "Tool for the LLM to request user permission before running a gated tool call at tier T1 or higher. The user sees the purpose and consequence verbatim before approving or denying.",
+  "type": "object",
+  "required": [
+    "tool",
+    "action",
+    "resource",
+    "purpose",
+    "consequence",
+    "scope"
+  ],
+  "properties": {
+    "tool": {
+      "type": "string",
+      "enum": [
+        "search_files",
+        "read_document",
+        "browse_web",
+        "read_screen",
+        "apply_ops",
+        "open_item",
+        "create_dir",
+        "create_directory",
+        "gen_image",
+        "generate_image",
+        "manage_notes",
+        "metadata",
+        "plan_ops",
+        "planner"
+      ],
+      "description": "Tool name that will be invoked after the user approves."
+    },
+    "action": {
+      "type": "string",
+      "minLength": 3,
+      "maxLength": 40,
+      "description": "Verb phrase describing what will happen (e.g. 'Delete', 'Move', 'Create')."
+    },
+    "resource": {
+      "type": "object",
+      "required": ["kind", "value"],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": [
+            "filePath",
+            "folder",
+            "domain",
+            "note",
+            "calendarEvent",
+            "contact",
+            "planID",
+            "composite"
+          ],
+          "description": "Typed identifier for the resource the tool will act on."
+        },
+        "value": {
+          "description": "Value whose shape depends on `kind` (path, URL, ID, UUID, or array of nested resources)."
+        }
+      }
+    },
+    "purpose": {
+      "type": "string",
+      "minLength": 20,
+      "maxLength": 500,
+      "description": "LLM-authored prose explaining why the user benefits. Shown verbatim."
+    },
+    "consequence": {
+      "type": "string",
+      "minLength": 10,
+      "maxLength": 300,
+      "description": "LLM-authored prose explaining what happens if denied. Must be concrete and specific, not generic."
+    },
+    "scope": {
+      "type": "string",
+      "enum": ["single", "session", "remember", "resource"],
+      "description": "Requested grant scope. T3/T4 calls are silently downgraded to `single` regardless of what is requested."
+    }
+  },
+  "additionalProperties": false
+}
