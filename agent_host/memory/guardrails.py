@@ -25,6 +25,45 @@ SECRET_PATTERNS = [
 HIGH_RISK_TOOLS = {"apply_ops"}
 MEDIUM_RISK_TOOLS = {"open_item"}
 
+# Sensitive-folder path patterns (Siri Phase 1 §6.7).
+#
+# Shared contract: the iOS `TierResolver` in
+# `ui/AIAgentCore/Sources/AIAgentCore/Security/TierResolver.swift` uses
+# these same patterns to upgrade a tool call's tier by +1 whenever any
+# argument path matches, regardless of whether the user has granted
+# access to the parent folder.  Keep the two lists in sync when one is
+# extended; treat divergence as a bug.
+#
+# Patterns are substring / suffix markers; cross-platform case-
+# insensitive matching is expected at the call site.
+SENSITIVE_PATH_PATTERNS: tuple[str, ...] = (
+    "/Library/",
+    "/System/",
+    "/private/",
+    "/.ssh",
+    "/.config",
+    "/.aws",
+    "/.gcp",
+    "/.gnupg",
+    "/.docker",
+    ".env",
+    ".keychain",
+    "credentials.json",
+    "id_rsa",
+    ".pem",
+    ".key",
+)
+
+
+def is_sensitive_path(path: str) -> bool:
+    """Return True if *path* matches any sensitive-folder pattern.
+
+    Mirrors the Swift-side `TierResolver.isSensitivePath(_:)` semantics
+    so backend and iOS policy stay aligned.
+    """
+    lowered = path.lower()
+    return any(pattern.lower() in lowered for pattern in SENSITIVE_PATH_PATTERNS)
+
 
 @dataclass(frozen=True)
 class GuardrailAssessment:
