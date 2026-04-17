@@ -1,0 +1,17 @@
+{
+  "name" : "timeout_escalation",
+  "query" : "Summarize every PDF in my Projects folder",
+  "intent" : "AskAgentIntent",
+  "expectedDurationS" : 10.0,
+  "events" : [
+    { "t" : 0.0,  "kind" : "routed",       "payload" : { "schema" : "custom", "original" : "Summarize every PDF in my Projects folder" } },
+    { "t" : 0.2,  "kind" : "thinking",     "payload" : {} },
+    { "t" : 0.8,  "kind" : "toolStart",    "payload" : { "name" : "search_files", "status" : "Listing PDFs…" } },
+    { "t" : 2.9,  "kind" : "toolEnd",      "payload" : { "name" : "search_files", "summary" : "Found 27 PDFs" } },
+    { "t" : 3.2,  "kind" : "toolStart",    "payload" : { "name" : "summarize_documents", "status" : "Summarizing 27 PDFs…" } },
+    { "t" : 5.4,  "kind" : "toolProgress", "payload" : { "name" : "summarize_documents", "detail" : "3 of 27 processed" } },
+    { "t" : 7.9,  "kind" : "toolProgress", "payload" : { "name" : "summarize_documents", "detail" : "8 of 27 processed" } },
+    { "t" : 8.0,  "kind" : "thinking",     "payload" : {} },
+    { "t" : 10.0, "kind" : "complete",     "payload" : { "finalText" : "I'm on it — watch the Dynamic Island. I'll let you know when done." } }
+  ]
+}

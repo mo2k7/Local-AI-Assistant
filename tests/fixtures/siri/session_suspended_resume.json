@@ -1,0 +1,16 @@
+{
+  "name" : "session_suspended_resume",
+  "query" : "Keep going on the research plan from yesterday",
+  "intent" : "ResumeAgentTaskIntent",
+  "expectedDurationS" : 5.7,
+  "events" : [
+    { "t" : 0.0, "kind" : "routed",    "payload" : { "schema" : "custom", "original" : "Keep going on the research plan from yesterday" } },
+    { "t" : 0.2, "kind" : "thinking",  "payload" : {} },
+    { "t" : 0.8, "kind" : "toolStart", "payload" : { "name" : "load_session", "status" : "Picking up where we left off…" } },
+    { "t" : 2.1, "kind" : "toolEnd",   "payload" : { "name" : "load_session", "summary" : "Loaded session research_plan_042" } },
+    { "t" : 2.6, "kind" : "toolStart", "payload" : { "name" : "continue_research", "status" : "Continuing research…" } },
+    { "t" : 4.8, "kind" : "toolEnd",   "payload" : { "name" : "continue_research", "summary" : "Drafted 3 more paragraphs" } },
+    { "t" : 5.3, "kind" : "textDelta", "payload" : { "delta" : "Picked back up — three new paragraphs in section 2." } },
+    { "t" : 5.7, "kind" : "complete",  "payload" : { "finalText" : "Picked back up — three new paragraphs in section 2." } }
+  ]
+}

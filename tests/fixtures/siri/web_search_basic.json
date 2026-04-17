@@ -1,0 +1,15 @@
+{
+  "name" : "web_search_basic",
+  "query" : "What's the weather in Dubai today",
+  "intent" : "AskAgentIntent",
+  "expectedDurationS" : 4.1,
+  "events" : [
+    { "t" : 0.0,  "kind" : "routed",       "payload" : { "schema" : "browserSearch", "original" : "What's the weather in Dubai today" } },
+    { "t" : 0.1,  "kind" : "thinking",     "payload" : {} },
+    { "t" : 0.6,  "kind" : "toolStart",    "payload" : { "name" : "browse_web", "status" : "Looking online…" } },
+    { "t" : 2.1,  "kind" : "toolProgress", "payload" : { "name" : "browse_web", "detail" : "Fetching weather.com" } },
+    { "t" : 3.4,  "kind" : "toolEnd",      "payload" : { "name" : "browse_web", "summary" : "28 C, clear skies" } },
+    { "t" : 3.7,  "kind" : "textDelta",    "payload" : { "delta" : "It's 28 C and clear in Dubai right now." } },
+    { "t" : 4.1,  "kind" : "complete",     "payload" : { "finalText" : "It's 28 C and clear in Dubai right now." } }
+  ]
+}

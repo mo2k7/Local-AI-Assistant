@@ -1,0 +1,22 @@
+{
+  "name" : "delete_notes_bulk",
+  "query" : "Delete all my notes from 2023",
+  "intent" : "AskAgentIntent",
+  "expectedDurationS" : 7.8,
+  "events" : [
+    { "t" : 0.0,  "kind" : "routed",           "payload" : { "schema" : "custom", "original" : "Delete all my notes from 2023" } },
+    { "t" : 0.2,  "kind" : "thinking",         "payload" : {} },
+    { "t" : 0.9,  "kind" : "toolStart",        "payload" : { "name" : "search_notes", "status" : "Finding notes from 2023…" } },
+    { "t" : 2.4,  "kind" : "toolEnd",          "payload" : { "name" : "search_notes", "summary" : "Found 43 notes" } },
+    { "t" : 2.7,  "kind" : "permissionNeeded", "payload" : {
+        "tool" : "delete_notes",
+        "action" : "Delete 43 notes",
+        "purpose" : "You asked me to remove every note from 2023; I'll move all 43 to the Recently Deleted folder.",
+        "consequence" : "If you cancel I won't delete anything and the notes stay where they are."
+      } },
+    { "t" : 5.1,  "kind" : "toolStart",        "payload" : { "name" : "delete_notes", "status" : "Deleting…" } },
+    { "t" : 6.8,  "kind" : "toolEnd",          "payload" : { "name" : "delete_notes", "summary" : "Deleted 43 notes" } },
+    { "t" : 7.3,  "kind" : "textDelta",        "payload" : { "delta" : "Removed 43 notes from 2023." } },
+    { "t" : 7.8,  "kind" : "complete",         "payload" : { "finalText" : "Removed 43 notes from 2023." } }
+  ]
+}

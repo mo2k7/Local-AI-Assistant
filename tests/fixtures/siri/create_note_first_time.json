@@ -1,0 +1,20 @@
+{
+  "name" : "create_note_first_time",
+  "query" : "Start a new note called Grocery list",
+  "intent" : "AskAgentIntent",
+  "expectedDurationS" : 2.5,
+  "events" : [
+    { "t" : 0.0,  "kind" : "routed",           "payload" : { "schema" : "notesCreate", "original" : "Start a new note called Grocery list" } },
+    { "t" : 0.1,  "kind" : "thinking",         "payload" : {} },
+    { "t" : 0.5,  "kind" : "toolStart",        "payload" : { "name" : "create_note", "status" : "Jotting that down…" } },
+    { "t" : 0.9,  "kind" : "permissionNeeded", "payload" : {
+        "tool" : "create_note",
+        "action" : "Create note",
+        "purpose" : "I'll create a new note titled Grocery list in your Notes library.",
+        "consequence" : "If you skip this I can't save the note."
+      } },
+    { "t" : 1.8,  "kind" : "toolEnd",          "payload" : { "name" : "create_note", "summary" : "Created note Grocery list" } },
+    { "t" : 2.1,  "kind" : "textDelta",        "payload" : { "delta" : "Done — Grocery list is ready." } },
+    { "t" : 2.5,  "kind" : "complete",         "payload" : { "finalText" : "Done — Grocery list is ready." } }
+  ]
+}

@@ -1,0 +1,22 @@
+{
+  "name" : "file_search_needs_grant",
+  "query" : "Find my tax return from last year",
+  "intent" : "QuickFileSearchIntent",
+  "expectedDurationS" : 6.4,
+  "events" : [
+    { "t" : 0.0,  "kind" : "routed",           "payload" : { "schema" : "filesSearch", "original" : "Find my tax return from last year" } },
+    { "t" : 0.15, "kind" : "thinking",         "payload" : {} },
+    { "t" : 0.9,  "kind" : "toolStart",        "payload" : { "name" : "search_files", "status" : "Searching your files…" } },
+    { "t" : 1.8,  "kind" : "permissionNeeded", "payload" : {
+        "tool" : "search_files",
+        "action" : "Grant folder access",
+        "purpose" : "I need to search your Documents folder to find the tax return.",
+        "consequence" : "Without access I can't locate the file and will have to give up."
+      } },
+    { "t" : 4.2,  "kind" : "toolProgress",     "payload" : { "name" : "search_files", "detail" : "Scanning Documents/Taxes…" } },
+    { "t" : 5.9,  "kind" : "toolEnd",          "payload" : { "name" : "search_files", "summary" : "Found 1 match: tax_return_2025.pdf" } },
+    { "t" : 6.1,  "kind" : "textDelta",        "payload" : { "delta" : "Got it — " } },
+    { "t" : 6.3,  "kind" : "textDelta",        "payload" : { "delta" : "tax_return_2025.pdf." } },
+    { "t" : 6.4,  "kind" : "complete",         "payload" : { "finalText" : "Got it — tax_return_2025.pdf." } }
+  ]
+}

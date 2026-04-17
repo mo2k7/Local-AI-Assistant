@@ -1,0 +1,16 @@
+{
+  "name" : "direct_file_search_pre_granted",
+  "query" : "Find my resume",
+  "intent" : "QuickFileSearchIntent",
+  "expectedDurationS" : 3.2,
+  "events" : [
+    { "t" : 0.0,  "kind" : "routed",       "payload" : { "schema" : "filesSearch", "original" : "Find my resume" } },
+    { "t" : 0.12, "kind" : "thinking",     "payload" : {} },
+    { "t" : 0.89, "kind" : "toolStart",    "payload" : { "name" : "search_files", "status" : "Searching your files…" } },
+    { "t" : 2.3,  "kind" : "toolProgress", "payload" : { "name" : "search_files", "detail" : "Page 3 of 12" } },
+    { "t" : 2.9,  "kind" : "toolEnd",      "payload" : { "name" : "search_files", "summary" : "Found 1 match: resume_2026.pdf" } },
+    { "t" : 3.0,  "kind" : "textDelta",    "payload" : { "delta" : "I found your resume: " } },
+    { "t" : 3.1,  "kind" : "textDelta",    "payload" : { "delta" : "resume_2026.pdf." } },
+    { "t" : 3.2,  "kind" : "complete",     "payload" : { "finalText" : "I found your resume: resume_2026.pdf." } }
+  ]
+}

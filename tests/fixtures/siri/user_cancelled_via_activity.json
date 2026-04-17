@@ -1,0 +1,14 @@
+{
+  "name" : "user_cancelled_via_activity",
+  "query" : "Draft a long essay about the Roman empire",
+  "intent" : "AskAgentIntent",
+  "expectedDurationS" : 4.2,
+  "events" : [
+    { "t" : 0.0, "kind" : "routed",    "payload" : { "schema" : "custom", "original" : "Draft a long essay about the Roman empire" } },
+    { "t" : 0.1, "kind" : "thinking",  "payload" : {} },
+    { "t" : 0.9, "kind" : "textDelta", "payload" : { "delta" : "The Roman empire reached its greatest extent under " } },
+    { "t" : 2.3, "kind" : "textDelta", "payload" : { "delta" : "emperor Trajan in 117 CE, spanning from " } },
+    { "t" : 3.6, "kind" : "textDelta", "payload" : { "delta" : "Britannia to Mesopotamia. Its decline was " } },
+    { "t" : 4.2, "kind" : "cancelled", "payload" : { "reason" : "userCancelledViaActivity" } }
+  ]
+}

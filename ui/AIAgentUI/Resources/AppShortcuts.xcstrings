@@ -1,0 +1,286 @@
+{
+  "sourceLanguage" : "en",
+  "strings" : {
+    "Activate ${applicationName}" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Activate ${applicationName}"
+          }
+        }
+      }
+    },
+    "Browse with ${applicationName}" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Browse with ${applicationName}"
+          }
+        }
+      }
+    },
+    "Chat with ${applicationName}" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Chat with ${applicationName}"
+          }
+        }
+      }
+    },
+    "Continue with ${applicationName}" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Continue with ${applicationName}"
+          }
+        }
+      }
+    },
+    "Create a note with ${applicationName}" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Create a note with ${applicationName}"
+          }
+        }
+      }
+    },
+    "Find files in ${applicationName}" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Find files in ${applicationName}"
+          }
+        }
+      }
+    },
+    "Give ${applicationName} folder access" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Give ${applicationName} folder access"
+          }
+        }
+      }
+    },
+    "Grant access for ${applicationName}" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Grant access for ${applicationName}"
+          }
+        }
+      }
+    },
+    "Have ${applicationName} do it" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Have ${applicationName} do it"
+          }
+        }
+      }
+    },
+    "Launch ${applicationName}" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Launch ${applicationName}"
+          }
+        }
+      }
+    },
+    "Open ${applicationName}" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Open ${applicationName}"
+          }
+        }
+      }
+    },
+    "Query ${applicationName}" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Query ${applicationName}"
+          }
+        }
+      }
+    },
+    "Run ${applicationName}" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Run ${applicationName}"
+          }
+        }
+      }
+    },
+    "Search files with ${applicationName}" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Search files with ${applicationName}"
+          }
+        }
+      }
+    },
+    "Search the web with ${applicationName}" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Search the web with ${applicationName}"
+          }
+        }
+      }
+    },
+    "Search with ${applicationName}" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Search with ${applicationName}"
+          }
+        }
+      }
+    },
+    "Show the ${applicationName} document" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Show the ${applicationName} document"
+          }
+        }
+      }
+    },
+    "Start ${applicationName}" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Start ${applicationName}"
+          }
+        }
+      }
+    },
+    "Use ${applicationName}" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Use ${applicationName}"
+          }
+        }
+      }
+    },
+    "View that file in ${applicationName}" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "View that file in ${applicationName}"
+          }
+        }
+      }
+    },
+    "Write a note in ${applicationName}" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Write a note in ${applicationName}"
+          }
+        }
+      }
+    },
+    "${applicationName} find file" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "${applicationName} find file"
+          }
+        }
+      }
+    },
+    "${applicationName} follow up" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "${applicationName} follow up"
+          }
+        }
+      }
+    },
+    "${applicationName} help" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "${applicationName} help"
+          }
+        }
+      }
+    },
+    "${applicationName} new folder" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "${applicationName} new folder"
+          }
+        }
+      }
+    },
+    "${applicationName} new note" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "${applicationName} new note"
+          }
+        }
+      }
+    },
+    "${applicationName} search" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "${applicationName} search"
+          }
+        }
+      }
+    },
+    "${applicationName} web search" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "${applicationName} web search"
+          }
+        }
+      }
+    }
+  },
+  "version" : "1.0"
+}

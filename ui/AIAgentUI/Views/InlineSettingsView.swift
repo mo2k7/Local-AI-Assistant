@@ -27,6 +27,13 @@ struct InlineSettingsView: View {
     @State private var showAuthToken = false
     @State private var isConnectingRemote = false
     @State private var showTailscaleSetupGuide = false
+    @State private var geminiAPIKey = UserDefaults.standard.string(forKey: "gemini_api_key") ?? ""
+    @State private var showAPIKey = false
+    @State private var apiKeySaveStatus: APIKeySaveStatus = .idle
+
+    private enum APIKeySaveStatus: Equatable {
+        case idle, saving, saved, error(String)
+    }
     
     private var selectedModelBinding: Binding<String> {
         Binding(
@@ -424,6 +431,113 @@ struct InlineSettingsView: View {
                     }
                     #endif
 
+                    #if os(iOS)
+                    settingsSection(title: "Gemini API Key") {
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack(spacing: 4) {
+                                Image(systemName: "key.fill")
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                                Text("Google Gemini API Key")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundColor(.secondary)
+                            }
+
+                            HStack(spacing: 8) {
+                                if showAPIKey {
+                                    TextField("Paste your Gemini API key", text: $geminiAPIKey)
+                                        .textFieldStyle(.roundedBorder)
+                                        .autocapitalization(.none)
+                                        .disableAutocorrection(true)
+                                        .font(.system(.body, design: .monospaced))
+                                } else {
+                                    SecureField("Paste your Gemini API key", text: $geminiAPIKey)
+                                        .textFieldStyle(.roundedBorder)
+                                        .font(.system(.body, design: .monospaced))
+                                }
+
+                                Button {
+                                    showAPIKey.toggle()
+                                } label: {
+                                    Image(systemName: showAPIKey ? "eye.slash" : "eye")
+                                        .font(.body)
+                                        .foregroundColor(.secondary)
+                                }
+                                .buttonStyle(.plain)
+                            }
+
+                            HStack(spacing: 10) {
+                                Button {
+                                    let trimmed = geminiAPIKey.trimmingCharacters(in: .whitespacesAndNewlines)
+                                    guard !trimmed.isEmpty else { return }
+                                    apiKeySaveStatus = .saving
+                                    UserDefaults.standard.set(trimmed, forKey: "gemini_api_key")
+                                    // Also update shared App Group storage
+                                    if let shared = UserDefaults(suiteName: "group.com.aiagent.shared") {
+                                        shared.set(trimmed, forKey: "gemini_api_key")
+                                    }
+                                    apiKeySaveStatus = .saved
+                                    // Also clear saved remote Mac so it doesn't block standalone
+                                    UserDefaults.standard.removeObject(forKey: "remote_mac_endpoint")
+                                    UserDefaults.standard.removeObject(forKey: "remote_mac_auth_token")
+                                    // Restart startup engine to pick up the new key
+                                    Task {
+                                        isPresented = false
+                                        try? await Task.sleep(nanoseconds: 300_000_000)
+                                        await appState.retryStartup()
+                                    }
+                                } label: {
+                                    HStack(spacing: 4) {
+                                        switch apiKeySaveStatus {
+                                        case .saving:
+                                            ProgressView()
+                                                .controlSize(.small)
+                                            Text("Saving...")
+                                        case .saved:
+                                            Image(systemName: "checkmark.circle.fill")
+                                            Text("Saved & Restarting")
+                                        default:
+                                            Image(systemName: "square.and.arrow.down")
+                                            Text("Save & Connect")
+                                        }
+                                    }
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .disabled(geminiAPIKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+
+                                if !geminiAPIKey.isEmpty {
+                                    Button(role: .destructive) {
+                                        geminiAPIKey = ""
+                                        UserDefaults.standard.removeObject(forKey: "gemini_api_key")
+                                        if let shared = UserDefaults(suiteName: "group.com.aiagent.shared") {
+                                            shared.removeObject(forKey: "gemini_api_key")
+                                        }
+                                        apiKeySaveStatus = .idle
+                                    } label: {
+                                        Image(systemName: "trash")
+                                    }
+                                }
+                            }
+
+                            if case .error(let msg) = apiKeySaveStatus {
+                                Label(msg, systemImage: "exclamationmark.triangle.fill")
+                                    .font(.caption)
+                                    .foregroundColor(.red)
+                            }
+
+                            if geminiAPIKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                Text("Required for standalone mode. Get your key at makersuite.google.com/app/apikey")
+                                    .font(.caption2)
+                                    .foregroundColor(.secondary)
+                            } else if apiKeySaveStatus == .saved {
+                                Label("API key saved. The app will reconnect automatically.", systemImage: "checkmark.circle")
+                                    .font(.caption2)
+                                    .foregroundColor(.green)
+                            }
+                        }
+                    }
+                    #endif
+
                     settingsSection(title: "Device Info") {
                         Text("Device: \(appState.deviceBridgeManifest.deviceName) · \(appState.deviceBridgeManifest.platform)")
                             .font(.caption)
@@ -620,9 +734,39 @@ struct InlineSettingsView: View {
                             .foregroundColor(.secondary)
                     }
                     
+                    // Privacy Section — folder grants revocation (iOS only).
+                    // See spec §6.6: users see every granted folder and can
+                    // revoke them individually or in bulk.
+                    #if os(iOS)
+                    if #available(iOS 17.0, *) {
+                        settingsSection(title: "Privacy") {
+                            NavigationLink {
+                                GrantedFoldersSettingsView()
+                            } label: {
+                                HStack {
+                                    Image(systemName: "folder.badge.gearshape")
+                                        .foregroundStyle(.blue)
+                                    Text("Granted Folders")
+                                    Spacer()
+                                    Image(systemName: "chevron.right")
+                                        .font(.system(size: 12, weight: .semibold))
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    #endif
+
                     // Appearance Section
                     settingsSection(title: "Appearance") {
                         Toggle("Enable animations", isOn: $animationsEnabled)
+                    }
+
+                    // About Section — version row with hidden 7-tap
+                    // debug-menu unlock per spec §9.10.
+                    settingsSection(title: "About") {
+                        VersionRow()
                     }
                 }
                 .padding()
@@ -808,3 +952,148 @@ struct InlineSettingsView_Previews: PreviewProvider {
     }
 }
 #endif
+
+// MARK: - Version row + hidden 7-tap debug-menu entry (spec §9.10)
+
+/// Version row shown in the About section.  Tapping the row 7 times
+/// within a short window unlocks the hidden Debug menu.  The debug
+/// entry itself is Release-stripped via `#if DEBUG`; in Release
+/// builds the unlock reveals only a "Debug tools unavailable" sheet.
+struct VersionRow: View {
+    @State private var tapCount: Int = 0
+    @State private var lastTapAt: Date = .distantPast
+    @State private var showDebugMenu: Bool = false
+
+    /// Tap streak window — taps more than this far apart reset the
+    /// counter.  2 s is comfortable without accidental triggering
+    /// from repeated scrolling.
+    private let tapResetInterval: TimeInterval = 2.0
+    private let tapsRequired: Int = 7
+
+    var body: some View {
+        HStack {
+            Text("Version")
+            Spacer()
+            Text(Self.versionString)
+                .font(.system(size: 12, design: .monospaced))
+                .foregroundStyle(.secondary)
+        }
+        .contentShape(Rectangle())
+        .onTapGesture { registerTap() }
+        .sheet(isPresented: $showDebugMenu) {
+            DebugMenuPlaceholder()
+        }
+    }
+
+    private func registerTap() {
+        let now = Date()
+        if now.timeIntervalSince(lastTapAt) > tapResetInterval {
+            tapCount = 1
+        } else {
+            tapCount += 1
+        }
+        lastTapAt = now
+
+        if tapCount >= tapsRequired {
+            tapCount = 0
+            showDebugMenu = true
+        }
+    }
+
+    private static var versionString: String {
+        let info = Bundle.main.infoDictionary
+        let short = info?["CFBundleShortVersionString"] as? String ?? "0.0"
+        let build = info?["CFBundleVersion"] as? String ?? "0"
+        return "\(short) (\(build))"
+    }
+}
+
+/// Placeholder debug menu shown after the 7-tap unlock.
+///
+/// Release builds: stripped to an "unavailable" message so no debug
+/// symbols ship in production (spec §9.9).
+///
+/// DEBUG builds: lists an entry for `SiriSimulatorView`.  Agent L
+/// ships the concrete simulator view in `AIAgentUI/Debug/`; this
+/// file only creates the menu entry.  The cross-target call is
+/// written with `#if canImport(...)` guards so the menu compiles
+/// even before Agent L's files land.
+struct DebugMenuPlaceholder: View {
+    #if os(iOS)
+    @Environment(\.dismiss) private var dismiss
+    #endif
+
+    var body: some View {
+        #if os(iOS)
+        NavigationStack {
+            #if DEBUG
+            debugList
+                .navigationTitle("Debug Menu")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Close") { dismiss() }
+                    }
+                }
+            #else
+            unavailableView
+                .navigationTitle("Debug Menu")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Close") { dismiss() }
+                    }
+                }
+            #endif
+        }
+        #else
+        // macOS host: present a simple sheet body; the 7-tap entry
+        // isn't wired into the macOS Settings window today.
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Debug Menu")
+                .font(.headline)
+            Text("Debug tools ship only in iOS DEBUG builds.")
+                .foregroundStyle(.secondary)
+        }
+        .padding()
+        .frame(minWidth: 300, minHeight: 150)
+        #endif
+    }
+
+    #if DEBUG && os(iOS)
+    @ViewBuilder
+    private var debugList: some View {
+        List {
+            Section {
+                // Siri Simulator entry — Agent L ships the concrete
+                // `SiriSimulatorView` in `ui/AIAgentUI/Debug/`.  Until
+                // it lands we surface a placeholder link so the
+                // unlock remains visible during development.
+                NavigationLink("Siri Simulator") {
+                    Text("SiriSimulatorView — Wave 3 Agent L\n(ui/AIAgentUI/Debug/)")
+                        .multilineTextAlignment(.center)
+                        .foregroundStyle(.secondary)
+                        .padding()
+                }
+            } header: {
+                Text("Siri")
+            }
+        }
+        .listStyle(.insetGrouped)
+    }
+    #endif
+
+    #if !DEBUG && os(iOS)
+    private var unavailableView: some View {
+        VStack(spacing: 12) {
+            Image(systemName: "lock.fill")
+                .font(.system(size: 32))
+                .foregroundStyle(.secondary)
+            Text("Debug tools unavailable in Release builds.")
+                .font(.system(size: 14))
+                .foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+    #endif
+}

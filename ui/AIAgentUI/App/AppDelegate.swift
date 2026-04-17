@@ -335,7 +335,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApplication.shared.terminate(nil)
     }
 }
-#endif
 
 // MARK: - Runtime Preference Application
 
@@ -557,3 +556,97 @@ extension AppDelegate {
         }
     }
 }
+#endif
+
+// MARK: - iOS AppDelegate (Siri handoff silent-notification handler)
+
+#if os(iOS)
+
+import Foundation
+import UIKit
+import AIAgentCore
+
+extension Notification.Name {
+    /// Posted when the main app receives a `continuation_marker_id`
+    /// silent notification and successfully reads the marker.  Views
+    /// observing this can surface "Agent resumed from background"
+    /// state.  `userInfo["sessionID"]` carries the session UUID as a
+    /// String, `userInfo["markerID"]` carries the marker UUID.
+    public static let agentResumedFromHandoff = Notification.Name(
+        "aiagent.agentResumedFromHandoff"
+    )
+}
+
+/// iOS application delegate.
+///
+/// Primary responsibilities on iOS:
+/// - Bridge the silent `content-available` notification from the
+///   Siri intent extension (`continuation_marker_id` payload) into
+///   `HandoffCoordinator.shared.receiveMarker` so the main app can
+///   resume a long-running agent task.
+///
+/// The SwiftUI iOS entry point (`AIAgentUIApp`) attaches this class
+/// with `@UIApplicationDelegateAdaptor`.
+@MainActor
+final class IOSAppDelegate: NSObject, UIApplicationDelegate {
+
+    // MARK: - Launch
+
+    func application(
+        _ application: UIApplication,
+        didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
+    ) -> Bool {
+        // Request notification authorization lazily — the silent
+        // `content-available` channel still works without an alert
+        // permission, but the completion notification posted after a
+        // handoff finishes needs alert entitlement.
+        return true
+    }
+
+    // MARK: - Remote notification handoff
+
+    /// Silent-notification entry point.  The Siri intent extension
+    /// posts a `UNNotificationRequest` with
+    /// `content.contentAvailable = 1` and
+    /// `userInfo["continuation_marker_id"] = <uuid>` to wake the
+    /// main-app process.  We read the marker, hand it off to a future
+    /// `SiriAgentEngine.resume` path (Wave 5 wiring), and notify the
+    /// UI via `Notification.Name.agentResumedFromHandoff`.
+    func application(
+        _ application: UIApplication,
+        didReceiveRemoteNotification userInfo: [AnyHashable: Any],
+        fetchCompletionHandler completionHandler: @escaping (UIBackgroundFetchResult) -> Void
+    ) {
+        guard
+            let markerIDString = userInfo["continuation_marker_id"] as? String,
+            let markerID = UUID(uuidString: markerIDString)
+        else {
+            completionHandler(.noData)
+            return
+        }
+
+        Task {
+            do {
+                let marker = try await HandoffCoordinator.shared.receiveMarker(markerID: markerID)
+                // Post a notification so observing views (SiriAgentView,
+                // Live Activity bridges) can react.  The actual engine
+                // reconstruction happens in Wave 5 when
+                // `SiriAgentEngine` is wired into the main app — until
+                // then the main app shows a "Agent resumed" UI hint.
+                NotificationCenter.default.post(
+                    name: .agentResumedFromHandoff,
+                    object: nil,
+                    userInfo: [
+                        "sessionID": marker.sessionID.uuidString,
+                        "markerID": marker.id.uuidString,
+                    ]
+                )
+                completionHandler(.newData)
+            } catch {
+                completionHandler(.failed)
+            }
+        }
+    }
+}
+
+#endif

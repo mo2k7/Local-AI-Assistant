@@ -1,0 +1,23 @@
+{
+  "name" : "permission_denied_adapt",
+  "query" : "Summarize my latest email and post it to my blog",
+  "intent" : "AskAgentIntent",
+  "expectedDurationS" : 6.1,
+  "events" : [
+    { "t" : 0.0,  "kind" : "routed",           "payload" : { "schema" : "custom", "original" : "Summarize my latest email and post it to my blog" } },
+    { "t" : 0.2,  "kind" : "thinking",         "payload" : {} },
+    { "t" : 0.7,  "kind" : "toolStart",        "payload" : { "name" : "read_email", "status" : "Reading your inbox…" } },
+    { "t" : 2.0,  "kind" : "toolEnd",          "payload" : { "name" : "read_email", "summary" : "Read 1 email" } },
+    { "t" : 2.3,  "kind" : "permissionNeeded", "payload" : {
+        "tool" : "post_to_blog",
+        "action" : "Publish blog post",
+        "purpose" : "I'd like to publish a summary of your latest email to your public blog so visitors can read it.",
+        "consequence" : "If you deny I'll instead keep the summary private and just read it back to you."
+      } },
+    { "t" : 3.1,  "kind" : "error",            "payload" : { "code" : "permissionDenied", "message" : "Publishing declined by user." } },
+    { "t" : 3.6,  "kind" : "thinking",         "payload" : {} },
+    { "t" : 5.2,  "kind" : "textDelta",        "payload" : { "delta" : "Okay, keeping it private. Summary: " } },
+    { "t" : 5.8,  "kind" : "textDelta",        "payload" : { "delta" : "Your lease was renewed for another year." } },
+    { "t" : 6.1,  "kind" : "complete",         "payload" : { "finalText" : "Okay, keeping it private. Summary: Your lease was renewed for another year." } }
+  ]
+}

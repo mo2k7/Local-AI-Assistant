@@ -1,0 +1,21 @@
+{
+  "name" : "web_search_sensitive_domain",
+  "query" : "Pull my latest bank balance",
+  "intent" : "AskAgentIntent",
+  "expectedDurationS" : 5.3,
+  "events" : [
+    { "t" : 0.0,  "kind" : "routed",           "payload" : { "schema" : "browserSearch", "original" : "Pull my latest bank balance" } },
+    { "t" : 0.2,  "kind" : "thinking",         "payload" : {} },
+    { "t" : 0.8,  "kind" : "toolStart",        "payload" : { "name" : "browse_web", "status" : "Looking online…" } },
+    { "t" : 1.4,  "kind" : "permissionNeeded", "payload" : {
+        "tool" : "browse_web",
+        "action" : "Open bank website",
+        "purpose" : "I need to visit your bank's website to read the balance you asked for.",
+        "consequence" : "If I skip this I won't have any number to share with you."
+      } },
+    { "t" : 3.2,  "kind" : "toolProgress",     "payload" : { "name" : "browse_web", "detail" : "Signed-in fetch in progress" } },
+    { "t" : 4.6,  "kind" : "toolEnd",          "payload" : { "name" : "browse_web", "summary" : "Balance fetched" } },
+    { "t" : 5.0,  "kind" : "textDelta",        "payload" : { "delta" : "Your balance is shown on screen." } },
+    { "t" : 5.3,  "kind" : "complete",         "payload" : { "finalText" : "Your balance is shown on screen." } }
+  ]
+}

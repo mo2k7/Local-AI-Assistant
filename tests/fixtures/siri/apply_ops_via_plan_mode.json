@@ -1,0 +1,23 @@
+{
+  "name" : "apply_ops_via_plan_mode",
+  "query" : "Clean up my Downloads folder into named sub-folders",
+  "intent" : "AskAgentIntent",
+  "expectedDurationS" : 8.9,
+  "events" : [
+    { "t" : 0.0, "kind" : "routed",           "payload" : { "schema" : "custom", "original" : "Clean up my Downloads folder into named sub-folders" } },
+    { "t" : 0.2, "kind" : "thinking",         "payload" : {} },
+    { "t" : 0.9, "kind" : "toolStart",        "payload" : { "name" : "plan_ops", "status" : "Planning moves…" } },
+    { "t" : 2.8, "kind" : "toolEnd",          "payload" : { "name" : "plan_ops", "summary" : "Planned 87 moves across 6 folders" } },
+    { "t" : 3.2, "kind" : "permissionNeeded", "payload" : {
+        "tool" : "apply_ops",
+        "action" : "Apply 87 file moves",
+        "purpose" : "I'll move 87 files from Downloads into six named sub-folders matching their type (PDFs, images, archives, and so on).",
+        "consequence" : "If you cancel nothing changes — your Downloads folder stays as it is."
+      } },
+    { "t" : 5.6, "kind" : "toolStart",        "payload" : { "name" : "apply_ops", "status" : "Applying 87 moves…" } },
+    { "t" : 7.8, "kind" : "toolProgress",     "payload" : { "name" : "apply_ops", "detail" : "62 of 87 done" } },
+    { "t" : 8.4, "kind" : "toolEnd",          "payload" : { "name" : "apply_ops", "summary" : "Applied all 87 moves" } },
+    { "t" : 8.7, "kind" : "textDelta",        "payload" : { "delta" : "All 87 files sorted." } },
+    { "t" : 8.9, "kind" : "complete",         "payload" : { "finalText" : "All 87 files sorted." } }
+  ]
+}
