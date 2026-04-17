@@ -13,6 +13,7 @@ import json
 import logging
 import os
 import hashlib
+import threading
 from datetime import datetime, timedelta, timezone
 from enum import Enum
 from pathlib import Path
@@ -29,7 +30,7 @@ from agent_host.contracts.types.errors import AuditLogError  # noqa: F401
 
 class EventType(str, Enum):
     """Types of events that can be logged."""
-    
+
     TOOL_CALL = "TOOL_CALL"
     ERROR = "ERROR"
     VALIDATION_FAIL = "VALIDATION_FAIL"
@@ -38,7 +39,19 @@ class EventType(str, Enum):
     TOOL_RESULT = "TOOL_RESULT"
     STARTUP = "STARTUP"
     SHUTDOWN = "SHUTDOWN"
-    
+
+    # Siri Phase 1 — Permission attestation lifecycle (spec §5.8, §7.6).
+    # Written by PermissionBroker + GrantStore on the iOS side via the
+    # shared audit channel.  The Python backend consumes these for the
+    # encrypted audit chain and for unit-test invariants (see
+    # tests/unit/test_permission_attestation_audit.py).
+    PERMISSION_REQUESTED = "PERMISSION_REQUESTED"
+    PERMISSION_GRANTED = "PERMISSION_GRANTED"
+    PERMISSION_DENIED = "PERMISSION_DENIED"
+    GRANT_CONSUMED = "GRANT_CONSUMED"
+    GRANT_EXPIRED = "GRANT_EXPIRED"
+    POLICY_VIOLATION_BYPASS_ATTEMPT = "POLICY_VIOLATION_BYPASS_ATTEMPT"
+
     def __str__(self) -> str:
         return self.value
 
@@ -93,6 +106,7 @@ class AuditLogger:
             master = get_or_create_master_key()
             self._crypto_box = CryptoBox(master.raw)
 
+        self._write_lock = threading.Lock()
         self.rotate_log()
         self._last_entry_hash = self._load_last_entry_hash()
         retention_days = self._resolve_retention_days()
@@ -154,31 +168,32 @@ class AuditLogger:
             "event": event_type_str,
             "data": redact_value(data),
         }
-        payload_for_hash = json.dumps(event, default=self._json_serializer, sort_keys=True)
-        prev_hash = self._last_entry_hash
-        entry_hash = hashlib.sha256(
-            (prev_hash + "|" + payload_for_hash).encode("utf-8")
-        ).hexdigest()
-        event["integrity"] = {
-            "version": self._INTEGRITY_VERSION,
-            "prev_hash": prev_hash,
-            "entry_hash": entry_hash,
-        }
+        with self._write_lock:
+            payload_for_hash = json.dumps(event, default=self._json_serializer, sort_keys=True)
+            prev_hash = self._last_entry_hash
+            entry_hash = hashlib.sha256(
+                (prev_hash + "|" + payload_for_hash).encode("utf-8")
+            ).hexdigest()
+            event["integrity"] = {
+                "version": self._INTEGRITY_VERSION,
+                "prev_hash": prev_hash,
+                "entry_hash": entry_hash,
+            }
 
-        try:
-            line = json.dumps(event, default=self._json_serializer)
-            if self._crypto_box is not None:
-                line = self._crypto_box.encrypt_text(line, aad=self._AUDIT_AAD)
-            with open(self.log_path, "a", encoding="utf-8") as f:
-                f.write(line)
-                f.write("\n")
-            # Enforce least-privilege file permissions for on-disk audit data.
-            self.log_path.chmod(0o600)
-            self._last_entry_hash = entry_hash
-        except OSError as e:
-            raise AuditLogError(f"Failed to write to audit log: {e}") from e
-        except TypeError as e:
-            raise AuditLogError(f"Failed to serialize event data: {e}") from e
+            try:
+                line = json.dumps(event, default=self._json_serializer)
+                if self._crypto_box is not None:
+                    line = self._crypto_box.encrypt_text(line, aad=self._AUDIT_AAD)
+                with open(self.log_path, "a", encoding="utf-8") as f:
+                    f.write(line)
+                    f.write("\n")
+                # Enforce least-privilege file permissions for on-disk audit data.
+                self.log_path.chmod(0o600)
+                self._last_entry_hash = entry_hash
+            except OSError as e:
+                raise AuditLogError(f"Failed to write to audit log: {e}") from e
+            except TypeError as e:
+                raise AuditLogError(f"Failed to serialize event data: {e}") from e
         
         logger.debug(f"Logged event: {event_type_str}")
     
