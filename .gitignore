@@ -62,3 +62,8 @@ ui/.build/
 *.db
 *.db-shm
 *.db-wal
+
+# Swift Package Manager build artifacts
+ui/AIAgentCore/.build/
+**/.build/
+**/.swiftpm/
