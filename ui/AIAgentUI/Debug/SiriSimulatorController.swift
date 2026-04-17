@@ -26,17 +26,17 @@ import Observation
 @available(iOS 17.0, macOS 14.0, *)
 @MainActor
 @Observable
-public final class SiriSimulatorController {
+final class SiriSimulatorController {
 
     // MARK: Nested types
 
     /// How the simulator should answer permission requests.
-    public enum PermissionMode: String, CaseIterable, Sendable {
+    enum PermissionMode: String, CaseIterable, Sendable {
         case autoApprove
         case denyAll
         case interactive
 
-        public var displayName: String {
+        var displayName: String {
             switch self {
             case .autoApprove: return "Auto-approve"
             case .denyAll:     return "Deny all"
@@ -49,60 +49,60 @@ public final class SiriSimulatorController {
 
     /// Currently-selected intent string.  Free-form so we can preview
     /// intents the rest of the app doesn't yet wire up.
-    public var selectedIntent: String = "AskAgentIntent"
+    var selectedIntent: String = "AskAgentIntent"
 
     /// Query text to send through the engine.
-    public var query: String = "Find my resume"
+    var query: String = "Find my resume"
 
     // MARK: Timing controls
 
     /// When `true`, the simulator uses a `SimulatedClock`; otherwise
     /// it uses the real `SystemBudgetClock`.
-    public var simulatedClockEnabled: Bool = true
+    var simulatedClockEnabled: Bool = true
 
     /// Artificial LLM delay slider (0-30s).  The simulator injects
     /// this between streamed `MockLLMProvider` events.
-    public var llmDelay: Double = 5.0
+    var llmDelay: Double = 5.0
 
     /// Whether the T=8s escalation milestone should fire.
-    public var escalationEnabled: Bool = true
+    var escalationEnabled: Bool = true
 
     // MARK: Permission controls
 
     /// Broker response mode.
-    public var permissionMode: PermissionMode = .autoApprove
+    var permissionMode: PermissionMode = .autoApprove
 
     // MARK: Handoff / fixture / recording controls
 
     /// Whether to simulate extension → main app migration at T=8s.
-    public var simulateHandoff: Bool = false
+    var simulateHandoff: Bool = false
 
     /// Name of the fixture currently loaded into the player.
-    public var selectedFixture: FixtureName?
+    var selectedFixture: FixtureName?
 
     /// Whether the recorder is actively capturing events.
-    public var isRecording: Bool = false
+    var isRecording: Bool = false
 
     // MARK: Running state
 
     /// Text log of emitted events.  Each line is timestamped.
-    public var eventLog: [String] = []
+    var eventLog: [String] = []
 
     /// The active simulated clock (nil when real clock is selected).
-    public var simulatedClock: SimulatedClock?
+    var simulatedClock: SimulatedClock?
 
     /// The active fixture player, if any.
-    public var player: FixturePlayer?
+    var player: FixturePlayer?
 
     /// The active fixture recorder, if any.
-    public var recorder: FixtureRecorder?
+    var recorder: FixtureRecorder?
 
     /// Session ID bound to the current simulator run.
-    public private(set) var currentSessionID: UUID?
+    private(set) var currentSessionID: UUID?
 
     // MARK: Init
 
-    public init() {}
+    init() {}
 
     // MARK: Actions — intent execution (stubs)
 
@@ -112,7 +112,7 @@ public final class SiriSimulatorController {
     /// kicks off the engine.  Implementation is minimal and expected
     /// to be fleshed out in Wave 5 once the engine ↔ UI wiring lands
     /// (see §9.11).
-    public func fire() async {
+    func fire() async {
         let sessionID = UUID()
         currentSessionID = sessionID
         appendLog("fire() — intent=\(selectedIntent) query=\(query)")
@@ -131,7 +131,7 @@ public final class SiriSimulatorController {
 
     /// Cancel the active simulator run.  Logs the cancel; real
     /// engine cancellation is a forward-reference handled at Wave 5.
-    public func cancel() async {
+    func cancel() async {
         appendLog("cancel() requested")
         currentSessionID = nil
     }
@@ -141,7 +141,7 @@ public final class SiriSimulatorController {
     /// Replay the named fixture into ``ProgressStore.shared`` via a
     /// fresh player.  Safe to call repeatedly (each call starts a
     /// new session).
-    public func replay(_ name: FixtureName) async {
+    func replay(_ name: FixtureName) async {
         guard let url = Self.defaultFixtureDirectory() else {
             appendLog("replay(\(name.rawValue)) — no fixture directory found")
             return
@@ -171,7 +171,7 @@ public final class SiriSimulatorController {
     // MARK: Actions — recording
 
     /// Start a new recorder.  Existing recorder is discarded.
-    public func startRecording(name: String) {
+    func startRecording(name: String) {
         recorder = FixtureRecorder(
             name: name,
             query: query,
@@ -182,7 +182,7 @@ public final class SiriSimulatorController {
     }
 
     /// Stop the active recorder and return the built fixture.
-    public func stopRecording(expectedDurationS: Double? = nil) async -> SiriFixture? {
+    func stopRecording(expectedDurationS: Double? = nil) async -> SiriFixture? {
         guard let rec = recorder else { return nil }
         let fixture = await rec.build(expectedDurationS: expectedDurationS)
         recorder = nil
@@ -194,13 +194,13 @@ public final class SiriSimulatorController {
     // MARK: Logging
 
     /// Append a single log line with an ISO-8601 timestamp prefix.
-    public func appendLog(_ line: String) {
+    func appendLog(_ line: String) {
         let stamp = ISO8601DateFormatter().string(from: Date())
         eventLog.append("[\(stamp)] \(line)")
     }
 
     /// Clear the event log.
-    public func clearLog() {
+    func clearLog() {
         eventLog.removeAll(keepingCapacity: true)
     }
 
@@ -210,7 +210,7 @@ public final class SiriSimulatorController {
     /// main-bundle resource dir first, falling back to a hard-coded
     /// repo path (useful when running under `swift test` from the
     /// command line).
-    public static func defaultFixtureDirectory() -> URL? {
+    static func defaultFixtureDirectory() -> URL? {
         if let resourceURL = Bundle.main.resourceURL {
             let candidate = resourceURL.appendingPathComponent("siri", isDirectory: true)
             if FileManager.default.fileExists(atPath: candidate.path) {
@@ -224,7 +224,7 @@ public final class SiriSimulatorController {
 
     /// Locate `tests/fixtures/siri/` by walking up from the current
     /// source file.  Returns `nil` when the directory is not found.
-    public static func repoFixtureDirectory() -> URL? {
+    static func repoFixtureDirectory() -> URL? {
         let thisFile = URL(fileURLWithPath: #filePath)
         var dir = thisFile.deletingLastPathComponent()
         for _ in 0..<8 {

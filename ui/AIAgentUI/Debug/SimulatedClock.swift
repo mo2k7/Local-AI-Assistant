@@ -30,7 +30,7 @@ import AIAgentCore
 /// Pending sleepers whose wake-at timestamp is `<=` the new current
 /// time are resumed in the order they were enqueued.
 @available(iOS 17.0, macOS 14.0, *)
-public final class SimulatedClock: BudgetClock, @unchecked Sendable {
+final class SimulatedClock: BudgetClock, @unchecked Sendable {
 
     // MARK: Internal state
 
@@ -43,13 +43,13 @@ public final class SimulatedClock: BudgetClock, @unchecked Sendable {
     // MARK: Init
 
     /// Create a clock pinned at `start` (epoch by default).
-    public init(start: Date = Date(timeIntervalSince1970: 0)) {
+    init(start: Date = Date(timeIntervalSince1970: 0)) {
         self.currentTime = start
     }
 
     // MARK: BudgetClock
 
-    public func now() -> Date {
+    func now() -> Date {
         lock.lock(); defer { lock.unlock() }
         return currentTime
     }
@@ -61,7 +61,7 @@ public final class SimulatedClock: BudgetClock, @unchecked Sendable {
     /// past the wake-at point.  Throwing because the underlying
     /// protocol is throwing — this implementation never actually
     /// throws on its own.
-    public func sleep(seconds: TimeInterval) async throws {
+    func sleep(seconds: TimeInterval) async throws {
         let wakeAt: Date = {
             lock.lock(); defer { lock.unlock() }
             return currentTime.addingTimeInterval(seconds)
@@ -85,7 +85,7 @@ public final class SimulatedClock: BudgetClock, @unchecked Sendable {
 
     /// Advance simulated time by `seconds`.  Wakes any pending
     /// sleeper whose wake-at is now `<=` the new current time.
-    public func advance(by seconds: TimeInterval) {
+    func advance(by seconds: TimeInterval) {
         lock.lock()
         currentTime.addTimeInterval(seconds)
         let (ready, pending) = continuations.partitioned { $0.wakeAt <= currentTime }
@@ -96,7 +96,7 @@ public final class SimulatedClock: BudgetClock, @unchecked Sendable {
 
     /// Jump directly to a specific target time.  Wakes any pending
     /// sleeper whose wake-at is `<=` the target.
-    public func jump(to target: Date) {
+    func jump(to target: Date) {
         lock.lock()
         currentTime = target
         let (ready, pending) = continuations.partitioned { $0.wakeAt <= currentTime }
@@ -106,7 +106,7 @@ public final class SimulatedClock: BudgetClock, @unchecked Sendable {
     }
 
     /// Number of sleepers currently waiting — useful for test assertions.
-    public var pendingSleepCount: Int {
+    var pendingSleepCount: Int {
         lock.lock(); defer { lock.unlock() }
         return continuations.count
     }

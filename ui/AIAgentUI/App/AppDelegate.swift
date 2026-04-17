@@ -572,7 +572,7 @@ extension Notification.Name {
     /// observing this can surface "Agent resumed from background"
     /// state.  `userInfo["sessionID"]` carries the session UUID as a
     /// String, `userInfo["markerID"]` carries the marker UUID.
-    public static let agentResumedFromHandoff = Notification.Name(
+    static let agentResumedFromHandoff = Notification.Name(
         "aiagent.agentResumedFromHandoff"
     )
 }

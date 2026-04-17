@@ -653,7 +653,9 @@ struct AIAgentUIApp: App {
     /// wake-ups from the Siri intent extension arrive at
     /// `IOSAppDelegate.application(_:didReceiveRemoteNotification:…)`.
     /// See `AppDelegate.swift` (iOS section) and spec §4.4.
+    #if os(iOS)
     @UIApplicationDelegateAdaptor(IOSAppDelegate.self) private var iosAppDelegate
+    #endif
 
     /// Onboarding trigger — set to `true` once the user has an API key
     /// (or skips API-key setup) so we know the user is past the

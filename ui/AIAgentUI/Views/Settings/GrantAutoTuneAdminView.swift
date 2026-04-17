@@ -109,8 +109,8 @@ struct GrantAutoTuneAdminView: View {
                         .font(.system(.body, design: .monospaced))
                         .foregroundStyle(
                             rec.recommendedMaxAgeDays == config.maxAgeDays
-                                ? .secondary
-                                : .blue
+                                ? Color.secondary
+                                : Color.blue
                         )
                 }
                 HStack {
@@ -120,8 +120,8 @@ struct GrantAutoTuneAdminView: View {
                         .font(.system(.body, design: .monospaced))
                         .foregroundStyle(
                             rec.recommendedUseCountCeiling == config.useCountCeiling
-                                ? .secondary
-                                : .blue
+                                ? Color.secondary
+                                : Color.blue
                         )
                 }
 

@@ -45,8 +45,8 @@ struct GrantFolderAccessIntent: AppIntent {
     @Parameter(
         title: "Folder",
         description: "Folder AI Agent needs access to",
-        requestValueDialog: IntentDialog("Which folder should I use?"),
-        supportedContentTypes: [.folder]
+        supportedContentTypes: [.folder],
+        requestValueDialog: IntentDialog("Which folder should I use?")
     )
     var folder: IntentFile?
 

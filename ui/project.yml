@@ -7,7 +7,7 @@ options:
   bundleIdPrefix: com.aiagent
   deploymentTarget:
     macOS: "14.0"
-    iOS: "17.0"
+    iOS: "26.0"
   xcodeVersion: "26.3"
   generateEmptyDirectories: false
   groupSortPosition: none
@@ -24,6 +24,12 @@ settings:
     # Hardened Runtime for non-sandboxed notarizable app
     ENABLE_HARDENED_RUNTIME: YES
 
+# Local Swift Packages — AIAgentCore is the shared Siri Phase-1
+# integration package consumed by the app + iOS + widget targets.
+packages:
+  AIAgentCore:
+    path: AIAgentCore
+
 targets:
   AIAgentApp:
     type: application
@@ -33,6 +39,8 @@ targets:
         excludes:
           - "App/Info.plist"
           - "Preview Content/**"
+    dependencies:
+      - package: AIAgentCore
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.aiagent.AIAgentApp
@@ -71,20 +79,28 @@ targets:
       - path: AIAgentUI
         excludes:
           - "App/Info.plist"
-          - "App/AppDelegate.swift"
+          # AppDelegate.swift is gated by #if os(macOS) / #if os(iOS)
+          # internally — iOS builds compile only the IOSAppDelegate
+          # section (§4.4 silent-notification handler).
           - "IPC/BackendLauncher.swift"
           - "Security/PermissionsManager.swift"
           - "Services/ScreenCaptureService.swift"
+          - "Services/macOS/**"
           - "Window/EdgeSnapping.swift"
           - "Window/FloatingPanelController.swift"
           - "Window/GlobalHotkey.swift"
           - "Window/NotesPanelController.swift"
           - "Preview Content/**"
+    dependencies:
+      - target: AIAgentWidgetExtension
+        embed: true
+      - package: AIAgentCore
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.aiagent.AIAgentiOS
         PRODUCT_NAME: "AI Agent"
         INFOPLIST_FILE: AIAgentUI/App/Info-iOS.plist
+        CODE_SIGN_ENTITLEMENTS: AIAgentUI/App/AIAgent-iOS.entitlements
         TARGETED_DEVICE_FAMILY: "1,2"
         GENERATE_INFOPLIST_FILE: NO
         CODE_SIGN_STYLE: Automatic
@@ -92,6 +108,34 @@ targets:
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
     scheme:
       environmentVariables: []
+
+  AIAgentWidgetExtension:
+    type: app-extension
+    platform: iOS
+    deploymentTarget:
+      iOS: "26.0"
+    sources:
+      - path: AIAgentWidget
+      - path: AIAgentUI/Core/AppGroupStorage.swift
+      - path: AIAgentUI/Core/SharedGeminiService.swift
+      - path: AIAgentUI/LiveActivity/AgentActivityAttributes.swift
+    dependencies:
+      - package: AIAgentCore
+    entitlements:
+      path: AIAgentWidget/AIAgentWidget.entitlements
+    settings:
+      base:
+        SWIFT_VERSION: "6.0"
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: com.aiagent.AIAgentiOS.widget
+        CODE_SIGN_STYLE: Automatic
+        MARKETING_VERSION: "1.0"
+        CURRENT_PROJECT_VERSION: "1"
+    info:
+      path: AIAgentWidget/Info.plist
+      properties:
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
 
   AIAgentUITests:
     type: bundle.unit-test

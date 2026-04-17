@@ -28,7 +28,7 @@ import AIAgentCore
 /// 8. Recording controls
 /// 9. Replay controls
 @available(iOS 17.0, macOS 14.0, *)
-public struct SiriSimulatorView: View {
+struct SiriSimulatorView: View {
 
     // MARK: State
 
@@ -36,13 +36,13 @@ public struct SiriSimulatorView: View {
 
     // MARK: Init
 
-    public init(controller: SiriSimulatorController = SiriSimulatorController()) {
+    init(controller: SiriSimulatorController = SiriSimulatorController()) {
         self._controller = State(initialValue: controller)
     }
 
     // MARK: Body
 
-    public var body: some View {
+    var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 intentControls

@@ -27,18 +27,18 @@ import AIAgentCore
 /// the main executor for every event.
 @available(iOS 17.0, macOS 14.0, *)
 @MainActor
-public final class FixturePlayer {
+final class FixturePlayer {
 
     // MARK: Stored
 
-    public let fixture: SiriFixture
-    public let store: ProgressStore
-    public let clock: SimulatedClock
-    public let sessionID: UUID
+    let fixture: SiriFixture
+    let store: ProgressStore
+    let clock: SimulatedClock
+    let sessionID: UUID
 
     // MARK: Init
 
-    public init(
+    init(
         fixture: SiriFixture,
         store: ProgressStore,
         clock: SimulatedClock,
@@ -56,7 +56,7 @@ public final class FixturePlayer {
     /// Idempotent with respect to the timeline — callers can "scrub"
     /// a slider by calling with increasing `t` values against a
     /// fresh store.
-    public func replay(until t: Double) async {
+    func replay(until t: Double) async {
         for timed in fixture.events {
             if timed.t > t { break }
             if let event = Self.decodeEvent(timed) {
@@ -72,7 +72,7 @@ public final class FixturePlayer {
     /// responsibility — this method only issues `sleep(seconds: 0)`
     /// calls as cooperative yield points so interleaved tasks can
     /// make progress.
-    public func replayFull() async {
+    func replayFull() async {
         for timed in fixture.events {
             try? await clock.sleep(seconds: 0) // cooperative yield
             if let event = Self.decodeEvent(timed) {
@@ -86,7 +86,7 @@ public final class FixturePlayer {
     /// Map a fixture's timed event into a concrete ``AgentEvent``.
     /// Returns `nil` for unknown / unsupported event kinds — the
     /// caller simply skips the entry.
-    public static func decodeEvent(_ timed: SiriFixture.TimedEvent) -> AgentEvent? {
+    static func decodeEvent(_ timed: SiriFixture.TimedEvent) -> AgentEvent? {
         switch timed.kind {
         case "routed":
             let original = (timed.payload["original"]?.value as? String) ?? ""

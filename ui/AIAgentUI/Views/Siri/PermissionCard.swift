@@ -35,7 +35,7 @@ extension Notification.Name {
     /// - `"reasonID"`: `String` (UUID)
     /// - `"response"`: `"allowed"` | `"denied"`
     /// - `"scope"`: `String` (`GrantScope.rawValue`) — only for `"allowed"`.
-    public static let permissionResponseReceived = Notification.Name(
+    static let permissionResponseReceived = Notification.Name(
         "aiagent.permissionResponseReceived"
     )
 }
