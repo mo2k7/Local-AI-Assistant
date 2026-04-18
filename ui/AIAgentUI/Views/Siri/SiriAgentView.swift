@@ -376,7 +376,7 @@ struct SiriAgentView: View {
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
 
-            Link(destination: URL(string: "aiagent://grant-folder-access")!) {
+            Button(intent: GrantFolderAccessIntent()) {
                 HStack {
                     Image(systemName: "folder.badge.plus")
                         .font(.system(size: 14, weight: .semibold))
@@ -397,7 +397,7 @@ struct SiriAgentView: View {
     }
 
     private func documentRow(_ doc: DocumentInfo) -> some View {
-        Link(destination: URL(string: "aiagent://open?path=\(doc.path.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? doc.path)")!) {
+        Button(intent: OpenDocumentInAppIntent(filePath: doc.path)) {
             HStack(spacing: 10) {
                 Image(systemName: "doc.fill")
                     .font(.system(size: 16))
@@ -497,7 +497,7 @@ struct FollowUpsBar: View {
 
     private func followUpLink(_ suggestion: String) -> some View {
         let encoded = suggestion.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? suggestion
-        return Link(destination: URL(string: "aiagent://search?q=\(encoded)")!) {
+        return Button(intent: SendQueryIntent(query: suggestion)) {
             HStack(spacing: 10) {
                 Image(systemName: "arrow.right.circle")
                     .font(.system(size: 15))
