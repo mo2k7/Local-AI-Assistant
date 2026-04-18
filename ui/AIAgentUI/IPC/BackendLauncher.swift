@@ -579,45 +579,76 @@ final class BackendLauncher {
         updateState(.failed(message))
     }
 
+    /// UserDefaults key for the last-known-good project root.  Persisted
+    /// on a successful lookup so later launches (e.g. double-clicking the
+    /// built .app from Finder) can still find the repo even without the
+    /// Xcode scheme's `AI_AGENT_PROJECT_ROOT` env var.
+    private nonisolated static let persistedProjectRootKey = "AIAgent.backend.projectRoot"
+
     private nonisolated func findPythonEnvironment() async throws -> (pythonPath: String, projectPath: String) {
         let fileManager = FileManager.default
 
+        // 1. Scheme / environment override (Xcode Run path).
         if let configuredRoot = ProcessInfo.processInfo.environment["AI_AGENT_PROJECT_ROOT"]?
             .trimmingCharacters(in: .whitespacesAndNewlines),
            !configuredRoot.isEmpty {
-            let rootURL = URL(fileURLWithPath: configuredRoot)
-            let pyprojectPath = rootURL.appendingPathComponent("pyproject.toml")
-            guard fileManager.fileExists(atPath: pyprojectPath.path) else {
-                throw BackendError.projectNotFound
+            let rootURL = URL(fileURLWithPath: configuredRoot).standardizedFileURL
+            if fileManager.fileExists(atPath: rootURL.appendingPathComponent("pyproject.toml").path) {
+                let pythonPath = try await resolvePythonPath(root: rootURL, fileManager: fileManager)
+                Self.persistProjectRoot(rootURL.path)
+                return (pythonPath, rootURL.path)
             }
-            let pythonPath = try await resolvePythonPath(root: rootURL, fileManager: fileManager)
-            return (pythonPath, rootURL.path)
+            // Env var pointed somewhere invalid — fall through to the other
+            // lookup strategies instead of failing immediately.
         }
-        
-        // Get the directory containing the app bundle or executable
+
+        // 2. Walk up from the bundle executable (works for dev builds run
+        //    out of the source tree; fails for DerivedData / installed .app).
         let executableURL = Bundle.main.executableURL ?? URL(fileURLWithPath: ProcessInfo.processInfo.arguments[0])
         var searchPath = executableURL.deletingLastPathComponent()
-        
-        // Walk up to find the project root (where pyproject.toml is)
-        var projectRoot: URL?
         var attempts = 0
         while attempts < 10 {
             let pyprojectPath = searchPath.appendingPathComponent("pyproject.toml")
             if fileManager.fileExists(atPath: pyprojectPath.path) {
-                projectRoot = searchPath
-                break
+                let pythonPath = try await resolvePythonPath(root: searchPath, fileManager: fileManager)
+                Self.persistProjectRoot(searchPath.path)
+                return (pythonPath, searchPath.path)
             }
             searchPath = searchPath.deletingLastPathComponent()
             attempts += 1
         }
-        
-        guard let root = projectRoot else {
-            throw BackendError.projectNotFound
+
+        // 3. Fall back to the last-known-good root persisted from a prior
+        //    successful launch.  This is the path that lets a user run the
+        //    built .app from Finder after at least one Xcode launch.
+        if let persisted = Self.loadPersistedProjectRoot() {
+            let rootURL = URL(fileURLWithPath: persisted).standardizedFileURL
+            if fileManager.fileExists(atPath: rootURL.appendingPathComponent("pyproject.toml").path) {
+                let pythonPath = try await resolvePythonPath(root: rootURL, fileManager: fileManager)
+                return (pythonPath, rootURL.path)
+            }
+            // Persisted root has moved/disappeared; clear it so we don't
+            // retry the same dead path on every launch.
+            Self.clearPersistedProjectRoot()
         }
 
-        let pythonPath = try await resolvePythonPath(root: root, fileManager: fileManager)
-        
-        return (pythonPath, root.path)
+        throw BackendError.projectNotFound
+    }
+
+    private nonisolated static func persistProjectRoot(_ path: String) {
+        UserDefaults.standard.set(path, forKey: persistedProjectRootKey)
+    }
+
+    private nonisolated static func loadPersistedProjectRoot() -> String? {
+        guard let path = UserDefaults.standard.string(forKey: persistedProjectRootKey),
+              !path.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return nil
+        }
+        return path
+    }
+
+    private nonisolated static func clearPersistedProjectRoot() {
+        UserDefaults.standard.removeObject(forKey: persistedProjectRootKey)
     }
 
     private nonisolated func resolvePythonPath(
