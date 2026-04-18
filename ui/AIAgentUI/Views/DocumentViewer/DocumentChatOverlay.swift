@@ -33,22 +33,17 @@ struct DocumentChatOverlay: View {
     var body: some View {
         VStack(spacing: 0) {
             Spacer(minLength: 0)
-            
-            // Thought Bubble — shown/hidden with smooth animation
+
+            // Status + assistant bubble — shown/hidden with smooth animation
             if showBubble {
-                ThoughtBubbleView(
-                    streamingText: chatState.streamingText,
-                    finalText: localThoughtBubbleText,
-                    isBusy: chatState.status.isBusy,
-                    statusDetail: chatState.statusDetail
-                )
-                .padding(.bottom, ThemeConstants.spacingS)
-                .transition(.asymmetric(
-                    insertion: .opacity.combined(with: .move(edge: .bottom)),
-                    removal: .opacity
-                ))
+                contextualBubbleStack
+                    .padding(.bottom, ThemeConstants.spacingS)
+                    .transition(.asymmetric(
+                        insertion: .opacity.combined(with: .move(edge: .bottom)),
+                        removal: .opacity
+                    ))
             }
-            
+
             // Pill-shaped Input Area
             inputArea
                 .padding(.horizontal, ThemeConstants.spacingM)
@@ -56,7 +51,7 @@ struct DocumentChatOverlay: View {
                 .padding(.top, ThemeConstants.spacingXS)
         }
         .animation(.spring(response: 0.35, dampingFraction: 0.82), value: showBubble)
-        .onChange(of: chatState.status) { newStatus in
+        .onChange(of: chatState.status) { _, newStatus in
             if newStatus == .idle && isDocumentInteractionActive {
                 // Capture the final assistant response for this interaction
                 if let lastMsg = chatState.messageRows.last, lastMsg.role == .assistant {
@@ -90,6 +85,45 @@ struct DocumentChatOverlay: View {
         }
     }
     
+    /// Stacks a StatusPill (while busy) above the AssistantMessageBubble.
+    /// Consumes the shared DesignSystem components so this overlay speaks the
+    /// same visual vocabulary as the macOS panel.
+    private var contextualBubbleStack: some View {
+        VStack(alignment: .leading, spacing: ThemeConstants.spacingS) {
+            if chatState.status.isBusy {
+                HStack {
+                    StatusPill(
+                        kind: StatusPillKind.from(chatState.status),
+                        label: statusPillLabel
+                    )
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, ThemeConstants.spacingM)
+            }
+
+            if chatState.status.isBusy && !chatState.streamingText.isEmpty {
+                AssistantMessageBubble(
+                    text: chatState.streamingText,
+                    isStreaming: true
+                )
+            } else if !chatState.status.isBusy,
+                      let finalText = localThoughtBubbleText,
+                      !finalText.isEmpty {
+                AssistantMessageBubble(text: finalText)
+            }
+        }
+        .frame(maxWidth: 800)
+    }
+
+    /// Resolve a compact label for the status pill, preferring tool names
+    /// and detail text when they're short enough to read inline.
+    private var statusPillLabel: String? {
+        if let toolName = chatState.status.toolName { return toolName }
+        let detail = chatState.statusDetail.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !detail.isEmpty, detail.count <= 32 { return detail }
+        return nil
+    }
+
     /// The glassmorphic chat input bar with a pill / capsule shape
     private let chatBarRadius: CGFloat = 28
     

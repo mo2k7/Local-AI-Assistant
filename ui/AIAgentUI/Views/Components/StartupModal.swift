@@ -95,9 +95,9 @@ enum StartupPhase: Equatable {
              .loadingDiagnostics, .loadingModels, .loadingSessions:
             return .primaryBlue
         case .ready:
-            return .green
+            return .success
         case .failed:
-            return .red
+            return .danger
         }
     }
     
@@ -117,6 +117,7 @@ struct StartupModal: View {
     let phase: StartupPhase
     var onRetry: (() -> Void)?
     var onQuit: (() -> Void)?
+    var onOpenSettings: (() -> Void)?
     
     @State private var rotation: Double = 0
     @State private var scale: CGFloat = 1.0
@@ -127,69 +128,85 @@ struct StartupModal: View {
             // Blurred background
             Color.black.opacity(0.3)
                 .ignoresSafeArea()
-            
+
             // Modal card
-            VStack(spacing: 24) {
+            VStack(spacing: ThemeConstants.spacingXL) {
                 // Animated icon
                 iconView
-                
+
                 // Status text
-                VStack(spacing: 8) {
+                VStack(spacing: ThemeConstants.spacingS) {
                     Text(phase.title)
-                        .font(.system(size: 18, weight: .semibold, design: .rounded))
-                        .foregroundColor(.primary)
-                    
+                        .font(.title3.weight(.semibold))
+                        .foregroundColor(.textPrimary)
+
                     Text(phase.subtitle)
-                        .font(.system(size: 13, weight: .regular, design: .rounded))
-                        .foregroundColor(.secondary)
+                        .font(.subheadline)
+                        .foregroundColor(.textSecondary)
                         .multilineTextAlignment(.center)
                         .lineLimit(3)
                 }
-                
+
                 // Progress indicator (for loading states)
                 if phase.isLoading {
                     ProgressView()
-                        .progressViewStyle(CircularProgressViewStyle())
+                        .progressViewStyle(CircularProgressViewStyle(tint: .primaryBlue))
                         .scaleEffect(0.8)
                 }
-                
+
                 // Error actions
-                if case .failed = phase {
-                    HStack(spacing: 12) {
-                        Button(action: { onRetry?() }) {
-                            Label("Retry", systemImage: "arrow.clockwise")
-                                .font(.system(size: 13, weight: .medium))
-                                .foregroundColor(.white)
-                                .padding(.horizontal, 16)
-                                .padding(.vertical, 8)
-                                .background(Color.primaryBlue)
-                                .cornerRadius(8)
+                if case .failed(let message) = phase {
+                    VStack(spacing: ThemeConstants.spacingM) {
+                        HStack(spacing: ThemeConstants.spacingM) {
+                            Button(action: { onRetry?() }) {
+                                Label("Retry", systemImage: "arrow.clockwise")
+                                    .font(.footnote.weight(.medium))
+                                    .foregroundColor(.white)
+                                    .padding(.horizontal, ThemeConstants.spacingL)
+                                    .padding(.vertical, ThemeConstants.spacingS)
+                                    .background(Color.primaryBlue)
+                                    .clipShape(RoundedRectangle(cornerRadius: ThemeConstants.cornerRadiusSmall))
+                            }
+                            .buttonStyle(.plain)
+
+                            Button(action: { onQuit?() }) {
+                                Text("Quit")
+                                    .font(.footnote.weight(.medium))
+                                    .foregroundColor(.textSecondary)
+                                    .padding(.horizontal, ThemeConstants.spacingL)
+                                    .padding(.vertical, ThemeConstants.spacingS)
+                                    .background(Color.textSecondary.opacity(0.2))
+                                    .clipShape(RoundedRectangle(cornerRadius: ThemeConstants.cornerRadiusSmall))
+                            }
+                            .buttonStyle(.plain)
                         }
-                        .buttonStyle(.plain)
-                        
-                        Button(action: { onQuit?() }) {
-                            Text("Quit")
-                                .font(.system(size: 13, weight: .medium))
-                                .foregroundColor(.secondary)
-                                .padding(.horizontal, 16)
-                                .padding(.vertical, 8)
-                                .background(Color.secondary.opacity(0.2))
-                                .cornerRadius(8)
+
+                        // Show Settings button when API key is needed
+                        if message.lowercased().contains("api key") || onOpenSettings != nil {
+                            Button(action: { onOpenSettings?() }) {
+                                Label("Open Settings", systemImage: "gearshape")
+                                    .font(.footnote.weight(.medium))
+                                    .foregroundColor(.primaryBlue)
+                                    .padding(.horizontal, ThemeConstants.spacingL)
+                                    .padding(.vertical, ThemeConstants.spacingS)
+                                    .background(Color.primaryBlue.opacity(0.15))
+                                    .clipShape(RoundedRectangle(cornerRadius: ThemeConstants.cornerRadiusSmall))
+                            }
+                            .buttonStyle(.plain)
                         }
-                        .buttonStyle(.plain)
                     }
                 }
             }
-            .padding(32)
+            .padding(ThemeConstants.spacingXL + 8)
             .frame(width: 280)
             .background(
-                RoundedRectangle(cornerRadius: 20)
+                RoundedRectangle(cornerRadius: ThemeConstants.cornerRadiusLarge)
                     .fill(.ultraThinMaterial)
                     .shadow(color: .black.opacity(0.2), radius: 20, x: 0, y: 10)
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 20)
-                    .stroke(Color.white.opacity(0.2), lineWidth: 1)
+                RoundedRectangle(cornerRadius: ThemeConstants.cornerRadiusLarge)
+                    .stroke(Color.glassHighlight, lineWidth: 1)
             )
         }
         .animation(AnimationConstants.standard, value: phase)
@@ -221,7 +238,7 @@ struct StartupModal: View {
             
             // Icon
             Image(systemName: phase.symbolName)
-                .font(.system(size: 24, weight: .medium))
+                .font(.title2.weight(.medium))
                 .foregroundColor(.white)
                 .rotationEffect(phase.isLoading ? .degrees(rotation) : .zero)
                 .scaleEffect(scale)
@@ -256,7 +273,8 @@ struct StartupModal: View {
 struct StartupOverlay: View {
     @ObservedObject var appState: AppState
     @ObservedObject var connectionState: ConnectionState = .shared
-    
+    var onOpenSettings: (() -> Void)?
+
     var body: some View {
         Group {
             switch connectionState.startupPhase {
@@ -271,8 +289,14 @@ struct StartupOverlay: View {
                         }
                     },
                     onQuit: {
+                        #if os(iOS)
+                        // On iOS, "Quit" dismisses the error and lets user access the app
+                        connectionState.startupPhase = .ready
+                        #else
                         PlatformAppActions.terminate()
-                    }
+                        #endif
+                    },
+                    onOpenSettings: onOpenSettings
                 )
                 .transition(.opacity.combined(with: .scale(scale: 0.95)))
             }

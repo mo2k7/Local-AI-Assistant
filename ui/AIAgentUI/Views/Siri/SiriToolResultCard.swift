@@ -3,6 +3,9 @@
 //  AIAgentUI
 //
 //  Compact tool execution status indicator for the Siri snippet.
+//  Design-system pass: Agent Y (2026-04-17) — adopts BlueTheme tokens
+//  and a `StatusPill`-shaped trailing chip so the active/complete state
+//  reads as the same visual vocabulary as the header pill.
 //
 
 #if os(iOS)
@@ -18,33 +21,38 @@ struct SiriToolResultCard: View {
     var body: some View {
         HStack(spacing: 10) {
             Image(systemName: iconName)
-                .font(.system(size: 15, weight: .medium))
+                .font(.system(size: 15, weight: .semibold))
                 .foregroundStyle(iconColor)
                 .frame(width: 22)
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(displayName)
                     .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(.primary)
+                    .foregroundColor(.textPrimary)
                 Text(status)
                     .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
+                    .foregroundColor(.textSecondary)
+                    .lineLimit(1)
             }
 
-            Spacer()
+            Spacer(minLength: 8)
 
             if isActive {
-                ProgressView()
-                    .controlSize(.mini)
+                StatusPill(kind: .tool, label: "Running")
             } else {
-                Image(systemName: "checkmark.circle.fill")
-                    .font(.system(size: 15))
-                    .foregroundStyle(.green)
+                StatusPill(kind: .complete, label: "Done")
             }
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
-        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .background(
+            RoundedRectangle(cornerRadius: ThemeConstants.cornerRadiusMedium, style: .continuous)
+                .fill(Color.primaryBlue.opacity(0.06))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: ThemeConstants.cornerRadiusMedium, style: .continuous)
+                .stroke(Color.glassStroke.opacity(0.6), lineWidth: 0.5)
+        )
     }
 
     private var displayName: String {
@@ -79,19 +87,22 @@ struct SiriToolResultCard: View {
         }
     }
 
+    /// Icon tint — mapped through `BlueTheme` semantic colors rather
+    /// than raw `Color.red/.green/...` so the tool card stays on the
+    /// tokenised palette.
     private var iconColor: Color {
         switch toolName {
-        case "ai_agent":           return .blue
-        case "search_files":       return .blue
-        case "read_document":      return .orange
-        case "browse_web":         return .cyan
-        case "manage_notes":       return .yellow
-        case "generate_image":     return .purple
-        case "open_item":          return .green
-        case "read_screen":        return .pink
-        case "create_directory":   return .mint
-        case "grant_folder_access": return .teal
-        default:                   return .gray
+        case "ai_agent":           return Color.primaryBlue
+        case "search_files":       return Color.primaryBlue
+        case "read_document":      return Color.warning
+        case "browse_web":         return Color.secondaryBlue
+        case "manage_notes":       return Color.info
+        case "generate_image":     return Color.statusToolCall
+        case "open_item":          return Color.success
+        case "read_screen":        return Color.info
+        case "create_directory":   return Color.success
+        case "grant_folder_access": return Color.primaryBlue
+        default:                   return Color.textSecondary
         }
     }
 }

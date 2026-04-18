@@ -43,10 +43,8 @@ struct UniversalWebView: UIViewRepresentable {
             guard let webView = webView,
                   let query = notification.userInfo?["query"] as? String,
                   !query.isEmpty else { return }
-            if #available(iOS 16.0, *) {
-                webView.find(query, configuration: WKFindConfiguration(), completionHandler: { _ in })
-            } else {
-                webView.evaluateJavaScript("window.find('\(query)')")
+            MainActor.assumeIsolated {
+                webView.find(query, configuration: WKFindConfiguration()) { _ in }
             }
         }
         context.coordinator.searchObserver = observer
@@ -217,9 +215,13 @@ struct WebViewPreview: NSViewRepresentable {
                   let query = notification.userInfo?["query"] as? String else { return }
             if !query.isEmpty {
                 if #available(macOS 11.0, *) {
-                    webView.find(query, configuration: WKFindConfiguration(), completionHandler: { _ in })
+                    MainActor.assumeIsolated {
+                webView.find(query, configuration: WKFindConfiguration()) { _ in }
+            }
                 } else {
-                    webView.evaluateJavaScript("window.find('\(query)')")
+                    MainActor.assumeIsolated {
+                        webView.evaluateJavaScript("window.find('\(query)')")
+                    }
                 }
             }
         }

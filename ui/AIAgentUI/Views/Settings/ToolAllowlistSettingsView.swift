@@ -61,7 +61,7 @@ struct ToolAllowlistSettingsView: View {
                         )
                     }
                 } header: {
-                    HStack(spacing: 6) {
+                    HStack(spacing: ThemeConstants.spacingS) {
                         Circle()
                             .fill(section.tier.accentColor)
                             .frame(width: 8, height: 8)
@@ -117,14 +117,15 @@ private struct ToolToggleRow: View {
         Toggle(isOn: $isEnabled) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(displayName)
-                    .font(.system(size: 15, weight: .semibold))
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Color.textPrimary)
                 Text(subtitle)
-                    .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
+                    .font(.caption)
+                    .foregroundStyle(Color.textSecondary)
                     .lineLimit(2)
             }
         }
-        .tint(.accentColor)
+        .tint(.primaryBlue)
         .accessibilityIdentifier("toolAllowlist.\(tool)")
     }
 }
@@ -212,11 +213,11 @@ private extension SecurityTier {
     /// palette to each surface.
     var accentColor: Color {
         switch self {
-        case .t0: return .green
-        case .t1: return .blue
-        case .t2: return .orange
-        case .t3: return .red
-        case .t4: return .red
+        case .t0: return .success
+        case .t1: return .primaryBlue
+        case .t2: return .warning
+        case .t3: return .danger
+        case .t4: return .danger
         }
     }
 }

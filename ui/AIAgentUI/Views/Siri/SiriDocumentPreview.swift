@@ -2,47 +2,80 @@
 //  SiriDocumentPreview.swift
 //  AIAgentUI
 //
-//  Lightweight document preview card for the Siri snippet.
-//  Display-only — tap opens the document in the main app via deep link.
+//  Compact document preview card for the Siri snippet.  Taps open the
+//  document in the main app via `OpenDocumentInAppIntent`.
+//
+//  Design-system pass: Agent Y (2026-04-17).  This view is now the
+//  canonical document row for the Siri snippet — the inline
+//  `documentRow` that lived in `SiriAgentView` has been removed in
+//  favor of this component so the same button-intent-wired label style
+//  appears everywhere a document surfaces in a snippet.
 //
 
 #if os(iOS)
 
 import SwiftUI
+import AIAgentCore
 
-/// Compact document preview card for the Siri snippet.
-/// Uses system colors and simple layout for a clean look.
+/// Document preview card.  Wraps a `Button(intent:)` so taps inside
+/// Siri's snippet host route through the app's `OpenDocumentInAppIntent`
+/// (following the same pattern the follow-up buttons use in
+/// `SiriAgentView`).
 struct SiriDocumentPreview: View {
 
     let document: DocumentInfo
 
     var body: some View {
+        Button(intent: OpenDocumentInAppIntent(filePath: document.path)) {
+            label
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("siriDocumentPreview")
+    }
+
+    // MARK: - Label
+
+    private var label: some View {
         HStack(spacing: 10) {
             Image(systemName: fileIcon)
-                .font(.system(size: 20))
+                .font(.system(size: 18, weight: .medium))
                 .foregroundStyle(iconColor)
-                .frame(width: 28)
+                .frame(width: 26)
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(document.title)
-                    .font(.system(size: 14, weight: .medium))
-                    .foregroundStyle(.primary)
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundColor(.textPrimary)
                     .lineLimit(1)
 
                 Text(fileTypeLabel)
                     .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
+                    .foregroundColor(.textSecondary)
             }
 
-            Spacer()
+            Spacer(minLength: 0)
 
-            Text("Open")
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(.blue)
+            HStack(spacing: 4) {
+                Text("Open")
+                    .font(.system(size: 13, weight: .semibold))
+                Image(systemName: "arrow.up.forward")
+                    .font(.system(size: 10, weight: .bold))
+            }
+            .foregroundColor(Color.primaryBlue)
         }
-        .padding(12)
-        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .background(
+            RoundedRectangle(cornerRadius: ThemeConstants.cornerRadiusMedium, style: .continuous)
+                .fill(Color.primaryBlue.opacity(0.06))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: ThemeConstants.cornerRadiusMedium, style: .continuous)
+                .stroke(Color.primaryBlue.opacity(0.15), lineWidth: 0.5)
+        )
     }
+
+    // MARK: - File metadata
 
     private var fileExtension: String {
         URL(fileURLWithPath: document.path).pathExtension.lowercased()
@@ -63,12 +96,12 @@ struct SiriDocumentPreview: View {
 
     private var iconColor: Color {
         switch fileExtension {
-        case "pdf": return .red
-        case "doc", "docx": return .blue
-        case "xls", "xlsx": return .green
-        case "jpg", "jpeg", "png", "heic": return .purple
-        case "swift": return .orange
-        default: return .gray
+        case "pdf": return Color.danger
+        case "doc", "docx": return Color.primaryBlue
+        case "xls", "xlsx": return Color.success
+        case "jpg", "jpeg", "png", "heic": return Color.info
+        case "swift": return Color.warning
+        default: return Color.textSecondary
         }
     }
 

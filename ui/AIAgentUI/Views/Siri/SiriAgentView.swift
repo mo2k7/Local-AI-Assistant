@@ -3,7 +3,7 @@
 //  AIAgentUI
 //
 //  Siri Interactive Snippet — display surface for AI Agent results.
-//  Wave 3b Agent K rewrite.
+//  Design-system pass: Agent Y (2026-04-17).
 //
 //  This view now has two initializers:
 //
@@ -19,6 +19,15 @@
 //     pass a frozen `AgentSnapshot` produced by the legacy
 //     `SiriAgentEngine`.  Wave 5 swaps the intents over to the
 //     observer-based path and this shim is retired.
+//
+//  ### Layout note (Agent Y pass)
+//
+//  Siri's `ShowsSnippetView` host renders the snippet inside its own
+//  rounded, materialised frame.  The earlier revision wrapped the body
+//  in a second `Color(.systemBackground)` + `cornerRadius(22)` shell —
+//  that produced the "double-framed, funky layout" the user reported.
+//  The body now paints on `.clear` and relies on the Siri host for the
+//  outer shell.  Internal padding is preserved so the content breathes.
 //
 //  ### Interactive-button caveat (unchanged from legacy)
 //
@@ -165,7 +174,7 @@ struct SiriAgentView: View {
 
     var body: some View {
         let display = resolveDisplay()
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 12) {
             header(display)
 
             if let query = display.currentQuery, !query.isEmpty {
@@ -186,7 +195,8 @@ struct SiriAgentView: View {
             contentArea(display)
 
             if let doc = display.documentPreview {
-                documentRow(doc)
+                SiriDocumentPreview(document: doc)
+                    .accessibilityIdentifier("siriAgentView.documentPreview")
             }
 
             if showActions(display) {
@@ -198,9 +208,12 @@ struct SiriAgentView: View {
                     .accessibilityIdentifier("siriAgentView.errorBanner")
             }
         }
-        .padding(16)
-        .background(Color(.systemBackground))
-        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .padding(14)
+        // Paint on .clear — Siri's snippet host provides the outer
+        // rounded frame + material.  Stacking another .systemBackground
+        // + cornerRadius here produced the "double-frame" look the user
+        // reported.
+        .background(Color.clear)
         .accessibilityIdentifier("siriAgentView.root")
     }
 
@@ -277,77 +290,87 @@ struct SiriAgentView: View {
     private func header(_ display: SiriDisplayState) -> some View {
         HStack(spacing: 10) {
             Image(systemName: "brain.head.profile")
-                .font(.system(size: 22, weight: .medium))
-                .foregroundStyle(.blue)
+                .font(.system(size: 20, weight: .medium))
+                .foregroundStyle(Color.primaryBlue)
 
             Text("AI Agent")
-                .font(.system(size: 19, weight: .bold, design: .rounded))
-                .foregroundStyle(.primary)
+                .font(.system(size: 17, weight: .bold, design: .rounded))
+                .foregroundColor(.textPrimary)
 
-            Spacer()
+            Spacer(minLength: 8)
 
-            HStack(spacing: 6) {
-                ActivityIndicatorView(isActive: display.isExecuting)
-                if !display.currentAction.isEmpty {
-                    Text(display.currentAction)
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .accessibilityIdentifier("siriAgentView.currentAction")
-                }
+            // Design-system StatusPill replaces the ad-hoc capsule.
+            if display.hasError {
+                StatusPill(
+                    kind: .error,
+                    label: "Error"
+                )
+                .accessibilityIdentifier("siriAgentView.statusPill")
+            } else if display.isExecuting {
+                StatusPill(
+                    kind: pillKind(for: display),
+                    label: display.currentAction.isEmpty ? nil : display.currentAction
+                )
+                .accessibilityIdentifier("siriAgentView.statusPill")
+                .accessibilityIdentifier("siriAgentView.currentAction")
+            } else if display.isCompleted {
+                StatusPill(kind: .complete, label: "Done")
+                    .accessibilityIdentifier("siriAgentView.statusPill")
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 5)
-            .background(.ultraThinMaterial, in: Capsule())
         }
     }
 
+    /// Picks the most accurate `StatusPillKind` for the current working
+    /// state.  A non-empty `currentAction` that mentions a tool maps to
+    /// `.tool`; otherwise we fall back to `.thinking`.
+    private func pillKind(for display: SiriDisplayState) -> StatusPillKind {
+        let action = display.currentAction.lowercased()
+        if action.isEmpty || action.hasPrefix("thinking") { return .thinking }
+        if !display.responseText.isEmpty { return .streaming }
+        return .tool
+    }
+
+    /// Request card — design-system `UserMessageBubble` reads as the
+    /// user's inbound query on the same visual vocabulary as the main
+    /// panel.  The "Request" eyebrow preserves context for voice flows
+    /// where the user hasn't seen their own transcribed query.
     private func queryCard(_ query: String) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 4) {
             Text("Request")
                 .font(.system(size: 11, weight: .bold))
-                .foregroundStyle(.secondary)
+                .foregroundColor(.textSecondary)
                 .textCase(.uppercase)
+                .padding(.leading, 14)
 
-            Text(query)
-                .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(.primary)
-                .lineLimit(3)
+            UserMessageBubble(text: query)
+                .padding(.horizontal, -14) // bubble supplies its own gutter
         }
-        .padding(12)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
 
     private func contentArea(_ display: SiriDisplayState) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 8) {
             if display.isExecuting && display.responseText.isEmpty {
+                // Working placeholder — use StatusPill dots for the
+                // activity hint rather than an opaque ProgressView row.
                 HStack(spacing: 10) {
-                    ProgressView()
-                    Text(display.currentAction.isEmpty ? "Working\u{2026}" : display.currentAction)
-                        .font(.system(size: 15, weight: .medium))
-                        .foregroundStyle(.secondary)
-                    Spacer()
+                    StatusPill(
+                        kind: pillKind(for: display),
+                        label: display.currentAction.isEmpty ? "Working\u{2026}" : display.currentAction
+                    )
+                    Spacer(minLength: 0)
                 }
+                .padding(.leading, 14)
             }
             if !display.responseText.isEmpty {
-                Text(sanitize(display.responseText))
-                    .font(.system(size: 15))
-                    .foregroundStyle(.primary)
-                    .lineLimit(display.isCompleted ? 20 : 8)
-                    .lineSpacing(2)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityIdentifier("siriAgentView.responseText")
+                AssistantMessageBubble(
+                    text: sanitize(display.responseText),
+                    isStreaming: display.isExecuting && !display.isCompleted
+                )
+                .padding(.horizontal, -14) // bubble supplies its own gutter
+                .accessibilityIdentifier("siriAgentView.responseText")
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(display.responseText.isEmpty ? 0 : 12)
-        .background(
-            display.responseText.isEmpty
-                ? AnyShapeStyle(.clear)
-                : AnyShapeStyle(Color(.secondarySystemBackground)),
-            in: RoundedRectangle(cornerRadius: 14, style: .continuous)
-        )
     }
 
     private func showActions(_ display: SiriDisplayState) -> Bool {
@@ -367,61 +390,48 @@ struct SiriAgentView: View {
 
     private func legacyPermissionCard(_ prompt: PermissionPromptInfo) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            Label(prompt.title, systemImage: "hand.raised.fill")
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(.orange)
+            HStack(spacing: 8) {
+                Image(systemName: "hand.raised.fill")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(Color.warning)
+                Text(prompt.title)
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundColor(.textPrimary)
+            }
 
             Text(prompt.message)
-                .font(.system(size: 14))
-                .foregroundStyle(.secondary)
+                .font(.system(size: 13))
+                .foregroundColor(.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
 
             Button(intent: GrantFolderAccessIntent()) {
-                HStack {
+                HStack(spacing: 8) {
                     Image(systemName: "folder.badge.plus")
-                        .font(.system(size: 14, weight: .semibold))
+                        .font(.system(size: 13, weight: .semibold))
                     Text(prompt.buttonTitle)
                         .font(.system(size: 14, weight: .semibold))
-                    Spacer()
+                    Spacer(minLength: 0)
                     Image(systemName: "arrow.up.forward")
                         .font(.system(size: 11, weight: .bold))
                 }
                 .foregroundStyle(.white)
                 .padding(.horizontal, 14)
-                .padding(.vertical, 12)
-                .background(.blue, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .padding(.vertical, 11)
+                .background(
+                    RoundedRectangle(cornerRadius: ThemeConstants.cornerRadiusMedium, style: .continuous)
+                        .fill(Color.primaryBlue)
+                )
             }
         }
         .padding(12)
-        .background(Color.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-    }
-
-    private func documentRow(_ doc: DocumentInfo) -> some View {
-        Button(intent: OpenDocumentInAppIntent(filePath: doc.path)) {
-            HStack(spacing: 10) {
-                Image(systemName: "doc.fill")
-                    .font(.system(size: 16))
-                    .foregroundStyle(.blue)
-
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(doc.title)
-                        .font(.system(size: 14, weight: .medium))
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
-                    Text("Tap to open in AI Agent")
-                        .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
-                }
-
-                Spacer()
-
-                Image(systemName: "arrow.up.forward")
-                    .font(.system(size: 11, weight: .bold))
-                    .foregroundStyle(.tertiary)
-            }
-            .padding(12)
-            .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        }
+        .background(
+            RoundedRectangle(cornerRadius: ThemeConstants.cornerRadiusMedium, style: .continuous)
+                .fill(Color.warning.opacity(0.10))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: ThemeConstants.cornerRadiusMedium, style: .continuous)
+                .stroke(Color.warning.opacity(0.28), lineWidth: 0.5)
+        )
     }
 
     private func actionsArea(_ display: SiriDisplayState) -> some View {
@@ -435,12 +445,19 @@ struct SiriAgentView: View {
                         .font(.system(size: 13, weight: .semibold))
                     Text("Open in AI Agent")
                         .font(.system(size: 14, weight: .semibold))
-                    Spacer()
+                    Spacer(minLength: 0)
                 }
-                .foregroundStyle(.blue)
+                .foregroundColor(Color.primaryBlue)
                 .padding(.horizontal, 14)
-                .padding(.vertical, 11)
-                .background(Color.blue.opacity(0.08), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .padding(.vertical, 10)
+                .background(
+                    RoundedRectangle(cornerRadius: ThemeConstants.cornerRadiusMedium, style: .continuous)
+                        .fill(Color.primaryBlue.opacity(0.10))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: ThemeConstants.cornerRadiusMedium, style: .continuous)
+                        .stroke(Color.primaryBlue.opacity(0.22), lineWidth: 0.5)
+                )
             }
         }
     }
@@ -457,23 +474,6 @@ struct SiriAgentView: View {
     }
 }
 
-// MARK: - Activity indicator
-
-struct ActivityIndicatorView: View {
-    let isActive: Bool
-
-    var body: some View {
-        if isActive {
-            ProgressView()
-                .controlSize(.small)
-        } else {
-            Circle()
-                .fill(Color.gray.opacity(0.4))
-                .frame(width: 8, height: 8)
-        }
-    }
-}
-
 // MARK: - Follow-ups bar
 
 struct FollowUpsBar: View {
@@ -486,7 +486,7 @@ struct FollowUpsBar: View {
             VStack(alignment: .leading, spacing: 6) {
                 Text("Suggestions")
                     .font(.system(size: 11, weight: .bold))
-                    .foregroundStyle(.secondary)
+                    .foregroundColor(.textSecondary)
                     .textCase(.uppercase)
                 ForEach(suggestions, id: \.self) { suggestion in
                     followUpLink(suggestion)
@@ -496,28 +496,36 @@ struct FollowUpsBar: View {
     }
 
     private func followUpLink(_ suggestion: String) -> some View {
-        let encoded = suggestion.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? suggestion
-        return Button(intent: SendQueryIntent(query: suggestion)) {
+        Button(intent: SendQueryIntent(query: suggestion)) {
             HStack(spacing: 10) {
                 Image(systemName: "arrow.right.circle")
-                    .font(.system(size: 15))
-                    .foregroundStyle(.blue)
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundColor(.primaryBlue)
 
                 Text(suggestion)
                     .font(.system(size: 14, weight: .medium))
-                    .foregroundStyle(.primary)
+                    .foregroundColor(.textPrimary)
                     .lineLimit(2)
+                    .multilineTextAlignment(.leading)
 
-                Spacer()
+                Spacer(minLength: 0)
 
                 Image(systemName: "arrow.up.forward")
                     .font(.system(size: 10, weight: .bold))
-                    .foregroundStyle(.tertiary)
+                    .foregroundColor(.textTertiary)
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 11)
-            .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            .background(
+                RoundedRectangle(cornerRadius: ThemeConstants.cornerRadiusMedium, style: .continuous)
+                    .fill(Color.primaryBlue.opacity(0.06))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: ThemeConstants.cornerRadiusMedium, style: .continuous)
+                    .stroke(Color.primaryBlue.opacity(0.15), lineWidth: 0.5)
+            )
         }
+        .buttonStyle(.plain)
     }
 }
 
@@ -530,10 +538,10 @@ struct ErrorBanner: View {
         HStack(spacing: 8) {
             Image(systemName: "exclamationmark.circle.fill")
                 .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(.red)
+                .foregroundStyle(Color.statusError)
             Text(message)
                 .font(.system(size: 13))
-                .foregroundStyle(.primary)
+                .foregroundColor(.textPrimary)
                 .lineLimit(3)
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
@@ -542,7 +550,11 @@ struct ErrorBanner: View {
         .padding(.vertical, 8)
         .background(
             Capsule(style: .continuous)
-                .fill(Color.red.opacity(0.12))
+                .fill(Color.statusError.opacity(0.12))
+        )
+        .overlay(
+            Capsule(style: .continuous)
+                .stroke(Color.statusError.opacity(0.28), lineWidth: 0.5)
         )
     }
 }

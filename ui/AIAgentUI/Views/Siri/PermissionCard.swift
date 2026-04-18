@@ -2,7 +2,8 @@
 //  PermissionCard.swift
 //  AIAgentUI
 //
-//  Tier-aware permission attestation card.  Wave 3b Agent K.
+//  Tier-aware permission attestation card.  Wave 3b Agent K, design-
+//  system pass Agent Y (2026-04-17).
 //
 //  Per spec §5.9 (`docs/superpowers/specs/2026-04-16-siri-intents-design.md`)
 //  the card renders one of five variants driven by `reason.tier`:
@@ -10,8 +11,13 @@
 //  - T0 — silent; never shown.
 //  - T1 — subtle single-line banner; auto-approves after 3 s.
 //  - T2 — confirm card with Allow/Deny + scope picker.
-//  - T3 — red-accented warning card with an action-verb button.
-//  - T4 — full-overlay critical card requiring a two-tap confirmation.
+//  - T3 — danger-accented warning card with an action-verb button.
+//  - T4 — full-overlay critical card requiring a two-tap confirmation
+//         with an animated armed-state background.
+//
+//  This file is the tier dispatcher — the visual tokens live in
+//  `PermissionCardVariants.swift` alongside the T1/T2/T3/T4 sub-views.
+//  See the header of that file for the design-system notes.
 //
 //  Response wiring (Wave 3b integration seam):
 //  -----------------------------------------------

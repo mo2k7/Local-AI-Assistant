@@ -127,19 +127,20 @@ struct GrantedFoldersSettingsView: View {
     }
 
     private var emptyState: some View {
-        VStack(alignment: .center, spacing: 6) {
+        VStack(alignment: .center, spacing: ThemeConstants.spacingS) {
             Image(systemName: "folder.badge.questionmark")
-                .font(.system(size: 24))
-                .foregroundStyle(.secondary)
+                .font(.title)
+                .foregroundStyle(Color.textSecondary)
             Text("No folder grants yet")
-                .font(.system(size: 14, weight: .semibold))
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(Color.textPrimary)
             Text("Folders you grant to AI Agent will appear here. You can revoke any of them at any time.")
-                .font(.system(size: 12))
-                .foregroundStyle(.secondary)
+                .font(.caption)
+                .foregroundStyle(Color.textSecondary)
                 .multilineTextAlignment(.center)
         }
         .frame(maxWidth: .infinity)
-        .padding(.vertical, 16)
+        .padding(.vertical, ThemeConstants.spacingL)
     }
 }
 
@@ -153,45 +154,46 @@ struct GrantedFolderRow: View {
     @State private var confirmRevoke: Bool = false
 
     var body: some View {
-        HStack(alignment: .top, spacing: 12) {
+        HStack(alignment: .top, spacing: ThemeConstants.spacingM) {
             Image(systemName: "folder.fill")
-                .font(.system(size: 18))
-                .foregroundStyle(.blue)
+                .font(.title3)
+                .foregroundStyle(Color.primaryBlue)
                 .frame(width: 28, alignment: .leading)
 
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: ThemeConstants.spacingXS) {
                 Text(folderName)
-                    .font(.system(size: 15, weight: .semibold))
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Color.textPrimary)
                     .lineLimit(1)
 
                 Text(abbreviatedPath)
-                    .font(.system(size: 11, design: .monospaced))
-                    .foregroundStyle(.secondary)
+                    .font(.caption2.monospaced())
+                    .foregroundStyle(Color.textSecondary)
                     .lineLimit(1)
                     .truncationMode(.middle)
 
-                HStack(spacing: 6) {
+                HStack(spacing: ThemeConstants.spacingS) {
                     Text(sourceLabel)
                     Text("·")
                     Text(lastUsedLabel)
                 }
-                .font(.system(size: 11))
-                .foregroundStyle(.secondary)
+                .font(.caption2)
+                .foregroundStyle(Color.textSecondary)
             }
 
-            Spacer(minLength: 8)
+            Spacer(minLength: ThemeConstants.spacingS)
 
             Button(role: .destructive) {
                 confirmRevoke = true
             } label: {
                 Text("Revoke")
-                    .font(.system(size: 13, weight: .semibold))
+                    .font(.footnote.weight(.semibold))
             }
             .buttonStyle(.bordered)
-            .tint(.red)
+            .tint(.danger)
             .accessibilityIdentifier("grantedFolders.row.revokeButton")
         }
-        .padding(.vertical, 4)
+        .padding(.vertical, ThemeConstants.spacingXS)
         .confirmationDialog(
             "Revoke access to \(folderName)?",
             isPresented: $confirmRevoke,

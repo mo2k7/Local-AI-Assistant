@@ -86,24 +86,24 @@ struct InlineSettingsView: View {
                 Text("Settings")
                     .font(.headline)
                     .foregroundColor(.textPrimary)
-                
+
                 Spacer()
-                
+
                 Button(action: { isPresented = false }) {
                     Image(systemName: "xmark.circle.fill")
-                        .font(.system(size: 20))
+                        .font(.title3)
                         .foregroundColor(.textSecondary)
                 }
                 .buttonStyle(.plain)
             }
-            .padding()
-            .background(Color.cardBackground.opacity(0.5))
-            
+            .padding(ThemeConstants.spacingL)
+            .background(.thinMaterial)
+
             Divider()
-            
+
             // Settings content
             ScrollView {
-                VStack(alignment: .leading, spacing: 20) {
+                VStack(alignment: .leading, spacing: ThemeConstants.spacingXL) {
                     // Connection Section
                     settingsSection(title: "Connection") {
                         connectionStatus
@@ -142,7 +142,7 @@ struct InlineSettingsView: View {
                         if let tailscaleEndpoint = appState.backendLauncher.tailscaleEndpointURL {
                             Label("Tailscale Active", systemImage: "checkmark.circle.fill")
                                 .font(.caption.weight(.semibold))
-                                .foregroundColor(.green)
+                                .foregroundColor(.success)
 
                             VStack(alignment: .leading, spacing: 4) {
                                 Text("Endpoint URL")
@@ -257,10 +257,10 @@ struct InlineSettingsView: View {
                         } else {
                             Label("Tailscale Not Detected", systemImage: "wifi.slash")
                                 .font(.caption.weight(.semibold))
-                                .foregroundColor(.secondary)
+                                .foregroundColor(.textSecondary)
                             Text("Install Tailscale on this Mac and sign in. The backend is bound to 0.0.0.0 and will accept Tailscale connections automatically.")
                                 .font(.caption)
-                                .foregroundColor(.secondary)
+                                .foregroundColor(.textSecondary)
                         }
                     }
                     #endif
@@ -269,7 +269,7 @@ struct InlineSettingsView: View {
                     settingsSection(title: "Connect to Mac (Tailscale)") {
                         // Setup guide toggle
                         DisclosureGroup(isExpanded: $showTailscaleSetupGuide) {
-                            VStack(alignment: .leading, spacing: 12) {
+                            VStack(alignment: .leading, spacing: ThemeConstants.spacingM) {
                                 setupStep(
                                     number: 1,
                                     icon: "arrow.down.app",
@@ -292,26 +292,26 @@ struct InlineSettingsView: View {
                                 )
                             }
                         } label: {
-                            HStack(spacing: 6) {
+                            HStack(spacing: ThemeConstants.spacingS) {
                                 Image(systemName: "questionmark.circle")
-                                    .foregroundColor(.blue)
+                                    .foregroundColor(.primaryBlue)
                                 Text("How to set up")
                                     .font(.subheadline.weight(.medium))
-                                    .foregroundColor(.blue)
+                                    .foregroundColor(.primaryBlue)
                             }
                         }
 
                         Divider()
 
                         // Tailscale address field
-                        VStack(alignment: .leading, spacing: 6) {
-                            HStack(spacing: 4) {
+                        VStack(alignment: .leading, spacing: ThemeConstants.spacingS) {
+                            HStack(spacing: ThemeConstants.spacingXS) {
                                 Image(systemName: "network")
                                     .font(.caption)
-                                    .foregroundColor(.secondary)
+                                    .foregroundColor(.textSecondary)
                                 Text("Mac Full Domain")
                                     .font(.caption.weight(.semibold))
-                                    .foregroundColor(.secondary)
+                                    .foregroundColor(.textSecondary)
                             }
                             TextField("muhammads-macbook-pro.tailxxxx.ts.net", text: $remoteMacEndpoint)
                                 .textFieldStyle(.roundedBorder)
@@ -321,30 +321,30 @@ struct InlineSettingsView: View {
                             if remoteMacEndpoint.isEmpty {
                                 Text("Paste the Full domain from Tailscale on your Mac. It must end in .ts.net")
                                     .font(.caption2)
-                                    .foregroundColor(.secondary)
+                                    .foregroundColor(.textSecondary)
                             } else if isDeprecatedRemoteMacAddress(remoteMacEndpoint) {
                                 Label("Use the Full domain from Tailscale on your Mac. 100.x IPs are not accepted here.", systemImage: "exclamationmark.triangle.fill")
                                     .font(.caption2)
-                                    .foregroundColor(.orange)
+                                    .foregroundColor(.warning)
                             } else if let endpointPreview = normalizedTailscaleEndpoint(remoteMacEndpoint) {
                                 Label("Will connect to \(endpointPreview)", systemImage: "checkmark")
                                     .font(.caption2)
-                                    .foregroundColor(.green)
+                                    .foregroundColor(.success)
                             } else {
                                 Label("Enter your Mac's Full domain from Tailscale. Example: name.tailxxxx.ts.net", systemImage: "exclamationmark.triangle")
                                     .font(.caption2)
-                                    .foregroundColor(.orange)
+                                    .foregroundColor(.warning)
                             }
                         }
 
-                        VStack(alignment: .leading, spacing: 6) {
-                            HStack(spacing: 4) {
+                        VStack(alignment: .leading, spacing: ThemeConstants.spacingS) {
+                            HStack(spacing: ThemeConstants.spacingXS) {
                                 Image(systemName: "key")
                                     .font(.caption)
-                                    .foregroundColor(.secondary)
+                                    .foregroundColor(.textSecondary)
                                 Text("Mac Pairing Token")
                                     .font(.caption.weight(.semibold))
-                                    .foregroundColor(.secondary)
+                                    .foregroundColor(.textSecondary)
                             }
                             TextField("Paste token from the Mac app", text: $remoteMacAuthToken)
                                 .textFieldStyle(.roundedBorder)
@@ -353,16 +353,16 @@ struct InlineSettingsView: View {
                             if remoteMacAuthToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                                 Text("Copy this from the Mac app's Tailscale pairing section")
                                     .font(.caption2)
-                                    .foregroundColor(.secondary)
+                                    .foregroundColor(.textSecondary)
                             } else {
                                 Label("Token ready", systemImage: "checkmark")
                                     .font(.caption2)
-                                    .foregroundColor(.green)
+                                    .foregroundColor(.success)
                             }
                         }
 
                         // Connect button + status
-                        HStack(spacing: 10) {
+                        HStack(spacing: ThemeConstants.spacingM) {
                             Button(action: {
                                 isConnectingRemote = true
                                 UserDefaults.standard.set(remoteMacEndpoint.trimmingCharacters(in: .whitespacesAndNewlines), forKey: "remote_mac_endpoint")
@@ -373,7 +373,7 @@ struct InlineSettingsView: View {
                                 }
                             }) {
                                 if isConnectingRemote {
-                                    HStack(spacing: 6) {
+                                    HStack(spacing: ThemeConstants.spacingS) {
                                         ProgressView()
                                             .controlSize(.small)
                                         Text("Connecting…")
@@ -383,6 +383,7 @@ struct InlineSettingsView: View {
                                 }
                             }
                             .buttonStyle(.borderedProminent)
+                            .tint(.primaryBlue)
                             .disabled(
                                 remoteMacEndpoint.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                                 || isDeprecatedRemoteMacAddress(remoteMacEndpoint)
@@ -394,22 +395,22 @@ struct InlineSettingsView: View {
                             if appState.connectionMode.isRemote {
                                 Label("Connected", systemImage: "checkmark.circle.fill")
                                     .font(.caption.weight(.semibold))
-                                    .foregroundColor(.green)
+                                    .foregroundColor(.success)
                             }
                         }
 
                         // Error display
                         if let error = appState.lastError, appState.connectionMode == .standalone {
-                            HStack(spacing: 4) {
+                            HStack(spacing: ThemeConstants.spacingXS) {
                                 Image(systemName: "exclamationmark.triangle.fill")
-                                    .foregroundColor(.red)
+                                    .foregroundColor(.danger)
                                 Text(error)
                                     .font(.caption)
-                                    .foregroundColor(.red)
+                                    .foregroundColor(.danger)
                             }
-                            .padding(8)
-                            .background(Color.red.opacity(0.1))
-                            .clipShape(RoundedRectangle(cornerRadius: 6))
+                            .padding(ThemeConstants.spacingS)
+                            .background(Color.danger.opacity(0.1))
+                            .clipShape(RoundedRectangle(cornerRadius: ThemeConstants.cornerRadiusSmall))
                         }
 
                         // Disconnect
@@ -433,17 +434,17 @@ struct InlineSettingsView: View {
 
                     #if os(iOS)
                     settingsSection(title: "Gemini API Key") {
-                        VStack(alignment: .leading, spacing: 8) {
-                            HStack(spacing: 4) {
+                        VStack(alignment: .leading, spacing: ThemeConstants.spacingS) {
+                            HStack(spacing: ThemeConstants.spacingXS) {
                                 Image(systemName: "key.fill")
                                     .font(.caption)
-                                    .foregroundColor(.secondary)
+                                    .foregroundColor(.textSecondary)
                                 Text("Google Gemini API Key")
                                     .font(.caption.weight(.semibold))
-                                    .foregroundColor(.secondary)
+                                    .foregroundColor(.textSecondary)
                             }
 
-                            HStack(spacing: 8) {
+                            HStack(spacing: ThemeConstants.spacingS) {
                                 if showAPIKey {
                                     TextField("Paste your Gemini API key", text: $geminiAPIKey)
                                         .textFieldStyle(.roundedBorder)
@@ -461,12 +462,12 @@ struct InlineSettingsView: View {
                                 } label: {
                                     Image(systemName: showAPIKey ? "eye.slash" : "eye")
                                         .font(.body)
-                                        .foregroundColor(.secondary)
+                                        .foregroundColor(.textSecondary)
                                 }
                                 .buttonStyle(.plain)
                             }
 
-                            HStack(spacing: 10) {
+                            HStack(spacing: ThemeConstants.spacingM) {
                                 Button {
                                     let trimmed = geminiAPIKey.trimmingCharacters(in: .whitespacesAndNewlines)
                                     guard !trimmed.isEmpty else { return }
@@ -487,7 +488,7 @@ struct InlineSettingsView: View {
                                         await appState.retryStartup()
                                     }
                                 } label: {
-                                    HStack(spacing: 4) {
+                                    HStack(spacing: ThemeConstants.spacingXS) {
                                         switch apiKeySaveStatus {
                                         case .saving:
                                             ProgressView()
@@ -503,6 +504,7 @@ struct InlineSettingsView: View {
                                     }
                                 }
                                 .buttonStyle(.borderedProminent)
+                                .tint(.primaryBlue)
                                 .disabled(geminiAPIKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
 
                                 if !geminiAPIKey.isEmpty {
@@ -522,17 +524,17 @@ struct InlineSettingsView: View {
                             if case .error(let msg) = apiKeySaveStatus {
                                 Label(msg, systemImage: "exclamationmark.triangle.fill")
                                     .font(.caption)
-                                    .foregroundColor(.red)
+                                    .foregroundColor(.danger)
                             }
 
                             if geminiAPIKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                                 Text("Required for standalone mode. Get your key at makersuite.google.com/app/apikey")
                                     .font(.caption2)
-                                    .foregroundColor(.secondary)
+                                    .foregroundColor(.textSecondary)
                             } else if apiKeySaveStatus == .saved {
                                 Label("API key saved. The app will reconnect automatically.", systemImage: "checkmark.circle")
                                     .font(.caption2)
-                                    .foregroundColor(.green)
+                                    .foregroundColor(.success)
                             }
                         }
                     }
@@ -541,11 +543,11 @@ struct InlineSettingsView: View {
                     settingsSection(title: "Device Info") {
                         Text("Device: \(appState.deviceBridgeManifest.deviceName) · \(appState.deviceBridgeManifest.platform)")
                             .font(.caption)
-                            .foregroundColor(.secondary)
+                            .foregroundColor(.textSecondary)
 
                         Text(appState.deviceBridgeManifest.capabilities.map(\.displayName).joined(separator: " · "))
                             .font(.caption2)
-                            .foregroundColor(.secondary)
+                            .foregroundColor(.textSecondary)
                     }
                     
                     // Model Section
@@ -559,20 +561,20 @@ struct InlineSettingsView: View {
                         .pickerStyle(.menu)
                         .labelsHidden()
                         
-                        HStack(spacing: 4) {
+                        HStack(spacing: ThemeConstants.spacingXS) {
                             Text(appState.selectedModel.resolvedDescription)
                             if appState.selectedModel.isPreview {
                                 Text("•")
                                 Text("Preview")
-                                    .foregroundColor(.orange)
+                                    .foregroundColor(.warning)
                             }
                         }
                         .font(.caption)
-                        .foregroundColor(.secondary)
-                        
-                        Text("✓ Model selection is saved immediately")
+                        .foregroundColor(.textSecondary)
+
+                        Label("Model selection is saved immediately", systemImage: "checkmark.seal.fill")
                             .font(.caption2)
-                            .foregroundColor(.green)
+                            .foregroundColor(.success)
                     }
 
                     settingsSection(title: "Response Format") {
@@ -587,7 +589,7 @@ struct InlineSettingsView: View {
 
                         Text(appState.executionMode.description)
                             .font(.caption)
-                            .foregroundColor(.secondary)
+                            .foregroundColor(.textSecondary)
 
                         Toggle("Deep Think", isOn: deepThinkBinding)
 
@@ -599,7 +601,7 @@ struct InlineSettingsView: View {
                                 : "Use standard reasoning depth for faster responses."
                         )
                         .font(.caption)
-                        .foregroundColor(.secondary)
+                        .foregroundColor(.textSecondary)
 
                         Picker("Format Style", selection: $themeState.responsePresentationStyle) {
                             ForEach(ResponsePresentationStyle.allCases) { style in
@@ -612,7 +614,7 @@ struct InlineSettingsView: View {
 
                         Text(themeState.responsePresentationStyle.description)
                             .font(.caption)
-                            .foregroundColor(.secondary)
+                            .foregroundColor(.textSecondary)
 
                         Toggle("Readable Pro high contrast", isOn: $themeState.readableProHighContrastEnabled)
                             .disabled(themeState.responsePresentationStyle != .readablePro)
@@ -625,7 +627,7 @@ struct InlineSettingsView: View {
                                 : "Switch to Readable Pro to apply this contrast setting."
                         )
                         .font(.caption)
-                        .foregroundColor(.secondary)
+                        .foregroundColor(.textSecondary)
 
                         Picker("Streaming Animation", selection: $themeState.streamingAnimationStyle) {
                             ForEach(StreamingAnimationStyle.allCases) { style in
@@ -638,12 +640,12 @@ struct InlineSettingsView: View {
 
                         Text(themeState.streamingAnimationStyle.description)
                             .font(.caption)
-                            .foregroundColor(.secondary)
+                            .foregroundColor(.textSecondary)
 
-                        VStack(alignment: .leading, spacing: 6) {
+                        VStack(alignment: .leading, spacing: ThemeConstants.spacingS) {
                             Text("Web Browsing")
                                 .font(.caption.weight(.semibold))
-                                .foregroundColor(.secondary)
+                                .foregroundColor(.textSecondary)
 
                             Picker("Web Browsing", selection: browseRestrictionProfileBinding) {
                                 ForEach(BrowseRestrictionProfile.allCases) { profile in
@@ -656,13 +658,13 @@ struct InlineSettingsView: View {
 
                             Text(appState.browseRestrictionProfile.description)
                                 .font(.caption)
-                                .foregroundColor(.secondary)
+                                .foregroundColor(.textSecondary)
                         }
 
-                        VStack(alignment: .leading, spacing: 6) {
+                        VStack(alignment: .leading, spacing: ThemeConstants.spacingS) {
                             Text("Verbosity")
                                 .font(.caption.weight(.semibold))
-                                .foregroundColor(.secondary)
+                                .foregroundColor(.textSecondary)
 
                             Picker("Verbosity", selection: responseVerbosityBinding) {
                                 ForEach(ResponseVerbosity.allCases) { verbosity in
@@ -675,7 +677,7 @@ struct InlineSettingsView: View {
 
                             Text(appState.responseVerbosity.description)
                                 .font(.caption)
-                                .foregroundColor(.secondary)
+                                .foregroundColor(.textSecondary)
                         }
                     }
 
@@ -685,7 +687,7 @@ struct InlineSettingsView: View {
                             Spacer()
                             Text(appState.activeSessionTitle)
                                 .lineLimit(1)
-                                .foregroundColor(.secondary)
+                                .foregroundColor(.textSecondary)
                         }
 
                         Picker("Memory Mode", selection: selectedMemoryModeBinding) {
@@ -698,15 +700,16 @@ struct InlineSettingsView: View {
 
                         Text(appState.memoryMode.description)
                             .font(.caption)
-                            .foregroundColor(.secondary)
+                            .foregroundColor(.textSecondary)
 
-                        HStack(spacing: 8) {
+                        HStack(spacing: ThemeConstants.spacingS) {
                             Button("New Session") {
                                 Task {
                                     await appState.createNewSession()
                                 }
                             }
                             .buttonStyle(.borderedProminent)
+                            .tint(.primaryBlue)
 
                             Button("Refresh") {
                                 Task {
@@ -731,7 +734,7 @@ struct InlineSettingsView: View {
 
                         Text("Known sessions: \(appState.sessions.count)")
                             .font(.caption2)
-                            .foregroundColor(.secondary)
+                            .foregroundColor(.textSecondary)
                     }
                     
                     // Privacy Section — folder grants revocation (iOS only).
@@ -745,12 +748,12 @@ struct InlineSettingsView: View {
                             } label: {
                                 HStack {
                                     Image(systemName: "folder.badge.gearshape")
-                                        .foregroundStyle(.blue)
+                                        .foregroundStyle(Color.primaryBlue)
                                     Text("Granted Folders")
                                     Spacer()
                                     Image(systemName: "chevron.right")
-                                        .font(.system(size: 12, weight: .semibold))
-                                        .foregroundStyle(.secondary)
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(Color.textTertiary)
                                 }
                             }
                             .buttonStyle(.plain)
@@ -766,12 +769,12 @@ struct InlineSettingsView: View {
                             } label: {
                                 HStack {
                                     Image(systemName: "slider.horizontal.3")
-                                        .foregroundStyle(.blue)
+                                        .foregroundStyle(Color.primaryBlue)
                                     Text("Grant Cache Tuning")
                                     Spacer()
                                     Image(systemName: "chevron.right")
-                                        .font(.system(size: 12, weight: .semibold))
-                                        .foregroundStyle(.secondary)
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(Color.textTertiary)
                                 }
                             }
                             .buttonStyle(.plain)
@@ -791,11 +794,11 @@ struct InlineSettingsView: View {
                         VersionRow()
                     }
                 }
-                .padding()
+                .padding(ThemeConstants.spacingL)
             }
         }
         .frame(minWidth: 320, minHeight: 350)
-        .background(Color.panelBackground)
+        .background(.ultraThinMaterial)
         .onAppear {
             sessionTitleDraft = appState.activeSessionTitle
             #if os(macOS)
@@ -830,34 +833,45 @@ struct InlineSettingsView: View {
         HStack {
             Text("Status:")
             Spacer()
-            HStack(spacing: 4) {
+            HStack(spacing: ThemeConstants.spacingXS) {
                 Circle()
-                    .fill(connectionState.isConnected ? Color.green : Color.red)
+                    .fill(connectionState.isConnected ? Color.success : Color.danger)
                     .frame(width: 8, height: 8)
                 Text(connectionState.isConnected ? "Connected" : "Disconnected")
-                    .foregroundColor(.secondary)
+                    .foregroundColor(.textSecondary)
             }
         }
     }
-    
+
+    /// Section helper — applies the shared `.glass-surface` pattern:
+    /// `.thinMaterial` fill, 0.8pt hairline stroke, 12pt radius, soft
+    /// shadow. The group label is `.caption`, `Color.textSecondary`,
+    /// uppercased per the spec's typographic hierarchy.
     private func settingsSection<Content: View>(
         title: String,
         @ViewBuilder content: () -> Content
     ) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: ThemeConstants.spacingM) {
             Text(title)
-                .font(.subheadline)
+                .font(.caption)
                 .fontWeight(.semibold)
                 .foregroundColor(.textSecondary)
-            
-            VStack(alignment: .leading, spacing: 10) {
+                .textCase(.uppercase)
+                .tracking(0.4)
+
+            VStack(alignment: .leading, spacing: ThemeConstants.spacingM) {
                 content()
             }
-            .padding()
+            .padding(ThemeConstants.spacingL)
             .background(
-                RoundedRectangle(cornerRadius: 10)
-                    .fill(Color.cardBackground)
+                RoundedRectangle(cornerRadius: ThemeConstants.cornerRadiusMedium, style: .continuous)
+                    .fill(.thinMaterial)
             )
+            .overlay(
+                RoundedRectangle(cornerRadius: ThemeConstants.cornerRadiusMedium, style: .continuous)
+                    .stroke(Color.glassStroke, lineWidth: 0.8)
+            )
+            .shadow(color: Color.black.opacity(0.06), radius: 6, x: 0, y: 2)
         }
     }
 
@@ -865,11 +879,11 @@ struct InlineSettingsView: View {
 
     private var connectionModeColor: Color {
         switch appState.connectionMode {
-        case .localBackend: return .green
-        case .remoteMac: return .blue
-        case .standalone: return .orange
-        case .reconnecting: return .yellow
-        case .disconnected: return .red
+        case .localBackend: return .success
+        case .remoteMac: return .primaryBlue
+        case .standalone: return .warning
+        case .reconnecting: return .statusConnecting
+        case .disconnected: return .danger
         }
     }
 
@@ -896,28 +910,28 @@ struct InlineSettingsView: View {
     // MARK: - Setup Step Helper
 
     private func setupStep(number: Int, icon: String, title: String, detail: String) -> some View {
-        HStack(alignment: .top, spacing: 10) {
+        HStack(alignment: .top, spacing: ThemeConstants.spacingM) {
             ZStack {
                 Circle()
-                    .fill(Color.blue.opacity(0.15))
+                    .fill(Color.primaryBlue.opacity(0.15))
                     .frame(width: 28, height: 28)
                 Text("\(number)")
                     .font(.caption.weight(.bold))
-                    .foregroundColor(.blue)
+                    .foregroundColor(.primaryBlue)
             }
 
             VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 4) {
+                HStack(spacing: ThemeConstants.spacingXS) {
                     Image(systemName: icon)
                         .font(.caption)
-                        .foregroundColor(.blue)
+                        .foregroundColor(.primaryBlue)
                     Text(title)
                         .font(.subheadline.weight(.semibold))
                         .foregroundColor(.textPrimary)
                 }
                 Text(detail)
                     .font(.caption)
-                    .foregroundColor(.secondary)
+                    .foregroundColor(.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
@@ -997,8 +1011,8 @@ struct VersionRow: View {
             Text("Version")
             Spacer()
             Text(Self.versionString)
-                .font(.system(size: 12, design: .monospaced))
-                .foregroundStyle(.secondary)
+                .font(.caption.monospaced())
+                .foregroundStyle(Color.textSecondary)
         }
         .contentShape(Rectangle())
         .onTapGesture { registerTap() }
@@ -1109,13 +1123,13 @@ struct DebugMenuPlaceholder: View {
 
     #if !DEBUG && os(iOS)
     private var unavailableView: some View {
-        VStack(spacing: 12) {
+        VStack(spacing: ThemeConstants.spacingM) {
             Image(systemName: "lock.fill")
-                .font(.system(size: 32))
-                .foregroundStyle(.secondary)
+                .font(.largeTitle)
+                .foregroundStyle(Color.textSecondary)
             Text("Debug tools unavailable in Release builds.")
-                .font(.system(size: 14))
-                .foregroundStyle(.secondary)
+                .font(.subheadline)
+                .foregroundStyle(Color.textSecondary)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }

@@ -10,10 +10,61 @@
 //  the query runs in the background via SharedGeminiService,
 //  and the result comes back as a system dialog. The app never opens.
 //
+//  DESIGN SYSTEM: Widget target does not link AIAgentUI, so we
+//  mirror the Claude Design tokens locally in `WidgetTokens`.  The
+//  values MUST stay bit-for-bit aligned with
+//  `ui/AIAgentUI/Views/Styles/BlueTheme.swift` — when this target is
+//  migrated to link AIAgentUI we drop the mirror and import the real
+//  tokens instead.
+//
 
 import WidgetKit
 import SwiftUI
 import AppIntents
+
+// MARK: - Design Tokens (widget-local mirror of BlueTheme)
+
+/// Widget-local mirror of the Claude Design token palette.
+///
+/// Values mirror `Color.primaryBlue`, `Color.status*`, and
+/// `ThemeConstants.*` in `ui/AIAgentUI/Views/Styles/BlueTheme.swift`.
+/// Do not introduce new hues — extend via status tokens only.
+enum WidgetTokens {
+    // Accent palette
+    static let primaryBlue = Color(hex: "007AFF")
+    static let secondaryBlue = Color(hex: "5AC8FA")
+    static let darkBlue = Color(hex: "0A84FF")
+
+    // Status palette (mirrors Color.status*)
+    static let statusIdle = Color(hex: "8E8E93")
+    static let statusThinking = Color(hex: "007AFF")
+    static let statusToolCall = Color(hex: "AF52DE")
+    static let statusStreaming = Color(hex: "34C759")
+    static let statusComplete = Color(hex: "34C759")
+    static let statusError = Color(hex: "FF3B30")
+    static let statusWarning = Color(hex: "FF9500")
+
+    // Corner radii (mirrors ThemeConstants.cornerRadius*)
+    static let radiusSmall: CGFloat = 8
+    static let radiusMedium: CGFloat = 12
+    static let radiusLarge: CGFloat = 20
+
+    // Spacing (mirrors ThemeConstants.spacing*)
+    static let spacingXS: CGFloat = 4
+    static let spacingS: CGFloat = 8
+    static let spacingM: CGFloat = 12
+    static let spacingL: CGFloat = 16
+    static let spacingXL: CGFloat = 24
+
+    /// Brand gradient — primary accent to secondary blue.
+    /// Sole permissible gradient; status-tinted single-color fills
+    /// should be used for everything else.
+    static let brandGradient = LinearGradient(
+        colors: [primaryBlue, secondaryBlue],
+        startPoint: .topLeading,
+        endPoint: .bottomTrailing
+    )
+}
 
 // MARK: - Primary Intent: New Query (REQUIRED parameter → system text input)
 
@@ -168,7 +219,7 @@ struct AgentLockScreenView: View {
     }
 
     private var rectangularView: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: WidgetTokens.spacingS) {
             Image(systemName: statusIconName)
                 .font(.title3)
                 .widgetAccentable()
@@ -276,12 +327,11 @@ struct AgentHomeScreenView: View {
             } else if let lastQuery = entry.recentQueries.first {
                 // Has a recent query — show it as a re-run button
                 Button(intent: RerunAgentQueryIntent(query: lastQuery)) {
-                    VStack(spacing: 6) {
+                    VStack(spacing: WidgetTokens.spacingXS + 2) {
                         Spacer(minLength: 0)
 
-                        Image(systemName: statusIconName)
-                            .font(.system(size: 28))
-                            .foregroundStyle(statusGradient)
+                        statusDotRing
+                            .frame(width: 36, height: 36)
 
                         Text(lastQuery)
                             .font(.caption)
@@ -296,23 +346,17 @@ struct AgentHomeScreenView: View {
                         Spacer(minLength: 0)
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .padding(8)
+                    .padding(WidgetTokens.spacingS)
                 }
                 .buttonStyle(.plain)
             } else {
                 // No queries yet — show prompt
-                VStack(spacing: 8) {
+                VStack(spacing: WidgetTokens.spacingS) {
                     Spacer(minLength: 0)
 
                     Image(systemName: "brain.head.profile")
                         .font(.system(size: 34))
-                        .foregroundStyle(
-                            LinearGradient(
-                                colors: [Color(hex: "007AFF"), Color(hex: "5AC8FA")],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
-                            )
-                        )
+                        .foregroundStyle(WidgetTokens.brandGradient)
 
                     Text("AI Agent")
                         .font(.headline)
@@ -328,23 +372,21 @@ struct AgentHomeScreenView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .containerBackground(for: .widget) {
-            Color(hex: "007AFF").opacity(0.08)
-        }
+        .containerBackground(.fill.tertiary, for: .widget)
     }
 
     /// Medium widget — header strip with live status + recent query
     /// pills on the left, last response on the right.  Everything
     /// executes inline — the app never opens.
     private var mediumView: some View {
-        VStack(spacing: 6) {
+        VStack(spacing: WidgetTokens.spacingXS + 2) {
             // Live status header — shows what the agent is doing
             // right now (tool name) or "Done." / idle copy.
             mediumStatusHeader
 
             HStack(spacing: 0) {
                 // Left: recent queries (execute inline)
-                VStack(alignment: .leading, spacing: 6) {
+                VStack(alignment: .leading, spacing: WidgetTokens.spacingXS + 2) {
                     if entry.recentQueries.isEmpty {
                         emptyRecentView
                     } else {
@@ -355,14 +397,14 @@ struct AgentHomeScreenView: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
 
-                // Divider
+                // Hairline divider
                 Rectangle()
                     .fill(Color.primary.opacity(0.08))
                     .frame(width: 1)
-                    .padding(.vertical, 8)
+                    .padding(.vertical, WidgetTokens.spacingS)
 
                 // Right: last response preview
-                VStack(alignment: .leading, spacing: 4) {
+                VStack(alignment: .leading, spacing: WidgetTokens.spacingXS) {
                     Text(rightColumnTitle)
                         .font(.caption2)
                         .fontWeight(.semibold)
@@ -389,23 +431,27 @@ struct AgentHomeScreenView: View {
                     Spacer(minLength: 0)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.leading, 10)
+                .padding(.leading, WidgetTokens.spacingM - 2)
             }
         }
-        .padding(.horizontal, 8)
-        .padding(.top, 6)
-        .containerBackground(for: .widget) {
-            Color(hex: "007AFF").opacity(0.08)
-        }
+        .padding(.horizontal, WidgetTokens.spacingS)
+        .padding(.top, WidgetTokens.spacingXS + 2)
+        .containerBackground(.fill.tertiary, for: .widget)
     }
 
     /// Medium-widget header — live indicator when working, otherwise
     /// the static "AI Agent" branding.
     private var mediumStatusHeader: some View {
-        HStack(spacing: 4) {
+        HStack(spacing: WidgetTokens.spacingXS) {
+            // Small status dot — tinted with the status token so the
+            // header reads the same as the Live Activity dot.
+            Circle()
+                .fill(statusTint)
+                .frame(width: 6, height: 6)
+
             Image(systemName: statusIconName)
                 .font(.system(size: 14))
-                .foregroundStyle(statusGradient)
+                .foregroundStyle(statusTint)
 
             if entry.snapshot.status == .working, let action = entry.snapshot.lastAction {
                 Text(action)
@@ -423,11 +469,11 @@ struct AgentHomeScreenView: View {
             if entry.snapshot.status == .complete, entry.snapshot.lastResponsePreview != nil {
                 Text("Done")
                     .font(.caption2.weight(.semibold))
-                    .foregroundStyle(Color(hex: "34C759"))
+                    .foregroundStyle(WidgetTokens.statusComplete)
             } else if entry.snapshot.status == .error {
                 Text("Error")
                     .font(.caption2.weight(.semibold))
-                    .foregroundStyle(Color(hex: "FF3B30"))
+                    .foregroundStyle(WidgetTokens.statusError)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -442,7 +488,7 @@ struct AgentHomeScreenView: View {
     }
 
     private var emptyRecentView: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: WidgetTokens.spacingXS) {
             Text("No recent queries")
                 .font(.caption)
                 .foregroundStyle(.tertiary)
@@ -454,13 +500,13 @@ struct AgentHomeScreenView: View {
 
     /// Recent query buttons — pre-filled intent, executes immediately without prompt.
     private var recentQueryButtons: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: WidgetTokens.spacingXS) {
             ForEach(Array(entry.recentQueries.prefix(2).enumerated()), id: \.offset) { _, query in
                 Button(intent: RerunAgentQueryIntent(query: query)) {
-                    HStack(spacing: 4) {
+                    HStack(spacing: WidgetTokens.spacingXS) {
                         Image(systemName: "arrow.up.left")
                             .font(.system(size: 8, weight: .bold))
-                            .foregroundStyle(Color(hex: "007AFF"))
+                            .foregroundStyle(WidgetTokens.primaryBlue)
 
                         Text(query)
                             .font(.caption)
@@ -468,12 +514,16 @@ struct AgentHomeScreenView: View {
                             .lineLimit(1)
                             .truncationMode(.tail)
                     }
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 6)
+                    .padding(.horizontal, WidgetTokens.spacingS)
+                    .padding(.vertical, WidgetTokens.spacingXS + 2)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(
-                        RoundedRectangle(cornerRadius: 8)
-                            .fill(Color(hex: "007AFF").opacity(0.1))
+                        Capsule()
+                            .fill(WidgetTokens.primaryBlue.opacity(0.10))
+                    )
+                    .overlay(
+                        Capsule()
+                            .stroke(WidgetTokens.primaryBlue.opacity(0.22), lineWidth: 0.5)
                     )
                 }
                 .buttonStyle(.plain)
@@ -487,13 +537,19 @@ struct AgentHomeScreenView: View {
     /// replaces the re-run button so users don't accidentally fire a
     /// second query on top of an in-flight one.
     private var workingSmallView: some View {
-        VStack(spacing: 6) {
+        VStack(spacing: WidgetTokens.spacingXS + 2) {
             Spacer(minLength: 0)
 
-            Image(systemName: "brain.head.profile.fill")
-                .font(.system(size: 28))
-                .foregroundStyle(statusGradient)
-                .symbolEffect(.pulse, options: .repeating, isActive: true)
+            ZStack {
+                Circle()
+                    .stroke(WidgetTokens.primaryBlue.opacity(0.22), lineWidth: 2)
+                    .frame(width: 44, height: 44)
+
+                Image(systemName: "brain.head.profile.fill")
+                    .font(.system(size: 26))
+                    .foregroundStyle(WidgetTokens.statusThinking)
+                    .symbolEffect(.pulse, options: .repeating, isActive: true)
+            }
 
             if let action = entry.snapshot.lastAction {
                 Text(action)
@@ -517,7 +573,20 @@ struct AgentHomeScreenView: View {
             Spacer(minLength: 0)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .padding(8)
+        .padding(WidgetTokens.spacingS)
+    }
+
+    /// Status dot ring — matches the ambient-header visual language
+    /// (hairline accent ring with a filled status glyph inside).
+    private var statusDotRing: some View {
+        ZStack {
+            Circle()
+                .stroke(statusTint.opacity(0.22), lineWidth: 2)
+
+            Image(systemName: statusIconName)
+                .font(.system(size: 22))
+                .foregroundStyle(statusTint)
+        }
     }
 
     /// SF Symbol for the current status bucket.  Same mapping the
@@ -532,29 +601,16 @@ struct AgentHomeScreenView: View {
         }
     }
 
-    /// Gradient tint matched to the status.  Idle/working stay on the
-    /// brand blue gradient to preserve the existing visual identity;
-    /// complete tilts green, error red.
-    private var statusGradient: LinearGradient {
+    /// Single-color tint matched to the status.  Replaces the previous
+    /// multi-stop gradients to honour the "one-accent" rule —
+    /// primary-blue for idle/working, success for complete, danger
+    /// for error.  Brand gradient is reserved for empty-state hero.
+    private var statusTint: Color {
         switch entry.snapshot.status {
-        case .complete:
-            return LinearGradient(
-                colors: [Color(hex: "30D158"), Color(hex: "34C759")],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
-        case .error:
-            return LinearGradient(
-                colors: [Color(hex: "FF3B30"), Color(hex: "FF9500")],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
-        case .working, .idle:
-            return LinearGradient(
-                colors: [Color(hex: "007AFF"), Color(hex: "5AC8FA")],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
+        case .complete: return WidgetTokens.statusComplete
+        case .error:    return WidgetTokens.statusError
+        case .working:  return WidgetTokens.statusThinking
+        case .idle:     return WidgetTokens.primaryBlue
         }
     }
 

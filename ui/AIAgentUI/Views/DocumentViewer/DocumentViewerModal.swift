@@ -21,7 +21,9 @@ struct DocumentViewerModal: View {
     
     @State private var searchQuery: String = ""
     @State private var searchDebounceTask: Task<Void, Never>?
-    
+    @State private var isSearchExpanded: Bool = false
+    @FocusState private var isSearchFocused: Bool
+
     var body: some View {
         VStack(spacing: 0) {
             // Header: sits below safe area on iOS
@@ -42,32 +44,57 @@ struct DocumentViewerModal: View {
     }
     
     private var modalHeader: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: ThemeConstants.spacingS) {
             // Document Icon
             Image(systemName: url.isFileURL ? "doc.fill" : "globe")
+                .font(.headline)
                 .foregroundColor(.primaryBlue)
-                .font(.system(size: 16))
-            
+
             // Flexible title
             Text(url.lastPathComponent)
                 .font(.headline)
-                .foregroundColor(.primary)
+                .foregroundColor(.textPrimary)
                 .lineLimit(1)
                 .truncationMode(.middle)
-            
+
             Spacer()
-            
-            // Search Bar — hidden on small screens
+
+            // Search Bar
             #if os(macOS)
             searchBar
                 .frame(width: 220)
-                .padding(.trailing, 4)
+                .padding(.trailing, ThemeConstants.spacingXS)
+            #else
+            // iOS: compact search toggle
+            if isSearchExpanded {
+                searchBar
+                    .frame(maxWidth: 200)
+                    .transition(.move(edge: .trailing).combined(with: .opacity))
+            } else {
+                Button(action: {
+                    withAnimation(.smooth(duration: 0.25)) {
+                        isSearchExpanded = true
+                    }
+                }) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundColor(.textSecondary)
+                        .frame(width: 32, height: 32)
+                        .background(
+                            Circle().fill(.thinMaterial)
+                        )
+                        .overlay(
+                            Circle().stroke(Color.glassStroke.opacity(0.5), lineWidth: 0.5)
+                        )
+                }
+                .buttonStyle(.plain)
+            }
             #endif
-            
+
             // Close Button
             Button(action: onDismiss) {
                 Text("Done")
-                    .fontWeight(.semibold)
+                    .font(.subheadline.weight(.semibold))
             }
             .buttonStyle(.borderedProminent)
             .tint(.primaryBlue)
@@ -76,22 +103,29 @@ struct DocumentViewerModal: View {
         .padding(.horizontal, ThemeConstants.spacingM)
         .padding(.vertical, ThemeConstants.spacingS)
         .background(.regularMaterial)
-        .shadow(color: Color.black.opacity(0.15), radius: 8, x: 0, y: 4)
+        .overlay(alignment: .bottom) {
+            Rectangle()
+                .fill(Color.glassStroke.opacity(0.5))
+                .frame(height: 0.5)
+        }
+        .shadow(color: Color.black.opacity(0.12), radius: 8, x: 0, y: 4)
     }
-    
+
     private var searchBar: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: ThemeConstants.spacingXS + 2) {
             Image(systemName: "magnifyingglass")
-                .foregroundColor(.secondary)
-                .font(.system(size: 12, weight: .semibold))
-            
+                .font(.caption.weight(.semibold))
+                .foregroundColor(isSearchFocused ? .primaryBlue : .textSecondary)
+
             TextField("Search preview...", text: $searchQuery)
                 .textFieldStyle(.plain)
                 .font(.subheadline)
+                .foregroundColor(.textPrimary)
+                .focused($isSearchFocused)
                 .onSubmit {
                     performSearch(searchQuery)
                 }
-                .onChange(of: searchQuery) { newValue in
+                .onChange(of: searchQuery) { _, newValue in
                     searchDebounceTask?.cancel()
                     searchDebounceTask = Task { @MainActor in
                         try? await Task.sleep(nanoseconds: 300_000_000)
@@ -99,22 +133,32 @@ struct DocumentViewerModal: View {
                         performSearch(newValue)
                     }
                 }
-            
+
             if !searchQuery.isEmpty {
                 Button(action: {
                     searchQuery = ""
                     performSearch("")
                 }) {
                     Image(systemName: "xmark.circle.fill")
-                        .foregroundColor(.secondary)
+                        .foregroundColor(.textTertiary)
                 }
                 .buttonStyle(.plain)
             }
         }
-        .padding(.horizontal, 8)
+        .padding(.horizontal, ThemeConstants.spacingS)
         .padding(.vertical, 6)
-        .background(Color.primary.opacity(0.05))
-        .cornerRadius(8)
+        .background(
+            RoundedRectangle(cornerRadius: ThemeConstants.cornerRadiusMedium, style: .continuous)
+                .fill(.thinMaterial)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: ThemeConstants.cornerRadiusMedium, style: .continuous)
+                .stroke(
+                    isSearchFocused ? Color.primaryBlue.opacity(0.52) : Color.glassStroke.opacity(0.5),
+                    lineWidth: isSearchFocused ? 2 : 0.5
+                )
+        )
+        .animation(.smooth(duration: 0.15), value: isSearchFocused)
     }
     
     private func performSearch(_ query: String) {

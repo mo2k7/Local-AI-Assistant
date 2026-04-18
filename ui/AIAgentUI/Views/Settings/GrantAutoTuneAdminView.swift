@@ -72,16 +72,16 @@ struct GrantAutoTuneAdminView: View {
                 Text("Max age")
                 Spacer()
                 Text("\(config.maxAgeDays) days")
-                    .font(.system(.body, design: .monospaced))
-                    .foregroundStyle(.secondary)
+                    .font(.body.monospaced())
+                    .foregroundStyle(Color.textSecondary)
                     .accessibilityIdentifier("grantAutoTune.currentMaxAge")
             }
             HStack {
                 Text("Use count ceiling")
                 Spacer()
                 Text("\(config.useCountCeiling)")
-                    .font(.system(.body, design: .monospaced))
-                    .foregroundStyle(.secondary)
+                    .font(.body.monospaced())
+                    .foregroundStyle(Color.textSecondary)
                     .accessibilityIdentifier("grantAutoTune.currentCeiling")
             }
         } header: {
@@ -106,36 +106,37 @@ struct GrantAutoTuneAdminView: View {
                     Text("Suggested max age")
                     Spacer()
                     Text("\(rec.recommendedMaxAgeDays) days")
-                        .font(.system(.body, design: .monospaced))
+                        .font(.body.monospaced())
                         .foregroundStyle(
                             rec.recommendedMaxAgeDays == config.maxAgeDays
-                                ? Color.secondary
-                                : Color.blue
+                                ? Color.textSecondary
+                                : Color.primaryBlue
                         )
                 }
                 HStack {
                     Text("Suggested ceiling")
                     Spacer()
                     Text("\(rec.recommendedUseCountCeiling)")
-                        .font(.system(.body, design: .monospaced))
+                        .font(.body.monospaced())
                         .foregroundStyle(
                             rec.recommendedUseCountCeiling == config.useCountCeiling
-                                ? Color.secondary
-                                : Color.blue
+                                ? Color.textSecondary
+                                : Color.primaryBlue
                         )
                 }
 
-                VStack(alignment: .leading, spacing: 4) {
+                VStack(alignment: .leading, spacing: ThemeConstants.spacingXS) {
                     Text("Rationale")
                         .font(.caption.weight(.semibold))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Color.textSecondary)
                         .textCase(.uppercase)
+                        .tracking(0.4)
                     Text(rec.rationale)
-                        .font(.system(size: 13))
-                        .foregroundStyle(.primary)
+                        .font(.footnote)
+                        .foregroundStyle(Color.textPrimary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                .padding(.vertical, 4)
+                .padding(.vertical, ThemeConstants.spacingXS)
             } header: {
                 Text(recommendationHeader(for: rec))
             }
@@ -146,7 +147,7 @@ struct GrantAutoTuneAdminView: View {
                         .controlSize(.small)
                     Text("Computing recommendation…")
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Color.textSecondary)
                 }
             }
         }
@@ -183,7 +184,7 @@ struct GrantAutoTuneAdminView: View {
                 if let banner {
                     Label(banner, systemImage: "checkmark.circle.fill")
                         .font(.footnote)
-                        .foregroundStyle(.green)
+                        .foregroundStyle(Color.success)
                 }
             }
         }
@@ -195,21 +196,22 @@ struct GrantAutoTuneAdminView: View {
                 Text("Last applied")
                 Spacer()
                 Text(lastAppliedLabel)
-                    .font(.system(.body, design: .monospaced))
-                    .foregroundStyle(.secondary)
+                    .font(.body.monospaced())
+                    .foregroundStyle(Color.textSecondary)
             }
             if let summary = config.appliedRecommendationSummary {
-                VStack(alignment: .leading, spacing: 4) {
+                VStack(alignment: .leading, spacing: ThemeConstants.spacingXS) {
                     Text("Previous rationale")
                         .font(.caption.weight(.semibold))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Color.textSecondary)
                         .textCase(.uppercase)
+                        .tracking(0.4)
                     Text(summary)
-                        .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
+                        .font(.caption)
+                        .foregroundStyle(Color.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                .padding(.vertical, 4)
+                .padding(.vertical, ThemeConstants.spacingXS)
             }
         }
     }
@@ -218,7 +220,7 @@ struct GrantAutoTuneAdminView: View {
         Section {
             Text("Recommendations are derived from \(grantCount) persistent grant\(grantCount == 1 ? "" : "s") using heuristics from GrantUsageAnalyzer. Applying a recommendation is safe — you can always reset to defaults.")
                 .font(.footnote)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Color.textSecondary)
         }
     }
 
@@ -273,11 +275,16 @@ private struct ConfidenceBadge: View {
     var body: some View {
         Text(label)
             .font(.caption.weight(.semibold))
-            .padding(.horizontal, 8)
+            .tracking(0.4)
+            .padding(.horizontal, ThemeConstants.spacingS)
             .padding(.vertical, 3)
             .background(
                 Capsule(style: .continuous)
                     .fill(color.opacity(0.15))
+            )
+            .overlay(
+                Capsule(style: .continuous)
+                    .stroke(color.opacity(0.3), lineWidth: 0.8)
             )
             .foregroundStyle(color)
     }
@@ -292,9 +299,9 @@ private struct ConfidenceBadge: View {
 
     private var color: Color {
         switch confidence {
-        case .low:    return .orange
-        case .medium: return .blue
-        case .high:   return .green
+        case .low:    return .warning
+        case .medium: return .primaryBlue
+        case .high:   return .success
         }
     }
 }

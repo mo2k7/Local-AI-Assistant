@@ -2,7 +2,8 @@
 //  PermissionCardVariants.swift
 //  AIAgentUI
 //
-//  Tier-specific sub-views used by `PermissionCard`.  Wave 3b Agent K.
+//  Tier-specific sub-views used by `PermissionCard`.  Wave 3b Agent K,
+//  design-system pass Agent Y (2026-04-17).
 //
 //  Layouts from spec §5.9
 //  (`docs/superpowers/specs/2026-04-16-siri-intents-design.md`).
@@ -14,6 +15,16 @@
 //  - Action-button text comes from `IntentCopy.actionButton(...)` so
 //    the card shows an action verb (e.g. "Delete 3 files") rather than
 //    a generic "Allow".
+//
+//  ### Design-system pass notes
+//
+//  - All hand-rolled `Color.red/.orange/.blue` references now flow
+//    through `BlueTheme` semantic tokens (`Color.danger`,
+//    `Color.warning`, `Color.primaryBlue`, `Color.textSecondary`, …).
+//  - T2/T3/T4 use a `StatusPill`-style tinted capsule around the action
+//    verb in the header instead of the previous flat `Text(reason.action)`.
+//  - T4's two-tap arming now animates the destructive-button background
+//    (0.25s spring) so the "armed" state is unmistakable.
 //
 
 #if os(iOS)
@@ -36,6 +47,29 @@ fileprivate func resourceLabel(
     return tool
 }
 
+/// StatusPill-style tinted action verb capsule.  Kept local because
+/// the action verb comes from `IntentCopy.actionButton(...)`, which is
+/// tier-specific and doesn't map cleanly to `StatusPillKind`.
+@available(iOS 17.0, *)
+fileprivate struct PermissionActionPill: View {
+    let verb: String
+    let tint: Color
+
+    var body: some View {
+        Text(verb)
+            .font(.caption2.weight(.semibold))
+            .foregroundColor(tint)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 3)
+            .background(
+                Capsule().fill(tint.opacity(0.14))
+            )
+            .overlay(
+                Capsule().stroke(tint.opacity(0.30), lineWidth: 0.5)
+            )
+    }
+}
+
 // MARK: - T1 banner
 
 @available(iOS 17.0, *)
@@ -52,12 +86,12 @@ struct T1Banner: View {
     var body: some View {
         HStack(spacing: 10) {
             Image(systemName: "info.circle")
-                .font(.system(size: 14, weight: .medium))
-                .foregroundStyle(.blue)
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(Color.primaryBlue)
 
             Text("\(reason.action) \(resourceLabel(for: resource, tool: reason.tool))")
                 .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(.primary)
+                .foregroundColor(.textPrimary)
                 .lineLimit(1)
 
             Spacer(minLength: 8)
@@ -65,15 +99,19 @@ struct T1Banner: View {
             if remaining > 0 {
                 Text("\(remaining)s")
                     .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(.secondary)
+                    .foregroundColor(.textSecondary)
                     .frame(minWidth: 22, alignment: .trailing)
             }
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
         .background(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(Color.blue.opacity(0.08))
+            RoundedRectangle(cornerRadius: ThemeConstants.cornerRadiusSmall, style: .continuous)
+                .fill(Color.primaryBlue.opacity(0.08))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: ThemeConstants.cornerRadiusSmall, style: .continuous)
+                .stroke(Color.primaryBlue.opacity(0.22), lineWidth: 0.5)
         )
         .task {
             await countdown()
@@ -108,22 +146,27 @@ struct T2Card: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             // Title
-            Text("AI Agent wants to")
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(.secondary)
+            HStack(spacing: 8) {
+                Text("AI Agent wants to")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundColor(.textSecondary)
+                Spacer(minLength: 0)
+                PermissionActionPill(verb: actionButtonLabel, tint: Color.primaryBlue)
+            }
 
             // Icon + action + resource
             HStack(spacing: 10) {
                 Image(systemName: toolIcon(for: reason.tool))
-                    .font(.system(size: 18, weight: .medium))
-                    .foregroundStyle(.blue)
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundStyle(Color.primaryBlue)
 
                 VStack(alignment: .leading, spacing: 2) {
                     Text(reason.action)
                         .font(.system(size: 16, weight: .semibold))
+                        .foregroundColor(.textPrimary)
                     Text(resourceLabel(for: resource, tool: reason.tool))
                         .font(.system(size: 13))
-                        .foregroundStyle(.secondary)
+                        .foregroundColor(.textSecondary)
                         .lineLimit(2)
                 }
             }
@@ -131,28 +174,10 @@ struct T2Card: View {
             Divider().opacity(0.4)
 
             // Why (verbatim LLM prose)
-            VStack(alignment: .leading, spacing: 3) {
-                Text("Why")
-                    .font(.system(size: 11, weight: .bold))
-                    .foregroundStyle(.secondary)
-                    .textCase(.uppercase)
-                Text(reason.purpose)
-                    .font(.system(size: 13))
-                    .foregroundStyle(.primary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
+            reasonRow(eyebrow: "Why", body: reason.purpose)
 
             // If denied
-            VStack(alignment: .leading, spacing: 3) {
-                Text("If denied")
-                    .font(.system(size: 11, weight: .bold))
-                    .foregroundStyle(.secondary)
-                    .textCase(.uppercase)
-                Text(reason.consequence)
-                    .font(.system(size: 13))
-                    .foregroundStyle(.primary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
+            reasonRow(eyebrow: "If denied", body: reason.consequence)
 
             // Actions
             HStack(spacing: 10) {
@@ -165,7 +190,7 @@ struct T2Card: View {
                         .padding(.vertical, 10)
                 }
                 .buttonStyle(.borderedProminent)
-                .tint(.blue)
+                .tint(Color.primaryBlue)
                 .accessibilityIdentifier("permissionCard.actionButton")
 
                 Button(role: .cancel) {
@@ -185,7 +210,7 @@ struct T2Card: View {
             HStack(spacing: 8) {
                 Text("Scope")
                     .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(.secondary)
+                    .foregroundColor(.textSecondary)
                 Picker("Scope", selection: $selectedScope) {
                     ForEach(scopeChoices, id: \.self) { scope in
                         Text(scope.displayName).tag(scope)
@@ -193,16 +218,17 @@ struct T2Card: View {
                 }
                 .labelsHidden()
                 .pickerStyle(.menu)
+                .tint(Color.primaryBlue)
             }
         }
         .padding(14)
         .background(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .fill(Color(.secondarySystemBackground))
+            RoundedRectangle(cornerRadius: ThemeConstants.cornerRadiusMedium, style: .continuous)
+                .fill(Color.primaryBlue.opacity(0.06))
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .stroke(Color.blue.opacity(0.25), lineWidth: 1)
+            RoundedRectangle(cornerRadius: ThemeConstants.cornerRadiusMedium, style: .continuous)
+                .stroke(Color.primaryBlue.opacity(0.25), lineWidth: 0.5)
         )
     }
 
@@ -229,49 +255,33 @@ struct T3WarningCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            // Header
+            // Header — warning icon + tinted action-verb pill
             HStack(spacing: 8) {
                 Image(systemName: "exclamationmark.triangle.fill")
                     .font(.system(size: 16, weight: .bold))
-                    .foregroundStyle(.red)
+                    .foregroundStyle(Color.danger)
                 Text("AI Agent wants to")
                     .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(.red)
+                    .foregroundColor(Color.danger)
+                Spacer(minLength: 0)
+                PermissionActionPill(verb: actionButtonLabel, tint: Color.danger)
             }
 
-            // Action + resource (bold red)
+            // Action + resource (bold danger)
             Text("\(reason.action) \(resourceLabel(for: resource, tool: reason.tool))")
                 .font(.system(size: 17, weight: .bold))
-                .foregroundStyle(.red)
+                .foregroundColor(Color.danger)
                 .fixedSize(horizontal: false, vertical: true)
 
             Divider().opacity(0.3)
 
             // Why (verbatim)
-            VStack(alignment: .leading, spacing: 3) {
-                Text("Why")
-                    .font(.system(size: 11, weight: .bold))
-                    .foregroundStyle(.secondary)
-                    .textCase(.uppercase)
-                Text(reason.purpose)
-                    .font(.system(size: 13))
-                    .foregroundStyle(.primary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
+            reasonRow(eyebrow: "Why", body: reason.purpose)
 
             // If denied (verbatim)
-            VStack(alignment: .leading, spacing: 3) {
-                Text("If denied")
-                    .font(.system(size: 11, weight: .bold))
-                    .foregroundStyle(.secondary)
-                    .textCase(.uppercase)
-                Text(reason.consequence)
-                    .font(.system(size: 13))
-                    .foregroundStyle(.primary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
+            reasonRow(eyebrow: "If denied", body: reason.consequence)
 
-            // Actions — red action-verb button
+            // Actions — destructive action-verb button
             HStack(spacing: 10) {
                 Button(role: .destructive) {
                     onAllow()
@@ -282,7 +292,7 @@ struct T3WarningCard: View {
                         .padding(.vertical, 10)
                 }
                 .buttonStyle(.borderedProminent)
-                .tint(.red)
+                .tint(Color.danger)
                 .accessibilityIdentifier("permissionCard.actionButton")
 
                 Button(role: .cancel) {
@@ -300,12 +310,12 @@ struct T3WarningCard: View {
         }
         .padding(14)
         .background(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .fill(Color.red.opacity(0.08))
+            RoundedRectangle(cornerRadius: ThemeConstants.cornerRadiusMedium, style: .continuous)
+                .fill(Color.danger.opacity(0.08))
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .stroke(Color.red.opacity(0.45), lineWidth: 1.2)
+            RoundedRectangle(cornerRadius: ThemeConstants.cornerRadiusMedium, style: .continuous)
+                .stroke(Color.danger.opacity(0.45), lineWidth: 1.0)
         )
     }
 
@@ -336,102 +346,73 @@ struct T4CriticalOverlay: View {
     @State private var armed: Bool = false
     @State private var armedExpiry: Date? = nil
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     /// Arming window — after this many seconds the arm resets so an
     /// abandoned card doesn't leave the button loaded.
     private let armingWindow: TimeInterval = 4.0
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            // Header — double warning
+            // Header — double warning + tinted action-verb pill
             HStack(spacing: 6) {
                 Image(systemName: "exclamationmark.triangle.fill")
                     .font(.system(size: 18, weight: .bold))
-                    .foregroundStyle(.red)
+                    .foregroundStyle(Color.danger)
                 Image(systemName: "exclamationmark.triangle.fill")
                     .font(.system(size: 18, weight: .bold))
-                    .foregroundStyle(.red)
+                    .foregroundStyle(Color.danger)
                 Text("AI Agent wants to")
                     .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(.red)
+                    .foregroundColor(Color.danger)
+                Spacer(minLength: 0)
+                PermissionActionPill(verb: actionButtonLabel, tint: Color.danger)
             }
 
-            // Action headline — large, red
+            // Action headline — large, danger
             Text(headline)
                 .font(.system(size: 20, weight: .heavy))
-                .foregroundStyle(.red)
+                .foregroundColor(Color.danger)
                 .fixedSize(horizontal: false, vertical: true)
 
             // Affected paths list (T4 only)
             if !affectedPaths.isEmpty {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Affected")
-                        .font(.system(size: 11, weight: .bold))
-                        .foregroundStyle(.secondary)
-                        .textCase(.uppercase)
-                    VStack(alignment: .leading, spacing: 2) {
-                        ForEach(Array(affectedPaths.prefix(10).enumerated()), id: \.offset) { _, path in
-                            HStack(alignment: .top, spacing: 6) {
-                                Text("•")
-                                    .font(.system(size: 12))
-                                    .foregroundStyle(.secondary)
-                                Text(path)
-                                    .font(.system(size: 12, design: .monospaced))
-                                    .foregroundStyle(.primary)
-                                    .lineLimit(1)
-                                    .truncationMode(.middle)
-                            }
-                        }
-                        if affectedPaths.count > 10 {
-                            Text("+ \(affectedPaths.count - 10) more")
-                                .font(.system(size: 11))
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    .padding(8)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .fill(Color.black.opacity(0.04))
-                    )
-                }
+                affectedPathsSection
             }
 
             // Why (verbatim)
-            VStack(alignment: .leading, spacing: 3) {
-                Text("Why")
-                    .font(.system(size: 11, weight: .bold))
-                    .foregroundStyle(.secondary)
-                    .textCase(.uppercase)
-                Text(reason.purpose)
-                    .font(.system(size: 13))
-                    .foregroundStyle(.primary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
+            reasonRow(eyebrow: "Why", body: reason.purpose)
 
             // If denied (verbatim)
-            VStack(alignment: .leading, spacing: 3) {
-                Text("If denied")
-                    .font(.system(size: 11, weight: .bold))
-                    .foregroundStyle(.secondary)
-                    .textCase(.uppercase)
-                Text(reason.consequence)
-                    .font(.system(size: 13))
-                    .foregroundStyle(.primary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
+            reasonRow(eyebrow: "If denied", body: reason.consequence)
 
-            // Two-tap action
+            // Two-tap action — animated background on arm
             HStack(spacing: 10) {
                 Button(role: .destructive) {
                     handleConfirmTap()
                 } label: {
                     Text(confirmLabel)
                         .font(.system(size: 15, weight: .bold))
+                        .foregroundStyle(.white)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 12)
+                        .background(
+                            RoundedRectangle(cornerRadius: ThemeConstants.cornerRadiusSmall, style: .continuous)
+                                .fill(armed ? Color.danger : Color.danger.opacity(0.82))
+                        )
+                        .overlay(
+                            // Pulse ring appears when armed to reinforce
+                            // the "one more tap commits" state.
+                            RoundedRectangle(cornerRadius: ThemeConstants.cornerRadiusSmall, style: .continuous)
+                                .stroke(Color.danger.opacity(armed ? 0.9 : 0), lineWidth: armed ? 2 : 0)
+                        )
+                        .scaleEffect(armed && !reduceMotion ? 1.02 : 1.0)
+                        .animation(
+                            reduceMotion ? nil : AnimationConstants.snappy,
+                            value: armed
+                        )
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(.red)
+                .buttonStyle(.plain)
                 .accessibilityIdentifier("permissionCard.actionButton")
 
                 Button(role: .cancel) {
@@ -449,20 +430,56 @@ struct T4CriticalOverlay: View {
             if armed {
                 Text("Tap once more to confirm.")
                     .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(.red)
+                    .foregroundColor(Color.danger)
                     .frame(maxWidth: .infinity, alignment: .center)
                     .padding(.top, 2)
+                    .transition(.opacity.combined(with: .move(edge: .bottom)))
             }
         }
         .padding(16)
         .background(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .fill(Color.red.opacity(0.12))
+            RoundedRectangle(cornerRadius: ThemeConstants.cornerRadiusMedium, style: .continuous)
+                .fill(Color.danger.opacity(0.12))
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .stroke(Color.red, lineWidth: 1.5)
+            RoundedRectangle(cornerRadius: ThemeConstants.cornerRadiusMedium, style: .continuous)
+                .stroke(Color.danger, lineWidth: 1.5)
         )
+    }
+
+    @ViewBuilder
+    private var affectedPathsSection: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("Affected")
+                .font(.system(size: 11, weight: .bold))
+                .foregroundColor(.textSecondary)
+                .textCase(.uppercase)
+            VStack(alignment: .leading, spacing: 2) {
+                ForEach(Array(affectedPaths.prefix(10).enumerated()), id: \.offset) { _, path in
+                    HStack(alignment: .top, spacing: 6) {
+                        Text("•")
+                            .font(.system(size: 12))
+                            .foregroundColor(.textSecondary)
+                        Text(path)
+                            .font(.system(size: 12, design: .monospaced))
+                            .foregroundColor(.textPrimary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                }
+                if affectedPaths.count > 10 {
+                    Text("+ \(affectedPaths.count - 10) more")
+                        .font(.system(size: 11))
+                        .foregroundColor(.textSecondary)
+                }
+            }
+            .padding(8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: ThemeConstants.cornerRadiusSmall, style: .continuous)
+                    .fill(Color.glassShadow.opacity(0.12))
+            )
+        }
     }
 
     private var headline: String {
@@ -472,6 +489,16 @@ struct T4CriticalOverlay: View {
         }
         let resourceText = resourceLabel(for: resource, tool: reason.tool)
         return "\(base) — \(resourceText)"
+    }
+
+    private var actionButtonLabel: String {
+        let label = IntentCopy.actionButton(
+            tool: reason.tool,
+            action: reason.action,
+            tier: reason.tier.rawValue,
+            itemCount: itemCount
+        )
+        return label.isEmpty ? (reason.action.isEmpty ? "Confirm" : reason.action) : label
     }
 
     private var confirmLabel: String {
@@ -486,14 +513,18 @@ struct T4CriticalOverlay: View {
            let expiry = armedExpiry,
            now <= expiry {
             // Second tap within window — commit.
-            armed = false
+            withAnimation(reduceMotion ? nil : AnimationConstants.snappy) {
+                armed = false
+            }
             armedExpiry = nil
             onConfirm()
             return
         }
 
         // Arm (or re-arm after expiry).
-        armed = true
+        withAnimation(reduceMotion ? nil : AnimationConstants.snappy) {
+            armed = true
+        }
         armedExpiry = now.addingTimeInterval(armingWindow)
 
         // Auto-disarm after the window elapses.
@@ -503,7 +534,9 @@ struct T4CriticalOverlay: View {
             await MainActor.run {
                 // Only disarm if we're still on the same arming cycle.
                 if armedExpiry == deadline {
-                    armed = false
+                    withAnimation(reduceMotion ? nil : AnimationConstants.snappy) {
+                        armed = false
+                    }
                     armedExpiry = nil
                 }
             }
@@ -512,6 +545,23 @@ struct T4CriticalOverlay: View {
 }
 
 // MARK: - Shared helpers
+
+/// Small eyebrow + body row used by T2/T3/T4.  Keeps the "Why" / "If
+/// denied" rendering identical and token-driven across every tier.
+@available(iOS 17.0, *)
+@ViewBuilder
+fileprivate func reasonRow(eyebrow: String, body: String) -> some View {
+    VStack(alignment: .leading, spacing: 3) {
+        Text(eyebrow)
+            .font(.system(size: 11, weight: .bold))
+            .foregroundColor(.textSecondary)
+            .textCase(.uppercase)
+        Text(body)
+            .font(.system(size: 13))
+            .foregroundColor(.textPrimary)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+}
 
 /// Map a tool name to a best-effort SF Symbol.
 @available(iOS 17.0, *)

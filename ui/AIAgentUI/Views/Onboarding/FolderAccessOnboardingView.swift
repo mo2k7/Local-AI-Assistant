@@ -110,25 +110,26 @@ struct FolderAccessOnboardingView: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 18) {
+                VStack(alignment: .leading, spacing: ThemeConstants.spacingL + 2) {
                     headerSection
                     recommendedSection
                     customSection
                     if let err = errorBanner {
                         banner(err)
                     }
-                    Spacer(minLength: 12)
+                    Spacer(minLength: ThemeConstants.spacingM)
                 }
-                .padding(.horizontal, 20)
-                .padding(.top, 12)
+                .padding(.horizontal, ThemeConstants.spacingXL)
+                .padding(.top, ThemeConstants.spacingM)
                 .padding(.bottom, 100) // leave room for the sticky footer
                 .accessibilityIdentifier("onboarding.container")
             }
             .scrollIndicators(.hidden)
+            .background(.ultraThinMaterial)
             .safeAreaInset(edge: .bottom) {
                 footer
-                    .padding(.horizontal, 20)
-                    .padding(.vertical, 12)
+                    .padding(.horizontal, ThemeConstants.spacingXL)
+                    .padding(.vertical, ThemeConstants.spacingM)
                     .background(.ultraThinMaterial)
             }
             .navigationBarTitleDisplayMode(.inline)
@@ -137,6 +138,7 @@ struct FolderAccessOnboardingView: View {
                     Button("Skip for now") {
                         skip()
                     }
+                    .tint(.primaryBlue)
                     .accessibilityIdentifier("onboarding.skipToolbarButton")
                 }
             }
@@ -153,31 +155,33 @@ struct FolderAccessOnboardingView: View {
     // MARK: - Sections
 
     private var headerSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: ThemeConstants.spacingM) {
             Text("Let AI Agent see your files")
-                .font(.system(size: 28, weight: .bold))
+                .font(.largeTitle.weight(.bold))
+                .foregroundStyle(Color.textPrimary)
                 .fixedSize(horizontal: false, vertical: true)
 
             Text("AI Agent works entirely on this device. It only sees folders you grant — and you can change this anytime in Settings.")
-                .font(.system(size: 14))
-                .foregroundStyle(.secondary)
+                .font(.subheadline)
+                .foregroundStyle(Color.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
 
             Text("Pre-granting folders lets Siri answer right away instead of stopping to ask every time.")
-                .font(.system(size: 14))
-                .foregroundStyle(.secondary)
+                .font(.subheadline)
+                .foregroundStyle(Color.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
     }
 
     private var recommendedSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: ThemeConstants.spacingM) {
             Text("Recommended")
-                .font(.system(size: 14, weight: .bold))
-                .foregroundStyle(.secondary)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(Color.textSecondary)
                 .textCase(.uppercase)
+                .tracking(0.4)
 
-            VStack(spacing: 8) {
+            VStack(spacing: ThemeConstants.spacingS) {
                 ForEach(RecommendedFolder.allCases) { folder in
                     RecommendedFolderRow(
                         folder: folder,
@@ -191,62 +195,71 @@ struct FolderAccessOnboardingView: View {
     }
 
     private var customSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: ThemeConstants.spacingS) {
             Text("Custom")
-                .font(.system(size: 14, weight: .bold))
-                .foregroundStyle(.secondary)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(Color.textSecondary)
                 .textCase(.uppercase)
+                .tracking(0.4)
 
             Button {
                 showingCustomPicker = true
             } label: {
-                HStack(spacing: 10) {
+                HStack(spacing: ThemeConstants.spacingM) {
                     Image(systemName: "plus.circle")
-                        .font(.system(size: 18, weight: .medium))
+                        .font(.title3.weight(.medium))
+                        .foregroundStyle(Color.primaryBlue)
                     Text("Add another folder")
-                        .font(.system(size: 15, weight: .medium))
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(Color.textPrimary)
                     Spacer()
                 }
-                .padding(12)
+                .padding(ThemeConstants.spacingM)
                 .background(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(Color(.secondarySystemBackground))
+                    RoundedRectangle(cornerRadius: ThemeConstants.cornerRadiusMedium, style: .continuous)
+                        .fill(.thinMaterial)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: ThemeConstants.cornerRadiusMedium, style: .continuous)
+                        .stroke(Color.glassStroke, lineWidth: 0.8)
                 )
             }
             .buttonStyle(.plain)
 
             if !customPickedURLs.isEmpty {
-                VStack(alignment: .leading, spacing: 4) {
+                VStack(alignment: .leading, spacing: ThemeConstants.spacingXS) {
                     ForEach(customPickedURLs, id: \.self) { url in
-                        HStack(spacing: 8) {
+                        HStack(spacing: ThemeConstants.spacingS) {
                             Image(systemName: "folder.fill")
-                                .font(.system(size: 12))
-                                .foregroundStyle(.blue)
+                                .font(.caption)
+                                .foregroundStyle(Color.primaryBlue)
                             Text(url.lastPathComponent)
-                                .font(.system(size: 12, weight: .medium))
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(Color.textPrimary)
                             Spacer()
                         }
                     }
                 }
-                .padding(.leading, 4)
+                .padding(.leading, ThemeConstants.spacingXS)
             }
         }
     }
 
     private var footer: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: ThemeConstants.spacingM) {
             Button {
                 continueWithSelection()
             } label: {
                 HStack {
                     if isProcessing { ProgressView().controlSize(.small) }
                     Text(continueButtonLabel)
-                        .font(.system(size: 16, weight: .semibold))
+                        .font(.headline)
                 }
                 .frame(maxWidth: .infinity)
-                .padding(.vertical, 12)
+                .padding(.vertical, ThemeConstants.spacingM)
             }
             .buttonStyle(.borderedProminent)
+            .tint(.primaryBlue)
             .disabled(isProcessing)
             .accessibilityIdentifier("onboarding.continueButton")
 
@@ -268,19 +281,23 @@ struct FolderAccessOnboardingView: View {
     }
 
     private func banner(_ text: String) -> some View {
-        HStack(spacing: 8) {
+        HStack(spacing: ThemeConstants.spacingS) {
             Image(systemName: "exclamationmark.circle.fill")
-                .foregroundStyle(.orange)
+                .foregroundStyle(Color.warning)
             Text(text)
-                .font(.system(size: 13))
-                .foregroundStyle(.primary)
+                .font(.footnote)
+                .foregroundStyle(Color.textPrimary)
                 .fixedSize(horizontal: false, vertical: true)
             Spacer()
         }
-        .padding(10)
+        .padding(ThemeConstants.spacingM)
         .background(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(Color.orange.opacity(0.12))
+            RoundedRectangle(cornerRadius: ThemeConstants.cornerRadiusMedium, style: .continuous)
+                .fill(Color.warning.opacity(0.12))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: ThemeConstants.cornerRadiusMedium, style: .continuous)
+                .stroke(Color.warning.opacity(0.25), lineWidth: 0.8)
         )
     }
 
@@ -392,35 +409,39 @@ struct RecommendedFolderRow: View {
 
     var body: some View {
         Button(action: toggle) {
-            HStack(spacing: 12) {
+            HStack(spacing: ThemeConstants.spacingM) {
                 Image(systemName: folder.systemImage)
-                    .font(.system(size: 18))
-                    .foregroundStyle(.blue)
+                    .font(.title3)
+                    .foregroundStyle(Color.primaryBlue)
                     .frame(width: 32)
 
                 VStack(alignment: .leading, spacing: 2) {
                     Text(folder.displayName)
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(.primary)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(Color.textPrimary)
                     Text(folder.subtitle)
-                        .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
+                        .font(.caption)
+                        .foregroundStyle(Color.textSecondary)
                 }
 
                 Spacer()
 
                 Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                    .font(.system(size: 20, weight: .medium))
-                    .foregroundStyle(isSelected ? Color.blue : Color.secondary.opacity(0.5))
+                    .font(.title3.weight(.medium))
+                    .foregroundStyle(isSelected ? Color.primaryBlue : Color.textTertiary)
             }
-            .padding(12)
+            .padding(ThemeConstants.spacingM)
             .background(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(isSelected ? Color.blue.opacity(0.08) : Color(.secondarySystemBackground))
+                RoundedRectangle(cornerRadius: ThemeConstants.cornerRadiusMedium, style: .continuous)
+                    .fill(isSelected ? Color.primaryBlue.opacity(0.08) : Color.clear)
+                    .background(
+                        RoundedRectangle(cornerRadius: ThemeConstants.cornerRadiusMedium, style: .continuous)
+                            .fill(.thinMaterial)
+                    )
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .stroke(isSelected ? Color.blue.opacity(0.4) : Color.clear, lineWidth: 1)
+                RoundedRectangle(cornerRadius: ThemeConstants.cornerRadiusMedium, style: .continuous)
+                    .stroke(isSelected ? Color.primaryBlue.opacity(0.4) : Color.glassStroke, lineWidth: 0.8)
             )
         }
         .buttonStyle(.plain)
