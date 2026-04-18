@@ -17,12 +17,17 @@ let package = Package(
     ],
     dependencies: [
         .package(url: "https://github.com/swiftlang/swift-testing.git", from: "0.6.0"),
+        // Local shared package — Siri integration types + engine.  Must
+        // also stay listed in project.yml for xcodegen-generated builds.
+        .package(path: "AIAgentCore"),
     ],
     targets: [
         // Main executable target with all UI components
         .executableTarget(
             name: "AIAgentApp",
-            dependencies: [],
+            dependencies: [
+                .product(name: "AIAgentCore", package: "AIAgentCore"),
+            ],
             path: "AIAgentUI",
             exclude: [
                 "App/Info.plist",
