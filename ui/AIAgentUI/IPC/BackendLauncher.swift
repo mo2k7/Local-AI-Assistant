@@ -632,27 +632,106 @@ final class BackendLauncher {
         if fileManager.fileExists(atPath: venvPython3) {
             return venvPython3
         }
-        do {
-            if let poetry = try await findPoetryPython(in: root.path) {
-                return poetry
-            }
-            throw BackendError.pythonNotFound
-        } catch {
-            throw BackendError.launchFailed("Poetry python lookup failed: \(error.localizedDescription)")
+        // Poetry path — let launchFailed messages propagate verbatim so
+        // the user sees the real remediation (e.g. "install poetry")
+        // instead of a double-wrapped "Failed to start backend: …".
+        if let poetry = try await findPoetryPython(in: root.path) {
+            return poetry
         }
+        throw BackendError.pythonNotFound
+    }
+
+    /// Common macOS locations where `poetry` is installed.  When the
+    /// app is launched from Finder/Xcode/launchd it inherits a minimal
+    /// PATH (`/usr/bin:/bin:/usr/sbin:/sbin`) that excludes all of these.
+    private nonisolated static let poetrySearchDirectories: [String] = {
+        let home = NSHomeDirectory()
+        return [
+            "/opt/homebrew/bin",                           // Homebrew (Apple Silicon)
+            "/usr/local/bin",                              // Homebrew (Intel)
+            "\(home)/.local/bin",                          // pipx / official installer
+            "\(home)/.local/share/pypoetry/venv/bin",      // official installer alt path
+            "\(home)/.pyenv/shims",                        // pyenv
+            "\(home)/.asdf/shims",                         // asdf
+        ]
+    }()
+
+    /// Resolves `poetry` to an absolute path by checking known install
+    /// locations directly.  Returns nil if no executable is found.
+    private nonisolated static func resolvePoetryExecutable(fileManager: FileManager) -> String? {
+        for directory in poetrySearchDirectories {
+            let candidate = "\(directory)/poetry"
+            if fileManager.isExecutableFile(atPath: candidate) {
+                return candidate
+            }
+        }
+        return nil
+    }
+
+    /// Returns the process environment augmented with the known poetry/
+    /// Homebrew install locations on PATH so `env poetry …` can find the
+    /// binary even when the app was launched from a GUI context.
+    private nonisolated static func augmentedShellEnvironment() -> [String: String] {
+        var environment = ProcessInfo.processInfo.environment
+        let existing = environment["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin"
+        let existingComponents = Set(existing.split(separator: ":").map(String.init))
+        let additions = poetrySearchDirectories.filter { !existingComponents.contains($0) }
+        if !additions.isEmpty {
+            environment["PATH"] = (additions + [existing]).joined(separator: ":")
+        }
+        return environment
     }
 
     /// Finds Poetry-managed Python environment
     private nonisolated func findPoetryPython(in projectPath: String) async throws -> String? {
-        let result = try await ChildProcessCapture.run(
-            executableURL: URL(fileURLWithPath: "/usr/bin/env"),
-            arguments: ["poetry", "env", "info", "-p"],
-            currentDirectoryURL: URL(fileURLWithPath: projectPath),
-            environment: ProcessInfo.processInfo.environment
-        )
+        let fileManager = FileManager.default
+        let environment = Self.augmentedShellEnvironment()
+
+        // Prefer calling poetry by absolute path — more reliable than
+        // relying on `/usr/bin/env` walking the PATH we just augmented.
+        let executableURL: URL
+        let arguments: [String]
+        if let direct = Self.resolvePoetryExecutable(fileManager: fileManager) {
+            executableURL = URL(fileURLWithPath: direct)
+            arguments = ["env", "info", "-p"]
+        } else {
+            executableURL = URL(fileURLWithPath: "/usr/bin/env")
+            arguments = ["poetry", "env", "info", "-p"]
+        }
+
+        let result: CapturedProcessResult
+        do {
+            result = try await ChildProcessCapture.run(
+                executableURL: executableURL,
+                arguments: arguments,
+                currentDirectoryURL: URL(fileURLWithPath: projectPath),
+                environment: environment
+            )
+        } catch {
+            // Process.run() itself threw — almost always because the
+            // executable doesn't exist.  Surface a user-actionable hint.
+            throw BackendError.launchFailed(
+                "`poetry` was not found.  Install it with `brew install poetry` " +
+                "or `pipx install poetry`, then relaunch AI Agent."
+            )
+        }
 
         let stderrText = result.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
         if result.terminationStatus != 0 {
+            // `env: poetry: No such file or directory` — poetry isn't
+            // installed (common when the app is launched from Finder/
+            // Xcode, since launchd's inherited PATH is minimal).
+            let isMissingExecutable =
+                stderrText.contains("env: poetry") ||
+                stderrText.contains("command not found") ||
+                stderrText.lowercased().contains("no such file")
+            if isMissingExecutable {
+                throw BackendError.launchFailed(
+                    "`poetry` is not installed.  Install it with " +
+                    "`brew install poetry` or `pipx install poetry`, " +
+                    "then run `poetry install` in the project folder."
+                )
+            }
             let reason = stderrText.isEmpty ? "unknown poetry error" : stderrText
             throw BackendError.launchFailed(reason)
         }
@@ -661,7 +740,7 @@ final class BackendLauncher {
         if !envPath.isEmpty {
             return envPath + "/bin/python"
         }
-        
+
         return nil
     }
     
