@@ -1,0 +1,21 @@
+<!doctype html><html><head><meta charset="utf-8">
+<link rel="stylesheet" href="../colors_and_type.css">
+<style>
+  html,body{margin:0;padding:0;background:transparent;font-family:var(--font-system)}
+  .wrap{padding:18px;display:flex;flex-direction:column;gap:10px}
+  .card{padding:12px;border-radius:8px;background:rgba(255,255,255,0.6);border:1px solid;box-shadow:0 5px 10px rgba(0,0,0,0.10)}
+  .hdr{display:flex;align-items:center;gap:8px;font:var(--type-subheadline)}
+  .dot{width:8px;height:8px;border-radius:50%}
+  .name{font-family:var(--font-mono);font-size:12px}
+  .badge{margin-left:auto;font:var(--type-caption-2);padding:2px 8px;border-radius:999px}
+  .args{margin-top:6px;padding-left:16px;font-family:var(--font-mono);font-size:11px;color:var(--fg-2);line-height:1.6}
+  .k{color:var(--fg-2)}.v{color:var(--fg-1)}
+</style></head><body><div class="wrap">
+<div class="card" style="border-color:rgba(175,82,222,0.5)">
+  <div class="hdr"><span class="dot" style="background:#AF52DE"></span><span class="name">search_files</span><span class="badge" style="background:rgba(175,82,222,0.15);color:#AF52DE">Running</span></div>
+  <div class="args"><span class="k">query:</span> <span class="v">"*.py"</span><br><span class="k">scope:</span> <span class="v">"user_documents"</span></div>
+</div>
+<div class="card" style="border-color:rgba(52,199,89,0.5)">
+  <div class="hdr"><span class="dot" style="background:#34C759"></span><span class="name">read_text</span><span class="badge" style="background:rgba(52,199,89,0.15);color:#34C759">Succeeded</span></div>
+</div>
+</div></body></html>

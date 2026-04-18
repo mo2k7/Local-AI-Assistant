@@ -55,16 +55,26 @@ struct MainPanelView: View {
             // The drawingGroup modifier flattens views into a Metal texture which breaks
             // the macOS Input Method framework, causing the yellow "prohibited input" banner.
             VStack(spacing: 0) {
-                // Header
+                // Header — matches AmbientHeader.jsx (48pt row, ambient ring,
+                // session metadata, Notes/Clear/Menu 28pt circular buttons).
                 headerView
                     .sectionFade(edge: .bottom, height: 6)
 
-                // Content area
+                // Content area — WelcomeView or MessageListView.
                 MainContentAreaView(appState: appState)
 
-                // Input area
+                // Input area — Composer.jsx port.
                 MainInputAreaView(appState: appState, isFileDropTargeted: $isFileDropTargeted)
                     .sectionFade(edge: .top, height: 8)
+
+                // Developer status bar (memory · verbosity · model) — matches
+                // StatusBar.jsx.
+                StatusBarView(
+                    isConnected: connectionState.isConnected,
+                    memoryLabel: appState.memoryMode.displayName,
+                    verbosityLabel: appState.responseVerbosity.displayName,
+                    modelLabel: appState.selectedModel.resolvedDisplayName
+                )
             }
             #if os(macOS)
             .frame(
@@ -102,7 +112,9 @@ struct MainPanelView: View {
             }
 
             // Startup overlay (shown during initialization — on top of permissions)
-            StartupOverlay(appState: appState)
+            StartupOverlay(appState: appState, onOpenSettings: {
+                showSettingsSheet = true
+            })
 
             if let timeoutNotice = appState.requestTimeoutNotice {
                 timeoutOverlay(timeoutNotice)
@@ -174,59 +186,68 @@ struct MainPanelView: View {
                 .safeAreaInset(edge: .top) { Color.clear.frame(height: 0) }
             #endif
 
-            // Primary bar — always visible
-            HStack(alignment: .center, spacing: ThemeConstants.spacingS) {
-                // Status-reactive app icon (replaces static brain + connection dot)
+            // Primary bar — matches AmbientHeader.jsx: 48pt tall, 14pt side
+            // padding, hairline bottom border + subtle top→bottom white
+            // gradient.
+            HStack(alignment: .center, spacing: 10) {
+                // Status-reactive ambient brain icon (AmbientRing).
                 AmbientAppIcon(status: chatState.status, isConnected: connectionState.isConnected)
 
                 VStack(alignment: .leading, spacing: 1) {
-                    Text("AI Agent")
+                    Text(appState.activeSessionTitle.isEmpty ? "AI Agent" : appState.activeSessionTitle)
                         .font(.headline)
                         .foregroundColor(.textPrimary)
-                    Text(appState.activeSessionTitle)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    Text(chatState.status.shortText)
                         .font(.caption2)
                         .foregroundColor(.textSecondary)
                         .lineLimit(1)
                         .truncationMode(.tail)
-                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
-
-                Spacer()
+                .frame(maxWidth: .infinity, alignment: .leading)
 
                 // Permission indicator (if missing permissions)
                 if !permissionsManager.allPermissionsGranted {
                     PermissionIndicator()
                 }
 
-                // Notes toggle
-                Button(action: { appState.toggleNotesPanel() }) {
-                    Image(systemName: appState.isNotesPanelVisible ? "note.text" : "note.text.badge.plus")
-                        .font(.system(size: 13))
-                        .foregroundColor(appState.isNotesPanelVisible ? .primaryBlue : .textSecondary)
-                        .frame(width: 28, height: 28)
-                        .background(
-                            Circle()
-                                .fill(
-                                    (appState.isNotesPanelVisible ? Color.primaryBlue : Color.cardBackground)
-                                        .opacity(appState.isNotesPanelVisible ? 0.14 : 0.42)
-                                )
-                        )
-                }
-                .buttonStyle(.plain)
-                .help("Toggle Notes (Cmd+Shift+N)")
+                // Notes toggle — 28pt circular, transparent background, fg-2 icon.
+                HeaderIconButton(
+                    systemName: appState.isNotesPanelVisible ? "note.text" : "note.text.badge.plus",
+                    iconColor: appState.isNotesPanelVisible ? .primaryBlue : .textSecondary,
+                    help: "Toggle Notes (Cmd+Shift+N)",
+                    action: { appState.toggleNotesPanel() }
+                )
 
-                // Menu button
+                // Clear-messages — matches AmbientHeader.jsx trash button.
+                HeaderIconButton(
+                    systemName: "trash",
+                    iconColor: .textSecondary,
+                    help: "Clear messages",
+                    action: { appState.clearMessages() }
+                )
+
+                // Menu button — matches AmbientHeader.jsx ellipsis.circle.
                 menuButton
             }
-            .padding(.horizontal, ThemeConstants.spacingM)
-            .padding(.vertical, ThemeConstants.spacingS)
+            .padding(.horizontal, 14)
+            .frame(height: 48)
             .background(
                 LinearGradient(
-                    colors: [Color.white.opacity(0.05), Color.clear],
+                    colors: [
+                        Color.white.opacity(0.40),
+                        Color.white.opacity(0.15),
+                    ],
                     startPoint: .top,
                     endPoint: .bottom
                 )
             )
+            .overlay(alignment: .bottom) {
+                Rectangle()
+                    .fill(Color.glassStroke.opacity(0.6))
+                    .frame(height: 0.5)
+            }
 
             // Hover-reveal badge tray
             HeaderContextTray(appState: appState, isVisible: isHeaderHovered)
@@ -460,13 +481,11 @@ struct MainPanelView: View {
             }
         } label: {
             Image(systemName: "ellipsis.circle")
-                .font(.system(size: 18))
+                .font(.system(size: 15, weight: .medium))
                 .foregroundColor(.textSecondary)
                 .frame(width: 28, height: 28)
-                .background(
-                    Circle()
-                        .fill(Color.cardBackground.opacity(0.42))
-                )
+                .background(Circle().fill(Color.clear))
+                .contentShape(Circle())
         }
         #if os(macOS)
         .menuStyle(.borderlessButton)
@@ -880,7 +899,11 @@ private struct SessionManagerRow: View {
             }
             .buttonStyle(.plain)
             .foregroundColor(.statusError)
+            #if os(macOS)
             .opacity(isHovered ? 1 : 0)
+            #else
+            .opacity(0.7)
+            #endif
             .help("Delete session")
         }
         .padding(.horizontal, ThemeConstants.spacingS)
@@ -891,14 +914,56 @@ private struct SessionManagerRow: View {
         )
         .overlay(
             RoundedRectangle(cornerRadius: ThemeConstants.cornerRadiusSmall)
+                #if os(macOS)
                 .stroke(isHovered ? Color.primaryBlue.opacity(0.35) : Color.clear, lineWidth: 1)
+                #else
+                .stroke(isActive ? Color.primaryBlue.opacity(0.2) : Color.clear, lineWidth: 1)
+                #endif
         )
         .contentShape(Rectangle())
+        #if os(macOS)
         .onHover { hovering in
             withAnimation(.easeOut(duration: 0.12)) {
                 isHovered = hovering
             }
         }
+        #endif
+    }
+}
+
+// MARK: - Header Icon Button
+
+/// 28pt circular header button — matches the three transparent icon buttons
+/// in AmbientHeader.jsx (Notes, Clear, Menu).
+private struct HeaderIconButton: View {
+    let systemName: String
+    let iconColor: Color
+    let help: String
+    let action: () -> Void
+
+    @State private var isHovered: Bool = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: systemName)
+                .font(.system(size: 13, weight: .medium))
+                .foregroundColor(iconColor)
+                .frame(width: 28, height: 28)
+                .background(
+                    Circle()
+                        .fill(isHovered ? Color.glassStroke.opacity(0.25) : Color.clear)
+                )
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .help(help)
+        #if os(macOS)
+        .onHover { hovering in
+            withAnimation(.easeOut(duration: 0.12)) {
+                isHovered = hovering
+            }
+        }
+        #endif
     }
 }
 

@@ -1,0 +1,694 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>AI Agent — macOS Panel UI Kit</title>
+  <style>
+    :root {
+      --sans: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', system-ui, sans-serif;
+      --serif: 'Iowan Old Style', 'Palatino', Georgia, serif;
+      --mono: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+
+      /* Warm, trust-building palette */
+      --paper: #FBF9F5;
+      --paper-soft: #F5F1E8;
+      --card: #FFFFFF;
+      --ink-1: #1C1B1A;
+      --ink-2: #56524C;
+      --ink-3: #8F8A82;
+      --ink-4: #B8B2A8;
+      --hair: rgba(28,27,26,0.07);
+      --hair-2: rgba(28,27,26,0.12);
+      --hair-3: rgba(28,27,26,0.18);
+
+      /* Mode accents — one hue each, muted */
+      --direct: #3B7DFF;
+      --direct-soft: #EAF1FF;
+      --plan: #0E8A7F;
+      --plan-soft: #E3F3F1;
+      --teacher: #B87324;
+      --teacher-soft: #F7ECDC;
+
+      --ok: #2B8A4C;
+    }
+    html, body { margin:0; padding:0; height:100%; font-family: var(--sans); color: var(--ink-1); -webkit-font-smoothing: antialiased; }
+    body {
+      min-height: 100vh;
+      background:
+        radial-gradient(70% 60% at 30% 20%, #F5E8D6 0%, transparent 55%),
+        radial-gradient(60% 55% at 80% 80%, #E9DDC9 0%, transparent 55%),
+        linear-gradient(160deg, #EFE6D5 0%, #E8DBC3 100%);
+      display: grid; place-items: center; padding: 40px;
+    }
+    #root { display: flex; justify-content: center; }
+    button, textarea, input { font-family: inherit; }
+    button { -webkit-tap-highlight-color: transparent; }
+    *:focus-visible { outline: 2px solid var(--direct); outline-offset: 2px; border-radius: 6px; }
+    ::-webkit-scrollbar { width: 6px; height: 6px; }
+    ::-webkit-scrollbar-thumb { background: rgba(28,27,26,0.14); border-radius: 3px; }
+    ::-webkit-scrollbar-track { background: transparent; }
+
+    @keyframes dot { 0%,80%,100% { opacity:.22 } 40% { opacity:1 } }
+    @keyframes cursor { 0%,50% { opacity:1 } 50.01%,100% { opacity:0 } }
+    @keyframes slideIn { from { opacity:0; transform: translateY(4px) } to { opacity:1; transform: translateY(0) } }
+    @keyframes modeShift { from { transform: scale(0.96); opacity: 0.5 } to { transform: scale(1); opacity: 1 } }
+    @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
+  </style>
+</head>
+<body>
+  <div id="root"></div>
+
+  <script src="https://unpkg.com/react@18.3.1/umd/react.development.js" integrity="sha384-hD6/rw4ppMLGNu3tX5cjIb+uRZ7UkRJ6BPkLpg4hAu/6onKUg4lLsHAs9EBPT82L" crossorigin="anonymous"></script>
+  <script src="https://unpkg.com/react-dom@18.3.1/umd/react-dom.development.js" integrity="sha384-u6aeetuaXnQ38mYT8rp6sbXaQe3NL9t+IBXmnYxwkUI2Hw4bsp2Wvmx4yRQF1uAm" crossorigin="anonymous"></script>
+  <script src="https://unpkg.com/@babel/standalone@7.29.0/babel.min.js" integrity="sha384-m08KidiNqLdpJqLq95G/LEi8Qvjl/xUYll3QILypMoQ65QorJ9Lvtp2RXYGBFj1y" crossorigin="anonymous"></script>
+
+<script type="text/babel" data-presets="react">
+const { useState, useRef, useEffect } = React;
+const h = React.createElement;
+
+const MODES = {
+  direct:  { id:'direct',  label:'Direct',  color:'var(--direct)',  soft:'var(--direct-soft)',
+    contract: "I act right away. I'll still preview before deleting or overwriting.",
+    icon: 'bolt' },
+  plan:    { id:'plan',    label:'Plan',    color:'var(--plan)',    soft:'var(--plan-soft)',
+    contract: "I write a full plan and wait for your go-ahead before any change.",
+    icon: 'clipboard' },
+  teacher: { id:'teacher', label:'Teacher', color:'var(--teacher)', soft:'var(--teacher-soft)',
+    contract: "I explain what I'm doing and why, step by step.",
+    icon: 'book' },
+};
+
+/* ======================== Icons ======================== */
+function Icon({ name, size = 16, color = 'currentColor', strokeWidth = 1.6 }) {
+  const P = {
+    paperclip: [h('path',{key:1,d:"m21 11-9.5 9.5a5 5 0 0 1-7-7L14 4a3.5 3.5 0 0 1 5 5L9.5 18.5a2 2 0 0 1-3-3L15 7"})],
+    arrow: [h('path',{key:1,d:"M5 12h14M13 6l6 6-6 6"})],
+    plus: [h('path',{key:1,d:"M12 5v14M5 12h14"})],
+    more: [h('circle',{key:1,cx:6,cy:12,r:1.3}),h('circle',{key:2,cx:12,cy:12,r:1.3}),h('circle',{key:3,cx:18,cy:12,r:1.3})],
+    check: [h('path',{key:1,d:"M4 12l5 5L20 6"})],
+    close: [h('path',{key:1,d:"M6 6l12 12M6 18L18 6"})],
+    lock: [h('rect',{key:1,x:5,y:11,width:14,height:10,rx:2}),h('path',{key:2,d:"M8 11V8a4 4 0 0 1 8 0v3"})],
+    folder: [h('path',{key:1,d:"M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z"})],
+    search: [h('circle',{key:1,cx:11,cy:11,r:6}),h('path',{key:2,d:"m20 20-4.35-4.35"})],
+    eye: [h('path',{key:1,d:"M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"}),h('circle',{key:2,cx:12,cy:12,r:3})],
+    undo: [h('path',{key:1,d:"M9 14L4 9l5-5"}),h('path',{key:2,d:"M4 9h11a5 5 0 0 1 5 5v1"})],
+    wave: [h('path',{key:1,d:"M3 12c2 0 2-4 4-4s2 4 4 4 2-4 4-4 2 4 4 4 2-4 2-4"})],
+    bolt: [h('path',{key:1,d:"M13 2L4 14h7l-1 8 9-12h-7l1-8z"})],
+    clipboard: [h('rect',{key:1,x:8,y:4,width:8,height:3,rx:1}),h('rect',{key:2,x:5,y:4,width:14,height:17,rx:2}),h('path',{key:3,d:"M9 12h6M9 16h4"})],
+    book: [h('path',{key:1,d:"M4 19.5A2.5 2.5 0 0 1 6.5 17H20"}),h('path',{key:2,d:"M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"})],
+    chevron: [h('path',{key:1,d:"M6 9l6 6 6-6"})],
+    info: [h('circle',{key:1,cx:12,cy:12,r:9}),h('path',{key:2,d:"M12 8h.01M11 12h1v5h1"})],
+    shield: [h('path',{key:1,d:"M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6l8-3z"})],
+  };
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth={strokeWidth} strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0, display:'block' }}>
+      {P[name]}
+    </svg>
+  );
+}
+
+/* ======================== Header ======================== */
+function Header({ title, subtitle, onMenu }) {
+  return (
+    <div style={{ display:'flex', alignItems:'center', gap:11, padding:'14px 16px 12px' }}>
+      {/* App mark — calm gradient dot, no breathing */}
+      <div style={{ position:'relative', width:28, height:28, display:'grid', placeItems:'center' }}>
+        <div style={{ position:'absolute', inset:0, borderRadius:'50%', background:'radial-gradient(circle, rgba(59,125,255,0.18) 0%, transparent 65%)' }} />
+        <div style={{ width:18, height:18, borderRadius:'50%',
+          background:'linear-gradient(135deg,#5E98FF,#2E63D9)',
+          boxShadow:'inset 0 -1.5px 3px rgba(0,0,0,0.18), inset 0 1px 1.5px rgba(255,255,255,0.45)' }} />
+      </div>
+      <div style={{ flex:1, minWidth:0, lineHeight:1.2 }}>
+        <div style={{ fontSize:13.5, fontWeight:600, color:'var(--ink-1)', letterSpacing:'-0.005em', overflow:'hidden', textOverflow:'ellipsis', whiteSpace:'nowrap' }}>{title}</div>
+        <div style={{ fontSize:11, color:'var(--ink-3)', marginTop:1 }}>{subtitle}</div>
+      </div>
+      <Tooltip text="Privacy: your files stay on this Mac">
+        <div style={{ width:26, height:26, borderRadius:7, display:'grid', placeItems:'center', color:'var(--ok)', background:'rgba(43,138,76,0.08)' }}>
+          <Icon name="shield" size={13} strokeWidth={1.8} />
+        </div>
+      </Tooltip>
+      <button onClick={onMenu} aria-label="Menu"
+        onMouseEnter={(e)=>e.currentTarget.style.background='var(--hair)'}
+        onMouseLeave={(e)=>e.currentTarget.style.background='transparent'}
+        style={{ width:26, height:26, borderRadius:7, border:'none', background:'transparent', color:'var(--ink-2)', cursor:'pointer', display:'grid', placeItems:'center', transition:'background 120ms ease' }}>
+        <Icon name="more" size={15} />
+      </button>
+    </div>
+  );
+}
+
+function Tooltip({ children, text }) {
+  const [show, setShow] = useState(false);
+  return (
+    <div style={{ position:'relative' }} onMouseEnter={()=>setShow(true)} onMouseLeave={()=>setShow(false)}>
+      {children}
+      {show && (
+        <div style={{ position:'absolute', top:'calc(100% + 6px)', right:0, padding:'5px 8px', borderRadius:6,
+          background:'var(--ink-1)', color:'#FFF', fontSize:10.5, whiteSpace:'nowrap', zIndex:10,
+          animation:'slideIn 120ms ease', pointerEvents:'none' }}>
+          {text}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/* ======================== Mode selector — sits directly above the composer,
+   so the user sees exactly which mode governs their next Send ======================== */
+function ModeRail({ mode, setMode }) {
+  const ids = ['direct','plan','teacher'];
+  const current = MODES[mode];
+  const activeIdx = ids.indexOf(mode);
+  const [hovered, setHovered] = useState(null);
+  const tip = hovered ? MODES[hovered] : current;
+
+  return (
+    <div style={{ padding:'0 14px' }}>
+      {/* Contract line — always shows the active mode's promise; previews on hover */}
+      <div key={tip.id + (hovered ? '-h' : '')}
+        style={{ display:'flex', alignItems:'center', gap:6, padding:'2px 2px 6px',
+          animation:'modeShift 180ms ease', minHeight:16 }}>
+        <span style={{ width:5, height:5, borderRadius:'50%', background: tip.color, flexShrink:0 }} />
+        <div style={{ fontSize:11, color:'var(--ink-2)', lineHeight:1.35,
+          fontStyle: hovered ? 'italic' : 'normal',
+          opacity: hovered ? 0.75 : 1,
+          overflow:'hidden', textOverflow:'ellipsis', whiteSpace:'nowrap' }}>
+          {hovered ? <><strong style={{ fontWeight:600, color: tip.color, fontStyle:'normal' }}>{tip.label}</strong> — {tip.contract}</> : tip.contract}
+        </div>
+      </div>
+
+      {/* Segmented rail — compact, visually connected to composer below */}
+      <div style={{ position:'relative', display:'flex', padding:3, background:'rgba(255,255,255,0.55)',
+        borderRadius:'10px 10px 4px 4px', border:'0.5px solid var(--hair)', borderBottom:'none',
+        marginBottom:-1 }}>
+        <div aria-hidden
+          style={{ position:'absolute', top:3, bottom:3, width:`calc((100% - 6px) / 3)`,
+            left: `calc(3px + ${activeIdx} * ((100% - 6px) / 3))`,
+            background: current.soft, borderRadius:7,
+            border:`0.5px solid ${current.color}`,
+            transition: 'left 260ms cubic-bezier(0.34,1.3,0.64,1), background 200ms ease, border-color 200ms ease' }} />
+        {ids.map(id => {
+          const m = MODES[id];
+          const active = mode === id;
+          return (
+            <button key={id} onClick={() => setMode(id)}
+              onMouseEnter={() => setHovered(id)}
+              onMouseLeave={() => setHovered(null)}
+              aria-pressed={active}
+              title={m.contract}
+              style={{ flex:1, position:'relative', display:'flex', alignItems:'center', justifyContent:'center', gap:5,
+                padding:'6px 6px', border:'none', background:'transparent', cursor:'pointer', borderRadius:7,
+                color: active ? m.color : 'var(--ink-2)',
+                fontSize:12, fontWeight: active ? 600 : 500,
+                transition:'color 180ms ease' }}>
+              <Icon name={m.icon} size={12} color={active ? m.color : 'var(--ink-3)'} strokeWidth={active ? 2 : 1.7} />
+              {m.label}
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+/* ======================== Welcome ======================== */
+function greeting() {
+  const h = new Date().getHours();
+  if (h < 5) return 'Working late';
+  if (h < 12) return 'Good morning';
+  if (h < 18) return 'Good afternoon';
+  return 'Good evening';
+}
+
+const STARTERS = [
+  { icon:'folder', text:"Tidy up my Downloads folder" },
+  { icon:'search', text:"Find screenshots from last week" },
+  { icon:'wave',   text:"Rename these photos by date" },
+];
+
+const TRUST_CHIPS = [
+  { icon:'shield', label:'Private' },
+  { icon:'lock',   label:'On-device' },
+  { icon:'undo',   label:'Reversible' },
+];
+
+const HOW_STEPS = [
+  { n:'1', title:'I read',  sub:"Look at what you've asked, not change anything" },
+  { n:'2', title:'I plan',  sub:"Lay out exactly what I'd do, in plain words" },
+  { n:'3', title:'You decide', sub:"Nothing happens until you say go" },
+];
+
+function WelcomeView({ mode, onPick }) {
+  const m = MODES[mode];
+  return (
+    <div style={{ flex:1, display:'flex', flexDirection:'column', padding:'4px 20px 10px', gap:16, overflow:'auto' }}>
+      {/* Hero — warm halo + serif greeting */}
+      <div style={{ position:'relative', paddingTop:10 }}>
+        <div aria-hidden style={{ position:'absolute', top:-6, left:-20, right:-20, height:110, pointerEvents:'none',
+          background:'radial-gradient(60% 70% at 50% 40%, rgba(255,236,200,0.6) 0%, transparent 70%)' }} />
+        <div style={{ position:'relative' }}>
+          <div style={{ fontFamily:'var(--serif)', fontSize:25, lineHeight:1.15, color:'var(--ink-1)', letterSpacing:'-0.015em' }}>
+            {greeting()}.
+          </div>
+          <div style={{ fontFamily:'var(--serif)', fontSize:25, lineHeight:1.15, color:'var(--ink-2)', letterSpacing:'-0.015em' }}>
+            I'm here to help, carefully.
+          </div>
+        </div>
+      </div>
+
+      {/* Trust chips — small, named credentials */}
+      <div style={{ display:'flex', gap:6, flexWrap:'wrap' }}>
+        {TRUST_CHIPS.map(c => (
+          <div key={c.label} style={{ display:'inline-flex', alignItems:'center', gap:5,
+            padding:'4px 9px 4px 7px', borderRadius:999,
+            background:'rgba(43,138,76,0.07)', border:'0.5px solid rgba(43,138,76,0.22)',
+            color:'var(--ok)', fontSize:11, fontWeight:600 }}>
+            <Icon name={c.icon} size={10.5} strokeWidth={2} />
+            {c.label}
+          </div>
+        ))}
+      </div>
+
+      {/* How I work — 3-step pledge */}
+      <div style={{ padding:'12px 12px 10px', borderRadius:12, background:'#FFF',
+        border:'0.5px solid var(--hair-2)', boxShadow:'0 1px 3px rgba(28,27,26,0.04)' }}>
+        <div style={{ fontSize:10.5, fontWeight:600, color:'var(--ink-3)', textTransform:'uppercase', letterSpacing:'0.07em', marginBottom:8 }}>
+          How I work
+        </div>
+        <div style={{ display:'flex', gap:6 }}>
+          {HOW_STEPS.map((s,i) => (
+            <React.Fragment key={s.n}>
+              <div style={{ flex:1, display:'flex', flexDirection:'column', gap:2 }}>
+                <div style={{ display:'flex', alignItems:'center', gap:5 }}>
+                  <div style={{ width:16, height:16, borderRadius:'50%', background: m.soft, color: m.color,
+                    display:'grid', placeItems:'center', fontSize:10, fontWeight:700 }}>{s.n}</div>
+                  <div style={{ fontSize:12, fontWeight:600, color:'var(--ink-1)' }}>{s.title}</div>
+                </div>
+                <div style={{ fontSize:10.5, color:'var(--ink-3)', lineHeight:1.35 }}>{s.sub}</div>
+              </div>
+              {i < 2 && <div style={{ width:1, background:'var(--hair)', margin:'2px 0' }} />}
+            </React.Fragment>
+          ))}
+        </div>
+      </div>
+
+      {/* Try asking */}
+      <div>
+        <div style={{ fontSize:10.5, fontWeight:600, color:'var(--ink-3)', textTransform:'uppercase', letterSpacing:'0.07em', marginBottom:8 }}>
+          Try asking
+        </div>
+        <div style={{ display:'flex', flexDirection:'column', gap:6 }}>
+          {STARTERS.map(s => (
+            <button key={s.text} onClick={() => onPick(s.text)}
+              onMouseEnter={(e)=>{ e.currentTarget.style.background='#FFF'; e.currentTarget.style.borderColor='var(--hair-2)'; e.currentTarget.style.transform='translateY(-1px)'; }}
+              onMouseLeave={(e)=>{ e.currentTarget.style.background='rgba(255,255,255,0.65)'; e.currentTarget.style.borderColor='var(--hair)'; e.currentTarget.style.transform='translateY(0)'; }}
+              style={{ display:'flex', alignItems:'center', gap:10, padding:'10px 12px', borderRadius:10,
+                background:'rgba(255,255,255,0.65)', border:'0.5px solid var(--hair)',
+                textAlign:'left', cursor:'pointer', transition:'all 160ms ease',
+                color:'var(--ink-1)', fontSize:12.5 }}>
+              <div style={{ width:22, height:22, borderRadius:6, background: m.soft, display:'grid', placeItems:'center', flexShrink:0 }}>
+                <Icon name={s.icon} size={12} color={m.color} strokeWidth={1.7} />
+              </div>
+              <span style={{ flex:1 }}>{s.text}</span>
+              <Icon name="arrow" size={12} color="var(--ink-4)" />
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <div style={{ marginTop:'auto', fontSize:10.5, color:'var(--ink-3)', textAlign:'center', lineHeight:1.5 }}>
+        Plain English is fine — type however you'd say it out loud.
+      </div>
+    </div>
+  );
+}
+
+/* ======================== Messages ======================== */
+function UserBubble({ text }) {
+  return (
+    <div style={{ display:'flex', justifyContent:'flex-end', padding:'5px 16px', animation:'slideIn 200ms ease' }}>
+      <div style={{ maxWidth:'78%', padding:'9px 13px', borderRadius:'16px 16px 4px 16px',
+        background:'var(--direct)', color:'#FFF', fontSize:13.5, lineHeight:1.45,
+        boxShadow:'0 1px 2px rgba(30,86,217,0.22)' }}>{text}</div>
+    </div>
+  );
+}
+
+function AgentBubble({ children, streaming, accent }) {
+  return (
+    <div style={{ display:'flex', padding:'5px 16px', animation:'slideIn 200ms ease' }}>
+      <div style={{ maxWidth:'88%', padding:'10px 13px', borderRadius:'16px 16px 16px 4px',
+        background:'#FFF', border:'0.5px solid var(--hair)', color:'var(--ink-1)',
+        fontSize:13.5, lineHeight:1.5, boxShadow:'0 1px 2px rgba(28,27,26,0.04)' }}>
+        {children}
+        {streaming && <span style={{ display:'inline-block', width:6, height:13, background:'var(--ink-1)', marginLeft:2, verticalAlign:'text-bottom', animation:'cursor 1s infinite', borderRadius:1 }} />}
+      </div>
+    </div>
+  );
+}
+
+function Thinking({ text = "Thinking" }) {
+  return (
+    <div style={{ display:'flex', padding:'5px 16px', animation:'slideIn 200ms ease' }}>
+      <div style={{ display:'inline-flex', alignItems:'center', gap:8, padding:'7px 12px',
+        borderRadius:16, background:'rgba(255,255,255,0.55)', border:'0.5px dashed var(--hair-2)',
+        fontSize:12, color:'var(--ink-2)', fontStyle:'italic' }}>
+        <span style={{ display:'inline-flex', gap:3 }}>
+          <span style={{ width:4, height:4, borderRadius:'50%', background:'var(--ink-3)', animation:'dot 1.4s infinite' }} />
+          <span style={{ width:4, height:4, borderRadius:'50%', background:'var(--ink-3)', animation:'dot 1.4s infinite 0.2s' }} />
+          <span style={{ width:4, height:4, borderRadius:'50%', background:'var(--ink-3)', animation:'dot 1.4s infinite 0.4s' }} />
+        </span>
+        {text}…
+      </div>
+    </div>
+  );
+}
+
+function AgentStep({ icon = 'search', action, detail, why, state = 'running' }) {
+  const running = state === 'running';
+  const done = state === 'done';
+  return (
+    <div style={{ padding:'3px 16px', animation:'slideIn 200ms ease' }}>
+      <div style={{ display:'flex', alignItems:'flex-start', gap:10, padding:'10px 12px', borderRadius:10,
+        background:'rgba(255,255,255,0.7)', border:'0.5px solid var(--hair)' }}>
+        <div style={{ width:20, height:20, borderRadius:6, display:'grid', placeItems:'center',
+          background: done ? 'rgba(43,138,76,0.12)' : 'var(--direct-soft)',
+          color: done ? 'var(--ok)' : 'var(--direct)', flexShrink:0, marginTop:1,
+          transition:'all 200ms ease' }}>
+          {done ? <Icon name="check" size={12} strokeWidth={2.3} /> : <Icon name={icon} size={12} strokeWidth={1.8} />}
+        </div>
+        <div style={{ flex:1, minWidth:0 }}>
+          <div style={{ fontSize:12.5, color:'var(--ink-1)', fontWeight:500, lineHeight:1.35 }}>
+            {action}
+            {running && <span style={{ color:'var(--ink-3)', fontWeight:400 }}> …</span>}
+          </div>
+          {detail && <div style={{ fontSize:11.5, color:'var(--ink-3)', marginTop:2, lineHeight:1.4 }}>{detail}</div>}
+          {why && (
+            <div style={{ marginTop:6, padding:'6px 8px', background:'var(--teacher-soft)', borderRadius:6, fontSize:11.5, color:'var(--teacher)', lineHeight:1.45, display:'flex', gap:5 }}>
+              <Icon name="info" size={11} strokeWidth={2} />
+              <span>{why}</span>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function PlanCard({ summary, steps, onConfirm, onDecline }) {
+  return (
+    <div style={{ padding:'5px 16px', animation:'slideIn 240ms ease' }}>
+      <div style={{ padding:'14px 14px 12px', borderRadius:14, background:'#FFF',
+        border:'1px solid var(--hair-2)', boxShadow:'0 2px 8px rgba(28,27,26,0.06)' }}>
+        <div style={{ display:'flex', alignItems:'center', gap:6, marginBottom:8 }}>
+          <Icon name="clipboard" size={13} color="var(--plan)" strokeWidth={1.8} />
+          <div style={{ fontSize:10.5, fontWeight:600, color:'var(--plan)', textTransform:'uppercase', letterSpacing:'0.07em' }}>Here's my plan</div>
+        </div>
+        <div style={{ fontSize:13, color:'var(--ink-1)', lineHeight:1.45, marginBottom:10 }}>{summary}</div>
+        <ol style={{ margin:'0 0 12px', paddingLeft:18, fontSize:12.5, color:'var(--ink-2)', lineHeight:1.6 }}>
+          {steps.map((s,i)=><li key={i}>{s}</li>)}
+        </ol>
+        <div style={{ display:'flex', gap:8 }}>
+          <button onClick={onConfirm}
+            onMouseEnter={(e)=>e.currentTarget.style.background='#2E63D9'}
+            onMouseLeave={(e)=>e.currentTarget.style.background='var(--direct)'}
+            style={{ flex:1, padding:'8px 12px', borderRadius:8, border:'none', background:'var(--direct)', color:'#FFF',
+              fontSize:13, fontWeight:600, cursor:'pointer', boxShadow:'0 1px 2px rgba(30,86,217,0.25)', transition:'background 150ms ease' }}>
+            Looks good, go ahead
+          </button>
+          <button onClick={onDecline}
+            onMouseEnter={(e)=>e.currentTarget.style.background='var(--paper-soft)'}
+            onMouseLeave={(e)=>e.currentTarget.style.background='#FFF'}
+            style={{ padding:'8px 12px', borderRadius:8, border:'0.5px solid var(--hair-2)', background:'#FFF', color:'var(--ink-2)',
+              fontSize:13, cursor:'pointer', transition:'background 150ms ease' }}>
+            Not quite
+          </button>
+        </div>
+        <div style={{ marginTop:10, display:'flex', alignItems:'center', justifyContent:'center', gap:5, fontSize:11, color:'var(--ink-3)' }}>
+          <Icon name="undo" size={10} strokeWidth={2} />
+          <span>Anything I do can be undone from the menu</span>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function DoneNote({ text }) {
+  return (
+    <div style={{ padding:'3px 16px 8px', animation:'slideIn 200ms ease' }}>
+      <div style={{ display:'inline-flex', alignItems:'center', gap:6, fontSize:11, color:'var(--ink-3)' }}>
+        <Icon name="undo" size={10} strokeWidth={2} />
+        <span>{text}</span>
+      </div>
+    </div>
+  );
+}
+
+function MessageList({ messages, onConfirm, onDecline }) {
+  return (
+    <div style={{ paddingTop:8, paddingBottom:8, display:'flex', flexDirection:'column', gap:0 }}>
+      {messages.map((m, i) => {
+        if (m.type === 'user') return <UserBubble key={i} text={m.text} />;
+        if (m.type === 'agent') return <AgentBubble key={i} streaming={m.streaming}>{m.text}</AgentBubble>;
+        if (m.type === 'thinking') return <Thinking key={i} text={m.text} />;
+        if (m.type === 'step') return <AgentStep key={i} icon={m.icon} action={m.action} detail={m.detail} why={m.why} state={m.state} />;
+        if (m.type === 'plan') return <PlanCard key={i} summary={m.summary} steps={m.steps} onConfirm={onConfirm} onDecline={onDecline} />;
+        if (m.type === 'done') return <DoneNote key={i} text={m.text} />;
+        return null;
+      })}
+    </div>
+  );
+}
+
+/* ======================== Composer ======================== */
+function Composer({ onSend, disabled, mode, setMode, placeholder = "Tell me what you'd like help with…" }) {
+  const [value, setValue] = useState('');
+  const [focused, setFocused] = useState(false);
+  const ref = useRef(null);
+  const m = MODES[mode];
+  useEffect(() => { if (ref.current) { ref.current.style.height = 'auto'; ref.current.style.height = Math.min(ref.current.scrollHeight, 160) + 'px'; } }, [value]);
+  const submit = () => { if (!value.trim() || disabled) return; onSend(value.trim()); setValue(''); };
+  const onKey = (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); submit(); } };
+  const hasText = value.trim().length > 0;
+
+  // Mode-aware send button: color + label shift to reinforce which contract governs this send
+  const sendColor = m.color;
+  const sendGlow = focused
+    ? `0 0 0 3px ${m.soft}, 0 1px 2px rgba(28,27,26,0.03)`
+    : '0 1px 2px rgba(28,27,26,0.04)';
+
+  return (
+    <div>
+      <ModeRail mode={mode} setMode={setMode} />
+      <div style={{ padding:'0 14px 8px' }}>
+        <div style={{ display:'flex', alignItems:'flex-end', gap:8, padding:'10px 10px 10px 12px',
+          borderRadius:'4px 4px 14px 14px',
+          background:'#FFF',
+          border: focused ? `1px solid ${sendColor}` : '0.5px solid var(--hair-2)',
+          boxShadow: sendGlow,
+          transition:'all 160ms ease' }}>
+          <button aria-label="Attach file"
+            onMouseEnter={(e)=>e.currentTarget.style.color='var(--ink-1)'}
+            onMouseLeave={(e)=>e.currentTarget.style.color='var(--ink-3)'}
+            style={{ width:22, height:22, border:'none', background:'transparent', color:'var(--ink-3)', cursor:'pointer', display:'grid', placeItems:'center', marginBottom:3, transition:'color 120ms ease' }}>
+            <Icon name="paperclip" size={15} />
+          </button>
+          <textarea ref={ref} rows={1}
+            value={value} placeholder={placeholder}
+            onChange={(e) => setValue(e.target.value)} onKeyDown={onKey}
+            onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}
+            style={{ flex:1, border:'none', outline:'none', background:'transparent', resize:'none',
+              fontSize:13.5, color:'var(--ink-1)', lineHeight:1.45, maxHeight:160, fontFamily:'inherit', padding:'3px 0' }} />
+          <button onClick={submit} disabled={!hasText || disabled} aria-label={`Send in ${m.label} mode`}
+            title={`Send in ${m.label} mode`}
+            style={{ display:'inline-flex', alignItems:'center', gap:5, height:28, padding: hasText ? '0 10px 0 8px' : 0,
+              width: hasText ? 'auto' : 28,
+              borderRadius: hasText ? 14 : '50%', border:'none', cursor: hasText ? 'pointer' : 'default',
+              background: hasText ? sendColor : 'rgba(28,27,26,0.06)',
+              color: hasText ? '#FFF' : 'var(--ink-4)',
+              fontSize:12, fontWeight:600,
+              transform: hasText ? 'scale(1)' : 'scale(0.88)',
+              transition:'all 200ms cubic-bezier(0.34,1.5,0.64,1)',
+              justifyContent:'center', flexShrink:0,
+              boxShadow: hasText ? `0 1px 2px ${sendColor}33` : 'none' }}>
+            {hasText && <Icon name={m.icon} size={11} color="#FFF" strokeWidth={2.3} />}
+            {hasText && <span style={{ letterSpacing:'-0.005em' }}>Send</span>}
+            {!hasText && <Icon name="arrow" size={13} color="currentColor" strokeWidth={2.4} />}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/* ======================== Trust strip ======================== */
+function TrustStrip() {
+  return (
+    <div style={{ display:'flex', alignItems:'center', justifyContent:'center', gap:6, padding:'6px 14px 10px',
+      fontSize:10.5, color:'var(--ink-3)' }}>
+      <Icon name="lock" size={10} color="var(--ok)" strokeWidth={2} />
+      <span>Runs on your Mac · Always asks before changing files</span>
+    </div>
+  );
+}
+
+/* ======================== Panel ======================== */
+function Panel() {
+  const [mode, setMode] = useState('plan'); // default to the most trust-forward mode
+  const [messages, setMessages] = useState([]);
+  const [title, setTitle] = useState('New conversation');
+  const [subtitle, setSubtitle] = useState('Ready when you are');
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const scrollRef = useRef(null);
+
+  useEffect(() => { if (scrollRef.current) scrollRef.current.scrollTop = scrollRef.current.scrollHeight; }, [messages]);
+
+  const delay = (ms) => new Promise(r => setTimeout(r, ms));
+
+  const run = async (text) => {
+    if (title === 'New conversation') setTitle(text.length > 30 ? text.slice(0, 30) + '…' : text);
+    setSubtitle('Working on it');
+    setBusy(true);
+    setMessages(m => [...m, { type: 'user', text }]);
+
+    await delay(450);
+    setMessages(m => [...m, { type: 'thinking', text: "Reading your request" }]);
+    await delay(800);
+
+    const teacher = mode === 'teacher';
+
+    setMessages(m => m.slice(0, -1).concat([
+      { type: 'step', icon:'folder', action: "Opening your Downloads folder",
+        detail: "Just looking — nothing is changing yet",
+        why: teacher ? "I need read access to see what's there before I can group anything." : null,
+        state: 'running' }
+    ]));
+    await delay(850);
+    setMessages(m => { const c = [...m]; c[c.length - 1] = { ...c[c.length - 1], state: 'done' }; return c; });
+
+    setMessages(m => [...m, {
+      type: 'step', icon:'search', action: "Counting screenshots",
+      detail: "Looking for PNGs that macOS named like \"Screenshot…\"",
+      why: teacher ? "macOS names screen captures with a predictable prefix, so this is safer than matching by extension alone." : null,
+      state: 'running' }]);
+    await delay(950);
+    setMessages(m => { const c = [...m]; c[c.length - 1] = { ...c[c.length - 1], state: 'done', detail: "Found 24 screenshots, nothing else matched" }; return c; });
+
+    await delay(350);
+    if (mode === 'direct') {
+      // Direct: show a compact preview + a short "proceeding in 2s" affordance
+      setMessages(m => [...m, {
+        type: 'step', icon:'eye', action: "Here's what I'll do",
+        detail: "Group 24 screenshots into 7 dated folders inside Downloads. Nothing will be deleted.",
+        state: 'done' }]);
+      await delay(400);
+      await executeMoves();
+    } else {
+      // Plan + Teacher: require explicit confirmation
+      setMessages(m => [...m, {
+        type: 'plan',
+        summary: "I'll group your 24 screenshots by the date you took them, and move each into a dated folder inside Downloads. Originals aren't deleted — just moved.",
+        steps: [
+          "Create sub-folders like 2026-04-12, 2026-04-13…",
+          "Move each screenshot into the folder matching its date",
+          "Leave everything else in Downloads alone",
+        ],
+      }]);
+      setSubtitle('Waiting for your go-ahead');
+      setBusy(false);
+    }
+  };
+
+  const executeMoves = async () => {
+    setBusy(true);
+    setSubtitle('Working on it');
+    setMessages(m => [...m, { type:'step', icon:'folder', action:"Creating 7 dated folders", state:'running' }]);
+    await delay(650);
+    setMessages(m => { const c = [...m]; c[c.length - 1] = { ...c[c.length - 1], state:'done' }; return c; });
+    setMessages(m => [...m, { type:'step', icon:'wave', action:"Moving 24 screenshots into their folders", state:'running' }]);
+    await delay(1000);
+    setMessages(m => { const c = [...m]; c[c.length - 1] = { ...c[c.length - 1], state:'done' }; return c; });
+    setMessages(m => [...m, { type:'done', text:"You can undo this from the menu if anything looks off." }]);
+    await delay(250);
+    const full = "All done. Your Downloads is a bit tidier now — everything is still there, just grouped by day. Want me to do the same for your Desktop?";
+    setMessages(m => [...m, { type:'agent', text:'', streaming:true }]);
+    for (let i = 1; i <= full.length; i += 2) {
+      await delay(14);
+      setMessages(m => { const c = [...m]; c[c.length - 1] = { ...c[c.length - 1], text: full.slice(0, i) }; return c; });
+    }
+    setMessages(m => { const c = [...m]; c[c.length - 1] = { ...c[c.length - 1], streaming:false, text: full }; return c; });
+    setSubtitle('Done — ready for the next thing');
+    setBusy(false);
+  };
+
+  const onConfirm = executeMoves;
+  const onDecline = () => {
+    setMessages(m => [...m, { type:'agent', text:"No problem. What would you like to change — the grouping, or should I stop here?" }]);
+    setSubtitle('Ready when you are');
+  };
+
+  const clear = () => { setMessages([]); setTitle('New conversation'); setSubtitle('Ready when you are'); setMenuOpen(false); };
+
+  const miStyle = { display:'flex', alignItems:'center', gap:10, padding:'8px 10px', borderRadius:7, cursor:'pointer', color:'var(--ink-1)', fontSize:12.5 };
+  const onMI = (over) => (e) => { e.currentTarget.style.background = over ? 'var(--paper-soft)' : 'transparent'; };
+
+  return (
+    <div style={{ width: 400, height: 640, borderRadius: 20,
+      background: 'var(--paper)',
+      border: '0.5px solid var(--hair-3)',
+      boxShadow: '0 22px 50px rgba(60,40,10,0.18), 0 0 0 0.5px rgba(255,255,255,0.6) inset',
+      display: 'flex', flexDirection: 'column', overflow: 'hidden', position: 'relative' }}>
+
+      <div style={{ position:'absolute', top:14, left:14, display:'flex', gap:6, zIndex:2 }}>
+        <div style={{ width:11, height:11, borderRadius:'50%', background:'#FF5F57' }} />
+        <div style={{ width:11, height:11, borderRadius:'50%', background:'#FEBC2E' }} />
+        <div style={{ width:11, height:11, borderRadius:'50%', background:'#28C840' }} />
+      </div>
+      <div style={{ height:16 }} />
+
+      <Header title={title} subtitle={subtitle} onMenu={() => setMenuOpen(o => !o)} />
+
+      <div style={{ height:'0.5px', background:'var(--hair)' }} />
+
+      {menuOpen && (
+        <div onMouseLeave={() => setMenuOpen(false)}
+          style={{ position:'absolute', top:50, right:12, width:230, padding:5, borderRadius:12,
+            background:'#FFF', border:'0.5px solid var(--hair-3)',
+            boxShadow:'0 10px 28px rgba(28,27,26,0.16)', zIndex:5, animation:'slideIn 150ms ease' }}>
+          <div style={miStyle} onMouseEnter={onMI(true)} onMouseLeave={onMI(false)} onClick={clear}>
+            <Icon name="plus" size={13} color="var(--ink-2)" /> Start a new conversation
+          </div>
+          <div style={miStyle} onMouseEnter={onMI(true)} onMouseLeave={onMI(false)}>
+            <Icon name="undo" size={13} color="var(--ink-2)" /> Undo last change
+          </div>
+          <div style={miStyle} onMouseEnter={onMI(true)} onMouseLeave={onMI(false)}>
+            <Icon name="eye" size={13} color="var(--ink-2)" /> Review what I've done
+          </div>
+          <div style={{ height:1, background:'var(--hair)', margin:'5px 4px' }} />
+          <div style={miStyle} onMouseEnter={onMI(true)} onMouseLeave={onMI(false)}>
+            <Icon name="shield" size={13} color="var(--ink-2)" /> Privacy &amp; settings
+          </div>
+        </div>
+      )}
+
+      <div style={{ flex:1, display:'flex', flexDirection:'column', minHeight:0 }}>
+        {messages.length === 0 ? (
+          <WelcomeView mode={mode} onPick={run} />
+        ) : (
+          <div ref={scrollRef} style={{ flex:1, overflowY:'auto', minHeight:0 }}>
+            <MessageList messages={messages} onConfirm={onConfirm} onDecline={onDecline} />
+          </div>
+        )}
+        <Composer onSend={run} disabled={busy} mode={mode} setMode={setMode} />
+        <TrustStrip />
+      </div>
+    </div>
+  );
+}
+
+const root = ReactDOM.createRoot(document.getElementById('root'));
+root.render(<Panel />);
+</script>
+</body>
+</html>

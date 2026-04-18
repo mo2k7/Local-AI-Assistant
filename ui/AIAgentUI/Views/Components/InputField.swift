@@ -31,17 +31,27 @@ struct InputField: View {
     private let maxHeight: CGFloat = 260
 
     var body: some View {
+        // JSX Composer.jsx spec:
+        //   - Outer wrap: 8pt × 12pt × 10pt padding, hairline top border,
+        //     subtle top→bottom white gradient.
+        //   - Field: 12pt padding (11pt when focused to preserve total size
+        //     given a 2pt border), 12pt radius, frosted white fill.
+        //   - Focus: 2pt primaryBlue @ 52%.
+        //   - Send: 30pt circle, primaryBlue when hasText, rgba(0,0,0,0.06)
+        //     when empty, scale 0.88 → 1.0 spring transition.
+        //   - Hint: "⏎ Send · ⇧⏎ Newline" right, char count left.
         VStack(alignment: .leading, spacing: 4) {
             HStack(alignment: .bottom, spacing: ThemeConstants.spacingS) {
                 if let onAttach = onAttach {
                     Button(action: onAttach) {
                         Image(systemName: "paperclip")
-                            .font(.system(size: 18, weight: .medium))
+                            .font(.system(size: 14, weight: .medium))
                             .foregroundColor(isDisabled ? .textTertiary : .textSecondary)
+                            .frame(width: 20, height: 20)
                     }
                     .buttonStyle(.plain)
                     .disabled(isDisabled)
-                    .padding(.bottom, 6)
+                    .padding(.bottom, 2)
                     .help("Attach files")
                 }
 
@@ -59,31 +69,20 @@ struct InputField: View {
                 )
                 .frame(height: clampedHeight)
 
-                Button(action: submitIfPossible) {
-                    ZStack {
-                        Circle()
-                            .fill(canSubmit ? accentColor.opacity(0.15) : Color.cardBackground.opacity(0.55))
-                            .frame(width: 32, height: 32)
-
-                        Image(systemName: isDisabled ? "hourglass" : "arrow.up")
-                            .font(.system(size: 14, weight: .bold))
-                            .foregroundColor(canSubmit ? accentColor : .textTertiary)
-                    }
-                    .contentTransition(.symbolEffect(.replace))
-                    .scaleEffect(canSubmit ? 1.0 : 0.88)
-                    .animation(.spring(duration: 0.25, bounce: 0.3), value: canSubmit)
-                }
-                .buttonStyle(.plain)
-                .disabled(!canSubmit)
-                .help("Send")
+                SendButton(
+                    hasText: canSubmit,
+                    isDisabled: isDisabled,
+                    accentColor: accentColor,
+                    action: submitIfPossible
+                )
             }
-            .padding(ThemeConstants.spacingM)
+            .padding(isFocused ? 11 : 12)
             .background(
                 RoundedRectangle(cornerRadius: ThemeConstants.cornerRadiusMedium)
-                    .fill(.regularMaterial)
+                    .fill(.thinMaterial)
                     .overlay(
                         RoundedRectangle(cornerRadius: ThemeConstants.cornerRadiusMedium)
-                            .fill(composerTint)
+                            .fill(Color.white.opacity(colorScheme == .dark ? 0.04 : 0.82))
                     )
             )
             .clipShape(RoundedRectangle(cornerRadius: ThemeConstants.cornerRadiusMedium))
@@ -91,7 +90,7 @@ struct InputField: View {
                 RoundedRectangle(cornerRadius: ThemeConstants.cornerRadiusMedium)
                     .stroke(borderStrokeColor, lineWidth: isFocused ? 2 : 1)
             )
-            .animation(AnimationConstants.fast, value: isFocused)
+            .animation(.easeOut(duration: 0.15), value: isFocused)
             .animation(
                 isBusy ? Animation.easeInOut(duration: 1.5).repeatForever(autoreverses: true) : .default,
                 value: busyPulse
@@ -100,25 +99,22 @@ struct InputField: View {
                 busyPulse = busy
             }
 
+            // Keyboard hint footer — matches JSX `composerStyle.hint`.
             HStack(spacing: ThemeConstants.spacingS) {
                 if charCount > 100 {
-                    Text("\(wordCount) word\(wordCount == 1 ? "" : "s") · \(charCount) char\(charCount == 1 ? "" : "s")")
+                    Text("\(charCount) char\(charCount == 1 ? "" : "s")")
                         .font(.caption2.monospacedDigit())
                         .foregroundColor(.textTertiary)
-                        .transition(.opacity.combined(with: .move(edge: .leading)))
                 }
 
                 Spacer()
 
-                if isFocused {
-                    Text(keyboardHint)
-                        .font(.caption2)
-                        .foregroundColor(.textTertiary)
-                        .transition(.opacity.combined(with: .move(edge: .trailing)))
-                }
+                Text(keyboardHint)
+                    .font(.caption2)
+                    .foregroundColor(.textTertiary)
             }
-            .animation(.easeInOut(duration: 0.2), value: charCount > 100)
-            .animation(.easeInOut(duration: 0.2), value: isFocused)
+            .padding(.horizontal, 4)
+            .padding(.top, 2)
         }
     }
 
@@ -130,11 +126,8 @@ struct InputField: View {
         if isBusy {
             return accentColor.opacity(busyPulse ? 0.58 : 0.22)
         }
-        return isFocused ? accentColor.opacity(0.52) : Color.glassStroke.opacity(0.85)
-    }
-
-    private var composerTint: Color {
-        colorScheme == .dark ? Color.black.opacity(0.10) : Color.black.opacity(0.03)
+        // Match JSX: focused → primaryBlue 0.52, unfocused → rgba(60,60,67,0.14).
+        return isFocused ? accentColor.opacity(0.52) : Color.glassStroke.opacity(0.55)
     }
 
     private var canSubmit: Bool {
@@ -152,6 +145,41 @@ struct InputField: View {
     private func submitIfPossible() {
         guard canSubmit else { return }
         onSubmit()
+    }
+}
+
+// MARK: - Send Button
+
+/// The 30pt circular send button specified in Composer.jsx lines 33-38.
+///
+/// - hasText: primary-blue fill, white arrow, scale 1.0
+/// - empty: rgba(0,0,0,0.06) fill, fg-3 arrow, scale 0.88
+/// - transition: 200ms cubic-bezier(0.34,1.56,0.64,1) — mapped to SwiftUI
+///   `.spring(response: 0.3, dampingFraction: 0.6)`.
+private struct SendButton: View {
+    let hasText: Bool
+    let isDisabled: Bool
+    let accentColor: Color
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            ZStack {
+                Circle()
+                    .fill(hasText ? accentColor : Color.black.opacity(0.06))
+                    .frame(width: 30, height: 30)
+
+                Image(systemName: isDisabled ? "hourglass" : "arrow.up")
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundColor(hasText ? .white : .textTertiary)
+            }
+            .contentTransition(.symbolEffect(.replace))
+            .scaleEffect(hasText ? 1.0 : 0.88)
+            .animation(.spring(response: 0.3, dampingFraction: 0.6), value: hasText)
+        }
+        .buttonStyle(.plain)
+        .disabled(!hasText || isDisabled)
+        .help("Send")
     }
 }
 

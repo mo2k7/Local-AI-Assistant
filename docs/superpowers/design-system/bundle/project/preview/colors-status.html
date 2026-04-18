@@ -1,0 +1,21 @@
+<!doctype html><html><head><meta charset="utf-8">
+<link rel="stylesheet" href="../colors_and_type.css">
+<style>
+  html,body{margin:0;padding:0;background:transparent;font-family:var(--font-system);color:var(--fg-1)}
+  .wrap{padding:20px;display:flex;flex-direction:column;gap:10px}
+  .row{display:flex;gap:8px;flex-wrap:wrap}
+  .chip{display:flex;align-items:center;gap:8px;padding:8px 12px;border-radius:999px;background:var(--card-bg);border:1px solid var(--glass-stroke);font:var(--type-caption);color:var(--fg-1)}
+  .dot{width:10px;height:10px;border-radius:50%}
+</style></head><body><div class="wrap">
+<div class="row">
+  <div class="chip"><span class="dot" style="background:#8E8E93"></span>Idle · #8E8E93</div>
+  <div class="chip"><span class="dot" style="background:#5AC8FA"></span>Connecting · #5AC8FA</div>
+  <div class="chip"><span class="dot" style="background:#007AFF"></span>Thinking · #007AFF</div>
+  <div class="chip"><span class="dot" style="background:#AF52DE"></span>Tool Call · #AF52DE</div>
+</div>
+<div class="row">
+  <div class="chip"><span class="dot" style="background:#34C759"></span>Streaming · #34C759</div>
+  <div class="chip"><span class="dot" style="background:#FF3B30"></span>Error · #FF3B30</div>
+  <div class="chip"><span class="dot" style="background:#34C759"></span>Complete · #34C759</div>
+  <div class="chip"><span class="dot" style="background:#FF9500"></span>Warning · #FF9500</div>
+</div></div></body></html>

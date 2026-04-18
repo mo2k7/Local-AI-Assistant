@@ -46,17 +46,25 @@ struct ToolCallCard: View {
                 errorView(error)
             }
         }
-        .padding(ThemeConstants.spacingM)
-        .background(Color.cardBackground.opacity(0.6))
+        .padding(10) // matches JSX MessageList.jsx ToolCallCard padding 10pt
+        .background(
+            RoundedRectangle(cornerRadius: ThemeConstants.cornerRadiusSmall)
+                .fill(.thinMaterial)
+                .overlay(
+                    RoundedRectangle(cornerRadius: ThemeConstants.cornerRadiusSmall)
+                        .fill(Color.white.opacity(0.55))
+                )
+        )
         .clipShape(RoundedRectangle(cornerRadius: ThemeConstants.cornerRadiusSmall))
         .overlay(
             RoundedRectangle(cornerRadius: ThemeConstants.cornerRadiusSmall)
-                .stroke(statusColor.opacity(0.5), lineWidth: 1)
+                .stroke(statusColor.opacity(0.40), lineWidth: 1)
         )
+        .shadow(color: Color.black.opacity(0.08), radius: 5, x: 0, y: 2)
     }
-    
+
     // MARK: - Subviews
-    
+
     private var argumentsView: some View {
         VStack(alignment: .leading, spacing: ThemeConstants.spacingXS) {
             Text("Arguments")

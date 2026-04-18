@@ -1,0 +1,18 @@
+<!doctype html><html><head><meta charset="utf-8">
+<link rel="stylesheet" href="../colors_and_type.css">
+<style>
+  html,body{margin:0;padding:0;background:transparent;font-family:var(--font-system)}
+  .wrap{padding:18px;display:flex;flex-direction:column;gap:10px}
+  .field{display:flex;align-items:center;gap:8px;padding:12px;border-radius:12px;background:rgba(255,255,255,0.9);border:1px solid var(--glass-stroke)}
+  .field.focus{border:2px solid rgba(0,122,255,0.52);padding:11px}
+  .field .clip{color:var(--fg-2);font-size:16px}
+  .field input{flex:1;border:none;outline:none;background:transparent;font:var(--type-body);color:var(--fg-1)}
+  .field input::placeholder{color:var(--fg-3)}
+  .send{width:32px;height:32px;border-radius:50%;background:rgba(0,122,255,0.15);color:var(--primary-blue);border:none;display:flex;align-items:center;justify-content:center;font-weight:700}
+  .send.disabled{background:var(--card-bg);color:var(--fg-3);transform:scale(.88)}
+  .hint{font:var(--type-caption-2);color:var(--fg-3);display:flex;justify-content:space-between;padding:0 4px}
+</style></head><body><div class="wrap">
+  <div class="field"><span class="clip">📎</span><input placeholder="Ask me anything…"><button class="send disabled">↑</button></div>
+  <div class="field focus"><span class="clip">📎</span><input value="Organize my downloads folder"><button class="send">↑</button></div>
+  <div class="hint"><span>0 words · 0 chars</span><span>⏎ Send · ⇧⏎ Newline</span></div>
+</div></body></html>

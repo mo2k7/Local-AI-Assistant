@@ -1,0 +1,21 @@
+<!doctype html><html><head><meta charset="utf-8">
+<link rel="stylesheet" href="../colors_and_type.css">
+<style>
+  html,body{margin:0;padding:0;background:transparent;font-family:var(--font-system)}
+  .wrap{padding:20px;display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+  .btn{display:inline-flex;align-items:center;gap:6px;padding:8px 14px;border-radius:8px;font:var(--type-subheadline);border:0.5px solid rgba(255,255,255,0.2);cursor:pointer}
+  .primary{background:#007AFF;color:#fff}
+  .primary:hover{background:#0072EE}
+  .danger{background:rgba(255,59,48,.85);color:#fff}
+  .secondary{background:rgba(0,122,255,0.1);color:var(--primary-blue);border:1px solid rgba(0,122,255,0.25)}
+  .ghost{background:var(--card-bg);color:var(--fg-1);border:1px solid var(--glass-stroke)}
+  .icon{width:28px;height:28px;border-radius:50%;background:var(--card-bg);display:inline-flex;align-items:center;justify-content:center;color:var(--fg-2);border:none;cursor:pointer}
+  .icon:hover{background:var(--hover-bg);color:var(--primary-blue)}
+</style></head><body><div class="wrap">
+  <button class="btn primary">Approve</button>
+  <button class="btn danger">Deny</button>
+  <button class="btn secondary">Save</button>
+  <button class="btn ghost">Cancel</button>
+  <button class="icon" title="menu">⋯</button>
+  <button class="icon" title="notes">📝</button>
+</div></body></html>
