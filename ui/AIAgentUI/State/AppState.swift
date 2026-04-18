@@ -651,6 +651,11 @@ final class AppState: ObservableObject {
     /// In-memory cache for note images (image_id → platform image).
     var noteImageCache: [String: PlatformImage] = [:]
 
+    /// Whether the Siri tip banner has been dismissed.
+    @Published var hasShownSiriTip: Bool = UserDefaults.standard.bool(forKey: "hasShownSiriTip") {
+        didSet { UserDefaults.standard.set(hasShownSiriTip, forKey: "hasShownSiriTip") }
+    }
+
     // MARK: - Private Properties
     
     /// IPC client for backend communication
@@ -792,18 +797,26 @@ final class AppState: ObservableObject {
         ipcClient.$isConnected
             .receive(on: DispatchQueue.main)
             .sink { [weak self] isConnected in
-                let wasConnected = self?.isConnected ?? false
-                self?.isConnected = isConnected
+                guard let self else { return }
+                let wasConnected = self.isConnected
+
+                // In standalone iOS mode, don't let IPC client override connection status.
+                // The IPC client is idle and always reports false.
+                if self.connectionMode == .standalone && !isConnected {
+                    return
+                }
+
+                self.isConnected = isConnected
                 if isConnected {
-                    self?.cancelReconnectLoop()
-                    self?.isManualDisconnect = false
-                    self?.status = .idle
-                    self?.statusDetail = ""
-                    self?.lastError = nil
-                    self?.requestTimeoutNotice = nil
-                    self?.startupPhase = .ready
-                    self?.connectionMode = .localBackend
-                    self?.startReconciliationLoopIfNeeded()
+                    self.cancelReconnectLoop()
+                    self.isManualDisconnect = false
+                    self.status = .idle
+                    self.statusDetail = ""
+                    self.lastError = nil
+                    self.requestTimeoutNotice = nil
+                    self.startupPhase = .ready
+                    self.connectionMode = .localBackend
+                    self.startReconciliationLoopIfNeeded()
                     // Sync API key to shared UserDefaults for cross-platform access
                     let googleKey = ProcessInfo.processInfo.environment["GOOGLE_API_KEY"]?
                         .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -817,10 +830,10 @@ final class AppState: ObservableObject {
                         await self?.bootstrapSessionsIfNeeded()
                     }
                 } else {
-                    self?.registeredDevice = nil
-                    self?.stopReconciliationLoop()
-                    self?.resetDisconnectedUIState()
-                    self?.scheduleReconnectIfEligible(wasConnected: wasConnected)
+                    self.registeredDevice = nil
+                    self.stopReconciliationLoop()
+                    self.resetDisconnectedUIState()
+                    self.scheduleReconnectIfEligible(wasConnected: wasConnected)
                 }
             }
             .store(in: &cancellables)
@@ -981,9 +994,9 @@ final class AppState: ObservableObject {
         isManualDisconnect = false
         cancelReconnectLoop()
         startupPhase = .initializing
-        
-        // Small delay for UI to render
-        try? await Task.sleep(nanoseconds: 300_000_000)  // 300ms
+
+        // Yield once so the first frame renders immediately
+        await Task.yield()
 
         guard Self.loadBoolSetting(key: Self.autoConnectKey, defaultValue: true) else {
             startupPhase = .ready
@@ -1011,6 +1024,11 @@ final class AppState: ObservableObject {
                 if backendLogs.count > 100 {
                     backendLogs.removeFirst()
                 }
+                failStartup(
+                    "Configured backend endpoint failed: \(error.localizedDescription)",
+                    connectionMode: .disconnected
+                )
+                return
             }
         }
 
@@ -1060,10 +1078,9 @@ final class AppState: ObservableObject {
 
     /// Initializes the iOS Gemini service with the stored API key.
     /// On iOS there is no Python backend — the app talks directly to Gemini REST API.
-    /// If a remote Mac address is saved (via Tailscale), it tries that first with auto-reconnect.
-    private func startIOSGeminiService() async {
+    /// If a remote Mac address is saved (via Tailscale), it must connect successfully.
+    private func startIOSGeminiService(allowStandaloneOverride: Bool = false) async {
         startupPhase = .connectingToBackend
-        var startupError: String?
 
         // Try saved remote Mac Tailscale address first.
         let savedAddress = UserDefaults.standard.string(forKey: Self.remoteMacEndpointKey)?
@@ -1071,54 +1088,136 @@ final class AppState: ObservableObject {
         let savedAuthToken = UserDefaults.standard.string(forKey: Self.remoteMacAuthTokenKey)?
             .trimmingCharacters(in: .whitespacesAndNewlines)
 
-        if let savedAddress, !savedAddress.isEmpty, let savedAuthToken, !savedAuthToken.isEmpty {
+        let hasSavedRemoteConfig = (savedAddress?.isEmpty == false) || (savedAuthToken?.isEmpty == false)
+        let requireRemoteMac = hasSavedRemoteConfig && !allowStandaloneOverride
+        if requireRemoteMac {
+            guard let savedAddress, !savedAddress.isEmpty else {
+                failStartup(
+                    "Remote Mac pairing is incomplete. Add the saved Mac address before startup can continue.",
+                    connectionMode: .disconnected
+                )
+                return
+            }
+            guard let savedAuthToken, !savedAuthToken.isEmpty else {
+                failStartup(
+                    "Remote Mac pairing token is missing. Update the saved pairing credentials before startup can continue.",
+                    connectionMode: .disconnected
+                )
+                return
+            }
             if Self.isDeprecatedRemoteMacAddress(savedAddress) {
-                startupError = "Enter your Mac's Full domain (*.ts.net), not the 100.x Tailscale IP."
                 backendLogs.append("[STARTUP] Refusing legacy Tailscale IPv4 remote address: \(savedAddress)")
-            } else {
-                let endpoint = tailscaleEndpointURL(from: savedAddress)
-                // Auto-reconnect: try up to 3 times with exponential backoff
-                let maxRetries = 3
-                for attempt in 1...maxRetries {
-                    connectionMode = .reconnecting(attempt)
-                    do {
-                        try await connectToEndpoint(url: endpoint, authToken: savedAuthToken)
-                        connectionMode = .remoteMac(savedAddress)
-                        return  // Connected to Mac backend — full tool access!
-                    } catch {
-                        backendLogs.append("[STARTUP] Remote Mac attempt \(attempt)/\(maxRetries) failed (\(endpoint)): \(error.localizedDescription)")
-                        if attempt < maxRetries {
-                            let delaySeconds = UInt64(pow(2.0, Double(attempt)))  // 2s, 4s, 8s
-                            try? await Task.sleep(nanoseconds: delaySeconds * 1_000_000_000)
-                        }
-                    }
-                }
-                connectionMode = .standalone
-                backendLogs.append("[STARTUP] All retries exhausted — falling back to standalone mode")
+                failStartup(
+                    "Enter your Mac's full domain (*.ts.net), not the 100.x Tailscale IP.",
+                    connectionMode: .disconnected
+                )
+                return
+            }
+
+            let endpoint = tailscaleEndpointURL(from: savedAddress)
+            connectionMode = .reconnecting(1)
+            do {
+                try await connectToEndpoint(url: endpoint, authToken: savedAuthToken)
+                connectionMode = .remoteMac(savedAddress)
+                return
+            } catch {
+                backendLogs.append("[STARTUP] Remote Mac connection failed (\(endpoint)): \(error.localizedDescription)")
+                failStartup(
+                    "Could not reach Mac at \(savedAddress): \(error.localizedDescription)",
+                    connectionMode: .disconnected
+                )
+                return
             }
         }
 
-        // Standalone mode: use IOSGeminiService with native tools
-        let storedKey = UserDefaults.standard.string(forKey: "gemini_api_key")?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        let envKey = (ProcessInfo.processInfo.environment["GOOGLE_API_KEY"]
-            ?? ProcessInfo.processInfo.environment["GEMINI_API_KEY"])?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+        // Standalone mode: use IOSGeminiService with native tools only when no remote Mac is configured.
 
-        let apiKey = [storedKey, envKey].compactMap({ $0 }).first(where: { !$0.isEmpty })
+        // Migrate from UserDefaults to Keychain (one-time)
+        IOSKeychainService.shared.migrateFromUserDefaultsIfNeeded()
 
-        if let apiKey,
-           let iosService = geminiService as? IOSGeminiService {
-            iosService.setAPIKey(apiKey)
-            UserDefaults.standard.set(apiKey, forKey: "gemini_api_key")
+        // Resolve API key from Keychain -> UserDefaults -> env vars
+        guard let apiKey = IOSKeychainService.shared.resolveAPIKey(),
+              let iosService = geminiService as? IOSGeminiService else {
+            failStartup(
+                "Gemini API key not configured. Go to Settings to add your key.",
+                connectionMode: .disconnected
+            )
+            return
         }
+        iosService.setAPIKey(apiKey)
+        UserDefaults.standard.set(apiKey, forKey: "gemini_api_key")
+        // Sync to App Group so Siri intents and widgets can access the key.
+        AppGroupStorage.shared.apiKey = apiKey
 
         isConnected = true
         connectionMode = .standalone
         status = .idle
         statusDetail = ""
-        lastError = startupError
+
+        // Mark as ready immediately so the UI is interactive while
+        // model catalog and sessions load concurrently in the background.
         startupPhase = .ready
+
+        // Run model catalog fetch and session loading concurrently.
+        async let modelTask: Void = loadModelCatalog(apiKey: apiKey)
+        async let sessionTask: Void = loadLocalSessions()
+        _ = await (modelTask, sessionTask)
+    }
+
+    /// Fetch the Gemini model catalog in the background.
+    private func loadModelCatalog(apiKey: String) async {
+        do {
+            let liveModels = try await Self.fetchGeminiModelCatalog(apiKey: apiKey)
+            availableModels = liveModels
+            modelCatalogError = nil
+            backendLogs.append("[STARTUP] Loaded \(liveModels.count) models from live Gemini API catalog")
+        } catch {
+            availableModels = []
+            modelCatalogError = error.localizedDescription
+            backendLogs.append("[STARTUP] Live catalog fetch failed: \(error.localizedDescription)")
+        }
+        if selectedModelId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            selectedModelId = availableModels.first?.name ?? ""
+        }
+    }
+
+    /// Load local sessions from disk in the background.
+    private func loadLocalSessions() async {
+        let localSessions = await IOSSessionStore.shared.listSessions(limit: 50)
+        if localSessions.isEmpty {
+            let newEntry = await IOSSessionStore.shared.createSession(
+                title: nil,
+                memoryMode: memoryMode.rawValue
+            )
+            let item = SessionListItem(
+                sessionId: newEntry.sessionId,
+                title: newEntry.title,
+                memoryMode: SessionMemoryMode(rawValue: newEntry.memoryMode) ?? .on,
+                updatedAt: newEntry.updatedAt,
+                status: newEntry.status
+            )
+            sessions = [item]
+            applyActiveSession(id: item.sessionId, title: item.title, memoryMode: item.memoryMode)
+        } else {
+            sessions = localSessions.map { entry in
+                SessionListItem(
+                    sessionId: entry.sessionId,
+                    title: entry.title,
+                    memoryMode: SessionMemoryMode(rawValue: entry.memoryMode) ?? .on,
+                    updatedAt: entry.updatedAt,
+                    status: entry.status
+                )
+            }
+            let storedId = Self.loadActiveSessionId()
+            if let restored = sessions.first(where: { $0.sessionId == storedId }) {
+                applyActiveSession(id: restored.sessionId, title: restored.title, memoryMode: restored.memoryMode)
+            } else if let first = sessions.first {
+                applyActiveSession(id: first.sessionId, title: first.title, memoryMode: first.memoryMode)
+            }
+            if !activeSessionId.isEmpty {
+                await loadLocalSessionMessages(for: activeSessionId)
+            }
+        }
     }
 
     /// Connects to a remote Mac backend (called from Settings).
@@ -1150,7 +1249,8 @@ final class AppState: ObservableObject {
             connectionMode = .remoteMac(address)
             lastError = nil
         } catch {
-            connectionMode = .standalone
+            connectionMode = .disconnected
+            isConnected = false
             lastError = "Could not connect to Mac at \(address): \(error.localizedDescription)"
         }
     }
@@ -1172,7 +1272,7 @@ final class AppState: ObservableObject {
     func disconnectRemoteAndGoStandalone() async {
         ipcClient.disconnect()
         connectionMode = .disconnected
-        await startIOSGeminiService()
+        await startIOSGeminiService(allowStandaloneOverride: true)
     }
     #endif
     
@@ -1188,6 +1288,15 @@ final class AppState: ObservableObject {
         
         // Perform health check after connecting
         await performHealthCheck()
+    }
+
+    private func failStartup(_ message: String, connectionMode: ConnectionMode) {
+        startupPhase = .failed(message)
+        lastError = message
+        isConnected = false
+        self.connectionMode = connectionMode
+        status = .idle
+        statusDetail = ""
     }
     
     /// Performs health check to verify the backend is responsive
@@ -1284,11 +1393,21 @@ final class AppState: ObservableObject {
         guard status.canSubmit else { return }
         let prompt = currentInput
         guard !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-        guard isConnected else {
-            let message = "Not connected to backend"
-            lastError = message
-            status = .error(message: message)
-            return
+        // iOS standalone routes prompts through IOSPromptRouter + Gemini SDK directly,
+        // so it never needs the Python IPC connection.  Only non-standalone paths
+        // require a live backend socket.
+        #if os(iOS)
+        let requiresBackend = connectionMode != .standalone
+        #else
+        let requiresBackend = true
+        #endif
+        if requiresBackend {
+            guard isConnected else {
+                let message = "Not connected to backend"
+                lastError = message
+                status = .error(message: message)
+                return
+            }
         }
         requestTimeoutNotice = nil
         isSendingPrompt = true
@@ -1334,7 +1453,8 @@ final class AppState: ObservableObject {
         // Create placeholder assistant message for streaming
         let assistantMessage = Message.streamingAssistant()
         streamingMessageId = assistantMessage.id
-        appendRow(MessageRowModel(message: assistantMessage))
+        let assistantRow = MessageRowModel(message: assistantMessage)
+        appendRow(assistantRow)
         streamingMessageIndex = messageRows.index(before: messageRows.endIndex)
         trimLiveConversationTailIfNeeded()
         
@@ -1363,6 +1483,22 @@ final class AppState: ObservableObject {
         if backendLogs.count > 100 {
             backendLogs.removeFirst()
         }
+
+        #if os(iOS)
+        if connectionMode == .standalone {
+            IOSPromptRouter.shared.sendPrompt(
+                prompt: prompt,
+                sessionId: sessionForRequest,
+                model: modelForRequest,
+                assistantRow: assistantRow,
+                chatState: ChatState.shared,
+                geminiService: geminiService,
+                appState: self
+            )
+            return
+        }
+        #endif
+
         let correlationId = UUID().uuidString
         let requestId = await ipcClient.send(
             prompt: prompt,
@@ -1409,10 +1545,32 @@ final class AppState: ObservableObject {
     }
 
     func refreshModelCatalog(forceRefresh: Bool = false) async {
-        guard isConnected else { return }
         if isLoadingModelCatalog { return }
         isLoadingModelCatalog = true
         defer { isLoadingModelCatalog = false }
+
+        #if os(iOS)
+        if connectionMode == .standalone {
+            // Fetch live catalog directly from Gemini API
+            if let apiKey = IOSKeychainService.shared.resolveAPIKey() {
+                do {
+                    let liveModels = try await Self.fetchGeminiModelCatalog(apiKey: apiKey)
+                    availableModels = liveModels
+                    modelCatalogError = nil
+                    backendLogs.append("[MODEL] Refreshed \(liveModels.count) models from Gemini API")
+                } catch {
+                    modelCatalogError = error.localizedDescription
+                    backendLogs.append("[MODEL] Live catalog refresh failed: \(error.localizedDescription)")
+                }
+            } else {
+                modelCatalogError = "Gemini API key not configured"
+            }
+            return
+        }
+        #endif
+
+        // IPC-backed catalog refresh requires an active backend connection.
+        guard isConnected else { return }
 
         do {
             let catalog = try await ipcClient.listModels(forceRefresh: forceRefresh)
@@ -1443,6 +1601,220 @@ final class AppState: ObservableObject {
         if availableModels.isEmpty || selectedModelId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             await refreshModelCatalog()
         }
+    }
+
+    // MARK: - Live Gemini Model Catalog (iOS Standalone)
+
+    private enum GeminiModelCatalogError: LocalizedError {
+        case invalidRequestURL
+        case invalidResponse
+        case httpStatus(Int)
+        case apiError(String)
+        case decodingFailed(String)
+        case emptyCatalog
+
+        var errorDescription: String? {
+            switch self {
+            case .invalidRequestURL:
+                return "Invalid Gemini model catalog URL."
+            case .invalidResponse:
+                return "Gemini model catalog returned an invalid response."
+            case .httpStatus(let statusCode):
+                return "Gemini model catalog request failed with HTTP \(statusCode)."
+            case .apiError(let message):
+                return "Gemini model catalog request failed: \(message)"
+            case .decodingFailed(let detail):
+                return "Gemini model catalog response could not be decoded: \(detail)"
+            case .emptyCatalog:
+                return "Gemini returned an empty model catalog."
+            }
+        }
+    }
+
+    /// Fetch all available models from the Gemini REST API.
+    private static func fetchGeminiModelCatalog(apiKey: String) async throws -> [GeminiModelOption] {
+        let urlString = "https://generativelanguage.googleapis.com/v1beta/models?key=\(apiKey)"
+        guard let url = URL(string: urlString) else {
+            throw GeminiModelCatalogError.invalidRequestURL
+        }
+
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 10
+
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard let http = response as? HTTPURLResponse else {
+            throw GeminiModelCatalogError.invalidResponse
+        }
+        guard (200...299).contains(http.statusCode) else {
+            if let apiError = try? JSONDecoder().decode(GeminiAPIErrorEnvelope.self, from: data),
+               let message = apiError.error.message?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !message.isEmpty {
+                throw GeminiModelCatalogError.apiError(message)
+            }
+            throw GeminiModelCatalogError.httpStatus(http.statusCode)
+        }
+
+        return try decodeGeminiModelCatalogResponse(data)
+    }
+
+    static func decodeGeminiModelCatalogResponse(_ data: Data) throws -> [GeminiModelOption] {
+        let decoded: GeminiModelsResponse
+        do {
+            decoded = try JSONDecoder().decode(GeminiModelsResponse.self, from: data)
+        } catch {
+            let preview = String(data: data, encoding: .utf8)?
+                .replacingOccurrences(of: "\n", with: " ")
+                .replacingOccurrences(of: "\r", with: " ")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .prefix(180) ?? ""
+            let suffix = preview.isEmpty ? "" : " Response preview: \(preview)"
+            throw GeminiModelCatalogError.decodingFailed("\(error.localizedDescription)\(suffix)")
+        }
+
+        let models = decoded.models.compactMap { model -> GeminiModelOption? in
+            let shortName = model.name.replacingOccurrences(of: "models/", with: "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !shortName.isEmpty else { return nil }
+
+            let supportedActions = model.supportedGenerationMethods
+            let loweredActions = supportedActions.map { $0.lowercased() }
+            if !loweredActions.isEmpty && !loweredActions.contains(where: { $0.contains("generatecontent") }) {
+                return nil
+            }
+
+            let isPreview = shortName.contains("preview") || shortName.contains("exp")
+            let supportsDeepThink = shortName.contains("2.5") || shortName.contains("thinking")
+            return GeminiModelOption(
+                name: shortName,
+                displayName: model.displayName,
+                description: model.description,
+                supportedActions: supportedActions,
+                inputTokenLimit: model.inputTokenLimit ?? 0,
+                outputTokenLimit: model.outputTokenLimit ?? 0,
+                isPreview: isPreview,
+                supportsDeepThink: supportsDeepThink
+            )
+        }
+        .sorted { a, b in
+            if a.isPreview != b.isPreview { return !a.isPreview }
+            return a.name > b.name
+        }
+        guard !models.isEmpty else {
+            throw GeminiModelCatalogError.emptyCatalog
+        }
+        return models
+    }
+
+    /// Response type for the Gemini models list API.
+    private struct GeminiModelsResponse: Decodable {
+        let models: [GeminiModelInfo]
+
+        private enum CodingKeys: String, CodingKey {
+            case models
+        }
+
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            self.models = try container.decodeIfPresent([GeminiModelInfo].self, forKey: .models) ?? []
+        }
+    }
+
+    private struct GeminiModelInfo: Decodable {
+        let name: String
+        let displayName: String
+        let description: String
+        let supportedGenerationMethods: [String]
+        let inputTokenLimit: Int?
+        let outputTokenLimit: Int?
+
+        private enum CodingKeys: String, CodingKey {
+            case name
+            case displayName
+            case description
+            case supportedGenerationMethods
+            case supported_generation_methods
+            case supportedActions
+            case supported_actions
+            case inputTokenLimit
+            case input_token_limit
+            case outputTokenLimit
+            case output_token_limit
+        }
+
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            self.name = Self.decodeString(from: container, keys: [.name]) ?? ""
+            self.displayName = Self.decodeString(from: container, keys: [.displayName]) ?? ""
+            self.description = Self.decodeString(from: container, keys: [.description]) ?? ""
+            self.supportedGenerationMethods = Self.decodeStringArray(
+                from: container,
+                forKeys: [.supportedGenerationMethods, .supported_generation_methods, .supportedActions, .supported_actions]
+            )
+            self.inputTokenLimit = Self.decodeInt(from: container, keys: [.inputTokenLimit, .input_token_limit])
+            self.outputTokenLimit = Self.decodeInt(from: container, keys: [.outputTokenLimit, .output_token_limit])
+        }
+
+        private static func decodeString(
+            from container: KeyedDecodingContainer<CodingKeys>,
+            keys: [CodingKeys]
+        ) -> String? {
+            for key in keys {
+                if let trimmed = ((try? container.decodeIfPresent(String.self, forKey: key)) ?? nil)?
+                    .trimmingCharacters(in: .whitespacesAndNewlines),
+                   !trimmed.isEmpty {
+                    return trimmed
+                }
+            }
+            return nil
+        }
+
+        private static func decodeStringArray(
+            from container: KeyedDecodingContainer<CodingKeys>,
+            forKeys keys: [CodingKeys]
+        ) -> [String] {
+            for key in keys {
+                if let normalized = ((try? container.decodeIfPresent([String].self, forKey: key)) ?? nil)?
+                    .map({ $0.trimmingCharacters(in: .whitespacesAndNewlines) })
+                    .filter({ !$0.isEmpty }),
+                   !normalized.isEmpty {
+                    return normalized
+                }
+                if let trimmed = ((try? container.decodeIfPresent(String.self, forKey: key)) ?? nil)?
+                    .trimmingCharacters(in: .whitespacesAndNewlines),
+                   !trimmed.isEmpty {
+                    return [trimmed]
+                }
+            }
+            return []
+        }
+
+        private static func decodeInt(
+            from container: KeyedDecodingContainer<CodingKeys>,
+            keys: [CodingKeys]
+        ) -> Int? {
+            for key in keys {
+                if let value = ((try? container.decodeIfPresent(Int.self, forKey: key)) ?? nil) {
+                    return value
+                }
+                if let trimmed = ((try? container.decodeIfPresent(String.self, forKey: key)) ?? nil)?
+                    .trimmingCharacters(in: .whitespacesAndNewlines),
+                   let parsed = Int(trimmed) {
+                    return parsed
+                }
+                if let value = ((try? container.decodeIfPresent(Double.self, forKey: key)) ?? nil) {
+                    return Int(value)
+                }
+            }
+            return nil
+        }
+    }
+
+    private struct GeminiAPIErrorEnvelope: Decodable {
+        let error: GeminiAPIErrorPayload
+    }
+
+    private struct GeminiAPIErrorPayload: Decodable {
+        let message: String?
     }
 
     private func ensureModelSelectionReady() async -> Bool {
@@ -1553,6 +1925,17 @@ final class AppState: ObservableObject {
 
         applyLocalMemoryMode(mode, toSessionId: sessionId)
 
+        #if os(iOS)
+        // iOS standalone runs direct-to-Gemini with no IPC backend, so the
+        // local mode change IS the full update — skip the remote round-trip.
+        if connectionMode == .standalone {
+            lastKnownSessionModes[sessionId] = mode
+            backendLogs.append("[MEMORY] Mode set to \(mode.rawValue) for session \(sessionId.prefix(8))")
+            if backendLogs.count > 100 { backendLogs.removeFirst() }
+            return
+        }
+        #endif
+
         guard isConnected else {
             applyLocalMemoryMode(previousMode, toSessionId: sessionId)
             lastError = "Cannot update memory mode while disconnected"
@@ -1590,12 +1973,50 @@ final class AppState: ObservableObject {
     }
 
     func createNewSession() async {
+        #if os(iOS)
+        // iOS standalone is self-sufficient — sessions live in IOSSessionStore
+        // (App Group-backed JSON) and do not require an IPC connection.
+        if connectionMode == .standalone {
+            lastError = nil
+            let entry = await IOSSessionStore.shared.createSession(
+                title: nil,
+                memoryMode: memoryMode.rawValue
+            )
+            let item = SessionListItem(
+                sessionId: entry.sessionId,
+                title: entry.title,
+                memoryMode: SessionMemoryMode(rawValue: entry.memoryMode) ?? .on,
+                updatedAt: entry.updatedAt,
+                status: entry.status
+            )
+            let previousSessionId = activeSessionId
+            upsertSession(item)
+            applyActiveSession(id: item.sessionId, title: item.title, memoryMode: item.memoryMode)
+            clearMessages()
+            if previousSessionId != item.sessionId {
+                notes.removeAll()
+                noteImageCache.removeAll()
+                if isNotesPanelVisible {
+                    loadNotes()
+                }
+            }
+            status = .idle
+            backendLogs.append("[SESSION] Created local '\(item.title)' (\(item.sessionId.prefix(8)))")
+            if backendLogs.count > 100 {
+                backendLogs.removeFirst()
+            }
+            return
+        }
+        #endif
+
+        // Non-standalone paths require a live IPC connection.
         guard isConnected else {
             let message = "Cannot create session while disconnected"
             lastError = message
             status = .error(message: message)
             return
         }
+
         lastError = nil
         do {
             let created = try await ipcClient.createSession(
@@ -1629,6 +2050,28 @@ final class AppState: ObservableObject {
     func switchSession(_ session: SessionListItem) async {
         guard session.sessionId != activeSessionId else { return }
         let targetSessionId = session.sessionId
+
+        #if os(iOS)
+        if connectionMode == .standalone {
+            IOSPromptRouter.shared.cancel()
+            invalidateInFlightResponseState(resetStatus: true)
+            applyActiveSession(id: targetSessionId, title: session.title, memoryMode: session.memoryMode)
+            clearConversationRows()
+            notes.removeAll()
+            lastError = nil
+            status = .idle
+            await loadLocalSessionMessages(for: targetSessionId)
+            guard activeSessionId == targetSessionId else { return }
+            currentToolCall = nil
+            if isNotesPanelVisible { loadNotes() }
+            backendLogs.append("[SESSION] Switched to local '\(session.title)' (\(session.sessionId.prefix(8)))")
+            if backendLogs.count > 100 {
+                backendLogs.removeFirst()
+            }
+            return
+        }
+        #endif
+
         await ipcClient.cancel()
         invalidateInFlightResponseState(resetStatus: true)
         applyActiveSession(id: targetSessionId, title: session.title, memoryMode: session.memoryMode)
@@ -1660,33 +2103,58 @@ final class AppState: ObservableObject {
             await switchSession(target)
             return previousId
         }
-        
-        // Ensure connected before creating
+
+        let title = "Doc: \(url.lastPathComponent)"
+
+        #if os(iOS)
+        if connectionMode == .standalone {
+            let entry = await IOSSessionStore.shared.createSession(
+                title: title,
+                memoryMode: SessionMemoryMode.on.rawValue
+            )
+            map[urlString] = entry.sessionId
+            UserDefaults.standard.set(map, forKey: Self.documentSessionMapKey)
+
+            let item = SessionListItem(
+                sessionId: entry.sessionId,
+                title: entry.title,
+                memoryMode: SessionMemoryMode(rawValue: entry.memoryMode) ?? .on,
+                updatedAt: entry.updatedAt,
+                status: entry.status
+            )
+            upsertSession(item)
+            await switchSession(item)
+            backendLogs.append("[DOCUMENT] Created local session for '\(url.lastPathComponent)'")
+            if backendLogs.count > 100 { backendLogs.removeFirst() }
+            return previousId
+        }
+        #endif
+
+        // Non-standalone paths require a live IPC connection.
         guard isConnected else {
             let message = "Cannot create document session while disconnected"
             lastError = message
             status = .error(message: message)
             return previousId
         }
-        
+
         // Otherwise, create a new session specifically for this document
         do {
-            let title = "Doc: \(url.lastPathComponent)"
             let created = try await ipcClient.createSession(
                 title: title,
                 memoryMode: SessionMemoryMode.on.rawValue
             )
-            
+
             // Save mapping
             map[urlString] = created.sessionId
             UserDefaults.standard.set(map, forKey: Self.documentSessionMapKey)
-            
+
             let item = SessionListItem(from: created)
             upsertSession(item)
-            
+
             // Switch to it
             await switchSession(item)
-            
+
             backendLogs.append("[DOCUMENT] Created Session for '\(url.lastPathComponent)'")
             if backendLogs.count > 100 {
                 backendLogs.removeFirst()
@@ -1705,12 +2173,6 @@ final class AppState: ObservableObject {
     }
 
     func renameActiveSession(to title: String) async {
-        guard isConnected else {
-            let message = "Cannot rename session while disconnected"
-            lastError = message
-            status = .error(message: message)
-            return
-        }
         let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
             let message = "Session name cannot be empty"
@@ -1720,6 +2182,41 @@ final class AppState: ObservableObject {
         }
         guard !activeSessionId.isEmpty else {
             let message = "No active session to rename"
+            lastError = message
+            status = .error(message: message)
+            return
+        }
+
+        #if os(iOS)
+        if connectionMode == .standalone {
+            if let updatedEntry = await IOSSessionStore.shared.renameSession(activeSessionId, title: trimmed) {
+                let item = SessionListItem(
+                    sessionId: updatedEntry.sessionId,
+                    title: updatedEntry.title,
+                    memoryMode: SessionMemoryMode(rawValue: updatedEntry.memoryMode) ?? .on,
+                    updatedAt: updatedEntry.updatedAt,
+                    status: updatedEntry.status
+                )
+                upsertSession(item)
+                applyActiveSession(id: item.sessionId, title: item.title)
+                lastError = nil
+                status = .idle
+                backendLogs.append("[SESSION] Renamed local session to '\(item.title)'")
+                if backendLogs.count > 100 {
+                    backendLogs.removeFirst()
+                }
+            } else {
+                let message = "Failed to rename session locally"
+                lastError = message
+                status = .error(message: message)
+            }
+            return
+        }
+        #endif
+
+        // Non-standalone paths require a live IPC connection.
+        guard isConnected else {
+            let message = "Cannot rename session while disconnected"
             lastError = message
             status = .error(message: message)
             return
@@ -1744,6 +2241,76 @@ final class AppState: ObservableObject {
     }
 
     func deleteSession(_ session: SessionListItem) async {
+        #if os(iOS)
+        if connectionMode == .standalone {
+            lastError = nil
+            let sessionId = session.sessionId
+            let wasActiveSession = (sessionId == activeSessionId)
+
+            if wasActiveSession {
+                IOSPromptRouter.shared.cancel()
+                invalidateInFlightResponseState(resetStatus: true)
+                clearMessages()
+                notes.removeAll()
+                noteImageCache.removeAll()
+            }
+
+            let deleted = await IOSSessionStore.shared.deleteSession(sessionId)
+            if deleted {
+                if wasActiveSession {
+                    activeSessionId = ""
+                }
+                sessions.removeAll { $0.sessionId == sessionId }
+
+                // If this was the active session or no sessions remain, create a new one
+                if wasActiveSession || sessions.isEmpty {
+                    let localSessions = await IOSSessionStore.shared.listSessions(limit: 50)
+                    if localSessions.isEmpty {
+                        let newEntry = await IOSSessionStore.shared.createSession(
+                            title: nil,
+                            memoryMode: memoryMode.rawValue
+                        )
+                        let item = SessionListItem(
+                            sessionId: newEntry.sessionId,
+                            title: newEntry.title,
+                            memoryMode: SessionMemoryMode(rawValue: newEntry.memoryMode) ?? .on,
+                            updatedAt: newEntry.updatedAt,
+                            status: newEntry.status
+                        )
+                        sessions = [item]
+                        applyActiveSession(id: item.sessionId, title: item.title, memoryMode: item.memoryMode)
+                    } else {
+                        sessions = localSessions.map { entry in
+                            SessionListItem(
+                                sessionId: entry.sessionId,
+                                title: entry.title,
+                                memoryMode: SessionMemoryMode(rawValue: entry.memoryMode) ?? .on,
+                                updatedAt: entry.updatedAt,
+                                status: entry.status
+                            )
+                        }
+                        if let first = sessions.first {
+                            applyActiveSession(id: first.sessionId, title: first.title, memoryMode: first.memoryMode)
+                            await loadLocalSessionMessages(for: first.sessionId)
+                        }
+                    }
+                }
+
+                status = .idle
+                backendLogs.append("[SESSION] Deleted local '\(session.title)' (\(session.sessionId.prefix(8)))")
+                if backendLogs.count > 100 {
+                    backendLogs.removeFirst()
+                }
+            } else {
+                let message = "Failed to delete session locally"
+                lastError = message
+                status = .error(message: message)
+            }
+            return
+        }
+        #endif
+
+        // Non-standalone paths require a live IPC connection.
         guard isConnected else {
             let message = "Cannot delete session while disconnected"
             lastError = message
@@ -1811,6 +2378,87 @@ final class AppState: ObservableObject {
 
     func deleteSessions(_ sessionsToDelete: [SessionListItem]) async {
         guard !sessionsToDelete.isEmpty else { return }
+
+        #if os(iOS)
+        if connectionMode == .standalone {
+            lastError = nil
+
+            var seen = Set<String>()
+            var uniqueIds: [String] = []
+            for session in sessionsToDelete {
+                if seen.insert(session.sessionId).inserted {
+                    uniqueIds.append(session.sessionId)
+                }
+            }
+
+            let activeIncluded = uniqueIds.contains(activeSessionId)
+            if activeIncluded {
+                IOSPromptRouter.shared.cancel()
+                invalidateInFlightResponseState(resetStatus: true)
+                clearMessages()
+                notes.removeAll()
+                noteImageCache.removeAll()
+            }
+
+            let result = await IOSSessionStore.shared.deleteSessions(uniqueIds)
+            let deletedIdSet = Set(result.deleted)
+
+            if activeIncluded && deletedIdSet.contains(activeSessionId) {
+                activeSessionId = ""
+            }
+            sessions.removeAll { deletedIdSet.contains($0.sessionId) }
+
+            // Reload session list
+            let localSessions = await IOSSessionStore.shared.listSessions(limit: 50)
+            if localSessions.isEmpty {
+                let newEntry = await IOSSessionStore.shared.createSession(
+                    title: nil,
+                    memoryMode: memoryMode.rawValue
+                )
+                let item = SessionListItem(
+                    sessionId: newEntry.sessionId,
+                    title: newEntry.title,
+                    memoryMode: SessionMemoryMode(rawValue: newEntry.memoryMode) ?? .on,
+                    updatedAt: newEntry.updatedAt,
+                    status: newEntry.status
+                )
+                sessions = [item]
+                applyActiveSession(id: item.sessionId, title: item.title, memoryMode: item.memoryMode)
+            } else {
+                sessions = localSessions.map { entry in
+                    SessionListItem(
+                        sessionId: entry.sessionId,
+                        title: entry.title,
+                        memoryMode: SessionMemoryMode(rawValue: entry.memoryMode) ?? .on,
+                        updatedAt: entry.updatedAt,
+                        status: entry.status
+                    )
+                }
+                if activeIncluded, let first = sessions.first {
+                    applyActiveSession(id: first.sessionId, title: first.title, memoryMode: first.memoryMode)
+                    await loadLocalSessionMessages(for: first.sessionId)
+                }
+            }
+
+            if !result.failed.isEmpty {
+                let message = "Deleted \(result.deleted.count) sessions; \(result.failed.count) failed."
+                lastError = message
+                status = .error(message: message)
+            } else {
+                status = .idle
+                lastError = nil
+            }
+            backendLogs.append(
+                "[SESSION] Local bulk delete requested=\(uniqueIds.count) deleted=\(result.deleted.count) failed=\(result.failed.count)"
+            )
+            if backendLogs.count > 100 {
+                backendLogs.removeFirst()
+            }
+            return
+        }
+        #endif
+
+        // Non-standalone paths require a live IPC connection.
         guard isConnected else {
             let message = "Cannot delete sessions while disconnected"
             lastError = message
@@ -1906,6 +2554,20 @@ final class AppState: ObservableObject {
     /// Cancels the current operation
     func cancel() async {
         guard !isCancellationInFlight else { return }
+
+        #if os(iOS)
+        if connectionMode == .standalone {
+            IOSPromptRouter.shared.cancel()
+            isCancellationInFlight = false
+            pendingDestructiveToolCall = nil
+            requestTimeoutNotice = nil
+            finalizeStreamingMessage(removeIfEmpty: true)
+            status = .idle
+            statusDetail = ""
+            return
+        }
+        #endif
+
         guard ipcClient.currentRequestId != nil else { return }
         isCancellationInFlight = true
         pendingDestructiveToolCall = nil
@@ -2052,6 +2714,24 @@ final class AppState: ObservableObject {
     func loadNotes() {
         let sessionId = activeSessionId
         guard !sessionId.isEmpty, isConnected else { return }
+
+        #if os(iOS)
+        if connectionMode == .standalone {
+            isNotesLoading = true
+            Task { @MainActor [weak self] in
+                defer { self?.isNotesLoading = false }
+                guard let self else { return }
+                await IOSNoteStore.shared.migrateFromUserDefaultsIfNeeded(sessionId: sessionId)
+                let noteEntries = await IOSNoteStore.shared.listNotes(sessionId: sessionId)
+                if self.activeSessionId == sessionId {
+                    self.notes = noteEntries.map { self.noteFromEntry($0) }
+                    self.sortNotes()
+                }
+            }
+            return
+        }
+        #endif
+
         isNotesLoading = true
         Task { @MainActor [weak self] in
             defer { self?.isNotesLoading = false }
@@ -2078,6 +2758,29 @@ final class AppState: ObservableObject {
     ) {
         let sessionId = activeSessionId
         guard !sessionId.isEmpty, !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+
+        #if os(iOS)
+        if connectionMode == .standalone {
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                let entry = await IOSNoteStore.shared.createNote(
+                    sessionId: sessionId,
+                    content: content,
+                    source: "user",
+                    title: title,
+                    workspaceKind: workspaceKind
+                )
+                if self.activeSessionId == sessionId {
+                    let note = self.noteFromEntry(entry)
+                    self.notes.insert(note, at: 0)
+                    self.sortNotes()
+                    completion?(note)
+                }
+            }
+            return
+        }
+        #endif
+
         Task { @MainActor [weak self] in
             guard let self else { return }
             do {
@@ -2106,6 +2809,29 @@ final class AppState: ObservableObject {
     func updateNote(noteId: String, content: String? = nil, isPinned: Bool? = nil, title: String? = nil) {
         let sessionId = activeSessionId
         guard !sessionId.isEmpty else { return }
+
+        #if os(iOS)
+        if connectionMode == .standalone {
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if let updatedEntry = await IOSNoteStore.shared.updateNote(
+                    sessionId: sessionId,
+                    noteId: noteId,
+                    content: content,
+                    title: title,
+                    isPinned: isPinned
+                ) {
+                    if self.activeSessionId == sessionId,
+                       let index = self.notes.firstIndex(where: { $0.id == noteId }) {
+                        self.notes[index] = self.noteFromEntry(updatedEntry)
+                        self.sortNotes()
+                    }
+                }
+            }
+            return
+        }
+        #endif
+
         Task { @MainActor [weak self] in
             guard let self else { return }
             do {
@@ -2134,6 +2860,20 @@ final class AppState: ObservableObject {
     func deleteNote(noteId: String) {
         let sessionId = activeSessionId
         guard !sessionId.isEmpty else { return }
+
+        #if os(iOS)
+        if connectionMode == .standalone {
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                let deleted = await IOSNoteStore.shared.deleteNote(sessionId: sessionId, noteId: noteId)
+                if deleted, self.activeSessionId == sessionId {
+                    self.notes.removeAll { $0.id == noteId }
+                }
+            }
+            return
+        }
+        #endif
+
         Task { @MainActor [weak self] in
             guard let self else { return }
             do {
@@ -2284,7 +3024,13 @@ final class AppState: ObservableObject {
     }
 
     private func performRealtimeRefresh(includeNotes: Bool, skipIfRecent: Bool) async {
-        guard isConnected else { return }
+        #if os(iOS)
+        let isStandalone = connectionMode == .standalone
+        #else
+        let isStandalone = false
+        #endif
+        // iOS standalone refreshes against the local SQLite store; other modes need IPC.
+        guard isConnected || isStandalone else { return }
         if streamingMessageId != nil {
             return
         }
@@ -2371,8 +3117,14 @@ final class AppState: ObservableObject {
     // MARK: - Private Methods
 
     private func bootstrapSessionsIfNeeded() async {
-        guard isConnected else { return }
         guard !isBootstrappingSessions else { return }
+        #if os(iOS)
+        let isStandalone = connectionMode == .standalone
+        #else
+        let isStandalone = false
+        #endif
+        // iOS standalone can bootstrap from the local store; other modes need IPC.
+        guard isConnected || isStandalone else { return }
         isBootstrappingSessions = true
         defer { isBootstrappingSessions = false }
         await refreshSessionsInternal(allowAutoCreate: false)
@@ -2424,7 +3176,6 @@ final class AppState: ObservableObject {
     }
 
     private func ensureActiveSession() async -> Bool {
-        guard isConnected else { return false }
         if !activeSessionId.isEmpty,
            let current = sessions.first(where: { $0.sessionId == activeSessionId }) {
             synchronizeActiveMemoryModeWithSession(
@@ -2433,12 +3184,41 @@ final class AppState: ObservableObject {
             )
             return true
         }
+
+        #if os(iOS)
+        if connectionMode == .standalone {
+            // Create a local session if none exists
+            let entry = await IOSSessionStore.shared.createSession(
+                title: nil,
+                memoryMode: memoryMode.rawValue
+            )
+            let item = SessionListItem(
+                sessionId: entry.sessionId,
+                title: entry.title,
+                memoryMode: SessionMemoryMode(rawValue: entry.memoryMode) ?? .on,
+                updatedAt: entry.updatedAt,
+                status: entry.status
+            )
+            upsertSession(item)
+            applyActiveSession(id: item.sessionId, title: item.title, memoryMode: item.memoryMode)
+            return true
+        }
+        #endif
+
+        // IPC-backed session recovery requires a live connection.
+        guard isConnected else { return false }
         await refreshSessionsInternal(allowAutoCreate: true)
         return !activeSessionId.isEmpty &&
             sessions.contains(where: { $0.sessionId == activeSessionId })
     }
 
     private func refreshSessionsInternal(allowAutoCreate: Bool) async {
+        #if os(iOS)
+        if connectionMode == .standalone {
+            await loadLocalSessions()
+            return
+        }
+        #endif
         guard isConnected else { return }
         if isRefreshingSessions {
             pendingSessionRefreshAllowAutoCreate =
@@ -2631,6 +3411,12 @@ final class AppState: ObservableObject {
     }
 
     private func loadSessionMessages(for sessionId: String) async {
+        #if os(iOS)
+        if connectionMode == .standalone {
+            await loadLocalSessionMessages(for: sessionId)
+            return
+        }
+        #endif
         guard isConnected else { return }
         let loadToken = UUID()
         pendingHistoryLoadToken = loadToken
@@ -3046,6 +3832,86 @@ final class AppState: ObservableObject {
         )
     }
 
+    #if os(iOS)
+    /// Converts a `StoredMessage` from IOSSessionStore to a `MessageRowModel`.
+    private func rowModelFromStored(_ stored: StoredMessage) -> MessageRowModel {
+        let role: MessageRole
+        switch stored.role {
+        case "user":
+            role = .user
+        case "assistant":
+            role = .assistant
+        default:
+            role = .system
+        }
+        return MessageRowModel(
+            message: Message(
+                id: UUID(uuidString: stored.messageId) ?? UUID(),
+                role: role,
+                content: stored.content,
+                timestamp: Date(timeIntervalSince1970: stored.createdAt)
+            ),
+            backendMessageId: stored.messageId,
+            turnIndex: stored.turnIndex
+        )
+    }
+
+    /// Loads messages from local IOSSessionStore for standalone iOS mode.
+    /// No `isConnected` gate here — standalone mode never needs the IPC socket.
+    private func loadLocalSessionMessages(for sessionId: String) async {
+        let loadToken = UUID()
+        pendingHistoryLoadToken = loadToken
+        isSessionHistoryLoading = true
+        streamingText = ""
+        streamingMessageId = nil
+        streamingMessageIndex = nil
+        currentToolCall = nil
+        defer {
+            if pendingHistoryLoadToken == loadToken {
+                isSessionHistoryLoading = false
+            }
+        }
+
+        let result = await IOSSessionStore.shared.loadMessages(
+            sessionId: sessionId,
+            limit: initialHistoryPageSize
+        )
+        guard pendingHistoryLoadToken == loadToken, activeSessionId == sessionId else {
+            return
+        }
+        let rows = result.messages.map(rowModelFromStored(_:))
+        let oldestTurn = result.messages.first?.turnIndex
+        let newestTurn = result.messages.last?.turnIndex
+        setConversationRows(
+            rows,
+            hasOlder: result.hasMore,
+            hasNewer: false,
+            oldestTurnIndex: oldestTurn,
+            newestTurnIndex: newestTurn
+        )
+        streamingText = ""
+        streamingMessageId = nil
+        streamingMessageIndex = nil
+        lastError = nil
+    }
+
+    /// Converts a `NoteEntry` from IOSNoteStore to the app-level `Note` model.
+    private func noteFromEntry(_ entry: NoteEntry) -> Note {
+        Note(
+            id: entry.noteId,
+            title: entry.title,
+            content: entry.content,
+            workspaceKind: entry.workspaceKind,
+            isDefaultTab: entry.isDefaultTab,
+            tabOrder: entry.tabOrder,
+            isPinned: entry.isPinned,
+            source: entry.source,
+            createdAt: Date(timeIntervalSince1970: entry.createdAt),
+            updatedAt: Date(timeIntervalSince1970: entry.updatedAt)
+        )
+    }
+    #endif
+
     private func appendRow(_ row: MessageRowModel) {
         messageRows.append(row)
         if let turnIndex = row.turnIndex {
@@ -3071,7 +3937,6 @@ final class AppState: ObservableObject {
     }
 
     func loadOlderMessages() async {
-        guard isConnected else { return }
         guard !isLoadingOlderMessages else { return }
         guard let anchorTurnIndex = loadedOldestTurnIndex else { return }
         guard hasOlderMessages else { return }
@@ -3079,6 +3944,35 @@ final class AppState: ObservableObject {
 
         isLoadingOlderMessages = true
         defer { isLoadingOlderMessages = false }
+
+        #if os(iOS)
+        if connectionMode == .standalone {
+            let result = await IOSSessionStore.shared.loadMessages(
+                sessionId: activeSessionId,
+                limit: olderHistoryPageSize,
+                direction: "older",
+                anchorTurnIndex: anchorTurnIndex
+            )
+            let olderRows = result.messages.map(rowModelFromStored(_:))
+            guard !olderRows.isEmpty else {
+                hasOlderMessages = result.hasMore
+                return
+            }
+            messageRows.insert(contentsOf: olderRows, at: 0)
+            if messageRows.count > maxRenderedLiveRows {
+                let overflow = messageRows.count - maxRenderedLiveRows
+                messageRows.removeLast(overflow)
+                hasNewerMessages = true
+            }
+            hasOlderMessages = result.hasMore
+            loadedOldestTurnIndex = olderRows.first?.turnIndex
+            loadedNewestTurnIndex = messageRows.last?.turnIndex
+            return
+        }
+        #endif
+
+        // IPC-backed history pagination requires a live backend connection.
+        guard isConnected else { return }
 
         do {
             let page = try await ipcClient.sessionHistoryPage(
@@ -3110,12 +4004,23 @@ final class AppState: ObservableObject {
     }
 
     func restoreLatestMessagesWindow() async {
-        guard isConnected else { return }
         guard hasNewerMessages else { return }
         guard !isLoadingOlderMessages else { return }
         guard !activeSessionId.isEmpty else { return }
         guard streamingMessageId == nil else { return }
 
+        #if os(iOS)
+        if connectionMode == .standalone {
+            // Local store keeps the full history in memory; just reload the
+            // most recent window via the local-message loader.
+            isLoadingOlderMessages = true
+            defer { isLoadingOlderMessages = false }
+            await loadLocalSessionMessages(for: activeSessionId)
+            return
+        }
+        #endif
+
+        guard isConnected else { return }
         isLoadingOlderMessages = true
         defer { isLoadingOlderMessages = false }
 
