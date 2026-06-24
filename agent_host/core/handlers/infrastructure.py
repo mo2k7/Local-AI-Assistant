@@ -126,6 +126,13 @@ class InfrastructureHandlers:
         # Will be set after construction via set_nlp_preload_task()
         self._plan_mode_nlp_preload_task: asyncio.Task[None] | None = None
 
+        # Computer-use session state (Plan 3). `_gemini_cu` is injected at
+        # composition root (main.py); the registry/runner are created per
+        # computer.start round-trip, mirroring `_pending_screen_captures`.
+        self._computer_registry: Any = None
+        self._computer_runner: Any = None
+        self._gemini_cu: Any = None
+
     def set_nlp_preload_task(self, task: asyncio.Task[None] | None) -> None:
         """Set the NLP preload task reference (created after handler construction)."""
         self._plan_mode_nlp_preload_task = task
@@ -691,6 +698,91 @@ class InfrastructureHandlers:
         )
         await client.send(acknowledgement.to_bytes())
         await client.send(StatusUpdate.complete(request.id).to_bytes())
+
+    # ------------------------------------------------------------------
+    # computer.* handlers (Plan 3 — mirror handle_screen_capture)
+    # ------------------------------------------------------------------
+
+    # request senders (lifecycle events to the app)
+    async def _computer_send(self, client, action: str, request_id: str, payload: dict) -> None:
+        from agent_host.contracts.types.ipc_messages import SystemMessage
+
+        await self._ipc_bridge.send_request_message(
+            client=client,
+            request_id=request_id,
+            payload=SystemMessage.lifecycle_event(
+                request_id, domain="computer", action=action, payload=payload
+            ).to_bytes(),
+            require_in_flight=True,
+        )
+
+    async def handle_computer_capture_response(self, request, client) -> None:
+        from agent_host.contracts.types.ipc_messages import ResultMessage
+
+        self._computer_registry.resolve(request.params.get("request_id"), {
+            "image_data": request.params.get("image_data", ""),
+            "width_pt": request.params.get("width_pt", 0),
+            "height_pt": request.params.get("height_pt", 0),
+            "error": request.params.get("error", ""),
+        })
+        await client.send(ResultMessage.create(request.id, "ok").to_bytes())
+
+    async def handle_computer_execute_response(self, request, client) -> None:
+        from agent_host.contracts.types.ipc_messages import ResultMessage
+
+        self._computer_registry.resolve(request.params.get("request_id"), {
+            "ok": request.params.get("ok", False),
+            "error": request.params.get("error", ""),
+        })
+        await client.send(ResultMessage.create(request.id, "ok").to_bytes())
+
+    async def handle_computer_start(self, request, client) -> None:
+        from agent_host.contracts.types.ipc_messages import ResultMessage, SystemMessage
+        from agent_host.computer_use.backend_os_client import (
+            BackendOSActionClient,
+            PendingRegistry,
+        )
+        from agent_host.computer_use.session import ComputerUseSession
+        from agent_host.computer_use.runner import ComputerUseRunner
+        from agent_host.computer_use.types import SessionPolicy
+
+        task = request.params.get("task", "")
+        self._computer_registry = PendingRegistry()
+        os_client = BackendOSActionClient(
+            lambda a, rid, p: self._computer_send(client, a, rid, p), self._computer_registry
+        )
+        audit_cb = lambda action: self._audit_logger.log_event(
+            "computer_action", {"action": action}
+        )
+
+        def factory():
+            return ComputerUseSession(self._gemini_cu, os_client, SessionPolicy(), audit=audit_cb)
+
+        async def emit(ev):
+            await client.send(SystemMessage.lifecycle_event(
+                request.id,
+                domain="computer",
+                action=("done" if ev.kind == "done" else "error" if ev.kind == "error" else "step"),
+                payload={
+                    "text": ev.text,
+                    "action": ev.action,
+                    "high_stakes": ev.high_stakes,
+                    "error": ev.error,
+                },
+            ).to_bytes())
+
+        self._computer_runner = ComputerUseRunner(factory, emit)
+        await client.send(ResultMessage.create(request.id, "started").to_bytes())
+        await self._computer_runner.run(task)
+
+    async def handle_computer_stop(self, request, client) -> None:
+        from agent_host.contracts.types.ipc_messages import ResultMessage
+
+        if getattr(self, "_computer_runner", None):
+            self._computer_runner.stop()
+        if getattr(self, "_computer_registry", None):
+            self._computer_registry.cancel_all()
+        await client.send(ResultMessage.create(request.id, "stopped").to_bytes())
 
     # ------------------------------------------------------------------
     # handle_device_register
