@@ -67,3 +67,6 @@ ui/.build/
 ui/AIAgentCore/.build/
 **/.build/
 **/.swiftpm/
+
+# Brainstorming visual-companion mockups
+.superpowers/
