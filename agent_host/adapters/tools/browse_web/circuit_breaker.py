@@ -78,11 +78,17 @@ class DomainCircuitBreaker:
             if entry["failures"] >= self._failure_threshold:
                 entry["state"] = "open"
                 entry["opened_at"] = time.monotonic()
-            # Evict oldest if over cap.
+            # Evict least useful entry if over cap.
             if len(self._domains) > self._MAX_TRACKED_DOMAINS:
-                oldest = min(
-                    self._domains,
-                    key=lambda d: self._domains[d].get("opened_at") or 0.0,
-                )
-                if oldest != domain:
-                    del self._domains[oldest]
+                # Prefer evicting closed circuits (least failures), then open
+                # circuits by oldest opened_at. Never evict the just-recorded domain.
+                candidates = [d for d in self._domains if d != domain]
+                if candidates:
+                    evict = min(
+                        candidates,
+                        key=lambda d: (
+                            0 if self._domains[d]["state"] == "closed" else 1,
+                            self._domains[d]["failures"],
+                        ),
+                    )
+                    del self._domains[evict]

@@ -134,10 +134,10 @@ class TestMemoryAdapter:
     def test_prepare_prompt_context_delegates(self):
         adapter, mock = self._make()
         adapter.prepare_prompt_context(
-            session_id="s1", prompt="hello", memory_mode="on", verbosity_level=2,
+            session_id="s1", prompt="hello", memory_mode="on",
         )
         mock.prepare_prompt_context.assert_called_once_with(
-            session_id="s1", prompt="hello", memory_mode="on", verbosity_level=2,
+            session_id="s1", prompt="hello", memory_mode="on",
         )
 
     def test_record_interaction_delegates(self):
@@ -153,6 +153,13 @@ class TestMemoryAdapter:
         mock.create_note.return_value = {"note_id": "n1"}
         result = adapter.create_note("s1", content="note text", source="user")
         assert result == {"note_id": "n1"}
+        mock.create_note.assert_called_once_with(
+            "s1",
+            content="note text",
+            source="user",
+            title=None,
+            workspace_kind=None,
+        )
 
     def test_update_note_delegates(self):
         adapter, mock = self._make()

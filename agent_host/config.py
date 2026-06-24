@@ -56,11 +56,10 @@ def _default_image_output_root() -> Path:
 def _default_allowed_roots() -> list[Path]:
     """Get default filesystem roots for tool execution.
 
-    Uses the root filesystem (Macintosh HD) so search covers the entire
-    computer.  Noisy/system paths are filtered by _path_has_noisy_components
-    and _path_is_excluded rather than by restricting roots.
+    Default to the user's home directory. Broader access must be explicit via
+    AI_AGENT_ALLOWED_ROOTS.
     """
-    return [Path("/")]
+    return [Path.home()]
 
 
 def _default_automations_dir() -> Path:
@@ -128,7 +127,12 @@ class Config:
     use_vertexai: bool = False
     vertex_project: Optional[str] = None
     vertex_location: str = "us-central1"
-    
+
+    # --- LangGraph migration (feature flag) ---
+    use_langgraph: bool = False
+    langgraph_checkpoint_enabled: bool = True
+    langgraph_max_concurrency: int = 1
+
     def __post_init__(self) -> None:
         """Validate configuration after initialization.
         
@@ -151,6 +155,8 @@ class Config:
             raise ConfigurationError(
                 "vertex_project is required when use_vertexai is enabled"
             )
+        if self.langgraph_max_concurrency < 1:
+            raise ConfigurationError("langgraph_max_concurrency must be >= 1")
         
         # Ensure paths are Path objects
         if isinstance(self.schemas_dir, str):
@@ -322,7 +328,32 @@ class Config:
                 ) from e
         else:
             retry_delay = 1.0
-        
+
+        # --- LangGraph migration (feature flag) ---
+        use_langgraph = _parse_bool_env(
+            os.environ.get(f"{env_prefix}AI_AGENT_USE_LANGGRAPH"),
+            default=False,
+        )
+
+        langgraph_checkpoint_enabled = _parse_bool_env(
+            os.environ.get(f"{env_prefix}AI_AGENT_LANGGRAPH_CHECKPOINT"),
+            default=True,
+        )
+
+        langgraph_max_concurrency_str = os.environ.get(
+            f"{env_prefix}AI_AGENT_LANGGRAPH_MAX_CONCURRENCY"
+        )
+        if langgraph_max_concurrency_str:
+            try:
+                langgraph_max_concurrency = int(langgraph_max_concurrency_str)
+            except ValueError as e:
+                raise ConfigurationError(
+                    f"{env_prefix}AI_AGENT_LANGGRAPH_MAX_CONCURRENCY must be an integer"
+                ) from e
+            langgraph_max_concurrency = max(1, langgraph_max_concurrency)
+        else:
+            langgraph_max_concurrency = 1
+
         return cls(
             gemini_api_key=api_key or "",
             model_name=model_name,
@@ -343,6 +374,9 @@ class Config:
             use_vertexai=use_vertexai,
             vertex_project=vertex_project,
             vertex_location=vertex_location,
+            use_langgraph=use_langgraph,
+            langgraph_checkpoint_enabled=langgraph_checkpoint_enabled,
+            langgraph_max_concurrency=langgraph_max_concurrency,
         )
     
     def validate_schemas_dir(self) -> bool:

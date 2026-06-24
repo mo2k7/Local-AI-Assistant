@@ -82,7 +82,7 @@ class InMemoryEventBus:
         """
         with self._lock:
             handlers = list(self._subscribers.get(event.event_type, []))
-        self._publish_count += 1
+            self._publish_count += 1
 
         for handler in handlers:
             self._invoke_with_retry(handler, event)
@@ -137,7 +137,8 @@ class InMemoryEventBus:
                     exc,
                 )
                 if attempt == self._max_retries:
-                    self._error_count += 1
+                    with self._lock:
+                        self._error_count += 1
                     dead = DeadLetter(
                         event=event,
                         handler_name=handler_name,
@@ -183,5 +184,5 @@ class InMemoryEventBus:
         with self._lock:
             self._subscribers.clear()
             self.dead_letters.clear()
-        self._publish_count = 0
-        self._error_count = 0
+            self._publish_count = 0
+            self._error_count = 0

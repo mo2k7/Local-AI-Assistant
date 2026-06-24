@@ -12,6 +12,13 @@ import logging
 import uuid
 from typing import Any
 
+from agent_host.core.reliability import (
+    OutboundMessageQueue,
+    RequestLifecycleError,
+    RequestLifecycleTracker,
+    RequestState,
+)
+
 logger = logging.getLogger(__name__)
 
 
@@ -24,11 +31,15 @@ class IPCBridge:
         server: Any,  # IPCServer — avoids circular import
         active_tasks: dict[str, asyncio.Task],
         cancelled_requests: set[str],
+        outbox: OutboundMessageQueue | None = None,
+        lifecycle: RequestLifecycleTracker | None = None,
     ) -> None:
         self._server = server
         self._active_tasks = active_tasks
         self._cancelled = cancelled_requests
         self._lifecycle_seq = itertools.count(1)
+        self._outbox = outbox
+        self._lifecycle = lifecycle
 
     # ------------------------------------------------------------------
     # Connection & request tracking
@@ -77,17 +88,93 @@ class IPCBridge:
             return False
         if not self.client_is_connected(client):
             return False
+        prepared_payload = payload
+        message_id = ""
+        if self._outbox is not None:
+            prepared_payload, record = self._outbox.prepare_payload(
+                request_id=request_id,
+                client_address=str(getattr(client, "address", "")),
+                payload_bytes=payload,
+            )
+            message_id = record.message_id
+            self._transition_from_payload(request_id, record.payload)
         try:
-            await client.send(payload)
+            await client.send(prepared_payload)
+            if self._outbox is not None and message_id:
+                self._outbox.mark_sent(message_id)
             return True
-        except (BrokenPipeError, ConnectionError, OSError):
+        except (BrokenPipeError, ConnectionError, OSError) as exc:
+            if self._outbox is not None and message_id:
+                self._outbox.mark_failed(message_id, str(exc))
             return False
-        except RuntimeError:
+        except RuntimeError as exc:
+            if self._outbox is not None and message_id:
+                self._outbox.mark_failed(message_id, str(exc))
             logger.warning(
                 "RuntimeError while sending to client (transport likely closed)",
                 extra={"request_id": request_id},
             )
             return False
+
+    def ack_message(self, message_id: str) -> bool:
+        if self._outbox is None:
+            return False
+        return self._outbox.ack(message_id)
+
+    def pending_critical_acks(self) -> list[dict[str, Any]]:
+        if self._outbox is None:
+            return []
+        return self._outbox.pending_critical()
+
+    def _transition_from_payload(self, request_id: str, payload: dict[str, Any]) -> None:
+        if self._lifecycle is None:
+            return
+        message_type = str(payload.get("type", ""))
+        next_state: RequestState | None = None
+        phase = message_type or "ipc"
+        active_tool = ""
+        if message_type == "stream":
+            next_state = RequestState.STREAMING
+        elif message_type == "tool_call":
+            next_state = RequestState.AWAITING_TOOL
+            tool_data = payload.get("tool")
+            if isinstance(tool_data, dict):
+                active_tool = str(tool_data.get("name", ""))
+        elif message_type == "result":
+            next_state = RequestState.COMPLETED
+        elif message_type == "error":
+            next_state = RequestState.ERROR
+        elif message_type == "status":
+            status = str(payload.get("status", ""))
+            if status == "complete":
+                current_state = self._lifecycle.state(request_id)
+                if current_state == RequestState.ERROR:
+                    return
+                next_state = RequestState.COMPLETED
+            elif status == "error":
+                next_state = RequestState.ERROR
+            elif status == "calling_tool":
+                next_state = RequestState.AWAITING_TOOL
+                active_tool = str(payload.get("detail", ""))
+            elif status == "streaming":
+                next_state = RequestState.STREAMING
+            elif status in {"thinking", "planning", "executing_plan", "capturing_screen"}:
+                next_state = RequestState.RUNNING
+        if next_state is None:
+            return
+        try:
+            self._lifecycle.transition(
+                request_id,
+                next_state,
+                phase=phase,
+                active_tool=active_tool,
+            )
+        except RequestLifecycleError:
+            logger.warning(
+                "Invalid lifecycle transition from IPC payload",
+                extra={"request_id": request_id, "payload_type": message_type},
+                exc_info=True,
+            )
 
     async def send_request_error(
         self,

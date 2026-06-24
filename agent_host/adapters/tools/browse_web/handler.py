@@ -3183,6 +3183,18 @@ def handle(
             "Provide exactly one of 'url', 'urls', or 'search_query', not multiple."
         )
 
+    verify_ssl_raw = arguments.get("verify_ssl", True)
+    if not isinstance(verify_ssl_raw, bool):
+        raise ToolExecutionError("verify_ssl must be a boolean when provided.")
+
+    allow_insecure_tls = _env_flag_enabled(_ALLOW_INSECURE_TLS_ENV_VAR)
+    if not verify_ssl_raw and not allow_insecure_tls:
+        raise ToolExecutionError(
+            "browse_web verify_ssl=false is disabled by default. Set "
+            "AI_AGENT_ALLOW_INSECURE_TLS=true only for local debugging."
+        )
+    verify_ssl = verify_ssl_raw if allow_insecure_tls else True
+
     # Hard gate before any URL processing: do not start browsing when
     # security attestation is missing/stale, unless the active profile
     # explicitly downgrades that requirement to a warning.
@@ -3232,17 +3244,6 @@ def handle(
     respect_robots_txt = bool(respect_robots_raw) if isinstance(respect_robots_raw, bool) else True
     use_cache_raw = arguments.get("use_cache")
     use_cache = bool(use_cache_raw) if isinstance(use_cache_raw, bool) else True
-    verify_ssl_raw = arguments.get("verify_ssl", True)
-    if not isinstance(verify_ssl_raw, bool):
-        raise ToolExecutionError("verify_ssl must be a boolean when provided.")
-
-    allow_insecure_tls = _env_flag_enabled(_ALLOW_INSECURE_TLS_ENV_VAR)
-    if not verify_ssl_raw and not allow_insecure_tls:
-        raise ToolExecutionError(
-            "browse_web verify_ssl=false is disabled by default. Set "
-            "AI_AGENT_ALLOW_INSECURE_TLS=true only for local debugging."
-        )
-    verify_ssl = verify_ssl_raw if allow_insecure_tls else True
 
     custom_headers_raw = arguments.get("custom_headers")
     custom_headers: dict[str, str] | None = None

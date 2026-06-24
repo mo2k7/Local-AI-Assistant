@@ -366,6 +366,7 @@ class PlanOpsPlugin:
             allowed_roots=self._allowed_roots,
             must_exist=must_exist,
             operate_on_symlink_path=operate_on_symlink_path,
+            check_target_root=not operate_on_symlink_path,
         )
 
     def _execute_inner(self, arguments: Mapping[str, Any]) -> Result[dict[str, Any]]:
@@ -436,6 +437,7 @@ class PlanOpsPlugin:
                 allowed_roots=self._allowed_roots,
                 must_exist=False,
                 operate_on_symlink_path=(op_kind in ("delete", "move")),
+                check_target_root=op_kind not in ("delete", "move"),
             )
             if src_path_result.is_ok:
                 src_path = src_path_result.unwrap()

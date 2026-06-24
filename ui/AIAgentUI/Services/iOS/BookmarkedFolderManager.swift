@@ -86,8 +86,19 @@ final class BookmarkedFolderManager: NSObject {
     func presentFolderPicker(reason: String? = nil) async -> URL? {
         await withCheckedContinuation { continuation in
             guard let windowScene = UIApplication.shared.connectedScenes
-                .compactMap({ $0 as? UIWindowScene }).first,
-                  let rootVC = windowScene.windows.first(where: { $0.isKeyWindow })?.rootViewController else {
+                .compactMap({ $0 as? UIWindowScene }).first else {
+                continuation.resume(returning: nil)
+                return
+            }
+
+            // Find the topmost visible window — this ensures the picker
+            // appears ABOVE the overlay window (which sits at .statusBar+1).
+            // Sort by windowLevel descending, pick the first visible one.
+            guard let topWindow = windowScene.windows
+                .filter({ !$0.isHidden })
+                .sorted(by: { $0.windowLevel.rawValue > $1.windowLevel.rawValue })
+                .first,
+                  let rootVC = topWindow.rootViewController else {
                 continuation.resume(returning: nil)
                 return
             }

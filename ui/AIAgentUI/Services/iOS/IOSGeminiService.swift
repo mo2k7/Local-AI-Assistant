@@ -134,12 +134,14 @@ final class IOSGeminiService: GeminiServiceProtocol {
                 )
             )
 
-            let (functionCalls, textAccumulated) = try await streamRequest(
+            let streamedResponse = try await streamRequest(
                 request: request,
                 model: config.model,
                 apiKey: apiKey,
                 continuation: continuation
             )
+            let functionCalls = streamedResponse.functionCalls
+            let textAccumulated = streamedResponse.text
 
             // If no function calls, we're done.
             if functionCalls.isEmpty {
@@ -148,10 +150,11 @@ final class IOSGeminiService: GeminiServiceProtocol {
             }
 
             // Model wants to call tools — append model's response and wait for results.
-            let modelParts = functionCalls.map { call in
-                GeminiPart(functionCall: call)
-            }
-            contents.append(GeminiContent(role: "model", parts: modelParts))
+            let modelContent = streamedResponse.modelContent ?? GeminiContent(
+                role: "model",
+                parts: functionCalls.map { GeminiPart(functionCall: $0) }
+            )
+            contents.append(modelContent)
 
             // Execute each function call via the native tool executor.
             var responseParts: [GeminiPart] = []
@@ -220,7 +223,11 @@ final class IOSGeminiService: GeminiServiceProtocol {
         model: String,
         apiKey: String,
         continuation: AsyncThrowingStream<StreamEvent, Error>.Continuation
-    ) async throws -> (functionCalls: [GeminiFunctionCall], text: String) {
+    ) async throws -> (
+        modelContent: GeminiContent?,
+        functionCalls: [GeminiFunctionCall],
+        text: String
+    ) {
         let urlString = "\(baseURL)/models/\(model):streamGenerateContent?alt=sse&key=\(apiKey)"
         guard let url = URL(string: urlString) else {
             throw GeminiServiceError.invalidResponse("Invalid URL for model: \(model)")
@@ -254,6 +261,8 @@ final class IOSGeminiService: GeminiServiceProtocol {
 
         var accumulatedText = ""
         var functionCalls: [GeminiFunctionCall] = []
+        var continuationParts: [GeminiPart] = []
+        var continuationRole: String? = nil
         let decoder = JSONDecoder()
 
         for try await line in bytes.lines {
@@ -288,10 +297,18 @@ final class IOSGeminiService: GeminiServiceProtocol {
                 continue
             }
 
+            if continuationRole == nil {
+                let role = (content.role ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                continuationRole = role.isEmpty ? nil : role
+            }
+
             for part in content.parts {
                 if let text = part.text, !text.isEmpty {
                     accumulatedText += text
                     continuation.yield(.text(text))
+                }
+                if shouldPreserveForContinuation(part) {
+                    continuationParts.append(part)
                 }
                 if let fc = part.functionCall {
                     functionCalls.append(fc)
@@ -309,7 +326,24 @@ final class IOSGeminiService: GeminiServiceProtocol {
             }
         }
 
-        return (functionCalls, accumulatedText)
+        let modelContent = continuationParts.isEmpty
+            ? nil
+            : GeminiContent(role: continuationRole ?? "model", parts: continuationParts)
+
+        return (modelContent, functionCalls, accumulatedText)
+    }
+
+    private func shouldPreserveForContinuation(_ part: GeminiPart) -> Bool {
+        if let text = part.text, !text.isEmpty {
+            return true
+        }
+        if part.functionCall != nil || part.functionResponse != nil {
+            return true
+        }
+        if let thoughtSignature = part.thoughtSignature, !thoughtSignature.isEmpty {
+            return true
+        }
+        return part.thought == true
     }
 
     // MARK: - Content Building

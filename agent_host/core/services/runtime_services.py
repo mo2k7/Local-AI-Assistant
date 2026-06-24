@@ -12,6 +12,12 @@ import logging
 import time
 from typing import Any, Callable
 
+from agent_host.core.reliability import (
+    RequestLifecycleError,
+    RequestLifecycleTracker,
+    RequestState,
+)
+
 logger = logging.getLogger(__name__)
 
 
@@ -88,6 +94,8 @@ class RuntimeServices:
     # Expose as class-level attribute so consumers can reference the type.
     RequestTimeoutError = RequestTimeoutError
 
+    _CANCELLED_SET_MAX_SIZE = 1000
+
     def __init__(
         self,
         *,
@@ -100,6 +108,7 @@ class RuntimeServices:
         device_registry: dict,
         pending_tool_confirmations: dict,
         pending_screen_captures: dict,
+        lifecycle: RequestLifecycleTracker | None = None,
     ):
         self._ipc_bridge = ipc_bridge
         self._memory_manager = memory_manager
@@ -110,6 +119,26 @@ class RuntimeServices:
         self._device_registry = device_registry
         self._pending_tool_confirmations = pending_tool_confirmations
         self._pending_screen_captures = pending_screen_captures
+        self._lifecycle = lifecycle
+
+    # ------------------------------------------------------------------
+    # Cancelled-request bookkeeping
+    # ------------------------------------------------------------------
+
+    def _mark_cancelled(self, request_id: str) -> None:
+        """Add a request_id to the cancelled set, pruning if over cap."""
+        cset = self._cancelled_prompt_requests
+        if len(cset) >= self._CANCELLED_SET_MAX_SIZE:
+            # Evict entries that no longer correspond to active tasks.
+            stale = [rid for rid in cset if rid not in self._active_prompt_tasks]
+            for rid in stale:
+                cset.discard(rid)
+            # If still over cap, just clear the oldest half.
+            if len(cset) >= self._CANCELLED_SET_MAX_SIZE:
+                to_remove = list(cset)[:len(cset) // 2]
+                for rid in to_remove:
+                    cset.discard(rid)
+        cset.add(request_id)
 
     # ------------------------------------------------------------------
     # Device capabilities
@@ -279,10 +308,31 @@ class RuntimeServices:
         request_id: str,
         client: Any,
         task: asyncio.Task[None],
+        *,
+        session_id: str = "",
+        method: str = "prompt",
+        prompt_hash: str = "",
+        correlation_id: str = "",
     ) -> None:
         """Track an active prompt task and clean up indexes on completion."""
         self._active_prompt_tasks[request_id] = task
         self._client_prompt_index.setdefault(client.address, set()).add(request_id)
+        if self._lifecycle is not None:
+            self._lifecycle.start(
+                request_id,
+                session_id=session_id,
+                method=method,
+                prompt_hash=prompt_hash,
+                correlation_id=correlation_id,
+            )
+            try:
+                self._lifecycle.transition(request_id, RequestState.RUNNING, phase="prompt")
+            except RequestLifecycleError:
+                logger.warning(
+                    "Failed to transition prompt request to running",
+                    extra={"request_id": request_id},
+                    exc_info=True,
+                )
 
         # Capture references for the callback closure
         active_prompt_tasks = self._active_prompt_tasks
@@ -291,8 +341,23 @@ class RuntimeServices:
         pending_screen_captures = self._pending_screen_captures
         client_prompt_index = self._client_prompt_index
         client_address = client.address
+        lifecycle = self._lifecycle
 
         def _cleanup(_completed_task: asyncio.Task[None]) -> None:
+            if lifecycle is not None:
+                try:
+                    if request_id in cancelled_prompt_requests or _completed_task.cancelled():
+                        lifecycle.finish(request_id, RequestState.CANCELLED)
+                    elif _completed_task.exception() is not None:
+                        lifecycle.finish(request_id, RequestState.ERROR)
+                    else:
+                        lifecycle.finish(request_id, RequestState.COMPLETED)
+                except RequestLifecycleError:
+                    logger.warning(
+                        "Failed to finish prompt request lifecycle",
+                        extra={"request_id": request_id},
+                        exc_info=True,
+                    )
             active_prompt_tasks.pop(request_id, None)
             cancelled_prompt_requests.discard(request_id)
             pending_confirmation = pending_tool_confirmations.pop(request_id, None)
@@ -323,7 +388,7 @@ class RuntimeServices:
         for request_id in list(self._client_prompt_index.get(client_address, set())):
             task = self._active_prompt_tasks.get(request_id)
             if task and not task.done():
-                self._cancelled_prompt_requests.add(request_id)
+                self._mark_cancelled(request_id)
                 pending_confirmation = self._pending_tool_confirmations.pop(request_id, None)
                 if pending_confirmation is not None:
                     _, pending_future = pending_confirmation

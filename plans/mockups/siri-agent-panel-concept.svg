@@ -1,0 +1,107 @@
+<svg width="1600" height="1000" viewBox="0 0 1600 1000" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="bg" x1="120" y1="80" x2="1480" y2="920" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#08111F"/>
+      <stop offset="0.45" stop-color="#101C34"/>
+      <stop offset="1" stop-color="#060B16"/>
+    </linearGradient>
+    <linearGradient id="glass" x1="310" y1="110" x2="1290" y2="900" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FFFFFF" stop-opacity="0.2"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0.06"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="455" y1="220" x2="1160" y2="820" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#5EEBFF"/>
+      <stop offset="0.45" stop-color="#3E8DFF"/>
+      <stop offset="1" stop-color="#80F1FF"/>
+    </linearGradient>
+    <linearGradient id="chip" x1="0" y1="0" x2="240" y2="64" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#173558"/>
+      <stop offset="1" stop-color="#0D1628"/>
+    </linearGradient>
+    <radialGradient id="orbA" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(528 228) rotate(46.4) scale(245.839 162.867)">
+      <stop stop-color="#86FFF8"/>
+      <stop offset="0.45" stop-color="#3C9DFF" stop-opacity="0.85"/>
+      <stop offset="1" stop-color="#3C9DFF" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="orbB" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(1065 198) rotate(137.8) scale(281.345 174.12)">
+      <stop stop-color="#FF9DDA"/>
+      <stop offset="0.45" stop-color="#8A6CFF" stop-opacity="0.8"/>
+      <stop offset="1" stop-color="#8A6CFF" stop-opacity="0"/>
+    </radialGradient>
+    <filter id="blur" x="0" y="0" width="1600" height="1000" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
+      <feGaussianBlur stdDeviation="36"/>
+    </filter>
+    <filter id="shadow" x="224" y="74" width="1152" height="852" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
+      <feDropShadow dx="0" dy="40" stdDeviation="36" flood-color="#000000" flood-opacity="0.45"/>
+    </filter>
+    <filter id="glow" x="528" y="236" width="544" height="250" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
+      <feGaussianBlur stdDeviation="18"/>
+    </filter>
+  </defs>
+
+  <rect width="1600" height="1000" fill="url(#bg)"/>
+  <g filter="url(#blur)">
+    <ellipse cx="528" cy="228" rx="248" ry="164" fill="url(#orbA)"/>
+    <ellipse cx="1065" cy="198" rx="284" ry="176" fill="url(#orbB)"/>
+    <ellipse cx="1230" cy="748" rx="300" ry="160" fill="#122D4A"/>
+  </g>
+
+  <g filter="url(#shadow)">
+    <rect x="272" y="122" width="1056" height="752" rx="42" fill="#0A1321" fill-opacity="0.72"/>
+    <rect x="272.75" y="122.75" width="1054.5" height="750.5" rx="41.25" stroke="url(#glass)" stroke-width="1.5"/>
+  </g>
+
+  <text x="320" y="76" fill="#CFE4FF" font-family="SF Pro Display, Arial, sans-serif" font-size="32" font-weight="700">AI Agent in Siri</text>
+  <text x="320" y="930" fill="#8FA7C7" font-family="SF Pro Text, Arial, sans-serif" font-size="26">Target state: Siri becomes the transport layer, AI Agent owns the visible work surface.</text>
+
+  <text x="352" y="184" fill="#9DB4D3" font-family="SF Pro Text, Arial, sans-serif" font-size="22" font-weight="600" letter-spacing="0.12em">VOICE HANDOFF</text>
+  <rect x="352" y="206" width="896" height="86" rx="28" fill="#101C32"/>
+  <rect x="352.75" y="206.75" width="894.5" height="84.5" rx="27.25" stroke="#274567" stroke-width="1.5"/>
+  <text x="394" y="258" fill="#EBF5FF" font-family="SF Pro Display, Arial, sans-serif" font-size="34" font-weight="700">“Search my resume”</text>
+  <text x="1014" y="258" fill="#8DB6FF" font-family="SF Pro Text, Arial, sans-serif" font-size="26" text-anchor="end">Prompt passes through unchanged</text>
+
+  <g>
+    <rect x="352" y="332" width="896" height="470" rx="34" fill="#0E1728"/>
+    <rect x="352.75" y="332.75" width="894.5" height="468.5" rx="33.25" stroke="#20334F" stroke-width="1.5"/>
+
+    <circle cx="464" cy="430" r="56" fill="#08121F"/>
+    <circle cx="464" cy="430" r="55" stroke="#24568A" stroke-width="2"/>
+    <path d="M431 427C431 393 499 393 499 427C499 461 431 461 431 427Z" stroke="url(#accent)" stroke-width="10" stroke-linecap="round"/>
+    <path d="M440 429C447 411 462 406 476 412C489 418 493 434 485 449" stroke="url(#accent)" stroke-width="10" stroke-linecap="round"/>
+    <path d="M454 463C456 474 466 484 476 488" stroke="url(#accent)" stroke-width="10" stroke-linecap="round"/>
+
+    <text x="548" y="414" fill="#F2F8FF" font-family="SF Pro Display, Arial, sans-serif" font-size="36" font-weight="700">AI Agent</text>
+    <text x="548" y="452" fill="#8BA7CB" font-family="SF Pro Text, Arial, sans-serif" font-size="24">Siri should frame the result, but the visible brand should be the agent.</text>
+
+    <g transform="translate(548 498)">
+      <rect width="210" height="56" rx="22" fill="url(#chip)"/>
+      <rect x="0.75" y="0.75" width="208.5" height="54.5" rx="21.25" stroke="#2B517B" stroke-width="1.5"/>
+      <circle cx="28" cy="28" r="8" fill="#4BFFAA"/>
+      <text x="48" y="35" fill="#EAF4FF" font-family="SF Pro Text, Arial, sans-serif" font-size="24" font-weight="600">search_files</text>
+    </g>
+    <g transform="translate(776 498)">
+      <rect width="228" height="56" rx="22" fill="url(#chip)"/>
+      <rect x="0.75" y="0.75" width="226.5" height="54.5" rx="21.25" stroke="#2B517B" stroke-width="1.5"/>
+      <circle cx="28" cy="28" r="8" fill="#6ED0FF"/>
+      <text x="48" y="35" fill="#EAF4FF" font-family="SF Pro Text, Arial, sans-serif" font-size="24" font-weight="600">read_document</text>
+    </g>
+
+    <g filter="url(#glow)">
+      <path d="M564 394C605 373 639 364 675 366C732 369 795 417 862 415C911 413 951 393 992 377" stroke="#76EFFF" stroke-opacity="0.8" stroke-width="12" stroke-linecap="round"/>
+    </g>
+    <path d="M564 394C605 373 639 364 675 366C732 369 795 417 862 415C911 413 951 393 992 377" stroke="url(#accent)" stroke-width="6" stroke-linecap="round"/>
+
+    <rect x="548" y="592" width="624" height="150" rx="28" fill="#111E34"/>
+    <rect x="548.75" y="592.75" width="622.5" height="148.5" rx="27.25" stroke="#28466B" stroke-width="1.5"/>
+    <text x="586" y="636" fill="#8DB6FF" font-family="SF Pro Text, Arial, sans-serif" font-size="22" font-weight="700">LIVE AGENT OUTPUT</text>
+    <text x="586" y="679" fill="#F2F7FF" font-family="SF Pro Text, Arial, sans-serif" font-size="28">Found your resume and opened the strongest match.</text>
+    <text x="586" y="715" fill="#ADC4E4" font-family="SF Pro Text, Arial, sans-serif" font-size="24">Next: summarize achievements, tailor for a role, or extract keywords.</text>
+
+    <g transform="translate(938 620)">
+      <rect width="202" height="86" rx="24" fill="#0B1524"/>
+      <rect x="0.75" y="0.75" width="200.5" height="84.5" rx="23.25" stroke="#315377" stroke-width="1.5"/>
+      <text x="24" y="38" fill="#DDEBFF" font-family="SF Pro Text, Arial, sans-serif" font-size="22" font-weight="700">resume.pdf</text>
+      <text x="24" y="64" fill="#8CA6C7" font-family="SF Pro Text, Arial, sans-serif" font-size="18">Last edited Apr 8</text>
+    </g>
+  </g>
+</svg>

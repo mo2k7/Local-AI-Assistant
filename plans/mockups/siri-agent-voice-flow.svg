@@ -1,0 +1,78 @@
+<svg width="1600" height="900" viewBox="0 0 1600 900" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="flowBg" x1="120" y1="90" x2="1460" y2="820" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#07111F"/>
+      <stop offset="0.5" stop-color="#0D1930"/>
+      <stop offset="1" stop-color="#060B15"/>
+    </linearGradient>
+    <linearGradient id="panel" x1="0" y1="0" x2="312" y2="262" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#132038"/>
+      <stop offset="1" stop-color="#0D1627"/>
+    </linearGradient>
+    <linearGradient id="ok" x1="0" y1="0" x2="260" y2="84" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#0D3A56"/>
+      <stop offset="1" stop-color="#102338"/>
+    </linearGradient>
+    <linearGradient id="warn" x1="0" y1="0" x2="260" y2="84" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#4B2530"/>
+      <stop offset="1" stop-color="#241622"/>
+    </linearGradient>
+    <linearGradient id="arrow" x1="0" y1="0" x2="170" y2="0" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#59E8FF"/>
+      <stop offset="1" stop-color="#4C89FF"/>
+    </linearGradient>
+  </defs>
+
+  <rect width="1600" height="900" fill="url(#flowBg)"/>
+
+  <text x="120" y="90" fill="#ECF5FF" font-family="SF Pro Display, Arial, sans-serif" font-size="42" font-weight="700">Voice Flow Plan</text>
+  <text x="120" y="136" fill="#97AFCD" font-family="SF Pro Text, Arial, sans-serif" font-size="28">Goal: keep the spoken task intact while moving Siri out of the starring role and making AI Agent look live.</text>
+
+  <g transform="translate(120 220)">
+    <rect width="310" height="286" rx="30" fill="url(#panel)"/>
+    <rect x="0.75" y="0.75" width="308.5" height="284.5" rx="29.25" stroke="#25415F" stroke-width="1.5"/>
+    <text x="34" y="54" fill="#7FA8D9" font-family="SF Pro Text, Arial, sans-serif" font-size="22" font-weight="700">STEP 1</text>
+    <text x="34" y="96" fill="#F0F7FF" font-family="SF Pro Display, Arial, sans-serif" font-size="34" font-weight="700">Wake and launch</text>
+    <rect x="34" y="130" width="242" height="72" rx="24" fill="url(#ok)"/>
+    <text x="56" y="174" fill="#EAF8FF" font-family="SF Pro Text, Arial, sans-serif" font-size="25" font-weight="600">“Launch AI Agent”</text>
+    <text x="34" y="234" fill="#A8C1E2" font-family="SF Pro Text, Arial, sans-serif" font-size="24">This is a valid Siri entry phrase.</text>
+  </g>
+
+  <g transform="translate(468 342)">
+    <path d="M0 18H126" stroke="url(#arrow)" stroke-width="8" stroke-linecap="round"/>
+    <path d="M126 18L98 0V36L126 18Z" fill="#63DFFF"/>
+  </g>
+
+  <g transform="translate(640 220)">
+    <rect width="310" height="286" rx="30" fill="url(#panel)"/>
+    <rect x="0.75" y="0.75" width="308.5" height="284.5" rx="29.25" stroke="#25415F" stroke-width="1.5"/>
+    <text x="34" y="54" fill="#7FA8D9" font-family="SF Pro Text, Arial, sans-serif" font-size="22" font-weight="700">STEP 2</text>
+    <text x="34" y="96" fill="#F0F7FF" font-family="SF Pro Display, Arial, sans-serif" font-size="34" font-weight="700">Speak the task</text>
+    <rect x="34" y="130" width="246" height="72" rx="24" fill="url(#ok)"/>
+    <text x="54" y="174" fill="#EAF8FF" font-family="SF Pro Text, Arial, sans-serif" font-size="24" font-weight="600">“Search my resume”</text>
+    <text x="34" y="234" fill="#A8C1E2" font-family="SF Pro Text, Arial, sans-serif" font-size="24">This is the raw prompt we want to preserve.</text>
+  </g>
+
+  <g transform="translate(988 342)">
+    <path d="M0 18H126" stroke="url(#arrow)" stroke-width="8" stroke-linecap="round"/>
+    <path d="M126 18L98 0V36L126 18Z" fill="#63DFFF"/>
+  </g>
+
+  <g transform="translate(1160 220)">
+    <rect width="320" height="286" rx="30" fill="url(#panel)"/>
+    <rect x="0.75" y="0.75" width="318.5" height="284.5" rx="29.25" stroke="#25415F" stroke-width="1.5"/>
+    <text x="34" y="54" fill="#7FA8D9" font-family="SF Pro Text, Arial, sans-serif" font-size="22" font-weight="700">STEP 3</text>
+    <text x="34" y="96" fill="#F0F7FF" font-family="SF Pro Display, Arial, sans-serif" font-size="34" font-weight="700">AI Agent panel takes over</text>
+    <rect x="34" y="130" width="252" height="72" rx="24" fill="url(#ok)"/>
+    <text x="54" y="174" fill="#EAF8FF" font-family="SF Pro Text, Arial, sans-serif" font-size="24" font-weight="600">Brand bubble + live tools</text>
+    <text x="34" y="234" fill="#A8C1E2" font-family="SF Pro Text, Arial, sans-serif" font-size="24">Show AI Agent identity, tool chips, and result stream.</text>
+  </g>
+
+  <rect x="120" y="600" width="1360" height="190" rx="34" fill="#0B1322"/>
+  <rect x="120.75" y="600.75" width="1358.5" height="188.5" rx="33.25" stroke="#20334D" stroke-width="1.5"/>
+  <text x="162" y="654" fill="#F2F8FF" font-family="SF Pro Display, Arial, sans-serif" font-size="34" font-weight="700">Important routing constraint</text>
+  <rect x="162" y="686" width="390" height="66" rx="22" fill="url(#warn)"/>
+  <text x="188" y="727" fill="#FFE7EF" font-family="SF Pro Text, Arial, sans-serif" font-size="24" font-weight="600">“Ask AI Agent to search my resume”</text>
+  <text x="590" y="728" fill="#F6C7D8" font-family="SF Pro Text, Arial, sans-serif" font-size="24">Siri interprets “Ask” as messaging before App Intents run.</text>
+  <text x="162" y="772" fill="#9AB6DA" font-family="SF Pro Text, Arial, sans-serif" font-size="24">Practical plan: keep the second phrase neutral, preserve the prompt text, and make the visible surface look like AI Agent rather than Siri.</text>
+</svg>

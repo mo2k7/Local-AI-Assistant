@@ -648,20 +648,14 @@ class GeminiClient:
             return list(self._cached_image_models)
 
         try:
-            try:
-                pager = self._client.models.list(
-                    config=types.ListModelsConfig(page_size=200),
-                )
-            except TypeError:
-                pager = self._client.models.list()
+            discovered = [
+                model["name"]
+                for model in self.list_models(force_refresh=force_refresh)
+                if model.get("is_image_generation_model")
+            ]
         except Exception as exc:
             raise GeminiClientError(f"Failed to list image models: {exc}") from exc
 
-        discovered = [
-            model["name"]
-            for model in self.list_models(force_refresh=force_refresh)
-            if model.get("is_image_generation_model")
-        ]
         models = sorted(set(discovered))
         self._cached_image_models = models
         self._cached_image_models_expires_at = now + self._IMAGE_MODEL_CACHE_TTL_SECONDS
@@ -866,7 +860,7 @@ class GeminiClient:
 
                 if attempt < self.max_retries:
                     logger.info("Retrying image request in %.1f seconds...", delay)
-                    time.sleep(delay)
+                    self._interruptible_sleep(delay)
                     delay = min(delay * self.BACKOFF_MULTIPLIER, self.MAX_BACKOFF_DELAY)
 
             if last_exception:
@@ -878,6 +872,15 @@ class GeminiClient:
             "text_responses": text_responses,
         }
     
+    @staticmethod
+    def _interruptible_sleep(seconds: float, step: float = 0.5) -> None:
+        """Sleep in small increments so thread-pool threads release faster on cancellation."""
+        remaining = seconds
+        while remaining > 0:
+            chunk = min(step, remaining)
+            time.sleep(chunk)
+            remaining -= chunk
+
     def _execute_with_retry(
         self,
         model_name: str,
@@ -965,7 +968,7 @@ class GeminiClient:
             # Wait before retrying (only if not the last attempt)
             if attempt < self.max_retries:
                 logger.info(f"Retrying in {delay:.1f} seconds...")
-                time.sleep(delay)
+                self._interruptible_sleep(delay)
                 delay = min(delay * self.BACKOFF_MULTIPLIER, self.MAX_BACKOFF_DELAY)
         
         # All retries exhausted
@@ -989,6 +992,7 @@ class GeminiClient:
         result: Dict[str, Any] = {
             "text": None,
             "function_call": None,
+            "model_content": None,
             "raw_response": response,
         }
         
@@ -1022,6 +1026,7 @@ class GeminiClient:
                 candidates = getattr(response, 'candidates', None) or []
                 if candidates:
                     content = getattr(candidates[0], 'content', None)
+                    result["model_content"] = self._coerce_model_content(content)
                     if content:
                         parts = getattr(content, 'parts', None) or []
                         text_parts = [
@@ -1039,3 +1044,69 @@ class GeminiClient:
             logger.warning("Empty response from Gemini API")
         
         return result
+
+    @staticmethod
+    def _coerce_model_content(candidate_content: Any) -> Optional[types.Content]:
+        """Best-effort conversion that preserves SDK-only fields like thought_signature."""
+        if candidate_content is None:
+            return None
+        if isinstance(candidate_content, types.Content):
+            return candidate_content
+
+        serialized = GeminiClient._serialize_sdk_value(candidate_content)
+        if not isinstance(serialized, dict):
+            return None
+
+        try:
+            return types.Content.model_validate(serialized)
+        except Exception as exc:
+            logger.debug("Unable to coerce Gemini candidate content: %s", exc)
+            return None
+
+    @staticmethod
+    def _serialize_sdk_value(value: Any) -> Any:
+        """Convert SDK models and wrappers into plain Python values for re-validation."""
+        if value is None or isinstance(value, (str, int, float, bool, bytes)):
+            return value
+        if isinstance(value, dict):
+            return {
+                str(key): GeminiClient._serialize_sdk_value(item)
+                for key, item in value.items()
+            }
+        if isinstance(value, (list, tuple)):
+            return [GeminiClient._serialize_sdk_value(item) for item in value]
+
+        model_dump = getattr(value, "model_dump", None)
+        if callable(model_dump):
+            for kwargs in ({"exclude_none": True}, {}):
+                try:
+                    dumped = model_dump(**kwargs)
+                    return GeminiClient._serialize_sdk_value(dumped)
+                except TypeError:
+                    continue
+                except Exception:
+                    break
+
+        dict_method = getattr(value, "dict", None)
+        if callable(dict_method):
+            for kwargs in ({"exclude_none": True}, {}):
+                try:
+                    dumped = dict_method(**kwargs)
+                    return GeminiClient._serialize_sdk_value(dumped)
+                except TypeError:
+                    continue
+                except Exception:
+                    break
+
+        to_json_dict = getattr(value, "to_json_dict", None)
+        if callable(to_json_dict):
+            try:
+                dumped = to_json_dict()
+                return GeminiClient._serialize_sdk_value(dumped)
+            except Exception:
+                pass
+
+        if hasattr(value, "__dict__"):
+            return GeminiClient._serialize_sdk_value(vars(value))
+
+        return value

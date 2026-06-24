@@ -1,0 +1,117 @@
+<h2>Which diagram style fits your needs?</h2>
+<p class="subtitle">All three will show the full codebase architecture. Pick the visual language that works best for you.</p>
+
+<div class="cards">
+
+  <div class="card" data-choice="rings" onclick="toggleSelect(this)">
+    <div class="card-image" style="background:#0d1117;border-radius:8px;padding:20px;min-height:180px;display:flex;align-items:center;justify-content:center;position:relative;overflow:hidden;">
+      <div style="position:relative;width:160px;height:160px;">
+        <!-- Outer ring: Infrastructure -->
+        <div style="position:absolute;inset:0;border-radius:50%;border:2px solid #30363d;background:rgba(48,54,61,0.2);display:flex;align-items:center;justify-content:center;">
+          <span style="position:absolute;top:6px;left:50%;transform:translateX(-50%);font-size:9px;color:#8b949e;white-space:nowrap;">Infrastructure</span>
+        </div>
+        <!-- Ring 2: Adapters -->
+        <div style="position:absolute;inset:18px;border-radius:50%;border:2px solid #1f6feb;background:rgba(31,111,235,0.1);display:flex;align-items:center;justify-content:center;">
+          <span style="position:absolute;top:8px;left:50%;transform:translateX(-50%);font-size:9px;color:#58a6ff;white-space:nowrap;">Adapters</span>
+        </div>
+        <!-- Ring 1: Core -->
+        <div style="position:absolute;inset:38px;border-radius:50%;border:2px solid #3fb950;background:rgba(63,185,80,0.1);display:flex;align-items:center;justify-content:center;">
+          <span style="position:absolute;top:6px;left:50%;transform:translateX(-50%);font-size:9px;color:#3fb950;white-space:nowrap;">Core</span>
+        </div>
+        <!-- Ring 0: Contracts -->
+        <div style="position:absolute;inset:56px;border-radius:50%;border:2px solid #f78166;background:rgba(247,129,102,0.15);display:flex;align-items:center;justify-content:center;">
+          <span style="font-size:8px;color:#f78166;text-align:center;line-height:1.2;">Con<br>tracts</span>
+        </div>
+        <!-- Arrows -->
+        <svg style="position:absolute;inset:0;width:100%;height:100%;" viewBox="0 0 160 160">
+          <defs><marker id="arr" markerWidth="6" markerHeight="6" refX="3" refY="3" orient="auto"><path d="M0,0 L6,3 L0,6 Z" fill="#f78166"/></marker></defs>
+          <line x1="80" y1="160" x2="80" y2="130" stroke="#f78166" stroke-width="1.5" marker-end="url(#arr)" opacity="0.6"/>
+        </svg>
+      </div>
+    </div>
+    <div class="card-body">
+      <h3>A — Concentric Rings</h3>
+      <p>Mirrors the hexagonal architecture exactly — rings show dependency direction, annotations call out each subsystem and its role. Best for grasping the <strong>structural rules</strong> of the codebase.</p>
+    </div>
+  </div>
+
+  <div class="card" data-choice="flow" onclick="toggleSelect(this)">
+    <div class="card-image" style="background:#0d1117;border-radius:8px;padding:16px;min-height:180px;display:flex;align-items:center;justify-content:center;">
+      <svg width="200" height="150" viewBox="0 0 200 150">
+        <defs>
+          <marker id="arr2" markerWidth="7" markerHeight="7" refX="3" refY="3.5" orient="auto"><path d="M0,0 L7,3.5 L0,7 Z" fill="#58a6ff"/></marker>
+        </defs>
+        <!-- SwiftUI box -->
+        <rect x="5" y="5" width="70" height="28" rx="4" fill="#161b22" stroke="#30363d"/>
+        <text x="40" y="23" text-anchor="middle" font-size="9" fill="#e6edf3">SwiftUI UI</text>
+        <!-- IPC Server -->
+        <rect x="65" y="55" width="70" height="28" rx="4" fill="#161b22" stroke="#1f6feb"/>
+        <text x="100" y="73" text-anchor="middle" font-size="9" fill="#58a6ff">IPC Server</text>
+        <!-- Orchestrator -->
+        <rect x="65" y="105" width="70" height="28" rx="4" fill="#161b22" stroke="#3fb950"/>
+        <text x="100" y="123" text-anchor="middle" font-size="9" fill="#3fb950">Orchestrator</text>
+        <!-- Gemini -->
+        <rect x="130" y="55" width="65" height="28" rx="4" fill="#161b22" stroke="#d29922"/>
+        <text x="162" y="73" text-anchor="middle" font-size="9" fill="#d29922">Gemini API</text>
+        <!-- Memory -->
+        <rect x="130" y="105" width="65" height="28" rx="4" fill="#161b22" stroke="#8957e5"/>
+        <text x="162" y="120" text-anchor="middle" font-size="8" fill="#bc8cff">Memory</text>
+        <text x="162" y="129" text-anchor="middle" font-size="8" fill="#bc8cff">/ SQLite</text>
+        <!-- Arrows -->
+        <line x1="40" y1="33" x2="90" y2="55" stroke="#58a6ff" stroke-width="1.2" marker-end="url(#arr2)"/>
+        <line x1="100" y1="83" x2="100" y2="105" stroke="#3fb950" stroke-width="1.2" marker-end="url(#arr2)"/>
+        <line x1="135" y1="69" x2="162" y2="69" stroke="#d29922" stroke-width="1.2" marker-end="url(#arr2)"/>
+        <line x1="135" y1="119" x2="162" y2="119" stroke="#8957e5" stroke-width="1.2" marker-end="url(#arr2)"/>
+        <!-- Tool plugins hint -->
+        <rect x="5" y="55" width="55" height="28" rx="4" fill="#161b22" stroke="#f78166" stroke-dasharray="3,2"/>
+        <text x="32" y="70" text-anchor="middle" font-size="8" fill="#f78166">12 Tools</text>
+        <text x="32" y="79" text-anchor="middle" font-size="7" fill="#8b949e">plugins</text>
+        <line x1="60" y1="69" x2="65" y2="69" stroke="#f78166" stroke-width="1.2" marker-end="url(#arr2)"/>
+      </svg>
+    </div>
+    <div class="card-body">
+      <h3>B — Service Flow Map</h3>
+      <p>Nodes and directed edges show how data flows at runtime — from user input through IPC → orchestrator → LLM → tools → response. Best for understanding <strong>what calls what</strong> during a live request.</p>
+    </div>
+  </div>
+
+  <div class="card" data-choice="interactive" onclick="toggleSelect(this)">
+    <div class="card-image" style="background:#0d1117;border-radius:8px;padding:14px;min-height:180px;">
+      <div style="border:1px solid #30363d;border-radius:6px;overflow:hidden;font-size:9px;">
+        <div style="background:#161b22;padding:6px 10px;color:#58a6ff;border-bottom:1px solid #30363d;display:flex;align-items:center;gap:6px;">
+          <span style="color:#3fb950;">▼</span> <strong>Backend</strong> <span style="color:#8b949e;margin-left:auto;">Python 3.13</span>
+        </div>
+        <div style="padding:4px 10px 4px 22px;background:#0d1117;">
+          <div style="border-left:2px solid #1f6feb;padding-left:8px;margin:4px 0;">
+            <span style="color:#3fb950;">▼</span> <strong style="color:#e6edf3;">Ring 0 — Contracts</strong>
+            <div style="padding:3px 0 3px 12px;color:#8b949e;">11 Port interfaces · Domain types · Event types</div>
+          </div>
+          <div style="border-left:2px solid #1f6feb;padding-left:8px;margin:4px 0;">
+            <span style="color:#3fb950;">▶</span> <strong style="color:#e6edf3;">Ring 1 — Core</strong>
+            <div style="padding:3px 0 3px 12px;color:#8b949e;display:none;">Orchestrator · 4 Use Cases · Services</div>
+          </div>
+          <div style="border-left:2px solid #1f6feb;padding-left:8px;margin:4px 0;">
+            <span style="color:#3fb950;">▶</span> <strong style="color:#e6edf3;">Ring 2 — Adapters</strong>
+            <div style="padding:3px 0 3px 12px;color:#8b949e;display:none;">LLM · Memory · Tools · Modes · IPC</div>
+          </div>
+        </div>
+        <div style="background:#161b22;padding:6px 10px;color:#d29922;border-top:1px solid #30363d;display:flex;align-items:center;gap:6px;">
+          <span style="color:#3fb950;">▶</span> <strong>Frontend</strong> <span style="color:#8b949e;margin-left:auto;">SwiftUI</span>
+        </div>
+        <div style="background:#161b22;padding:6px 10px;color:#f78166;border-top:1px solid #30363d;display:flex;align-items:center;gap:6px;">
+          <span style="color:#3fb950;">▶</span> <strong>Security Layers</strong>
+        </div>
+      </div>
+    </div>
+    <div class="card-body">
+      <h3>C — Interactive Explorer</h3>
+      <p>Collapsible tree with expand/collapse sections — click a subsystem to reveal its files, responsibilities, and connections. Best for <strong>drilling into specific areas</strong> when brushing up on individual components.</p>
+    </div>
+  </div>
+
+</div>
+
+<div style="margin-top:20px;padding:14px;background:#161b22;border:1px solid #30363d;border-radius:8px;">
+  <p class="label">Note</p>
+  <p style="color:#8b949e;font-size:13px;margin:4px 0 0;">You can also mix styles — e.g. concentric rings at the top with a flow diagram below, or an interactive explorer with a static summary diagram embedded. Just mention it if you want a hybrid.</p>
+</div>

@@ -1356,14 +1356,9 @@ class PromptOrchestrator:
                     )
                     continue
 
-                raw_response = response.get("raw_response")
-                model_content: types.Content | None = None
-                if raw_response is not None and hasattr(raw_response, "candidates"):
-                    candidates = getattr(raw_response, "candidates", None)
-                    if candidates:
-                        candidate_content = getattr(candidates[0], "content", None)
-                        if isinstance(candidate_content, types.Content):
-                            model_content = candidate_content
+                model_content = response.get("model_content")
+                if model_content is not None and not isinstance(model_content, types.Content):
+                    model_content = None
                 if model_content is None:
                     model_content = types.Content(
                         role="model",
@@ -1787,11 +1782,16 @@ class PromptOrchestrator:
                             }
                     else:
                         # Local execution on Mac backend
+                        local_tool_arguments = dict(tool_call.arguments or {})
+                        local_tool_arguments["_request_id"] = request_id
+                        local_tool_arguments["_tool_call_id"] = (
+                            f"{request_id}:{chain_depth}:{tool_call.name}"
+                        )
                         execution = await self._run_blocking(
                             label="tool.execute",
                             timeout_seconds=self._tool_timeout_seconds,
                             func=self._tool_executor.execute,
-                            args=(tool_call.name, tool_call.arguments),
+                            args=(tool_call.name, local_tool_arguments),
                             request_id=request_id,
                             method=request.method,
                         )

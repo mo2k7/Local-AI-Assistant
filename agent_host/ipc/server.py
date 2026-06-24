@@ -16,6 +16,7 @@ import os
 import secrets
 import ssl
 import time
+from collections import deque
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Optional, Awaitable
@@ -69,7 +70,7 @@ class _SlidingWindowRateLimiter:
             raise ValueError("max_requests and window_seconds must be positive")
         self._max_requests = max_requests
         self._window_seconds = window_seconds
-        self._windows: dict[str, list[float]] = {}
+        self._windows: dict[str, deque[float]] = {}
 
     def check(self, client_id: str, method: str) -> bool:
         """Return True if the request is allowed, False if rate-limited."""
@@ -78,12 +79,12 @@ class _SlidingWindowRateLimiter:
         now = time.monotonic()
         window = self._windows.get(client_id)
         if window is None:
-            window = []
+            window = deque()
             self._windows[client_id] = window
         cutoff = now - self._window_seconds
         # Prune expired entries
         while window and window[0] < cutoff:
-            window.pop(0)
+            window.popleft()
         if len(window) >= self._max_requests:
             return False
         window.append(now)
@@ -183,6 +184,7 @@ class IPCServer:
         self._disconnect_handler: Optional[DisconnectHandler] = None
         self._running = False
         self._shutdown_event = asyncio.Event()
+        self._client_counter = 0
         self._trace_enabled = os.environ.get("AI_AGENT_DEBUG_PROTOCOL_TRACE", "0").strip() == "1"
         self._trace_max_bytes = _safe_env_int("AI_AGENT_DEBUG_PROTOCOL_TRACE_MAX_BYTES", 4096)
         self._trace_path: Optional[Path] = None
@@ -493,8 +495,9 @@ class IPCServer:
         websocket: ServerConnection,
     ) -> None:
         """Handles a new client connection."""
-        # Generate client ID
-        client_id = f"client-{len(self._clients) + 1}-{id(websocket)}"
+        # Generate client ID with monotonic counter for uniqueness.
+        self._client_counter += 1
+        client_id = f"client-{self._client_counter}-{secrets.token_hex(4)}"
 
         # Security: when bound to 0.0.0.0, restrict to Tailscale/local/private subnets
         if self._host == "0.0.0.0":

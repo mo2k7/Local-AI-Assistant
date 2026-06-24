@@ -96,6 +96,68 @@ def test_parse_response_keeps_candidate_text_when_function_call_exists() -> None
     assert parsed["text"] == "Working on it..."
 
 
+def test_parse_response_preserves_model_content_for_function_call_turns() -> None:
+    client = GeminiClient.__new__(GeminiClient)
+    model_content = types.Content(
+        role="model",
+        parts=[
+            types.Part(
+                function_call=types.FunctionCall(name="search_files", args={"query": "resume"}),
+                thought=True,
+                thought_signature=b"sig-a",
+            )
+        ],
+    )
+    response = SimpleNamespace(
+        function_calls=[SimpleNamespace(name="search_files", args={"query": "resume"})],
+        candidates=[SimpleNamespace(content=model_content)],
+    )
+
+    parsed = client._parse_response(response)
+    preserved = parsed["model_content"]
+
+    assert isinstance(preserved, types.Content)
+    assert preserved.role == "model"
+    assert preserved.parts
+    assert preserved.parts[0].function_call is not None
+    assert preserved.parts[0].function_call.name == "search_files"
+    assert preserved.parts[0].thought_signature == b"sig-a"
+
+
+def test_parse_response_coerces_wrapped_model_content_with_thought_signature() -> None:
+    client = GeminiClient.__new__(GeminiClient)
+
+    class _WrappedContent:
+        def model_dump(self, **_kwargs: object) -> dict[str, object]:
+            return {
+                "role": "model",
+                "parts": [
+                    {
+                        "function_call": {
+                            "name": "search_files",
+                            "args": {"query": "resume"},
+                        },
+                        "thought": True,
+                        "thought_signature": b"sig-b",
+                    }
+                ],
+            }
+
+    response = SimpleNamespace(
+        function_calls=[SimpleNamespace(name="search_files", args={"query": "resume"})],
+        candidates=[SimpleNamespace(content=_WrappedContent())],
+    )
+
+    parsed = client._parse_response(response)
+    preserved = parsed["model_content"]
+
+    assert isinstance(preserved, types.Content)
+    assert preserved.parts
+    assert preserved.parts[0].function_call is not None
+    assert preserved.parts[0].function_call.name == "search_files"
+    assert preserved.parts[0].thought_signature == b"sig-b"
+
+
 def test_build_thinking_config_uses_level_for_gemini3(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("AI_AGENT_DEEP_THINK_LEVEL_GEMINI3", "medium")
     client = GeminiClient.__new__(GeminiClient)

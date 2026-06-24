@@ -324,6 +324,11 @@ def init_reload_manager(
     if not enabled:
         auto_watch = False
         logger.info("Hot reload disabled (AI_AGENT_ENV is not development/test)")
+    else:
+        logger.warning(
+            "Hot reload ENABLED — module reloading is active. "
+            "Do not use in production (set AI_AGENT_HOT_RELOAD=0 to disable)."
+        )
     _reload_manager = HotReloadManager(
         watch_dir=watch_dir,
         poll_interval=poll_interval,

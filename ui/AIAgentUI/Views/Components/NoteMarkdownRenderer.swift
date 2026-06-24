@@ -559,6 +559,37 @@ struct NoteImageView: View {
         return id.isEmpty ? nil : id
     }
 
+    private var resolvedURL: URL? {
+        let trimmed = imageRef.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+
+        if trimmed.hasPrefix("note-image://") {
+            return nil
+        }
+
+        if trimmed.hasPrefix("/") {
+            return URL(fileURLWithPath: trimmed)
+        }
+
+        if trimmed.hasPrefix("file://") {
+            if let url = URL(string: trimmed) {
+                return url
+            }
+
+            let path = trimmed
+                .replacingOccurrences(of: "file://", with: "")
+                .removingPercentEncoding ?? trimmed.replacingOccurrences(of: "file://", with: "")
+            return URL(fileURLWithPath: path)
+        }
+
+        if let url = URL(string: trimmed), let scheme = url.scheme?.lowercased(),
+           scheme == "http" || scheme == "https" {
+            return url
+        }
+
+        return nil
+    }
+
     var body: some View {
         Group {
             if let platformImage {
@@ -622,14 +653,47 @@ struct NoteImageView: View {
     }
 
     private func loadImage() async {
-        guard let imageId, let fetcher, !isLoading else { return }
+        guard !isLoading else { return }
         isLoading = true
         defer { isLoading = false }
-        if let image = await fetcher(imageId) {
+
+        if let imageId, let fetcher {
+            if let image = await fetcher(imageId) {
+                platformImage = image
+                return
+            }
+            didFail = true
+            return
+        }
+
+        guard let resolvedURL else { return }
+        if let image = await loadPlatformImage(from: resolvedURL) {
             platformImage = image
         } else {
             didFail = true
         }
+    }
+
+    private func loadPlatformImage(from url: URL) async -> PlatformImage? {
+        let data = await Task.detached(priority: .utility) { () -> Data? in
+            do {
+                if url.isFileURL {
+                    return try Data(contentsOf: url, options: .mappedIfSafe)
+                } else {
+                    let (remoteData, response) = try await URLSession.shared.data(from: url)
+                    if let http = response as? HTTPURLResponse,
+                       !(200..<400).contains(http.statusCode) {
+                        return nil
+                    }
+                    return remoteData
+                }
+            } catch {
+                return nil
+            }
+        }.value
+
+        guard let data else { return nil }
+        return PlatformImage(data: data)
     }
 
     @ViewBuilder

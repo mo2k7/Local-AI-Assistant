@@ -687,8 +687,8 @@ struct ResponseBubble: View {
                 RoundedRectangle(cornerRadius: ThemeConstants.cornerRadiusSmall)
                     .stroke(Color.glassStroke.opacity(0.5), lineWidth: 0.5)
             )
-        case .image:
-            EmptyView()
+        case .image(let altText, let imageRef):
+            NoteImageView(altText: altText, imageRef: imageRef)
         }
     }
 

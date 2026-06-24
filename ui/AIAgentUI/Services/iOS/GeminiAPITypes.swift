@@ -34,11 +34,15 @@ struct GeminiContent: Codable {
 /// A part within a content block — text, function call, or function response.
 struct GeminiPart: Codable {
     let text: String?
+    let thought: Bool?
+    let thoughtSignature: String?
     let functionCall: GeminiFunctionCall?
     let functionResponse: GeminiFunctionResponse?
 
     enum CodingKeys: String, CodingKey {
         case text
+        case thought
+        case thoughtSignature = "thoughtSignature"
         case functionCall = "functionCall"
         case functionResponse = "functionResponse"
     }
@@ -46,6 +50,8 @@ struct GeminiPart: Codable {
     /// Convenience: text-only part.
     init(text: String) {
         self.text = text
+        self.thought = nil
+        self.thoughtSignature = nil
         self.functionCall = nil
         self.functionResponse = nil
     }
@@ -53,6 +59,8 @@ struct GeminiPart: Codable {
     /// Convenience: function call part.
     init(functionCall: GeminiFunctionCall) {
         self.text = nil
+        self.thought = nil
+        self.thoughtSignature = nil
         self.functionCall = functionCall
         self.functionResponse = nil
     }
@@ -60,6 +68,8 @@ struct GeminiPart: Codable {
     /// Convenience: function response part.
     init(functionResponse: GeminiFunctionResponse) {
         self.text = nil
+        self.thought = nil
+        self.thoughtSignature = nil
         self.functionCall = nil
         self.functionResponse = functionResponse
     }

@@ -1,0 +1,562 @@
+"""Internal reliability primitives for agent host runtime paths."""
+
+from __future__ import annotations
+
+import json
+import threading
+import time
+import uuid
+from dataclasses import asdict, dataclass, field
+from enum import Enum
+from pathlib import Path
+from typing import Any, Mapping
+
+
+class ReliabilityError(RuntimeError):
+    """Base class for internal reliability failures."""
+
+
+class TransportError(ReliabilityError):
+    """Raised when IPC transport delivery fails."""
+
+
+class RequestLifecycleError(ReliabilityError):
+    """Raised when a request lifecycle transition is invalid."""
+
+
+class ToolValidationFailure(ReliabilityError):
+    """Raised when tool arguments fail validation."""
+
+
+class RequestState(str, Enum):
+    ACCEPTED = "accepted"
+    RUNNING = "running"
+    AWAITING_TOOL = "awaiting_tool"
+    STREAMING = "streaming"
+    COMPLETED = "completed"
+    ERROR = "error"
+    CANCELLED = "cancelled"
+
+
+_TERMINAL_STATES = {
+    RequestState.COMPLETED,
+    RequestState.ERROR,
+    RequestState.CANCELLED,
+}
+
+_ALLOWED_TRANSITIONS: dict[RequestState, set[RequestState]] = {
+    RequestState.ACCEPTED: {
+        RequestState.RUNNING,
+        RequestState.STREAMING,
+        RequestState.AWAITING_TOOL,
+        RequestState.COMPLETED,
+        RequestState.ERROR,
+        RequestState.CANCELLED,
+    },
+    RequestState.RUNNING: {
+        RequestState.STREAMING,
+        RequestState.AWAITING_TOOL,
+        RequestState.COMPLETED,
+        RequestState.ERROR,
+        RequestState.CANCELLED,
+    },
+    RequestState.STREAMING: {
+        RequestState.RUNNING,
+        RequestState.AWAITING_TOOL,
+        RequestState.COMPLETED,
+        RequestState.ERROR,
+        RequestState.CANCELLED,
+    },
+    RequestState.AWAITING_TOOL: {
+        RequestState.RUNNING,
+        RequestState.STREAMING,
+        RequestState.COMPLETED,
+        RequestState.ERROR,
+        RequestState.CANCELLED,
+    },
+    RequestState.COMPLETED: set(),
+    RequestState.ERROR: set(),
+    RequestState.CANCELLED: set(),
+}
+
+
+@dataclass(frozen=True)
+class TimeoutBudget:
+    """Centralized timeout budget for a request."""
+
+    request_id: str
+    prompt_timeout_seconds: float
+    model_timeout_seconds: float
+    tool_timeout_seconds: float
+    db_timeout_seconds: float
+    confirmation_timeout_seconds: float
+    image_timeout_seconds: float
+    started_at: float = field(default_factory=time.monotonic)
+
+    def elapsed_seconds(self) -> float:
+        return max(0.0, time.monotonic() - self.started_at)
+
+    def remaining_prompt_seconds(self) -> float:
+        return max(0.0, float(self.prompt_timeout_seconds) - self.elapsed_seconds())
+
+    def phase_timeout(self, phase: str) -> float:
+        if phase == "model":
+            return min(float(self.model_timeout_seconds), self.remaining_prompt_seconds())
+        if phase == "tool":
+            return min(float(self.tool_timeout_seconds), self.remaining_prompt_seconds())
+        if phase == "db":
+            return min(float(self.db_timeout_seconds), self.remaining_prompt_seconds())
+        if phase == "confirmation":
+            return min(float(self.confirmation_timeout_seconds), self.remaining_prompt_seconds())
+        if phase == "image":
+            return min(float(self.image_timeout_seconds), self.remaining_prompt_seconds())
+        return self.remaining_prompt_seconds()
+
+
+@dataclass
+class ActiveRequestRecord:
+    request_id: str
+    session_id: str
+    method: str
+    prompt_hash: str
+    phase: str
+    state: str
+    started_at: float
+    updated_at: float
+    active_tool: str = ""
+    correlation_id: str = ""
+
+
+class ActiveRequestStore:
+    """Persist lightweight active-request metadata for diagnostics."""
+
+    def __init__(self, path: Path) -> None:
+        self._path = path
+        self._lock = threading.RLock()
+        self._records: dict[str, ActiveRequestRecord] = {}
+        self._path.parent.mkdir(parents=True, exist_ok=True)
+        self._load()
+
+    def _load(self) -> None:
+        if not self._path.exists():
+            return
+        try:
+            raw = json.loads(self._path.read_text(encoding="utf-8") or "{}")
+        except (OSError, json.JSONDecodeError):
+            return
+        if not isinstance(raw, dict):
+            return
+        for request_id, data in raw.items():
+            if isinstance(request_id, str) and isinstance(data, dict):
+                try:
+                    self._records[request_id] = ActiveRequestRecord(**data)
+                except TypeError:
+                    continue
+
+    def _flush(self) -> None:
+        payload = {rid: asdict(record) for rid, record in self._records.items()}
+        tmp_path = self._path.with_suffix(self._path.suffix + ".tmp")
+        tmp_path.write_text(json.dumps(payload, sort_keys=True), encoding="utf-8")
+        tmp_path.replace(self._path)
+
+    def upsert(
+        self,
+        *,
+        request_id: str,
+        session_id: str = "",
+        method: str = "",
+        prompt_hash: str = "",
+        phase: str,
+        state: str,
+        active_tool: str = "",
+        correlation_id: str = "",
+    ) -> None:
+        now = time.time()
+        with self._lock:
+            existing = self._records.get(request_id)
+            self._records[request_id] = ActiveRequestRecord(
+                request_id=request_id,
+                session_id=session_id or (existing.session_id if existing else ""),
+                method=method or (existing.method if existing else ""),
+                prompt_hash=prompt_hash or (existing.prompt_hash if existing else ""),
+                phase=phase,
+                state=state,
+                started_at=existing.started_at if existing else now,
+                updated_at=now,
+                active_tool=active_tool,
+                correlation_id=correlation_id or (existing.correlation_id if existing else ""),
+            )
+            self._flush()
+
+    def remove(self, request_id: str) -> None:
+        with self._lock:
+            self._records.pop(request_id, None)
+            self._flush()
+
+    def list_active(self) -> list[dict[str, Any]]:
+        with self._lock:
+            return [asdict(record) for record in self._records.values()]
+
+
+class RequestLifecycleTracker:
+    """Strict request lifecycle state machine."""
+
+    def __init__(self, active_store: ActiveRequestStore | None = None) -> None:
+        self._states: dict[str, RequestState] = {}
+        self._lock = threading.RLock()
+        self._active_store = active_store
+
+    def start(
+        self,
+        request_id: str,
+        *,
+        session_id: str = "",
+        method: str = "",
+        prompt_hash: str = "",
+        correlation_id: str = "",
+    ) -> None:
+        with self._lock:
+            if request_id in self._states and self._states[request_id] not in _TERMINAL_STATES:
+                raise RequestLifecycleError(f"Request already active: {request_id}")
+            self._states[request_id] = RequestState.ACCEPTED
+            if self._active_store is not None:
+                self._active_store.upsert(
+                    request_id=request_id,
+                    session_id=session_id,
+                    method=method,
+                    prompt_hash=prompt_hash,
+                    phase="accepted",
+                    state=RequestState.ACCEPTED.value,
+                    correlation_id=correlation_id,
+                )
+
+    def transition(
+        self,
+        request_id: str,
+        new_state: RequestState,
+        *,
+        phase: str = "",
+        active_tool: str = "",
+    ) -> bool:
+        with self._lock:
+            current = self._states.get(request_id)
+            if current is None:
+                return False
+            if current == new_state:
+                return True
+            if new_state not in _ALLOWED_TRANSITIONS[current]:
+                raise RequestLifecycleError(
+                    f"Invalid request lifecycle transition for {request_id}: "
+                    f"{current.value} -> {new_state.value}"
+                )
+            self._states[request_id] = new_state
+            if self._active_store is not None:
+                self._active_store.upsert(
+                    request_id=request_id,
+                    phase=phase or new_state.value,
+                    state=new_state.value,
+                    active_tool=active_tool,
+                )
+            if new_state in _TERMINAL_STATES and self._active_store is not None:
+                self._active_store.remove(request_id)
+            return True
+
+    def state(self, request_id: str) -> RequestState | None:
+        with self._lock:
+            return self._states.get(request_id)
+
+    def finish(self, request_id: str, state: RequestState = RequestState.COMPLETED) -> None:
+        if state not in _TERMINAL_STATES:
+            raise RequestLifecycleError(f"finish() requires terminal state, got {state.value}")
+        try:
+            self.transition(request_id, state)
+        finally:
+            with self._lock:
+                self._states.pop(request_id, None)
+
+
+@dataclass
+class OutboundMessageRecord:
+    message_id: str
+    request_id: str
+    client_address: str
+    sequence: int
+    payload: dict[str, Any]
+    ack_required: bool
+    created_at: float
+    attempts: int = 0
+    acked_at: float | None = None
+    last_error: str = ""
+
+
+class OutboundMessageQueue:
+    """Durable outbound IPC record queue with ACK tracking."""
+
+    _CRITICAL_TYPES = {"result", "error", "tool_call"}
+
+    def __init__(self, path: Path, *, max_pending: int = 2000) -> None:
+        self._path = path
+        self._path.parent.mkdir(parents=True, exist_ok=True)
+        self._max_pending = max_pending
+        self._lock = threading.RLock()
+        self._pending: dict[str, OutboundMessageRecord] = {}
+        self._sequences: dict[str, int] = {}
+        self._load()
+
+    def _append_journal(self, event: Mapping[str, Any]) -> None:
+        with self._path.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(dict(event), sort_keys=True, default=str) + "\n")
+
+    def _load(self) -> None:
+        if not self._path.exists():
+            return
+        try:
+            lines = self._path.read_text(encoding="utf-8").splitlines()
+        except OSError:
+            return
+        for line in lines[-self._max_pending * 4:]:
+            try:
+                event = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            kind = event.get("event")
+            message_id = event.get("message_id")
+            if not isinstance(message_id, str):
+                continue
+            if kind == "queued":
+                try:
+                    record = OutboundMessageRecord(**event["record"])
+                except (KeyError, TypeError):
+                    continue
+                self._pending[message_id] = record
+                self._sequences[record.request_id] = max(
+                    self._sequences.get(record.request_id, 0),
+                    int(record.sequence),
+                )
+            elif kind == "acked":
+                self._pending.pop(message_id, None)
+
+    def _next_sequence(self, request_id: str) -> int:
+        current = self._sequences.get(request_id, 0) + 1
+        self._sequences[request_id] = current
+        return current
+
+    @staticmethod
+    def _ack_required(payload: Mapping[str, Any]) -> bool:
+        message_type = str(payload.get("type", "")).strip()
+        if message_type in OutboundMessageQueue._CRITICAL_TYPES:
+            return True
+        if message_type == "status":
+            status = str(payload.get("status", ""))
+            return status in {"complete", "error"}
+        if message_type == "system":
+            system = payload.get("system")
+            return isinstance(system, dict) and system.get("action") == "screen_capture_requested"
+        return False
+
+    def prepare_payload(
+        self,
+        *,
+        request_id: str,
+        client_address: str,
+        payload_bytes: bytes,
+    ) -> tuple[bytes, OutboundMessageRecord]:
+        try:
+            payload = json.loads(payload_bytes.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise TransportError(f"Outbound payload is not valid JSON: {exc}") from exc
+        if not isinstance(payload, dict):
+            raise TransportError("Outbound payload must be a JSON object")
+        with self._lock:
+            sequence = self._next_sequence(request_id)
+            message_id = str(uuid.uuid4())
+            metadata = dict(payload.get("meta") or {})
+            metadata.update({
+                "message_id": message_id,
+                "request_id": request_id,
+                "sequence": sequence,
+                "ack_required": self._ack_required(payload),
+                "queued_at": time.time(),
+            })
+            payload["meta"] = metadata
+            record = OutboundMessageRecord(
+                message_id=message_id,
+                request_id=request_id,
+                client_address=client_address,
+                sequence=sequence,
+                payload=payload,
+                ack_required=bool(metadata["ack_required"]),
+                created_at=float(metadata["queued_at"]),
+            )
+            self._pending[message_id] = record
+            if len(self._pending) > self._max_pending:
+                oldest = sorted(self._pending.values(), key=lambda item: item.created_at)
+                for stale in oldest[: len(self._pending) - self._max_pending]:
+                    self._pending.pop(stale.message_id, None)
+            self._append_journal({"event": "queued", "message_id": message_id, "record": asdict(record)})
+        return (json.dumps(payload, sort_keys=True).encode("utf-8") + b"\n", record)
+
+    def mark_sent(self, message_id: str) -> None:
+        with self._lock:
+            record = self._pending.get(message_id)
+            if record is not None:
+                record.attempts += 1
+                self._append_journal({"event": "sent", "message_id": message_id, "attempts": record.attempts})
+
+    def mark_failed(self, message_id: str, error: str) -> None:
+        with self._lock:
+            record = self._pending.get(message_id)
+            if record is not None:
+                record.attempts += 1
+                record.last_error = error
+                self._append_journal({
+                    "event": "failed",
+                    "message_id": message_id,
+                    "attempts": record.attempts,
+                    "error": error,
+                })
+
+    def ack(self, message_id: str) -> bool:
+        with self._lock:
+            record = self._pending.pop(message_id, None)
+            if record is None:
+                return False
+            record.acked_at = time.time()
+            self._append_journal({"event": "acked", "message_id": message_id, "acked_at": record.acked_at})
+            return True
+
+    def pending_critical(self, *, older_than_seconds: float = 10.0) -> list[dict[str, Any]]:
+        cutoff = time.time() - older_than_seconds
+        with self._lock:
+            return [
+                asdict(record)
+                for record in self._pending.values()
+                if record.ack_required and record.created_at <= cutoff
+            ]
+
+
+@dataclass
+class ToolResultEnvelope:
+    ok: bool
+    output: Mapping[str, Any]
+    error_code: str = ""
+    retryable: bool = False
+    side_effects: list[dict[str, Any]] = field(default_factory=list)
+    audit_id: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "ok": self.ok,
+            "output": dict(self.output),
+            "error_code": self.error_code,
+            "retryable": self.retryable,
+            "side_effects": list(self.side_effects),
+            "audit_id": self.audit_id,
+        }
+
+
+class ToolCircuitBreaker:
+    """Simple per-tool circuit breaker."""
+
+    def __init__(self, *, failure_threshold: int = 3, cooldown_seconds: float = 60.0) -> None:
+        self._failure_threshold = max(1, int(failure_threshold))
+        self._cooldown_seconds = max(1.0, float(cooldown_seconds))
+        self._lock = threading.RLock()
+        self._state: dict[str, dict[str, Any]] = {}
+
+    def before_call(self, tool_name: str) -> None:
+        with self._lock:
+            state = self._state.get(tool_name)
+            if not state:
+                return
+            opened_at = float(state.get("opened_at") or 0.0)
+            if opened_at and time.monotonic() - opened_at < self._cooldown_seconds:
+                raise ReliabilityError(f"Tool circuit breaker open for '{tool_name}'")
+            if opened_at:
+                state["opened_at"] = 0.0
+                state["failures"] = 0
+
+    def after_call(self, tool_name: str, *, success: bool) -> None:
+        with self._lock:
+            state = self._state.setdefault(tool_name, {"failures": 0, "opened_at": 0.0})
+            if success:
+                state["failures"] = 0
+                state["opened_at"] = 0.0
+                return
+            state["failures"] = int(state.get("failures") or 0) + 1
+            if state["failures"] >= self._failure_threshold:
+                state["opened_at"] = time.monotonic()
+
+    def snapshot(self) -> dict[str, dict[str, Any]]:
+        with self._lock:
+            return {name: dict(value) for name, value in self._state.items()}
+
+
+class ToolIdempotencyStore:
+    """In-memory idempotency records for tool calls."""
+
+    def __init__(self, *, max_entries: int = 1000) -> None:
+        self._max_entries = max(1, int(max_entries))
+        self._lock = threading.RLock()
+        self._records: dict[str, dict[str, Any]] = {}
+
+    @staticmethod
+    def key(tool_name: str, request_id: str, tool_call_id: str) -> str:
+        return f"{tool_name}:{request_id}:{tool_call_id}"
+
+    def get(self, key: str) -> dict[str, Any] | None:
+        with self._lock:
+            record = self._records.get(key)
+            return json.loads(json.dumps(record)) if record is not None else None
+
+    def put(self, key: str, value: Mapping[str, Any]) -> None:
+        with self._lock:
+            while len(self._records) >= self._max_entries and key not in self._records:
+                oldest = next(iter(self._records))
+                self._records.pop(oldest, None)
+            self._records[key] = json.loads(json.dumps(dict(value), default=str))
+
+
+class OperationJournal:
+    """Append-only journal for destructive filesystem operations."""
+
+    def __init__(self, path: Path) -> None:
+        self._path = path
+        self._lock = threading.RLock()
+        self._path.parent.mkdir(parents=True, exist_ok=True)
+
+    def record(self, event: Mapping[str, Any]) -> None:
+        payload = {"event_id": str(uuid.uuid4()), "timestamp": time.time(), **dict(event)}
+        with self._lock:
+            with self._path.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps(payload, sort_keys=True, default=str) + "\n")
+
+
+class RuntimeSelfCheck:
+    """Periodic runtime consistency checks."""
+
+    def __init__(
+        self,
+        *,
+        lifecycle: RequestLifecycleTracker,
+        outbox: OutboundMessageQueue,
+        active_store: ActiveRequestStore,
+        circuit_breaker: ToolCircuitBreaker,
+    ) -> None:
+        self._lifecycle = lifecycle
+        self._outbox = outbox
+        self._active_store = active_store
+        self._circuit_breaker = circuit_breaker
+
+    def run_once(self) -> dict[str, Any]:
+        active = self._active_store.list_active()
+        pending_acks = self._outbox.pending_critical(older_than_seconds=10.0)
+        circuits = self._circuit_breaker.snapshot()
+        return {
+            "ok": True,
+            "active_requests": len(active),
+            "pending_critical_acks": len(pending_acks),
+            "open_tool_circuits": [
+                name for name, state in circuits.items() if state.get("opened_at")
+            ],
+        }

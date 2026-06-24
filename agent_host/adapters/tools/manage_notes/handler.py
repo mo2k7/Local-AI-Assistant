@@ -78,7 +78,8 @@ async def _handle_create(ctx: NoteToolContext, arguments: dict[str, Any]) -> dic
     raw_target = arguments.get("target", "session_pad")
     target = str(raw_target).strip() if isinstance(raw_target, str) else "session_pad"
 
-    if ctx.execution_mode == "teacher":
+    execution_mode_value = getattr(ctx.execution_mode, "value", ctx.execution_mode)
+    if execution_mode_value == "teacher":
         note_content = _build_teacher_note_body(
             prompt=ctx.resolved_user_prompt,
             response_text=note_content,

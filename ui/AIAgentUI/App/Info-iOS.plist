@@ -41,6 +41,33 @@
 			</dict>
 		</dict>
 	</dict>
+	<key>NSSupportsLiveActivities</key>
+	<true/>
+	<key>CFBundleSpokenName</key>
+	<string>A I Agent</string>
+	<key>INAlternativeAppNames</key>
+	<array>
+		<dict>
+			<key>INAlternativeAppName</key>
+			<string>AI Agent</string>
+			<key>INAlternativeAppNamePronunciationHint</key>
+			<string>ay eye agent</string>
+		</dict>
+		<dict>
+			<key>INAlternativeAppName</key>
+			<string>AIAgent</string>
+			<key>INAlternativeAppNamePronunciationHint</key>
+			<string>ay eye agent</string>
+		</dict>
+		<dict>
+			<key>INAlternativeAppName</key>
+			<string>A I Agent</string>
+			<key>INAlternativeAppNamePronunciationHint</key>
+			<string>ay eye agent</string>
+		</dict>
+	</array>
+	<key>NSSiriUsageDescription</key>
+	<string>AI Agent uses Siri to let you run agent commands, search files, browse the web, and manage notes entirely by voice.</string>
 	<key>NSCameraUsageDescription</key>
 	<string>AI Agent uses the camera to capture images and scan documents.</string>
 	<key>NSMicrophoneUsageDescription</key>
@@ -54,6 +81,17 @@
 		<key>UIApplicationSupportsMultipleScenes</key>
 		<false/>
 	</dict>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>com.aiagent.search</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>aiagent</string>
+			</array>
+		</dict>
+	</array>
 	<key>UILaunchScreen</key>
 	<dict/>
 	<key>UISupportedInterfaceOrientations</key>

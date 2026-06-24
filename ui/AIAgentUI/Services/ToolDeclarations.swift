@@ -40,6 +40,7 @@ enum ToolRegistry {
                 "folder_hint": ToolProperty(type: "string", description: "Preferred folder name to search in first, e.g. \"downloads\", \"documents\""),
                 "path_filter": ToolProperty(type: "string", description: "Optional path substring filter (case-insensitive)"),
                 "mode": ToolProperty(type: "string", description: "Search strategy: auto, fast, or deep", enumValues: ["auto", "fast", "deep"]),
+                "search_content": ToolProperty(type: "boolean", description: "Whether to inspect small text files for matching content in addition to filename/path matches"),
                 "limit": ToolProperty(type: "integer", description: "Maximum number of results (1–100, default 10)"),
             ],
             required: ["query"]
@@ -48,11 +49,10 @@ enum ToolRegistry {
 
     static let openItem = ToolDeclaration(
         name: "open_item",
-        description: "Open a file, URL, or item using the system default handler or share sheet",
+        description: "Open a file, URL, or deep-linkable iPhone destination using the system default handler",
         parameters: ToolParameters(
             properties: [
                 "path": ToolProperty(type: "string", description: "Path or URL to open"),
-                "application": ToolProperty(type: "string", description: "Optional application name to open with"),
             ],
             required: ["path"]
         )
@@ -75,7 +75,9 @@ enum ToolRegistry {
         parameters: ToolParameters(
             properties: [
                 "path": ToolProperty(type: "string", description: "Absolute path to the target file"),
-                "mode": ToolProperty(type: "string", description: "Observation mode: text, code, pdf, or metadata", enumValues: ["text", "code", "pdf", "metadata"]),
+                "mode": ToolProperty(type: "string", description: "Observation mode: text, code, pdf, lines, or metadata", enumValues: ["text", "code", "pdf", "lines", "metadata"]),
+                "start_line": ToolProperty(type: "integer", description: "Starting 1-based line number when mode is lines"),
+                "end_line": ToolProperty(type: "integer", description: "Ending 1-based line number when mode is lines"),
             ],
             required: ["path"]
         )
@@ -87,6 +89,7 @@ enum ToolRegistry {
         parameters: ToolParameters(
             properties: [
                 "url": ToolProperty(type: "string", description: "URL to fetch and extract content from"),
+                "urls": ToolProperty(type: "array", description: "Fetch multiple URLs and return structured results for each", items: ToolPropertyItems(type: "string")),
                 "search_query": ToolProperty(type: "string", description: "Run a web search query and fetch result pages"),
                 "timeout_seconds": ToolProperty(type: "integer", description: "Per-request timeout in seconds (3–60, default 15)"),
             ],
@@ -116,8 +119,6 @@ enum ToolRegistry {
             properties: [
                 "prompt": ToolProperty(type: "string", description: "Detailed text description of the image to generate"),
                 "aspect_ratio": ToolProperty(type: "string", description: "Aspect ratio: 1:1, 16:9, 9:16, 4:3, 3:4", enumValues: ["1:1", "16:9", "9:16", "4:3", "3:4"]),
-                "note_id": ToolProperty(type: "string", description: "Optional note ID to embed the image in"),
-                "alt_text": ToolProperty(type: "string", description: "Accessibility text describing the image"),
             ],
             required: ["prompt"]
         )
@@ -140,9 +141,9 @@ enum ToolRegistry {
         parameters: ToolParameters(
             properties: [
                 "action": ToolProperty(type: "string", description: "The action to perform: add (open folder picker), list (show granted folders), clear (remove all grants)", enumValues: ["add", "list", "clear"]),
-                "reason": ToolProperty(type: "string", description: "A short, user-facing explanation of why you need access to a folder. This will be shown to the user in a confirmation modal.")
+                "reason": ToolProperty(type: "string", description: "A short, user-facing explanation of why you need access to a folder. Required for action='add'; ignored for list and clear.")
             ],
-            required: ["action", "reason"]
+            required: ["action"]
         )
     )
 }

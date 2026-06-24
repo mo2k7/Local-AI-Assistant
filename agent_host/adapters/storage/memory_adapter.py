@@ -102,14 +102,12 @@ class MemoryAdapter:
         session_id: str,
         prompt: str,
         memory_mode: Any,
-        verbosity_level: int = 2,
     ) -> Any:
         try:
             return self._manager.prepare_prompt_context(
                 session_id=session_id,
                 prompt=prompt,
                 memory_mode=memory_mode,
-                verbosity_level=verbosity_level,
             )
         except _PASSTHROUGH:
             raise
@@ -156,7 +154,6 @@ class MemoryAdapter:
         source: str = "user",
         title: str | None = None,
         workspace_kind: str | None = None,
-        extra_tags: Any = None,
     ) -> dict[str, object] | None:
         try:
             return self._manager.create_note(
@@ -165,7 +162,6 @@ class MemoryAdapter:
                 source=source,
                 title=title,
                 workspace_kind=workspace_kind,
-                extra_tags=extra_tags,
             )
         except _PASSTHROUGH:
             raise

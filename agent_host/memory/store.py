@@ -210,7 +210,7 @@ class _InstrumentedConnection(sqlite3.Connection):
                         "retry_count": retries,
                     },
                 )
-                delay = self._retry_delay_seconds * retries
+                delay = min(self._retry_delay_seconds * (2 ** (retries - 1)), 0.5)
                 time.sleep(delay)
 
 

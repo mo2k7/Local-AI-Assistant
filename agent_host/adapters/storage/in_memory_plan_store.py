@@ -8,6 +8,7 @@ that need to read/write plans concurrently.
 from __future__ import annotations
 
 import logging
+import threading
 import time
 from typing import Any
 
@@ -37,18 +38,20 @@ class InMemoryPlanStore:
         self._plans: dict[str, dict[str, Any]] = {}
         self._max_plans = max_plans
         self._ttl_seconds = ttl_seconds
+        self._lock = threading.RLock()
 
     def get_plan(self, plan_id: str) -> dict[str, Any] | None:
         """Retrieve a plan by ID, or None if not found / expired."""
-        plan = self._plans.get(plan_id)
-        if plan is None:
-            return None
-        # Check expiry inline.
-        age = time.time() - plan.get("created_at", 0)
-        if age > self._ttl_seconds:
-            del self._plans[plan_id]
-            return None
-        return plan
+        with self._lock:
+            plan = self._plans.get(plan_id)
+            if plan is None:
+                return None
+            # Check expiry inline.
+            age = time.time() - plan.get("created_at", 0)
+            if age > self._ttl_seconds:
+                del self._plans[plan_id]
+                return None
+            return plan
 
     def store_plan(self, plan_id: str, plan: dict[str, Any]) -> None:
         """Store or update a plan.
@@ -56,43 +59,48 @@ class InMemoryPlanStore:
         If the store is at capacity, expired plans are pruned first.
         If still at capacity after pruning, the oldest plan is evicted.
         """
-        if len(self._plans) >= self._max_plans and plan_id not in self._plans:
-            self.prune_expired()
-            # If still at capacity, evict the oldest.
-            if len(self._plans) >= self._max_plans:
-                oldest_id = min(
-                    self._plans,
-                    key=lambda pid: self._plans[pid].get("created_at", 0),
-                )
-                del self._plans[oldest_id]
-                logger.info("Evicted oldest plan %s to make room", oldest_id)
+        with self._lock:
+            if len(self._plans) >= self._max_plans and plan_id not in self._plans:
+                self.prune_expired()
+                # If still at capacity, evict the oldest.
+                if len(self._plans) >= self._max_plans:
+                    oldest_id = min(
+                        self._plans,
+                        key=lambda pid: self._plans[pid].get("created_at", 0),
+                    )
+                    del self._plans[oldest_id]
+                    logger.info("Evicted oldest plan %s to make room", oldest_id)
 
-        self._plans[plan_id] = plan
+            self._plans[plan_id] = plan
 
     def delete_plan(self, plan_id: str) -> bool:
         """Delete a plan. Returns True if it existed."""
-        return self._plans.pop(plan_id, None) is not None
+        with self._lock:
+            return self._plans.pop(plan_id, None) is not None
 
     def prune_expired(self) -> int:
         """Remove plans older than TTL. Returns count of removed plans."""
-        now = time.time()
-        expired = [
-            pid
-            for pid, plan in self._plans.items()
-            if (now - plan.get("created_at", 0)) > self._ttl_seconds
-        ]
-        for pid in expired:
-            del self._plans[pid]
-        if expired:
-            logger.info("Pruned %d expired plans", len(expired))
-        return len(expired)
+        with self._lock:
+            now = time.time()
+            expired = [
+                pid
+                for pid, plan in self._plans.items()
+                if (now - plan.get("created_at", 0)) > self._ttl_seconds
+            ]
+            for pid in expired:
+                del self._plans[pid]
+            if expired:
+                logger.info("Pruned %d expired plans", len(expired))
+            return len(expired)
 
     def list_plans(self) -> list[str]:
         """List all active (non-expired) plan IDs."""
-        self.prune_expired()
-        return list(self._plans.keys())
+        with self._lock:
+            self.prune_expired()
+            return list(self._plans.keys())
 
     @property
     def plan_count(self) -> int:
         """Number of active plans (before pruning)."""
-        return len(self._plans)
+        with self._lock:
+            return len(self._plans)

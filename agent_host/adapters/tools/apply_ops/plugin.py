@@ -55,6 +55,7 @@ class ApplyOpsPlugin:
         plan_store: Any,
         allowed_roots: Sequence[Path],
         enable_open_item: bool = False,
+        operation_journal: Any | None = None,
     ) -> None:
         self._plan_store = plan_store
         self._allowed_roots: list[Path] = [
@@ -63,6 +64,7 @@ class ApplyOpsPlugin:
         self._planner_lock_reason: str = ""
         self._idempotency_cache: dict[str, dict] = {}
         self._enable_open_item = enable_open_item
+        self._operation_journal = operation_journal
 
     # ------------------------------------------------------------------
     # ToolPlugin protocol
@@ -133,6 +135,11 @@ class ApplyOpsPlugin:
 
     def health_check(self) -> Result[bool]:
         return Success(True)
+
+    def _journal(self, event: Mapping[str, Any]) -> None:
+        if self._operation_journal is None:
+            return
+        self._operation_journal.record({"tool": "apply_ops", **dict(event)})
 
     # ------------------------------------------------------------------
     # Internal — lock check
@@ -707,7 +714,20 @@ class ApplyOpsPlugin:
 
         if destination_conflict and overwrite_policy_raw == "overwrite":
             try:
+                self._journal({
+                    "phase": "before_overwrite_cleanup",
+                    "op": op_kind,
+                    "index": operation_index,
+                    "path": str(resolved_dest),
+                })
                 overwritten_trashed = self._move_path_to_trash(resolved_dest)
+                self._journal({
+                    "phase": "after_overwrite_cleanup",
+                    "op": op_kind,
+                    "index": operation_index,
+                    "path": str(resolved_dest),
+                    "trashed_to": str(overwritten_trashed),
+                })
             except (PermissionError, OSError) as overwrite_exc:
                 raise _OpError(
                     f"Overwrite destination cleanup failed: {overwrite_exc}"
@@ -718,7 +738,21 @@ class ApplyOpsPlugin:
             }
 
         resolved_dest.parent.mkdir(parents=True, exist_ok=True)
+        self._journal({
+            "phase": "before_mutation",
+            "op": op_kind,
+            "index": operation_index,
+            "src": str(src_path),
+            "dest": str(resolved_dest),
+        })
         shutil.move(str(src_path), str(resolved_dest))
+        self._journal({
+            "phase": "after_mutation",
+            "op": op_kind,
+            "index": operation_index,
+            "src": str(src_path),
+            "dest": str(resolved_dest),
+        })
 
         verification_error = (
             self._verify_apply_result(
@@ -795,7 +829,20 @@ class ApplyOpsPlugin:
 
         if destination_conflict and overwrite_policy_raw == "overwrite":
             try:
+                self._journal({
+                    "phase": "before_overwrite_cleanup",
+                    "op": "copy",
+                    "index": operation_index,
+                    "path": str(resolved_dest),
+                })
                 overwritten_trashed = self._move_path_to_trash(resolved_dest)
+                self._journal({
+                    "phase": "after_overwrite_cleanup",
+                    "op": "copy",
+                    "index": operation_index,
+                    "path": str(resolved_dest),
+                    "trashed_to": str(overwritten_trashed),
+                })
             except (PermissionError, OSError) as overwrite_exc:
                 raise _OpError(
                     f"Overwrite destination cleanup failed: {overwrite_exc}"
@@ -806,6 +853,13 @@ class ApplyOpsPlugin:
             }
 
         resolved_dest.parent.mkdir(parents=True, exist_ok=True)
+        self._journal({
+            "phase": "before_mutation",
+            "op": "copy",
+            "index": operation_index,
+            "src": str(src_path),
+            "dest": str(resolved_dest),
+        })
         if src_path.is_dir():
             shutil.copytree(
                 str(src_path),
@@ -814,6 +868,13 @@ class ApplyOpsPlugin:
             )
         else:
             shutil.copy2(str(src_path), str(resolved_dest))
+        self._journal({
+            "phase": "after_mutation",
+            "op": "copy",
+            "index": operation_index,
+            "src": str(src_path),
+            "dest": str(resolved_dest),
+        })
 
         verification_error = (
             self._verify_apply_result(
@@ -875,12 +936,26 @@ class ApplyOpsPlugin:
             return True
 
         if hard_delete_enabled:
+            self._journal({
+                "phase": "before_mutation",
+                "op": "delete",
+                "index": operation_index,
+                "src": str(src_path),
+                "delete_mode": "hard",
+            })
             if src_path.is_symlink():
                 src_path.unlink()
             elif src_path.is_dir():
                 shutil.rmtree(src_path)
             else:
                 src_path.unlink()
+            self._journal({
+                "phase": "after_mutation",
+                "op": "delete",
+                "index": operation_index,
+                "src": str(src_path),
+                "delete_mode": "hard",
+            })
 
             verification_error = (
                 self._verify_apply_result(
@@ -909,7 +984,22 @@ class ApplyOpsPlugin:
 
         # Soft delete (trash).
         try:
+            self._journal({
+                "phase": "before_mutation",
+                "op": "delete",
+                "index": operation_index,
+                "src": str(src_path),
+                "delete_mode": "trash",
+            })
             trashed_path = self._move_path_to_trash(src_path)
+            self._journal({
+                "phase": "after_mutation",
+                "op": "delete",
+                "index": operation_index,
+                "src": str(src_path),
+                "delete_mode": "trash",
+                "trashed_to": str(trashed_path),
+            })
             verification_error = (
                 self._verify_apply_result(
                     op_kind="delete",

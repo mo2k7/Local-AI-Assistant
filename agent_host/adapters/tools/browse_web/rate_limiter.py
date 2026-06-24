@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import threading
 import time
+from collections import deque
 from typing import Any
 
 # Default constants (mirrored from browse_web module to avoid import cycle).
@@ -31,21 +32,21 @@ class DomainRateLimiter:
         self._max_requests = max_requests
         self._window_seconds = window_seconds
         self._max_tracked_domains = max_tracked_domains
-        self._domain_timestamps: dict[str, list[float]] = {}
+        self._domain_timestamps: dict[str, deque[float]] = {}
         self._lock = threading.Lock()
 
     def _evict_stale_domains(self, now: float) -> None:
         """Remove domains with no recent activity, then evict oldest if still over cap."""
         cutoff = now - self._window_seconds
         # First pass: remove entirely expired domains.
-        stale = [d for d, ts in self._domain_timestamps.items() if not any(t > cutoff for t in ts)]
+        stale = [d for d, ts in self._domain_timestamps.items() if not ts or ts[-1] <= cutoff]
         for d in stale:
             del self._domain_timestamps[d]
         # Second pass: if still over cap, evict domains with oldest last-activity.
         if len(self._domain_timestamps) > self._max_tracked_domains:
             by_last_activity = sorted(
                 self._domain_timestamps.items(),
-                key=lambda pair: max(pair[1]) if pair[1] else 0.0,
+                key=lambda pair: pair[1][-1] if pair[1] else 0.0,
             )
             excess = len(self._domain_timestamps) - self._max_tracked_domains
             for domain, _ in by_last_activity[:excess]:
@@ -55,14 +56,15 @@ class DomainRateLimiter:
         """Return (allowed, reason). Records the request if allowed."""
         with self._lock:
             now = time.monotonic()
-            timestamps = self._domain_timestamps.setdefault(domain, [])
+            timestamps = self._domain_timestamps.get(domain)
+            if timestamps is None:
+                timestamps = deque()
+                self._domain_timestamps[domain] = timestamps
 
             # Prune old entries outside the window.
             cutoff = now - self._window_seconds
-            self._domain_timestamps[domain] = [
-                ts for ts in timestamps if ts > cutoff
-            ]
-            timestamps = self._domain_timestamps[domain]
+            while timestamps and timestamps[0] <= cutoff:
+                timestamps.popleft()
 
             if len(timestamps) >= self._max_requests:
                 wait_seconds = round(timestamps[0] - cutoff + 0.5, 1)
@@ -100,12 +102,14 @@ class DomainRateLimiter:
         """Record a request against the rate limit after a successful fetch."""
         with self._lock:
             now = time.monotonic()
-            timestamps = self._domain_timestamps.setdefault(domain, [])
+            timestamps = self._domain_timestamps.get(domain)
+            if timestamps is None:
+                timestamps = deque()
+                self._domain_timestamps[domain] = timestamps
             cutoff = now - self._window_seconds
-            self._domain_timestamps[domain] = [
-                ts for ts in timestamps if ts > cutoff
-            ]
-            self._domain_timestamps[domain].append(now)
+            while timestamps and timestamps[0] <= cutoff:
+                timestamps.popleft()
+            timestamps.append(now)
             if len(self._domain_timestamps) > self._max_tracked_domains:
                 self._evict_stale_domains(now)
 

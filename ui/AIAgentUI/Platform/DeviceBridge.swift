@@ -10,6 +10,7 @@ enum DeviceCapability: String, CaseIterable, Identifiable, Codable {
     case documentImport = "document_import"
     case shareSheet = "share_sheet"
     case openExternalURLs = "open_external_urls"
+    case siriIntents = "siri_intents"
 
     var id: String { rawValue }
 
@@ -20,6 +21,7 @@ enum DeviceCapability: String, CaseIterable, Identifiable, Codable {
         case .documentImport: return "Document Import"
         case .shareSheet: return "Share Sheet"
         case .openExternalURLs: return "Open External URLs"
+        case .siriIntents: return "Siri Intents"
         }
     }
 }
@@ -111,7 +113,7 @@ struct DeviceBridgeManifest: Codable, Equatable {
         #if os(macOS)
         return [.screenCapture, .localWorkspace, .openExternalURLs]
         #elseif canImport(UIKit)
-        return [.localWorkspace, .documentImport, .shareSheet, .openExternalURLs]
+        return [.localWorkspace, .documentImport, .shareSheet, .openExternalURLs, .siriIntents]
         #else
         return []
         #endif

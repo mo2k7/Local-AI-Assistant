@@ -13,7 +13,6 @@ struct ScreenCaptureResult: Sendable {
     let width: Int
     let height: Int
 }
-#endif
 
 // MARK: - Errors
 
@@ -186,3 +185,4 @@ final class ScreenCaptureService: Sendable {
         return context.makeImage() ?? image
     }
 }
+#endif

@@ -5,6 +5,7 @@ Extracted from ``agent_host.tools.browse_web`` for modularity.
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import threading
 import time
@@ -43,7 +44,7 @@ class ResponseCache:
                 return None
             # Move to end (most recently used).
             self._cache.move_to_end(key)
-            result = entry["data"].copy()
+            result = copy.deepcopy(entry["data"])
             result["from_cache"] = True
             result["cache_age_seconds"] = round(
                 time.monotonic() - entry["cached_at"], 1

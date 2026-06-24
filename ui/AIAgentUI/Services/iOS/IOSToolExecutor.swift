@@ -41,9 +41,14 @@ final class IOSToolExecutor {
             case "open_item":
                 result = try await executeOpenItem(arguments)
             case "read_screen":
-                result = executeReadScreen(arguments)
+                result = await executeReadScreen(arguments)
             case "read_document":
-                result = try executeReadDocument(arguments)
+                // Run off the main actor: whole-file reads + PDF text
+                // extraction are CPU/IO-heavy and previously froze the UI. (C-3)
+                let readInput = SendableDictWrapper(value: arguments)
+                result = try await Task.detached { [self] in
+                    SendableDictWrapper(value: try executeReadDocument(readInput.value))
+                }.value.value
             case "browse_web":
                 result = try await executeBrowseWeb(arguments)
             case "manage_notes":
@@ -131,8 +136,21 @@ final class IOSToolExecutor {
         let explicitExtensions = args["extensions"] as? [String]
         let limit = min(args["limit"] as? Int ?? 20, 100)
         let folderHint = args["folder_hint"] as? String
+        let pathFilter = (args["path_filter"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        let mode = (args["mode"] as? String ?? "auto").lowercased()
         let searchContent = args["search_content"] as? Bool ?? false
-        let deepMode = args["deep"] as? Bool ?? false
+        let deepMode = (args["deep"] as? Bool ?? false) || mode == "deep"
+        let scanLimit: Int
+        switch mode {
+        case "fast":
+            scanLimit = 1000
+        case "deep":
+            scanLimit = 5000
+        default:
+            scanLimit = deepMode ? 5000 : 2000
+        }
 
         let queryLower = query.lowercased()
         let tokens = tokenizeQuery(queryLower)
@@ -154,7 +172,8 @@ final class IOSToolExecutor {
         let localResults = gatherLocalCandidates(
             extensionHints: extensionHints,
             explicitExtensions: explicitExtensions,
-            deepMode: deepMode, scanLimit: deepMode ? 5000 : 2000
+            deepMode: deepMode,
+            scanLimit: scanLimit
         )
         if !localResults.isEmpty { candidates += localResults; searchSources.append("local_filesystem") }
 
@@ -165,6 +184,12 @@ final class IOSToolExecutor {
 
         let spotlightResults = await gatherSpotlightCandidates(query: query, extensions: explicitExtensions, limit: limit * 3)
         if !spotlightResults.isEmpty { candidates += spotlightResults; searchSources.append("spotlight") }
+
+        if let pathFilter, !pathFilter.isEmpty {
+            candidates = candidates.filter { candidate in
+                candidate.path.lowercased().contains(pathFilter)
+            }
+        }
 
         // ── Score every candidate ──
         var scored: [(score: Int, entry: [String: Any])] = []
@@ -226,6 +251,7 @@ final class IOSToolExecutor {
             "count": finalResults.count,
             "search_sources": searchSources,
             "search_method": "ios_ranked_multi_source",
+            "mode": mode,
             "tokens_used": tokens,
             "extension_hints_derived": Array(extensionHints).sorted(),
             "candidates_scanned": candidates.count,
@@ -510,10 +536,11 @@ final class IOSToolExecutor {
     // ── Candidate gathering: Spotlight ──
 
     private func gatherSpotlightCandidates(query: String, extensions: [String]?, limit: Int) async -> [(path: String, name: String, url: URL?, meta: [String: Any], source: String)] {
-        // Tokenize the query for per-token matching
         let tokens = tokenizeQuery(query.lowercased())
         let searchTerms = tokens.isEmpty ? [query] : tokens
 
+        // iOS only supports iCloud document scopes for NSMetadataQuery.
+        // Local file search is handled by gatherLocalCandidates (filesystem enumeration).
         return await withCheckedContinuation { continuation in
             let mq = NSMetadataQuery()
             mq.searchScopes = [
@@ -521,24 +548,18 @@ final class IOSToolExecutor {
                 NSMetadataQueryAccessibleUbiquitousExternalDocumentsScope,
             ]
 
-            // Build per-token OR predicates across multiple attributes
-            var tokenPredicates: [NSPredicate] = []
+            // Build per-token OR predicates across filename and content
+            var predicates: [NSPredicate] = []
             for term in searchTerms {
-                tokenPredicates.append(NSPredicate(format: "kMDItemDisplayName CONTAINS[cd] %@", term))
-                tokenPredicates.append(NSPredicate(format: "kMDItemFSName CONTAINS[cd] %@", term))
-                tokenPredicates.append(NSPredicate(format: "kMDItemTextContent CONTAINS[cd] %@", term))
+                predicates.append(NSPredicate(format: "kMDItemDisplayName CONTAINS[cd] %@", term))
+                predicates.append(NSPredicate(format: "kMDItemFSName CONTAINS[cd] %@", term))
+                predicates.append(NSPredicate(format: "kMDItemTextContent CONTAINS[cd] %@", term))
             }
-            var mainPred: NSPredicate = NSCompoundPredicate(orPredicateWithSubpredicates: tokenPredicates)
+            predicates.append(NSPredicate(format: "kMDItemDisplayName CONTAINS[cd] %@", query))
+            predicates.append(NSPredicate(format: "kMDItemFSName CONTAINS[cd] %@", query))
 
-            // Also try the full query as a phrase
-            let phrasePredicates: [NSPredicate] = [
-                NSPredicate(format: "kMDItemDisplayName CONTAINS[cd] %@", query),
-                NSPredicate(format: "kMDItemFSName CONTAINS[cd] %@", query),
-            ]
-            let allPreds = tokenPredicates + phrasePredicates
-            mainPred = NSCompoundPredicate(orPredicateWithSubpredicates: allPreds)
+            var mainPred: NSPredicate = NSCompoundPredicate(orPredicateWithSubpredicates: predicates)
 
-            // Extension filter
             if let exts = extensions, !exts.isEmpty {
                 let extPred = NSCompoundPredicate(orPredicateWithSubpredicates: exts.map {
                     NSPredicate(format: "kMDItemFSName ENDSWITH[cd] %@", ".\($0)")
@@ -548,17 +569,24 @@ final class IOSToolExecutor {
 
             mq.predicate = mainPred
 
-            var obs: NSObjectProtocol?
-            var hasResumed = false
-            obs = NotificationCenter.default.addObserver(forName: .NSMetadataQueryDidFinishGathering, object: mq, queue: .main) { _ in
-                mq.stop()
-                if let obs { NotificationCenter.default.removeObserver(obs) }
-                guard !hasResumed else { return }
-                hasResumed = true
+            // Holder class bridges the observer token across closures without
+            // triggering Swift 6 mutation-after-capture warnings.
+            final class ObserverHolder: @unchecked Sendable {
+                var token: NSObjectProtocol?
+                var hasResumed = false
+            }
+            nonisolated(unsafe) let query = mq
+            let holder = ObserverHolder()
+
+            holder.token = NotificationCenter.default.addObserver(forName: .NSMetadataQueryDidFinishGathering, object: query, queue: .main) { _ in
+                query.stop()
+                if let t = holder.token { NotificationCenter.default.removeObserver(t) }
+                guard !holder.hasResumed else { return }
+                holder.hasResumed = true
 
                 var results: [(path: String, name: String, url: URL?, meta: [String: Any], source: String)] = []
-                for i in 0..<min(mq.resultCount, limit) {
-                    guard let item = mq.result(at: i) as? NSMetadataItem else { continue }
+                for i in 0..<min(query.resultCount, limit) {
+                    guard let item = query.result(at: i) as? NSMetadataItem else { continue }
                     let name = item.value(forAttribute: NSMetadataItemDisplayNameKey) as? String ?? "unknown"
                     let path = item.value(forAttribute: NSMetadataItemPathKey) as? String ?? ""
                     let size = item.value(forAttribute: NSMetadataItemFSSizeKey) as? Int ?? 0
@@ -568,14 +596,14 @@ final class IOSToolExecutor {
                 }
                 continuation.resume(returning: results)
             }
-            // Longer timeout for Spotlight to gather
-            DispatchQueue.main.asyncAfter(deadline: .now() + 8.0) {
-                if mq.isGathering { mq.stop() }
-                guard !hasResumed else { return }
-                hasResumed = true
+            // 4s timeout — don't block the search pipeline (down from 8s)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 4.0) {
+                if query.isGathering { query.stop() }
+                guard !holder.hasResumed else { return }
+                holder.hasResumed = true
                 continuation.resume(returning: [])
             }
-            mq.start()
+            query.start()
         }
     }
 
@@ -590,7 +618,8 @@ final class IOSToolExecutor {
 
     private func executeGrantFolderAccess(_ args: [String: Any]) async -> [String: Any] {
         let action = args["action"] as? String ?? "add"
-        let reason = args["reason"] as? String
+        let reason = (args["reason"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
 
         if action == "list" {
             let folders = BookmarkedFolderManager.shared.bookmarkedFolders()
@@ -608,7 +637,11 @@ final class IOSToolExecutor {
         }
 
         // action == "add" — present folder picker
-        guard let selectedURL = await BookmarkedFolderManager.shared.presentFolderPicker(reason: reason) else {
+        let pickerReason = (reason?.isEmpty == false)
+            ? reason
+            : "AI Agent needs folder access to search your files on iPhone."
+
+        guard let selectedURL = await BookmarkedFolderManager.shared.presentFolderPicker(reason: pickerReason) else {
             return [
                 "status": "cancelled",
                 "message": "The user cancelled the folder picker. They can try again later.",
@@ -700,9 +733,10 @@ final class IOSToolExecutor {
 
     // MARK: - read_screen
 
-    private func executeReadScreen(_ args: [String: Any]) -> [String: Any] {
-        let screenBounds = UIScreen.main.bounds
-        let scale = UIScreen.main.scale
+    private func executeReadScreen(_ args: [String: Any]) async -> [String: Any] {
+        let windowScene = UIApplication.shared.connectedScenes.first as? UIWindowScene
+        let screenBounds = windowScene?.screen.bounds ?? CGRect(x: 0, y: 0, width: 390, height: 844)
+        let scale = windowScene?.screen.scale ?? 3.0
 
         var info: [String: Any] = [
             "status": "success",
@@ -733,16 +767,17 @@ final class IOSToolExecutor {
                 info["screenshot_size_bytes"] = imageData.count
             }
 
-            // Extract visible text using Vision OCR
+            // Extract visible text using Vision OCR off the main actor —
+            // .accurate recognition is CPU-heavy and previously froze the UI. (H-2)
             if let cgImage = image.cgImage {
-                let ocrText = performOCR(on: cgImage)
+                let ocrText = await Task.detached { [self] in performOCR(on: cgImage) }.value
                 if !ocrText.isEmpty {
                     info["visible_text"] = ocrText
                 }
             }
 
             info["interface_style"] = windowScene.traitCollection.userInterfaceStyle == .dark ? "dark" : "light"
-            info["device_orientation"] = windowScene.interfaceOrientation.isLandscape ? "landscape" : "portrait"
+            info["device_orientation"] = windowScene.effectiveGeometry.interfaceOrientation.isLandscape ? "landscape" : "portrait"
         } else {
             info["note"] = "Could not capture app window"
         }
@@ -757,7 +792,7 @@ final class IOSToolExecutor {
     }
 
     /// Perform Vision OCR on a CGImage and return recognized text.
-    private func performOCR(on image: CGImage) -> String {
+    nonisolated private func performOCR(on image: CGImage) -> String {
         let request = VNRecognizeTextRequest()
         request.recognitionLevel = .accurate
         request.usesLanguageCorrection = true
@@ -783,7 +818,7 @@ final class IOSToolExecutor {
 
     // MARK: - read_document
 
-    private func executeReadDocument(_ args: [String: Any]) throws -> [String: Any] {
+    nonisolated private func executeReadDocument(_ args: [String: Any]) throws -> [String: Any] {
         let pathString = args["path"] as? String ?? ""
         guard !pathString.isEmpty else {
             return ["error": "path is required", "status": "failed"]
@@ -843,8 +878,11 @@ final class IOSToolExecutor {
                 return ["error": "Cannot read file as text", "status": "failed"]
             }
             let allLines = fullText.components(separatedBy: "\n")
-            let safeStart = max(0, startLine - 1)
-            let safeEnd = min(allLines.count, endLine)
+            // Clamp so 0 <= safeStart <= safeEnd <= count. A model-supplied
+            // start_line past EOF or an inverted range previously produced
+            // safeStart > safeEnd and trapped on the slice below. (H-7)
+            let safeStart = min(max(0, startLine - 1), allLines.count)
+            let safeEnd = min(max(safeStart, endLine), allLines.count)
             let selectedLines = Array(allLines[safeStart..<safeEnd])
             return [
                 "status": "success",
@@ -860,7 +898,7 @@ final class IOSToolExecutor {
     }
 
     /// Full PDF text extraction using PDFKit.
-    private func extractPDFText(from url: URL) -> [String: Any] {
+    nonisolated private func extractPDFText(from url: URL) -> [String: Any] {
         guard let pdfDoc = PDFDocument(url: url) else {
             return ["error": "Could not open PDF", "status": "failed"]
         }
@@ -1318,6 +1356,8 @@ final class IOSToolExecutor {
         }
 
         let aspectRatio = args["aspect_ratio"] as? String ?? "1:1"
+        let altText = args["alt_text"] as? String
+        let noteId = args["note_id"] as? String
 
         // Use the same Gemini API key as the service
         guard let apiKey = UserDefaults.standard.string(forKey: "gemini_api_key"),
@@ -1369,12 +1409,19 @@ final class IOSToolExecutor {
         let fileURL = imagesDir.appendingPathComponent(fileName)
         try decodedData.write(to: fileURL)
 
-        return [
+        var result: [String: Any] = [
             "status": "success",
             "image_path": fileURL.path,
             "prompt": prompt,
             "aspect_ratio": aspectRatio,
         ]
+        if let altText, !altText.isEmpty {
+            result["alt_text"] = altText
+        }
+        if let noteId, !noteId.isEmpty {
+            result["note_id"] = noteId
+        }
+        return result
     }
 
     // MARK: - create_directory

@@ -9,10 +9,13 @@ from __future__ import annotations
 import asyncio
 import concurrent.futures
 import ipaddress
+import logging
 import socket
 import threading
 import time
 from typing import Any
+
+logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
 # Constants
@@ -297,8 +300,13 @@ def _aiodns_batch_resolve(hostnames: list[str]) -> dict[str, list[str]]:
             return []
 
     try:
+        # This function runs in a worker thread (via asyncio.to_thread),
+        # so asyncio.run() is safe here — no running event loop in the thread.
         asyncio.run(_resolve_all())
-    except Exception:
-        pass
+    except RuntimeError as exc:
+        # Log if called from an unexpected context (e.g., inside a running loop).
+        logger.debug("aiodns batch resolve skipped: %s", exc)
+    except Exception as exc:
+        logger.debug("aiodns batch resolve failed: %s", exc)
 
     return results

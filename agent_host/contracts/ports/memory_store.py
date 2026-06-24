@@ -45,7 +45,6 @@ class MemoryPort(Protocol):
         session_id: str,
         prompt: str,
         memory_mode: Any,
-        verbosity_level: int = 2,
     ) -> Any:
         """Prepare augmented prompt with memory context."""
         ...
@@ -72,7 +71,6 @@ class MemoryPort(Protocol):
         source: str = "user",
         title: str | None = None,
         workspace_kind: str | None = None,
-        extra_tags: Any = None,
     ) -> dict[str, object] | None:
         """Create a note in a session."""
         ...

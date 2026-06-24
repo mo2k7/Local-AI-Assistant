@@ -31,8 +31,9 @@ def normalize_user_path(
     Mirrors the logic of ``ToolExecutor._normalize_user_path`` but as a
     standalone function that receives ``allowed_roots`` explicitly.
 
-    Returns ``Success(normalized_path)`` or ``Failure(AgentError)``
-    depending on validation outcome.
+    Returns the resolved path that was security-checked for normal target
+    operations. For explicit symlink-path operations with target checks
+    disabled, returns the lexical link path after validating it and its parent.
     """
     if not raw_path.strip():
         return Failure(AgentError(
@@ -102,7 +103,10 @@ def normalize_user_path(
                 source="path_security",
             ))
 
-    return Success(lexical_path)
+    if operate_on_symlink_path and not check_target_root:
+        return Success(lexical_path)
+
+    return Success(resolved)
 
 
 def path_within_roots(path: Path, allowed_roots: Sequence[Path]) -> bool:

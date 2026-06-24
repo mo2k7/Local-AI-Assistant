@@ -7,6 +7,7 @@ PromptOrchestrator, and other services.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import math
@@ -30,6 +31,7 @@ from agent_host.core.services.prompt_service import (
     _VERBOSITY_LEVEL_BY_NAME,
 )
 from agent_host.contracts.types.domain import ExecutionMode, MemoryMode
+from agent_host.core.reliability import TimeoutBudget
 from agent_host.observability import (
     reset_request_context,
     set_request_context,
@@ -439,6 +441,15 @@ class InfrastructureHandlers:
                 execution_mode=execution_mode,
                 max_timeout_seconds=self._prompt_timeout_max_seconds,
             )
+            timeout_budget = TimeoutBudget(
+                request_id=request_id,
+                prompt_timeout_seconds=effective_prompt_timeout_seconds,
+                model_timeout_seconds=effective_model_timeout,
+                tool_timeout_seconds=self._tool_timeout_seconds,
+                db_timeout_seconds=self._db_timeout_seconds,
+                confirmation_timeout_seconds=self._confirmation_timeout_seconds,
+                image_timeout_seconds=self._config.image_timeout_seconds,
+            )
 
             # Reject duplicate in-flight request ids to avoid ambiguous cancellation/routing.
             if request_id in self._active_prompt_tasks and not self._active_prompt_tasks[request_id].done():
@@ -475,7 +486,7 @@ class InfrastructureHandlers:
                             deep_think,
                             correlation_id,
                         ),
-                        timeout=effective_prompt_timeout_seconds,
+                        timeout=timeout_budget.prompt_timeout_seconds,
                     )
                 except asyncio.TimeoutError:
                     timeout_data = {
@@ -483,8 +494,8 @@ class InfrastructureHandlers:
                         "request_id": request_id,
                         "phase": "prompt",
                         "operation": "prompt",
-                        "timeout_seconds": round(float(effective_prompt_timeout_seconds), 3),
-                        "elapsed_seconds": round(float(effective_prompt_timeout_seconds), 3),
+                            "timeout_seconds": round(float(timeout_budget.prompt_timeout_seconds), 3),
+                            "elapsed_seconds": round(float(timeout_budget.prompt_timeout_seconds), 3),
                         "user_message": (
                             "The request exceeded the overall prompt timeout budget. "
                             "Your backend connection is still active, so you can retry."
@@ -499,7 +510,15 @@ class InfrastructureHandlers:
                     )
 
             task = asyncio.create_task(_run_prompt_with_timeout())
-            self._runtime.track_prompt_task(request_id, client, task)
+            self._runtime.track_prompt_task(
+                request_id,
+                client,
+                task,
+                session_id=session_id,
+                method=request.method,
+                prompt_hash=hashlib.sha256(prompt.encode("utf-8")).hexdigest(),
+                correlation_id=correlation_id,
+            )
             task_start_gate.set()
         finally:
             reset_request_context(context_tokens)
@@ -518,7 +537,7 @@ class InfrastructureHandlers:
         def _cancel_request(request_id: str) -> None:
             task = self._active_prompt_tasks.get(request_id)
             if task and not task.done():
-                self._cancelled_prompt_requests.add(request_id)
+                self._runtime._mark_cancelled(request_id)
                 pending_confirmation = self._pending_tool_confirmations.pop(request_id, None)
                 if pending_confirmation is not None:
                     _, pending_future = pending_confirmation

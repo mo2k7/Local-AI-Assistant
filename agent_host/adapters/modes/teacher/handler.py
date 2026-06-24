@@ -95,16 +95,19 @@ class TeacherModeHandler:
             await self._send_status("Synthesizing study notes...")
             note_body = build_teacher_note_body(response_text)
 
-            # Using basic tagged content format based on previous db conventions
+            # Store teacher metadata in the note body, matching manage_notes.
+            tag_comment = ",".join(TEACHER_DEFAULT_NOTE_TAGS)
             tagged_content = (
-                f"<!-- note-type:{TEACHER_DEFAULT_NOTE_TYPE} -->\n{note_body}"
+                f"<!-- tags:{tag_comment} -->\n"
+                f"<!-- note-type:{TEACHER_DEFAULT_NOTE_TYPE} -->\n"
+                f"{note_body}"
             )
 
             # create_note is synchronous -- do not await.
             created_note = self._memory_manager.create_note(
                 session_id=self._session_id,
                 content=tagged_content,
-                extra_tags=TEACHER_DEFAULT_NOTE_TAGS,
+                source="agent",
             )
 
             if created_note:

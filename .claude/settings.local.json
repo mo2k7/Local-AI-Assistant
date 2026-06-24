@@ -88,8 +88,18 @@
       "Bash(mv agent_host/tools/manage_notes.py agent_host/adapters/tools/manage_notes/handler.py)",
       "Bash(mv agent_host/tools/generate_image.py agent_host/adapters/tools/generate_image/handler.py)",
       "Bash(mv agent_host/tools/read_screen.py agent_host/adapters/tools/read_screen/handler.py)",
-      "Bash(mv agent_host/tools/_helpers.py agent_host/adapters/tools/_helpers.py)"
+      "Bash(mv agent_host/tools/_helpers.py agent_host/adapters/tools/_helpers.py)",
+      "Bash(pip3 show:*)",
+      "WebFetch(domain:blog.packfleet.com)",
+      "Bash(mkdir:*)",
+      "WebFetch(domain:www.hackingwithswift.com)",
+      "Bash(plutil -p -)",
+      "Bash(/opt/homebrew/bin/python3 -m pytest \"/Users/muhammadabdullah/Library/Mobile Documents/com~apple~CloudDocs/AI Automation Agent macOS/tests/\" -v --tb=shortus)",
+      "Read(//private/tmp/claude-design-47352/ai-agent-design-system/project/**)",
+      "Bash(./.venv/bin/python -c ' *)",
+      "Bash(awk '{print $NF}')"
     ]
   },
-  "outputStyle": "Explanatory"
+  "outputStyle": "Explanatory",
+  "prefersReducedMotion": true
 }

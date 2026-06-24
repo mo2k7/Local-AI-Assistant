@@ -121,7 +121,7 @@ class StreamingHandler:
             if self._cancelled:
                 break
             
-            is_last = (i == len(tokens) - 1) and done
+            is_last = (i == len(chunks) - 1) and done
             
             chunk = StreamChunk.chunk(self._request_id, token, done=is_last)
             await self._send(chunk.to_bytes())

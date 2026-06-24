@@ -1,0 +1,155 @@
+<h2>How much detail do you want?</h2>
+<p class="subtitle">Both are Service Flow Maps. The difference is how many nodes are shown and how much each subsystem is labelled.</p>
+
+<div class="split">
+
+  <div class="mockup" style="flex:1;">
+    <div class="mockup-header">A — High-Level (10–12 nodes)</div>
+    <div class="mockup-body" style="background:#0d1117;padding:14px;" onclick="selectSplit('high')">
+      <svg width="100%" viewBox="0 0 240 300" style="display:block;">
+        <defs>
+          <marker id="a1" markerWidth="6" markerHeight="6" refX="5" refY="3" orient="auto"><path d="M0,0 L6,3 L0,6 Z" fill="#58a6ff"/></marker>
+          <marker id="a1r" markerWidth="6" markerHeight="6" refX="1" refY="3" orient="auto"><path d="M6,0 L0,3 L6,6 Z" fill="#58a6ff"/></marker>
+        </defs>
+
+        <!-- User -->
+        <rect x="85" y="8" width="70" height="26" rx="5" fill="#21262d" stroke="#3fb950" stroke-width="1.5"/>
+        <text x="120" y="25" text-anchor="middle" font-size="10" fill="#3fb950" font-weight="bold">User</text>
+
+        <!-- SwiftUI -->
+        <rect x="70" y="55" width="100" height="26" rx="5" fill="#21262d" stroke="#58a6ff" stroke-width="1.5"/>
+        <text x="120" y="72" text-anchor="middle" font-size="9" fill="#58a6ff">SwiftUI Frontend</text>
+
+        <!-- IPC WebSocket -->
+        <rect x="70" y="105" width="100" height="26" rx="5" fill="#21262d" stroke="#d29922" stroke-width="1.5"/>
+        <text x="120" y="122" text-anchor="middle" font-size="9" fill="#d29922">WebSocket IPC</text>
+
+        <!-- Orchestrator -->
+        <rect x="70" y="155" width="100" height="26" rx="5" fill="#21262d" stroke="#3fb950" stroke-width="1.5"/>
+        <text x="120" y="172" text-anchor="middle" font-size="9" fill="#3fb950">Orchestrator</text>
+
+        <!-- Gemini -->
+        <rect x="155" y="205" width="75" height="26" rx="5" fill="#21262d" stroke="#d29922" stroke-width="1.5"/>
+        <text x="192" y="222" text-anchor="middle" font-size="9" fill="#d29922">Gemini API</text>
+
+        <!-- Tools -->
+        <rect x="10" y="205" width="75" height="26" rx="5" fill="#21262d" stroke="#f78166" stroke-width="1.5"/>
+        <text x="47" y="222" text-anchor="middle" font-size="9" fill="#f78166">12 Tools</text>
+
+        <!-- Memory -->
+        <rect x="70" y="258" width="100" height="26" rx="5" fill="#21262d" stroke="#8957e5" stroke-width="1.5"/>
+        <text x="120" y="275" text-anchor="middle" font-size="9" fill="#bc8cff">Memory / SQLite</text>
+
+        <!-- Arrows -->
+        <line x1="120" y1="34" x2="120" y2="55" stroke="#58a6ff" stroke-width="1.2" marker-end="url(#a1)"/>
+        <line x1="120" y1="81" x2="120" y2="105" stroke="#58a6ff" stroke-width="1.2" marker-end="url(#a1)"/>
+        <line x1="120" y1="131" x2="120" y2="155" stroke="#58a6ff" stroke-width="1.2" marker-end="url(#a1)"/>
+        <line x1="120" y1="181" x2="167" y2="205" stroke="#d29922" stroke-width="1.2" marker-end="url(#a1)"/>
+        <line x1="120" y1="181" x2="72" y2="205" stroke="#f78166" stroke-width="1.2" marker-end="url(#a1)"/>
+        <line x1="120" y1="181" x2="120" y2="258" stroke="#8957e5" stroke-width="1.2" marker-end="url(#a1)"/>
+        <!-- Response back -->
+        <line x1="104" y1="105" x2="104" y2="81" stroke="#3fb950" stroke-width="1" stroke-dasharray="4,2" marker-end="url(#a1)"/>
+      </svg>
+      <p style="font-size:10px;color:#8b949e;text-align:center;margin:4px 0 0;">One node per major system. Clean. Fast to scan.</p>
+      <div id="sel-high" style="display:none;text-align:center;margin-top:6px;color:#3fb950;font-size:11px;font-weight:bold;">✓ Selected</div>
+    </div>
+  </div>
+
+  <div class="mockup" style="flex:1;">
+    <div class="mockup-header">B — Detailed (25–30 nodes)</div>
+    <div class="mockup-body" style="background:#0d1117;padding:14px;" onclick="selectSplit('detail')">
+      <svg width="100%" viewBox="0 0 240 300" style="display:block;">
+        <defs>
+          <marker id="a2" markerWidth="6" markerHeight="6" refX="5" refY="3" orient="auto"><path d="M0,0 L6,3 L0,6 Z" fill="#58a6ff"/></marker>
+        </defs>
+
+        <!-- Frontend cluster -->
+        <rect x="2" y="2" width="236" height="52" rx="4" fill="rgba(31,111,235,0.06)" stroke="#1f6feb" stroke-dasharray="3,2"/>
+        <text x="8" y="13" font-size="7" fill="#58a6ff">Frontend</text>
+        <rect x="6" y="17" width="54" height="18" rx="3" fill="#21262d" stroke="#30363d"/>
+        <text x="33" y="29" text-anchor="middle" font-size="7" fill="#e6edf3">FloatingPanel</text>
+        <rect x="65" y="17" width="54" height="18" rx="3" fill="#21262d" stroke="#30363d"/>
+        <text x="92" y="29" text-anchor="middle" font-size="7" fill="#e6edf3">ChatState</text>
+        <rect x="124" y="17" width="54" height="18" rx="3" fill="#21262d" stroke="#30363d"/>
+        <text x="151" y="29" text-anchor="middle" font-size="7" fill="#e6edf3">IPCClient</text>
+        <rect x="182" y="17" width="52" height="18" rx="3" fill="#21262d" stroke="#30363d"/>
+        <text x="208" y="29" text-anchor="middle" font-size="7" fill="#e6edf3">StreamParser</text>
+
+        <!-- IPC layer -->
+        <rect x="2" y="58" width="236" height="28" rx="4" fill="rgba(210,153,34,0.07)" stroke="#d29922" stroke-dasharray="3,2"/>
+        <text x="8" y="68" font-size="7" fill="#d29922">IPC</text>
+        <rect x="15" y="70" width="60" height="12" rx="2" fill="#21262d" stroke="#30363d"/>
+        <text x="45" y="79" text-anchor="middle" font-size="6.5" fill="#e6edf3">WS Server</text>
+        <rect x="85" y="70" width="60" height="12" rx="2" fill="#21262d" stroke="#30363d"/>
+        <text x="115" y="79" text-anchor="middle" font-size="6.5" fill="#e6edf3">Hot Reload</text>
+        <rect x="155" y="70" width="75" height="12" rx="2" fill="#21262d" stroke="#30363d"/>
+        <text x="192" y="79" text-anchor="middle" font-size="6.5" fill="#e6edf3">Device Tool Router</text>
+
+        <!-- Core cluster -->
+        <rect x="2" y="90" width="236" height="50" rx="4" fill="rgba(63,185,80,0.06)" stroke="#3fb950" stroke-dasharray="3,2"/>
+        <text x="8" y="100" font-size="7" fill="#3fb950">Core</text>
+        <rect x="6" y="103" width="64" height="14" rx="2" fill="#21262d" stroke="#30363d"/>
+        <text x="38" y="113" text-anchor="middle" font-size="6.5" fill="#e6edf3">Orchestrator</text>
+        <rect x="75" y="103" width="50" height="14" rx="2" fill="#21262d" stroke="#30363d"/>
+        <text x="100" y="113" text-anchor="middle" font-size="6.5" fill="#e6edf3">UseCase×4</text>
+        <rect x="130" y="103" width="50" height="14" rx="2" fill="#21262d" stroke="#30363d"/>
+        <text x="155" y="113" text-anchor="middle" font-size="6.5" fill="#e6edf3">PromptSvc</text>
+        <rect x="185" y="103" width="50" height="14" rx="2" fill="#21262d" stroke="#30363d"/>
+        <text x="210" y="113" text-anchor="middle" font-size="6.5" fill="#e6edf3">EventBus</text>
+        <rect x="30" y="120" width="60" height="14" rx="2" fill="#21262d" stroke="#30363d"/>
+        <text x="60" y="130" text-anchor="middle" font-size="6.5" fill="#e6edf3">AgentGraph</text>
+        <rect x="100" y="120" width="60" height="14" rx="2" fill="#21262d" stroke="#30363d"/>
+        <text x="130" y="130" text-anchor="middle" font-size="6.5" fill="#e6edf3">PlanStateMachine</text>
+
+        <!-- Adapters -->
+        <rect x="2" y="145" width="236" height="50" rx="4" fill="rgba(247,129,102,0.06)" stroke="#f78166" stroke-dasharray="3,2"/>
+        <text x="8" y="155" font-size="7" fill="#f78166">Adapters</text>
+        <rect x="6" y="158" width="45" height="12" rx="2" fill="#21262d" stroke="#30363d"/>
+        <text x="28" y="167" text-anchor="middle" font-size="6" fill="#e6edf3">GeminiLLM</text>
+        <rect x="55" y="158" width="45" height="12" rx="2" fill="#21262d" stroke="#30363d"/>
+        <text x="77" y="167" text-anchor="middle" font-size="6" fill="#e6edf3">MemStore</text>
+        <rect x="104" y="158" width="42" height="12" rx="2" fill="#21262d" stroke="#30363d"/>
+        <text x="125" y="167" text-anchor="middle" font-size="6" fill="#e6edf3">AuditLog</text>
+        <rect x="150" y="158" width="40" height="12" rx="2" fill="#21262d" stroke="#30363d"/>
+        <text x="170" y="167" text-anchor="middle" font-size="6" fill="#e6edf3">spaCyNLP</text>
+        <rect x="194" y="158" width="40" height="12" rx="2" fill="#21262d" stroke="#30363d"/>
+        <text x="214" y="167" text-anchor="middle" font-size="6" fill="#e6edf3">Modes×3</text>
+        <!-- Tool plugins row -->
+        <rect x="6" y="173" width="226" height="16" rx="2" fill="#161b22" stroke="#f78166" stroke-width="0.8"/>
+        <text x="119" y="184" text-anchor="middle" font-size="6.5" fill="#f78166">Tools: search · browse_web · read_doc · apply_ops · plan_ops · read_screen · gen_image · notes + 4 more</text>
+
+        <!-- Infra -->
+        <rect x="2" y="200" width="236" height="24" rx="4" fill="rgba(139,148,158,0.07)" stroke="#8b949e" stroke-dasharray="3,2"/>
+        <text x="8" y="210" font-size="7" fill="#8b949e">Infrastructure</text>
+        <text x="119" y="218" text-anchor="middle" font-size="6.5" fill="#8b949e">SQLite · macOS Keychain · Gemini SDK · spaCy · websockets · DNS-over-HTTPS</text>
+
+        <!-- Security sidebar -->
+        <rect x="2" y="228" width="236" height="20" rx="4" fill="rgba(139,0,0,0.08)" stroke="#f85149" stroke-dasharray="3,2"/>
+        <text x="8" y="238" font-size="7" fill="#f85149">Security</text>
+        <text x="119" y="243" text-anchor="middle" font-size="6.5" fill="#f85149">Path sandbox · Schema validation · SSRF guard · Rate limiter · AES-256 audit chain · Memory guardrails</text>
+
+        <!-- Connector lines (simplified) -->
+        <line x1="120" y1="36" x2="120" y2="57" stroke="#58a6ff" stroke-width="0.8" marker-end="url(#a2)" opacity="0.6"/>
+        <line x1="120" y1="86" x2="120" y2="90" stroke="#3fb950" stroke-width="0.8" marker-end="url(#a2)" opacity="0.6"/>
+        <line x1="120" y1="140" x2="120" y2="145" stroke="#f78166" stroke-width="0.8" marker-end="url(#a2)" opacity="0.6"/>
+        <line x1="120" y1="195" x2="120" y2="200" stroke="#8b949e" stroke-width="0.8" marker-end="url(#a2)" opacity="0.6"/>
+      </svg>
+      <p style="font-size:10px;color:#8b949e;text-align:center;margin:4px 0 0;">Every subsystem, file group, and security layer shown. Richer but denser.</p>
+      <div id="sel-detail" style="display:none;text-align:center;margin-top:6px;color:#3fb950;font-size:11px;font-weight:bold;">✓ Selected</div>
+    </div>
+  </div>
+
+</div>
+
+<script>
+function selectSplit(choice) {
+  document.getElementById('sel-high').style.display = 'none';
+  document.getElementById('sel-detail').style.display = 'none';
+  document.getElementById('sel-' + choice).style.display = 'block';
+  if (window.recordChoice) window.recordChoice(choice, choice === 'high' ? 'A — High-Level (10–12 nodes)' : 'B — Detailed (25–30 nodes)');
+}
+</script>
+
+<div style="margin-top:16px;padding:12px;background:#161b22;border:1px solid #30363d;border-radius:8px;">
+  <p style="color:#8b949e;font-size:12px;margin:0;">Both options include runtime data flow arrows. Respond here or click to select in the browser.</p>
+</div>

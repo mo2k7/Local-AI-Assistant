@@ -247,7 +247,7 @@ struct NotesPanelView: View {
         .padding(.vertical, ThemeConstants.spacingS)
     }
 
-    private var tabStrip: some View {
+    private var tabStripContent: some View {
         HStack(spacing: 8) {
             if let sessionPad {
                 NoteTabPill(
@@ -296,7 +296,9 @@ struct NotesPanelView: View {
                 }
             }
 
+            #if os(macOS)
             Spacer()
+            #endif
 
             Button(action: { showNewTabSheet = true }) {
                 Label("New Tab", systemImage: "plus")
@@ -312,8 +314,20 @@ struct NotesPanelView: View {
             )
             .help("Create a separate notes tab")
         }
-        .padding(.horizontal, ThemeConstants.spacingM)
-        .padding(.vertical, 8)
+    }
+
+    private var tabStrip: some View {
+        #if os(iOS)
+        ScrollView(.horizontal, showsIndicators: false) {
+            tabStripContent
+                .padding(.horizontal, ThemeConstants.spacingM)
+                .padding(.vertical, 8)
+        }
+        #else
+        tabStripContent
+            .padding(.horizontal, ThemeConstants.spacingM)
+            .padding(.vertical, 8)
+        #endif
     }
 
     private var searchBar: some View {
