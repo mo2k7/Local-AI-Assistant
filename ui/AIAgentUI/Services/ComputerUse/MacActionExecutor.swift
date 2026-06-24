@@ -28,8 +28,19 @@ struct MacActionExecutor: Sendable {
             return .success(())
         case let .drag(fx, fy, tx, ty):
             return dragEvent(fromX: fx, fromY: fy, toX: tx, toY: ty)
-        default:
-            return .failure(.failed("unimplemented in MacActionExecutor")) // open_app/run_shell → Task 3
+        case let .openApp(name):
+            if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: name)
+                ?? appURL(named: name) {
+                let cfg = NSWorkspace.OpenConfiguration()
+                do { _ = try await NSWorkspace.shared.openApplication(at: url, configuration: cfg); return .success(()) }
+                catch { return .failure(.failed("open_app: \(error.localizedDescription)")) }
+            }
+            return .failure(.failed("open_app: app not found '\(name)'"))
+        case let .runShell(command):
+            return runShell(command)            // NO blocklist (recorded decision)
+        case let .wait(ms):
+            try? await Task.sleep(nanoseconds: UInt64(ms) * 1_000_000)
+            return .success(())
         }
     }
 
@@ -102,5 +113,21 @@ struct MacActionExecutor: Sendable {
         guard let code else { return .failure(.failed("unknown key in \(keys)")) }
         keyTap(keyCode: code, flags: flags)
         return .success(())
+    }
+
+    // MARK: - App / shell helpers
+    private func appURL(named name: String) -> URL? {
+        // Try by display name in /Applications and system apps.
+        let candidates = ["/Applications/\(name).app", "/System/Applications/\(name).app"]
+        for p in candidates where FileManager.default.fileExists(atPath: p) { return URL(fileURLWithPath: p) }
+        return nil
+    }
+
+    private func runShell(_ command: String) -> Result<Void, ActionError> {
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/bin/zsh")
+        proc.arguments = ["-c", command]
+        do { try proc.run() } catch { return .failure(.failed("run_shell: \(error.localizedDescription)")) }
+        return .success(())   // fire-and-forget; audit happens in the Service (Plan 2)
     }
 }
