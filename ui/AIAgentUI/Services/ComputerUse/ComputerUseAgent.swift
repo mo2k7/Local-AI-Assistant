@@ -1,0 +1,60 @@
+#if os(macOS)
+import Foundation
+import AppKit
+
+@MainActor
+final class ComputerUseAgent {
+    private let ipc: IPCClient
+    private let executor = MacActionExecutor()
+    init(ipc: IPCClient) { self.ipc = ipc }
+
+    /// Routes "computer" domain system events. Wire from AppDelegate's onSystemEvent.
+    func handle(_ event: IPCSystemEvent) {
+        guard event.domain == "computer" else { return }
+        guard let requestId = event.payload["request_id"] as? String else { return }
+        switch event.action {
+        case "capture": Task { await self.doCapture(requestId) }
+        case "execute": Task { await self.doExecute(requestId, payload: event.payload) }
+        default: break
+        }
+    }
+
+    private func permissionsOK() -> Bool {
+        let pm = PermissionsManager.shared
+        return pm.checkPermission(.accessibility) == .authorized
+            && pm.checkPermission(.screenRecording) == .authorized
+    }
+
+    private func doCapture(_ requestId: String) async {
+        guard permissionsOK() else {
+            try? await ipc.sendComputerCaptureResponse(requestId: requestId, imageBase64: "", widthPt: 0, heightPt: 0, error: "permissions_missing")
+            return
+        }
+        do {
+            let shot = try await ScreenCaptureService.shared.captureScreen()
+            let sizePt = NSScreen.main?.frame.size ?? .zero
+            try await ipc.sendComputerCaptureResponse(
+                requestId: requestId,
+                imageBase64: shot.imageData.base64EncodedString(),
+                widthPt: Int(sizePt.width), heightPt: Int(sizePt.height))
+        } catch {
+            try? await ipc.sendComputerCaptureResponse(requestId: requestId, imageBase64: "", widthPt: 0, heightPt: 0, error: "\(error)")
+        }
+    }
+
+    private func doExecute(_ requestId: String, payload: [String: Any]) async {
+        guard permissionsOK() else {
+            try? await ipc.sendComputerExecuteResponse(requestId: requestId, ok: false, error: "permissions_missing"); return
+        }
+        guard let actionDict = payload["action"] as? [String: Any],
+              let action = ComputerAction.decode(actionDict) else {
+            try? await ipc.sendComputerExecuteResponse(requestId: requestId, ok: false, error: "bad_action"); return
+        }
+        let result = await executor.execute(action)
+        switch result {
+        case .success: try? await ipc.sendComputerExecuteResponse(requestId: requestId, ok: true)
+        case .failure(let e): try? await ipc.sendComputerExecuteResponse(requestId: requestId, ok: false, error: "\(e)")
+        }
+    }
+}
+#endif
