@@ -933,6 +933,19 @@ final class AppState: ObservableObject {
         // Computer-Use OS-action agent shares the existing IPCClient instance.
         let cuAgent = ComputerUseAgent(ipc: ipcClient)
         self.computerUseAgent = cuAgent
+
+        // ⌘⌥Esc kill switch: hide the presence overlay and stop the backend session.
+        // Registered here (rather than AppDelegate) because ipcClient is owned by AppState.
+        // Uses GlobalHotkeyManager's dedicated kill-switch path so it does not clobber Cmd+K.
+        let killSwitchClient = ipcClient
+        GlobalHotkeyManager.shared.onKillSwitchPressed = {
+            PresenceOverlayController.shared.hide()
+            Task { @MainActor in try? await killSwitchClient.sendComputerStop() }
+        }
+        GlobalHotkeyManager.shared.registerKillSwitch(
+            keyCode: KeyCode.escape.rawValue,
+            modifiers: [ModifierMask.command, ModifierMask.option].reduce(into: UInt32(0)) { $0 |= $1.rawValue }
+        )
         #endif
         ipcClient.onSystemEvent = { [weak self] event in
             Task { @MainActor [weak self] in

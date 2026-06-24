@@ -105,6 +105,92 @@ final class GlobalHotkeyManager {
         return true
     }
     
+    // MARK: - Kill Switch (independent hotkey, does not clobber Cmd+K)
+
+    /// Dedicated Carbon hotkey ID for the computer-use kill switch.
+    private let killSwitchHotkeyID = EventHotKeyID(signature: OSType(0x41474E54), id: 9) // "AGNT"
+    private var killSwitchRef: EventHotKeyRef?
+    private var killSwitchHandlerRef: EventHandlerRef?
+
+    /// Callback fired when the kill-switch hotkey is pressed.
+    var onKillSwitchPressed: (() -> Void)?
+
+    /// Registers an additional global hotkey for the kill switch without disturbing
+    /// the primary (Cmd+K) registration. Uses its own Carbon ID + event handler.
+    @discardableResult
+    func registerKillSwitch(keyCode: UInt32, modifiers: UInt32) -> Bool {
+        unregisterKillSwitch()
+
+        var hotkeyRef: EventHotKeyRef?
+        let status = RegisterEventHotKey(
+            keyCode,
+            modifiers,
+            killSwitchHotkeyID,
+            GetApplicationEventTarget(),
+            0,
+            &hotkeyRef
+        )
+        guard status == noErr, let hotkeyRef else {
+            print("Failed to register kill-switch hotkey: \(status)")
+            return false
+        }
+        killSwitchRef = hotkeyRef
+
+        var eventType = EventTypeSpec(
+            eventClass: OSType(kEventClassKeyboard),
+            eventKind: UInt32(kEventHotKeyPressed)
+        )
+        let selfPtr = Unmanaged.passUnretained(self).toOpaque()
+        let handlerStatus = InstallEventHandler(
+            GetApplicationEventTarget(),
+            { (_, event, userData) -> OSStatus in
+                guard let userData = userData else { return OSStatus(eventNotHandledErr) }
+                let manager = Unmanaged<GlobalHotkeyManager>.fromOpaque(userData).takeUnretainedValue()
+
+                var hotKeyID = EventHotKeyID()
+                let status = GetEventParameter(
+                    event,
+                    EventParamName(kEventParamDirectObject),
+                    EventParamType(typeEventHotKeyID),
+                    nil,
+                    MemoryLayout<EventHotKeyID>.size,
+                    nil,
+                    &hotKeyID
+                )
+                guard status == noErr else { return status }
+
+                if hotKeyID.signature == manager.killSwitchHotkeyID.signature
+                    && hotKeyID.id == manager.killSwitchHotkeyID.id {
+                    DispatchQueue.main.async {
+                        manager.onKillSwitchPressed?()
+                    }
+                    return noErr
+                }
+                return OSStatus(eventNotHandledErr)
+            },
+            1,
+            &eventType,
+            selfPtr,
+            &killSwitchHandlerRef
+        )
+        if handlerStatus != noErr {
+            print("Failed to install kill-switch event handler: \(handlerStatus)")
+        }
+        return true
+    }
+
+    /// Unregisters the kill-switch hotkey and its event handler.
+    func unregisterKillSwitch() {
+        if let killSwitchRef {
+            UnregisterEventHotKey(killSwitchRef)
+            self.killSwitchRef = nil
+        }
+        if let killSwitchHandlerRef {
+            RemoveEventHandler(killSwitchHandlerRef)
+            self.killSwitchHandlerRef = nil
+        }
+    }
+
     /// Unregisters the current hotkey
     func unregisterHotkey() {
         for (_, hotKeyRef) in hotkeyRefs {

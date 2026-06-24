@@ -910,6 +910,11 @@ final class IPCClient: ObservableObject {
         ])
     }
 
+    /// Requests the backend abort the active computer-use session (kill switch).
+    func sendComputerStop() async throws {
+        _ = try await sendRPC(method: "computer.stop", params: [:])
+    }
+
     /// Sends a proxied tool execution result back to the backend.
     func sendToolExecuteResponse(proxyKey: String, result: [String: Any]) async throws {
         _ = try await sendRPC(
