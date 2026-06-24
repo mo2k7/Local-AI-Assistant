@@ -41,10 +41,18 @@ struct UniversalWebView: UIViewRepresentable {
             queue: .main
         ) { [weak webView] notification in
             guard let webView = webView,
-                  let query = notification.userInfo?["query"] as? String,
-                  !query.isEmpty else { return }
+                  let query = notification.userInfo?["query"] as? String else { return }
             MainActor.assumeIsolated {
-                webView.find(query, configuration: WKFindConfiguration()) { _ in }
+                if query.isEmpty {
+                    // Clearing the field must also clear existing
+                    // highlights — bailing on empty left the last match
+                    // highlighted (L). Drop any selection/highlight.
+                    webView.evaluateJavaScript(
+                        "window.getSelection && window.getSelection().removeAllRanges();"
+                    )
+                } else {
+                    webView.find(query, configuration: WKFindConfiguration()) { _ in }
+                }
             }
         }
         context.coordinator.searchObserver = observer

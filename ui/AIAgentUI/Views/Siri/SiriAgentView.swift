@@ -404,7 +404,11 @@ struct SiriAgentView: View {
                 .foregroundColor(.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
 
-            Button(intent: GrantFolderAccessIntent()) {
+            // `Button(intent:)` does NOT dispatch inside `ShowsSnippetView`
+            // (see file header). Use the deep-link `Link` path that the
+            // app handles in `handleDeepLink` (`aiagent://grant-folder-access`),
+            // matching the reliable "Open in AI Agent" action below (H-11).
+            Link(destination: URL(string: "aiagent://grant-folder-access")!) {
                 HStack(spacing: 8) {
                     Image(systemName: "folder.badge.plus")
                         .font(.system(size: 13, weight: .semibold))
@@ -496,7 +500,11 @@ struct FollowUpsBar: View {
     }
 
     private func followUpLink(_ suggestion: String) -> some View {
-        Button(intent: SendQueryIntent(query: suggestion)) {
+        // `Button(intent:)` is dead inside `ShowsSnippetView` (see
+        // SiriAgentView header). Route through the `aiagent://search?q=…`
+        // deep link the app already handles, matching the working
+        // "Open in AI Agent" `Link` (H-11).
+        Link(destination: followUpDestination(for: suggestion)) {
             HStack(spacing: 10) {
                 Image(systemName: "arrow.right.circle")
                     .font(.system(size: 14, weight: .semibold))
@@ -526,6 +534,17 @@ struct FollowUpsBar: View {
             )
         }
         .buttonStyle(.plain)
+    }
+
+    /// Builds the `aiagent://search?q=<suggestion>` deep link, falling
+    /// back to a bare `aiagent://search` if the suggestion can't be
+    /// encoded into URL query items.
+    private func followUpDestination(for suggestion: String) -> URL {
+        var components = URLComponents()
+        components.scheme = "aiagent"
+        components.host = "search"
+        components.queryItems = [URLQueryItem(name: "q", value: suggestion)]
+        return components.url ?? URL(string: "aiagent://search")!
     }
 }
 

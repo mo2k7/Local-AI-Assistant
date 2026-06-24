@@ -137,17 +137,54 @@ final class BackendLauncher {
     /// Per-process IPC auth token required by backend auth.hello.
     private(set) var authToken: String?
 
-    /// Stable pairing token shared with the background daemon.
-    var pairingAuthToken: String? { try? Self.loadOrCreatePairingAuthToken() }
+    /// Cached pairing token.  Resolving the token does file I/O
+    /// (`String(contentsOf:)` / `write(to:)`), so we read/create it once
+    /// and serve the cached value to every view render instead of
+    /// hitting disk synchronously on each Settings render (M-4).
+    private var cachedPairingAuthToken: String?
 
-    /// Detected Tailscale identity for remote pairing.
-    var tailscaleIdentity: TailscaleIdentity? { Self.detectTailscaleIdentity() }
+    /// Stable pairing token shared with the background daemon.
+    /// Resolved once and cached — never blocks the render path on disk I/O.
+    var pairingAuthToken: String? {
+        if let cachedPairingAuthToken { return cachedPairingAuthToken }
+        let token = try? Self.loadOrCreatePairingAuthToken()
+        cachedPairingAuthToken = token
+        return token
+    }
+
+    /// Cached Tailscale identity.  `detectTailscaleIdentity()` shells out
+    /// to `tailscale status --json` (blocking `process.run()` +
+    /// `waitUntilExit()`); computing it on every Settings render froze the
+    /// main thread (H-4).  We resolve it ONCE on a background task at
+    /// launch (`primeTailscaleIdentity()`) and the view body reads only
+    /// this cached value.
+    private var cachedTailscaleIdentity: TailscaleIdentity?
+
+    /// Detected Tailscale identity for remote pairing.  Reads the cached
+    /// value only — never shells out from the render path.  Call
+    /// `primeTailscaleIdentity()` to populate it off the main thread.
+    var tailscaleIdentity: TailscaleIdentity? { cachedTailscaleIdentity }
 
     /// Detected Tailscale MagicDNS hostname for remote pairing.
     var tailscaleDNSName: String? { tailscaleIdentity?.dnsName }
 
     /// Detected Tailscale IP address for remote pairing.
     var tailscaleIP: String? { tailscaleIdentity?.ipAddress }
+
+    /// Resolve the Tailscale identity off the main thread and cache it.
+    /// Safe to call multiple times; the detached work is cheap and the
+    /// result is idempotent.  Invoked from `start()` so the cached value
+    /// is ready before the user opens Settings.
+    func primeTailscaleIdentity() {
+        Task { [weak self] in
+            let identity = await Task.detached(priority: .utility) {
+                Self.detectTailscaleIdentity()
+            }.value
+            await MainActor.run {
+                self?.cachedTailscaleIdentity = identity
+            }
+        }
+    }
 
     /// Full Tailscale WebSocket endpoint URL for iOS pairing.
     var tailscaleEndpointURL: String? {
@@ -330,12 +367,24 @@ final class BackendLauncher {
         updateState(.starting)
         serverReadyNotified = false
         let generatedAuthToken = try Self.loadOrCreatePairingAuthToken()
+        cachedPairingAuthToken = generatedAuthToken
+
+        // Resolve the Tailscale identity off the main thread so opening
+        // Settings later never blocks on `tailscale status --json` (H-4).
+        primeTailscaleIdentity()
 
         // Find the Python executable and project path
         let (pythonPath, projectPath) = try await findPythonEnvironment()
-        
-        // Set up arguments
-        let endpoint = try Self.resolveEndpointURL(customEndpointURL)
+
+        // Set up arguments. `resolveEndpointURL` may call
+        // `findAvailableLoopbackPort()`, which runs blocking
+        // Darwin.socket/bind/getsockname/close — move it off the
+        // MainActor so `start()` never stalls the UI before its first
+        // real await (M-6).
+        let resolvedCustomEndpointURL = customEndpointURL
+        let endpoint = try await Task.detached(priority: .userInitiated) {
+            try Self.resolveEndpointURL(resolvedCustomEndpointURL)
+        }.value
         let host = endpoint.host ?? "127.0.0.1"
         let port = endpoint.port ?? 8765
         let args = [
@@ -797,7 +846,7 @@ final class BackendLauncher {
         onServerReady?(.init(endpointURL: endpointURL, authToken: authToken))
     }
 
-    private static func resolveEndpointURL(_ rawURL: String?) throws -> URL {
+    private nonisolated static func resolveEndpointURL(_ rawURL: String?) throws -> URL {
         if let rawURL, !rawURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             guard let endpoint = URL(string: rawURL),
                   let scheme = endpoint.scheme?.lowercased(),
@@ -812,7 +861,7 @@ final class BackendLauncher {
         return URL(string: "ws://127.0.0.1:\(port)")!
     }
 
-    private static func findAvailableLoopbackPort() -> Int {
+    private nonisolated static func findAvailableLoopbackPort() -> Int {
         let socketFD = Darwin.socket(AF_INET, SOCK_STREAM, 0)
         guard socketFD >= 0 else { return 8765 }
         defer { Darwin.close(socketFD) }

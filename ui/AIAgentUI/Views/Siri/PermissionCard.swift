@@ -122,8 +122,50 @@ struct PermissionCard: View {
     /// succession (SwiftUI may fire the tap handler twice on some paths).
     @State private var respondedTo: Bool = false
 
+    // MARK: - M-10: response channel is unwired
+    //
+    // The Allow/Deny/Confirm buttons post `.permissionResponseReceived`,
+    // but a repo-wide search finds NO observer for it — the Wave-5
+    // `PermissionUserResponseProvider` main-app bridge was never built,
+    // so taps go nowhere and the `PermissionBroker`'s suspended
+    // `authorize` call can never be completed from here. Rather than let
+    // the buttons LOOK functional, we render the card disabled + dimmed
+    // with an "unavailable" footnote until the response channel lands.
+    //
+    // TODO(Wave 5): wire `.permissionResponseReceived` to a real
+    // `PermissionUserResponseProvider` impl, then set
+    // `responseChannelWired = true` to re-enable interaction.
+    private let responseChannelWired = false
+
     @ViewBuilder
     var body: some View {
+        if reason.tier == .t0 {
+            // T0 never renders — the broker auto-approves silently.
+            EmptyView()
+        } else if responseChannelWired {
+            tierCard
+        } else {
+            // No observer consumes the response — present the card but
+            // make it visibly non-interactive so it doesn't masquerade
+            // as a working control (M-10).
+            VStack(alignment: .leading, spacing: 6) {
+                tierCard
+                    .disabled(true)
+                    .allowsHitTesting(false)
+                    .opacity(0.55)
+                Label(
+                    "Respond in the AI Agent app — in-snippet approval isn't available yet.",
+                    systemImage: "exclamationmark.circle"
+                )
+                .font(.system(size: 11, weight: .medium))
+                .foregroundColor(.textSecondary)
+                .accessibilityIdentifier("permissionCard.unavailableNotice")
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var tierCard: some View {
         switch reason.tier {
         case .t0:
             // T0 never renders — the broker auto-approves silently.

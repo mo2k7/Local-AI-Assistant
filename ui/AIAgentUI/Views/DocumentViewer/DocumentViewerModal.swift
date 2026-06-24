@@ -61,9 +61,15 @@ struct DocumentViewerModal: View {
 
             // Search Bar
             #if os(macOS)
-            searchBar
-                .frame(width: 220)
-                .padding(.trailing, ThemeConstants.spacingXS)
+            // Only the remote `WebViewPreview` registers an observer for
+            // `.documentSearchRequested`. Local files use `QuickLookPreview`,
+            // which has no observer, so the search box would be a dead
+            // control there — hide it for `file://` URLs (H-6).
+            if !url.isFileURL {
+                searchBar
+                    .frame(width: 220)
+                    .padding(.trailing, ThemeConstants.spacingXS)
+            }
             #else
             // iOS: compact search toggle
             if isSearchExpanded {
