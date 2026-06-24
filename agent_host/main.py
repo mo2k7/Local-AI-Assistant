@@ -268,6 +268,7 @@ def _build_strict_tool_executor(
     from agent_host.adapters.tools.apply_ops import ApplyOpsPlugin
     from agent_host.adapters.tools.browse_web import BrowseWebPlugin
     from agent_host.adapters.tools.search_files import SearchFilesPlugin
+    from agent_host.adapters.tools.computer_use.plugin import ComputerUsePlugin
     from agent_host.adapters.storage.in_memory_plan_store import InMemoryPlanStore
     from agent_host.planning import (
         UnifiedPlanningEngine,
@@ -333,6 +334,7 @@ def _build_strict_tool_executor(
                 "search_scan_limit": max(200, int(config.search_scan_limit)),
             },
         ),
+        ("computer_use", ComputerUsePlugin, {}),
     ]
 
     plugins: list[Any] = []
@@ -1563,6 +1565,18 @@ async def run_server(
     server.register_handler("ipc.ack", handle_ipc_ack)
     server.register_handler("tool.confirm", infra.handle_tool_confirm)
     server.register_handler("screen.capture_response", infra.handle_screen_capture)
+    server.register_handler(
+        "computer.capture_response", infra.handle_computer_capture_response
+    )
+    server.register_handler(
+        "computer.execute_response", infra.handle_computer_execute_response
+    )
+    server.register_handler("computer.start", infra.handle_computer_start)
+    server.register_handler("computer.stop", infra.handle_computer_stop)
+    # Computer-use (Plan 3): reuse the existing genai.Client for the CU model.
+    from agent_host.computer_use.gemini_cu import GeminiCU
+
+    infra._gemini_cu = GeminiCU(gemini_client._client)
     server.register_handler("device.register", infra.handle_device_register)
     server.register_handler("tool.execute_response", infra.handle_tool_execute_response)
     server.register_handler("ping", infra.handle_ping)
