@@ -118,7 +118,11 @@ actor StreamingRenderCoordinator {
     ) {
         var pending = pendingByRowID[rowID] ?? PendingUpdate(apply: apply)
         pending.delta.append(delta)
-        if let finalText {
+        // Keep the LONGEST snapshot seen. The server's accumulated text grows
+        // monotonically, so longest == newest; this makes streaming robust to
+        // out-of-order delivery from the upstream async Task hops — a stale,
+        // shorter snapshot can never clobber a newer, longer one. (H-8)
+        if let finalText, finalText.count >= (pending.finalText?.count ?? 0) {
             pending.finalText = finalText
         }
         pending.isDone = pending.isDone || isDone
@@ -153,9 +157,11 @@ actor StreamingRenderCoordinator {
             return 0
         }
 
+        // Measure only the pending *delta* size for backpressure. Since H-8,
+        // `finalText` carries the full cumulative snapshot on every chunk, so
+        // counting it would wrongly saturate the throttle as the response grows.
         let pendingCharacters = pendingByRowID.values.reduce(into: 0) { partialResult, pending in
             partialResult += pending.delta.count
-            partialResult += pending.finalText?.count ?? 0
         }
 
         if pendingCharacters >= saturatedPendingCharacterThreshold {

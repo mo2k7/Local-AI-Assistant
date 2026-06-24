@@ -29,6 +29,10 @@ struct NotesPanelView: View {
     @State private var isLoadingVersions: Bool = false
     @State private var showStudyView: Bool = false
     @State private var exportShareItem: ExportShareItem?
+    /// Cached parsed markdown blocks for the active note. Recomputed only when
+    /// the active note's content changes — not on every unrelated re-render —
+    /// since `NoteMarkdownParser.parse` is O(n) over the note text. (M-1)
+    @State private var renderedBlocks: [MarkdownBlock] = []
 
     private var sessionPad: Note? {
         appState.notes.first(where: \.isSessionPad)
@@ -61,11 +65,6 @@ struct NotesPanelView: View {
             $0.displayTitle.localizedCaseInsensitiveContains(query)
                 || $0.displayContent.localizedCaseInsensitiveContains(query)
         }
-    }
-
-    private var activeBlocks: [MarkdownBlock] {
-        guard let activeNote else { return [] }
-        return NoteMarkdownParser.parse(activeNote.displayContent)
     }
 
     private var activeIsFlashcardNote: Bool {
@@ -467,7 +466,7 @@ struct NotesPanelView: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: ThemeConstants.spacingM) {
                         NoteMarkdownView(
-                            blocks: activeBlocks,
+                            blocks: renderedBlocks,
                             imageFetcher: { imageId in
                                 await appState.fetchNoteImage(imageId: imageId)
                             },
@@ -480,6 +479,11 @@ struct NotesPanelView: View {
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(ThemeConstants.spacingM)
+                }
+                // Re-parse only when the active note's content actually changes
+                // (initial: true seeds it on first appearance). (M-1)
+                .onChange(of: activeNote.displayContent, initial: true) { _, content in
+                    renderedBlocks = NoteMarkdownParser.parse(content)
                 }
             }
         } else if appState.isNotesLoading {

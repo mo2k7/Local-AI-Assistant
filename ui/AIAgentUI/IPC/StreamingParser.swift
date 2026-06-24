@@ -15,6 +15,12 @@ final class StreamingParser: @unchecked Sendable {
     /// Buffer for incomplete JSON lines
     private var buffer = Data()
 
+    /// Serializes access to `buffer`. In production `processData` runs on the
+    /// socket's background queue while `reset` runs on the MainActor during
+    /// disconnect/reconnect. The class is `@unchecked Sendable`; this lock is
+    /// what makes that claim true and prevents a cross-thread data race. (C-1)
+    private let lock = NSLock()
+
     /// Maximum number of bytes retained in the incremental buffer
     private let maxBufferBytes: Int
     
@@ -33,25 +39,36 @@ final class StreamingParser: @unchecked Sendable {
     
     /// Resets the parser state
     func reset() {
+        lock.lock()
+        defer { lock.unlock() }
+        resetLocked()
+    }
+
+    /// Clears the buffer assuming `lock` is already held. `processData`'s
+    /// overflow-recovery path calls this while holding the lock; NSLock is not
+    /// recursive, so it must not re-enter `reset()`. (C-1)
+    private func resetLocked() {
         buffer.removeAll(keepingCapacity: false)
     }
     
     /// Processes incoming data chunks
     /// - Parameter data: Raw data received from the socket
     func processData(_ data: Data) {
+        lock.lock()
+        defer { lock.unlock() }
         guard !data.isEmpty else { return }
 
         // Reject oversized chunks immediately and reset to recover.
         guard data.count <= maxBufferBytes else {
             onError?(.bufferOverflow)
-            reset()
+            resetLocked()
             return
         }
 
         // Drop incomplete buffered data when combined size exceeds the bound.
         if buffer.count + data.count > maxBufferBytes {
             onError?(.bufferOverflow)
-            reset()
+            resetLocked()
         }
 
         buffer.append(data)
@@ -166,9 +183,17 @@ final class StreamAccumulator {
 
 // MARK: - Message Dispatcher
 
-/// Dispatches parsed messages to appropriate handlers
-final class MessageDispatcher {
-    
+/// Dispatches parsed messages to appropriate handlers.
+///
+/// `dispatch` runs on the socket's background queue in production while
+/// `clearAll` runs on the MainActor during disconnect/reconnect. The lock
+/// makes the `@unchecked Sendable` conformance honest by serializing all
+/// access to `accumulators`. (C-1)
+final class MessageDispatcher: @unchecked Sendable {
+
+    /// Serializes access to `accumulators` across the socket queue and MainActor.
+    private let lock = NSLock()
+
     /// Stream accumulators keyed by request ID
     private var accumulators: [String: StreamAccumulator] = [:]
     
@@ -193,6 +218,8 @@ final class MessageDispatcher {
     /// Dispatches a parsed message to the appropriate handler
     /// - Parameter message: The parsed IPC message
     func dispatch(_ message: IPCParsedMessage) {
+        lock.lock()
+        defer { lock.unlock() }
         switch message {
         case .status(let response):
             let status = response.toAgentStatus()
@@ -220,8 +247,9 @@ final class MessageDispatcher {
         }
     }
     
-    /// Creates or retrieves an accumulator for a request
-    func getAccumulator(for requestId: String) -> StreamAccumulator {
+    /// Creates or retrieves an accumulator for a request.
+    /// Lock-free internal helper — callers must hold `lock` (`dispatch` does).
+    private func getAccumulator(for requestId: String) -> StreamAccumulator {
         if let existing = accumulators[requestId] {
             return existing
         }
@@ -230,13 +258,16 @@ final class MessageDispatcher {
         return accumulator
     }
     
-    /// Removes an accumulator for a request
-    func removeAccumulator(for requestId: String) {
+    /// Removes an accumulator for a request.
+    /// Lock-free internal helper — callers must hold `lock` (`dispatch` does).
+    private func removeAccumulator(for requestId: String) {
         accumulators.removeValue(forKey: requestId)
     }
     
     /// Clears all accumulators
     func clearAll() {
+        lock.lock()
+        defer { lock.unlock() }
         accumulators.removeAll()
     }
     

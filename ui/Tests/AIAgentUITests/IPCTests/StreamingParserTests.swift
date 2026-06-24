@@ -268,3 +268,55 @@ func messageDispatcherEmitsStructuredErrorData() {
     #expect(receivedError?.code == -32014)
     #expect(receivedError?.data?["code"] as? String == "model_timeout")
 }
+
+// MARK: - C-1 concurrency regression guards
+//
+// In production `dispatch`/`processData` run on the socket's background queue
+// while `clearAll`/`reset` run on the MainActor during disconnect/reconnect.
+// Before the internal-lock fix this was a data race on `accumulators`/`buffer`
+// (flagged deterministically under `swift test --sanitize=thread`; can corrupt
+// or crash without it). These tests hammer both code paths concurrently; the
+// assertion is "completes without a sanitizer trap or crash".
+
+@Test
+func messageDispatcherIsThreadSafeUnderConcurrentDispatchAndClear() async {
+    let dispatcher = MessageDispatcher()
+    await withTaskGroup(of: Void.self) { group in
+        group.addTask {
+            for i in 0..<5_000 {
+                dispatcher.dispatch(
+                    .stream(
+                        StreamResponse(
+                            jsonrpc: "2.0",
+                            id: "req-\(i % 8)",
+                            type: "stream",
+                            delta: "x",
+                            done: i % 4 == 0
+                        )
+                    )
+                )
+            }
+        }
+        group.addTask {
+            for _ in 0..<5_000 { dispatcher.clearAll() }
+        }
+    }
+    #expect(Bool(true))
+}
+
+@Test
+func streamingParserIsThreadSafeUnderConcurrentProcessAndReset() async {
+    let parser = StreamingParser()
+    let line = Data(
+        #"{"jsonrpc":"2.0","id":"r","type":"stream","delta":"x","done":false}"#.utf8
+    ) + Data("\n".utf8)
+    await withTaskGroup(of: Void.self) { group in
+        group.addTask {
+            for _ in 0..<5_000 { parser.processData(line) }
+        }
+        group.addTask {
+            for _ in 0..<5_000 { parser.reset() }
+        }
+    }
+    #expect(Bool(true))
+}

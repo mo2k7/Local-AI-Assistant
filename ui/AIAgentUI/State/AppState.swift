@@ -776,19 +776,15 @@ final class AppState: ObservableObject {
         setupBindings()
         setupBackendCallbacks()
 
-        // Forward objectWillChange from child state objects so that views
-        // observing AppState re-render when proxied properties change.
-        ChatState.shared.objectWillChange
-            .sink { [weak self] _ in
-                self?.objectWillChange.send()
-            }
-            .store(in: &cancellables)
-
-        ConnectionState.shared.objectWillChange
-            .sink { [weak self] _ in
-                self?.objectWillChange.send()
-            }
-            .store(in: &cancellables)
+        // NOTE: We deliberately do NOT re-forward ChatState/ConnectionState
+        // objectWillChange into AppState. Re-forwarding re-rendered every view
+        // observing AppState on every streaming token (ChatState.streamingText
+        // mutates per frame), defeating the AppState/ChatState/ConnectionState
+        // render-scoping split this app's state is intentionally divided into.
+        // Views that need those values observe the child state objects directly
+        // (MainPanelView, MainContentAreaView, MainInputAreaView,
+        // DocumentChatOverlay, InlineSettingsView, …); the proxy getters/setters
+        // below remain only for non-view call sites. (H-1)
     }
     
     /// Sets up bindings between IPC client and app state
@@ -4051,7 +4047,11 @@ final class AppState: ObservableObject {
         await streamingRenderCoordinator.enqueue(
             rowID: rowID,
             delta: delta,
-            finalText: isDone ? fullText : nil,
+            // Pass the server's full accumulated snapshot on EVERY chunk (not
+            // just the final one) so the coordinator applies it as an absolute
+            // replace. This makes streaming immune to out-of-order/dropped/
+            // duplicated deltas from the upstream async Task hops. (H-8)
+            finalText: fullText,
             isDone: isDone
         ) { [weak self] pendingDelta, finalText, shouldFinalize in
             self?.applyStreamingUpdate(
