@@ -892,6 +892,24 @@ final class IPCClient: ObservableObject {
         )
     }
 
+    func sendComputerCaptureResponse(requestId: String, imageBase64: String, widthPt: Int, heightPt: Int, error: String = "") async throws {
+        _ = try await sendRPC(method: "computer.capture_response", params: [
+            "request_id": AnyCodable(requestId),
+            "image_data": AnyCodable(imageBase64),
+            "width_pt": AnyCodable(widthPt),
+            "height_pt": AnyCodable(heightPt),
+            "error": AnyCodable(error),
+        ])
+    }
+
+    func sendComputerExecuteResponse(requestId: String, ok: Bool, error: String = "") async throws {
+        _ = try await sendRPC(method: "computer.execute_response", params: [
+            "request_id": AnyCodable(requestId),
+            "ok": AnyCodable(ok),
+            "error": AnyCodable(error),
+        ])
+    }
+
     /// Sends a proxied tool execution result back to the backend.
     func sendToolExecuteResponse(proxyKey: String, result: [String: Any]) async throws {
         _ = try await sendRPC(
