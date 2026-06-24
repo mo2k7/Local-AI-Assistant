@@ -661,6 +661,12 @@ final class AppState: ObservableObject {
     /// IPC client for backend communication
     private let ipcClient: IPCClient
 
+    #if os(macOS)
+    /// Computer-Use OS-action agent: handles `computer.*` IPC lifecycle events
+    /// (screen capture + pointer/keyboard/app/shell execution) on macOS.
+    private var computerUseAgent: ComputerUseAgent?
+    #endif
+
     /// Abstracted AI model service (macOS: IPCClient wrapper, iOS: direct Gemini REST)
     private let geminiService: any GeminiServiceProtocol
     
@@ -923,9 +929,30 @@ final class AppState: ObservableObject {
             )
         }
 
+        #if os(macOS)
+        // Computer-Use OS-action agent shares the existing IPCClient instance.
+        let cuAgent = ComputerUseAgent(ipc: ipcClient)
+        self.computerUseAgent = cuAgent
+
+        // ⌘⌥Esc kill switch: hide the presence overlay and stop the backend session.
+        // Registered here (rather than AppDelegate) because ipcClient is owned by AppState.
+        // Uses GlobalHotkeyManager's dedicated kill-switch path so it does not clobber Cmd+K.
+        let killSwitchClient = ipcClient
+        GlobalHotkeyManager.shared.onKillSwitchPressed = {
+            PresenceOverlayController.shared.hide()
+            Task { @MainActor in try? await killSwitchClient.sendComputerStop() }
+        }
+        GlobalHotkeyManager.shared.registerKillSwitch(
+            keyCode: KeyCode.escape.rawValue,
+            modifiers: [ModifierMask.command, ModifierMask.option].reduce(into: UInt32(0)) { $0 |= $1.rawValue }
+        )
+        #endif
         ipcClient.onSystemEvent = { [weak self] event in
             Task { @MainActor [weak self] in
                 await self?.handleSystemEvent(event)
+                #if os(macOS)
+                self?.computerUseAgent?.handle(event)   // route computer.* to the OS-action agent
+                #endif
             }
         }
     }
