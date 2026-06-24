@@ -243,10 +243,19 @@ final class FloatingSearchState: ObservableObject {
     /// Launch `executeQuery()` in a tracked Task so it can be cancelled.
     func submitCurrentQuery() {
         executionTask?.cancel()
-        executionTask = Task {
+        // Capture the task locally so the `executionTask = nil` at the end of the
+        // body only clears the property when *this* task is still the active one.
+        // For overlapping submits A→B, B cancels A and stores executionTask=B; a
+        // cancelled task A finishing later must not clobber B's handle, which would
+        // make cancelExecution() a silent no-op (H-9). Task is Equatable by identity.
+        var thisTask: Task<Void, Never>!
+        thisTask = Task {
             await executeQuery()
-            executionTask = nil
+            if self.executionTask == thisTask {
+                self.executionTask = nil
+            }
         }
+        executionTask = thisTask
     }
 
     /// Cancel the current execution.

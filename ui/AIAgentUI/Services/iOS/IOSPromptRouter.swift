@@ -28,6 +28,12 @@ final class IOSPromptRouter {
 
     private var currentTask: Task<Void, Never>?
 
+    /// Monotonic generation token. Incremented on every new send so that events
+    /// arriving from an older (cancelled but still-suspended) stream can be
+    /// detected and dropped before they mutate the singleton `ChatState.shared`
+    /// now owned by a newer send (M-11).
+    private var generation: Int = 0
+
     private init() {}
 
     // MARK: - Public API
@@ -58,7 +64,17 @@ final class IOSPromptRouter {
         // Cancel any in-flight request
         currentTask?.cancel()
 
-        currentTask = Task { @MainActor in
+        // Bump generation so any in-flight (now-cancelled) send stops mutating
+        // ChatState.shared the moment this new send takes ownership (M-11).
+        generation &+= 1
+        let thisGeneration = generation
+
+        // Capture the task locally so the unconditional `currentTask = nil` at the
+        // end of executeSend only clears the property when *this* task is still the
+        // active one. Otherwise a cancelled task A finishing after B started would
+        // clobber B's handle, making cancel() a silent no-op (H-9).
+        var thisTask: Task<Void, Never>!
+        thisTask = Task { @MainActor in
             await executeSend(
                 prompt: prompt,
                 sessionId: sessionId,
@@ -66,9 +82,18 @@ final class IOSPromptRouter {
                 assistantRow: assistantRow,
                 chatState: chatState,
                 geminiService: geminiService,
-                appState: appState
+                appState: appState,
+                generation: thisGeneration
             )
+            // Only clear the property if THIS task is still the active one. A
+            // cancelled task A finishing after a newer task B started must not
+            // clobber B's handle, which would make cancel() a silent no-op (H-9).
+            // Task is Equatable by identity.
+            if self.currentTask == thisTask {
+                self.currentTask = nil
+            }
         }
+        currentTask = thisTask
     }
 
     /// Cancel the current in-flight request.
@@ -86,10 +111,16 @@ final class IOSPromptRouter {
         assistantRow: MessageRowModel,
         chatState: ChatState,
         geminiService: any GeminiServiceProtocol,
-        appState: AppState
+        appState: AppState,
+        generation thisGeneration: Int
     ) async {
         // User message and assistant placeholder are already in chatState.messageRows
         // (added by AppState.sendPrompt). We just drive the streaming updates.
+
+        // True only while this send still owns ChatState.shared. A newer send bumps
+        // `generation`, after which an event from this (now-superseded) stream must
+        // NOT mutate shared state (M-11).
+        func ownsSharedState() -> Bool { generation == thisGeneration }
 
         await IOSSessionStore.shared.appendMessage(
             sessionId: sessionId,
@@ -124,8 +155,10 @@ final class IOSPromptRouter {
         let stream = geminiService.sendPrompt(config)
 
         // -- Step 7: Consume stream events and drive ChatState --------------------
-        chatState.status = .streaming
-        chatState.streamingText = ""
+        if ownsSharedState() {
+            chatState.status = .streaming
+            chatState.streamingText = ""
+        }
         var didPersistAssistantMessage = false
 
         func persistAssistantMessageIfNeeded(_ content: String) async {
@@ -158,6 +191,12 @@ final class IOSPromptRouter {
         do {
             for try await event in stream {
                 try Task.checkCancellation()
+
+                // If a newer send has taken ownership of ChatState.shared, this
+                // (now-superseded) stream must stop mutating it. Cancellation is
+                // cooperative, so an event can still arrive here after the switch
+                // to a newer generation — drop it (M-11).
+                guard ownsSharedState() else { continue }
 
                 switch event {
                 case .text(let delta):
@@ -234,23 +273,27 @@ final class IOSPromptRouter {
 
             // Stream ended without explicit .complete — finalize if still streaming.
             if assistantRow.isStreaming {
-                let text = chatState.streamingText
+                let text = ownsSharedState() ? chatState.streamingText : ""
                 if !text.isEmpty {
                     assistantRow.replaceContent(text)
                 }
                 assistantRow.isStreaming = false
-                chatState.streamingText = ""
-                if chatState.status == .streaming {
-                    chatState.status = .complete
-                    chatState.statusDetail = ""
+                if ownsSharedState() {
+                    chatState.streamingText = ""
+                    if chatState.status == .streaming {
+                        chatState.status = .complete
+                        chatState.statusDetail = ""
+                    }
                 }
                 await persistAssistantMessageIfNeeded(assistantRow.content)
             }
 
         } catch is CancellationError {
-            chatState.status = .idle
-            chatState.statusDetail = ""
-            chatState.streamingText = ""
+            if ownsSharedState() {
+                chatState.status = .idle
+                chatState.statusDetail = ""
+                chatState.streamingText = ""
+            }
             let existingContent = assistantRow.content
             assistantRow.isStreaming = false
             if assistantRow.content.isEmpty {
@@ -259,8 +302,10 @@ final class IOSPromptRouter {
             await persistAssistantMessageIfNeeded(existingContent)
             logger.info("Prompt cancelled by user")
         } catch {
-            chatState.status = .error(message: error.localizedDescription)
-            chatState.statusDetail = error.localizedDescription
+            if ownsSharedState() {
+                chatState.status = .error(message: error.localizedDescription)
+                chatState.statusDetail = error.localizedDescription
+            }
             assistantRow.isStreaming = false
             if assistantRow.content.isEmpty {
                 assistantRow.replaceContent("Error: \(error.localizedDescription)")
@@ -268,8 +313,6 @@ final class IOSPromptRouter {
             await persistAssistantMessageIfNeeded(assistantRow.content)
             logger.error("Prompt failed: \(error.localizedDescription)")
         }
-
-        currentTask = nil
     }
 
     // MARK: - History Building
