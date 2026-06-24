@@ -22,12 +22,12 @@ import os.log
 final class IOSKeychainService: Sendable {
     static let shared = IOSKeychainService()
 
-    private let service = "com.aiagent.credentials"
-    private let apiKeyAccount = "gemini-api-key"
-    private let logger = Logger(subsystem: "com.aiagent", category: "Keychain")
+    private nonisolated let service = "com.aiagent.credentials"
+    private nonisolated let apiKeyAccount = "gemini-api-key"
+    private nonisolated let logger = Logger(subsystem: "com.aiagent", category: "Keychain")
 
     /// UserDefaults key used by the rest of the app for the Gemini API key.
-    private let userDefaultsKey = "gemini_api_key"
+    private nonisolated let userDefaultsKey = "gemini_api_key"
 
     /// Flag to ensure migration runs only once per launch.
     private var hasMigrated = false
@@ -37,13 +37,15 @@ final class IOSKeychainService: Sendable {
     // MARK: - API Key Operations
 
     /// Save API key to Keychain. Overwrites if exists.
+    /// The synchronous `Sec*` calls are dispatched off the main actor. (M-5)
     @discardableResult
-    func saveAPIKey(_ key: String) -> Bool {
+    nonisolated func saveAPIKey(_ key: String) async -> Bool {
         guard let data = key.data(using: .utf8) else {
             logger.warning("Failed to encode API key as UTF-8 data")
             return false
         }
-        let success = save(data: data, account: apiKeyAccount)
+        let account = apiKeyAccount
+        let success = await Task.detached { [self] in save(data: data, account: account) }.value
         if success {
             logger.info("API key saved to Keychain")
         }
@@ -51,8 +53,9 @@ final class IOSKeychainService: Sendable {
     }
 
     /// Load API key from Keychain. Returns nil if not found.
-    func loadAPIKey() -> String? {
-        guard let data = load(account: apiKeyAccount) else { return nil }
+    nonisolated func loadAPIKey() async -> String? {
+        let account = apiKeyAccount
+        guard let data = await Task.detached { [self] in load(account: account) }.value else { return nil }
         guard let key = String(data: data, encoding: .utf8) else {
             logger.warning("Failed to decode API key data as UTF-8 string")
             return nil
@@ -62,8 +65,9 @@ final class IOSKeychainService: Sendable {
 
     /// Delete API key from Keychain.
     @discardableResult
-    func deleteAPIKey() -> Bool {
-        let success = delete(account: apiKeyAccount)
+    nonisolated func deleteAPIKey() async -> Bool {
+        let account = apiKeyAccount
+        let success = await Task.detached { [self] in delete(account: account) }.value
         if success {
             logger.info("API key deleted from Keychain")
         }
@@ -71,8 +75,9 @@ final class IOSKeychainService: Sendable {
     }
 
     /// Check if API key exists without loading it.
-    var hasAPIKey: Bool {
-        exists(account: apiKeyAccount)
+    nonisolated func hasAPIKey() async -> Bool {
+        let account = apiKeyAccount
+        return await Task.detached { [self] in exists(account: account) }.value
     }
 
     // MARK: - Migration
@@ -80,12 +85,12 @@ final class IOSKeychainService: Sendable {
     /// Migrate API key from UserDefaults to Keychain (one-time).
     /// Reads from UserDefaults "gemini_api_key", saves to Keychain,
     /// then KEEPS the UserDefaults copy for App Group sharing with widgets.
-    func migrateFromUserDefaultsIfNeeded() {
+    func migrateFromUserDefaultsIfNeeded() async {
         guard !hasMigrated else { return }
         hasMigrated = true
 
         // Skip if Keychain already has the key.
-        guard !hasAPIKey else {
+        guard await !hasAPIKey() else {
             logger.info("Keychain already contains API key; migration skipped")
             return
         }
@@ -104,7 +109,7 @@ final class IOSKeychainService: Sendable {
             return
         }
 
-        if saveAPIKey(existingKey) {
+        if await saveAPIKey(existingKey) {
             logger.info("Migrated API key from UserDefaults to Keychain (UserDefaults copy kept for App Group sharing)")
             // Intentionally NOT deleting from UserDefaults — widgets and
             // extensions read the key from the App Group container.
@@ -118,9 +123,9 @@ final class IOSKeychainService: Sendable {
     /// 2. UserDefaults "gemini_api_key" (fallback, for migration)
     /// 3. Environment variables GOOGLE_API_KEY / GEMINI_API_KEY
     /// Returns nil if none found.
-    func resolveAPIKey() -> String? {
+    nonisolated func resolveAPIKey() async -> String? {
         // 1. Keychain (primary)
-        if let key = loadAPIKey(), !key.isEmpty {
+        if let key = await loadAPIKey(), !key.isEmpty {
             return key
         }
 
@@ -135,7 +140,7 @@ final class IOSKeychainService: Sendable {
             .compactMap({ $0 })
             .first(where: { !$0.isEmpty }) {
             // Opportunistically save to Keychain for next time.
-            saveAPIKey(udKey)
+            await saveAPIKey(udKey)
             return udKey
         }
 
@@ -165,7 +170,7 @@ final class IOSKeychainService: Sendable {
 
     /// Save data to the Keychain for the given account.
     /// Deletes any existing item first to handle updates cleanly.
-    private func save(data: Data, account: String) -> Bool {
+    nonisolated private func save(data: Data, account: String) -> Bool {
         // Delete existing item first (SecItemAdd fails with errSecDuplicateItem otherwise).
         _ = delete(account: account)
 
@@ -188,7 +193,7 @@ final class IOSKeychainService: Sendable {
     }
 
     /// Load data from the Keychain for the given account.
-    private func load(account: String) -> Data? {
+    nonisolated private func load(account: String) -> Data? {
         let query: [String: Any] = [
             kSecClass as String:              kSecClassGenericPassword,
             kSecAttrService as String:        service,
@@ -214,7 +219,7 @@ final class IOSKeychainService: Sendable {
     }
 
     /// Delete an item from the Keychain for the given account.
-    private func delete(account: String) -> Bool {
+    nonisolated private func delete(account: String) -> Bool {
         let query: [String: Any] = [
             kSecClass as String:              kSecClassGenericPassword,
             kSecAttrService as String:        service,
@@ -237,7 +242,7 @@ final class IOSKeychainService: Sendable {
     }
 
     /// Check whether an item exists in the Keychain without loading its data.
-    private func exists(account: String) -> Bool {
+    nonisolated private func exists(account: String) -> Bool {
         let query: [String: Any] = [
             kSecClass as String:              kSecClassGenericPassword,
             kSecAttrService as String:        service,
@@ -253,7 +258,7 @@ final class IOSKeychainService: Sendable {
     // MARK: - Error Logging
 
     /// Logs a Keychain error at warning level with the human-readable description.
-    private func logKeychainError(_ operation: String, status: OSStatus) {
+    nonisolated private func logKeychainError(_ operation: String, status: OSStatus) {
         let message: String
         if let cfMessage = SecCopyErrorMessageString(status, nil) {
             message = cfMessage as String

@@ -258,11 +258,17 @@ struct GrantAutoTuneAdminView: View {
         return "Recommendation (based on \(total) grant\(total == 1 ? "" : "s"))"
     }
 
-    private var lastAppliedLabel: String {
-        guard let date = config.appliedAt else { return "never" }
+    // Hoisted to a single static instance — allocating a formatter per render
+    // is wasteful. (L)
+    private static let relativeFormatter: RelativeDateTimeFormatter = {
         let formatter = RelativeDateTimeFormatter()
         formatter.unitsStyle = .short
-        return formatter.localizedString(for: date, relativeTo: Date())
+        return formatter
+    }()
+
+    private var lastAppliedLabel: String {
+        guard let date = config.appliedAt else { return "never" }
+        return Self.relativeFormatter.localizedString(for: date, relativeTo: Date())
     }
 }
 

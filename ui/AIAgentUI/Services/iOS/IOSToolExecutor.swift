@@ -28,6 +28,42 @@ final class IOSToolExecutor {
         let value: [String: Any]
     }
 
+    /// A single search candidate carried across the @MainActor → detached
+    /// boundary. `meta` is `[String: Any]`, so the whole struct is
+    /// `@unchecked Sendable` — values are only ever produced/consumed within a
+    /// single isolation domain at a time. (C-2)
+    private struct SearchCandidate: @unchecked Sendable {
+        let path: String
+        let name: String
+        let url: URL?
+        let meta: [String: Any]
+        let source: String
+    }
+
+    /// Sendable box for an array of `SearchCandidate` crossing into the
+    /// detached scoring task. (C-2)
+    private struct SearchCandidateBox: @unchecked Sendable {
+        let value: [SearchCandidate]
+    }
+
+    /// Sendable box for resolved security-scoped bookmark URLs. (C-2)
+    private struct SendableURLArray: Sendable {
+        let value: [URL]
+    }
+
+    /// Sendable box for raw response bytes crossing into the detached HTML
+    /// decode/regex task. (H-3)
+    private struct SendableDataWrapper: Sendable {
+        let value: Data
+    }
+
+    /// Sendable result of the detached enumeration + scoring pass. (C-2)
+    private struct ScoredResultsBox: @unchecked Sendable {
+        let finalResults: [[String: Any]]
+        let candidatesScanned: Int
+        let hadLocal: Bool
+    }
+
     // MARK: - Dispatch
 
     /// Execute a tool by name with the given arguments.
@@ -52,7 +88,12 @@ final class IOSToolExecutor {
             case "browse_web":
                 result = try await executeBrowseWeb(arguments)
             case "manage_notes":
-                result = try executeManageNotes(arguments)
+                // UserDefaults read/write + JSONSerialization run off the main
+                // actor to avoid blocking the UI. (M-3)
+                let notesInput = SendableDictWrapper(value: arguments)
+                result = try await Task.detached { [self] in
+                    SendableDictWrapper(value: try executeManageNotes(notesInput.value))
+                }.value.value
             case "generate_image":
                 result = try await executeGenerateImage(arguments)
             case "create_directory":
@@ -164,86 +205,124 @@ final class IOSToolExecutor {
             || ["photo", "photos", "picture", "image", "video", "selfie", "screenshot"]
                 .contains(where: { queryLower.contains($0) })
 
-        // ── Gather raw candidates from all sources ──
-        typealias Candidate = (path: String, name: String, url: URL?, meta: [String: Any], source: String)
-        var candidates: [Candidate] = []
+        // ── Gather async-source candidates on the main actor first ──
+        // Photos authorization + Spotlight (NSMetadataQuery) require main-actor
+        // / async APIs, so we collect them here. The heavy local filesystem
+        // enumeration + content scanning + scoring is then offloaded to a
+        // detached task to avoid freezing the UI. (C-2)
+        var asyncCandidates: [SearchCandidate] = []
         var searchSources: [String] = []
-
-        let localResults = gatherLocalCandidates(
-            extensionHints: extensionHints,
-            explicitExtensions: explicitExtensions,
-            deepMode: deepMode,
-            scanLimit: scanLimit
-        )
-        if !localResults.isEmpty { candidates += localResults; searchSources.append("local_filesystem") }
 
         if isPhotoSearch {
             let photoResults = await gatherPhotoCandidates(query: queryLower, limit: limit * 2)
-            if !photoResults.isEmpty { candidates += photoResults; searchSources.append("photos_library") }
+            if !photoResults.isEmpty {
+                asyncCandidates += photoResults.map {
+                    SearchCandidate(path: $0.path, name: $0.name, url: $0.url, meta: $0.meta, source: $0.source)
+                }
+                searchSources.append("photos_library")
+            }
         }
 
         let spotlightResults = await gatherSpotlightCandidates(query: query, extensions: explicitExtensions, limit: limit * 3)
-        if !spotlightResults.isEmpty { candidates += spotlightResults; searchSources.append("spotlight") }
-
-        if let pathFilter, !pathFilter.isEmpty {
-            candidates = candidates.filter { candidate in
-                candidate.path.lowercased().contains(pathFilter)
+        if !spotlightResults.isEmpty {
+            asyncCandidates += spotlightResults.map {
+                SearchCandidate(path: $0.path, name: $0.name, url: $0.url, meta: $0.meta, source: $0.source)
             }
+            searchSources.append("spotlight")
         }
 
-        // ── Score every candidate ──
-        var scored: [(score: Int, entry: [String: Any])] = []
+        // Resolve security-scoped bookmark URLs on the main actor (the manager
+        // is @MainActor) before crossing into the detached enumeration. (C-2)
+        let bookmarkedFolders = BookmarkedFolderManager.shared.bookmarkedFolders()
 
-        for c in candidates {
-            let (score, signals) = scoreCandidate(
-                queryLower: queryLower, tokens: tokens,
-                expandedTokens: expandedTokens, extensionHints: extensionHints,
-                folderHints: folderHints, name: c.name, path: c.path, source: c.source
+        // ── Offload local enumeration + content scan + scoring off main ──
+        let asyncBox = SearchCandidateBox(value: asyncCandidates)
+        let bookmarkBox = SendableURLArray(value: bookmarkedFolders)
+        let scoredBox = await Task.detached { [self] () -> ScoredResultsBox in
+            // Enumerate local filesystem candidates (CPU/IO heavy).
+            let localResults = gatherLocalCandidates(
+                extensionHints: extensionHints,
+                explicitExtensions: explicitExtensions,
+                deepMode: deepMode,
+                scanLimit: scanLimit,
+                bookmarkedFolders: bookmarkBox.value
             )
 
-            var contentScore = 0
-            var contentPreview: String?
-            if searchContent, let url = c.url, isTextFile(url: url),
-               let data = try? Data(contentsOf: url, options: .mappedIfSafe),
-               data.count < 2_000_000,
-               let text = String(data: data, encoding: .utf8) {
-                let tl = text.lowercased()
-                for token in tokens where tl.contains(token) {
-                    contentScore += 25
-                    if contentPreview == nil, let r = tl.range(of: token) {
-                        let pos = text.distance(from: text.startIndex, to: r.lowerBound)
-                        let s = text.index(text.startIndex, offsetBy: max(0, pos - 60))
-                        let e = text.index(text.startIndex, offsetBy: min(text.count, pos + token.count + 60))
-                        contentPreview = "…" + text[s..<e].replacingOccurrences(of: "\n", with: " ") + "…"
-                    }
-                }
+            var allCandidates = localResults
+            allCandidates += asyncBox.value.map {
+                (path: $0.path, name: $0.name, url: $0.url, meta: $0.meta, source: $0.source)
             }
 
-            let total = score + contentScore
-            guard total > 0 else { continue }
+            // Path filter (lowercased substring match).
+            if let pathFilter, !pathFilter.isEmpty {
+                allCandidates = allCandidates.filter { $0.path.lowercased().contains(pathFilter) }
+            }
 
-            var entry = c.meta
-            entry["relevance_score"] = total
-            entry["source"] = c.source
-            let topSignals = signals.sorted { $0.value > $1.value }.prefix(3)
-                .map { "\($0.key):\(Int($0.value))" }.joined(separator: ", ")
-            entry["match_reason"] = topSignals
-            if let p = contentPreview { entry["content_preview"] = p }
+            let hadLocal = !localResults.isEmpty
 
-            scored.append((score: total, entry: entry))
-        }
+            // ── Score every candidate (content scans run here, off main) ──
+            var scored: [(score: Int, entry: [String: Any])] = []
+            for c in allCandidates {
+                let (score, signals) = scoreCandidate(
+                    queryLower: queryLower, tokens: tokens,
+                    expandedTokens: expandedTokens, extensionHints: extensionHints,
+                    folderHints: folderHints, name: c.name, path: c.path, source: c.source
+                )
 
-        scored.sort { $0.score > $1.score }
+                var contentScore = 0
+                var contentPreview: String?
+                if searchContent, let url = c.url, isTextFile(url: url),
+                   let data = try? Data(contentsOf: url, options: .mappedIfSafe),
+                   data.count < 2_000_000,
+                   let text = String(data: data, encoding: .utf8) {
+                    let tl = text.lowercased()
+                    for token in tokens where tl.contains(token) {
+                        contentScore += 25
+                        if contentPreview == nil, let r = tl.range(of: token) {
+                            let pos = text.distance(from: text.startIndex, to: r.lowerBound)
+                            let s = text.index(text.startIndex, offsetBy: max(0, pos - 60))
+                            let e = text.index(text.startIndex, offsetBy: min(text.count, pos + token.count + 60))
+                            contentPreview = "…" + text[s..<e].replacingOccurrences(of: "\n", with: " ") + "…"
+                        }
+                    }
+                }
 
-        var seen = Set<String>()
-        var finalResults: [[String: Any]] = []
-        for item in scored {
-            let key = item.entry["path"] as? String ?? item.entry["name"] as? String ?? UUID().uuidString
-            guard !seen.contains(key) else { continue }
-            seen.insert(key)
-            finalResults.append(item.entry)
-            if finalResults.count >= limit { break }
-        }
+                let total = score + contentScore
+                guard total > 0 else { continue }
+
+                var entry = c.meta
+                entry["relevance_score"] = total
+                entry["source"] = c.source
+                let topSignals = signals.sorted { $0.value > $1.value }.prefix(3)
+                    .map { "\($0.key):\(Int($0.value))" }.joined(separator: ", ")
+                entry["match_reason"] = topSignals
+                if let p = contentPreview { entry["content_preview"] = p }
+
+                scored.append((score: total, entry: entry))
+            }
+
+            scored.sort { $0.score > $1.score }
+
+            var seen = Set<String>()
+            var finalResults: [[String: Any]] = []
+            for item in scored {
+                let key = item.entry["path"] as? String ?? item.entry["name"] as? String ?? UUID().uuidString
+                guard !seen.contains(key) else { continue }
+                seen.insert(key)
+                finalResults.append(item.entry)
+                if finalResults.count >= limit { break }
+            }
+
+            return ScoredResultsBox(
+                finalResults: finalResults,
+                candidatesScanned: allCandidates.count,
+                hadLocal: hadLocal
+            )
+        }.value
+
+        if scoredBox.hadLocal { searchSources.insert("local_filesystem", at: 0) }
+        let finalResults = scoredBox.finalResults
+        let candidatesScanned = scoredBox.candidatesScanned
 
         var resultDict: [String: Any] = [
             "status": "success",
@@ -254,7 +333,7 @@ final class IOSToolExecutor {
             "mode": mode,
             "tokens_used": tokens,
             "extension_hints_derived": Array(extensionHints).sorted(),
-            "candidates_scanned": candidates.count,
+            "candidates_scanned": candidatesScanned,
         ]
 
         // When nothing found, provide diagnostic info so the AI can guide the user
@@ -262,7 +341,7 @@ final class IOSToolExecutor {
             let bookmarkCount = BookmarkedFolderManager.shared.count
             var diagnostics: [String: Any] = [
                 "reason": "no_matching_files_found",
-                "candidates_scanned": candidates.count,
+                "candidates_scanned": candidatesScanned,
                 "sources_checked": searchSources.isEmpty ? ["local_sandbox", "spotlight_icloud"] : searchSources,
                 "bookmarked_folders": bookmarkCount,
             ]
@@ -326,7 +405,7 @@ final class IOSToolExecutor {
 
     // ── Relevance scoring (mirrors Python _score_path_with_signals) ──
 
-    private func scoreCandidate(
+    nonisolated private func scoreCandidate(
         queryLower: String, tokens: [String], expandedTokens: Set<String>,
         extensionHints: Set<String>, folderHints: Set<String>,
         name: String, path: String, source: String
@@ -415,9 +494,14 @@ final class IOSToolExecutor {
 
     // ── Candidate gathering: Local Filesystem ──
 
-    private func gatherLocalCandidates(
+    /// Enumerate local filesystem candidates. Runs `nonisolated` so it can be
+    /// dispatched off the main actor (filesystem enumeration + resourceValues
+    /// are CPU/IO heavy). Bookmarked folder URLs are resolved by the caller on
+    /// the main actor and passed in, since the manager is @MainActor. (C-2)
+    nonisolated private func gatherLocalCandidates(
         extensionHints: Set<String>, explicitExtensions: [String]?,
-        deepMode: Bool, scanLimit: Int
+        deepMode: Bool, scanLimit: Int,
+        bookmarkedFolders: [URL]
     ) -> [(path: String, name: String, url: URL?, meta: [String: Any], source: String)] {
         let fm = FileManager.default
         var results: [(path: String, name: String, url: URL?, meta: [String: Any], source: String)] = []
@@ -439,7 +523,7 @@ final class IOSToolExecutor {
         }
 
         // ── Security-scoped bookmarked folders (user-granted access) ──
-        let bookmarkedFolders = BookmarkedFolderManager.shared.bookmarkedFolders()
+        // Resolved on the main actor by the caller and passed in. (C-2)
         for bURL in bookmarkedFolders {
             if !dirs.contains(bURL) {
                 dirs.append(bURL)
@@ -607,7 +691,7 @@ final class IOSToolExecutor {
         }
     }
 
-    private func isTextFile(url: URL) -> Bool {
+    nonisolated private func isTextFile(url: URL) -> Bool {
         let textExts: Set<String> = ["txt", "md", "csv", "json", "xml", "html", "css", "js", "ts",
             "py", "swift", "java", "cpp", "c", "h", "rb", "go", "rs", "sh",
             "yaml", "yml", "toml", "ini", "log", "rtf", "tex", "sql"]
@@ -777,7 +861,15 @@ final class IOSToolExecutor {
             }
 
             info["interface_style"] = windowScene.traitCollection.userInterfaceStyle == .dark ? "dark" : "light"
-            info["device_orientation"] = windowScene.effectiveGeometry.interfaceOrientation.isLandscape ? "landscape" : "portrait"
+            // effectiveGeometry is an iOS 26 API — fall back to the deprecated
+            // interfaceOrientation on earlier OS versions. (G)
+            let isLandscape: Bool
+            if #available(iOS 26, *) {
+                isLandscape = windowScene.effectiveGeometry.interfaceOrientation.isLandscape
+            } else {
+                isLandscape = windowScene.interfaceOrientation.isLandscape
+            }
+            info["device_orientation"] = isLandscape ? "landscape" : "portrait"
         } else {
             info["note"] = "Could not capture app window"
         }
@@ -1038,18 +1130,37 @@ final class IOSToolExecutor {
             ]
         }
 
-        // HTML extraction
+        // HTML decode + extraction (~15 NSRegularExpression passes) is CPU-heavy
+        // and previously ran on the main actor, freezing the UI after each
+        // fetch. Offload the whole decode+regex tail to a detached task. (H-3)
+        let dataBox = SendableDataWrapper(value: data)
+        let host = url.host ?? ""
+        let absoluteString = url.absoluteString
+        let processed = await Task.detached { [self] () -> SendableDictWrapper in
+            SendableDictWrapper(value: processHTMLResponse(
+                data: dataBox.value, statusCode: statusCode,
+                host: host, absoluteString: absoluteString
+            ))
+        }.value
+        return processed.value
+    }
+
+    /// Decode HTML bytes and run boilerplate/tag stripping. Runs `nonisolated`
+    /// so the regex-heavy extraction can be offloaded off the main actor. (H-3)
+    nonisolated private func processHTMLResponse(
+        data: Data, statusCode: Int, host: String, absoluteString: String
+    ) -> [String: Any] {
         guard let html = String(data: data, encoding: .utf8)
                 ?? String(data: data, encoding: .isoLatin1) else {
             return [
-                "url": url.absoluteString,
+                "url": absoluteString,
                 "status_code": statusCode,
                 "content": "[Binary content — not text/HTML]",
                 "status": "success",
             ]
         }
 
-        let title = extractHTMLTitle(html) ?? url.host ?? ""
+        let title = extractHTMLTitle(html) ?? host
         let metaDescription = extractMetaDescription(html)
         let articleText = extractArticleContent(html)
         let truncated = articleText.count > 10000
@@ -1057,7 +1168,7 @@ final class IOSToolExecutor {
 
         var result: [String: Any] = [
             "status": "success",
-            "url": url.absoluteString,
+            "url": absoluteString,
             "status_code": statusCode,
             "title": title,
             "content": finalText,
@@ -1142,7 +1253,7 @@ final class IOSToolExecutor {
     // MARK: - HTML Extraction Helpers
 
     /// Extract article content with boilerplate removal — mirrors Python's tiered extraction.
-    private func extractArticleContent(_ html: String) -> String {
+    nonisolated private func extractArticleContent(_ html: String) -> String {
         var text = html
 
         // 1. Remove script, style, nav, header, footer, aside blocks
@@ -1180,7 +1291,7 @@ final class IOSToolExecutor {
     }
 
     /// Strip HTML tags and decode entities.
-    private func stripHTMLTags(_ html: String) -> String {
+    nonisolated private func stripHTMLTags(_ html: String) -> String {
         var text = html
 
         // Replace block-level closing tags with newlines
@@ -1216,7 +1327,7 @@ final class IOSToolExecutor {
         return text.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    private func extractHTMLTitle(_ html: String) -> String? {
+    nonisolated private func extractHTMLTitle(_ html: String) -> String? {
         guard let regex = try? NSRegularExpression(pattern: "<title[^>]*>(.*?)</title>", options: [.caseInsensitive, .dotMatchesLineSeparators]),
               let match = regex.firstMatch(in: html, range: NSRange(html.startIndex..., in: html)),
               let range = Range(match.range(at: 1), in: html) else {
@@ -1227,7 +1338,7 @@ final class IOSToolExecutor {
             .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    private func extractMetaDescription(_ html: String) -> String? {
+    nonisolated private func extractMetaDescription(_ html: String) -> String? {
         guard let regex = try? NSRegularExpression(
             pattern: "<meta[^>]+name=[\"']description[\"'][^>]+content=[\"']([^\"']*)[\"']",
             options: .caseInsensitive
@@ -1242,7 +1353,7 @@ final class IOSToolExecutor {
 
     // MARK: - manage_notes
 
-    private func executeManageNotes(_ args: [String: Any]) throws -> [String: Any] {
+    nonisolated private func executeManageNotes(_ args: [String: Any]) throws -> [String: Any] {
         let action = args["action"] as? String ?? ""
 
         switch action {
@@ -1308,9 +1419,9 @@ final class IOSToolExecutor {
 
     // Simple UserDefaults-based note storage for iOS
     // In the future, this should use the same SQLite store as macOS for CloudKit sync
-    private let notesKey = "ios_agent_notes"
+    nonisolated private let notesKey = "ios_agent_notes"
 
-    private func loadAllNotesFromDefaults() -> [[String: Any]] {
+    nonisolated private func loadAllNotesFromDefaults() -> [[String: Any]] {
         guard let data = UserDefaults.standard.data(forKey: notesKey),
               let notes = try? JSONSerialization.jsonObject(with: data) as? [String: [String: Any]] else {
             return []
@@ -1318,7 +1429,7 @@ final class IOSToolExecutor {
         return Array(notes.values)
     }
 
-    private func loadNoteFromDefaults(noteId: String) -> [String: Any]? {
+    nonisolated private func loadNoteFromDefaults(noteId: String) -> [String: Any]? {
         guard let data = UserDefaults.standard.data(forKey: notesKey),
               let notes = try? JSONSerialization.jsonObject(with: data) as? [String: [String: Any]] else {
             return nil
@@ -1326,19 +1437,21 @@ final class IOSToolExecutor {
         return notes[noteId]
     }
 
-    private func saveNoteToDefaults(noteId: String, note: [String: Any]) {
+    nonisolated private func saveNoteToDefaults(noteId: String, note: [String: Any]) {
         var notes: [String: [String: Any]] = [:]
         if let data = UserDefaults.standard.data(forKey: notesKey),
            let existing = try? JSONSerialization.jsonObject(with: data) as? [String: [String: Any]] {
             notes = existing
         }
         notes[noteId] = note
-        if let data = try? JSONSerialization.jsonObject(with: JSONSerialization.data(withJSONObject: notes)) {
-            UserDefaults.standard.set(try? JSONSerialization.data(withJSONObject: data), forKey: notesKey)
+        // Single serialization pass — the previous double round-trip
+        // (serialize → deserialize → serialize) was redundant. (M-3)
+        if let data = try? JSONSerialization.data(withJSONObject: notes) {
+            UserDefaults.standard.set(data, forKey: notesKey)
         }
     }
 
-    private func deleteNoteFromDefaults(noteId: String) {
+    nonisolated private func deleteNoteFromDefaults(noteId: String) {
         guard let data = UserDefaults.standard.data(forKey: notesKey),
               var notes = try? JSONSerialization.jsonObject(with: data) as? [String: [String: Any]] else {
             return
@@ -1389,39 +1502,48 @@ final class IOSToolExecutor {
             return ["error": "Image generation failed (HTTP \(httpResponse?.statusCode ?? 0)): \(errorText)", "status": "failed"]
         }
 
-        // Parse response and save image
-        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let predictions = json["predictions"] as? [[String: Any]],
-              let firstPrediction = predictions.first,
-              let imageData = firstPrediction["bytesBase64Encoded"] as? String else {
-            return ["error": "Unexpected image generation response format", "status": "failed"]
-        }
+        // Parse response, base64-decode, and write to disk off the main actor —
+        // JSON parse + base64 decode + file write are CPU/IO-heavy. (M-2)
+        let dataBox = SendableDataWrapper(value: data)
+        return await Task.detached { () -> SendableDictWrapper in
+            // Parse response and save image
+            guard let json = try? JSONSerialization.jsonObject(with: dataBox.value) as? [String: Any],
+                  let predictions = json["predictions"] as? [[String: Any]],
+                  let firstPrediction = predictions.first,
+                  let imageData = firstPrediction["bytesBase64Encoded"] as? String else {
+                return SendableDictWrapper(value: ["error": "Unexpected image generation response format", "status": "failed"])
+            }
 
-        // Save to Documents
-        guard let decodedData = Data(base64Encoded: imageData) else {
-            return ["error": "Failed to decode image data", "status": "failed"]
-        }
+            // Save to Documents
+            guard let decodedData = Data(base64Encoded: imageData) else {
+                return SendableDictWrapper(value: ["error": "Failed to decode image data", "status": "failed"])
+            }
 
-        let documentsURL = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first!
-        let imagesDir = documentsURL.appendingPathComponent("generated_images")
-        try FileManager.default.createDirectory(at: imagesDir, withIntermediateDirectories: true)
-        let fileName = "image_\(UUID().uuidString.prefix(8)).png"
-        let fileURL = imagesDir.appendingPathComponent(fileName)
-        try decodedData.write(to: fileURL)
+            do {
+                let documentsURL = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first!
+                let imagesDir = documentsURL.appendingPathComponent("generated_images")
+                try FileManager.default.createDirectory(at: imagesDir, withIntermediateDirectories: true)
+                let fileName = "image_\(UUID().uuidString.prefix(8)).png"
+                let fileURL = imagesDir.appendingPathComponent(fileName)
+                try decodedData.write(to: fileURL)
 
-        var result: [String: Any] = [
-            "status": "success",
-            "image_path": fileURL.path,
-            "prompt": prompt,
-            "aspect_ratio": aspectRatio,
-        ]
-        if let altText, !altText.isEmpty {
-            result["alt_text"] = altText
-        }
-        if let noteId, !noteId.isEmpty {
-            result["note_id"] = noteId
-        }
-        return result
+                var result: [String: Any] = [
+                    "status": "success",
+                    "image_path": fileURL.path,
+                    "prompt": prompt,
+                    "aspect_ratio": aspectRatio,
+                ]
+                if let altText, !altText.isEmpty {
+                    result["alt_text"] = altText
+                }
+                if let noteId, !noteId.isEmpty {
+                    result["note_id"] = noteId
+                }
+                return SendableDictWrapper(value: result)
+            } catch {
+                return SendableDictWrapper(value: ["error": "Failed to save generated image: \(error.localizedDescription)", "status": "failed"])
+            }
+        }.value.value
     }
 
     // MARK: - create_directory

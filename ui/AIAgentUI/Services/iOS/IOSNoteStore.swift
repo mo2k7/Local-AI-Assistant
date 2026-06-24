@@ -53,7 +53,11 @@ final class IOSNoteStore {
     static let shared = IOSNoteStore()
 
     private let logger = Logger(subsystem: "com.aiagent", category: "NoteStore")
-    private let ioQueue = DispatchQueue(label: "com.aiagent.ios.notestore", qos: .userInitiated)
+    /// Shares the single serial I/O queue owned by `IOSSessionStore` so note
+    /// writes are serialized against session-directory mutations (create/
+    /// delete). Separate queues previously raced: a note write could re-create
+    /// a session directory after a concurrent delete removed it. (H-10)
+    private nonisolated var ioQueue: DispatchQueue { IOSSessionStore.sharedSessionIOQueue }
 
     /// UserDefaults key used by the old IOSToolExecutor note storage.
     private let legacyNotesKey = "ios_agent_notes"
@@ -253,8 +257,12 @@ final class IOSNoteStore {
     /// stored as JSON data under the `"ios_agent_notes"` UserDefaults key.
     /// After successful migration the UserDefaults key is removed.
     func migrateFromUserDefaultsIfNeeded(sessionId: String) async {
-        // Skip if already migrated this session during this app run
+        // Skip if already migrated this session during this app run.
+        // Insert the guard token SYNCHRONOUSLY on the main actor BEFORE
+        // dispatching async I/O — otherwise two concurrent callers could both
+        // pass the `contains` check and migrate twice (double insert). (M-13)
         if migratedSessions.contains(sessionId) { return }
+        migratedSessions.insert(sessionId)
 
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
             ioQueue.async { [self] in
@@ -264,9 +272,6 @@ final class IOSNoteStore {
                 guard let data = UserDefaults.standard.data(forKey: self.legacyNotesKey),
                       let legacyNotes = try? JSONSerialization.jsonObject(with: data) as? [String: [String: Any]],
                       !legacyNotes.isEmpty else {
-                    DispatchQueue.main.async {
-                        self.migratedSessions.insert(sessionId)
-                    }
                     return
                 }
 
@@ -275,9 +280,6 @@ final class IOSNoteStore {
                 guard existingIndex.notes.isEmpty else {
                     // File store already has notes; skip migration, clear legacy
                     UserDefaults.standard.removeObject(forKey: self.legacyNotesKey)
-                    DispatchQueue.main.async {
-                        self.migratedSessions.insert(sessionId)
-                    }
                     return
                 }
 
@@ -336,10 +338,7 @@ final class IOSNoteStore {
                 } catch {
                     self.logger.error("Failed to migrate notes from UserDefaults: \(error.localizedDescription)")
                 }
-
-                DispatchQueue.main.async {
-                    self.migratedSessions.insert(sessionId)
-                }
+                // Guard token already inserted synchronously before dispatch (M-13).
             }
         }
     }

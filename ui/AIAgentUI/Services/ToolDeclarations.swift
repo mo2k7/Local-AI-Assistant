@@ -119,6 +119,8 @@ enum ToolRegistry {
             properties: [
                 "prompt": ToolProperty(type: "string", description: "Detailed text description of the image to generate"),
                 "aspect_ratio": ToolProperty(type: "string", description: "Aspect ratio: 1:1, 16:9, 9:16, 4:3, 3:4", enumValues: ["1:1", "16:9", "9:16", "4:3", "3:4"]),
+                "alt_text": ToolProperty(type: "string", description: "Optional accessibility alt text describing the generated image"),
+                "note_id": ToolProperty(type: "string", description: "Optional note ID to associate the generated image with"),
             ],
             required: ["prompt"]
         )
