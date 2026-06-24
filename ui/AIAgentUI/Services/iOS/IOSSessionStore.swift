@@ -72,10 +72,18 @@ final class IOSSessionStore {
 
     // nonisolated so it can be used from the ioQueue without actor-hop
     private nonisolated static let logger = Logger(subsystem: "com.aiagent", category: "SessionStore")
-    private let ioQueue = DispatchQueue(label: "com.aiagent.ios.sessionstore", qos: .userInitiated)
 
-    /// Cached in-memory copy of session index for fast reads.
-    private var cachedIndex: SessionIndex?
+    /// Shared serial I/O queue for ALL mutations of the `ios_sessions/<id>/`
+    /// tree. Both `IOSSessionStore` and `IOSNoteStore` write into the same
+    /// session directories; using a single serial queue serializes a note
+    /// write against a session delete so the directory can't be re-created
+    /// after deletion (orphaned dir) or fail mid-operation. (H-10)
+    nonisolated static let sharedSessionIOQueue = DispatchQueue(
+        label: "com.aiagent.ios.sessionstore.shared-io",
+        qos: .userInitiated
+    )
+
+    private nonisolated var ioQueue: DispatchQueue { Self.sharedSessionIOQueue }
 
     private init() {
         ensureDirectoryExists()
@@ -111,16 +119,13 @@ final class IOSSessionStore {
                     try self.atomicWrite(emptyStore, to: self.messagesURL(entry.sessionId))
                     try self.atomicWrite(entry, to: self.metaURL(entry.sessionId))
 
-                    DispatchQueue.main.async {
-                        self.cachedIndex = index
-                        continuation.resume(returning: entry)
-                    }
+                    // Resume on the I/O queue — no main-thread hop. The unused
+                    // cachedIndex cache was removed; reads re-read disk. (L)
+                    continuation.resume(returning: entry)
                 } catch {
                     Self.logger.error("Failed to create session: \(error.localizedDescription)")
-                    DispatchQueue.main.async {
-                        // Return the entry anyway; next read will reconcile
-                        continuation.resume(returning: entry)
-                    }
+                    // Return the entry anyway; next read will reconcile
+                    continuation.resume(returning: entry)
                 }
             }
         }
@@ -135,10 +140,7 @@ final class IOSSessionStore {
                 if let limit = limit, limit > 0 {
                     sessions = Array(sessions.prefix(limit))
                 }
-                DispatchQueue.main.async {
-                    self.cachedIndex = index
-                    continuation.resume(returning: sessions)
-                }
+                continuation.resume(returning: sessions)
             }
         }
     }
@@ -149,10 +151,7 @@ final class IOSSessionStore {
             ioQueue.async { [self] in
                 let index = self.loadIndex()
                 let entry = index.sessions.first { $0.sessionId == sessionId }
-                DispatchQueue.main.async {
-                    self.cachedIndex = index
-                    continuation.resume(returning: entry)
-                }
+                continuation.resume(returning: entry)
             }
         }
     }
@@ -177,15 +176,10 @@ final class IOSSessionStore {
                         try FileManager.default.removeItem(at: sessionDir)
                     }
 
-                    DispatchQueue.main.async {
-                        self.cachedIndex = index
-                        continuation.resume(returning: true)
-                    }
+                    continuation.resume(returning: true)
                 } catch {
                     Self.logger.error("Failed to delete session \(sessionId): \(error.localizedDescription)")
-                    DispatchQueue.main.async {
-                        continuation.resume(returning: false)
-                    }
+                    continuation.resume(returning: false)
                 }
             }
         }
@@ -230,10 +224,7 @@ final class IOSSessionStore {
                     Self.logger.error("Failed to write index after bulk delete: \(error.localizedDescription)")
                 }
 
-                DispatchQueue.main.async {
-                    self.cachedIndex = index
-                    continuation.resume(returning: (deleted: deleted, failed: failed))
-                }
+                continuation.resume(returning: (deleted: deleted, failed: failed))
             }
         }
     }
@@ -255,15 +246,10 @@ final class IOSSessionStore {
                 do {
                     try self.atomicWrite(index, to: self.indexURLOnDisk)
                     try self.atomicWrite(updated, to: self.metaURL(sessionId))
-                    DispatchQueue.main.async {
-                        self.cachedIndex = index
-                        continuation.resume(returning: updated)
-                    }
+                    continuation.resume(returning: updated)
                 } catch {
                     Self.logger.error("Failed to rename session \(sessionId): \(error.localizedDescription)")
-                    DispatchQueue.main.async {
-                        continuation.resume(returning: nil)
-                    }
+                    continuation.resume(returning: nil)
                 }
             }
         }
@@ -286,15 +272,10 @@ final class IOSSessionStore {
 
                 do {
                     try self.atomicWrite(index, to: self.indexURLOnDisk)
-                    DispatchQueue.main.async {
-                        self.cachedIndex = index
-                        continuation.resume()
-                    }
+                    continuation.resume()
                 } catch {
                     Self.logger.error("Failed to touch session \(sessionId): \(error.localizedDescription)")
-                    DispatchQueue.main.async {
-                        continuation.resume()
-                    }
+                    continuation.resume()
                 }
             }
         }
@@ -339,20 +320,13 @@ final class IOSSessionStore {
                         index.sessions[idx].updatedAt = now
                         index.sessions[idx].messageCount = store.messages.count
                         try self.atomicWrite(index, to: self.indexURLOnDisk)
-                        DispatchQueue.main.async {
-                            self.cachedIndex = index
-                            continuation.resume(returning: message)
-                        }
+                        continuation.resume(returning: message)
                     } else {
-                        DispatchQueue.main.async {
-                            continuation.resume(returning: message)
-                        }
+                        continuation.resume(returning: message)
                     }
                 } catch {
                     Self.logger.error("Failed to append message to session \(sessionId): \(error.localizedDescription)")
-                    DispatchQueue.main.async {
-                        continuation.resume(returning: message)
-                    }
+                    continuation.resume(returning: message)
                 }
             }
         }

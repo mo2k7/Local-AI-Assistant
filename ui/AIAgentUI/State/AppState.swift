@@ -1129,10 +1129,10 @@ final class AppState: ObservableObject {
         // Standalone mode: use IOSGeminiService with native tools only when no remote Mac is configured.
 
         // Migrate from UserDefaults to Keychain (one-time)
-        IOSKeychainService.shared.migrateFromUserDefaultsIfNeeded()
+        await IOSKeychainService.shared.migrateFromUserDefaultsIfNeeded()
 
         // Resolve API key from Keychain -> UserDefaults -> env vars
-        guard let apiKey = IOSKeychainService.shared.resolveAPIKey(),
+        guard let apiKey = await IOSKeychainService.shared.resolveAPIKey(),
               let iosService = geminiService as? IOSGeminiService else {
             failStartup(
                 "Gemini API key not configured. Go to Settings to add your key.",
@@ -1451,8 +1451,11 @@ final class AppState: ObservableObject {
         streamingMessageId = assistantMessage.id
         let assistantRow = MessageRowModel(message: assistantMessage)
         appendRow(assistantRow)
-        streamingMessageIndex = messageRows.index(before: messageRows.endIndex)
+        // Trim FIRST — trimLiveConversationTailIfNeeded() may removeFirst(),
+        // shifting every row index. Compute the cached streaming index only
+        // afterwards so it points at the right row. (L)
         trimLiveConversationTailIfNeeded()
+        streamingMessageIndex = messageRows.index(before: messageRows.endIndex)
         
         // Reset state
         streamingText = ""
@@ -1548,7 +1551,7 @@ final class AppState: ObservableObject {
         #if os(iOS)
         if connectionMode == .standalone {
             // Fetch live catalog directly from Gemini API
-            if let apiKey = IOSKeychainService.shared.resolveAPIKey() {
+            if let apiKey = await IOSKeychainService.shared.resolveAPIKey() {
                 do {
                     let liveModels = try await Self.fetchGeminiModelCatalog(apiKey: apiKey)
                     availableModels = liveModels

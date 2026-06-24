@@ -38,7 +38,12 @@ final class BookmarkedFolderManager: NSObject {
             var isStale = false
             if let url = try? URL(resolvingBookmarkData: data, bookmarkDataIsStale: &isStale) {
                 if isStale {
-                    // Re-bookmark if stale
+                    // Re-bookmark if stale. Creating a fresh bookmark for a
+                    // security-scoped URL requires holding access — otherwise
+                    // the new bookmark is non-functional and the folder becomes
+                    // permanently inaccessible. (M-14)
+                    let didAccess = url.startAccessingSecurityScopedResource()
+                    defer { if didAccess { url.stopAccessingSecurityScopedResource() } }
                     if let fresh = try? url.bookmarkData(options: .minimalBookmark) {
                         replaceBookmark(old: data, new: fresh)
                     }

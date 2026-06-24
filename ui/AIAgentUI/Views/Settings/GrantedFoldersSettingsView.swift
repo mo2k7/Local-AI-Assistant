@@ -238,13 +238,19 @@ struct GrantedFolderRow: View {
         }
     }
 
+    // Hoisted to a single static instance — allocating a formatter per row
+    // render is wasteful. (L)
+    private static let relativeFormatter: RelativeDateTimeFormatter = {
+        let formatter = RelativeDateTimeFormatter()
+        formatter.unitsStyle = .short
+        return formatter
+    }()
+
     private var lastUsedLabel: String {
         guard let lastUsed = grant.lastUsed else {
             return "never used"
         }
-        let formatter = RelativeDateTimeFormatter()
-        formatter.unitsStyle = .short
-        return "last used " + formatter.localizedString(for: lastUsed, relativeTo: Date())
+        return "last used " + Self.relativeFormatter.localizedString(for: lastUsed, relativeTo: Date())
     }
 }
 
