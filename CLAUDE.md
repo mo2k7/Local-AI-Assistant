@@ -74,3 +74,4 @@ The LLM is treated as an **untrusted principal**. Do not weaken these without ex
 - `apply_ops` uses trash-based deletion (never hard delete) — preserve this safety net.
 - `unified-planning` is hash-pinned (`AI_AGENT_UNIFIED_PLANNING_HASH_PIN`); version bumps require updating the pin.
 - Poetry, not pip — don't add `requirements.txt`.
+- Computer-use (`agent_host/computer_use/`) is fully autonomous and sends screenshots to Google; it has no `run_shell` blocklist — the only brakes are the `SafetyGovernor` limits and the ⌘⌥Esc kill switch. See `docs/computer-use.md`.
