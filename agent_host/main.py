@@ -1563,6 +1563,18 @@ async def run_server(
     server.register_handler("ipc.ack", handle_ipc_ack)
     server.register_handler("tool.confirm", infra.handle_tool_confirm)
     server.register_handler("screen.capture_response", infra.handle_screen_capture)
+    server.register_handler(
+        "computer.capture_response", infra.handle_computer_capture_response
+    )
+    server.register_handler(
+        "computer.execute_response", infra.handle_computer_execute_response
+    )
+    server.register_handler("computer.start", infra.handle_computer_start)
+    server.register_handler("computer.stop", infra.handle_computer_stop)
+    # Computer-use (Plan 3): reuse the existing genai.Client for the CU model.
+    from agent_host.computer_use.gemini_cu import GeminiCU
+
+    infra._gemini_cu = GeminiCU(gemini_client._client)
     server.register_handler("device.register", infra.handle_device_register)
     server.register_handler("tool.execute_response", infra.handle_tool_execute_response)
     server.register_handler("ping", infra.handle_ping)
