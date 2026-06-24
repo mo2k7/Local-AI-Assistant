@@ -78,7 +78,12 @@ struct MainInputAreaView: View {
             case .success(let urls):
                 appState.addDroppedFiles(urls: urls)
             case .failure(let error):
-                appState.lastError = "Failed to select files: \(error.localizedDescription)"
+                let message = "Failed to select files: \(error.localizedDescription)"
+                appState.lastError = message
+                // The error banner is gated on `chatState.status.isError`,
+                // so also flip the status into an error state — otherwise
+                // setting `lastError` alone never surfaces the banner (M-9).
+                chatState.status = .error(message: message)
             }
         }
     }

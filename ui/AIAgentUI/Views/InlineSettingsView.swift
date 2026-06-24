@@ -30,6 +30,11 @@ struct InlineSettingsView: View {
     @State private var geminiAPIKey = UserDefaults.standard.string(forKey: "gemini_api_key") ?? ""
     @State private var showAPIKey = false
     @State private var apiKeySaveStatus: APIKeySaveStatus = .idle
+    // Privacy destinations are presented via `.sheet` on iOS because this
+    // view is shown through an overlay ZStack with NO NavigationStack
+    // above it — so a bare `NavigationLink` would render but do nothing.
+    @State private var showGrantedFoldersSheet = false
+    @State private var showGrantAutoTuneSheet = false
 
     private enum APIKeySaveStatus: Equatable {
         case idle, saving, saved, error(String)
@@ -743,8 +748,12 @@ struct InlineSettingsView: View {
                     #if os(iOS)
                     if #available(iOS 17.0, *) {
                         settingsSection(title: "Privacy") {
-                            NavigationLink {
-                                GrantedFoldersSettingsView()
+                            // Presented via `.sheet` (not `NavigationLink`):
+                            // this view has no NavigationStack ancestor on
+                            // iOS — it's an overlay ZStack — so a bare
+                            // NavigationLink would be a dead control.
+                            Button {
+                                showGrantedFoldersSheet = true
                             } label: {
                                 HStack {
                                     Image(systemName: "folder.badge.gearshape")
@@ -755,6 +764,7 @@ struct InlineSettingsView: View {
                                         .font(.caption.weight(.semibold))
                                         .foregroundStyle(Color.textTertiary)
                                 }
+                                .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
                             .accessibilityIdentifier("settings.privacy.grantedFolders")
@@ -764,8 +774,8 @@ struct InlineSettingsView: View {
                             // so the user (or an admin persona) can apply
                             // adjusted expiry defaults. See
                             // `GrantAutoTuneAdminView` for layout + wiring.
-                            NavigationLink {
-                                GrantAutoTuneAdminView()
+                            Button {
+                                showGrantAutoTuneSheet = true
                             } label: {
                                 HStack {
                                     Image(systemName: "slider.horizontal.3")
@@ -776,6 +786,7 @@ struct InlineSettingsView: View {
                                         .font(.caption.weight(.semibold))
                                         .foregroundStyle(Color.textTertiary)
                                 }
+                                .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
                             .accessibilityIdentifier("settings.privacy.grantAutoTune")
@@ -808,6 +819,38 @@ struct InlineSettingsView: View {
             )
             #endif
         }
+        #if os(iOS)
+        // Privacy destinations are presented as sheets (this view has no
+        // NavigationStack ancestor). Each destination supplies its own
+        // `.navigationTitle`, so wrap it in a NavigationStack and add a
+        // Done button to dismiss.
+        .sheet(isPresented: $showGrantedFoldersSheet) {
+            if #available(iOS 17.0, *) {
+                NavigationStack {
+                    GrantedFoldersSettingsView()
+                        .navigationBarTitleDisplayMode(.inline)
+                        .toolbar {
+                            ToolbarItem(placement: .cancellationAction) {
+                                Button("Done") { showGrantedFoldersSheet = false }
+                            }
+                        }
+                }
+            }
+        }
+        .sheet(isPresented: $showGrantAutoTuneSheet) {
+            if #available(iOS 17.0, *) {
+                NavigationStack {
+                    GrantAutoTuneAdminView()
+                        .navigationBarTitleDisplayMode(.inline)
+                        .toolbar {
+                            ToolbarItem(placement: .cancellationAction) {
+                                Button("Done") { showGrantAutoTuneSheet = false }
+                            }
+                        }
+                }
+            }
+        }
+        #endif
         .onChange(of: appState.activeSessionTitle) { _, newValue in
             sessionTitleDraft = newValue
         }

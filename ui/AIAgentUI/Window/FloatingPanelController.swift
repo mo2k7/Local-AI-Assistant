@@ -44,6 +44,13 @@ final class FloatingPanelController: NSObject {
 
     /// Whether window-level animations are enabled
     private var animationsEnabled: Bool = true
+
+    /// Monotonic token bumped on every `show()`/`hide()`. The deferred
+    /// `orderOut(nil)` in `hide()`'s animation completion captures the
+    /// token at scheduling time and bails if it changed — so a `show()`
+    /// running mid-hide can't be order-out'd by the stale completion
+    /// (which desync'd `isVisible`) (M-11F).
+    private var visibilityGeneration: Int = 0
     
     // MARK: - Initialization
     
@@ -176,7 +183,11 @@ final class FloatingPanelController: NSObject {
     /// Shows the panel with animation
     func show() {
         guard let panel = panel else { return }
-        
+
+        // Invalidate any in-flight hide completion so it can't order-out
+        // the panel we're about to show (M-11F).
+        visibilityGeneration &+= 1
+
         if !isVisible {
             let finalFrame = panel.frame
             let startFrame = scaledFrame(from: finalFrame, scale: 0.98, offsetY: -10)
@@ -208,6 +219,12 @@ final class FloatingPanelController: NSObject {
         guard let panel = panel, isVisible else { return }
         dragEndWorkItem?.cancel()
 
+        // Bump + capture the generation so the deferred order-out below
+        // is skipped if a `show()` (or another hide) runs before the
+        // animation completes (M-11F).
+        visibilityGeneration &+= 1
+        let hideGeneration = visibilityGeneration
+
         let originalFrame = panel.frame
         let targetFrame = scaledFrame(from: originalFrame, scale: 0.98, offsetY: -10)
 
@@ -217,8 +234,11 @@ final class FloatingPanelController: NSObject {
                 context.timingFunction = AnimationConstants.appKitTimingFunction()
                 panel.animator().alphaValue = 0
                 panel.animator().setFrame(targetFrame, display: true)
-            }, completionHandler: { [panel] in
+            }, completionHandler: { [weak self, panel] in
                 Task { @MainActor in
+                    // Stale completion guard: if `show()` ran in the
+                    // meantime, leave the just-shown panel alone.
+                    guard let self, self.visibilityGeneration == hideGeneration else { return }
                     panel.setFrame(originalFrame, display: false)
                     panel.orderOut(nil)
                 }
@@ -228,7 +248,7 @@ final class FloatingPanelController: NSObject {
             panel.setFrame(originalFrame, display: false)
             panel.orderOut(nil)
         }
-        
+
         isVisible = false
     }
     

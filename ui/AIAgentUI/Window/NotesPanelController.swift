@@ -29,6 +29,12 @@ final class NotesPanelController: NSObject {
     private var hostingView: NSHostingView<AnyView>?
     private(set) var isVisible: Bool = false
 
+    /// Monotonic token bumped on every `show()`/`hide()`. The deferred
+    /// `orderOut(nil)` in `hide()`'s animation completion captures the
+    /// token and bails if it changed, so a `show()` mid-hide can't be
+    /// order-out'd by the stale completion (M-11F).
+    private var visibilityGeneration: Int = 0
+
     private static let positionKey = "notesPanelPosition"
     private static let defaultWidth: CGFloat = 340
     private static let defaultHeight: CGFloat = 520
@@ -119,6 +125,8 @@ final class NotesPanelController: NSObject {
 
     func show() {
         guard let panel else { return }
+        // Invalidate any in-flight hide completion (M-11F).
+        visibilityGeneration &+= 1
         if !isVisible {
             let finalFrame = panel.frame
             let startScale: CGFloat = 0.98
@@ -146,6 +154,13 @@ final class NotesPanelController: NSObject {
 
     func hide() {
         guard let panel, isVisible else { return }
+
+        // Bump + capture the generation so the deferred order-out below
+        // is skipped if a `show()` runs before the animation completes
+        // (M-11F).
+        visibilityGeneration &+= 1
+        let hideGeneration = visibilityGeneration
+
         let originalFrame = panel.frame
         let targetScale: CGFloat = 0.98
         let targetW = originalFrame.width * targetScale
@@ -159,8 +174,11 @@ final class NotesPanelController: NSObject {
             context.timingFunction = CAMediaTimingFunction(controlPoints: 0.16, 1, 0.3, 1)
             panel.animator().alphaValue = 0
             panel.animator().setFrame(targetFrame, display: true)
-        }, completionHandler: { [panel, originalFrame] in
+        }, completionHandler: { [weak self, panel, originalFrame] in
             Task { @MainActor in
+                // Stale completion guard: if `show()` ran in the meantime,
+                // leave the just-shown panel visible.
+                guard let self, self.visibilityGeneration == hideGeneration else { return }
                 panel.setFrame(originalFrame, display: false)
                 panel.orderOut(nil)
             }

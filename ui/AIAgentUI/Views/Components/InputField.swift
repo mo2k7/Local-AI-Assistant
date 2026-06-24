@@ -55,6 +55,10 @@ struct InputField: View {
                     .help("Attach files")
                 }
 
+                // iOS submits via the explicit Send button, so the iOS
+                // `EnhancedTextView` carries no `onSubmit` closure (L) —
+                // hence the platform-split construction.
+                #if os(macOS)
                 EnhancedTextView(
                     text: $text,
                     placeholder: placeholder,
@@ -68,6 +72,20 @@ struct InputField: View {
                     onSubmit: submitIfPossible
                 )
                 .frame(height: clampedHeight)
+                #else
+                EnhancedTextView(
+                    text: $text,
+                    placeholder: placeholder,
+                    isFocused: $isFocused,
+                    isDisabled: isDisabled,
+                    desiredHeight: $textViewHeight,
+                    wordCount: $wordCount,
+                    charCount: $charCount,
+                    minHeight: minHeight,
+                    maxHeight: maxHeight
+                )
+                .frame(height: clampedHeight)
+                #endif
 
                 SendButton(
                     hasText: canSubmit,
@@ -352,7 +370,8 @@ struct EnhancedTextView: View {
     @Binding var charCount: Int
     var minHeight: CGFloat
     var maxHeight: CGFloat
-    var onSubmit: () -> Void
+    // NOTE: no `onSubmit` here — the iOS variant submits via the
+    // dedicated Send button, so the closure was dead weight (L).
 
     @FocusState private var focused: Bool
 

@@ -19,8 +19,7 @@ struct DocumentChatOverlay: View {
     @ObservedObject var appState: AppState
     @ObservedObject var chatState: ChatState = .shared
     let documentURL: URL
-    
-    @State private var inputText: String = ""
+
     @State private var localThoughtBubbleText: String? = nil
     @State private var isDocumentInteractionActive: Bool = false
     @Environment(\.colorScheme) private var colorScheme
@@ -52,7 +51,11 @@ struct DocumentChatOverlay: View {
         }
         .animation(.spring(response: 0.35, dampingFraction: 0.82), value: showBubble)
         .onChange(of: chatState.status) { _, newStatus in
-            if newStatus == .idle && isDocumentInteractionActive {
+            // Capture when the agent finishes — completion sets `.complete`
+            // first and `.idle` only arrives ~2s later, so gating on `.idle`
+            // blanked the bubble for that gap. Use `!isBusy` so `.complete`
+            // captures immediately (M-7).
+            if !newStatus.isBusy && isDocumentInteractionActive {
                 // Capture the final assistant response for this interaction
                 if let lastMsg = chatState.messageRows.last, lastMsg.role == .assistant {
                     localThoughtBubbleText = lastMsg.content
@@ -65,7 +68,14 @@ struct DocumentChatOverlay: View {
         }
     }
     
-    /// Scans session history in reverse for O(recent) performance
+    /// Scans session history in reverse for O(recent) performance.
+    ///
+    /// NOTE (L): this matches on `row.content.contains(docName)`, but user
+    /// prompts are raw natural-language text that rarely contain the
+    /// document's filename verbatim, so restoration usually no-ops.
+    /// Fixing it properly needs a per-message document association
+    /// threaded through `ChatState`, which is out of scope here (and would
+    /// be invasive), so the heuristic is left as-is.
     private func restoreDocumentContext() {
         let rows = chatState.messageRows
         let docName = documentURL.lastPathComponent
@@ -128,8 +138,12 @@ struct DocumentChatOverlay: View {
     private let chatBarRadius: CGFloat = 28
     
     private var inputArea: some View {
+        // Bind directly to `chatState.currentInput` (the shared field
+        // `AppState.sendPrompt` reads, clears, and — on a failed send —
+        // restores). Binding to a local `@State` here meant a restored
+        // value never appeared and the user's typed text was lost (M-8).
         InputField(
-            text: $inputText,
+            text: $chatState.currentInput,
             placeholder: "Ask about this document...",
             isDisabled: chatState.status.isBusy,
             isBusy: chatState.status.isBusy,
@@ -150,10 +164,10 @@ struct DocumentChatOverlay: View {
     }
     
     private func submitMessage() {
-        let text = inputText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let text = chatState.currentInput.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, !chatState.status.isBusy else { return }
-        inputText = ""
-        chatState.currentInput = text
+        // `sendPrompt()` owns reading/clearing `currentInput` (and
+        // restoring it on failure), so don't pre-clear it here (M-8).
         localThoughtBubbleText = nil
         isDocumentInteractionActive = true
         Task {
