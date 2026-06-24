@@ -52,6 +52,10 @@ class EventType(str, Enum):
     GRANT_EXPIRED = "GRANT_EXPIRED"
     POLICY_VIOLATION_BYPASS_ATTEMPT = "POLICY_VIOLATION_BYPASS_ATTEMPT"
 
+    # Computer-Use (Plan 2) — every dispatched on-screen action is recorded
+    # to the encrypted audit chain via the session's audit callback.
+    COMPUTER_ACTION = "computer_action"
+
     def __str__(self) -> str:
         return self.value
 
