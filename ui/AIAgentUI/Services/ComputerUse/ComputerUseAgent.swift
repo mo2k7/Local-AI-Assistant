@@ -11,6 +11,15 @@ final class ComputerUseAgent {
     /// Routes "computer" domain system events. Wire from AppDelegate's onSystemEvent.
     func handle(_ event: IPCSystemEvent) {
         guard event.domain == "computer" else { return }
+        // Presence overlay events carry no request_id; drive the overlay before the
+        // request-scoped guard below.
+        switch event.action {
+        case "step", "done", "error":
+            PresenceOverlayController.shared.update(PresenceState.from(action: event.action, payload: event.payload))
+            return
+        default:
+            break
+        }
         guard let requestId = event.payload["request_id"] as? String else { return }
         switch event.action {
         case "capture": Task { await self.doCapture(requestId) }
