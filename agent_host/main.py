@@ -268,6 +268,7 @@ def _build_strict_tool_executor(
     from agent_host.adapters.tools.apply_ops import ApplyOpsPlugin
     from agent_host.adapters.tools.browse_web import BrowseWebPlugin
     from agent_host.adapters.tools.search_files import SearchFilesPlugin
+    from agent_host.adapters.tools.computer_use.plugin import ComputerUsePlugin
     from agent_host.adapters.storage.in_memory_plan_store import InMemoryPlanStore
     from agent_host.planning import (
         UnifiedPlanningEngine,
@@ -333,6 +334,7 @@ def _build_strict_tool_executor(
                 "search_scan_limit": max(200, int(config.search_scan_limit)),
             },
         ),
+        ("computer_use", ComputerUsePlugin, {}),
     ]
 
     plugins: list[Any] = []
