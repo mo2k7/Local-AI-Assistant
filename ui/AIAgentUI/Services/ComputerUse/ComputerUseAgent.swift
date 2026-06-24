@@ -2,6 +2,14 @@
 import Foundation
 import AppKit
 
+extension Notification.Name {
+    /// Posted when a computer-use request arrives but Accessibility / Screen
+    /// Recording are missing. The app surfaces the permissions onboarding UI so
+    /// the refusal becomes actionable (Plan 5 Task 1).
+    static let computerUsePermissionsMissing =
+        Notification.Name("computerUsePermissionsMissing")
+}
+
 @MainActor
 final class ComputerUseAgent {
     private let ipc: IPCClient
@@ -34,8 +42,25 @@ final class ComputerUseAgent {
             && pm.checkPermission(.screenRecording) == .authorized
     }
 
+    /// Makes a `permissions_missing` refusal actionable: triggers the OS prompts
+    /// for the two permissions computer-use requires and surfaces the onboarding
+    /// UI. Idempotent — granting from another flow simply no-ops here.
+    private func onPermissionsMissing() {
+        let pm = PermissionsManager.shared
+        if pm.checkPermission(.accessibility) != .authorized {
+            pm.requestPermission(.accessibility)
+        }
+        if pm.checkPermission(.screenRecording) != .authorized {
+            pm.requestPermission(.screenRecording)
+        }
+        // Open the existing permissions surface focused on what we still need.
+        pm.showPermissionsModal = true
+        NotificationCenter.default.post(name: .computerUsePermissionsMissing, object: nil)
+    }
+
     private func doCapture(_ requestId: String) async {
         guard permissionsOK() else {
+            onPermissionsMissing()
             try? await ipc.sendComputerCaptureResponse(requestId: requestId, imageBase64: "", widthPt: 0, heightPt: 0, error: "permissions_missing")
             return
         }
@@ -53,6 +78,7 @@ final class ComputerUseAgent {
 
     private func doExecute(_ requestId: String, payload: [String: Any]) async {
         guard permissionsOK() else {
+            onPermissionsMissing()
             try? await ipc.sendComputerExecuteResponse(requestId: requestId, ok: false, error: "permissions_missing"); return
         }
         guard let actionDict = payload["action"] as? [String: Any],
