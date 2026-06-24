@@ -22,6 +22,12 @@ class PendingRegistry:
         fut.set_result(value)
         return True
 
+    def discard(self, request_id: str) -> None:
+        """Drop a pending request (e.g. after a timeout) so it cannot leak."""
+        fut = self._pending.pop(request_id, None)
+        if fut is not None and not fut.done():
+            fut.cancel()
+
     def cancel_all(self) -> None:
         for fut in self._pending.values():
             if not fut.done():
@@ -38,7 +44,11 @@ class BackendOSActionClient:
     async def capture(self) -> Screenshot:
         rid, fut = self._reg.new()
         await self._send("capture", rid, {"request_id": rid})
-        data = await asyncio.wait_for(fut, self._timeout)
+        try:
+            data = await asyncio.wait_for(fut, self._timeout)
+        except asyncio.TimeoutError:
+            self._reg.discard(rid)
+            raise
         if data.get("error"):
             return Screenshot(image_b64="", width_pt=0, height_pt=0)
         return Screenshot(
@@ -51,5 +61,9 @@ class BackendOSActionClient:
     async def execute(self, action: dict) -> ExecResult:
         rid, fut = self._reg.new()
         await self._send("execute", rid, {"request_id": rid, "action": action})
-        data = await asyncio.wait_for(fut, self._timeout)
+        try:
+            data = await asyncio.wait_for(fut, self._timeout)
+        except asyncio.TimeoutError:
+            self._reg.discard(rid)
+            raise
         return ExecResult(ok=bool(data.get("ok")), error=data.get("error", ""))

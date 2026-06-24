@@ -33,7 +33,13 @@ class ComputerUseSession:
         step = 0
         history: list = []
         while True:
-            shot: Screenshot = await self._os.capture()
+            try:
+                shot: Screenshot = await self._os.capture()
+            except Exception as exc:  # capture failure (incl. timeout/disconnect)
+                # A failed capture means we can no longer see the screen; the model
+                # cannot safely re-plan, so emit an error and stop cleanly.
+                yield StepEvent(kind="error", error=f"capture_failed: {exc}")
+                return
             shot_hash = hashlib.sha256(shot.image_b64.encode()).hexdigest()
             ok, reason = self._gov.should_continue(step, time.monotonic() - start, shot_hash)
             if not ok:
