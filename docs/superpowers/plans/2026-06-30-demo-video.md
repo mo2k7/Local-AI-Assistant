@@ -143,6 +143,7 @@ git commit -m "docs(demo): storyboard + caption track data"
 ```bash
 #!/usr/bin/env bash
 source "$(dirname "${BASH_SOURCE[0]}")/env.sh"
+set +e  # diagnostic script: run EVERY check and accumulate failures (env.sh set -e would abort early)
 fail=0
 note() { printf "  [%s] %s\n" "$1" "$2"; }
 
@@ -168,11 +169,17 @@ else
   note "✗" "Accessibility NOT granted — System Settings ▸ Privacy ▸ Accessibility ▸ enable your terminal"; fail=1
 fi
 
-# 4. Screen Recording grant (probe a 1s capture; black/failed => not granted)
-probe="${RAW_DIR}/.probe.mov"
-if ffmpeg -y -f avfoundation -framerate 5 -i "${SCREEN_IDX:-3}" -t 1 "${probe}" >/dev/null 2>&1 \
-   && [[ "$(stat -f%z "${probe}" 2>/dev/null || echo 0)" -gt 1000 ]]; then
-  note "✓" "Screen Recording granted (probe capture succeeded)"; rm -f "${probe}"
+# 4. Screen Recording grant — bounded probe (avfoundation device-open HANGS when
+#    the grant is missing / a TCC prompt is pending, so never block on it).
+probe="${RAW_DIR}/.probe.mov"; rm -f "${probe}"
+ffmpeg -y -f avfoundation -framerate 5 -i "${SCREEN_IDX:-3}" -t 1 "${probe}" >/dev/null 2>&1 &
+pf=$!
+for _ in $(seq 1 8); do kill -0 "${pf}" 2>/dev/null || break; sleep 0.5; done
+if kill -0 "${pf}" 2>/dev/null; then
+  kill -9 "${pf}" 2>/dev/null; wait "${pf}" 2>/dev/null
+  note "✗" "Screen Recording probe TIMED OUT — grant missing or a TCC prompt is waiting on screen"; fail=1
+elif [[ "$(stat -f%z "${probe}" 2>/dev/null || echo 0)" -gt 1000 ]]; then
+  note "✓" "Screen Recording capture succeeded (verify real content in first clip)"; rm -f "${probe}"
 else
   note "✗" "Screen Recording NOT granted — System Settings ▸ Privacy ▸ Screen Recording ▸ enable your terminal"; fail=1
 fi
