@@ -10,7 +10,7 @@ for t in ffmpeg osascript screencapture; do
 done
 
 # 2. Resolve avfoundation screen-capture device index (can shift across reboots)
-SCREEN_IDX="$(ffmpeg -f avfoundation -list_devices true -i "" 2>&1 \
+SCREEN_IDX="$("${FFMPEG}" -f avfoundation -list_devices true -i "" 2>&1 \
   | sed -n 's/.*\] \[\([0-9][0-9]*\)\] Capture screen 0.*/\1/p' | head -1)"
 if [[ -n "${SCREEN_IDX}" ]]; then
   note "✓" "screen capture device = ${SCREEN_IDX}"
@@ -29,7 +29,7 @@ fi
 # 4. Screen Recording grant — bounded probe (avfoundation device-open HANGS when
 #    the grant is missing / a TCC prompt is pending, so never block on it).
 probe="${RAW_DIR}/.probe.mov"; rm -f "${probe}"
-ffmpeg -y -f avfoundation -framerate 5 -i "${SCREEN_IDX:-3}" -t 1 "${probe}" >/dev/null 2>&1 &
+"${FFMPEG}" -y -f avfoundation -framerate 5 -i "${SCREEN_IDX:-3}" -t 1 "${probe}" >/dev/null 2>&1 &
 pf=$!
 for _ in $(seq 1 8); do kill -0 "${pf}" 2>/dev/null || break; sleep 0.5; done
 if kill -0 "${pf}" 2>/dev/null; then

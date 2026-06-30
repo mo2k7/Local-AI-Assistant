@@ -4,7 +4,7 @@ _REC_PID=""
 record_start() {
   local out="$1" max="${2:-30}"
   local idx; idx="$(cat "${RAW_DIR}/.screen_idx" 2>/dev/null || echo 3)"
-  ffmpeg -y -loglevel error \
+  "${FFMPEG}" -y -loglevel error \
     -f avfoundation -capture_cursor 1 -capture_mouse_clicks 1 \
     -framerate "${FPS}" -i "${idx}" -t "${max}" \
     -c:v libx264 -crf 18 -preset veryfast -pix_fmt yuv420p \

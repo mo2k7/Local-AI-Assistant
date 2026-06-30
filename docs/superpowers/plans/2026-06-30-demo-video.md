@@ -14,7 +14,7 @@
 - **Silent video** (on-screen burned captions only — no audio track, no music).
 - **Zero real user files touched:** every file operation is confined to `~/AIAgentDemo` via `AI_AGENT_ALLOWED_ROOTS=$HOME/AIAgentDemo`.
 - **Scratch isolation:** `AI_AGENT_AUDIT_LOG_PATH`, `AI_AGENT_MEMORY_ROOT` point inside `~/AIAgentDemo`; never the production audit log or memory store.
-- **No new runtime deps** beyond `ffmpeg` (already installed). Built-in `osascript`/`screencapture` only.
+- **Text rendering requires `ffmpeg-full`** (keg-only `brew install ffmpeg-full`) — the regular brew `ffmpeg` ships **without** `drawtext`/`subtitles`/`ass`. All ffmpeg calls use `${FFMPEG}` / `${FFPROBE}` (defined in `env.sh` → `/opt/homebrew/opt/ffmpeg-full/bin/…`). Built-in `osascript`/`screencapture` only otherwise.
 - **Active tools (locked):** `apply_ops`, `planner`, `search_files`, `browse_web`, `read_document`. (`gen_image` excluded — non-functional.)
 - **Panel hotkey:** Cmd+K (`GlobalHotkeyManager`). Requires macOS **Accessibility** + **Screen Recording** grants on the host terminal.
 - **Git:** all work on a dedicated `demo-video` branch. `demo/raw/` and `demo/out/` are gitignored.
@@ -67,6 +67,12 @@ export AI_AGENT_AUDIT_LOG_PATH="${DEMO_SANDBOX}/.audit/audit.log"
 export AI_AGENT_AUDIT_ENCRYPT="true"
 export AI_AGENT_MEMORY_ROOT="${DEMO_SANDBOX}/.memory"
 export AI_AGENT_MEMORY_MODE="on"
+
+# --- ffmpeg: use ffmpeg-full (regular brew ffmpeg lacks drawtext/subtitles/ass) ---
+export FFMPEG="/opt/homebrew/opt/ffmpeg-full/bin/ffmpeg"
+export FFPROBE="/opt/homebrew/opt/ffmpeg-full/bin/ffprobe"
+[[ -x "${FFMPEG}" ]] || export FFMPEG="ffmpeg"
+[[ -x "${FFPROBE}" ]] || export FFPROBE="ffprobe"
 
 # --- Capture config (SCREEN_IDX resolved by 00_preflight.sh) ---
 export FPS=30
