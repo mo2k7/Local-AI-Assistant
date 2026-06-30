@@ -1,0 +1,12 @@
+beat	start	end	text
+open	0.5	7.5	Plain English → find and understand your files
+plan	0.5	7.0	Plan Mode: the agent proposes — you approve
+plan	7.5	14.0	Nothing touches disk without your OK
+plan	14.5	21.0	Trash-safe: every delete is reversible
+memory	0.5	7.0	It remembers — encrypted, on-device
+memory	8.0	15.0	New session — same context
+security	0.5	5.0	The LLM is treated as untrusted
+security	5.5	10.0	Path sandbox blocks out-of-bounds access
+security	10.5	13.5	Every action: encrypted, hash-chained audit log
+browse	0.5	7.5	Reaches the live web — SSRF-guarded (DNS-over-HTTPS · private-IP block)
+teacher	0.5	3.5	Teacher mode: learn as it works
