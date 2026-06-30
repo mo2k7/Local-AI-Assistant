@@ -1,5 +1,5 @@
 """NLP classification adapters."""
 
-from agent_host.adapters.nlp.spacy_adapter import SpacyNLPAdapter
+from agent_host.adapters.nlp.builtin_nlp_adapter import BuiltinNLPAdapter
 
-__all__ = ["SpacyNLPAdapter"]
+__all__ = ["BuiltinNLPAdapter"]

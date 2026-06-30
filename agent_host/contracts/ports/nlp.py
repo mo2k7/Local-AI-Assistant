@@ -1,6 +1,6 @@
 """Port interface for NLP classification.
 
-Abstracts the spaCy-based intent classifier so alternative NLP
+Abstracts the built-in intent classifier so alternative NLP
 implementations can be used.
 """
 

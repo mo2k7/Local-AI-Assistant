@@ -278,12 +278,12 @@ class TestAdapterProtocolConformance:
 
         assert isinstance(AuditAdapter(MagicMock()), AuditPort)
 
-    def test_spacy_adapter_satisfies_nlp_port(self):
+    def test_builtin_nlp_adapter_satisfies_nlp_port(self):
         from agent_host.contracts.ports import NLPClassifierPort
-        from agent_host.adapters.nlp import SpacyNLPAdapter
+        from agent_host.adapters.nlp import BuiltinNLPAdapter
         from unittest.mock import MagicMock
 
-        assert isinstance(SpacyNLPAdapter(MagicMock()), NLPClassifierPort)
+        assert isinstance(BuiltinNLPAdapter(MagicMock()), NLPClassifierPort)
 
     def test_websocket_adapter_satisfies_ipc_port(self):
         from agent_host.contracts.ports import IPCPort

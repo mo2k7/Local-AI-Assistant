@@ -24,7 +24,7 @@ from agent_host.contracts.ports import (
 from agent_host.adapters.llm.gemini_adapter import GeminiAdapter
 from agent_host.adapters.storage.memory_adapter import MemoryAdapter
 from agent_host.adapters.audit.audit_adapter import AuditAdapter
-from agent_host.adapters.nlp.spacy_adapter import SpacyNLPAdapter
+from agent_host.adapters.nlp.builtin_nlp_adapter import BuiltinNLPAdapter
 from agent_host.adapters.ipc.websocket_adapter import WebSocketAdapter
 from agent_host.adapters.event_bus.in_memory_bus import InMemoryEventBus
 
@@ -198,14 +198,14 @@ class TestAuditAdapter:
 
 
 # =========================================================================
-# SpacyNLPAdapter → NLPClassifierPort
+# BuiltinNLPAdapter → NLPClassifierPort
 # =========================================================================
 
 
-class TestSpacyNLPAdapter:
-    def _make(self) -> tuple[SpacyNLPAdapter, MagicMock]:
+class TestBuiltinNLPAdapter:
+    def _make(self) -> tuple[BuiltinNLPAdapter, MagicMock]:
         mock = MagicMock()
-        return SpacyNLPAdapter(mock), mock
+        return BuiltinNLPAdapter(mock), mock
 
     def test_satisfies_protocol(self):
         adapter, _ = self._make()

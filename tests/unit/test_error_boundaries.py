@@ -344,16 +344,16 @@ class TestAuditAdapterBoundary:
 
 
 # ===================================================================
-# SpacyNLPAdapter
+# BuiltinNLPAdapter
 # ===================================================================
 
-class TestSpacyNLPAdapterBoundary:
-    """Error boundaries for SpacyNLPAdapter."""
+class TestBuiltinNLPAdapterBoundary:
+    """Error boundaries for BuiltinNLPAdapter."""
 
     @pytest.fixture()
     def _import_deps(self):
-        from agent_host.adapters.nlp.spacy_adapter import SpacyNLPAdapter
-        return SpacyNLPAdapter
+        from agent_host.adapters.nlp.builtin_nlp_adapter import BuiltinNLPAdapter
+        return BuiltinNLPAdapter
 
     def _call_classify(self, adapter):
         return adapter.classify(
@@ -366,36 +366,36 @@ class TestSpacyNLPAdapterBoundary:
     # --- No domain exceptions for spaCy — everything wraps ---
 
     def test_any_exception_wrapped_in_adapter_error(self, _import_deps):
-        SpacyNLPAdapter = _import_deps
+        BuiltinNLPAdapter = _import_deps
         original = RuntimeError("spacy model not loaded")
         mock = _make_mock(classify=original)
-        adapter = SpacyNLPAdapter(mock)
+        adapter = BuiltinNLPAdapter(mock)
         with pytest.raises(AdapterError) as exc_info:
             self._call_classify(adapter)
-        assert exc_info.value.source == "spacy_nlp"
+        assert exc_info.value.source == "builtin_nlp"
         assert exc_info.value.cause is original
 
     def test_value_error_wrapped(self, _import_deps):
-        SpacyNLPAdapter = _import_deps
+        BuiltinNLPAdapter = _import_deps
         mock = _make_mock(classify=ValueError("bad input"))
-        adapter = SpacyNLPAdapter(mock)
+        adapter = BuiltinNLPAdapter(mock)
         with pytest.raises(AdapterError):
             self._call_classify(adapter)
 
     def test_os_error_wrapped(self, _import_deps):
-        SpacyNLPAdapter = _import_deps
+        BuiltinNLPAdapter = _import_deps
         mock = _make_mock(classify=OSError("model file missing"))
-        adapter = SpacyNLPAdapter(mock)
+        adapter = BuiltinNLPAdapter(mock)
         with pytest.raises(AdapterError):
             self._call_classify(adapter)
 
     # --- Cause preserved ---
 
     def test_adapter_error_preserves_cause(self, _import_deps):
-        SpacyNLPAdapter = _import_deps
+        BuiltinNLPAdapter = _import_deps
         original = TypeError("unexpected None")
         mock = _make_mock(classify=original)
-        adapter = SpacyNLPAdapter(mock)
+        adapter = BuiltinNLPAdapter(mock)
         with pytest.raises(AdapterError) as exc_info:
             self._call_classify(adapter)
         assert exc_info.value.cause is original

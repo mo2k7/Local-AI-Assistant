@@ -29,7 +29,7 @@ Power users and professionals accumulate thousands of files across nested direct
 | **LLM** | Google Gemini API (+ Vertex AI support) | Natural language understanding and tool-call generation |
 | **IPC** | WebSocket (JSON-RPC 2.0) | Real-time bidirectional communication between Swift UI and Python backend |
 | **Storage** | SQLite + AES-256-GCM | Encrypted session memory, semantic embeddings, plan state |
-| **NLP** | spaCy | Intent classification (clarification vs. new task detection) |
+| **NLP** | Built-in classifier | Intent classification (clarification vs. new task detection) |
 | **Security** | macOS Keychain, HMAC-SHA256, hash-chain audit logs | Key management, data integrity, tamper detection |
 | **Testing** | pytest (53 test files, 17,500+ lines) | Unit, golden/snapshot, regression, and security hardening tests |
 
@@ -41,7 +41,7 @@ Power users and professionals accumulate thousands of files across nested direct
 
 ### Why Hexagonal?
 
-The core challenge of this system is that the **domain logic** (orchestrating prompts, managing sessions, executing tool chains) must integrate with many **volatile external systems** — a specific LLM API (Gemini today, potentially others tomorrow), a specific database (SQLite), a specific IPC transport (WebSocket), macOS Keychain, spaCy NLP, and 12 distinct file/system operation tools. Each of these can change independently.
+The core challenge of this system is that the **domain logic** (orchestrating prompts, managing sessions, executing tool chains) must integrate with many **volatile external systems** — a specific LLM API (Gemini today, potentially others tomorrow), a specific database (SQLite), a specific IPC transport (WebSocket), macOS Keychain, a built-in NLP classifier, and 12 distinct file/system operation tools. Each of these can change independently.
 
 Hexagonal architecture was chosen because:
 
@@ -126,7 +126,7 @@ Hexagonal architecture was chosen because:
 │  ║  └──────────────┘ └──────────────┘ └────────────────────────┘ ║     │
 │  ║  ┌──────────────┐ ┌──────────────┐ ┌────────────────────────┐ ║     │
 │  ║  │ WebSocket    │ │ Audit        │ │   NLP Classifier       │ ║     │
-│  ║  │ IPC Adapter  │ │ Adapter      │ │   (spaCy Adapter)      │ ║     │
+│  ║  │ IPC Adapter  │ │ Adapter      │ │   (Builtin NLP)        │ ║     │
 │  ║  └──────────────┘ └──────────────┘ └────────────────────────┘ ║     │
 │  ║                                                                ║     │
 │  ║  ┌─────────── Mode Handlers ──────────┐                       ║     │
@@ -141,7 +141,7 @@ Hexagonal architecture was chosen because:
 │  ╚════════════════════════════════════════════════════════════════╝     │
 │                                                                         │
 │  ┌─────────────────── Infrastructure ────────────────────────────────┐  │
-│  │ SQLite + AES-256-GCM │ macOS Keychain │ Gemini SDK │ spaCy      │  │
+│  │ SQLite + AES-256-GCM │ macOS Keychain │ Gemini SDK │ regex      │  │
 │  │ HMAC Chain Audit Logs │ DNS-over-HTTPS │ Drawbridge │ websockets │  │
 │  └───────────────────────────────────────────────────────────────────┘  │
 └─────────────────────────────────────────────────────────────────────────┘
@@ -195,7 +195,7 @@ Security is treated as a first-class architectural concern, not a bolt-on layer.
 The agent maintains persistent, encrypted semantic memory across sessions:
 
 - **Memory Kinds**: Preferences, profile facts, task state, artifact references — extracted from conversations and stored with confidence scores and provenance tracking.
-- **Retrieval**: Embedding-based semantic search (spaCy vectors) augments each prompt with relevant historical context via `MemoryContextBundle`.
+- **Retrieval**: Embedding-based semantic search (Gemini text-embedding-004) augments each prompt with relevant historical context via `MemoryContextBundle`.
 - **Privacy Controls**: Per-session `MemoryMode` (on/off/ephemeral), encrypted SQLite storage, macOS Keychain-backed keys, configurable Vertex AI routing for enterprise compliance.
 - **Guardrails**: Stored memories are validated against injection patterns and credential formats before persistence.
 
@@ -228,7 +228,7 @@ The SwiftUI frontend communicates with the Python backend over WebSocket using a
 
 ## Key Design Decisions
 
-1. **WebSocket over Unix sockets for IPC** — Chose WebSocket over XPC or direct FFI because it enables the Python backend to run as an independent process with its own dependency tree (spaCy, google-genai, cryptography) without embedding Python in the Swift process. Also enables remote pairing via Tailscale.
+1. **WebSocket over Unix sockets for IPC** — Chose WebSocket over XPC or direct FFI because it enables the Python backend to run as an independent process with its own dependency tree (google-genai, cryptography) without embedding Python in the Swift process. Also enables remote pairing via Tailscale.
 
 2. **Trash-based deletion over hard delete** — `apply_ops` moves files to system trash rather than permanent deletion, providing a safety net for AI-initiated operations that can't be undone at the protocol level.
 
