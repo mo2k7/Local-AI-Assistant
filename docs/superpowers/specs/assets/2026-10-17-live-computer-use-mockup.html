@@ -1,0 +1,113 @@
+<h2>Autonomous by default — you can steer, pause, undo or veto any time</h2>
+<p class="subtitle">Left: normal flow (agent just works, always listening). Right: the moment it tries something destructive — everything freezes on that exact spot until you decide.</p>
+
+<style>
+  .screen { position: relative; width: 100%; aspect-ratio: 16/10; border-radius: 12px; overflow: hidden;
+            background: linear-gradient(160deg,#25324a,#3a4a6b 60%,#2b3550); }
+  .frame { position:absolute; inset:0; border: 4px solid #8b5cf6; border-radius: 12px; box-shadow: inset 0 0 24px #8b5cf688; pointer-events:none; z-index: 5; }
+  .frame.red { border-color:#f43f5e; box-shadow: inset 0 0 30px #f43f5e99; }
+  .menubar { position:absolute; left:0; right:0; top:0; height: 20px; background: rgba(240,242,246,.85); font: 600 10px -apple-system,sans-serif; color:#222; display:flex; align-items:center; gap:12px; padding-left:12px; }
+  .bar { position:absolute; top: 26px; left: 50%; transform: translateX(-50%); z-index: 8; display:flex; align-items:center; gap:6px;
+         background:#8b5cf6; color:#fff; font: 600 11px -apple-system,sans-serif; padding: 5px 6px 5px 10px; border-radius: 18px; box-shadow: 0 4px 14px rgba(0,0,0,.35); white-space:nowrap; }
+  .bar.red { background:#e11d48; }
+  .live { width:7px; height:7px; border-radius:50%; background:#22c55e; box-shadow:0 0 0 3px #22c55e55; }
+  .bar.red .live { background:#fde047; box-shadow:0 0 0 3px #fde04766; }
+  .ctl { background: rgba(255,255,255,.18); padding: 3px 7px; border-radius: 10px; font-weight:600; }
+  .ctl.stop { background:#fff; color:#6d28d9; }
+  .bar.red .ctl.stop { color:#be123c; }
+  .win { position:absolute; left: 6%; top: 19%; width: 60%; height: 70%; background:#fff; border-radius:9px; box-shadow:0 10px 28px rgba(0,0,0,.4); overflow:hidden; font: 11px -apple-system,sans-serif; color:#222; }
+  .wbar { height: 24px; background:#ececf0; display:flex; align-items:center; gap:5px; padding: 0 8px; font-weight:600; }
+  .dot { width:8px; height:8px; border-radius:50%; background:#ff5f57; } .y{background:#febc2e} .g{background:#28c840}
+  .row { display:flex; align-items:center; gap:8px; padding: 6px 10px; border-bottom:1px solid #f0f0f3; }
+  .row.sel { background:#dbeafe; }
+  .agentcursor { position:absolute; z-index: 9; }
+  .tag { position:absolute; z-index:9; font: 600 10px -apple-system,sans-serif; color:#fff; background:#8b5cf6; padding:2px 7px; border-radius:4px; white-space:nowrap; }
+  .panel { position:absolute; right: 2.5%; top: 19%; width: 28%; height: 70%; background: rgba(22,24,34,.92); border-radius: 12px; color:#e9e9f2; font: 10px -apple-system,sans-serif; padding: 9px; box-sizing:border-box; display:flex; flex-direction:column; gap:5px; }
+  .panel h4 { font: 700 10px -apple-system,sans-serif; letter-spacing:.05em; color:#c4b5fd; margin:0; }
+  .step { padding: 4px 6px; border-radius:5px; background: rgba(255,255,255,.06); }
+  .step.now { background: rgba(139,92,246,.35); border:1px solid #8b5cf6; }
+  .step.done { opacity:.55; }
+  .heard { background: rgba(34,197,94,.16); border:1px solid #22c55e88; border-radius:6px; padding:5px 6px; }
+  .heard b { color:#86efac; }
+  .chips { display:flex; flex-wrap:wrap; gap:4px; margin-top:auto; }
+  .chip { background: rgba(255,255,255,.1); border-radius: 10px; padding: 3px 7px; }
+  .chip.on { background:#8b5cf6; }
+  .mic { display:flex; align-items:center; gap:5px; background: rgba(255,255,255,.08); border-radius: 12px; padding: 4px 7px; }
+  .wave { flex:1; height: 8px; background: repeating-linear-gradient(90deg,#c4b5fd 0 2px,transparent 2px 5px); opacity:.75; }
+  .guard { position:absolute; z-index: 10; left: 22%; top: 47%; width: 46%; background:#fff; border-radius: 10px; box-shadow: 0 12px 30px rgba(0,0,0,.45); border: 2px solid #f43f5e; padding: 9px 10px; font: 11px -apple-system,sans-serif; color:#111; }
+  .guard h5 { margin:0 0 4px; font: 700 12px -apple-system,sans-serif; color:#be123c; }
+  .guard .what { background:#fff1f2; border-radius:6px; padding:5px 7px; margin: 5px 0; font-family: ui-monospace, Menlo, monospace; font-size:10px; }
+  .gbtns { display:flex; gap:5px; flex-wrap:wrap; margin-top:6px; }
+  .gb { padding: 4px 8px; border-radius: 6px; font-weight:700; font-size:10px; border:1px solid #e5e7eb; }
+  .gb.deny { background:#111827; color:#fff; border-color:#111827; }
+  .gb.allow { background:#fff; color:#be123c; border-color:#fecdd3; }
+  .countdown { float:right; color:#9ca3af; font-weight:600; font-size:10px; }
+  .targetred { outline: 2px solid #f43f5e; outline-offset: 1px; }
+  .legend { font: 12px -apple-system,sans-serif; color: var(--text-secondary); margin-top: 10px; line-height:1.5; }
+  .legend b { color: var(--text-primary); }
+</style>
+
+<div class="split">
+  <div>
+    <div class="label">Normal flow · autonomous, always listening</div>
+    <div class="screen">
+      <div class="menubar"><span></span><span>Finder</span><span style="font-weight:400">File</span><span style="font-weight:400">Edit</span></div>
+      <div class="bar"><span class="live"></span>Agent working · listening
+        <span class="ctl">⏸ Pause</span><span class="ctl">↶ Undo</span><span class="ctl">✋ Take over</span><span class="ctl stop">■ Stop</span></div>
+      <div class="win">
+        <div class="wbar"><span class="dot"></span><span class="dot y"></span><span class="dot g"></span>&nbsp;Downloads</div>
+        <div class="row">📄 invoice-march.pdf</div>
+        <div class="row sel">📄 invoice-april.pdf</div>
+        <div class="row">🖼 screenshot-01.png</div>
+        <div class="row">🖼 screenshot-02.png</div>
+        <div class="row">📦 installer.dmg</div>
+      </div>
+      <svg class="agentcursor" style="left:30%;top:47%" width="20" height="26" viewBox="0 0 22 28"><path d="M1.5 1.5 L1.5 22 L7 16.8 L10.6 25.5 L14 24 L10.4 15.6 L18 15.6 Z" fill="#8b5cf6" stroke="#fff" stroke-width="1.8" stroke-linejoin="round"/></svg>
+      <div class="tag" style="left:33.5%;top:55%">AI Agent</div>
+      <div class="panel">
+        <h4>TASK</h4>
+        <div style="color:#fff;font-weight:600">Put my invoices into a folder called “Invoices 2026”</div>
+        <div class="step done">✓ Opened Downloads</div>
+        <div class="step done">✓ Created folder “Invoices 2026”</div>
+        <div class="heard">🎙 Heard: <b>“only the PDFs, leave the screenshots”</b><br>→ Adjusted plan instantly</div>
+        <div class="step now">→ Selecting invoice-april.pdf</div>
+        <div class="step">Move both PDFs</div>
+        <div class="mic">🎙 <div class="wave"></div>listening</div>
+        <div class="chips"><span class="chip on">Auto</span><span class="chip">Step-by-step</span><span class="chip">Guard: strict</span></div>
+      </div>
+      <div class="frame"></div>
+    </div>
+  </div>
+
+  <div>
+    <div class="label">Guard stop · it tried something destructive</div>
+    <div class="screen">
+      <div class="menubar"><span></span><span>Finder</span><span style="font-weight:400">File</span><span style="font-weight:400">Edit</span></div>
+      <div class="bar red"><span class="live"></span>Paused — needs your OK
+        <span class="ctl">↶ Undo</span><span class="ctl">✋ Take over</span><span class="ctl stop">■ Stop</span></div>
+      <div class="win" style="filter:saturate(.6)">
+        <div class="wbar"><span class="dot"></span><span class="dot y"></span><span class="dot g"></span>&nbsp;Downloads</div>
+        <div class="row">📄 invoice-march.pdf</div>
+        <div class="row">📄 invoice-april.pdf</div>
+        <div class="row sel targetred">🖼 screenshot-01.png</div>
+        <div class="row sel targetred">🖼 screenshot-02.png</div>
+        <div class="row">📦 installer.dmg</div>
+      </div>
+      <svg class="agentcursor" style="left:24%;top:59%" width="20" height="26" viewBox="0 0 22 28"><path d="M1.5 1.5 L1.5 22 L7 16.8 L10.6 25.5 L14 24 L10.4 15.6 L18 15.6 Z" fill="#f43f5e" stroke="#fff" stroke-width="1.8" stroke-linejoin="round"/></svg>
+      <div class="guard">
+        <h5>⚠ Delete 2 files? <span class="countdown">auto-deny in 0:45</span></h5>
+        The agent wants to move these to the Trash:
+        <div class="what">screenshot-01.png<br>screenshot-02.png</div>
+        Why: “clean up leftovers after moving invoices”
+        <div class="gbtns"><span class="gb deny">Deny</span><span class="gb">Show me first</span><span class="gb allow">Allow once</span><span class="gb">Allow for this task</span></div>
+      </div>
+      <div class="frame red"></div>
+    </div>
+  </div>
+</div>
+
+<div class="legend">
+  <b>Always-on controls (top bar):</b> Pause/Resume · Undo last step · Take over (you drive; agent watches, then you hand back) · Stop (also ⌘⌥Esc).<br>
+  <b>Voice:</b> always listening during a task; what it heard and how it adjusted shows in the panel — it changes course at the next step, no waiting.<br>
+  <b>Guard stop:</b> deletes, sending/submitting, purchases, shell commands, system settings, closing unsaved work → freeze on the exact target, explain, default to Deny when time runs out.
+</div>
