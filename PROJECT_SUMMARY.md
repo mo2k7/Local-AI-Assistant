@@ -136,7 +136,7 @@ Hexagonal architecture was chosen because:
 │  ║  ┌─────────── Tool Plugins (12) ──────────────────────────┐   ║     │
 │  ║  │ search_files │ read_document │ browse_web │ read_screen│   ║     │
 │  ║  │ plan_ops     │ apply_ops     │ planner    │ open_item  │   ║     │
-│  ║  │ create_dir   │ gen_image     │ notes      │ metadata   │   ║     │
+│  ║  │ create_dir   │ gen_image     │ notes      │ computer_use│  ║     │
 │  ║  └────────────────────────────────────────────────────────┘   ║     │
 │  ╚════════════════════════════════════════════════════════════════╝     │
 │                                                                         │
@@ -178,7 +178,7 @@ Security is treated as a first-class architectural concern, not a bolt-on layer.
 | Layer | Mechanism | Implementation |
 |-------|-----------|----------------|
 | **Path Sandboxing** | Configurable `allowed_roots` with symlink resolution and traversal prevention | `_path_security.py` |
-| **Schema Validation** | All tool inputs validated against JSON Schema before execution | 12 schema files in `schemas/` |
+| **Schema Validation** | All tool inputs validated against JSON Schema before execution | 14 schema files in `schemas/` |
 | **Rate Limiting** | Per-tool sliding-window rate limits on the Tool Executor | `tools/executor.py` |
 | **Approval Gates** | Plan Mode requires explicit user confirmation for destructive operations | `adapters/modes/plan/` |
 | **SSRF Prevention** | URL validation, DNS-over-HTTPS, private IP blocking, redirect chain auditing, cloud metadata IP blocking | `browse_web/security.py`, `browse_web/dns.py` |
@@ -244,13 +244,13 @@ The SwiftUI frontend communicates with the Python backend over WebSocket using a
 
 | Metric | Value |
 |--------|-------|
-| Python source lines (backend) | ~34,400 |
-| Swift source lines (frontend) | ~28,300 |
-| Test source lines | ~17,500 |
-| Test files | 53 |
+| Python source lines (backend) | ~42,300 |
+| Swift source lines (frontend, incl. tests) | ~68,700 |
+| Test source lines (Python) | ~25,400 |
+| Test files (Python) | 85 |
 | Port interfaces | 11 |
 | Tool plugins | 12 |
-| JSON tool schemas | 12 |
+| JSON tool schemas | 14 (12 tool plugins + `grant_folder_access` and `request_permission`, which have no backend plugin) |
 | Domain event types | 11 |
 | Execution modes | 3 |
 | Security audit findings remediated | 5/5 |

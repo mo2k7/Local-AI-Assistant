@@ -1285,7 +1285,7 @@ def _fetch_url_drawbridge(
                 break
 
             # Extract redirect chain from Drawbridge response if available.
-            redirect_chain: list[dict[str, str]] = []
+            redirect_chain: list[dict[str, Any]] = []
             final_url = str(resp.url) if hasattr(resp, 'url') else url
 
             response_data = {
@@ -1441,7 +1441,7 @@ def _fetch_url(
     # --- Iterative retry loop ---
     response_data: dict[str, Any] = {}
     for attempt in range(max_retries + 1):
-        redirect_chain: list[dict[str, str]] = []
+        redirect_chain: list[dict[str, Any]] = []
         current_url = url
         resolved_ips_for_response = list(resolved_ips)
 
@@ -3199,8 +3199,10 @@ def handle(
     # security attestation is missing/stale, unless the active profile
     # explicitly downgrades that requirement to a warning.
     browse_profile = _active_browse_profile()
+    # The effective (profile-adjusted) policy is rebuilt per URL in
+    # _process_single_url / the search path; here only the attestation gate
+    # runs, and "flexible" is exactly the profile that drops that requirement.
     base_policy = _load_browse_compliance_policy()
-    compliance_policy = _build_effective_browse_policy(base_policy, browse_profile)
     policy_version = str(base_policy.get("policy_version", "unknown"))
     attestation_ok, attestation_message, attestation_info = _check_security_attestation(
         base_policy

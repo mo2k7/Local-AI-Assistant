@@ -24,7 +24,19 @@ case "${1:-help}" in
         fi
 
         mkdir -p "$HOME/Library/LaunchAgents" "$LOG_DIR"
-        cp "$PLIST_SRC" "$PLIST_DST"
+        # Render the template with this checkout's location (never hard-code
+        # the project path: it has moved before and breaks the daemon).
+        PROJECT_DIR="$(cd "$SCRIPTS_DIR/.." && pwd)"
+        launchctl unload "$PLIST_DST" 2>/dev/null || true
+        RENDER_PROJECT_DIR="$PROJECT_DIR" RENDER_HOME="$HOME" perl -pe '
+            BEGIN {
+                sub xml { my $v = shift; $v =~ s/&/&amp;/g; $v =~ s/</&lt;/g; $v =~ s/>/&gt;/g; $v }
+                $p = xml($ENV{RENDER_PROJECT_DIR}); $h = xml($ENV{RENDER_HOME});
+            }
+            s/__PROJECT_DIR__/$p/g;
+            s/__HOME__/$h/g;
+        ' "$PLIST_SRC" > "$PLIST_DST"
+        plutil -lint "$PLIST_DST" >/dev/null
         launchctl load "$PLIST_DST"
         echo "✅ Daemon installed and started."
         echo "   The backend will auto-start on login and restart on crash."

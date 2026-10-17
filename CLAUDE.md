@@ -7,7 +7,8 @@ for deep context.
 ## Commands
 
 ```bash
-poetry install                           # deps (Python 3.13+)
+poetry install                           # deps into in-project .venv (Python 3.13 required)
+poetry env use python3.13 && poetry install   # recreate .venv if it breaks (see Environment)
 poetry run pytest                        # run tests (coverage auto-enabled)
 poetry run pytest tests/unit/test_X.py   # single file
 poetry run ruff check .                  # lint
@@ -16,7 +17,7 @@ poetry run mypy agent_host               # type-check (tests/ and ui/ excluded)
 ./scripts/run_backend.sh                 # start Python WebSocket backend
 ./scripts/run_frontend.sh                # build + launch SwiftUI app
 ./scripts/run_all.sh                     # stress harness (both sides)
-./scripts/manage-daemon.sh {start|stop}  # launchd daemon control
+./scripts/manage-daemon.sh {install|start|stop|status}  # launchd daemon (install renders the plist for this checkout)
 ```
 
 ## Architecture — Hexagonal Rings (STRICT)
@@ -58,7 +59,16 @@ The LLM is treated as an **untrusted principal**. Do not weaken these without ex
 
 ## Environment
 
+- Python **3.13** venv, in-project at `.venv/` (`poetry.toml` sets `in-project = true`).
+  If it breaks (e.g. Homebrew Python upgrade, or console-script shims pointing at an
+  old project path after the folder moved), recreate it:
+  `rm -rf .venv && poetry env use python3.13 && poetry install`.
 - `.env` required (`GOOGLE_API_KEY`); see `.env.example` for all `AI_AGENT_*` flags.
+  The backend validates the key at startup by listing models live, so it needs network
+  and a valid key to start.
+- Tests never load `.env`: `tests/conftest.py` sets `PYTHON_DOTENV_DISABLED=1`, scrubs
+  inherited `AI_AGENT_*` vars, points writable stores at temp dirs, and fails the session
+  if a tracked security file (`.ai-agent-security/`, `browse_web/data/*.json`) changed.
 - macOS Keychain backs master keys — tests must not touch production Keychain entries.
 
 ## Frontend (`ui/`)

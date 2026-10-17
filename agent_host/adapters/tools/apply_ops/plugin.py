@@ -514,7 +514,7 @@ class ApplyOpsPlugin:
                 operate_on_symlink_path=is_link_op,
                 check_target_root=not is_link_op,
             )
-            if src_path_result.is_err:
+            if isinstance(src_path_result, Failure):
                 failures += 1
                 results.append({
                     "index": operation_index,
@@ -535,7 +535,7 @@ class ApplyOpsPlugin:
                     allowed_roots=self._allowed_roots,
                     must_exist=False,
                 )
-                if dest_path_result.is_err:
+                if isinstance(dest_path_result, Failure):
                     failures += 1
                     results.append({
                         "index": operation_index,

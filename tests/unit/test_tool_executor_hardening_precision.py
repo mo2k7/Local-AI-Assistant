@@ -844,6 +844,10 @@ def test_fts_or_fallback_catches_partial_matches(
         "search_files",
         {"query": "project proposal", "mode": "auto", "limit": 5},
     )
+    auto_paths = [m["path"] for m in result_auto["output"]["matches"]]
+    # Auto mode ANDs the tokens, so the partial match must not appear there;
+    # otherwise the deep-mode assertion below would not prove the OR fallback.
+    assert str(target.resolve()) not in auto_paths
 
     # Then search in deep mode (with OR fallback)
     result_deep = executor.execute(

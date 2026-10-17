@@ -135,7 +135,7 @@ _poetry_env_ready() {
   (
     cd "${PROJECT_ROOT}" \
       && [[ -n "${RUNTIME_PYTHON}" ]] \
-      && "${RUNTIME_PYTHON}" -c "import importlib; [importlib.import_module(name) for name in ('agent_host','google.genai','jsonschema','dotenv','cryptography','unified_planning','spacy','bs4','websockets')]"
+      && "${RUNTIME_PYTHON}" -c "import importlib; [importlib.import_module(name) for name in ('agent_host','google.genai','jsonschema','dotenv','cryptography','unified_planning','bs4','websockets','pypdf')]"
   ) >/dev/null 2>&1
 }
 

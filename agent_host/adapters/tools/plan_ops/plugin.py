@@ -439,7 +439,7 @@ class PlanOpsPlugin:
                 operate_on_symlink_path=(op_kind in ("delete", "move")),
                 check_target_root=op_kind not in ("delete", "move"),
             )
-            if src_path_result.is_ok:
+            if not isinstance(src_path_result, Failure):
                 src_path = src_path_result.unwrap()
             else:
                 # Fallback: keep raw path for error reporting.
@@ -463,7 +463,7 @@ class PlanOpsPlugin:
                         allowed_roots=self._allowed_roots,
                         must_exist=False,
                     )
-                    if dest_path_result.is_ok:
+                    if not isinstance(dest_path_result, Failure):
                         dest_path = dest_path_result.unwrap()
                     else:
                         entry_issues.append(dest_path_result.error.message)

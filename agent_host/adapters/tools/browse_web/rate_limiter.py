@@ -8,7 +8,7 @@ from __future__ import annotations
 import threading
 import time
 from collections import deque
-from typing import Any
+from typing import Any, Iterable
 
 # Default constants (mirrored from browse_web module to avoid import cycle).
 _RATE_LIMIT_WINDOW_SECONDS = 60.0
@@ -87,7 +87,7 @@ class DomainRateLimiter:
         with self._lock:
             now = time.monotonic()
             cutoff = now - self._window_seconds
-            timestamps = self._domain_timestamps.get(domain, [])
+            timestamps: Iterable[float] = self._domain_timestamps.get(domain, ())
             recent = [ts for ts in timestamps if ts > cutoff]
             if len(recent) >= self._max_requests:
                 wait_seconds = round(recent[0] - cutoff + 0.5, 1)
@@ -118,7 +118,7 @@ class DomainRateLimiter:
         with self._lock:
             now = time.monotonic()
             cutoff = now - self._window_seconds
-            timestamps = self._domain_timestamps.get(domain, [])
+            timestamps: Iterable[float] = self._domain_timestamps.get(domain, ())
             recent = [ts for ts in timestamps if ts > cutoff]
             return {
                 "domain": domain,

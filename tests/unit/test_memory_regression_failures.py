@@ -34,6 +34,7 @@ def test_corrupted_db_is_quarantined_on_reinit(tmp_path, monkeypatch) -> None:
     root = tmp_path / "memory"
     manager = MemoryManager(root)
     created = manager.create_session(memory_mode=MemoryMode.ON)
+    assert created.session_id
 
     db_path = manager.store.db_path
     db_path.write_text("broken-index-db")

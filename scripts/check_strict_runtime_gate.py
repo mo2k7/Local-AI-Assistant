@@ -54,9 +54,13 @@ GATE_RULES = (
         name="Legacy flashcard parser mode",
         pattern=re.compile(r"\bparseConsecutiveQA\b"),
     ),
+    # Only the *preflight* probe is legacy (replaced by the SCShareableContent
+    # probe). CGRequestScreenCaptureAccess() must stay: it is the only API that
+    # registers the app under System Settings > Screen & System Audio Recording
+    # so a toggle row exists on a fresh or `tccutil reset` system.
     GateRule(
-        name="Deprecated screen permission preflight/request APIs",
-        pattern=re.compile(r"\bCGPreflightScreenCaptureAccess\b|\bCGRequestScreenCaptureAccess\b"),
+        name="Legacy screen permission preflight API",
+        pattern=re.compile(r"\bCGPreflightScreenCaptureAccess\b"),
     ),
     GateRule(
         name="Legacy executor search fallback tier helper",

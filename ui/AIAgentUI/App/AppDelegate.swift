@@ -139,10 +139,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func locateBootstrapScript() -> (URL, URL)? {
         let fileManager = FileManager.default
 
-        var seeds: [URL] = [
-            URL(fileURLWithPath: fileManager.currentDirectoryPath),
-            URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("AI Automation Agent macOS"),
-        ]
+        var seeds: [URL] = []
+        // Explicit override first (same variable BackendLauncher honours), then
+        // the working directory. Never hard-code a checkout location: the
+        // project has moved before and a stale path silently breaks bootstrap.
+        if let configuredRoot = ProcessInfo.processInfo.environment["AI_AGENT_PROJECT_ROOT"]?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+           !configuredRoot.isEmpty {
+            seeds.append(URL(fileURLWithPath: (configuredRoot as NSString).expandingTildeInPath))
+        }
+        seeds.append(URL(fileURLWithPath: fileManager.currentDirectoryPath))
         if let executableURL = Bundle.main.executableURL {
             seeds.append(executableURL.deletingLastPathComponent())
         }
