@@ -201,7 +201,7 @@ def server_harness(monkeypatch, tmp_path: Path):
 
     launches: list[dict] = []
 
-    async def fake_session(self, *, task, client, envelope_request_id, require_in_flight=True):
+    async def fake_session(self, *, task, client, envelope_request_id, require_in_flight=True, model=None):
         launches.append({"task": task, "envelope": envelope_request_id})
         return {"ok": True, "output": "Read it on screen: mice are small rodents.", "steps": 3}
 

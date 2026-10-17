@@ -2012,6 +2012,8 @@ class PromptOrchestrator:
                                 task=_cu_task,
                                 client=client,
                                 envelope_request_id=request_id,
+                                # The user's selected model drives the computer too.
+                                model=effective_model,
                             )
                             _cu_execution = {
                                 "ok": bool(_cu_outcome.get("ok")),

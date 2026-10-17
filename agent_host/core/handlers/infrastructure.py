@@ -926,8 +926,13 @@ class InfrastructureHandlers:
         client: Any,
         envelope_request_id: str,
         require_in_flight: bool = True,
+        model: str | None = None,
     ) -> dict[str, Any]:
         """Run one computer-use session to completion; return the REAL outcome.
+
+        ``model`` is the model the user selected; the session runs on exactly
+        that model (falling back only to the app's configured model when the
+        caller has none) — never a substitute.
 
         Single entry point for both the orchestrator's ``computer_use``
         interception (the active path, launched only AFTER the user approved
@@ -1021,9 +1026,16 @@ class InfrastructureHandlers:
                 return
             self._audit_logger.log_event("computer_action", {"action": entry})
 
+        session_model = model or getattr(self._config, "model_name", None)
+        reasoner = (
+            self._gemini_cu.with_model(session_model)
+            if hasattr(self._gemini_cu, "with_model") else self._gemini_cu
+        )
+        logger.info("computer_use session model: %s", session_model)
+
         def factory() -> Any:
             session = ComputerUseSession(
-                self._gemini_cu, os_client, policy, audit=audit_cb, voice=voice,
+                reasoner, os_client, policy, audit=audit_cb, voice=voice,
                 approver=approver)
             if self._computer_stop_requested:  # stop raced the session start
                 session.stop()
@@ -1161,12 +1173,15 @@ class InfrastructureHandlers:
         from agent_host.contracts.types.ipc_messages import ResultMessage
 
         task = request.params.get("task", "")
+        raw_model = request.params.get("model")
+        selected_model = raw_model.strip() if isinstance(raw_model, str) and raw_model.strip() else None
         await client.send(ResultMessage.create(request.id, "started").to_bytes())
         session_task = asyncio.create_task(self.run_computer_session(
             task=task,
             client=client,
             envelope_request_id=str(request.id),
             require_in_flight=False,
+            model=selected_model,
         ))
         self._computer_start_tasks[session_task] = str(getattr(client, "address", ""))
         session_task.add_done_callback(self._on_computer_start_task_done)

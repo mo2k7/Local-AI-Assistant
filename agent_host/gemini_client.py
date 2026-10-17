@@ -543,11 +543,9 @@ class GeminiClient:
             config=config,
         )
 
-    # Default computer-use model; overridable so a newer preview can be pinned
-    # without a code change.
-    COMPUTER_USE_MODEL = os.environ.get(
-        "AI_AGENT_COMPUTER_USE_MODEL", "gemini-2.5-computer-use-preview-10-2025"
-    )
+    # Computer use runs on the model the user selected (passed per session).
+    # There is deliberately no hard-wired preview model any more; an operator
+    # can still pin one explicitly with AI_AGENT_COMPUTER_USE_MODEL.
 
     async def computer_use_generate(
         self,
@@ -576,7 +574,11 @@ class GeminiClient:
         if not contents:
             raise GeminiClientError("Contents list cannot be empty")
 
-        model_name = model or self.COMPUTER_USE_MODEL
+        model_name = (
+            model
+            or os.environ.get("AI_AGENT_COMPUTER_USE_MODEL", "").strip()
+            or self.model_name
+        )
         env = (
             types.Environment.ENVIRONMENT_BROWSER
             if str(environment).lower() == "browser"
@@ -609,8 +611,15 @@ class GeminiClient:
                 elif code in self.SERVER_ERROR_STATUSES:
                     last_exc = GeminiServerError(f"Server error ({code}): {msg}", status_code=code)
                 else:
-                    raise GeminiAPIError(f"API error ({code}): {msg}", status_code=code)
-                logger.warning("computer_use_generate retryable error (attempt %d): %s", attempt + 1, msg)
+                    # e.g. 400 when the selected model can't do computer use:
+                    # name the model so the user knows what to change.
+                    raise GeminiAPIError(
+                        f"API error ({code}) from model '{model_name}': {msg}", status_code=code
+                    )
+                logger.warning(
+                    "computer_use_generate retryable error on %s (attempt %d): %s",
+                    model_name, attempt + 1, msg,
+                )
             if attempt < self.max_retries:
                 await asyncio.sleep(delay)
                 delay = min(delay * self.BACKOFF_MULTIPLIER, self.MAX_BACKOFF_DELAY)

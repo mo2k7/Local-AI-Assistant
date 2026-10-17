@@ -121,9 +121,12 @@ granted programmatically — the user must toggle them in
 
 ## Privacy reality
 
-**Screenshots of your screen are sent to Google.** Each step uploads a JPEG of
-the active display to the `gemini-2.5-computer-use-preview-10-2025` model
-(`agent_host/computer_use/gemini_cu.py`). Anything visible — open documents,
+**Screenshots of your screen are sent to Google.** Each step uploads an image of
+the active display to **the model you selected in the app** — computer use runs
+only on that model (there is no hidden substitute; if the selected model can't
+do computer use, the task fails with an error naming it). An operator can pin a
+model explicitly with `AI_AGENT_COMPUTER_USE_MODEL`, used only when no model is
+selected (`agent_host/computer_use/gemini_cu.py`). Anything visible — open documents,
 messages, passwords, notifications — is included in that image. Do not run
 computer-use over sensitive content you would not paste into a Gemini prompt.
 Close or move private windows off the captured display first.

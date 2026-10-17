@@ -177,8 +177,14 @@ class GeminiComputerUseReasoner:
     ``computer_use_generate`` — it creates no client of its own.
     """
 
-    def __init__(self, gemini_client: Any):
+    def __init__(self, gemini_client: Any, model: str | None = None):
         self._client = gemini_client
+        # The model the USER selected for this session; never a substitute.
+        self._model = model
+
+    def with_model(self, model: str | None) -> "GeminiComputerUseReasoner":
+        """A reasoner bound to ``model`` (same underlying client)."""
+        return GeminiComputerUseReasoner(self._client, model=model)
 
     async def next_actions(self, task: str, transcript: Transcript,
                            user_interjection: str | None = None) -> CUTurn:
@@ -189,5 +195,6 @@ class GeminiComputerUseReasoner:
             custom_functions=CUSTOM_FUNCTIONS,
             excluded_predefined_functions=EXCLUDED_PREDEFINED,
             environment="browser",
+            model=self._model,
         )
         return parse_response(resp)

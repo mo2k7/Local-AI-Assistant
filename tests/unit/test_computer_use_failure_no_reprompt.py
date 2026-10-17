@@ -85,7 +85,7 @@ def harness(server_harness, monkeypatch):  # noqa: F811
     _RetryingComputerUseClient.continuation_contents = []
     monkeypatch.setattr(main_module, "GeminiClient", _RetryingComputerUseClient)
 
-    async def failing_session(self, *, task, client, envelope_request_id, require_in_flight=True):
+    async def failing_session(self, *, task, client, envelope_request_id, require_in_flight=True, model=None):
         server_harness.launches.append({"task": task, "envelope": envelope_request_id})
         return {"ok": False, "output": "capture_failed: permissions_missing", "steps": 0}
 
