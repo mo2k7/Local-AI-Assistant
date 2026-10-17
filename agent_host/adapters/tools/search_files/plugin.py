@@ -441,11 +441,11 @@ class SearchFilesPlugin:
         # ---- mode-dependent pipeline configuration ----
         mcfg = _MODE_CONFIG.get(mode, _MODE_CONFIG["auto"])
         do_seed = bool(mcfg["seed"])
-        mdfind_timeout = int(mcfg["mdfind_timeout"])  # type: ignore[arg-type]
-        collect_cap_mult = int(mcfg["collect_cap_mult"])  # type: ignore[arg-type]
+        mdfind_timeout = int(mcfg["mdfind_timeout"])  # type: ignore[call-overload]
+        collect_cap_mult = int(mcfg["collect_cap_mult"])  # type: ignore[call-overload]
         fts_fallback = bool(mcfg["fts_fallback"])
-        seed_budget_cap_ms = int(mcfg["seed_budget_cap_ms"])  # type: ignore[arg-type]
-        seed_entries_cap = int(mcfg["seed_entries_cap"])  # type: ignore[arg-type]
+        seed_budget_cap_ms = int(mcfg["seed_budget_cap_ms"])  # type: ignore[call-overload]
+        seed_entries_cap = int(mcfg["seed_entries_cap"])  # type: ignore[call-overload]
 
         tier_stats: dict[str, dict[str, object]] = {
             "spotlight": {"elapsed_ms": 0.0, "scanned": 0, "matched": 0},

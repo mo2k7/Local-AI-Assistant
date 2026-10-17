@@ -6,7 +6,7 @@ class SafetyGovernor:
     def __init__(self, policy: SessionPolicy):
         self._p = policy
         self.stopped = False
-        self._last_hash = None
+        self._last_hash: str | None = None
         self._repeat = 0
 
     def stop(self) -> None:

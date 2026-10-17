@@ -160,7 +160,7 @@ class PromptOrchestrator:
         broadcast_session_refresh: Any,
         resolve_note_id: Any,
         # Exception class defined inside run_server()
-        request_timeout_error_cls: type,
+        request_timeout_error_cls: type[BaseException],
     ) -> None:
         # Services
         self._gemini_client = gemini_client
