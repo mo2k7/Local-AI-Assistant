@@ -42,11 +42,11 @@ def test_execute_timeout_surfaces_and_cancels_registry():
     async def go():
         return await c.execute({"type": "click", "x": 1, "y": 2})
 
-    try:
-        asyncio.run(go())
-        raise AssertionError("expected a TimeoutError to surface")
-    except asyncio.TimeoutError:
-        pass
+    # A hung execute becomes an observable failed step (the session should
+    # re-plan from the next screenshot), never an exception that kills the loop.
+    result = asyncio.run(go())
+    assert result.ok is False
+    assert result.error == "execute_timeout"
     # the pending future must not leak after the timeout
     assert reg._pending == {}
 

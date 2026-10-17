@@ -295,6 +295,16 @@ struct PermissionRow: View {
                 .font(.title2)
         case .denied, .restricted:
             Button("Fix in Settings") {
+                // Screen Recording must be actively *requested*
+                // (CGRequestScreenCaptureAccess) to register the app in the
+                // Settings list. The probe collapses notDetermined→denied, so
+                // this row shows "denied" even on a fresh/reset system where the
+                // app was never registered — and then it won't appear in the list
+                // for the user to toggle. Fire the request first so it registers,
+                // then open Settings.
+                if permission == .screenRecording {
+                    onRequest()
+                }
                 onOpenSettings()
             }
             .buttonStyle(.bordered)

@@ -346,7 +346,17 @@ class RuntimeServices:
         def _cleanup(_completed_task: asyncio.Task[None]) -> None:
             if lifecycle is not None:
                 try:
-                    if request_id in cancelled_prompt_requests or _completed_task.cancelled():
+                    # A handler may already have reported an error without raising.
+                    # Preserve that terminal outcome when the task's done callback runs.
+                    reported_state = lifecycle.state(request_id)
+                    if reported_state in {
+                        RequestState.COMPLETED, RequestState.ERROR, RequestState.CANCELLED,
+                    }:
+                        lifecycle.finish(request_id, reported_state)
+                        # Retrieve any exception even when an outcome was already reported.
+                        if not _completed_task.cancelled():
+                            _completed_task.exception()
+                    elif request_id in cancelled_prompt_requests or _completed_task.cancelled():
                         lifecycle.finish(request_id, RequestState.CANCELLED)
                     elif _completed_task.exception() is not None:
                         lifecycle.finish(request_id, RequestState.ERROR)

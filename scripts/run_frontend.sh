@@ -72,30 +72,144 @@ fi
 # Verify the binary actually exists before trying to run
 BINARY_PATH="${PROJECT_ROOT}/ui/.build/debug/AIAgentApp"
 if [[ ! -x "${BINARY_PATH}" ]]; then
-  # swift run will build+run, but we want to catch missing binary early
-  echo "[frontend] NOTE: Binary not at expected path, swift run will resolve" >&2
+  echo "[frontend] FATAL: built binary not found at ${BINARY_PATH}" >&2
+  exit 1
 fi
 
-cmd=(swift run --package-path ui --skip-build AIAgentApp)
+# ──────────────────────────────────────────────────────────────────────────
+# Launch as a real .app bundle via LaunchServices (open) — NOT `swift run`.
+#
+# A bare `swift run` executable is not registered with LaunchServices
+# (RespPID=NULL), so macOS cannot attribute Screen Recording / Accessibility
+# TCC grants to it: capture is denied with -3801 even when the grant exists and
+# the signature matches. Wrapping the signed binary in a .app launched via
+# `open` makes it a first-class app that is responsible for itself, so the grant
+# applies. (Verified empirically: bare binary = DENIED, .app + open = AUTHORIZED
+# with the identical binary, signature, and stored grant.)
+#
+# `open` does NOT inherit the shell environment, so the app's required env is
+# forwarded explicitly with `--env`.
+# ──────────────────────────────────────────────────────────────────────────
+SIGN_BUNDLE_ID="${AI_AGENT_SIGN_BUNDLE_ID:-com.aiagent.AIAgentApp}"
+# IMPORTANT: assemble the bundle OUTSIDE the iCloud project tree. iCloud attaches
+# extended attributes / resource forks to files under ~/Library/Mobile Documents,
+# which makes `codesign` fail ("resource fork, Finder information … not allowed")
+# and leaves the bundle unsigned → TCC grant can't attach. A local cache dir is
+# clean and keeps the bundle id (what the grant keys on) identical regardless.
+APP_BUNDLE="${HOME}/Library/Caches/com.aiagent.AIAgentApp/AIAgent.app"
 
+_resolve_sign_identity() {
+  if [[ -n "${AI_AGENT_SIGN_IDENTITY:-}" ]]; then printf '%s' "${AI_AGENT_SIGN_IDENTITY}"; return 0; fi
+  if security find-identity -v -p codesigning 2>/dev/null | grep -qF "AIAgent Local Dev"; then
+    printf '%s' "AIAgent Local Dev"; return 0
+  fi
+  local first
+  first="$(security find-identity -v -p codesigning 2>/dev/null \
+    | sed -n 's/^[[:space:]]*[0-9][)][[:space:]]*[0-9A-F]\{40\}[[:space:]]*"\(.*\)"$/\1/p' | head -1)"
+  [[ -n "${first}" ]] && { printf '%s' "${first}"; return 0; }
+  return 1
+}
+
+# Assemble the bundle fresh from the just-built binary.
+rm -rf "${APP_BUNDLE}"
+mkdir -p "${APP_BUNDLE}/Contents/MacOS"
+cp "${BINARY_PATH}" "${APP_BUNDLE}/Contents/MacOS/AIAgentApp"
+# SwiftPM resource bundles are looked up next to the executable — carry them over.
+for _res in "${PROJECT_ROOT}"/ui/.build/debug/*.bundle; do
+  [[ -e "${_res}" ]] && cp -R "${_res}" "${APP_BUNDLE}/Contents/MacOS/" 2>/dev/null || true
+done
+cat > "${APP_BUNDLE}/Contents/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleExecutable</key><string>AIAgentApp</string>
+<key>CFBundleIdentifier</key><string>${SIGN_BUNDLE_ID}</string>
+<key>CFBundleName</key><string>AI Agent</string>
+<key>CFBundleDisplayName</key><string>AI Agent</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleShortVersionString</key><string>1.0</string>
+<key>CFBundleVersion</key><string>1</string>
+<key>LSMinimumSystemVersion</key><string>13.0</string>
+<key>LSUIElement</key><true/>
+<key>NSPrincipalClass</key><string>NSApplication</string>
+<key>NSHighResolutionCapable</key><true/>
+<key>NSAppleEventsUsageDescription</key><string>AI Agent needs Apple Events access to interact with other applications.</string>
+</dict></plist>
+PLIST
+
+# SwiftPM's resource bundles ship as FLAT bundles with no Info.plist, which
+# codesign rejects ("bundle format unrecognized"). Give each one a minimal
+# Info.plist so it becomes a signable bundle.
+for _nb in "${APP_BUNDLE}"/Contents/MacOS/*.bundle; do
+  [[ -d "${_nb}" ]] || continue
+  if [[ ! -f "${_nb}/Info.plist" ]]; then
+    _bn="$(basename "${_nb}" .bundle)"
+    cat > "${_nb}/Info.plist" <<NBPLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>${SIGN_BUNDLE_ID}.${_bn}</string>
+<key>CFBundlePackageType</key><string>BNDL</string>
+</dict></plist>
+NBPLIST
+  fi
+done
+
+# Strip extended attributes / resource forks (carried over from the iCloud source
+# binary) — codesign refuses to sign anything that has them.
+xattr -cr "${APP_BUNDLE}" 2>/dev/null || true
+
+# Sign with a stable identity so the TCC grant attaches and persists. Nested
+# resource bundles MUST be signed before the outer app (codesign won't recurse
+# into them without --deep, and --deep can't handle these flat bundles).
+if SIGN_IDENTITY="$(_resolve_sign_identity)"; then
+  _sign_ok=1
+  for _nb in "${APP_BUNDLE}"/Contents/MacOS/*.bundle; do
+    [[ -d "${_nb}" ]] || continue
+    codesign --force --sign "${SIGN_IDENTITY}" "${_nb}" >>"${LOG_FILE}" 2>&1 || _sign_ok=0
+  done
+  if codesign --force --identifier "${SIGN_BUNDLE_ID}" --sign "${SIGN_IDENTITY}" \
+      "${APP_BUNDLE}" >>"${LOG_FILE}" 2>&1 && [[ "${_sign_ok}" -eq 1 ]]; then
+    echo "[frontend] Signed app bundle with '${SIGN_IDENTITY}' (id=${SIGN_BUNDLE_ID})"
+  else
+    echo "[frontend] WARN: app-bundle signing had issues (see ${LOG_FILE}); TCC grants may not apply" >&2
+  fi
+else
+  echo "[frontend] WARN: no code-signing identity found; TCC grants will not persist across rebuilds" >&2
+fi
+
+# Forward the env the app needs (open does not inherit the shell environment).
+open_env=(
+  --env "AI_AGENT_BACKEND_URL=${AI_AGENT_BACKEND_URL}"
+  --env "AI_AGENT_IPC_AUTH_TOKEN=${AI_AGENT_IPC_AUTH_TOKEN:-}"
+  --env "AI_AGENT_DISABLE_BOOTSTRAP_REEXEC=1"
+  --env "AI_AGENT_BOOTSTRAPPED=1"
+)
+while IFS='=' read -r _k _v; do
+  case "${_k}" in
+    AI_AGENT_BACKEND_URL|AI_AGENT_IPC_AUTH_TOKEN|AI_AGENT_DISABLE_BOOTSTRAP_REEXEC|AI_AGENT_BOOTSTRAPPED) ;;
+    AI_AGENT_*) open_env+=( --env "${_k}=${_v}" ) ;;
+  esac
+done < <(env | grep '^AI_AGENT_' || true)
+
+echo "[frontend] Launching ${APP_BUNDLE} via LaunchServices (open)…"
 if [[ "${BACKGROUND}" -eq 1 ]]; then
-  (
-    cd "${PROJECT_ROOT}"
-    AI_AGENT_BACKEND_URL="${AI_AGENT_BACKEND_URL}" \
-    AI_AGENT_IPC_AUTH_TOKEN="${AI_AGENT_IPC_AUTH_TOKEN:-}" \
-    AI_AGENT_DISABLE_BOOTSTRAP_REEXEC="${AI_AGENT_DISABLE_BOOTSTRAP_REEXEC:-1}" \
-    AI_AGENT_BOOTSTRAPPED="${AI_AGENT_BOOTSTRAPPED:-1}" \
-    exec "${cmd[@]}"
-  ) >>"${LOG_FILE}" 2>&1 &
-  FRONTEND_PID=$!
-  echo "${FRONTEND_PID}" > "${PID_FILE}"
-  echo "frontend_pid=${FRONTEND_PID}"
+  open -n "${open_env[@]}" "${APP_BUNDLE}" >>"${LOG_FILE}" 2>&1
+  # `open` returns immediately; resolve the launched PID for the caller.
+  FRONTEND_PID=""
+  for _ in $(seq 1 40); do
+    FRONTEND_PID="$(pgrep -n -f "AIAgent.app/Contents/MacOS/AIAgentApp" 2>/dev/null || true)"
+    [[ -n "${FRONTEND_PID}" ]] && break
+    sleep 0.25
+  done
+  if [[ -n "${FRONTEND_PID}" ]]; then
+    echo "${FRONTEND_PID}" > "${PID_FILE}"
+    echo "frontend_pid=${FRONTEND_PID}"
+  else
+    echo "[frontend] WARN: could not resolve launched app PID" >&2
+  fi
   exit 0
 fi
 
-cd "${PROJECT_ROOT}"
-AI_AGENT_BACKEND_URL="${AI_AGENT_BACKEND_URL}" \
-AI_AGENT_IPC_AUTH_TOKEN="${AI_AGENT_IPC_AUTH_TOKEN:-}" \
-AI_AGENT_DISABLE_BOOTSTRAP_REEXEC="${AI_AGENT_DISABLE_BOOTSTRAP_REEXEC:-1}" \
-AI_AGENT_BOOTSTRAPPED="${AI_AGENT_BOOTSTRAPPED:-1}" \
-exec "${cmd[@]}" >>"${LOG_FILE}" 2>&1
+# Foreground: block until the app quits.
+open -n -W "${open_env[@]}" "${APP_BUNDLE}" >>"${LOG_FILE}" 2>&1

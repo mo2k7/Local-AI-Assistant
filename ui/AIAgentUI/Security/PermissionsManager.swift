@@ -10,6 +10,7 @@
 import Foundation
 import AppKit
 import ApplicationServices
+import CoreGraphics
 import ScreenCaptureKit
 import os.log
 
@@ -509,6 +510,14 @@ final class PermissionsManager: ObservableObject {
 
     private func requestScreenRecordingPermission() {
         Task {
+            // CGRequestScreenCaptureAccess() is the canonical *request* API: when
+            // the status is notDetermined it shows the system prompt AND registers
+            // the app under System Settings → Screen & System Audio Recording so a
+            // toggle row exists. SCShareableContent only *probes* (reads shareable
+            // content) and will not re-register the app after a `tccutil reset`,
+            // leaving it absent from the list with no way back in. The call blocks
+            // until the user responds, so run it off the main actor; then refresh.
+            _ = await Task.detached { CGRequestScreenCaptureAccess() }.value
             _ = await Self.probeScreenRecordingPermissionStatus()
             try? await Task.sleep(nanoseconds: 1_000_000_000)
             await MainActor.run {

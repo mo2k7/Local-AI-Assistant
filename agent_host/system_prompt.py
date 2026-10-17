@@ -216,6 +216,14 @@ def format_tool_belt(tools: Sequence[dict[str, Any]]) -> str:
         lines.append(
             "- Use `apply_ops` only when a concrete plan already exists and the user wants execution, not merely advice or a preview."
         )
+    if "computer_use" in available_tool_names:
+        lines.extend(
+            [
+                "- Use `computer_use` whenever the user wants you to **operate the Mac like a human would**: open an app and interact with it, click/type/scroll, browse inside an app (Safari, Mail, etc.), or run terminal commands as part of a task. It captures the screen and drives the real cursor/keyboard.",
+                "- Route requests like 'open Safari and …', 'use my computer to …', 'control my Mac', 'open <app> and do X', 'go to <site> and …', or any multi-step on-screen task to `computer_use`.",
+                "- Prefer `computer_use` over `open_item` for ANY request that involves *doing something* in an app, not merely revealing a file. `open_item` only surfaces a file/app in Finder; it cannot click, type, or navigate.",
+            ]
+        )
 
     lines.extend(
         [
@@ -230,6 +238,14 @@ def format_tool_belt(tools: Sequence[dict[str, Any]]) -> str:
             "- Do not call `apply_ops` just because the user mentioned organization or cleanup; inspect and plan first.",
             "- Do not call `browse_web` for local-machine questions, repository inspection, or note editing.",
             "- Do not answer latest/current web questions from stale memory when `browse_web` is available.",
+        ]
+    )
+    if "computer_use" in available_tool_names:
+        lines.append(
+            "- Do not use `open_item` to satisfy 'open an app and do X', 'control my computer', or any interactive on-screen task — that is `computer_use`. `open_item` is only for statically revealing a known file/app."
+        )
+    lines.extend(
+        [
             "",
             "## SEARCH TOOL BEST PRACTICES",
             "",

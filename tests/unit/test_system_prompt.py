@@ -78,6 +78,67 @@ def test_format_tool_belt_includes_tool_routing_playbook_for_loaded_tools() -> N
     assert "Do not answer latest/current web questions from stale memory" in text
 
 
+def test_format_tool_belt_routes_computer_control_to_computer_use() -> None:
+    """When computer_use is available, the playbook must steer GUI/app-control
+    requests to it instead of open_item (regression: model picked the disabled
+    open_item tool for 'open Safari')."""
+    tools = [
+        {
+            "name": "open_item",
+            "description": "Open an item (file or app) by path",
+            "parameters": {"type": "object", "properties": {"path": {"type": "string"}}},
+        },
+        {
+            "name": "computer_use",
+            "description": "Drive the Mac (mouse, keyboard, apps) to accomplish a task",
+            "parameters": {"type": "object", "properties": {"task": {"type": "string"}}, "required": ["task"]},
+        },
+    ]
+
+    text = format_tool_belt(tools)
+
+    # Positive routing: interactive control must name computer_use.
+    assert "`computer_use`" in text
+    assert "open" in text.lower() and "app" in text.lower()
+    # Anti-pattern: open_item must be explicitly disclaimed for interactive control.
+    assert "Do not use `open_item`" in text
+
+
+def test_format_tool_belt_omits_computer_use_routing_when_unavailable() -> None:
+    """No computer_use guidance leaks in when the tool is not loaded."""
+    tools = [
+        {
+            "name": "search_files",
+            "description": "Find files",
+            "parameters": {"type": "object", "properties": {"query": {"type": "string"}}},
+        },
+    ]
+
+    text = format_tool_belt(tools)
+
+    assert "`computer_use`" not in text
+
+
+def test_live_schema_catalog_exposes_computer_use_to_the_model() -> None:
+    """Regression: the live prompt is built from schemas/*.json. If computer_use
+    has no schema it never reaches the model's catalog/routing, so the model
+    falls back to open_item. Guards that schemas/computer_use.json exists and
+    is surfaced through the real build_system_prompt path."""
+    from agent_host.schema_validator import SchemaValidator
+
+    schemas_dir = Path(__file__).resolve().parents[2] / "schemas"
+    validator = SchemaValidator(schemas_dir=schemas_dir)
+    tools = validator.get_all_tools_for_gemini()
+    names = {t.get("name") for t in tools}
+
+    assert "computer_use" in names, "computer_use missing from schema-derived tool catalog"
+
+    prompt = build_system_prompt(tools)
+    assert "`computer_use`" in prompt
+    # The routing guidance (not just the bare catalog entry) must render.
+    assert "operate the Mac like a human" in prompt
+
+
 def test_build_system_prompt_preserves_base_tool_routing_contract(tmp_path: Path) -> None:
     prompt_path = tmp_path / "prompt.md"
     prompt_path.write_text(

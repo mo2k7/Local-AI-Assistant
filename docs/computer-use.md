@@ -128,10 +128,23 @@ that is a future change — it is deliberately not enabled today.
 
 ## On-device / live verification checklist
 
-Most of Plan 5 can only be verified on a real Mac with the two permissions
-granted and a valid `GOOGLE_API_KEY`. The headless work (Task 6 error-recovery
-unit tests, Task 7 overlay throttle, Task 1 onboarding hook, this runbook) is
-done; the following steps are **deferred to your Mac**.
+The interception gap is **closed** and the reasoning path is **calibrated
+against the live model** (2026-07-03). What remains is genuinely on-device: real
+cursor/screen and (for voice) the local ML models. Status per task below.
+
+**Done (verified):**
+- §7 interception — `computer_use` runs the real session; the audit log shows
+  every dispatched action (a live run logged 5 `computer_action` events where the
+  old fabrication logged 0). Backends: `orchestrator.py` →
+  `InfrastructureHandlers.run_computer_session`.
+- Task 2 live calibration — multi-turn `build_contents`, real function vocabulary
+  (`click_at`, `type_text_at`, `hover_at`, `scroll_at`/`scroll_document`,
+  `drag_and_drop`, `key_combination`, `navigate`, `go_back`/`go_forward`,
+  `open_web_browser`, `wait_5_seconds`), 0-999 coords, PNG capture, per-turn
+  `url` — all reconciled against `gemini-2.5-computer-use-preview-10-2025` and
+  pinned in `tests/unit/test_computer_use_translate.py`.
+- Voice (§9) backend — STT/TTS/VAD pipeline + ternary `ask_user` + double-poll
+  interrupts, all headless-tested; Swift audio layer compiles.
 
 ### Task 1 — permissions grant flow ⟦ON-DEVICE⟧
 - With Accessibility **and** Screen Recording revoked, start a session.
@@ -198,8 +211,46 @@ CGEvent global points.
 - Step 1 (overlay throttle to ≤20 Hz, drop redundant states) is done in
   `PresenceOverlayController.update()`.
 - ⟦ON-DEVICE⟧ Step 2: confirm per-step latency is dominated by the model call
-  (~1–3s), not capture/encode. If capture is heavy, cap the JPEG longest side
+  (~1–3s), not capture/encode. If capture is heavy, cap the PNG longest side
   (the existing `maxDimension = 2048` default is fine — normalized coords stay
   valid regardless).
 - **Pass:** a 10-step task runs smoothly; the overlay doesn't stutter; CPU stays
   reasonable.
+
+## Voice (§9) — talk to it while it works
+
+Voice is a concurrent out-of-band channel, not a mode. The mic streams to the
+backend (16 kHz PCM); the backend runs VAD/STT/TTS. It is fully **opt-in**: with
+no models installed the pipeline degrades to silent and the rest of the loop is
+unaffected.
+
+### Enabling the local models
+The engines load lazily and are absent from the default install (heavy wheels;
+avoids breaking the Python 3.14 env). Install them when you want live voice:
+
+```bash
+poetry run pip install faster-whisper   # STT  (base.en; CPU int8 on Mac)
+poetry run pip install mlx-audio         # TTS  (Kokoro-82M, on-device)
+poetry run pip install torch numpy       # VAD  (Silero via torch.hub) + audio math
+```
+
+Toggles (all default to the engine, which self-disables if missing):
+`AI_AGENT_VOICE_STT=off|faster-whisper`, `AI_AGENT_VOICE_TTS=off|kokoro`,
+`AI_AGENT_VOICE_VAD=off|silero`, `AI_AGENT_VOICE_STT_MODEL=base.en`.
+
+The Mac app needs **Microphone** permission (added to `Info.plist` /
+`AIAgent.entitlements`); it prompts on first use.
+
+### Task 8 — voice acceptance ⟦LIVE⟧
+Start a computer-use session, then while it runs:
+1. Speak an interjection ("actually, check AMD instead"). **Pass:** the overlay
+   shows *Listening…*, the next reasoning turn incorporates it (no separate code
+   path from a typed goal).
+2. Trigger an `ask_user` (give a deliberately ambiguous task). **Pass:** the
+   agent *speaks* a clarifying question (Kokoro), the overlay shows *asking…*,
+   the loop pauses, and your spoken reply resumes it.
+3. Say a stop-word ("stop"/"wait"). **Pass:** the session hard-stops immediately
+   — same path as ⌘⌥Esc — even mid-action-boundary and even while it's speaking
+   (half-duplex: mic muted during TTS, stop-words still honored).
+- The grounding rule binds voice too (§11): a spoken *answer* that skipped
+  grounding is refused the same way a typed one is; a spoken *question* is fine.

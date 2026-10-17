@@ -915,6 +915,24 @@ final class IPCClient: ObservableObject {
         _ = try await sendRPC(method: "computer.stop", params: [:])
     }
 
+    /// Streams one base64-encoded PCM16 mic frame to the active computer-use
+    /// session. `continuous` routes it through backend VAD (always-on mic);
+    /// otherwise it buffers until `sendComputerVoiceEnd` (push-to-talk).
+    func sendComputerVoiceFrame(pcmBase64: String, continuous: Bool) async throws {
+        _ = try await sendRPC(method: "computer.voice_frame", params: [
+            "pcm_b64": AnyCodable(pcmBase64),
+            "continuous": AnyCodable(continuous),
+        ])
+    }
+
+    /// Signals end-of-utterance (push-to-talk release). The backend transcribes
+    /// the buffered audio. A frontend that does its own STT may pass a transcript.
+    func sendComputerVoiceEnd(transcript: String = "") async throws {
+        _ = try await sendRPC(method: "computer.voice_end", params: [
+            "transcript": AnyCodable(transcript),
+        ])
+    }
+
     /// Sends a proxied tool execution result back to the backend.
     func sendToolExecuteResponse(proxyKey: String, result: [String: Any]) async throws {
         _ = try await sendRPC(

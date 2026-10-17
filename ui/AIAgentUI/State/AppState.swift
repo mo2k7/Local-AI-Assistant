@@ -819,14 +819,9 @@ final class AppState: ObservableObject {
                     self.startupPhase = .ready
                     self.connectionMode = .localBackend
                     self.startReconciliationLoopIfNeeded()
-                    // Sync API key to shared UserDefaults for cross-platform access
-                    let googleKey = ProcessInfo.processInfo.environment["GOOGLE_API_KEY"]?
-                        .trimmingCharacters(in: .whitespacesAndNewlines)
-                    let geminiKey = ProcessInfo.processInfo.environment["GEMINI_API_KEY"]?
-                        .trimmingCharacters(in: .whitespacesAndNewlines)
-                    if let apiKey = [googleKey, geminiKey].compactMap({ $0 }).first(where: { !$0.isEmpty }) {
-                        UserDefaults.standard.set(apiKey, forKey: "gemini_api_key")
-                    }
+                    Self.persistEnvironmentAPIKeyIfNeeded(
+                        environment: ProcessInfo.processInfo.environment
+                    )
                     Task { @MainActor [weak self] in
                         await self?.refreshModelCatalogIfNeeded()
                         await self?.bootstrapSessionsIfNeeded()
@@ -4641,6 +4636,20 @@ final class AppState: ObservableObject {
         let cappedAttempt = max(1, min(attempt, 5))
         let seconds = min(pow(2.0, Double(cappedAttempt - 1)), 8.0)
         return UInt64(seconds * 1_000_000_000)
+    }
+
+    static func persistEnvironmentAPIKeyIfNeeded(
+        environment: [String: String],
+        defaults: UserDefaults = .standard
+    ) {
+        let stored = defaults.string(forKey: "gemini_api_key")?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard stored.isEmpty else { return }
+        let candidates = [environment["GOOGLE_API_KEY"], environment["GEMINI_API_KEY"]]
+        if let key = candidates.compactMap({ $0?.trimmingCharacters(in: .whitespacesAndNewlines) })
+            .first(where: { !$0.isEmpty }) {
+            defaults.set(key, forKey: "gemini_api_key")
+        }
     }
 
     private static func loadBoolSetting(key: String, defaultValue: Bool) -> Bool {

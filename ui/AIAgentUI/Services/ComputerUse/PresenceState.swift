@@ -5,12 +5,18 @@ enum PresenceState: Sendable, Equatable {
     case idle
     case acting(x: Int, y: Int, caption: String)
     case highStakes(x: Int, y: Int, caption: String, hint: String)
+    case asking(caption: String)      // §9: agent asked a spoken question
+    case listening                     // mic open, waiting on the user
     case done
 
     static func from(action: String, payload: [String: Any]) -> PresenceState {
         switch action {
         case "done": return .done
         case "error": return .done
+        case "ask":
+            return .asking(caption: (payload["text"] as? String) ?? "…")
+        case "listening":
+            return .listening
         case "step":
             let caption = (payload["text"] as? String) ?? "Working…"
             let act = payload["action"] as? [String: Any]

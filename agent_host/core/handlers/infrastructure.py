@@ -128,9 +128,12 @@ class InfrastructureHandlers:
 
         # Computer-use session state (Plan 3). `_gemini_cu` is injected at
         # composition root (main.py); the registry/runner are created per
-        # computer.start round-trip, mirroring `_pending_screen_captures`.
+        # session, mirroring `_pending_screen_captures`. Only one session may
+        # drive the machine at a time — there is exactly one mouse.
         self._computer_registry: Any = None
         self._computer_runner: Any = None
+        self._computer_session_active: bool = False
+        self._computer_voice: Any = None
         self._gemini_cu: Any = None
 
     def set_nlp_preload_task(self, task: asyncio.Task[None] | None) -> None:
@@ -704,7 +707,24 @@ class InfrastructureHandlers:
     # ------------------------------------------------------------------
 
     # request senders (lifecycle events to the app)
-    async def _computer_send(self, client, action: str, request_id: str, payload: dict) -> None:
+    async def _computer_send(
+        self,
+        client,
+        action: str,
+        request_id: str,
+        payload: dict,
+        *,
+        require_in_flight: bool = True,
+    ) -> None:
+        """Send a ``computer``-domain lifecycle event.
+
+        ``request_id`` must be an id the IPC bridge knows (the in-flight prompt
+        request, or an RPC id with ``require_in_flight=False``). Per-operation
+        correlation ids for capture/execute round-trips ride in ``payload``
+        ["request_id"] — the Swift agent answers with that one. Using the
+        per-op uuid as the envelope id silently drops the send (the bridge
+        gates unknown ids when ``require_in_flight`` is set).
+        """
         from agent_host.contracts.types.ipc_messages import SystemMessage
 
         await self._ipc_bridge.send_request_message(
@@ -713,7 +733,7 @@ class InfrastructureHandlers:
             payload=SystemMessage.lifecycle_event(
                 request_id, domain="computer", action=action, payload=payload
             ).to_bytes(),
-            require_in_flight=True,
+            require_in_flight=require_in_flight,
         )
 
     async def handle_computer_capture_response(self, request, client) -> None:
@@ -736,44 +756,165 @@ class InfrastructureHandlers:
         })
         await client.send(ResultMessage.create(request.id, "ok").to_bytes())
 
-    async def handle_computer_start(self, request, client) -> None:
-        from agent_host.contracts.types.ipc_messages import ResultMessage, SystemMessage
+    async def run_computer_session(
+        self,
+        *,
+        task: str,
+        client: Any,
+        envelope_request_id: str,
+        require_in_flight: bool = True,
+    ) -> dict[str, Any]:
+        """Run one computer-use session to completion; return the REAL outcome.
+
+        Single entry point for both the orchestrator's ``computer_use``
+        interception (the active path) and the legacy ``computer.start`` RPC.
+        Lifecycle events (``capture``/``execute`` round-trips and
+        ``step``/``done``/``error`` progress) stream to the client under
+        ``envelope_request_id``; the terminal event becomes the returned
+        outcome so the model is answered with what actually happened.
+        """
+        import base64 as _b64
+
         from agent_host.computer_use.backend_os_client import (
             BackendOSActionClient,
             PendingRegistry,
         )
-        from agent_host.computer_use.session import ComputerUseSession
         from agent_host.computer_use.runner import ComputerUseRunner
+        from agent_host.computer_use.session import ComputerUseSession
         from agent_host.computer_use.types import SessionPolicy
+        from agent_host.computer_use.voice import (
+            BackendVoiceControlClient,
+            load_default_stt,
+            load_default_tts,
+            load_default_vad,
+        )
 
-        task = request.params.get("task", "")
-        self._computer_registry = PendingRegistry()
+        if self._computer_session_active:
+            return {
+                "ok": False,
+                "output": "A computer-use session is already running; only one may drive the machine.",
+                "steps": 0,
+            }
+        if self._gemini_cu is None:
+            return {
+                "ok": False,
+                "output": "Computer-use reasoning client is not configured.",
+                "steps": 0,
+            }
+
+        policy = SessionPolicy()
+        registry = PendingRegistry()
+        self._computer_registry = registry
         os_client = BackendOSActionClient(
-            lambda a, rid, p: self._computer_send(client, a, rid, p), self._computer_registry
-        )
-        audit_cb = lambda action: self._audit_logger.log_event(
-            "computer_action", {"action": action}
+            lambda action, op_rid, payload: self._computer_send(
+                client,
+                action,
+                envelope_request_id,
+                payload,
+                require_in_flight=require_in_flight,
+            ),
+            registry,
         )
 
-        def factory():
-            return ComputerUseSession(self._gemini_cu, os_client, SessionPolicy(), audit=audit_cb)
+        # Voice channel (§9). Engines degrade to silent if unavailable, so this
+        # is always safe to create; the frontend streams PCM to voice_frame/
+        # voice_end and plays back the `speak` lifecycle event's audio.
+        async def speak_out(audio: Any) -> None:
+            await self._computer_send(
+                client, "speak", envelope_request_id,
+                {
+                    "pcm_b64": _b64.b64encode(audio.pcm16).decode("ascii"),
+                    "sample_rate": audio.sample_rate,
+                },
+                require_in_flight=require_in_flight,
+            )
 
-        async def emit(ev):
-            await client.send(SystemMessage.lifecycle_event(
-                request.id,
-                domain="computer",
-                action=("done" if ev.kind == "done" else "error" if ev.kind == "error" else "step"),
-                payload={
+        voice = BackendVoiceControlClient(
+            stt=load_default_stt(), tts=load_default_tts(),
+            vad=load_default_vad(), speak_out=speak_out,
+        )
+        self._computer_voice = voice
+
+        def audit_cb(action: dict) -> None:
+            self._audit_logger.log_event("computer_action", {"action": action})
+
+        def factory() -> Any:
+            return ComputerUseSession(
+                self._gemini_cu, os_client, policy, audit=audit_cb, voice=voice)
+
+        outcome: dict[str, Any] = {"ok": False, "output": "", "steps": 0}
+
+        # StepEvent.kind → lifecycle action. ask/listening drive the presence
+        # overlay's speaking/listening states; step/done/error as before.
+        _action_for = {
+            "done": "done", "error": "error", "step": "step",
+            "ask": "ask", "listening": "listening",
+        }
+
+        async def emit(ev: Any) -> None:
+            if ev.kind == "step" and ev.action is not None:
+                outcome["steps"] += 1
+            elif ev.kind == "done":
+                outcome["ok"] = True
+                outcome["output"] = ev.text or "Task completed."
+            elif ev.kind == "error":
+                outcome["ok"] = False
+                outcome["output"] = ev.error or "computer-use session error"
+            await self._computer_send(
+                client,
+                _action_for.get(ev.kind, "step"),
+                envelope_request_id,
+                {
                     "text": ev.text,
                     "action": ev.action,
                     "high_stakes": ev.high_stakes,
                     "error": ev.error,
                 },
-            ).to_bytes())
+                require_in_flight=require_in_flight,
+            )
 
-        self._computer_runner = ComputerUseRunner(factory, emit)
+        runner = ComputerUseRunner(factory, emit)
+        self._computer_runner = runner
+        self._computer_session_active = True
+        self._audit_logger.log_event("computer_session", {"phase": "start", "task": task})
+        try:
+            # Governor already bounds the loop at policy.max_seconds; the extra
+            # margin only catches a wedged capture/execute await.
+            await asyncio.wait_for(runner.run(task), timeout=policy.max_seconds + 30.0)
+        except asyncio.TimeoutError:
+            runner.stop()
+            outcome["ok"] = False
+            outcome["output"] = "computer-use session timed out"
+        except Exception as exc:  # session bugs must not kill the prompt turn
+            logger.error("computer-use session crashed: %s", exc)
+            outcome["ok"] = False
+            outcome["output"] = f"computer-use session failed: {exc}"
+        finally:
+            self._computer_session_active = False
+            self._computer_voice = None
+            registry.cancel_all()
+            self._audit_logger.log_event(
+                "computer_session",
+                {
+                    "phase": "end",
+                    "ok": outcome["ok"],
+                    "steps": outcome["steps"],
+                    "output": str(outcome["output"])[:500],
+                },
+            )
+        return outcome
+
+    async def handle_computer_start(self, request, client) -> None:
+        from agent_host.contracts.types.ipc_messages import ResultMessage
+
+        task = request.params.get("task", "")
         await client.send(ResultMessage.create(request.id, "started").to_bytes())
-        await self._computer_runner.run(task)
+        await self.run_computer_session(
+            task=task,
+            client=client,
+            envelope_request_id=str(request.id),
+            require_in_flight=False,
+        )
 
     async def handle_computer_stop(self, request, client) -> None:
         from agent_host.contracts.types.ipc_messages import ResultMessage
@@ -783,6 +924,51 @@ class InfrastructureHandlers:
         if getattr(self, "_computer_registry", None):
             self._computer_registry.cancel_all()
         await client.send(ResultMessage.create(request.id, "stopped").to_bytes())
+
+    # ── voice channel (§9): mic frames stream in, speech streams out ──────
+    async def handle_computer_voice_frame(self, request, client) -> None:
+        """Append one base64 PCM16 frame to the active session's utterance
+        buffer (push-to-talk / continuous mic)."""
+        import base64
+
+        from agent_host.contracts.types.ipc_messages import ResultMessage
+
+        voice = getattr(self, "_computer_voice", None)
+        if voice is not None:
+            pcm_b64 = request.params.get("pcm_b64", "")
+            # `continuous` frames (VAD-driven, always-on mic) route through the
+            # detector; push-to-talk frames just buffer until voice_end.
+            continuous = bool(request.params.get("continuous", False))
+            if pcm_b64:
+                try:
+                    pcm = base64.b64decode(pcm_b64)
+                    if continuous:
+                        await voice.feed_continuous(pcm)
+                    else:
+                        voice.push_frame(pcm)
+                except Exception as exc:  # malformed frame must not kill the session
+                    logger.warning("bad voice frame: %s", exc)
+            # A live partial transcript (frontend-side) can trip the stop-word
+            # reflex immediately, even mid-speech.
+            partial = request.params.get("partial_transcript", "")
+            if partial:
+                voice.note_partial_transcript(partial)
+        await client.send(ResultMessage.create(request.id, "ok").to_bytes())
+
+    async def handle_computer_voice_end(self, request, client) -> None:
+        """End-of-utterance (push-to-talk release / VAD offset): transcribe and
+        enqueue the resulting signal. Or accept a frontend-provided transcript
+        directly (WhisperKit path)."""
+        from agent_host.contracts.types.ipc_messages import ResultMessage
+
+        voice = getattr(self, "_computer_voice", None)
+        if voice is not None:
+            transcript = request.params.get("transcript", "")
+            if transcript:
+                await voice.submit_transcript(transcript)
+            else:
+                await voice.end_utterance()
+        await client.send(ResultMessage.create(request.id, "ok").to_bytes())
 
     # ------------------------------------------------------------------
     # handle_device_register

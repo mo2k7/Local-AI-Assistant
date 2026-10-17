@@ -49,6 +49,13 @@ class BackendOSActionClient:
         except asyncio.TimeoutError:
             self._reg.discard(rid)
             raise
+        except asyncio.CancelledError:
+            # Kill switch cancels pending op futures (registry.cancel_all).
+            # That is an op-level abort, not task cancellation — surface it as
+            # a normal error so `except Exception` recovery paths handle it.
+            if fut.cancelled():
+                raise RuntimeError("computer-use capture cancelled") from None
+            raise
         if data.get("error"):
             return Screenshot(image_b64="", width_pt=0, height_pt=0)
         return Screenshot(
@@ -56,6 +63,7 @@ class BackendOSActionClient:
             width_pt=int(data.get("width_pt", 0)),
             height_pt=int(data.get("height_pt", 0)),
             ocr_text=data.get("ocr_text", ""),
+            url=data.get("url", ""),
         )
 
     async def execute(self, action: dict) -> ExecResult:
@@ -65,5 +73,9 @@ class BackendOSActionClient:
             data = await asyncio.wait_for(fut, self._timeout)
         except asyncio.TimeoutError:
             self._reg.discard(rid)
+            return ExecResult(ok=False, error="execute_timeout")
+        except asyncio.CancelledError:
+            if fut.cancelled():
+                return ExecResult(ok=False, error="execute_cancelled")
             raise
         return ExecResult(ok=bool(data.get("ok")), error=data.get("error", ""))

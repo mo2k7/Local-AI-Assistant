@@ -1573,10 +1573,18 @@ async def run_server(
     )
     server.register_handler("computer.start", infra.handle_computer_start)
     server.register_handler("computer.stop", infra.handle_computer_stop)
-    # Computer-use (Plan 3): reuse the existing genai.Client for the CU model.
-    from agent_host.computer_use.gemini_cu import GeminiCU
+    server.register_handler("computer.voice_frame", infra.handle_computer_voice_frame)
+    server.register_handler("computer.voice_end", infra.handle_computer_voice_end)
+    # Computer-use: the reasoner drives the CU loop THROUGH the existing Gemini
+    # client (reuses its genai.Client/key/http options; calls the async
+    # computer_use_generate) — no separate client or connection is created.
+    from agent_host.computer_use.gemini_cu import GeminiComputerUseReasoner
 
-    infra._gemini_cu = GeminiCU(gemini_client._client)
+    infra._gemini_cu = GeminiComputerUseReasoner(gemini_client)
+    # Computer-use interception: the orchestrator drives the real session on a
+    # `computer_use` tool call and answers the model with the real outcome —
+    # the delegation marker must never reach the model (ambition doc §7).
+    orchestrator.set_computer_use_launcher(infra.run_computer_session)
     server.register_handler("device.register", infra.handle_device_register)
     server.register_handler("tool.execute_response", infra.handle_tool_execute_response)
     server.register_handler("ping", infra.handle_ping)

@@ -21,6 +21,9 @@ PROJECT_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 RUN_ID=""
 SKIP_BACKEND=0
 KEEP_ARTIFACTS=0
+RUN_HEALTHCHECK=1
+# Per-check upper bound (each phase polls until healthy or this elapses).
+HEALTHCHECK_TIMEOUT_MS="${AI_AGENT_HEALTHCHECK_TIMEOUT_MS:-30000}"
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --run-id)
@@ -35,9 +38,17 @@ while [[ $# -gt 0 ]]; do
       KEEP_ARTIFACTS=1
       shift
       ;;
+    --no-healthcheck)
+      RUN_HEALTHCHECK=0
+      shift
+      ;;
+    --healthcheck-timeout)
+      HEALTHCHECK_TIMEOUT_MS="${2:-30000}"
+      shift 2
+      ;;
     *)
       echo "Unknown argument: $1" >&2
-      echo "Usage: bash scripts/start_latest_app.sh [--run-id <id>] [--skip-backend] [--keep-artifacts]" >&2
+      echo "Usage: bash scripts/start_latest_app.sh [--run-id <id>] [--skip-backend] [--keep-artifacts] [--no-healthcheck] [--healthcheck-timeout <ms>]" >&2
       exit 1
       ;;
   esac
@@ -465,12 +476,21 @@ fi
 # Paths
 # ──────────────────────────────────────────────────────────────
 BACKEND_PID_FILE="${AI_AGENT_RUN_DIR}/startup_backend.pid"
+FRONTEND_PID_FILE="${AI_AGENT_RUN_DIR}/startup_frontend.pid"
 BUILD_LOG="${AI_AGENT_RUN_DIR}/startup_build.log"
 
 cleanup() {
   set +e
   if [[ -f "${LOCK_FILE}" ]] && [[ "$(cat "${LOCK_FILE}" 2>/dev/null || true)" == "$$" ]]; then
     rm -f "${LOCK_FILE}"
+  fi
+  # Frontend first (it depends on the backend), then backend.
+  if [[ -f "${FRONTEND_PID_FILE}" ]]; then
+    fpid="$(cat "${FRONTEND_PID_FILE}" 2>/dev/null || true)"
+    if [[ -n "${fpid}" ]] && kill -0 "${fpid}" 2>/dev/null; then
+      kill -TERM -- "-${fpid}" 2>/dev/null || true
+      kill "${fpid}" 2>/dev/null || true
+    fi
   fi
   if [[ "${SKIP_BACKEND}" -eq 0 ]] && [[ -f "${BACKEND_PID_FILE}" ]]; then
     pid="$(cat "${BACKEND_PID_FILE}" 2>/dev/null || true)"
@@ -500,6 +520,19 @@ echo "[config] run_id    = ${AI_AGENT_RUN_ID}"
 echo "[config] run_dir   = ${AI_AGENT_RUN_DIR}"
 echo "[config] backend   = ${AI_AGENT_BACKEND_URL}"
 echo "[config] build_log = ${BUILD_LOG}"
+
+# Code provenance — surface exactly which source revision this fresh build is
+# compiling, so "most up-to-date code" is verifiable rather than assumed.
+if command -v git >/dev/null 2>&1 && git -C "${PROJECT_ROOT}" rev-parse --git-dir >/dev/null 2>&1; then
+  _git_branch="$(git -C "${PROJECT_ROOT}" rev-parse --abbrev-ref HEAD 2>/dev/null || echo '?')"
+  _git_head="$(git -C "${PROJECT_ROOT}" rev-parse --short HEAD 2>/dev/null || echo '?')"
+  _git_dirty="$(git -C "${PROJECT_ROOT}" status --porcelain 2>/dev/null | wc -l | tr -d '[:space:]')"
+  if [[ "${_git_dirty}" == "0" ]]; then
+    echo "[config] code      = ${_git_branch}@${_git_head} (clean working tree)"
+  else
+    echo "[config] code      = ${_git_branch}@${_git_head} (+${_git_dirty} uncommitted change(s) — building working-tree state)"
+  fi
+fi
 
 PROJECT_CACHE_ROOT="${PROJECT_ROOT}/.ai-agent-cache"
 POETRY_DEPS_STAMP="${PROJECT_CACHE_ROOT}/poetry-deps.stamp"
@@ -533,7 +566,7 @@ _poetry_env_ready() {
   (
     cd "${PROJECT_ROOT}" \
       && [[ -n "${RUNTIME_PYTHON}" ]] \
-      && "${RUNTIME_PYTHON}" -c "import importlib; [importlib.import_module(name) for name in ('agent_host','google.genai','jsonschema','dotenv','cryptography','unified_planning','spacy','bs4','websockets')]"
+      && "${RUNTIME_PYTHON}" -c "import importlib; [importlib.import_module(name) for name in ('agent_host','google.genai','jsonschema','dotenv','cryptography','unified_planning','bs4','websockets','pypdf')]"
   ) >/dev/null 2>&1
 }
 
@@ -620,6 +653,69 @@ if [[ "${BUILD_FAILED}" -eq 1 ]]; then
 fi
 
 # ──────────────────────────────────────────────────────────────
+# Phase 3.5: Stable code signing
+#   SwiftPM emits an ad-hoc-signed binary whose designated requirement is its
+#   raw cdhash. The cdhash changes on every rebuild, so TCC grants (Screen
+#   Recording, Accessibility, …) are bound to a dead identity and silently
+#   reset each launch. Re-signing every build with ONE stable self-signed
+#   identity makes the designated requirement reference the certificate
+#   instead, so TCC grants persist across rebuilds. Grant once, keep forever.
+#
+#   Identity resolution (first match wins):
+#     1. $AI_AGENT_SIGN_IDENTITY (explicit override)
+#     2. a self-signed "AIAgent Local Dev" cert, if you made one
+#     3. the first available code-signing identity (e.g. your Apple Development cert)
+#   If none exist, the binary keeps its ad-hoc signature and grants reset each build.
+#
+#   The identifier is pinned to "AIAgentApp" so the designated requirement is
+#   identical on every rebuild. After the FIRST run with a real identity, do the
+#   one-time grant: quit AI Agent, remove the stale "AI Agent" rows in
+#   System Settings → Privacy & Security (Screen Recording + Accessibility),
+#   relaunch, and grant once — it then sticks across rebuilds.
+# ──────────────────────────────────────────────────────────────
+# Must equal the app's CFBundleIdentifier — TCC keys Screen Recording /
+# Accessibility on the bundle id, and the codesign identifier should match it.
+SIGN_BUNDLE_ID="${AI_AGENT_SIGN_BUNDLE_ID:-com.aiagent.AIAgentApp}"
+SIGN_BINARY="${SWIFT_BUILD_DIR}/debug/AIAgentApp"
+_resolve_sign_identity() {
+  # Explicit override.
+  if [[ -n "${AI_AGENT_SIGN_IDENTITY:-}" ]]; then
+    printf '%s' "${AI_AGENT_SIGN_IDENTITY}"; return 0
+  fi
+  # Preferred self-signed dev cert.
+  if security find-identity -v -p codesigning 2>/dev/null | grep -qF "AIAgent Local Dev"; then
+    printf '%s' "AIAgent Local Dev"; return 0
+  fi
+  # Fall back to the first valid code-signing identity (e.g. Apple Development).
+  local first
+  first="$(security find-identity -v -p codesigning 2>/dev/null \
+    | sed -n 's/^[[:space:]]*[0-9][)][[:space:]]*[0-9A-F]\{40\}[[:space:]]*"\(.*\)"$/\1/p' \
+    | head -1)"
+  [[ -n "${first}" ]] && { printf '%s' "${first}"; return 0; }
+  return 1
+}
+if [[ -e "${SIGN_BINARY}" ]]; then
+  if SIGN_IDENTITY="$(_resolve_sign_identity)"; then
+    echo "[sign] Signing with stable identity '${SIGN_IDENTITY}' (id=${SIGN_BUNDLE_ID})…"
+    if codesign --force --identifier "${SIGN_BUNDLE_ID}" --sign "${SIGN_IDENTITY}" \
+        "${SIGN_BINARY}" 2>"${AI_AGENT_RUN_DIR}/codesign.log"; then
+      _dr="$(codesign -d -r- "${SIGN_BINARY}" 2>&1 | sed -n 's/^designated => //p')"
+      echo "[sign]  ✓ Signed. TCC grants persist across rebuilds. DR: ${_dr:-<unknown>}"
+    else
+      echo "[sign]  ✗ codesign failed — see ${AI_AGENT_RUN_DIR}/codesign.log (continuing with ad-hoc)." >&2
+    fi
+  else
+    echo "[sign] NOTE: no code-signing identity found — keeping ad-hoc signature."
+    echo "[sign]       Screen Recording / Accessibility grants will reset on every rebuild."
+    echo "[sign]       Fix: create a 'AIAgent Local Dev' Code Signing cert (Keychain Access →"
+    echo "[sign]       Certificate Assistant → Create a Certificate, Self Signed Root), or set"
+    echo "[sign]       AI_AGENT_SIGN_IDENTITY to an existing identity."
+  fi
+else
+  echo "[sign] NOTE: built binary not found at ${SIGN_BINARY}; skipping stable-signing step." >&2
+fi
+
+# ──────────────────────────────────────────────────────────────
 # Phase 2: Launch backend
 # ──────────────────────────────────────────────────────────────
 export AI_AGENT_PING_TIMEOUT_MS="${AI_AGENT_PING_TIMEOUT_MS:-5000}"
@@ -644,11 +740,199 @@ if [[ "${SKIP_BACKEND}" -eq 0 ]]; then
 fi
 
 # ──────────────────────────────────────────────────────────────
-# Phase 3: Launch frontend
+# Phase 3: Launch frontend (background so health checks can run)
 # ──────────────────────────────────────────────────────────────
 echo ""
 echo "[launch] Starting Swift frontend…"
 (
   cd "${PROJECT_ROOT}"
-  bash scripts/run_frontend.sh --run-id "${AI_AGENT_RUN_ID}" --skip-build
+  bash scripts/run_frontend.sh --run-id "${AI_AGENT_RUN_ID}" --skip-build \
+    --background --pid-file "${FRONTEND_PID_FILE}"
 )
+FRONTEND_PID="$(cat "${FRONTEND_PID_FILE}" 2>/dev/null || true)"
+FRONTEND_LOG="${AI_AGENT_RUN_DIR}/frontend.log"
+
+# ──────────────────────────────────────────────────────────────
+# Phase 4: Dynamic health verification
+#   Polls each service until healthy (or HEALTHCHECK_TIMEOUT_MS elapses),
+#   exercises the live RPC surface, and prints a pass/fail summary.
+# ──────────────────────────────────────────────────────────────
+HEALTH_CRITICAL_FAILED=0
+HEALTH_SUMMARY=()
+
+# _hc_record <ok:0|1> <critical:0|1> <label> [detail]
+_hc_record() {
+  local ok="$1" critical="$2" label="$3" detail="${4:-}"
+  if [[ "${ok}" -eq 0 ]]; then
+    echo "  [ ✓ ] ${label}${detail:+ — ${detail}}"
+    HEALTH_SUMMARY+=("✓ ${label}")
+  elif [[ "${critical}" -eq 1 ]]; then
+    echo "  [ ✗ ] ${label}${detail:+ — ${detail}}  (CRITICAL)"
+    HEALTH_SUMMARY+=("✗ ${label} (critical)")
+    HEALTH_CRITICAL_FAILED=1
+  else
+    echo "  [ ! ] ${label}${detail:+ — ${detail}}  (warning)"
+    HEALTH_SUMMARY+=("! ${label} (warning)")
+  fi
+}
+
+# _hc_poll "<shell-cmd>" <timeout_ms> — 0 when cmd first succeeds, 1 on timeout
+_hc_poll() {
+  local cmd="$1" timeout_ms="$2"
+  local deadline=$(( SECONDS + (timeout_ms + 999) / 1000 ))
+  while :; do
+    if eval "${cmd}" >/dev/null 2>&1; then return 0; fi
+    [[ ${SECONDS} -ge ${deadline} ]] && return 1
+    sleep 0.25
+  done
+}
+
+_hc_tcp_open() {
+  python3 - "$1" "$2" <<'PY' >/dev/null 2>&1
+import socket, sys
+with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+    s.settimeout(0.3); s.connect((sys.argv[1], int(sys.argv[2])))
+PY
+}
+
+# Full WebSocket + JSON-RPC liveness: auth.hello → ping (both must return a
+# "result"); version is informational. Prints backend version/features.
+_hc_rpc() {
+  [[ -z "${RUNTIME_PYTHON}" ]] && return 2
+  AI_AGENT_BACKEND_URL="${AI_AGENT_BACKEND_URL}" \
+  AI_AGENT_IPC_AUTH_TOKEN="${AI_AGENT_IPC_AUTH_TOKEN:-}" \
+  "${RUNTIME_PYTHON}" - <<'PY'
+import asyncio, json, os, sys
+try:
+    from websockets.asyncio.client import connect
+except Exception as exc:  # pragma: no cover
+    print(f"websockets import failed: {exc}", file=sys.stderr); sys.exit(4)
+
+URL = os.environ["AI_AGENT_BACKEND_URL"]
+TOKEN = (os.environ.get("AI_AGENT_IPC_AUTH_TOKEN") or "").strip()
+PROTOCOL_VERSION = "2.0.0"
+
+async def rpc(ws, method, params=None, timeout=5.0):
+    rid = f"healthcheck-{method}"
+    msg = {"jsonrpc": "2.0", "id": rid, "method": method}
+    if params:
+        msg["params"] = params
+    await ws.send(json.dumps(msg))
+    raw = await asyncio.wait_for(ws.recv(), timeout=timeout)
+    if isinstance(raw, (bytes, bytearray)):
+        raw = raw.decode("utf-8")
+    resp = json.loads(raw)
+    if resp.get("id") != rid or resp.get("type") != "result":
+        raise RuntimeError(f"{method} -> {resp}")
+    return resp
+
+async def main():
+    async with connect(URL, max_size=16 * 1_048_576) as ws:
+        if TOKEN:
+            await rpc(ws, "auth.hello", {
+                "client_name": "healthcheck", "client_pid": os.getpid(),
+                "protocol_version": PROTOCOL_VERSION, "auth_token": TOKEN,
+            })
+        await rpc(ws, "ping")
+        # version is informational (its framing may differ across builds).
+        try:
+            await ws.send(json.dumps({"jsonrpc": "2.0", "id": "healthcheck-version", "method": "version"}))
+            raw = await asyncio.wait_for(ws.recv(), timeout=5.0)
+            if isinstance(raw, (bytes, bytearray)):
+                raw = raw.decode("utf-8")
+            v = json.loads(raw)
+            res = v.get("result") or v.get("system") or v
+            ver = (res or {}).get("version") or (res or {}).get("protocol_version") or PROTOCOL_VERSION
+            feats = (res or {}).get("features") or (res or {}).get("capabilities") or []
+            feats = ",".join(feats) if isinstance(feats, list) else str(feats)
+            print(f"v{ver} features=[{feats}]")
+        except Exception:
+            print("ping-ok (version info unavailable)")
+
+try:
+    asyncio.run(asyncio.wait_for(main(), timeout=12.0))
+except Exception as exc:
+    print(f"rpc healthcheck failed: {exc}", file=sys.stderr); sys.exit(1)
+PY
+}
+
+if [[ "${RUN_HEALTHCHECK}" -eq 1 ]]; then
+  echo ""
+  echo "================================================================"
+  echo "  Health verification (≤ ${HEALTHCHECK_TIMEOUT_MS}ms per check)"
+  echo "================================================================"
+
+  if [[ "${SKIP_BACKEND}" -eq 0 ]]; then
+    BPID="$(cat "${BACKEND_PID_FILE}" 2>/dev/null || true)"
+    if [[ -n "${BPID}" ]] && kill -0 "${BPID}" 2>/dev/null; then
+      _hc_record 0 1 "Backend process" "pid ${BPID}"
+    else
+      _hc_record 1 1 "Backend process" "not running"
+    fi
+
+    if _hc_poll "_hc_tcp_open '${AI_AGENT_BACKEND_HOST}' '${AI_AGENT_BACKEND_PORT}'" "${HEALTHCHECK_TIMEOUT_MS}"; then
+      _hc_record 0 1 "Backend listener" "${AI_AGENT_BACKEND_HOST}:${AI_AGENT_BACKEND_PORT}"
+    else
+      _hc_record 1 1 "Backend listener" "no TCP listener within ${HEALTHCHECK_TIMEOUT_MS}ms"
+    fi
+
+    RPC_OUT=""
+    if RPC_OUT="$(_hc_rpc 2>/dev/null)"; then
+      _hc_record 0 1 "Backend RPC (auth/ping/version)" "${RPC_OUT}"
+    else
+      sleep 1  # one retry — handshake can race a cold start
+      if RPC_OUT="$(_hc_rpc 2>/dev/null)"; then
+        _hc_record 0 1 "Backend RPC (auth/ping/version)" "${RPC_OUT}"
+      else
+        _hc_record 1 1 "Backend RPC (auth/ping/version)" "no valid RPC response"
+      fi
+    fi
+  fi
+
+  if [[ -n "${FRONTEND_PID}" ]] && kill -0 "${FRONTEND_PID}" 2>/dev/null; then
+    _hc_record 0 1 "Frontend process" "pid ${FRONTEND_PID}"
+  else
+    _hc_record 1 1 "Frontend process" "exited during startup (see ${FRONTEND_LOG})"
+  fi
+
+  if [[ "${SKIP_BACKEND}" -eq 0 ]] && [[ -f "${FRONTEND_LOG}" ]]; then
+    if _hc_poll "grep -qiE 'connected|handshake|auth\\.hello|registered device' '${FRONTEND_LOG}'" "${HEALTHCHECK_TIMEOUT_MS}"; then
+      _hc_record 0 0 "Frontend↔backend link" "frontend reports connection"
+    else
+      _hc_record 1 0 "Frontend↔backend link" "no connection marker yet (may still be connecting)"
+    fi
+  fi
+
+  echo ""
+  echo "----------------------------------------------------------------"
+  for line in ${HEALTH_SUMMARY[@]+"${HEALTH_SUMMARY[@]}"}; do
+    echo "  ${line}"
+  done
+  echo "----------------------------------------------------------------"
+
+  if [[ "${HEALTH_CRITICAL_FAILED}" -eq 1 ]]; then
+    echo ""
+    echo "[health] FATAL: one or more critical services did not come up healthy." >&2
+    echo "[health] Backend log:  ${AI_AGENT_RUN_DIR}/backend.log" >&2
+    echo "[health] Frontend log: ${FRONTEND_LOG}" >&2
+    tail -20 "${AI_AGENT_RUN_DIR}/backend.log" 2>/dev/null || true
+    exit 1
+  fi
+  echo ""
+  echo "[health] ✓ All critical services verified healthy."
+else
+  echo "[health] Health verification skipped (--no-healthcheck)."
+fi
+
+# ──────────────────────────────────────────────────────────────
+# Block until the frontend exits (preserves Ctrl-C → trap cleanup).
+# The frontend is orphaned from run_frontend.sh, so poll-wait on its PID.
+# ──────────────────────────────────────────────────────────────
+echo ""
+echo "[run] App is live. Press Ctrl-C to stop the backend + frontend."
+if [[ -n "${FRONTEND_PID}" ]]; then
+  while kill -0 "${FRONTEND_PID}" 2>/dev/null; do
+    sleep 1
+  done
+  echo "[run] Frontend exited."
+fi

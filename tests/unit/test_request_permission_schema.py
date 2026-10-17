@@ -98,6 +98,7 @@ class TestValidReason:
             "metadata",
             "plan_ops",
             "planner",
+            "computer_use",
         ],
     )
     def test_each_canonical_tool_is_accepted(

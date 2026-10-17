@@ -311,6 +311,7 @@ extension View {
 struct OverlayContainer<Content: View>: View {
     @Binding var isPresented: Bool
     var tapOutsideToDismiss: Bool = true
+    var showsCloseButton: Bool = true
     @ViewBuilder var content: () -> Content
 
     var body: some View {
@@ -324,6 +325,7 @@ struct OverlayContainer<Content: View>: View {
                 }
 
             VStack(spacing: 0) {
+                if showsCloseButton {
                 HStack {
                     Spacer()
                     Button(action: { isPresented = false }) {
@@ -336,6 +338,8 @@ struct OverlayContainer<Content: View>: View {
                 }
                 .padding(.trailing, ThemeConstants.spacingM)
                 .padding(.top, ThemeConstants.spacingS)
+
+                }
 
                 content()
             }

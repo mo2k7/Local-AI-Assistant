@@ -1,0 +1,1044 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>AI Agent — Architecture Map</title>
+<style>
+* { box-sizing: border-box; margin: 0; padding: 0; }
+
+body {
+  background: #0d1117;
+  color: #e6edf3;
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'SF Pro Text', sans-serif;
+  min-height: 100vh;
+  padding: 28px 28px 80px;
+}
+
+/* ── Header ─────────────────────────────────────── */
+.header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  margin-bottom: 28px;
+  gap: 20px;
+}
+.header-left { flex: 1; }
+.title { font-size: 20px; font-weight: 700; color: #e6edf3; letter-spacing: -0.3px; }
+.subtitle { font-size: 12px; color: #6e7681; margin-top: 5px; line-height: 1.5; }
+.subtitle code { font-family: 'SF Mono', 'Fira Code', monospace; font-size: 11px; color: #8b949e; background: #161b22; padding: 1px 5px; border-radius: 3px; }
+
+/* ── Legend ─────────────────────────────────────── */
+.legend {
+  background: #161b22;
+  border: 1px solid #30363d;
+  border-radius: 8px;
+  padding: 14px 16px;
+  min-width: 180px;
+  flex-shrink: 0;
+}
+.legend-title { font-size: 10px; color: #6e7681; text-transform: uppercase; letter-spacing: 0.1em; margin-bottom: 10px; font-weight: 600; }
+.legend-item { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; font-size: 11px; color: #c9d1d9; }
+.legend-dot { width: 9px; height: 9px; border-radius: 2px; flex-shrink: 0; }
+.legend-divider { border-top: 1px solid #30363d; margin: 10px 0; }
+.legend-arrow-row { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; font-size: 11px; color: #6e7681; }
+
+/* ── Diagram wrapper ─────────────────────────────── */
+.diagram { position: relative; }
+
+#arrow-svg {
+  position: absolute;
+  top: 0; left: 0;
+  width: 100%; height: 100%;
+  pointer-events: none;
+  z-index: 5;
+  overflow: visible;
+}
+
+/* ── Band ────────────────────────────────────────── */
+.band {
+  border-radius: 10px;
+  padding: 14px 16px 16px;
+  margin-bottom: 12px;
+  position: relative;
+  border: 1px solid transparent;
+}
+.band-header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+.band-label {
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.12em;
+}
+.band-tech {
+  font-size: 10px;
+  color: #484f58;
+  font-family: 'SF Mono', 'Fira Code', monospace;
+}
+.band-count {
+  margin-left: auto;
+  font-size: 10px;
+  color: #484f58;
+  background: #161b22;
+  padding: 2px 9px;
+  border-radius: 10px;
+  border: 1px solid #21262d;
+}
+.band-rows { display: flex; flex-direction: column; gap: 8px; }
+.band-row { display: flex; flex-wrap: wrap; gap: 8px; }
+
+/* Band color variants */
+.band.b-user    { background: rgba(63,185,80,0.04);   border-color: rgba(63,185,80,0.18); }
+.band.b-frontend{ background: rgba(31,111,235,0.04);  border-color: rgba(31,111,235,0.18); }
+.band.b-ipc     { background: rgba(210,153,34,0.04);  border-color: rgba(210,153,34,0.18); }
+.band.b-core    { background: rgba(63,185,80,0.04);   border-color: rgba(63,185,80,0.18); }
+.band.b-adapters{ background: rgba(247,129,102,0.03); border-color: rgba(247,129,102,0.18); }
+.band.b-infra   { background: rgba(139,148,158,0.03); border-color: rgba(139,148,158,0.15); }
+.band.b-security{ background: rgba(248,81,73,0.03);   border-color: rgba(248,81,73,0.25); border-style: dashed; }
+
+/* ── Node ────────────────────────────────────────── */
+.node {
+  background: #161b22;
+  border: 1px solid #30363d;
+  border-radius: 6px;
+  padding: 8px 12px;
+  cursor: default;
+  transition: border-color 0.12s, box-shadow 0.12s, transform 0.1s;
+  position: relative;
+  display: inline-flex;
+  flex-direction: column;
+  min-width: 108px;
+  user-select: none;
+}
+.node:hover {
+  border-color: var(--nc, #58a6ff);
+  box-shadow: 0 0 0 1px var(--nc, #58a6ff), 0 4px 20px rgba(0,0,0,0.5);
+  transform: translateY(-2px);
+  z-index: 20;
+}
+.node-name { font-size: 11px; font-weight: 600; color: var(--nc, #e6edf3); white-space: nowrap; }
+.node-type { font-size: 9px; color: #484f58; margin-top: 2px; white-space: nowrap; }
+
+/* Node color variants */
+.node.n-user     { --nc: #3fb950; border-color: rgba(63,185,80,0.4); background: rgba(63,185,80,0.07); }
+.node.n-frontend { --nc: #58a6ff; }
+.node.n-ipc      { --nc: #d29922; }
+.node.n-core     { --nc: #3fb950; }
+.node.n-adapter  { --nc: #f78166; }
+.node.n-memory   { --nc: #bc8cff; }
+.node.n-infra    { --nc: #8b949e; }
+.node.n-external { --nc: #d29922; border-style: dashed; }
+
+/* ── Tool chips ──────────────────────────────────── */
+.tools-section-label {
+  font-size: 9.5px;
+  color: #f78166;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.1em;
+  margin-bottom: 8px;
+  margin-top: 4px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.tools-section-label::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: rgba(247,129,102,0.2);
+}
+.tools-grid { display: flex; flex-wrap: wrap; gap: 6px; }
+.tool-chip {
+  background: #161b22;
+  border: 1px dashed rgba(247,129,102,0.5);
+  border-radius: 4px;
+  padding: 5px 11px;
+  font-size: 10px;
+  color: #f78166;
+  cursor: default;
+  font-family: 'SF Mono', 'Fira Code', monospace;
+  transition: background 0.12s, border-color 0.12s, transform 0.1s;
+  user-select: none;
+}
+.tool-chip:hover {
+  background: rgba(247,129,102,0.1);
+  border-color: #f78166;
+  transform: translateY(-1px);
+}
+
+/* ── Security items ──────────────────────────────── */
+.security-grid { display: flex; flex-wrap: wrap; gap: 7px; }
+.sec-item {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 11px;
+  color: #c9d1d9;
+  background: rgba(248,81,73,0.06);
+  border: 1px solid rgba(248,81,73,0.18);
+  border-radius: 5px;
+  padding: 6px 11px;
+  cursor: default;
+  transition: background 0.12s, border-color 0.12s;
+  user-select: none;
+}
+.sec-item:hover { border-color: #f85149; background: rgba(248,81,73,0.13); }
+.sec-dot { width: 6px; height: 6px; border-radius: 50%; background: #f85149; flex-shrink: 0; animation: pulse 2.5s infinite; }
+@keyframes pulse { 0%,100%{opacity:1} 50%{opacity:0.4} }
+
+/* ── Tooltip ─────────────────────────────────────── */
+#tooltip {
+  position: fixed;
+  background: #1c2128;
+  border: 1px solid #30363d;
+  border-radius: 9px;
+  padding: 13px 15px;
+  max-width: 340px;
+  pointer-events: none;
+  z-index: 9999;
+  font-size: 12px;
+  box-shadow: 0 12px 40px rgba(0,0,0,0.7), 0 0 0 1px rgba(255,255,255,0.04);
+  display: none;
+  backdrop-filter: blur(4px);
+}
+.tt-title {
+  font-weight: 700;
+  color: #e6edf3;
+  font-size: 13px;
+  margin-bottom: 10px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid #30363d;
+}
+.tt-row { display: flex; gap: 10px; margin-bottom: 5px; align-items: flex-start; }
+.tt-label {
+  color: #484f58;
+  font-size: 9.5px;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  min-width: 38px;
+  padding-top: 2px;
+  font-weight: 600;
+  flex-shrink: 0;
+}
+.tt-value { color: #c9d1d9; font-size: 11.5px; line-height: 1.45; }
+.tt-file  { color: #58a6ff; font-family: 'SF Mono','Fira Code',monospace; font-size: 10.5px; word-break: break-all; }
+.tt-port  { color: #3fb950; font-size: 10.5px; font-style: italic; }
+</style>
+</head>
+<body>
+
+<!-- ═══════════════════════════════════════════════════════════════
+     HEADER
+══════════════════════════════════════════════════════════════════ -->
+<div class="header">
+  <div class="header-left">
+    <div class="title">AI Agent — Architecture Map</div>
+    <div class="subtitle">
+      Service Flow Map &nbsp;·&nbsp; Python 3.13 backend + SwiftUI frontend &nbsp;·&nbsp;
+      Hexagonal (Ports &amp; Adapters) &nbsp;·&nbsp;
+      <code>agent_host/</code> + <code>ui/AIAgentUI/</code> &nbsp;·&nbsp;
+      Hover any node for file path, role &amp; dependencies
+    </div>
+  </div>
+
+  <div class="legend">
+    <div class="legend-title">Legend</div>
+    <div class="legend-item"><div class="legend-dot" style="background:#58a6ff"></div>Frontend · SwiftUI</div>
+    <div class="legend-item"><div class="legend-dot" style="background:#d29922"></div>IPC · WebSocket</div>
+    <div class="legend-item"><div class="legend-dot" style="background:#3fb950"></div>Core Ring 1</div>
+    <div class="legend-item"><div class="legend-dot" style="background:#f78166"></div>Adapters Ring 2</div>
+    <div class="legend-item"><div class="legend-dot" style="background:#bc8cff"></div>Memory / Storage</div>
+    <div class="legend-item"><div class="legend-dot" style="background:#8b949e"></div>Infrastructure</div>
+    <div class="legend-item"><div class="legend-dot" style="background:#f85149; border-radius:50%"></div>Security Layer</div>
+    <div class="legend-divider"></div>
+    <div class="legend-arrow-row">
+      <svg width="26" height="10" style="flex-shrink:0"><defs><marker id="la1" markerWidth="5" markerHeight="5" refX="4" refY="2.5" orient="auto"><path d="M0,0 L5,2.5 L0,5 Z" fill="#58a6ff"/></marker></defs><line x1="0" y1="5" x2="22" y2="5" stroke="#58a6ff" stroke-width="1.5" marker-end="url(#la1)"/></svg>
+      Request flow
+    </div>
+    <div class="legend-arrow-row">
+      <svg width="26" height="10" style="flex-shrink:0"><defs><marker id="la2" markerWidth="5" markerHeight="5" refX="4" refY="2.5" orient="auto"><path d="M0,0 L5,2.5 L0,5 Z" fill="#3fb950"/></marker></defs><line x1="0" y1="5" x2="22" y2="5" stroke="#3fb950" stroke-width="1.5" stroke-dasharray="4,3" marker-end="url(#la2)"/></svg>
+      Response / streaming
+    </div>
+    <div class="legend-arrow-row">
+      <svg width="26" height="10" style="flex-shrink:0"><defs><marker id="la3" markerWidth="5" markerHeight="5" refX="4" refY="2.5" orient="auto"><path d="M0,0 L5,2.5 L0,5 Z" fill="#bc8cff"/></marker></defs><line x1="0" y1="5" x2="22" y2="5" stroke="#bc8cff" stroke-width="1.2" stroke-dasharray="2,3" marker-end="url(#la3)"/></svg>
+      Fan-out (Orch → Adapters)
+    </div>
+  </div>
+</div>
+
+<!-- ═══════════════════════════════════════════════════════════════
+     DIAGRAM
+══════════════════════════════════════════════════════════════════ -->
+<div class="diagram" id="diagram">
+  <svg id="arrow-svg" aria-hidden="true"></svg>
+
+  <!-- ─────────────── BAND: USER ─────────────────── -->
+  <div class="band b-user" id="band-user">
+    <div class="band-header">
+      <span class="band-label" style="color:#3fb950">User</span>
+      <span class="band-tech">natural language input</span>
+    </div>
+    <div class="band-rows">
+      <div class="band-row" style="justify-content:center">
+        <div class="node n-user" id="node-user"
+          data-name="User"
+          data-file="—"
+          data-role="Source of natural language prompts. Interacts via the macOS floating panel (Cmd+K), Siri voice intents, Spotlight, or iOS standalone app."
+          data-port="—"
+          data-deps="FloatingPanel, SiriAgentEngine, AskAgentIntent">
+          <span class="node-name">User</span>
+          <span class="node-type">prompt source</span>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ─────────────── BAND: FRONTEND ────────────── -->
+  <div class="band b-frontend" id="band-frontend">
+    <div class="band-header">
+      <span class="band-label" style="color:#58a6ff">Frontend</span>
+      <span class="band-tech">SwiftUI · macOS 14+ / iOS 17+ · ui/AIAgentUI/</span>
+      <span class="band-count">9 components</span>
+    </div>
+    <div class="band-rows">
+      <div class="band-row">
+        <div class="node n-frontend" id="node-floating"
+          data-name="FloatingPanel / NSPanel"
+          data-file="ui/AIAgentUI/Window/FloatingPanelController.swift"
+          data-role="Custom NSPanel with edge-snapping to screen edges, global hotkey (Cmd+K via Carbon API), and per-session opacity controls. Hosts the main chat UI on macOS."
+          data-port="—"
+          data-deps="ChatState, GlobalHotkey.swift, EdgeSnapping.swift, MainPanelView">
+          <span class="node-name">FloatingPanel</span>
+          <span class="node-type">NSPanel · macOS window</span>
+        </div>
+        <div class="node n-frontend" id="node-backend-launcher"
+          data-name="BackendLauncher"
+          data-file="ui/AIAgentUI/IPC/BackendLauncher.swift"
+          data-role="Spawns and supervises the Python backend process. Resolves Poetry location from PATH and fallback dirs, monitors stdout/stderr, restarts on crash."
+          data-port="—"
+          data-deps="SocketManager, ConnectionState, Process API">
+          <span class="node-name">BackendLauncher</span>
+          <span class="node-type">process manager</span>
+        </div>
+        <div class="node n-frontend" id="node-ipc-client"
+          data-name="IPCClient"
+          data-file="ui/AIAgentUI/IPC/IPCClient.swift"
+          data-role="Manages the WebSocket connection lifecycle — connect, send JSON-RPC 2.0 requests, dispatch responses. Handles reconnect with backoff."
+          data-port="—"
+          data-deps="SocketManager, StreamingParser, ConnectionState, MessageProtocol">
+          <span class="node-name">IPCClient</span>
+          <span class="node-type">WebSocket client</span>
+        </div>
+        <div class="node n-frontend" id="node-streaming-parser"
+          data-name="StreamingParser"
+          data-file="ui/AIAgentUI/IPC/StreamingParser.swift"
+          data-role="Incremental line-by-line JSON parser for streaming LLM tokens, tool-call notifications (ToolCallNotification), and system status updates from the backend."
+          data-port="—"
+          data-deps="ChatState, MessageProtocol.swift, ToolResultFormatter">
+          <span class="node-name">StreamingParser</span>
+          <span class="node-type">streaming · JSON-RPC 2.0</span>
+        </div>
+        <div class="node n-frontend" id="node-siri"
+          data-name="Siri / Intents"
+          data-file="ui/AIAgentUI/Intents/SiriAgentEngine.swift · AskAgentIntent.swift · SendQueryIntent.swift"
+          data-role="App Intents integration: AskAgentIntent, LaunchAgentIntent, SendQueryIntent, GrantFolderAccessIntent. Enables Siri voice, Shortcuts automation, and Spotlight deep-links."
+          data-port="—"
+          data-deps="IOSGeminiService, AppGroupStorage, SharedGeminiService">
+          <span class="node-name">Siri / Intents</span>
+          <span class="node-type">AppIntents · Shortcuts · Spotlight</span>
+        </div>
+      </div>
+      <div class="band-row">
+        <div class="node n-frontend" id="node-app-state"
+          data-name="AppState"
+          data-file="ui/AIAgentUI/State/AppState.swift"
+          data-role="Session-management observable singleton. Tracks current ExecutionMode, session ID, agent status, and notes panel visibility. Drives low-frequency re-renders."
+          data-port="—"
+          data-deps="ChatState, ConnectionState, UIThemeState, AgentStatus">
+          <span class="node-name">AppState</span>
+          <span class="node-type">@Observable · session</span>
+        </div>
+        <div class="node n-frontend" id="node-chat-state"
+          data-name="ChatState"
+          data-file="ui/AIAgentUI/State/ChatState.swift"
+          data-role="High-frequency streaming state — message list, in-progress partial tokens, tool-call cards. Deliberately isolated from AppState to minimize SwiftUI re-render scope."
+          data-port="—"
+          data-deps="Message, ToolResultFormatter, ConversationWindow">
+          <span class="node-name">ChatState</span>
+          <span class="node-type">@Observable · streaming</span>
+        </div>
+        <div class="node n-frontend" id="node-conn-state"
+          data-name="ConnectionState"
+          data-file="ui/AIAgentUI/State/ConnectionState.swift"
+          data-role="Tracks backend connection status (connecting / connected / disconnected / error). Drives the status pill indicator in StatusBarView."
+          data-port="—"
+          data-deps="IPCClient, StatusBarView, StatusPill">
+          <span class="node-name">ConnectionState</span>
+          <span class="node-type">@Observable · IPC status</span>
+        </div>
+        <div class="node n-frontend" id="node-screen-cap"
+          data-name="ScreenCaptureService"
+          data-file="ui/AIAgentUI/Services/ScreenCaptureService.swift"
+          data-role="Captures a screenshot for the read_screen tool via ScreenCaptureKit (macOS). Checks ScreenRecordingPermission before capture. Result routed back via DeviceToolRouter."
+          data-port="—"
+          data-deps="PermissionsManager, ScreenCaptureKit, DeviceBridge">
+          <span class="node-name">ScreenCapture</span>
+          <span class="node-type">service · ScreenCaptureKit</span>
+        </div>
+        <div class="node n-frontend" id="node-ios-gemini"
+          data-name="IOSGeminiService"
+          data-file="ui/AIAgentUI/Services/iOS/IOSGeminiService.swift"
+          data-role="iOS-only standalone Gemini service that calls the API directly (no Python backend). Used when the backend is unavailable — e.g. in Siri extensions and widgets."
+          data-port="GeminiServiceProtocol"
+          data-deps="GeminiAPITypes, IOSToolExecutor, IOSKeychainService">
+          <span class="node-name">IOSGeminiService</span>
+          <span class="node-type">GeminiServiceProtocol · iOS</span>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ─────────────── BAND: IPC ──────────────────── -->
+  <div class="band b-ipc" id="band-ipc">
+    <div class="band-header">
+      <span class="band-label" style="color:#d29922">IPC Layer</span>
+      <span class="band-tech">WebSocket · JSON-RPC 2.0 · port 8765 · agent_host/ipc/</span>
+      <span class="band-count">4 components</span>
+    </div>
+    <div class="band-rows">
+      <div class="band-row">
+        <div class="node n-ipc" id="node-ws-server"
+          data-name="IPC Server (WS Server)"
+          data-file="agent_host/ipc/server.py"
+          data-role="WebSocket server with auth token validation, per-connection rate limiting, and message size limits (default 1 MB). Dispatches JSON-RPC 2.0 method calls to the Orchestrator via IPCBridge."
+          data-port="IPCPort → contracts/ports/ipc.py"
+          data-deps="websockets, IPCBridge, PromptOrchestrator, Config">
+          <span class="node-name">IPC Server</span>
+          <span class="node-type">WebSocket · JSON-RPC 2.0 · auth</span>
+        </div>
+        <div class="node n-ipc" id="node-hot-reload"
+          data-name="Hot Reload"
+          data-file="agent_host/ipc/hot_reload.py"
+          data-role="Watches .env and config files with watchfiles. Reloads Config on change without restarting the backend process — zero-downtime config updates."
+          data-port="—"
+          data-deps="Config, watchfiles, asyncio">
+          <span class="node-name">Hot Reload</span>
+          <span class="node-type">config watcher · zero-downtime</span>
+        </div>
+        <div class="node n-ipc" id="node-device-router"
+          data-name="Device Tool Router"
+          data-file="agent_host/ipc/device_tool_router.py"
+          data-role="Routes tool calls that must execute on the Swift client (read_screen, open_item) back over the same WebSocket connection using a pending-call map keyed by request ID."
+          data-port="—"
+          data-deps="IPC Server, ClientConnection port, asyncio.Future">
+          <span class="node-name">Device Tool Router</span>
+          <span class="node-type">bidirectional tool routing</span>
+        </div>
+        <div class="node n-ipc" id="node-streaming"
+          data-name="Streaming"
+          data-file="agent_host/ipc/streaming.py"
+          data-role="Frames incremental LLM response tokens into JSON-RPC streaming notification chunks and flushes them over the WebSocket in real time."
+          data-port="—"
+          data-deps="IPC Server, PromptOrchestrator, asyncio">
+          <span class="node-name">Streaming</span>
+          <span class="node-type">response framing · token streaming</span>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ─────────────── BAND: CORE ─────────────────── -->
+  <div class="band b-core" id="band-core">
+    <div class="band-header">
+      <span class="band-label" style="color:#3fb950">Core — Ring 1</span>
+      <span class="band-tech">Depends only on Contracts · never imports concrete adapters · agent_host/core/</span>
+      <span class="band-count">11 components</span>
+    </div>
+    <div class="band-rows">
+      <div class="band-row">
+        <div class="node n-core" id="node-orchestrator"
+          data-name="PromptOrchestrator"
+          data-file="agent_host/core/orchestrator.py"
+          data-role="Main prompt processing pipeline. Receives all deps via constructor (no closures). Steps: mode selection → memory context injection → LLM call → tool parsing → schema validation → tool execution → memory recording → response streaming."
+          data-port="—"
+          data-deps="LLMProvider, ToolExecutor, ModeHandler, MemoryPort, EventBus, PromptService">
+          <span class="node-name">PromptOrchestrator</span>
+          <span class="node-type">pipeline · composition root</span>
+        </div>
+        <div class="node n-core" id="node-agent-graph"
+          data-name="AgentGraph"
+          data-file="agent_host/core/graph/agent_graph.py · graph/state.py · graph/confirmation.py"
+          data-role="LangGraph-based execution graph. Models the agent decision loop (plan → act → observe) as a directed graph. Confirmation node gates destructive actions."
+          data-port="—"
+          data-deps="LangChain adapters, Orchestrator, graph/config.py">
+          <span class="node-name">AgentGraph</span>
+          <span class="node-type">LangGraph · directed graph</span>
+        </div>
+        <div class="node n-core" id="node-event-bus"
+          data-name="EventBus"
+          data-file="agent_host/adapters/event_bus/in_memory_bus.py"
+          data-role="In-memory pub/sub bus. Core emits domain events (ToolCalled, MemoryStored, AuditRequired); subscribers react without coupling to concrete implementations."
+          data-port="EventBusPort → contracts/ports/event_bus.py"
+          data-deps="AuditSubscriber, domain event types (contracts/types/events.py)">
+          <span class="node-name">EventBus</span>
+          <span class="node-type">pub/sub · 11 event types</span>
+        </div>
+        <div class="node n-core" id="node-prompt-svc"
+          data-name="PromptService"
+          data-file="agent_host/core/services/prompt_service.py"
+          data-role="Assembles the final prompt: injects MemoryContextBundle from semantic retrieval, builds system instruction, parses execution flags (mode, verbosity, deep-think, browse profile)."
+          data-port="—"
+          data-deps="MemoryPort, system_prompt.py, MemoryContextBundle">
+          <span class="node-name">PromptService</span>
+          <span class="node-type">prompt assembly · flag parsing</span>
+        </div>
+        <div class="node n-core" id="node-ipc-bridge"
+          data-name="IPCBridge"
+          data-file="agent_host/core/services/ipc_bridge.py"
+          data-role="Translates raw JSON-RPC 2.0 payloads from the IPC Server into typed domain commands and dispatches them to the Orchestrator."
+          data-port="—"
+          data-deps="IPC Server, PromptOrchestrator, ipc_messages types">
+          <span class="node-name">IPCBridge</span>
+          <span class="node-type">protocol translation</span>
+        </div>
+        <div class="node n-core" id="node-runtime-svc"
+          data-name="RuntimeServices"
+          data-file="agent_host/core/services/runtime_services.py"
+          data-role="Shared runtime dependency bundle injected into use cases. Holds all port references so individual use cases don't carry per-dep constructor args."
+          data-port="—"
+          data-deps="LLMProvider, MemoryPort, AuditPort, PlanStore, EventBus">
+          <span class="node-name">RuntimeServices</span>
+          <span class="node-type">DI container · port bundle</span>
+        </div>
+      </div>
+      <div class="band-row">
+        <div class="node n-core" id="node-uc-session"
+          data-name="ManageSession"
+          data-file="agent_host/core/use_cases/manage_session.py"
+          data-role="Session lifecycle use case: create, resume from history, clear, list sessions. Persists SessionRecord to MemoryStore."
+          data-port="MemoryPort"
+          data-deps="RuntimeServices, SessionRecord (contracts/types/domain.py)">
+          <span class="node-name">ManageSession</span>
+          <span class="node-type">use case</span>
+        </div>
+        <div class="node n-core" id="node-uc-notes"
+          data-name="ManageNotes"
+          data-file="agent_host/core/use_cases/manage_notes.py"
+          data-role="CRUD use case for Teacher Mode notes. Writes structured NoteRecord entries to the memory store and surfaces them in NotesPanelView."
+          data-port="MemoryPort"
+          data-deps="RuntimeServices, NoteRecord">
+          <span class="node-name">ManageNotes</span>
+          <span class="node-type">use case</span>
+        </div>
+        <div class="node n-core" id="node-uc-memory"
+          data-name="ManageMemory"
+          data-file="agent_host/core/use_cases/manage_memory.py"
+          data-role="Retrieves and stores MemoryRecords (preferences, profile facts, task state, artifacts) via embedding-based semantic search. Builds MemoryContextBundle for prompt injection."
+          data-port="MemoryPort → contracts/ports/memory_store.py"
+          data-deps="Memory Store Adapter, EmbeddingService, memory/retriever.py">
+          <span class="node-name">ManageMemory</span>
+          <span class="node-type">use case · semantic retrieval</span>
+        </div>
+        <div class="node n-core" id="node-uc-models"
+          data-name="ManageModels"
+          data-file="agent_host/core/use_cases/manage_models.py"
+          data-role="Lists available Gemini models via LLMProvider.list_models(), resolves best model for text/image, handles per-request model override params."
+          data-port="LLMProvider"
+          data-deps="RuntimeServices, GeminiAdapter">
+          <span class="node-name">ManageModels</span>
+          <span class="node-type">use case</span>
+        </div>
+        <div class="node n-core" id="node-audit-sub"
+          data-name="AuditSubscriber"
+          data-file="agent_host/core/subscribers/audit_subscriber.py"
+          data-role="Subscribes to domain events on the EventBus and writes AuditEntry records to the encrypted audit log via AuditPort. Decouples core from the audit implementation."
+          data-port="AuditPort → contracts/ports/audit.py"
+          data-deps="EventBus, AuditAdapter">
+          <span class="node-name">AuditSubscriber</span>
+          <span class="node-type">event subscriber · audit</span>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ─────────────── BAND: ADAPTERS ────────────── -->
+  <div class="band b-adapters" id="band-adapters">
+    <div class="band-header">
+      <span class="band-label" style="color:#f78166">Adapters — Ring 2</span>
+      <span class="band-tech">Implement Port interfaces · catch infra exceptions → AdapterError · agent_host/adapters/</span>
+      <span class="band-count">6 adapters · 3 modes · 11 tools</span>
+    </div>
+    <div class="band-rows">
+
+      <!-- Row 1: Core adapters -->
+      <div class="band-row">
+        <div class="node n-adapter" id="node-gemini-adapter"
+          data-name="Gemini LLM Adapter"
+          data-file="agent_host/adapters/llm/gemini_adapter.py"
+          data-role="Implements LLMProvider port. Wraps google-genai SDK: send_prompt_with_tools(), send_continuation(), generate_image(), list_models(), resolve_text_model(). Catches google.api_core exceptions → AdapterError."
+          data-port="LLMProvider → contracts/ports/llm_provider.py"
+          data-deps="GeminiClient, google-genai SDK, GOOGLE_API_KEY env var">
+          <span class="node-name">Gemini LLM Adapter</span>
+          <span class="node-type">LLMProvider implementation</span>
+        </div>
+        <div class="node n-memory" id="node-mem-adapter"
+          data-name="Memory Store Adapter"
+          data-file="agent_host/adapters/storage/memory_adapter.py"
+          data-role="Implements MemoryPort. Persists MemoryRecords in AES-256-GCM encrypted SQLite. Uses spaCy vectors for semantic similarity retrieval. Runs preflight migration on startup."
+          data-port="MemoryPort → contracts/ports/memory_store.py"
+          data-deps="memory/store.py, memory/crypto.py, EmbeddingService, SQLite">
+          <span class="node-name">Memory Store Adapter</span>
+          <span class="node-type">MemoryPort · encrypted SQLite</span>
+        </div>
+        <div class="node n-adapter" id="node-audit-adapter"
+          data-name="Audit Adapter"
+          data-file="agent_host/adapters/audit/audit_adapter.py"
+          data-role="Implements AuditPort. Appends AuditEntry JSON to an HMAC-SHA256 hash-chained, AES-256-GCM encrypted JSONL file. PII is auto-redacted before write."
+          data-port="AuditPort → contracts/ports/audit.py"
+          data-deps="audit_logger.py, redaction.py, memory/crypto.py">
+          <span class="node-name">Audit Adapter</span>
+          <span class="node-type">AuditPort · AES-256 + HMAC chain</span>
+        </div>
+        <div class="node n-adapter" id="node-spacy-adapter"
+          data-name="spaCy NLP Adapter"
+          data-file="agent_host/adapters/nlp/spacy_adapter.py"
+          data-role="Implements NLPClassifier port. Uses spaCy (en_core_web_md) to classify whether a user utterance is a follow-up clarification or a new independent task."
+          data-port="NLPClassifier → contracts/ports/nlp.py"
+          data-deps="spaCy, nlp/intent_classifier.py">
+          <span class="node-name">spaCy NLP Adapter</span>
+          <span class="node-type">NLPClassifier · intent detection</span>
+        </div>
+        <div class="node n-adapter" id="node-plan-store"
+          data-name="Plan Store Adapter"
+          data-file="agent_host/adapters/storage/in_memory_plan_store.py"
+          data-role="Implements PlanStore port. Holds the multi-step file-operation plan in memory across tool calls during a Plan Mode session."
+          data-port="PlanStore → contracts/ports/plan_store.py"
+          data-deps="PlanRecord, OperationPlan domain types">
+          <span class="node-name">Plan Store</span>
+          <span class="node-type">PlanStore · in-memory</span>
+        </div>
+        <div class="node n-adapter" id="node-langchain"
+          data-name="LangChain Bridge"
+          data-file="agent_host/adapters/langchain/ (6 files)"
+          data-role="Adapts the tool registry and LLM client into LangChain/LangGraph format for use by AgentGraph. Includes async tool wrappers, a streaming bridge, and a SQLite checkpointer."
+          data-port="—"
+          data-deps="AgentGraph, ToolExecutor, langchain-core, langgraph">
+          <span class="node-name">LangChain Bridge</span>
+          <span class="node-type">LangGraph adapter · checkpointer</span>
+        </div>
+      </div>
+
+      <!-- Row 2: Mode handlers -->
+      <div class="band-row">
+        <div class="node n-adapter" id="node-direct-mode"
+          data-name="Direct Mode Handler"
+          data-file="agent_host/adapters/modes/direct/handler.py"
+          data-role="Implements ModeHandler for Direct Mode. Executes tool calls immediately as the LLM returns them, no approval step. Best for read-only queries."
+          data-port="ModeHandler → contracts/ports/mode_handler.py"
+          data-deps="ToolExecutor, LLMProvider">
+          <span class="node-name">Direct Mode</span>
+          <span class="node-type">ModeHandler · immediate exec</span>
+        </div>
+        <div class="node n-adapter" id="node-plan-mode"
+          data-name="Plan Mode Handler + State Machine"
+          data-file="agent_host/adapters/modes/plan/handler.py · state_machine.py · prompts.py"
+          data-role="5-stage state machine for safe filesystem changes: (1) Clarification → (2) Discovery → (3) Plan Generation → (4) User Approval → (5) Execution. Blocks apply_ops until explicit user confirmation."
+          data-port="ModeHandler → contracts/ports/mode_handler.py"
+          data-deps="StateMachine, PlanStore, NLPClassifier, ToolExecutor, planner tool">
+          <span class="node-name">Plan Mode</span>
+          <span class="node-type">ModeHandler · 5-stage state machine</span>
+        </div>
+        <div class="node n-adapter" id="node-teacher-mode"
+          data-name="Teacher Mode Handler"
+          data-file="agent_host/adapters/modes/teacher/handler.py · note_capture.py · config.py"
+          data-role="Educational mode that captures explanatory notes about each operation and stores them as NoteRecords via ManageNotes. Users learn filesystem patterns rather than just getting results."
+          data-port="ModeHandler → contracts/ports/mode_handler.py"
+          data-deps="NoteCapture, ManageNotes, ToolExecutor">
+          <span class="node-name">Teacher Mode</span>
+          <span class="node-type">ModeHandler · note capture</span>
+        </div>
+      </div>
+
+      <!-- Row 3: Tool plugins -->
+      <div>
+        <div class="tools-section-label">Tool Plugins (11) — all inputs validated against schemas/*.json · sandboxed via _path_security.py</div>
+        <div class="tools-grid">
+          <div class="tool-chip" id="tool-search"
+            data-name="search_files"
+            data-file="agent_host/adapters/tools/search_files/plugin.py"
+            data-role="Recursive file search with glob patterns, MIME type filtering, and date-range metadata filters. All paths validated against allowed_roots before returning results."
+            data-port="ToolPlugin → contracts/ports/tool.py"
+            data-deps="_path_security.py, schemas/search_files.json">search_files</div>
+          <div class="tool-chip" id="tool-read-doc"
+            data-name="read_document"
+            data-file="agent_host/adapters/tools/read_document/plugin.py"
+            data-role="Reads file content — plain text, PDF (via pypdf), and Office formats. Returns structured content with metadata. Path sandboxed before open()."
+            data-port="ToolPlugin"
+            data-deps="_path_security.py, pypdf, schemas/read_document.json">read_document</div>
+          <div class="tool-chip" id="tool-browse"
+            data-name="browse_web"
+            data-file="agent_host/adapters/tools/browse_web/plugin.py · handler.py"
+            data-role="Fetches public URLs with full SSRF defence stack: DoH hostname resolution, private-IP blocklist, redirect chain audit, robots.txt compliance, circuit breaker, per-domain rate limiter, and response cache."
+            data-port="ToolPlugin"
+            data-deps="security.py, dns.py, circuit_breaker.py, rate_limiter.py, response_cache.py, robots_cache.py">browse_web</div>
+          <div class="tool-chip" id="tool-screen"
+            data-name="read_screen"
+            data-file="agent_host/adapters/tools/read_screen/plugin.py · handler.py"
+            data-role="Requests a screenshot from the Swift client via DeviceToolRouter, waits for the result over WebSocket, and returns the image for LLM vision analysis."
+            data-port="ToolPlugin"
+            data-deps="Device Tool Router, ScreenCaptureService (Swift side)">read_screen</div>
+          <div class="tool-chip" id="tool-apply"
+            data-name="apply_ops"
+            data-file="agent_host/adapters/tools/apply_ops/plugin.py"
+            data-role="Executes the approved operation plan — move, rename, copy, delete (trash-based, never hard-delete), create. Uses idempotency keys and dry-run mode. Runs post-op verification."
+            data-port="ToolPlugin"
+            data-deps="_path_security.py, Plan Store, schemas/apply_ops.json, send2trash">apply_ops</div>
+          <div class="tool-chip" id="tool-plan-ops"
+            data-name="plan_ops"
+            data-file="agent_host/adapters/tools/plan_ops/plugin.py"
+            data-role="CRUD on the active OperationPlan — add step, update step, remove step, reorder. Used by the LLM during Plan Mode Discovery and Plan Generation stages."
+            data-port="ToolPlugin"
+            data-deps="Plan Store, schemas/plan_ops.json">plan_ops</div>
+          <div class="tool-chip" id="tool-planner"
+            data-name="planner"
+            data-file="agent_host/adapters/tools/planner/plugin.py"
+            data-role="Generates a structured multi-step OperationPlan from Discovery results. Applies UnifiedPlanner policy constraints and outputs conflict-resolution strategies."
+            data-port="ToolPlugin"
+            data-deps="Plan Store, planning/unified_planner.py, schemas/planner.json">planner</div>
+          <div class="tool-chip" id="tool-open"
+            data-name="open_item"
+            data-file="agent_host/adapters/tools/open_item/plugin.py"
+            data-role="Opens files, folders, or URLs with the macOS system default app via subprocess. Disabled by default (Config.open_item=false) — requires explicit env opt-in."
+            data-port="ToolPlugin"
+            data-deps="Config, _path_security.py, schemas/open_item.json">open_item</div>
+          <div class="tool-chip" id="tool-mkdir"
+            data-name="create_directory"
+            data-file="agent_host/adapters/tools/create_directory/plugin.py"
+            data-role="Creates one or more directories within the allowed_roots sandbox. Validates the target path against _path_security before calling os.makedirs()."
+            data-port="ToolPlugin"
+            data-deps="_path_security.py, schemas/create_directory.json">create_directory</div>
+          <div class="tool-chip" id="tool-image"
+            data-name="generate_image"
+            data-file="agent_host/adapters/tools/generate_image/plugin.py · handler.py"
+            data-role="Generates images via Gemini Imagen API (LLMProvider.generate_image()). Saves PNG to user-specified path inside sandbox. Supports aspect ratio and quality tier params."
+            data-port="ToolPlugin"
+            data-deps="LLMProvider (GeminiAdapter), _path_security.py, schemas/generate_image.json">generate_image</div>
+          <div class="tool-chip" id="tool-notes"
+            data-name="manage_notes"
+            data-file="agent_host/adapters/tools/manage_notes/plugin.py · handler.py"
+            data-role="Creates, lists, and deletes Teacher Mode notes. Routes through ManageNotes use case → Memory Store Adapter. Notes surface in NotesPanelView."
+            data-port="ToolPlugin"
+            data-deps="ManageNotes use case, Memory Store, schemas/manage_notes.json">manage_notes</div>
+        </div>
+      </div>
+
+    </div>
+  </div>
+
+  <!-- ─────────────── BAND: INFRASTRUCTURE ───────── -->
+  <div class="band b-infra" id="band-infra">
+    <div class="band-header">
+      <span class="band-label" style="color:#8b949e">Infrastructure</span>
+      <span class="band-tech">External systems · never directly imported by Core or Contracts</span>
+      <span class="band-count">6 systems</span>
+    </div>
+    <div class="band-rows">
+      <div class="band-row">
+        <div class="node n-infra" id="node-sqlite"
+          data-name="SQLite + AES-256-GCM"
+          data-file="agent_host/memory/store.py · memory/crypto.py · memory/migration.py"
+          data-role="Encrypted SQLite database for MemoryRecords, SessionRecords, spaCy embedding vectors, and Teacher Mode notes. Master key lives in macOS Keychain; per-session derived keys via HKDF."
+          data-port="—"
+          data-deps="memory/keychain.py, cryptography, memory/migration.py">
+          <span class="node-name">SQLite + AES-256-GCM</span>
+          <span class="node-type">encrypted · persistent storage</span>
+        </div>
+        <div class="node n-infra" id="node-keychain"
+          data-name="macOS Keychain"
+          data-file="agent_host/memory/keychain.py"
+          data-role="Stores the AES-256-GCM master key for the memory database using the macOS Security framework. Tests must not touch production Keychain entries."
+          data-port="—"
+          data-deps="Security.framework (macOS), keyring">
+          <span class="node-name">macOS Keychain</span>
+          <span class="node-type">key management · Security.framework</span>
+        </div>
+        <div class="node n-external" id="node-gemini-api"
+          data-name="Google Gemini API"
+          data-file="agent_host/gemini_client.py · adapters/llm/gemini_adapter.py"
+          data-role="External LLM. Supports Gemini 2.0 Flash/Pro for text generation (send_prompt_with_tools) and Imagen 3 for image generation. Vertex AI routing available for enterprise privacy compliance."
+          data-port="—"
+          data-deps="google-genai SDK, GOOGLE_API_KEY, GEMINI_MODEL env vars">
+          <span class="node-name">Google Gemini API</span>
+          <span class="node-type">external · LLM + image gen</span>
+        </div>
+        <div class="node n-infra" id="node-spacy-lib"
+          data-name="spaCy"
+          data-file="agent_host/adapters/nlp/spacy_adapter.py · memory/embeddings.py"
+          data-role="NLP library used for two purposes: (1) intent classification (clarification vs. new task) via spacy_adapter, and (2) semantic embedding generation (en_core_web_md vectors) for memory retrieval."
+          data-port="—"
+          data-deps="en_core_web_md model, memory/embeddings.py">
+          <span class="node-name">spaCy</span>
+          <span class="node-type">NLP · embeddings · en_core_web_md</span>
+        </div>
+        <div class="node n-infra" id="node-websockets"
+          data-name="websockets library"
+          data-file="agent_host/ipc/server.py · adapters/ipc/websocket_adapter.py"
+          data-role="Python websockets library (asyncio-native) backing the IPC transport. Handles connection lifecycle, message framing, ping/pong, and graceful shutdown."
+          data-port="—"
+          data-deps="asyncio, Python 3.13">
+          <span class="node-name">websockets</span>
+          <span class="node-type">Python library · asyncio</span>
+        </div>
+        <div class="node n-infra" id="node-doh"
+          data-name="DNS-over-HTTPS (Cloudflare)"
+          data-file="agent_host/adapters/tools/browse_web/dns.py"
+          data-role="Resolves hostnames via Cloudflare DoH (1.1.1.1/dns-query) instead of the system resolver to prevent DNS rebinding attacks. Blocks RFC1918 private IPs and cloud metadata addresses in responses."
+          data-port="—"
+          data-deps="httpx, browse_web/security.py, RFC1918 blocklist">
+          <span class="node-name">DNS-over-HTTPS</span>
+          <span class="node-type">SSRF prevention · Cloudflare DoH</span>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ─────────────── BAND: SECURITY ─────────────── -->
+  <div class="band b-security" id="band-security">
+    <div class="band-header">
+      <span class="band-label" style="color:#f85149">Security Layer</span>
+      <span class="band-tech">LLM treated as untrusted principal · defense-in-depth · cross-cutting all rings</span>
+      <span class="band-count">8 controls</span>
+    </div>
+    <div class="security-grid">
+      <div class="sec-item" id="sec-path"
+        data-name="Path Sandboxing"
+        data-file="agent_host/adapters/tools/_path_security.py"
+        data-role="Validates every file path against Config.allowed_roots before any filesystem operation. Resolves symlinks first (prevents link-following attacks). Raises PathSecurityError on traversal (../../) or out-of-sandbox paths."
+        data-port="—"
+        data-deps="Config.allowed_roots, all 8 filesystem tool plugins">
+        <div class="sec-dot"></div>Path Sandboxing
+      </div>
+      <div class="sec-item" id="sec-schema"
+        data-name="Schema Validation"
+        data-file="agent_host/schema_validator.py · schemas/*.json (11 schemas)"
+        data-role="Every LLM-generated tool call input is validated against a JSON Schema before execution. ValidationFailedError blocks execution — the LLM cannot pass malformed params to tools."
+        data-port="—"
+        data-deps="jsonschema, tools/executor.py, 11 JSON schema files">
+        <div class="sec-dot"></div>Schema Validation
+      </div>
+      <div class="sec-item" id="sec-ssrf"
+        data-name="SSRF Prevention"
+        data-file="agent_host/adapters/tools/browse_web/security.py · dns.py"
+        data-role="Multi-layer defence for browse_web: DNS-over-HTTPS resolution, RFC1918 private IP blocklist, cloud metadata endpoint block (169.254.169.254), redirect chain auditing (max 5 hops), and HTTPS enforcement."
+        data-port="—"
+        data-deps="dns.py, security.py, browse_web/handler.py">
+        <div class="sec-dot"></div>SSRF Prevention
+      </div>
+      <div class="sec-item" id="sec-rate"
+        data-name="Rate Limiting"
+        data-file="agent_host/tools/executor.py · adapters/tools/browse_web/rate_limiter.py"
+        data-role="Per-tool sliding-window rate limits enforced at ToolExecutor level before dispatch. browse_web additionally has its own per-domain rate limiter to prevent abuse of external services."
+        data-port="—"
+        data-deps="tools/executor.py, browse_web/rate_limiter.py">
+        <div class="sec-dot"></div>Rate Limiting
+      </div>
+      <div class="sec-item" id="sec-audit"
+        data-name="AES-256 Audit Chain"
+        data-file="agent_host/audit_logger.py · redaction.py"
+        data-role="Append-only JSONL audit log. Each entry is AES-256-GCM encrypted and SHA-256 HMAC chained to the previous entry — tamper detection built in. PII is redacted before write via redaction.py patterns."
+        data-port="AuditPort"
+        data-deps="cryptography, redaction.py, AuditSubscriber">
+        <div class="sec-dot"></div>AES-256 Audit Chain
+      </div>
+      <div class="sec-item" id="sec-mem-guard"
+        data-name="Memory Guardrails"
+        data-file="agent_host/memory/guardrails.py"
+        data-role="Validates MemoryRecords before persistence. Blocks entries matching credential patterns (API keys, passwords, tokens), detects prompt-injection attempts, and classifies risk tiers for tool calls."
+        data-port="—"
+        data-deps="Memory Store Adapter, re pattern library">
+        <div class="sec-dot"></div>Memory Guardrails
+      </div>
+      <div class="sec-item" id="sec-approval"
+        data-name="Approval Gates"
+        data-file="agent_host/adapters/modes/plan/handler.py · state_machine.py"
+        data-role="Plan Mode blocks all apply_ops execution until the user explicitly approves the plan in the SwiftUI UI. The gate cannot be bypassed by LLM output — it requires a separate user-initiated JSON-RPC confirmation call."
+        data-port="ModeHandler"
+        data-deps="Plan Mode state machine, SwiftUI plan approval UI">
+        <div class="sec-dot"></div>Approval Gates
+      </div>
+      <div class="sec-item" id="sec-defaults"
+        data-name="Secure Defaults"
+        data-file="agent_host/config.py"
+        data-role="Dangerous features are off by default: open_item=false, audit_include_prompt=false, TLS verification enforced, SSRF prevention enabled. Each requires explicit AI_AGENT_* env var opt-in to unlock."
+        data-port="—"
+        data-deps="Config, .env, AI_AGENT_* env vars">
+        <div class="sec-dot"></div>Secure Defaults
+      </div>
+    </div>
+  </div>
+
+</div><!-- /diagram -->
+
+<!-- ═══════════════════════════════════════════════════════════════
+     TOOLTIP
+══════════════════════════════════════════════════════════════════ -->
+<div id="tooltip">
+  <div class="tt-title" id="tt-title"></div>
+  <div class="tt-row">
+    <div class="tt-label">file</div>
+    <div class="tt-value tt-file" id="tt-file"></div>
+  </div>
+  <div class="tt-row">
+    <div class="tt-label">role</div>
+    <div class="tt-value" id="tt-role"></div>
+  </div>
+  <div class="tt-row" id="tt-port-row">
+    <div class="tt-label">port</div>
+    <div class="tt-value tt-port" id="tt-port"></div>
+  </div>
+  <div class="tt-row">
+    <div class="tt-label">deps</div>
+    <div class="tt-value" id="tt-deps"></div>
+  </div>
+</div>
+
+<script>
+// ─── Tooltip ───────────────────────────────────────────────────────────────
+const tooltip   = document.getElementById('tooltip');
+const ttTitle   = document.getElementById('tt-title');
+const ttFile    = document.getElementById('tt-file');
+const ttRole    = document.getElementById('tt-role');
+const ttPort    = document.getElementById('tt-port');
+const ttPortRow = document.getElementById('tt-port-row');
+const ttDeps    = document.getElementById('tt-deps');
+
+function showTip(e, el) {
+  const d = el.dataset;
+  ttTitle.textContent = d.name  || el.textContent.trim();
+  ttFile.textContent  = d.file  || '—';
+  ttRole.textContent  = d.role  || '—';
+  ttDeps.textContent  = d.deps  || '—';
+  const port = d.port || '—';
+  ttPort.textContent  = port;
+  ttPortRow.style.display = port === '—' ? 'none' : 'flex';
+  tooltip.style.display = 'block';
+  moveTip(e);
+}
+function moveTip(e) {
+  const pad = 16, tw = 340, th = tooltip.offsetHeight;
+  let x = e.clientX + pad;
+  let y = e.clientY + pad;
+  if (x + tw > window.innerWidth  - pad) x = e.clientX - tw - pad;
+  if (y + th > window.innerHeight - pad) y = e.clientY - th - pad;
+  tooltip.style.left = x + 'px';
+  tooltip.style.top  = y + 'px';
+}
+function hideTip() { tooltip.style.display = 'none'; }
+
+document.querySelectorAll('.node, .tool-chip, .sec-item').forEach(el => {
+  el.addEventListener('mouseenter', e => showTip(e, el));
+  el.addEventListener('mousemove',  moveTip);
+  el.addEventListener('mouseleave', hideTip);
+});
+
+// ─── Arrows ────────────────────────────────────────────────────────────────
+function rect(id) {
+  const el = document.getElementById(id);
+  if (!el) return null;
+  const er = el.getBoundingClientRect();
+  const dr = document.getElementById('diagram').getBoundingClientRect();
+  return {
+    cx:     er.left + er.width  / 2 - dr.left,
+    cy:     er.top  + er.height / 2 - dr.top,
+    top:    er.top    - dr.top,
+    bottom: er.bottom - dr.top,
+    left:   er.left   - dr.left,
+    right:  er.right  - dr.left,
+    width:  er.width,
+    height: er.height,
+  };
+}
+
+function drawArrows() {
+  const svg   = document.getElementById('arrow-svg');
+  const diag  = document.getElementById('diagram').getBoundingClientRect();
+  svg.setAttribute('viewBox', `0 0 ${diag.width} ${diag.height}`);
+  svg.setAttribute('width',  diag.width);
+  svg.setAttribute('height', diag.height);
+
+  const DEFS = `<defs>
+    <marker id="m-blue"   markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto"><path d="M0,0 L7,3.5 L0,7 Z" fill="#58a6ff" opacity="0.85"/></marker>
+    <marker id="m-green"  markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto"><path d="M0,0 L7,3.5 L0,7 Z" fill="#3fb950" opacity="0.85"/></marker>
+    <marker id="m-amber"  markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto"><path d="M0,0 L7,3.5 L0,7 Z" fill="#d29922" opacity="0.85"/></marker>
+    <marker id="m-orange" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto"><path d="M0,0 L7,3.5 L0,7 Z" fill="#f78166" opacity="0.85"/></marker>
+    <marker id="m-gray"   markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto"><path d="M0,0 L7,3.5 L0,7 Z" fill="#8b949e" opacity="0.85"/></marker>
+    <marker id="m-purple" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto"><path d="M0,0 L7,3.5 L0,7 Z" fill="#bc8cff" opacity="0.75"/></marker>
+    <marker id="m-green-r" markerWidth="7" markerHeight="7" refX="1" refY="3.5" orient="auto"><path d="M7,0 L0,3.5 L7,7 Z" fill="#3fb950" opacity="0.55"/></marker>
+  </defs>`;
+
+  const lines = [];
+
+  // Helper: vertical band-to-band connector
+  function bandLine(fromId, toId, stroke, marker, xOffset=0, dashed=false) {
+    const f = rect(fromId), t = rect(toId);
+    if (!f || !t) return;
+    const x  = f.cx + xOffset;
+    const y1 = f.bottom - 1;
+    const y2 = t.top + 1;
+    const da = dashed ? 'stroke-dasharray="6 4"' : '';
+    lines.push(`<line x1="${x}" y1="${y1}" x2="${x}" y2="${y2}" stroke="${stroke}" stroke-width="2" ${da} marker-end="url(#${marker})"/>`);
+  }
+
+  // Helper: curved node-to-node
+  function curve(fromId, toId, stroke, marker, xOff1=0, xOff2=0) {
+    const f = rect(fromId), t = rect(toId);
+    if (!f || !t) return;
+    const x1 = f.cx + xOff1, y1 = f.bottom;
+    const x2 = t.cx + xOff2, y2 = t.top;
+    const my = (y1 + y2) / 2;
+    lines.push(`<path d="M${x1},${y1} C${x1},${my} ${x2},${my} ${x2},${y2}" fill="none" stroke="${stroke}" stroke-width="1.4" opacity="0.6" marker-end="url(#${marker})"/>`);
+  }
+
+  // ── Main request spine (solid, downward) ──
+  bandLine('band-user',     'band-frontend', '#58a6ff', 'm-blue');
+  bandLine('band-frontend', 'band-ipc',      '#58a6ff', 'm-blue');
+  bandLine('band-ipc',      'band-core',     '#3fb950', 'm-green');
+  bandLine('band-core',     'band-adapters', '#f78166', 'm-orange');
+  bandLine('band-adapters', 'band-infra',    '#8b949e', 'm-gray');
+
+  // ── Response / streaming spine (dashed, upward, offset right) ──
+  const RX = 36;
+  function bandLineUp(fromId, toId) {
+    const f = rect(fromId), t = rect(toId);
+    if (!f || !t) return;
+    const x  = f.cx + RX;
+    const y1 = t.top    + 1;
+    const y2 = f.bottom - 1;
+    // draw dashed upward line (y1 < y2 but arrow points up — we draw from bottom band to top band)
+    lines.push(`<line x1="${x}" y1="${y2}" x2="${x}" y2="${y1}" stroke="#3fb950" stroke-width="1.4" stroke-dasharray="5 4" opacity="0.45" marker-end="url(#m-green)"/>`);
+  }
+  bandLineUp('band-ipc',  'band-frontend');
+  bandLineUp('band-core', 'band-ipc');
+
+  // ── Orchestrator fan-out to key adapters (curved) ──
+  curve('node-orchestrator', 'node-gemini-adapter', '#d29922', 'm-amber');
+  curve('node-orchestrator', 'node-mem-adapter',    '#bc8cff', 'm-purple', -20, 0);
+  curve('node-orchestrator', 'node-audit-adapter',  '#f85149', 'm-orange', -40, 0);
+
+  // ── EventBus → AuditSubscriber (within Core, subtle) ──
+  curve('node-event-bus', 'node-audit-sub', '#3fb950', 'm-green', 0, 0);
+
+  svg.innerHTML = DEFS + lines.join('\n');
+}
+
+window.addEventListener('load',   () => setTimeout(drawArrows, 120));
+window.addEventListener('resize', () => setTimeout(drawArrows, 60));
+</script>
+</body>
+</html>

@@ -1,9 +1,12 @@
 """Tool plugin: computer_use.
 
-Agent-facing wrapper that lets the model choose to drive the computer. For v1
-this simply validates the requested task and returns a delegation marker; the
-orchestrator turns that marker into a ``computer.start`` round-trip. The heavy
-agentic loop lives in the infrastructure handler (Plan 3 Task 4).
+Agent-facing wrapper that lets the model choose to drive the computer. The
+tool surface (name/schema/routing) lives here, but execution does NOT: the
+orchestrator intercepts ``computer_use`` calls and runs the real session via
+``InfrastructureHandlers.run_computer_session``, answering the model with the
+real outcome. Direct execution of this plugin therefore fails loudly — an
+unexecuted delegation result returned to the model is exactly the fabrication
+bug described in docs/computer-use-ambition.md §7.
 """
 
 from __future__ import annotations
@@ -52,7 +55,17 @@ class ComputerUsePlugin:
                 message="computer_use requires a non-empty 'task'",
                 source="computer_use",
             ))
-        return Success({"delegate": "computer.start", "task": task_raw})
+        # Reaching this means an execution path bypassed the orchestrator
+        # interception. Failing is safer than returning a marker the model
+        # would narrate as a completed action.
+        return Failure(AgentError(
+            code=ErrorCode.CONFIGURATION,
+            message=(
+                "computer_use must be launched by the orchestrator's session "
+                "interception; the computer was NOT operated."
+            ),
+            source="computer_use",
+        ))
 
     def health_check(self) -> Result[bool]:
         return Success(True)

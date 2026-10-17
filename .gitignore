@@ -70,3 +70,6 @@ ui/AIAgentCore/.build/
 
 # Brainstorming visual-companion mockups
 .superpowers/
+
+# Serena MCP local state
+.serena/

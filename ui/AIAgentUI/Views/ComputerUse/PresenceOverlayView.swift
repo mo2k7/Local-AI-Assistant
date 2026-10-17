@@ -18,6 +18,10 @@ struct PresenceOverlayView: View {
                     spotlight(at: pt(x, y, geo), color: Color.orange.opacity(0.5), dim: 0.62)
                     Rectangle().strokeBorder(Color.red.opacity(0.6), lineWidth: 3).ignoresSafeArea()
                     self.caption(caption, hint: hint, amber: true, geo: geo)
+                case let .asking(caption):
+                    self.caption(caption, hint: "🔊 asking…", amber: false, geo: geo)
+                case .listening:
+                    self.caption("Listening…", hint: "🎙 speak now", amber: false, geo: geo)
                 }
             }
             .animation(.easeInOut(duration: 0.25), value: model.state)

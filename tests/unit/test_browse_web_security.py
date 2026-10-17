@@ -3,12 +3,27 @@
 from __future__ import annotations
 
 import base64
+from datetime import datetime, timezone
 import urllib.error
 import urllib.request
 
 import pytest
 
 from agent_host.adapters.tools.browse_web import handler as browse_web
+
+
+@pytest.fixture(autouse=True)
+def fresh_test_attestation(monkeypatch):
+    """Exercise content protections independently of the shipped attestation age.
+
+    Expired/missing attestation gates have separate coverage in the compliance suite.
+    This isolated fixture does not refresh the production record.
+    """
+    monkeypatch.setattr(browse_web, "_load_browse_security_attestation", lambda: {
+        "last_security_tested_at": datetime.now(timezone.utc).isoformat(),
+        "status": "pass",
+        "suite": "isolated-security-test-fixture",
+    })
 
 
 def test_fetch_url_blocks_unsafe_redirect_before_second_request(monkeypatch) -> None:

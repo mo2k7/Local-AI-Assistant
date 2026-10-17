@@ -69,50 +69,13 @@ final class ScreenCaptureService: Sendable {
     ///
     /// - Throws: `ScreenCaptureError` if the capture or encoding fails.
     func captureScreen() async throws -> ScreenCaptureResult {
-        guard #available(macOS 26, *) else {
-            throw ScreenCaptureError.unsupportedRuntime
-        }
+        let cgImage = try await captureRawCGImage()
 
-        // 1. Get the main display + running applications via ScreenCaptureKit
-        let content = try await SCShareableContent.excludingDesktopWindows(
-            false, onScreenWindowsOnly: true
-        )
-        guard let display = content.displays.first else {
-            throw ScreenCaptureError.noDisplayFound
-        }
-
-        // 2. Build a content filter that excludes our own app
-        let selfApp = content.applications.first {
-            $0.bundleIdentifier == Bundle.main.bundleIdentifier
-        }
-        let excludedApps = selfApp.map { [$0] } ?? []
-        let filter = SCContentFilter(
-            display: display,
-            excludingApplications: excludedApps,
-            exceptingWindows: []
-        )
-
-        // 3. Configure capture for HDR screenshot quality
-        let config = SCStreamConfiguration(preset: .captureHDRScreenshotLocalDisplay)
-
-        // Dynamic Retina scale factor (not hardcoded × 2)
-        let scaleFactor = Int(NSScreen.main?.backingScaleFactor ?? 2.0)
-        config.width = display.width * scaleFactor
-        config.height = display.height * scaleFactor
-        config.showsCursor = true
-
-        // 4. Take the screenshot
-        let cgImage = try await SCScreenshotManager.captureImage(
-            contentFilter: filter, configuration: config
-        )
-
-        // 5. OCR at full resolution for best text recognition
+        // OCR at full resolution for best text recognition
         let ocrText = try await performOCR(on: cgImage)
 
-        // 6. Scale for IPC / model input (keeps token cost sane)
+        // Scale for IPC / model input (keeps token cost sane), encode JPEG
         let scaled = scaleImage(cgImage, maxDimension: maxDimension)
-
-        // 7. Encode as JPEG
         let bitmapRep = NSBitmapImageRep(cgImage: scaled)
         guard let jpegData = bitmapRep.representation(
             using: .jpeg,
@@ -126,6 +89,59 @@ final class ScreenCaptureService: Sendable {
             ocrText: ocrText,
             width: scaled.width,
             height: scaled.height
+        )
+    }
+
+    /// Computer-use capture: a scaled PNG of the screen, no OCR.
+    ///
+    /// The computer-use model **requires PNG** in its function responses (it
+    /// rejects JPEG), and it reads the pixels directly so the OCR pass is pure
+    /// overhead here. Coordinates are normalized (0-999) by the model, so the
+    /// scaled pixel size doesn't affect action placement — the caller pairs
+    /// this with the display's point size.
+    func capturePNG() async throws -> Data {
+        let cgImage = try await captureRawCGImage()
+        let scaled = scaleImage(cgImage, maxDimension: maxDimension)
+        let bitmapRep = NSBitmapImageRep(cgImage: scaled)
+        guard let pngData = bitmapRep.representation(using: .png, properties: [:]) else {
+            throw ScreenCaptureError.encodingFailed
+        }
+        return pngData
+    }
+
+    /// Shared capture path: full-resolution screenshot of the main display,
+    /// excluding our own window. Used by both the JPEG+OCR read-screen path
+    /// and the PNG computer-use path.
+    private func captureRawCGImage() async throws -> CGImage {
+        guard #available(macOS 26, *) else {
+            throw ScreenCaptureError.unsupportedRuntime
+        }
+
+        let content = try await SCShareableContent.excludingDesktopWindows(
+            false, onScreenWindowsOnly: true
+        )
+        guard let display = content.displays.first else {
+            throw ScreenCaptureError.noDisplayFound
+        }
+
+        let selfApp = content.applications.first {
+            $0.bundleIdentifier == Bundle.main.bundleIdentifier
+        }
+        let excludedApps = selfApp.map { [$0] } ?? []
+        let filter = SCContentFilter(
+            display: display,
+            excludingApplications: excludedApps,
+            exceptingWindows: []
+        )
+
+        let config = SCStreamConfiguration(preset: .captureHDRScreenshotLocalDisplay)
+        let scaleFactor = Int(NSScreen.main?.backingScaleFactor ?? 2.0)
+        config.width = display.width * scaleFactor
+        config.height = display.height * scaleFactor
+        config.showsCursor = true
+
+        return try await SCScreenshotManager.captureImage(
+            contentFilter: filter, configuration: config
         )
     }
 

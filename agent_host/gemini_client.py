@@ -7,6 +7,7 @@ and robust error handling with exponential backoff.
 Uses the new `google.genai` Client API which allows per-request model selection.
 """
 
+import asyncio
 import logging
 import os
 import re
@@ -541,6 +542,81 @@ class GeminiClient:
             contents=contents,
             config=config,
         )
+
+    # Default computer-use model; overridable so a newer preview can be pinned
+    # without a code change.
+    COMPUTER_USE_MODEL = os.environ.get(
+        "AI_AGENT_COMPUTER_USE_MODEL", "gemini-2.5-computer-use-preview-10-2025"
+    )
+
+    async def computer_use_generate(
+        self,
+        contents: List[Any],
+        *,
+        system_instruction: Optional[str] = None,
+        custom_functions: Optional[List[Dict[str, Any]]] = None,
+        excluded_predefined_functions: Optional[List[str]] = None,
+        environment: str = "browser",
+        model: Optional[str] = None,
+    ) -> Any:
+        """Async single turn against the computer-use preview model.
+
+        This is the ONE place the computer-use loop touches the Gemini API —
+        it reuses this client's ``genai.Client`` (same key/http options), and
+        runs through ``self._client.aio`` so a turn NEVER blocks the event loop
+        (the voice hard-stop must be able to preempt a reasoning call in
+        flight). Returns the raw SDK response; parsing lives in the computer-use
+        reasoner so this method stays free of feature-specific types.
+
+        ``contents`` is a fully-assembled multi-turn list (user task+screenshot,
+        prior model function_calls, and function_responses carrying the frame
+        after each action). Retries 429/5xx with backoff, mirroring
+        ``_execute_with_retry`` but on the async path.
+        """
+        if not contents:
+            raise GeminiClientError("Contents list cannot be empty")
+
+        model_name = model or self.COMPUTER_USE_MODEL
+        env = (
+            types.Environment.ENVIRONMENT_BROWSER
+            if str(environment).lower() == "browser"
+            else types.Environment.ENVIRONMENT_UNSPECIFIED
+        )
+        cu_kwargs: Dict[str, Any] = {"environment": env}
+        if excluded_predefined_functions:
+            cu_kwargs["excluded_predefined_functions"] = list(excluded_predefined_functions)
+        tools: List[types.Tool] = [types.Tool(computer_use=types.ComputerUse(**cu_kwargs))]
+        if custom_functions:
+            tools.append(types.Tool(function_declarations=custom_functions))
+
+        config_kwargs: Dict[str, Any] = {"tools": tools}
+        if system_instruction:
+            config_kwargs["system_instruction"] = system_instruction
+        config = types.GenerateContentConfig(**config_kwargs)
+
+        last_exc: Optional[Exception] = None
+        delay = self.retry_delay
+        for attempt in range(self.max_retries + 1):
+            try:
+                return await self._client.aio.models.generate_content(
+                    model=model_name, contents=contents, config=config,
+                )
+            except genai_errors.APIError as e:
+                code = getattr(e, "code", None)
+                msg = getattr(e, "message", None) or str(e)
+                if code == self.RATE_LIMIT_STATUS:
+                    last_exc = GeminiRateLimitError(f"Rate limit exceeded: {msg}", status_code=429)
+                elif code in self.SERVER_ERROR_STATUSES:
+                    last_exc = GeminiServerError(f"Server error ({code}): {msg}", status_code=code)
+                else:
+                    raise GeminiAPIError(f"API error ({code}): {msg}", status_code=code)
+                logger.warning("computer_use_generate retryable error (attempt %d): %s", attempt + 1, msg)
+            if attempt < self.max_retries:
+                await asyncio.sleep(delay)
+                delay = min(delay * self.BACKOFF_MULTIPLIER, self.MAX_BACKOFF_DELAY)
+        if last_exc:
+            raise last_exc
+        raise GeminiClientError("All computer-use retry attempts failed")
 
     def _build_thinking_config(
         self,

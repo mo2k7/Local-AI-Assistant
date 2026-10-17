@@ -14,16 +14,31 @@ extension Notification.Name {
 final class ComputerUseAgent {
     private let ipc: IPCClient
     private let executor = MacActionExecutor()
+    private lazy var voice = VoiceIO(ipc: ipc)
     init(ipc: IPCClient) { self.ipc = ipc }
 
     /// Routes "computer" domain system events. Wire from AppDelegate's onSystemEvent.
     func handle(_ event: IPCSystemEvent) {
         guard event.domain == "computer" else { return }
-        // Presence overlay events carry no request_id; drive the overlay before the
+        // Presence/voice events carry no request_id; handle them before the
         // request-scoped guard below.
         switch event.action {
-        case "step", "done", "error":
+        case "step", "ask", "listening":
+            // A session is live — make sure the mic is streaming so the user can
+            // interject or barge in (backend VAD/STT decide what to do with it).
+            if !voice.isCapturing { voice.startCapture(continuous: true) }
             PresenceOverlayController.shared.update(PresenceState.from(action: event.action, payload: event.payload))
+            return
+        case "done", "error":
+            voice.stopCapture(endUtterance: false)
+            PresenceOverlayController.shared.update(PresenceState.from(action: event.action, payload: event.payload))
+            return
+        case "speak":
+            if let b64 = event.payload["pcm_b64"] as? String,
+               let data = Data(base64Encoded: b64) {
+                let rate = (event.payload["sample_rate"] as? Int) ?? 24000
+                voice.playPCM(data, sampleRate: rate)
+            }
             return
         default:
             break
@@ -65,11 +80,13 @@ final class ComputerUseAgent {
             return
         }
         do {
-            let shot = try await ScreenCaptureService.shared.captureScreen()
+            // Computer-use requires PNG (the CU model rejects JPEG in function
+            // responses). Point size drives coordinate denormalization.
+            let png = try await ScreenCaptureService.shared.capturePNG()
             let sizePt = NSScreen.main?.frame.size ?? .zero
             try await ipc.sendComputerCaptureResponse(
                 requestId: requestId,
-                imageBase64: shot.imageData.base64EncodedString(),
+                imageBase64: png.base64EncodedString(),
                 widthPt: Int(sizePt.width), heightPt: Int(sizePt.height))
         } catch {
             try? await ipc.sendComputerCaptureResponse(requestId: requestId, imageBase64: "", widthPt: 0, heightPt: 0, error: "\(error)")

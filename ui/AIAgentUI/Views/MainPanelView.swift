@@ -122,7 +122,7 @@ struct MainPanelView: View {
 
             // Settings overlay (ZStack instead of .sheet() — NSPanel .sheet() can be invisible)
             if showSettingsSheet {
-                OverlayContainer(isPresented: $showSettingsSheet) {
+                OverlayContainer(isPresented: $showSettingsSheet, showsCloseButton: false) {
                     InlineSettingsView(appState: appState, isPresented: $showSettingsSheet)
                 }
             }

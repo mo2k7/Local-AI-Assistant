@@ -9,6 +9,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from google.genai import types
 
 from agent_host import main as main_module
 from agent_host.adapters.modes.plan import state_machine as plan_mode_module
@@ -1843,6 +1844,119 @@ async def test_prompt_plan_mode_allows_discovery_after_planner_tool_runs(
             for message in request_messages
         )
         assert state["continuation_calls"] >= 1
+    finally:
+        latest = _FakeServer.latest
+        if latest is not None:
+            latest.release()
+        result = await asyncio.wait_for(run_task, timeout=5.0)
+        assert result == main_module.EXIT_SUCCESS
+
+
+@pytest.mark.anyio
+async def test_validation_recovery_preserves_gemini_thought_signature(
+    monkeypatch,
+    tmp_path: Path,
+) -> None:
+    monkeypatch.setenv(
+        "AI_AGENT_MEMORY_MASTER_KEY_B64",
+        base64.b64encode(b"v" * 32).decode("ascii"),
+    )
+
+    signature = b"signed-request-permission"
+    invalid_args = {
+        "tool": "computer_use",
+        "action": "Go",
+        "resource": {"value": "en.wikipedia.org", "kind": "domain"},
+        "purpose": "I will open Safari and read the first sentence of the article for you.",
+        "consequence": "I won't be able to open Safari or perform the search on your Mac.",
+        "scope": "single",
+    }
+    state: dict[str, object] = {"continuation_contents": None}
+
+    class _InvalidPermissionGeminiClient:
+        def __init__(self, **_kwargs: object) -> None:
+            pass
+
+        def send_prompt_with_tools(self, **_kwargs: object) -> dict[str, object]:
+            return {
+                "function_call": {
+                    "name": "request_permission",
+                    "args": invalid_args,
+                },
+                "model_content": types.Content(
+                    role="model",
+                    parts=[
+                        types.Part(
+                            function_call=types.FunctionCall(
+                                name="request_permission",
+                                args=invalid_args,
+                            ),
+                            thought=True,
+                            thought_signature=signature,
+                        )
+                    ],
+                ),
+            }
+
+        def send_continuation(self, **kwargs: object) -> dict[str, object]:
+            state["continuation_contents"] = kwargs.get("contents")
+            return {"text": "Recovered from invalid permission request."}
+
+    monkeypatch.setattr(
+        main_module,
+        "GeminiClient",
+        _continuation_ready_client(_InvalidPermissionGeminiClient),
+    )
+    import agent_host.ipc.server as server_module
+
+    monkeypatch.setattr(server_module, "IPCServer", _FakeServer)
+
+    import agent_host.ipc.hot_reload as hot_reload_module
+
+    monkeypatch.setattr(
+        hot_reload_module,
+        "init_reload_manager",
+        lambda **_kwargs: _DummyReloadManager(),
+    )
+
+    config = Config(
+        gemini_api_key="test-key",
+        schemas_dir=Path(__file__).resolve().parents[2] / "schemas",
+        audit_log_path=tmp_path / "audit" / "audit.log",
+        memory_root=tmp_path / "memory",
+        allowed_roots=[tmp_path],
+    )
+
+    run_task = asyncio.create_task(
+        main_module.run_server(config=config, host="127.0.0.1", port=8765, verbose=False)
+    )
+
+    try:
+        fake_server = await _wait_for_fake_server()
+        client = _DummyClient()
+        session_id = await _create_test_session(fake_server, client)
+
+        request_id = "req-invalid-permission-preserves-signature"
+        prompt_request = IncomingRequest(
+            id=request_id,
+            method="prompt",
+            params={
+                "prompt": "Open Safari and search Wikipedia for computer use.",
+                "model": "gemini-3-flash-preview",
+                "session_id": session_id,
+            },
+        )
+        await fake_server.handlers["prompt"](prompt_request, client)
+        await _wait_for_request_complete(client, request_id)
+
+        contents = state["continuation_contents"]
+        assert isinstance(contents, list)
+        model_turn = contents[1]
+        assert isinstance(model_turn, types.Content)
+        assert model_turn.parts
+        assert model_turn.parts[0].function_call is not None
+        assert model_turn.parts[0].function_call.name == "request_permission"
+        assert model_turn.parts[0].thought_signature == signature
     finally:
         latest = _FakeServer.latest
         if latest is not None:

@@ -74,3 +74,161 @@ func processRefForceKillsUnresponsiveChild() async throws {
 
     #expect(childExited)
 }
+
+@Suite(.serialized)
+@MainActor
+struct BackendStartupRegressionTests {
+    private func fakeBackend(_ script: String) throws -> (String, String) {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let executable = root.appendingPathComponent("backend")
+        try ("#!/bin/sh\n" + script).write(to: executable, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: executable.path)
+        return (executable.path, root.path)
+    }
+
+    @Test
+    func recognizesFragmentedReadyMessageOnStderr() async throws {
+        let (python, root) = try fakeBackend("printf 'IPC Server ' >&2; sleep 0.05; printf 'started on ws://127.0.0.1:8765\\n' >&2; exec sleep 30")
+        defer { try? FileManager.default.removeItem(atPath: root) }
+        let launcher = BackendLauncher(environmentResolver: { (python, root) }, authTokenProvider: { "test-token" })
+        defer { launcher.terminate() }
+        var ready = false
+        launcher.onServerReady = { context in ready = context.authToken == "test-token" }
+        try await launcher.start()
+        #expect(ready)
+        #expect(launcher.isRunning)
+    }
+
+    @Test
+    func reportsFailureReasonWithoutWaitingForTimeout() async throws {
+        let (python, root) = try fakeBackend("printf 'ERROR: Invalid API credential\\n' >&2; exit 1")
+        defer { try? FileManager.default.removeItem(atPath: root) }
+        let launcher = BackendLauncher(environmentResolver: { (python, root) }, authTokenProvider: { "test-token" })
+        defer { launcher.terminate() }
+        let start = ContinuousClock.now
+        do {
+            try await launcher.start()
+            Issue.record("Expected startup failure")
+        } catch {
+            #expect(error.localizedDescription.contains("Invalid API credential"))
+            #expect(ContinuousClock.now - start < .seconds(8))
+        }
+        #expect(launcher.state.isFailed)
+    }
+
+    @Test
+    func setupFailureAllowsRetry() async throws {
+        let launcher = BackendLauncher(
+            environmentResolver: { throw BackendError.pythonNotFound },
+            authTokenProvider: { "test-token" }
+        )
+        for _ in 0..<2 {
+            do {
+                try await launcher.start()
+                Issue.record("Retry must attempt setup and report the missing interpreter")
+            } catch {
+                #expect(error.localizedDescription.contains("Python interpreter"))
+            }
+            #expect(launcher.state.isFailed)
+        }
+    }
+}
+
+@Test
+func processRefDrainsFinalDiagnosticsAndRedactsSplitSecrets() async throws {
+    let ref = ProcessRef()
+    let secret = "example-private-credential"
+    let script = """
+    import sys, time
+    sys.stderr.write('x' * 20000 + '\\n')
+    sys.stderr.flush()
+    sys.stderr.buffer.write(b'ERROR: caf\\xc3')
+    sys.stderr.flush()
+    time.sleep(0.02)
+    sys.stderr.buffer.write(b'\\xa9 example-private-')
+    sys.stderr.flush()
+    time.sleep(0.02)
+    sys.stderr.write('credential')
+    sys.exit(1)
+    """
+    let status: Int32 = await withCheckedContinuation { continuation in
+        ref.onTermination = { status in continuation.resume(returning: status) }
+        Task {
+            let result = await ref.startProcess(
+                pythonPath: "/usr/bin/python3",
+                projectPath: FileManager.default.currentDirectoryPath,
+                arguments: ["-c", script],
+                extraEnvironment: ["GOOGLE_API_KEY": secret]
+            )
+            if case .failure = result { continuation.resume(returning: -1) }
+        }
+    }
+    #expect(status == 1)
+    #expect(ref.diagnosticOutput.count <= 4096)
+    #expect(ref.diagnosticOutput.contains("ERROR: café [REDACTED]"))
+    #expect(!ref.diagnosticOutput.contains(secret))
+}
+
+private actor StartupEnvironmentSequence {
+    var attempts = 0
+    let path: (String, String)
+    init(path: (String, String)) { self.path = path }
+    func resolve() throws -> (String, String) {
+        attempts += 1
+        if attempts == 1 { throw BackendError.pythonNotFound }
+        return path
+    }
+}
+
+extension BackendStartupRegressionTests {
+    @Test
+    func retryStartsSuccessfullyAfterSetupIsRepaired() async throws {
+        let (python, root) = try fakeBackend("printf 'IPC Server started on ws://127.0.0.1:8765\\n'; exec sleep 30")
+        defer { try? FileManager.default.removeItem(atPath: root) }
+        let environments = StartupEnvironmentSequence(path: (python, root))
+        let launcher = BackendLauncher(
+            environmentResolver: { try await environments.resolve() },
+            authTokenProvider: { "test-token" }
+        )
+        defer { launcher.terminate() }
+        do { try await launcher.start() } catch { /* First setup attempt fails. */ }
+        #expect(launcher.state.isFailed)
+        try await launcher.start()
+        #expect(launcher.isRunning)
+        #expect(await environments.attempts == 2)
+    }
+
+    @Test
+    func terminateWhileResolvingEnvironmentPreventsLateLaunch() async throws {
+        let launcher = BackendLauncher(
+            environmentResolver: {
+                try await Task.sleep(for: .milliseconds(100))
+                return ("/bin/sh", FileManager.default.currentDirectoryPath)
+            },
+            authTokenProvider: { "test-token" }
+        )
+        let start = Task { try await launcher.start() }
+        // Yield until setup has started, then stop while the resolver awaits.
+        while launcher.state == .notStarted { await Task.yield() }
+        launcher.terminate()
+        do {
+            try await start.value
+            Issue.record("Stopped startup must not launch a child")
+        } catch { }
+        #expect(launcher.state == .terminated)
+        #expect(!launcher.isRunning)
+    }
+}
+
+@Test @MainActor
+func connectingDoesNotOverwriteKeySavedInSettings() throws {
+    let suite = "test.credentials." + UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    defaults.set("replacement-key", forKey: "gemini_api_key")
+    AppState.persistEnvironmentAPIKeyIfNeeded(
+        environment: ["GOOGLE_API_KEY": "old-launch-environment-key"], defaults: defaults
+    )
+    #expect(defaults.string(forKey: "gemini_api_key") == "replacement-key")
+}

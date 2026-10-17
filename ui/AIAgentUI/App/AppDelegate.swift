@@ -189,6 +189,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // Request accessibility permission (required for hotkey)
             permissionsManager.requestPermission(.accessibility)
         }
+
+        // Proactively request Screen Recording at startup whenever it isn't
+        // already authorized. `requestPermission(.screenRecording)` calls
+        // CGRequestScreenCaptureAccess(), the ONLY API that registers the app in
+        // System Settings → Screen & System Audio Recording (and prompts on a
+        // fresh/notDetermined state). The SCShareableContent probe can't register
+        // the app and collapses notDetermined→denied, so without this proactive
+        // request the app never appears in the list on a fresh or reset system
+        // and the user has no row to toggle. Safe when already authorized
+        // (CGRequest is then a no-op and shows no prompt).
+        if permissionsManager.checkPermission(.screenRecording) != .authorized {
+            permissionsManager.requestPermission(.screenRecording)
+        }
     }
     
     func applicationWillTerminate(_ notification: Notification) {

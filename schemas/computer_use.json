@@ -1,0 +1,19 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "computer_use",
+  "title": "computer_use",
+  "description": "Drive the Mac like a human to accomplish a high-level task: open and operate apps, click, type, scroll, browse inside apps (Safari, Mail, etc.), and run terminal commands. Use this for any request to 'use my computer', 'control my Mac', or 'open an app and do X'. Captures the screen and replays real cursor/keyboard actions until the task is done.",
+  "type": "object",
+  "properties": {
+    "task": {
+      "type": "string",
+      "description": "Natural-language description of the goal to accomplish on the computer, e.g. 'Open Safari, go to en.wikipedia.org, and read me the first sentence about the computer mouse'."
+    }
+  },
+  "additionalProperties": false,
+  "required": ["task"],
+  "security": {
+    "tier": "T2",
+    "note": "Launching computer_use hands full mouse/keyboard/app/shell control to an autonomous loop. Confirm the user's intent once before starting; within the session the loop is fully autonomous, with the presence overlay, amber high-stakes flagging, audit log, and the ⌘⌥Esc kill switch as the running brakes."
+  }
+}

@@ -1,6 +1,18 @@
 # tests/unit/test_computer_use_gemini_cu.py
-from agent_host.computer_use.gemini_cu import parse_response
-from agent_host.computer_use.ports import CUTurn
+"""Reasoner internals: response parsing (incl. safety lifting), multi-turn
+contents assembly, and delegation to the EXISTING client (no client of its
+own)."""
+import asyncio
+import base64
+
+from agent_host.computer_use.gemini_cu import (
+    CUSTOM_FUNCTIONS,
+    EXCLUDED_PREDEFINED,
+    GeminiComputerUseReasoner,
+    build_contents,
+    parse_response,
+)
+from agent_host.computer_use.types import Exchange, Screenshot, Transcript
 
 
 class _Part:
@@ -23,10 +35,101 @@ class _Resp:
 def test_parse_extracts_text_and_calls():
     r = _Resp([_Part(text="I will click"), _Part(fc=_FC("click_at", {"x": 1, "y": 2}))])
     turn = parse_response(r)
-    assert turn.text == "I will click" and turn.calls == [("click_at", {"x": 1, "y": 2})] and not turn.done
+    assert turn.text == "I will click"
+    assert turn.calls == [("click_at", {"x": 1, "y": 2})]
+    assert not turn.done
 
 
 def test_parse_done_when_text_only():
-    r = _Resp([_Part(text="Finished.")])
-    turn = parse_response(r)
+    turn = parse_response(_Resp([_Part(text="Finished.")]))
     assert turn.done and turn.text == "Finished."
+
+
+def test_parse_ask_user_becomes_ternary_outcome():
+    # ask_user is a custom function, but it's a SPOKEN QUESTION not an action —
+    # it must not land in calls, and the turn's kind is 'ask_user'.
+    r = _Resp([_Part(fc=_FC("ask_user", {"question": "Which one?"}))])
+    turn = parse_response(r)
+    assert turn.ask_user == "Which one?"
+    assert turn.calls == []
+    assert turn.done is False
+    assert turn.kind == "ask_user"
+
+
+def test_parse_lifts_safety_decision_out_of_args():
+    sd = {"decision": "require_confirmation", "explanation": "risky"}
+    r = _Resp([_Part(fc=_FC("click_at", {"x": 1, "y": 2, "safety_decision": sd}))])
+    turn = parse_response(r)
+    # safety_decision is pulled OUT of the executable args and surfaced separately
+    assert turn.calls == [("click_at", {"x": 1, "y": 2})]
+    assert turn.safety == [{"function": "click_at", "decision": sd}]
+
+
+def _img_b64(tag):
+    return base64.b64encode(tag.encode()).decode()
+
+
+def test_build_contents_first_turn_is_task_plus_screenshot():
+    t = Transcript(initial=Screenshot(_img_b64("shot0"), 1280, 800))
+    contents = build_contents("open safari", t)
+    assert len(contents) == 1
+    c0 = contents[0]
+    assert c0.role == "user"
+    # first part is the task text
+    assert getattr(c0.parts[0], "text", None) == "open safari"
+
+
+def test_build_contents_multi_turn_has_model_and_function_response():
+    t = Transcript(
+        initial=Screenshot(_img_b64("shot0"), 1280, 800),
+        exchanges=[Exchange(calls=[("click_at", {"x": 1, "y": 2})],
+                            result_screenshot=Screenshot(_img_b64("shot1"), 1280, 800))],
+    )
+    contents = build_contents("do it", t)
+    roles = [c.role for c in contents]
+    # user(task+shot0), model(function_call), user(function_response+shot1)
+    assert roles == ["user", "model", "user"]
+    model_turn = contents[1]
+    assert getattr(model_turn.parts[0], "function_call", None) is not None
+    resp_turn = contents[2]
+    assert getattr(resp_turn.parts[0], "function_response", None) is not None
+
+
+def test_build_contents_acknowledges_safety_in_function_response():
+    t = Transcript(
+        initial=Screenshot(_img_b64("shot0"), 1280, 800),
+        exchanges=[Exchange(calls=[("click_at", {"x": 1, "y": 2})],
+                            result_screenshot=Screenshot(_img_b64("shot1"), 1280, 800),
+                            acknowledge_safety=True)],
+    )
+    contents = build_contents("do it", t)
+    fr = contents[2].parts[0].function_response
+    assert fr.response.get("safety_acknowledgement") is True
+
+
+def test_build_contents_appends_interjection():
+    t = Transcript(initial=Screenshot(_img_b64("shot0"), 1280, 800))
+    contents = build_contents("task", t, user_interjection="actually check AMD")
+    last = contents[-1]
+    assert last.role == "user"
+    assert "AMD" in getattr(last.parts[0], "text", "")
+
+
+def test_reasoner_delegates_to_existing_client_no_own_client():
+    captured = {}
+
+    class FakeExistingClient:
+        async def computer_use_generate(self, contents, **kwargs):
+            captured["contents"] = contents
+            captured["kwargs"] = kwargs
+            return _Resp([_Part(fc=_FC("navigate", {"url": "https://x"}))])
+
+    reasoner = GeminiComputerUseReasoner(FakeExistingClient())
+    t = Transcript(initial=Screenshot(_img_b64("s0"), 100, 100))
+    turn = asyncio.run(reasoner.next_actions("go", t))
+
+    assert turn.calls == [("navigate", {"url": "https://x"})]
+    # it passed our system instruction + custom functions + exclusions through
+    assert captured["kwargs"]["custom_functions"] == CUSTOM_FUNCTIONS
+    assert captured["kwargs"]["excluded_predefined_functions"] == EXCLUDED_PREDEFINED
+    assert "GROUND BEFORE ANSWERING" in captured["kwargs"]["system_instruction"]

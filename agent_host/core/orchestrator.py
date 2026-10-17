@@ -193,6 +193,37 @@ class PromptOrchestrator:
         # Exception class
         self._RequestTimeoutError = request_timeout_error_cls
 
+        # Computer-use session launcher — injected at composition root after
+        # the infrastructure handlers exist (they own the session machinery).
+        # None means the interception branch reports the tool as unavailable
+        # instead of leaking the delegation marker to the model.
+        self._computer_use_launcher: Any = None
+
+    @staticmethod
+    def _model_content_for_tool_call(response: Any, tool_call: Any) -> types.Content:
+        """Return Gemini's original model turn when available.
+
+        Thinking models attach ``thought_signature`` metadata to function-call
+        parts. Rebuilding the part locally drops that metadata and causes the
+        next continuation request to fail server-side.
+        """
+        model_content = response.get("model_content") if isinstance(response, dict) else None
+        if isinstance(model_content, types.Content):
+            return model_content
+        return types.Content(
+            role="model",
+            parts=[
+                types.Part.from_function_call(
+                    name=tool_call.name,
+                    args=tool_call.arguments,
+                )
+            ],
+        )
+
+    def set_computer_use_launcher(self, launcher: Any) -> None:
+        """Wire the computer-use session entry point (set from main.py)."""
+        self._computer_use_launcher = launcher
+
     # ------------------------------------------------------------------
     # Main entry point
     # ------------------------------------------------------------------
@@ -1289,6 +1320,7 @@ class PromptOrchestrator:
                         "plan_ops": "Building the execution plan...",
                         "apply_ops": "Executing the plan...",
                         "read_screen": "Reading screen contents...",
+                        "computer_use": "Driving the computer...",
                         "manage_notes": "Managing your notes...",
                         "generate_image": "Generating an image...",
                         "browse_web": "Fetching live web sources...",
@@ -1324,14 +1356,9 @@ class PromptOrchestrator:
                     # Feed the validation error back to the model as a
                     # function response so it can self-correct, rather than
                     # terminating the request outright.
-                    validation_model_content = types.Content(
-                        role="model",
-                        parts=[
-                            types.Part.from_function_call(
-                                name=tool_call.name,
-                                args=tool_call.arguments,
-                            )
-                        ],
+                    validation_model_content = self._model_content_for_tool_call(
+                        response,
+                        tool_call,
                     )
                     conversation_history.append(validation_model_content)
                     conversation_history.append(
@@ -1356,19 +1383,7 @@ class PromptOrchestrator:
                     )
                     continue
 
-                model_content = response.get("model_content")
-                if model_content is not None and not isinstance(model_content, types.Content):
-                    model_content = None
-                if model_content is None:
-                    model_content = types.Content(
-                        role="model",
-                        parts=[
-                            types.Part.from_function_call(
-                                name=tool_call.name,
-                                args=tool_call.arguments,
-                            )
-                        ],
-                    )
+                model_content = self._model_content_for_tool_call(response, tool_call)
 
                 if tool_call.name in self._destructive_tool_names:
                     confirmation_future: asyncio.Future[bool] = asyncio.get_running_loop().create_future()
@@ -1582,6 +1597,90 @@ class PromptOrchestrator:
                             "arguments": tool_call.arguments,
                             "status": "success" if execution.get("ok") else "failed",
                             "result": str(execution.get("output", ""))[:200],
+                        },
+                    )
+                    continue
+
+                # ── computer_use: run the real session and return the real
+                # outcome. The model must never see an unexecuted delegation
+                # marker — that is the §7 fabrication bug (computer-use-ambition.md).
+                if tool_call.name == "computer_use":
+                    _cu_task = str((tool_call.arguments or {}).get("task", "")).strip()
+                    _cu_execution: dict[str, object]
+                    if not _cu_task:
+                        _cu_execution = {
+                            "ok": False,
+                            "output": "computer_use requires a non-empty 'task'",
+                        }
+                    elif self._computer_use_launcher is None:
+                        _cu_execution = {
+                            "ok": False,
+                            "output": (
+                                "The computer-use session engine is not available; "
+                                "the computer was NOT operated."
+                            ),
+                        }
+                    else:
+                        try:
+                            _cu_outcome = await self._computer_use_launcher(
+                                task=_cu_task,
+                                client=client,
+                                envelope_request_id=request_id,
+                            )
+                            _cu_execution = {
+                                "ok": bool(_cu_outcome.get("ok")),
+                                "output": str(_cu_outcome.get("output", "")),
+                                "actions_executed": int(_cu_outcome.get("steps", 0)),
+                            }
+                        except Exception as exc:
+                            logger.error(
+                                "computer_use session failed (request %s): %s",
+                                request_id,
+                                exc,
+                            )
+                            _cu_execution = {
+                                "ok": False,
+                                "output": f"computer-use session failed: {exc}",
+                            }
+
+                    conversation_history.append(model_content)
+                    conversation_history.append(
+                        types.Content(
+                            role="user",
+                            parts=[
+                                types.Part.from_function_response(
+                                    name=tool_call.name,
+                                    response=_cu_execution,
+                                )
+                            ],
+                        )
+                    )
+
+                    if show_tool_call_card:
+                        await self._ipc_bridge.send_request_message(
+                            client=client,
+                            request_id=request_id,
+                            payload=ToolCallNotification.create(
+                                request_id,
+                                tool_call.name,
+                                tool_call.arguments,
+                                status=(
+                                    ToolCallStatus.SUCCESS
+                                    if _cu_execution.get("ok")
+                                    else ToolCallStatus.FAILED
+                                ),
+                                result=str(_cu_execution.get("output", ""))[:200],
+                            ).to_bytes(),
+                            require_in_flight=True,
+                        )
+
+                    last_non_terminal_result = (
+                        str(_cu_execution.get("output", "")),
+                        {
+                            "name": tool_call.name,
+                            "arguments": tool_call.arguments,
+                            "status": "success" if _cu_execution.get("ok") else "failed",
+                            "result": str(_cu_execution.get("output", ""))[:200],
                         },
                     )
                     continue

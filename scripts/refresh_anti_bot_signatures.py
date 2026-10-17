@@ -29,7 +29,8 @@ def _repo_root() -> Path:
 
 
 def _default_signature_path() -> Path:
-    return _repo_root() / "agent_host" / "tools" / "data" / "anti_bot_signatures.json"
+    return (_repo_root() / "agent_host" / "adapters" / "tools" / "browse_web"
+            / "data" / "anti_bot_signatures.json")
 
 
 def _load_json(path: Path) -> dict[str, Any]:

@@ -41,6 +41,11 @@ struct MacActionExecutor: Sendable {
         case let .wait(ms):
             try? await Task.sleep(nanoseconds: UInt64(ms) * 1_000_000)
             return .success(())
+        case let .navigate(urlString):
+            var s = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !s.contains("://") { s = "https://" + s }
+            guard let url = URL(string: s) else { return .failure(.failed("navigate: bad url '\(urlString)'")) }
+            return NSWorkspace.shared.open(url) ? .success(()) : .failure(.failed("navigate: open failed"))
         }
     }
 
@@ -99,6 +104,7 @@ struct MacActionExecutor: Sendable {
         var flags: CGEventFlags = []
         var code: CGKeyCode? = nil
         let keyMap: [String: CGKeyCode] = ["a":0,"c":8,"v":9,"x":7,"z":6,"s":1,"t":17,"w":13,"l":37,
+            "r":15,"f":3,"n":45,"g":5,"[":33,"]":30,
             "return":36,"enter":36,"tab":48,"space":49,"delete":51,"escape":53,"esc":53,
             "left":123,"right":124,"down":125,"up":126]
         for k in keys {

@@ -334,6 +334,7 @@ final class BackendLauncher {
 
     /// Whether the server ready callback has been fired
     private var serverReadyNotified: Bool = false
+    private var launchID: UUID?
     
     /// State change callback
     var onStateChange: (@MainActor @Sendable (State) -> Void)?
@@ -349,7 +350,23 @@ final class BackendLauncher {
     
     // MARK: - Initialization
     
-    nonisolated init() {}
+    private let environmentResolver: (@Sendable () async throws -> (String, String))?
+    private let authTokenProvider: (@Sendable () throws -> String)?
+
+    /// Resolves the Gemini API key handed to the backend child process.
+    /// Defaults to the Keychain-backed `APIKeyStore`; tests inject their own so
+    /// they never read or write the production Keychain entry.
+    private let apiKeyProvider: (@Sendable () async -> String?)?
+
+    nonisolated init(
+        environmentResolver: (@Sendable () async throws -> (String, String))? = nil,
+        authTokenProvider: (@Sendable () throws -> String)? = nil,
+        apiKeyProvider: (@Sendable () async -> String?)? = nil
+    ) {
+        self.environmentResolver = environmentResolver
+        self.authTokenProvider = authTokenProvider
+        self.apiKeyProvider = apiKeyProvider
+    }
     
     deinit {
         processRef?.requestTermination()
@@ -364,9 +381,28 @@ final class BackendLauncher {
             return  // Already running or starting
         }
         
+        let attemptID = UUID()
+        launchID = attemptID
         updateState(.starting)
         serverReadyNotified = false
-        let generatedAuthToken = try Self.loadOrCreatePairingAuthToken()
+        do {
+            try await launch(customEndpointURL: customEndpointURL, attemptID: attemptID)
+        } catch {
+            if launchID == attemptID {
+                let ref = processRef
+                processRef = nil
+                endpointURL = nil
+                authToken = nil
+                serverReadyNotified = false
+                ref?.requestTermination()
+                updateState(.failed(error.localizedDescription))
+            }
+            throw error
+        }
+    }
+
+    private func launch(customEndpointURL: String?, attemptID: UUID) async throws {
+        let generatedAuthToken = try authTokenProvider?() ?? Self.loadOrCreatePairingAuthToken()
         cachedPairingAuthToken = generatedAuthToken
 
         // Resolve the Tailscale identity off the main thread so opening
@@ -374,7 +410,13 @@ final class BackendLauncher {
         primeTailscaleIdentity()
 
         // Find the Python executable and project path
-        let (pythonPath, projectPath) = try await findPythonEnvironment()
+        let pythonPath: String
+        let projectPath: String
+        if let environmentResolver {
+            (pythonPath, projectPath) = try await environmentResolver()
+        } else {
+            (pythonPath, projectPath) = try await findPythonEnvironment()
+        }
 
         // Set up arguments. `resolveEndpointURL` may call
         // `findAvailableLoopbackPort()`, which runs blocking
@@ -385,6 +427,8 @@ final class BackendLauncher {
         let endpoint = try await Task.detached(priority: .userInitiated) {
             try Self.resolveEndpointURL(resolvedCustomEndpointURL)
         }.value
+        try Task.checkCancellation()
+        guard launchID == attemptID else { throw CancellationError() }
         let host = endpoint.host ?? "127.0.0.1"
         let port = endpoint.port ?? 8765
         let args = [
@@ -409,39 +453,27 @@ final class BackendLauncher {
         
         ref.onOutput = { [weak self, weak ref] string in
             Task { @MainActor in
-                guard let self, let ref else { return }
+                guard let self, let ref, self.processRef === ref else { return }
                 self.onLogOutput?(string)
-                
-                // Check for server ready message
-                if self.processRef === ref, string.contains("IPC Server started") {
-                    if let endpointURL = self.endpointURL {
-                        do {
-                            try self.notifyServerReady(endpointURL)
-                        } catch {
-                            self.failLaunch(for: ref, message: error.localizedDescription)
-                        }
-                    }
-                }
+                self.handleReadyOutput(string, for: ref)
             }
         }
         
-        ref.onError = { [weak self] string in
+        ref.onError = { [weak self, weak ref] string in
             Task { @MainActor in
-                guard let self = self else { return }
+                guard let self, let ref, self.processRef === ref else { return }
                 self.onErrorOutput?(string)
+                // Python's logging.StreamHandler writes readiness to stderr.
+                self.handleReadyOutput(string, for: ref)
             }
         }
         
-        // Resolve the API key: prefer UserDefaults (set from the UI), then env vars
-        let storedAPIKey = UserDefaults.standard.string(forKey: "gemini_api_key")?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        let envGoogleKey = ProcessInfo.processInfo.environment["GOOGLE_API_KEY"]?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        let envGeminiKey = ProcessInfo.processInfo.environment["GEMINI_API_KEY"]?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        let apiKey = [storedAPIKey, envGoogleKey, envGeminiKey]
-            .compactMap { $0 }
-            .first(where: { !$0.isEmpty }) ?? ""
+        // Resolve the API key from the Keychain (migrating any legacy plaintext
+        // copy), falling back to the process environment.  Passed to the child
+        // as GOOGLE_API_KEY, which beats the backend's own `.env` file because
+        // `load_dotenv()` never overrides an already-set variable.
+        let resolvedAPIKey = await (apiKeyProvider ?? { await APIKeyStore.shared.resolve() })()
+        let apiKey = resolvedAPIKey?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
 
         // Start the process
         var extraEnv: [String: String] = [
@@ -459,6 +491,11 @@ final class BackendLauncher {
             extraEnv["AI_AGENT_REQUIRE_TLS"] = "1"
         }
 
+        try Task.checkCancellation()
+        guard launchID == attemptID else { throw CancellationError() }
+        // Publish context before the child can emit its first log line.
+        self.endpointURL = endpoint.absoluteString
+        self.authToken = generatedAuthToken
         let result = await ref.startProcess(
             pythonPath: pythonPath,
             projectPath: projectPath,
@@ -468,30 +505,30 @@ final class BackendLauncher {
         
         switch result {
         case .success(let pid):
-            updateState(.running(pid: pid))
-            
-            self.endpointURL = endpoint.absoluteString
-            self.authToken = generatedAuthToken
-            
+            guard launchID == attemptID else {
+                ref.requestTermination()
+                throw CancellationError()
+            }
+            if processRef === ref { updateState(.running(pid: pid)) }
+
             // Wait for the WebSocket server to become ready.
             do {
-                try await waitForServerReady(timeout: 10.0)
+                try await waitForServerReady(timeout: 10.0, attemptID: attemptID, diagnostics: ref)
             } catch {
                 failLaunch(for: ref, message: error.localizedDescription)
                 throw error
             }
             
         case .failure(let error):
-            if processRef === ref {
-                processRef = nil
-            }
-            updateState(.failed("Failed to start backend: \(error.localizedDescription)"))
+            // The attempt-scoped catch owns state updates; an old launch must
+            // never overwrite the state of a newer launch or an explicit stop.
             throw BackendError.launchFailed(error.localizedDescription)
         }
     }
     
     /// Terminates the backend server
     func terminate() {
+        launchID = nil
         let ref = processRef
         processRef = nil
         endpointURL = nil
@@ -611,11 +648,8 @@ final class BackendLauncher {
         endpointURL = nil
         authToken = nil
         serverReadyNotified = false
-        if status == 0 {
-            updateState(.terminated)
-        } else {
-            updateState(.failed("Backend exited with code \(status)"))
-        }
+        let details = ref.diagnosticOutput
+        updateState(.failed(BackendError.processExited(status, details).localizedDescription))
     }
 
     private func failLaunch(for ref: ProcessRef, message: String) {
@@ -824,17 +858,36 @@ final class BackendLauncher {
         return nil
     }
     
-    private func waitForServerReady(timeout: TimeInterval) async throws {
+    private func handleReadyOutput(_ string: String, for ref: ProcessRef) {
+        guard processRef === ref, string.contains("IPC Server started"),
+              let endpointURL else { return }
+        do {
+            try notifyServerReady(endpointURL)
+        } catch {
+            failLaunch(for: ref, message: error.localizedDescription)
+        }
+    }
+
+    private func waitForServerReady(
+        timeout: TimeInterval,
+        attemptID: UUID,
+        diagnostics: ProcessRef?
+    ) async throws {
         let startTime = Date()
-        
+
         while Date().timeIntervalSince(startTime) < timeout {
+            try Task.checkCancellation()
+            guard launchID == attemptID else { throw CancellationError() }
+            if case .failed(let message) = state {
+                throw BackendError.launchFailed(message)
+            }
             if serverReadyNotified {
                 return
             }
             try await Task.sleep(nanoseconds: 100_000_000)  // 100ms
         }
-        
-        throw BackendError.socketTimeout
+
+        throw BackendError.socketTimeout(diagnostics?.diagnosticOutput ?? "")
     }
 
     private func notifyServerReady(_ endpointURL: String) throws {
@@ -900,24 +953,66 @@ final class BackendLauncher {
 
 /// Thread-safe wrapper for Process to handle cross-isolation access
 final class ProcessRef: @unchecked Sendable {
-    var process: Process?
-    var outputPipe: Pipe?
-    var errorPipe: Pipe?
-    
+    private var process: Process?
+    private var terminationRequested = false
+    private var errorTail = ""
     private let lock = NSLock()
-    
-    /// Callbacks (stored here for thread-safe access)
+
     var onTermination: (@Sendable (Int32) -> Void)?
     var onOutput: (@Sendable (String) -> Void)?
     var onError: (@Sendable (String) -> Void)?
-    
+
     var isRunning: Bool {
         lock.lock()
         defer { lock.unlock() }
         return process?.isRunning ?? false
     }
-    
-    /// Starts the process on a background thread
+
+    var diagnosticOutput: String {
+        lock.lock()
+        defer { lock.unlock() }
+        return errorTail.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// Drain both pipes concurrently. Frame lines before decoding, since reads may
+    /// split readiness messages or UTF-8 scalars. Keep a bounded diagnostic tail.
+    private func drain(
+        _ handle: FileHandle,
+        isError: Bool,
+        secrets: [String],
+        callback: (@Sendable (String) -> Void)?
+    ) {
+        defer { try? handle.close() }
+        var pending = Data()
+        func emit(_ data: Data) {
+            var text = String(decoding: data, as: UTF8.self)
+            for secret in secrets { text = text.replacingOccurrences(of: secret, with: "[REDACTED]") }
+            if isError {
+                lock.lock()
+                errorTail = String((errorTail + text).suffix(4096))
+                lock.unlock()
+            }
+            callback?(text)
+        }
+        while true {
+            // read(upToCount:) can wait to fill its buffer on Darwin pipes.
+            // availableData returns the bytes available now, so readiness
+            // is delivered while the long-running backend is still alive.
+            let chunk = handle.availableData
+            if chunk.isEmpty { break }
+            pending.append(chunk)
+            while let newline = pending.firstIndex(of: 10) {
+                let end = pending.index(after: newline)
+                emit(Data(pending[..<end]))
+                pending.removeSubrange(..<end)
+            }
+            if pending.count > 16384 {
+                pending.removeFirst(pending.count - 16384)
+            }
+        }
+        if !pending.isEmpty { emit(pending) }
+    }
+
     func startProcess(
         pythonPath: String,
         projectPath: String,
@@ -926,129 +1021,96 @@ final class ProcessRef: @unchecked Sendable {
     ) async -> Result<Int32, Error> {
         await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async { [self] in
-                let process = Process()
-                process.executableURL = URL(fileURLWithPath: pythonPath)
-                process.arguments = arguments
-                process.currentDirectoryURL = URL(fileURLWithPath: projectPath)
-                
-                // Set up environment (inherit current environment)
+                let child = Process()
+                child.executableURL = URL(fileURLWithPath: pythonPath)
+                child.arguments = arguments
+                child.currentDirectoryURL = URL(fileURLWithPath: projectPath)
                 var env = ProcessInfo.processInfo.environment
-                env["PYTHONUNBUFFERED"] = "1"  // Ensure unbuffered output
-                for (key, value) in extraEnvironment {
-                    env[key] = value
+                env["PYTHONUNBUFFERED"] = "1"
+                env.merge(extraEnvironment) { _, new in new }
+                child.environment = env
+                let secrets = ["GOOGLE_API_KEY", "GEMINI_API_KEY", "AI_AGENT_IPC_AUTH_TOKEN"]
+                    .compactMap { env[$0] }.filter { !$0.isEmpty }
+                let stdout = Pipe()
+                let stderr = Pipe()
+                child.standardOutput = stdout
+                child.standardError = stderr
+                let drained = DispatchGroup()
+                let outputCallback = onOutput
+                let errorCallback = onError
+                let terminationCallback = onTermination
+
+                // Register before run() so even an immediately exiting child waits
+                // for its final stderr bytes before reporting the failure.
+                drained.enter()
+                drained.enter()
+                child.terminationHandler = { [weak self] process in
+                    let status = process.terminationStatus
+                    drained.notify(queue: .global(qos: .userInitiated)) {
+                        guard let self else { return }
+                        self.lock.lock()
+                        self.process = nil
+                        let notify = !self.terminationRequested
+                        self.lock.unlock()
+                        if notify { terminationCallback?(status) }
+                    }
                 }
-                process.environment = env
-                
-                // Set up pipes for I/O
-                let outputPipe = Pipe()
-                let errorPipe = Pipe()
-                process.standardOutput = outputPipe
-                process.standardError = errorPipe
-                
                 lock.lock()
-                self.process = process
-                self.outputPipe = outputPipe
-                self.errorPipe = errorPipe
-                lock.unlock()
-                
-                // Handle termination - capture callback
-                let terminationCallback = self.onTermination
-                process.terminationHandler = { proc in
-                    terminationCallback?(proc.terminationStatus)
+                guard !terminationRequested else {
+                    lock.unlock()
+                    child.terminationHandler = nil
+                    try? stdout.fileHandleForReading.close()
+                    try? stdout.fileHandleForWriting.close()
+                    try? stderr.fileHandleForReading.close()
+                    try? stderr.fileHandleForWriting.close()
+                    continuation.resume(returning: .failure(CancellationError()))
+                    return
                 }
-                
-                // Monitor output - capture callback
-                let outputCallback = self.onOutput
-                outputPipe.fileHandleForReading.readabilityHandler = { handle in
-                    let data = handle.availableData
-                    guard !data.isEmpty else {
-                        handle.readabilityHandler = nil
-                        return
-                    }
-                    guard let string = String(data: data, encoding: .utf8) else {
-                        return
-                    }
-                    outputCallback?(string)
-                }
-                
-                // Monitor error - capture callback
-                let errorCallback = self.onError
-                errorPipe.fileHandleForReading.readabilityHandler = { handle in
-                    let data = handle.availableData
-                    guard !data.isEmpty else {
-                        handle.readabilityHandler = nil
-                        return
-                    }
-                    guard let string = String(data: data, encoding: .utf8) else {
-                        return
-                    }
-                    errorCallback?(string)
-                }
-                
                 do {
-                    try process.run()
-                    let pid = process.processIdentifier
+                    try child.run()
+                    process = child
+                    let pid = child.processIdentifier
+                    lock.unlock()
+                    try? stdout.fileHandleForWriting.close()
+                    try? stderr.fileHandleForWriting.close()
+                    DispatchQueue.global(qos: .utility).async { [self] in
+                        drain(stdout.fileHandleForReading, isError: false, secrets: secrets, callback: outputCallback)
+                        drained.leave()
+                    }
+                    DispatchQueue.global(qos: .utility).async { [self] in
+                        drain(stderr.fileHandleForReading, isError: true, secrets: secrets, callback: errorCallback)
+                        drained.leave()
+                    }
                     continuation.resume(returning: .success(pid))
                 } catch {
-                    outputPipe.fileHandleForReading.readabilityHandler = nil
-                    errorPipe.fileHandleForReading.readabilityHandler = nil
-                    process.terminationHandler = nil
-                    outputPipe.fileHandleForReading.closeFile()
-                    outputPipe.fileHandleForWriting.closeFile()
-                    errorPipe.fileHandleForReading.closeFile()
-                    errorPipe.fileHandleForWriting.closeFile()
-                    lock.lock()
-                    if self.process === process {
-                        self.process = nil
-                        self.outputPipe = nil
-                        self.errorPipe = nil
-                    }
                     lock.unlock()
+                    child.terminationHandler = nil
+                    try? stdout.fileHandleForReading.close()
+                    try? stdout.fileHandleForWriting.close()
+                    try? stderr.fileHandleForReading.close()
+                    try? stderr.fileHandleForWriting.close()
                     continuation.resume(returning: .failure(error))
                 }
             }
         }
     }
-    
+
     func requestTermination(gracePeriod: TimeInterval = 2.0) {
-        let snapshot: (process: Process, outputPipe: Pipe?, errorPipe: Pipe?)
         lock.lock()
-        guard let process else {
-            lock.unlock()
-            return
-        }
-        process.terminationHandler = nil
-        outputPipe?.fileHandleForReading.readabilityHandler = nil
-        errorPipe?.fileHandleForReading.readabilityHandler = nil
-        snapshot = (process, outputPipe, errorPipe)
-        self.process = nil
-        self.outputPipe = nil
-        self.errorPipe = nil
+        terminationRequested = true
+        let child = process
         lock.unlock()
-
+        guard let child else { return }
+        // Reader tasks own the read handles and close them after EOF. Closing a
+        // handle concurrently with a blocking read can crash Foundation.
         DispatchQueue.global(qos: .utility).async {
-            defer {
-                snapshot.outputPipe?.fileHandleForReading.closeFile()
-                snapshot.outputPipe?.fileHandleForWriting.closeFile()
-                snapshot.errorPipe?.fileHandleForReading.closeFile()
-                snapshot.errorPipe?.fileHandleForWriting.closeFile()
-            }
-
-            guard snapshot.process.isRunning else { return }
-
-            snapshot.process.terminate()
+            guard child.isRunning else { return }
+            child.terminate()
             let deadline = Date().addingTimeInterval(gracePeriod)
-            while snapshot.process.isRunning && Date() < deadline {
+            while child.isRunning && Date() < deadline {
                 Thread.sleep(forTimeInterval: 0.05)
             }
-
-            if snapshot.process.isRunning {
-                Darwin.kill(snapshot.process.processIdentifier, SIGKILL)
-                let killDeadline = Date().addingTimeInterval(1.0)
-                while snapshot.process.isRunning && Date() < killDeadline {
-                    Thread.sleep(forTimeInterval: 0.02)
-                }
-            }
+            if child.isRunning { Darwin.kill(child.processIdentifier, SIGKILL) }
         }
     }
 }
@@ -1059,8 +1121,14 @@ enum BackendError: Error, LocalizedError, Sendable {
     case projectNotFound
     case pythonNotFound
     case launchFailed(String)
-    case socketTimeout
-    
+    /// Readiness was never observed within the timeout. Carries the child's
+    /// captured stderr tail: a backend that died on a config error can lose the
+    /// race between its termination callback and this timeout, and without the
+    /// tail the user is told only "did not start in time" while the real reason
+    /// (an invalid API key, say) sits unread on the child's stderr.
+    case socketTimeout(String)
+    case processExited(Int32, String)
+
     var errorDescription: String? {
         switch self {
         case .projectNotFound:
@@ -1069,9 +1137,26 @@ enum BackendError: Error, LocalizedError, Sendable {
             return "Could not find Python interpreter"
         case .launchFailed(let reason):
             return "Failed to start backend: \(reason)"
-        case .socketTimeout:
-            return "Backend server did not start in time"
+        case .socketTimeout(let details):
+            var message = "Backend server did not start in time"
+            if !details.isEmpty { message += "\n\n" + details }
+            return message + Self.remediationHint(for: details)
+        case .processExited(let status, let details):
+            var message = "Backend exited with code \(status)"
+            if !details.isEmpty { message += "\n\n" + details }
+            return message + Self.remediationHint(for: details)
         }
+    }
+
+    /// Maps a captured stderr tail to an actionable next step.
+    private static func remediationHint(for details: String) -> String {
+        if details.contains("401")
+            || details.contains("UNAUTHENTICATED")
+            || details.contains("API_KEY_INVALID")
+            || details.contains("ACCESS_TOKEN_TYPE_UNSUPPORTED") {
+            return "\n\nCheck your Gemini API key in Settings, then Retry."
+        }
+        return ""
     }
 }
 

@@ -14,6 +14,10 @@ enum ComputerAction: Sendable, Equatable {
     case openApp(name: String)
     case runShell(command: String)
     case wait(ms: Int)
+    /// Open a URL in the default browser. The CU model emits `navigate{url}`
+    /// as a first-class browser action; on a real Mac we honor it with
+    /// `NSWorkspace.open`, which also launches/*focuses* the browser.
+    case navigate(url: String)
 
     static func decode(_ d: [String: Any]) -> ComputerAction? {
         guard let type = d["type"] as? String else { return nil }
@@ -46,6 +50,9 @@ enum ComputerAction: Sendable, Equatable {
             return .runShell(command: cmd)
         case "wait":
             return .wait(ms: int("ms") ?? 500)
+        case "navigate":
+            guard let url = d["url"] as? String, !url.isEmpty else { return nil }
+            return .navigate(url: url)
         default:
             return nil
         }

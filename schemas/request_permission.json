@@ -29,7 +29,8 @@
         "manage_notes",
         "metadata",
         "plan_ops",
-        "planner"
+        "planner",
+        "computer_use"
       ],
       "description": "Tool name that will be invoked after the user approves."
     },
