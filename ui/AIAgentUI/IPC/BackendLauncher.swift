@@ -354,18 +354,26 @@ final class BackendLauncher {
     private let authTokenProvider: (@Sendable () throws -> String)?
 
     /// Resolves the Gemini API key handed to the backend child process.
-    /// Defaults to the Keychain-backed `APIKeyStore`; tests inject their own so
-    /// they never read or write the production Keychain entry.
+    /// nil = hand over no key (the backend falls back to its own config). The
+    /// app passes the Keychain-backed `APIKeyStore` at its single construction
+    /// site; there is deliberately NO Keychain default here, so a test can never
+    /// reach the production `com.aiagent.credentials` item (and its prompt).
     private let apiKeyProvider: (@Sendable () async -> String?)?
+
+    /// Where the (already-redacted) backend output is persisted. nil = memory
+    /// only; the app passes `BackendLogFile.shared`, tests leave it nil.
+    private let logFile: BackendLogFile?
 
     nonisolated init(
         environmentResolver: (@Sendable () async throws -> (String, String))? = nil,
         authTokenProvider: (@Sendable () throws -> String)? = nil,
-        apiKeyProvider: (@Sendable () async -> String?)? = nil
+        apiKeyProvider: (@Sendable () async -> String?)? = nil,
+        logFile: BackendLogFile? = nil
     ) {
         self.environmentResolver = environmentResolver
         self.authTokenProvider = authTokenProvider
         self.apiKeyProvider = apiKeyProvider
+        self.logFile = logFile
     }
     
     deinit {
@@ -454,6 +462,7 @@ final class BackendLauncher {
         ref.onOutput = { [weak self, weak ref] string in
             Task { @MainActor in
                 guard let self, let ref, self.processRef === ref else { return }
+                self.logFile?.append(string, isError: false)
                 self.onLogOutput?(string)
                 self.handleReadyOutput(string, for: ref)
             }
@@ -462,6 +471,7 @@ final class BackendLauncher {
         ref.onError = { [weak self, weak ref] string in
             Task { @MainActor in
                 guard let self, let ref, self.processRef === ref else { return }
+                self.logFile?.append(string, isError: true)
                 self.onErrorOutput?(string)
                 // Python's logging.StreamHandler writes readiness to stderr.
                 self.handleReadyOutput(string, for: ref)
@@ -473,7 +483,7 @@ final class BackendLauncher {
         // on STDIN — not as GOOGLE_API_KEY in its environment, which any
         // process of this user can read (`ps eww`). The backend takes it before
         // `load_dotenv()`, so it still beats `.env` (agent_host/secret_handoff.py).
-        let resolvedAPIKey = await (apiKeyProvider ?? { await APIKeyStore.shared.resolve() })()
+        let resolvedAPIKey = await apiKeyProvider?()
         let apiKey = resolvedAPIKey?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
 
         // Start the process

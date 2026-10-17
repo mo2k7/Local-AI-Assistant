@@ -299,3 +299,24 @@ func rejectedAPIKeyLeadsTheStartupErrorEvenWhenWrapped() throws {
     let wrapped = try #require(BackendError.launchFailed(direct).errorDescription)
     #expect(wrapped.hasPrefix(firstLine))
 }
+
+@Test
+func backendLogFilePersistsRedactedOutputPrivately() async throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let url = dir.appendingPathComponent("backend.log")
+    let log = BackendLogFile(url: url, maxBytes: 64)
+    log.append("first line", isError: false)
+    log.append("ERROR: something [REDACTED]\n", isError: true)
+    log.flush()
+    let text = try String(contentsOf: url, encoding: .utf8)
+    #expect(text.contains("ERROR: something [REDACTED]"))
+    let perms = try FileManager.default.attributesOfItem(atPath: url.path)[.posixPermissions] as? Int
+    #expect(perms == 0o600)
+    // Rotation keeps the file bounded.
+    log.append(String(repeating: "x", count: 200), isError: false)
+    log.append("after rotation", isError: false)
+    log.flush()
+    let rotatedExists = FileManager.default.fileExists(atPath: url.path + ".1")
+    #expect(rotatedExists)
+}

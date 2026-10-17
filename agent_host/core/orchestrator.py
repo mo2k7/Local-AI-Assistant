@@ -2011,6 +2011,24 @@ class PromptOrchestrator:
                                 "ok": False,
                                 "output": f"computer-use session failed: {exc}",
                             }
+                        if not _cu_execution.get("ok"):
+                            _cu_error = str(_cu_execution.get("output", "")) or "unknown error"
+                            logger.warning(
+                                "computer_use session did not succeed (request %s, %s actions): %s",
+                                request_id,
+                                _cu_execution.get("actions_executed", 0),
+                                _cu_error[:500],
+                            )
+                            # One failed session per request: a retry would only
+                            # re-prompt the user for the same failure (observed
+                            # as an endless approval loop). Later calls in this
+                            # request are refused without asking.
+                            if computer_use_refusal is None:
+                                computer_use_refusal = (
+                                    "A computer-use session already ran in this request and "
+                                    f"failed: {_cu_error[:300]}. Do not call computer_use "
+                                    "again for this request; tell the user what went wrong."
+                                )
 
                     conversation_history.append(model_content)
                     conversation_history.append(
