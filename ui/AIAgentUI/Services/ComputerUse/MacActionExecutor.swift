@@ -37,16 +37,27 @@ struct MacActionExecutor: Sendable {
             }
             return .failure(.failed("open_app: app not found '\(name)'"))
         case let .runShell(command):
-            return runShell(command)            // NO blocklist (recorded decision)
+            // No blocklist here: the backend only dispatches a run_shell after
+            // the user approved this EXACT command in the approval prompt.
+            return runShell(command)
         case let .wait(ms):
             try? await Task.sleep(nanoseconds: UInt64(ms) * 1_000_000)
             return .success(())
         case let .navigate(urlString):
-            var s = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !s.contains("://") { s = "https://" + s }
-            guard let url = URL(string: s) else { return .failure(.failed("navigate: bad url '\(urlString)'")) }
+            // NSWorkspace.open honours ANY registered scheme (file:, smb:,
+            // x-apple.systempreferences:, zoommtg:, ...). Only web URLs pass.
+            guard let url = Self.validatedNavigateURL(urlString) else {
+                return .failure(.failed("navigate: refused non-http(s) url"))
+            }
             return NSWorkspace.shared.open(url) ? .success(()) : .failure(.failed("navigate: open failed"))
         }
+    }
+
+    // MARK: - URL policy
+
+    /// See `NavigateURLPolicy` (Foundation-only, shared with `ComputerAction.decode`).
+    static func validatedNavigateURL(_ raw: String) -> URL? {
+        NavigateURLPolicy.validatedURL(raw)
     }
 
     // MARK: - CGEvent helpers

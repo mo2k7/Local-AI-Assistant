@@ -3,8 +3,11 @@
 The computer-use feature lets the agent *drive the Mac* — it captures the screen,
 sends the screenshot to Google's Gemini computer-use model, and replays the
 returned actions (clicks, typing, scrolling, app launches, shell commands) on the
-real machine. It is **fully autonomous**: once started, it runs the model→action
-loop until the task is done, a safety limit trips, or you stop it.
+real machine. You approve the **task** once before anything starts; after that
+the model→action loop runs on its own until the task is done, a safety limit
+trips, or you stop it — **except** for shell commands, actions Gemini flags with
+a `safety_decision`, and high-stakes typing, which each need your explicit
+approval (see [Approvals](#approvals-human-in-the-loop)).
 
 > **Read the [Privacy reality](#privacy-reality) and [Autonomy & safety](#autonomy--safety-decisions)
 > sections before using this on a machine with sensitive data on screen.**
@@ -16,24 +19,32 @@ loop until the task is done, a safety limit trips, or you stop it.
 The session is driven over the WebSocket IPC as two JSON-RPC methods (registered
 in `agent_host/main.py`, handled in `agent_host/core/handlers/infrastructure.py`):
 
-- **Start** — `computer.start` with `{ "task": "<natural-language goal>" }`.
-  Normally you don't call this by hand: asking the agent to use the
-  `computer_use` tool emits a `delegate: computer.start` marker
-  (`agent_host/adapters/tools/computer_use/plugin.py`) which the orchestrator
-  turns into the round-trip. The backend replies `"started"` and then streams
-  `computer`-domain lifecycle events (`step` / `done` / `error`) back to the UI,
-  which drives the Spotlight presence overlay.
+- **Via the agent (normal path)** — when the model calls the `computer_use`
+  tool, the orchestrator (`agent_host/core/orchestrator.py`) first asks **you**
+  to approve the task (see below). Only after an explicit approval does it call
+  `InfrastructureHandlers.run_computer_session`; denial or timeout launches
+  nothing and the model is told the computer was **not** operated.
+- **Start (from the app)** — `computer.start` with `{ "task": "<goal>" }`. The
+  user starting it from the app is the task approval. The backend replies
+  `"started"` and runs the session as a background task (so the client can
+  still send `tool.confirm` / `computer.stop` while it runs).
+- Either way the backend streams `computer`-domain lifecycle events (`step` /
+  `done` / `error` / `approval_request` / `approval_resolved`) to the UI, which
+  drives the Spotlight presence overlay and the approval prompt.
 - **Stop** — `computer.stop`. Stops the runner's session
-  (`SafetyGovernor.stop()`) and cancels any in-flight capture/execute requests
-  (`PendingRegistry.cancel_all()`). The backend replies `"stopped"`.
+  (`SafetyGovernor.stop()`), cancels any in-flight capture/execute requests
+  (`PendingRegistry.cancel_all()`), and resolves every pending computer-use
+  approval (task or per-action) as **denied** immediately. The backend replies
+  `"stopped"`. A client disconnect does the same for that client's session.
 
 ### Kill switch — ⌘⌥Esc
 
 Press **Command + Option + Escape** at any time to abort. This is wired in
 `ui/AIAgentUI/State/AppState.swift` (`GlobalHotkeyManager.onKillSwitchPressed`):
-it hides the presence overlay immediately and sends `computer.stop` to the
-backend. It uses a dedicated kill-switch hotkey path so it does **not** clobber
-the Cmd+K global hotkey.
+it hides the presence overlay and any approval prompt immediately and sends
+`computer.stop` to the backend (which denies anything still awaiting approval).
+It uses a dedicated kill-switch hotkey path so it does **not** clobber the Cmd+K
+global hotkey.
 
 ---
 
@@ -67,15 +78,26 @@ Hitting any limit ends the session with an `error` event (`max_steps`,
 ## Where the audit log lives
 
 Every dispatched action is written to the encrypted, append-only audit log
-**before** it executes (`handle_computer_start` registers
+**before** it executes (`run_computer_session` registers
 `audit_cb → AuditLogger.log_event("computer_action", {"action": action})`).
+Also logged:
+
+- `computer_session` start/end. The free-text **task** and final **output** are
+  recorded only as `task_sha256`/`task_chars` and `output_sha256`/`output_chars`
+  unless `audit_include_prompt` is enabled (secure default: off); when enabled
+  the text is also logged after the `redaction.py` pipeline.
+- `computer_approval` for every approval decision (`approved` / `denied` /
+  `timeout`), with the kind (`task`, `run_shell`, `safety_decision`,
+  `high_stakes_text`) and the shown text as hash + length (text only when
+  `audit_include_prompt` is on). A denied action is never logged as a
+  `computer_action` because it never runs.
 
 - Default path: `~/.local/share/ai-agent/audit.log`
   (`_default_audit_log_path()` in `agent_host/config.py`).
 - Override with `AI_AGENT_AUDIT_LOG_PATH`.
 - The log is AES-256-GCM encrypted and HMAC-chained (append-only) — see the
-  security invariants in `CLAUDE.md`. **`run_shell` commands and `open_app`
-  launches appear verbatim** in this log.
+  security invariants in `CLAUDE.md`. **Executed `run_shell` commands and
+  `open_app` launches appear verbatim** in the `computer_action` records.
 
 ---
 
@@ -110,19 +132,62 @@ Close or move private windows off the captured display first.
 
 ## Autonomy & safety decisions
 
-- **Fully autonomous, no per-action approval.** The loop dispatches model
-  actions without prompting. The only brakes are the `SafetyGovernor` limits and
-  the ⌘⌥Esc kill switch.
-- **No `run_shell` blocklist.** Shell commands the model emits run as-is in `zsh`
-  (`run_shell` custom function, `agent_host/computer_use/gemini_cu.py` /
-  `translate.py`). There is intentionally **no command allow/deny list** — the
-  mitigations are the audit log (every command is recorded verbatim before it
-  runs) and the kill switch. `_is_high_stakes()` in `session.py` flags shell and
-  destructive-looking actions (`submit`/`send`/`buy`/`delete`/`password`) so the
-  overlay can warn, but it does **not** block them.
+The model is an **untrusted principal**. Everything below fails closed: no
+answer, a timeout, an error, the kill switch or a disconnect all mean *denied*.
 
-If you need a stricter posture (per-action confirmation, a shell allowlist),
-that is a future change — it is deliberately not enabled today.
+### Approvals (human in the loop)
+
+1. **Task approval — before any session.** `computer_use` is on the mandatory
+   confirmation path (`ALWAYS_CONFIRM_TOOL_NAMES` in `orchestrator.py`, plus
+   `destructive_tool_names` in `main.py`). It reuses the existing mechanism:
+   `_pending_tool_confirmations[request_id]`, an `awaiting_approval` status, and
+   the client answering `tool.confirm {request_id, approved}`. Denied / timed out
+   (`confirmation_timeout_seconds`, 60s) → no session; the model gets
+   `ok: false … the computer was NOT operated`, and a retry in the same request
+   is refused without asking again. The system-prompt `request_permission`
+   step is no longer the gate.
+2. **Per-action approval — inside the session.** The session
+   (`agent_host/computer_use/session.py`) awaits the injected
+   `ActionApprovalClient` (`ports.py`; default `DenyAllApprover`) **before** it
+   audits or executes:
+   - every **`run_shell`** — the prompt shows the **exact** command;
+   - every action from a turn carrying a Gemini **`safety_decision`** — the
+     prompt shows the decision/explanation. Only after you approve is
+     `safety_acknowledgement: true` sent back to Gemini for that call;
+   - **typed text** matching the high-stakes hints
+     (`submit`/`send`/`buy`/`purchase`/`delete`/`password`).
+
+   Denied / timed out → the action does **not** run, no
+   `safety_acknowledgement` is sent, the rest of that turn is skipped, and the
+   function response tells the model the user declined so it can adapt or
+   stop. Each approval uses a unique `cu-approval-<uuid>` id in
+   `_pending_tool_confirmations` (owner = the session's client), so a late
+   click can never approve a different action.
+3. **The prompt** is a floating panel above the presence overlay
+   (`ui/AIAgentUI/Views/ComputerUse/ComputerUseApprovalView.swift`), so it is
+   usable while the main panel is hidden. It answers with
+   `tool.confirm {request_id: <approval_id>, approved}`.
+
+There is still **no shell allow/deny list**: the command you approve runs as-is
+in `zsh`. `open_app`, clicks, scrolling and ordinary typing run without
+prompting.
+
+> **Residual risk:** the shell gate covers the `run_shell` *function* only. The
+> model can still reach a shell through the GUI — e.g. `open_app("Terminal")`
+> then `type_text_at(..., press_enter=true)` — and typed text is only gated when
+> it matches the high-stakes hints (a typed `rm -rf ~` matches none of them).
+> The task approval, the overlay, the audit log and ⌘⌥Esc are the brakes on
+> that path.
+
+### `navigate` only opens web URLs
+
+`navigate` is executed with `NSWorkspace.open`, which would open *any*
+registered scheme. Only `http`/`https` URLs with a host are allowed (a bare host
+gets `https://`); `file:`, `javascript:`, `x-apple.systempreferences:`, `smb:`,
+`zoommtg:` and the rest are refused — in `translate.py`
+(`normalize_navigate_url`, the model is told why) **and** again in Swift
+(`MacActionExecutor.validatedNavigateURL`, also enforced by
+`ComputerAction.decode`).
 
 ---
 
@@ -198,9 +263,26 @@ CGEvent global points.
    `open_app` + native clicks).
 2. ⟦LIVE⟧ `task: "Make a folder called demo on my Desktop"` (the model may pick
    `run_shell mkdir ~/Desktop/demo` or Finder).
-- **Pass:** both complete; `run_shell` actions appear verbatim in the audit log;
-  native-app clicks succeed often enough to be useful (note failure modes for a
-  future Accessibility-API fallback).
+- **Pass:** both complete; the `run_shell` approval prompt shows the exact
+  command and nothing runs until you approve; approved `run_shell` actions appear
+  verbatim in the audit log; native-app clicks succeed often enough to be useful
+  (note failure modes for a future Accessibility-API fallback).
+
+### Task 5b — approvals ⟦ON-DEVICE⟧ (unverified on a real Mac)
+The approval flow is covered headlessly (`tests/unit/test_computer_use_approval_*.py`,
+`test_computer_use_task_approval.py`, Swift `ComputerUseSafetyTests`). Still to
+check on device:
+1. Ask the agent to use the computer. **Pass:** the task prompt appears; Deny →
+   nothing moves and the agent says it did not operate the computer.
+2. Approve a task that needs a shell command. **Pass:** with the main panel
+   hidden and the overlay up, the command prompt is visible and clickable above
+   the overlay; Deny → the command does not run.
+3. While a prompt is up, press ⌘⌥Esc. **Pass:** the prompt and overlay vanish at
+   once and the session ends as `killed` (no 60s wait).
+4. Unverified against the live model: whether Gemini accepts a function
+   response for a declined `require_confirmation` call (no
+   `safety_acknowledgement`). If it rejects it, the next turn fails as
+   `reason_failed` — which is still fail-closed.
 
 ### Task 6 — disconnection ⟦ON-DEVICE⟧
 - The unit half is done (see [Error recovery](#error-recovery-plan-5-task-6)).

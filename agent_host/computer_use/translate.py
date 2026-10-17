@@ -12,6 +12,9 @@ navigate.
 
 from __future__ import annotations
 
+import re
+from urllib.parse import urlsplit
+
 from agent_host.computer_use.coordinates import denormalize
 
 # Pixels per scroll when the model gives only a direction. Perceptible but not
@@ -27,6 +30,57 @@ def _keys_list(raw) -> list[str]:
     if isinstance(raw, (list, tuple)):
         return [str(k).strip() for k in raw if str(k).strip()]
     return []
+
+
+# ``navigate`` is handed to NSWorkspace.open on the Mac, which happily opens
+# ANY registered URL scheme (file:, x-apple.systempreferences:, smb:, zoommtg:,
+# javascript: in some browsers, ...). The model is untrusted, so only plain
+# web URLs are allowed. The Swift executor enforces the same rule.
+_ALLOWED_NAVIGATE_SCHEMES = frozenset({"http", "https"})
+_URL_SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.\-]*:")
+
+NAVIGATE_REFUSED_ERROR = (
+    "refused: navigate only opens http:// or https:// URLs with a host name; "
+    "other URL schemes (file:, javascript:, app or system-settings schemes, "
+    "smb:, ...) are blocked. The action was NOT executed."
+)
+
+
+def normalize_navigate_url(raw: object) -> str | None:
+    """Return a safe ``http(s)://host...`` URL, or None to refuse.
+
+    A bare host ("example.com/path") gets ``https://``. Anything that already
+    names a scheme must be http/https; an empty host is refused. Fail closed:
+    ambiguous inputs like ``localhost:8080`` parse as a scheme and are refused.
+    """
+    if not isinstance(raw, str):
+        return None
+    url = raw.strip()
+    if not url:
+        return None
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in url):
+        return None
+    if not _URL_SCHEME_RE.match(url):
+        url = "https://" + url
+    try:
+        parts = urlsplit(url)
+        host = parts.hostname
+    except ValueError:
+        return None
+    if parts.scheme.lower() not in _ALLOWED_NAVIGATE_SCHEMES:
+        return None
+    if not host or any(ch.isspace() for ch in host):
+        return None
+    return url
+
+
+def refusal_reason(name: str, args: dict | None) -> str:
+    """Model-facing reason a call was not translated (and so not executed)."""
+    if name == "navigate":
+        return NAVIGATE_REFUSED_ERROR
+    if name == "run_shell":
+        return "refused: run_shell requires a non-empty command. The action was NOT executed."
+    return f"unsupported action '{name}'. The action was NOT executed."
 
 
 def _scroll_delta(direction: str, magnitude: int) -> tuple[int, int]:
@@ -46,7 +100,8 @@ def _scroll_delta(direction: str, magnitude: int) -> tuple[int, int]:
 
 
 def translate_call(name: str, args: dict, width_pt: int, height_pt: int) -> dict | None:
-    """Map one model call to a Swift action dict, or None if unsupported.
+    """Map one model call to a Swift action dict, or None if unsupported or
+    refused (see ``refusal_reason``).
 
     ``width_pt``/``height_pt`` are the display point dimensions of the
     screenshot the model reasoned over; coordinates are denormalized against
@@ -88,7 +143,10 @@ def translate_call(name: str, args: dict, width_pt: int, height_pt: int) -> dict
     if name == "key_combination":
         return {"type": "key", "keys": _keys_list(a.get("keys"))}
     if name == "navigate":
-        return {"type": "navigate", "url": a.get("url", "")}
+        url = normalize_navigate_url(a.get("url", ""))
+        if url is None:
+            return None  # refused scheme / no host — see refusal_reason()
+        return {"type": "navigate", "url": url}
     if name == "go_back":
         return {"type": "key", "keys": ["cmd", "["]}
     if name == "go_forward":
@@ -101,7 +159,10 @@ def translate_call(name: str, args: dict, width_pt: int, height_pt: int) -> dict
     if name == "open_app":
         return {"type": "open_app", "name": a.get("name", "")}
     if name == "run_shell":
-        return {"type": "run_shell", "command": a.get("command", "")}
+        command = a.get("command", "")
+        if not isinstance(command, str) or not command.strip():
+            return None
+        return {"type": "run_shell", "command": command}
     if name == "keyboard_shortcut":
         return {"type": "key", "keys": _keys_list(a.get("keys"))}
     return None

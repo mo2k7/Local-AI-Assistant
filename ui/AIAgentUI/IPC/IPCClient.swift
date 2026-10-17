@@ -857,6 +857,22 @@ final class IPCClient: ObservableObject {
         )
     }
     
+    /// Answers one specific pending confirmation by id. Computer-use approvals
+    /// use it: the task approval's id is the prompt request id, per-action
+    /// approvals use a backend-issued `cu-approval-…` id. Unlike
+    /// `confirmCurrentToolExecution` it does not depend on `currentRequestId`,
+    /// so it also works for `computer.start` sessions and while the main panel
+    /// is hidden behind the presence overlay.
+    func confirmToolExecution(requestId: String, approved: Bool) async throws {
+        _ = try await sendRPC(
+            method: "tool.confirm",
+            params: [
+                "request_id": AnyCodable(requestId),
+                "approved": AnyCodable(approved),
+            ]
+        )
+    }
+
     /// Sends a screen capture response back to the backend.
     func sendScreenCapture(
         requestId: String,

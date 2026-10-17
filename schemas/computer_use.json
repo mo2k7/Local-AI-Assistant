@@ -7,6 +7,7 @@
   "properties": {
     "task": {
       "type": "string",
+      "minLength": 1,
       "description": "Natural-language description of the goal to accomplish on the computer, e.g. 'Open Safari, go to en.wikipedia.org, and read me the first sentence about the computer mouse'."
     }
   },
@@ -14,6 +15,6 @@
   "required": ["task"],
   "security": {
     "tier": "T2",
-    "note": "Launching computer_use hands full mouse/keyboard/app/shell control to an autonomous loop. Confirm the user's intent once before starting; within the session the loop is fully autonomous, with the presence overlay, amber high-stakes flagging, audit log, and the ⌘⌥Esc kill switch as the running brakes."
+    "note": "Launching computer_use hands mouse/keyboard/app control to an autonomous loop. The orchestrator ALWAYS requires the user's explicit approval of the task (tool.confirm) before any session starts; denial or timeout launches nothing. Inside the session every run_shell (exact command shown), every action from a turn carrying a Gemini safety_decision, and high-stakes typed text need a per-action approval and fail closed; navigate only opens http(s) URLs. Running brakes: SafetyGovernor limits, the presence overlay, the audit log, and the ⌘⌥Esc kill switch (which also denies any pending approval)."
   }
 }

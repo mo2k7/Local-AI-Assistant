@@ -612,7 +612,7 @@ async def run_server(
     # Runtime-only planner preference learning. Not persisted to memory DB.
     plan_mode_option_learning_by_session: dict[str, dict[str, dict[str, float]]] = {}
     plan_mode_option_learning_global: dict[str, dict[str, float]] = {}
-    destructive_tool_names = {"apply_ops"}
+    destructive_tool_names = {"apply_ops", "computer_use"}
     plan_mode_allowed_tools = {
         "planner",
         "plan_ops",

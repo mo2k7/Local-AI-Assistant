@@ -81,3 +81,65 @@ def test_coordinates_clamp_at_999_grid():
 
 def test_unknown_returns_none():
     assert translate_call("frobnicate", {}, 1000, 1000) is None
+
+
+# ── navigate: only http(s) with a host (NSWorkspace.open would open ANY scheme)
+
+import pytest  # noqa: E402
+
+from agent_host.computer_use.translate import (  # noqa: E402
+    NAVIGATE_REFUSED_ERROR,
+    normalize_navigate_url,
+    refusal_reason,
+)
+
+
+@pytest.mark.parametrize("url", [
+    "file:///etc/passwd",
+    "file:/Users/me/secret.txt",
+    "javascript:alert(1)",
+    "JavaScript:alert(document.cookie)",
+    "x-apple.systempreferences:com.apple.preference.security",
+    "smb://fileserver/share",
+    "zoommtg://zoom.us/join?confno=1",
+    "data:text/html,<script>1</script>",
+    "mailto:a@b.com",
+    "ftp://example.com",
+    "https://",
+    "http:/missing-slash",
+    "//scheme-relative.example",
+    "localhost:8080",
+    "",
+    "   ",
+    "https://exa\nmple.com",
+])
+def test_navigate_refuses_non_web_urls(url):
+    assert normalize_navigate_url(url) is None
+    assert translate_call("navigate", {"url": url}, 1000, 1000) is None
+
+
+def test_navigate_refusal_reason_is_model_visible():
+    assert refusal_reason("navigate", {"url": "file:///x"}) == NAVIGATE_REFUSED_ERROR
+    assert "NOT executed" in NAVIGATE_REFUSED_ERROR
+
+
+@pytest.mark.parametrize("url,expected", [
+    ("https://en.wikipedia.org/wiki/Mouse", "https://en.wikipedia.org/wiki/Mouse"),
+    ("http://example.com", "http://example.com"),
+    ("HTTPS://Example.com", "HTTPS://Example.com"),
+    ("  https://ok.example  ", "https://ok.example"),
+    ("example.com/path?q=1", "https://example.com/path?q=1"),
+])
+def test_navigate_allows_web_urls(url, expected):
+    assert normalize_navigate_url(url) == expected
+    assert translate_call("navigate", {"url": url}, 1000, 1000) == {"type": "navigate", "url": expected}
+
+
+def test_navigate_non_string_url_refused():
+    assert translate_call("navigate", {"url": 42}, 1000, 1000) is None
+    assert translate_call("navigate", {}, 1000, 1000) is None
+
+
+def test_run_shell_empty_command_refused():
+    assert translate_call("run_shell", {"command": "   "}, 1000, 1000) is None
+    assert translate_call("run_shell", {}, 1000, 1000) is None

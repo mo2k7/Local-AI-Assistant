@@ -100,7 +100,7 @@ def build_contents(task: str, transcript: Transcript,
         if model_parts:
             contents.append(types.Content(role="model", parts=model_parts))
         resp_parts: list[types.Part] = []
-        for name, _args in ex.calls:
+        for index, (name, _args) in enumerate(ex.calls):
             # The browser-environment model REQUIRES a 'url' field on every
             # function response. We track it from navigate() calls and (when
             # available) the frontmost browser; fall back to about:blank so the
@@ -110,10 +110,15 @@ def build_contents(task: str, transcript: Transcript,
                 # Carry the user's spoken reply back to the model as the result
                 # of its question.
                 response["reply"] = ex.reply_text
-            if ex.acknowledge_safety:
-                # Flag-don't-block stance: acknowledge and proceed; the amber
-                # flag + audit already recorded it as high-stakes.
+            outcome = ex.outcome_for(index)
+            if outcome.safety_acknowledged:
+                # Sent ONLY after the user explicitly approved this action in
+                # the approval prompt — never on our own authority.
                 response["safety_acknowledgement"] = True
+            if outcome.error:
+                # Not executed (user declined, approval timed out, refused
+                # URL scheme, ...). Say so, so the model can adapt or stop.
+                response["error"] = outcome.error
             resp_parts.append(types.Part(function_response=types.FunctionResponse(
                 name=name,
                 response=response,
@@ -136,8 +141,8 @@ def build_contents(task: str, transcript: Transcript,
 
 def parse_response(resp: Any) -> CUTurn:
     """Raw SDK response → CUTurn. Pulls out text and function calls, and lifts
-    any ``safety_decision`` a call carries into ``CUTurn.safety`` so the session
-    can flag/audit it (flag, don't block)."""
+    any ``safety_decision`` a call carries into ``CUTurn.safety`` (with the
+    call's index) so the session can require real user approval for it."""
     text_parts: list[str] = []
     calls: list[tuple[str, dict]] = []
     safety: list[dict] = []
@@ -156,7 +161,7 @@ def parse_response(resp: Any) -> CUTurn:
                 continue
             sd = args.pop("safety_decision", None)
             if sd is not None:
-                safety.append({"function": fc.name, "decision": sd})
+                safety.append({"function": fc.name, "decision": sd, "index": len(calls)})
             calls.append((fc.name, args))
     text = " ".join(text_parts).strip()
     return CUTurn(
