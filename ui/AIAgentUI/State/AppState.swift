@@ -4172,6 +4172,11 @@ final class AppState: ObservableObject {
         status = .idle
         statusDetail = ""
         finalizeDeferredPromptSideEffects()
+        #if os(macOS)
+        // A cancelled prompt ends its computer-use approval/session; the
+        // backend's approval_resolved is dropped once the request is gone.
+        ComputerUseApprovalController.shared.dismissAll()
+        #endif
     }
 
     private func isCancellationMessage(_ message: String) -> Bool {
