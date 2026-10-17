@@ -8,6 +8,7 @@ closure captures from the outer scope.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 import time
 from pathlib import Path
@@ -57,6 +58,25 @@ from agent_host.core.services.prompt_service import (
 )
 
 logger = logging.getLogger(__name__)
+
+# Tools that ALWAYS need the user's explicit approval before they run,
+# independent of how the composition root configures ``destructive_tool_names``.
+# ``computer_use`` hands the real mouse/keyboard/shell to an autonomous loop
+# driven by an untrusted model, so a system-prompt instruction is not a gate.
+ALWAYS_CONFIRM_TOOL_NAMES: frozenset[str] = frozenset({"computer_use"})
+
+_COMPUTER_USE_DENIED_TEXT = (
+    "The user DENIED permission to operate the computer for this task, so no "
+    "computer-use session was started and the computer was NOT operated. Do "
+    "not call computer_use again for this request; tell the user it was not "
+    "done, or offer an alternative."
+)
+_COMPUTER_USE_TIMEOUT_TEXT = (
+    "The user did not approve operating the computer in time (the approval "
+    "prompt timed out), so no computer-use session was started and the "
+    "computer was NOT operated. Do not call computer_use again for this "
+    "request; tell the user it was not done."
+)
 
 
 class PromptOrchestrator:
@@ -198,6 +218,49 @@ class PromptOrchestrator:
         # None means the interception branch reports the tool as unavailable
         # instead of leaking the delegation marker to the model.
         self._computer_use_launcher: Any = None
+        # Pending computer_use TASK approvals: prompt request_id → owning
+        # client address. The future itself lives in the shared
+        # ``_pending_tool_confirmations`` (answered by ``tool.confirm``); this
+        # index lets the kill switch / computer.stop / disconnect deny them.
+        self._computer_use_task_approvals: dict[str, str] = {}
+
+    def deny_pending_computer_use_approvals(self, client_address: str | None = None) -> int:
+        """Resolve pending computer_use task approvals as DENIED (all, or only
+        those owned by ``client_address``) and drop them. Returns how many
+        were still waiting."""
+        denied = 0
+        for request_id, owner in list(self._computer_use_task_approvals.items()):
+            if client_address is not None and owner != client_address:
+                continue
+            self._computer_use_task_approvals.pop(request_id, None)
+            pending = self._pending_tool_confirmations.pop(request_id, None)
+            if pending is None:
+                continue
+            _, future = pending
+            if not future.done():
+                future.set_result(False)
+                denied += 1
+        return denied
+
+    def _audit_computer_use_task_decision(
+        self, *, request_id: str, decision: str, task: str
+    ) -> None:
+        """Audit the task-approval decision. Free text (the task) only when
+        ``audit_include_prompt`` is on; otherwise a SHA-256 hash + length."""
+        raw = str(task or "")
+        data: dict[str, object] = {
+            "kind": "task",
+            "request_id": request_id,
+            "decision": decision,
+            "task_sha256": hashlib.sha256(raw.encode("utf-8")).hexdigest(),
+            "task_chars": len(raw),
+        }
+        if bool(getattr(self._config, "audit_include_prompt", False)):
+            data["task"] = raw  # AuditLogger.log_event applies redact_value
+        try:
+            self._audit_logger.log_event("computer_approval", data)
+        except Exception as exc:
+            logger.warning("computer_use approval audit failed (request %s): %s", request_id, exc)
 
     @staticmethod
     def _model_content_for_tool_call(response: Any, tool_call: Any) -> types.Content:
@@ -772,6 +835,9 @@ class PromptOrchestrator:
             plan_mode_alignment_retry_used = False
             plan_mode_post_clarification_retry_used = False
             plan_mode_nudge_used = False
+            # Set once the user denies (or lets time out) computer_use in this
+            # request; later attempts are refused without re-prompting.
+            computer_use_refusal: str | None = None
 
             def _model_timeout_for_turn(*, continuation: bool) -> float:
                 return _resolve_model_timeout_seconds(
@@ -1385,37 +1451,177 @@ class PromptOrchestrator:
 
                 model_content = self._model_content_for_tool_call(response, tool_call)
 
-                if tool_call.name in self._destructive_tool_names:
-                    confirmation_future: asyncio.Future[bool] = asyncio.get_running_loop().create_future()
-                    self._pending_tool_confirmations[request_id] = (client.address, confirmation_future)
-                    await self._ipc_bridge.send_request_message(
-                        client=client,
-                        request_id=request_id,
-                        payload=StatusUpdate.awaiting_approval(
-                            request_id,
-                            f"Awaiting approval for {tool_call.name}",
-                        ).to_bytes(),
-                        require_in_flight=True,
-                    )
-                    if show_tool_call_card:
-                        await self._ipc_bridge.send_request_message(
-                            client=client,
-                            request_id=request_id,
-                            payload=ToolCallNotification.create(
-                                request_id,
-                                tool_call.name,
-                                tool_call.arguments,
-                                status=ToolCallStatus.PENDING,
-                                result="Awaiting confirmation for destructive operation",
-                            ).to_bytes(),
-                            require_in_flight=True,
+                _is_computer_use = tool_call.name == "computer_use"
+                if (
+                    tool_call.name in self._destructive_tool_names
+                    or tool_call.name in ALWAYS_CONFIRM_TOOL_NAMES
+                ):
+                    _cu_task_text = str((tool_call.arguments or {}).get("task", ""))
+                    approved: bool | None
+                    if _is_computer_use and computer_use_refusal is not None:
+                        # Already declined in this request: never re-prompt.
+                        approved = False
+                    else:
+                        confirmation_future: asyncio.Future[bool] = (
+                            asyncio.get_running_loop().create_future()
                         )
-                    try:
-                        approved = await asyncio.wait_for(
+                        # Registered BEFORE any UI message so a cancel / kill
+                        # switch / disconnect at any later point can deny it.
+                        self._pending_tool_confirmations[request_id] = (
+                            client.address,
                             confirmation_future,
-                            timeout=self._confirmation_timeout_seconds,
                         )
-                    except asyncio.TimeoutError:
+                        if _is_computer_use:
+                            self._computer_use_task_approvals[request_id] = client.address
+                        try:
+                            await self._ipc_bridge.send_request_message(
+                                client=client,
+                                request_id=request_id,
+                                payload=StatusUpdate.awaiting_approval(
+                                    request_id,
+                                    f"Awaiting approval for {tool_call.name}",
+                                ).to_bytes(),
+                                require_in_flight=True,
+                            )
+                            if _is_computer_use:
+                                # The computer-use approval prompt (works while
+                                # only the presence overlay is on screen).
+                                await self._ipc_bridge.send_request_message(
+                                    client=client,
+                                    request_id=request_id,
+                                    payload=SystemMessage.lifecycle_event(
+                                        request_id,
+                                        domain="computer",
+                                        action="approval_request",
+                                        payload={
+                                            "approval_id": request_id,
+                                            "kind": "task",
+                                            "reasons": ["computer_use"],
+                                            "action_type": "computer_use",
+                                            "summary": _cu_task_text,
+                                            "action": {
+                                                "type": "computer_use",
+                                                "task": _cu_task_text,
+                                            },
+                                            "safety": [],
+                                            "timeout_seconds": self._confirmation_timeout_seconds,
+                                        },
+                                    ).to_bytes(),
+                                    require_in_flight=True,
+                                )
+                            if show_tool_call_card:
+                                await self._ipc_bridge.send_request_message(
+                                    client=client,
+                                    request_id=request_id,
+                                    payload=ToolCallNotification.create(
+                                        request_id,
+                                        tool_call.name,
+                                        tool_call.arguments,
+                                        status=ToolCallStatus.PENDING,
+                                        result=(
+                                            "Awaiting your approval to operate the computer"
+                                            if _is_computer_use
+                                            else "Awaiting confirmation for destructive operation"
+                                        ),
+                                    ).to_bytes(),
+                                    require_in_flight=True,
+                                )
+                            try:
+                                approved = await asyncio.wait_for(
+                                    confirmation_future,
+                                    timeout=self._confirmation_timeout_seconds,
+                                )
+                            except asyncio.TimeoutError:
+                                if not _is_computer_use:
+                                    raise
+                                approved = None  # computer_use: tell the model below
+                        except asyncio.TimeoutError:
+                            approved = None
+                        finally:
+                            self._pending_tool_confirmations.pop(request_id, None)
+                            self._computer_use_task_approvals.pop(request_id, None)
+                        if _is_computer_use:
+                            await self._ipc_bridge.send_request_message(
+                                client=client,
+                                request_id=request_id,
+                                payload=SystemMessage.lifecycle_event(
+                                    request_id,
+                                    domain="computer",
+                                    action="approval_resolved",
+                                    payload={
+                                        "approval_id": request_id,
+                                        "decision": (
+                                            "approved" if approved is True
+                                            else "timeout" if approved is None
+                                            else "denied"
+                                        ),
+                                    },
+                                ).to_bytes(),
+                                require_in_flight=True,
+                            )
+
+                    if _is_computer_use and approved is not True:
+                        # Fail closed: no session is launched. The model is
+                        # told (it can answer the user instead of retrying).
+                        if computer_use_refusal is None:
+                            computer_use_refusal = (
+                                _COMPUTER_USE_TIMEOUT_TEXT
+                                if approved is None
+                                else _COMPUTER_USE_DENIED_TEXT
+                            )
+                            self._audit_computer_use_task_decision(
+                                request_id=request_id,
+                                decision="timeout" if approved is None else "denied",
+                                task=_cu_task_text,
+                            )
+                        _cu_refusal_text = computer_use_refusal
+                        if show_tool_call_card:
+                            await self._ipc_bridge.send_request_message(
+                                client=client,
+                                request_id=request_id,
+                                payload=ToolCallNotification.failed(
+                                    request_id,
+                                    tool_call.name,
+                                    tool_call.arguments,
+                                    "Not approved: the computer was NOT operated",
+                                ).to_bytes(),
+                                require_in_flight=True,
+                            )
+                        conversation_history.append(model_content)
+                        conversation_history.append(
+                            types.Content(
+                                role="user",
+                                parts=[
+                                    types.Part.from_function_response(
+                                        name=tool_call.name,
+                                        response={
+                                            "ok": False,
+                                            "output": _cu_refusal_text,
+                                            "actions_executed": 0,
+                                        },
+                                    )
+                                ],
+                            )
+                        )
+                        last_non_terminal_result = (
+                            _cu_refusal_text,
+                            {
+                                "name": tool_call.name,
+                                "arguments": tool_call.arguments,
+                                "status": "failed",
+                                "result": _cu_refusal_text[:200],
+                            },
+                        )
+                        continue
+
+                    if _is_computer_use:
+                        self._audit_computer_use_task_decision(
+                            request_id=request_id,
+                            decision="approved",
+                            task=_cu_task_text,
+                        )
+
+                    if approved is None:
                         timeout_text = "Tool execution confirmation timed out"
                         if show_tool_call_card:
                             await self._ipc_bridge.send_request_message(
@@ -1453,8 +1659,6 @@ class PromptOrchestrator:
                                 method=request.method,
                             )
                         return
-                    finally:
-                        self._pending_tool_confirmations.pop(request_id, None)
 
                     if not approved:
                         denied_text = "Tool execution denied by user"
