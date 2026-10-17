@@ -174,6 +174,21 @@ if SIGN_IDENTITY="$(_resolve_sign_identity)"; then
   else
     echo "[frontend] WARN: app-bundle signing had issues (see ${LOG_FILE}); TCC grants may not apply" >&2
   fi
+  # A REVOKED certificate still shows as "valid" in `security find-identity`
+  # (that check is offline), but macOS treats anything signed with it as
+  # malware and moves the app to the Trash on launch. Detect that and fall
+  # back to an ad-hoc signature so the app at least opens.
+  if spctl -a -t exec -vv "${APP_BUNDLE}" 2>&1 | grep -q "CERT_REVOKED"; then
+    echo "[frontend] ✗ Signing certificate '${SIGN_IDENTITY}' is REVOKED — macOS would block the app as malware." >&2
+    echo "[frontend]   Re-signing ad-hoc so it launches (Screen Recording / Accessibility grants will NOT persist)." >&2
+    echo "[frontend]   Fix: create a new Apple Development cert (Xcode → Settings → Accounts → Manage" >&2
+    echo "[frontend]   Certificates → +), delete the revoked one from Keychain Access, or set AI_AGENT_SIGN_IDENTITY." >&2
+    for _nb in "${APP_BUNDLE}"/Contents/MacOS/*.bundle; do
+      [[ -d "${_nb}" ]] || continue
+      codesign --force --sign - "${_nb}" >>"${LOG_FILE}" 2>&1 || true
+    done
+    codesign --force --identifier "${SIGN_BUNDLE_ID}" --sign - "${APP_BUNDLE}" >>"${LOG_FILE}" 2>&1 || true
+  fi
 else
   echo "[frontend] WARN: no code-signing identity found; TCC grants will not persist across rebuilds" >&2
 fi
