@@ -51,7 +51,10 @@ enum ComputerAction: Sendable, Equatable {
         case "wait":
             return .wait(ms: int("ms") ?? 500)
         case "navigate":
-            guard let url = d["url"] as? String, !url.isEmpty else { return nil }
+            // Refuse non-web schemes at decode time too (defense in depth; the
+            // executor re-validates before NSWorkspace.open).
+            guard let url = d["url"] as? String, !url.isEmpty,
+                  MacActionExecutor.validatedNavigateURL(url) != nil else { return nil }
             return .navigate(url: url)
         default:
             return nil

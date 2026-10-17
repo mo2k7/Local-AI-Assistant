@@ -935,6 +935,9 @@ final class AppState: ObservableObject {
         let killSwitchClient = ipcClient
         GlobalHotkeyManager.shared.onKillSwitchPressed = {
             PresenceOverlayController.shared.hide()
+            // computer.stop also makes the backend deny every pending
+            // computer-use approval; drop the prompt immediately.
+            ComputerUseApprovalController.shared.dismissAll()
             Task { @MainActor in try? await killSwitchClient.sendComputerStop() }
         }
         GlobalHotkeyManager.shared.registerKillSwitch(

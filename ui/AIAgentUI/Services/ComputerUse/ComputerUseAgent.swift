@@ -32,6 +32,27 @@ final class ComputerUseAgent {
         case "done", "error":
             voice.stopCapture(endUtterance: false)
             PresenceOverlayController.shared.update(PresenceState.from(action: event.action, payload: event.payload))
+            // The backend denies anything still pending when a session ends.
+            ComputerUseApprovalController.shared.dismissAll()
+            return
+        case "approval_request":
+            // Task approval (before a session) or per-action approval (shell
+            // command, Gemini safety decision, high-stakes typing). Shown in a
+            // floating panel above the presence overlay; answered with
+            // tool.confirm for this exact approval id. No answer = denied.
+            guard let request = ComputerUseApprovalRequest.from(payload: event.payload) else { return }
+            let ipc = self.ipc
+            ComputerUseApprovalController.shared.present(request) { approved in
+                Task { @MainActor in
+                    // On failure the backend times the approval out → denied.
+                    try? await ipc.confirmToolExecution(requestId: request.approvalId, approved: approved)
+                }
+            }
+            return
+        case "approval_resolved":
+            if let approvalId = event.payload["approval_id"] as? String {
+                ComputerUseApprovalController.shared.dismiss(approvalId: approvalId)
+            }
             return
         case "speak":
             if let b64 = event.payload["pcm_b64"] as? String,

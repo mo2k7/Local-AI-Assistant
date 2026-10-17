@@ -37,15 +37,55 @@ struct MacActionExecutor: Sendable {
             }
             return .failure(.failed("open_app: app not found '\(name)'"))
         case let .runShell(command):
-            return runShell(command)            // NO blocklist (recorded decision)
+            // No blocklist here: the backend only dispatches a run_shell after
+            // the user approved this EXACT command in the approval prompt.
+            return runShell(command)
         case let .wait(ms):
             try? await Task.sleep(nanoseconds: UInt64(ms) * 1_000_000)
             return .success(())
         case let .navigate(urlString):
-            var s = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !s.contains("://") { s = "https://" + s }
-            guard let url = URL(string: s) else { return .failure(.failed("navigate: bad url '\(urlString)'")) }
+            // NSWorkspace.open honours ANY registered scheme (file:, smb:,
+            // x-apple.systempreferences:, zoommtg:, ...). Only web URLs pass.
+            guard let url = Self.validatedNavigateURL(urlString) else {
+                return .failure(.failed("navigate: refused non-http(s) url"))
+            }
             return NSWorkspace.shared.open(url) ? .success(()) : .failure(.failed("navigate: open failed"))
+        }
+    }
+
+    // MARK: - URL policy
+
+    private static let allowedNavigateSchemes: Set<String> = ["http", "https"]
+
+    /// The ONLY URLs `navigate` may open: `http`/`https` with a non-empty host.
+    /// A bare host ("example.com/path") gets `https://`. Anything that already
+    /// names a scheme must be http(s) — mirrors `normalize_navigate_url` in
+    /// `agent_host/computer_use/translate.py`. Fails closed (returns nil).
+    static func validatedNavigateURL(_ raw: String) -> URL? {
+        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !s.isEmpty else { return nil }
+        if s.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7F }) { return nil }
+        if !hasExplicitScheme(s) { s = "https://" + s }
+        guard let comps = URLComponents(string: s),
+              let scheme = comps.scheme?.lowercased(),
+              allowedNavigateSchemes.contains(scheme),
+              let host = comps.host, !host.isEmpty,
+              !host.contains(where: { $0.isWhitespace }),
+              let url = comps.url,
+              url.scheme?.lowercased() == scheme else {
+            return nil
+        }
+        return url
+    }
+
+    /// RFC 3986 scheme prefix: ALPHA *( ALPHA / DIGIT / "+" / "-" / "." ) ":"
+    private static func hasExplicitScheme(_ s: String) -> Bool {
+        guard let colon = s.firstIndex(of: ":") else { return false }
+        let candidate = s[s.startIndex..<colon]
+        guard let first = candidate.unicodeScalars.first,
+              CharacterSet.letters.contains(first), first.isASCII else { return false }
+        return candidate.unicodeScalars.allSatisfy {
+            $0.isASCII && (CharacterSet.alphanumerics.contains($0) || $0 == "+" || $0 == "-" || $0 == ".")
         }
     }
 
