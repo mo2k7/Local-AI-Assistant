@@ -214,6 +214,10 @@ if [[ "${APP_MANAGED}" -eq 1 ]]; then
   # No backend URL/token: AppState then launches the backend itself, so saving
   # a new API key in Settings restarts it with that key (retryStartup).
   open_env+=( --env "AI_AGENT_PROJECT_ROOT=${PROJECT_ROOT}" )
+  # `open` also hands the caller's own environment to the app, and dev_env.sh
+  # exports AI_AGENT_BACKEND_URL — which makes AppState try to *connect* to an
+  # external backend (with no token) instead of starting its own.
+  unset AI_AGENT_BACKEND_URL AI_AGENT_IPC_AUTH_TOKEN
 else
   open_env+=(
     --env "AI_AGENT_BACKEND_URL=${AI_AGENT_BACKEND_URL}"
