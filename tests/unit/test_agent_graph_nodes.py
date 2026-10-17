@@ -561,17 +561,22 @@ class TestToolNode:
 
     @pytest.mark.asyncio
     async def test_logs_to_audit(self) -> None:
-        """tool_node calls audit_logger.log_tool_execution."""
+        """tool_node records a TOOL_RESULT via the real AuditLogger API."""
+        from agent_host.audit_logger import AuditLogger, EventType
+
         ai_msg = self._make_ai_with_tool_call("search_files")
-        audit = MagicMock()
+        # spec= makes calls to non-existent AuditLogger methods fail loudly.
+        audit = MagicMock(spec=AuditLogger)
         config = self._config(overrides={"audit_logger": audit})
         state = make_state({"messages": [ai_msg]})
 
         await tool_node(state, config)
 
-        audit.log_tool_execution.assert_called_once()
-        call_kwargs = audit.log_tool_execution.call_args
-        assert call_kwargs.kwargs["tool_name"] == "search_files"
+        audit.log_event.assert_called_once()
+        event_type, data = audit.log_event.call_args.args
+        assert event_type == EventType.TOOL_RESULT
+        assert data["tool"] == "search_files"
+        assert "arguments" not in data
 
     @pytest.mark.asyncio
     async def test_returns_tool_messages(self) -> None:

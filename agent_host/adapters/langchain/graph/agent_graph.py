@@ -596,15 +596,22 @@ async def tool_node(state: AgentState, config: dict[str, Any]) -> dict[str, Any]
             )
 
         # --- Audit log ---
+        # Async plugins and computer_use bypass ToolExecutor's event-bus audit
+        # path, so record every outcome here. Raw arguments and result text are
+        # deliberately omitted (audit_include_prompt is off by default).
         if audit_logger is not None:
             try:
-                audit_logger.log_tool_execution(
-                    request_id=request_id,
-                    tool_name=tool_name,
-                    arguments=tool_args,
-                    success=success,
-                    result_preview=result_str[:500],
-                    elapsed_ms=elapsed_ms,
+                from agent_host.audit_logger import EventType
+
+                audit_logger.log_event(
+                    EventType.TOOL_RESULT,
+                    {
+                        "source": "langgraph.tool_node",
+                        "request_id": request_id,
+                        "tool": tool_name,
+                        "ok": success,
+                        "elapsed_ms": round(elapsed_ms, 3),
+                    },
                 )
             except Exception as audit_err:
                 logger.warning("Failed to write audit log entry: %s", audit_err)
