@@ -73,3 +73,6 @@ ui/AIAgentCore/.build/
 
 # Serena MCP local state
 .serena/
+
+# Runtime security state (signed hash-pin store) — machine-local, never commit
+.ai-agent-security/
