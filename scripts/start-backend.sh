@@ -5,7 +5,8 @@
 
 set -euo pipefail
 
-PROJECT_DIR="/Users/muhammadabdullah/AI Automation Agent macOS"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PROJECT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 PYTHON="$PROJECT_DIR/.venv/bin/python3"
 HOST="0.0.0.0"
 PORT="8765"
@@ -25,8 +26,10 @@ if [[ -f "$ENV_FILE" ]]; then
     set +a
 fi
 
-# Require a valid API key
-if [[ -z "${GOOGLE_API_KEY:-}" ]]; then
+# Require an API key, either exported/sourced above or in the project-root
+# .env that agent_host.main loads via python-dotenv (checked without printing).
+if [[ -z "${GOOGLE_API_KEY:-}" ]] \
+  && ! grep -Eq '^[[:space:]]*(export[[:space:]]+)?GOOGLE_API_KEY=.+' "$PROJECT_DIR/.env" 2>/dev/null; then
     echo "$(date): ERROR - GOOGLE_API_KEY not set." >&2
     echo "  Create $ENV_FILE with your key:" >&2
     echo "    echo 'GOOGLE_API_KEY=your-key-here' > \"$ENV_FILE\"" >&2

@@ -1,6 +1,10 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
+<!--
+  Template: scripts/manage-daemon.sh install renders __PROJECT_DIR__ and
+  __HOME__ before copying this file to ~/Library/LaunchAgents.
+-->
 <dict>
     <key>Label</key>
     <string>com.aiagent.backend</string>
@@ -8,7 +12,7 @@
     <key>ProgramArguments</key>
     <array>
         <string>/bin/bash</string>
-        <string>/Users/muhammadabdullah/AI Automation Agent macOS/scripts/start-backend.sh</string>
+        <string>__PROJECT_DIR__/scripts/start-backend.sh</string>
     </array>
 
     <key>RunAtLoad</key>
@@ -24,12 +28,12 @@
     <integer>10</integer>
 
     <key>StandardOutPath</key>
-    <string>/Users/muhammadabdullah/Library/Logs/AIAgent/backend-stdout.log</string>
+    <string>__HOME__/Library/Logs/AIAgent/backend-stdout.log</string>
 
     <key>StandardErrorPath</key>
-    <string>/Users/muhammadabdullah/Library/Logs/AIAgent/backend-stderr.log</string>
+    <string>__HOME__/Library/Logs/AIAgent/backend-stderr.log</string>
 
     <key>WorkingDirectory</key>
-    <string>/Users/muhammadabdullah/AI Automation Agent macOS</string>
+    <string>__PROJECT_DIR__</string>
 </dict>
 </plist>
