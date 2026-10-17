@@ -6,6 +6,7 @@ must ride an IPC-bridge-known request id (the per-op uuid lives in the
 payload; using it as the envelope id is silently dropped by the bridge)."""
 
 import asyncio
+import hashlib
 import json
 
 from agent_host.computer_use.backend_os_client import BackendOSActionClient, PendingRegistry
@@ -156,8 +157,11 @@ def test_audit_trail_start_action_end():
     assert audit.events[0][1]["phase"] == "start"
     assert "computer_action" in names
     assert names[-1] == "computer_session"
+    # audit_include_prompt is off by default: hash + length, never the text
     assert audit.events[-1][1] == {
-        "phase": "end", "ok": True, "steps": 1, "output": "typed it",
+        "phase": "end", "ok": True, "steps": 1,
+        "output_sha256": hashlib.sha256(b"typed it").hexdigest(),
+        "output_chars": len("typed it"),
     }
     # the action is audited verbatim, before-execution semantics are covered
     # by ordering: computer_action precedes the terminal event
@@ -229,7 +233,15 @@ def test_computer_start_rpc_uses_relaxed_in_flight_gate():
         id = "rpc-9"
         params = {"task": "via rpc"}
 
-    asyncio.run(infra.handle_computer_start(Req(), FakeClient()))
+    async def go():
+        await infra.handle_computer_start(Req(), FakeClient())
+        # the session runs in the background so the client's message loop
+        # stays free for capture/execute responses, tool.confirm and stop
+        tasks = list(infra._computer_start_tasks)
+        assert tasks
+        await asyncio.gather(*tasks)
+
+    asyncio.run(go())
 
     assert bridge.sent
     for entry in bridge.sent:

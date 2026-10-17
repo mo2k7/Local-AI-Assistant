@@ -13,6 +13,7 @@ import logging
 import math
 import os
 import time
+import uuid
 from typing import Any
 
 from agent_host.core.services.prompt_service import (
@@ -36,8 +37,160 @@ from agent_host.observability import (
     reset_request_context,
     set_request_context,
 )
+from agent_host.redaction import redact_value
 
 logger = logging.getLogger(__name__)
+
+
+def _audit_text_fields(
+    prefix: str,
+    text: object,
+    *,
+    include_text: bool,
+    max_chars: int | None = None,
+) -> dict[str, Any]:
+    """Audit-safe view of a free-text field (task, output, approval detail).
+
+    With ``audit_include_prompt`` off (the secure default) only a SHA-256 hash
+    and the length are recorded; with it on, the (truncated) text is passed
+    through the redaction pipeline as well.
+    """
+    raw = "" if text is None else str(text)
+    fields: dict[str, Any] = {
+        f"{prefix}_sha256": hashlib.sha256(raw.encode("utf-8")).hexdigest(),
+        f"{prefix}_chars": len(raw),
+    }
+    if include_text:
+        fields[prefix] = redact_value(raw if max_chars is None else raw[:max_chars])
+    return fields
+
+
+def _safety_view(entry: Any) -> dict[str, Any]:
+    """Flatten a lifted Gemini safety_decision for the approval prompt."""
+    if not isinstance(entry, dict):
+        return {"function": "", "decision": str(entry), "explanation": ""}
+    decision = entry.get("decision")
+    if isinstance(decision, dict):
+        return {
+            "function": str(entry.get("function") or ""),
+            "decision": str(decision.get("decision") or ""),
+            "explanation": str(decision.get("explanation") or ""),
+        }
+    return {
+        "function": str(entry.get("function") or ""),
+        "decision": "" if decision is None else str(decision),
+        "explanation": "",
+    }
+
+
+class _IPCComputerUseApprover:
+    """``ActionApprovalClient`` over the EXISTING tool-confirmation channel.
+
+    Each per-action approval registers a fresh ``cu-approval-<uuid>`` key in
+    ``_pending_tool_confirmations`` (owner = the session's client), tells the
+    app via a ``computer``/``approval_request`` lifecycle event carrying the
+    exact action, and waits for that client's ``tool.confirm {request_id:
+    <approval_id>, approved}``. A unique key per approval means a late or
+    duplicated click can never approve a different action. Fails closed:
+    undeliverable prompt, timeout, stop, disconnect → not approved.
+    """
+
+    def __init__(
+        self,
+        handlers: "InfrastructureHandlers",
+        *,
+        client: Any,
+        envelope_request_id: str,
+        require_in_flight: bool,
+        timeout_seconds: float,
+    ) -> None:
+        self._h = handlers
+        self._client = client
+        self._envelope = envelope_request_id
+        self._require_in_flight = require_in_flight
+        self._timeout = float(timeout_seconds)
+
+    async def request_approval(self, request: Any) -> str:
+        from agent_host.computer_use.ports import (
+            APPROVAL_APPROVED,
+            APPROVAL_DENIED,
+            APPROVAL_TIMEOUT,
+        )
+
+        h = self._h
+        if h._computer_stop_requested:
+            return APPROVAL_DENIED
+        approval_id = f"cu-approval-{uuid.uuid4().hex}"
+        future: asyncio.Future[bool] = asyncio.get_running_loop().create_future()
+        # Register BEFORE telling the app: a stop/disconnect landing at any
+        # later point finds this entry and resolves it as denied.
+        h._pending_tool_confirmations[approval_id] = (self._client.address, future)
+        h._computer_approval_ids.add(approval_id)
+        decision = APPROVAL_DENIED
+        try:
+            if h._computer_stop_requested:
+                return APPROVAL_DENIED
+            delivered = await h._computer_send(
+                self._client,
+                "approval_request",
+                self._envelope,
+                {
+                    "approval_id": approval_id,
+                    "kind": request.kind,
+                    "reasons": list(request.reasons),
+                    "action_type": request.action_type,
+                    "summary": request.summary,
+                    "action": dict(request.action),
+                    "safety": [_safety_view(entry) for entry in request.safety],
+                    "timeout_seconds": self._timeout,
+                },
+                require_in_flight=self._require_in_flight,
+            )
+            if delivered is False:
+                return APPROVAL_DENIED  # nobody can see the prompt → never approve
+            await self._send_status(awaiting=True, detail=request.action_type)
+            try:
+                approved = await asyncio.wait_for(future, timeout=self._timeout)
+            except asyncio.TimeoutError:
+                decision = APPROVAL_TIMEOUT
+                return decision
+            decision = APPROVAL_APPROVED if approved is True else APPROVAL_DENIED
+            return decision
+        finally:
+            h._pending_tool_confirmations.pop(approval_id, None)
+            h._computer_approval_ids.discard(approval_id)
+            if not future.done():
+                future.cancel()
+            try:
+                # Lets the app dismiss the prompt (timeout / stop / answered).
+                await h._computer_send(
+                    self._client,
+                    "approval_resolved",
+                    self._envelope,
+                    {"approval_id": approval_id, "decision": decision},
+                    require_in_flight=self._require_in_flight,
+                )
+                await self._send_status(awaiting=False, detail="computer_use")
+            except Exception as exc:  # best effort; the decision stands
+                logger.debug("approval_resolved notify failed: %s", exc)
+
+    async def _send_status(self, *, awaiting: bool, detail: str) -> None:
+        # Only the prompt path has a request the status bar is tracking.
+        if not self._require_in_flight:
+            return
+        from agent_host.contracts.types.ipc_messages import StatusUpdate
+
+        status = (
+            StatusUpdate.awaiting_approval(self._envelope, f"Awaiting approval for {detail}")
+            if awaiting
+            else StatusUpdate.calling_tool(self._envelope, detail)
+        )
+        await self._h._ipc_bridge.send_request_message(
+            client=self._client,
+            request_id=self._envelope,
+            payload=status.to_bytes(),
+            require_in_flight=True,
+        )
 
 
 class InfrastructureHandlers:
@@ -135,6 +288,15 @@ class InfrastructureHandlers:
         self._computer_session_active: bool = False
         self._computer_voice: Any = None
         self._gemini_cu: Any = None
+        # Per-action approval keys (in _pending_tool_confirmations) owned by
+        # the running session, so stop/disconnect can deny them immediately.
+        self._computer_approval_ids: set[str] = set()
+        # Set when the ACTIVE session is stopped (kill switch / computer.stop /
+        # disconnect); closes the race with an approval about to register.
+        self._computer_stop_requested: bool = False
+        self._computer_client_address: str | None = None
+        # Background computer.start sessions → owning client address.
+        self._computer_start_tasks: dict[asyncio.Task[Any], str] = {}
 
     def set_nlp_preload_task(self, task: asyncio.Task[None] | None) -> None:
         """Set the NLP preload task reference (created after handler construction)."""
@@ -715,8 +877,9 @@ class InfrastructureHandlers:
         payload: dict,
         *,
         require_in_flight: bool = True,
-    ) -> None:
-        """Send a ``computer``-domain lifecycle event.
+    ) -> bool:
+        """Send a ``computer``-domain lifecycle event; return whether the IPC
+        bridge delivered it.
 
         ``request_id`` must be an id the IPC bridge knows (the in-flight prompt
         request, or an RPC id with ``require_in_flight=False``). Per-operation
@@ -727,7 +890,7 @@ class InfrastructureHandlers:
         """
         from agent_host.contracts.types.ipc_messages import SystemMessage
 
-        await self._ipc_bridge.send_request_message(
+        delivered = await self._ipc_bridge.send_request_message(
             client=client,
             request_id=request_id,
             payload=SystemMessage.lifecycle_event(
@@ -735,6 +898,7 @@ class InfrastructureHandlers:
             ).to_bytes(),
             require_in_flight=require_in_flight,
         )
+        return delivered is not False
 
     async def handle_computer_capture_response(self, request, client) -> None:
         from agent_host.contracts.types.ipc_messages import ResultMessage
@@ -767,11 +931,16 @@ class InfrastructureHandlers:
         """Run one computer-use session to completion; return the REAL outcome.
 
         Single entry point for both the orchestrator's ``computer_use``
-        interception (the active path) and the legacy ``computer.start`` RPC.
+        interception (the active path, launched only AFTER the user approved
+        the task) and the ``computer.start`` RPC (user-initiated from the app).
         Lifecycle events (``capture``/``execute`` round-trips and
         ``step``/``done``/``error`` progress) stream to the client under
         ``envelope_request_id``; the terminal event becomes the returned
         outcome so the model is answered with what actually happened.
+
+        Inside the session, run_shell / Gemini safety_decision / high-stakes
+        typing each wait for a per-action approval from this client
+        (``_IPCComputerUseApprover``) and fail closed.
         """
         import base64 as _b64
 
@@ -835,12 +1004,31 @@ class InfrastructureHandlers:
         )
         self._computer_voice = voice
 
-        def audit_cb(action: dict) -> None:
-            self._audit_logger.log_event("computer_action", {"action": action})
+        include_text = self._audit_include_prompt()
+        approver = _IPCComputerUseApprover(
+            self,
+            client=client,
+            envelope_request_id=envelope_request_id,
+            require_in_flight=require_in_flight,
+            timeout_seconds=self._confirmation_timeout_seconds,
+        )
+
+        def audit_cb(entry: dict) -> None:
+            if entry.get("type") == "approval":
+                record = {k: v for k, v in entry.items() if k not in ("type", "detail")}
+                record.update(_audit_text_fields(
+                    "detail", entry.get("detail", ""), include_text=include_text))
+                self._audit_logger.log_event("computer_approval", record)
+                return
+            self._audit_logger.log_event("computer_action", {"action": entry})
 
         def factory() -> Any:
-            return ComputerUseSession(
-                self._gemini_cu, os_client, policy, audit=audit_cb, voice=voice)
+            session = ComputerUseSession(
+                self._gemini_cu, os_client, policy, audit=audit_cb, voice=voice,
+                approver=approver)
+            if self._computer_stop_requested:  # stop raced the session start
+                session.stop()
+            return session
 
         outcome: dict[str, Any] = {"ok": False, "output": "", "steps": 0}
 
@@ -876,7 +1064,19 @@ class InfrastructureHandlers:
         runner = ComputerUseRunner(factory, emit)
         self._computer_runner = runner
         self._computer_session_active = True
-        self._audit_logger.log_event("computer_session", {"phase": "start", "task": task})
+        self._computer_stop_requested = False
+        self._computer_client_address = getattr(client, "address", None)
+        try:
+            self._audit_logger.log_event(
+                "computer_session",
+                {"phase": "start", **_audit_text_fields("task", task, include_text=include_text)},
+            )
+        except BaseException:
+            # Audit-before-execute: no audit record, no session.
+            self._computer_session_active = False
+            self._computer_client_address = None
+            self._computer_voice = None
+            raise
         try:
             # Governor already bounds the loop at policy.max_seconds; the extra
             # margin only catches a wedged capture/execute await.
@@ -892,37 +1092,98 @@ class InfrastructureHandlers:
         finally:
             self._computer_session_active = False
             self._computer_voice = None
+            self._computer_client_address = None
             registry.cancel_all()
+            self._deny_session_approvals()
             self._audit_logger.log_event(
                 "computer_session",
                 {
                     "phase": "end",
                     "ok": outcome["ok"],
                     "steps": outcome["steps"],
-                    "output": str(outcome["output"])[:500],
+                    **_audit_text_fields(
+                        "output", outcome["output"], include_text=include_text, max_chars=500),
                 },
             )
         return outcome
 
+    def _audit_include_prompt(self) -> bool:
+        return bool(getattr(self._config, "audit_include_prompt", False))
+
+    def _deny_session_approvals(self) -> int:
+        """Resolve every pending per-action approval as DENIED and drop it."""
+        denied = 0
+        for approval_id in list(self._computer_approval_ids):
+            self._computer_approval_ids.discard(approval_id)
+            pending = self._pending_tool_confirmations.pop(approval_id, None)
+            if pending is None:
+                continue
+            _, future = pending
+            if not future.done():
+                future.set_result(False)
+                denied += 1
+        return denied
+
+    def _deny_task_approvals(self, client_address: str | None = None) -> int:
+        """Deny the orchestrator's pending ``computer_use`` task approval(s)."""
+        deny = getattr(self._orchestrator, "deny_pending_computer_use_approvals", None)
+        if not callable(deny):
+            return 0
+        try:
+            return int(deny(client_address=client_address))
+        except Exception as exc:  # never let a brake path raise
+            logger.warning("denying computer_use task approvals failed: %s", exc)
+            return 0
+
+    def _stop_computer_use(self, *, client_address: str | None = None) -> None:
+        """The brake: stop the active session, unblock its pending ops, and
+        resolve every pending computer-use approval as DENIED right away."""
+        if self._computer_session_active:
+            self._computer_stop_requested = True
+        runner = getattr(self, "_computer_runner", None)
+        if runner is not None:
+            runner.stop()
+        registry = getattr(self, "_computer_registry", None)
+        if registry is not None:
+            registry.cancel_all()
+        self._deny_session_approvals()
+        self._deny_task_approvals(client_address)
+
     async def handle_computer_start(self, request, client) -> None:
+        """User-initiated session from the app (no model in the loop to
+        approve, so starting it IS the user's task approval). Per-action
+        approvals still apply inside the session.
+
+        Runs as a background task: the IPC server awaits each handler before
+        reading the client's next message, so an inline session could never
+        receive this client's capture/execute responses, ``tool.confirm`` or
+        ``computer.stop``.
+        """
         from agent_host.contracts.types.ipc_messages import ResultMessage
 
         task = request.params.get("task", "")
         await client.send(ResultMessage.create(request.id, "started").to_bytes())
-        await self.run_computer_session(
+        session_task = asyncio.create_task(self.run_computer_session(
             task=task,
             client=client,
             envelope_request_id=str(request.id),
             require_in_flight=False,
-        )
+        ))
+        self._computer_start_tasks[session_task] = str(getattr(client, "address", ""))
+        session_task.add_done_callback(self._on_computer_start_task_done)
+
+    def _on_computer_start_task_done(self, task: asyncio.Task[Any]) -> None:
+        self._computer_start_tasks.pop(task, None)
+        if task.cancelled():
+            return
+        exc = task.exception()
+        if exc is not None:
+            logger.error("computer.start session failed: %s", exc)
 
     async def handle_computer_stop(self, request, client) -> None:
         from agent_host.contracts.types.ipc_messages import ResultMessage
 
-        if getattr(self, "_computer_runner", None):
-            self._computer_runner.stop()
-        if getattr(self, "_computer_registry", None):
-            self._computer_registry.cancel_all()
+        self._stop_computer_use()
         await client.send(ResultMessage.create(request.id, "stopped").to_bytes())
 
     # ── voice channel (§9): mic frames stream in, speech streams out ──────
@@ -1203,7 +1464,17 @@ class InfrastructureHandlers:
     # ------------------------------------------------------------------
 
     async def handle_client_disconnect(self, disconnected_client: Any) -> None:
-        cancelled = self._runtime.cancel_requests_for_client(disconnected_client.address)
+        address = disconnected_client.address
+        # Computer-use brake first: the only client that could approve or see
+        # this session's prompts is gone, so deny everything it owned now.
+        if self._computer_session_active and self._computer_client_address == address:
+            self._stop_computer_use(client_address=address)
+        else:
+            self._deny_task_approvals(address)
+        for session_task, owner in list(self._computer_start_tasks.items()):
+            if owner == address and not session_task.done():
+                session_task.cancel()
+        cancelled = self._runtime.cancel_requests_for_client(address)
         self._device_registry.pop(disconnected_client.address, None)
         if cancelled > 0:
             logger.info(
