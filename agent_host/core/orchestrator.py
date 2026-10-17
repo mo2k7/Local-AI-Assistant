@@ -1990,6 +1990,23 @@ class PromptOrchestrator:
                             ),
                         }
                     else:
+                        # Approved and starting: move the UI off "Queued" /
+                        # "Awaiting approval" so a running session doesn't look stuck.
+                        await self._ipc_bridge.send_request_message(
+                            client=client,
+                            request_id=request_id,
+                            payload=StatusUpdate.calling_tool(request_id, tool_call.name).to_bytes(),
+                            require_in_flight=True,
+                        )
+                        if show_tool_call_card:
+                            await self._ipc_bridge.send_request_message(
+                                client=client,
+                                request_id=request_id,
+                                payload=ToolCallNotification.executing(
+                                    request_id, tool_call.name, tool_call.arguments,
+                                ).to_bytes(),
+                                require_in_flight=True,
+                            )
                         try:
                             _cu_outcome = await self._computer_use_launcher(
                                 task=_cu_task,

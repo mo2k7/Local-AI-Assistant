@@ -267,19 +267,30 @@ class MemoryManager:
             for candidate in candidates:
                 if should_quarantine(candidate.policy_flags):
                     continue
-                self.store.upsert_semantic_memory(
-                    session_id,
-                    kind=candidate.kind,
-                    fact_key=candidate.fact_key,
-                    content=candidate.content,
-                    confidence=candidate.confidence,
-                    source_message_id=(
-                        user_msg.message_id if candidate.source_role == "user" else assistant_msg.message_id
-                    ),
-                    trust_flags=candidate.trust_flags,
-                    policy_flags=candidate.policy_flags,
-                    embedding_service=self._embedding_service,
-                )
+                try:
+                    self.store.upsert_semantic_memory(
+                        session_id,
+                        kind=candidate.kind,
+                        fact_key=candidate.fact_key,
+                        content=candidate.content,
+                        confidence=candidate.confidence,
+                        source_message_id=(
+                            user_msg.message_id if candidate.source_role == "user" else assistant_msg.message_id
+                        ),
+                        trust_flags=candidate.trust_flags,
+                        policy_flags=candidate.policy_flags,
+                        embedding_service=self._embedding_service,
+                    )
+                except RuntimeError as exc:
+                    # Embedding outage (e.g. the model was retired → 404). The
+                    # transcript above is already saved; skip semantic indexing
+                    # for this turn rather than failing the user's prompt.
+                    logger.warning(
+                        "Semantic memory indexing skipped for session %s (embeddings unavailable): %s",
+                        session_id,
+                        exc,
+                    )
+                    break
 
         self._refresh_summary_if_needed(session_id)
 
@@ -494,13 +505,22 @@ class MemoryManager:
         service = cast("EmbeddingService | None", self._embedding_service)
         if service is None:
             raise RuntimeError("Embedding service is not initialized.")
-        ranked = rank_candidates(
-            query=query,
-            query_session_id=session_id,
-            candidates=candidates,
-            max_hits=8,
-            embedding_service=service,
-        )
+        try:
+            ranked = rank_candidates(
+                query=query,
+                query_session_id=session_id,
+                candidates=candidates,
+                max_hits=8,
+                embedding_service=service,
+            )
+        except RuntimeError as exc:
+            # Embedding outage: answer without semantic recall instead of failing.
+            logger.warning(
+                "Semantic memory retrieval skipped for session %s (embeddings unavailable): %s",
+                session_id,
+                exc,
+            )
+            return []
 
         filtered: list[MemoryHit] = []
         for hit in ranked:
