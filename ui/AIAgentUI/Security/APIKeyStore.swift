@@ -140,17 +140,25 @@ final class APIKeyStore: @unchecked Sendable {
 
     /// Shape check for a Google AI Studio key.
     ///
-    /// This exists because the failure it catches is silent and expensive: an
-    /// OAuth access token (`AQ.…`, `ya29.…`) pasted in place of an API key is
-    /// accepted by every local code path and only rejected by Google at
-    /// backend startup, as `401 ACCESS_TOKEN_TYPE_UNSUPPORTED` — which the
-    /// launcher could only report as a generic start-up timeout.
+    /// This exists because the failure it catches is silent and expensive: a
+    /// credential the Gemini API won't accept is taken by every local code
+    /// path and only rejected by Google at backend startup, seconds later and
+    /// far from this field.
+    /// - `AQ.…` is a newer-format Google Cloud API key. Gemini rejects it with
+    ///   `401 ACCESS_TOKEN_TYPE_UNSUPPORTED` (verified on both the AI Studio and
+    ///   Vertex endpoints), so it is not an OAuth token — but it won't work here.
+    /// - `ya29.…` is a real (short-lived) OAuth access token.
     static func validationMessage(for key: String) -> String? {
         let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty {
             return "Enter a key."
         }
-        if trimmed.hasPrefix("AQ.") || trimmed.hasPrefix("ya29.") {
+        if trimmed.hasPrefix("AQ.") {
+            return "That's a Google Cloud API key (starts with \"AQ.\"), which the Gemini API "
+                + "doesn't accept. Create a Gemini key at aistudio.google.com/apikey — "
+                + "it starts with \"AIza\"."
+        }
+        if trimmed.hasPrefix("ya29.") {
             return "That's an OAuth access token, not an API key. "
                 + "Create a key at aistudio.google.com/apikey — it starts with \"AIza\"."
         }

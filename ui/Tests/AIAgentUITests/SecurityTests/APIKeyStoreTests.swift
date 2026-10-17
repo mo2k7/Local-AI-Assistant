@@ -27,15 +27,27 @@ private func withIsolatedStore(_ body: (APIKeyStore) async -> Void) async {
 
 @Test
 func apiKeyValidationRejectsOAuthAccessTokens() {
-    // The exact shape that silently broke backend start-up: an OAuth access
-    // token pasted where an API key belongs. Google answers 401
-    // ACCESS_TOKEN_TYPE_UNSUPPORTED, which the launcher could only report as a
-    // generic "did not start in time".
-    let message = APIKeyStore.validationMessage(for: "AQ.Ab8RN6JexampleTokenValue")
+    // A real OAuth access token pasted where an API key belongs.
+    let message = APIKeyStore.validationMessage(for: "ya29.a0ARexampleTokenValue")
     #expect(message != nil)
     #expect(message?.contains("OAuth access token") == true)
+}
 
-    #expect(APIKeyStore.validationMessage(for: "ya29.a0ARexampleTokenValue") != nil)
+@Test
+func apiKeyValidationExplainsGoogleCloudAQKeys() throws {
+    // Google Cloud "AQ." keys are API keys, not access tokens — but the Gemini
+    // API rejects them (verified live: 401 ACCESS_TOKEN_TYPE_UNSUPPORTED on
+    // both the AI Studio and Vertex endpoints). The message must say what the
+    // key is and where to get one that works, not mislabel it.
+    // (Unwrapped first: optional-chained comparisons inside #expect were
+    // observed to pass vacuously with this swift-testing version.)
+    let message = try #require(APIKeyStore.validationMessage(for: "AQ.Ab8RN6JexampleKeyValue"))
+    let mislabelled = message.contains("OAuth access token")
+    let namesGoogleCloud = message.contains("Google Cloud")
+    let pointsToAIStudio = message.contains("aistudio.google.com/apikey")
+    #expect(!mislabelled)
+    #expect(namesGoogleCloud)
+    #expect(pointsToAIStudio)
 }
 
 @Test
