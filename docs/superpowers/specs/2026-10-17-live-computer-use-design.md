@@ -200,6 +200,13 @@ aren't installed, the mic strip says so and typed chat is the steering path (no 
   autonomously except guard stops. Starting tasks by voice outside chat is out of scope.
 - `run_shell` asks **every time** with the exact command — "Allow for this task" never covers it.
 
+**"Allow once" on every approval (owner request):** every prompt that asks the owner — the task
+approval at the start, every guard stop, every `run_shell` command — offers **Allow once**, which
+permits exactly that one action on that one target and nothing else (the next occurrence asks again).
+Prompts show `Deny · Show me first · Allow once` plus `Allow for this task` only where that scope is
+permitted (never for `run_shell`, payments/purchases, credential entry, or deletes — those offer
+Allow once as the only "yes").
+
 **My calls (owner may override):**
 - **One guard level.** The "Guard" chip only shows that the guard is on (no relaxed mode).
 - **"Allow for this task" scope** = the same guard *category* on the same target (same app + same
