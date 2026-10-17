@@ -2,7 +2,13 @@
 import asyncio
 
 from agent_host.computer_use.session import ComputerUseSession
-from agent_host.computer_use.ports import MockOSActionClient, ScriptedGeminiCU, CUTurn
+from agent_host.computer_use.ports import (
+    APPROVAL_APPROVED,
+    CUTurn,
+    MockOSActionClient,
+    ScriptedApprover,
+    ScriptedGeminiCU,
+)
 from agent_host.computer_use.types import Screenshot, SessionPolicy, ExecResult
 
 
@@ -117,7 +123,8 @@ def test_safety_decision_flags_step_high_stakes_and_audits():
                   safety=[{"function": "click_at", "decision": {"decision": "require_confirmation"}}])
     gem = ScriptedGeminiCU([turn, CUTurn("done", [], True)])
     events = _collect(
-        ComputerUseSession(gem, os_c, SessionPolicy(), audit=lambda a: audited.append(a)),
+        ComputerUseSession(gem, os_c, SessionPolicy(), audit=lambda a: audited.append(a),
+                           approver=ScriptedApprover([APPROVAL_APPROVED])),
         "buy the thing",
     )
     step = next(e for e in events if e.kind == "step" and e.action)

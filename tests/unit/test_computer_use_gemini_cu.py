@@ -12,7 +12,7 @@ from agent_host.computer_use.gemini_cu import (
     build_contents,
     parse_response,
 )
-from agent_host.computer_use.types import Exchange, Screenshot, Transcript
+from agent_host.computer_use.types import CallOutcome, Exchange, Screenshot, Transcript
 
 
 class _Part:
@@ -62,7 +62,18 @@ def test_parse_lifts_safety_decision_out_of_args():
     turn = parse_response(r)
     # safety_decision is pulled OUT of the executable args and surfaced separately
     assert turn.calls == [("click_at", {"x": 1, "y": 2})]
-    assert turn.safety == [{"function": "click_at", "decision": sd}]
+    # ...tagged with the call's index so the ack can go on exactly that call
+    assert turn.safety == [{"function": "click_at", "decision": sd, "index": 0}]
+
+
+def test_parse_safety_index_points_at_the_right_call():
+    sd = {"decision": "require_confirmation", "explanation": "buy"}
+    r = _Resp([
+        _Part(fc=_FC("click_at", {"x": 1, "y": 2})),
+        _Part(fc=_FC("click_at", {"x": 3, "y": 4, "safety_decision": sd})),
+    ])
+    turn = parse_response(r)
+    assert turn.safety == [{"function": "click_at", "decision": sd, "index": 1}]
 
 
 def _img_b64(tag):
@@ -95,16 +106,42 @@ def test_build_contents_multi_turn_has_model_and_function_response():
     assert getattr(resp_turn.parts[0], "function_response", None) is not None
 
 
-def test_build_contents_acknowledges_safety_in_function_response():
+def test_build_contents_acknowledges_safety_only_on_approved_call():
+    t = Transcript(
+        initial=Screenshot(_img_b64("shot0"), 1280, 800),
+        exchanges=[Exchange(calls=[("click_at", {"x": 1, "y": 2}), ("click_at", {"x": 5, "y": 5})],
+                            result_screenshot=Screenshot(_img_b64("shot1"), 1280, 800),
+                            outcomes=[CallOutcome(safety_acknowledged=True), CallOutcome()])],
+    )
+    contents = build_contents("do it", t)
+    first = contents[2].parts[0].function_response
+    second = contents[2].parts[1].function_response
+    assert first.response.get("safety_acknowledgement") is True
+    assert "safety_acknowledgement" not in second.response
+
+
+def test_build_contents_never_acknowledges_by_default():
     t = Transcript(
         initial=Screenshot(_img_b64("shot0"), 1280, 800),
         exchanges=[Exchange(calls=[("click_at", {"x": 1, "y": 2})],
-                            result_screenshot=Screenshot(_img_b64("shot1"), 1280, 800),
-                            acknowledge_safety=True)],
+                            result_screenshot=Screenshot(_img_b64("shot1"), 1280, 800))],
     )
-    contents = build_contents("do it", t)
-    fr = contents[2].parts[0].function_response
-    assert fr.response.get("safety_acknowledgement") is True
+    fr = build_contents("do it", t)[2].parts[0].function_response
+    assert "safety_acknowledgement" not in fr.response
+    assert "error" not in fr.response
+
+
+def test_build_contents_reports_declined_call_without_ack():
+    t = Transcript(
+        initial=Screenshot(_img_b64("shot0"), 1280, 800),
+        exchanges=[Exchange(calls=[("run_shell", {"command": "rm -rf ~/x"})],
+                            result_screenshot=Screenshot(_img_b64("shot1"), 1280, 800),
+                            outcomes=[CallOutcome(executed=False, error="The user DENIED this")])],
+    )
+    fr = build_contents("do it", t)[2].parts[0].function_response
+    assert fr.response["error"] == "The user DENIED this"
+    assert "safety_acknowledgement" not in fr.response
+    assert fr.response["url"]  # browser model still requires a url field
 
 
 def test_build_contents_appends_interjection():
