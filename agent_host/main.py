@@ -51,6 +51,7 @@ from agent_host.response_sanitizer import (
 from agent_host.tools.executor import ToolExecutionError, ToolExecutor
 from agent_host.cli_output import print_error, print_info, print_success
 from agent_host.composition import _build_async_plugins, _build_strict_tool_executor
+from agent_host.secret_handoff import consume_api_key_from_stdin
 
 logger = logging.getLogger(__name__)
 
@@ -1082,6 +1083,8 @@ def main(args: list[str] | None = None) -> int:
     Returns:
         Exit code (0 for success, non-zero for errors).
     """
+    # A key handed over by the Mac app (stdin) must be in place before .env.
+    consume_api_key_from_stdin()
     # Load environment variables from .env file (if exists)
     load_dotenv()
     

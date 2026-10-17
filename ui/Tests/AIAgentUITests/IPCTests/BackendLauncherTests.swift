@@ -232,3 +232,70 @@ func connectingDoesNotOverwriteKeySavedInSettings() throws {
     )
     #expect(defaults.string(forKey: "gemini_api_key") == "replacement-key")
 }
+
+// MARK: - API key handoff and startup error wording
+// (Bool assertions are bare / negated on purpose: `#expect(x == false)` passes
+// vacuously with the pinned swift-testing.)
+
+extension BackendStartupRegressionTests {
+    @Test
+    func passesAPIKeyOnStdinNeverInTheEnvironment() async throws {
+        // Any same-user process can read a child's environment (`ps eww`), so
+        // the key must arrive on stdin with only a flag in the environment.
+        let (python, root) = try fakeBackend("""
+        [ -n "$GOOGLE_API_KEY" ] && { echo 'ERROR: key leaked into env' >&2; exit 3; }
+        [ -n "$GEMINI_API_KEY" ] && { echo 'ERROR: key leaked into env' >&2; exit 3; }
+        [ "$AI_AGENT_API_KEY_STDIN" = 1 ] || { echo 'ERROR: missing stdin flag' >&2; exit 4; }
+        IFS= read -r key
+        [ "$key" = "stdin-handoff-key-1234567890" ] || { echo 'ERROR: wrong key on stdin' >&2; exit 5; }
+        printf 'IPC Server started on ws://127.0.0.1:8765\\n' >&2; exec sleep 30
+        """)
+        defer { try? FileManager.default.removeItem(atPath: root) }
+        let launcher = BackendLauncher(
+            environmentResolver: { (python, root) },
+            authTokenProvider: { "test-token" },
+            apiKeyProvider: { "stdin-handoff-key-1234567890" }
+        )
+        defer { launcher.terminate() }
+        try await launcher.start()
+        #expect(launcher.isRunning)
+    }
+
+    @Test
+    func noStoredKeyLeavesBackendOnItsOwnConfig() async throws {
+        let (python, root) = try fakeBackend("""
+        [ -n "$AI_AGENT_API_KEY_STDIN" ] && { echo 'ERROR: flag set without a key' >&2; exit 4; }
+        printf 'IPC Server started on ws://127.0.0.1:8765\\n' >&2; exec sleep 30
+        """)
+        defer { try? FileManager.default.removeItem(atPath: root) }
+        let launcher = BackendLauncher(
+            environmentResolver: { (python, root) },
+            authTokenProvider: { "test-token" },
+            apiKeyProvider: { nil }
+        )
+        defer { launcher.terminate() }
+        try await launcher.start()
+        #expect(launcher.isRunning)
+    }
+}
+
+@Test
+func rejectedAPIKeyLeadsTheStartupErrorEvenWhenWrapped() throws {
+    // The startup dialog shows only the first lines, so the actionable reason
+    // must come first — not after "exited with code 1" and a stderr dump.
+    let details = """
+    2026-10-17 16:36:16,770 - __main__ - ERROR - Failed to initialize Gemini client: \
+    Failed to list models: 401 UNAUTHENTICATED. {'error': {'code': 401, \
+    'message': 'API key not valid. Please pass a valid API key.'}}
+    """
+    let direct = try #require(BackendError.processExited(1, details).errorDescription)
+    let firstLine = String(direct.split(separator: "\n").first ?? "")
+    #expect(firstLine.contains("API key"))
+    #expect(firstLine.contains("Settings"))
+    #expect(!direct.contains("AIza"))
+
+    // waitForServerReady re-wraps the failure in launchFailed; that must not
+    // push the reason down behind a "Failed to start backend:" prefix.
+    let wrapped = try #require(BackendError.launchFailed(direct).errorDescription)
+    #expect(wrapped.hasPrefix(firstLine))
+}

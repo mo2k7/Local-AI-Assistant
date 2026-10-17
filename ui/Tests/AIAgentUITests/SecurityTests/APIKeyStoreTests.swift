@@ -25,50 +25,64 @@ private func withIsolatedStore(_ body: (APIKeyStore) async -> Void) async {
 
 // MARK: - Validation
 
+// NOTE: assertions avoid `#expect(x == true/false)` and optional-chained
+// comparisons — with the pinned swift-testing those pass vacuously.
+
 @Test
-func apiKeyValidationRejectsOAuthAccessTokens() {
-    // A real OAuth access token pasted where an API key belongs.
-    let message = APIKeyStore.validationMessage(for: "ya29.a0ARexampleTokenValue")
-    #expect(message != nil)
-    #expect(message?.contains("OAuth access token") == true)
+func apiKeyIntegrityAcceptsKeysRegardlessOfVendorPrefix() {
+    // Integrity is format-agnostic; whether Google accepts a key is decided by
+    // asking Google (APIKeyVerifier), not by guessing from its first letters.
+    for key in [
+        "AIza" + String(repeating: "A", count: 35),
+        "AQ.Ab8RN6J" + String(repeating: "b", count: 40),
+        "some_other-vendor.key/" + String(repeating: "9", count: 20),
+    ] {
+        let problem = APIKeyStore.validationMessage(for: key)
+        #expect(problem == nil, "rejected a well-formed key: \(problem ?? "")")
+    }
 }
 
 @Test
-func apiKeyValidationExplainsGoogleCloudAQKeys() throws {
-    // Google Cloud "AQ." keys are API keys, not access tokens — but the Gemini
-    // API rejects them (verified live: 401 ACCESS_TOKEN_TYPE_UNSUPPORTED on
-    // both the AI Studio and Vertex endpoints). The message must say what the
-    // key is and where to get one that works, not mislabel it.
-    // (Unwrapped first: optional-chained comparisons inside #expect were
-    // observed to pass vacuously with this swift-testing version.)
-    let message = try #require(APIKeyStore.validationMessage(for: "AQ.Ab8RN6JexampleKeyValue"))
-    let mislabelled = message.contains("OAuth access token")
-    let namesGoogleCloud = message.contains("Google Cloud")
-    let pointsToAIStudio = message.contains("aistudio.google.com/apikey")
-    #expect(!mislabelled)
-    #expect(namesGoogleCloud)
-    #expect(pointsToAIStudio)
+func apiKeyIntegrityRejectsCorruptedOrMalformedInput() {
+    let body = String(repeating: "k", count: 30)
+    let bad: [String] = [
+        "", "   ",
+        "short",                              // too short to be any real key
+        String(repeating: "x", count: 600),   // implausibly long
+        "abc def" + body,                     // inner whitespace
+        "abc\n" + body,                       // line break inside
+        "abc\u{0007}" + body,                 // control character
+        "abc\u{200B}" + body,                 // zero-width space (invisible paste junk)
+        "abcé" + body,                        // non-ASCII
+    ]
+    for key in bad {
+        #expect(APIKeyStore.validationMessage(for: key) != nil, "accepted malformed key")
+    }
 }
 
 @Test
-func apiKeyValidationRejectsEmptyAndMalformedKeys() {
-    #expect(APIKeyStore.validationMessage(for: "") != nil)
-    #expect(APIKeyStore.validationMessage(for: "   ") != nil)
-    #expect(APIKeyStore.validationMessage(for: "sk-not-a-google-key") != nil)
-    // Right prefix, wrong length.
-    #expect(APIKeyStore.validationMessage(for: "AIzaShort") != nil)
+func apiKeyIntegrityMessagesNeverPrescribeAPrefix() {
+    for key in ["", "short", "abc def" + String(repeating: "k", count: 30)] {
+        let message = APIKeyStore.validationMessage(for: key) ?? ""
+        #expect(!message.contains("AIza"))
+        #expect(!message.contains("AQ."))
+    }
 }
 
 @Test
-func apiKeyValidationAcceptsWellFormedStudioKey() {
-    let key = "AIza" + String(repeating: "A", count: 35)  // 39 chars
-    #expect(APIKeyStore.validationMessage(for: key) == nil)
-}
-
-@Test
-func apiKeyValidationIgnoresSurroundingWhitespace() {
+func apiKeyIntegrityIgnoresSurroundingWhitespace() {
     let key = "  AIza" + String(repeating: "B", count: 35) + "\n"
     #expect(APIKeyStore.validationMessage(for: key) == nil)
+}
+
+@Test
+func apiKeyStoreRefusesToStoreACorruptedKey() async {
+    await withIsolatedStore { store in
+        let saved = await store.save("abc\u{0007}" + String(repeating: "k", count: 30))
+        #expect(!saved)
+        let present = await store.hasKey()
+        #expect(!present)
+    }
 }
 
 // MARK: - Keychain round-trip
@@ -101,7 +115,8 @@ func apiKeyStoreDeleteRemovesTheKey() async {
         #expect(await store.save(key))
         #expect(await store.delete())
         #expect(await store.load() == nil)
-        #expect(await store.hasKey() == false)
+        let stillPresent = await store.hasKey()
+        #expect(!stillPresent)
     }
 }
 
@@ -117,8 +132,10 @@ func apiKeyStoreTrimsWhitespaceBeforeStoring() async {
 @Test
 func apiKeyStoreRefusesToStoreAnEmptyKey() async {
     await withIsolatedStore { store in
-        #expect(await store.save("   ") == false)
-        #expect(await store.hasKey() == false)
+        let savedBlank = await store.save("   ")
+        #expect(!savedBlank)
+        let stillPresent = await store.hasKey()
+        #expect(!stillPresent)
     }
 }
 
@@ -126,7 +143,8 @@ func apiKeyStoreRefusesToStoreAnEmptyKey() async {
 func apiKeyStoreLoadReturnsNilWhenNothingStored() async {
     await withIsolatedStore { store in
         #expect(await store.load() == nil)
-        #expect(await store.hasKey() == false)
+        let stillPresent = await store.hasKey()
+        #expect(!stillPresent)
     }
 }
 

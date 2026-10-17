@@ -469,9 +469,10 @@ final class BackendLauncher {
         }
         
         // Resolve the API key from the Keychain (migrating any legacy plaintext
-        // copy), falling back to the process environment.  Passed to the child
-        // as GOOGLE_API_KEY, which beats the backend's own `.env` file because
-        // `load_dotenv()` never overrides an already-set variable.
+        // copy), falling back to the process environment. Handed to the child
+        // on STDIN — not as GOOGLE_API_KEY in its environment, which any
+        // process of this user can read (`ps eww`). The backend takes it before
+        // `load_dotenv()`, so it still beats `.env` (agent_host/secret_handoff.py).
         let resolvedAPIKey = await (apiKeyProvider ?? { await APIKeyStore.shared.resolve() })()
         let apiKey = resolvedAPIKey?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
 
@@ -481,8 +482,10 @@ final class BackendLauncher {
             "AI_AGENT_ENV": ProcessInfo.processInfo.environment["AI_AGENT_ENV"] ?? "production",
             "AI_AGENT_IPC_HOST": "0.0.0.0",
         ]
+        var stdinSecret: String?
         if !apiKey.isEmpty {
-            extraEnv["GOOGLE_API_KEY"] = apiKey
+            extraEnv["AI_AGENT_API_KEY_STDIN"] = "1"
+            stdinSecret = apiKey
         }
         if Self.shouldEnableTLS(for: endpoint) {
             let tlsConfig = try await Self.loadPairingTLSConfig(projectPath: projectPath)
@@ -500,7 +503,10 @@ final class BackendLauncher {
             pythonPath: pythonPath,
             projectPath: projectPath,
             arguments: finalArgs,
-            extraEnvironment: extraEnv
+            extraEnvironment: extraEnv,
+            // Never let an inherited key reach the child's environment.
+            removingEnvironment: stdinSecret == nil ? [] : ["GOOGLE_API_KEY", "GEMINI_API_KEY"],
+            stdinSecret: stdinSecret
         )
         
         switch result {
@@ -1017,7 +1023,9 @@ final class ProcessRef: @unchecked Sendable {
         pythonPath: String,
         projectPath: String,
         arguments: [String],
-        extraEnvironment: [String: String]
+        extraEnvironment: [String: String],
+        removingEnvironment: [String] = [],
+        stdinSecret: String? = nil
     ) async -> Result<Int32, Error> {
         await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async { [self] in
@@ -1027,14 +1035,20 @@ final class ProcessRef: @unchecked Sendable {
                 child.currentDirectoryURL = URL(fileURLWithPath: projectPath)
                 var env = ProcessInfo.processInfo.environment
                 env["PYTHONUNBUFFERED"] = "1"
+                for name in removingEnvironment { env.removeValue(forKey: name) }
                 env.merge(extraEnvironment) { _, new in new }
                 child.environment = env
-                let secrets = ["GOOGLE_API_KEY", "GEMINI_API_KEY", "AI_AGENT_IPC_AUTH_TOKEN"]
+                var secrets = ["GOOGLE_API_KEY", "GEMINI_API_KEY", "AI_AGENT_IPC_AUTH_TOKEN"]
                     .compactMap { env[$0] }.filter { !$0.isEmpty }
+                if let stdinSecret, !stdinSecret.isEmpty { secrets.append(stdinSecret) }
                 let stdout = Pipe()
                 let stderr = Pipe()
                 child.standardOutput = stdout
                 child.standardError = stderr
+                // The secret travels through a private pipe; with none, the
+                // child gets /dev/null rather than inheriting the app's stdin.
+                let stdinPipe: Pipe? = stdinSecret == nil ? nil : Pipe()
+                child.standardInput = stdinPipe ?? FileHandle.nullDevice
                 let drained = DispatchGroup()
                 let outputCallback = onOutput
                 let errorCallback = onError
@@ -1073,6 +1087,13 @@ final class ProcessRef: @unchecked Sendable {
                     lock.unlock()
                     try? stdout.fileHandleForWriting.close()
                     try? stderr.fileHandleForWriting.close()
+                    if let stdinPipe, let stdinSecret {
+                        // One line, then EOF. Far below the pipe buffer, so the
+                        // write cannot block even if the child is slow to read.
+                        try? stdinPipe.fileHandleForReading.close()
+                        try? stdinPipe.fileHandleForWriting.write(contentsOf: Data((stdinSecret + "\n").utf8))
+                        try? stdinPipe.fileHandleForWriting.close()
+                    }
                     DispatchQueue.global(qos: .utility).async { [self] in
                         drain(stdout.fileHandleForReading, isError: false, secrets: secrets, callback: outputCallback)
                         drained.leave()
@@ -1136,27 +1157,35 @@ enum BackendError: Error, LocalizedError, Sendable {
         case .pythonNotFound:
             return "Could not find Python interpreter"
         case .launchFailed(let reason):
+            // Already actionable (re-wrapped from a state failure): keep the
+            // reason first — the startup dialog only shows the opening lines.
+            if reason.hasPrefix(Self.apiKeyRejectedHint) { return reason }
             return "Failed to start backend: \(reason)"
         case .socketTimeout(let details):
-            var message = "Backend server did not start in time"
-            if !details.isEmpty { message += "\n\n" + details }
-            return message + Self.remediationHint(for: details)
+            return Self.compose(headline: "Backend server did not start in time", details: details)
         case .processExited(let status, let details):
-            var message = "Backend exited with code \(status)"
-            if !details.isEmpty { message += "\n\n" + details }
-            return message + Self.remediationHint(for: details)
+            return Self.compose(headline: "Backend exited with code \(status)", details: details)
         }
     }
 
-    /// Maps a captured stderr tail to an actionable next step.
-    private static func remediationHint(for details: String) -> String {
-        if details.contains("401")
+    static let apiKeyRejectedHint =
+        "Google rejected the Gemini API key. Open Settings to enter a working key."
+
+    /// Actionable reason first, then the headline, then the raw stderr tail.
+    private static func compose(headline: String, details: String) -> String {
+        var parts: [String] = []
+        if isAPIKeyRejection(details) { parts.append(apiKeyRejectedHint) }
+        parts.append(headline)
+        if !details.isEmpty { parts.append(details) }
+        return parts.joined(separator: "\n\n")
+    }
+
+    private static func isAPIKeyRejection(_ details: String) -> Bool {
+        details.contains("401")
             || details.contains("UNAUTHENTICATED")
             || details.contains("API_KEY_INVALID")
-            || details.contains("ACCESS_TOKEN_TYPE_UNSUPPORTED") {
-            return "\n\nCheck your Gemini API key in Settings, then Retry."
-        }
-        return ""
+            || details.contains("ACCESS_TOKEN_TYPE_UNSUPPORTED")
+            || details.contains("API key not valid")
     }
 }
 

@@ -945,11 +945,17 @@ struct InlineSettingsView: View {
         guard !trimmed.isEmpty else { return }
 
         #if os(macOS)
-        // Reject a malformed key here rather than letting the backend fail on
-        // it: an OAuth token pasted in place of an API key only surfaces as a
-        // 401 during backend start-up, seconds later and far from this field.
+        // 1. Integrity (format-agnostic): catches truncated/garbled pastes.
         if let problem = APIKeyStore.validationMessage(for: trimmed) {
             apiKeySaveStatus = .error(problem)
+            return
+        }
+        // 2. Validity: ask Google, here at the field — not seconds later as a
+        //    backend start-up failure. Offline/outage doesn't block saving;
+        //    the backend re-checks the key when it starts.
+        apiKeySaveStatus = .saving
+        if case .rejected(let reason) = await APIKeyVerifier().verify(trimmed) {
+            apiKeySaveStatus = .error("Google rejected this key: \(reason)")
             return
         }
         #endif

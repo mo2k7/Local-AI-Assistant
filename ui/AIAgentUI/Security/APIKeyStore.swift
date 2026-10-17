@@ -62,25 +62,35 @@ final class APIKeyStore: @unchecked Sendable {
     @discardableResult
     func save(_ key: String) async -> Bool {
         let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let data = trimmed.data(using: .utf8), !trimmed.isEmpty else {
-            logger.warning("Refusing to store an empty API key")
+        guard Self.validationMessage(for: trimmed) == nil,
+              let data = trimmed.data(using: .utf8) else {
+            logger.warning("Refusing to store a malformed API key")
             return false
         }
         let success = await Task.detached(priority: .userInitiated) { [self] in
-            write(data)
+            // Read back what the Keychain now holds: a write is only a success
+            // if the exact bytes come back.
+            write(data) && read() == data
         }.value
         if success {
-            logger.info("API key saved to Keychain")
+            logger.info("API key saved to Keychain (read-back verified)")
+        } else {
+            logger.warning("API key save failed or did not read back intact")
         }
         return success
     }
 
-    /// Reads the key from the Keychain, or nil when absent/unreadable.
+    /// Reads the key from the Keychain, or nil when absent/unreadable/corrupt.
     func load() async -> String? {
         let data = await Task.detached(priority: .userInitiated) { [self] in read() }.value
         guard let data, let key = String(data: data, encoding: .utf8) else { return nil }
         let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? nil : trimmed
+        guard !trimmed.isEmpty else { return nil }
+        guard Self.validationMessage(for: trimmed) == nil else {
+            logger.warning("Stored API key failed its integrity check; ignoring it")
+            return nil
+        }
+        return trimmed
     }
 
     /// Removes the key from the Keychain and scrubs any legacy plaintext copy.
@@ -117,7 +127,7 @@ final class APIKeyStore: @unchecked Sendable {
 
         if let legacy = UserDefaults.standard.string(forKey: legacyDefaultsKey)?
             .trimmingCharacters(in: .whitespacesAndNewlines),
-           !legacy.isEmpty {
+           Self.validationMessage(for: legacy) == nil {
             if await save(legacy) {
                 logger.info("Migrated API key from UserDefaults into the Keychain")
                 scrubLegacyPlaintextCopy()
@@ -128,7 +138,7 @@ final class APIKeyStore: @unchecked Sendable {
         for name in ["GOOGLE_API_KEY", "GEMINI_API_KEY"] {
             if let value = ProcessInfo.processInfo.environment[name]?
                 .trimmingCharacters(in: .whitespacesAndNewlines),
-               !value.isEmpty {
+               Self.validationMessage(for: value) == nil {
                 return value
             }
         }
@@ -138,38 +148,31 @@ final class APIKeyStore: @unchecked Sendable {
 
     // MARK: - Validation
 
-    /// Shape check for a Google AI Studio key.
-    ///
-    /// This exists because the failure it catches is silent and expensive: a
-    /// credential the Gemini API won't accept is taken by every local code
-    /// path and only rejected by Google at backend startup, seconds later and
-    /// far from this field.
-    /// - `AQ.…` is a newer-format Google Cloud API key. Gemini rejects it with
-    ///   `401 ACCESS_TOKEN_TYPE_UNSUPPORTED` (verified on both the AI Studio and
-    ///   Vertex endpoints), so it is not an OAuth token — but it won't work here.
-    /// - `ya29.…` is a real (short-lived) OAuth access token.
+    /// Plausible key lengths. Bounds only catch truncated/garbage pastes; real
+    /// validity is decided by Google (`APIKeyVerifier`), never by a prefix.
+    static let keyLengthRange = 20...512
+
+    /// Format-agnostic integrity check (no vendor prefixes). Returns a
+    /// user-facing problem, or nil when the value is structurally sound.
+    /// Applied on save AND on every load, so a corrupted stored value is never
+    /// handed to the backend.
     static func validationMessage(for key: String) -> String? {
         let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty {
             return "Enter a key."
         }
-        if trimmed.hasPrefix("AQ.") {
-            return "That's a Google Cloud API key (starts with \"AQ.\"), which the Gemini API "
-                + "doesn't accept. Create a Gemini key at aistudio.google.com/apikey — "
-                + "it starts with \"AIza\"."
+        if trimmed.unicodeScalars.contains(where: { CharacterSet.whitespacesAndNewlines.contains($0) }) {
+            return "That key contains spaces or line breaks. Paste it as a single line."
         }
-        if trimmed.hasPrefix("ya29.") {
-            return "That's an OAuth access token, not an API key. "
-                + "Create a key at aistudio.google.com/apikey — it starts with \"AIza\"."
+        // Printable ASCII only: rejects control characters and invisible
+        // paste junk (zero-width spaces, smart punctuation, non-breaking spaces).
+        if trimmed.unicodeScalars.contains(where: { !(0x21...0x7E).contains($0.value) }) {
+            return "That key contains hidden or special characters. Copy it again from its source."
         }
-        if !trimmed.hasPrefix("AIza") {
-            return "Gemini API keys start with \"AIza\". Check the key you pasted."
-        }
-        if !(35...45).contains(trimmed.count) {
-            return "That key looks the wrong length — Gemini API keys are about 39 characters."
-        }
-        if trimmed.contains(where: { $0.isWhitespace }) {
-            return "That key contains whitespace. Paste it without line breaks."
+        if !keyLengthRange.contains(trimmed.count) {
+            return trimmed.count < keyLengthRange.lowerBound
+                ? "That key is too short — it may have been cut off when copying."
+                : "That doesn't look like an API key (it's far too long)."
         }
         return nil
     }
@@ -187,9 +190,24 @@ final class APIKeyStore: @unchecked Sendable {
     // MARK: - Keychain primitives
 
     private func write(_ data: Data) -> Bool {
-        // SecItemAdd fails with errSecDuplicateItem if an entry already exists,
-        // so replace rather than update — the ACL is reset alongside the value.
-        _ = erase()
+        // Update in place first: deleting before adding would lose the working
+        // key whenever the add then failed.
+        let match: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+            kSecAttrSynchronizable as String: kCFBooleanFalse!,
+        ]
+        let changes: [String: Any] = [
+            kSecValueData as String: data,
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+        ]
+        let updateStatus = SecItemUpdate(match as CFDictionary, changes as CFDictionary)
+        if updateStatus == errSecSuccess { return true }
+        guard updateStatus == errSecItemNotFound else {
+            log("SecItemUpdate", status: updateStatus)
+            return false
+        }
 
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
