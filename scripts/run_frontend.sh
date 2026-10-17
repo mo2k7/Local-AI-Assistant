@@ -148,6 +148,23 @@ cat > "${APP_BUNDLE}/Contents/Info.plist" <<PLIST
 <key>NSAppleEventsUsageDescription</key><string>AI Agent needs Apple Events access to interact with other applications.</string>
 </dict></plist>
 PLIST
+# Privacy usage strings come from the app's real Info.plist so the two can't
+# drift. A missing one is fatal at runtime: macOS SIGABRTs the app
+# (__TCC_CRASHING_DUE_TO_PRIVACY_VIOLATION__) the first time it touches that
+# resource — e.g. the microphone when a computer-use session starts voice.
+SRC_PLIST="${PROJECT_ROOT}/ui/AIAgentUI/App/Info.plist"
+_usage_keys="$(plutil -convert json -o - "${SRC_PLIST}" 2>/dev/null \
+  | grep -oE '"NS[A-Za-z]+UsageDescription"' | tr -d '"' | sort -u)"
+for _key in ${_usage_keys}; do
+  _val="$(plutil -extract "${_key}" raw -o - "${SRC_PLIST}" 2>/dev/null)" || continue
+  plutil -replace "${_key}" -string "${_val}" "${APP_BUNDLE}/Contents/Info.plist"
+done
+for _key in ${_usage_keys}; do
+  if ! plutil -extract "${_key}" raw -o - "${APP_BUNDLE}/Contents/Info.plist" >/dev/null 2>&1; then
+    echo "[frontend] ✗ ${_key} missing from the app bundle — the app would crash when it uses that resource." >&2
+    exit 1
+  fi
+done
 
 # SwiftPM's resource bundles ship as FLAT bundles with no Info.plist, which
 # codesign rejects ("bundle format unrecognized"). Give each one a minimal
