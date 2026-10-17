@@ -172,6 +172,13 @@ There is still **no shell allow/deny list**: the command you approve runs as-is
 in `zsh`. `open_app`, clicks, scrolling and ordinary typing run without
 prompting.
 
+> **Residual risk:** the shell gate covers the `run_shell` *function* only. The
+> model can still reach a shell through the GUI — e.g. `open_app("Terminal")`
+> then `type_text_at(..., press_enter=true)` — and typed text is only gated when
+> it matches the high-stakes hints (a typed `rm -rf ~` matches none of them).
+> The task approval, the overlay, the audit log and ⌘⌥Esc are the brakes on
+> that path.
+
 ### `navigate` only opens web URLs
 
 `navigate` is executed with `NSWorkspace.open`, which would open *any*
