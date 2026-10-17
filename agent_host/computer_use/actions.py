@@ -70,7 +70,8 @@ class PlannedAction:
     kept for the audit trail but never sent). ``expect_role`` / ``expect_label`` are the
     role and label of the ``element_id`` target in the screen state it was validated
     against; the app's pre-check refuses to act if the id now resolves to anything else
-    (element ids are only meaningful within one perceive).
+    (element ids are only meaningful within one perceive). ``expect_to_role`` /
+    ``expect_to_label`` do the same for a ``drag`` destination ``to_element_id``.
     """
 
     name: str
@@ -78,6 +79,8 @@ class PlannedAction:
     intent: str
     expect_role: str = ""
     expect_label: str = ""
+    expect_to_role: str = ""
+    expect_to_label: str = ""
 
 
 # --- navigate URL policy (moved here from translate.py) -------------------------------
@@ -318,7 +321,8 @@ _ALLOWED_ARGS: dict[str, frozenset[str]] = {
     decl["name"]: frozenset(decl["parameters"]["properties"]) for decl in _DECLARATIONS
 }
 
-#: ActionPayload fields each action sends (``type`` and ``expect_*`` are added).
+#: ActionPayload fields each action sends (``type`` and ``expect_*`` are added by
+#: ``to_payload``).
 _PAYLOAD_FIELDS: dict[str, tuple[str, ...]] = {
     "click": ("element_id", "x", "y"),
     "double_click": ("element_id", "x", "y"),
@@ -365,12 +369,15 @@ def validate_action(name: str, args: dict, state: ScreenState) -> PlannedAction:
     intent = _text(given, "intent", name)
     checker = _CHECKERS[name]
     out, target = checker(name, given, state)
+    destination = state.element(out["to_element_id"]) if "to_element_id" in out else None
     return PlannedAction(
         name=name,
         args=out,
         intent=intent,
         expect_role=target.role if target else "",
         expect_label=target.label if target else "",
+        expect_to_role=destination.role if destination else "",
+        expect_to_label=destination.label if destination else "",
     )
 
 
@@ -627,7 +634,8 @@ def to_payload(action: PlannedAction) -> dict:
 
     Only the fields the action type sends are copied (never ``intent`` or
     ``why_coordinates``). An ``element_id`` target also carries ``expect_role`` and
-    ``expect_label``. Raises ``ValueError`` for ``ask_user`` / ``done`` (handled in the
+    ``expect_label``, a ``to_element_id`` destination ``expect_to_role`` and
+    ``expect_to_label`` (optional fields, Rulings 6, 10, 11). Raises ``ValueError`` for ``ask_user`` / ``done`` (handled in the
     backend, never sent) and for unknown names.
     """
     if action.name in BACKEND_ONLY_ACTIONS:
@@ -643,4 +651,7 @@ def to_payload(action: PlannedAction) -> dict:
     if "element_id" in payload:
         payload["expect_role"] = action.expect_role
         payload["expect_label"] = action.expect_label
+    if "to_element_id" in payload:
+        payload["expect_to_role"] = action.expect_to_role
+        payload["expect_to_label"] = action.expect_to_label
     return payload

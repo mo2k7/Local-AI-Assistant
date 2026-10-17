@@ -36,7 +36,7 @@ PROTOCOL_DOC = REPO_ROOT / "docs" / "computer-use-live-protocol.md"
 _EXAMPLE_RE = re.compile(r"<!-- example: ([\w.]+) -->\n```json\n(.*?)\n```", re.DOTALL)
 
 ELEMENT_TARGETING = ("click", "double_click", "right_click", "type_text", "scroll", "drag")
-#: ActionPayload fields from the protocol table, plus Ruling 6's pre-check fields.
+#: ActionPayload fields from the protocol table, plus the pre-check fields (Rulings 6, 10).
 PAYLOAD_FIELDS = {
     "type",
     "element_id",
@@ -59,6 +59,8 @@ PAYLOAD_FIELDS = {
     "ms",
     "expect_role",
     "expect_label",
+    "expect_to_role",
+    "expect_to_label",
 }
 
 
@@ -78,7 +80,7 @@ def declarations_by_name() -> dict[str, dict[str, Any]]:
 
 
 def without_expect(payload: dict[str, Any]) -> dict[str, Any]:
-    return {k: v for k, v in payload.items() if k not in ("expect_role", "expect_label")}
+    return {k: v for k, v in payload.items() if not k.startswith("expect_")}
 
 
 def rejected(name: str, args: dict[str, Any], state: ScreenState) -> str:
@@ -407,6 +409,32 @@ def test_payload_shape_matches_protocol(state: ScreenState) -> None:
             )
         else:
             assert "expect_role" not in payload and "expect_label" not in payload
+        if "to_element_id" in entry:
+            destination = state.element(entry["to_element_id"])
+            assert destination is not None
+            assert (payload["expect_to_role"], payload["expect_to_label"]) == (
+                destination.role,
+                destination.label,
+            )
+        else:
+            assert "expect_to_role" not in payload and "expect_to_label" not in payload
+
+
+def test_drag_to_element_carries_destination_precheck(state: ScreenState) -> None:
+    # Ruling 10: the destination is verified by the app's pre-check like the source.
+    planned = validate_action(
+        "drag", {"intent": "Move it to File", "element_id": 6, "to_element_id": 9.0}, state
+    )
+    assert (planned.expect_to_role, planned.expect_to_label) == ("AXMenuBarItem", "File")
+    assert to_payload(planned) == {
+        "type": "drag",
+        "element_id": 6,
+        "to_element_id": 9,
+        "expect_role": "AXRadioButton",
+        "expect_label": "Align Left",
+        "expect_to_role": "AXMenuBarItem",
+        "expect_to_label": "File",
+    }
 
 
 def test_payload_never_carries_unvalidated_fields(state: ScreenState) -> None:
