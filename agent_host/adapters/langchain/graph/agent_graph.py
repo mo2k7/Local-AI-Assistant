@@ -30,12 +30,10 @@ Routing functions are pure (non-async) and return a string node name.
 from __future__ import annotations
 
 import asyncio
-import inspect
 import json
 import logging
 import time
 from typing import Any
-from unittest.mock import Mock
 
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from langgraph.graph import END, StateGraph
@@ -49,7 +47,6 @@ from agent_host.contracts.types.errors import (
     GeminiAPIError,
     GeminiRateLimitError,
     GeminiServerError,
-    ToolExecutionError,
 )
 from agent_host.contracts.types.events import (
     ToolExecutionCompleted,
@@ -60,7 +57,6 @@ from agent_host.contracts.types.ipc_messages import (
     ResultMessage,
     StatusUpdate,
     ToolCallNotification,
-    ToolCallStatus,
 )
 from agent_host.response_sanitizer import (
     looks_like_json_payload,
@@ -68,7 +64,13 @@ from agent_host.response_sanitizer import (
 )
 from agent_host.system_prompt import build_device_context_block, inject_model_identity
 
-from agent_host.core.graph.state import AgentState
+from agent_host.adapters.langchain.graph.state import AgentState
+from agent_host.adapters.langchain.graph.tool_pipeline import (
+    ToolOutcome,
+    execute_guarded_tool_call,
+    send_ipc as _send_ipc,
+)
+
 
 logger = logging.getLogger(__name__)
 
@@ -94,61 +96,9 @@ def _cfg(config: dict[str, Any]) -> dict[str, Any]:
     return config.get("configurable", {})
 
 
-def _is_unconfigured_mock_result(value: Any) -> bool:
-    """Detect auto-created mock return values from unconfigured test doubles."""
-    return isinstance(value, Mock)
-
-
-async def _await_maybe(value: Any) -> Any:
-    if inspect.isawaitable(value):
-        return await value
-    return value
-
-
 async def _invoke_model(model: Any, messages: list[Any]) -> Any:
-    if hasattr(model, "ainvoke"):
-        result = await model.ainvoke(messages)
-        if not (_is_unconfigured_mock_result(result) and callable(model)):
-            return result
-    if callable(model):
-        return await _await_maybe(model(messages))
-    return result
-
-
-async def _invoke_tool(tool: Any, arguments: dict[str, Any], config: dict[str, Any]) -> Any:
-    if hasattr(tool, "ainvoke"):
-        result = await tool.ainvoke(arguments, config=config)
-        if not (_is_unconfigured_mock_result(result) and callable(tool)):
-            return result
-    if callable(tool):
-        return await _await_maybe(tool(arguments))
-    return result
-
-
-# =====================================================================
-# Helper: IPC send with safety checks
-# =====================================================================
-
-
-async def _send_ipc(
-    ipc_bridge: Any,
-    client: Any,
-    request_id: str,
-    payload_bytes: bytes,
-) -> None:
-    """Send an IPC message if the request is still in-flight and the client connected."""
-    if not ipc_bridge.is_request_in_flight(request_id):
-        logger.debug("Skipping IPC send — request %s no longer in flight", request_id)
-        return
-    if not ipc_bridge.client_is_connected(client):
-        logger.debug("Skipping IPC send — client disconnected for request %s", request_id)
-        return
-    await ipc_bridge.send_request_message(
-        client=client,
-        request_id=request_id,
-        payload=payload_bytes,
-        require_in_flight=True,
-    )
+    """Invoke the tool-bound chat model asynchronously."""
+    return await model.ainvoke(messages)
 
 
 # =====================================================================
@@ -516,18 +466,21 @@ async def tool_node(state: AgentState, config: dict[str, Any]) -> dict[str, Any]
     """Execute tool calls from the last AIMessage.
 
     For each tool call in the message:
-      1. Send ``ToolCallNotification.executing()`` via IPC.
-      2. Publish ``ToolExecutionStarted`` event.
-      3. Invoke the tool via ``tools_by_name``.
-      4. Send ``ToolCallNotification.success()`` or ``.failed()``.
-      5. Publish ``ToolExecutionCompleted`` event.
-      6. Construct a ``ToolMessage`` with the result.
+      1. Send ``StatusUpdate.calling_tool()`` and publish ``ToolExecutionStarted``.
+      2. Run the call through
+         :func:`~agent_host.adapters.langchain.graph.tool_pipeline.execute_guarded_tool_call`.
+         It covers the schema check, the plan-mode allow-list and the
+         destructive-op confirmation, then dispatches through
+         ``ToolExecutor``, the async context plugins or the computer-use
+         launcher.
+      3. Send ``ToolCallNotification.success()`` or ``.failed()``.
+      4. Publish ``ToolExecutionCompleted``.
+      5. Construct a ``ToolMessage`` with the result.
 
-    Failed tools produce a ``ToolMessage`` with error content so the
-    LLM can recover gracefully.
+    Rejected, denied and failed calls produce a ``ToolMessage`` with error
+    content, so the LLM can recover gracefully.  Cancellation propagates.
     """
     cfg = _cfg(config)
-    tools_by_name: dict[str, Any] = cfg.get("tools_by_name", {})
     ipc_bridge = cfg["ipc_bridge"]
     client = cfg["client"]
     request_id = state["request_id"]
@@ -552,7 +505,7 @@ async def tool_node(state: AgentState, config: dict[str, Any]) -> dict[str, Any]
     tool_messages: list[ToolMessage] = []
     teacher_completion_tools_used: list[str] = list(state.get("teacher_completion_tools_used") or [])
 
-    for call in tool_calls:
+    for call_index, call in enumerate(tool_calls):
         tool_name = call.get("name", "")
         tool_args = call.get("arguments", {})
         tool_call_id = call.get("id", "")
@@ -571,12 +524,6 @@ async def tool_node(state: AgentState, config: dict[str, Any]) -> dict[str, Any]
             StatusUpdate.calling_tool(request_id, tool_name).to_bytes(),
         )
 
-        # --- IPC: executing notification ---
-        await _send_ipc(
-            ipc_bridge, client, request_id,
-            ToolCallNotification.executing(request_id, tool_name, tool_args).to_bytes(),
-        )
-
         # --- Event: tool execution started ---
         if event_bus is not None:
             try:
@@ -592,86 +539,42 @@ async def tool_node(state: AgentState, config: dict[str, Any]) -> dict[str, Any]
             except Exception as evt_err:
                 logger.warning("Failed to publish ToolExecutionStarted: %s", evt_err)
 
-        # --- Execute tool ---
-        result_str: str = ""
-        success: bool = False
-        error_detail: str = ""
-
-        tool = tools_by_name.get(tool_name)
-        if tool is None:
-            error_detail = f"Unknown tool: {tool_name}"
-            logger.error("tool_node: %s (request %s)", error_detail, request_id)
-            result_str = json.dumps({"ok": False, "error": error_detail})
+        # --- Execute through the guarded pipeline ---
+        # Validation, plan-mode allow-list, destructive-op confirmation and
+        # ToolExecutor dispatch all live in ``tool_pipeline``.  Nothing here
+        # calls a plugin directly.
+        try:
+            outcome = await execute_guarded_tool_call(
+                name=tool_name,
+                args=tool_args,
+                call_id=tool_call_id,
+                call_index=call_index,
+                state=state,
+                cfg=cfg,
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # defensive: the pipeline should not raise
+            logger.exception(
+                "tool_node: unexpected error for %r (request %s)", tool_name, request_id,
+            )
+            outcome = ToolOutcome(
+                ok=False,
+                content=json.dumps({"ok": False, "error": f"Tool execution failed: {exc}"}),
+                error=f"Unexpected tool error: {exc}",
+            )
+        result_str = outcome.content
+        success = outcome.ok
+        error_detail = outcome.error
+        if success:
+            logger.debug(
+                "tool_node: tool %r succeeded (result length=%d)", tool_name, len(result_str),
+            )
         else:
-            try:
-                raw_result = await _invoke_tool(tool, tool_args, config)
-
-                # Normalise tool output to string
-                if isinstance(raw_result, str):
-                    result_str = raw_result
-                elif isinstance(raw_result, dict):
-                    result_str = json.dumps(raw_result, default=str)
-                else:
-                    result_str = str(raw_result) if raw_result is not None else ""
-
-                success = True
-                logger.debug(
-                    "tool_node: tool %r succeeded (result length=%d)",
-                    tool_name,
-                    len(result_str),
-                )
-
-            except ToolExecutionError as exc:
-                error_detail = f"Tool execution error: {exc}"
-                logger.warning(
-                    "tool_node: ToolExecutionError for %r (request %s): %s",
-                    tool_name,
-                    request_id,
-                    exc,
-                )
-                result_str = json.dumps({
-                    "ok": False,
-                    "error": str(exc),
-                    "error_type": getattr(exc, "error_type", "internal"),
-                    "retryable": getattr(exc, "retryable", False),
-                })
-
-            except TimeoutError as exc:
-                error_detail = f"Tool timed out: {exc}"
-                logger.warning(
-                    "tool_node: timeout for %r (request %s): %s",
-                    tool_name,
-                    request_id,
-                    exc,
-                )
-                result_str = json.dumps({
-                    "ok": False,
-                    "error": f"Tool execution timed out: {exc}",
-                })
-
-            except asyncio.CancelledError:
-                error_detail = "Request cancelled during tool execution"
-                logger.info(
-                    "tool_node: cancelled during %r (request %s)",
-                    tool_name,
-                    request_id,
-                )
-                result_str = json.dumps({
-                    "ok": False,
-                    "error": "Request cancelled",
-                })
-
-            except Exception as exc:
-                error_detail = f"Unexpected tool error: {exc}"
-                logger.exception(
-                    "tool_node: unexpected error for %r (request %s)",
-                    tool_name,
-                    request_id,
-                )
-                result_str = json.dumps({
-                    "ok": False,
-                    "error": f"Tool execution failed: {exc}",
-                })
+            logger.warning(
+                "tool_node: tool %r did not succeed (request %s): %s",
+                tool_name, request_id, error_detail,
+            )
 
         elapsed_ms = (time.monotonic() - started_at) * 1000.0
 

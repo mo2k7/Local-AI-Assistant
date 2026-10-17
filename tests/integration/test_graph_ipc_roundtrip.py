@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
@@ -21,7 +22,10 @@ from agent_host.contracts.types.ipc_messages import (
     ErrorMessage,
     MessageType,
 )
-from agent_host.core.graph.agent_graph import build_agent_graph
+from agent_host.adapters.langchain.graph.agent_graph import build_agent_graph
+from agent_host.schema_validator import SchemaValidator
+
+_SCHEMAS_DIR = Path(__file__).resolve().parents[2] / "schemas"
 
 
 # ---------------------------------------------------------------------------
@@ -141,6 +145,7 @@ def _build_config(
     model_with_tools: Any,
     mode_handler: Any | None = None,
     tools_by_name: dict[str, Any] | None = None,
+    tool_executor: Any | None = None,
 ) -> dict[str, Any]:
     """Build the LangGraph config dict with configurable dependencies."""
     return {
@@ -155,6 +160,9 @@ def _build_config(
             "audit_logger": None,
             "event_bus": None,
             "runtime_services": None,
+            "validator": SchemaValidator(_SCHEMAS_DIR),
+            "tool_executor": tool_executor,
+            "tool_timeout_seconds": 5.0,
         },
     }
 
@@ -231,16 +239,26 @@ class TestGraphIPCRoundtrip:
             side_effect=[tool_call_response, text_response]
         )
 
-        # Set up the tool mock
+        # Bound tool (schema only) + executor double: execution must go
+        # through the ToolExecutor, never the bound LangChain tool.
         mock_tool = AsyncMock()
-        mock_tool.ainvoke = AsyncMock(return_value='{"matches": 5}')
+        mock_tool.ainvoke = AsyncMock(side_effect=AssertionError("bound tool must not run"))
         tools_by_name = {"search_files": mock_tool}
+        executor = MagicMock()
+        executor.execute = MagicMock(
+            return_value={"tool": "search_files", "ok": True, "output": {"matches": 5}},
+        )
 
         graph = build_agent_graph()
         state = _build_minimal_state()
-        config = _build_config(ipc, client, mm, model, tools_by_name=tools_by_name)
+        config = _build_config(
+            ipc, client, mm, model, tools_by_name=tools_by_name, tool_executor=executor,
+        )
 
         await graph.ainvoke(state, config)
+
+        executor.execute.assert_called_once()
+        assert all(m.get("tool", {}).get("status") != "failed" for m in messages)
 
         # Verify tool call notifications present
         tool_notifs = [m for m in messages if m.get("type") == "tool_call"]

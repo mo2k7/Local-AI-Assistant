@@ -786,7 +786,7 @@ async def run_server(
         from agent_host.adapters.langchain.llm import LangChainLLMAdapter
         from agent_host.adapters.langchain.tool_factory import build_langchain_tools
         from agent_host.adapters.langchain.checkpointer import EncryptedCheckpointSaver
-        from agent_host.core.graph import build_agent_graph
+        from agent_host.adapters.langchain.graph import build_agent_graph
 
         # 1. Create LangChain LLM
         langchain_llm = LangChainLLMAdapter(

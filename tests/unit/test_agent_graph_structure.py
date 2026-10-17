@@ -13,7 +13,7 @@ import pytest
 from langchain_core.messages import AIMessage, HumanMessage
 
 from agent_host.contracts.types.domain import ExecutionMode
-from agent_host.core.graph.agent_graph import (
+from agent_host.adapters.langchain.graph.agent_graph import (
     build_agent_graph,
     check_continue,
     route_mode,

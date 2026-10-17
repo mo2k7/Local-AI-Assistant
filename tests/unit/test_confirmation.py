@@ -12,7 +12,7 @@ from typing import Any
 import pytest
 from langchain_core.messages import AIMessage, HumanMessage
 
-from agent_host.core.graph.confirmation import (
+from agent_host.adapters.langchain.graph.confirmation import (
     DESTRUCTIVE_OPS,
     DESTRUCTIVE_TOOLS,
     format_confirmation_request,
