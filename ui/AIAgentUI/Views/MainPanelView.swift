@@ -142,7 +142,9 @@ struct MainPanelView: View {
             }
         }
         .alert(
-            "Approve Destructive Operation",
+            appState.pendingDestructiveToolCall?.name == "request_permission"
+                ? "Allow This Tool?"
+                : "Approve Destructive Operation",
             isPresented: Binding(
                 get: { appState.pendingDestructiveToolCall != nil },
                 set: { isPresented in
@@ -165,7 +167,18 @@ struct MainPanelView: View {
                 }
             }
         } message: {
-            if let pending = appState.pendingDestructiveToolCall {
+            if let pending = appState.pendingDestructiveToolCall, pending.name == "request_permission" {
+                // The model's own words, shown verbatim (spec: purpose/consequence).
+                let tool = pending.arguments["tool"]?.displayValue ?? "a tool"
+                let action = pending.arguments["action"]?.displayValue ?? ""
+                let purpose = pending.arguments["purpose"]?.displayValue ?? ""
+                let consequence = pending.arguments["consequence"]?.displayValue ?? ""
+                Text(
+                    "The agent wants to use `\(tool)`\(action.isEmpty ? "" : " to \(action)").\n\n"
+                        + "Why: \(purpose)\n\nIf you deny: \(consequence)\n\n"
+                        + "Allowing covers this tool for the rest of the session."
+                )
+            } else if let pending = appState.pendingDestructiveToolCall {
                 Text(
                     "Tool `\(pending.name)` wants to modify files.\n\nArguments: \(pending.argumentsSummary)"
                 )

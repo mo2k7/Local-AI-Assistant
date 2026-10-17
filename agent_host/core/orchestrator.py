@@ -78,6 +78,18 @@ _COMPUTER_USE_TIMEOUT_TEXT = (
     "request; tell the user it was not done."
 )
 
+# ``request_permission`` is the model's soft attestation step before a T1+
+# tool (system_prompt.PERMISSION_ATTESTATION_PROTOCOL). On iOS the device's
+# PermissionBroker answers it; for Mac clients the backend does: tools that
+# already have a hard execution-time gate are acknowledged without a prompt
+# (no double-asking), T0 tools need nothing, and anything else asks the user
+# once per session per tool.
+_PERMISSION_TOOL_ALIASES: dict[str, str] = {
+    "create_dir": "create_directory",
+    "gen_image": "generate_image",
+}
+_PERMISSION_GRANT_MAX_SESSIONS = 512
+
 
 class PromptOrchestrator:
     """Orchestrates the full prompt processing pipeline.
@@ -223,6 +235,136 @@ class PromptOrchestrator:
         # ``_pending_tool_confirmations`` (answered by ``tool.confirm``); this
         # index lets the kill switch / computer.stop / disconnect deny them.
         self._computer_use_task_approvals: dict[str, str] = {}
+        # request_permission grants: session_id → tool names the user allowed
+        # for the rest of that session (insertion-ordered for LRU eviction).
+        self._session_permission_grants: dict[str, set[str]] = {}
+
+    async def _handle_permission_request(
+        self,
+        *,
+        arguments: dict[str, Any],
+        request_id: str,
+        session_id: str,
+        client: Any,
+    ) -> dict[str, Any]:
+        """Answer a ``request_permission`` call for a Mac client.
+
+        Returns the function-response payload for the model. Fails closed:
+        anything but an explicit approval is ``granted: False``.
+        """
+        raw_tool = str(arguments.get("tool", "")).strip()
+        target = _PERMISSION_TOOL_ALIASES.get(raw_tool, raw_tool)
+
+        def _audit(decision: str) -> None:
+            try:
+                self._audit_logger.log_event(
+                    "permission_decision",
+                    {
+                        "request_id": request_id,
+                        "tool": target,
+                        "action": str(arguments.get("action", ""))[:80],
+                        "scope": str(arguments.get("scope", "")),
+                        "decision": decision,
+                    },
+                )
+            except Exception as exc:
+                logger.warning("permission audit failed (request %s): %s", request_id, exc)
+
+        if target in self._destructive_tool_names or target in ALWAYS_CONFIRM_TOOL_NAMES:
+            _audit("deferred_to_execution_gate")
+            return {
+                "granted": True,
+                "note": (
+                    f"The user is asked to confirm `{target}` itself when you call it. "
+                    "Call the tool now; do not request permission for it again."
+                ),
+            }
+
+        tier = ""
+        try:
+            security = self._validator.get_schema(target).get("security") or {}
+            tier = str(security.get("tier", ""))
+        except Exception:
+            tier = ""
+        if tier == "T0":
+            _audit("not_required")
+            return {"granted": True, "note": f"`{target}` is read-only (T0); no permission needed."}
+
+        granted_tools = self._session_permission_grants.get(session_id)
+        if granted_tools is not None and target in granted_tools:
+            _audit("session_grant_reused")
+            return {"granted": True, "note": f"Already allowed for this session: `{target}`."}
+
+        future: asyncio.Future[bool] = asyncio.get_running_loop().create_future()
+        self._pending_tool_confirmations[request_id] = (client.address, future)
+        approved: bool | None
+        try:
+            await self._ipc_bridge.send_request_message(
+                client=client,
+                request_id=request_id,
+                payload=StatusUpdate.awaiting_approval(
+                    request_id, f"Permission requested for {target}"
+                ).to_bytes(),
+                require_in_flight=True,
+            )
+            # Always sent (even when Plan Mode hides tool cards): this PENDING
+            # card is what the Mac UI turns into the Approve/Deny prompt.
+            await self._ipc_bridge.send_request_message(
+                client=client,
+                request_id=request_id,
+                payload=ToolCallNotification.create(
+                    request_id,
+                    "request_permission",
+                    arguments,
+                    status=ToolCallStatus.PENDING,
+                    result=f"Awaiting your permission for {target}",
+                ).to_bytes(),
+                require_in_flight=True,
+            )
+            approved = await asyncio.wait_for(
+                future, timeout=self._confirmation_timeout_seconds
+            )
+        except asyncio.TimeoutError:
+            approved = None
+        finally:
+            self._pending_tool_confirmations.pop(request_id, None)
+
+        if approved is True:
+            grants = self._session_permission_grants.pop(session_id, set())
+            grants.add(target)
+            self._session_permission_grants[session_id] = grants  # most recent last
+            while len(self._session_permission_grants) > _PERMISSION_GRANT_MAX_SESSIONS:
+                self._session_permission_grants.pop(next(iter(self._session_permission_grants)))
+            _audit("granted")
+            await self._ipc_bridge.send_request_message(
+                client=client,
+                request_id=request_id,
+                payload=ToolCallNotification.success(
+                    request_id, "request_permission", arguments, f"Allowed: {target}"
+                ).to_bytes(),
+                require_in_flight=True,
+            )
+            return {"granted": True, "scope": "session", "tool": target}
+
+        decision = "timeout" if approved is None else "denied"
+        _audit(decision)
+        await self._ipc_bridge.send_request_message(
+            client=client,
+            request_id=request_id,
+            payload=ToolCallNotification.failed(
+                request_id, "request_permission", arguments,
+                "Permission timed out" if approved is None else "Permission denied",
+            ).to_bytes(),
+            require_in_flight=True,
+        )
+        return {
+            "granted": False,
+            "reason": decision,
+            "note": (
+                f"The user did not allow `{target}`. Do not call it; adapt your plan "
+                "or tell the user what you could not do."
+            ),
+        }
 
     def deny_pending_computer_use_approvals(self, client_address: str | None = None) -> int:
         """Resolve pending computer_use task approvals as DENIED (all, or only
@@ -1450,6 +1592,29 @@ class PromptOrchestrator:
                     continue
 
                 model_content = self._model_content_for_tool_call(response, tool_call)
+
+                if tool_call.name == "request_permission":
+                    _permission = await self._handle_permission_request(
+                        arguments=dict(tool_call.arguments or {}),
+                        request_id=request_id,
+                        session_id=session_id,
+                        client=client,
+                    )
+                    conversation_history.append(model_content)
+                    conversation_history.append(
+                        types.Content(
+                            role="user",
+                            parts=[
+                                types.Part.from_function_response(
+                                    name=tool_call.name,
+                                    response=_permission,
+                                )
+                            ],
+                        )
+                    )
+                    if not _permission.get("granted"):
+                        last_non_terminal_result = (str(_permission.get("note", "")), {})
+                    continue
 
                 _is_computer_use = tool_call.name == "computer_use"
                 if (

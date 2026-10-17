@@ -2601,11 +2601,13 @@ final class AppState: ObservableObject {
     }
 
     func respondToDestructiveToolConfirmation(approved: Bool) async {
-        guard pendingDestructiveToolCall != nil else { return }
+        guard let pending = pendingDestructiveToolCall else { return }
         pendingDestructiveToolCall = nil
         do {
             try await ipcClient.confirmCurrentToolExecution(approved: approved)
-            if !approved {
+            // A denied permission request doesn't end the turn: the backend
+            // tells the model, which adapts and keeps streaming.
+            if !approved && pending.name != "request_permission" {
                 markCurrentToolCallFailedIfNeeded(message: "Operation denied by user")
                 scheduleToolCallCleanup(after: 1.2)
                 status = .idle
@@ -4274,8 +4276,11 @@ final class AppState: ObservableObject {
             currentToolCall = normalizedIncoming
         }
 
+        // Tools whose PENDING card means the backend is blocked on tool.confirm.
+        // request_permission is the model's T1+ attestation (answered by the
+        // Mac backend, which waits for this prompt).
         if let toolCall = currentToolCall,
-           toolCall.name == "apply_ops",
+           toolCall.name == "apply_ops" || toolCall.name == "request_permission",
            toolCall.status == .pending {
             pendingDestructiveToolCall = toolCall
         } else {
