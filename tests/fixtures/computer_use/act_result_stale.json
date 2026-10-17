@@ -1,0 +1,12 @@
+{
+  "op_id": "9b2d4f6a8c0e4a1b93d5f7a9c1e3b5d7",
+  "ok": false,
+  "error": "Element 7 is no longer where it was when the screen was read (it moved); nothing was done. Re-read the screen before acting.",
+  "used": "ax",
+  "precheck": {
+    "found": true,
+    "frame": [320.0, 260.0, 800.0, 460.0],
+    "enabled": true
+  },
+  "after": null
+}

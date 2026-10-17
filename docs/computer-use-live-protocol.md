@@ -1,0 +1,419 @@
+# Live computer use: wire protocol
+
+Contract between the Python backend (`agent_host/computer_use/`) and the SwiftUI app
+(`ui/AIAgentUI/Services/ComputerUse/Live/`) for the live computer-use redesign
+(`docs/superpowers/specs/2026-10-17-live-computer-use-design.md`). Both lanes code against
+this file and against the fixtures in `tests/fixtures/computer_use/`:
+
+| Fixture | Message |
+|---|---|
+| `screen_state_textedit.json` | `computer.screen_state`, `tier: "ax"`, complete element list |
+| `screen_state_chrome_truncated.json` | `computer.screen_state`, `truncated: true`, contains a secure field |
+| `act_result_ok.json` | `computer.act_result`, success, `after` present |
+| `act_result_stale.json` | `computer.act_result`, refused by the pre-check (element moved) |
+
+Fixtures are the payload (`params` / lifecycle `payload`) only, never the envelope. The Python model
+that parses them is `agent_host/computer_use/screen_state.py`.
+
+## 1. Transport
+
+Both directions reuse the existing WebSocket JSON-RPC 2.0 channel (newline-delimited JSON).
+
+**Backend to app** is a `SystemMessage` lifecycle event
+(`SystemMessage.lifecycle_event(request_id, domain="computer", action=..., payload=...)`). The
+envelope `id` is an id the IPC bridge already knows (the in-flight request that started the
+session), not the per-operation id; the per-operation correlation id travels as `op_id` inside
+`payload`.
+
+<!-- example: envelope.backend_to_app -->
+```json
+{
+  "jsonrpc": "2.0",
+  "id": "req-1",
+  "type": "system",
+  "system": {
+    "event": "lifecycle",
+    "domain": "computer",
+    "action": "perceive",
+    "payload": {"op_id": "c0a8e5d27b1f4a3e9d6c2b1a0f9e8d7c", "max_elements": 400}
+  }
+}
+```
+
+**App to backend** is a JSON-RPC request whose `params` is the payload in the table below. The
+app's `IPCClient.sendRPC` also adds a `correlation_id` to `params`; the backend ignores it, and
+both sides must ignore unknown keys.
+
+<!-- example: envelope.app_to_backend -->
+```json
+{
+  "jsonrpc": "2.0",
+  "id": "5d0b7c34-1f9e-4a52-8a7e-3c6f2b9d1e40",
+  "method": "computer.control",
+  "params": {"action": "stop", "correlation_id": "e2a4c6b8-0d1f-4352-9a7b-8c6d5e4f3a21"}
+}
+```
+
+## 2. Messages
+
+Backend → app: `SystemMessage.lifecycle_event(request_id, domain="computer", action=…, payload=…)`.
+App → backend: JSON-RPC methods. All carry `op_id` (uuid hex) where a reply is expected.
+
+| Direction | action / method | payload |
+|---|---|---|
+| B→A | `perceive` | `{op_id, max_elements: 400}` |
+| A→B | `computer.screen_state` | `{op_id, error?, screenshot_png_b64, width_pt, height_pt, scale, app_name, bundle_id, window_title, url, elements: [Element], truncated, tier: "ax"\|"canvas"}` |
+| B→A | `act` | `{op_id, action: ActionPayload}` |
+| A→B | `computer.act_result` | `{op_id, ok, error, used: "ax"\|"events", precheck: {found, frame, enabled}, after: Element\|null}` |
+| B→A | `ui` | `{kind, ...}` kinds: `arrow_to{x,y,label}`, `outline{frame,color}`, `step{index,text,status}`, `heard{text,effect}`, `state{state, mode}`, `guard{guard_id, category, what, why, buttons:[...], timeout_s, frame}`, `guard_resolved{guard_id, decision}`, `done{summary}`, `error{text}` |
+| A→B | `computer.control` | `{action: pause\|resume\|stop\|undo\|take_over\|hand_back\|step_go\|step_skip\|set_mode, mode?: "auto"\|"step"}` |
+| A→B | `computer.steer` | `{kind: "say"\|"type"\|"point", text?, point?: {x,y}, element_id?}` |
+| A→B | `tool.confirm` (existing) | `{request_id: guard_id, approved: bool, scope?: "once"\|"task"}` (`scope` defaults to `"once"`) |
+
+`Element = {id:int, role, subrole, label, value (≤200 chars, "" if secure), frame:[x,y,w,h] (screen pts, top-left origin), enabled, focused, selected, secure, text_selection:[loc,len]|null, actions:[str]}`
+`ActionPayload = {type, element_id?, x?, y?, text?, mode?, match?, range?, combo?, direction?, amount?, to_element_id?, to_x?, to_y?, name?, title?, url?, command?, ms?}`
+
+## 3. Examples
+
+Each block shows the payload (backend to app) or `params` (app to backend) of one message, minus the
+envelope from section 1. The same `op_id` ties a request to its reply.
+
+### `perceive` (backend to app)
+
+<!-- example: perceive -->
+```json
+{"op_id": "c0a8e5d27b1f4a3e9d6c2b1a0f9e8d7c", "max_elements": 400}
+```
+
+### `computer.screen_state` (app to backend)
+
+The elements below are an excerpt of `screen_state_textedit.json`; the fixture holds the complete
+payload. The screenshot is a real PNG in production (a 1x1 pixel stands in here).
+
+<!-- example: computer.screen_state -->
+```json
+{
+  "op_id": "c0a8e5d27b1f4a3e9d6c2b1a0f9e8d7c",
+  "screenshot_png_b64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==",
+  "width_pt": 1440,
+  "height_pt": 900,
+  "scale": 2.0,
+  "app_name": "TextEdit",
+  "bundle_id": "com.apple.TextEdit",
+  "window_title": "Untitled",
+  "url": "",
+  "elements": [
+    {
+      "id": 7,
+      "role": "AXTextArea",
+      "subrole": "",
+      "label": "Text",
+      "value": "Meeting notes\nBuy milk\nCall Sam",
+      "frame": [320.0, 200.0, 800.0, 520.0],
+      "enabled": true,
+      "focused": true,
+      "selected": false,
+      "secure": false,
+      "text_selection": [31, 0],
+      "actions": []
+    },
+    {
+      "id": 8,
+      "role": "AXButton",
+      "subrole": "",
+      "label": "Share",
+      "value": "",
+      "frame": [1060.0, 160.0, 48.0, 24.0],
+      "enabled": false,
+      "focused": false,
+      "selected": false,
+      "secure": false,
+      "text_selection": null,
+      "actions": ["AXPress"]
+    }
+  ],
+  "truncated": false,
+  "tier": "ax"
+}
+```
+
+When the app cannot perceive (no Screen Recording permission, app hung, ...) it replies with `error`
+and nothing else besides `op_id`:
+
+<!-- example: computer.screen_state.error -->
+```json
+{"op_id": "c0a8e5d27b1f4a3e9d6c2b1a0f9e8d7c", "error": "Screen Recording permission is not granted"}
+```
+
+### `act` (backend to app)
+
+<!-- example: act -->
+```json
+{
+  "op_id": "7f3a9c1e2b4d4e58a0c6d1f9b2e3a4c5",
+  "action": {"type": "type_text", "element_id": 7, "text": "\nDentist 3pm", "mode": "insert"}
+}
+```
+
+More `action` objects, one per action `type` (field meanings are in C3):
+
+<!-- example: act.actions -->
+```json
+[
+  {"type": "click", "element_id": 6},
+  {"type": "click", "x": 640.0, "y": 380.0},
+  {"type": "double_click", "element_id": 6},
+  {"type": "right_click", "element_id": 6},
+  {"type": "type_text", "element_id": 7, "text": "Hello", "mode": "replace_all"},
+  {"type": "select_text", "element_id": 7, "match": "Buy milk"},
+  {"type": "select_text", "element_id": 7, "range": [14, 8]},
+  {"type": "key", "combo": "cmd+shift+4"},
+  {"type": "scroll", "element_id": 7, "direction": "down", "amount": 5},
+  {"type": "drag", "element_id": 6, "to_element_id": 9},
+  {"type": "drag", "x": 100.0, "y": 200.0, "to_x": 300.0, "to_y": 200.0},
+  {"type": "open_app", "name": "Notes"},
+  {"type": "focus_window", "name": "Google Chrome", "title": "Inbox"},
+  {"type": "navigate", "url": "https://example.com/"},
+  {"type": "run_shell", "command": "ls -la ~/Desktop"},
+  {"type": "wait", "ms": 1500}
+]
+```
+
+### `computer.act_result` (app to backend)
+
+Success (identical to `act_result_ok.json`; it answers the `act` example above):
+
+<!-- example: computer.act_result.ok -->
+```json
+{
+  "op_id": "7f3a9c1e2b4d4e58a0c6d1f9b2e3a4c5",
+  "ok": true,
+  "error": "",
+  "used": "ax",
+  "precheck": {"found": true, "frame": [320.0, 200.0, 800.0, 520.0], "enabled": true},
+  "after": {
+    "id": 7,
+    "role": "AXTextArea",
+    "subrole": "",
+    "label": "Text",
+    "value": "Meeting notes\nBuy milk\nCall Sam\nDentist 3pm",
+    "frame": [320.0, 200.0, 800.0, 520.0],
+    "enabled": true,
+    "focused": true,
+    "selected": false,
+    "secure": false,
+    "text_selection": [43, 0],
+    "actions": []
+  }
+}
+```
+
+Refused by the pre-check because the element is no longer where the last `screen_state` put it
+(identical to `act_result_stale.json`; nothing was performed):
+
+<!-- example: computer.act_result.stale -->
+```json
+{
+  "op_id": "9b2d4f6a8c0e4a1b93d5f7a9c1e3b5d7",
+  "ok": false,
+  "error": "Element 7 is no longer where it was when the screen was read (it moved); nothing was done. Re-read the screen before acting.",
+  "used": "ax",
+  "precheck": {"found": true, "frame": [320.0, 260.0, 800.0, 460.0], "enabled": true},
+  "after": null
+}
+```
+
+### `ui` (backend to app)
+
+One example per `kind`. The spellings of the enumerated values are fixed by C8.
+
+<!-- example: ui.arrow_to -->
+```json
+{"kind": "arrow_to", "x": 1084.0, "y": 172.0, "label": "Share"}
+```
+
+<!-- example: ui.outline -->
+```json
+{"kind": "outline", "frame": [1060.0, 160.0, 48.0, 24.0], "color": "purple"}
+```
+
+<!-- example: ui.step -->
+```json
+{"kind": "step", "index": 3, "text": "Typing the reminder into the document", "status": "acting"}
+```
+
+<!-- example: ui.heard -->
+```json
+{"kind": "heard", "text": "make it bold instead", "effect": "Adjusted plan"}
+```
+
+<!-- example: ui.state -->
+```json
+{"kind": "state", "state": "running", "mode": "auto"}
+```
+
+<!-- example: ui.guard -->
+```json
+{
+  "kind": "guard",
+  "guard_id": "3c1f5a7b9d2e4f60a8b1c3d5e7f90a12",
+  "category": "send_submit",
+  "what": "Click \"Next\" to submit the sign-in form on accounts.example.com",
+  "why": "Submitting a form can't be undone from here",
+  "buttons": ["deny", "show_first", "once", "task"],
+  "timeout_s": 60,
+  "frame": [840.0, 520.0, 80.0, 40.0]
+}
+```
+
+<!-- example: ui.guard_resolved -->
+```json
+{"kind": "guard_resolved", "guard_id": "3c1f5a7b9d2e4f60a8b1c3d5e7f90a12", "decision": "once"}
+```
+
+<!-- example: ui.done -->
+```json
+{"kind": "done", "summary": "Added \"Dentist 3pm\" to the TextEdit note"}
+```
+
+<!-- example: ui.error -->
+```json
+{"kind": "error", "text": "Could not read the screen after 2 attempts"}
+```
+
+### `computer.control` (app to backend)
+
+<!-- example: computer.control.stop -->
+```json
+{"action": "stop"}
+```
+
+<!-- example: computer.control.set_mode -->
+```json
+{"action": "set_mode", "mode": "step"}
+```
+
+### `computer.steer` (app to backend)
+
+<!-- example: computer.steer.say -->
+```json
+{"kind": "say", "text": "use the blue one instead"}
+```
+
+<!-- example: computer.steer.type -->
+```json
+{"kind": "type", "text": "also cc Sam"}
+```
+
+<!-- example: computer.steer.point -->
+```json
+{"kind": "point", "point": {"x": 912.0, "y": 304.0}, "element_id": 12}
+```
+
+### `tool.confirm` (app to backend, existing method)
+
+"Allow once":
+
+<!-- example: tool.confirm.once -->
+```json
+{"request_id": "3c1f5a7b9d2e4f60a8b1c3d5e7f90a12", "approved": true, "scope": "once"}
+```
+
+"Allow for this task":
+
+<!-- example: tool.confirm.task -->
+```json
+{"request_id": "3c1f5a7b9d2e4f60a8b1c3d5e7f90a12", "approved": true, "scope": "task"}
+```
+
+"Deny" (`scope` omitted, which means `"once"` and is irrelevant for a denial):
+
+<!-- example: tool.confirm.deny -->
+```json
+{"request_id": "3c1f5a7b9d2e4f60a8b1c3d5e7f90a12", "approved": false}
+```
+
+## 4. Clarifications
+
+The table in section 2 is the contract. The points below only fix what its field names leave open,
+so that the two lanes cannot drift. A change to any of them is a change to this file first.
+
+**C1. Errors and `op_id`.** A reply carries the `op_id` of the request it answers. In
+`computer.screen_state`, `error` is optional; when it is a non-empty string the app could not perceive,
+every other field may be missing, and the backend treats the whole message as a failed perception
+(`parse_screen_state` raises `ValueError` carrying the app's text). In `computer.act_result`, `error`
+is always present: `""` when `ok` is true, otherwise one human-readable sentence that the backend may
+show to the model. Code must not parse it.
+
+**C2. Pre-check.** `precheck` describes the target element as the app found it just before acting:
+`found` (it still resolves), `frame` (its current `[x, y, w, h]`, or `null` when `found` is false or
+the action has no element target) and `enabled`. A request refused by the pre-check has `ok: false`,
+`after: null`, and nothing was performed; `used` then names the mechanism that would have been used.
+The backend treats an element as stale when `found` is false or `frame` has moved away from the frame
+in the last `screen_state`, and then re-perceives and re-plans instead of acting. An action with no
+element target (`key`, `open_app`, a click by coordinates, ...) reports
+`{"found": true, "frame": null, "enabled": true}`.
+
+**C3. `ActionPayload`.** `type` is the action name (`click`, `double_click`, `right_click`, `type_text`,
+`select_text`, `key`, `scroll`, `drag`, `open_app`, `focus_window`, `navigate`, `run_shell`, `wait`).
+`ask_user` and `done` are handled inside the backend and are never sent. `intent` is not part of the
+payload (the app learns it from the `ui` `step` message). Only the fields an action needs are present.
+
+| Field | Meaning |
+|---|---|
+| `element_id` | Target element; resolved by the app against the most recent `screen_state` it sent |
+| `x`, `y` | Target point, screen points, top-left origin (fallback when no element fits) |
+| `text` | `type_text`: the text to type |
+| `mode` | `type_text`: `insert`, `replace_selection` or `replace_all` |
+| `match` | `select_text`: select the first occurrence of this literal string in the element's value |
+| `range` | `select_text`: `[location, length]` in UTF-16 code units of the element's value |
+| `combo` | `key`: lowercase modifiers and one key joined by `+`, e.g. `cmd+shift+4`, `return`, `escape` |
+| `direction`, `amount` | `scroll`: `up`, `down`, `left` or `right`; number of scroll steps (integer) |
+| `to_element_id`, `to_x`, `to_y` | `drag`: destination (element or point) |
+| `name`, `title` | `open_app`: app name. `focus_window`: app name and window title |
+| `url` | `navigate`: http or https URL with a host |
+| `command` | `run_shell`: the exact command line |
+| `ms` | `wait`: milliseconds |
+
+**C4. `after`.** The target element re-read after acting, as a full `Element`. `null` when the action
+has no element target or when `ok` is false.
+
+**C5. Geometry.** All frames and points are screen points (not pixels) with the origin at the top-left
+of the primary display. Pixels = points x `scale`. Consumers must not assume the PNG's pixel size; use
+`width_pt`, `height_pt` and `scale`.
+
+**C6. Text offsets.** `text_selection` and `range` are `[location, length]` in UTF-16 code units of
+the element's `value` (the unit of `AXSelectedTextRange`), not Python code points.
+
+**C7. Secure fields.** An element is secure when its role or subrole is `AXSecureTextField`. Its
+`value` is never read by the app and is always `""` on the wire; the backend also discards any value
+it receives for a secure element and shows the model `••••`.
+
+**C8. `ui` vocabulary.**
+
+| Field | Values |
+|---|---|
+| `step.status` | `planning`, `proposed`, `acting`, `done`, `failed`, `skipped` |
+| `state.state` | `running`, `paused`, `awaiting_step`, `awaiting_guard`, `taken_over`, `stopped` |
+| `state.mode` | `auto`, `step` |
+| `outline.color` | `purple` (agent target), `red` (guard) |
+| `guard.category` | `delete`, `send_submit`, `purchase`, `shell`, `settings`, `discard_unsaved`, `permission`, `credential` |
+| `guard.buttons` | any of `deny`, `show_first`, `once`, `task`, in display order; `task` is absent when "Allow for this task" is not permitted (`shell`, `purchase`, `credential`, `delete`) |
+| `guard_resolved.decision` | `deny`, `timeout`, `once`, `task` |
+
+The app shows an unknown value of any of these verbatim rather than failing. `heard.effect` is display
+text, e.g. `Adjusted plan`. `step.index` counts from 1. `guard.timeout_s` is 60.
+
+**C9. Guard round trip.** The backend sends `ui` `guard`; its `guard_id` is the `request_id` of the
+`tool.confirm` that answers it. A click maps to `tool.confirm` as follows: `deny` is `approved: false`;
+`once` is `approved: true, scope: "once"`; `task` is `approved: true, scope: "task"`. `show_first` is
+local to the app (it only emphasises the target): it sends nothing and does not resolve the guard. The
+backend owns the timer: if no `tool.confirm` arrives within `timeout_s` it denies and emits
+`guard_resolved` with `decision: "timeout"`. The backend rejects `scope: "task"` for a guard that did
+not offer `task`. A decision never comes from voice.
+
+**C10. Perception limits.** The backend asks for `max_elements: 400`. The app returns visible elements
+only, to depth 25, spending at most 0.25 s on any single AX call, and sets `truncated: true` when any
+cap cut the list. `value` is at most 200 characters. `tier` is `"ax"` when the app exposed an
+accessibility tree and `"canvas"` when it did not (then `elements` may be empty and the model works
+from the screenshot and coordinates).
