@@ -20,6 +20,10 @@ PROJECT_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 # ──────────────────────────────────────────────────────────────
 RUN_ID=""
 SKIP_BACKEND=0
+# Default: the app manages its own backend (start/restart/stop, Settings API
+# key, free port, own token). --external-backend restores the old flow where
+# this script launches the backend and the app only connects to it.
+APP_MANAGED=1
 KEEP_ARTIFACTS=0
 RUN_HEALTHCHECK=1
 # Per-check upper bound (each phase polls until healthy or this elapses).
@@ -38,6 +42,10 @@ while [[ $# -gt 0 ]]; do
       KEEP_ARTIFACTS=1
       shift
       ;;
+    --external-backend)
+      APP_MANAGED=0
+      shift
+      ;;
     --no-healthcheck)
       RUN_HEALTHCHECK=0
       shift
@@ -48,7 +56,7 @@ while [[ $# -gt 0 ]]; do
       ;;
     *)
       echo "Unknown argument: $1" >&2
-      echo "Usage: bash scripts/start_latest_app.sh [--run-id <id>] [--skip-backend] [--keep-artifacts] [--no-healthcheck] [--healthcheck-timeout <ms>]" >&2
+      echo "Usage: bash scripts/start_latest_app.sh [--run-id <id>] [--external-backend] [--skip-backend] [--keep-artifacts] [--no-healthcheck] [--healthcheck-timeout <ms>]" >&2
       exit 1
       ;;
   esac
@@ -720,8 +728,16 @@ fi
 # ──────────────────────────────────────────────────────────────
 export AI_AGENT_PING_TIMEOUT_MS="${AI_AGENT_PING_TIMEOUT_MS:-5000}"
 
+if [[ "${APP_MANAGED}" -eq 1 ]]; then
+  # The app launches the backend itself; nothing for this script to start or
+  # health-check on the backend side.
+  SKIP_BACKEND=1
+  echo ""
+  echo "[launch] App-managed backend: the app will start it (and restart it when you save a new API key in Settings)."
+fi
+
 # Generate IPC auth token for this run so both backend and frontend share it.
-if [[ -z "${AI_AGENT_IPC_AUTH_TOKEN:-}" ]]; then
+if [[ "${APP_MANAGED}" -eq 0 ]] && [[ -z "${AI_AGENT_IPC_AUTH_TOKEN:-}" ]]; then
   export AI_AGENT_IPC_AUTH_TOKEN
   AI_AGENT_IPC_AUTH_TOKEN="$(uuidgen)"
 fi
@@ -746,8 +762,10 @@ echo ""
 echo "[launch] Starting Swift frontend…"
 (
   cd "${PROJECT_ROOT}"
+  _frontend_mode=()
+  [[ "${APP_MANAGED}" -eq 1 ]] && _frontend_mode=(--app-managed)
   bash scripts/run_frontend.sh --run-id "${AI_AGENT_RUN_ID}" --skip-build \
-    --background --pid-file "${FRONTEND_PID_FILE}"
+    --background --pid-file "${FRONTEND_PID_FILE}" ${_frontend_mode[@]+"${_frontend_mode[@]}"}
 )
 FRONTEND_PID="$(cat "${FRONTEND_PID_FILE}" 2>/dev/null || true)"
 FRONTEND_LOG="${AI_AGENT_RUN_DIR}/frontend.log"

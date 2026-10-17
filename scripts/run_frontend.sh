@@ -14,6 +14,10 @@ RUN_ID=""
 BACKGROUND=0
 PID_FILE=""
 SKIP_BUILD=0
+# App-managed: the app starts, restarts and stops its own backend (picks a
+# free port, generates the IPC token, passes the Settings API key). Used by
+# start_latest_app.sh by default.
+APP_MANAGED=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --run-id)
@@ -30,6 +34,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --skip-build)
       SKIP_BUILD=1
+      shift
+      ;;
+    --app-managed)
+      APP_MANAGED=1
       shift
       ;;
     *)
@@ -54,7 +62,11 @@ fi
 LOG_FILE="${AI_AGENT_RUN_DIR}/frontend.log"
 mkdir -p "${AI_AGENT_RUN_DIR}"
 
-echo "frontend_backend_url=${AI_AGENT_BACKEND_URL}"
+if [[ "${APP_MANAGED}" -eq 1 ]]; then
+  echo "frontend_backend=app-managed"
+else
+  echo "frontend_backend_url=${AI_AGENT_BACKEND_URL}"
+fi
 echo "frontend_log=${LOG_FILE}"
 
 if [[ "${SKIP_BUILD}" -eq 0 ]]; then
@@ -195,14 +207,22 @@ fi
 
 # Forward the env the app needs (open does not inherit the shell environment).
 open_env=(
-  --env "AI_AGENT_BACKEND_URL=${AI_AGENT_BACKEND_URL}"
-  --env "AI_AGENT_IPC_AUTH_TOKEN=${AI_AGENT_IPC_AUTH_TOKEN:-}"
   --env "AI_AGENT_DISABLE_BOOTSTRAP_REEXEC=1"
   --env "AI_AGENT_BOOTSTRAPPED=1"
 )
+if [[ "${APP_MANAGED}" -eq 1 ]]; then
+  # No backend URL/token: AppState then launches the backend itself, so saving
+  # a new API key in Settings restarts it with that key (retryStartup).
+  open_env+=( --env "AI_AGENT_PROJECT_ROOT=${PROJECT_ROOT}" )
+else
+  open_env+=(
+    --env "AI_AGENT_BACKEND_URL=${AI_AGENT_BACKEND_URL}"
+    --env "AI_AGENT_IPC_AUTH_TOKEN=${AI_AGENT_IPC_AUTH_TOKEN:-}"
+  )
+fi
 while IFS='=' read -r _k _v; do
   case "${_k}" in
-    AI_AGENT_BACKEND_URL|AI_AGENT_IPC_AUTH_TOKEN|AI_AGENT_DISABLE_BOOTSTRAP_REEXEC|AI_AGENT_BOOTSTRAPPED) ;;
+    AI_AGENT_BACKEND_URL|AI_AGENT_IPC_AUTH_TOKEN|AI_AGENT_DISABLE_BOOTSTRAP_REEXEC|AI_AGENT_BOOTSTRAPPED|AI_AGENT_PROJECT_ROOT) ;;
     AI_AGENT_*) open_env+=( --env "${_k}=${_v}" ) ;;
   esac
 done < <(env | grep '^AI_AGENT_' || true)
