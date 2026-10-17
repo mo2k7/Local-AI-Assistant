@@ -250,7 +250,7 @@ The SwiftUI frontend communicates with the Python backend over WebSocket using a
 | Test files (Python) | 85 |
 | Port interfaces | 11 |
 | Tool plugins | 12 |
-| JSON tool schemas | 14 (12 tool plugins + `grant_folder_access`, `request_permission` pseudo-tools) |
+| JSON tool schemas | 14 (12 tool plugins + `grant_folder_access` and `request_permission`, which have no backend plugin) |
 | Domain event types | 11 |
 | Execution modes | 3 |
 | Security audit findings remediated | 5/5 |
