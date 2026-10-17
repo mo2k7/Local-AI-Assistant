@@ -57,7 +57,9 @@ class TestBuildAgentGraph:
             "teacher_setup",
             "call_model",
             "tool_node",
-            "final_response",
+            # Named ``emit_final_response`` because LangGraph forbids a node
+            # whose name equals a state key, and ``final_response`` is one.
+            "emit_final_response",
         }
         # The compiled graph may include __start__ and __end__ sentinel nodes
         assert expected.issubset(node_names), (

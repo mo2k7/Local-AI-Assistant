@@ -152,9 +152,12 @@ class TestRequiresConfirmation:
 
     def test_non_dict_args_handled(self) -> None:
         """Tool calls with non-dict args don't crash."""
-        msg = _ai_with_tool_calls([
-            {"name": "search_files", "args": "not a dict", "id": "c1"},
-        ])
+        # Current langchain_core rejects non-dict args at construction time,
+        # so bypass validation to exercise the defensive branch.
+        msg = AIMessage.model_construct(
+            content="",
+            tool_calls=[{"name": "search_files", "args": "not a dict", "id": "c1"}],
+        )
         state = {"messages": [msg]}
         assert requires_confirmation(state) is False
 

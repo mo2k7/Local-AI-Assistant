@@ -25,6 +25,7 @@ from typing import Any, Type
 from langchain_core.tools import BaseTool
 from pydantic import BaseModel, ConfigDict
 
+from agent_host.adapters.langchain.tools import _dumps_success_value
 from agent_host.contracts.types.result import Failure, Success
 
 logger = logging.getLogger(__name__)
@@ -51,11 +52,7 @@ def _serialise_result(result: Any) -> str:
         value = result.value
         if isinstance(value, str):
             return value
-        try:
-            return json.dumps(value, default=str)
-        except (TypeError, ValueError) as exc:
-            logger.warning("Failed to serialise Success value: %s", exc)
-            return json.dumps({"result": str(value)}, default=str)
+        return _dumps_success_value(value)
 
     if isinstance(result, Failure):
         error_obj = getattr(result, "error", None)
