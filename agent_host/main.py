@@ -289,7 +289,7 @@ def _build_strict_tool_executor(
     ]
     roots_list = list(dict.fromkeys(roots_list))
 
-    plugin_specs = [
+    plugin_specs: list[tuple[str, Any, dict[str, Any]]] = [
         ("create_directory", CreateDirectoryPlugin, {"allowed_roots": roots_list}),
         (
             "open_item",
@@ -423,6 +423,7 @@ async def run_server(
         PROTOCOL_VERSION,
         IncomingRequest,
         ErrorMessage,
+        ResultMessage,
         SystemMessage,
     )
     from agent_host.ipc.hot_reload import init_reload_manager, is_hot_reload_enabled, ReloadEvent
@@ -1878,7 +1879,7 @@ def main(args: list[str] | None = None) -> int:
         cli_roots = list(dict.fromkeys(cli_roots))
 
         cli_plugins = []
-        for pcls, pkw in [
+        cli_plugin_specs: list[tuple[Any, dict[str, Any]]] = [
             (CreateDirectoryPlugin, {"allowed_roots": cli_roots}),
             (OpenItemPlugin, {"allowed_roots": cli_roots, "enable": config.enable_open_item}),
             (ReadDocumentPlugin, {"allowed_roots": cli_roots}),
@@ -1887,7 +1888,8 @@ def main(args: list[str] | None = None) -> int:
             (ApplyOpsPlugin, {"plan_store": cli_plan_store, "allowed_roots": cli_roots, "enable_open_item": config.enable_open_item}),
             (BrowseWebPlugin, {}),
             (SearchFilesPlugin, {"allowed_roots": cli_roots, "search_scan_limit": max(200, int(config.search_scan_limit))}),
-        ]:
+        ]
+        for pcls, pkw in cli_plugin_specs:
             try:
                 cli_plugins.append(pcls(**pkw))
             except Exception as exc:

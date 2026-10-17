@@ -1105,14 +1105,15 @@ class GeminiClient:
                     result["model_content"] = self._coerce_model_content(content)
                     if content:
                         parts = getattr(content, 'parts', None) or []
-                        text_parts = [
-                            getattr(part, 'text', None)
+                        text_parts: list[str] = [
+                            text
                             for part in parts
-                            if getattr(part, 'text', None)
+                            if isinstance(text := getattr(part, 'text', None), str) and text
                         ]
                         if text_parts:
-                            result["text"] = "".join(text_parts)
-                            logger.debug(f"Parsed text from candidates: {len(result['text'])} chars")
+                            joined_text = "".join(text_parts)
+                            result["text"] = joined_text
+                            logger.debug(f"Parsed text from candidates: {len(joined_text)} chars")
             except (ValueError, AttributeError, IndexError):
                 pass
         

@@ -284,7 +284,10 @@ class RuntimeServices:
             )
         prefix_matches: list[str] = []
         for note in notes:
-            nid = note.get("note_id", "")
+            raw_nid = note.get("note_id") if isinstance(note, dict) else None
+            if not isinstance(raw_nid, str) or not raw_nid:
+                continue
+            nid: str = raw_nid
             if nid == raw_id:
                 return nid  # Exact match always wins.
             if nid.startswith(raw_id):

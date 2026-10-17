@@ -1909,12 +1909,12 @@ class SearchFilesPlugin:
         for dir_path, count in dir_counts.items():
             if count < min_shared:
                 continue
-            parent = Path(dir_path)
-            if not parent.is_dir():
+            parent_dir = Path(dir_path)
+            if not parent_dir.is_dir():
                 continue
             added = 0
             try:
-                for child in parent.iterdir():
+                for child in parent_dir.iterdir():
                     if added >= max_siblings:
                         break
                     if not child.is_file():
