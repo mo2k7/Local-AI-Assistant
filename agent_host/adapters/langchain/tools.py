@@ -25,6 +25,25 @@ from agent_host.contracts.types.result import Failure, Success
 logger = logging.getLogger(__name__)
 
 
+def _dumps_success_value(value: Any) -> str:
+    """JSON-encode a ``Success`` value for the model.
+
+    Native JSON values are encoded as-is.  Containers holding non-native
+    leaves (e.g. ``Path``) keep their shape and stringify those leaves.  Any
+    other top-level object is wrapped as ``{"result": str(value)}``.
+    """
+    try:
+        return json.dumps(value)
+    except (TypeError, ValueError):
+        pass
+    if isinstance(value, (dict, list, tuple)):
+        try:
+            return json.dumps(value, default=str)
+        except (TypeError, ValueError) as exc:
+            logger.warning("Failed to serialise Success value: %s", exc)
+    return json.dumps({"result": str(value)}, default=str)
+
+
 # ---------------------------------------------------------------------------
 # JSON Schema -> Pydantic model builder
 # ---------------------------------------------------------------------------
@@ -275,11 +294,7 @@ class LangChainToolAdapter(BaseTool):
             value = result.value
             if isinstance(value, str):
                 return value
-            try:
-                return json.dumps(value, default=str)
-            except (TypeError, ValueError) as exc:
-                logger.warning("Failed to serialise Success value: %s", exc)
-                return json.dumps({"result": str(value)}, default=str)
+            return _dumps_success_value(value)
 
         if isinstance(result, Failure):
             error_obj = getattr(result, "error", None)

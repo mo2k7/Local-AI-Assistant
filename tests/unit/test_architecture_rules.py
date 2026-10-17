@@ -85,6 +85,11 @@ class TestCoreImportRules:
     All core→adapter imports have been eliminated via dependency injection:
     - orchestrator.py was fixed by F2 (mode_handler_factory + plan_mode_ops DI).
     - handlers/infrastructure.py was fixed by FIX-A (normalize_path_fn DI).
+    - the LangChain/LangGraph graph (formerly core/graph/) is framework-bound,
+      so it lives in adapters/langchain/graph/.
+
+    Core must also stay free of third-party frameworks (see
+    ``test_no_framework_imports``).
     """
 
     # Files with known adapter imports (documented trade-offs).
@@ -116,6 +121,55 @@ class TestCoreImportRules:
             f"New core/ files import from adapters/ without documentation: {unexpected}. "
             f"Add to _KNOWN_EXCEPTIONS with justification or fix the import."
         )
+
+    # Third-party frameworks that belong in adapters/, never in core/.
+    _FORBIDDEN_FRAMEWORKS = frozenset({
+        "google",
+        "langchain",
+        "langchain_core",
+        "langchain_google_genai",
+        "langgraph",
+        "websockets",
+        "httpx",
+        "bs4",
+        "spacy",
+        "cryptography",
+        "sqlite3",
+    })
+
+    # Documented framework-import exceptions: (path relative to core/, module).
+    # - orchestrator.py builds google.genai ``types.Content``/``Part`` objects
+    #   directly for the live Gemini conversation loop. Removing it needs an
+    #   LLM-message port in contracts and a rewrite of the orchestrator's
+    #   history handling, and that file is owned outside the LangGraph
+    #   hardening lane. It is the single tolerated exception. The LangGraph
+    #   graph that used to live in core/graph/ was moved to
+    #   adapters/langchain/graph/.
+    _FRAMEWORK_EXCEPTIONS: frozenset[tuple[str, str]] = frozenset({
+        ("orchestrator.py", "google.genai"),
+    })
+
+    def _framework_imports(self) -> set[tuple[str, str]]:
+        found: set[tuple[str, str]] = set()
+        for filepath in _get_python_files(AGENT_HOST / "core"):
+            rel = str(filepath.relative_to(AGENT_HOST / "core"))
+            for mod in _extract_imports(filepath):
+                if mod.split(".")[0] in self._FORBIDDEN_FRAMEWORKS:
+                    found.add((rel, mod))
+        return found
+
+    def test_no_framework_imports(self):
+        """Core must stay framework-free (AST scan also catches lazy imports)."""
+        violations = sorted(self._framework_imports() - self._FRAMEWORK_EXCEPTIONS)
+        assert violations == [], (
+            "Core imports frameworks (move the code to adapters/ or add a port):\n"
+            + "\n".join(f"{rel} imports {mod}" for rel, mod in violations)
+        )
+
+    def test_framework_exceptions_still_needed(self):
+        """Stale exceptions must be removed so the allow-list cannot hide new imports."""
+        stale = self._FRAMEWORK_EXCEPTIONS - self._framework_imports()
+        assert stale == frozenset(), f"Remove stale framework exceptions: {sorted(stale)}"
 
     def test_no_imports_from_main(self):
         violations = []

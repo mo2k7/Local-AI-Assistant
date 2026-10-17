@@ -14,7 +14,7 @@ import pytest
 from langchain_core.messages import AIMessage
 
 from agent_host.contracts.types.domain import ExecutionMode, MemoryMode
-from agent_host.core.graph.agent_graph import build_agent_graph
+from agent_host.adapters.langchain.graph.agent_graph import build_agent_graph
 
 
 # ---------------------------------------------------------------------------
@@ -337,14 +337,24 @@ class TestGraphMemoryIntegration:
         )
 
         mock_tool = AsyncMock()
-        mock_tool.ainvoke = AsyncMock(return_value='{"matches": 3}')
+        mock_tool.ainvoke = AsyncMock(side_effect=AssertionError("bound tool must not run"))
+        executor = MagicMock()
+        executor.execute = MagicMock(
+            return_value={"tool": "search_files", "ok": True, "output": {"matches": 3}},
+        )
+        validator = MagicMock()
 
         graph = build_agent_graph()
         state = _build_minimal_state()
         config = _build_config(ipc, client, mm, model)
         config["configurable"]["tools_by_name"] = {"search_files": mock_tool}
+        config["configurable"]["tool_executor"] = executor
+        config["configurable"]["validator"] = validator
 
         await graph.ainvoke(state, config)
+
+        validator.validate_tool_call.assert_called_once_with("search_files", {"query": "*.py"})
+        executor.execute.assert_called_once()
 
         mm.record_interaction.assert_called_once()
         kwargs = mm.record_interaction.call_args.kwargs

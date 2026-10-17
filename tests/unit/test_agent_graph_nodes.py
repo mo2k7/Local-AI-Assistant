@@ -22,7 +22,7 @@ from agent_host.contracts.types.errors import (
     GeminiServerError,
     ToolExecutionError,
 )
-from agent_host.core.graph.agent_graph import (
+from agent_host.adapters.langchain.graph.agent_graph import (
     call_model,
     direct_setup,
     entry_node,
@@ -62,6 +62,22 @@ def _make_memory_manager(augmented: str = "augmented prompt") -> MagicMock:
     return mm
 
 
+def _make_model(**kwargs: Any) -> MagicMock:
+    """Chat model double whose ``ainvoke`` is an AsyncMock configured by kwargs."""
+    model = MagicMock()
+    model.ainvoke = AsyncMock(**kwargs)
+    return model
+
+
+def _make_executor(**kwargs: Any) -> MagicMock:
+    """ToolExecutor double; ``execute`` returns a successful envelope by default."""
+    executor = MagicMock()
+    if not kwargs:
+        kwargs = {"return_value": {"tool": "x", "ok": True, "output": {"ok": True}}}
+    executor.execute = MagicMock(**kwargs)
+    return executor
+
+
 def make_config(overrides: dict[str, Any] | None = None) -> dict[str, Any]:
     """Build a valid LangGraph config with all required configurable fields mocked."""
     cfg: dict[str, Any] = {
@@ -77,6 +93,13 @@ def make_config(overrides: dict[str, Any] | None = None) -> dict[str, Any]:
         "mode_handler": None,
         "runtime_services": None,
         "streaming_handler_factory": MagicMock(),
+        # Guarded tool pipeline dependencies (validator passes by default).
+        "validator": MagicMock(),
+        "tool_executor": _make_executor(),
+        "tool_timeout_seconds": 5.0,
+        "pending_tool_confirmations": {},
+        "confirmation_timeout_seconds": 1.0,
+        "async_plugins": {},
     }
     if overrides:
         cfg.update(overrides)
@@ -321,7 +344,7 @@ class TestCallModel:
     async def test_invokes_model(self) -> None:
         """call_model invokes model_with_tools.ainvoke with messages."""
         ai_response = AIMessage(content="The answer is 42.")
-        model = AsyncMock(return_value=ai_response)
+        model = _make_model(return_value=ai_response)
         config = make_config({"model_with_tools": model})
         state = make_state({"messages": [HumanMessage(content="question")]})
 
@@ -333,7 +356,7 @@ class TestCallModel:
     @pytest.mark.asyncio
     async def test_increments_chain_depth(self) -> None:
         """call_model increments chain_depth by 1."""
-        model = AsyncMock(return_value=AIMessage(content="ok"))
+        model = _make_model(return_value=AIMessage(content="ok"))
         config = make_config({"model_with_tools": model})
         state = make_state({"chain_depth": 3, "messages": [HumanMessage(content="q")]})
 
@@ -343,7 +366,7 @@ class TestCallModel:
     @pytest.mark.asyncio
     async def test_sends_streaming_status(self) -> None:
         """call_model sends a streaming StatusUpdate before invoking the model."""
-        model = AsyncMock(return_value=AIMessage(content="ok"))
+        model = _make_model(return_value=AIMessage(content="ok"))
         config = make_config({"model_with_tools": model})
         state = make_state({"messages": [HumanMessage(content="q")]})
 
@@ -355,7 +378,7 @@ class TestCallModel:
     @pytest.mark.asyncio
     async def test_handles_rate_limit_error(self) -> None:
         """GeminiRateLimitError sets error state and stops continuation."""
-        model = AsyncMock(side_effect=GeminiRateLimitError("quota exceeded"))
+        model = _make_model(side_effect=GeminiRateLimitError("quota exceeded"))
         config = make_config({"model_with_tools": model})
         state = make_state({"messages": [HumanMessage(content="q")]})
 
@@ -367,7 +390,7 @@ class TestCallModel:
     @pytest.mark.asyncio
     async def test_handles_api_error(self) -> None:
         """GeminiAPIError sets error state and stops continuation."""
-        model = AsyncMock(side_effect=GeminiAPIError("bad request"))
+        model = _make_model(side_effect=GeminiAPIError("bad request"))
         config = make_config({"model_with_tools": model})
         state = make_state({"messages": [HumanMessage(content="q")]})
 
@@ -379,7 +402,7 @@ class TestCallModel:
     @pytest.mark.asyncio
     async def test_handles_server_error(self) -> None:
         """GeminiServerError sets error state and stops continuation."""
-        model = AsyncMock(side_effect=GeminiServerError("503 service unavailable"))
+        model = _make_model(side_effect=GeminiServerError("503 service unavailable"))
         config = make_config({"model_with_tools": model})
         state = make_state({"messages": [HumanMessage(content="q")]})
 
@@ -391,7 +414,7 @@ class TestCallModel:
     @pytest.mark.asyncio
     async def test_handles_cancelled(self) -> None:
         """CancelledError sets error state."""
-        model = AsyncMock(side_effect=asyncio.CancelledError())
+        model = _make_model(side_effect=asyncio.CancelledError())
         config = make_config({"model_with_tools": model})
         state = make_state({"messages": [HumanMessage(content="q")]})
 
@@ -403,7 +426,7 @@ class TestCallModel:
     @pytest.mark.asyncio
     async def test_handles_timeout(self) -> None:
         """TimeoutError sets error state."""
-        model = AsyncMock(side_effect=TimeoutError("timed out"))
+        model = _make_model(side_effect=TimeoutError("timed out"))
         config = make_config({"model_with_tools": model})
         state = make_state({"messages": [HumanMessage(content="q")]})
 
@@ -415,7 +438,7 @@ class TestCallModel:
     @pytest.mark.asyncio
     async def test_handles_unexpected_exception(self) -> None:
         """Generic Exception sets error state with internal error code."""
-        model = AsyncMock(side_effect=RuntimeError("boom"))
+        model = _make_model(side_effect=RuntimeError("boom"))
         config = make_config({"model_with_tools": model})
         state = make_state({"messages": [HumanMessage(content="q")]})
 
@@ -431,7 +454,11 @@ class TestCallModel:
 
 
 class TestToolNode:
-    """Tests for the ``tool_node`` node."""
+    """Tests for the ``tool_node`` node.
+
+    Tool execution goes through the guarded pipeline, so these tests drive
+    the injected ``tool_executor`` double, never the bound LangChain tool.
+    """
 
     def _make_ai_with_tool_call(
         self,
@@ -449,26 +476,44 @@ class TestToolNode:
             }],
         )
 
+    def _config(
+        self,
+        name: str = "search_files",
+        overrides: dict[str, Any] | None = None,
+        **executor_kwargs: Any,
+    ) -> dict[str, Any]:
+        bound_tool = MagicMock()
+        bound_tool.ainvoke = AsyncMock(side_effect=AssertionError("bound tool must not run"))
+        cfg: dict[str, Any] = {
+            "tools_by_name": {name: bound_tool},
+            "tool_executor": _make_executor(**executor_kwargs),
+        }
+        cfg.update(overrides or {})
+        return make_config(cfg)
+
     @pytest.mark.asyncio
     async def test_executes_tool(self) -> None:
-        """tool_node invokes the tool with the correct arguments."""
-        tool_mock = AsyncMock(return_value="search result")
+        """tool_node executes through ToolExecutor with request/tool-call ids."""
         ai_msg = self._make_ai_with_tool_call("search_files", {"query": "hello"})
-        config = make_config({"tools_by_name": {"search_files": tool_mock}})
+        config = self._config()
         state = make_state({"messages": [ai_msg]})
 
-        result = await tool_node(state, config)
+        await tool_node(state, config)
 
-        tool_mock.ainvoke.assert_called_once()
-        call_args = tool_mock.ainvoke.call_args
-        assert call_args[0][0] == {"query": "hello"}
+        executor = config["configurable"]["tool_executor"]
+        executor.execute.assert_called_once()
+        name, args = executor.execute.call_args[0]
+        assert name == "search_files"
+        assert args["query"] == "hello"
+        assert args["_request_id"] == "req-001"
+        assert "call_1" in args["_tool_call_id"]
+        config["configurable"]["tools_by_name"]["search_files"].ainvoke.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_sends_executing_notification(self) -> None:
         """tool_node sends ToolCallNotification.executing via IPC."""
-        tool_mock = AsyncMock(return_value="ok")
         ai_msg = self._make_ai_with_tool_call("search_files")
-        config = make_config({"tools_by_name": {"search_files": tool_mock}})
+        config = self._config()
         state = make_state({"messages": [ai_msg]})
 
         await tool_node(state, config)
@@ -479,9 +524,8 @@ class TestToolNode:
     @pytest.mark.asyncio
     async def test_sends_success_notification(self) -> None:
         """On success, tool_node sends a success notification."""
-        tool_mock = AsyncMock(return_value="result text")
         ai_msg = self._make_ai_with_tool_call("search_files")
-        config = make_config({"tools_by_name": {"search_files": tool_mock}})
+        config = self._config()
         state = make_state({"messages": [ai_msg]})
 
         await tool_node(state, config)
@@ -493,26 +537,22 @@ class TestToolNode:
     @pytest.mark.asyncio
     async def test_sends_failed_notification(self) -> None:
         """On tool error, tool_node sends a failed notification."""
-        tool_mock = AsyncMock(side_effect=ToolExecutionError("disk full"))
         ai_msg = self._make_ai_with_tool_call("search_files")
-        config = make_config({"tools_by_name": {"search_files": tool_mock}})
+        config = self._config(side_effect=ToolExecutionError("disk full"))
         state = make_state({"messages": [ai_msg]})
 
-        await tool_node(state, config)
+        result = await tool_node(state, config)
 
         bridge = config["configurable"]["ipc_bridge"]
         assert bridge.send_request_message.call_count >= 3
+        assert json.loads(result["messages"][0].content)["ok"] is False
 
     @pytest.mark.asyncio
     async def test_publishes_events(self) -> None:
         """tool_node publishes ToolExecutionStarted and Completed events."""
-        tool_mock = AsyncMock(return_value="ok")
         ai_msg = self._make_ai_with_tool_call("search_files")
         event_bus = MagicMock()
-        config = make_config({
-            "tools_by_name": {"search_files": tool_mock},
-            "event_bus": event_bus,
-        })
+        config = self._config(overrides={"event_bus": event_bus})
         state = make_state({"messages": [ai_msg]})
 
         await tool_node(state, config)
@@ -522,27 +562,24 @@ class TestToolNode:
     @pytest.mark.asyncio
     async def test_logs_to_audit(self) -> None:
         """tool_node calls audit_logger.log_tool_execution."""
-        tool_mock = AsyncMock(return_value="ok")
         ai_msg = self._make_ai_with_tool_call("search_files")
         audit = MagicMock()
-        config = make_config({
-            "tools_by_name": {"search_files": tool_mock},
-            "audit_logger": audit,
-        })
+        config = self._config(overrides={"audit_logger": audit})
         state = make_state({"messages": [ai_msg]})
 
         await tool_node(state, config)
 
         audit.log_tool_execution.assert_called_once()
         call_kwargs = audit.log_tool_execution.call_args
-        assert call_kwargs.kwargs["tool_name"] == "search_files" or call_kwargs[1]["tool_name"] == "search_files"
+        assert call_kwargs.kwargs["tool_name"] == "search_files"
 
     @pytest.mark.asyncio
     async def test_returns_tool_messages(self) -> None:
         """tool_node returns ToolMessage list in the result."""
-        tool_mock = AsyncMock(return_value="found 5 files")
         ai_msg = self._make_ai_with_tool_call("search_files", call_id="call_1")
-        config = make_config({"tools_by_name": {"search_files": tool_mock}})
+        config = self._config(
+            return_value={"tool": "search_files", "ok": True, "output": {"summary": "found 5 files"}},
+        )
         state = make_state({"messages": [ai_msg]})
 
         result = await tool_node(state, config)
@@ -557,9 +594,8 @@ class TestToolNode:
     @pytest.mark.asyncio
     async def test_handles_tool_exception(self) -> None:
         """Tool exceptions produce error ToolMessages, not crashes."""
-        tool_mock = AsyncMock(side_effect=RuntimeError("unexpected failure"))
         ai_msg = self._make_ai_with_tool_call("search_files", call_id="call_1")
-        config = make_config({"tools_by_name": {"search_files": tool_mock}})
+        config = self._config(side_effect=RuntimeError("unexpected failure"))
         state = make_state({"messages": [ai_msg]})
 
         result = await tool_node(state, config)
@@ -585,21 +621,25 @@ class TestToolNode:
         content = json.loads(msg.content)
         assert content["ok"] is False
         assert "unknown" in content["error"].lower()
+        config["configurable"]["tool_executor"].execute.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_handles_dict_result(self) -> None:
-        """Tool returning a dict gets JSON-serialized."""
-        tool_mock = AsyncMock(return_value={"status": "ok", "count": 3})
+        """The executor's output payload is JSON-serialized for the model."""
         ai_msg = self._make_ai_with_tool_call("my_tool", call_id="call_d")
-        config = make_config({"tools_by_name": {"my_tool": tool_mock}})
+        config = self._config(
+            "my_tool",
+            return_value={"tool": "my_tool", "ok": True, "output": {"status": "ok", "count": 3}},
+        )
         state = make_state({"messages": [ai_msg]})
 
         result = await tool_node(state, config)
 
         msg = result["messages"][0]
         parsed = json.loads(msg.content)
-        assert parsed["status"] == "ok"
-        assert parsed["count"] == 3
+        assert parsed["ok"] is True
+        assert parsed["output"]["status"] == "ok"
+        assert parsed["output"]["count"] == 3
 
     @pytest.mark.asyncio
     async def test_non_ai_message_returns_empty(self) -> None:

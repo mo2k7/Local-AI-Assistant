@@ -13,7 +13,7 @@ import pytest
 from langchain_core.messages import AIMessage, HumanMessage
 
 from agent_host.contracts.types.domain import ExecutionMode
-from agent_host.core.graph.agent_graph import (
+from agent_host.adapters.langchain.graph.agent_graph import (
     build_agent_graph,
     check_continue,
     route_mode,
@@ -57,7 +57,9 @@ class TestBuildAgentGraph:
             "teacher_setup",
             "call_model",
             "tool_node",
-            "final_response",
+            # Named ``emit_final_response`` because LangGraph forbids a node
+            # whose name equals a state key, and ``final_response`` is one.
+            "emit_final_response",
         }
         # The compiled graph may include __start__ and __end__ sentinel nodes
         assert expected.issubset(node_names), (

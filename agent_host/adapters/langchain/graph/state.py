@@ -17,7 +17,7 @@ Design rules:
 
 from __future__ import annotations
 
-from typing import Annotated, Any
+from typing import Annotated
 
 from langchain_core.messages import BaseMessage
 from langgraph.graph import add_messages

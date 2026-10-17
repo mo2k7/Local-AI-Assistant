@@ -210,13 +210,15 @@ class TestLangchainToIpcContent:
 
     def test_non_string_fallback(self):
         """Non-string, non-list content should be stringified."""
-        msg = AIMessage(content=42)
+        # model_construct bypasses langchain_core's content validation so the
+        # defensive fallback branch is exercised.
+        msg = AIMessage.model_construct(content=42)
         result = langchain_to_ipc_content(msg)
         assert result == "42"
 
     def test_none_content_fallback(self):
         """None content should return empty string."""
-        msg = AIMessage(content=None)
+        msg = AIMessage.model_construct(content=None)
         result = langchain_to_ipc_content(msg)
         assert result == ""
 
@@ -254,7 +256,7 @@ class TestExtractToolCalls:
 
     def test_tool_call_missing_fields(self):
         """Tool calls with missing keys should default gracefully."""
-        msg = AIMessage(
+        msg = AIMessage.model_construct(
             content="",
             tool_calls=[
                 {"name": "tool1"},
@@ -268,7 +270,7 @@ class TestExtractToolCalls:
 
     def test_tool_call_with_none_values(self):
         """Tool calls with None values should be normalised."""
-        msg = AIMessage(
+        msg = AIMessage.model_construct(
             content="",
             tool_calls=[
                 {"name": None, "args": None, "id": None},

@@ -20,8 +20,13 @@ logger = logging.getLogger(__name__)
 # Destructive tool and operation definitions
 # -----------------------------------------------------------------------
 
-DESTRUCTIVE_TOOLS: frozenset[str] = frozenset({"apply_ops"})
-"""Tool names that always require user confirmation before execution."""
+DESTRUCTIVE_TOOLS: frozenset[str] = frozenset({"apply_ops", "computer_use"})
+"""Tool names that always require user confirmation before execution.
+
+``computer_use`` is listed unconditionally: on the LangGraph path an
+autonomous computer-use session must never start without explicit user
+approval, independent of the composition root's configured
+``destructive_tool_names``."""
 
 DESTRUCTIVE_OPS: frozenset[str] = frozenset({
     "delete",
@@ -38,27 +43,55 @@ tools not in ``DESTRUCTIVE_TOOLS``."""
 # -----------------------------------------------------------------------
 
 
+def confirmation_reasons(
+    name: str,
+    args: Any,
+    *,
+    extra_destructive_tools: frozenset[str] | set[str] = frozenset(),
+) -> list[str]:
+    """Return the reasons a single tool call needs user approval.
+
+    An empty list means the call may run without confirmation.  A call is
+    destructive when its name is in :data:`DESTRUCTIVE_TOOLS` (or the
+    caller-supplied ``extra_destructive_tools``), or when its ``action``
+    argument names an operation in :data:`DESTRUCTIVE_OPS`.  Non-dict
+    ``args`` are treated as empty.
+    """
+    if not isinstance(args, dict):
+        args = {}
+    reasons: list[str] = []
+    if name in DESTRUCTIVE_TOOLS or name in extra_destructive_tools:
+        reasons.append(f"Tool '{name}' is classified as destructive")
+    action_value = args.get("action", "")
+    if isinstance(action_value, str) and action_value.lower() in DESTRUCTIVE_OPS:
+        reasons.append(f"Action '{action_value}' is a destructive operation")
+    return reasons
+
+
+def tool_call_requires_confirmation(
+    name: str,
+    args: Any,
+    *,
+    extra_destructive_tools: frozenset[str] | set[str] = frozenset(),
+) -> bool:
+    """Per-call variant of :func:`requires_confirmation`."""
+    return bool(
+        confirmation_reasons(name, args, extra_destructive_tools=extra_destructive_tools)
+    )
+
+
+def _call_name_and_args(call: Any) -> tuple[str, Any]:
+    if isinstance(call, dict):
+        return call.get("name", "") or "", call.get("args", {})
+    return getattr(call, "name", "") or "", getattr(call, "args", {})
+
+
 def requires_confirmation(state: dict[str, Any]) -> bool:
     """Check whether the pending tool call(s) in state need user approval.
 
-    Inspects the last ``AIMessage`` in ``state["messages"]`` for tool
-    calls.  Returns ``True`` if any of the following conditions hold:
-
-    1. The tool name is a member of :data:`DESTRUCTIVE_TOOLS`.
-    2. The tool call arguments contain an ``"action"`` whose value is a
-       member of :data:`DESTRUCTIVE_OPS`.
-
-    Parameters
-    ----------
-    state:
-        The current ``AgentState`` dictionary.  Must contain a
-        ``"messages"`` key with at least one :class:`AIMessage`.
-
-    Returns
-    -------
-    bool
-        ``True`` when user confirmation should be requested before the
-        tool is executed.
+    Inspects the last ``AIMessage`` in ``state["messages"]`` and returns
+    ``True`` if any of its tool calls satisfies
+    :func:`tool_call_requires_confirmation`.
     """
     messages = state.get("messages")
     if not messages:
@@ -79,35 +112,9 @@ def requires_confirmation(state: dict[str, Any]) -> bool:
         return False
 
     for call in tool_calls:
-        name: str = ""
-        args: dict[str, Any] = {}
-
-        if isinstance(call, dict):
-            name = call.get("name", "")
-            args = call.get("args", {})
-        else:
-            name = getattr(call, "name", "")
-            args = getattr(call, "args", {})
-
-        if not isinstance(args, dict):
-            args = {}
-
-        # Check 1: tool name is inherently destructive
-        if name in DESTRUCTIVE_TOOLS:
-            logger.debug(
-                "requires_confirmation: tool %r is in DESTRUCTIVE_TOOLS",
-                name,
-            )
-            return True
-
-        # Check 2: the 'action' argument names a destructive operation
-        action_value = args.get("action", "")
-        if isinstance(action_value, str) and action_value.lower() in DESTRUCTIVE_OPS:
-            logger.debug(
-                "requires_confirmation: tool %r has destructive action %r",
-                name,
-                action_value,
-            )
+        name, args = _call_name_and_args(call)
+        if tool_call_requires_confirmation(name, args):
+            logger.debug("requires_confirmation: tool %r requires confirmation", name)
             return True
 
     logger.debug("requires_confirmation: no destructive tool calls found")
@@ -168,34 +175,12 @@ def format_confirmation_request(state: dict[str, Any]) -> dict[str, Any]:
 
     tool_calls = getattr(last_message, "tool_calls", None) or []
     for call in tool_calls:
-        name: str = ""
-        args: dict[str, Any] = {}
-
-        if isinstance(call, dict):
-            name = call.get("name", "")
-            args = call.get("args", {})
-        else:
-            name = getattr(call, "name", "")
-            args = getattr(call, "args", {})
-
-        if not isinstance(args, dict):
-            args = {}
-
-        reason_parts: list[str] = []
-
-        if name in DESTRUCTIVE_TOOLS:
-            reason_parts.append(f"Tool '{name}' is classified as destructive")
-
-        action_value = args.get("action", "")
-        if isinstance(action_value, str) and action_value.lower() in DESTRUCTIVE_OPS:
-            reason_parts.append(
-                f"Action '{action_value}' is a destructive operation"
-            )
-
+        name, args = _call_name_and_args(call)
+        reason_parts = confirmation_reasons(name, args)
         if reason_parts:
             pending_tools.append({
                 "name": name,
-                "arguments": args,
+                "arguments": args if isinstance(args, dict) else {},
                 "reason": "; ".join(reason_parts),
             })
 
