@@ -10,6 +10,7 @@ Provides an async server that:
 
 import asyncio
 import inspect
+import hmac
 import json
 import logging
 import os
@@ -709,7 +710,7 @@ class IPCServer:
                     ).to_bytes()
                 )
                 return False
-            if auth_token == self._auth_token:
+            if hmac.compare_digest(auth_token.encode("utf-8"), self._auth_token.encode("utf-8")):
                 token_valid = True
 
         if not token_valid:

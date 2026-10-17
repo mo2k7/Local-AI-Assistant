@@ -1724,7 +1724,10 @@ async def run_server(
         print_info(f"IPC Server started on {server.endpoint_url}")
         print_info(f"Protocol version: {PROTOCOL_VERSION}")
         print_info(f"Code version: {reload_manager.version}")
-        print_info("Hot reload enabled - code changes will be auto-detected")
+        if is_hot_reload_enabled():
+            print_info("Hot reload enabled - code changes will be auto-detected")
+        else:
+            print_info("Hot reload disabled (set AI_AGENT_ENV=development to enable)")
         print_info("Press Ctrl+C to stop...")
 
         # Install signal handlers so SIGTERM/SIGINT trigger clean shutdown
