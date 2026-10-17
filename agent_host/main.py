@@ -10,7 +10,6 @@ It also provides IPC server mode for communication with the SwiftUI frontend.
 
 import argparse
 import asyncio
-import hashlib
 import json
 import logging
 import os
@@ -45,10 +44,6 @@ from agent_host.memory.manager import MemoryManager
 from agent_host.memory.migration import MemoryMigrationError, run_preflight_migration
 from agent_host.memory.store import get_db_metrics_snapshot
 from agent_host.observability import configure_logging
-from agent_host.observability import (
-    reset_request_context,
-    set_request_context,
-)
 from agent_host.response_sanitizer import (
     looks_like_json_payload,
     sanitize_user_visible_response,
@@ -65,21 +60,10 @@ EXIT_VALIDATION_ERROR = 3
 
 
 from agent_host.core.services.prompt_service import (  # noqa: E402
-    _VERBOSITY_LEVEL_BY_NAME,
     _format_exception_message,
     _format_tool_execution_output,
-    _model_supports_native_deep_think,
     _normalize_session_id,
-    _parse_browse_profile_strict,
-    _parse_deep_think_flag_strict,
-    _parse_execution_mode_strict,
     _parse_memory_mode,
-    _parse_memory_mode_strict,
-    _parse_presentation_style_strict,
-    _parse_stream_animation_style_strict,
-    _parse_verbosity_level_strict,
-    _resolve_model_timeout_seconds,
-    _resolve_prompt_timeout_seconds,
     _safe_env_float,
     _safe_env_int,
 )
