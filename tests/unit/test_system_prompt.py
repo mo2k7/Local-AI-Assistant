@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 
 from agent_host.system_prompt import (
+    PERMISSION_ATTESTATION_PROTOCOL,
     SystemPromptLoadError,
     build_system_prompt,
     format_tool_belt,
@@ -182,7 +183,10 @@ def test_build_system_prompt_without_tools_uses_base_prompt(tmp_path: Path) -> N
     base = load_system_prompt(prompt_path=prompt_path)
     built = build_system_prompt(tools=None, prompt_path=prompt_path)
 
-    assert built == base
+    # No tool belt without tools, but the Permission Attestation Protocol
+    # (spec section 5.5) is always appended, per build_system_prompt's contract.
+    assert built == base.strip() + "\n\n---\n\n" + PERMISSION_ATTESTATION_PROTOCOL
+    assert "ACTIVE TOOL BELT" not in built
 
 
 def test_load_system_prompt_raises_when_file_missing(tmp_path: Path) -> None:
