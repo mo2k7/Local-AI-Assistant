@@ -71,7 +71,7 @@ App → backend: JSON-RPC methods. All carry `op_id` (uuid hex) where a reply is
 | A→B | `tool.confirm` (existing) | `{request_id: guard_id, approved: bool, scope?: "once"\|"task"}` (`scope` defaults to `"once"`) |
 
 `Element = {id:int, role, subrole, label, value (≤200 chars, "" if secure), frame:[x,y,w,h] (screen pts, top-left origin), enabled, focused, selected, secure, text_selection:[loc,len]|null, actions:[str]}`
-`ActionPayload = {type, element_id?, x?, y?, text?, mode?, match?, range?, combo?, direction?, amount?, to_element_id?, to_x?, to_y?, name?, title?, url?, command?, ms?}`
+`ActionPayload = {type, element_id?, x?, y?, text?, mode?, match?, range?, combo?, direction?, amount?, to_element_id?, to_x?, to_y?, name?, title?, url?, command?, ms?, expect_role?, expect_label?}`
 
 ## 3. Examples
 
@@ -151,7 +151,14 @@ and nothing else besides `op_id`:
 ```json
 {
   "op_id": "7f3a9c1e2b4d4e58a0c6d1f9b2e3a4c5",
-  "action": {"type": "type_text", "element_id": 7, "text": "\nDentist 3pm", "mode": "insert"}
+  "action": {
+    "type": "type_text",
+    "element_id": 7,
+    "expect_role": "AXTextArea",
+    "expect_label": "Text",
+    "text": "\nDentist 3pm",
+    "mode": "insert"
+  }
 }
 ```
 
@@ -160,16 +167,58 @@ More `action` objects, one per action `type` (field meanings are in C3):
 <!-- example: act.actions -->
 ```json
 [
-  {"type": "click", "element_id": 6},
+  {"type": "click", "element_id": 6, "expect_role": "AXRadioButton", "expect_label": "Align Left"},
   {"type": "click", "x": 640.0, "y": 380.0},
-  {"type": "double_click", "element_id": 6},
-  {"type": "right_click", "element_id": 6},
-  {"type": "type_text", "element_id": 7, "text": "Hello", "mode": "replace_all"},
-  {"type": "select_text", "element_id": 7, "match": "Buy milk"},
-  {"type": "select_text", "element_id": 7, "range": [14, 8]},
+  {
+    "type": "double_click",
+    "element_id": 6,
+    "expect_role": "AXRadioButton",
+    "expect_label": "Align Left"
+  },
+  {
+    "type": "right_click",
+    "element_id": 6,
+    "expect_role": "AXRadioButton",
+    "expect_label": "Align Left"
+  },
+  {
+    "type": "type_text",
+    "element_id": 7,
+    "expect_role": "AXTextArea",
+    "expect_label": "Text",
+    "text": "Hello",
+    "mode": "replace_all"
+  },
+  {
+    "type": "select_text",
+    "element_id": 7,
+    "expect_role": "AXTextArea",
+    "expect_label": "Text",
+    "match": "Buy milk"
+  },
+  {
+    "type": "select_text",
+    "element_id": 7,
+    "expect_role": "AXTextArea",
+    "expect_label": "Text",
+    "range": [14, 8]
+  },
   {"type": "key", "combo": "cmd+shift+4"},
-  {"type": "scroll", "element_id": 7, "direction": "down", "amount": 5},
-  {"type": "drag", "element_id": 6, "to_element_id": 9},
+  {
+    "type": "scroll",
+    "element_id": 7,
+    "expect_role": "AXTextArea",
+    "expect_label": "Text",
+    "direction": "down",
+    "amount": 5
+  },
+  {
+    "type": "drag",
+    "element_id": 6,
+    "expect_role": "AXRadioButton",
+    "expect_label": "Align Left",
+    "to_element_id": 9
+  },
   {"type": "drag", "x": 100.0, "y": 200.0, "to_x": 300.0, "to_y": 200.0},
   {"type": "open_app", "name": "Notes"},
   {"type": "focus_window", "name": "Google Chrome", "title": "Inbox"},
@@ -349,6 +398,9 @@ show to the model. Code must not parse it.
 `found` (it still resolves), `frame` (its current `[x, y, w, h]`, or `null` when `found` is false or
 the action has no element target) and `enabled`. A request refused by the pre-check has `ok: false`,
 `after: null`, and nothing was performed; `used` then names the mechanism that would have been used.
+The pre-check also compares the resolved element's `role` and
+`label` with the action's `expect_role` and `expect_label` (C3); if either differs, the id now points
+at something else, so the app reports `found: false`, `ok: false`, `after: null` and executes nothing.
 The backend treats an element as stale when `found` is false or `frame` has moved away from the frame
 in the last `screen_state`, and then re-perceives and re-plans instead of acting. An action with no
 element target (`key`, `open_app`, a click by coordinates, ...) reports
@@ -357,11 +409,18 @@ element target (`key`, `open_app`, a click by coordinates, ...) reports
 **C3. `ActionPayload`.** `type` is the action name (`click`, `double_click`, `right_click`, `type_text`,
 `select_text`, `key`, `scroll`, `drag`, `open_app`, `focus_window`, `navigate`, `run_shell`, `wait`).
 `ask_user` and `done` are handled inside the backend and are never sent. `intent` is not part of the
-payload (the app learns it from the `ui` `step` message). Only the fields an action needs are present.
+payload (the app learns it from the `ui` `step` message). Only the fields an action needs are present,
+except that every action with an `element_id` also carries `expect_role` and `expect_label`.
+
+**Element ids are assigned per perceive**, in traversal order, and are **not stable across
+perceives**: the same id in a later `screen_state` may be a different element. An `act` may only
+target an id taken from the most recent `screen_state` the app sent, and says which element it
+means through `expect_role` and `expect_label`, copied from that element.
 
 | Field | Meaning |
 |---|---|
 | `element_id` | Target element; resolved by the app against the most recent `screen_state` it sent |
+| `expect_role`, `expect_label` | The `role` and `label` of the `element_id` element in that `screen_state`; the app refuses the action (C2) if the resolved element's role or label differ. Present exactly when `element_id` is |
 | `x`, `y` | Target point, screen points, top-left origin (fallback when no element fits) |
 | `text` | `type_text`: the text to type |
 | `mode` | `type_text`: `insert`, `replace_selection` or `replace_all` |

@@ -638,6 +638,9 @@ def test_doc_action_examples_only_use_documented_payload_fields() -> None:
     assert match
     allowed = {piece.strip().rstrip("?") for piece in match.group(1).split(",")}
     assert {"type", "element_id", "to_element_id", "combo", "ms"} <= allowed
+    # Ruling 6: the pre-check fields are part of the documented payload line.
+    assert {"expect_role", "expect_label"} <= allowed
+    assert "expect_role?, expect_label?}" in match.group(0)
 
     examples = doc_examples()
     actions = [examples["act"]["action"], *examples["act.actions"]]
@@ -659,6 +662,35 @@ def test_doc_action_examples_only_use_documented_payload_fields() -> None:
         "run_shell",
         "wait",
     }
+
+
+def test_doc_element_actions_carry_expect_role_and_label_from_the_element() -> None:
+    """Ruling 6: every example that targets an element_id names that element's role and label."""
+    screen = {e["id"]: e for e in load("screen_state_textedit.json")["elements"]}
+    examples = doc_examples()
+    actions = [examples["act"]["action"], *examples["act.actions"]]
+
+    targeted = [a for a in actions if "element_id" in a]
+    assert len(targeted) >= 8
+    for action in targeted:
+        element = screen[action["element_id"]]
+        assert action["expect_role"] == element["role"], action
+        assert action["expect_label"] == element["label"], action
+    for action in actions:
+        if "element_id" not in action:
+            assert "expect_role" not in action
+            assert "expect_label" not in action
+
+
+def test_doc_states_the_precheck_and_id_stability_rules() -> None:
+    """Ruling 6 sentences the Swift and Python lanes both rely on."""
+    text = " ".join(doc_text().split())
+    assert "Element ids are assigned per perceive" in text
+    assert "not stable across perceives" in text
+    assert "may only target an id taken from the most recent `screen_state`" in text
+    assert "every action with an `element_id` also carries `expect_role` and `expect_label`" in text
+    assert "if either differs" in text
+    assert "`found: false`, `ok: false`, `after: null` and executes nothing" in text
 
 
 def test_doc_control_steer_and_confirm_examples() -> None:
