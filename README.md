@@ -15,7 +15,8 @@ This project implements a highly capable AI assistant that natively integrates w
 ## Quickstart
 
 ### Requirements
-- Python 3.13+
+- Python 3.13 (the in-project `.venv` is built on 3.13)
+- [Poetry](https://python-poetry.org/) (not pip; there is no `requirements.txt`)
 - macOS (Tahoe or later recommended)
 - Google Gemini API Key
 
@@ -29,7 +30,14 @@ This project implements a highly capable AI assistant that natively integrates w
 
 2. **Install dependencies:**
    ```bash
+   poetry env use python3.13
    poetry install
+   ```
+   Poetry creates the virtualenv in-project at `.venv/`. If it ever breaks (a Homebrew
+   Python upgrade, or script shims still pointing at an old path after the folder was
+   moved), recreate it:
+   ```bash
+   rm -rf .venv && poetry env use python3.13 && poetry install
    ```
 
 3. **Configure Environment:**
