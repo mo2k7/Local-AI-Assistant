@@ -1,0 +1,646 @@
+# agent_host/computer_use/actions.py
+"""The live computer-use action vocabulary: what the model may call, and the gate every
+call passes before anything reaches the Mac app.
+
+* ``function_declarations`` is the tool list given to the model (flat JSON Schema, passed
+  through as ``parameters_json_schema`` by ``gemini_client``).
+* ``validate_action`` checks one function call against the most recent ``ScreenState`` and
+  returns a ``PlannedAction`` or raises ``InvalidAction`` with a reason the model can read.
+* ``to_payload`` builds the ``act`` ActionPayload of ``docs/computer-use-live-protocol.md``
+  (section C3) from the validated fields only.
+
+The model is an untrusted principal: unknown actions and unknown argument names are
+refused, element ids must exist in the screen state the model was shown, coordinates must
+be on screen and justified, and ``navigate`` only opens plain web URLs.
+
+Ring rule: standard library plus ``screen_state`` only.
+"""
+
+import copy
+import math
+import re
+from collections.abc import Mapping
+from dataclasses import dataclass
+from typing import Any
+from urllib.parse import urlsplit
+
+from agent_host.computer_use.screen_state import Element, ScreenState
+
+ACTION_NAMES = (
+    "click",
+    "double_click",
+    "right_click",
+    "type_text",
+    "select_text",
+    "key",
+    "scroll",
+    "drag",
+    "open_app",
+    "focus_window",
+    "navigate",
+    "run_shell",
+    "wait",
+    "ask_user",
+    "done",
+)
+
+#: Handled inside the backend; never sent to the app (protocol C3).
+BACKEND_ONLY_ACTIONS = frozenset({"ask_user", "done"})
+
+TYPE_MODES = ("insert", "replace_selection", "replace_all")
+SCROLL_DIRECTIONS = ("up", "down", "left", "right")
+DEFAULT_SCROLL_AMOUNT = 3
+MAX_SCROLL_AMOUNT = 50
+MAX_WAIT_MS = 10_000
+
+
+class InvalidAction(ValueError):
+    """A function call that must not be executed. ``reason`` is shown to the model."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+@dataclass(frozen=True)
+class PlannedAction:
+    """A validated action.
+
+    ``args`` holds the normalised arguments without ``intent`` (``why_coordinates`` is
+    kept for the audit trail but never sent). ``expect_role`` / ``expect_label`` are the
+    role and label of the ``element_id`` target in the screen state it was validated
+    against; the app's pre-check refuses to act if the id now resolves to anything else
+    (element ids are only meaningful within one perceive).
+    """
+
+    name: str
+    args: dict[str, Any]
+    intent: str
+    expect_role: str = ""
+    expect_label: str = ""
+
+
+# --- navigate URL policy (moved here from translate.py) -------------------------------
+
+# ``navigate`` is handed to NSWorkspace.open on the Mac, which happily opens ANY
+# registered URL scheme (file:, x-apple.systempreferences:, smb:, zoommtg:, javascript:
+# in some browsers, ...). The model is untrusted, so only plain web URLs are allowed.
+# The Swift executor enforces the same rule.
+_ALLOWED_NAVIGATE_SCHEMES = frozenset({"http", "https"})
+_URL_SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.\-]*:")
+
+
+def normalize_navigate_url(raw: object) -> str | None:
+    """Return a safe ``http(s)://host...`` URL, or None to refuse.
+
+    A bare host ("example.com/path") gets ``https://``. Anything that already names a
+    scheme must be http/https; an empty host is refused. Fail closed: ambiguous inputs
+    like ``localhost:8080`` parse as a scheme and are refused.
+    """
+    if not isinstance(raw, str):
+        return None
+    url = raw.strip()
+    if not url:
+        return None
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in url):
+        return None
+    if not _URL_SCHEME_RE.match(url):
+        url = "https://" + url
+    try:
+        parts = urlsplit(url)
+        host = parts.hostname
+    except ValueError:
+        return None
+    if parts.scheme.lower() not in _ALLOWED_NAVIGATE_SCHEMES:
+        return None
+    if not host or any(ch.isspace() for ch in host):
+        return None
+    return url
+
+
+# --- declarations ---------------------------------------------------------------------
+
+_INTENT = {
+    "type": "string",
+    "description": (
+        "One short sentence for the user: what this step does and why "
+        "(e.g. 'Open the File menu to find Export')."
+    ),
+}
+_ELEMENT_ID = {
+    "type": "integer",
+    "description": (
+        "Target element: an id (#n) from the latest element list. Prefer this over x/y."
+    ),
+}
+_X = {
+    "type": "number",
+    "description": (
+        "Target x in screen points (top-left origin). Only when no listed element fits; "
+        "then why_coordinates is required."
+    ),
+}
+_Y = {
+    "type": "number",
+    "description": "Target y in screen points (top-left origin). Use together with x.",
+}
+_WHY_COORDINATES = {
+    "type": "string",
+    "description": (
+        "Required whenever x/y (or to_x/to_y) are used: why no listed element could be "
+        "targeted instead."
+    ),
+}
+_TARGET = {"element_id": _ELEMENT_ID, "x": _X, "y": _Y, "why_coordinates": _WHY_COORDINATES}
+
+
+def _decl(name: str, description: str, props: dict[str, Any], required: tuple[str, ...]) -> dict:
+    return {
+        "name": name,
+        "description": description,
+        "parameters": {
+            "type": "object",
+            "properties": {"intent": _INTENT, **props},
+            "required": ["intent", *required],
+        },
+    }
+
+
+_DECLARATIONS: tuple[dict[str, Any], ...] = (
+    _decl("click", "Left-click an element (or a point).", _TARGET, ()),
+    _decl("double_click", "Double-click an element (or a point).", _TARGET, ()),
+    _decl("right_click", "Right-click an element (or a point) to open its context menu.",
+          _TARGET, ()),
+    _decl(
+        "type_text",
+        "Type text into an element (or into the focused element when no target is given).",
+        {
+            **_TARGET,
+            "text": {"type": "string", "description": "The exact text to type."},
+            "mode": {
+                "type": "string",
+                "enum": list(TYPE_MODES),
+                "description": (
+                    "insert (default): at the caret; replace_selection: over the selected "
+                    "text; replace_all: replace the element's whole value."
+                ),
+            },
+        },
+        ("text",),
+    ),
+    _decl(
+        "select_text",
+        "Select text inside a text element: give exactly one of match or range.",
+        {
+            "element_id": _ELEMENT_ID,
+            "match": {
+                "type": "string",
+                "description": "Select the first occurrence of this literal text.",
+            },
+            "range": {
+                "type": "array",
+                "items": {"type": "integer"},
+                "description": "[location, length] in UTF-16 code units of the value.",
+            },
+        },
+        ("element_id",),
+    ),
+    _decl(
+        "key",
+        "Press a key or keyboard shortcut.",
+        {
+            "combo": {
+                "type": "string",
+                "description": (
+                    "Lowercase modifiers and one key joined by '+', e.g. 'cmd+s', "
+                    "'cmd+shift+4', 'return', 'escape'."
+                ),
+            }
+        },
+        ("combo",),
+    ),
+    _decl(
+        "scroll",
+        "Scroll inside an element (or at a point).",
+        {
+            **_TARGET,
+            "direction": {"type": "string", "enum": list(SCROLL_DIRECTIONS)},
+            "amount": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": MAX_SCROLL_AMOUNT,
+                "description": f"Scroll steps (default {DEFAULT_SCROLL_AMOUNT}).",
+            },
+        },
+        ("direction",),
+    ),
+    _decl(
+        "drag",
+        "Drag from an element (or point) to another element (or point).",
+        {
+            **_TARGET,
+            "to_element_id": {"type": "integer", "description": "Destination element id."},
+            "to_x": {"type": "number", "description": "Destination x (needs why_coordinates)."},
+            "to_y": {"type": "number", "description": "Destination y (needs why_coordinates)."},
+        },
+        (),
+    ),
+    _decl(
+        "open_app",
+        "Launch or bring an application to the front.",
+        {"name": {"type": "string", "description": "Application name, e.g. 'Notes'."}},
+        ("name",),
+    ),
+    _decl(
+        "focus_window",
+        "Bring a window of an application to the front.",
+        {
+            "name": {"type": "string", "description": "Application name."},
+            "title": {"type": "string", "description": "Window title (optional)."},
+        },
+        ("name",),
+    ),
+    _decl(
+        "navigate",
+        "Open a web page (http or https only) in the browser.",
+        {"url": {"type": "string", "description": "An http:// or https:// URL."}},
+        ("url",),
+    ),
+    _decl(
+        "run_shell",
+        "Run a shell command. Always asks the user first.",
+        {"command": {"type": "string", "description": "The exact command line."}},
+        ("command",),
+    ),
+    _decl(
+        "wait",
+        "Wait for the screen to settle (loading, animations).",
+        {
+            "ms": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": MAX_WAIT_MS,
+                "description": "Milliseconds to wait (at most 10000).",
+            }
+        },
+        ("ms",),
+    ),
+    _decl(
+        "ask_user",
+        "Ask the user a question when the task is ambiguous or you are stuck.",
+        {"question": {"type": "string", "description": "One clear question."}},
+        ("question",),
+    ),
+    _decl(
+        "done",
+        "Finish the task. Only when the screen shows it is complete.",
+        {
+            "summary": {"type": "string", "description": "What was done, for the user."},
+            "evidence": {
+                "type": "string",
+                "description": (
+                    "What on the current screen proves the task is complete "
+                    "(cite element ids or visible text)."
+                ),
+            },
+        },
+        ("summary", "evidence"),
+    ),
+)
+
+
+def function_declarations() -> list[dict]:
+    """The model's tool list, one declaration per ``ACTION_NAMES`` entry (fresh copies)."""
+    return copy.deepcopy(list(_DECLARATIONS))
+
+
+_ALLOWED_ARGS: dict[str, frozenset[str]] = {
+    decl["name"]: frozenset(decl["parameters"]["properties"]) for decl in _DECLARATIONS
+}
+
+#: ActionPayload fields each action sends (``type`` and ``expect_*`` are added).
+_PAYLOAD_FIELDS: dict[str, tuple[str, ...]] = {
+    "click": ("element_id", "x", "y"),
+    "double_click": ("element_id", "x", "y"),
+    "right_click": ("element_id", "x", "y"),
+    "type_text": ("element_id", "x", "y", "text", "mode"),
+    "select_text": ("element_id", "match", "range"),
+    "key": ("combo",),
+    "scroll": ("element_id", "x", "y", "direction", "amount"),
+    "drag": ("element_id", "x", "y", "to_element_id", "to_x", "to_y"),
+    "open_app": ("name",),
+    "focus_window": ("name", "title"),
+    "navigate": ("url",),
+    "run_shell": ("command",),
+    "wait": ("ms",),
+}
+
+
+# --- validation -----------------------------------------------------------------------
+
+
+def validate_action(name: str, args: dict, state: ScreenState) -> PlannedAction:
+    """Validate one model function call against ``state`` (the screen the model saw).
+
+    Raises ``InvalidAction`` for an unknown action or argument, a missing/blank
+    ``intent``, an element id not in ``state``, coordinates that are off screen or lack
+    ``why_coordinates``, a non-http(s) ``navigate``, ``wait.ms`` above 10000, or any
+    other malformed argument. ``None`` values count as "not given".
+    """
+    if not isinstance(name, str) or name not in ACTION_NAMES:
+        raise InvalidAction(
+            f"unknown action {name!r}; use one of: {', '.join(ACTION_NAMES)}. Nothing was done."
+        )
+    if not isinstance(args, Mapping):
+        raise InvalidAction(f"{name}: arguments must be an object. Nothing was done.")
+    given = {k: v for k, v in args.items() if v is not None}
+    unknown = sorted(str(k) for k in given if k not in _ALLOWED_ARGS[name])
+    if unknown:
+        allowed = ", ".join(sorted(_ALLOWED_ARGS[name]))
+        raise InvalidAction(
+            f"{name}: unknown argument(s) {', '.join(unknown)}; allowed: {allowed}. "
+            "Nothing was done."
+        )
+
+    intent = _text(given, "intent", name)
+    checker = _CHECKERS[name]
+    out, target = checker(name, given, state)
+    return PlannedAction(
+        name=name,
+        args=out,
+        intent=intent,
+        expect_role=target.role if target else "",
+        expect_label=target.label if target else "",
+    )
+
+
+def _fail(name: str, message: str) -> InvalidAction:
+    return InvalidAction(f"{name}: {message}. Nothing was done.")
+
+
+def _text(args: Mapping[str, Any], key: str, name: str, *, allow_empty: bool = False) -> str:
+    if key not in args:
+        raise _fail(name, f"'{key}' is required")
+    value = args[key]
+    if not isinstance(value, str):
+        raise _fail(name, f"'{key}' must be a string")
+    if not allow_empty and not value.strip():
+        raise _fail(name, f"'{key}' must not be empty")
+    return value if allow_empty else value.strip()
+
+
+def _integer(value: Any, what: str, name: str) -> int:
+    # Gemini delivers JSON numbers as floats (7 arrives as 7.0): accept integral floats.
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        raise _fail(name, f"{what} must be an integer")
+    if isinstance(value, float):
+        if not value.is_integer():
+            raise _fail(name, f"{what} must be an integer")
+        return int(value)
+    return value
+
+
+def _element(args: Mapping[str, Any], key: str, name: str, state: ScreenState) -> Element:
+    element_id = _integer(args[key], f"'{key}'", name)
+    found = state.element(element_id)
+    if found is None:
+        raise _fail(
+            name,
+            f"element #{element_id} is not in the current element list; "
+            "use an id from the latest screen",
+        )
+    return found
+
+
+def _point(
+    args: Mapping[str, Any], kx: str, ky: str, name: str, state: ScreenState
+) -> tuple[float, float]:
+    if (kx in args) != (ky in args):
+        raise _fail(name, f"'{kx}' and '{ky}' must be given together")
+    coords = []
+    for key in (kx, ky):
+        value = args[key]
+        if isinstance(value, bool) or not isinstance(value, int | float):
+            raise _fail(name, f"'{key}' must be a number")
+        if not math.isfinite(value):
+            raise _fail(name, f"'{key}' must be a finite number")
+        coords.append(float(value))
+    x, y = coords
+    if not (0 <= x < state.width_pt and 0 <= y < state.height_pt):
+        raise _fail(
+            name,
+            f"point ({x:g}, {y:g}) is outside the screen "
+            f"(0..{state.width_pt} x 0..{state.height_pt} points)",
+        )
+    _text(args, "why_coordinates", name)
+    return x, y
+
+
+def _target(
+    name: str,
+    args: Mapping[str, Any],
+    out: dict[str, Any],
+    state: ScreenState,
+    *,
+    required: bool,
+) -> Element | None:
+    """Element-or-point target. Writes ``element_id`` or ``x``/``y`` into ``out``."""
+    has_element = "element_id" in args
+    has_point = "x" in args or "y" in args
+    if has_element and has_point:
+        raise _fail(name, "give either element_id or x/y, not both")
+    if has_element:
+        element = _element(args, "element_id", name, state)
+        out["element_id"] = element.id
+        return element
+    if has_point:
+        out["x"], out["y"] = _point(args, "x", "y", name, state)
+        return None
+    if required:
+        raise _fail(name, "a target is required: element_id (preferred) or x/y")
+    return None
+
+
+def _keep_why(name: str, args: Mapping[str, Any], out: dict[str, Any]) -> None:
+    """Keep the (already checked) justification when a point target is used, for audit."""
+    if any(k in out for k in ("x", "to_x")):
+        out["why_coordinates"] = _text(args, "why_coordinates", name)
+
+
+_Result = tuple[dict[str, Any], Element | None]
+
+
+def _check_pointer(name: str, args: Mapping[str, Any], state: ScreenState) -> _Result:
+    out: dict[str, Any] = {}
+    target = _target(name, args, out, state, required=True)
+    _keep_why(name, args, out)
+    return out, target
+
+
+def _check_type_text(name: str, args: Mapping[str, Any], state: ScreenState) -> _Result:
+    out: dict[str, Any] = {}
+    target = _target(name, args, out, state, required=False)
+    _keep_why(name, args, out)
+    mode = args.get("mode", "insert")
+    if mode not in TYPE_MODES:
+        raise _fail(name, f"'mode' must be one of {', '.join(TYPE_MODES)}")
+    text = _text(args, "text", name, allow_empty=True)
+    if mode == "insert" and not text:
+        raise _fail(name, "'text' must not be empty when inserting")
+    out["text"] = text
+    out["mode"] = mode
+    return out, target
+
+
+def _check_select_text(name: str, args: Mapping[str, Any], state: ScreenState) -> _Result:
+    if "element_id" not in args:
+        raise _fail(name, "'element_id' is required")
+    target = _element(args, "element_id", name, state)
+    out: dict[str, Any] = {"element_id": target.id}
+    if ("match" in args) == ("range" in args):
+        raise _fail(name, "give exactly one of 'match' or 'range'")
+    if "match" in args:
+        out["match"] = _text(args, "match", name, allow_empty=True)
+        if not out["match"]:
+            raise _fail(name, "'match' must not be empty")
+    else:
+        raw = args["range"]
+        if not isinstance(raw, list | tuple) or len(raw) != 2:
+            raise _fail(name, "'range' must be [location, length]")
+        loc, length = (_integer(v, "'range'", name) for v in raw)
+        if loc < 0 or length < 0:
+            raise _fail(name, "'range' values must not be negative")
+        out["range"] = [loc, length]
+    return out, target
+
+
+def _check_key(name: str, args: Mapping[str, Any], state: ScreenState) -> _Result:
+    combo = _text(args, "combo", name).lower()
+    parts = [part.strip() for part in combo.split("+")]
+    if any(not part or any(ch.isspace() for ch in part) for part in parts):
+        raise _fail(name, "'combo' must be keys joined by '+', e.g. 'cmd+shift+4'")
+    return {"combo": "+".join(parts)}, None
+
+
+def _check_scroll(name: str, args: Mapping[str, Any], state: ScreenState) -> _Result:
+    out: dict[str, Any] = {}
+    target = _target(name, args, out, state, required=True)
+    _keep_why(name, args, out)
+    direction = args.get("direction")
+    if direction not in SCROLL_DIRECTIONS:
+        raise _fail(name, f"'direction' must be one of {', '.join(SCROLL_DIRECTIONS)}")
+    amount = _integer(args.get("amount", DEFAULT_SCROLL_AMOUNT), "'amount'", name)
+    if not 1 <= amount <= MAX_SCROLL_AMOUNT:
+        raise _fail(name, f"'amount' must be between 1 and {MAX_SCROLL_AMOUNT}")
+    out["direction"] = direction
+    out["amount"] = amount
+    return out, target
+
+
+def _check_drag(name: str, args: Mapping[str, Any], state: ScreenState) -> _Result:
+    out: dict[str, Any] = {}
+    target = _target(name, args, out, state, required=True)
+    has_element = "to_element_id" in args
+    has_point = "to_x" in args or "to_y" in args
+    if has_element == has_point:
+        raise _fail(name, "give exactly one destination: to_element_id or to_x/to_y")
+    if has_element:
+        out["to_element_id"] = _element(args, "to_element_id", name, state).id
+    else:
+        out["to_x"], out["to_y"] = _point(args, "to_x", "to_y", name, state)
+    _keep_why(name, args, out)
+    return out, target
+
+
+def _check_open_app(name: str, args: Mapping[str, Any], state: ScreenState) -> _Result:
+    return {"name": _text(args, "name", name)}, None
+
+
+def _check_focus_window(name: str, args: Mapping[str, Any], state: ScreenState) -> _Result:
+    out: dict[str, Any] = {"name": _text(args, "name", name)}
+    if "title" in args:
+        title = _text(args, "title", name, allow_empty=True).strip()
+        if title:
+            out["title"] = title
+    return out, None
+
+
+def _check_navigate(name: str, args: Mapping[str, Any], state: ScreenState) -> _Result:
+    if "url" not in args:
+        raise _fail(name, "'url' is required")
+    url = normalize_navigate_url(args["url"])
+    if url is None:
+        raise _fail(
+            name,
+            "only http:// or https:// URLs with a host name can be opened; other schemes "
+            "(file:, javascript:, app or system-settings schemes, smb:, ...) are blocked",
+        )
+    return {"url": url}, None
+
+
+def _check_run_shell(name: str, args: Mapping[str, Any], state: ScreenState) -> _Result:
+    _text(args, "command", name)  # must not be blank
+    return {"command": args["command"]}, None
+
+
+def _check_wait(name: str, args: Mapping[str, Any], state: ScreenState) -> _Result:
+    if "ms" not in args:
+        raise _fail(name, "'ms' is required")
+    ms = _integer(args["ms"], "'ms'", name)
+    if not 0 <= ms <= MAX_WAIT_MS:
+        raise _fail(name, f"'ms' must be between 0 and {MAX_WAIT_MS}")
+    return {"ms": ms}, None
+
+
+def _check_ask_user(name: str, args: Mapping[str, Any], state: ScreenState) -> _Result:
+    return {"question": _text(args, "question", name)}, None
+
+
+def _check_done(name: str, args: Mapping[str, Any], state: ScreenState) -> _Result:
+    return {"summary": _text(args, "summary", name), "evidence": _text(args, "evidence", name)}, None
+
+
+_CHECKERS = {
+    "click": _check_pointer,
+    "double_click": _check_pointer,
+    "right_click": _check_pointer,
+    "type_text": _check_type_text,
+    "select_text": _check_select_text,
+    "key": _check_key,
+    "scroll": _check_scroll,
+    "drag": _check_drag,
+    "open_app": _check_open_app,
+    "focus_window": _check_focus_window,
+    "navigate": _check_navigate,
+    "run_shell": _check_run_shell,
+    "wait": _check_wait,
+    "ask_user": _check_ask_user,
+    "done": _check_done,
+}
+
+
+# --- payload --------------------------------------------------------------------------
+
+
+def to_payload(action: PlannedAction) -> dict:
+    """The ``act`` ActionPayload for ``action`` (protocol C3 plus Ruling 6).
+
+    Only the fields the action type sends are copied (never ``intent`` or
+    ``why_coordinates``). An ``element_id`` target also carries ``expect_role`` and
+    ``expect_label``. Raises ``ValueError`` for ``ask_user`` / ``done`` (handled in the
+    backend, never sent) and for unknown names.
+    """
+    if action.name in BACKEND_ONLY_ACTIONS:
+        raise ValueError(f"{action.name} is handled by the backend and is never sent to the app")
+    fields = _PAYLOAD_FIELDS.get(action.name)
+    if fields is None:
+        raise ValueError(f"unknown action {action.name!r}")
+    payload: dict[str, Any] = {"type": action.name}
+    for key in fields:
+        if key in action.args:
+            value = action.args[key]
+            payload[key] = list(value) if key == "range" else value
+    if "element_id" in payload:
+        payload["expect_role"] = action.expect_role
+        payload["expect_label"] = action.expect_label
+    return payload

@@ -1,0 +1,438 @@
+"""Tests for the live computer-use action vocabulary (Task 2).
+
+``agent_host/computer_use/actions.py`` is where the model's function calls stop being
+untrusted text: every call is validated against the most recent ``ScreenState`` before
+anything is sent to the app, and ``to_payload`` builds the ``act`` ActionPayload from the
+validated fields only.
+"""
+
+from __future__ import annotations
+
+import ast
+import json
+import math
+import re
+import sys
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from agent_host.computer_use import actions
+from agent_host.computer_use.actions import (
+    ACTION_NAMES,
+    InvalidAction,
+    PlannedAction,
+    function_declarations,
+    normalize_navigate_url,
+    to_payload,
+    validate_action,
+)
+from agent_host.computer_use.screen_state import ScreenState, parse_screen_state
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+FIXTURES = REPO_ROOT / "tests" / "fixtures" / "computer_use"
+PROTOCOL_DOC = REPO_ROOT / "docs" / "computer-use-live-protocol.md"
+_EXAMPLE_RE = re.compile(r"<!-- example: ([\w.]+) -->\n```json\n(.*?)\n```", re.DOTALL)
+
+ELEMENT_TARGETING = ("click", "double_click", "right_click", "type_text", "scroll", "drag")
+#: ActionPayload fields from the protocol table, plus Ruling 6's pre-check fields.
+PAYLOAD_FIELDS = {
+    "type",
+    "element_id",
+    "x",
+    "y",
+    "text",
+    "mode",
+    "match",
+    "range",
+    "combo",
+    "direction",
+    "amount",
+    "to_element_id",
+    "to_x",
+    "to_y",
+    "name",
+    "title",
+    "url",
+    "command",
+    "ms",
+    "expect_role",
+    "expect_label",
+}
+
+
+@pytest.fixture(scope="module")
+def state() -> ScreenState:
+    payload = json.loads((FIXTURES / "screen_state_textedit.json").read_text(encoding="utf-8"))
+    return parse_screen_state(payload)
+
+
+def doc_examples() -> dict[str, Any]:
+    found = _EXAMPLE_RE.findall(PROTOCOL_DOC.read_text(encoding="utf-8"))
+    return {name: json.loads(body) for name, body in found}
+
+
+def declarations_by_name() -> dict[str, dict[str, Any]]:
+    return {decl["name"]: decl for decl in function_declarations()}
+
+
+def without_expect(payload: dict[str, Any]) -> dict[str, Any]:
+    return {k: v for k, v in payload.items() if k not in ("expect_role", "expect_label")}
+
+
+def rejected(name: str, args: dict[str, Any], state: ScreenState) -> str:
+    with pytest.raises(InvalidAction) as info:
+        validate_action(name, args, state)
+    assert info.value.reason
+    assert str(info.value) == info.value.reason
+    return info.value.reason
+
+
+# --- declarations ---------------------------------------------------------------------
+
+
+def test_every_declaration_requires_intent() -> None:
+    decls = function_declarations()
+    assert [d["name"] for d in decls] == list(ACTION_NAMES)
+    assert ACTION_NAMES == (
+        "click",
+        "double_click",
+        "right_click",
+        "type_text",
+        "select_text",
+        "key",
+        "scroll",
+        "drag",
+        "open_app",
+        "focus_window",
+        "navigate",
+        "run_shell",
+        "wait",
+        "ask_user",
+        "done",
+    )
+    for decl in decls:
+        assert isinstance(decl["description"], str) and decl["description"], decl["name"]
+        params = decl["parameters"]
+        assert params["type"] == "object"
+        assert "intent" in params["required"], decl["name"]
+        assert params["properties"]["intent"]["type"] == "string"
+        assert set(params["required"]) <= set(params["properties"]), decl["name"]
+        # Flat JSON Schema only: gemini_client passes it through as parameters_json_schema.
+        flat = json.dumps(params)
+        assert "oneOf" not in flat and "anyOf" not in flat and "allOf" not in flat
+
+
+def test_declarations_describe_targets_modes_and_limits() -> None:
+    decls = declarations_by_name()
+    for name in ELEMENT_TARGETING:
+        props = decls[name]["parameters"]["properties"]
+        assert props["element_id"]["type"] == "integer", name
+        assert props["x"]["type"] == "number", name
+        assert props["y"]["type"] == "number", name
+        assert props["why_coordinates"]["type"] == "string", name
+        assert "why_coordinates" in props["x"]["description"], name
+
+    type_text = decls["type_text"]["parameters"]
+    assert type_text["properties"]["mode"]["enum"] == ["insert", "replace_selection", "replace_all"]
+    assert "text" in type_text["required"]
+
+    assert set(decls["done"]["parameters"]["required"]) == {"intent", "summary", "evidence"}
+    assert decls["wait"]["parameters"]["properties"]["ms"]["maximum"] == 10000
+    assert decls["scroll"]["parameters"]["properties"]["direction"]["enum"] == [
+        "up",
+        "down",
+        "left",
+        "right",
+    ]
+    assert decls["navigate"]["parameters"]["required"] == ["intent", "url"]
+    assert decls["run_shell"]["parameters"]["required"] == ["intent", "command"]
+
+
+def test_declarations_are_fresh_copies() -> None:
+    first = function_declarations()
+    first[0]["parameters"]["required"].clear()
+    assert "intent" in function_declarations()[0]["parameters"]["required"]
+
+
+# --- validation -----------------------------------------------------------------------
+
+
+def test_element_target_must_exist(state: ScreenState) -> None:
+    ok = validate_action("click", {"intent": "Open the Font menu", "element_id": 5}, state)
+    assert ok == PlannedAction(
+        name="click",
+        args={"element_id": 5},
+        intent="Open the Font menu",
+        expect_role="AXPopUpButton",
+        expect_label="Font",
+    )
+
+    reason = rejected("click", {"intent": "x", "element_id": 999}, state)
+    assert "999" in reason
+    rejected("double_click", {"intent": "x", "element_id": 0}, state)
+    rejected("select_text", {"intent": "x", "element_id": 42, "match": "milk"}, state)
+    rejected("drag", {"intent": "x", "element_id": 6, "to_element_id": 404}, state)
+    rejected("type_text", {"intent": "x", "element_id": 999, "text": "hi"}, state)
+
+    # A click needs a target; element and point together are ambiguous.
+    rejected("click", {"intent": "x"}, state)
+    rejected(
+        "click",
+        {"intent": "x", "element_id": 5, "x": 10, "y": 10, "why_coordinates": "w"},
+        state,
+    )
+    # Gemini sends integers as JSON floats: integral floats are ids, others are not.
+    assert validate_action("click", {"intent": "x", "element_id": 5.0}, state).args == {
+        "element_id": 5
+    }
+    rejected("click", {"intent": "x", "element_id": 5.5}, state)
+    rejected("click", {"intent": "x", "element_id": True}, state)
+    rejected("click", {"intent": "x", "element_id": "5"}, state)
+
+
+def test_coordinates_need_justification_and_bounds(state: ScreenState) -> None:
+    reason = rejected("click", {"intent": "x", "x": 640, "y": 380}, state)
+    assert "why_coordinates" in reason
+    rejected("click", {"intent": "x", "x": 640, "y": 380, "why_coordinates": "  "}, state)
+
+    ok = validate_action(
+        "click",
+        {"intent": "x", "x": 640, "y": 380, "why_coordinates": "canvas has no elements"},
+        state,
+    )
+    assert ok.args == {"x": 640.0, "y": 380.0, "why_coordinates": "canvas has no elements"}
+    assert (ok.expect_role, ok.expect_label) == ("", "")
+
+    why = {"intent": "x", "why_coordinates": "no element there"}
+    for x, y in ((-1, 10), (10, -0.5), (1440, 10), (10, 900), (5000, 5000)):
+        assert "screen" in rejected("click", {**why, "x": x, "y": y}, state)
+    validate_action("click", {**why, "x": 0, "y": 0}, state)
+    validate_action("click", {**why, "x": 1439.5, "y": 899.5}, state)
+    rejected("click", {**why, "x": math.nan, "y": 10}, state)
+    rejected("click", {**why, "x": math.inf, "y": 10}, state)
+    rejected("click", {**why, "x": True, "y": 10}, state)
+    rejected("click", {**why, "x": 10}, state)  # x without y
+    rejected("click", {**why, "y": 10}, state)
+
+    # drag destinations obey the same rules.
+    rejected("drag", {"intent": "x", "element_id": 6, "to_x": 10, "to_y": 10}, state)
+    rejected("drag", {**why, "element_id": 6, "to_x": 2000, "to_y": 10}, state)
+    rejected("drag", {**why, "element_id": 6}, state)  # no destination
+    rejected("drag", {**why, "element_id": 6, "to_element_id": 9, "to_x": 1, "to_y": 1}, state)
+    ok_drag = validate_action("drag", {**why, "element_id": 6, "to_x": 10, "to_y": 20}, state)
+    assert to_payload(ok_drag) == {
+        "type": "drag",
+        "element_id": 6,
+        "to_x": 10.0,
+        "to_y": 20.0,
+        "expect_role": "AXRadioButton",
+        "expect_label": "Align Left",
+    }
+
+
+def test_navigate_rejects_non_http(state: ScreenState) -> None:
+    for url in (
+        "file:///etc/passwd",
+        "javascript:alert(1)",
+        "x-apple.systempreferences:com.apple.preference.security",
+        "smb://server/share",
+        "localhost:8080",
+        "https://",
+        "",
+        "   ",
+        "http://exa mple.com",
+        "https://example.com/\nfile:///x",
+        42,
+    ):
+        rejected("navigate", {"intent": "x", "url": url}, state)
+    rejected("navigate", {"intent": "x"}, state)
+
+    planned = validate_action("navigate", {"intent": "x", "url": "example.com/path"}, state)
+    assert to_payload(planned) == {"type": "navigate", "url": "https://example.com/path"}
+    assert normalize_navigate_url("HTTP://Example.com") == "HTTP://Example.com"
+
+
+def test_translate_reuses_the_moved_url_policy() -> None:
+    from agent_host.computer_use import translate
+
+    assert translate.normalize_navigate_url is actions.normalize_navigate_url
+
+
+def test_done_requires_evidence(state: ScreenState) -> None:
+    rejected("done", {"intent": "Finish", "summary": "Added the reminder"}, state)
+    rejected("done", {"intent": "Finish", "summary": "Added", "evidence": "   "}, state)
+    rejected("done", {"intent": "Finish", "summary": "", "evidence": "Text shows it"}, state)
+    rejected("done", {"intent": "Finish", "evidence": "Text shows it"}, state)
+
+    planned = validate_action(
+        "done",
+        {
+            "intent": "Finish",
+            "summary": "Added the reminder",
+            "evidence": "Element #7 now ends with 'Dentist 3pm'",
+        },
+        state,
+    )
+    assert planned.args == {
+        "summary": "Added the reminder",
+        "evidence": "Element #7 now ends with 'Dentist 3pm'",
+    }
+    # done and ask_user are handled by the backend and never sent to the app (C3).
+    with pytest.raises(ValueError):
+        to_payload(planned)
+    asked = validate_action("ask_user", {"intent": "Check", "question": "Which file?"}, state)
+    with pytest.raises(ValueError):
+        to_payload(asked)
+    rejected("ask_user", {"intent": "Check", "question": ""}, state)
+
+
+def test_intent_is_required_everywhere(state: ScreenState) -> None:
+    for name in ACTION_NAMES:
+        rejected(name, {}, state)
+    rejected("key", {"combo": "cmd+s"}, state)
+    rejected("key", {"intent": "", "combo": "cmd+s"}, state)
+    rejected("key", {"intent": 7, "combo": "cmd+s"}, state)
+    planned = validate_action("key", {"intent": "  Save the file ", "combo": "cmd+s"}, state)
+    assert planned.intent == "Save the file"
+
+
+def test_unknown_names_and_arguments_are_rejected(state: ScreenState) -> None:
+    assert "unknown action" in rejected("click_at", {"intent": "x"}, state)
+    rejected("", {"intent": "x"}, state)
+    rejected("key", {"intent": "x", "combo": "cmd+s", "keys": ["cmd", "s"]}, state)
+    rejected("select_text", {"intent": "x", "element_id": 7, "match": "a", "x": 1, "y": 1}, state)
+    with pytest.raises(InvalidAction):
+        validate_action("key", "cmd+s", state)  # type: ignore[arg-type]
+    # A None value means "not given" (Gemini sometimes sends nulls for optional fields).
+    planned = validate_action(
+        "focus_window", {"intent": "x", "name": "Notes", "title": None}, state
+    )
+    assert to_payload(planned) == {"type": "focus_window", "name": "Notes"}
+
+
+def test_argument_rules_per_action(state: ScreenState) -> None:
+    # type_text: mode enum, defaults to insert; insert needs text.
+    planned = validate_action("type_text", {"intent": "x", "element_id": 7, "text": "hi"}, state)
+    assert planned.args["mode"] == "insert"
+    rejected("type_text", {"intent": "x", "element_id": 7, "text": "hi", "mode": "append"}, state)
+    rejected("type_text", {"intent": "x", "element_id": 7, "text": ""}, state)
+    rejected("type_text", {"intent": "x", "element_id": 7}, state)
+    cleared = validate_action(
+        "type_text", {"intent": "x", "element_id": 7, "text": "", "mode": "replace_all"}, state
+    )
+    assert cleared.args["text"] == ""
+    # type_text without a target types into the focused element.
+    assert to_payload(validate_action("type_text", {"intent": "x", "text": "hi"}, state)) == {
+        "type": "type_text",
+        "text": "hi",
+        "mode": "insert",
+    }
+
+    # select_text: element only, exactly one of match / range.
+    rejected("select_text", {"intent": "x", "element_id": 7}, state)
+    rejected("select_text", {"intent": "x", "element_id": 7, "match": "a", "range": [0, 1]}, state)
+    rejected("select_text", {"intent": "x", "element_id": 7, "match": ""}, state)
+    rejected("select_text", {"intent": "x", "element_id": 7, "range": [0]}, state)
+    rejected("select_text", {"intent": "x", "element_id": 7, "range": [-1, 2]}, state)
+    rejected("select_text", {"intent": "x", "element_id": 7, "range": [0.5, 2]}, state)
+    rejected("select_text", {"intent": "x", "match": "a"}, state)
+    picked = validate_action("select_text", {"intent": "x", "element_id": 7, "range": [14.0, 8]}, state)
+    assert picked.args["range"] == [14, 8]
+
+    # key: lowercase, '+'-joined, no empty parts.
+    assert validate_action("key", {"intent": "x", "combo": "Cmd + Shift+4"}, state).args == {
+        "combo": "cmd+shift+4"
+    }
+    for combo in ("", "cmd+", "+s", "cmd++", "cmd+sh ift", ["cmd", "s"]):
+        rejected("key", {"intent": "x", "combo": combo}, state)
+
+    # scroll: direction enum, amount a positive integer (default 3), target required.
+    scrolled = validate_action("scroll", {"intent": "x", "element_id": 7, "direction": "down"}, state)
+    assert scrolled.args["amount"] == 3
+    rejected("scroll", {"intent": "x", "element_id": 7, "direction": "sideways"}, state)
+    rejected("scroll", {"intent": "x", "element_id": 7, "direction": "up", "amount": 0}, state)
+    rejected("scroll", {"intent": "x", "element_id": 7, "direction": "up", "amount": 2.5}, state)
+    rejected("scroll", {"intent": "x", "element_id": 7, "direction": "up", "amount": 500}, state)
+    rejected("scroll", {"intent": "x", "direction": "up"}, state)
+
+    # wait: 0..10000 ms.
+    assert validate_action("wait", {"intent": "x", "ms": 10000}, state).args == {"ms": 10000}
+    assert validate_action("wait", {"intent": "x", "ms": 1500.0}, state).args == {"ms": 1500}
+    rejected("wait", {"intent": "x", "ms": 10001}, state)
+    rejected("wait", {"intent": "x", "ms": -1}, state)
+    rejected("wait", {"intent": "x"}, state)
+
+    # Strings that must not be blank.
+    rejected("open_app", {"intent": "x", "name": " "}, state)
+    rejected("focus_window", {"intent": "x", "title": "Inbox"}, state)
+    rejected("run_shell", {"intent": "x", "command": "   "}, state)
+    rejected("run_shell", {"intent": "x", "command": ["ls"]}, state)
+
+
+# --- payload --------------------------------------------------------------------------
+
+
+def test_payload_shape_matches_protocol(state: ScreenState) -> None:
+    examples = doc_examples()
+    act = examples["act"]
+    wire = act["action"]
+
+    args = {k: v for k, v in wire.items() if k != "type"}
+    planned = validate_action(wire["type"], {"intent": "Add the reminder", **args}, state)
+    payload = to_payload(planned)
+    assert without_expect(payload) == wire
+    # Ruling 6: element-targeted actions carry the element's role and label for the
+    # app's pre-check (ids are only meaningful within one perceive).
+    assert payload["expect_role"] == "AXTextArea"
+    assert payload["expect_label"] == "Text"
+    json.dumps(payload)  # wire-serialisable
+
+    for entry in examples["act.actions"]:
+        args = {k: v for k, v in entry.items() if k != "type"}
+        args["intent"] = f"do {entry['type']}"
+        if "x" in args or "to_x" in args:
+            args["why_coordinates"] = "no element covers that spot"
+        payload = to_payload(validate_action(entry["type"], args, state))
+        assert set(payload) <= PAYLOAD_FIELDS, entry
+        assert "intent" not in payload and "why_coordinates" not in payload
+        assert without_expect(payload) == entry, entry
+        if "element_id" in entry:
+            target = state.element(entry["element_id"])
+            assert target is not None
+            assert (payload["expect_role"], payload["expect_label"]) == (
+                target.role,
+                target.label,
+            )
+        else:
+            assert "expect_role" not in payload and "expect_label" not in payload
+
+
+def test_payload_never_carries_unvalidated_fields(state: ScreenState) -> None:
+    # Even a hand-built PlannedAction cannot smuggle extra keys onto the wire.
+    planned = PlannedAction(
+        name="run_shell",
+        args={"command": "ls", "intent": "x", "sudo": True, "why_coordinates": "w"},
+        intent="x",
+    )
+    assert to_payload(planned) == {"type": "run_shell", "command": "ls"}
+    with pytest.raises(ValueError):
+        to_payload(PlannedAction(name="click_at", args={}, intent="x"))
+
+
+# --- ring rule ------------------------------------------------------------------------
+
+
+def test_actions_module_imports_only_stdlib_and_screen_state() -> None:
+    tree = ast.parse(Path(actions.__file__).read_text(encoding="utf-8"))
+    imported: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            imported.update(alias.name for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            imported.add(node.module)
+    local = {name for name in imported if name.startswith("agent_host")}
+    assert local == {"agent_host.computer_use.screen_state"}
+    roots = {name.split(".")[0] for name in imported - local}
+    assert roots <= set(sys.stdlib_module_names), roots - set(sys.stdlib_module_names)

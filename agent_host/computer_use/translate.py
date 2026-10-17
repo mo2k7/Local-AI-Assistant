@@ -12,9 +12,7 @@ navigate.
 
 from __future__ import annotations
 
-import re
-from urllib.parse import urlsplit
-
+from agent_host.computer_use.actions import normalize_navigate_url
 from agent_host.computer_use.coordinates import denormalize
 
 # Pixels per scroll when the model gives only a direction. Perceptible but not
@@ -32,46 +30,12 @@ def _keys_list(raw) -> list[str]:
     return []
 
 
-# ``navigate`` is handed to NSWorkspace.open on the Mac, which happily opens
-# ANY registered URL scheme (file:, x-apple.systempreferences:, smb:, zoommtg:,
-# javascript: in some browsers, ...). The model is untrusted, so only plain
-# web URLs are allowed. The Swift executor enforces the same rule.
-_ALLOWED_NAVIGATE_SCHEMES = frozenset({"http", "https"})
-_URL_SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.\-]*:")
-
+# ``navigate`` URL policy: ``normalize_navigate_url`` now lives in ``actions.py``.
 NAVIGATE_REFUSED_ERROR = (
     "refused: navigate only opens http:// or https:// URLs with a host name; "
     "other URL schemes (file:, javascript:, app or system-settings schemes, "
     "smb:, ...) are blocked. The action was NOT executed."
 )
-
-
-def normalize_navigate_url(raw: object) -> str | None:
-    """Return a safe ``http(s)://host...`` URL, or None to refuse.
-
-    A bare host ("example.com/path") gets ``https://``. Anything that already
-    names a scheme must be http/https; an empty host is refused. Fail closed:
-    ambiguous inputs like ``localhost:8080`` parse as a scheme and are refused.
-    """
-    if not isinstance(raw, str):
-        return None
-    url = raw.strip()
-    if not url:
-        return None
-    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in url):
-        return None
-    if not _URL_SCHEME_RE.match(url):
-        url = "https://" + url
-    try:
-        parts = urlsplit(url)
-        host = parts.hostname
-    except ValueError:
-        return None
-    if parts.scheme.lower() not in _ALLOWED_NAVIGATE_SCHEMES:
-        return None
-    if not host or any(ch.isspace() for ch in host):
-        return None
-    return url
 
 
 def refusal_reason(name: str, args: dict | None) -> str:
