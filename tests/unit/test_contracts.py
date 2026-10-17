@@ -34,9 +34,6 @@ from agent_host.contracts.types.domain import (
     MemoryMode,
     MemoryKind,
     SessionRecord,
-    MemoryCandidate,
-    MemoryRecord,
-    MemoryHit,
     MemoryContextBundle,
     SessionMessage,
     ClarificationIntentResult,
@@ -473,7 +470,7 @@ class TestImportRules:
                 if mod.startswith("agent_host.") and not mod.startswith("agent_host.contracts"):
                     rel = filepath.relative_to(CONTRACTS_DIR)
                     violations.append(f"{rel} imports {mod}")
-        assert violations == [], f"Import violations:\n" + "\n".join(violations)
+        assert violations == [], "Import violations:\n" + "\n".join(violations)
 
     def test_no_external_framework_imports(self):
         """Contracts must not import external frameworks (google, spacy, etc.)."""
@@ -486,4 +483,4 @@ class TestImportRules:
                 if top_level in forbidden:
                     rel = filepath.relative_to(CONTRACTS_DIR)
                     violations.append(f"{rel} imports {mod}")
-        assert violations == [], f"Framework import violations:\n" + "\n".join(violations)
+        assert violations == [], "Framework import violations:\n" + "\n".join(violations)

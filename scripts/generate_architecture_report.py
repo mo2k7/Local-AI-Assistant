@@ -23,7 +23,6 @@ from typing import Any
 
 import matplotlib.pyplot as plt
 from matplotlib.backends.backend_pdf import PdfPages
-import matplotlib.patches as mpatches
 import numpy as np
 
 # ---------------------------------------------------------------------------
@@ -152,7 +151,7 @@ def collect_per_commit_data() -> list[dict[str, Any]]:
         data["other_count"] = data["agent_py_count"] - data["contracts_count"] - data["core_count"] - data["adapters_count"]
 
         # Total Python LOC in agent_host/
-        print(f"    Counting total LOC (this may take a moment)...")
+        print("    Counting total LOC (this may take a moment)...")
         data["total_agent_loc"] = _git_total_py_loc(commit_hash, "agent_host/")
         data["total_test_loc"] = _git_total_py_loc(commit_hash, "tests/")
 
@@ -1342,7 +1341,7 @@ def main():
     elapsed = time.perf_counter() - start
     print(f"\nDone in {elapsed:.1f}s")
     print(f"Report saved to: {OUTPUT_PDF}")
-    print(f"Pages: 10")
+    print("Pages: 10")
 
 
 if __name__ == "__main__":

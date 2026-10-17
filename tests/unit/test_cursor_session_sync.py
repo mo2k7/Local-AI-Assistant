@@ -4,9 +4,8 @@ from __future__ import annotations
 
 import sqlite3
 
-import pytest
 
-from agent_host.memory.store import MemoryStore, MemoryStoreError
+from agent_host.memory.store import MemoryStore
 from agent_host.memory.types import MemoryMode
 
 

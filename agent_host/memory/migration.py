@@ -13,13 +13,11 @@ from __future__ import annotations
 import json
 import shutil
 import sqlite3
-import time
 from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 
 from .crypto import compute_hmac, verify_hmac
-from .keychain import KeychainError, get_or_create_master_key
 
 
 MIGRATION_ID = "strict_runtime_v2"

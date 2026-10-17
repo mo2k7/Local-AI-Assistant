@@ -7,10 +7,8 @@ note/image, and async screen plugin categories.
 
 from __future__ import annotations
 
-from typing import Any
 from unittest.mock import MagicMock
 
-import pytest
 
 from agent_host.adapters.langchain.async_tools import (
     AsyncNoteToolAdapter,

@@ -21,16 +21,11 @@ Security principles embedded in the design:
 
 from __future__ import annotations
 
-import asyncio
 import concurrent.futures
-import base64
-import binascii
 import copy
 import hashlib
 import html as html_module
 import inspect
-import io
-import ipaddress
 import json
 import logging
 import os
@@ -40,10 +35,8 @@ import socket
 import ssl
 import threading
 import time
-import unicodedata
 import uuid
-from collections import OrderedDict
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Mapping
 from urllib.parse import quote_plus, unquote, urljoin, urlparse
@@ -274,12 +267,8 @@ _BROWSE_ATTESTATION_CACHE_MTIME: float | None = None
 from agent_host.adapters.tools.browse_web.dns import (  # noqa: E402
     _DNS_CACHE_MAX_ENTRIES,
     _DNS_CACHE_TTL_SECONDS,
-    _DNSCache,
-    _DoHResolver,
-    _getaddrinfo_with_fallback,
     _aiodns_batch_resolve,
     _dns_cache,
-    _doh_resolver,
 )
 
 
@@ -298,8 +287,6 @@ _SSL_CONTEXT_UNVERIFIED: ssl.SSLContext = ssl._create_unverified_context()
 from agent_host.adapters.tools.browse_web.security import (  # noqa: E402
     URLSecurityViolation,
     _validate_url_structure,
-    _is_private_or_reserved_ip,
-    _is_cloud_metadata_ip,
     _resolve_and_validate_hostname,
     _validate_redirect_target,
 )
@@ -311,14 +298,8 @@ from agent_host.adapters.tools.browse_web.security import (  # noqa: E402
 
 from agent_host.adapters.tools.browse_web.content import (  # noqa: E402
     _sanitize_extracted_text,
-    _normalize_untrusted_text,
-    _decode_base64_candidate,
-    _decode_hex_candidate,
-    _expand_encoded_candidates,
-    _extract_html_structural_text,
     _build_prompt_injection_variants,
     _score_prompt_injection_variants,
-    _contains_prompt_injection_patterns,
     _strip_instruction_like_lines,
     _sanitize_raw_html_for_agent,
     _detect_content_warnings,
@@ -1126,8 +1107,6 @@ from agent_host.adapters.tools.browse_web.incident_monitor import BrowseIncident
 
 from agent_host.adapters.tools.browse_web.content import (  # noqa: E402
     _extract_content_from_html,
-    _html_to_markdown,
-    _extract_main_content_heuristic,
     _extract_content_from_json,
     _extract_content_from_plain_text,
 )

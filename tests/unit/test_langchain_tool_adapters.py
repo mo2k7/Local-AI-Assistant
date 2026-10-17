@@ -7,7 +7,7 @@ Covers ``_build_pydantic_model`` (JSON Schema -> Pydantic v2 model) and
 from __future__ import annotations
 
 import json
-from typing import Any, Mapping, Optional
+from typing import Any, Mapping
 from unittest.mock import MagicMock, patch
 
 import pytest

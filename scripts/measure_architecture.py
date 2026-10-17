@@ -21,7 +21,6 @@ import re
 import subprocess
 import sys
 import time
-from collections import Counter, defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -273,7 +272,6 @@ def collect_plugin_metrics() -> dict[str, Any]:
         os.environ.setdefault("AI_AGENT_ENV", "test")
         os.environ.setdefault("GOOGLE_API_KEY", "test-metrics-key")
 
-        from agent_host.contracts.ports.tool import ToolPlugin
 
         # Count async plugins
         async_plugin_dirs = [d.name for d in plugin_dirs if (d / "handler.py").exists() and d.name in ("manage_notes", "generate_image", "read_screen")]
@@ -841,7 +839,7 @@ def generate_report(all_metrics: dict[str, Any], checklist: list[dict]) -> str:
     lines.append("  SUMMARY DASHBOARD")
     lines.append("=" * 72)
     lines.append(f"   main.py reduction:      {pct}%")
-    lines.append(f"   Architectural rings:    4 (contracts, core, adapters, composition root)")
+    lines.append("   Architectural rings:    4 (contracts, core, adapters, composition root)")
     lines.append(f"   Port protocols:         {all_metrics.get('port_protocol_classes', 0)}")
     lines.append(f"   Tool plugins:           {all_metrics.get('plugin_tool_count', 0)} + {all_metrics.get('plugin_async_count', 0)} async")
     lines.append(f"   Mode handlers:          {all_metrics.get('plugin_mode_count', 0)}")

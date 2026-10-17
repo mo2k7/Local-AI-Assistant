@@ -5,7 +5,7 @@ Enables decoupled cross-module communication via publish/subscribe.
 
 from __future__ import annotations
 
-from typing import Any, Callable, Protocol, runtime_checkable
+from typing import Callable, Protocol, runtime_checkable
 
 from agent_host.contracts.types.events import Event
 

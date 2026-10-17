@@ -19,7 +19,7 @@ from pathlib import Path
 import pytest
 
 jsonschema = pytest.importorskip("jsonschema")
-from jsonschema import Draft7Validator, ValidationError  # noqa: E402
+from jsonschema import Draft7Validator  # noqa: E402
 
 
 SCHEMA_PATH = (

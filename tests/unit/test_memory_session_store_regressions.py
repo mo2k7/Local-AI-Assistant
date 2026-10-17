@@ -9,7 +9,7 @@ from contextlib import closing
 import pytest
 
 from agent_host.memory.manager import MemoryManager
-from agent_host.memory.store import MemoryStore, MemoryStoreError
+from agent_host.memory.store import MemoryStore
 from agent_host.memory.types import MemoryMode
 
 

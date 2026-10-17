@@ -2206,7 +2206,6 @@ class PromptOrchestrator:
                 plan_mode_result_override: str | None = None
                 try:
                     # Device-aware routing: proxy to mobile or execute locally
-                    from agent_host.ipc.device_tool_router import DeviceToolRouter as _DTR
                     _device_info = self._device_registry.get(client.address)
                     _is_mobile_client = (
                         isinstance(_device_info, dict)

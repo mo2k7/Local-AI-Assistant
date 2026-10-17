@@ -27,7 +27,7 @@ logger = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 
 # Teacher constants: canonical source is adapters.modes.teacher.config
-from agent_host.adapters.modes.teacher.config import (  # noqa: E402
+from agent_host.adapters.modes.teacher.config import (  # noqa: E402,F401 — re-exported (manage_notes handler imports these from here)
     TEACHER_DEFAULT_NOTE_TAGS,
     TEACHER_DEFAULT_NOTE_TYPE,
     TEACHER_NOTE_COMPLETION_TOOLS,

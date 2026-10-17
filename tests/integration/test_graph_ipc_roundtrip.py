@@ -7,7 +7,6 @@ agent graph produces IPC messages matching the expected protocol.
 
 from __future__ import annotations
 
-import asyncio
 import json
 from pathlib import Path
 from typing import Any
@@ -19,7 +18,6 @@ from langchain_core.messages import AIMessage
 from agent_host.contracts.types.domain import ExecutionMode, MemoryMode
 from agent_host.contracts.types.ipc_messages import (
     AgentStatus,
-    ErrorMessage,
     MessageType,
 )
 from agent_host.adapters.langchain.graph.agent_graph import build_agent_graph

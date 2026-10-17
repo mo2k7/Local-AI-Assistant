@@ -20,7 +20,6 @@ from typing import Any, Mapping, Sequence
 
 from agent_host.adapters.tools._path_security import (
     normalize_user_path,
-    path_within_roots,
 )
 from agent_host.contracts.types.errors import AgentError, ErrorCode
 from agent_host.contracts.types.result import Failure, Result, Success

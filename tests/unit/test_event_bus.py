@@ -4,15 +4,13 @@ from __future__ import annotations
 
 import threading
 
-import pytest
 
-from agent_host.adapters.event_bus.in_memory_bus import DeadLetter, InMemoryEventBus
+from agent_host.adapters.event_bus.in_memory_bus import InMemoryEventBus
 from agent_host.contracts.ports import EventBus
 from agent_host.contracts.types.events import (
     Event,
     ToolExecutionCompleted,
     SessionCreated,
-    ErrorOccurred,
 )
 
 

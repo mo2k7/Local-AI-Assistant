@@ -17,7 +17,6 @@ import uuid
 from typing import Any
 
 from agent_host.core.services.prompt_service import (
-    _format_exception_message,
     _model_supports_native_deep_think,
     _normalize_session_id,
     _parse_browse_profile_strict,
@@ -308,7 +307,7 @@ class InfrastructureHandlers:
 
     async def handle_prompt(self, request: Any, client: Any) -> None:
         """Handle prompt requests from the SwiftUI frontend."""
-        from agent_host.contracts.types.ipc_messages import ErrorMessage, StatusUpdate, ResultMessage
+        from agent_host.contracts.types.ipc_messages import ErrorMessage
 
         correlation_id = self._runtime.extract_correlation_id(request)
         request_id = request.id

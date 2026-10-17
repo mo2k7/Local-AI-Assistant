@@ -10,7 +10,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import re
-from typing import Any
 
 
 _TOKEN_PATTERN = re.compile(r"[a-z0-9]{3,}")

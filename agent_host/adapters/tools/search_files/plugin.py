@@ -17,7 +17,6 @@ import os
 import re
 import shutil
 import sqlite3
-import stat
 import subprocess
 import time
 from collections.abc import Iterator, Sequence
@@ -26,7 +25,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Mapping
 
-from agent_host.adapters.tools._path_security import path_within_roots, serialize_stat
+from agent_host.adapters.tools._path_security import serialize_stat
 from agent_host.contracts.types.errors import AgentError, ErrorCode
 from agent_host.contracts.types.result import Failure, Result, Success
 

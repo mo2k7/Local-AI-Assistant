@@ -16,7 +16,6 @@ from __future__ import annotations
 import ast
 from pathlib import Path
 
-import pytest
 
 # Project root
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
@@ -61,7 +60,7 @@ class TestContractsImportRules:
                 if mod.startswith("agent_host.") and not mod.startswith("agent_host.contracts"):
                     rel = filepath.relative_to(AGENT_HOST / "contracts")
                     violations.append(f"{rel} imports {mod}")
-        assert violations == [], f"Contracts import violations:\n" + "\n".join(violations)
+        assert violations == [], "Contracts import violations:\n" + "\n".join(violations)
 
     def test_no_external_framework_imports(self):
         forbidden = {"google", "spacy", "bs4", "beautifulsoup4", "websockets", "cryptography", "httpx"}
@@ -71,7 +70,7 @@ class TestContractsImportRules:
                 if mod.split(".")[0] in forbidden:
                     rel = filepath.relative_to(AGENT_HOST / "contracts")
                     violations.append(f"{rel} imports {mod}")
-        assert violations == [], f"Framework import violations:\n" + "\n".join(violations)
+        assert violations == [], "Framework import violations:\n" + "\n".join(violations)
 
 
 # =========================================================================
@@ -105,7 +104,7 @@ class TestCoreImportRules:
             for mod in _extract_imports(filepath):
                 if mod.startswith("agent_host.adapters"):
                     violations.append(f"{rel} imports {mod}")
-        assert violations == [], f"Core→Adapters violations:\n" + "\n".join(violations)
+        assert violations == [], "Core→Adapters violations:\n" + "\n".join(violations)
 
     def test_known_exceptions_are_documented(self):
         """Verify that ONLY the known files import from adapters (no silent growth)."""
@@ -178,7 +177,7 @@ class TestCoreImportRules:
                 if mod == "agent_host.main":
                     rel = filepath.relative_to(AGENT_HOST / "core")
                     violations.append(f"{rel} imports {mod}")
-        assert violations == [], f"Core→main violations:\n" + "\n".join(violations)
+        assert violations == [], "Core→main violations:\n" + "\n".join(violations)
 
     def test_core_no_infrastructure_imports(self):
         """Core must not import from infrastructure modules (ipc, memory, tools).
@@ -248,7 +247,7 @@ class TestAdaptersImportRules:
                             violations.append(
                                 f"adapters/{pkg_name}/{rel} imports from adapters/{imported_pkg} ({mod})"
                             )
-        assert violations == [], f"Cross-adapter violations:\n" + "\n".join(violations)
+        assert violations == [], "Cross-adapter violations:\n" + "\n".join(violations)
 
     def test_no_imports_from_main(self):
         """Adapters must not import from main.py."""
@@ -258,7 +257,7 @@ class TestAdaptersImportRules:
                 if mod == "agent_host.main":
                     rel = filepath.relative_to(AGENT_HOST / "adapters")
                     violations.append(f"{rel} imports {mod}")
-        assert violations == [], f"Adapters→main violations:\n" + "\n".join(violations)
+        assert violations == [], "Adapters→main violations:\n" + "\n".join(violations)
 
 
 # =========================================================================

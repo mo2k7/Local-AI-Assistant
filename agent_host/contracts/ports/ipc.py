@@ -6,7 +6,7 @@ can communicate with frontends without depending on a specific transport.
 
 from __future__ import annotations
 
-from typing import Any, Callable, Awaitable, Protocol, runtime_checkable
+from typing import Callable, Awaitable, Protocol, runtime_checkable
 
 
 @runtime_checkable

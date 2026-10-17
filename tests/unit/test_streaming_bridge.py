@@ -10,7 +10,7 @@ from __future__ import annotations
 import asyncio
 import json
 from typing import Any, AsyncIterator
-from unittest.mock import AsyncMock, MagicMock, call
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from langchain_core.messages import AIMessageChunk
@@ -19,9 +19,6 @@ from agent_host.adapters.langchain.streaming_bridge import IPCStreamingBridge
 from agent_host.contracts.types.ipc_messages import (
     AgentStatus,
     ErrorMessage,
-    StatusUpdate,
-    StreamChunk,
-    ToolCallNotification,
     ToolCallStatus,
 )
 

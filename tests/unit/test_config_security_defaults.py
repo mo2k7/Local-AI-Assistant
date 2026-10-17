@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from agent_host.config import Config, _get_project_root
+from agent_host.config import Config
 
 
 def test_from_env_uses_secure_defaults(monkeypatch) -> None:

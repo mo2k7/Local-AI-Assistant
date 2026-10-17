@@ -14,7 +14,6 @@ from google.genai import types
 from agent_host import main as main_module
 from agent_host.adapters.modes.plan import state_machine as plan_mode_module
 from agent_host.config import Config
-from agent_host.core import orchestrator as orchestrator_module
 from agent_host.ipc.protocol import IncomingRequest
 from agent_host.memory.manager import MemoryManager
 

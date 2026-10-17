@@ -11,7 +11,7 @@ import stat
 import threading
 import time
 import uuid
-from contextlib import closing, contextmanager
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Callable, TypeVar, TYPE_CHECKING, cast
 
