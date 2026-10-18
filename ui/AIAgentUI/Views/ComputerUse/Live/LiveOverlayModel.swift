@@ -1,5 +1,6 @@
 #if os(macOS)
 import CoreFoundation
+import AppKit
 import CoreGraphics
 import Foundation
 import SwiftUI
@@ -53,17 +54,30 @@ struct LiveOutline: Equatable {
 struct GuardCard: Equatable {
     let guardId: String
     let category: String
+    /// The display form of the payload's `what` (`GuardText.display`): blank
+    /// runs and long whitespace runs collapsed into visible markers.
     let what: String
+    /// Lines in `what` as displayed.
+    let whatLineCount: Int
+    /// The payload's `what` was empty or only whitespace: nothing to approve.
+    let whatIsEmpty: Bool
+    /// The backend marked `what` as truncated: shown prominently on the card.
+    let whatTruncated: Bool
     let why: String
-    /// Known button ids from the payload, in its display order.
+    /// Known button ids, always including `deny`, in canonical order
+    /// deny · show_first · once · task (never payload order).
     let buttons: [String]
     let timeoutSeconds: Int
     let frame: CGRect?
     /// When the card appeared; Allow is armed only after `allowDwell` (Ruling 32).
     let shownAt: Date
     let deadline: Date
-    /// Real (hardware) pointer movement has entered the card (Ruling 32).
+    /// A real pointer move was seen OUTSIDE the card after it was shown (fix C2).
+    var pointerSeenOutside = false
+    /// Real pointer movement then entered the card from outside (Ruling 32 / C2).
     var pointerEntered = false
+    /// The owner has seen the end of `what` (it fits, or was scrolled to the end) (C3).
+    var whatReadToEnd = false
     /// The owner clicked deny / once / task; further clicks send nothing.
     var answered = false
     /// The countdown ran out. The backend denies; the card only waits for
@@ -78,6 +92,17 @@ struct GuardCard: Equatable {
     var buttonTitles: [String] { buttons.map(GuardCard.buttonTitle(for:)) }
 
     static let knownButtons: Set<String> = ["deny", "show_first", "once", "task"]
+    static let canonicalOrder = ["deny", "show_first", "once", "task"]
+    /// No guard button is keyboard-focusable, so Tab + Space can never press one.
+    static let buttonsFocusable = false
+
+    enum KeyBinding: Equatable { case cancelAction }
+
+    /// The only key binding on the card: Esc = Deny. No button has a default
+    /// (Return) action and no key can ever allow.
+    static func keyBinding(for id: String) -> KeyBinding? {
+        id == "deny" ? .cancelAction : nil
+    }
     /// The approving buttons; they need arming, Deny / Show me first never do.
     static let allowButtons: Set<String> = ["once", "task"]
     /// How long a card must be on screen before Allow can be clicked.
@@ -159,6 +184,9 @@ final class LiveOverlayModel: ObservableObject {
     @Published private(set) var countdown: Int = 0
     /// Display copy of `isAllowArmed`, refreshed on every tick / pointer entry.
     @Published private(set) var allowArmedShown = false
+    /// Why the last approving click was refused (shown on the card / bar), so a
+    /// wrong on-device assumption is visible instead of a dead button.
+    @Published private(set) var rejectionNote: String?
 
     // Extra display state.
     /// The task text (set by the glue layer when the session starts).
@@ -182,7 +210,18 @@ final class LiveOverlayModel: ObservableObject {
     /// `tool.confirm {request_id: guardId, approved, scope}`.
     var onGuard: (@MainActor (_ guardId: String, _ approved: Bool, _ scope: String) -> Void)?
 
+    /// The event that triggered the current action (fix C1). Approvals and
+    /// autonomy-releasing controls require it to be a real left-mouse-up whose
+    /// mouse-down the overlay saw; an Accessibility press has no such event.
+    var currentEventProvider: @MainActor () -> NSEvent? = { NSApp.currentEvent }
+
     private let now: @MainActor () -> Date
+    /// The last real left-mouse-down the overlay received.
+    private var lastDown: (number: Int, onGuardCard: Bool, armed: Bool)?
+    /// Event number of the last click already used for an action (single use).
+    private var consumedClick: Int?
+
+    static let clickRejectedNote = "Click not accepted — click the button with your mouse or trackpad."
 
     static let maxSteps = 200
 
@@ -203,9 +242,14 @@ final class LiveOverlayModel: ObservableObject {
     /// on the Allow button, which bypasses the event filter: arming needs a
     /// real hardware pointer move onto the card.
     var isAllowArmed: Bool {
-        guard let card = guardCard, card.isLive, card.pointerEntered else { return false }
+        guard let card = guardCard, card.isLive, card.pointerEntered, card.whatReadToEnd,
+              !card.whatIsEmpty
+        else { return false }
         return now().timeIntervalSince(card.shownAt) >= GuardCard.allowDwell
     }
+
+    /// Controls that hand autonomy back to the agent; they need a real click (C1).
+    static let releasingControls: Set<String> = ["resume", "step_go", "hand_back"]
 
     var barTitle: String {
         if isFinished { return "Done" }
@@ -290,7 +334,8 @@ final class LiveOverlayModel: ObservableObject {
     /// Reset for a new session.
     func reset() {
         state = "running"; mode = "auto"; steps = []; heard = nil; arrow = nil; outline = nil
-        guardCard = nil; countdown = 0; allowArmedShown = false
+        guardCard = nil; countdown = 0; allowArmedShown = false; rejectionNote = nil
+        lastDown = nil; consumedClick = nil
         taskText = ""; summary = nil; errorText = nil
         isFinished = false; pointing = false; listening = false
     }
@@ -336,22 +381,25 @@ final class LiveOverlayModel: ObservableObject {
 
     private func applyGuard(_ p: [String: Any]) {
         guard let id = LivePayload.text(p["guard_id"], max: 128), !id.isEmpty else { return }
-        var buttons: [String] = []
+        // A re-send of the guard already on screen changes nothing (it must not
+        // reset `answered`, arming or the countdown).
+        if guardCard?.guardId == id { return }
+        var listed: Set<String> = ["deny"]  // Deny is always offered (I3)
         if let raw = p["buttons"] as? [Any] {
-            for case let b as String in raw where GuardCard.knownButtons.contains(b) && !buttons.contains(b) {
-                buttons.append(b)
-            }
+            for case let b as String in raw where GuardCard.knownButtons.contains(b) { listed.insert(b) }
         }
-        if !buttons.contains(where: { $0 != "show_first" }) {
-            // Nothing decisive was listed: the only safe answer is Deny.
-            buttons = ["deny"]
-        }
+        let buttons = GuardCard.canonicalOrder.filter(listed.contains)
         let timeout = min(max(LivePayload.integer(p["timeout_s"]) ?? 60, 1), 600)
+        let rawWhat = LivePayload.text(p["what"], max: 20_000) ?? ""
+        let display = GuardText.display(rawWhat)
         let card = GuardCard(
             guardId: id,
             category: LivePayload.text(p["category"], max: 64) ?? "",
-            what: LivePayload.text(p["what"], max: 20_000) ?? "",
-            why: LivePayload.text(p["why"], max: 2_000) ?? "",
+            what: display.text,
+            whatLineCount: display.lineCount,
+            whatIsEmpty: rawWhat.allSatisfy { $0.isWhitespace || $0 == "\u{FFFD}" },
+            whatTruncated: GuardText.looksTruncated(rawWhat),
+            why: LivePayload.text(p["why"], max: 300) ?? "",
             buttons: buttons,
             timeoutSeconds: timeout,
             frame: LivePayload.frame(p["frame"]),
@@ -360,6 +408,8 @@ final class LiveOverlayModel: ObservableObject {
         )
         guardCard = card
         allowArmedShown = false
+        rejectionNote = nil
+        lastDown = nil
         countdown = timeout
         state = "awaiting_guard"
         pointing = false
@@ -378,6 +428,7 @@ final class LiveOverlayModel: ObservableObject {
         guardCard = nil
         countdown = 0
         allowArmedShown = false
+        rejectionNote = nil
         if outline?.colorName == "red" { outline = nil }
         // Provisional until the backend's next `state` event.
         if state == "awaiting_guard" { state = "running" }
@@ -410,13 +461,75 @@ final class LiveOverlayModel: ObservableObject {
         refreshArming()
     }
 
-    /// Real pointer movement entered the guard card (the controller calls this
-    /// only for provably real hardware events).
-    func guardPointerEntered() {
-        guard var card = guardCard, card.isLive, !card.pointerEntered else { return }
-        card.pointerEntered = true
+    /// One real pointer observation against the card's final frame (the
+    /// controller calls this only for provably real moves, and only once the
+    /// card's frame is known). Allow arms only when the pointer ENTERS the card
+    /// from outside after the card appeared — a cursor parked where the card
+    /// shows up never arms it (fix C2).
+    func guardPointerMoved(insideCard: Bool) {
+        guard var card = guardCard, card.isLive else { return }
+        if !insideCard {
+            guard !card.pointerSeenOutside else { return }
+            card.pointerSeenOutside = true
+        } else {
+            guard card.pointerSeenOutside, !card.pointerEntered else { return }
+            card.pointerEntered = true
+        }
         guardCard = card
         refreshArming()
+    }
+
+    /// The card moved under the pointer: start arming over (C2).
+    func guardCardMoved() {
+        guard var card = guardCard, card.isLive else { return }
+        card.pointerSeenOutside = false
+        card.pointerEntered = false
+        guardCard = card
+        lastDown = nil
+        refreshArming()
+    }
+
+    /// The end of `what` became visible (it fits, or the owner scrolled) (C3).
+    func guardWhatReachedEnd() {
+        guard var card = guardCard, !card.whatReadToEnd else { return }
+        card.whatReadToEnd = true
+        guardCard = card
+        refreshArming()
+    }
+
+    /// A real left-mouse-down delivered to the overlay (the panel calls this
+    /// after its fail-closed filter). Remembers whether it landed on an armed card.
+    func noteMouseDown(_ event: NSEvent, onGuardCard: Bool) {
+        guard event.type == .leftMouseDown, LiveOverlayInputFilter.isApprovalEvent(event) else { return }
+        lastDown = (event.eventNumber, onGuardCard, onGuardCard && isAllowArmed)
+    }
+
+    /// True when the current event is a real left-mouse-up completing a real
+    /// mouse-down the overlay saw (on an armed card when `armedCard`), not
+    /// used before. Consumes it.
+    private func takeRealClick(armedCard: Bool) -> Bool {
+        guard let event = currentEventProvider(), event.type == .leftMouseUp,
+              LiveOverlayInputFilter.isApprovalEvent(event),
+              let down = lastDown, down.number == event.eventNumber,
+              consumedClick != event.eventNumber
+        else {
+            rejectionNote = Self.clickRejectedNote
+            return false
+        }
+        if armedCard && !(down.onGuardCard && down.armed) {
+            rejectionNote = Self.clickRejectedNote
+            return false
+        }
+        consumedClick = event.eventNumber
+        rejectionNote = nil
+        return true
+    }
+
+    /// Any button use spends the current click, so it can't authorise a later action.
+    private func consumeCurrentClick() {
+        if let event = currentEventProvider(), event.type == .leftMouseUp {
+            consumedClick = event.eventNumber
+        }
     }
 
     private func refreshArming() {
@@ -429,6 +542,11 @@ final class LiveOverlayModel: ObservableObject {
     /// A control-bar click. The overlay reacts locally at once (< 100 ms
     /// budget); the backend's next `state` event is the source of truth.
     func control(_ action: String) {
+        if Self.releasingControls.contains(action) {
+            guard takeRealClick(armedCard: false) else { return }
+        } else {
+            consumeCurrentClick()
+        }
         switch action {
         case "pause": state = "paused"
         case "resume", "hand_back", "step_go", "step_skip": state = "running"
@@ -446,6 +564,12 @@ final class LiveOverlayModel: ObservableObject {
 
     func selectMode(_ newMode: String) {
         guard newMode == "auto" || newMode == "step", newMode != mode else { return }
+        // Switching to Auto hands autonomy back: it needs a real click (C1).
+        if newMode == "auto" {
+            guard takeRealClick(armedCard: false) else { return }
+        } else {
+            consumeCurrentClick()
+        }
         mode = newMode
         onControl?("set_mode", newMode)
     }
@@ -455,6 +579,7 @@ final class LiveOverlayModel: ObservableObject {
     func guardChoice(_ buttonId: String) {
         guard var card = guardCard, card.buttons.contains(buttonId) else { return }
         if buttonId == "show_first" {
+            consumeCurrentClick()
             guard card.isLive else { return }
             card.showingTarget = true
             guardCard = card
@@ -464,7 +589,13 @@ final class LiveOverlayModel: ObservableObject {
             return
         }
         guard card.isLive else { return }
-        if GuardCard.allowButtons.contains(buttonId) && !isAllowArmed { return }
+        if GuardCard.allowButtons.contains(buttonId) {
+            // Allow needs an armed card AND a real click that started on it (C1/C2).
+            guard isAllowArmed else { rejectionNote = Self.notArmedNote(card); return }
+            guard takeRealClick(armedCard: true) else { return }
+        } else {
+            consumeCurrentClick()
+        }
         let approved: Bool
         let scope: String
         switch buttonId {
@@ -478,11 +609,12 @@ final class LiveOverlayModel: ObservableObject {
         onGuard?(card.guardId, approved, scope)
     }
 
-    /// A key pressed while the guard card has focus. Return / Enter / Space and
-    /// every other key do nothing (no default button); Escape means Deny. No
-    /// key ever allows, armed or not.
-    func guardKey(_ key: String) {
-        if key == "escape" { guardChoice("deny") }
+    static func notArmedNote(_ card: GuardCard) -> String {
+        if card.whatIsEmpty {
+            return "Nothing to approve: the agent gave no details."
+        }
+        if !card.whatReadToEnd { return "Scroll to the end of the details to enable Allow." }
+        return "Move the pointer onto this card to enable Allow."
     }
 
     func steerTyped(_ raw: String) {
@@ -511,9 +643,9 @@ final class LiveOverlayModel: ObservableObject {
 /// Defensive readers for JSON-decoded `[String: Any]` payloads.
 enum LivePayload {
     static func isBool(_ value: Any) -> Bool {
-        if value is Bool { return true }
+        // NSNumber first: a bridged NSNumber(1) also answers `is Bool`.
         if let n = value as? NSNumber { return CFGetTypeID(n) == CFBooleanGetTypeID() }
-        return false
+        return value is Bool
     }
 
     static func number(_ value: Any?) -> Double? {
@@ -551,6 +683,8 @@ enum LivePayload {
 
     static func sanitize(_ s: String, max: Int) -> String {
         let normalised = s.replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\u{2028}", with: "\n")
+            .replacingOccurrences(of: "\u{2029}", with: "\n")
         var out = String.UnicodeScalarView()
         for scalar in normalised.unicodeScalars {
             if scalar == "\n" || scalar == "\t" {
@@ -572,8 +706,67 @@ enum LivePayload {
         case 0x061C, 0x200E, 0x200F: return true     // bidi marks
         case 0x202A...0x202E: return true            // bidi embeddings / overrides
         case 0x2066...0x2069: return true            // bidi isolates
+        case 0x200B...0x200D, 0x2060...0x2064, 0xFEFF, 0x00AD: return true  // zero-width / invisible
+        case 0x180E, 0x034F: return true             // Mongolian vowel separator, grapheme joiner
+        case 0xE0000...0xE007F: return true          // tag characters
         default: return false
         }
+    }
+}
+
+// MARK: - Guard text (pure, tested)
+
+/// Makes every part of a guard card's `what` visible (fix C3): runs of blank
+/// lines (including lines of only Unicode spaces such as NBSP) and long runs
+/// of horizontal whitespace become explicit markers, so a command can't hide
+/// its tail below a screenful of nothing.
+enum GuardText {
+    /// Horizontal whitespace runs at least this long become `␣×N`.
+    static let whitespaceRunLimit = 8
+
+    static func display(_ s: String) -> (text: String, lineCount: Int) {
+        var out: [String] = []
+        var blankRun = 0
+        func flushBlanks() {
+            if blankRun == 1 {
+                out.append("")
+            } else if blankRun > 1 {
+                out.append("⏎ ×\(blankRun) blank lines")
+            }
+            blankRun = 0
+        }
+        for line in s.split(separator: "\n", omittingEmptySubsequences: false) {
+            if line.allSatisfy(\.isWhitespace) {
+                blankRun += 1
+                continue
+            }
+            flushBlanks()
+            out.append(collapseWhitespaceRuns(String(line)))
+        }
+        flushBlanks()
+        return (out.joined(separator: "\n"), out.count)
+    }
+
+    static func collapseWhitespaceRuns(_ line: String) -> String {
+        var result = ""
+        var run = ""
+        func flush() {
+            result += run.count >= whitespaceRunLimit ? "␣×\(run.count)" : run
+            run = ""
+        }
+        for ch in line {
+            if ch.isWhitespace { run.append(ch) } else { flush(); result.append(ch) }
+        }
+        flush()
+        return result
+    }
+
+    /// The backend (or our own cap) marked the text as cut short.
+    static func looksTruncated(_ s: String) -> Bool {
+        let lower = s.lowercased()
+        return lower.contains("truncated]") || lower.contains("truncated)")
+            || lower.contains("[truncated") || lower.contains("(truncated")
+            || s.trimmingCharacters(in: .whitespacesAndNewlines).hasSuffix("…")
     }
 }
 
@@ -596,26 +789,69 @@ enum LiveOverlayGeometry {
                 y: tip.y - arrowTip.y + arrowSize.height / 2)
     }
 
-    /// Top-left origin for the guard card: just below the target when it fits,
-    /// otherwise just above, otherwise centred; always on screen.
-    static func guardCardOrigin(target: CGRect?, card: CGSize, screen: CGSize) -> CGPoint {
+    /// Top-left origin for the guard card: next to the target (below, then
+    /// above, then beside it), always fully on screen, never over the
+    /// `avoiding` rects (control bar, task panel) and, if at all possible,
+    /// never over the target itself (fix I2).
+    static func guardCardOrigin(
+        target: CGRect?, card: CGSize, screen: CGSize, avoiding: [CGRect] = []
+    ) -> CGPoint {
         let margin: CGFloat = 16
         let gap: CGFloat = 12
+        let clearance: CGFloat = 8
         let maxX = max(margin, screen.width - card.width - margin)
         let maxY = max(margin, screen.height - card.height - margin)
-        guard let target else {
-            return CGPoint(x: (screen.width - card.width) / 2, y: (screen.height - card.height) / 2)
+        func clampX(_ x: CGFloat) -> CGFloat { min(max(x, margin), maxX) }
+        func clampY(_ y: CGFloat) -> CGFloat { min(max(y, margin), maxY) }
+        func fits(_ origin: CGPoint, avoid: [CGRect]) -> Bool {
+            let r = CGRect(origin: origin, size: card)
+            guard r.minX >= margin - 0.5, r.minY >= margin - 0.5,
+                  r.maxX <= screen.width - margin + 0.5, r.maxY <= screen.height - margin + 0.5
+            else { return false }
+            return !avoid.contains { $0.insetBy(dx: -clearance, dy: -clearance).intersects(r) }
         }
-        let x = min(max(target.midX - card.width / 2, margin), maxX)
-        let below = target.maxY + gap
-        if below + card.height <= screen.height - margin {
-            return CGPoint(x: x, y: below)
+        let centre = CGPoint(x: clampX((screen.width - card.width) / 2), y: clampY((screen.height - card.height) / 2))
+        var candidates: [CGPoint] = []
+        if let t = target {
+            let xs = [clampX(t.midX - card.width / 2)]
+                + avoiding.map { clampX($0.minX - clearance - gap - card.width) }
+                + avoiding.map { clampX($0.maxX + clearance + gap) }
+                + [margin, maxX]
+            for y in [t.maxY + gap, t.minY - gap - card.height] {
+                for x in xs { candidates.append(CGPoint(x: x, y: y)) }
+            }
+            candidates.append(CGPoint(x: t.maxX + gap, y: clampY(t.midY - card.height / 2)))
+            candidates.append(CGPoint(x: t.minX - gap - card.width, y: clampY(t.midY - card.height / 2)))
         }
-        let above = target.minY - gap - card.height
-        if above >= margin {
-            return CGPoint(x: x, y: above)
+        candidates.append(centre)
+        let avoidWithTarget = avoiding + (target.map { [$0] } ?? [])
+        if let c = candidates.first(where: { fits($0, avoid: avoidWithTarget) }) { return c }
+        // Scan the screen: first without covering the target, then allowing it.
+        for avoid in [avoidWithTarget, avoiding] {
+            var y = margin
+            while y <= maxY {
+                var x = margin
+                while x <= maxX {
+                    let o = CGPoint(x: x, y: y)
+                    if fits(o, avoid: avoid) { return o }
+                    x += 24
+                }
+                y += 24
+            }
         }
-        return CGPoint(x: x, y: min(max((screen.height - card.height) / 2, margin), maxY))
+        return centre
+    }
+
+    /// Whether a point (protocol coordinates) is on a clickable part of the
+    /// overlay. Nothing is clickable while the overlay is hidden or the agent
+    /// is injecting input (fix I1: the owner's click then goes through to the
+    /// app and counts as taking over).
+    static func isInteractive(
+        point: CGPoint, visible: Bool, suspended: Bool, pointing: Bool, regions: OverlayHitRegions
+    ) -> Bool {
+        guard visible, !suspended else { return false }
+        if pointing { return true }
+        return regions.contains(point)
     }
 }
 
