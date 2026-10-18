@@ -684,6 +684,12 @@ def _check_navigate(name: str, args: Mapping[str, Any], state: ScreenState) -> _
             "only http:// or https:// URLs with a host name can be opened; other schemes "
             "(file:, javascript:, app or system-settings schemes, smb:, ...) are blocked",
         )
+    try:
+        port = urlsplit(url).port
+    except ValueError:
+        port = -1
+    if port is not None and not 1 <= port <= 65535:
+        raise _fail(name, "the URL's port must be a number from 1 to 65535")
     return {"url": url}, None
 
 

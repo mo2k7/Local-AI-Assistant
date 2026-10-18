@@ -98,10 +98,16 @@ class GuardVerdict:
     allow_for_task_permitted: bool
     frame: tuple[float, float, float, float] | None = None
     full_what: str = ""
+    #: H4: the key denials are also matched on (defaults to ``target_key``). A bare
+    #: Space / Return on a button shares its click's ``deny_key``, so a denied button stays
+    #: denied when re-proposed by keyboard; task allowances only ever use ``target_key``.
+    deny_key: str = ""
 
     def __post_init__(self) -> None:
         if not self.full_what:
             object.__setattr__(self, "full_what", self.what)
+        if not self.deny_key:
+            object.__setattr__(self, "deny_key", self.target_key)
 
     @staticmethod
     def permits_task(category: GuardCategory) -> bool:
@@ -187,6 +193,34 @@ _OPEN_WITH_ITEM = re.compile(r"^open with\b")
 _DESCENDANT_DEPTH = 3
 _ROW_NAME_DEPTH = 2
 _NAME_ROLES = frozenset({"AXTextField", "AXStaticText"})
+#: H3: unlabelled controls read EVERYTHING inside them (no depth limit).
+_SCAN_ALL_ROLES = frozenset(
+    {"AXButton", "AXLink", "AXMenuItem", "AXCheckBox", "AXRadioButton", "AXCell",
+     "AXPopUpButton"}
+)
+#: H4: roles whose bare Space / Return is the same as a click, for denials only.
+_COLLAPSE_ROLES = frozenset(
+    {"AXButton", "AXLink", "AXCheckBox", "AXRadioButton", "AXMenuItem", "AXPopUpButton"}
+)
+_BARE_ACTIVATION_COMBOS = frozenset({"space", "return", "enter", "keypad_enter"})
+#: H2: Open With one of these runs the file, whatever its name.
+_RUNNER_APP_NAMES = frozenset(
+    {
+        "terminal", "iterm", "iterm2", "warp", "kitty", "alacritty", "wezterm", "ghostty",
+        "hyper", "tabby", "rio", "wave", "zed", "script editor", "automator",
+    }
+)
+#: H5 (Ruling 69): Return in a launcher can open or run any result.
+_LAUNCHER_BUNDLES = frozenset(
+    {
+        "com.apple.spotlight", "com.runningwithcrayons.alfred",
+        "com.runningwithcrayons.alfred-preferences", "com.raycast.macos",
+        "at.obdev.launchbar",
+    }
+)
+_SYSTEM_UI_SERVER = "com.apple.systemuiserver"
+#: IDNA 2003 and 2008 map these differently, so a punycode form would mislead.
+_IDNA_DEVIATIONS = frozenset(chr(c) for c in (0x00DF, 0x03C2, 0x200D, 0x200C))
 #: G3/G4: surfaces a printable key types into when no field has focus.
 _DOCUMENT_SURFACES = frozenset({"AXWebArea", "AXGroup", "AXScrollArea", "AXWindow"})
 #: R52 minor: default ports, so "https://x:443" is the same origin as "https://x".
@@ -248,7 +282,7 @@ _OPAQUE_ROLES = frozenset({"AXWindow", "AXWebArea", "AXScrollArea"})
 _EXECUTABLE_NAME = re.compile(
     r"\.(?:command|sh|tool|app|pkg|mpkg|terminal|workflow|scpt|applescript)$"
 )
-_OPEN_KEYS = frozenset({"cmd+o", "cmd+down"})
+_OPEN_KEYS = frozenset({"o", "down"})  # with cmd (and any other modifiers)
 _DIALOG_SUBROLES = frozenset(
     {"AXDialog", "AXSystemDialog", "AXApplicationDialog", "AXApplicationAlertDialog"}
 )
@@ -583,14 +617,14 @@ class Guard:
             raise ValueError(f"unknown guard decision {decision!r}")
         key = verdict.target_key
         if decision in ("deny", "timeout"):
-            self._denied.add(key)
+            self._denied.update((key, verdict.deny_key))
             self._task_allowed.discard(key)
         elif decision == "task":
             if not verdict.allow_for_task_permitted:
                 raise ValueError(
                     f"'Allow for this task' is not offered for {verdict.category.value}"
                 )
-            if key in self._denied:
+            if self.is_denied(verdict):
                 raise ValueError("this target was denied; it stays denied for the session")
             self._task_allowed.add(key)
 
@@ -600,7 +634,7 @@ class Guard:
 
     def is_denied(self, verdict: GuardVerdict) -> bool:
         """Whether this category on this target was denied (or timed out) this session."""
-        return verdict.target_key in self._denied
+        return verdict.target_key in self._denied or verdict.deny_key in self._denied
 
     def is_preallowed(self, verdict: GuardVerdict) -> bool:
         """Whether the owner allowed this category on this target for the task."""
@@ -665,12 +699,31 @@ def _ascii_host_url(url: str) -> str:
     userinfo, _, _ = parts.netloc.rpartition("@")
     try:
         port = parts.port
-    except ValueError:
+    except ValueError:  # pragma: no cover - validate_action rejects invalid ports
         port = None
     netloc = (f"{userinfo}@" if userinfo else "") + _ascii_host(host)
     if port is not None:
         netloc += f":{port}"
     return urlunsplit((parts.scheme, netloc, parts.path, parts.query, parts.fragment))
+
+
+def _nesting(
+    child: tuple[float, float, float, float],
+    root: tuple[float, float, float, float],
+    candidates: Iterable[Element],
+) -> int:
+    """The longest chain of distinct frames strictly nesting between ``root`` and ``child``."""
+    frames = {
+        c.frame
+        for c in candidates
+        if c.frame not in (child, root) and _inside(child, c.frame)
+    }
+    ordered = sorted(frames, key=lambda f: f[2] * f[3], reverse=True)
+    chain: dict[tuple[float, float, float, float], int] = {}
+    for frame in ordered:
+        outer = [chain[o] for o in chain if o != frame and _inside(frame, o)]
+        chain[frame] = 1 + max(outer, default=0)
+    return max(chain.values(), default=0)
 
 
 def _union(
@@ -803,6 +856,7 @@ class _Classifier:
             allow_for_task_permitted=GuardVerdict.permits_task(category) and named,
             frame=self._frame(category),
             full_what=self._what(category, full=True),
+            deny_key=self._deny_key(category, target_key),
         )
 
     def _in_settings(self) -> bool:
@@ -868,24 +922,27 @@ class _Classifier:
             el.role == "AXGroup" or el.role in _ACTIONABLE_ROLES or el.role in _CONTAINER_ROLES
         )
 
-    def _descendants(self, el: Element, max_depth: int) -> list[Element]:
-        """Elements inside ``el``'s frame at most ``max_depth`` levels down (by containment)."""
+    def _descendants(self, el: Element, max_depth: int | None) -> list[Element]:
+        """Elements inside ``el``'s frame at most ``max_depth`` levels down (``None``: all).
+
+        H3: depth is real containment ancestry: the longest chain of DISTINCT frames that
+        strictly nest between ``el`` and the element. Wrappers with identical frames count
+        once, and frames that only partly overlap each other add no depth.
+        """
         inside = [
             o for o in self.state.elements if o.id != el.id and _inside(o.frame, el.frame)
         ]
-        found = []
-        for d in inside:
-            between = sum(1 for m in inside if m.id != d.id and _inside(d.frame, m.frame))
-            if 1 + between <= max_depth:
-                found.append(d)
-        return found
+        if max_depth is None:
+            return inside
+        return [d for d in inside if 1 + _nesting(d.frame, el.frame, inside) <= max_depth]
 
     def _descendant_categories(self, el: Element) -> set[GuardCategory]:
         """G5: the word rules over the labels (and static-text values) inside ``el``; a
         price inside an unlabelled button or link is a purchase."""
         found: set[GuardCategory] = set()
         priced = el.role in _COMMAND_ROLES or el.role == "AXLink"
-        for d in self._descendants(el, _DESCENDANT_DEPTH):
+        depth = None if el.role in _SCAN_ALL_ROLES else _DESCENDANT_DEPTH  # H3
+        for d in self._descendants(el, depth):
             texts = [d.label, d.value] if d.role == "AXStaticText" else [d.label]
             for text in texts:
                 words = len(_norm(text).split())
@@ -1021,12 +1078,14 @@ class _Classifier:
             found |= self._label_categories(target)
             if self.bundle in _SCRIPT_BUNDLES and _RUN_WORDS.search(_match(target.label)):
                 found.add(GuardCategory.SHELL)  # I2: Run in Script Editor / Automator
-            if (
-                target.role == "AXMenuItem"
-                and self._is_open_menu_item(target)
-                and self._opens_executable(self._selection_targets(self._focused()))
+            if target.role == "AXMenuItem" and (
+                self._is_open_with_runner(target)
+                or (
+                    self._is_open_menu_item(target)
+                    and self._opens_executable(self._selection_targets(self._focused()))
+                )
             ):
-                found.add(GuardCategory.SHELL)  # G8: Open / Open With on a script
+                found.add(GuardCategory.SHELL)  # G8 / H2: Open, Open With on a script
         if target is None or self._says_nothing(target) or self.state.truncated:
             found |= self._intent_categories()  # R27 / I4
         return found
@@ -1053,9 +1112,17 @@ class _Classifier:
 
     def _is_open_menu_item(self, item: Element) -> bool:
         """G8: "Open", "Open With...", or an item of the Open With submenu."""
-        label = _norm(item.label)
-        if _OPEN_MENU_ITEM.search(label):
+        if _OPEN_MENU_ITEM.search(_norm(item.label)):
             return True
+        return self._in_open_with_submenu(item)
+
+    def _is_open_with_runner(self, item: Element) -> bool:
+        """H2: Open With > Terminal / iTerm / Script Editor / ... runs any file."""
+        names = {_norm(item.label), _skeleton(item.label, split=False)}  # "iTerm" both ways
+        names |= {n[: -len(".app")].strip() for n in names if n.endswith(".app")}
+        return bool(names & _RUNNER_APP_NAMES) and self._in_open_with_submenu(item)
+
+    def _in_open_with_submenu(self, item: Element) -> bool:
         open_with = [
             el
             for el in self.state.elements
@@ -1183,10 +1250,10 @@ class _Classifier:
         # I1 / G2: Return or cmd+<letter> in a dialog presses one of its buttons.
         self.dialog_candidates = self._dialog_key_candidates(key, modifiers, combo)
         for button in self.dialog_candidates:
-            found |= self._own_label_categories(button)
+            found |= self._label_categories(button)  # H1: reads an unlabelled button's text
         printable = combo == "cmd+v" or (
-            (len(key) == 1 or key in ("space", "plus"))
-            and not modifiers & {"cmd", "ctrl", "option"}
+            # option+<key> types characters too (option+s = "ß").
+            (len(key) == 1 or key in ("space", "plus")) and not modifiers & {"cmd", "ctrl"}
         )
         if (
             printable
@@ -1203,11 +1270,43 @@ class _Classifier:
             text_focus
         ):
             found.add(GuardCategory.DELETE)  # I1: "#" deletes the selection in web mail
-        if combo in _OPEN_KEYS and self._opens_executable(self._selection_targets(focused)):
+        if (
+            "cmd" in modifiers
+            and key in _OPEN_KEYS
+            and self._opens_executable(self._selection_targets(focused))
+        ):
             found.add(GuardCategory.SHELL)  # I3: open the selected script / installer
+        returns = key in _RETURN_KEYS or combo in _RETURN_EQUIVALENT_COMBOS
+        if returns or key in _ACTIVATE_KEYS:
+            found |= self._menu_activation_categories(focused)  # H2
+        if returns and self._in_launcher(focused):
+            found.add(GuardCategory.SHELL)  # H5: a launcher opens or runs the result
         if focused is None:
             found |= self._intent_categories()
         return found
+
+    def _menu_activation_categories(self, focused: Element | None) -> set[GuardCategory]:
+        """H2: Return / Space on a focused or highlighted menu item activates it."""
+        found: set[GuardCategory] = set()
+        for item in self.state.elements:
+            if item.role != "AXMenuItem" or not (item.focused or item.selected):
+                continue
+            if self._is_open_with_runner(item):
+                found.add(GuardCategory.SHELL)
+            elif self._is_open_menu_item(item) and self._opens_executable(
+                self._selection_targets(focused)
+            ):
+                found.add(GuardCategory.SHELL)
+        return found
+
+    def _in_launcher(self, focused: Element | None) -> bool:
+        if self.bundle in _LAUNCHER_BUNDLES:
+            return True
+        return (
+            self.bundle == _SYSTEM_UI_SERVER
+            and focused is not None
+            and "spotlight" in _match(focused.label)
+        )
 
     def _selection_targets(self, focused: Element | None) -> list[Element]:
         """What a keyboard "open" acts on: the focused element and selected elements."""
@@ -1236,7 +1335,7 @@ class _Classifier:
                 words = _match(button.label).split()
                 if button not in candidates and any(w.startswith(key) for w in words):
                     candidates.append(button)
-        return [b for b in candidates if self._own_label_categories(b)]
+        return [b for b in candidates if self._label_categories(b)]
 
     def _classify_drag(self) -> set[GuardCategory]:
         found = self._environment()
@@ -1343,7 +1442,8 @@ class _Classifier:
             # host in its ASCII (punycode) form, with the Unicode form after it.
             url = self._navigate_url()
             host = self._navigate_host()
-            if host.isascii():
+            if host.isascii() or any(ch in _IDNA_DEVIATIONS for ch in host):
+                # IDNA 2003 vs 2008 disagree on these hosts: show the Unicode form only.
                 return f"Open web address {_visible(url)}"
             return f"Open web address {_visible(_ascii_host_url(url))} ({_visible(host)})"
         if name == "run_shell":
@@ -1420,8 +1520,6 @@ class _Classifier:
             labels = ",".join(sorted(_norm(b.label) for b in self.dialog_candidates))
             return f"{category.value}|{scope}|dialog|{labels}{combo}", False
         target = self.target
-        if name == "key" and target is not None and self._activates(target):
-            combo = ""  # Space / Return presses it like a click: same target, same denial
         if name == "drag" and category is GuardCategory.DELETE:
             # Dropping onto the Trash: the drop target is what is being guarded.
             if self.destination is not None:
@@ -1430,12 +1528,7 @@ class _Classifier:
                 x, y = self.to_point
                 return f"{category.value}|{scope}|point|{round(x)},{round(y)}", False
         if target is not None:
-            label = _norm(target.label)
-            key = f"{category.value}|{scope}|{target.role}|{label}{combo}"
-            if label:
-                return key, True
-            x, y = target.frame[0], target.frame[1]
-            return f"{key}|@{round(x)},{round(y)}", False
+            return self._element_key(category, scope, target, combo)
         if name == "key":
             return f"{category.value}|{scope}|key{combo}", False
         if self.point is not None:
@@ -1443,10 +1536,43 @@ class _Classifier:
             return f"{category.value}|{scope}|point|{round(x)},{round(y)}", False
         return f"{category.value}|{scope}|{name}|", False
 
-    def _activates(self, el: Element) -> bool:
-        """Whether this key presses ``el`` like a click (Space / Return on a non-field)."""
-        key = str(self.args.get("combo", "")).split("+")[-1]
-        return (key in _ACTIVATE_KEYS or key in _RETURN_KEYS) and not _is_text_entry(el)
+    @staticmethod
+    def _element_key(
+        category: GuardCategory, scope: str, target: Element, combo: str
+    ) -> tuple[str, bool]:
+        label = _norm(target.label)
+        key = f"{category.value}|{scope}|{target.role}|{label}{combo}"
+        if label:
+            return key, True
+        x, y = target.frame[0], target.frame[1]
+        return f"{key}|@{round(x)},{round(y)}", False
+
+    def _deny_key(self, category: GuardCategory, target_key: str) -> str:
+        """H4: a BARE Space / Return / Enter on a button, link, checkbox, radio button, menu
+        item or pop-up shares its click's key for denials. Anything else: ``target_key``."""
+        target = self.target
+        combo = str(self.args.get("combo", ""))
+        if self.action.name == "key" and self.dialog_candidates:
+            # A bare Return with ONE candidate presses exactly that button: a denied
+            # click on it stays denied. Otherwise the dialog key stands alone.
+            only = self.dialog_candidates[0]
+            if (
+                len(self.dialog_candidates) == 1
+                and combo in _BARE_ACTIVATION_COMBOS - {"space"}
+                and only.role in _COLLAPSE_ROLES
+            ):
+                scope = self.host or self.state.bundle_id
+                return self._element_key(category, scope, only, "")[0]
+            return target_key
+        if (
+            self.action.name != "key"
+            or target is None
+            or target.role not in _COLLAPSE_ROLES
+            or combo not in _BARE_ACTIVATION_COMBOS
+        ):
+            return target_key
+        scope = self.host or self.state.bundle_id
+        return self._element_key(category, scope, target, "")[0]
 
     def _frame(self, category: GuardCategory) -> tuple[float, float, float, float] | None:
         if self.action.name == "key" and self.dialog_candidates:

@@ -577,3 +577,19 @@ def test_open_app_rejects_executable_names(app: str, state: ScreenState) -> None
 @pytest.mark.parametrize("app", ["Safari.app", "System Settings.app", "Microsoft Word.app"])
 def test_open_app_allows_plain_dot_app_names(app: str, state: ScreenState) -> None:
     assert validate_action("open_app", {"intent": "x", "name": app}, state).args == {"name": app}
+
+
+@pytest.mark.parametrize(
+    "url",
+    ["https://example.com:99999/", "https://example.com:0/", "https://example.com:abc/",
+     "https://example.com:-1/", "https://example.com:65536/x"],
+)
+def test_navigate_rejects_invalid_port(url: str, state: ScreenState) -> None:
+    reason = rejected("navigate", {"intent": "x", "url": url}, state)
+    assert "port" in reason
+
+
+@pytest.mark.parametrize("url", ["https://example.com:1/", "https://example.com:65535/x",
+                                 "https://example.com:8443/"])
+def test_navigate_accepts_valid_ports(url: str, state: ScreenState) -> None:
+    assert validate_action("navigate", {"intent": "x", "url": url}, state).args["url"] == url

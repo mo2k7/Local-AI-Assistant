@@ -2230,10 +2230,12 @@ def test_lookalike_host_card_keeps_userinfo_and_port() -> None:
     assert "https://u@xn--" in verdict.what and ":8443/x" in verdict.what
 
 
-def test_lookalike_host_with_invalid_port_is_still_guarded_and_shown() -> None:
-    url = f"https://ex{CYRILLIC_A}mple.com:99999/"
-    verdict = _verdict("navigate", {"url": url}, _browser())
-    assert verdict.category is GuardCategory.SEND_SUBMIT and "xn--" in verdict.what
+def test_lookalike_host_with_invalid_port_is_refused_before_the_guard() -> None:
+    # Round 3 minor: validate_action rejects an invalid port, so the card can't drop it.
+    from agent_host.computer_use.actions import InvalidAction
+
+    with pytest.raises(InvalidAction):
+        _verdict("navigate", {"url": f"https://ex{CYRILLIC_A}mple.com:99999/"}, _browser())
 
 
 def test_host_that_idna_cannot_encode_is_shown_escaped() -> None:
@@ -2246,3 +2248,237 @@ def test_host_that_idna_cannot_encode_is_shown_escaped() -> None:
 def test_unparseable_current_page_url_counts_as_another_host() -> None:
     page = _browser("https://example.com:99999/")
     assert _cat("navigate", {"url": "https://example.com/x"}, page) is GuardCategory.SEND_SUBMIT
+
+
+# --- fix round 3 --------------------------------------------------------------------------
+
+
+def _purchase_sheet(child: str, text: str = "Confirm your purchase of 100 Gems.") -> ScreenState:
+    return screen(
+        _window("Game", focused=True),
+        el(2, "AXSheet", "", SHEET),
+        el(3, "AXStaticText", text, (420.0, 220.0, 500.0, 40.0)),
+        el(4, "AXButton", "", (800.0, 450.0, 120.0, 30.0)),
+        el(8, "AXStaticText", child, (810.0, 455.0, 60.0, 20.0)),
+        el(5, "AXButton", "Cancel", (650.0, 450.0, 120.0, 30.0)),
+        app="Game", bundle="com.example.game",
+    )
+
+
+@pytest.mark.parametrize(
+    "child, expected",
+    [("$4.99", GuardCategory.PURCHASE), ("Buy", GuardCategory.PURCHASE),
+     ("Send", GuardCategory.SEND_SUBMIT)],
+)
+def test_return_on_unlabelled_default_button_with_price_is_purchase(
+    child: str, expected: GuardCategory
+) -> None:
+    state = _purchase_sheet(child)
+    assert _cat("key", {"combo": "return"}, state) is expected
+    verdict = _verdict("key", {"combo": "return"}, state)
+    assert verdict.frame == (800.0, 450.0, 120.0, 30.0)  # the unlabelled default button
+
+
+def _menu_state(item: Element, *, row_name: str = "setup.command", menu_bar: bool = False):
+    row = Element(
+        id=3, role="AXRow", subrole="", label=row_name, value="",
+        frame=(0.0, 100.0, 1000.0, 20.0), enabled=True, focused=False, selected=True,
+        secure=False, text_selection=None, actions=(),
+    )
+    extra = [el(5, "AXMenuBarItem", "File", (40.0, 0.0, 40.0, 22.0))] if menu_bar else []
+    return screen(
+        el(1, "AXWindow", "Finder", (0.0, 30.0, 1440.0, 870.0)),
+        el(2, "AXOutline", "", (0.0, 80.0, 1000.0, 700.0)), row, *extra,
+        el(6, "AXMenu", "", (500.0, 300.0, 250.0, 200.0)), item,
+        app="Finder", bundle="com.apple.finder",
+    )
+
+
+def _menu_item(label: str, *, focused: bool = False, selected: bool = False) -> Element:
+    return Element(
+        id=7, role="AXMenuItem", subrole="", label=label, value="",
+        frame=(500.0, 300.0, 250.0, 20.0), enabled=True, focused=focused, selected=selected,
+        secure=False, text_selection=None, actions=(),
+    )
+
+
+@pytest.mark.parametrize("combo", ["return", "enter", "keypad_enter"])
+@pytest.mark.parametrize("menu_bar", [False, True])
+def test_return_on_highlighted_open_menu_item_is_shell(combo: str, menu_bar: bool) -> None:
+    state = _menu_state(_menu_item("Open", selected=True), menu_bar=menu_bar)
+    assert _cat("key", {"combo": combo}, state) is GuardCategory.SHELL
+    document = _menu_state(_menu_item("Open", selected=True), row_name="notes.txt")
+    # Not SHELL (nothing focused, so Return keeps its SEND_SUBMIT rule).
+    assert _cat("key", {"combo": combo}, document) is not GuardCategory.SHELL
+
+
+def test_space_on_focused_open_item_is_shell() -> None:
+    state = _menu_state(_menu_item(f"Open With{ELLIPSIS}", focused=True))
+    assert _cat("key", {"combo": "space"}, state) is GuardCategory.SHELL
+
+
+@pytest.mark.parametrize("app", ["Terminal", "iTerm", "Script Editor", "Automator", "Warp"])
+def test_open_with_terminal_any_file_is_shell(app: str) -> None:
+    def state(*, highlighted: bool) -> ScreenState:
+        runner = Element(
+            id=10, role="AXMenuItem", subrole="", label=app, value="",
+            frame=(750.0, 320.0, 200.0, 20.0), enabled=True, focused=False,
+            selected=highlighted, secure=False, text_selection=None, actions=(),
+        )
+        # No extension: any file opened with a terminal or script runner runs.
+        base = _menu_state(
+            el(8, "AXMenuItem", "Open With", (500.0, 320.0, 250.0, 20.0)), row_name="setup"
+        )
+        submenu = el(9, "AXMenu", "", (750.0, 320.0, 200.0, 100.0))
+        return ScreenState(**{**base.__dict__, "elements": base.elements + (submenu, runner)})
+
+    assert _cat("click", {"element_id": 10}, state(highlighted=False)) is GuardCategory.SHELL
+    assert _cat("key", {"combo": "return"}, state(highlighted=True)) is GuardCategory.SHELL
+
+
+def test_open_with_a_viewer_on_a_plain_file_is_not_shell() -> None:
+    base = _menu_state(el(8, "AXMenuItem", "Open With", (500.0, 320.0, 250.0, 20.0)),
+                       row_name="notes.txt")
+    viewer = el(10, "AXMenuItem", "Preview", (750.0, 320.0, 200.0, 20.0))
+    state = ScreenState(**{**base.__dict__, "elements": base.elements + (
+        el(9, "AXMenu", "", (750.0, 320.0, 200.0, 100.0)), viewer)})
+    assert _cat("click", {"element_id": 10}, state) is None
+
+
+def test_label_under_identical_wrapper_stack_is_found() -> None:
+    wrappers = [el(10 + i, "AXGroup", "", (20.0, 20.0, 300.0, 300.0)) for i in range(6)]
+    state = screen(
+        _window(), el(2, "AXGroup", "", (0.0, 0.0, 500.0, 500.0)), *wrappers,
+        el(30, "AXStaticText", "Delete account", (40.0, 40.0, 100.0, 20.0)),
+    )
+    assert _cat("click", {"element_id": 2}, state, intent="open it") is GuardCategory.DELETE
+
+
+def test_partially_overlapping_frames_add_no_depth() -> None:
+    overlaps = [el(10 + i, "AXGroup", "", (30.0 + i, 30.0 + i, 300.0, 300.0)) for i in range(5)]
+    state = screen(
+        _window(), el(2, "AXGroup", "", (0.0, 0.0, 500.0, 500.0)), *overlaps,
+        el(30, "AXStaticText", "Delete account", (40.0, 40.0, 100.0, 20.0)),
+    )
+    assert _cat("click", {"element_id": 2}, state, intent="open it") is GuardCategory.DELETE
+
+
+@pytest.mark.parametrize("role", ["AXButton", "AXLink", "AXMenuItem", "AXCheckBox",
+                                  "AXRadioButton", "AXCell", "AXPopUpButton"])
+def test_unlabelled_button_scans_all_depths(role: str) -> None:
+    nested = [
+        el(10 + i, "AXGroup", "", (10.0 * i, 10.0 * i, 800.0 - 20 * i, 800.0 - 20 * i))
+        for i in range(1, 7)
+    ]
+    state = screen(
+        _window(), el(2, role, "", (0.0, 0.0, 800.0, 800.0)), *nested,
+        el(30, "AXStaticText", "Delete", (100.0, 100.0, 50.0, 20.0)),
+    )
+    assert _cat("click", {"element_id": 2}, state, intent="open it") is GuardCategory.DELETE
+
+
+def test_task_allow_click_does_not_cover_cmd_return() -> None:
+    clicked = screen(_window(), el(3, "AXButton", "Send", (100.0, 100.0, 80.0, 24.0)))
+    focused = screen(_window(), el(3, "AXButton", "Send", (100.0, 100.0, 80.0, 24.0),
+                                   focused=True))
+    guard = Guard()
+    guard.record(guard.check(plan("click", {"element_id": 3}, clicked), clicked), "task")
+    for combo in ("cmd+return", "space", "return"):
+        verdict = guard.check(plan("key", {"combo": combo}, focused), focused)
+        assert verdict is not None and not guard.is_preallowed(verdict), combo
+    other = Guard()
+    keyed = other.check(plan("key", {"combo": "cmd+return"}, focused), focused)
+    other.record(keyed, "task")
+    click = other.check(plan("click", {"element_id": 3}, clicked), clicked)
+    assert not other.is_preallowed(click)
+
+
+def test_denied_button_refused_for_bare_space_only() -> None:
+    clicked = screen(_window(), el(3, "AXButton", "Delete", (100.0, 100.0, 80.0, 24.0)))
+    focused = screen(_window(), el(3, "AXButton", "Delete", (100.0, 100.0, 80.0, 24.0),
+                                   focused=True))
+    guard = Guard()
+    guard.record(guard.check(plan("click", {"element_id": 3}, clicked), clicked), "deny")
+    for combo, denied in (("space", True), ("return", True), ("keypad_enter", True),
+                          ("shift+space", False), ("cmd+return", False)):
+        verdict = guard.check(plan("key", {"combo": combo}, focused), focused)
+        assert verdict is not None and guard.is_denied(verdict) is denied, combo
+
+
+def test_web_area_return_not_collapsed() -> None:
+    page = el(3, "AXWebArea", "Order checkout", (0.0, 80.0, 1440.0, 800.0))
+    focused_page = el(3, "AXWebArea", "Order checkout", (0.0, 80.0, 1440.0, 800.0), focused=True)
+    clicked = screen(_window(), page, url=WEB_SHOP, bundle="com.google.Chrome")
+    focused = screen(_window(), focused_page, url=WEB_SHOP, bundle="com.google.Chrome")
+    guard = Guard()
+    click = guard.check(plan("click", {"element_id": 3}, clicked), clicked)
+    assert click is not None
+    guard.record(click, "deny")
+    verdict = guard.check(plan("key", {"combo": "return"}, focused), focused)
+    assert verdict is not None and "|return" in verdict.target_key
+    assert not guard.is_denied(verdict)
+
+
+LAUNCHERS = [
+    "com.apple.Spotlight", "com.runningwithcrayons.Alfred",
+    "com.runningwithcrayons.Alfred-Preferences", "com.raycast.macos", "at.obdev.LaunchBar",
+]
+
+
+@pytest.mark.parametrize("bundle", LAUNCHERS)
+@pytest.mark.parametrize("combo", ["return", "enter", "keypad_enter", "cmd+return"])
+def test_return_in_spotlight_is_shell_allow_once(bundle: str, combo: str) -> None:
+    field = el(2, "AXTextField", "Search", (400.0, 200.0, 600.0, 40.0), focused=True,
+               value="setup")
+    state = screen(el(1, "AXWindow", "Launcher", (400.0, 180.0, 640.0, 400.0)), field,
+                   bundle=bundle)
+    verdict = _verdict("key", {"combo": combo}, state)
+    assert verdict is not None and verdict.category is GuardCategory.SHELL
+    assert not verdict.allow_for_task_permitted
+
+
+def test_return_in_systemuiserver_spotlight_field_is_shell() -> None:
+    field = el(2, "AXTextField", "Spotlight Search", (400.0, 200.0, 600.0, 40.0), focused=True)
+    state = screen(field, bundle="com.apple.systemuiserver")
+    assert _cat("key", {"combo": "return"}, state) is GuardCategory.SHELL
+    other = screen(el(2, "AXTextField", "Name", focused=True), bundle="com.apple.systemuiserver")
+    assert _cat("key", {"combo": "return"}, other) is not GuardCategory.SHELL
+
+
+@pytest.mark.parametrize("combo", ["cmd+option+o", "cmd+option+down", "cmd+shift+down"])
+def test_open_keys_with_extra_modifiers_are_shell(combo: str) -> None:
+    state = _menu_state(_menu_item("Copy"))
+    assert _cat("key", {"combo": combo}, state) is GuardCategory.SHELL
+
+
+@pytest.mark.parametrize("combo", ["option+s", "option+shift+a"])
+def test_option_printable_with_secure_on_screen_is_credential(combo: str) -> None:
+    assert _cat("key", {"combo": combo}, _secure_on_screen()) is GuardCategory.CREDENTIAL
+
+
+@pytest.mark.parametrize("ch", [0x00DF, 0x03C2])
+def test_idna2008_deviation_host_card_shows_unicode_first(ch: int) -> None:
+    host = f"fa{chr(ch)}book.com"
+    verdict = _verdict("navigate", {"url": f"https://{host}/"}, _browser())
+    assert verdict.category is GuardCategory.SEND_SUBMIT
+    assert verdict.what == f"Open web address https://{host}/"
+    assert "xn--" not in verdict.what and "lookalike characters" in verdict.why
+    assert not verdict.allow_for_task_permitted
+
+
+def test_denied_dialog_button_stays_denied_for_bare_return() -> None:
+    def sheet(*, focus_delete: bool) -> ScreenState:
+        return screen(
+            _window(), el(2, "AXSheet", "", SHEET),
+            el(3, "AXStaticText", "Delete this? This can't be undone.", (420.0, 220.0, 500.0, 40.0)),
+            el(4, "AXButton", "Delete", (800.0, 450.0, 120.0, 30.0), focused=focus_delete),
+            el(5, "AXButton", "Cancel", (650.0, 450.0, 120.0, 30.0)),
+        )
+
+    guard = Guard()
+    state = sheet(focus_delete=True)
+    guard.record(guard.check(plan("click", {"element_id": 4}, state), state), "deny")
+    for combo, denied in (("return", True), ("keypad_enter", True), ("cmd+return", False)):
+        verdict = guard.check(plan("key", {"combo": combo}, state), state)
+        assert verdict is not None and guard.is_denied(verdict) is denied, combo
+        assert "|dialog|" in verdict.target_key  # the task key keeps the dialog form
