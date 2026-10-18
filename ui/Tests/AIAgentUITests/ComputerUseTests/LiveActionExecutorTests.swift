@@ -159,8 +159,11 @@ struct FakeScene {
 /// Ruling 84: every act carries an expiry; tests use one a minute ahead.
 var farFutureMs: Double { Date().timeIntervalSince1970 * 1000 + 60_000 }
 
-func act(_ action: [String: Any], op: String = "op-1") -> sending [String: Any] {
-    let data = try! JSONSerialization.data(withJSONObject: ["op_id": op, "action": action, "expires_at_ms": farFutureMs])
+/// Ruling 86: an act names the perceive it was planned against. A FakeScene
+/// registry is built once, so its epoch is 1; pass the real epoch otherwise.
+func act(_ action: [String: Any], op: String = "op-1", perceiveId: Int = 1) -> sending [String: Any] {
+    let data = try! JSONSerialization.data(withJSONObject: ["op_id": op, "action": action, "expires_at_ms": farFutureMs,
+                                                            "perceive_id": perceiveId])
     return try! JSONSerialization.jsonObject(with: data) as! [String: Any]
 }
 
@@ -709,7 +712,8 @@ struct LiveActionExecutorAXTests {
 
     private func perform(_ ex: LiveActionExecutor, _ action: [String: Any],
                          _ registry: ElementRegistry) async -> [String: Any] {
-        await ex.perform(["op_id": "t", "action": action, "expires_at_ms": farFutureMs], registry: registry)
+        await ex.perform(["op_id": "t", "action": action, "expires_at_ms": farFutureMs, "perceive_id": registry.epoch],
+                         registry: registry)
     }
 
     @Test func replaceSelectionEditsExactRange() async throws {

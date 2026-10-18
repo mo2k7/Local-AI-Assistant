@@ -300,7 +300,12 @@ final class ComputerUseAgent {
             while true {
                 guard !Task.isCancelled, let agent = self else { return }
                 switch await agent.adoptIfIdle(scratch, into: registry, generation: generation) {
-                case .adopted: try? await ipc.sendScreenState(state); return
+                case let .adopted(perceiveId):
+                    // Ruling 86: the state names the registry epoch it was adopted as.
+                    var tagged = state
+                    tagged["perceive_id"] = perceiveId
+                    try? await ipc.sendScreenState(tagged)
+                    return
                 case .stale: return
                 case let .wait(running): await running.value
                 }
@@ -341,14 +346,14 @@ final class ComputerUseAgent {
         actInFlight = (opId, task)
     }
 
-    private enum Adoption { case adopted, stale, wait(Task<Void, Never>) }
+    private enum Adoption { case adopted(perceiveId: Int), stale, wait(Task<Void, Never>) }
 
     /// Synchronous on the main actor: `startAct` can't interleave with it.
     private func adoptIfIdle(_ scratch: ElementRegistry, into registry: ElementRegistry, generation: Int) -> Adoption {
         guard isCurrent(generation) else { return .stale }
         if let running = actInFlight { return .wait(running.task) }
         registry.adopt(scratch)
-        return .adopted
+        return .adopted(perceiveId: registry.epoch)
     }
 
     private func isCurrent(_ g: Int) -> Bool { g == generation && !halted }

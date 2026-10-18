@@ -135,7 +135,8 @@ let testToken = OverlayApprovalToken(onlyTheLiveOverlayModelMayCreateThis: ())
     _ = AXElementMapBuilder.build(window: window, menuBar: nil, registry: scene.registry, reader: scene.tree)
     scene.registry.perceivedPid = 4242
     scene.ax.focused = scene.secure
-    r = await scene.executor().perform(act(["type": "type_text", "text": "hi"]), registry: scene.registry)
+    r = await scene.executor().perform(act(["type": "type_text", "text": "hi"], perceiveId: scene.registry.epoch),
+                                       registry: scene.registry)
     #expect(!ok(r))
 
     // Unchanged focus: typing goes ahead.

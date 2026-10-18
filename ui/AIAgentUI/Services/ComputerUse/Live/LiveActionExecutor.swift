@@ -189,6 +189,15 @@ struct LiveActionExecutor: Sendable {
     @TaskLocal static var actExpiryMs: Double?
 
     static let expiredError = "expired — nothing was done"
+    static let screenChangedError = "screen changed since this action was planned — nothing was done"
+
+    /// `perceive_id` of an act payload, when it is an integer.
+    static func perceiveId(of payload: [String: Any]) -> Int? {
+        guard let n = payload["perceive_id"] as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID() else { return nil }
+        let d = n.doubleValue
+        guard d.isFinite, d.rounded() == d, abs(d) < 1e15 else { return nil }
+        return Int(d)
+    }
 
     /// `expires_at_ms` of an act payload: a finite number, or nil (missing /
     /// not a number ⇒ treated as expired). Top level of the payload (Ruling
@@ -273,6 +282,11 @@ struct LiveActionExecutor: Sendable {
         let expiry = Self.expiry(of: payload)
         if Self.isExpired(expiry, now: now()) {
             return Self.result(opId, .refused(Self.expiredError, .neutral), used: "ax")
+        }
+        // Ruling 86: the act must have been planned against the perceive whose
+        // ids the registry holds now.
+        guard Self.perceiveId(of: payload) == registry.epoch else {
+            return Self.result(opId, .refused(Self.screenChangedError, .notFound), used: "ax")
         }
         guard let raw = payload["action"] as? [String: Any] else {
             return Self.result(opId, .refused("The action was missing; nothing was done.", .neutral), used: "ax")
