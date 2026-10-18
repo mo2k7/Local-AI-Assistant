@@ -302,6 +302,7 @@ class LiveSession:
         self._activity = "running"
         self._shown_state: tuple[str, str] | None = None
         self._plan_generation = 0
+        self._plan_mode_generation = 0
         self._denied_signatures: list[Signature] = []
         self._pointed: tuple[float, float] | None = None
         self._owner_drives = 0
@@ -527,11 +528,12 @@ class LiveSession:
                 raise _SessionFailed(self._governor_message(why))
             self._step += 1
             acted_last = False
-            self._ui.emit(
+            self._emit_quietly(
                 "step", index=self._step, text="Planning the next step", status="planning"
             )
 
             self._plan_generation = self.controls.generation
+            self._plan_mode_generation = self.controls.mode_generation
             try:
                 with self.controls.cancel_scope() as scope:
                     reply = await scope.run(
@@ -594,7 +596,7 @@ class LiveSession:
                 if decision == "skip":
                     self._history.append(HistoryItem(
                         action, False, "The owner skipped this step; nothing was done."))
-                    self._ui.emit("step", index=self._step, text=action.intent,
+                    self._emit_quietly("step", index=self._step, text=action.intent,
                                   status="skipped")
                     continue
                 if decision != "go":
@@ -645,7 +647,11 @@ class LiveSession:
 
     def _is_current(self) -> bool:
         """Whether no owner control arrived since this step was planned."""
-        return self.controls.generation == self._plan_generation and self.controls.runnable
+        return (
+            self.controls.generation == self._plan_generation
+            and self.controls.mode_generation == self._plan_mode_generation
+            and self.controls.runnable
+        )
 
     def _ensure_current(self) -> None:
         if self.controls.stopped:
@@ -668,8 +674,10 @@ class LiveSession:
         if decision == "go":
             if self.controls.generation != generation or not self.controls.runnable:
                 return "interrupted"
-            # The owner approved this action as proposed on the current screen.
-            self._plan_generation = self.controls.generation
+            # The owner approved this action as proposed: that settles a flip to step
+            # mode, and nothing else (a steer, undo or pause since planning still
+            # supersedes the plan).
+            self._plan_mode_generation = self.controls.mode_generation
         return decision
 
     def _governor_message(self, why: str) -> str:
@@ -758,7 +766,7 @@ class LiveSession:
                 self._denied_signatures.append(signature)
                 note = self._refusal_note(verdict, decision)
                 self._history.append(HistoryItem(action, False, note))
-                self._ui.emit("step", index=self._step, text=action.intent, status="skipped")
+                self._emit_quietly("step", index=self._step, text=action.intent, status="skipped")
                 return None
 
         while True:
@@ -769,7 +777,7 @@ class LiveSession:
                 if step == "skip":
                     self._history.append(HistoryItem(
                         action, False, "The owner skipped this step; nothing was done."))
-                    self._ui.emit("step", index=self._step, text=action.intent,
+                    self._emit_quietly("step", index=self._step, text=action.intent,
                                   status="skipped")
                     return None
                 if step != "go":
@@ -814,7 +822,7 @@ class LiveSession:
             f"Not done: {what} is still denied: it was denied by the owner earlier in this "
             "session (not asked again). Find another way or use ask_user.",
         ))
-        self._ui.emit("step", index=self._step, text=action.intent, status="skipped")
+        self._emit_quietly("step", index=self._step, text=action.intent, status="skipped")
         self._count_refused()
 
     def _count_refused(self) -> None:
@@ -1071,7 +1079,7 @@ class LiveSession:
             else:
                 note = f"The action failed: {_one_line(result.error, 200)}"
             self._history.append(HistoryItem(action, False, note))
-            self._ui.emit("step", index=self._step, text=action.intent, status="failed")
+            self._emit_quietly("step", index=self._step, text=action.intent, status="failed")
             return None
 
         post = await self._perceive()
@@ -1113,7 +1121,7 @@ class LiveSession:
                     note = f"The retried click failed: {_one_line(result.error, 200)}"
                 post, action = again, retry
         self._history.append(HistoryItem(action, ok, note))
-        self._ui.emit(
+        self._emit_quietly(
             "step", index=self._step, text=action.intent, status="done" if ok else "failed"
         )
         return post

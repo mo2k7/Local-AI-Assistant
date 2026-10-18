@@ -1127,3 +1127,89 @@ async def test_undo_with_unknown_outcome_is_reported_as_unknown() -> None:
     h.session.controls.undo()
     await asyncio.wait_for(run, timeout=5)
     assert h.ui.of("error")[-1]["text"] == "Undo result unknown — check the screen"
+
+
+# --- Task 6 fix round 3: controls arriving together with a flip to step mode -----------
+
+
+class _ActAtPerceive:
+    """Runs ``fn(controls)`` inside the ``at``-th perceive (click #2's pre-check)."""
+
+    def __init__(self, h: Harness, at: int, fn: Callable[[SessionControls], None]) -> None:
+        self.h, self.at, self.fn, self.fired = h, at, fn, False
+
+    async def perceive(self) -> ScreenState:
+        if self.h.screen.count + 1 == self.at and not self.fired:
+            self.fired = True
+            self.fn(self.h.session.controls)
+        return await self.h.screen.perceive()
+
+
+async def _two_clicks_with(fn: Callable[[SessionControls], None]) -> Harness:
+    btn = (500.0, 160.0, 48.0, 24.0)
+
+    def bs(title: str = "Untitled") -> ScreenState:
+        return screen(el(3, "AXButton", "Bold", btn), title=title)
+
+    # start, pre-check, post | click #2: pre-check (owner acts here), ... | then done
+    states = [bs(), bs(), bs("a"), bs("a"), bs("b"), bs("b"), bs("c")]
+    h = Harness([act("click", element_id=3), act("click", element_id=3), done()], states)
+    h.session._screen = _ActAtPerceive(h, 4, fn)  # type: ignore[attr-defined]
+    run = asyncio.create_task(h.run())
+    try:
+        await wait_until(lambda: _proposed(h) >= 1 or run.done(), timeout=2)
+    except AssertionError:
+        pass
+    h.session.controls.step_go()
+    await asyncio.wait_for(run, timeout=5)
+    return h
+
+
+def _clicks(h: Harness) -> int:
+    return sum(p["type"] == "click" for p in h.actuator.payloads)
+
+
+@pytest.mark.asyncio
+async def test_undo_plus_flip_supersedes_planned_act() -> None:
+    h = await _two_clicks_with(lambda c: (c.undo(), c.set_mode("step")))
+    assert _clicks(h) == 1  # click #2 was planned before the undo: never sent
+    assert {"type": "key", "combo": "cmd+z"} in h.actuator.payloads  # the undo hit click #1
+
+
+@pytest.mark.asyncio
+async def test_steer_plus_flip_replans_before_acting() -> None:
+    h = await _two_clicks_with(
+        lambda c: (c.steer("say", text="use the other button instead"), c.set_mode("step"))
+    )
+    assert _clicks(h) == 1
+    assert h.reasoner.calls[-1]["steering"] == ["use the other button instead"]
+
+
+@pytest.mark.asyncio
+async def test_pause_resume_plus_flip_supersedes() -> None:
+    h = await _two_clicks_with(lambda c: (c.pause(), c.resume(), c.set_mode("step")))
+    assert _clicks(h) == 1
+
+
+@pytest.mark.asyncio
+async def test_steer_during_card_then_flip_replans() -> None:
+    send = el(6, "AXButton", "Send", (840.0, 520.0, 80.0, 40.0))
+    st = screen(send, app="Mail", bundle="com.apple.mail")
+    h = Harness([act("click", element_id=6), done()], [st], decisions=["once"])
+    real_ask = h.prompt.ask
+
+    async def ask(verdict, frame, *args: Any, **kwargs: Any):
+        h.session.controls.steer("say", text="wait, wrong recipient")
+        h.session.controls.set_mode("step")
+        return await real_ask(verdict, frame)
+
+    h.prompt.ask = ask  # type: ignore[method-assign]
+    run = asyncio.create_task(h.run())
+    try:
+        await wait_until(lambda: _proposed(h) >= 1 or run.done(), timeout=2)
+    except AssertionError:
+        pass
+    h.session.controls.step_go()
+    await asyncio.wait_for(run, timeout=5)
+    assert h.actuator.payloads == []  # the countermanded Send is never sent
+    assert h.reasoner.calls[-1]["steering"] == ["wait, wrong recipient"]

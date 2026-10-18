@@ -110,6 +110,8 @@ class SessionControls:
         self.stopped = False
         self.awaiting_step = False
         self.generation = 0
+        #: Bumped by every switch into step mode (see ``set_mode``).
+        self.mode_generation = 0
         self._runnable = asyncio.Event()
         self._runnable.set()
         self._step_event = asyncio.Event()
@@ -217,9 +219,9 @@ class SessionControls:
         previous = self.mode
         self.mode = mode  # type: ignore[assignment]
         if mode == "step" and previous != "step":
-            # A plan made in auto mode is out of date: nothing acts in step mode
-            # without being proposed (leaving step mode approves the proposal instead).
-            self.generation += 1
+            # A plan made in auto mode needs a proposal and a Go before it may act. This
+            # is its own counter: a Go settles the flip, never another control.
+            self.mode_generation += 1
         if mode == "auto" and self.awaiting_step:
             self._decide_step("go")  # leaving step mode approves the proposed step
         self._changed()
