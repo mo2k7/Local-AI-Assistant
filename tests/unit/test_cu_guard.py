@@ -11,6 +11,7 @@ from __future__ import annotations
 import ast
 import json
 import sys
+import unicodedata
 from pathlib import Path
 from typing import Any
 
@@ -284,6 +285,27 @@ def test_run_shell_never_task_allowable() -> None:
         assert GuardVerdict.permits_task(category)
 
 
+def test_enter_in_web_textarea_and_chat_apps_is_submit() -> None:
+    # Web chat boxes are text areas that send on Enter.
+    web = screen(el(1, "AXTextArea", "Message", focused=True), url="https://chat.example/c/1",
+                 app="Google Chrome", bundle="com.google.Chrome")
+    assert category_of("key", {"combo": "return"}, web) is GuardCategory.SEND_SUBMIT
+    assert category_of("type_text", {"element_id": 1, "text": "hi\n"}, web) is (
+        GuardCategory.SEND_SUBMIT
+    )
+    assert category_of("type_text", {"element_id": 1, "text": "hi"}, web) is None
+    # Native chat apps send on Enter too.
+    for bundle in ("com.tinyspeck.slackmacgap", "com.apple.MobileSMS", "com.hnc.Discord"):
+        chat = screen(el(1, "AXTextArea", "Message", focused=True), app="Chat", bundle=bundle)
+        assert category_of("key", {"combo": "return"}, chat) is GuardCategory.SEND_SUBMIT, bundle
+        assert category_of("type_text", {"text": "hi\n"}, chat) is GuardCategory.SEND_SUBMIT
+    # A native document text area is just a newline.
+    notes = screen(el(1, "AXTextArea", "Body", focused=True), app="Notes",
+                   bundle="com.apple.Notes")
+    assert category_of("key", {"combo": "return"}, notes) is None
+    assert category_of("type_text", {"text": "a\nb"}, notes) is None
+
+
 def test_shell_in_a_terminal_app_is_shell() -> None:
     # Typing a command into Terminal and pressing Return must not dodge the run_shell guard.
     term = screen(el(1, "AXTextArea", "shell", focused=True), app="Terminal",
@@ -393,6 +415,29 @@ def test_plain_navigation_click_is_not_guarded() -> None:
     search = screen(el(9, "AXSearchField", "Search"))
     assert category_of("click", {"element_id": 9}, search) is None
     assert category_of("click", {"x": 10, "y": 10, **WHY}, search) is None
+    # Opening a menu, selecting a row or a file, reading a headline commits nothing.
+    finder = screen(
+        el(1, "AXMenuBarItem", "Go"),
+        el(2, "AXCell", "Delete me.txt"),
+        el(3, "AXRow", "Your order has shipped"),
+        el(4, "AXStaticText", "Remove"),
+        el(5, "AXLink", "Five ways to order better coffee online"),
+        app="Finder",
+        bundle="com.apple.finder",
+    )
+    for element_id in (1, 2, 3, 4, 5):
+        assert category_of("click", {"element_id": element_id}, finder) is None, element_id
+        assert category_of("double_click", {"element_id": element_id}, finder) is None
+    # Short labels on links and generic clickable elements still count.
+    web = screen(
+        el(1, "AXLink", "Place order"),
+        el(2, "AXGroup", "Delete"),
+        el(3, "AXGroup", "Delete this item from my saved list forever"),
+        url="https://shop.example/",
+    )
+    assert category_of("click", {"element_id": 1}, web) is GuardCategory.PURCHASE
+    assert category_of("click", {"element_id": 2}, web) is GuardCategory.DELETE
+    assert category_of("click", {"element_id": 3}, web) is None
 
 
 def test_edge_rules() -> None:
@@ -415,14 +460,163 @@ def test_edge_rules() -> None:
     assert verdict.what == "Click at (300, 200) in System Settings"
     assert verdict.frame == (300.0, 200.0, 0.0, 0.0)
     assert verdict.target_key == "settings|com.apple.systempreferences|point|300,200"
-    # Untrusted labels are shortened and kept on one line in the card text.
+    # Untrusted labels are escaped onto one line, and shortening is marked.
     long = screen(el(9, "AXButton", "Delete\n" + "x" * 500))
     verdict = verdict_for("click", {"element_id": 9}, long)
-    assert verdict is not None and "\n" not in verdict.what and len(verdict.what) < 120
+    assert verdict is not None and "\n" not in verdict.what
+    assert "Delete\\nxxx" in verdict.what
+    assert "more chars)" in verdict.what and len(verdict.what) < 200
+    assert ("x" * 500) in verdict.full_what
     # A malformed URL just loses its host scope.
     odd = screen(el(9, "AXButton", "Send"), url="http://[::1")
     verdict = verdict_for("click", {"element_id": 9}, odd)
     assert verdict is not None and verdict.target_key == "send_submit|com.apple.Safari|AXButton|send"
+
+
+def terminal(*, bundle: str = "com.apple.Terminal", label: str = "shell") -> ScreenState:
+    return screen(el(1, "AXTextArea", label, (0.0, 30.0, 800.0, 500.0), focused=True),
+                  app="Terminal", bundle=bundle)
+
+
+TERMINAL_BUNDLES = (
+    "com.apple.Terminal",
+    "com.googlecode.iterm2",
+    "dev.warp.Warp-Stable",
+    "com.mitchellh.ghostty",
+    "org.alacritty",
+    "net.kovidgoyal.kitty",
+    "com.github.wez.wezterm",
+)
+
+
+def test_ctrl_m_and_ctrl_j_in_terminal_are_shell() -> None:
+    # ctrl+m is carriage return and ctrl+j is line feed: both run the typed command.
+    for bundle in TERMINAL_BUNDLES:
+        for combo in ("ctrl+m", "ctrl+j", "control+m"):
+            verdict = verdict_for("key", {"combo": combo}, terminal(bundle=bundle))
+            assert verdict is not None, (bundle, combo)
+            assert verdict.category is GuardCategory.SHELL, (bundle, combo)
+            assert not verdict.allow_for_task_permitted
+
+
+def test_any_nonnavigation_key_in_terminal_is_shell() -> None:
+    state = terminal()
+    for combo in ("return", "kp_enter", "ctrl+c", "ctrl+d", "ctrl+o", "cmd+v", "cmd+k",
+                  "a", "f5", "cmd+shift+r", "option+return", "ctrl+r"):
+        assert category_of("key", {"combo": combo}, state) is GuardCategory.SHELL, combo
+    # Pure navigation keys are the only exceptions.
+    for combo in ("up", "down", "left", "right", "pageup", "pagedown", "page_up", "home",
+                  "end", "tab", "shift+tab", "escape", "esc", "cmd+c", "cmd+a"):
+        assert category_of("key", {"combo": combo}, state) is None, combo
+    # VS Code / Cursor: only when the focused element is the integrated terminal.
+    for bundle in ("com.microsoft.VSCode", "com.todesktop.230313mzl4w4u92"):
+        term = screen(el(1, "AXTextArea", "Terminal 1, zsh", focused=True), app="Code",
+                      bundle=bundle)
+        assert category_of("key", {"combo": "ctrl+m"}, term) is GuardCategory.SHELL, bundle
+        assert category_of("key", {"combo": "cmd+v"}, term) is GuardCategory.SHELL, bundle
+        editor = screen(el(1, "AXTextArea", "main.py", focused=True), app="Code",
+                        bundle=bundle)
+        assert category_of("key", {"combo": "cmd+v"}, editor) is None, bundle
+
+
+def test_typed_newline_in_terminal_is_shell() -> None:
+    state = terminal()
+    for text in ("rm -rf ~/x\n", "ls\r", "a\r\nb", "sleep 1\x03", "x\x1b[A", "ls\t",
+                 "ls\x85", "ls\u2028"):
+        assert category_of("type_text", {"element_id": 1, "text": text}, state) is (
+            GuardCategory.SHELL
+        ), repr(text)
+        assert category_of("type_text", {"text": text}, state) is GuardCategory.SHELL
+    assert category_of("type_text", {"element_id": 1, "text": "rm -rf ~/x"}, state) is None
+    code = screen(el(1, "AXTextArea", "Terminal 1, zsh", focused=True), app="Cursor",
+                  bundle="com.todesktop.230313mzl4w4u92")
+    assert category_of("type_text", {"text": "make\n"}, code) is GuardCategory.SHELL
+
+
+def test_drag_to_trash_by_coordinates_is_delete() -> None:
+    state = screen(
+        el(1, "AXCell", "Report.pdf", (100.0, 100.0, 60.0, 60.0)),
+        el(2, "AXDockItem", "Trash", (1300.0, 850.0, 50.0, 50.0)),
+        el(3, "AXGroup", "Desktop", (0.0, 0.0, 1440.0, 900.0)),
+        app="Finder",
+        bundle="com.apple.finder",
+    )
+    verdict = verdict_for("drag", {"element_id": 1, "to_x": 1320, "to_y": 870, **WHY}, state)
+    assert verdict is not None
+    assert verdict.category is GuardCategory.DELETE
+    assert not verdict.allow_for_task_permitted
+    assert verdict.target_key == "delete|com.apple.finder|AXDockItem|trash"
+    assert verdict.what == 'Drag "Report.pdf" onto "Trash" in Finder'
+    for label in ("Bin", "Delete", "Move to Trash"):
+        bin_state = screen(el(1, "AXCell", "a", (100.0, 100.0, 60.0, 60.0)),
+                           el(2, "AXDockItem", label, (1300.0, 850.0, 50.0, 50.0)))
+        assert category_of(
+            "drag", {"element_id": 1, "to_x": 1320, "to_y": 870, **WHY}, bin_state
+        ) is GuardCategory.DELETE, label
+    # A drop onto an ordinary element is not guarded.
+    assert category_of("drag", {"element_id": 1, "to_x": 700, "to_y": 400, **WHY}, state) is None
+
+
+def test_drag_to_unresolvable_point_is_guarded() -> None:
+    state = screen(el(1, "AXCell", "Report.pdf", (100.0, 100.0, 60.0, 60.0)),
+                   app="Finder", bundle="com.apple.finder")
+    verdict = verdict_for("drag", {"element_id": 1, "to_x": 1320, "to_y": 870, **WHY}, state)
+    assert verdict is not None
+    assert verdict.category is GuardCategory.DELETE  # fail closed: it may be the Trash
+    assert not verdict.allow_for_task_permitted
+    assert verdict.what == 'Drag "Report.pdf" onto the point (1320, 870) in Finder'
+    assert verdict.target_key == "delete|com.apple.finder|point|1320,870"
+
+
+_INVISIBLE = ("Cc", "Cf", "Zl", "Zp")
+
+
+def test_shell_command_with_newline_and_bidi_is_shown_escaped() -> None:
+    command = "ls\nrm -rf ~ \u202e\u200btxt.exe\t\x1b[2J\u2066x\u2069\ufeff\r"
+    verdict = verdict_for("run_shell", {"command": command}, screen())
+    assert verdict is not None
+    for what in (verdict.what, verdict.full_what):
+        assert not any(unicodedata.category(ch) in _INVISIBLE for ch in what), what
+        for escaped in ("\\n", "\\u202e", "\\u200b", "\\t", "\\x1b", "\\u2066",
+                        "\\u2069", "\\ufeff", "\\r"):
+            assert escaped in what, escaped
+    assert verdict.what == "Run shell command: " + (
+        "ls\\nrm -rf ~ \\u202e\\u200btxt.exe\\t\\x1b[2J\\u2066x\\u2069\\ufeff\\r"
+    )
+    # Labels, app names and hosts shown on the card are escaped the same way.
+    spoof = screen(el(9, "AXButton", "Send\u202e\u200d"), app="Mail\nApproved",
+                   bundle="com.apple.mail")
+    clicked = verdict_for("click", {"element_id": 9}, spoof)
+    assert clicked is not None
+    assert not any(unicodedata.category(ch) in _INVISIBLE for ch in clicked.what)
+    assert clicked.what == 'Click "Send\\u202e\\u200d" in Mail\\nApproved'
+    # Invisible characters cannot dodge the word rules either.
+    opened = verdict_for("open_app", {"name": "System Settings\u200b"}, screen())
+    assert opened is not None and opened.category is GuardCategory.SETTINGS
+    assert opened.what == "Open System Settings\\u200b"
+    hidden = screen(el(9, "AXButton", "De\u200blete"))
+    assert category_of("click", {"element_id": 9}, hidden) is GuardCategory.DELETE
+
+
+def test_long_command_truncation_is_marked() -> None:
+    command = "echo " + "a" * 3000 + " && rm -rf ~"
+    verdict = verdict_for("run_shell", {"command": command}, screen())
+    assert verdict is not None
+    shown = verdict.what.removeprefix("Run shell command: ")
+    hidden = len(command) - len(shown.split("… (+")[0])
+    assert verdict.what.endswith(f"… (+{hidden} more chars)")
+    assert len(verdict.what) < 600
+    assert verdict.full_what == f"Run shell command: {command}"
+    assert command in verdict.full_what  # the whole command stays available to the card
+    # Short commands are shown whole, without a marker.
+    short = verdict_for("run_shell", {"command": "ls -la"}, screen())
+    assert short is not None and short.what == short.full_what == "Run shell command: ls -la"
+    # Characters outside the BMP (e.g. Unicode tag characters) are escaped in full.
+    tagged = verdict_for("run_shell", {"command": "ls\U000e0041"}, screen())
+    assert tagged is not None and tagged.what == "Run shell command: ls\\U000e0041"
+    # A verdict built without full_what falls back to what.
+    built = GuardVerdict(GuardCategory.SHELL, "Run x", "why", "k", False)
+    assert built.full_what == "Run x"
 
 
 # --- scope rules ----------------------------------------------------------------------

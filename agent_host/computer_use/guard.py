@@ -10,7 +10,11 @@ Target resolution (Ruling 12): ``element_id`` resolves to that element; a point 
 to the smallest element whose frame contains it; no target resolves to the focused
 element (that is where typed text and key presses go). Typing whose receiving field is
 secure, looks like a credential field, or cannot be determined is a CREDENTIAL guard,
-which can only ever be allowed once.
+which can only ever be allowed once. A drag destination is resolved the same way; a drop
+point with no element under it fails closed (DELETE: it may be the Trash).
+
+Terminals fail closed: in a terminal app (or a code editor's integrated terminal) every
+key press except pure navigation, and any typed control character, is SHELL.
 
 The Guard also keeps the owner's decisions for the session:
 
@@ -24,10 +28,15 @@ The Guard also keeps the owner's decisions for the session:
 for web pages and the bundle id otherwise, and the label is case-folded, so a target
 re-perceived with a new id or a moved frame is still the same target.
 
+Card text (``GuardVerdict.what``) is built from untrusted strings (the command, labels,
+app name, host), so every invisible or reordering character in them is shown escaped and
+any shortening is marked explicitly; it can never hide part of what is being approved.
+
 Ring rule: standard library plus ``actions`` / ``screen_state`` only.
 """
 
 import re
+import unicodedata
 from collections.abc import Iterable
 from dataclasses import dataclass
 from enum import StrEnum
@@ -75,7 +84,12 @@ _DECISIONS = frozenset({"deny", "timeout", "once", "task"})
 
 @dataclass(frozen=True)
 class GuardVerdict:
-    """Why an action needs the owner's OK. ``frame`` is the target to outline, if any."""
+    """Why an action needs the owner's OK.
+
+    ``what`` is the card text, with invisible characters shown escaped and any shortening
+    marked ``… (+N more chars)``. ``full_what`` is the same text never shortened (it
+    defaults to ``what``). ``frame`` is the target to outline, if any.
+    """
 
     category: GuardCategory
     what: str
@@ -83,6 +97,11 @@ class GuardVerdict:
     target_key: str
     allow_for_task_permitted: bool
     frame: tuple[float, float, float, float] | None = None
+    full_what: str = ""
+
+    def __post_init__(self) -> None:
+        if not self.full_what:
+            object.__setattr__(self, "full_what", self.what)
 
     @staticmethod
     def permits_task(category: GuardCategory) -> bool:
@@ -108,6 +127,8 @@ _SUBMIT_WORDS = _words(
     "register", "next", "continue", "save", "apply", "confirm", "reply", "tweet",
 )
 _DELETE_WORDS = _words("delete", "remove", "trash", "erase", "uninstall")
+#: Drop targets that delete what is dropped on them.
+_DROP_DELETE_WORDS = _words("delete", "remove", "trash", "erase", "uninstall", "bin")
 _DISCARD_WORDS = _words("discard", "don't save", "revert", "without saving")
 _PURCHASE_WORDS = _words("buy", "pay", "purchase", "order", "checkout", "check out", "subscribe")
 _PERMISSION_WORDS = _words("allow", "grant")
@@ -128,6 +149,24 @@ _TEXT_ENTRY_ROLES = frozenset(
     {"AXTextField", "AXTextArea", "AXSearchField", "AXComboBox", "AXSecureTextField"}
 )
 _MULTILINE_ROLES = frozenset({"AXTextArea"})
+#: Roles that only show content or open a menu: clicking them never commits anything.
+_CONTENT_ROLES = frozenset(
+    {
+        "AXMenuBarItem", "AXRow", "AXCell", "AXStaticText", "AXImage", "AXColumn",
+        "AXOutline", "AXTable", "AXList", "AXHeading", "AXWindow", "AXWebArea",
+        "AXScrollArea", "AXSheet", "AXBrowser",
+    }
+)
+#: Command roles: their label says what pressing them does, whatever its length.
+_COMMAND_ROLES = frozenset(
+    {
+        "AXButton", "AXMenuItem", "AXCheckBox", "AXRadioButton", "AXMenuButton",
+        "AXPopUpButton",
+    }
+)
+#: Links and generic clickable elements count only with a short, command-like label
+#: (a headline or a file name mentioning "order" is not a purchase).
+_MAX_GENERIC_LABEL_WORDS = 4
 _SECURE = "AXSecureTextField"
 _DIALOG_ROLES = frozenset({"AXSheet"})
 _DIALOG_SUBROLES = frozenset({"AXDialog", "AXSystemDialog"})
@@ -142,6 +181,7 @@ _TERMINAL_BUNDLES = frozenset(
         "com.apple.terminal",
         "com.googlecode.iterm2",
         "dev.warp.warp-stable",
+        "dev.warp.warp",
         "net.kovidgoyal.kitty",
         "org.alacritty",
         "io.alacritty",
@@ -149,11 +189,47 @@ _TERMINAL_BUNDLES = frozenset(
         "com.mitchellh.ghostty",
     }
 )
+#: Code editors whose integrated terminal (a focused element labelled "Terminal ...")
+#: runs commands like a terminal app.
+_EDITOR_BUNDLES = frozenset(
+    {
+        "com.microsoft.vscode",
+        "com.microsoft.vscodeinsiders",
+        "com.todesktop.230313mzl4w4u92",  # Cursor
+        "com.vscodium",
+        "com.exafunction.windsurf",
+    }
+)
+#: Native chat apps whose message box sends on Return.
+_CHAT_BUNDLES = frozenset(
+    {
+        "com.tinyspeck.slackmacgap",
+        "com.apple.mobilesms",
+        "com.hnc.discord",
+        "ru.keepcoder.telegram",
+        "net.whatsapp.whatsapp",
+        "desktop.whatsapp",
+        "com.microsoft.teams",
+        "com.microsoft.teams2",
+        "com.facebook.archon",
+        "com.openai.chat",
+        "com.anthropic.claudefordesktop",
+    }
+)
+
+#: The only keys a terminal may receive without a SHELL guard (fail closed).
+_TERMINAL_NAVIGATION_KEYS = frozenset(
+    {
+        "up", "down", "left", "right", "pageup", "pagedown", "page_up", "page_down",
+        "home", "end", "tab", "escape", "esc",
+    }
+)
+_TERMINAL_SAFE_COMBOS = frozenset({"cmd+c", "cmd+a"})
 
 _RETURN_KEYS = frozenset({"return", "enter", "kp_enter", "keypad_enter"})
 _DELETE_KEYS = frozenset({"delete", "backspace", "forwarddelete", "forward_delete"})
 _ACTIVATE_KEYS = frozenset({"space"})
-_MODIFIER_ALIASES = {"command": "cmd", "control": "ctrl"}
+_MODIFIER_ALIASES = {"command": "cmd", "control": "ctrl", "opt": "option", "alt": "option"}
 _SUBMIT_MODIFIERS = frozenset({"cmd", "ctrl"})
 
 _WHY = {
@@ -170,13 +246,62 @@ _WHY_UNKNOWN_FIELD = (
     "The field that would receive the text could not be identified, so it is treated as "
     "a credential field"
 )
+_WHY_UNKNOWN_DROP = (
+    "Nothing identifiable is under the drop point (it may be the Trash), so it is treated "
+    "as a delete"
+)
 _MAX_LABEL_IN_TEXT = 80
+_MAX_COMMAND_IN_TEXT = 500
+
+#: Unicode categories that are invisible or reorder text: control, format (bidi
+#: overrides/isolates, zero-width), surrogate, private-use, unassigned, line/paragraph
+#: separators. Always escaped on the card, removed before word matching.
+_INVISIBLE_CATEGORIES = frozenset({"Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp"})
+_NAMED_ESCAPES = {"\n": "\\n", "\r": "\\r", "\t": "\\t"}
 
 
 def _norm(text: str) -> str:
-    """Case-folded, straight apostrophes, single spaces, no trailing ellipsis."""
+    """For matching: case-folded, straight apostrophes, single spaces, no ellipsis, and
+    invisible characters removed (a zero-width space cannot split "delete")."""
     text = text.replace("’", "'").replace("‘", "'").replace("…", " ")
+    text = "".join(
+        " " if ch.isspace() else ch
+        for ch in text
+        if ch.isspace() or unicodedata.category(ch) not in _INVISIBLE_CATEGORIES
+    )
     return " ".join(text.lower().split())
+
+
+def _escape_char(ch: str) -> str:
+    if ch in _NAMED_ESCAPES:
+        return _NAMED_ESCAPES[ch]
+    category = unicodedata.category(ch)
+    if category in _INVISIBLE_CATEGORIES or (category == "Zs" and ch != " "):
+        code = ord(ch)
+        if code <= 0xFF:
+            return f"\\x{code:02x}"
+        if code <= 0xFFFF:
+            return f"\\u{code:04x}"
+        return f"\\U{code:08x}"
+    return ch
+
+
+def _visible(text: str, limit: int | None = None) -> str:
+    """``text`` for the guard card, on one line with nothing hidden.
+
+    Control, bidi, zero-width and unusual space characters are escaped (``\\n``,
+    ``\\u202e``, ``\\x1b``, ...). With ``limit``, at most that many source characters are
+    shown and the rest is replaced by an explicit ``… (+N more chars)`` marker.
+    """
+    if limit is not None and len(text) > limit:
+        hidden = len(text) - limit
+        return "".join(_escape_char(ch) for ch in text[:limit]) + f"… (+{hidden} more chars)"
+    return "".join(_escape_char(ch) for ch in text)
+
+
+def _has_control(text: str) -> bool:
+    """Any control or line/paragraph-separator character (a terminal may run on it)."""
+    return any(unicodedata.category(ch) in ("Cc", "Zl", "Zp") for ch in text)
 
 
 # --- the guard ------------------------------------------------------------------------
@@ -262,8 +387,10 @@ class _Classifier:
         self.args = action.args
         self.bundle = state.bundle_id.lower()
         self.host = self._host(state.url)
-        self.point = self._point()
+        self.point = self._point("x", "y")
         self.target = self._resolve()
+        self.to_point = self._point("to_x", "to_y")
+        self.destination = self._resolve_destination()
 
     # -- target ------------------------------------------------------------------------
 
@@ -276,18 +403,29 @@ class _Classifier:
         except ValueError:
             return ""
 
-    def _point(self) -> tuple[float, float] | None:
-        if "x" in self.args and "y" in self.args:
-            return (float(self.args["x"]), float(self.args["y"]))
+    def _point(self, kx: str, ky: str) -> tuple[float, float] | None:
+        if kx in self.args and ky in self.args:
+            return (float(self.args[kx]), float(self.args[ky]))
         return None
+
+    def _hit(self, point: tuple[float, float]) -> Element | None:
+        """The smallest element whose frame contains ``point``."""
+        x, y = point
+        return _smallest(el for el in self.state.elements if _contains(el.frame, x, y))
 
     def _resolve(self) -> Element | None:
         if "element_id" in self.args:
             return self.state.element(self.args["element_id"])
         if self.point is not None:
-            x, y = self.point
-            return _smallest(el for el in self.state.elements if _contains(el.frame, x, y))
+            return self._hit(self.point)
         return _smallest(el for el in self.state.elements if el.focused)
+
+    def _resolve_destination(self) -> Element | None:
+        if "to_element_id" in self.args:
+            return self.state.element(self.args["to_element_id"])
+        if self.to_point is not None:
+            return self._hit(self.to_point)
+        return None
 
     # -- classification ----------------------------------------------------------------
 
@@ -299,28 +437,42 @@ class _Classifier:
         category = next(c for c in _SEVERITY if c in found)
         return GuardVerdict(
             category=category,
-            what=self._what(category),
+            what=self._what(),
             why=self._why(category),
             target_key=self._target_key(category),
             allow_for_task_permitted=GuardVerdict.permits_task(category),
             frame=self._frame(),
+            full_what=self._what(full=True),
         )
 
     def _in_settings(self) -> bool:
         return self.bundle in _SETTINGS_BUNDLES
 
-    def _in_terminal(self) -> bool:
-        return self.bundle in _TERMINAL_BUNDLES
-
     def _in_credential_app(self) -> bool:
         return self.bundle in _CREDENTIAL_BUNDLES
+
+    def _in_terminal(self, el: Element | None) -> bool:
+        """A terminal app, or a code editor whose integrated terminal is ``el``."""
+        if self.bundle in _TERMINAL_BUNDLES:
+            return True
+        return (
+            self.bundle in _EDITOR_BUNDLES
+            and el is not None
+            and _norm(el.label).startswith("terminal")
+        )
+
+    def _sends_on_return(self, el: Element) -> bool:
+        """Whether Return in ``el`` submits: single-line fields, any web field, chat apps."""
+        return _is_single_line(el) or bool(self.host) or self.bundle in _CHAT_BUNDLES
 
     def _label_categories(self, el: Element) -> set[GuardCategory]:
         """Categories implied by activating ``el`` (a click, or Space/Return on it)."""
         found: set[GuardCategory] = set()
-        if _is_text_entry(el):
-            return found  # activating a text field focuses it; it does not submit
+        if _is_text_entry(el) or el.role in _CONTENT_ROLES:
+            return found  # focusing a field, opening a menu or selecting a row commits nothing
         label = _norm(el.label)
+        if el.role not in _COMMAND_ROLES and len(label.split()) > _MAX_GENERIC_LABEL_WORDS:
+            return found
         if _PURCHASE_WORDS.search(label):
             found.add(GuardCategory.PURCHASE)
         if _DELETE_WORDS.search(label):
@@ -382,12 +534,18 @@ class _Classifier:
         if _is_secure(target) or _CREDENTIAL_WORDS.search(_norm(target.label)):
             found.add(GuardCategory.CREDENTIAL)
         text = str(self.args.get("text", ""))
-        if "\n" in text or "\r" in text:
-            if self._in_terminal():
-                found.add(GuardCategory.SHELL)
-            elif _is_single_line(target):
-                found.add(GuardCategory.SEND_SUBMIT)
+        if self._in_terminal(target):
+            if _has_control(text):
+                found.add(GuardCategory.SHELL)  # any control character may run the command
+        elif ("\n" in text or "\r" in text) and self._sends_on_return(target):
+            found.add(GuardCategory.SEND_SUBMIT)
         return found
+
+    @staticmethod
+    def _terminal_navigation(key: str, modifiers: set[str]) -> bool:
+        if "+".join([*sorted(modifiers), key]) in _TERMINAL_SAFE_COMBOS:
+            return True
+        return key in _TERMINAL_NAVIGATION_KEYS and modifiers <= {"shift"}
 
     def _classify_key(self) -> set[GuardCategory]:
         found = self._environment()
@@ -395,15 +553,10 @@ class _Classifier:
         key = parts[-1]
         modifiers = {_MODIFIER_ALIASES.get(m, m) for m in parts[:-1]}
         focused = self.target
+        if self._in_terminal(focused) and not self._terminal_navigation(key, modifiers):
+            found.add(GuardCategory.SHELL)  # fail closed: ctrl+m, ctrl+j, paste, ... can run
         if key in _RETURN_KEYS:
-            if self._in_terminal():
-                found.add(GuardCategory.SHELL)
-            elif (
-                focused is None
-                or modifiers & _SUBMIT_MODIFIERS
-                or _is_single_line(focused)
-                or (self.host and focused.role not in _MULTILINE_ROLES)
-            ):
+            if focused is None or modifiers & _SUBMIT_MODIFIERS or self._sends_on_return(focused):
                 found.add(GuardCategory.SEND_SUBMIT)
             if focused is not None:
                 found |= self._label_categories(focused)
@@ -415,10 +568,13 @@ class _Classifier:
 
     def _classify_drag(self) -> set[GuardCategory]:
         found = self._environment()
-        if "to_element_id" in self.args:
-            destination = self.state.element(self.args["to_element_id"])
-            if destination is not None and _DELETE_WORDS.search(_norm(destination.label)):
-                found.add(GuardCategory.DELETE)
+        destination = self.destination
+        if destination is None:
+            # Nothing under the drop point: it may be the Trash (the Dock is not part of
+            # the front app's element map). Fail closed.
+            found.add(GuardCategory.DELETE)
+        elif _DROP_DELETE_WORDS.search(_norm(destination.label)):
+            found.add(GuardCategory.DELETE)
         return found
 
     def _classify_run_shell(self) -> set[GuardCategory]:
@@ -430,54 +586,66 @@ class _Classifier:
 
     # -- verdict text ------------------------------------------------------------------
 
-    def _where(self) -> str:
-        where = f" in {self.state.app_name}" if self.state.app_name else ""
-        return f"{where} ({self.host})" if self.host else where
+    def _where(self, limit: int | None) -> str:
+        app = _visible(self.state.app_name, limit)
+        where = f" in {app}" if app else ""
+        return f"{where} ({_visible(self.host, limit)})" if self.host else where
 
     @staticmethod
-    def _describe(el: Element) -> str:
-        label = " ".join(el.label.split())
-        if len(label) > _MAX_LABEL_IN_TEXT:
-            label = label[:_MAX_LABEL_IN_TEXT] + "…"
-        return f'"{label}"' if label else el.role or "the element"
+    def _describe(el: Element, limit: int | None) -> str:
+        label = _visible(el.label, limit)
+        return f'"{label}"' if label else _visible(el.role, limit) or "the element"
 
-    def _what(self, category: GuardCategory) -> str:
+    @staticmethod
+    def _at(point: tuple[float, float] | None) -> str:
+        x, y = point or (0.0, 0.0)
+        return f"the point ({x:g}, {y:g})"
+
+    def _what(self, *, full: bool = False) -> str:
+        """Card text; ``full`` disables shortening (never the escaping)."""
         name, args, target = self.action.name, self.args, self.target
-        where = self._where()
+        label_limit = None if full else _MAX_LABEL_IN_TEXT
+        where = self._where(label_limit)
         if name == "run_shell":
-            return f"Run shell command: {args['command']}"
+            command = _visible(args["command"], None if full else _MAX_COMMAND_IN_TEXT)
+            return f"Run shell command: {command}"
         if name == "open_app":
-            return f"Open {args['name']}"
+            return f"Open {_visible(str(args['name']), label_limit)}"
         if name in ("click", "double_click"):
             verb = "Click" if name == "click" else "Double-click"
             if target is not None:
-                return f"{verb} {self._describe(target)}{where}"
+                return f"{verb} {self._describe(target, label_limit)}{where}"
             x, y = self.point or (0.0, 0.0)
             return f"{verb} at ({x:g}, {y:g}){where}"
         if name == "type_text":
             if target is None or not self._typing_receiver_known():
                 return f"Type text into a field that could not be identified{where}"
             secure = " (a password field)" if _is_secure(target) else ""
-            return f"Type into {self._describe(target)}{secure}{where}"
+            return f"Type into {self._describe(target, label_limit)}{secure}{where}"
         if name == "key":
-            into = f" in {self._describe(target)}" if target is not None else ""
-            return f"Press {args['combo']}{into}{where}"
+            into = f" in {self._describe(target, label_limit)}" if target is not None else ""
+            return f"Press {_visible(str(args['combo']), label_limit)}{into}{where}"
         if name == "drag":
-            source = self._describe(target) if target is not None else "a point"
-            destination = (
-                self.state.element(args["to_element_id"]) if "to_element_id" in args else None
+            source = (
+                self._describe(target, label_limit) if target is not None else self._at(self.point)
             )
-            onto = self._describe(destination) if destination is not None else "a point"
+            onto = (
+                self._describe(self.destination, label_limit)
+                if self.destination is not None
+                else self._at(self.to_point)
+            )
             return f"Drag {source} onto {onto}{where}"
         return f"{name}{where}"  # pragma: no cover - every guarded action is handled above
 
     def _why(self, category: GuardCategory) -> str:
-        if (
-            category is GuardCategory.CREDENTIAL
-            and self.action.name == "type_text"
-            and not self._typing_receiver_known()
+        if category is GuardCategory.CREDENTIAL and self.action.name == "type_text" and not (
+            self._typing_receiver_known()
         ):
             return _WHY_UNKNOWN_FIELD
+        if category is GuardCategory.DELETE and self.action.name == "drag" and (
+            self.destination is None
+        ):
+            return _WHY_UNKNOWN_DROP
         return _WHY[category]
 
     def _target_key(self, category: GuardCategory) -> str:
@@ -488,10 +656,13 @@ class _Classifier:
         if name == "open_app":
             return f"{category.value}|{scope}|open_app|{_norm(str(args['name']))}"
         target = self.target
-        if name == "drag" and "to_element_id" in args:
-            destination = self.state.element(args["to_element_id"])
-            if destination is not None and category is GuardCategory.DELETE:
-                target = destination  # dropping onto the Trash: the Trash is the target
+        if name == "drag" and category is GuardCategory.DELETE:
+            # Dropping onto the Trash: the drop target is what is being guarded.
+            if self.destination is not None:
+                target = self.destination
+            elif self.to_point is not None:
+                x, y = self.to_point
+                return f"{category.value}|{scope}|point|{round(x)},{round(y)}"
         if target is not None:
             return f"{category.value}|{scope}|{target.role}|{_norm(target.label)}"
         if name == "key":
