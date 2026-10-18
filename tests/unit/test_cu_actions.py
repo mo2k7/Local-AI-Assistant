@@ -524,3 +524,36 @@ def test_run_shell_allows_tab_and_newline(state: ScreenState) -> None:
 def test_run_shell_rejects_format_and_bidi_characters(state: ScreenState, char: str) -> None:
     reason = rejected("run_shell", {"intent": "x", "command": f"ls{char} -la"}, state)
     assert "character" in reason
+
+
+@pytest.mark.parametrize(
+    "char",
+    [
+        "؜", "ᅟ", "឴", "᠋", "᠎", "᠏", "⁠", "⁥",
+        "ㅤ", "ﾠ", "￰", "\U0001bca0", "\U0001d173", "\U000e0001",
+        "\U000e01f0",                      # Default_Ignorable_Code_Point
+        "͸", "\U000f0000", "", "\ud800",  # unassigned, private use, surrogate
+    ],
+)
+def test_run_shell_rejects_default_ignorable_unassigned_private_use(
+    state: ScreenState, char: str
+) -> None:
+    reason = rejected("run_shell", {"intent": "x", "command": f"ls{char} -la"}, state)
+    assert "character" in reason
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "ls ~/Documents/تقرير.pdf",
+        "open ~/Desktop/café_résumé.txt",
+        "cat ~/Notes/東京メモ.txt",
+        "ls 'naïve façade'",          # a combining cedilla in a normal name
+        "mkdir ~/Документы/отчёт",
+        "touch ~/נתונים.csv",
+        "ls ~/फ़ाइल",
+    ],
+)
+def test_run_shell_allows_arabic_and_accented_filenames(state: ScreenState, command: str) -> None:
+    planned = validate_action("run_shell", {"intent": "x", "command": command}, state)
+    assert to_payload(planned) == {"type": "run_shell", "command": command}

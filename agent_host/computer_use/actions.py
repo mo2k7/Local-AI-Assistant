@@ -649,18 +649,51 @@ def _check_run_shell(name: str, args: Mapping[str, Any], state: ScreenState) -> 
     return {"command": command}, None
 
 
+#: Default_Ignorable_Code_Point, Unicode 15.0.0, from DerivedCoreProperties.txt
+#: (https://www.unicode.org/Public/15.0.0/ucd/DerivedCoreProperties.txt). Python has no
+#: API for this property, so the ranges are embedded (inclusive).
+DEFAULT_IGNORABLE_RANGES: tuple[tuple[int, int], ...] = (
+    (0x00AD, 0x00AD),
+    (0x034F, 0x034F),
+    (0x061C, 0x061C),
+    (0x115F, 0x1160),
+    (0x17B4, 0x17B5),
+    (0x180B, 0x180F),
+    (0x200B, 0x200F),
+    (0x202A, 0x202E),
+    (0x2060, 0x206F),
+    (0x3164, 0x3164),
+    (0xFE00, 0xFE0F),
+    (0xFEFF, 0xFEFF),
+    (0xFFA0, 0xFFA0),
+    (0xFFF0, 0xFFF8),
+    (0x1BCA0, 0x1BCA3),
+    (0x1D173, 0x1D17A),
+    (0xE0000, 0xE0FFF),
+)
+
+
+def _default_ignorable(code: int) -> bool:
+    return any(low <= code <= high for low, high in DEFAULT_IGNORABLE_RANGES)
+
+
 def _hidden_in_command(ch: str) -> bool:
-    """Characters a shell command may not contain (Rulings 68, 77)."""
+    """Characters a shell command may not contain (Rulings 68, 77, 78).
+
+    Letters and marks of any script stay allowed (non-English file names); only what is
+    invisible, reorders text or has no assigned meaning is refused.
+    """
     code = ord(ch)
     if ch in "\t\n":
         return False
     return (
         code < 0x20 or code == 0x7F            # C0 controls, DEL
         or 0x80 <= code <= 0x9F                # C1 controls
-        or code in (0x2028, 0x2029, 0x034F)    # separators, combining grapheme joiner
-        or 0xFE00 <= code <= 0xFE0F            # variation selectors
-        or 0xE0100 <= code <= 0xE01EF          # variation selectors supplement
-        or unicodedata.category(ch) == "Cf"    # bidi, zero-width, BOM, soft hyphen, tags
+        or code in (0x2028, 0x2029)            # line / paragraph separators
+        # U+034F, U+180B-180F, variation selectors, tags, Hangul fillers, ...
+        or _default_ignorable(code)
+        # format (bidi, zero-width), unassigned, private use, surrogate
+        or unicodedata.category(ch) in ("Cf", "Cn", "Co", "Cs")
     )
 
 
