@@ -101,6 +101,24 @@ struct GuardCardView: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(7)
+                // Ruling 78: inside the scrolled content, so the read-to-end
+                // gate covers it.
+                if !card.nonAsciiScalars.isEmpty {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(verbatim: GuardCard.nonAsciiHeading)
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundStyle(LiveOverlayPalette.deepRed)
+                        ForEach(Array(card.nonAsciiScalars.enumerated()), id: \.offset) { _, entry in
+                            Text(verbatim: entry).font(.system(size: 10, design: .monospaced))
+                        }
+                        if let more = card.nonAsciiMoreText {
+                            Text(verbatim: more).font(.system(size: 10, weight: .semibold))
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 7)
+                    .padding(.bottom, 7)
+                }
                 // End sentinel: its position against the viewport is the live
                 // read-to-end gate (fits, or scrolled to the end).
                 Color.clear.frame(height: 1)

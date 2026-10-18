@@ -65,6 +65,11 @@ struct GuardCard: Equatable {
     /// a truncation marker in the text. Allow is disabled; shown prominently.
     let whatTruncated: Bool
     let why: String
+    /// Ruling 78: for a shell card, each distinct non-ASCII scalar of `what`
+    /// (first-appearance order) as "U+XXXX NAME" (bare "U+XXXX" without a name),
+    /// at most `nonAsciiCap`; `nonAsciiMore` counts the rest.
+    var nonAsciiScalars: [String] = []
+    var nonAsciiMore = 0
     /// Known button ids, always including `deny`, in canonical order
     /// deny · show_first · once · task (never payload order).
     let buttons: [String]
@@ -99,6 +104,28 @@ struct GuardCard: Equatable {
     var buttonTitles: [String] { buttons.map(GuardCard.buttonTitle(for:)) }
 
     static let knownButtons: Set<String> = ["deny", "show_first", "once", "task"]
+    static let nonAsciiHeading = "Contains non-ASCII characters:"
+    static let nonAsciiCap = 20
+
+    var nonAsciiMoreText: String? { nonAsciiMore > 0 ? "+\(nonAsciiMore) more" : nil }
+
+    /// Distinct non-ASCII scalars of `text`, named, capped.
+    static func nonAsciiSummary(_ text: String) -> (entries: [String], more: Int) {
+        var seen = Set<UInt32>()
+        var entries: [String] = []
+        var more = 0
+        for scalar in text.unicodeScalars where scalar.value > 0x7F {
+            guard seen.insert(scalar.value).inserted else { continue }
+            guard entries.count < nonAsciiCap else { more += 1; continue }
+            let code = "U+" + String(format: "%04X", scalar.value)
+            if let name = scalar.properties.name, !name.isEmpty {
+                entries.append(code + " " + name)
+            } else {
+                entries.append(code)
+            }
+        }
+        return (entries, more)
+    }
     static let canonicalOrder = ["deny", "show_first", "once", "task"]
     /// No guard button is keyboard-focusable, so Tab + Space can never press one.
     static let buttonsFocusable = false
@@ -487,7 +514,7 @@ final class LiveOverlayModel: ObservableObject {
         let display = GuardText.display(safeWhat)
         let flagged = (p["what_truncated"] as? Bool) == true
             || (p["what_truncated"] as? NSNumber).map { LivePayload.isBool($0) && $0.boolValue } == true
-        let card = GuardCard(
+        var card = GuardCard(
             guardId: id,
             category: GuardText.sanitizeStrict(p["category"] as? String ?? "", maxScalars: 64),
             what: display.text,
@@ -501,6 +528,11 @@ final class LiveOverlayModel: ObservableObject {
             shownAt: now(),
             deadline: now().addingTimeInterval(TimeInterval(timeout))
         )
+        if card.category == "shell" {
+            let summary = GuardCard.nonAsciiSummary(String(rawWhat.unicodeScalars.prefix(20_000)))
+            card.nonAsciiScalars = summary.entries
+            card.nonAsciiMore = summary.more
+        }
         guardCard = card
         allowArmedShown = false
         rejectionNote = nil

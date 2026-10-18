@@ -1430,4 +1430,40 @@ private func armPointerOnly(_ model: LiveOverlayModel, _ clock: FakeClock) {
     let note = model.rejectionNote
     #expect(note == LiveOverlayModel.clickBeforeArmedNote)
 }
+
+// MARK: - Ruling 78: shell cards list non-ASCII scalars
+
+@MainActor @Test func shellCardListsNonAsciiScalars() throws {
+    let (model, _, _) = makeModel()
+    model.apply(kind: "guard", payload: guardPayload(
+        category: "shell", buttons: ["deny", "once"],
+        what: "ls \u{0627} caf\u{00E9} \u{00E9}\u{202E}x \u{0378}"))
+    let card = try #require(model.guardCard)
+    let listed = card.nonAsciiScalars
+    #expect(listed == [
+        "U+0627 ARABIC LETTER ALEF",
+        "U+00E9 LATIN SMALL LETTER E WITH ACUTE",
+        "U+202E RIGHT-TO-LEFT OVERRIDE",
+        "U+0378",
+    ])
+    let more = card.nonAsciiMore
+    #expect(more == 0)
+    #expect(GuardCard.nonAsciiHeading == "Contains non-ASCII characters:")
+
+    // Capped at 20 entries, then "+N more".
+    let many = (0..<25).map { String(UnicodeScalar(0x0410 + $0)!) }.joined()
+    model.apply(kind: "guard", payload: guardPayload(category: "shell", what: "echo " + many, id: "many"))
+    let capped = try #require(model.guardCard)
+    #expect(capped.nonAsciiScalars.count == 20)
+    #expect(capped.nonAsciiMore == 5)
+    #expect(capped.nonAsciiMoreText == "+5 more")
+
+    // Only for shell cards; plain ASCII lists nothing.
+    model.apply(kind: "guard", payload: guardPayload(category: "send_submit", what: "caf\u{00E9}", id: "notshell"))
+    let other = try #require(model.guardCard)
+    #expect(other.nonAsciiScalars.isEmpty)
+    model.apply(kind: "guard", payload: guardPayload(category: "shell", what: "rm -rf /tmp/x", id: "ascii"))
+    let ascii = try #require(model.guardCard)
+    #expect(ascii.nonAsciiScalars.isEmpty)
+}
 #endif
