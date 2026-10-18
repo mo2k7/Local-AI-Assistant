@@ -286,7 +286,8 @@ enum LiveOverlayInputFilter {
         return isProvablyRealInput(cg)
     }
 
-    /// The same predicate as `UserInputMonitor.isSynthetic` (inverted): one implementation.
+    /// Untagged AND `.hidSystemState` (Ruling 32). Stricter than the take-over
+    /// monitor's `UserInputMonitor.isSynthetic`, which only checks the tag (Ruling 41).
     static func isProvablyRealInput(_ event: CGEvent) -> Bool {
         LiveInput.isProvablyRealHardware(event)
     }

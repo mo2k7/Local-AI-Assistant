@@ -58,25 +58,21 @@ private func makeMonitor(
 }
 
 @MainActor @Test func syntheticEventsAreIgnoredRealOnesTriggerTakeOver() {
-    // The classifier: tagged, combined-session, private and source-less events
-    // are synthetic; only untagged .hidSystemState events are the owner's.
+    // The classifier (Ruling 41): only events stamped with the agent's tag are
+    // synthetic; every untagged event is the owner's, whatever its source.
     let p = CGPoint(x: 400, y: 300)
     #expect(UserInputMonitor.isSynthetic(mouse(.leftMouseDown, at: p, tagged: true)))
-    #expect(UserInputMonitor.isSynthetic(mouse(.leftMouseDown, at: p, source: .combinedSessionState)))
-    #expect(UserInputMonitor.isSynthetic(mouse(.leftMouseDown, at: p, source: .privateState)))
-    #expect(UserInputMonitor.isSynthetic(mouse(.leftMouseDown, at: p, source: nil)))
+    #expect(UserInputMonitor.isSynthetic(mouse(.leftMouseDown, at: p, source: .combinedSessionState, tagged: true)))
     #expect(UserInputMonitor.isSynthetic(key(0, tagged: true)))
     #expect(!UserInputMonitor.isSynthetic(mouse(.leftMouseDown, at: p)))
     #expect(!UserInputMonitor.isSynthetic(key(0)))
-    // One predicate shared with the overlay's fail-closed input filter.
-    #expect(LiveOverlayInputFilter.isProvablyRealInput(mouse(.leftMouseDown, at: p)))
-    #expect(!LiveOverlayInputFilter.isProvablyRealInput(mouse(.leftMouseDown, at: p, tagged: true)))
+    #expect(!UserInputMonitor.isSynthetic(mouse(.leftMouseDown, at: p, source: .combinedSessionState)))
 
     // The agent's own clicks, typing, scrolling and big cursor moves never fire.
     let (monitor, fired) = makeMonitor()
     monitor.process(mouse(at: CGPoint(x: 900, y: 700), tagged: true))
     monitor.process(mouse(.leftMouseDown, at: CGPoint(x: 900, y: 700), tagged: true))
-    monitor.process(mouse(.rightMouseDown, at: CGPoint(x: 900, y: 700), source: .combinedSessionState))
+    monitor.process(mouse(.rightMouseDown, at: CGPoint(x: 900, y: 700), source: .combinedSessionState, tagged: true))
     monitor.process(key(0, tagged: true))
     monitor.process(scroll(tagged: true))
     #expect(fired.count == 0)
@@ -158,5 +154,39 @@ private func makeMonitor(
     // A plain Escape is ordinary owner input.
     monitor.process(key(53))
     #expect(fired.count == 1)
+}
+// MARK: - Ruling 41: asymmetric predicates
+
+@MainActor @Test func untaggedNonHIDEventStillTriggersTakeOver() {
+    // An untagged event from a combined-session, private or missing source is
+    // not provably hardware, but it is not the agent's either: take over.
+    let sources: [CGEventSourceStateID?] = [.combinedSessionState, .privateState, nil]
+    for source in sources {
+        let click = mouse(.leftMouseDown, at: CGPoint(x: 50, y: 50), source: source)
+        #expect(!UserInputMonitor.isSynthetic(click))
+        let (monitor, fired) = makeMonitor()
+        monitor.process(click)
+        #expect(fired.count == 1)
+
+        let (keyMonitor, keyFired) = makeMonitor()
+        keyMonitor.process(key(0, source: source))
+        #expect(keyFired.count == 1)
+    }
+}
+
+@MainActor @Test func untaggedNonHIDEventCannotApprove() {
+    // The overlay's approval filter stays strict: untagged is not enough, the
+    // event must also come from the HID system state.
+    let p = CGPoint(x: 50, y: 50)
+    let sources: [CGEventSourceStateID?] = [.combinedSessionState, .privateState, nil]
+    for source in sources {
+        let click = mouse(.leftMouseDown, at: p, source: source)
+        #expect(!LiveInput.isAgentTagged(click))
+        #expect(!LiveInput.isProvablyRealHardware(click))
+        #expect(!LiveOverlayInputFilter.isProvablyRealInput(click))
+        #expect(!LiveOverlayInputFilter.isProvablyRealInput(key(36, source: source)))
+    }
+    #expect(LiveOverlayInputFilter.isProvablyRealInput(mouse(.leftMouseDown, at: p)))
+    #expect(!LiveOverlayInputFilter.isProvablyRealInput(mouse(.leftMouseDown, at: p, tagged: true)))
 }
 #endif

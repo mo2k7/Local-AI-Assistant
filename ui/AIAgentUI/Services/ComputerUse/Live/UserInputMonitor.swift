@@ -12,19 +12,25 @@ import Foundation
 // (Task 13) sends `computer.control {take_over}` and re-arms the monitor on
 // hand-back.
 //
-// The agent's own input is told apart with ONE predicate shared with the live
-// overlay's fail-closed input filter (Ruling 32): an event is the owner's only
-// if it is NOT stamped with `LiveInput.syntheticTag` AND its source state is
-// `.hidSystemState`. Everything else (the executor's tagged events, any
-// combined-session / private-source event) is synthetic and ignored.
+// Two predicates, deliberately asymmetric (Ruling 41), each failing toward safety:
+// - Take-over (`isAgentTagged`): ANY event not stamped with
+//   `LiveInput.syntheticTag` is the owner's — an untagged event from a
+//   combined-session or private source still means "stop driving", because
+//   wrongly taking over is harmless and wrongly ignoring the owner is not.
+// - Approval (`isProvablyRealHardware`, the overlay's filter, Ruling 32): only
+//   untagged AND `.hidSystemState` events may press a guard / control button.
 
 extension LiveInput {
-    /// The single real-vs-synthetic predicate (Rulings 18 / 32): untagged and
-    /// from the HID system state. Used by `UserInputMonitor` and the overlay.
+    /// Stamped by the agent's executor. The take-over monitor ignores exactly these.
+    static func isAgentTagged(_ event: CGEvent) -> Bool {
+        event.getIntegerValueField(.eventSourceUserData) == syntheticTag
+    }
+
+    /// Untagged and from the HID system state: the only input the overlay
+    /// accepts (guard card, control bar, steer field).
     static func isProvablyRealHardware(_ event: CGEvent) -> Bool {
         let hid = Int64(CGEventSourceStateID.hidSystemState.rawValue)
-        return event.getIntegerValueField(.eventSourceUserData) != syntheticTag
-            && event.getIntegerValueField(.eventSourceStateID) == hid
+        return !isAgentTagged(event) && event.getIntegerValueField(.eventSourceStateID) == hid
     }
 }
 
@@ -111,9 +117,10 @@ final class UserInputMonitor {
         self.isOverlayInput = isOverlayInput
     }
 
-    /// Synthetic = anything that is not provably the owner's hardware input.
+    /// Synthetic = stamped with the agent's tag (Ruling 41). Every untagged
+    /// event, whatever its source, is treated as the owner's.
     nonisolated static func isSynthetic(_ event: CGEvent) -> Bool {
-        !LiveInput.isProvablyRealHardware(event)
+        LiveInput.isAgentTagged(event)
     }
 
     /// ⌘⌥Esc is the kill switch (handled as `stop`), never a take-over.
