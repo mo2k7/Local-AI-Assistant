@@ -474,3 +474,92 @@ def test_actions_module_imports_only_stdlib_and_screen_state() -> None:
     assert local == {"agent_host.computer_use.screen_state"}
     roots = {name.split(".")[0] for name in imported - local}
     assert roots <= set(sys.stdlib_module_names), roots - set(sys.stdlib_module_names)
+
+
+# --- R39: the key-name vocabulary (shared with the Swift executor) ------------------------
+
+
+@pytest.mark.parametrize(
+    "combo, canonical",
+    [
+        ("return", "return"),
+        ("Enter", "return"),
+        ("kp_enter", "keypad_enter"),
+        ("keypad_enter", "keypad_enter"),
+        ("esc", "escape"),
+        ("backspace", "delete"),
+        ("cmd+backspace", "cmd+delete"),
+        ("forwarddelete", "forward_delete"),
+        ("page_up", "pageup"),
+        ("pgdn", "pagedown"),
+        ("command+control+option+shift+fn+a", "cmd+ctrl+option+shift+fn+a"),
+        ("alt+opt", None),  # duplicate modifier once aliases are folded
+        ("Cmd + Shift+4", "cmd+shift+4"),
+        ("#", "#"),
+        ("shift+3", "shift+3"),
+        ("cmd+plus", "cmd+plus"),
+        ("f12", "f12"),
+        ("ctrl+m", "ctrl+m"),
+        ("cmd+[", "cmd+["),
+        ("space", "space"),
+    ],
+)
+def test_key_names_are_canonicalised(combo: str, canonical: str | None, state: ScreenState) -> None:
+    if canonical is None:
+        rejected("key", {"intent": "x", "combo": combo}, state)
+        return
+    planned = validate_action("key", {"intent": "x", "combo": combo}, state)
+    assert planned.args == {"combo": canonical}
+    assert to_payload(planned)["combo"] == canonical
+
+
+@pytest.mark.parametrize(
+    "combo",
+    [
+        "numpad_enter", "keypadenter", "ret", "linefeed", "cmd+ret", "enterr", "f21",
+        "shift", "cmd+shift", "cmd+cmd+s", "a+b", "cmd+s+shift", "ctrl+é", "cmd+ß",
+    ],
+)
+def test_unknown_key_names_are_rejected(combo: str, state: ScreenState) -> None:
+    reason = rejected("key", {"intent": "x", "combo": combo}, state)
+    assert "key" in reason
+
+
+def test_key_vocabulary_is_published_for_the_executor() -> None:
+    from agent_host.computer_use import actions
+
+    assert set(actions.KEY_MODIFIERS) == {"cmd", "ctrl", "option", "shift", "fn"}
+    assert {"return", "keypad_enter", "tab", "space", "delete", "forward_delete", "escape",
+            "plus", "f1", "f20", "a", "z", "0", "9", "#"} <= set(actions.KEY_NAMES)
+    assert actions.KEY_ALIASES["enter"] == "return"
+    # Every alias points into the vocabulary; no alias is itself a canonical name.
+    assert set(actions.KEY_ALIASES.values()) <= set(actions.KEY_NAMES) | set(actions.KEY_MODIFIERS)
+    assert not set(actions.KEY_ALIASES) & (set(actions.KEY_NAMES) | set(actions.KEY_MODIFIERS))
+    decl = next(d for d in actions.function_declarations() if d["name"] == "key")
+    assert "keypad_enter" in decl["parameters"]["properties"]["combo"]["description"]
+
+
+# --- Ruling 48: app names are names, not paths ---------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "app",
+    [
+        "/Applications/Terminal.app", "../Terminal", "Ter..minal", "Foo/Bar", "Foo\\Bar",
+        ".hidden", "Safari\x00", "Safari\nTerminal", "Tab\there", "Esc\x1bape", "x" * 101,
+        "Mail\x85", "Mail\u2028",
+    ],
+)
+@pytest.mark.parametrize("action", ["open_app", "focus_window"])
+def test_open_app_rejects_path_like_names(app: str, action: str, state: ScreenState) -> None:
+    reason = rejected(action, {"intent": "x", "name": app}, state)
+    assert len(reason.splitlines()) == 1  # escaped: control characters can't break lines
+    assert "\x00" not in reason and "\x1b" not in reason
+
+
+@pytest.mark.parametrize("app", ["Safari", "System Settings", "System Settings.app",
+                                 "com.apple.Safari", "Microsoft Word", "x" * 100])
+def test_open_app_accepts_plain_names(app: str, state: ScreenState) -> None:
+    assert validate_action("open_app", {"intent": "x", "name": app}, state).args == {"name": app}
+    focused = validate_action("focus_window", {"intent": "x", "name": app}, state)
+    assert focused.args == {"name": app}

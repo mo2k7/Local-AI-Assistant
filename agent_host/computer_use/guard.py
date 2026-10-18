@@ -125,23 +125,50 @@ def _words(*patterns: str) -> re.Pattern[str]:
 _SUBMIT_WORDS = _words(
     "submit", "send", "post", "publish", "search", "go", "log ?in", "sign ?in", "sign ?up",
     "register", "next", "continue", "save", "apply", "confirm", "reply", "tweet",
+    "ok", "done", "create", "share", "invite", "upload", "transfer", "withdraw", "accept",
+    "comment",
 )
-_DELETE_WORDS = _words("delete", "remove", "trash", "erase", "uninstall")
-#: Drop targets that delete what is dropped on them.
-_DROP_DELETE_WORDS = _words("delete", "remove", "trash", "erase", "uninstall", "bin")
+_BIN_PHRASES = (r"empty (?:the )?bin", r"move (?:it |them )?to (?:the )?bin")
+_DELETE_WORDS = _words(r"delet\w*", "remove", "trash", "erase", "uninstall", *_BIN_PHRASES)
+#: Drop targets that delete what is dropped on them ("Deleted Items", "Bin", ...).
+_DROP_DELETE_WORDS = _words(r"delet\w*", "remove", "trash", "erase", "uninstall", "bin")
 _DISCARD_WORDS = _words("discard", "don't save", "revert", "without saving")
-_PURCHASE_WORDS = _words("buy", "pay", "purchase", "order", "checkout", "check out", "subscribe")
+_PURCHASE_WORDS = _words(
+    "buy", "pay", "purchase", "order", "checkout", "check out", "subscribe", "donate",
+    "upgrade", "trial", "rent", "book now", "reserve", "pre ?order", "place (?:a )?bid",
+    "bid now",
+)
+#: Store buttons that buy or install (only in these apps, only on buttons).
+_STORE_PURCHASE_WORDS = {
+    "com.apple.appstore": _words("get", "install"),
+    "com.apple.installer": _words("install"),
+}
+_CURRENCY_SYMBOLS = re.escape("$" + "".join(chr(c) for c in (0x20AC, 0x00A3, 0x00A5)))
+_CURRENCY_CODES = r"(?:aed|usd|eur|gbp|sar)"
+#: A price: a currency symbol or code next to digits ("$4.99", "4,99 EUR", "AED 120").
+_PRICE = re.compile(
+    rf"[{_CURRENCY_SYMBOLS}]\s?\d|\d\s?[{_CURRENCY_SYMBOLS}]"
+    rf"|\b{_CURRENCY_CODES}\s?\d|\d\s?{_CURRENCY_CODES}\b"
+)
+#: A bare amount ("9.99"): a price only alone on a short command label.
+_BARE_AMOUNT = re.compile(r"\d[.,]\d{2}\b")
+_MAX_PRICE_LABEL_WORDS = 3
 _PERMISSION_WORDS = _words("allow", "grant")
 _REFUSE_PERMISSION_WORDS = _words("don't allow", "deny", "not now")
 _CREDENTIAL_WORDS = _words(
     "password", "passcode", "passphrase", "passwd", "pin", "card", "cvv", "cvc", "ssn",
-    "social security", "security code", "verification code", "one-time code", "otp",
+    "social security", "security code", "verification code", "one ?time code", "otp",
+    "api ?key", "secret", "token", "recovery phrase", "seed phrase", "private key",
+    "account number", "routing number", "iban", "2fa", "authentication code",
 )
 #: Text in a dialog that makes its confirming button destructive.
 _DESTRUCTIVE_DIALOG_TEXT = re.compile(
     r"delet|remov|trash|eras|discard|permanent|can't (?:be )?undo|cannot be undone"
     r"|can't be undone|won't be able to (?:undo|recover)"
+    r"|\breplac|\boverwrit|\bclear\b|\breset\b"
 )
+#: Buttons that destroy data when they sit in any dialog (I6).
+_DIALOG_DELETE_WORDS = _words("clear", "reset", "replace", "overwrite")
 #: Buttons that back out of a dialog (safe to press).
 _BACK_OUT_WORDS = _words("cancel", "close", "keep", "no", "back", "not now", "later", "don't")
 
@@ -188,7 +215,16 @@ _STATIC_ROLES = frozenset({"AXStaticText", "AXHeading"})
 #: words always count, whatever the length (fail closed).
 _MAX_GENERIC_SUBMIT_WORDS = 4
 _SECURE = "AXSecureTextField"
-_DIALOG_ROLES = frozenset({"AXSheet"})
+_DIALOG_ROLES = frozenset({"AXSheet", "AXDialog"})
+#: Selection roles are word-exempt only inside one of these (R26').
+_LIST_CONTAINER_ROLES = frozenset({"AXTable", "AXOutline", "AXList"})
+#: Targets that say nothing about what a click does, so the intent is evidence (I4).
+_OPAQUE_ROLES = frozenset({"AXWindow", "AXWebArea", "AXScrollArea"})
+#: Opening one of these runs code (I3).
+_EXECUTABLE_NAME = re.compile(
+    r"\.(?:command|sh|tool|app|pkg|mpkg|terminal|workflow|scpt|applescript)$"
+)
+_OPEN_KEYS = frozenset({"cmd+o", "cmd+down"})
 _DIALOG_SUBROLES = frozenset({"AXDialog", "AXSystemDialog"})
 
 _SETTINGS_BUNDLES = frozenset({"com.apple.systempreferences", "com.apple.settings"})
@@ -207,8 +243,20 @@ _TERMINAL_BUNDLES = frozenset(
         "io.alacritty",
         "com.github.wez.wezterm",
         "com.mitchellh.ghostty",
+        "co.zeit.hyper",
+        "org.tabby",
+        "com.raphaelamorim.rio",
+        "dev.commandline.waveterm",
+        "dev.zed.zed",
+        "dev.zed.zed-preview",
+        # Script runners: what is typed is a script, and cmd+r runs it (I2).
+        "com.apple.scripteditor2",
+        "com.apple.automator",
     }
 )
+#: Apps whose "Run" button runs a script.
+_SCRIPT_BUNDLES = frozenset({"com.apple.scripteditor2", "com.apple.automator"})
+_RUN_WORDS = _words("run")
 #: Code editors whose integrated terminal (a focused element labelled "Terminal ...")
 #: runs commands like a terminal app.
 _EDITOR_BUNDLES = frozenset(
@@ -218,8 +266,11 @@ _EDITOR_BUNDLES = frozenset(
         "com.todesktop.230313mzl4w4u92",  # Cursor
         "com.vscodium",
         "com.exafunction.windsurf",
+        "com.google.android.studio",
     }
 )
+#: Editor families matched by bundle-id prefix (every JetBrains IDE).
+_EDITOR_BUNDLE_PREFIXES = ("com.jetbrains.",)
 #: Native chat apps whose message box sends on Return.
 _CHAT_BUNDLES = frozenset(
     {
@@ -248,6 +299,12 @@ _TERMINAL_SAFE_COMBOS = frozenset({"cmd+c", "cmd+a"})
 
 _RETURN_KEYS = frozenset({"return", "enter", "kp_enter", "keypad_enter"})
 _DELETE_KEYS = frozenset({"delete", "backspace", "forwarddelete", "forward_delete"})
+#: cmd+<these> in a dialog edit text; they never press a dialog button.
+_DIALOG_SAFE_LETTERS = frozenset({"c", "a", "v", "x", "z"})
+#: Cocoa/Emacs text bindings that insert a newline, i.e. act like Return in a field.
+_RETURN_EQUIVALENT_COMBOS = frozenset({"ctrl+m", "ctrl+j", "ctrl+o"})
+#: App shortcuts that send (Mail: Send Message).
+_SEND_COMBOS = frozenset({"cmd+shift+d"})
 _ACTIVATE_KEYS = frozenset({"space"})
 _MODIFIER_ALIASES = {"command": "cmd", "control": "ctrl", "opt": "option", "alt": "option"}
 _SUBMIT_MODIFIERS = frozenset({"cmd", "ctrl"})
@@ -266,12 +323,19 @@ _WHY_UNKNOWN_FIELD = (
     "The field that would receive the text could not be identified, so it is treated as "
     "a credential field"
 )
+_WHY_CONTROL_TEXT = (
+    "The text contains a Tab or another control character that can move it into a field "
+    "nobody checked (such as a password field), so it is treated as a credential"
+)
 _WHY_UNKNOWN_DROP = (
     "Nothing identifiable is under the drop point (it may be the Trash), so it is treated "
     "as a delete"
 )
 _MAX_LABEL_IN_TEXT = 80
 _MAX_COMMAND_IN_TEXT = 500
+#: Typed or sent text shown on the card (R38); the full text is in ``full_what``.
+_MAX_SENT_TEXT = 200
+_MAX_URL_IN_TEXT = 300
 
 #: Unicode categories that are invisible or reorder text: control, format (bidi
 #: overrides/isolates, zero-width), surrogate, private-use, unassigned, line/paragraph
@@ -302,8 +366,19 @@ _CONFUSABLES = str.maketrans(
         # Greek small: o a v p i k u
         0x03BF: "o", 0x03B1: "a", 0x03BD: "v", 0x03C1: "p", 0x03B9: "i", 0x03BA: "k",
         0x03C5: "u",
+        # Latin small capitals: a b c d e f g h i j k l m n o p q r s t u v w y z
+        0x1D00: "a", 0x0299: "b", 0x1D04: "c", 0x1D05: "d", 0x1D07: "e", 0xA730: "f",
+        0x0262: "g", 0x029C: "h", 0x026A: "i", 0x1D0A: "j", 0x1D0B: "k", 0x029F: "l",
+        0x1D0D: "m", 0x0274: "n", 0x1D0F: "o", 0x1D18: "p", 0xA7AF: "q", 0x0280: "r",
+        0xA731: "s", 0x1D1B: "t", 0x1D1C: "u", 0x1D20: "v", 0x1D21: "w", 0x028F: "y",
+        0x1D22: "z",
     }
 )
+#: Word boundaries hidden in identifiers: camelCase / HTMLButton, snake_case, kebab-case.
+_CAMEL_BOUNDARY = re.compile(
+    r"(?<=[a-z])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])|(?<=[0-9])(?=[A-Z][a-z])"
+)
+_IDENTIFIER_SEPARATORS = str.maketrans({"_": " ", "-": " "})
 
 
 def _norm(text: str) -> str:
@@ -311,9 +386,11 @@ def _norm(text: str) -> str:
 
     Compatibility-decomposed (NFKD: full-width and circled letters become plain ones),
     combining marks, invisible characters and blank fillers removed, Cyrillic/Greek
-    look-alikes folded to Latin, recomposed (NFKC), case-folded, with straight
-    apostrophes and single spaces. A label with a combining accent, a zero-width space,
-    a Hangul filler or a Cyrillic "e" inside "delete" still reads "delete".
+    look-alikes and small capitals folded to Latin, recomposed (NFKC), identifiers split
+    (``DeleteAll``, ``delete_all``, ``delete-all`` all read "delete all"), case-folded,
+    with straight apostrophes and single spaces. A label with a combining accent, a
+    zero-width space, a Hangul filler or a Cyrillic "e" inside "delete" still reads
+    "delete".
     """
     text = unicodedata.normalize("NFKD", text.translate(_PUNCTUATION))
     kept: list[str] = []
@@ -327,6 +404,7 @@ def _norm(text: str) -> str:
         else:
             kept.append(ch)
     text = unicodedata.normalize("NFKC", "".join(kept).translate(_CONFUSABLES))
+    text = _CAMEL_BOUNDARY.sub(" ", text).translate(_IDENTIFIER_SEPARATORS)
     return " ".join(text.lower().split())
 
 
@@ -411,14 +489,21 @@ class Guard:
         self._task_allowed: set[str] = set()
 
     def check(self, action: PlannedAction, state: ScreenState) -> GuardVerdict | None:
-        """The verdict for ``action`` on ``state``, or ``None`` if it needs no OK."""
+        """The verdict for ``action`` on ``state``, or ``None`` if it needs no OK.
+
+        ``state`` must be the SAME ScreenState the action was validated against: element
+        ids are only meaningful within one perceive (for Task 5: never re-perceive
+        between ``validate_action`` and ``check``).
+        """
         return _Classifier(action, state).verdict()
 
     def record(self, verdict: GuardVerdict, decision: Decision) -> None:
-        """Remember the owner's decision; the latest decision for a target wins.
+        """Remember the owner's decision for this target.
 
-        Raises ``ValueError`` for an unknown decision, or for ``"task"`` when the verdict
-        does not permit "Allow for this task".
+        A denial (or timeout) is final for the session: it withdraws any task allowance,
+        and a later ``"task"`` for the same target raises ``ValueError`` (the session
+        never re-asks a denied target, I7). Also raises ``ValueError`` for an unknown
+        decision, or for ``"task"`` when the verdict does not permit "Allow for this task".
         """
         if decision not in _DECISIONS:
             raise ValueError(f"unknown guard decision {decision!r}")
@@ -431,8 +516,9 @@ class Guard:
                 raise ValueError(
                     f"'Allow for this task' is not offered for {verdict.category.value}"
                 )
+            if key in self._denied:
+                raise ValueError("this target was denied; it stays denied for the session")
             self._task_allowed.add(key)
-            self._denied.discard(key)
 
     def new_task(self) -> None:
         """Start a new task: "Allow for this task" allowances end, denials stay (R29)."""
@@ -472,6 +558,14 @@ def _is_secure(el: Element) -> bool:
 
 def _is_text_entry(el: Element) -> bool:
     return el.role in _TEXT_ENTRY_ROLES or el.subrole in _TEXT_ENTRY_ROLES
+
+
+def _is_selection(el: Element) -> bool:
+    return el.role in _SELECTION_ROLES or el.subrole in _SELECTION_SUBROLES
+
+
+def _is_dialog(el: Element) -> bool:
+    return el.role in _DIALOG_ROLES or el.subrole in _DIALOG_SUBROLES
 
 
 def _is_single_line(el: Element) -> bool:
@@ -572,14 +666,16 @@ class _Classifier:
         if not found:
             return None
         category = next(c for c in _SEVERITY if c in found)
+        target_key, named = self._target_key(category)
         return GuardVerdict(
             category=category,
-            what=self._what(),
+            what=self._what(category),
             why=self._why(category),
-            target_key=self._target_key(category),
-            allow_for_task_permitted=GuardVerdict.permits_task(category),
-            frame=self._frame(),
-            full_what=self._what(full=True),
+            target_key=target_key,
+            # I5: "Allow for this task" only for a target identified by name.
+            allow_for_task_permitted=GuardVerdict.permits_task(category) and named,
+            frame=self._frame(category),
+            full_what=self._what(category, full=True),
         )
 
     def _in_settings(self) -> bool:
@@ -592,7 +688,9 @@ class _Classifier:
         """A terminal app, or a code editor whose integrated terminal is ``el``."""
         if self.bundle in _TERMINAL_BUNDLES:
             return True
-        if self.bundle not in _EDITOR_BUNDLES:
+        if self.bundle not in _EDITOR_BUNDLES and not self.bundle.startswith(
+            _EDITOR_BUNDLE_PREFIXES
+        ):
             return False
         # Fail closed: with the receiver unknown it may be the integrated terminal.
         return el is None or "terminal" in _norm(el.label)
@@ -613,7 +711,7 @@ class _Classifier:
         if _is_text_entry(el):
             return set()
         found = self._own_label_categories(el)
-        if el.role in _ACTIONABLE_ROLES:
+        if el.role in _ACTIONABLE_ROLES and not _is_selection(el):
             if not _norm(el.label) and (el.role in _COMMAND_ROLES or el.role == "AXLink"):
                 # An unlabelled icon button: the text/images inside it say what it does.
                 for inner in self.state.elements:
@@ -635,39 +733,76 @@ class _Classifier:
         )
         for other in enclosing:
             found |= self._own_label_categories(other)
-            if other.role in _ACTIONABLE_ROLES:
-                break
+            if other.role in _ACTIONABLE_ROLES and not _is_selection(other):
+                break  # R26': the walk continues past rows and cells
         return found
 
     def _own_label_categories(self, el: Element) -> set[GuardCategory]:
         """The word rules applied to ``el``'s own label.
 
-        Selected content (rows, cells, list items) and static text never count by their
-        own label (R26); static text counts through its enclosing command element.
+        R26': selected content (rows, cells, list items) and static text inside a table,
+        outline or list never counts by its own label. Elsewhere it keeps the delete,
+        purchase, discard and permission words, but not the submit words.
         """
-        if (
-            el.role in _SELECTION_ROLES
-            or el.subrole in _SELECTION_SUBROLES
-            or el.role in _STATIC_ROLES
-        ):
-            return set()
         label = _norm(el.label)
-        short = len(label.split()) <= _MAX_GENERIC_SUBMIT_WORDS
+        if _is_selection(el) or el.role in _STATIC_ROLES:
+            if self._in_list_container(el):
+                return set()
+            return _word_categories(label, submit=False)
+        words = len(label.split())
+        short = words <= _MAX_GENERIC_SUBMIT_WORDS
         found = _word_categories(label, submit=el.role in _COMMAND_ROLES or short)
-        if el.role == "AXButton" and self._in_destructive_dialog(el) and not (
-            _BACK_OUT_WORDS.search(label)
-        ):
-            found.add(GuardCategory.DELETE)  # unknown dialog button: err toward guarding
+        if self._is_price(el, label, words):
+            found.add(GuardCategory.PURCHASE)
+        store_words = _STORE_PURCHASE_WORDS.get(self.bundle)
+        if store_words is not None and el.role == "AXButton" and store_words.search(label):
+            found.add(GuardCategory.PURCHASE)
+        if el.role == "AXButton" and not _BACK_OUT_WORDS.search(label):
+            if self._in_destructive_dialog(el):
+                found.add(GuardCategory.DELETE)  # unknown dialog button: err toward guarding
+            elif _DIALOG_DELETE_WORDS.search(label) and self._dialogs_containing(el):
+                found.add(GuardCategory.DELETE)  # Clear / Reset / Replace in a dialog
         return found
 
-    def _in_destructive_dialog(self, button: Element) -> bool:
-        dialogs = [
+    @staticmethod
+    def _is_price(el: Element, label: str, words: int) -> bool:
+        """A price on a command button (or a short link): "$4.99", "AED 120", "9.99"."""
+        if el.role not in _COMMAND_ROLES and not (
+            el.role == "AXLink" and words <= _MAX_GENERIC_SUBMIT_WORDS
+        ):
+            return False
+        if _PRICE.search(label):
+            return True
+        return bool(_BARE_AMOUNT.search(label)) and words <= _MAX_PRICE_LABEL_WORDS
+
+    def _in_list_container(self, el: Element) -> bool:
+        return any(
+            other.role in _LIST_CONTAINER_ROLES
+            and other.id != el.id
+            and _inside(el.frame, other.frame)
+            for other in self.state.elements
+        )
+
+    def _dialogs_containing(self, el: Element) -> list[Element]:
+        return [
+            other
+            for other in self.state.elements
+            if _is_dialog(other) and other.id != el.id and _inside(el.frame, other.frame)
+        ]
+
+    def _dialogs(self) -> list[Element]:
+        return [el for el in self.state.elements if _is_dialog(el)]
+
+    def _dialog_buttons(self) -> list[Element]:
+        dialogs = self._dialogs()
+        return [
             el
             for el in self.state.elements
-            if (el.role in _DIALOG_ROLES or el.subrole in _DIALOG_SUBROLES)
-            and _inside(button.frame, el.frame)
+            if el.role == "AXButton" and any(_inside(el.frame, d.frame) for d in dialogs)
         ]
-        for dialog in dialogs:
+
+    def _in_destructive_dialog(self, button: Element) -> bool:
+        for dialog in self._dialogs_containing(button):
             texts = [
                 _norm(f"{el.label} {el.value}")
                 for el in self.state.elements
@@ -689,30 +824,75 @@ class _Classifier:
         """R27: with no element to classify, the model's own ``intent`` is the evidence."""
         return _word_categories(_norm(self.action.intent), submit=True)
 
+    def _says_nothing(self, el: Element) -> bool:
+        """I4: a target whose own labels can't tell what a click does.
+
+        A window, web area or scroll area; a group with no labelled element inside; an
+        unlabelled actionable element with no labelled element inside.
+        """
+        if el.role in _OPAQUE_ROLES:
+            return True
+        if el.role == "AXGroup" or (el.role in _ACTIONABLE_ROLES and not _norm(el.label)):
+            return not any(
+                other.id != el.id and _norm(other.label) and _inside(other.frame, el.frame)
+                for other in self.state.elements
+            )
+        return False
+
     def _classify_click(self) -> set[GuardCategory]:
         found = self._environment()
-        if self.target is not None:
-            found |= self._label_categories(self.target)
-        else:
-            found |= self._intent_categories()
+        target = self.target
+        if target is not None:
+            found |= self._label_categories(target)
+            if self.bundle in _SCRIPT_BUNDLES and _RUN_WORDS.search(_norm(target.label)):
+                found.add(GuardCategory.SHELL)  # I2: Run in Script Editor / Automator
+        if target is None or self._says_nothing(target) or self.state.truncated:
+            found |= self._intent_categories()  # R27 / I4
         return found
 
-    _classify_double_click = _classify_click
+    def _opens_executable(self, elements: Iterable[Element]) -> bool:
+        return any(_EXECUTABLE_NAME.search(_norm(el.label)) for el in elements)
+
+    def _with_enclosing(self, el: Element) -> list[Element]:
+        """``el`` and every element whose frame contains it (smallest first)."""
+        enclosing = sorted(
+            (o for o in self.state.elements if o.id != el.id and _inside(el.frame, o.frame)),
+            key=lambda o: o.frame[2] * o.frame[3],
+        )
+        return [el, *enclosing]
+
+    def _classify_double_click(self) -> set[GuardCategory]:
+        found = self._classify_click()
+        if self.target is not None and self._opens_executable(self._with_enclosing(self.target)):
+            found.add(GuardCategory.SHELL)  # I3: opening a script, app or installer runs it
+        return found
 
     def _typing_receiver_known(self) -> bool:
-        """Whether the element that will receive typed text is known (R25).
+        """Whether the element that will receive typed text is known (R25').
 
-        Unknown only when nothing resolves (no target and nothing focused, or no element
-        under the point), or when a point in an accessible (``ax`` tier) app lands on a
-        non-field (the real field may be missing from the map). A focused or targeted
-        document surface (web canvas, generic group) and canvas-tier points are known.
+        A text-entry element is known. Anything else is known ONLY when no secure
+        element is on screen and either
+        * it is the FOCUSED element, reached without an element id or point, and it is a
+          document surface: an AXWebArea, or (canvas tier) an AXGroup / AXScrollArea; or
+        * it is a canvas-tier point that lands on an element other than a window.
+        Never a window, never a non-field element id chosen by the model.
         """
         target = self.target
         if target is None:
             return False
         if _is_text_entry(target):
             return True
-        return self.point is None or self.state.tier == "canvas"
+        if "element_id" in self.args or target.role == "AXWindow":
+            return False
+        if any(_is_secure(el) for el in self.state.elements):
+            return False
+        canvas = self.state.tier == "canvas"
+        if self.point is not None:
+            return canvas
+        # No id and no point: the target is the focused element (Ruling 12).
+        return target.role == "AXWebArea" or (
+            canvas and target.role in ("AXGroup", "AXScrollArea")
+        )
 
     def _classify_type_text(self) -> set[GuardCategory]:
         found = self._environment()
@@ -765,17 +945,66 @@ class _Classifier:
         if self._holds_credential(focused) and not navigation:
             # C2: typing a secret key by key (or pasting it) is still entering a credential.
             found.add(GuardCategory.CREDENTIAL)
-        if key in _RETURN_KEYS:
-            if focused is None or modifiers & _SUBMIT_MODIFIERS or self._sends_on_return(focused):
+        combo = "+".join([*sorted(modifiers), key])
+        text_focus = focused is not None and _is_text_entry(focused)
+        if key in _RETURN_KEYS or combo in _RETURN_EQUIVALENT_COMBOS:
+            if (
+                focused is None
+                or (modifiers & _SUBMIT_MODIFIERS and key in _RETURN_KEYS)
+                or self._sends_on_return(focused)
+            ):
                 found.add(GuardCategory.SEND_SUBMIT)
             if focused is not None:
                 found |= self._label_categories(focused)
+            found |= self._dialog_default_categories()  # I1: Return presses the default
         elif key in _ACTIVATE_KEYS and focused is not None:
             found |= self._label_categories(focused)
-        elif key in _DELETE_KEYS and "cmd" in modifiers:
-            found.add(GuardCategory.DELETE)  # cmd+delete moves the selection to the Trash
+        elif key in _DELETE_KEYS and ("cmd" in modifiers or not text_focus):
+            # cmd+delete moves the selection to the Trash; a plain Delete with a row,
+            # cell, image, list or page focused deletes the selected item (I1).
+            found.add(GuardCategory.DELETE)
+        if (
+            modifiers == {"cmd"}
+            and len(key) == 1
+            and key.isalpha()
+            and key not in _DIALOG_SAFE_LETTERS
+        ):
+            found |= self._dialog_letter_categories(key)  # I1: cmd+d = Don't Save, ...
+        if combo in _SEND_COMBOS:
+            found.add(GuardCategory.SEND_SUBMIT)  # I1: Mail's Send Message
+        if (key == "#" or (key == "3" and modifiers == {"shift"})) and self.host and not (
+            text_focus
+        ):
+            found.add(GuardCategory.DELETE)  # I1: "#" deletes the selection in web mail
+        if combo in _OPEN_KEYS and self._opens_executable(self._selection_targets(focused)):
+            found.add(GuardCategory.SHELL)  # I3: open the selected script / installer
         if focused is None:
             found |= self._intent_categories()
+        return found
+
+    def _selection_targets(self, focused: Element | None) -> list[Element]:
+        """What a keyboard "open" acts on: the focused element and selected elements."""
+        selected = [el for el in self.state.elements if el.selected]
+        return ([focused] if focused is not None else []) + selected
+
+    def _dialog_default_categories(self) -> set[GuardCategory]:
+        """Return in a dialog presses its default button, which the map doesn't mark:
+        take every button that does not back out (fail closed)."""
+        found: set[GuardCategory] = set()
+        for button in self._dialog_buttons():
+            if not _BACK_OUT_WORDS.search(_norm(button.label)):
+                found |= self._own_label_categories(button)
+        return found
+
+    def _dialog_letter_categories(self, letter: str) -> set[GuardCategory]:
+        """cmd+<letter> in a dialog: the buttons it may press (e.g. cmd+d = Don't Save)."""
+        if not self._dialogs():
+            return set()
+        found = self._dialog_default_categories()
+        for button in self._dialog_buttons():
+            label = _norm(button.label)
+            if label.startswith(letter) or any(w.startswith(letter) for w in label.split()):
+                found |= self._own_label_categories(button)
         return found
 
     def _classify_drag(self) -> set[GuardCategory]:
@@ -798,8 +1027,26 @@ class _Classifier:
         return {GuardCategory.SHELL}
 
     def _classify_open_app(self) -> set[GuardCategory]:
-        name = _norm(str(self.args.get("name", "")))
-        return {GuardCategory.SETTINGS} if name in _SETTINGS_APP_NAMES else set()
+        raw = str(self.args.get("name", "")).strip().rsplit("/", 1)[-1]
+        if raw.lower().endswith(".app"):
+            raw = raw[: -len(".app")]
+        if _norm(raw) in _SETTINGS_APP_NAMES or raw.lower() in _SETTINGS_BUNDLES:
+            return {GuardCategory.SETTINGS}
+        return set()
+
+    def _navigate_url(self) -> str:
+        return str(self.args.get("url", ""))
+
+    def _navigate_host(self) -> str:
+        return self._host(self._navigate_url())
+
+    def _classify_navigate(self) -> set[GuardCategory]:
+        """R37: a URL with a query string submits data (a GET form, or exfiltration)."""
+        try:
+            query = urlsplit(self._navigate_url()).query
+        except ValueError:  # pragma: no cover - validate_action only passes parseable URLs
+            return {GuardCategory.SEND_SUBMIT}  # fail closed
+        return {GuardCategory.SEND_SUBMIT} if query else set()
 
     # -- verdict text ------------------------------------------------------------------
 
@@ -818,11 +1065,37 @@ class _Classifier:
         x, y = point or (0.0, 0.0)
         return f"the point ({x:g}, {y:g})"
 
-    def _what(self, *, full: bool = False) -> str:
-        """Card text; ``full`` disables shortening (never the escaping)."""
+    def _what(self, category: GuardCategory, *, full: bool = False) -> str:
+        """Card text; ``full`` disables shortening (never the escaping).
+
+        R38: a non-credential ``type_text`` shows the text being typed, and a Return that
+        submits a field shows the field's value. A credential card never shows either.
+        """
+        text = self._what_base(full=full)
+        if category is GuardCategory.CREDENTIAL:
+            return text
+        sent = self._sent_text()
+        if sent:
+            text += f" -- sending: {_visible(sent, None if full else _MAX_SENT_TEXT)}"
+        return text
+
+    def _sent_text(self) -> str:
+        name = self.action.name
+        if name == "type_text":
+            return str(self.args.get("text", ""))
+        if name == "key" and self.target is not None and not _is_secure(self.target):
+            key = str(self.args.get("combo", "")).split("+")[-1]
+            if key in _RETURN_KEYS and _is_text_entry(self.target):
+                return self.target.value
+        return ""
+
+    def _what_base(self, *, full: bool) -> str:
         name, args, target = self.action.name, self.args, self.target
         label_limit = None if full else _MAX_LABEL_IN_TEXT
         where = self._where(label_limit)
+        if name == "navigate":
+            url = _visible(self._navigate_url(), None if full else _MAX_URL_IN_TEXT)
+            return f"Open web address {url}"
         if name == "run_shell":
             command = _visible(args["command"], None if full else _MAX_COMMAND_IN_TEXT)
             return f"Run shell command: {command}"
@@ -855,23 +1128,31 @@ class _Classifier:
         return f"{name}{where}"  # pragma: no cover - every guarded action is handled above
 
     def _why(self, category: GuardCategory) -> str:
-        if category is GuardCategory.CREDENTIAL and self.action.name == "type_text" and not (
-            self._typing_receiver_known()
-        ):
-            return _WHY_UNKNOWN_FIELD
+        if category is GuardCategory.CREDENTIAL and self.action.name == "type_text":
+            if not self._typing_receiver_known():
+                return _WHY_UNKNOWN_FIELD
+            target = self.target
+            if not self._holds_credential(target) and not self._in_credential_app():
+                return _WHY_CONTROL_TEXT
         if category is GuardCategory.DELETE and self.action.name == "drag" and (
             not self.drop_known
         ):
             return _WHY_UNKNOWN_DROP
         return _WHY[category]
 
-    def _target_key(self, category: GuardCategory) -> str:
+    def _target_key(self, category: GuardCategory) -> tuple[str, bool]:
+        """``(target_key, named)``: ``named`` is False when nothing names the target
+        (an unlabelled element, a bare point, a key with nothing focused); then "Allow for
+        this task" is not offered (I5)."""
         name, args = self.action.name, self.args
         if name == "run_shell":
-            return f"{category.value}||run_shell|{args['command']}"
+            return f"{category.value}||run_shell|{args['command']}", True
+        if name == "navigate":
+            return f"{category.value}|{self._navigate_host()}|navigate|", True  # R37
         scope = self.host or self.state.bundle_id
         if name == "open_app":
-            return f"{category.value}|{scope}|open_app|{_norm(str(args['name']))}"
+            return f"{category.value}|{scope}|open_app|{_norm(str(args['name']))}", True
+        combo = f"|{_norm(str(args['combo']))}" if name == "key" else ""
         target = self.target
         if name == "drag" and category is GuardCategory.DELETE:
             # Dropping onto the Trash: the drop target is what is being guarded.
@@ -879,17 +1160,28 @@ class _Classifier:
                 target = self.destination
             elif self.to_point is not None:
                 x, y = self.to_point
-                return f"{category.value}|{scope}|point|{round(x)},{round(y)}"
+                return f"{category.value}|{scope}|point|{round(x)},{round(y)}", False
         if target is not None:
-            return f"{category.value}|{scope}|{target.role}|{_norm(target.label)}"
+            label = _norm(target.label)
+            key = f"{category.value}|{scope}|{target.role}|{label}{combo}"
+            if label:
+                return key, True
+            x, y = target.frame[0], target.frame[1]
+            return f"{key}|@{round(x)},{round(y)}", False
         if name == "key":
-            return f"{category.value}|{scope}|key|{args['combo']}"
+            return f"{category.value}|{scope}|key{combo}", False
         if self.point is not None:
             x, y = self.point
-            return f"{category.value}|{scope}|point|{round(x)},{round(y)}"
-        return f"{category.value}|{scope}|{name}|"
+            return f"{category.value}|{scope}|point|{round(x)},{round(y)}", False
+        return f"{category.value}|{scope}|{name}|", False
 
-    def _frame(self) -> tuple[float, float, float, float] | None:
+    def _frame(self, category: GuardCategory) -> tuple[float, float, float, float] | None:
+        if self.action.name == "drag" and category is GuardCategory.DELETE:
+            # Outline where the item would be dropped (the Trash, a "Deleted" folder).
+            if self.destination is not None:
+                return self.destination.frame
+            if self.to_point is not None:
+                return (self.to_point[0], self.to_point[1], 0.0, 0.0)
         if self.target is not None:
             return self.target.frame
         if self.point is not None:
