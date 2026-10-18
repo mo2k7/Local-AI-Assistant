@@ -1,9 +1,10 @@
 #if os(macOS)
+import Carbon
 import CoreGraphics
 import Foundation
 
 /// Posts one event. A seam so tests record events instead of posting them.
-protocol EventPosting {
+protocol EventPosting: Sendable {
     func post(_ event: CGEvent)
 }
 
@@ -67,50 +68,127 @@ enum SyntheticEvents {
         let flags: CGEventFlags
     }
 
-    static let modifiers: [String: CGEventFlags] = [
-        "cmd": .maskCommand, "command": .maskCommand,
-        "shift": .maskShift,
-        "option": .maskAlternate, "opt": .maskAlternate, "alt": .maskAlternate,
-        "ctrl": .maskControl, "control": .maskControl,
+    /// `combo` (R39 vocabulary) → key code + flags on the CURRENT keyboard
+    /// layout (Ruling 55a). Named keys use fixed virtual key codes; character
+    /// keys are looked up in `layout` (shift added for shifted characters).
+    /// Nil when the combo is not in the vocabulary or the layout can't type the
+    /// character: never a guessed or US key.
+    static func resolve(_ combo: String, layout: any KeyboardLayoutProviding) async -> Combo? {
+        guard let parsed = KeyVocabulary.parse(combo) else { return nil }
+        if let code = KeyVocabulary.namedKeyCodes[parsed.key] {
+            return Combo(keyCode: code, flags: parsed.flags)
+        }
+        let character: Character = parsed.key == "plus" ? "+" : Character(parsed.key)
+        guard let stroke = await layout.keyStroke(for: character) else { return nil }
+        var flags = parsed.flags
+        if stroke.shift { flags.insert(.maskShift) }
+        return Combo(keyCode: stroke.keyCode, flags: flags)
+    }
+}
+
+/// The key-name vocabulary of Ruling 39 (task-3-report.md; Python
+/// `actions.KEY_MODIFIERS` / `KEY_NAMES`). The backend folds aliases before it
+/// builds the payload, so only canonical names are accepted here.
+enum KeyVocabulary {
+    static let modifiers = ["cmd", "ctrl", "option", "shift", "fn"]
+    static let modifierFlags: [String: CGEventFlags] = [
+        "cmd": .maskCommand, "ctrl": .maskControl, "option": .maskAlternate, "shift": .maskShift,
         "fn": .maskSecondaryFn,
     ]
+    static let namedKeys: [String] = [
+        "return", "keypad_enter", "tab", "space", "delete", "forward_delete", "escape",
+        "home", "end", "pageup", "pagedown", "up", "down", "left", "right", "help", "plus",
+    ] + (1...20).map { "f\($0)" }
+    static let characterKeys: [String] = "abcdefghijklmnopqrstuvwxyz0123456789".map(String.init)
+        + "`-=[]\\;',./~!@#$%^&*()_{}|:\"<>?".map(String.init)
+    static let keyNames: [String] = namedKeys + characterKeys
+    private static let keyNameSet = Set(keyNames)
 
-    /// US-ANSI virtual key codes.
-    static let keyCodes: [String: CGKeyCode] = {
+    /// Fixed virtual key codes for the named keys ("plus" is a character key).
+    static let namedKeyCodes: [String: CGKeyCode] = {
         var m: [String: CGKeyCode] = [
-            "a": 0, "s": 1, "d": 2, "f": 3, "h": 4, "g": 5, "z": 6, "x": 7, "c": 8, "v": 9, "b": 11,
-            "q": 12, "w": 13, "e": 14, "r": 15, "y": 16, "t": 17, "o": 31, "u": 32, "i": 34, "p": 35,
-            "l": 37, "j": 38, "k": 40, "n": 45, "m": 46,
-            "1": 18, "2": 19, "3": 20, "4": 21, "6": 22, "5": 23, "9": 25, "7": 26, "8": 28, "0": 29,
-            "=": 24, "-": 27, "]": 30, "[": 33, "'": 39, ";": 41, "\\": 42, ",": 43, "/": 44, ".": 47,
-            "`": 50,
-            "return": 36, "enter": 36, "kp_enter": 76, "keypad_enter": 76, "tab": 48, "space": 49,
-            "delete": 51, "backspace": 51, "forwarddelete": 117, "forward_delete": 117,
-            "escape": 53, "esc": 53,
-            "home": 115, "end": 119, "pageup": 116, "page_up": 116, "pagedown": 121, "page_down": 121,
-            "left": 123, "right": 124, "down": 125, "up": 126,
+            "return": 36, "keypad_enter": 76, "tab": 48, "space": 49, "delete": 51, "forward_delete": 117,
+            "escape": 53, "home": 115, "end": 119, "pageup": 116, "pagedown": 121, "up": 126, "down": 125,
+            "left": 123, "right": 124, "help": 114,
         ]
-        let fkeys: [CGKeyCode] = [122, 120, 99, 118, 96, 97, 98, 100, 101, 109, 103, 111]
+        let fkeys: [CGKeyCode] = [122, 120, 99, 118, 96, 97, 98, 100, 101, 109, 103, 111,
+                                  105, 107, 113, 106, 64, 79, 80, 90]
         for (i, code) in fkeys.enumerated() { m["f\(i + 1)"] = code }
         return m
     }()
 
-    /// `cmd+shift+4` → key code + flags. Nil for an unknown name, no key, or
-    /// more than one non-modifier key: never a wrong key.
-    static func parseCombo(_ combo: String) -> Combo? {
+    struct Parsed: Equatable {
+        let flags: CGEventFlags
+        let key: String
+    }
+
+    /// Zero or more distinct modifiers, then exactly one key, joined by "+".
+    static func parse(_ combo: String) -> Parsed? {
         let parts = combo.lowercased().split(separator: "+", omittingEmptySubsequences: false)
             .map { $0.trimmingCharacters(in: .whitespaces) }
-        // "cmd++" style: a trailing empty part means the "+" key, which we don't map.
-        guard !parts.isEmpty, !parts.contains(where: \.isEmpty) else { return nil }
+        guard let key = parts.last, keyNameSet.contains(key), !parts.contains(where: \.isEmpty) else { return nil }
         var flags: CGEventFlags = []
-        var key: CGKeyCode?
-        for part in parts {
-            if let f = modifiers[part] { flags.insert(f); continue }
-            guard key == nil, let code = keyCodes[part] else { return nil }
-            key = code
+        var seen: Set<String> = []
+        for part in parts.dropLast() {
+            guard let flag = modifierFlags[part], seen.insert(part).inserted else { return nil }
+            flags.insert(flag)
         }
-        guard let key else { return nil }
-        return Combo(keyCode: key, flags: flags)
+        return Parsed(flags: flags, key: key)
+    }
+}
+
+/// One key on the current keyboard layout.
+struct KeyStroke: Equatable, Sendable {
+    let keyCode: CGKeyCode
+    /// The character needs shift on this layout (e.g. "#" on US).
+    let shift: Bool
+}
+
+/// Which key types a character on the current input source.
+protocol KeyboardLayoutProviding: Sendable {
+    func keyStroke(for character: Character) async -> KeyStroke?
+}
+
+/// The current keyboard layout via Text Input Sources + `UCKeyTranslate`,
+/// cached per input-source id. Input sources without a Unicode key layout
+/// (some input methods) yield no keys, so character keys are refused there.
+struct SystemKeyboardLayout: KeyboardLayoutProviding {
+    func keyStroke(for character: Character) async -> KeyStroke? {
+        await MainActor.run { Self.currentTable()[character] }
+    }
+
+    @MainActor private static var cache: [String: [Character: KeyStroke]] = [:]
+
+    @MainActor static func currentTable() -> [Character: KeyStroke] {
+        guard let source = TISCopyCurrentKeyboardLayoutInputSource()?.takeRetainedValue() else { return [:] }
+        let id: String = {
+            guard let raw = TISGetInputSourceProperty(source, kTISPropertyInputSourceID) else { return "" }
+            return Unmanaged<CFString>.fromOpaque(raw).takeUnretainedValue() as String
+        }()
+        if let cached = cache[id] { return cached }
+        guard let raw = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData) else { return [:] }
+        let data = Unmanaged<CFData>.fromOpaque(raw).takeUnretainedValue()
+        guard let bytes = CFDataGetBytePtr(data) else { return [:] }
+        var table: [Character: KeyStroke] = [:]
+        bytes.withMemoryRebound(to: UCKeyboardLayout.self, capacity: 1) { layout in
+            for shift in [false, true] {
+                let modifiers: UInt32 = shift ? UInt32((shiftKey >> 8) & 0xFF) : 0
+                for code in 0..<UInt16(128) {
+                    var dead: UInt32 = 0
+                    var length = 0
+                    var chars = [UniChar](repeating: 0, count: 4)
+                    let status = UCKeyTranslate(layout, code, UInt16(kUCKeyActionDown), modifiers,
+                                                UInt32(LMGetKbdType()), OptionBits(kUCKeyTranslateNoDeadKeysMask),
+                                                &dead, chars.count, &length, &chars)
+                    guard status == noErr, length == 1,
+                          let scalar = Unicode.Scalar(chars[0]) else { continue }
+                    let ch = Character(scalar)
+                    if table[ch] == nil { table[ch] = KeyStroke(keyCode: CGKeyCode(code), shift: shift) }
+                }
+            }
+        }
+        cache[id] = table
+        return table
     }
 }
 #endif

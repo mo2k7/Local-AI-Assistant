@@ -7,7 +7,7 @@ import Foundation
 // MARK: - AX action seam
 
 /// Every AX write the executor makes, so tests can record them.
-protocol AXActing {
+protocol AXActing: Sendable {
     func perform(_ action: String, on element: AXUIElement) -> AXError
     func set(_ attribute: String, to value: AnyObject, on element: AXUIElement) -> AXError
     func isSettable(_ attribute: String, on element: AXUIElement) -> Bool
@@ -17,6 +17,8 @@ protocol AXActing {
     func pid(of element: AXUIElement) -> pid_t?
     /// The system-wide keyboard focus.
     func focusedElement() -> AXUIElement?
+    /// The keyboard focus inside one app.
+    func focusedElement(ofPid pid: pid_t) -> AXUIElement?
     func windows(ofPid pid: pid_t) -> [AXUIElement]
 }
 
@@ -61,6 +63,10 @@ struct LiveAXActions: AXActing {
         return AXElementMapBuilder.asElement(value)
     }
 
+    func focusedElement(ofPid pid: pid_t) -> AXUIElement? {
+        copy(kAXFocusedUIElementAttribute, of: AXUIElementCreateApplication(pid)).flatMap(AXElementMapBuilder.asElement)
+    }
+
     func windows(ofPid pid: pid_t) -> [AXUIElement] {
         AXElementMapBuilder.asElements(copy(kAXWindowsAttribute, of: AXUIElementCreateApplication(pid)))
     }
@@ -95,9 +101,9 @@ protocol OverlayHitTesting: AnyObject, Sendable {
 ///   keyboard target owned by our pid is refused.
 /// - The payload is untrusted: anything malformed is refused before it runs.
 ///
-/// `perform` runs in the caller's isolation (`#isolation`), so AX calls happen
-/// on whatever actor calls it; Task 13 should call it off the main actor.
-struct LiveActionExecutor {
+/// `perform` is `@concurrent`: AX calls, event posting and sleeps never run on
+/// the main actor (only the key-window check hops there).
+struct LiveActionExecutor: Sendable {
     var reader: any AXAttributeReading = LiveAXReader(perCallTimeout: 0.25)
     var ax: any AXActing = LiveAXActions()
     var events: any EventPosting = HIDEventPoster()
@@ -114,8 +120,15 @@ struct LiveActionExecutor {
     /// nil on success, else a sentence for the model.
     var openApp: @Sendable (String) async -> String? = { name in await LiveActionExecutor.launchApp(named: name) }
     var findApp: @Sendable (String) -> pid_t? = { name in LiveActionExecutor.runningApp(named: name) }
-    var runShell: @Sendable (String) async -> String? = { cmd in await LiveActionExecutor.shell(cmd) }
-    var sleep: @Sendable (Int) async -> Void = { ms in try? await Task.sleep(nanoseconds: UInt64(ms) * 1_000_000) }
+    /// Runs an approved command (process group, 60 s limit); nil on success.
+    var runShell: @Sendable (String) async -> String? = { cmd in await ShellRunner.run(cmd) }
+    /// Ruling 55b: run_shell needs the owner's on-screen approval of that exact command.
+    var shellLatch: ShellApprovalLatch = .shared
+    var sleep: @Sendable (Int) async throws -> Void = { ms in try await Task.sleep(nanoseconds: UInt64(ms) * 1_000_000) }
+    /// Ruling 55a: printable keys are looked up on the current keyboard layout.
+    var keyboard: any KeyboardLayoutProviding = SystemKeyboardLayout()
+    /// I3: true while one of this app's windows is key (keys would land in it).
+    var ourWindowIsKey: @Sendable () async -> Bool = { await MainActor.run { NSApp?.keyWindow != nil } }
     var screen: @Sendable () -> CGRect = { AXElementMapBuilder.screenBounds() }
     /// nil until Task 13 wires `LiveOverlayController.shared`.
     var overlay: (any OverlayHitTesting)?
@@ -136,11 +149,11 @@ struct LiveActionExecutor {
     static let movedTolerance: CGFloat = 8
     static let maxWaitMs = 10_000
 
+    @concurrent
     func perform(
-        _ payload: [String: Any],
-        registry: ElementRegistry = .shared,
-        isolation: isolated (any Actor)? = #isolation
-    ) async -> [String: Any] {
+        _ payload: sending [String: Any],
+        registry: ElementRegistry = .shared
+    ) async -> sending [String: Any] {
         let opId = payload["op_id"] as? String ?? ""
         guard let raw = payload["action"] as? [String: Any] else {
             return Self.result(opId, .refused("The action was missing; nothing was done.", .neutral), used: "ax")
@@ -206,8 +219,7 @@ struct LiveActionExecutor {
 
     /// Resolves `id` and checks it is still the element the model saw.
     private func resolve(
-        _ id: Int, expectRole: String?, expectLabel: String?, registry: ElementRegistry,
-        isolation: isolated (any Actor)? = #isolation
+        _ id: Int, expectRole: String?, expectLabel: String?, registry: ElementRegistry
     ) async -> Result<Target, RefusalError> {
         let checked = resolveSync(id, expectRole: expectRole, expectLabel: expectLabel, registry: registry)
         if case let .success(t) = checked, await onOverlay(t.centre) {
@@ -216,7 +228,7 @@ struct LiveActionExecutor {
         return checked
     }
 
-    private func onOverlay(_ p: CGPoint, isolation: isolated (any Actor)? = #isolation) async -> Bool {
+    private func onOverlay(_ p: CGPoint) async -> Bool {
         guard let overlay else { return false }
         return await overlay.containsInteractivePoint(p)
     }
@@ -266,8 +278,7 @@ struct LiveActionExecutor {
     }
 
     /// A point we may send mouse input to: on screen and not on our own windows.
-    private func checkPoint(_ p: CGPoint, expecting pid: pid_t?,
-        isolation: isolated (any Actor)? = #isolation) async -> String? {
+    private func checkPoint(_ p: CGPoint, expecting pid: pid_t?) async -> String? {
         guard screen().contains(p) else { return "The point (\(Int(p.x)), \(Int(p.y))) is off screen; nothing was done." }
         if await ownsPoint(p) { return Self.ownAppError }
         if await onOverlay(p) { return Self.ownAppError }
@@ -285,8 +296,7 @@ struct LiveActionExecutor {
 
     /// Keyboard input goes to the frontmost app: make sure that is `pid` (or
     /// the current target app), never us.
-    private func ensureKeyboardTarget(_ pid: pid_t?,
-        isolation: isolated (any Actor)? = #isolation) async -> String? {
+    private func ensureKeyboardTarget(_ pid: pid_t?) async -> String? {
         guard let target = pid ?? targetPid() else { return "There is no app to send keys to; nothing was done." }
         if target == ownPid { return Self.ownAppError }
         if frontmostPid() == target { return nil }
@@ -297,10 +307,30 @@ struct LiveActionExecutor {
         return nil
     }
 
+    /// I5: the app the map was perceived from must still be the target.
+    private func samePerceivedApp(_ registry: ElementRegistry) -> RefusalError? {
+        guard let perceived = registry.perceivedPid, let now = targetPid(), now == perceived else {
+            return RefusalError("Another app came to the front since the screen was read; nothing was done. "
+                + "Re-read the screen before acting.", .notFound)
+        }
+        return nil
+    }
+
+    /// I3: keyboard events must never reach this app.
+    private func keyboardIsSafe() async -> String? {
+        if await ourWindowIsKey() { return Self.ownAppError }
+        if let focused = ax.focusedElement(), ax.pid(of: focused) == ownPid { return Self.ownAppError }
+        return nil
+    }
+
     // MARK: Dispatch
 
-    private func run(_ r: ActRequest, registry: ElementRegistry,
-        isolation: isolated (any Actor)? = #isolation) async -> RunResult {
+    private func run(_ r: ActRequest, registry: ElementRegistry) async -> RunResult {
+        let pointBased = r.point != nil || r.toPoint != nil
+        if r.type == "key" || r.type == "type_text" || (pointBased && ["click", "double_click", "right_click",
+                                                                         "scroll", "drag"].contains(r.type)) {
+            if let stale = samePerceivedApp(registry) { return refused(stale, used: r.type == "type_text" ? "ax" : "events") }
+        }
         switch r.type {
         case "click", "double_click", "right_click": return await click(r, registry: registry)
         case "type_text": return await typeText(r, registry: registry)
@@ -322,10 +352,17 @@ struct LiveActionExecutor {
                 ? RunResult(outcome: .done(.neutral), used: "ax")
                 : RunResult(outcome: .failed("The address could not be opened.", .neutral), used: "ax")
         case "run_shell":
-            if let err = await runShell(r.command ?? "") { return RunResult(outcome: .failed(err, .neutral), used: "ax") }
+            let command = r.command ?? ""
+            guard shellLatch.consume(command) else {
+                return RunResult(outcome: .refused("This command was not approved by the owner on screen; nothing was run.",
+                                                   .neutral), used: "ax")
+            }
+            if let err = await runShell(command) { return RunResult(outcome: .failed(err, .neutral), used: "ax") }
             return RunResult(outcome: .done(.neutral), used: "ax")
         case "wait":
-            await sleep(r.ms ?? 0)
+            do { try await sleep(r.ms ?? 0) } catch {
+                return RunResult(outcome: .failed("Stopped while waiting.", .neutral), used: "ax")
+            }
             return RunResult(outcome: .done(.neutral), used: "ax")
         default:
             return RunResult(outcome: .refused("Unknown action \"\(r.type)\"; nothing was done.", .neutral), used: "ax")
@@ -338,8 +375,7 @@ struct LiveActionExecutor {
 
     // MARK: Click
 
-    private func click(_ r: ActRequest, registry: ElementRegistry,
-        isolation: isolated (any Actor)? = #isolation) async -> RunResult {
+    private func click(_ r: ActRequest, registry: ElementRegistry) async -> RunResult {
         let count = r.type == "double_click" ? 2 : 1
         let button: CGMouseButton = r.type == "right_click" ? .right : .left
         if let id = r.elementId {
@@ -396,8 +432,7 @@ struct LiveActionExecutor {
 
     // MARK: Text
 
-    private func typeText(_ r: ActRequest, registry: ElementRegistry,
-        isolation: isolated (any Actor)? = #isolation) async -> RunResult {
+    private func typeText(_ r: ActRequest, registry: ElementRegistry) async -> RunResult {
         let text = r.text ?? ""
         var element: AXUIElement
         var id: Int?
@@ -421,8 +456,27 @@ struct LiveActionExecutor {
             }
             if ax.pid(of: focused) == ownPid { return RunResult(outcome: .refused(Self.ownAppError, pre), used: "ax") }
             element = focused
-            id = registry.id(of: focused)
-            now = AXElementMapBuilder.describe(focused, id: id ?? 0, reader: reader)
+            if r.point == nil {
+                // I4: anchored to the element that had focus when the screen was
+                // read: same element, same role and label, not a password field.
+                let moved = "The keyboard focus is not where it was when the screen was read; nothing was typed. "
+                    + "Re-read the screen before acting."
+                guard let snap = registry.focusedSnapshot(), let snapElement = registry.resolve(snap.id),
+                      CFEqual(snapElement, focused),
+                      let current = AXElementMapBuilder.describe(focused, id: snap.id, reader: reader),
+                      current.role == snap.role, current.label == snap.label, !current.secure else {
+                    return RunResult(outcome: .refused(moved, .notFound), used: "ax")
+                }
+                id = snap.id
+                now = current
+            } else {
+                id = registry.id(of: focused)
+                now = AXElementMapBuilder.describe(focused, id: id ?? 0, reader: reader)
+                guard now != nil else {
+                    return RunResult(outcome: .refused("The focused element can't be read; nothing was typed.", .notFound),
+                                     used: "ax")
+                }
+            }
         }
         // Unknown = secure (fail closed): no value or range is ever read.
         let secure = now?.secure ?? true
@@ -437,8 +491,8 @@ struct LiveActionExecutor {
                 done = e == .success
             }
             if !done {
-                guard await typeWithEvents(text, into: element, selectAll: true) else {
-                    return keyboardRefusal(pre)
+                if let failure = await typeWithEvents(text, into: element, secure: secure, selectAll: true, pre: pre) {
+                    return failure
                 }
                 used = "events"; done = true
             }
@@ -449,7 +503,7 @@ struct LiveActionExecutor {
                 done = e == .success
             }
             if !done {
-                guard await typeWithEvents(text, into: element) else { return keyboardRefusal(pre) }
+                if let failure = await typeWithEvents(text, into: element, secure: secure, pre: pre) { return failure }
                 used = "events"; done = true
             }
         default: // insert
@@ -472,8 +526,9 @@ struct LiveActionExecutor {
                 }
             }
             if !done {
-                guard await typeWithEvents(text, into: element, collapseFirst: collapseWithArrow) else {
-                    return keyboardRefusal(pre)
+                if let failure = await typeWithEvents(text, into: element, secure: secure, collapseFirst: collapseWithArrow,
+                                                      pre: pre) {
+                    return failure
                 }
                 used = "events"; done = true
             }
@@ -486,32 +541,58 @@ struct LiveActionExecutor {
         RunResult(outcome: .refused("Could not send the keys to the target app; nothing was typed.", pre), used: "events")
     }
 
-    /// Focuses `element` and types `text` as tagged key events. False when the
-    /// keyboard target is not (and cannot be made) the element's app.
-    private func typeWithEvents(_ text: String, into element: AXUIElement, selectAll: Bool = false,
-                                collapseFirst: Bool = false,
-        isolation: isolated (any Actor)? = #isolation) async -> Bool {
-        guard await ensureKeyboardTarget(ax.pid(of: element)) == nil else { return false }
+    /// Focuses `element` and types `text` as tagged key events. Returns nil
+    /// when typed, else the refusal/failure to report. Before any key event:
+    /// the element's app is frontmost and none of our windows is key (I3), and
+    /// the focus really moved to `element` (I1). Select-all for `replace_all`
+    /// goes through `AXSelectedTextRange`, never cmd+A. Cancellation stops the
+    /// typing between chunks (I8).
+    private func typeWithEvents(_ text: String, into element: AXUIElement, secure: Bool, selectAll: Bool = false,
+                                collapseFirst: Bool = false, pre: Precheck) async -> RunResult? {
+        let pid = ax.pid(of: element)
+        if await ensureKeyboardTarget(pid) != nil { return keyboardRefusal(pre) }
+        if let unsafe = await keyboardIsSafe() { return RunResult(outcome: .refused(unsafe, pre), used: "events") }
         _ = ax.set(kAXFocusedAttribute, to: kCFBooleanTrue, on: element)
-        let source = SyntheticEvents.makeSource()
-        if selectAll { tap(0, flags: .maskCommand, source: source) }                 // cmd+a
-        if collapseFirst { tap(124, flags: [], source: source) }                      // right arrow
-        let lines = text.components(separatedBy: "\n")
-        for (i, line) in lines.enumerated() {
-            if i > 0 { tap(36, flags: [], source: source) }                            // return
-            let units = Array(line.utf16)
-            var start = 0
-            while start < units.count {
-                var end = min(start + 20, units.count)
-                // Never split a surrogate pair across two events.
-                if end < units.count, UTF16.isLeadSurrogate(units[end - 1]) { end -= 1 }
-                let chunk = Array(units[start..<end])
-                if let d = SyntheticEvents.unicode(chunk, down: true, source: source) { events.post(d) }
-                if let u = SyntheticEvents.unicode(chunk, down: false, source: source) { events.post(u) }
-                start = end
+        guard let pid, let focused = ax.focusedElement(ofPid: pid), CFEqual(focused, element) else {
+            return RunResult(outcome: .refused("The app did not move the keyboard focus (could not focus the target field); "
+                + "nothing was typed.", pre), used: "events")
+        }
+        if selectAll {
+            // The length is needed for the range, and a secure value is never read.
+            let raw = secure ? nil : ax.copy(kAXValueAttribute, of: element)
+            let length = ((raw as? String) ?? (raw as? NSAttributedString)?.string).map { ($0 as NSString).length }
+            var all = CFRange(location: 0, length: length ?? 0)
+            guard let length, let value = AXValueCreate(.cfRange, &all), length >= 0,
+                  ax.set(kAXSelectedTextRangeAttribute, to: value, on: element) == .success else {
+                return RunResult(outcome: .refused("Could not select the field's text to replace it; nothing was typed.",
+                                                   pre), used: "events")
             }
         }
-        return true
+        let source = SyntheticEvents.makeSource()
+        do {
+            if collapseFirst { tap(124, flags: [], source: source) }                    // right arrow
+            let lines = text.components(separatedBy: "\n")
+            for (i, line) in lines.enumerated() {
+                try Task.checkCancellation()
+                if i > 0 { tap(36, flags: [], source: source) }                          // return
+                let units = Array(line.utf16)
+                var start = 0
+                while start < units.count {
+                    try Task.checkCancellation()
+                    var end = min(start + 20, units.count)
+                    // Never split a surrogate pair across two events.
+                    if end < units.count, UTF16.isLeadSurrogate(units[end - 1]) { end -= 1 }
+                    let chunk = Array(units[start..<end])
+                    if let d = SyntheticEvents.unicode(chunk, down: true, source: source) { events.post(d) }
+                    if let u = SyntheticEvents.unicode(chunk, down: false, source: source) { events.post(u) }
+                    start = end
+                }
+            }
+        } catch {
+            return RunResult(outcome: .failed("Stopped before the typing finished; part of the text may have been typed.",
+                                              pre), used: "events")
+        }
+        return nil
     }
 
     private func tap(_ code: CGKeyCode, flags: CGEventFlags, source: CGEventSource?) {
@@ -519,8 +600,7 @@ struct LiveActionExecutor {
         if let u = SyntheticEvents.key(code, down: false, flags: flags, source: source) { events.post(u) }
     }
 
-    private func selectText(_ r: ActRequest, registry: ElementRegistry,
-                            isolation: isolated (any Actor)? = #isolation) async -> RunResult {
+    private func selectText(_ r: ActRequest, registry: ElementRegistry) async -> RunResult {
         guard let id = r.elementId else {
             return RunResult(outcome: .refused("select_text needs an element; nothing was done.", .neutral), used: "ax")
         }
@@ -574,8 +654,7 @@ struct LiveActionExecutor {
     }
 
     /// Undo support: put an element's value back.
-    private func setValue(_ r: ActRequest, registry: ElementRegistry,
-                          isolation: isolated (any Actor)? = #isolation) async -> RunResult {
+    private func setValue(_ r: ActRequest, registry: ElementRegistry) async -> RunResult {
         guard let id = r.elementId else {
             return RunResult(outcome: .refused("set_value needs an element; nothing was done.", .neutral), used: "ax")
         }
@@ -583,6 +662,10 @@ struct LiveActionExecutor {
         switch await resolve(id, expectRole: r.expectRole, expectLabel: r.expectLabel, registry: registry) {
         case let .success(t): target = t
         case let .failure(e): return refused(e, used: "ax")
+        }
+        guard !target.now.secure else {
+            return RunResult(outcome: .refused("A password field's value can't be set; nothing was done.", target.precheck),
+                             used: "ax")
         }
         let e = ax.set(kAXValueAttribute, to: (r.text ?? "") as NSString, on: target.element)
         if e == .cannotComplete { return busy(target.precheck) }
@@ -595,20 +678,20 @@ struct LiveActionExecutor {
 
     // MARK: Keys, scroll, drag
 
-    private func key(_ r: ActRequest,
-        isolation: isolated (any Actor)? = #isolation) async -> RunResult {
-        guard let combo = r.combo.flatMap(SyntheticEvents.parseCombo) else {
-            return RunResult(outcome: .refused("Unknown key combination; nothing was done.", .neutral), used: "events")
+    private func key(_ r: ActRequest) async -> RunResult {
+        guard let combo = await SyntheticEvents.resolve(r.combo ?? "", layout: keyboard) else {
+            return RunResult(outcome: .refused("That key is not available (key not available on this keyboard layout); "
+                + "nothing was done.", .neutral), used: "events")
         }
         if let err = await ensureKeyboardTarget(nil) { return RunResult(outcome: .refused(err, .neutral), used: "events") }
+        if let unsafe = await keyboardIsSafe() { return RunResult(outcome: .refused(unsafe, .neutral), used: "events") }
         tap(combo.keyCode, flags: combo.flags, source: SyntheticEvents.makeSource())
         return RunResult(outcome: .done(.neutral), used: "events")
     }
 
     /// Element centre or explicit point, pre-checked.
     private func point(elementId: Int?, point: CGPoint?, expectRole: String?, expectLabel: String?,
-                       registry: ElementRegistry,
-        isolation: isolated (any Actor)? = #isolation) async -> Result<(CGPoint, Target?), RefusalError> {
+                       registry: ElementRegistry) async -> Result<(CGPoint, Target?), RefusalError> {
         if let id = elementId {
             switch await resolve(id, expectRole: expectRole, expectLabel: expectLabel, registry: registry) {
             case let .success(t):
@@ -624,8 +707,7 @@ struct LiveActionExecutor {
         return .success((point, nil))
     }
 
-    private func scroll(_ r: ActRequest, registry: ElementRegistry,
-        isolation: isolated (any Actor)? = #isolation) async -> RunResult {
+    private func scroll(_ r: ActRequest, registry: ElementRegistry) async -> RunResult {
         let at: CGPoint, target: Target?
         switch await point(elementId: r.elementId, point: r.point, expectRole: r.expectRole,
                            expectLabel: r.expectLabel, registry: registry) {
@@ -649,8 +731,7 @@ struct LiveActionExecutor {
         return RunResult(outcome: .done(pre), used: "events", after: after)
     }
 
-    private func drag(_ r: ActRequest, registry: ElementRegistry,
-        isolation: isolated (any Actor)? = #isolation) async -> RunResult {
+    private func drag(_ r: ActRequest, registry: ElementRegistry) async -> RunResult {
         let from: CGPoint, target: Target?
         switch await point(elementId: r.elementId, point: r.point, expectRole: r.expectRole,
                            expectLabel: r.expectLabel, registry: registry) {
@@ -672,6 +753,8 @@ struct LiveActionExecutor {
                 let t = CGFloat(i) / CGFloat(steps)
                 let p = CGPoint(x: from.x + (to.x - from.x) * t, y: from.y + (to.y - from.y) * t)
                 if let e = SyntheticEvents.mouse(.leftMouseDragged, at: p, button: .left, source: source) { events.post(e) }
+                // Stop between steps (the button is still released below).
+                if Task.isCancelled { break }
                 usleep(8_000)
             }
             if let e = SyntheticEvents.mouse(.leftMouseUp, at: to, button: .left, source: source) { events.post(e) }
@@ -682,8 +765,7 @@ struct LiveActionExecutor {
 
     // MARK: Windows
 
-    private func focusWindow(_ r: ActRequest,
-        isolation: isolated (any Actor)? = #isolation) async -> RunResult {
+    private func focusWindow(_ r: ActRequest) async -> RunResult {
         let name = r.name ?? ""
         guard let pid = findApp(name) else {
             return RunResult(outcome: .failed("\"\(name)\" is not running.", .neutral), used: "ax")
@@ -699,6 +781,9 @@ struct LiveActionExecutor {
             let raised = ax.perform(kAXRaiseAction, on: window)
             let main = ax.set(kAXMainAttribute, to: kCFBooleanTrue, on: window)
             if raised == .cannotComplete || main == .cannotComplete { return busy(.neutral) }
+            guard raised == .success || main == .success else {
+                return RunResult(outcome: .failed("The window \"\(title)\" could not be brought forward.", .neutral), used: "ax")
+            }
             return RunResult(outcome: .done(.neutral), used: "ax")
         }
         return RunResult(outcome: .failed("\"\(name)\" has no window titled \"\(title)\".", .neutral), used: "ax")
@@ -731,11 +816,29 @@ struct LiveActionExecutor {
             .map { URL(fileURLWithPath: $0, isDirectory: true) }
     }
 
+    /// Ruling 55c: roots whose direct subfolders may also hold apps (one level,
+    /// e.g. `/Applications/Adobe Photoshop 2026/Adobe Photoshop 2026.app`).
+    static var nestedAppRoots: [URL] {
+        ["/Applications", FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications").path]
+            .map { URL(fileURLWithPath: $0, isDirectory: true) }
+    }
+
+    /// Never open this app itself (by bundle URL or bundle id).
+    static func isAllowedAppURL(_ url: URL, ownBundleURL: URL, ownBundleID: String?, bundleID: String?) -> Bool {
+        let real = url.standardizedFileURL.resolvingSymlinksInPath().path
+        if real == ownBundleURL.standardizedFileURL.resolvingSymlinksInPath().path { return false }
+        if let ownBundleID, let bundleID, ownBundleID == bundleID { return false }
+        return true
+    }
+
     /// An app name from the model is never used to build a path. It must not
     /// contain a path separator, `..`, a control character, or start with `.`.
+    /// Python `actions.MAX_APP_NAME_CHARS`.
+    static let maxAppNameChars = 100
+
     static func isSafeAppName(_ name: String) -> Bool {
         let trimmed = name.trimmingCharacters(in: .whitespaces)
-        guard !trimmed.isEmpty, trimmed.count <= 255, !trimmed.hasPrefix("."),
+        guard !trimmed.isEmpty, trimmed.count <= maxAppNameChars, !trimmed.hasPrefix("."),
               !trimmed.contains("/"), !trimmed.contains("\\"), !trimmed.contains("..") else { return false }
         return !trimmed.unicodeScalars.contains { $0.value < 0x20 || $0.value == 0x7F }
     }
@@ -746,19 +849,31 @@ struct LiveActionExecutor {
     /// `CFBundleName` or `CFBundleDisplayName` exactly (case-insensitive).
     /// Either way the bundle must resolve directly inside one of `dirs`.
     static func resolveApp(
-        named name: String, in dirs: [URL],
+        named name: String, in dirs: [URL], nestedIn nestedRoots: [URL] = [],
         bundleLookup: (String) -> URL? = { NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) }
     ) -> URL? {
         guard isSafeAppName(name) else { return nil }
         let wanted = name.trimmingCharacters(in: .whitespaces)
-        let allowed = Set(dirs.map { $0.standardizedFileURL.resolvingSymlinksInPath().path })
+        func real(_ u: URL) -> String { u.standardizedFileURL.resolvingSymlinksInPath().path }
+        let allowed = Set(dirs.map(real))
+        let roots = Set(nestedRoots.map(real))
         func inside(_ url: URL) -> URL? {
-            let real = url.standardizedFileURL.resolvingSymlinksInPath()
-            return allowed.contains(real.deletingLastPathComponent().path) && real.pathExtension == "app" ? real : nil
+            let resolved = url.standardizedFileURL.resolvingSymlinksInPath()
+            guard resolved.pathExtension == "app" else { return nil }
+            let parent = resolved.deletingLastPathComponent()
+            if allowed.contains(parent.path) { return resolved }
+            // One subfolder level below a nested root (Ruling 55c).
+            if roots.contains(parent.deletingLastPathComponent().path) { return resolved }
+            return nil
         }
         if let byID = bundleLookup(wanted), let ok = inside(byID) { return ok }
         let fm = FileManager.default
-        for dir in dirs {
+        var folders = dirs
+        for root in nestedRoots {
+            let subs = (try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: [.isDirectoryKey])) ?? []
+            folders += subs.filter { $0.pathExtension != "app" && (try? $0.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true }
+        }
+        for dir in folders {
             guard let items = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else { continue }
             for app in items where app.pathExtension == "app" {
                 let info = Bundle(url: app)?.infoDictionary
@@ -774,8 +889,12 @@ struct LiveActionExecutor {
 
     static func launchApp(named name: String) async -> String? {
         guard isSafeAppName(name) else { return "That is not a valid app name; nothing was opened." }
-        guard let url = resolveApp(named: name, in: appDirectories) else {
+        guard let url = resolveApp(named: name, in: appDirectories, nestedIn: nestedAppRoots) else {
             return "No app named \"\(name.trimmingCharacters(in: .whitespaces))\" was found in the Applications folders."
+        }
+        guard isAllowedAppURL(url, ownBundleURL: Bundle.main.bundleURL, ownBundleID: Bundle.main.bundleIdentifier,
+                              bundleID: Bundle(url: url)?.bundleIdentifier) else {
+            return "The AI Agent app can't open itself; nothing was opened."
         }
         do {
             _ = try await NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration())
@@ -801,56 +920,30 @@ struct LiveActionExecutor {
         }
         return nil
     }
-
-    /// Runs the exact command line the owner approved (the backend guards it),
-    /// with a 60 s limit. Output is not returned (the protocol has no field).
-    static func shell(_ command: String) async -> String? {
-        await withCheckedContinuation { (cont: CheckedContinuation<String?, Never>) in
-            let proc = Process()
-            proc.executableURL = URL(fileURLWithPath: "/bin/zsh")
-            proc.arguments = ["-c", command]
-            proc.standardOutput = FileHandle.nullDevice
-            proc.standardError = FileHandle.nullDevice
-            let once = OnceFlag()
-            proc.terminationHandler = { p in
-                guard once.claim() else { return }
-                cont.resume(returning: p.terminationStatus == 0 ? nil : "The command exited with status \(p.terminationStatus).")
-            }
-            do { try proc.run() } catch {
-                if once.claim() { cont.resume(returning: "The command could not be started: \(error.localizedDescription)") }
-                return
-            }
-            DispatchQueue.global().asyncAfter(deadline: .now() + 60) {
-                guard once.claim() else { return }
-                proc.terminate()
-                cont.resume(returning: "The command did not finish within 60 seconds and was stopped.")
-            }
-        }
-    }
-}
-
-private final class OnceFlag: @unchecked Sendable {
-    private let lock = NSLock()
-    private var claimed = false
-    func claim() -> Bool { lock.lock(); defer { lock.unlock() }; if claimed { return false }; claimed = true; return true }
 }
 
 /// This app's own interactive windows (chat, overlay control bar, guard card).
 @MainActor
 enum OwnWindows {
-    /// True when `point` (global, top-left origin) is on a visible window of
-    /// this app that would receive a click there.
-    static func interactive(at point: CGPoint) -> Bool {
+    /// True when `point` (global, top-left origin) is on a window of this app
+    /// that would receive a click there. For titled windows the hit test runs
+    /// on the theme frame, so the title bar, toolbar and traffic lights count
+    /// as ours (I9). Borderless panels (the overlay) are hit-tested through
+    /// their content view only, so they stay click-through outside their
+    /// controls. Any of our interactive windows under the point counts,
+    /// whatever its z-order (fail safe).
+    static func interactive(at point: CGPoint, windows: [NSWindow]? = nil, requireVisible: Bool = true) -> Bool {
         guard let primary = NSScreen.screens.first else { return false }
         let appKitPoint = NSPoint(x: point.x, y: primary.frame.height - point.y)
-        for window in NSApp?.windows ?? [] where window.isVisible && !window.ignoresMouseEvents && window.alphaValue > 0 {
-            guard window.frame.contains(appKitPoint) else { continue }
+        for window in windows ?? (NSApp?.windows ?? []) {
+            if requireVisible, !window.isVisible || window.alphaValue <= 0 { continue }
+            guard !window.ignoresMouseEvents, window.frame.contains(appKitPoint) else { continue }
             let local = window.convertPoint(fromScreen: appKitPoint)       // window coordinates
             guard let content = window.contentView else { return true }
-            // hitTest takes a point in the view's superview's coordinates; a
-            // panel that is click-through outside its controls returns nil.
-            let inSuperview = content.superview?.convert(local, from: nil) ?? local
-            if content.hitTest(inSuperview) != nil { return true }
+            let root: NSView = window.styleMask.contains(.titled) ? (content.superview ?? content) : content
+            // hitTest takes a point in the view's superview's coordinates.
+            let probe = root.superview?.convert(local, from: nil) ?? local
+            if root.hitTest(probe) != nil { return true }
         }
         return false
     }
@@ -884,6 +977,10 @@ struct ActRequest {
     var ms: Int?
 
     struct Invalid: Error { let text: String }
+
+    /// Python `actions.py` has no type_text length cap, so Ruling I8's default
+    /// applies: at most 10 000 UTF-16 units.
+    static let maxTextUTF16 = 10_000
 
     static let types: Set<String> = [
         "click", "double_click", "right_click", "type_text", "select_text", "key", "scroll", "drag",
@@ -964,7 +1061,10 @@ struct ActRequest {
         case "click", "double_click", "right_click":
             guard r.elementId != nil || r.point != nil else { throw fail("A click needs an element or a point") }
         case "type_text":
-            guard r.text != nil else { throw fail("type_text needs 'text'") }
+            guard let text = r.text else { throw fail("type_text needs 'text'") }
+            guard text.utf16.count <= maxTextUTF16 else {
+                throw fail("'text' must be at most \(maxTextUTF16) UTF-16 units")
+            }
             if let mode = try string(a, "mode") {
                 guard ["insert", "replace_selection", "replace_all"].contains(mode) else {
                     throw fail("'mode' must be insert, replace_selection or replace_all")
@@ -977,7 +1077,7 @@ struct ActRequest {
         case "set_value":
             guard r.elementId != nil, r.text != nil else { throw fail("set_value needs an element and 'text'") }
         case "key":
-            guard let combo = r.combo, SyntheticEvents.parseCombo(combo) != nil else {
+            guard let combo = r.combo, KeyVocabulary.parse(combo) != nil else {
                 throw fail("Unknown key combination \"\(r.combo ?? "")\"")
             }
         case "scroll":

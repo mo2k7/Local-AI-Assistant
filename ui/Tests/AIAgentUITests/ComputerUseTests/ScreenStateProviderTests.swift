@@ -213,7 +213,8 @@ private func fakeProvider(
 
     let noApp = try await fakeProvider(target: nil).capture(opId: "op-2", maxElements: 400)
     #expect(Set(noApp.keys) == ["op_id", "error"])
-    #expect(!((noApp["error"] as? String) ?? "").isEmpty)
+    let noAppError = (noApp["error"] as? String) ?? ""
+    #expect(!noAppError.isEmpty)
 
     let untrusted = try await fakeProvider(trusted: false).capture(opId: "op-3", maxElements: 400)
     #expect(Set(untrusted.keys) == ["op_id", "error"])
@@ -379,7 +380,8 @@ private func decodedPNG(_ payload: [String: Any]) throws -> CGImage {
 
     // With a complete scan the image is sent.
     let ok = try await fakeProvider().capture(opId: "op", maxElements: 400)
-    #expect(!((ok["screenshot_png_b64"] as? String) ?? "").isEmpty)
+    let okImage = (ok["screenshot_png_b64"] as? String) ?? ""
+    #expect(!okImage.isEmpty)
 }
 
 @Test func childrenReadErrorMakesScanIncomplete() {
@@ -579,7 +581,8 @@ private func decodedPNG(_ payload: [String: Any]) throws -> CGImage {
     #expect(elements.count == 3)
     // The next perceive (tree already on) carries the image.
     let next = try await fakeProvider(freshlyEnabled: false).capture(opId: "op", maxElements: 400)
-    #expect(!((next["screenshot_png_b64"] as? String) ?? "").isEmpty)
+    let nextImage = (next["screenshot_png_b64"] as? String) ?? ""
+    #expect(!nextImage.isEmpty)
 }
 
 @Test func secureScanStartsWithoutWaitingForTheMap() async throws {

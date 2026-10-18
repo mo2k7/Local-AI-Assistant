@@ -34,16 +34,28 @@ final class FakeAXActions: AXActing, @unchecked Sendable {
     var copies: [String: AnyObject] = [:]
     var focused: AXUIElement?
     var result: AXError = .success
+    /// Setting AXFocused moves the (fake) keyboard focus there.
+    var focusFollowsSet = true
+    /// Whether each AX write happened on the main thread.
+    private(set) var onMainThread: [Bool] = []
 
-    func perform(_ action: String, on element: AXUIElement) -> AXError { calls.append("perform:\(action)"); return result }
-    func set(_ attribute: String, to value: AnyObject, on element: AXUIElement) -> AXError {
-        calls.append("set:\(attribute)"); return result
+    func perform(_ action: String, on element: AXUIElement) -> AXError {
+        onMainThread.append(Thread.isMainThread)
+        calls.append("perform:\(action)"); return result
     }
+    func set(_ attribute: String, to value: AnyObject, on element: AXUIElement) -> AXError {
+        onMainThread.append(Thread.isMainThread)
+        calls.append("set:\(attribute)")
+        if attribute == kAXFocusedAttribute, focusFollowsSet { focused = element }
+        return result
+    }
+    func focusedElement(ofPid pid: pid_t) -> AXUIElement? { focused }
     func isSettable(_ attribute: String, on element: AXUIElement) -> Bool { settable.contains(attribute) }
     func copy(_ attribute: String, of element: AXUIElement) -> AnyObject? { calls.append("copy:\(attribute)"); return copies[attribute] }
     func pid(of element: AXUIElement) -> pid_t? { pidFor(element) }
     func focusedElement() -> AXUIElement? { focused }
-    func windows(ofPid pid: pid_t) -> [AXUIElement] { [] }
+    var windowsList: [AXUIElement] = []
+    func windows(ofPid pid: pid_t) -> [AXUIElement] { windowsList }
 }
 
 final class Calls: @unchecked Sendable {
@@ -63,13 +75,14 @@ private func fixtureObject(_ name: String) throws -> [String: Any] {
 
 /// A fake target app: a window with a pressable button, a plain (no AXPress)
 /// clickable static text, a text field and a password field.
-private struct FakeScene {
+struct FakeScene {
     let tree = FakeAXTree()
     let registry = ElementRegistry()
     let ax = FakeAXActions()
     let poster = RecordingPoster()
     let cursor = FakeCursor()
     let system = Calls()
+    let latch = ShellApprovalLatch()
     var button: AXUIElement!
     var plain: AXUIElement!
     var field: AXUIElement!
@@ -79,12 +92,14 @@ private struct FakeScene {
     init() {
         button = tree.add(role: "AXButton", title: "Save", frame: (200, 200, 80, 30), actions: ["AXPress"])
         plain = tree.add(role: "AXStaticText", value: "Open me", frame: (200, 260, 100, 20))
-        field = tree.add(role: "AXTextField", title: "Name", value: "Hello world", frame: (200, 300, 200, 24))
+        field = tree.add(role: "AXTextField", title: "Name", value: "Hello world", frame: (200, 300, 200, 24),
+                         extra: [kAXFocusedAttribute: kCFBooleanTrue])
         secure = tree.add(role: "AXTextField", subrole: "AXSecureTextField", title: "Password",
                           frame: (200, 340, 200, 24))
         let window = tree.add(role: "AXWindow", title: "Fake", frame: (100, 100, 600, 400),
                               children: [button, plain, field, secure])
         map = AXElementMapBuilder.build(window: window, menuBar: nil, registry: registry, reader: tree)
+        registry.perceivedPid = 4242           // the perceive was of the fake target app
         ax.focused = field
     }
 
@@ -108,6 +123,9 @@ private struct FakeScene {
         ex.sleep = { ms in system.add("sleep:\(ms)") }
         ex.screen = { CGRect(x: 0, y: 0, width: 1440, height: 900) }
         ex.windowOwner = { _ in 4242 }      // the fake target's window is on top everywhere
+        ex.keyboard = USTestLayout()
+        ex.ourWindowIsKey = { false }
+        ex.shellLatch = latch
         return ex
     }
 
@@ -117,14 +135,19 @@ private struct FakeScene {
     }
 }
 
-private func act(_ action: [String: Any], op: String = "op-1") -> [String: Any] {
-    ["op_id": op, "action": action]
+/// A fresh (disconnected) payload, so it can be `sending`-passed to the
+/// `@concurrent` executor even when `action` is reused by the test.
+func act(_ action: [String: Any], op: String = "op-1") -> sending [String: Any] {
+    let data = try! JSONSerialization.data(withJSONObject: ["op_id": op, "action": action])
+    return try! JSONSerialization.jsonObject(with: data) as! [String: Any]
 }
 
-private func precheck(_ r: [String: Any]) -> [String: Any] { (r["precheck"] as? [String: Any]) ?? [:] }
-private func ok(_ r: [String: Any]) -> Bool { (r["ok"] as? Bool) ?? false }
+func precheck(_ r: [String: Any]) -> [String: Any] { (r["precheck"] as? [String: Any]) ?? [:] }
+func ok(_ r: [String: Any]) -> Bool { (r["ok"] as? Bool) ?? false }
+/// The result's error sentence ("" if absent), hoisted out of `#expect` (Ruling 36).
+func errorText(_ r: [String: Any]) -> String { (r["error"] as? String) ?? "" }
 /// precheck[key] as a Bool; `absent` when missing, so a missing key fails the assertion.
-private func flag(_ r: [String: Any], _ key: String, absent: Bool) -> Bool {
+func flag(_ r: [String: Any], _ key: String, absent: Bool) -> Bool {
     (precheck(r)[key] as? Bool) ?? absent
 }
 
@@ -146,7 +169,7 @@ private func flag(_ r: [String: Any], _ key: String, absent: Bool) -> Bool {
     #expect(r["after"] is NSNull)
     #expect(flag(r, "found", absent: false))
     #expect(precheck(r)["frame"] as? [Double] == [200, 260, 80, 30])
-    #expect(((r["error"] as? String) ?? "").contains("moved"))
+    #expect(errorText(r).contains("moved"))
     #expect(scene.nothingExecuted)
 
     // Missing id: not found, frame null.
@@ -296,7 +319,7 @@ private func flag(_ r: [String: Any], _ key: String, absent: Bool) -> Bool {
     var r = await ex.perform(act(["type": "click", "element_id": scene.id("Save")]), registry: scene.registry)
     #expect(!ok(r))
     #expect(!flag(r, "found", absent: true))
-    #expect(((r["error"] as? String) ?? "").contains("target is the AI Agent app itself"))
+    #expect(errorText(r).contains("target is the AI Agent app itself"))
     #expect(scene.nothingExecuted)
 
     // A point on one of our own windows (guard card, control bar, chat).
@@ -312,7 +335,7 @@ private func flag(_ r: [String: Any], _ key: String, absent: Bool) -> Bool {
     ] {
         r = await ex.perform(act(action), registry: scene.registry)
         #expect(!ok(r), "\(action)")
-        #expect(((r["error"] as? String) ?? "").contains("target is the AI Agent app itself"))
+        #expect(errorText(r).contains("target is the AI Agent app itself"))
     }
     #expect(scene.nothingExecuted)
 
@@ -322,7 +345,8 @@ private func flag(_ r: [String: Any], _ key: String, absent: Bool) -> Bool {
     scene.ax.pidFor = { _ in 1 }   // everything belongs to us (ownPid = 1)
     r = await ex.perform(act(["type": "type_text", "text": "hello"]), registry: scene.registry)
     #expect(!ok(r))
-    #expect(((r["error"] as? String) ?? "").contains("target is the AI Agent app itself"))
+    #expect(errorText(r).contains("target is the AI Agent app itself"))
+    #expect(scene.nothingExecuted)
 
     // Keys while we are frontmost and the target cannot be brought forward.
     scene = FakeScene()
@@ -354,7 +378,7 @@ private func flag(_ r: [String: Any], _ key: String, absent: Bool) -> Bool {
         ex.overlay = FakeOverlay([bar])
         let r = await ex.perform(act(action), registry: scene.registry)
         #expect(!ok(r), "\(action)")
-        #expect(((r["error"] as? String) ?? "").contains("target is the AI Agent app itself"))
+        #expect(errorText(r).contains("target is the AI Agent app itself"))
         #expect(scene.nothingExecuted, "\(action)")
     }
     // An element under an overlay control is refused too, even via AX.
@@ -391,7 +415,7 @@ private func flag(_ r: [String: Any], _ key: String, absent: Bool) -> Bool {
         covered(&ex)
         let r = await ex.perform(act(action), registry: scene.registry)
         #expect(!ok(r), "\(action)")
-        #expect(((r["error"] as? String) ?? "").contains("Another window covers"), "\(action)")
+        #expect(errorText(r).contains("Another window covers"), "\(action)")
         #expect(scene.nothingExecuted, "\(action)")
     }
     // The element fallback click (no AXPress) is refused too, keeping its frame.
@@ -580,7 +604,7 @@ private func flag(_ r: [String: Any], _ key: String, absent: Bool) -> Bool {
         let scene = FakeScene()
         let r = await scene.executor().perform(act(action), registry: scene.registry)
         #expect(!ok(r), "\(action)")
-        #expect(!((r["error"] as? String) ?? "").isEmpty)
+        #expect(!errorText(r).isEmpty)
         #expect(scene.nothingExecuted, "\(action)")
     }
     // A missing action dict still answers with the op_id.
@@ -604,17 +628,28 @@ private func flag(_ r: [String: Any], _ key: String, absent: Bool) -> Bool {
     #expect(scene.system.all == ["open:https://example.com/"])
 }
 
-@Test func keyComboParsing() {
-    #expect(SyntheticEvents.parseCombo("cmd+shift+4")?.keyCode == 21)
-    #expect(SyntheticEvents.parseCombo("return")?.keyCode == 36)
-    #expect(SyntheticEvents.parseCombo("escape")?.keyCode == 53)
-    #expect(SyntheticEvents.parseCombo("pagedown")?.keyCode == 121)
-    #expect(SyntheticEvents.parseCombo("f12")?.keyCode == 111)
-    #expect(SyntheticEvents.parseCombo("ctrl+alt+forwarddelete")?.keyCode == 117)
-    #expect(SyntheticEvents.parseCombo("cmd+/")?.keyCode == 44)
-    #expect(SyntheticEvents.parseCombo("cmd") == nil)
-    #expect(SyntheticEvents.parseCombo("cmd+a+b") == nil)
-    #expect(SyntheticEvents.parseCombo("hyper+a") == nil)
+@Test func keyComboParsing() async {
+    let us = USTestLayout()
+    func code(_ c: String) async -> CGKeyCode? { await SyntheticEvents.resolve(c, layout: us)?.keyCode }
+    #expect(await code("cmd+shift+4") == 21)
+    #expect(await code("return") == 36)
+    #expect(await code("escape") == 53)
+    #expect(await code("pagedown") == 121)
+    #expect(await code("f12") == 111)
+    #expect(await code("f20") == 90)
+    #expect(await code("ctrl+option+forward_delete") == 117)
+    #expect(await code("cmd+/") == 44)
+    // "#" is shift+3 on US: shift is added.
+    let hash = await SyntheticEvents.resolve("cmd+#", layout: us)
+    #expect(hash?.keyCode == 20)
+    let shifted = hash?.flags.contains(.maskShift) ?? false
+    #expect(shifted)
+    #expect(KeyVocabulary.parse("cmd") == nil)
+    #expect(KeyVocabulary.parse("cmd+a+b") == nil)
+    #expect(KeyVocabulary.parse("hyper+a") == nil)
+    #expect(KeyVocabulary.parse("alt+a") == nil)            // aliases are folded by the backend
+    #expect(KeyVocabulary.parse("cmd+cmd+a") == nil)
+    #expect(KeyVocabulary.parse("a+cmd") == nil)
 }
 
 // MARK: - Real AX on an in-process window (trust-gated)

@@ -150,6 +150,7 @@ final class ElementRegistry: @unchecked Sendable {
     private var elements: [AXUIElement] = []
     /// The element as the map listed it (frame at perceive time), by id.
     private var snapshots: [Int: LiveElement] = [:]
+    private var pid: pid_t?
 
     init() {}
 
@@ -157,6 +158,20 @@ final class ElementRegistry: @unchecked Sendable {
         lock.lock(); defer { lock.unlock() }
         elements.removeAll(keepingCapacity: true)
         snapshots.removeAll(keepingCapacity: true)
+        pid = nil
+    }
+
+    /// The app the current map was perceived from (I5: input is refused when
+    /// another app has come forward since).
+    var perceivedPid: pid_t? {
+        get { lock.lock(); defer { lock.unlock() }; return pid }
+        set { lock.lock(); pid = newValue; lock.unlock() }
+    }
+
+    /// The element that had keyboard focus when the map was built, if listed.
+    func focusedSnapshot() -> LiveElement? {
+        lock.lock(); defer { lock.unlock() }
+        return snapshots.values.filter(\.focused).min { $0.id < $1.id }
     }
 
     /// Registers the next element and returns its id (1-based, traversal order).
@@ -210,7 +225,7 @@ enum AXReadResult {
 }
 
 /// The only way the builder touches AX, so tests can record what was asked.
-protocol AXAttributeReading {
+protocol AXAttributeReading: Sendable {
     func read(_ element: AXUIElement, _ attributes: [String]) -> AXReadResult
     func actionNames(_ element: AXUIElement) -> [String]
 }
@@ -308,6 +323,7 @@ enum AXElementMapBuilder {
         var map = walk(window: window, menuBar: menuBar, maxElements: maxElements, maxDepth: maxDepth,
                        deadline: deadline, registry: registry, reader: reader)
         map.truncated = map.truncated || cut
+        registry.perceivedPid = pid
         if let window, Date() < deadline {
             let w = values(reader.read(window, [kAXTitleAttribute, kAXDocumentAttribute]), cut: &map.truncated)
             map.windowTitle = scrubIfURL(capped((w[kAXTitleAttribute] as? String) ?? ""))
@@ -342,6 +358,10 @@ enum AXElementMapBuilder {
         deadline: Date, registry: ElementRegistry, reader: any AXAttributeReading
     ) -> ElementMap {
         registry.reset()
+        if let window {
+            var windowPid: pid_t = 0
+            if AXUIElementGetPid(window, &windowPid) == .success { registry.perceivedPid = windowPid }
+        }
         var walk = Walk(
             reader: reader, registry: registry, maxElements: maxElements, maxDepth: maxDepth,
             deadline: deadline, screen: screenBounds()

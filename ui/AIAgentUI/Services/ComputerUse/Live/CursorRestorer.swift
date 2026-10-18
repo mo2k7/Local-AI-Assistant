@@ -4,7 +4,7 @@ import Foundation
 
 /// Where the pointer is and how to put it back. A seam so tests never move
 /// the real cursor.
-protocol CursorControlling {
+protocol CursorControlling: Sendable {
     /// Current pointer position, global points, top-left origin.
     func location() -> CGPoint
     /// Moves the pointer without generating a mouse event.
