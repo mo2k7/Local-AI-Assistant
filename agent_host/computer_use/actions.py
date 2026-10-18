@@ -94,6 +94,21 @@ KEY_ALIASES = {
 _KEY_NAME_SET = frozenset(KEY_NAMES)
 
 
+def canonical_combo(combo: str) -> str:
+    """One spelling per key press: aliases folded, modifiers sorted, the key last.
+
+    ``"Command + Shift + Enter"`` and ``"shift+cmd+return"`` both give
+    ``"cmd+shift+return"``. Used to compare key presses (e.g. a denied one), never to
+    validate them.
+    """
+    parts = [KEY_ALIASES.get(part, part) for part in
+             (p.strip().lower() for p in str(combo).split("+")) if part]
+    if not parts:
+        return ""
+    *modifiers, key = parts
+    return "+".join([*sorted(set(modifiers)), key])
+
+
 class InvalidAction(ValueError):
     """A function call that must not be executed. ``reason`` is shown to the model."""
 

@@ -593,3 +593,19 @@ def test_navigate_rejects_invalid_port(url: str, state: ScreenState) -> None:
                                  "https://example.com:8443/"])
 def test_navigate_accepts_valid_ports(url: str, state: ScreenState) -> None:
     assert validate_action("navigate", {"intent": "x", "url": url}, state).args["url"] == url
+
+
+@pytest.mark.parametrize(
+    "combo, canonical",
+    [
+        ("Command + Shift + Enter", "cmd+shift+return"),
+        ("shift+cmd+return", "cmd+shift+return"),
+        ("alt+ctrl+backspace", "ctrl+option+delete"),
+        ("esc", "escape"),
+        ("", ""),
+    ],
+)
+def test_canonical_combo_matches_the_r39_table(combo: str, canonical: str) -> None:
+    from agent_host.computer_use.actions import canonical_combo
+
+    assert canonical_combo(combo) == canonical

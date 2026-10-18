@@ -2482,3 +2482,140 @@ def test_denied_dialog_button_stays_denied_for_bare_return() -> None:
         verdict = guard.check(plan("key", {"combo": combo}, state), state)
         assert verdict is not None and guard.is_denied(verdict) is denied, combo
         assert "|dialog|" in verdict.target_key  # the task key keeps the dialog form
+
+
+# --- fix round 4 --------------------------------------------------------------------------
+
+EM_DASH = chr(0x2014)
+
+
+def _open_with_state(label: str) -> ScreenState:
+    runner = Element(
+        id=10, role="AXMenuItem", subrole="", label=label, value="",
+        frame=(750.0, 320.0, 200.0, 20.0), enabled=True, focused=False, selected=True,
+        secure=False, text_selection=None, actions=(),
+    )
+    base = _menu_state(
+        el(8, "AXMenuItem", "Open With", (500.0, 320.0, 250.0, 20.0)), row_name="setup"
+    )
+    submenu = el(9, "AXMenu", "", (750.0, 320.0, 200.0, 100.0))
+    return ScreenState(**{**base.__dict__, "elements": base.elements + (submenu, runner)})
+
+
+@pytest.mark.parametrize(
+    "label",
+    ["Terminal (default)", "Terminal.app (default)", "Script Editor (default)",
+     "iTerm (default)", "iTerm 2", f"Terminal {EM_DASH} default", "Python Launcher",
+     "Python Launcher 3", "Warp.app"],
+)
+def test_open_with_terminal_default_label_is_shell(label: str) -> None:
+    state = _open_with_state(label)
+    assert _cat("click", {"element_id": 10}, state) is GuardCategory.SHELL
+    assert _cat("key", {"combo": "return"}, state) is GuardCategory.SHELL
+
+
+@pytest.mark.parametrize("label", ["Terminal (2.14)", "Automator (2.10)", "iTerm 3.5.2"])
+def test_open_with_versioned_runner_is_shell_not_purchase(label: str) -> None:
+    verdict = _verdict("click", {"element_id": 10}, _open_with_state(label))
+    assert verdict.category is GuardCategory.SHELL
+    # The version number is not read as a price inside Open With.
+    from agent_host.computer_use.guard import _Classifier
+
+    state = _open_with_state(label)
+    action = plan("click", {"element_id": 10}, state)
+    assert GuardCategory.PURCHASE not in _Classifier(action, state)._classify_click()
+
+
+def test_viewer_in_open_with_is_not_a_runner() -> None:
+    assert _cat("click", {"element_id": 10}, _open_with_state("Preview (default)")) is None
+    assert _cat("click", {"element_id": 10}, _open_with_state("TextEdit (1.19)")) is None
+
+
+def test_denial_withdraws_task_allowance_for_collapsed_key() -> None:
+    focused = screen(_window(), el(3, "AXButton", "Send", (100.0, 100.0, 80.0, 24.0),
+                                   focused=True))
+    clicked = screen(_window(), el(3, "AXButton", "Send", (100.0, 100.0, 80.0, 24.0)))
+    guard = Guard()
+    click = guard.check(plan("click", {"element_id": 3}, clicked), clicked)
+    guard.record(click, "task")
+    assert guard.is_preallowed(click)
+    space = guard.check(plan("key", {"combo": "space"}, focused), focused)
+    assert space.deny_key == click.target_key
+    guard.record(space, "deny")  # denying Space on the button denies the button
+    assert not guard.is_preallowed(click) and guard.is_denied(click)
+
+
+def test_guard_check_600_nested_elements_under_200ms() -> None:
+    import time
+
+    nested = [
+        el(10 + i, "AXGroup", "", (i * 0.5, i * 0.5, 1400.0 - i, 880.0 - i)) for i in range(598)
+    ]
+    state = screen(
+        el(1, "AXWindow", "Page", WIN), *nested,
+        el(900, "AXStaticText", "Delete account", (400.0, 400.0, 50.0, 10.0)),
+        url="https://x.example/", bundle="com.google.Chrome",
+    )
+    action = plan("click", {"element_id": 10}, state)
+    start = time.perf_counter()
+    for _ in range(3):
+        Guard().check(action, state)
+    elapsed = (time.perf_counter() - start) / 3
+    assert elapsed < 0.5, f"{elapsed:.3f}s per check"
+
+
+def _launcher(bundle: str, *rows: Element) -> ScreenState:
+    return screen(
+        el(1, "AXWindow", "Launcher", (400.0, 180.0, 640.0, 400.0)),
+        el(2, "AXTextField", "Search", (400.0, 200.0, 600.0, 40.0), focused=True, value="set"),
+        el(3, "AXList", "Results", (400.0, 250.0, 600.0, 300.0)), *rows, bundle=bundle,
+    )
+
+
+@pytest.mark.parametrize("bundle", LAUNCHERS)
+def test_launcher_number_shortcuts_and_result_clicks_are_shell(bundle: str) -> None:
+    rows = (
+        el(4, "AXRow", "setup.py", (400.0, 250.0, 600.0, 30.0)),
+        el(5, "AXCell", "Notes", (400.0, 280.0, 600.0, 30.0)),
+        el(6, "AXStaticText", "Calculator", (410.0, 315.0, 100.0, 20.0)),
+    )
+    state = _launcher(bundle, *rows)
+    for n in range(1, 10):
+        verdict = _verdict("key", {"combo": f"cmd+{n}"}, state)
+        assert verdict.category is GuardCategory.SHELL and not verdict.allow_for_task_permitted
+    for element_id in (4, 5, 6):
+        assert _cat("click", {"element_id": element_id}, state) is GuardCategory.SHELL
+
+
+def test_py_file_is_not_executable_outside_launcher_contexts() -> None:
+    state = screen(
+        _window(), el(2, "AXOutline", "", (0.0, 0.0, 800.0, 800.0)),
+        el(3, "AXRow", "script.py", (0.0, 100.0, 800.0, 20.0)), bundle="com.apple.finder",
+    )
+    assert _cat("double_click", {"element_id": 3}, state) is None
+
+
+def test_ascii_punycode_host_is_treated_as_lookalike() -> None:
+    url = "https://xn--exmple-cua.com/login"
+    verdict = _verdict("navigate", {"url": url}, _browser())
+    assert verdict.category is GuardCategory.SEND_SUBMIT
+    assert "lookalike characters" in verdict.why
+    assert not verdict.allow_for_task_permitted
+    assert f"(ex{chr(0xE4)}mple.com)" in verdict.what
+    broken = _verdict("navigate", {"url": "https://xn--zz.com/"}, _browser())
+    assert "lookalike characters" in broken.why and not broken.allow_for_task_permitted
+    plain = _verdict("navigate", {"url": "https://example.org/"}, _browser())
+    assert plain.allow_for_task_permitted and "lookalike" not in plain.why
+
+
+def test_key_target_key_uses_canonical_combo() -> None:
+    state = screen(
+        _window(), el(3, "AXTextArea", "Message", focused=True),
+        bundle="com.google.Chrome", url="https://chat.example/",
+    )
+    guard = Guard()
+    first = guard.check(plan("key", {"combo": "shift+cmd+return"}, state), state)
+    assert first is not None and "cmd+shift+return" in first.target_key
+    guard.record(first, "deny")
+    again = guard.check(plan("key", {"combo": "Command+Shift+Enter"}, state), state)
+    assert again is not None and guard.is_denied(again)

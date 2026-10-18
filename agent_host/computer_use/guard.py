@@ -43,8 +43,11 @@ from enum import StrEnum
 from typing import Literal
 from urllib.parse import urlsplit, urlunsplit
 
-from agent_host.computer_use.actions import PlannedAction
+from agent_host.computer_use.actions import PlannedAction, canonical_combo
 from agent_host.computer_use.screen_state import Element, ScreenState
+
+
+_Frame = tuple[float, float, float, float]
 
 
 class GuardCategory(StrEnum):
@@ -208,7 +211,16 @@ _RUNNER_APP_NAMES = frozenset(
     {
         "terminal", "iterm", "iterm2", "warp", "kitty", "alacritty", "wezterm", "ghostty",
         "hyper", "tabby", "rio", "wave", "zed", "script editor", "automator",
+        "python launcher", "iterm 2",
     }
+)
+#: R1: Finder decorates Open With entries: "Terminal (default)", "iTerm 2",
+#: "Terminal (2.14)", "Terminal.app (default)", "Terminal - default".
+_RUNNER_DECORATIONS = (
+    re.compile(r"\s*\([^()]*\)\s*$"),  # a trailing parenthesised suffix
+    re.compile(r"\s+[-" + chr(0x2013) + chr(0x2014) + r"]\s+.*$"),  # " - default"
+    re.compile(r"\.app$"),
+    re.compile(r"(?:\s+v?\d[\w.]*)+$"),  # trailing version / number tokens
 )
 #: H5 (Ruling 69): Return in a launcher can open or run any result.
 _LAUNCHER_BUNDLES = frozenset(
@@ -618,7 +630,7 @@ class Guard:
         key = verdict.target_key
         if decision in ("deny", "timeout"):
             self._denied.update((key, verdict.deny_key))
-            self._task_allowed.discard(key)
+            self._task_allowed.difference_update((key, verdict.deny_key))  # R2
         elif decision == "task":
             if not verdict.allow_for_task_permitted:
                 raise ValueError(
@@ -668,6 +680,18 @@ def _is_text_entry(el: Element) -> bool:
     return el.role in _TEXT_ENTRY_ROLES or el.subrole in _TEXT_ENTRY_ROLES
 
 
+def _runner_names(label: str) -> set[str]:
+    """R1: the app name an Open With entry shows, decorations stripped, in both forms."""
+    names = {label.strip() for label in (_norm(label), _skeleton(label, split=False))}
+    for form in list(names):
+        name = form
+        for _ in range(3):  # "Terminal.app (2.14)": several decorations may stack
+            for pattern in _RUNNER_DECORATIONS:
+                name = pattern.sub("", name).strip()
+        names.add(name)
+    return names
+
+
 def _without_www(host: str) -> str:
     return host[len("www.") :] if host.startswith("www.") else host
 
@@ -683,6 +707,26 @@ def _origin(url: str) -> tuple[str, str, int | None] | None:
     except ValueError:
         return None
     return scheme, (parts.hostname or "").lower(), port or _DEFAULT_PORTS.get(scheme)
+
+
+def _decoded_host(host: str) -> str:
+    """An ASCII host with its ``xn--`` labels decoded (``host`` if none, or undecodable
+    labels shown as ``?xn--...``)."""
+    labels = []
+    for label in host.split("."):
+        if label.startswith("xn--"):
+            try:
+                labels.append(label.encode("ascii").decode("idna"))
+            except UnicodeError:
+                labels.append("?" + label)
+        else:
+            labels.append(label)
+    return ".".join(labels)
+
+
+def _is_lookalike_host(host: str) -> bool:
+    """G7: a host with non-ASCII letters, in Unicode or as ``xn--`` punycode."""
+    return not host.isascii() or _decoded_host(host) != host
 
 
 def _ascii_host(host: str) -> str:
@@ -705,25 +749,6 @@ def _ascii_host_url(url: str) -> str:
     if port is not None:
         netloc += f":{port}"
     return urlunsplit((parts.scheme, netloc, parts.path, parts.query, parts.fragment))
-
-
-def _nesting(
-    child: tuple[float, float, float, float],
-    root: tuple[float, float, float, float],
-    candidates: Iterable[Element],
-) -> int:
-    """The longest chain of distinct frames strictly nesting between ``root`` and ``child``."""
-    frames = {
-        c.frame
-        for c in candidates
-        if c.frame not in (child, root) and _inside(child, c.frame)
-    }
-    ordered = sorted(frames, key=lambda f: f[2] * f[3], reverse=True)
-    chain: dict[tuple[float, float, float, float], int] = {}
-    for frame in ordered:
-        outer = [chain[o] for o in chain if o != frame and _inside(frame, o)]
-        chain[frame] = 1 + max(outer, default=0)
-    return max(chain.values(), default=0)
 
 
 def _union(
@@ -767,6 +792,7 @@ class _Classifier:
         self.drop_outside_window = self._drop_outside_front_window()
         #: G2: the dialog buttons a key may press (set by ``_classify_key``).
         self.dialog_candidates: list[Element] = []
+        self._ancestor_map: dict[_Frame, list[_Frame]] | None = None
 
     # -- target ------------------------------------------------------------------------
 
@@ -934,7 +960,43 @@ class _Classifier:
         ]
         if max_depth is None:
             return inside
-        return [d for d in inside if 1 + _nesting(d.frame, el.frame, inside) <= max_depth]
+        # R3: one longest-chain pass over the distinct frames below ``el`` (largest first),
+        # using the containment map computed once per check: O(n^2) worst case.
+        ancestors = self._ancestors()
+        below = sorted(
+            {o.frame for o in inside if o.frame != el.frame},
+            key=lambda f: f[2] * f[3],
+            reverse=True,
+        )
+        chain: dict[tuple[float, float, float, float], int] = {}
+        for frame in below:
+            chain[frame] = 1 + max((chain[g] for g in ancestors[frame] if g in chain), default=0)
+        return [
+            d
+            for d in inside
+            if 1 + max((chain[g] for g in ancestors[d.frame] if g in chain), default=0)
+            <= max_depth
+        ]
+
+    def _ancestors(self) -> dict[_Frame, list[_Frame]]:
+        """For each distinct frame, the distinct frames that strictly contain it (cached)."""
+        if self._ancestor_map is None:
+            frames = sorted(
+                {el.frame for el in self.state.elements},
+                key=lambda f: f[2] * f[3],
+                reverse=True,
+            )
+            result: dict[_Frame, list[_Frame]] = {}
+            for i, frame in enumerate(frames):
+                x, y, w, h = frame
+                right, bottom = x + w, y + h
+                result[frame] = [
+                    g
+                    for g in frames[:i]
+                    if g[0] <= x and g[1] <= y and right <= g[0] + g[2] and bottom <= g[1] + g[3]
+                ]
+            self._ancestor_map = result
+        return self._ancestor_map
 
     def _descendant_categories(self, el: Element) -> set[GuardCategory]:
         """G5: the word rules over the labels (and static-text values) inside ``el``; a
@@ -970,8 +1032,10 @@ class _Classifier:
         words = len(_norm(el.label).split())
         short = words <= _MAX_GENERIC_SUBMIT_WORDS
         found = _word_categories(label, submit=el.role in _COMMAND_ROLES or short)
-        if self._is_price(el, label, words):
-            found.add(GuardCategory.PURCHASE)
+        if self._is_price(el, label, words) and not (
+            el.role == "AXMenuItem" and self._in_open_with_submenu(el)
+        ):
+            found.add(GuardCategory.PURCHASE)  # R1: "Terminal (2.14)" is a version
         store_words = _STORE_PURCHASE_WORDS.get(self.bundle)
         if store_words is not None and el.role == "AXButton" and store_words.search(label):
             found.add(GuardCategory.PURCHASE)
@@ -1078,6 +1142,12 @@ class _Classifier:
             found |= self._label_categories(target)
             if self.bundle in _SCRIPT_BUNDLES and _RUN_WORDS.search(_match(target.label)):
                 found.add(GuardCategory.SHELL)  # I2: Run in Script Editor / Automator
+            if (
+                self.bundle in _LAUNCHER_BUNDLES
+                and target.role in ("AXRow", "AXCell", "AXStaticText")
+                and self._in_list_container(target)
+            ):
+                found.add(GuardCategory.SHELL)  # clicking a launcher result opens / runs it
             if target.role == "AXMenuItem" and (
                 self._is_open_with_runner(target)
                 or (
@@ -1118,9 +1188,13 @@ class _Classifier:
 
     def _is_open_with_runner(self, item: Element) -> bool:
         """H2: Open With > Terminal / iTerm / Script Editor / ... runs any file."""
-        names = {_norm(item.label), _skeleton(item.label, split=False)}  # "iTerm" both ways
-        names |= {n[: -len(".app")].strip() for n in names if n.endswith(".app")}
-        return bool(names & _RUNNER_APP_NAMES) and self._in_open_with_submenu(item)
+        if not self._in_open_with_submenu(item):
+            return False
+        return any(
+            name == runner or name.startswith(runner + " ")
+            for name in _runner_names(item.label)
+            for runner in _RUNNER_APP_NAMES
+        )
 
     def _in_open_with_submenu(self, item: Element) -> bool:
         open_with = [
@@ -1281,6 +1355,8 @@ class _Classifier:
             found |= self._menu_activation_categories(focused)  # H2
         if returns and self._in_launcher(focused):
             found.add(GuardCategory.SHELL)  # H5: a launcher opens or runs the result
+        if self.bundle in _LAUNCHER_BUNDLES and modifiers == {"cmd"} and key in "123456789":
+            found.add(GuardCategory.SHELL)  # cmd+1..9 opens the n-th launcher result
         if focused is None:
             found |= self._intent_categories()
         return found
@@ -1442,7 +1518,12 @@ class _Classifier:
             # host in its ASCII (punycode) form, with the Unicode form after it.
             url = self._navigate_url()
             host = self._navigate_host()
-            if host.isascii() or any(ch in _IDNA_DEVIATIONS for ch in host):
+            if host.isascii():
+                decoded = _decoded_host(host)
+                if decoded != host:  # "xn--..." that decodes to other letters
+                    return f"Open web address {_visible(url)} ({_visible(decoded)})"
+                return f"Open web address {_visible(url)}"
+            if any(ch in _IDNA_DEVIATIONS for ch in host):
                 # IDNA 2003 vs 2008 disagree on these hosts: show the Unicode form only.
                 return f"Open web address {_visible(url)}"
             return f"Open web address {_visible(_ascii_host_url(url))} ({_visible(host)})"
@@ -1494,7 +1575,7 @@ class _Classifier:
             not self.drop_known
         ):
             return _WHY_UNKNOWN_DROP
-        if self.action.name == "navigate" and not self._navigate_host().isascii():
+        if self.action.name == "navigate" and _is_lookalike_host(self._navigate_host()):
             return f"{_WHY_LOOKALIKE_HOST}. {_WHY[category]}"  # G7
         return _WHY[category]
 
@@ -1510,11 +1591,11 @@ class _Classifier:
             origin = _origin(self._navigate_url())
             host = self._navigate_host()
             scope_text = f"{origin[0]}://{origin[1]}:{origin[2]}" if origin else host
-            return f"{category.value}|{scope_text}|navigate|", host.isascii()
+            return f"{category.value}|{scope_text}|navigate|", not _is_lookalike_host(host)
         scope = self.host or self.state.bundle_id
         if name == "open_app":
             return f"{category.value}|{scope}|open_app|{_norm(str(args['name']))}", True
-        combo = f"|{_norm(str(args['combo']))}" if name == "key" else ""
+        combo = f"|{canonical_combo(str(args['combo']))}" if name == "key" else ""
         if name == "key" and self.dialog_candidates:
             # G2: the dialog buttons that may fire, never the focused element; allow once.
             labels = ",".join(sorted(_norm(b.label) for b in self.dialog_candidates))
