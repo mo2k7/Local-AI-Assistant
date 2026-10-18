@@ -1,0 +1,577 @@
+#if os(macOS)
+import AppKit
+import ApplicationServices
+import CoreGraphics
+import Foundation
+import Testing
+@testable import AIAgentApp
+
+// Accessibility-first executor (Task 10). Safety assertions run against fakes
+// (no Accessibility trust needed). Only the tests that prove AX really presses
+// or edits a real control use an in-process test window, behind the trust gate.
+// Nothing here posts a real event, moves the real cursor or opens a URL/app.
+
+// MARK: - Doubles
+
+final class RecordingPoster: EventPosting, @unchecked Sendable {
+    private(set) var events: [CGEvent] = []
+    func post(_ event: CGEvent) { events.append(event.copy() ?? event) }
+}
+
+final class FakeCursor: CursorControlling, @unchecked Sendable {
+    var position: CGPoint
+    private(set) var warps: [CGPoint] = []
+    init(_ p: CGPoint = CGPoint(x: 500, y: 500)) { position = p }
+    func location() -> CGPoint { position }
+    func warp(to point: CGPoint) { warps.append(point); position = point }
+}
+
+/// AX actions double. Records every call; never touches a real element.
+final class FakeAXActions: AXActing, @unchecked Sendable {
+    private(set) var calls: [String] = []
+    var pidFor: (AXUIElement) -> pid_t? = { _ in 4242 }
+    var settable: Set<String> = [kAXValueAttribute, kAXSelectedTextAttribute, kAXSelectedTextRangeAttribute]
+    var copies: [String: AnyObject] = [:]
+    var focused: AXUIElement?
+    var result: AXError = .success
+
+    func perform(_ action: String, on element: AXUIElement) -> AXError { calls.append("perform:\(action)"); return result }
+    func set(_ attribute: String, to value: AnyObject, on element: AXUIElement) -> AXError {
+        calls.append("set:\(attribute)"); return result
+    }
+    func isSettable(_ attribute: String, on element: AXUIElement) -> Bool { settable.contains(attribute) }
+    func copy(_ attribute: String, of element: AXUIElement) -> AnyObject? { calls.append("copy:\(attribute)"); return copies[attribute] }
+    func pid(of element: AXUIElement) -> pid_t? { pidFor(element) }
+    func focusedElement() -> AXUIElement? { focused }
+    func windows(ofPid pid: pid_t) -> [AXUIElement] { [] }
+}
+
+final class Calls: @unchecked Sendable {
+    private let lock = NSLock()
+    private var items: [String] = []
+    func add(_ s: String) { lock.lock(); items.append(s); lock.unlock() }
+    var all: [String] { lock.lock(); defer { lock.unlock() }; return items }
+}
+
+private func fixtureObject(_ name: String) throws -> [String: Any] {
+    let url = URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent().deletingLastPathComponent()
+        .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        .appendingPathComponent("tests/fixtures/computer_use/\(name)")
+    return try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+}
+
+/// A fake target app: a window with a pressable button, a plain (no AXPress)
+/// clickable static text, a text field and a password field.
+private struct FakeScene {
+    let tree = FakeAXTree()
+    let registry = ElementRegistry()
+    let ax = FakeAXActions()
+    let poster = RecordingPoster()
+    let cursor = FakeCursor()
+    let system = Calls()
+    var button: AXUIElement!
+    var plain: AXUIElement!
+    var field: AXUIElement!
+    var secure: AXUIElement!
+    var map: ElementMap!
+
+    init() {
+        button = tree.add(role: "AXButton", title: "Save", frame: (200, 200, 80, 30), actions: ["AXPress"])
+        plain = tree.add(role: "AXStaticText", value: "Open me", frame: (200, 260, 100, 20))
+        field = tree.add(role: "AXTextField", title: "Name", value: "Hello world", frame: (200, 300, 200, 24))
+        secure = tree.add(role: "AXTextField", subrole: "AXSecureTextField", title: "Password",
+                          frame: (200, 340, 200, 24))
+        let window = tree.add(role: "AXWindow", title: "Fake", frame: (100, 100, 600, 400),
+                              children: [button, plain, field, secure])
+        map = AXElementMapBuilder.build(window: window, menuBar: nil, registry: registry, reader: tree)
+        ax.focused = field
+    }
+
+    func id(_ label: String) -> Int { map.elements.first { $0.label == label }!.id }
+
+    func executor() -> LiveActionExecutor {
+        var ex = LiveActionExecutor()
+        ex.reader = tree
+        ex.ax = ax
+        ex.events = poster
+        ex.cursor = cursor
+        ex.ownPid = 1                       // the fake target (4242) is not us
+        ex.ownsPoint = { _ in false }
+        ex.frontmostPid = { 4242 }
+        ex.targetPid = { 4242 }
+        let system = self.system
+        ex.activate = { pid in system.add("activate:\(pid)"); return true }
+        ex.openURL = { url in system.add("open:\(url.absoluteString)"); return true }
+        ex.openApp = { name in system.add("app:\(name)"); return nil }
+        ex.runShell = { cmd in system.add("shell:\(cmd)"); return nil }
+        ex.sleep = { ms in system.add("sleep:\(ms)") }
+        ex.screen = { CGRect(x: 0, y: 0, width: 1440, height: 900) }
+        return ex
+    }
+
+    var nothingExecuted: Bool {
+        ax.calls.filter { !$0.hasPrefix("copy:") }.isEmpty && poster.events.isEmpty
+            && cursor.warps.isEmpty && system.all.isEmpty
+    }
+}
+
+private func act(_ action: [String: Any], op: String = "op-1") -> [String: Any] {
+    ["op_id": op, "action": action]
+}
+
+private func precheck(_ r: [String: Any]) -> [String: Any] { (r["precheck"] as? [String: Any]) ?? [:] }
+private func ok(_ r: [String: Any]) -> Bool { (r["ok"] as? Bool) ?? false }
+/// precheck[key] as a Bool; `absent` when missing, so a missing key fails the assertion.
+private func flag(_ r: [String: Any], _ key: String, absent: Bool) -> Bool {
+    (precheck(r)[key] as? Bool) ?? absent
+}
+
+// MARK: - Pre-check (Ruling 6, C2) — fakes, no trust needed
+
+@Test @MainActor func precheckRejectsMovedOrMissingElement() async throws {
+    let staleKeys = Set(try fixtureObject("act_result_stale.json").keys)
+
+    // Moved: found, current frame reported, nothing executed.
+    var scene = FakeScene()
+    let saveID = scene.id("Save")
+    scene.tree.update(scene.button) { $0.attrs.merge(FakeAXTree.frame(200, 260, 80, 30)) { $1 } }
+    var r = await scene.executor().perform(
+        act(["type": "click", "element_id": saveID, "expect_role": "AXButton", "expect_label": "Save"]),
+        registry: scene.registry
+    )
+    #expect(Set(r.keys) == staleKeys)
+    #expect(!ok(r))
+    #expect(r["after"] is NSNull)
+    #expect(flag(r, "found", absent: false))
+    #expect(precheck(r)["frame"] as? [Double] == [200, 260, 80, 30])
+    #expect(((r["error"] as? String) ?? "").contains("moved"))
+    #expect(scene.nothingExecuted)
+
+    // Missing id: not found, frame null.
+    scene = FakeScene()
+    r = await scene.executor().perform(act(["type": "click", "element_id": 99]), registry: scene.registry)
+    #expect(!ok(r))
+    #expect(!flag(r, "found", absent: true))
+    #expect(precheck(r)["frame"] is NSNull)
+    #expect(scene.nothingExecuted)
+
+    // Different element now answers to that id (role/label mismatch): not found.
+    scene = FakeScene()
+    r = await scene.executor().perform(
+        act(["type": "click", "element_id": scene.id("Save"), "expect_role": "AXButton", "expect_label": "Delete"]),
+        registry: scene.registry
+    )
+    #expect(!ok(r))
+    #expect(!flag(r, "found", absent: true))
+    #expect(precheck(r)["frame"] is NSNull)
+    #expect(scene.nothingExecuted)
+
+    // expect_* absent (Ruling 11): compared with the perceive-time snapshot.
+    scene = FakeScene()
+    let id = scene.id("Save")
+    scene.tree.update(scene.button) { $0.attrs[kAXTitleAttribute] = "Delete" as NSString }
+    r = await scene.executor().perform(act(["type": "click", "element_id": id]), registry: scene.registry)
+    #expect(!ok(r))
+    #expect(!flag(r, "found", absent: true))
+    #expect(scene.nothingExecuted)
+
+    // Disabled.
+    scene = FakeScene()
+    scene.tree.update(scene.button) { $0.attrs[kAXEnabledAttribute] = kCFBooleanFalse }
+    r = await scene.executor().perform(act(["type": "click", "element_id": scene.id("Save")]), registry: scene.registry)
+    #expect(!ok(r))
+    #expect(!flag(r, "enabled", absent: true))
+    #expect(scene.nothingExecuted)
+
+    // Empty registry (e.g. first Chrome perceive): not found, no crash.
+    scene = FakeScene()
+    r = await scene.executor().perform(act(["type": "click", "element_id": 1]), registry: ElementRegistry())
+    #expect(!ok(r))
+    #expect(!flag(r, "found", absent: true))
+    #expect(scene.nothingExecuted)
+
+    // Drag destination is checked the same way (Ruling 10).
+    scene = FakeScene()
+    r = await scene.executor().perform(
+        act(["type": "drag", "element_id": scene.id("Save"), "to_element_id": scene.id("Name"),
+             "expect_to_role": "AXTextField", "expect_to_label": "Elsewhere"]),
+        registry: scene.registry
+    )
+    #expect(!ok(r))
+    #expect(scene.nothingExecuted)
+}
+
+@Test @MainActor func pressGoesThroughAXAndReportsAfter() async throws {
+    let okKeys = Set(try fixtureObject("act_result_ok.json").keys)
+    let scene = FakeScene()
+    let r = await scene.executor().perform(
+        act(["type": "click", "element_id": scene.id("Save"), "expect_role": "AXButton", "expect_label": "Save"]),
+        registry: scene.registry
+    )
+    #expect(Set(r.keys) == okKeys)
+    #expect(ok(r))
+    #expect(r["error"] as? String == "")
+    #expect(r["used"] as? String == "ax")
+    #expect(r["op_id"] as? String == "op-1")
+    #expect(scene.ax.calls == ["perform:AXPress"])
+    #expect(scene.poster.events.isEmpty)
+    #expect(scene.cursor.warps.isEmpty)
+    let after = try #require(r["after"] as? [String: Any])
+    #expect(after["label"] as? String == "Save")
+    #expect(precheck(r)["frame"] as? [Double] == [200, 200, 80, 30])
+}
+
+@Test @MainActor func targetlessActionReportsNeutralPrecheck() async throws {
+    let scene = FakeScene()
+    let r = await scene.executor().perform(act(["type": "wait", "ms": 1200]), registry: scene.registry)
+    #expect(ok(r))
+    #expect(flag(r, "found", absent: false))
+    #expect(precheck(r)["frame"] is NSNull)
+    #expect(flag(r, "enabled", absent: false))
+    #expect(r["after"] is NSNull)
+    #expect(scene.system.all == ["sleep:1200"])
+}
+
+// MARK: - Events, cursor, tags
+
+@Test @MainActor func fallbackEventsAreTaggedAndCursorRestored() async throws {
+    let scene = FakeScene()
+    scene.cursor.position = CGPoint(x: 777, y: 333)
+    // The static text has no AXPress: the click is posted as events at its centre.
+    let r = await scene.executor().perform(act(["type": "click", "element_id": scene.id("Open me")]),
+                                           registry: scene.registry)
+    #expect(ok(r))
+    #expect(r["used"] as? String == "events")
+    #expect(!scene.poster.events.isEmpty)
+    for e in scene.poster.events {
+        #expect(e.getIntegerValueField(.eventSourceUserData) == LiveInput.syntheticTag)
+    }
+    let downs = scene.poster.events.filter { $0.type == .leftMouseDown }
+    #expect(downs.count == 1)
+    #expect(downs.first?.location == CGPoint(x: 250, y: 270))
+    // Owner's cursor put back where it was.
+    #expect(scene.cursor.warps.last == CGPoint(x: 777, y: 333))
+    #expect(scene.cursor.position == CGPoint(x: 777, y: 333))
+}
+
+@Test @MainActor func postedEventsAreTaggedAndNotHIDSource() async throws {
+    let scene = FakeScene()
+    let ex = scene.executor()
+    _ = await ex.perform(act(["type": "key", "combo": "cmd+shift+4"]), registry: scene.registry)
+    _ = await ex.perform(act(["type": "click", "x": 640.0, "y": 380.0]), registry: scene.registry)
+    _ = await ex.perform(act(["type": "double_click", "x": 640, "y": 380]), registry: scene.registry)
+    _ = await ex.perform(act(["type": "scroll", "x": 640, "y": 380, "direction": "down"]), registry: scene.registry)
+    _ = await ex.perform(act(["type": "drag", "x": 100, "y": 200, "to_x": 300, "to_y": 200]), registry: scene.registry)
+    scene.ax.settable = []   // force the typing fallback
+    _ = await ex.perform(act(["type": "type_text", "element_id": scene.id("Name"), "text": "abc\ndef", "mode": "insert"]),
+                         registry: scene.registry)
+    let events = scene.poster.events
+    #expect(events.count > 10)
+    let hid = Int64(CGEventSourceStateID.hidSystemState.rawValue)
+    for e in events {
+        #expect(e.getIntegerValueField(.eventSourceUserData) == LiveInput.syntheticTag)
+        #expect(e.getIntegerValueField(.eventSourceStateID) != hid)
+    }
+    // The key combo really is cmd+shift+4.
+    let keyDown = try #require(events.first { $0.type == .keyDown })
+    #expect(keyDown.getIntegerValueField(.keyboardEventKeycode) == 21)
+    #expect(keyDown.flags.contains(.maskCommand))
+    #expect(keyDown.flags.contains(.maskShift))
+    // Scroll defaults to 3 steps (Ruling 13).
+    let scroll = try #require(events.first { $0.type == .scrollWheel })
+    #expect(scroll.getIntegerValueField(.scrollWheelEventDeltaAxis1) == -3)
+    // The source never suppresses the owner's hardware input.
+    #expect(SyntheticEvents.makeSource()?.localEventsSuppressionInterval == 0)
+}
+
+// MARK: - Never act on ourselves (Ruling 32)
+
+@Test @MainActor func refusesToActOnOwnAppWindow() async throws {
+    // Element owned by our pid.
+    var scene = FakeScene()
+    var ex = scene.executor()
+    ex.ownPid = 4242
+    var r = await ex.perform(act(["type": "click", "element_id": scene.id("Save")]), registry: scene.registry)
+    #expect(!ok(r))
+    #expect(!flag(r, "found", absent: true))
+    #expect(((r["error"] as? String) ?? "").contains("target is the AI Agent app itself"))
+    #expect(scene.nothingExecuted)
+
+    // A point on one of our own windows (guard card, control bar, chat).
+    scene = FakeScene()
+    ex = scene.executor()
+    ex.ownsPoint = { p in p.x > 600 }
+    for action: [String: Any] in [
+        ["type": "click", "x": 700, "y": 100],
+        ["type": "right_click", "x": 700, "y": 100],
+        ["type": "scroll", "x": 700, "y": 100, "direction": "up"],
+        ["type": "drag", "x": 100, "y": 100, "to_x": 700, "to_y": 100],
+        ["type": "type_text", "x": 700, "y": 100, "text": "hi"],
+    ] {
+        r = await ex.perform(act(action), registry: scene.registry)
+        #expect(!ok(r), "\(action)")
+        #expect(((r["error"] as? String) ?? "").contains("target is the AI Agent app itself"))
+    }
+    #expect(scene.nothingExecuted)
+
+    // Typing into the focused element when it is ours.
+    scene = FakeScene()
+    ex = scene.executor()
+    scene.ax.pidFor = { _ in 1 }   // everything belongs to us (ownPid = 1)
+    r = await ex.perform(act(["type": "type_text", "text": "hello"]), registry: scene.registry)
+    #expect(!ok(r))
+    #expect(((r["error"] as? String) ?? "").contains("target is the AI Agent app itself"))
+
+    // Keys while we are frontmost and the target cannot be brought forward.
+    scene = FakeScene()
+    ex = scene.executor()
+    ex.frontmostPid = { 1 }
+    ex.activate = { _ in false }
+    r = await ex.perform(act(["type": "key", "combo": "return"]), registry: scene.registry)
+    #expect(!ok(r))
+    #expect(scene.poster.events.isEmpty)
+}
+
+@MainActor final class FakeOverlay: OverlayHitTesting {
+    let regions: [CGRect]
+    init(_ regions: [CGRect]) { self.regions = regions }
+    func containsInteractivePoint(_ point: CGPoint) -> Bool { regions.contains { $0.contains(point) } }
+}
+
+@Test @MainActor func refusesPointsOnOverlayControls() async throws {
+    // A control bar over (180..300, 190..240) covers the "Save" button's centre.
+    let bar = CGRect(x: 180, y: 190, width: 120, height: 50)
+    for action: [String: Any] in [
+        ["type": "click", "x": 200, "y": 200],
+        ["type": "double_click", "x": 200, "y": 200],
+        ["type": "scroll", "x": 200, "y": 200, "direction": "down"],
+        ["type": "drag", "x": 600, "y": 600, "to_x": 200, "to_y": 200],
+    ] {
+        let scene = FakeScene()
+        var ex = scene.executor()
+        ex.overlay = FakeOverlay([bar])
+        let r = await ex.perform(act(action), registry: scene.registry)
+        #expect(!ok(r), "\(action)")
+        #expect(((r["error"] as? String) ?? "").contains("target is the AI Agent app itself"))
+        #expect(scene.nothingExecuted, "\(action)")
+    }
+    // An element under an overlay control is refused too, even via AX.
+    var scene = FakeScene()
+    var ex = scene.executor()
+    ex.overlay = FakeOverlay([bar])
+    var r = await ex.perform(act(["type": "click", "element_id": scene.id("Save")]), registry: scene.registry)
+    #expect(!ok(r))
+    #expect(!flag(r, "found", absent: true))
+    #expect(scene.nothingExecuted)
+
+    // Outside the overlay's controls everything proceeds.
+    scene = FakeScene()
+    ex = scene.executor()
+    ex.overlay = FakeOverlay([bar])
+    r = await ex.perform(act(["type": "click", "x": 600, "y": 600]), registry: scene.registry)
+    #expect(ok(r))
+}
+
+// MARK: - Text, secure fields, payload validation
+
+@Test @MainActor func typeTextModesUseAXSelectedText() async throws {
+    let scene = FakeScene()
+    var r = await scene.executor().perform(
+        act(["type": "type_text", "element_id": scene.id("Name"), "text": "X", "mode": "replace_all"]),
+        registry: scene.registry)
+    #expect(ok(r))
+    #expect(scene.ax.calls.last == "set:\(kAXValueAttribute)")
+
+    var range = CFRange(location: 0, length: 5)
+    scene.ax.copies[kAXSelectedTextRangeAttribute] = AXValueCreate(.cfRange, &range)!
+    r = await scene.executor().perform(
+        act(["type": "type_text", "element_id": scene.id("Name"), "text": "Y"]),   // mode defaults to insert
+        registry: scene.registry)
+    #expect(ok(r))
+    // insert = collapse the selection to its end, then insert there.
+    #expect(Array(scene.ax.calls.suffix(3)) == ["copy:\(kAXSelectedTextRangeAttribute)",
+                                               "set:\(kAXSelectedTextRangeAttribute)", "set:\(kAXSelectedTextAttribute)"])
+
+    // No element_id: the focused element (Ruling 13).
+    r = await scene.executor().perform(act(["type": "type_text", "text": "Z", "mode": "replace_selection"]),
+                                       registry: scene.registry)
+    #expect(ok(r))
+    #expect(scene.ax.calls.last == "set:\(kAXSelectedTextAttribute)")
+}
+
+@Test @MainActor func secureFieldValueAndRangeAreNeverRead() async throws {
+    let scene = FakeScene()
+    let pw = scene.id("Password")
+    var r = await scene.executor().perform(act(["type": "select_text", "element_id": pw, "match": "a"]),
+                                           registry: scene.registry)
+    #expect(!ok(r))
+    r = await scene.executor().perform(act(["type": "type_text", "element_id": pw, "text": "hunter2", "mode": "insert"]),
+                                       registry: scene.registry)
+    #expect(ok(r))
+    #expect(!scene.ax.calls.contains { $0.hasPrefix("copy:") })
+    #expect(scene.tree.attributesRequested(for: scene.secure).isDisjoint(with: [kAXValueAttribute, kAXSelectedTextRangeAttribute]))
+    let after = try #require(r["after"] as? [String: Any])
+    #expect(after["value"] as? String == "")
+}
+
+@Test @MainActor func selectTextUsesFullValueUTF16Ranges() async throws {
+    let scene = FakeScene()
+    let long = String(repeating: "é", count: 250) + "👋 target"
+    scene.tree.update(scene.field) { $0.attrs[kAXValueAttribute] = long as NSString }
+    scene.ax.copies[kAXValueAttribute] = long as NSString
+    let r = await scene.executor().perform(
+        act(["type": "select_text", "element_id": scene.id("Name"), "match": "target"]), registry: scene.registry)
+    #expect(ok(r))
+    #expect(scene.ax.calls.last == "set:\(kAXSelectedTextRangeAttribute)")
+    #expect(LiveActionExecutor.utf16Range(of: "target", in: long) == [253, 6])
+    #expect(LiveActionExecutor.utf16Range(of: "missing", in: long) == nil)
+}
+
+@Test @MainActor func invalidPayloadsExecuteNothing() async throws {
+    for action: [String: Any] in [
+        ["type": "frobnicate"],
+        ["type": "click"],                                              // no target
+        ["type": "scroll", "x": 1, "y": 1, "direction": "down", "amount": 0],
+        ["type": "scroll", "x": 1, "y": 1, "direction": "down", "amount": 51],
+        ["type": "scroll", "x": 1, "y": 1, "direction": "sideways"],
+        ["type": "wait", "ms": 20000],
+        ["type": "type_text", "element_id": 3, "text": "x", "mode": "overwrite"],
+        ["type": "key", "combo": "cmd+notakey"],
+        ["type": "key", "combo": "cmd+shift"],
+        ["type": "click", "x": true, "y": 3],
+    ] {
+        let scene = FakeScene()
+        let r = await scene.executor().perform(act(action), registry: scene.registry)
+        #expect(!ok(r), "\(action)")
+        #expect(!((r["error"] as? String) ?? "").isEmpty)
+        #expect(scene.nothingExecuted, "\(action)")
+    }
+    // A missing action dict still answers with the op_id.
+    let scene = FakeScene()
+    let r = await scene.executor().perform(["op_id": "op-x"], registry: scene.registry)
+    #expect(r["op_id"] as? String == "op-x")
+    #expect(!ok(r))
+}
+
+@Test @MainActor func navigateStillRejectsNonHTTP() async throws {
+    for bad in ["file:///etc/passwd", "javascript:alert(1)", "x-apple.systempreferences:com.apple.preference.security",
+                "smb://server/share", "https://", ""] {
+        let scene = FakeScene()
+        let r = await scene.executor().perform(act(["type": "navigate", "url": bad]), registry: scene.registry)
+        #expect(!ok(r), "\(bad)")
+        #expect(scene.system.all.isEmpty, "\(bad)")
+    }
+    let scene = FakeScene()
+    let r = await scene.executor().perform(act(["type": "navigate", "url": "https://example.com/"]), registry: scene.registry)
+    #expect(ok(r))
+    #expect(scene.system.all == ["open:https://example.com/"])
+}
+
+@Test func keyComboParsing() {
+    #expect(SyntheticEvents.parseCombo("cmd+shift+4")?.keyCode == 21)
+    #expect(SyntheticEvents.parseCombo("return")?.keyCode == 36)
+    #expect(SyntheticEvents.parseCombo("escape")?.keyCode == 53)
+    #expect(SyntheticEvents.parseCombo("pagedown")?.keyCode == 121)
+    #expect(SyntheticEvents.parseCombo("f12")?.keyCode == 111)
+    #expect(SyntheticEvents.parseCombo("ctrl+alt+forwarddelete")?.keyCode == 117)
+    #expect(SyntheticEvents.parseCombo("cmd+/")?.keyCode == 44)
+    #expect(SyntheticEvents.parseCombo("cmd") == nil)
+    #expect(SyntheticEvents.parseCombo("cmd+a+b") == nil)
+    #expect(SyntheticEvents.parseCombo("hyper+a") == nil)
+}
+
+// MARK: - Real AX on an in-process window (trust-gated)
+
+/// Real-AX executor tests edit and press real (invisible) controls in this
+/// process. An in-process `AXUIElementPerformAction` stops the test runner's
+/// main run loop (the runner then exits silently), so they are opt-in:
+/// `AIAGENT_UI_AX_TESTS=1 swift test --filter LiveActionExecutorAXTests`.
+let axTestsOptedIn = ProcessInfo.processInfo.environment["AIAGENT_UI_AX_TESTS"] == "1"
+
+final class PressCounter: NSObject {
+    var hits = 0
+    @objc func hit(_ sender: Any?) { hits += 1 }
+}
+
+@Suite(.serialized,
+       .enabled(if: axTestsOptedIn, "opt-in: set AIAGENT_UI_AX_TESTS=1 (real in-process AX actions)"),
+       .enabled(if: AXIsProcessTrusted(), "test process is not trusted for Accessibility"))
+@MainActor
+struct LiveActionExecutorAXTests {
+    private func executor(poster: RecordingPoster, cursor: FakeCursor) -> LiveActionExecutor {
+        var ex = LiveActionExecutor()
+        ex.events = poster
+        ex.cursor = cursor
+        ex.ownPid = 1                    // the in-process test window is the "target app"
+        ex.ownsPoint = { _ in false }
+        ex.frontmostPid = { getpid() }
+        ex.targetPid = { getpid() }
+        ex.activate = { _ in true }      // never activates anything
+        ex.openURL = { _ in false }
+        ex.openApp = { _ in "disabled in tests" }
+        ex.runShell = { _ in "disabled in tests" }
+        return ex
+    }
+
+    private func perform(_ ex: LiveActionExecutor, _ action: [String: Any],
+                         _ registry: ElementRegistry) async -> [String: Any] {
+        await ex.perform(["op_id": "t", "action": action], registry: registry)
+    }
+
+    @Test func replaceSelectionEditsExactRange() async throws {
+        let field = NSTextField(frame: NSRect(x: 20, y: 200, width: 240, height: 24))
+        field.stringValue = "Hello world"
+        let host = AXTestWindow(views: [field])
+        defer { host.close() }
+        #expect(host.window.makeFirstResponder(field))
+        let window = try #require(host.axWindow(), "test window not visible to AX")
+        let registry = ElementRegistry()
+        let map = AXElementMapBuilder.build(window: window, menuBar: nil, registry: registry)
+        let el = try #require(map.elements.first { $0.role == "AXTextField" })
+        let poster = RecordingPoster()
+        let ex = executor(poster: poster, cursor: FakeCursor())
+        func text() -> String { (host.window.firstResponder as? NSText)?.string ?? field.stringValue }
+
+        var r = await perform(ex, ["type": "select_text", "element_id": el.id, "range": [6, 5]], registry)
+        #expect(ok(r), "\(r)")
+        r = await perform(ex, ["type": "type_text", "element_id": el.id, "text": "there", "mode": "replace_selection"], registry)
+        #expect(ok(r), "\(r)")
+        #expect(r["used"] as? String == "ax")
+        #expect(text() == "Hello there")
+        let after = try #require(r["after"] as? [String: Any])
+        #expect(after["value"] as? String == "Hello there")
+
+        // insert at the caret: select "Hello", insert "," after it.
+        r = await perform(ex, ["type": "select_text", "element_id": el.id, "match": "Hello"], registry)
+        #expect(ok(r))
+        r = await perform(ex, ["type": "type_text", "element_id": el.id, "text": ",", "mode": "insert"], registry)
+        #expect(ok(r))
+        #expect(text() == "Hello, there")
+        #expect(poster.events.isEmpty)
+    }
+
+    /// Last in the suite: the in-process press ends the runner afterwards.
+    @Test func pressesButtonViaAXWithoutMovingCursor() async throws {
+        let counter = PressCounter()
+        let b = NSButton(title: "Press me", target: counter, action: #selector(PressCounter.hit(_:)))
+        b.frame = NSRect(x: 20, y: 20, width: 120, height: 32)
+        let host = AXTestWindow(views: [b])
+        defer { host.close() }
+        let window = try #require(host.axWindow(), "test window not visible to AX")
+        let registry = ElementRegistry()
+        let map = AXElementMapBuilder.build(window: window, menuBar: nil, registry: registry)
+        let el = try #require(map.elements.first { $0.label == "Press me" })
+
+        let poster = RecordingPoster(), cursor = FakeCursor()
+        let r = await perform(executor(poster: poster, cursor: cursor),
+                              ["type": "click", "element_id": el.id, "expect_role": el.role, "expect_label": el.label],
+                              registry)
+        #expect(ok(r), "\(r)")
+        #expect(r["used"] as? String == "ax")
+        #expect(counter.hits == 1)
+        #expect(poster.events.isEmpty)
+        #expect(cursor.warps.isEmpty)
+    }
+}
+#endif

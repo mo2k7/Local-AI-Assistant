@@ -135,12 +135,15 @@ final class ElementRegistry: @unchecked Sendable {
 
     private let lock = NSLock()
     private var elements: [AXUIElement] = []
+    /// The element as the map listed it (frame at perceive time), by id.
+    private var snapshots: [Int: LiveElement] = [:]
 
     init() {}
 
     func reset() {
         lock.lock(); defer { lock.unlock() }
         elements.removeAll(keepingCapacity: true)
+        snapshots.removeAll(keepingCapacity: true)
     }
 
     /// Registers the next element and returns its id (1-based, traversal order).
@@ -148,6 +151,25 @@ final class ElementRegistry: @unchecked Sendable {
         lock.lock(); defer { lock.unlock() }
         elements.append(element)
         return elements.count
+    }
+
+    /// Records how the map listed element `listed.id` (for the executor's
+    /// "did it move since the screen was read" pre-check).
+    func remember(_ listed: LiveElement) {
+        lock.lock(); defer { lock.unlock() }
+        guard listed.id >= 1, listed.id <= elements.count else { return }
+        snapshots[listed.id] = listed
+    }
+
+    func snapshot(_ id: Int) -> LiveElement? {
+        lock.lock(); defer { lock.unlock() }
+        return snapshots[id]
+    }
+
+    /// The id of `element` in the current map, if it is listed.
+    func id(of element: AXUIElement) -> Int? {
+        lock.lock(); defer { lock.unlock() }
+        return elements.firstIndex { CFEqual($0, element) }.map { $0 + 1 }
     }
 
     func resolve(_ id: Int) -> AXUIElement? {
@@ -813,6 +835,7 @@ private struct Walk {
             truncated = true; stopped = true; return nil
         }
         let el = node.liveElement(id: registry.register(node.element))
+        registry.remember(el)
         elements.append(el)
         return el
     }
