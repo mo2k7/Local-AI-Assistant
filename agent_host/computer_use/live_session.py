@@ -22,6 +22,7 @@ import asyncio
 import logging
 import math
 import time
+import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from typing import Any, Literal, Protocol
@@ -32,6 +33,12 @@ from agent_host.computer_use.actions import (
     PlannedAction,
     to_payload,
     validate_action,
+)
+from agent_host.computer_use.controls import (
+    WAIT_INTERRUPTING,
+    Interrupted,
+    SessionControls,
+    SteerEvent,
 )
 from agent_host.computer_use.governor import SafetyGovernor
 from agent_host.computer_use.guard import Decision, Guard, GuardVerdict
@@ -94,6 +101,40 @@ class _SessionFailed(Exception):
         self.message = message
 
 
+class _Stopped(Exception):
+    """The owner pressed stop (or the kill switch)."""
+
+
+class _Superseded(Exception):
+    """A plan made before an owner control (steer, pause, take-over, undo) is out of date."""
+
+
+STOPPED_BY_OWNER = "Stopped by the owner"
+HEARD_EFFECT = "adjusting at next step"
+ANSWER_EFFECT = "answer received"
+#: Actions recorded for undo (scroll, wait and right-click change no content).
+_UNDO_TRACKED = frozenset(
+    {"click", "double_click", "type_text", "select_text", "key", "drag", "run_shell",
+     "navigate", "open_app", "focus_window"}
+)
+#: Steps that cannot be taken back: undo reports it instead of pretending.
+_NOT_UNDOABLE_ACTIONS = frozenset({"run_shell", "navigate", "open_app", "focus_window"})
+_NOT_UNDOABLE_CATEGORIES = frozenset(
+    {"send_submit", "purchase", "shell", "credential", "permission", "settings",
+     "discard_unsaved"}
+)
+#: Values this long may be cut off (the app caps them), so they can't be restored.
+_MAX_RESTORABLE_CHARS = 199
+
+
+@dataclass(frozen=True)
+class _UndoEntry:
+    action: PlannedAction
+    target: Element | None
+    previous_value: str | None  # set only when it can be restored exactly
+    category: str | None
+
+
 def _one_line(text: object, limit: int = _MAX_NOTE_CHARS) -> str:
     flat = " ".join(str(text).split())
     return flat if len(flat) <= limit else flat[:limit] + "…"
@@ -151,15 +192,83 @@ class LiveSession:
         self._started = time.monotonic()
         self._owner_wait = 0.0  # time spent waiting for the owner (not counted as work)
         self._last_step_acted = False
+        self._latest_state: ScreenState | None = None
+        self._undo_stack: list[_UndoEntry] = []
+        self._pending_ask_id: str | None = None
+        self._answers = 0
+        self._activity = "running"
+        self._shown_state: tuple[str, str] | None = None
+        self._plan_generation = 0
+        self.controls = SessionControls(on_change=self._publish_state, on_steer=self._on_steer)
 
     # -- owner input -------------------------------------------------------------------
 
-    def add_steering(self, text: str) -> None:
-        """An owner message (said, typed, or the answer to ``ask_user``) for the model."""
+    def add_steering(self, text: str, ask_id: str | None = None) -> bool:
+        """An owner message (said, typed, or the answer to ``ask_user``) for the model.
+
+        Returns whether it answered the pending ``ask_user`` question: any message while
+        one is pending does, unless it carries the ``ask_id`` of a different question.
+        """
         message = str(text).strip()
+        if not message:
+            return False
+        self._steering.append(message)
+        answered = self._pending_ask_id is not None and ask_id in (None, self._pending_ask_id)
+        if answered:
+            self._answers += 1
+        self._steering_arrived.set()
+        return answered
+
+    def _on_steer(self, event: SteerEvent) -> None:
+        """``controls.steer``: compose the steering line and show "heard" immediately."""
+        if event.kind == "point":
+            message = self._pointed_message(event)
+            answered = self.add_steering(message, ask_id="point") if message else False
+        else:
+            message = (event.text or "").strip()
+            answered = self.add_steering(message, ask_id=event.ask_id) if message else False
         if message:
-            self._steering.append(message)
-            self._steering_arrived.set()
+            self._ui.emit("heard", text=message, effect=ANSWER_EFFECT if answered else HEARD_EFFECT)
+
+    def _pointed_message(self, event: SteerEvent) -> str:
+        state = self._latest_state
+        target = (
+            state.element(event.element_id)
+            if state is not None and event.element_id is not None
+            else None
+        )
+        if target is not None:
+            x, y = _centre(target.frame)
+            label = _one_line(target.label, 60).replace('"', "'")
+            return (
+                f'User pointed at element #{target.id} ({_one_line(target.role, 40)} "{label}" '
+                f"at {x:.0f},{y:.0f})"
+            )
+        if event.point is not None:
+            return f"User pointed at the screen point ({event.point[0]:g}, {event.point[1]:g})"
+        return ""
+
+    # -- state shown to the owner ------------------------------------------------------
+
+    def _set_activity(self, activity: str) -> None:
+        self._activity = activity
+        self._publish_state()
+
+    def _publish_state(self) -> None:
+        controls = self.controls if hasattr(self, "controls") else None
+        state = self._activity
+        if controls is not None and self._activity in ("running", "awaiting_step",
+                                                         "awaiting_guard"):
+            if controls.stopped:
+                state = "stopped"
+            elif controls.user_driving:
+                state = "user_driving"
+            elif controls.paused:
+                state = "paused"
+        mode = controls.mode if controls is not None else "auto"
+        if (state, mode) != self._shown_state:
+            self._shown_state = (state, mode)
+            self._ui.emit("state", state=state, mode=mode)
 
     @property
     def history(self) -> tuple[HistoryItem, ...]:
@@ -175,14 +284,24 @@ class LiveSession:
         """Run ``task`` until ``done``, a failure, or a governor limit."""
         self._guard.new_task()  # "Allow for this task" never carries over (Ruling 29)
         self._started = time.monotonic()
-        self._ui.emit("state", state="running", mode="auto")
+        self._set_activity("running")
         try:
             outcome = await self._loop(task)
+            final = "done"
+        except _Stopped:
+            self._governor.stop()
+            outcome = SessionOutcome(
+                ok=False, summary="", evidence="", steps=self._executed,
+                error=STOPPED_BY_OWNER, verified="none",
+            )
+            final = "stopped"
         except _SessionFailed as failure:
             outcome = self._failed(failure.message)
+            final = "failed"
         except Exception as exc:  # model/API/IPC errors end the session, cleanly
             logger.warning("computer-use session failed: %s", exc, exc_info=True)
             outcome = self._failed(f"The session stopped: {_one_line(exc)}")
+            final = "failed"
         self._audit(
             {
                 "type": "computer_session_end",
@@ -193,7 +312,7 @@ class LiveSession:
                 "text": {"summary": outcome.summary, "evidence": outcome.evidence},
             }
         )
-        self._ui.emit("state", state="stopped", mode="auto")
+        self._set_activity(final)
         return outcome
 
     def _failed(self, message: str) -> SessionOutcome:
@@ -208,6 +327,8 @@ class LiveSession:
         acted_last = False
         invalid = 0
         while True:
+            if await self._checkpoint():
+                state = None  # paused, driven, handed back or undone: look again
             if state is None:
                 state = await self._perceive()
             # No-progress counts only screens that followed an executed action: waiting
@@ -223,9 +344,20 @@ class LiveSession:
                 "step", index=self._step, text="Planning the next step", status="planning"
             )
 
-            reply = await self._reasoner.next_action(
-                task, state, list(self._history), list(self._steering)
-            )
+            self._plan_generation = self.controls.generation
+            try:
+                with self.controls.cancel_scope() as scope:
+                    reply = await scope.run(
+                        self._reasoner.next_action(
+                            task, state, list(self._history), list(self._steering)
+                        )
+                    )
+            except Interrupted:
+                state = None  # steer / pause / take-over / undo / stop: handled up top
+                continue
+            if not self._is_current():
+                state = None
+                continue
             action, problem = self._validated(reply, state)
             if action is None:
                 invalid += 1
@@ -247,15 +379,93 @@ class LiveSession:
             invalid = 0
 
             if action.name == "done":
+                if self.controls.stopped:
+                    raise _Stopped
                 return await self._finish(action)
             if action.name == "ask_user":
-                await self._ask_owner(action)
+                try:
+                    await self._ask_owner(action)
+                except Interrupted:
+                    pass
                 state = None
                 continue
+            if self.controls.mode == "step":
+                decision = await self._propose(action, state)
+                if decision == "skip":
+                    self._history.append(HistoryItem(
+                        action, False, "The owner skipped this step; nothing was done."))
+                    self._ui.emit("step", index=self._step, text=action.intent,
+                                  status="skipped")
+                    continue
+                if decision != "go":
+                    state = None
+                    continue
 
-            next_state = await self._attempt(action, state)
+            try:
+                next_state = await self._attempt(action, state)
+            except Interrupted:
+                self._history.append(HistoryItem(
+                    action, False, "Not done: the owner interrupted before deciding."))
+                next_state = None
+            except _Superseded:
+                next_state = None
             acted_last = next_state is not None and self._last_step_acted
             state = next_state
+
+    async def _checkpoint(self) -> bool:
+        """Honour the owner's controls between steps. Returns whether to look again."""
+        look_again = False
+        while True:
+            if self.controls.stopped:
+                raise _Stopped
+            if not self.controls.runnable:
+                self._publish_state()
+                waited_from = time.monotonic()
+                try:
+                    await self.controls.wait_runnable()
+                finally:
+                    self._owner_wait += time.monotonic() - waited_from
+                look_again = True
+                self._publish_state()
+                continue
+            if self.controls.take_handed_back():
+                self._history.append(HistoryItem(
+                    PlannedAction(name="owner_took_over", args={}, intent=""), True,
+                    "The user changed things while driving; this is a fresh look at the "
+                    "screen.",
+                ))
+                look_again = True
+                continue
+            if self.controls.take_undo_request():
+                await self._undo()
+                look_again = True
+                continue
+            return look_again
+
+    def _is_current(self) -> bool:
+        """Whether no owner control arrived since this step was planned."""
+        return self.controls.generation == self._plan_generation and self.controls.runnable
+
+    def _ensure_current(self) -> None:
+        if self.controls.stopped:
+            raise _Stopped
+        if not self._is_current():
+            raise _Superseded
+
+    async def _propose(self, action: PlannedAction, state: ScreenState) -> str:
+        """Step mode: show the planned step and wait for the owner's Go or Skip."""
+        self._point_at(action, state)
+        self._ui.emit("step", index=self._step, text=action.intent, status="proposed")
+        self._set_activity("awaiting_step")
+        waited_from = time.monotonic()
+        try:
+            decision = await self.controls.wait_step()
+        finally:
+            self._owner_wait += time.monotonic() - waited_from
+            self._set_activity("running")
+        if decision == "go" and not self._is_current():
+            return "interrupted"
+        return decision
 
     def _governor_message(self, why: str) -> str:
         if why == "max_steps":
@@ -273,7 +483,9 @@ class LiveSession:
         timeout = self._policy.perceive_timeout_s
         for attempt in (1, 2):
             try:
-                return await asyncio.wait_for(self._screen.perceive(), timeout=timeout)
+                state = await asyncio.wait_for(self._screen.perceive(), timeout=timeout)
+                self._latest_state = state
+                return state
             except TimeoutError:
                 reason = f"Reading the screen timed out after {timeout:g} s"
             except PerceptionError as exc:
@@ -324,7 +536,10 @@ class LiveSession:
             self._history.append(HistoryItem(action, False, self._stale_note(action, state)))
             self._ui.emit("step", index=self._step, text=action.intent, status="failed")
             return fresh
-        return await self._execute(targeted, fresh, guarded=verdict is not None, decision=decision)
+        return await self._execute(
+            targeted, fresh, guarded=verdict is not None, decision=decision,
+            category=verdict.category.value if verdict is not None else None,
+        )
 
     async def _decide(self, verdict: GuardVerdict) -> Decision | Literal["denied_before"]:
         if self._guard.is_denied(verdict):
@@ -334,12 +549,15 @@ class LiveSession:
             return "task"
         if verdict.frame is not None:
             self._ui.emit("outline", frame=list(verdict.frame), color="red")
-        self._ui.emit("state", state="awaiting_guard", mode="auto")
+        self._set_activity("awaiting_guard")
         waited_from = time.monotonic()
         try:
-            answer = await self._prompt.ask(verdict, verdict.frame)
+            # A stop / take-over / pause / undo abandons the card: nothing is recorded.
+            with self.controls.cancel_scope(WAIT_INTERRUPTING) as scope:
+                answer = await scope.run(self._prompt.ask(verdict, verdict.frame))
         finally:
             self._owner_wait += time.monotonic() - waited_from
+            self._set_activity("running")
         decision: Decision = answer if answer in _DECISIONS else "deny"
         try:
             self._guard.record(verdict, decision)
@@ -347,7 +565,6 @@ class LiveSession:
             decision = "deny"
             self._guard.record(verdict, decision)
         self._audit_guard(verdict, decision, preallowed=False)
-        self._ui.emit("state", state="running", mode="auto")
         return decision
 
     def _audit_guard(self, verdict: GuardVerdict, decision: str, *, preallowed: bool) -> None:
@@ -450,7 +667,7 @@ class LiveSession:
 
     # -- acting ------------------------------------------------------------------------
 
-    def _show_target(self, action: PlannedAction, state: ScreenState) -> Element | None:
+    def _point_at(self, action: PlannedAction, state: ScreenState) -> Element | None:
         target = state.element(action.args["element_id"]) if "element_id" in action.args else None
         if target is not None:
             x, y = _centre(target.frame)
@@ -460,6 +677,10 @@ class LiveSession:
             self._ui.emit(
                 "arrow_to", x=float(action.args["x"]), y=float(action.args["y"]), label=""
             )
+        return target
+
+    def _show_target(self, action: PlannedAction, state: ScreenState) -> Element | None:
+        target = self._point_at(action, state)
         self._ui.emit("step", index=self._step, text=action.intent, status="acting")
         return target
 
@@ -486,9 +707,10 @@ class LiveSession:
     async def _send(
         self, action: PlannedAction, state: ScreenState, decision: str | None
     ) -> Any:
+        self._ensure_current()  # never act on a plan an owner control has overtaken
         payload = to_payload(action)
         self._audit_action(action, payload, state, decision)  # audit BEFORE execute
-        result = await self._actuator.act(payload)
+        result = await self._actuator.act(payload)  # never cancelled by a control
         self._executed += 1
         self._last_step_acted = True
         return result
@@ -500,9 +722,19 @@ class LiveSession:
         *,
         guarded: bool,
         decision: str | None,
+        category: str | None = None,
     ) -> ScreenState | None:
+        self._ensure_current()
         target = self._show_target(action, state)
         result = await self._send(action, state, decision)
+        if result.ok and action.name in _UNDO_TRACKED:
+            self._undo_stack.append(self._undo_entry(action, target, category))
+        if self.controls.stopped:  # the act returned; halt before anything else
+            note = "Done just before the owner stopped the session." if result.ok else (
+                f"The action failed: {_one_line(result.error, 200)}"
+            )
+            self._history.append(HistoryItem(action, result.ok, note))
+            raise _Stopped
         if not result.ok:
             if result.precheck.get("found") is False:
                 note = (
@@ -517,7 +749,10 @@ class LiveSession:
 
         post = await self._perceive()
         ok, note = self._post_check(action, state, post, target, result.after)
-        if not ok and action.name == "click" and not guarded and post.tier == "ax":
+        if (
+            not ok and action.name == "click" and not guarded and post.tier == "ax"
+            and self._is_current()
+        ):
             retry = self._retarget(action, state, post) if target is not None else action
             if retry is not None:
                 result = await self._send(retry, post, decision)
@@ -589,32 +824,124 @@ class LiveSession:
     # -- ask_user and done -------------------------------------------------------------
 
     async def _ask_owner(self, action: PlannedAction) -> None:
-        """Show the question and wait for the answer, which arrives as steering."""
+        """Show the question (``ui.ask``, Ruling 44) and wait for the answer, which
+        arrives as steering (``add_steering``, optionally carrying the ``ask_id``)."""
         question = str(action.args["question"])
-        self._ui.emit("step", index=self._step, text=question, status="proposed")
+        ask_id = uuid.uuid4().hex
         self._audit(
-            {"type": "computer_ask", "step": self._step, "text": {"question": question}}
+            {"type": "computer_ask", "step": self._step, "ask_id": ask_id,
+             "text": {"question": question}}
         )
-        before = len(self._steering)
+        before = self._answers
+        self._pending_ask_id = ask_id
+        self._ui.emit("ask", ask_id=ask_id, question=question)
         waited_from = time.monotonic()
-        deadline = waited_from + self._policy.ask_timeout_s
         try:
-            while len(self._steering) <= before:
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    raise _SessionFailed("No answer from the owner to the agent's question")
-                self._steering_arrived.clear()
-                try:
-                    await asyncio.wait_for(self._steering_arrived.wait(), timeout=remaining)
-                except TimeoutError:
-                    continue
+            with self.controls.cancel_scope(WAIT_INTERRUPTING) as scope:
+                await scope.run(self._wait_for_answer(before))
+        except Interrupted:
+            self._history.append(HistoryItem(
+                action, False, "The question was interrupted before the owner answered."))
+            raise
         finally:
+            self._pending_ask_id = None
             self._owner_wait += time.monotonic() - waited_from
         # The answer itself is a steering entry (a "User said:" line), never a note.
         self._history.append(
             HistoryItem(action, True, "Asked the owner; the answer is in the owner's messages.")
         )
         self._ui.emit("step", index=self._step, text=question, status="done")
+
+    async def _wait_for_answer(self, before: int) -> None:
+        deadline = time.monotonic() + self._policy.ask_timeout_s
+        while self._answers <= before:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise _SessionFailed("No answer from the owner to the agent's question")
+            self._steering_arrived.clear()
+            try:
+                await asyncio.wait_for(self._steering_arrived.wait(), timeout=remaining)
+            except TimeoutError:
+                continue
+
+    # -- undo --------------------------------------------------------------------------
+
+    @staticmethod
+    def _undo_entry(
+        action: PlannedAction, target: Element | None, category: str | None
+    ) -> _UndoEntry:
+        previous: str | None = None
+        if (
+            action.name in ("type_text", "select_text")
+            and target is not None
+            and not target.secure
+            and len(target.value) <= _MAX_RESTORABLE_CHARS
+        ):
+            previous = target.value
+        return _UndoEntry(action=action, target=target, previous_value=previous,
+                          category=category)
+
+    def _undo_failed(self, entry: _UndoEntry | None, message: str) -> None:
+        self._ui.emit("error", text=message)
+        if entry is not None:
+            self._history.append(HistoryItem(
+                PlannedAction(name="owner_undo", args={}, intent=f"undo {entry.action.name}"),
+                False, f"The owner asked to undo the last step; it was not undone: {message}",
+            ))
+
+    async def _undo(self) -> None:
+        """Undo the last content-changing step, or say plainly that it can't be undone.
+
+        Text typed or selected into a readable field is restored exactly (``set_value``
+        with the recorded previous value). Other steps get a best-effort cmd+z, reported
+        as such. Shell commands, navigation, submissions, purchases and the like are
+        refused. Nothing is ever reported as undone unless the app confirmed the act.
+        """
+        if not self._undo_stack:
+            self._undo_failed(None, "Nothing to undo")
+            return
+        entry = self._undo_stack[-1]
+        name = entry.action.name
+        if name in _NOT_UNDOABLE_ACTIONS or entry.category in _NOT_UNDOABLE_CATEGORIES:
+            self._undo_failed(entry, f"Can't undo that one ({name.replace('_', ' ')})")
+            return
+
+        if entry.previous_value is not None and entry.target is not None:
+            fresh = await self._perceive()
+            field = self._match(entry.target, fresh)
+            if field is None:
+                self._undo_failed(entry, "Can't undo that one: the field is no longer on screen")
+                return
+            payload: dict[str, Any] = {
+                "type": "set_value",
+                "element_id": field.id,
+                "text": entry.previous_value,
+                "expect_role": field.role,
+                "expect_label": field.label,
+            }
+            done_note = f"Undid the last step: restored the previous text of {_describe(field)}."
+        else:
+            payload = {"type": "key", "combo": "cmd+z"}
+            done_note = "Tried to undo the last step with cmd+z (best effort; check the screen)."
+
+        self._audit(
+            {
+                "type": "computer_undo",
+                "step": self._step,
+                "of": name,
+                "payload": {k: v for k, v in payload.items() if k not in _FREE_TEXT_FIELDS},
+                "text": {k: payload[k] for k in _FREE_TEXT_FIELDS if k in payload},
+            }
+        )
+        result = await self._actuator.act(payload)
+        self._executed += 1
+        if not result.ok:
+            self._undo_failed(entry, f"Undo failed: {_one_line(result.error, 200)}")
+            return
+        self._undo_stack.pop()
+        self._history.append(HistoryItem(
+            PlannedAction(name="owner_undo", args={}, intent=f"undo {name}"), True, done_note))
+        self._ui.emit("step", index=self._step, text=done_note, status="done")
 
     async def _finish(self, action: PlannedAction) -> SessionOutcome:
         """Accept ``done`` only with evidence and a final successful perceive."""
