@@ -122,11 +122,13 @@ private func makeMonitor(
     monitor.process(key(0))
     monitor.process(mouse(at: CGPoint(x: 600, y: 600)))
     #expect(fired.count == 1)
-    #expect(!monitor.isArmed)
+    let armedAfterFire = monitor.isArmed
+    #expect(!armedAfterFire)
 
     // Hand back re-arms it; the next real input fires again, once.
     monitor.rearm(at: CGPoint(x: 600, y: 600))
-    #expect(monitor.isArmed)
+    let armedAfterRearm = monitor.isArmed
+    #expect(armedAfterRearm)
     monitor.process(mouse(at: CGPoint(x: 601, y: 601)))  // jitter
     #expect(fired.count == 1)
     monitor.process(key(0))
@@ -212,7 +214,8 @@ private final class FakeTap {
     let tap = FakeTap()
     let counter = FireCounter()
     let monitor = UserInputMonitor(onRealInput: { counter.count += 1 }, isOverlayInput: { _ in false },
-                                   onDegraded: { tap.degradedReasons.append($0) }, tapHealth: tap.probe)
+                                   onDegraded: { tap.degradedReasons.append($0) }, tapHealth: tap.probe,
+                                   fallback: FakeFallback().hooks)
     monitor.rearm(at: CGPoint(x: 100, y: 100))
 
     // Healthy tap: the watchdog does nothing.
@@ -227,7 +230,8 @@ private final class FakeTap {
     #expect(tap.reenables == 1)
     #expect(tap.health == .enabled)
     #expect(monitor.reenableCount == 1)
-    #expect(tap.degradedReasons.isEmpty)
+    let noDegradation = tap.degradedReasons.isEmpty
+    #expect(noDegradation)
     let degradedAfterReenable = monitor.isDegraded
     #expect(!degradedAfterReenable)
     monitor.process(mouse(at: CGPoint(x: 400, y: 400)))  // re-anchor, no fire
@@ -254,8 +258,10 @@ private final class FakeTap {
 
 @MainActor @Test func deadTapReportsDegraded() {
     let tap = FakeTap()
+    let fallback = FakeFallback()
     let monitor = UserInputMonitor(onRealInput: {}, isOverlayInput: { _ in false },
-                                   onDegraded: { tap.degradedReasons.append($0) }, tapHealth: tap.probe)
+                                   onDegraded: { tap.degradedReasons.append($0) }, tapHealth: tap.probe,
+                                   fallback: fallback.hooks)
     let healthyDegraded = monitor.isDegraded
     #expect(!healthyDegraded)
 
@@ -274,5 +280,190 @@ private final class FakeTap {
     monitor.checkTapHealth()
     #expect(tap.degradedReasons.count == 1)
     #expect(tap.reenables == 0)
+}
+
+// MARK: - Task 11 fix round 2
+
+/// Stands in for the NSEvent global-monitor fallback; never installs anything real.
+@MainActor
+private final class FakeFallback {
+    var installs = 0
+    var removes = 0
+    var sink: (@MainActor (CGEvent) -> Void)?
+
+    var hooks: FallbackMonitorHooks {
+        FallbackMonitorHooks(
+            install: { [self] sink in
+                self.installs += 1
+                self.sink = sink
+                return self.installs as AnyObject
+            },
+            remove: { [self] _ in
+                self.removes += 1
+                self.sink = nil
+            }
+        )
+    }
+}
+
+@MainActor
+private final class SecureFlag {
+    var on = false
+    var limits: [String?] = []
+    var degraded: [String] = []
+}
+
+@MainActor @Test func stuckTapFallsBackToMonitor() {
+    let tap = FakeTap()
+    let fallback = FakeFallback()
+    let counter = FireCounter()
+    let monitor = UserInputMonitor(onRealInput: { counter.count += 1 }, isOverlayInput: { _ in false },
+                                   onDegraded: { tap.degradedReasons.append($0) }, tapHealth: tap.probe,
+                                   fallback: fallback.hooks, eventTapInstaller: { true },
+                                   isSecureInputEnabled: { false })
+    monitor.start()
+    defer { monitor.stop() }
+    let usesTapAtStart = monitor.usesEventTap
+    #expect(usesTapAtStart)
+    #expect(fallback.installs == 0)
+    monitor.rearm(at: CGPoint(x: 100, y: 100))
+
+    // Disabled and won't come back: retire the tap and watch with the fallback.
+    tap.health = .disabled
+    tap.reenableResult = .disabled
+    monitor.checkTapHealth()
+    #expect(fallback.installs == 1)
+    let usesTapAfter = monitor.usesEventTap
+    #expect(!usesTapAfter)
+    #expect(tap.degradedReasons == [UserInputMonitor.tapStuckReason])
+
+    // The retired tap is not poked again, and the fallback isn't installed twice.
+    let reenablesSoFar = tap.reenables
+    monitor.checkTapHealth()
+    monitor.checkTapHealth()
+    #expect(tap.reenables == reenablesSoFar)
+    #expect(fallback.installs == 1)
+
+    // The fallback really watches. The anchor was reset when the tap was
+    // retired (events were missed), so the first real move re-anchors without
+    // firing, and real movement after that takes over.
+    fallback.sink?(mouse(at: CGPoint(x: 600, y: 600)))
+    #expect(counter.count == 0)
+    fallback.sink?(mouse(at: CGPoint(x: 610, y: 600)))
+    #expect(counter.count == 1)
+}
+
+@MainActor @Test func secureInputOnFiresTakeOverOnce() {
+    let flag = SecureFlag()
+    let counter = FireCounter()
+    let monitor = UserInputMonitor(onRealInput: { counter.count += 1 }, isOverlayInput: { _ in false },
+                                   onLimited: { flag.limits.append($0) },
+                                   fallback: FakeFallback().hooks, eventTapInstaller: { true },
+                                   isSecureInputEnabled: { flag.on })
+    monitor.start()
+    defer { monitor.stop() }
+
+    monitor.checkSecureInput()
+    #expect(counter.count == 0)
+    let nothingLimited = flag.limits.isEmpty
+    #expect(nothingLimited)
+
+    // A password field takes focus: keystrokes are now invisible, so take over.
+    flag.on = true
+    monitor.checkSecureInput()
+    #expect(counter.count == 1)
+    #expect(flag.limits == [UserInputMonitor.secureInputReason])
+    #expect(monitor.limitation == UserInputMonitor.secureInputReason)
+    #expect(UserInputMonitor.secureInputReason.contains("⌘⌥Esc"))
+
+    // Still on: no repeat take-over, no repeat notice (even if re-armed).
+    monitor.rearm(at: .zero)
+    monitor.checkSecureInput()
+    monitor.checkSecureInput()
+    #expect(counter.count == 1)
+    #expect(flag.limits.count == 1)
+
+    // A permanent tap problem is still reported through onDegraded, separately.
+    let degraded = monitor.isDegraded
+    #expect(!degraded)
+}
+
+@MainActor @Test func secureInputLimitationClearsWhenOff() {
+    let flag = SecureFlag()
+    let counter = FireCounter()
+    let monitor = UserInputMonitor(onRealInput: { counter.count += 1 }, isOverlayInput: { _ in false },
+                                   onLimited: { flag.limits.append($0) },
+                                   fallback: FakeFallback().hooks, eventTapInstaller: { true },
+                                   isSecureInputEnabled: { flag.on })
+    monitor.start()
+    defer { monitor.stop() }
+
+    // Disarmed (agent paused): the notice still shows, but nothing fires.
+    monitor.disarm()
+    flag.on = true
+    monitor.checkSecureInput()
+    #expect(counter.count == 0)
+    #expect(flag.limits == [UserInputMonitor.secureInputReason])
+
+    // Focus leaves the password field: the notice clears.
+    flag.on = false
+    monitor.checkSecureInput()
+    #expect(flag.limits.count == 2)
+    let cleared = flag.limits.last ?? "not cleared"
+    #expect(cleared == nil)
+    #expect(monitor.limitation == nil)
+
+    // Next time it turns on while armed, it fires again (once).
+    monitor.rearm(at: .zero)
+    flag.on = true
+    monitor.checkSecureInput()
+    #expect(counter.count == 1)
+}
+
+@MainActor @Test func untaggedNonHIDOnOverlayStillTakesOver() {
+    // The overlay exemption only applies to provably real hardware input: an
+    // untagged, non-HID click "on the overlay" is not the owner talking to it.
+    let (monitor, fired) = makeMonitor(overlayOwns: { _ in true })
+    monitor.process(mouse(.leftMouseDown, at: CGPoint(x: 700, y: 40), source: .combinedSessionState))
+    #expect(fired.count == 1)
+
+    let (hidMonitor, hidFired) = makeMonitor(overlayOwns: { _ in true })
+    hidMonitor.process(mouse(.leftMouseDown, at: CGPoint(x: 700, y: 40)))
+    #expect(hidFired.count == 0)
+
+    // Same for the kill-switch exemption.
+    let (killMonitor, killFired) = makeMonitor()
+    killMonitor.process(key(53, flags: [.maskCommand, .maskAlternate], source: .combinedSessionState))
+    #expect(killFired.count == 1)
+}
+
+@MainActor @Test func stopResetsDegradationAndLimitation() {
+    let flag = SecureFlag()
+    let fallback = FakeFallback()
+    let monitor = UserInputMonitor(onRealInput: {}, isOverlayInput: { _ in false },
+                                   onDegraded: { flag.degraded.append($0) },
+                                   onLimited: { flag.limits.append($0) },
+                                   fallback: fallback.hooks, eventTapInstaller: { false },
+                                   isSecureInputEnabled: { flag.on })
+    monitor.start()  // no tap: fallback + degraded
+    #expect(fallback.installs == 1)
+    #expect(flag.degraded == [UserInputMonitor.tapUnavailableReason])
+    flag.on = true
+    monitor.checkSecureInput()
+    let limitedBeforeStop = monitor.limitation != nil
+    #expect(limitedBeforeStop)
+
+    monitor.stop()
+    let degraded = monitor.isDegraded
+    let usesTap = monitor.usesEventTap
+    let running = monitor.isRunning
+    #expect(!degraded)
+    #expect(monitor.degradedReason == nil)
+    #expect(!usesTap)
+    #expect(!running)
+    #expect(monitor.limitation == nil)
+    #expect(fallback.removes == 1)
+    let lastLimit = flag.limits.last ?? "not cleared"
+    #expect(lastLimit == nil)  // the panel is told to clear the notice
 }
 #endif

@@ -1,5 +1,6 @@
 #if os(macOS)
 import AppKit
+import Carbon
 import CoreGraphics
 import Foundation
 
@@ -75,7 +76,7 @@ struct OwnerInputDetector: Sendable {
             // The agent moved / clicked: the cursor may now be anywhere (and it
             // may be restored by a warp that posts no event), so forget the
             // anchor; the owner's next real move re-anchors without firing.
-            if kind == .move || kind == .press { anchor = nil }
+            if kind == .move || kind == .press || kind == .scroll { anchor = nil }
             return false
         }
         guard isArmed, !ownedByOverlay else { return false }
@@ -87,6 +88,14 @@ struct OwnerInputDetector: Sendable {
             let distance = hypot(location.x - anchor.x, location.y - anchor.y)
             guard distance >= Self.movementThreshold else { return false }
         }
+        isArmed = false
+        return true
+    }
+
+    /// A take-over decided outside the event stream (secure input turned on):
+    /// fires once if armed, then disarms like a real event would.
+    mutating func fireIfArmed() -> Bool {
+        guard isArmed else { return false }
         isArmed = false
         return true
     }
@@ -102,6 +111,31 @@ struct TapHealthProbe {
     let reenable: @MainActor () -> Void
 }
 
+/// Installs / removes the no-tap fallback monitor. The default is an NSEvent
+/// global monitor; tests inject a fake so nothing real is installed.
+struct FallbackMonitorHooks {
+    let install: @MainActor (_ sink: @escaping @MainActor (CGEvent) -> Void) -> Any?
+    let remove: @MainActor (_ token: Any) -> Void
+
+    @MainActor
+    static func nsEventGlobalMonitor() -> FallbackMonitorHooks {
+        FallbackMonitorHooks(
+            install: { sink in
+                let mask: NSEvent.EventTypeMask = [
+                    .mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged,
+                    .leftMouseDown, .rightMouseDown, .otherMouseDown, .keyDown, .scrollWheel,
+                ]
+                return NSEvent.addGlobalMonitorForEvents(matching: mask) { event in
+                    MainActor.assumeIsolated {
+                        if let cg = event.cgEvent { sink(cg) }
+                    }
+                }
+            },
+            remove: { token in NSEvent.removeMonitor(token) }
+        )
+    }
+}
+
 /// Owner-input monitor. **`stop()` is mandatory**: while the tap exists the
 /// monitor retains itself (so the C callback can never see a freed monitor)
 /// and a 1 s watchdog runs; only `stop()` releases both.
@@ -110,9 +144,16 @@ final class UserInputMonitor {
     private let onRealInput: @MainActor () -> Void
     private let isOverlayInput: @MainActor (CGEvent) -> Bool
     private let onDegraded: (@MainActor (String) -> Void)?
+    private let onLimited: (@MainActor (String?) -> Void)?
     private var detector = OwnerInputDetector()
     private let injectedProbe: TapHealthProbe?
+    private let fallbackHooks: FallbackMonitorHooks
+    private let eventTapInstaller: (@MainActor () -> Bool)?
+    private let isSecureInputEnabled: @MainActor () -> Bool
     private var watchdog: Task<Void, Never>?
+    /// The tap was given up on (gone or stuck); the fallback watches instead.
+    private var tapRetired = false
+    private var secureInputOn = false
 
     static let watchdogInterval: Duration = .seconds(1)
     static let tapUnavailableReason =
@@ -122,7 +163,14 @@ final class UserInputMonitor {
         "Owner-input detection limited: the event tap stopped. "
         + "Mouse moves and clicks are still watched; key presses only with Accessibility. Use ⌘⌥Esc to stop."
     static let tapStuckReason =
-        "Owner-input detection limited: the event tap was disabled and could not be re-enabled. Use ⌘⌥Esc to stop."
+        "Owner-input detection limited: the event tap was disabled and could not be re-enabled. "
+        + "Mouse moves and clicks are still watched; key presses only with Accessibility. Use ⌘⌥Esc to stop."
+    /// Ruling 60: shown while a password field holds secure event input.
+    static let secureInputReason =
+        "A password field is active — keystrokes can't be watched; use the mouse or ⌘⌥Esc"
+
+    /// A temporary, clearable limitation (secure input); nil when none.
+    private(set) var limitation: String?
 
     /// True once detection fell back or the tap could not be kept alive; T13
     /// shows "Owner-input detection limited — use ⌘⌥Esc" in the panel.
@@ -148,17 +196,29 @@ final class UserInputMonitor {
     ///     not taking over.
     ///   - onDegraded: called once each time detection becomes limited (fallback
     ///     monitor, dead or stuck tap), with a reason the panel can show.
-    ///   - tapHealth: test hook replacing the real tap probe.
+    ///   - onLimited: a temporary limitation (secure input) began (reason) or
+    ///     ended (nil). Separate from `onDegraded`, which is permanent.
+    ///   - tapHealth, fallback, eventTapInstaller, isSecureInputEnabled: test
+    ///     seams for the tap probe, the fallback monitor, tap creation and
+    ///     `IsSecureEventInputEnabled()`.
     init(
         onRealInput: @escaping @MainActor () -> Void,
         isOverlayInput: @escaping @MainActor (CGEvent) -> Bool = { LiveOverlayController.shared.ownsInput($0) },
         onDegraded: (@MainActor (String) -> Void)? = nil,
-        tapHealth: TapHealthProbe? = nil
+        onLimited: (@MainActor (String?) -> Void)? = nil,
+        tapHealth: TapHealthProbe? = nil,
+        fallback: FallbackMonitorHooks? = nil,
+        eventTapInstaller: (@MainActor () -> Bool)? = nil,
+        isSecureInputEnabled: (@MainActor () -> Bool)? = nil
     ) {
         self.onRealInput = onRealInput
         self.isOverlayInput = isOverlayInput
         self.onDegraded = onDegraded
+        self.onLimited = onLimited
         self.injectedProbe = tapHealth
+        self.fallbackHooks = fallback ?? .nsEventGlobalMonitor()
+        self.eventTapInstaller = eventTapInstaller
+        self.isSecureInputEnabled = isSecureInputEnabled ?? { IsSecureEventInputEnabled() }
     }
 
     /// Synthetic = stamped with the agent's tag (Ruling 41). Every untagged
@@ -194,7 +254,10 @@ final class UserInputMonitor {
         let kind = OwnerInputDetector.kind(of: event.type)
         guard kind != .ignore else { return }
         let synthetic = Self.isSynthetic(event)
-        let owned = !synthetic && detector.isArmed && (Self.isKillSwitch(event) || isOverlayInput(event))
+        // The overlay / kill-switch exemptions apply only to provably real
+        // hardware input; anything else untagged still takes over (Ruling 41).
+        let owned = !synthetic && detector.isArmed && LiveInput.isProvablyRealHardware(event)
+            && (Self.isKillSwitch(event) || isOverlayInput(event))
         if detector.consider(kind: kind, location: event.location, synthetic: synthetic, ownedByOverlay: owned) {
             onRealInput()
         }
@@ -207,8 +270,11 @@ final class UserInputMonitor {
         isRunning = true
         isDegraded = false
         degradedReason = nil
+        tapRetired = false
+        secureInputOn = false
+        limitation = nil
         rearm()
-        if installTap() {
+        if eventTapInstaller?() ?? installTap() {
             usesEventTap = true
         } else {
             usesEventTap = false
@@ -227,11 +293,17 @@ final class UserInputMonitor {
         watchdog = nil
         detector.disarm()
         removeTap()
-        if let fallbackMonitor { NSEvent.removeMonitor(fallbackMonitor) }
+        if let fallbackMonitor { fallbackHooks.remove(fallbackMonitor) }
         fallbackMonitor = nil
         usesEventTap = false
+        tapRetired = false
         isDegraded = false
         degradedReason = nil
+        secureInputOn = false
+        if limitation != nil {
+            limitation = nil
+            onLimited?(nil)
+        }
     }
 
     func tapReceived(type: CGEventType, event: CGEvent) {
@@ -248,6 +320,7 @@ final class UserInputMonitor {
     // MARK: Tap health
 
     private var probe: TapHealthProbe? {
+        guard !tapRetired else { return nil }
         if let injectedProbe { return injectedProbe }
         guard usesEventTap else { return nil }
         return TapHealthProbe(
@@ -272,14 +345,40 @@ final class UserInputMonitor {
             probe.reenable()
             reenableCount += 1
             detector.resetAnchor()
-            if probe.status() != .enabled { degrade(Self.tapStuckReason) }
-        case .gone:
-            if isRunning, usesEventTap {
-                removeTap()
-                usesEventTap = false
-                installFallback()
+            if probe.status() != .enabled {
+                retireTap()
+                degrade(Self.tapStuckReason)
             }
+        case .gone:
+            retireTap()
             degrade(Self.tapGoneReason)
+        }
+    }
+
+    /// Give up on the tap and watch with the fallback (fix round 2, M1).
+    private func retireTap() {
+        tapRetired = true
+        removeTap()
+        usesEventTap = false
+        detector.resetAnchor()
+        if fallbackMonitor == nil { installFallback() }
+    }
+
+    /// Ruling 60: while secure event input is on (a password field has focus)
+    /// key presses reach neither the tap nor the fallback. Turning on counts as
+    /// the owner taking over (once) and shows a clearable notice; turning off
+    /// clears it. Called every watchdog tick; tests call it directly.
+    func checkSecureInput() {
+        let on = isSecureInputEnabled()
+        guard on != secureInputOn else { return }
+        secureInputOn = on
+        if on {
+            if detector.fireIfArmed() { onRealInput() }
+            limitation = Self.secureInputReason
+            onLimited?(Self.secureInputReason)
+        } else {
+            limitation = nil
+            onLimited?(nil)
         }
     }
 
@@ -296,6 +395,7 @@ final class UserInputMonitor {
             while !Task.isCancelled {
                 try? await Task.sleep(for: Self.watchdogInterval)
                 guard !Task.isCancelled, let self, self.isRunning else { return }
+                self.checkSecureInput()
                 self.checkTapHealth()
             }
         }
@@ -351,15 +451,7 @@ final class UserInputMonitor {
     /// Accessibility). They don't see events aimed at this app, which are
     /// overlay interactions anyway.
     private func installFallback() {
-        let mask: NSEvent.EventTypeMask = [
-            .mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged,
-            .leftMouseDown, .rightMouseDown, .otherMouseDown, .keyDown, .scrollWheel,
-        ]
-        fallbackMonitor = NSEvent.addGlobalMonitorForEvents(matching: mask) { [weak self] event in
-            MainActor.assumeIsolated {
-                if let cg = event.cgEvent { self?.process(cg) }
-            }
-        }
+        fallbackMonitor = fallbackHooks.install { [weak self] event in self?.process(event) }
     }
 }
 
