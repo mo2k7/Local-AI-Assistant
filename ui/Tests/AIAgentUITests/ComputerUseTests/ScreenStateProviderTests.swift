@@ -332,11 +332,11 @@ private func decodedPNG(_ payload: [String: Any]) throws -> CGImage {
     #expect([inside.r, inside.g, inside.b] != [255, 255, 255], "secure field not redacted")
     #expect([outside.r, outside.g, outside.b] == [255, 255, 255])
 
-    // A complete map of a single-window app needs no extra pass.
-    let quiet = LockedBox(0)
-    _ = try await fakeProvider(secureScan: { _ in quiet.set(quiet.get() + 1); return SecureFieldScan(frames: [], complete: true) })
+    // Even a complete map of a single-window app gets the pass (Ruling 31).
+    let always = LockedBox(0)
+    _ = try await fakeProvider(secureScan: { _ in always.set(always.get() + 1); return SecureFieldScan(frames: [], complete: true) })
         .capture(opId: "op", maxElements: 400)
-    #expect(quiet.get() == 0)
+    #expect(always.get() == 1)
 
     // But a second on-screen target window is outside the map: scan it too.
     let multi = LockedBox(0)
@@ -349,6 +349,51 @@ private func decodedPNG(_ payload: [String: Any]) throws -> CGImage {
         secureScan: { _ in multi.set(multi.get() + 1); return SecureFieldScan(frames: [], complete: true) }
     ).capture(opId: "op", maxElements: 400)
     #expect(multi.get() == 1)
+}
+
+@Test func screenshotRequiresCompleteSecureScanEvenWhenMapNotTruncated() async throws {
+    // The map looks complete (not truncated, one window), but the value-free
+    // scan could not finish: the map may have missed a field it could not
+    // classify, so no image is sent.
+    let scans = LockedBox(0)
+    let provider = fakeProvider(secureScan: { _ in
+        scans.set(scans.get() + 1)
+        return SecureFieldScan(frames: [], complete: false)
+    })
+    let payload = try await provider.capture(opId: "op", maxElements: 400)
+    #expect(scans.get() == 1)
+    #expect(payload["screenshot_png_b64"] as? String == "")
+    #expect(payload["error"] == nil)
+    let elements = try #require(payload["elements"] as? [[String: Any]])
+    #expect(elements.count == 3)
+
+    // With a complete scan the image is sent.
+    let ok = try await fakeProvider().capture(opId: "op", maxElements: 400)
+    #expect(!((ok["screenshot_png_b64"] as? String) ?? "").isEmpty)
+}
+
+@Test func childrenReadErrorMakesScanIncomplete() {
+    let tree = FakeAXTree()
+    let group = tree.add(role: "AXGroup", frame: (100, 100, 300, 300),
+                         errors: [kAXChildrenAttribute: .cannotComplete])
+    let win = tree.add(role: "AXWindow", frame: (100, 100, 400, 400), children: [group])
+    #expect(!AXElementMapBuilder.secureFieldScan(windows: [win], budget: 1.0, reader: tree).complete)
+}
+
+@Test func secureFrameReadErrorMakesScanIncomplete() {
+    for attr in [kAXPositionAttribute, kAXSizeAttribute] {
+        let tree = FakeAXTree()
+        let pw = tree.add(role: "AXTextField", subrole: "AXSecureTextField", frame: (120, 150, 200, 24),
+                          errors: [attr: .cannotComplete])
+        let win = tree.add(role: "AXWindow", frame: (100, 100, 400, 400), children: [pw])
+        #expect(!AXElementMapBuilder.secureFieldScan(windows: [win], budget: 1.0, reader: tree).complete, "\(attr)")
+    }
+    // Same for an element whose role could not be read.
+    let tree = FakeAXTree()
+    let unknown = tree.add(role: "AXTextField", frame: (120, 150, 200, 24),
+                           errors: [kAXRoleAttribute: .cannotComplete, kAXSizeAttribute: .cannotComplete])
+    let win = tree.add(role: "AXWindow", frame: (100, 100, 400, 400), children: [unknown])
+    #expect(!AXElementMapBuilder.secureFieldScan(windows: [win], budget: 1.0, reader: tree).complete)
 }
 
 @Test func secureScanTimeoutDropsScreenshot() async throws {

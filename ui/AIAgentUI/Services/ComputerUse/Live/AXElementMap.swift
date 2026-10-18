@@ -421,9 +421,12 @@ enum AXElementMapBuilder {
             let frame = rect(v)
             let secure = role == secureRole || subrole == secureRole
                 || (textEntryRoles.contains(role) && subroleUnknown)
+            let frameErrored = errors[kAXPositionAttribute] != nil || errors[kAXSizeAttribute] != nil
             if secure || roleUnknown {
                 // Unknown role: it may be a password field. Redact what we can
-                // see of it; with no frame we cannot, so the scan is incomplete.
+                // see of it; if its frame could not be read we cannot, so the
+                // scan is incomplete.
+                if frameErrored { return SecureFieldScan(frames: frames, complete: false) }
                 guard let frame, frame.width > 0, frame.height > 0 else {
                     if roleUnknown { return SecureFieldScan(frames: frames, complete: false) }
                     continue
@@ -432,6 +435,8 @@ enum AXElementMapBuilder {
                 continue    // the whole frame is redacted; no need to look inside
             }
             if let frame, frame.width > 0, frame.height > 0, !frame.intersects(clip) { continue }  // not drawn
+            // Children we could not list may hold a password field.
+            if errors[kAXChildrenAttribute] != nil { return SecureFieldScan(frames: frames, complete: false) }
             let kids = asElements(v[kAXChildrenAttribute])
             guard !kids.isEmpty else { continue }
             guard depth < 64 else { return SecureFieldScan(frames: frames, complete: false) }

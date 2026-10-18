@@ -61,12 +61,12 @@ struct TargetApp: Sendable, Equatable {
 /// for a perception failure.
 ///
 /// Redaction: the screenshot shows only the target app's windows. Secure
-/// fields listed in the map are covered by `MarkAnnotator`. When the map does
-/// not cover everything the image shows (it was truncated, or the target has
-/// more than one window on screen), a separate secure-field scan (no values
-/// read, own 0.3 s budget) finds the rest. If that scan cannot finish, the
-/// payload carries NO image (`screenshot_png_b64: ""`) rather than one that
-/// may show an unredacted field.
+/// fields listed in the map are covered by `MarkAnnotator`, and EVERY capture
+/// also runs a separate value-free secure-field scan over all the target's
+/// windows (own 0.3 s budget, Ruling 31), because the map can miss a field it
+/// could not classify without being truncated. An image is sent only when
+/// that scan completed; otherwise the payload carries NO image
+/// (`screenshot_png_b64: ""`) rather than one that may show an unredacted field.
 struct ScreenStateProvider: Sendable {
     var screenshot: @Sendable (_ targetPid: pid_t) async throws -> LiveScreenshot
     var targetApp: @Sendable () -> TargetApp?
@@ -111,14 +111,10 @@ struct ScreenStateProvider: Sendable {
         let map = await mapTask.value
         try Task.checkCancellation()
 
-        var redact: [CGRect] = []
-        var imageAllowed = true
-        if map.truncated || shot.windowCount > 1 {
-            let secureScan = self.secureScan
-            let scan = await Task.detached(priority: .userInitiated) { secureScan(app.pid) }.value
-            redact = scan.frames
-            imageAllowed = scan.complete
-        }
+        let secureScan = self.secureScan
+        let scan = await Task.detached(priority: .userInitiated) { secureScan(app.pid) }.value
+        let redact = scan.frames
+        let imageAllowed = scan.complete
         try Task.checkCancellation()
 
         var encoded = ""
