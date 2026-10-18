@@ -333,6 +333,11 @@ def _norm(text: str) -> str:
 _BACKSLASH = chr(0x5C)
 
 
+def label_skeleton(text: str) -> str:
+    """The normalised form the guard matches labels on (see ``_norm``)."""
+    return _norm(text)
+
+
 def _escape_char(ch: str) -> str:
     if ch == _BACKSLASH:
         return _BACKSLASH * 2  # R30: so literal "\\n" text can't pass for an escape

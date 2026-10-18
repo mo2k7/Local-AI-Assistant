@@ -224,14 +224,20 @@ class ScreenSource(Protocol):
     """Perceive the screen once (``perceive`` → ``computer.screen_state``).
 
     Raises ``PerceptionError`` when the app reports it could not perceive and
-    ``ValueError`` for a malformed reply; the session times each call out itself.
+    ``ValueError`` for a malformed reply; the session times each call out itself. When it
+    does, the adapter must drop any late reply for that ``op_id``.
     """
 
     async def perceive(self) -> ScreenState: ...
 
 
 class Actuator(Protocol):
-    """Perform one ``act`` ActionPayload and return the app's ``act_result``."""
+    """Perform one ``act`` ActionPayload and return the app's ``act_result``.
+
+    The session times each call out (``act_timeout_s``) and then treats the outcome as
+    unknown (it re-perceives, never retries). The adapter must drop a late
+    ``act_result`` for an ``op_id`` that already timed out.
+    """
 
     async def act(self, payload: dict) -> ActResult: ...
 
@@ -247,6 +253,9 @@ class GuardPrompt(Protocol):
 
     The adapter owns the ``guard_id``, emits ``ui`` ``guard`` / ``guard_resolved`` and
     maps ``tool.confirm`` to a decision. Anything it cannot map must come back "deny".
+    The session may cancel ``ask`` (owner stop, take-over, pause, undo, or session
+    cancellation): the adapter must then close the card and emit
+    ``guard_resolved{decision: "cancelled"}``.
     """
 
     async def ask(
