@@ -41,7 +41,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Literal
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import unquote, urlsplit, urlunsplit
 
 from agent_host.computer_use.actions import PlannedAction, canonical_combo
 from agent_host.computer_use.screen_state import Element, ScreenState
@@ -220,8 +220,9 @@ _RUNNER_DECORATIONS = (
     re.compile(r"\s*\([^()]*\)\s*$"),  # a trailing parenthesised suffix
     re.compile(r"\s+[-" + chr(0x2013) + chr(0x2014) + r"]\s+.*$"),  # " - default"
     re.compile(r"\.app$"),
-    re.compile(r"(?:\s+v?\d[\w.]*)+$"),  # trailing version / number tokens
 )
+#: A version / number token ("2", "2.14", "v3.5.2"), stripped from the end one at a time.
+_VERSION_TOKEN = re.compile(r"v?\d[\w.]*")
 #: H5 (Ruling 69): Return in a launcher can open or run any result.
 _LAUNCHER_BUNDLES = frozenset(
     {
@@ -497,8 +498,23 @@ def _norm(text: str) -> str:
     return _skeleton(text, split=True)
 
 
+#: Round 5: every label / value the guard reads is clipped to this many scalars before
+#: any regex runs (huge labels can't make a rule slow). The start AND the end are kept,
+#: so leading words and end-anchored rules (a ".command" extension) still see them.
+_MAX_EXAMINED_CHARS = 512
+_CLIP_HEAD = 383
+_CLIP_TAIL = 128
+
+
+def _clip(text: str) -> str:
+    if len(text) <= _MAX_EXAMINED_CHARS:
+        return text
+    return f"{text[:_CLIP_HEAD]} {text[-_CLIP_TAIL:]}"
+
+
 def _skeleton(text: str, *, split: bool) -> str:
-    text = unicodedata.normalize("NFKD", text.translate(_PUNCTUATION))
+    """The one choke point: every word / pattern rule input passes through here."""
+    text = unicodedata.normalize("NFKD", _clip(text).translate(_PUNCTUATION))
     kept: list[str] = []
     for ch in text:
         if ch.isspace():
@@ -560,7 +576,16 @@ def _visible(text: str, limit: int | None = None) -> str:
     """
     if limit is not None and len(text) > limit:
         hidden = len(text) - limit
-        return "".join(_escape_char(ch) for ch in text[:limit]) + f"… (+{hidden} more chars)"
+        return _escape_all(text[:limit]) + f"… (+{hidden} more chars)"
+    return _escape_all(text)
+
+
+def _escape_all(text: str) -> str:
+    # Fast path (round 5): ``str.isprintable`` is False for exactly the categories
+    # ``_escape_char`` escapes (Cc, Cf, Cs, Co, Cn, Zl, Zp and every Zs but the space);
+    # only the backslash and the blank fillers need an explicit check.
+    if text.isprintable() and _BACKSLASH not in text and not any(f in text for f in _FILLERS):
+        return text
     return "".join(_escape_char(ch) for ch in text)
 
 
@@ -688,6 +713,10 @@ def _runner_names(label: str) -> set[str]:
         for _ in range(3):  # "Terminal.app (2.14)": several decorations may stack
             for pattern in _RUNNER_DECORATIONS:
                 name = pattern.sub("", name).strip()
+            words = name.split()
+            while len(words) > 1 and _VERSION_TOKEN.fullmatch(words[-1]):
+                words.pop()  # linear, unlike a "(?:\s+\d...)+$" regex
+            name = " ".join(words)
         names.add(name)
     return names
 
@@ -725,7 +754,9 @@ def _decoded_host(host: str) -> str:
 
 
 def _is_lookalike_host(host: str) -> bool:
-    """G7: a host with non-ASCII letters, in Unicode or as ``xn--`` punycode."""
+    """G7: a host with non-ASCII letters, in Unicode or as ``xn--`` punycode, also when
+    percent-encoded (``ex%C3%A4mple.com``, ``%78n--...``; round 5)."""
+    host = unquote(host)
     return not host.isascii() or _decoded_host(host) != host
 
 
@@ -1033,9 +1064,13 @@ class _Classifier:
         short = words <= _MAX_GENERIC_SUBMIT_WORDS
         found = _word_categories(label, submit=el.role in _COMMAND_ROLES or short)
         if self._is_price(el, label, words) and not (
-            el.role == "AXMenuItem" and self._in_open_with_submenu(el)
+            # Round 5: only a real runner's bare version ("Terminal (2.14)") is exempt;
+            # a currency symbol or code is always a price.
+            el.role == "AXMenuItem"
+            and not _PRICE.search(label)
+            and self._is_open_with_runner(el)
         ):
-            found.add(GuardCategory.PURCHASE)  # R1: "Terminal (2.14)" is a version
+            found.add(GuardCategory.PURCHASE)
         store_words = _STORE_PURCHASE_WORDS.get(self.bundle)
         if store_words is not None and el.role == "AXButton" and store_words.search(label):
             found.add(GuardCategory.PURCHASE)
@@ -1517,7 +1552,7 @@ class _Classifier:
             # R52: always the whole URL, escaped (the secret may sit at its end). G7: the
             # host in its ASCII (punycode) form, with the Unicode form after it.
             url = self._navigate_url()
-            host = self._navigate_host()
+            host = unquote(self._navigate_host())  # round 5: percent-encoded hosts
             if host.isascii():
                 decoded = _decoded_host(host)
                 if decoded != host:  # "xn--..." that decodes to other letters

@@ -2528,7 +2528,11 @@ def test_open_with_versioned_runner_is_shell_not_purchase(label: str) -> None:
 
 def test_viewer_in_open_with_is_not_a_runner() -> None:
     assert _cat("click", {"element_id": 10}, _open_with_state("Preview (default)")) is None
-    assert _cat("click", {"element_id": 10}, _open_with_state("TextEdit (1.19)")) is None
+    # Round 5: only a runner's bare version is exempt from the price rule, so a
+    # non-runner entry with a version-like number is read as a price (fail closed).
+    assert _cat("click", {"element_id": 10}, _open_with_state("TextEdit (1.19)")) is (
+        GuardCategory.PURCHASE
+    )
 
 
 def test_denial_withdraws_task_allowance_for_collapsed_key() -> None:
@@ -2619,3 +2623,71 @@ def test_key_target_key_uses_canonical_combo() -> None:
     guard.record(first, "deny")
     again = guard.check(plan("key", {"combo": "Command+Shift+Enter"}, state), state)
     assert again is not None and guard.is_denied(again)
+
+
+# --- fix round 5 --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("label", ["$4.99", "Unlock Pro ($4.99)", "AED 120", "Terminal ($4.99)"])
+@pytest.mark.parametrize("with_menus", [True, False])
+def test_priced_menu_item_near_open_with_is_still_purchase(label: str, with_menus: bool) -> None:
+    state = _open_with_state(label)
+    if not with_menus:  # no AXMenu at all: the loosest "Open With submenu" case
+        state = ScreenState(**{**state.__dict__, "elements": tuple(
+            e for e in state.elements if e.role != "AXMenu")})
+    assert _cat("click", {"element_id": 10}, state) in (
+        GuardCategory.PURCHASE, GuardCategory.SHELL
+    )
+    from agent_host.computer_use.guard import _Classifier
+
+    action = plan("click", {"element_id": 10}, state)
+    assert GuardCategory.PURCHASE in _Classifier(action, state)._classify_click()
+
+
+def test_runner_version_not_purchase() -> None:
+    from agent_host.computer_use.guard import _Classifier
+
+    state = _open_with_state("Terminal (2.14)")
+    action = plan("click", {"element_id": 10}, state)
+    found = _Classifier(action, state)._classify_click()
+    assert GuardCategory.SHELL in found and GuardCategory.PURCHASE not in found
+    # A bare version on a NON-runner menu item near Open With is still read as a price.
+    other = _Classifier(plan("click", {"element_id": 10}, _open_with_state("Gems 4.99")),
+                        _open_with_state("Gems 4.99"))._classify_click()
+    assert GuardCategory.PURCHASE in other
+
+
+@pytest.mark.parametrize(
+    "label",
+    ["1 " * 50_000, "Terminal" + " 1" * 50_000, "(" * 100_000, "a" * 100_000],
+)
+def test_huge_label_classifies_fast(label: str) -> None:
+    import time
+
+    state = _open_with_state(label)
+    action = plan("click", {"element_id": 10}, state)
+    start = time.perf_counter()
+    Guard().check(action, state)
+    assert time.perf_counter() - start < 0.2
+
+
+def test_huge_label_keeps_its_end_for_extension_rules() -> None:
+    state = screen(
+        _window(), el(2, "AXOutline", "", (0.0, 0.0, 800.0, 800.0)),
+        el(3, "AXRow", "a" * 100_000 + ".command", (0.0, 100.0, 800.0, 20.0)),
+        bundle="com.apple.finder",
+    )
+    assert _cat("double_click", {"element_id": 3}, state) is GuardCategory.SHELL
+    long_delete = screen(_window(), el(3, "AXButton", "Delete " + "x" * 100_000))
+    assert _cat("click", {"element_id": 3}, long_delete) is GuardCategory.DELETE
+
+
+@pytest.mark.parametrize(
+    "url", ["https://ex%C3%A4mple.com/", "https://%78n--exmple-cua.com/"]
+)
+def test_percent_encoded_lookalike_host(url: str) -> None:
+    verdict = _verdict("navigate", {"url": url}, _browser())
+    assert verdict is not None and verdict.category is GuardCategory.SEND_SUBMIT
+    assert "lookalike characters" in verdict.why
+    assert not verdict.allow_for_task_permitted
+    assert f"(ex{chr(0xE4)}mple.com)" in verdict.what
