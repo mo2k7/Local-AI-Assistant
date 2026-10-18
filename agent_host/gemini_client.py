@@ -595,7 +595,68 @@ class GeminiClient:
         if system_instruction:
             config_kwargs["system_instruction"] = system_instruction
         config = types.GenerateContentConfig(**config_kwargs)
+        return await self._aio_generate_with_retry(
+            model_name=model_name, contents=contents, config=config, label="computer_use_generate",
+        )
 
+    async def agent_step_generate(
+        self,
+        contents: List[Any],
+        *,
+        tools: List[Dict[str, Any]],
+        system_instruction: str,
+        model: str,
+    ) -> Any:
+        """Async single turn of the live computer-use agent on the SELECTED model.
+
+        Plain function calling (no predefined computer-use tool), so it works on
+        any multimodal model with function calling. ``tools`` are flat JSON-Schema
+        declarations (``computer_use.actions.function_declarations()``);
+        ``contents`` are plain dicts built by the computer-use reasoner. Function
+        calling is forced (``mode=ANY``): every reply must be a function call.
+
+        ``model`` is required and used verbatim: there is no fallback to the
+        client default or an env override (the session runs only on the model the
+        user picked). Retries 429/5xx with backoff; other API errors name the model.
+        Returns the raw SDK response.
+        """
+        if not contents:
+            raise GeminiClientError("Contents list cannot be empty")
+        model_name = self._normalize_model_name(model or "")
+        if not model_name:
+            raise GeminiClientError(
+                "Computer use needs a selected model, but no model was given."
+            )
+
+        config_kwargs: Dict[str, Any] = {
+            "tools": self._convert_tools_to_gemini_format(tools) if tools else None,
+            "tool_config": types.ToolConfig(
+                function_calling_config=types.FunctionCallingConfig(
+                    mode=types.FunctionCallingConfigMode.ANY,
+                ),
+            ),
+        }
+        if system_instruction:
+            config_kwargs["system_instruction"] = system_instruction
+        config = types.GenerateContentConfig(**config_kwargs)
+        return await self._aio_generate_with_retry(
+            model_name=model_name, contents=contents, config=config, label="agent_step_generate",
+        )
+
+    async def _aio_generate_with_retry(
+        self,
+        *,
+        model_name: str,
+        contents: List[Any],
+        config: types.GenerateContentConfig,
+        label: str,
+    ) -> Any:
+        """``aio.models.generate_content`` with 429/5xx retry and backoff.
+
+        Runs on the event loop (never blocks it), so a cancelled task cancels the
+        call in flight. Non-retryable API errors are raised as ``GeminiAPIError``
+        with the model named, so the user knows what to change.
+        """
         last_exc: Optional[Exception] = None
         delay = self.retry_delay
         for attempt in range(self.max_retries + 1):
@@ -617,8 +678,8 @@ class GeminiClient:
                         f"API error ({code}) from model '{model_name}': {msg}", status_code=code
                     )
                 logger.warning(
-                    "computer_use_generate retryable error on %s (attempt %d): %s",
-                    model_name, attempt + 1, msg,
+                    "%s retryable error on %s (attempt %d): %s",
+                    label, model_name, attempt + 1, msg,
                 )
             if attempt < self.max_retries:
                 await asyncio.sleep(delay)
@@ -626,6 +687,54 @@ class GeminiClient:
         if last_exc:
             raise last_exc
         raise GeminiClientError("All computer-use retry attempts failed")
+
+    def supports_computer_agent(self, model: str) -> tuple[bool, str]:
+        """Can ``model`` run the live computer-use agent (image input + function calling)?
+
+        Reads ONLY the cached model catalog (filled by ``list_models``); it never
+        fetches, so it is safe to call from the event loop. The catalog has no
+        explicit capability fields, so this is a proxy check that fails closed only
+        when the catalog positively identifies the model as unable:
+
+        * it is not a selectable Gemini text-generation model (embedding, TTS, AQA,
+          Imagen, image-generation, non-Gemini such as Gemma), or
+        * it lists its supported actions and ``generateContent`` is not among them
+          (e.g. Live-API-only models).
+
+        A model missing from the cache is allowed, with a warning and an
+        "unverified" reason; the first API error will then name the model.
+        Returns ``(ok, reason)``; ``reason`` names the model whenever ``ok`` is False.
+        """
+        name = self._normalize_model_name(model or "")
+        if not name:
+            return False, "Computer use needs a selected model, but no model was selected."
+
+        catalog = getattr(self, "_cached_models", None) or []
+        entry = next((m for m in catalog if str(m.get("name", "")) == name), None)
+        if entry is None:
+            logger.warning(
+                "Computer use: model '%s' is not in the cached model catalog; "
+                "image input and function calling are unverified.",
+                name,
+            )
+            return True, (
+                f"Model '{name}' is not in the cached model catalog, so image input and "
+                "function calling are unverified."
+            )
+
+        refusal = (
+            f"The selected model '{name}' can't run computer use: it needs image input and "
+            "function calling"
+        )
+        actions = [str(a).lower() for a in entry.get("supported_actions", []) or []]
+        if actions and not any("generatecontent" == a for a in actions):
+            return False, f"{refusal}, and it does not support generateContent."
+        if not entry.get("is_text_generation_model"):
+            return False, (
+                f"{refusal}, and it is not a multimodal text-generation model "
+                "(e.g. an embedding, speech or image-generation model)."
+            )
+        return True, ""
 
     def _build_thinking_config(
         self,
