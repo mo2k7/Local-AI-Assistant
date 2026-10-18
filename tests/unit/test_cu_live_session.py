@@ -978,6 +978,26 @@ async def test_typing_text_that_was_already_there_is_not_success() -> None:
     assert h.history(1)[0].ok
 
 
+@pytest.mark.asyncio
+async def test_no_coordinates_without_an_image() -> None:
+    blind = screen(el(3, "AXButton", "Bold", (500.0, 160.0, 48.0, 24.0)), screenshot="")
+    h = Harness(
+        [
+            act("click", x=600, y=400, why_coordinates="saw it"),
+            act("type_text", x=600, y=400, why_coordinates="field", text="hi"),
+            act("click", element_id=3),
+            done(),
+        ],
+        [blind],
+    )
+    await h.run()
+    assert h.actuator.payloads[0]["element_id"] == 3  # only the element-targeted click ran
+    assert len(h.actuator.payloads) <= 2
+    refused = h.history(2)
+    assert all(item.action.name == "invalid_reply" for item in refused)
+    assert all("No screenshot this turn" in item.note for item in refused)
+
+
 # --- payload helpers (for the IPC adapter) -----------------------------------------------
 
 

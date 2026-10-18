@@ -693,9 +693,16 @@ class LiveSession:
             return None, "The reply was not an action. Nothing was done."
         try:
             args = {**reply.args, "intent": reply.intent}
-            return validate_action(reply.name, args, state), ""
+            action = validate_action(reply.name, args, state)
         except InvalidAction as exc:
             return None, exc.reason
+        if not state.screenshot_png_b64 and ("x" in action.args or "to_x" in action.args):
+            # Without an image the model cannot have seen what is at a point.
+            return None, (
+                "No screenshot this turn: x/y coordinates can't be used. Target an element "
+                "id from the list, or wait and look again. Nothing was done."
+            )
+        return action, ""
 
     async def _attempt(
         self, action: PlannedAction, state: ScreenState, *, proposed: bool = False

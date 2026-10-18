@@ -13,6 +13,7 @@ import pytest
 
 from agent_host.computer_use.actions import PlannedAction, function_declarations
 from agent_host.computer_use.reasoner import (
+    SYSTEM_INSTRUCTION,
     HistoryItem,
     InvalidTurn,
     Reasoner,
@@ -649,9 +650,7 @@ def test_validate_action_unknown_argument_reason_is_single_line() -> None:
     assert "evil" in exc.value.reason
 
 
-EMPTY_SCREENSHOT_LINE = (
-    "Screenshot: not available this step (privacy redaction incomplete) — use the element list"
-)
+EMPTY_SCREENSHOT_LINE = "No screenshot this turn (privacy check incomplete)"
 
 
 def test_empty_screenshot_omits_image_and_says_so() -> None:
@@ -666,7 +665,7 @@ def test_empty_screenshot_omits_image_and_says_so() -> None:
 def test_present_screenshot_has_no_unavailable_line() -> None:
     client = FakeClient([_call_response("wait", {"intent": "x", "ms": 100})])
     _run(Reasoner(client, MODEL))
-    assert "Screenshot: not available" not in "\n".join(_texts(client.calls[0]["contents"]))
+    assert "No screenshot this turn" not in "\n".join(_texts(client.calls[0]["contents"]))
 
 
 @pytest.mark.parametrize(
@@ -723,3 +722,29 @@ def test_retry_exhausted_errors_name_the_model(code: int) -> None:
             client.agent_step_generate(_contents(), tools=[], system_instruction="s", model=MODEL)
         )
     assert MODEL in str(exc.value)
+
+
+
+def test_turn_without_image_says_so_and_sends_no_image_part() -> None:
+    # A thin tree (2 actionable elements) and no image: no image part, and the model is
+    # told not to use coordinates and to wait and look again.
+    client = FakeClient([_call_response("wait", {"intent": "x", "ms": 800})])
+    state = ScreenState(**{**_state().__dict__, "screenshot_png_b64": ""})
+    _run(Reasoner(client, MODEL), state)
+    parts = client.calls[0]["contents"][0]["parts"]
+    assert not [p for p in parts if "inline_data" in p]
+    text = "\n".join(_texts(client.calls[0]["contents"]))
+    assert "No screenshot this turn (privacy check incomplete)" in text
+    assert "never click or type by x/y coordinates" in text
+    assert "prefer wait (500-1500 ms)" in text
+    assert "screenshot" in SYSTEM_INSTRUCTION.lower() and "coordinates" in SYSTEM_INSTRUCTION
+
+    # A rich tree without an image: still no coordinates, but no "wait" advice.
+    rich = tuple(_element(i, "AXButton", f"B{i}", frame=(10.0 * i, 20.0, 8.0, 8.0))
+                 for i in range(1, 7))
+    client = FakeClient([_call_response("wait", {"intent": "x", "ms": 800})])
+    state = ScreenState(**{**_state(elements=rich).__dict__, "screenshot_png_b64": ""})
+    _run(Reasoner(client, MODEL), state)
+    text = "\n".join(_texts(client.calls[0]["contents"]))
+    assert "never click or type by x/y coordinates" in text
+    assert "prefer wait" not in text

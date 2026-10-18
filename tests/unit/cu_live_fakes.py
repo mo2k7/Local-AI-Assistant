@@ -49,6 +49,11 @@ def el(
     )
 
 
+PNG_1PX = (
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="
+)
+
+
 def screen(
     *elements: Element,
     app: str = "TextEdit",
@@ -56,10 +61,12 @@ def screen(
     url: str = "",
     title: str = "Untitled",
     tier: str = "ax",
+    screenshot: str = PNG_1PX,
 ) -> ScreenState:
-    # An empty screenshot is legal (Rulings 21/31): the session must not care.
+    # A tiny real PNG by default; an empty one is legal (Rulings 21/31) and means the
+    # model must not use coordinates that turn.
     return ScreenState(
-        screenshot_png_b64="",
+        screenshot_png_b64=screenshot,
         width_pt=1440,
         height_pt=900,
         scale=2.0,

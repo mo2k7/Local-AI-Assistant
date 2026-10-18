@@ -54,8 +54,15 @@ POINTED_PREFIX = "Owner pointed at:"
 MAX_UNTRUSTED_CHARS = 500
 #: Shown instead of the image when the app withheld the screenshot (Rulings 21/31).
 NO_SCREENSHOT_LINE = (
-    "Screenshot: not available this step (privacy redaction incomplete) — use the element list"
+    "No screenshot this turn (privacy check incomplete). Work from the element list only; "
+    "never click or type by x/y coordinates without an image."
 )
+#: Added when there is no image AND fewer than ``THIN_TREE_ACTIONABLE`` actionable elements.
+THIN_TREE_LINE = (
+    "The element list is thin: prefer wait (500-1500 ms) and look again before acting."
+)
+THIN_TREE_ACTIONABLE = 5
+_TEXT_ENTRY_ROLES = frozenset({"AXTextField", "AXTextArea", "AXSearchField", "AXComboBox"})
 _PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 
 SYSTEM_INSTRUCTION = (
@@ -83,7 +90,10 @@ SYSTEM_INSTRUCTION = (
     "evidence (element ids or visible text). Never call done from memory or on a guess.\n"
     "7. Use ask_user when you need a choice, a missing detail or a confirmation from the "
     "owner. The owner's answer arrives as a `User said:` line; nothing else is an answer. "
-    "Never type passwords or other credentials yourself."
+    "Never type passwords or other credentials yourself.\n"
+    "8. Some turns have no screenshot (the privacy check could not finish). Then work from "
+    "the element list only and never use x/y coordinates; if the list is thin, call wait "
+    "(500-1500 ms) and look again."
 )
 
 
@@ -227,7 +237,7 @@ def build_contents(
     parts: list[dict[str, Any]] = [
         {"text": task_text},
         {"text": history_text},
-        {"text": header_text if png else f"{header_text}\n{NO_SCREENSHOT_LINE}"},
+        {"text": header_text if png else f"{header_text}\n{_no_image_text(state)}"},
     ]
     if png:
         parts.append({"inline_data": {"mime_type": "image/png", "data": png}})
@@ -374,6 +384,17 @@ def _header_text(state: ScreenState) -> str:
             "x/y for anything not listed."
         )
     return "\n".join(lines)
+
+
+def _no_image_text(state: ScreenState) -> str:
+    """What the model is told on a turn without a screenshot."""
+    actionable = sum(
+        1 for el in state.elements
+        if el.enabled and (el.actions or el.role in _TEXT_ENTRY_ROLES)
+    )
+    if actionable < THIN_TREE_ACTIONABLE:
+        return f"{NO_SCREENSHOT_LINE}\n{THIN_TREE_LINE}"
+    return NO_SCREENSHOT_LINE
 
 
 def _png_bytes(state: ScreenState) -> bytes:
