@@ -295,14 +295,14 @@ final class LiveOverlayModel: ObservableObject {
     private var lastScrollDeltaY: CGFloat = 0
     /// The guard card's what-box viewport, in protocol coordinates (reported by the view).
     var guardWhatViewportFrame: CGRect?
-    /// Uptime of the last real keyDown delivered to the overlay (Ruling 79).
-    private var lastRealKeyDown: TimeInterval = -1_000
     /// The steer field's text changed without the owner typing (Ruling 79).
     @Published private(set) var steerTainted = false
     /// The steer field currently has text (Esc then clears it rather than Deny).
     @Published private(set) var steerFieldHasText = false
-    /// The model asked the field to clear itself; that change is expected.
-    private var pendingSteerClear = false
+    /// The steer field's text as last accepted by `steerFieldSet` (Ruling 91).
+    private var steerAcceptedText = ""
+    /// "Invisible characters removed" while the last edit removed some.
+    @Published private(set) var steerNotice: String?
     /// Timestamp of the last Return already used to send a steer.
     private var consumedSubmit: TimeInterval?
     /// The steer field has keyboard focus (Esc then clears it, not Deny).
@@ -331,12 +331,17 @@ final class LiveOverlayModel: ObservableObject {
     private let now: @MainActor () -> Date
     private let uptime: @MainActor () -> TimeInterval
     /// The last real left-mouse-down the overlay received.
-    private var lastDown: (number: Int, onGuardCard: Bool, armed: Bool)?
+    private var lastDown: (number: Int, onGuardCard: Bool, armed: Bool, warped: Bool)?
+    /// Where the last real pointer move ended (Ruling 88b: positional warp check).
+    private var lastRealEnd: CGPoint?
+    static let warpTolerance: CGFloat = 3
     /// Event number of the last click already used for an action (single use).
     private var consumedClick: Int?
 
     static let clickRejectedNote = "Click not accepted — click the button with your mouse or trackpad."
-    static let clickBeforeArmedNote = "Move onto the card, then click Allow."
+        static let clickBeforeArmedNote = "Move onto the card, then click Allow."
+    static let pointerMovedNote = "Pointer moved unexpectedly — move onto the card and click again"
+    static let invisibleRemovedNote = "Invisible characters removed"
     static let steerRejectedNote = "Not sent — press Return in the box, or click Send, yourself."
     static let steerTaintedNote = "The text changed without your typing — please type it again"
     static let scrollHint = "Scroll with the trackpad or mouse wheel to read to the end"
@@ -638,6 +643,44 @@ final class LiveOverlayModel: ObservableObject {
         refreshArming()
     }
 
+    /// One real pointer move (Ruling 88b): `start` is where it began by its own
+    /// delta, `end` where it ended (protocol coordinates). A start more than
+    /// 3 pt from where the last real move ended means the cursor moved without
+    /// an event (a warp): arming starts over. Screen-edge clamping is allowed
+    /// for: an axis pinned at a display edge isn't compared, and a start beyond
+    /// the display is clamped first.
+    func realPointerMoved(start: CGPoint, end: CGPoint, card: CGRect?) {
+        let warped = isWarp(start: start, end: end)
+        lastRealEnd = end
+        guard let card, guardCard != nil else { return }
+        let endInside = card.contains(end)
+        if warped {
+            guardSyntheticPointerMove()
+            guardPointerMoved(from: endInside, to: endInside)  // records where it is now; never an entry
+            return
+        }
+        guardPointerMoved(from: card.contains(start), to: endInside)
+    }
+
+    private func isWarp(start: CGPoint, end: CGPoint) -> Bool {
+        guard let last = lastRealEnd else { return false }
+        var from = start
+        var dx: CGFloat
+        var dy: CGFloat
+        if let size = screenSize, size.width > 0, size.height > 0 {
+            from.x = min(max(from.x, 0), size.width)
+            from.y = min(max(from.y, 0), size.height)
+            dx = abs(from.x - last.x)
+            dy = abs(from.y - last.y)
+            if end.x <= 0 || end.x >= size.width - 1 { dx = 0 }
+            if end.y <= 0 || end.y >= size.height - 1 { dy = 0 }
+        } else {
+            dx = abs(from.x - last.x)
+            dy = abs(from.y - last.y)
+        }
+        return hypot(dx, dy) > Self.warpTolerance
+    }
+
     /// A synthetic / tagged pointer move while a card is up: whatever the real
     /// pointer did before no longer counts — arming starts over (A1).
     func guardSyntheticPointerMove() {
@@ -670,10 +713,6 @@ final class LiveOverlayModel: ObservableObject {
         lastScrollDeltaY = deltaY
     }
 
-    /// A delivered real keyDown (Ruling 79): edits within the window count as typed.
-    func noteRealKeyDown(timestamp: TimeInterval) {
-        lastRealKeyDown = timestamp
-    }
 
     /// V1: an offset change is the owner's only when the last real scroll was
     /// inside the what-box, recent, and the offset moved its way (a positive
@@ -724,9 +763,17 @@ final class LiveOverlayModel: ObservableObject {
 
     /// A real left-mouse-down delivered to the overlay (the panel calls this
     /// after its fail-closed filter). Remembers whether it landed on an armed card.
-    func noteMouseDown(_ event: NSEvent, onGuardCard: Bool) {
+    func noteMouseDown(_ event: NSEvent, onGuardCard: Bool, at location: CGPoint? = nil) {
         guard event.type == .leftMouseDown, LiveOverlayInputFilter.isApprovalEvent(event) else {
             lastDown = nil
+            return
+        }
+        // Ruling 88b: a down away from where the last real move ended means the
+        // cursor was moved without an event — refuse this click, reset arming.
+        if let location, let last = lastRealEnd,
+           hypot(location.x - last.x, location.y - last.y) > Self.warpTolerance {
+            guardSyntheticPointerMove()
+            lastDown = (event.eventNumber, onGuardCard, false, true)
             return
         }
         // A down off the card replaces any card down (Ruling 53), so only a
@@ -735,7 +782,7 @@ final class LiveOverlayModel: ObservableObject {
         let enteredLongEnough = guardCard?.pointerEnteredAt.map {
             now().timeIntervalSince($0) >= GuardCard.entryToClick
         } ?? false
-        lastDown = (event.eventNumber, onGuardCard, onGuardCard && isAllowArmed && enteredLongEnough)
+        lastDown = (event.eventNumber, onGuardCard, onGuardCard && isAllowArmed && enteredLongEnough, false)
     }
 
     /// Called after EVERY delivered left-mouse-up, whether or not a button used
@@ -755,6 +802,10 @@ final class LiveOverlayModel: ObservableObject {
               consumedClick != event.eventNumber
         else {
             setRejection(Self.clickRejectedNote)
+            return false
+        }
+        if down.warped {
+            setRejection(Self.pointerMovedNote)
             return false
         }
         if armedCard && !(down.onGuardCard && down.armed) {
@@ -858,7 +909,11 @@ final class LiveOverlayModel: ObservableObject {
         if GuardCard.allowButtons.contains(buttonId) {
             // Allow needs an armed card AND a real click that started on it (C1/C2).
             guard isAllowArmed else {
-                setRejection(targetOffPrimary ? Self.offDisplayNote : Self.notArmedNote(card))
+                if lastDown?.warped == true {
+                    setRejection(Self.pointerMovedNote)
+                } else {
+                    setRejection(targetOffPrimary ? Self.offDisplayNote : Self.notArmedNote(card))
+                }
                 return
             }
             guard takeRealClick(armedCard: true) else { return }
@@ -935,7 +990,7 @@ final class LiveOverlayModel: ObservableObject {
         guard !text.isEmpty else { return .refused }
         if steerTainted {
             steerTainted = false
-            pendingSteerClear = true
+            steerClearRequested()
             setRejection(Self.steerTaintedNote)
             return .taintedCleared
         }
@@ -943,44 +998,70 @@ final class LiveOverlayModel: ObservableObject {
             setRejection(Self.steerRejectedNote)
             return .refused
         }
-        pendingSteerClear = true
-        onSteer?("type", String(text.prefix(2_000)), nil)
+        steerClearRequested()
+        // B3: exactly the field's text is sent (it never contains markers).
+        onSteer?("type", String(raw.prefix(2_000)), nil)
         return .sent
     }
 
-    /// The steer field's text changed. Real = a real keyDown (typing, deleting,
-    /// cmd+v) was just delivered. Anything else (AX value set…) taints it; only
-    /// the owner emptying the field clears the taint.
-    func steerFieldChanged(to text: String, realInput: Bool) {
-        steerFieldHasText = !text.isEmpty
-        if text.isEmpty && pendingSteerClear {
-            pendingSteerClear = false
-            return
-        }
-        pendingSteerClear = false
-        if !realInput {
+    /// A real (untagged, HID, pid 0) keyDown is being dispatched right now.
+    private var isRealKeyDispatch: Bool {
+        dispatchingKeyDown.map { LiveOverlayInputFilter.isApprovalEvent($0) } ?? false
+    }
+
+    /// The steer field's Binding `set` (Ruling 91): runs synchronously inside
+    /// the panel's keyDown dispatch for real typing. A change made with no real
+    /// keyDown being dispatched (AX value set, dictation, emoji picker…) taints
+    /// the field — fail closed. Only the owner emptying it clears the taint.
+    /// B3: invisible / format / bidi scalars are REMOVED (with a note), never
+    /// replaced by markers; the returned text is what the field holds and sends.
+    func steerFieldSet(_ raw: String) -> String {
+        let cleaned = GuardText.removingInvisible(raw)
+        steerNotice = cleaned == raw ? nil : Self.invisibleRemovedNote
+        if isRealKeyDispatch {
+            if cleaned.isEmpty { steerTainted = false }
+        } else {
             steerTainted = true
-        } else if text.isEmpty {
-            steerTainted = false
         }
+        steerAcceptedText = cleaned
+        steerFieldHasText = !cleaned.isEmpty
+        return cleaned
     }
 
-    /// Same, judging "real" from the last delivered real keyDown.
-    func steerFieldChanged(to text: String) {
-        steerFieldChanged(to: text, realInput: uptime() - lastRealKeyDown <= Self.maxClickAge)
+    /// Start of a real keyDown dispatch with the steer field focused: if the
+    /// field editor's text differs from what was last accepted, something
+    /// changed it between keystrokes (Ruling 91).
+    func steerKeyDispatchBegins(fieldText: String?) {
+        guard let fieldText, fieldText != steerAcceptedText else { return }
+        steerTainted = true
     }
 
-    /// The view is about to clear the field itself (Esc): expected, not a taint.
-    func steerClearRequested() { pendingSteerClear = true }
-
-    /// Esc is the field's (clear) only while it is focused and has text; with
-    /// it empty, Esc is Deny again.
-    var steerConsumesEscape: Bool { steerFieldFocused && steerFieldHasText }
-
-    /// How the steer field shows its text: invisible / bidi characters visible.
-    static func steerDisplayText(_ text: String) -> String {
-        GuardText.sanitizeStrict(text, maxScalars: 2_000)
+    /// Run `body` as if `event` (a real key equivalent such as cmd+v) were
+    /// being dispatched, so the resulting edit is judged real.
+    func withRealKeyDispatch(_ event: NSEvent, _ body: () -> Void) {
+        let previous = dispatchingKeyDown
+        dispatchingKeyDown = event
+        body()
+        dispatchingKeyDown = previous
     }
+
+    /// The model / view clears the field itself (after a send, or Esc).
+    func steerClearRequested() {
+        steerAcceptedText = ""
+        steerFieldHasText = false
+        steerNotice = nil
+    }
+
+    /// Esc in the steer field: a real Esc empties it, which also clears a taint.
+    func steerEscapePressed() {
+        guard isRealKeyDispatch else { return }
+        steerTainted = false
+        steerClearRequested()
+    }
+
+    /// Esc is the field's (clear) only while it is focused, has text and is
+    /// not tainted; otherwise Esc is Deny.
+    var steerConsumesEscape: Bool { steerFieldFocused && steerFieldHasText && !steerTainted }
 
     /// The point button (real click only, Ruling 63).
     func beginPointing() {
@@ -1130,6 +1211,21 @@ enum GuardText {
             if dropped > 0 { out += "⟨+\(dropped) marks⟩" }
         }
         return truncated ? out + "\n… [display truncated]" : out
+    }
+
+    /// For text the OWNER types (the steer field): drop every scalar
+    /// `sanitizeStrict` would mark, except our marker glyphs, which are ordinary
+    /// characters when typed. Never inserts markers.
+    static func removingInvisible(_ input: String) -> String {
+        let s = input.replacingOccurrences(of: "\u{2028}", with: "\n")
+            .replacingOccurrences(of: "\u{2029}", with: "\n")
+        var out = String.UnicodeScalarView()
+        for scalar in s.unicodeScalars {
+            if markerGlyphs.contains(scalar.value) || !isInvisibleOrReordering(scalar) {
+                out.append(scalar)
+            }
+        }
+        return String(out)
     }
 
     static func marker(_ scalar: Unicode.Scalar) -> String {

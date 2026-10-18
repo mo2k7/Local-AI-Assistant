@@ -21,6 +21,9 @@ struct GuardCardView: View {
 
     static let width: CGFloat = 420
     static let whatMaxHeight: CGFloat = 180
+    /// B4: no overscroll bounce on the what-box (a bounce would move the end
+    /// sentinel without a trusted scroll and close the read-to-end gate).
+    static let whatBoxVerticalElasticity: NSScrollView.Elasticity = .none
     private static let scrollSpace = "guardWhat"
 
     @State private var viewportHeight: CGFloat = 0
@@ -127,6 +130,7 @@ struct GuardCardView: View {
                 // End sentinel: its position against the viewport is the live
                 // read-to-end gate (fits, or scrolled to the end).
                 Color.clear.frame(height: 1)
+                    .background(ScrollElasticityFixer(elasticity: Self.whatBoxVerticalElasticity))
             }
             .background(GeometryReader { g in
                 let frame = g.frame(in: .named(Self.scrollSpace))
@@ -136,6 +140,7 @@ struct GuardCardView: View {
         }
         .environment(\.layoutDirection, model.guardWhatLayoutDirection)
         .scrollIndicators(.visible)
+        .scrollBounceBehavior(.basedOnSize)
         .coordinateSpace(.named(Self.scrollSpace))
         .frame(maxHeight: whatMaxHeight)
         .fixedSize(horizontal: false, vertical: true)
@@ -227,6 +232,22 @@ struct GuardCardView: View {
         case "once", "task": return Color(red: 0xFE / 255.0, green: 0xCD / 255.0, blue: 0xD3 / 255.0)
         default: return Color(red: 0xE5 / 255.0, green: 0xE7 / 255.0, blue: 0xEB / 255.0)
         }
+    }
+}
+
+/// Sets the enclosing NSScrollView's vertical elasticity (SwiftUI has no
+/// direct "no bounce" for a scrollable ScrollView on macOS 14).
+private struct ScrollElasticityFixer: NSViewRepresentable {
+    let elasticity: NSScrollView.Elasticity
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        Task { @MainActor in view.enclosingScrollView?.verticalScrollElasticity = elasticity }
+        return view
+    }
+
+    func updateNSView(_ view: NSView, context: Context) {
+        view.enclosingScrollView?.verticalScrollElasticity = elasticity
     }
 }
 

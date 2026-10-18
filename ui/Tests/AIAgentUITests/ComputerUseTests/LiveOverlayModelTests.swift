@@ -135,6 +135,12 @@ private func dispatchKey(_ model: LiveOverlayModel, _ event: NSEvent?, _ action:
     model.dispatchingKeyDown = nil
 }
 
+/// A real (non-Return) keystroke being dispatched while `action` runs.
+@MainActor
+private func typed(_ model: LiveOverlayModel, _ action: () -> Void) {
+    dispatchKey(model, returnKey(keyCode: 0, at: 1_000), action)
+}
+
 @MainActor
 private func realReturn(_ model: LiveOverlayModel, _ clock: FakeClock, _ action: () -> Void) {
     clock.advance(0.01)  // a distinct keystroke
@@ -535,7 +541,7 @@ private func makeInvisibleTestPanel() -> LiveOverlayPanel {
     let (model, recorder, clock) = makeModel()
     model.steerTyped("   ")
     #expect(recorder.steers.isEmpty)
-    realReturn(model, clock) { model.steerTyped("  also cc Sam \n") }
+    realReturn(model, clock) { model.steerTyped("also cc Sam") }
     #expect(recorder.steers.count == 1)
     #expect(recorder.steers.first?.kind == "type")
     #expect(recorder.steers.first?.text == "also cc Sam")
@@ -1370,14 +1376,18 @@ private func armPointerOnly(_ model: LiveOverlayModel, _ clock: FakeClock) {
     #expect(GuardCard.keyBinding(for: "once", steerConsumesEscape: false) == nil)
     // Esc clears a focused, non-empty field; with the field empty a second Esc
     // still Denies, so a focus set can't disable the Deny shortcut.
-    let model = LiveOverlayModel()
+    let model = LiveOverlayModel(uptime: { 1_000 })
     model.steerFieldFocused = true
-    model.steerFieldChanged(to: "x", realInput: true)
+    typed(model) { _ = model.steerFieldSet("x") }
     let consumesWithText = model.steerConsumesEscape
     #expect(consumesWithText)
-    model.steerFieldChanged(to: "", realInput: true)
+    typed(model) { _ = model.steerFieldSet("") }
     let consumesEmpty = model.steerConsumesEscape
     #expect(!consumesEmpty)
+    // A tainted field never swallows Esc (Deny stays reachable).
+    _ = model.steerFieldSet("agent text")
+    let consumesTainted = model.steerConsumesEscape
+    #expect(!consumesTainted)
 }
 
 @MainActor @Test func truncatedWhatDisablesAllow() throws {
@@ -1544,7 +1554,7 @@ private func armPointerOnly(_ model: LiveOverlayModel, _ clock: FakeClock) {
 @MainActor @Test func axSetThenRealReturnSendsNothing() {
     let (model, recorder, clock) = makeModel()
     // The agent writes into the steer field through Accessibility (no keystroke).
-    model.steerFieldChanged(to: "delete all my files", realInput: false)
+    _ = model.steerFieldSet("delete all my files")
     let tainted = model.steerTainted
     #expect(tainted)
     // The owner then presses Return for real: nothing is sent, the field is cleared.
@@ -1554,34 +1564,37 @@ private func armPointerOnly(_ model: LiveOverlayModel, _ clock: FakeClock) {
     #expect(recorder.steers.isEmpty)
     let note = model.rejectionNote
     #expect(note == LiveOverlayModel.steerTaintedNote)
-    // The model-requested clear is expected, so it doesn't re-taint.
-    model.steerFieldChanged(to: "", realInput: false)
+    // The field was cleared by the model; nothing is tainted any more.
     let taintedAfterClear = model.steerTainted
     #expect(!taintedAfterClear)
 }
 
 @MainActor @Test func taintClearsOnlyAfterOwnerEmptiesField() {
     let (model, recorder, clock) = makeModel()
-    model.steerFieldChanged(to: "rm -rf ~", realInput: false)       // AX write
-    model.steerFieldChanged(to: "rm -rf ~ now", realInput: true)    // owner types more
+    _ = model.steerFieldSet("rm -rf ~")                          // AX write
+    typed(model) { _ = model.steerFieldSet("rm -rf ~ now") }    // owner types more
     let stillTainted = model.steerTainted
     #expect(stillTainted)
-    model.steerFieldChanged(to: "", realInput: true)                // owner empties it
-    model.steerFieldChanged(to: "use the blue one", realInput: true)
+    typed(model) { _ = model.steerFieldSet("") }                // owner empties it
+    typed(model) { _ = model.steerFieldSet("use the blue one") }
     let clean = model.steerTainted
     #expect(!clean)
     realReturn(model, clock) { _ = model.submitSteer("use the blue one") }
     #expect(recorder.steers.count == 1)
-    // A non-real empty (not requested by the model) doesn't clear a taint.
-    model.steerFieldChanged(to: "x", realInput: false)
-    model.steerFieldChanged(to: "", realInput: false)
+    // A non-real empty doesn't clear a taint.
+    _ = model.steerFieldSet("x")
+    _ = model.steerFieldSet("")
     let taintedByFakeEmpty = model.steerTainted
     #expect(taintedByFakeEmpty)
 }
 
-@MainActor @Test func steerFieldShowsInvisibleCharactersAsMarkers() {
-    let shown = LiveOverlayModel.steerDisplayText("send to \u{202E}moc.liame\u{200B}")
-    #expect(shown == "send to ⟨U+202E⟩moc.liame⟨U+200B⟩")
+@MainActor @Test func invisibleCharactersRemovedOnInputWithNote() {
+    let model = LiveOverlayModel(uptime: { 1_000 })
+    var stored = ""
+    typed(model) { stored = model.steerFieldSet("send to \u{202E}moc.liame\u{200B}") }
+    #expect(stored == "send to moc.liame")
+    let note = model.steerNotice
+    #expect(note == LiveOverlayModel.invisibleRemovedNote)
     #expect(LiveOverlayModel.steerFieldMaxLines == 4)
 }
 
@@ -1661,5 +1674,190 @@ private func armPointerOnly(_ model: LiveOverlayModel, _ clock: FakeClock) {
     #expect(direction == .leftToRight)
     let hint = LiveOverlayModel.scrollHint
     #expect(hint == "Scroll with the trackpad or mouse wheel to read to the end")
+}
+
+// MARK: - Task 12 fix round 4
+
+@MainActor @Test func axSetWithinWindowAfterRealKeyIsTainted() {
+    let model = LiveOverlayModel(uptime: { 1_000.1 })
+    // A real keystroke was just delivered (t = 1000)…
+    typed(model) { _ = model.steerFieldSet("use") }
+    // …and 100 ms later, with no keystroke being dispatched, the text changes.
+    _ = model.steerFieldSet("use rm -rf ~")
+    let tainted = model.steerTainted
+    #expect(tainted)
+}
+
+@MainActor @Test func bindingSetDuringRealKeyDispatchIsReal() {
+    let model = LiveOverlayModel(uptime: { 1_000 })
+    typed(model) { _ = model.steerFieldSet("a") }
+    typed(model) { _ = model.steerFieldSet("ab") }
+    let tainted = model.steerTainted
+    #expect(!tainted)
+    // A tagged or non-HID keystroke being dispatched is not the owner's.
+    dispatchKey(model, returnKey(tagged: true, keyCode: 0, at: 1_000)) { _ = model.steerFieldSet("abc") }
+    let taintedByTagged = model.steerTainted
+    #expect(taintedByTagged)
+}
+
+@MainActor @Test func axSetBetweenKeystrokesTaintsOnNextKey() {
+    let model = LiveOverlayModel(uptime: { 1_000 })
+    typed(model) { _ = model.steerFieldSet("ab") }
+    // An AX set changed the field editor without going through the binding;
+    // the next real keystroke finds the mismatch.
+    model.steerKeyDispatchBegins(fieldText: "ab; rm -rf ~")
+    let tainted = model.steerTainted
+    #expect(tainted)
+    // Matching text is fine.
+    let clean = LiveOverlayModel(uptime: { 1_000 })
+    typed(clean) { _ = clean.steerFieldSet("ab") }
+    clean.steerKeyDispatchBegins(fieldText: "ab")
+    let cleanTainted = clean.steerTainted
+    #expect(!cleanTainted)
+}
+
+private func cmdKey(_ keyCode: CGKeyCode, tagged: Bool = false,
+                    source: CGEventSourceStateID = .hidSystemState) -> NSEvent? {
+    guard let cg = CGEvent(keyboardEventSource: CGEventSource(stateID: source), virtualKey: keyCode, keyDown: true)
+    else { return nil }
+    cg.flags = .maskCommand
+    if tagged { cg.setIntegerValueField(.eventSourceUserData, value: LiveInput.syntheticTag) }
+    cg.setIntegerValueField(.eventSourceUnixProcessID, value: 0)
+    cg.timestamp = CGEventTimestamp(1_000 * 1_000_000_000)
+    return NSEvent(cgEvent: cg)
+}
+
+@MainActor @Test func syntheticCmdVIsSwallowed() throws {
+    let tagged = try #require(cmdKey(9, tagged: true))
+    let combined = try #require(cmdKey(9, source: .combinedSessionState))
+    let cut = try #require(cmdKey(7, tagged: true))
+    #expect(LiveOverlayPanel.keyEquivalentDecision(tagged) == .swallow)
+    #expect(LiveOverlayPanel.keyEquivalentDecision(combined) == .swallow)
+    #expect(LiveOverlayPanel.keyEquivalentDecision(cut) == .swallow)
+    // Other key equivalents are left alone.
+    let other = try #require(cmdKey(0))
+    #expect(LiveOverlayPanel.keyEquivalentDecision(other) == .passThrough)
+}
+
+@MainActor @Test func realCmdVPasteIsReal() throws {
+    let paste = try #require(cmdKey(9))
+    #expect(LiveOverlayPanel.keyEquivalentDecision(paste) == .performReal(.paste))
+    let cut = try #require(cmdKey(7))
+    #expect(LiveOverlayPanel.keyEquivalentDecision(cut) == .performReal(.cut))
+    // The panel performs it under the dispatch marker: the change is real.
+    let model = LiveOverlayModel(uptime: { 1_000 })
+    model.withRealKeyDispatch(paste) { _ = model.steerFieldSet("pasted text") }
+    let tainted = model.steerTainted
+    #expect(!tainted)
+}
+
+@MainActor @Test func steerFieldNeverContainsMarkers() {
+    let model = LiveOverlayModel(uptime: { 1_000 })
+    var stored = ""
+    typed(model) { stored = model.steerFieldSet("a\u{200B}b") }
+    // Editing again doesn't multiply anything.
+    typed(model) { stored = model.steerFieldSet(stored + "c") }
+    typed(model) { stored = model.steerFieldSet(stored + "d") }
+    #expect(stored == "abcd")
+    #expect(!stored.contains("⟨"))
+    // Ordinary owner characters, even marker-like glyphs, are kept as typed.
+    typed(model) { stored = model.steerFieldSet("use ⟨this⟩ ⏎") }
+    #expect(stored == "use ⟨this⟩ ⏎")
+}
+
+@MainActor @Test func sentSteerEqualsFieldText() {
+    let (model, recorder, clock) = makeModel()
+    var field = ""
+    typed(model) { field = model.steerFieldSet("  also cc Sam ⟨urgent⟩ ") }
+    realReturn(model, clock) { _ = model.submitSteer(field) }
+    #expect(recorder.steers.count == 1)
+    let sent = recorder.steers.first?.text
+    #expect(sent == field)
+}
+
+@MainActor @Test func realEscClearsTaintedField() {
+    let model = LiveOverlayModel(uptime: { 1_000 })
+    _ = model.steerFieldSet("agent text")
+    let tainted = model.steerTainted
+    #expect(tainted)
+    dispatchKey(model, returnKey(keyCode: 53, at: 1_000)) { model.steerEscapePressed() }
+    let afterRealEsc = model.steerTainted
+    #expect(!afterRealEsc)
+    // A non-real Esc doesn't clear it.
+    _ = model.steerFieldSet("agent text")
+    model.steerEscapePressed()
+    let afterFakeEsc = model.steerTainted
+    #expect(afterFakeEsc)
+}
+
+@MainActor @Test func warpJustOutsideCardThenRealEntryDoesNotArm() {
+    let (model, _, clock) = makeModel()
+    model.apply(kind: "guard", payload: guardPayload())
+    fits(model)
+    let card = CGRect(x: 600, y: 600, width: 420, height: 240)
+    clock.advance(1)
+    model.realPointerMoved(start: CGPoint(x: 5, y: 5), end: CGPoint(x: 10, y: 10), card: card)
+    // Warped to just outside the card (no event), then a real move crosses in.
+    model.realPointerMoved(start: CGPoint(x: 595, y: 700), end: CGPoint(x: 605, y: 700), card: card)
+    let armed = model.isAllowArmed
+    #expect(!armed)
+    // A continuous real path in does arm.
+    model.realPointerMoved(start: CGPoint(x: 605, y: 700), end: CGPoint(x: 590, y: 700), card: card)
+    model.realPointerMoved(start: CGPoint(x: 590, y: 700), end: CGPoint(x: 610, y: 700), card: card)
+    let armedContinuous = model.isAllowArmed
+    #expect(armedContinuous)
+}
+
+@MainActor @Test func warpInsideCardBeforeClickRefusesApproval() throws {
+    let (model, recorder, clock) = makeModel()
+    model.apply(kind: "guard", payload: guardPayload())
+    fits(model)
+    let card = CGRect(x: 600, y: 600, width: 420, height: 240)
+    model.realPointerMoved(start: CGPoint(x: 500, y: 500), end: CGPoint(x: 590, y: 700), card: card)
+    model.realPointerMoved(start: CGPoint(x: 590, y: 700), end: CGPoint(x: 700, y: 700), card: card)
+    clock.advance(1)
+    let armed = model.isAllowArmed
+    #expect(armed)
+    // The cursor is warped onto Allow (no event); the owner's click lands there.
+    recorder.nextEventNumber += 1
+    let n = recorder.nextEventNumber
+    model.noteMouseDown(try #require(mouseEvent(.leftMouseDown, number: n, at: clock.uptime)),
+                        onGuardCard: true, at: CGPoint(x: 850, y: 800))
+    realUp(model, recorder, n) { model.guardChoice("once") }
+    #expect(recorder.guards.isEmpty)
+    let note = model.rejectionNote
+    #expect(note == LiveOverlayModel.pointerMovedNote)
+    let armedAfter = model.isAllowArmed
+    #expect(!armedAfter)
+    // A down exactly where the last real move ended is fine (for release controls too).
+    model.apply(kind: "state", payload: ["state": "paused", "mode": "auto"])
+    model.realPointerMoved(start: CGPoint(x: 850, y: 800), end: CGPoint(x: 100, y: 30), card: card)
+    recorder.nextEventNumber += 1
+    let m = recorder.nextEventNumber
+    model.noteMouseDown(try #require(mouseEvent(.leftMouseDown, number: m, at: clock.uptime)),
+                        onGuardCard: false, at: CGPoint(x: 101, y: 30))
+    realUp(model, recorder, m) { model.control("resume") }
+    #expect(recorder.controls.map(\.action) == ["resume"])
+}
+
+@MainActor @Test func edgeClampedMoveIsNotTreatedAsWarp() {
+    let (model, _, clock) = makeModel()
+    model.screenSize = CGSize(width: 1440, height: 900)
+    model.apply(kind: "guard", payload: guardPayload(id: "edge"))
+    fits(model)
+    let card = CGRect(x: 0, y: 300, width: 420, height: 240)
+    clock.advance(1)
+    model.realPointerMoved(start: CGPoint(x: 600, y: 200), end: CGPoint(x: 0, y: 200), card: card)
+    // A start beyond the display is clamped before comparing.
+    model.realPointerMoved(start: CGPoint(x: -4, y: 200), end: CGPoint(x: 0, y: 290), card: card)
+    // Pushing against the left edge while moving down onto the card: the x
+    // delta is eaten by the edge (start x 5, location x 0) — still a real entry.
+    model.realPointerMoved(start: CGPoint(x: 5, y: 290), end: CGPoint(x: 0, y: 305), card: card)
+    let armed = model.isAllowArmed
+    #expect(armed)
+}
+
+@Test func noElasticityOnWhatBox() {
+    #expect(GuardCardView.whatBoxVerticalElasticity == .none)
 }
 #endif

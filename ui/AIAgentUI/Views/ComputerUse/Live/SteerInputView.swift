@@ -21,11 +21,12 @@ struct SteerInputView: View {
                 .font(.system(size: 10))
                 .foregroundStyle(LiveOverlayPalette.lavender)
                 .accessibilityHidden(true)
-            // Multi-line (up to 4 lines, then scroll); invisible / bidi
-            // characters are shown as visible markers (Ruling 79).
+            // Multi-line (up to 4 lines, then scroll). Every edit is judged in
+            // the setter, synchronously inside the keyDown dispatch (Ruling 91);
+            // invisible characters are removed, never shown as markers (B3).
             TextField("Tell the agent…", text: Binding(
                 get: { text },
-                set: { text = LiveOverlayModel.steerDisplayText($0) }
+                set: { text = model.steerFieldSet($0) }
             ), axis: .vertical)
                 .lineLimit(1...LiveOverlayModel.steerFieldMaxLines)
                 .textFieldStyle(.plain)
@@ -34,15 +35,16 @@ struct SteerInputView: View {
                 .focused($focused)
                 .onSubmit(submit)
                 .onExitCommand {
-                    // Esc clears a non-empty field; with it empty, Esc is Deny again.
+                    // Esc clears a non-empty field (a real Esc also clears a
+                    // taint); with it empty, Esc is Deny again.
                     if !text.isEmpty {
+                        model.steerEscapePressed()
                         model.steerClearRequested()
                         text = ""
                     }
                     endEditing()
                 }
                 .onChange(of: focused) { _, isFocused in model.steerFieldFocused = isFocused }
-                .onChange(of: text) { _, new in model.steerFieldChanged(to: new) }
             Button(action: submit) {
                 Image(systemName: "paperplane.fill")
                     .font(.system(size: 10))

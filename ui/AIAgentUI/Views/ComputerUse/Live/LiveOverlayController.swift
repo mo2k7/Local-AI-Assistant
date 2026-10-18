@@ -272,16 +272,16 @@ final class LiveOverlayController {
             model.guardSyntheticPointerMove()
             return
         }
-        guard let frame = currentGuardFrame else { return }
-        // Ruling 80: where this move started, by its own delta (top-left coordinates).
+        // Rulings 80 / 88b: where this move started, by its own delta
+        // (top-left coordinates); the model checks it against the last real end.
         let start = CGPoint(x: point.x - event.deltaX, y: point.y - event.deltaY)
-        model.guardPointerMoved(from: frame.contains(start), to: frame.contains(point))
+        model.realPointerMoved(start: start, end: point, card: currentGuardFrame)
     }
 
     /// A real left-mouse-down the panel delivered (after its filter).
     func realMouseDown(_ event: NSEvent, at point: CGPoint) {
         let onCard = currentGuardFrame?.contains(point) ?? false
-        model.noteMouseDown(event, onGuardCard: onCard)
+        model.noteMouseDown(event, onGuardCard: onCard, at: point)
     }
 
     private func currentMousePoint() -> CGPoint? {
@@ -399,6 +399,40 @@ final class LiveOverlayPanel: NSPanel {
         return !inputSuspended && LiveOverlayInputFilter.isProvablyRealInput(event)
     }
 
+    enum EditAction: Equatable { case paste, cut }
+    enum KeyEquivalentDecision: Equatable { case passThrough, swallow, performReal(EditAction) }
+
+    /// cmd+v / cmd+x can reach the field as key equivalents (bypassing
+    /// `sendEvent`'s keyDown path): a non-real one is swallowed, a real one is
+    /// performed by the panel under the dispatch marker (Ruling 91).
+    static func keyEquivalentDecision(_ event: NSEvent) -> KeyEquivalentDecision {
+        guard event.type == .keyDown,
+              event.modifierFlags.intersection(.deviceIndependentFlagsMask).contains(.command)
+        else { return .passThrough }
+        let action: EditAction
+        switch event.keyCode {
+        case 9: action = .paste
+        case 7: action = .cut
+        default: return .passThrough
+        }
+        return LiveOverlayInputFilter.isApprovalEvent(event) ? .performReal(action) : .swallow
+    }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        switch Self.keyEquivalentDecision(event) {
+        case .passThrough:
+            return super.performKeyEquivalent(with: event)
+        case .swallow:
+            return true
+        case .performReal(let action):
+            let selector = action == .paste ? #selector(NSText.paste(_:)) : #selector(NSText.cut(_:))
+            if let model = overlayModel {
+                model.withRealKeyDispatch(event) { _ = NSApp.sendAction(selector, to: nil, from: self) }
+            }
+            return true
+        }
+    }
+
     override func sendEvent(_ event: NSEvent) {
         guard shouldDeliver(event) else {
             // A filtered mouse-up still spends any recorded mouse-down (Ruling 53).
@@ -411,7 +445,11 @@ final class LiveOverlayPanel: NSPanel {
                                          deltaY: event.scrollingDeltaY)
         }
         if event.type == .keyDown, let model = overlayModel {
-            model.noteRealKeyDown(timestamp: event.timestamp)
+            // Ruling 91: before this keystroke edits anything, the steer field
+            // must still hold exactly what was last accepted.
+            if model.steerFieldFocused {
+                model.steerKeyDispatchBegins(fieldText: (firstResponder as? NSTextView)?.string)
+            }
             // Only this real Return, while delivered, can send a steer (Ruling 63).
             model.dispatchingKeyDown = event
             defer { model.dispatchingKeyDown = nil }
