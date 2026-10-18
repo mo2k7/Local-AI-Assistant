@@ -36,8 +36,10 @@ final class ShellApprovalLatch: @unchecked Sendable {
     /// paragraph separator (U+2028/2029), no format character (general category
     /// Cf: bidi controls, zero-width characters, U+FEFF, U+00AD, tag
     /// characters, …), no combining grapheme joiner (U+034F) and no variation
-    /// selector (U+FE00–FE0F, U+E0100–E01EF). These either change what the
-    /// shell runs or hide what the owner approved.
+    /// selector (U+FE00–FE0F, U+E0100–E01EF), and (Ruling 78) no
+    /// default-ignorable code point, no unassigned / private-use / surrogate
+    /// scalar and no U+180B–180F. These either change what the shell runs or
+    /// hide what the owner approved. Letters of any script stay allowed.
     static func isAcceptableCommand(_ command: String) -> Bool {
         !command.unicodeScalars.contains { scalar in
             let v = scalar.value
@@ -45,7 +47,13 @@ final class ShellApprovalLatch: @unchecked Sendable {
             if v == 0x7F || (0x80...0x9F).contains(v) { return true }
             if v == 0x2028 || v == 0x2029 || v == 0x034F { return true }
             if (0xFE00...0xFE0F).contains(v) || (0xE0100...0xE01EF).contains(v) { return true }
-            return scalar.properties.generalCategory == .format
+            if (0x180B...0x180F).contains(v) { return true }                // Ruling 78: Mongolian FVS / MVS
+            let props = scalar.properties
+            if props.isDefaultIgnorableCodePoint { return true }
+            switch props.generalCategory {
+            case .format, .unassigned, .privateUse, .surrogate: return true
+            default: return false
+            }
         }
     }
 

@@ -143,6 +143,36 @@ private func keyDowns(_ events: [CGEvent]) -> [CGEvent] { events.filter { $0.typ
     #expect(err != nil)
 }
 
+// MARK: Ruling 78 — default-ignorable, unassigned, private-use, Mongolian FVS
+
+@Test(arguments: [
+    0x180B, 0x180C, 0x180D, 0x180E, 0x180F,     // Mongolian free variation selectors / vowel separator
+    0x115F, 0x1160, 0x3164, 0xFFA0,             // Hangul fillers (default-ignorable, not Cf)
+    0x17B4, 0x17B5,                             // Khmer inherent vowels (default-ignorable)
+    0xE000, 0xF8FF, 0xF0000, 0x10FFFD,          // private use
+    0x0378, 0x0FFFF, 0x2FFFE, 0xE0080,          // unassigned
+] as [UInt32])
+@MainActor func runShellRejectsDefaultIgnorableAndUnassigned(_ value: UInt32) async throws {
+    let scalar = try #require(Unicode.Scalar(value))
+    let command = "ls" + String(Character(scalar)) + " -la"
+    #expect(!ShellApprovalLatch.isAcceptableCommand(command), "U+\(String(value, radix: 16))")
+    let latch = ShellApprovalLatch()
+    #expect(!latch.approve(command, scope: .task, token: testToken))
+    #expect(!latch.consume(command))
+    let scene = FakeScene()
+    let r = await scene.executor().perform(act(["type": "run_shell", "command": command]), registry: scene.registry)
+    #expect(!ok(r))
+    #expect(scene.system.all.isEmpty)
+    #expect(await ShellRunner.run(command, timeout: 5) != nil)
+}
+
+@Test func runShellAllowsNonEnglishFilenames() {
+    for good in ["ls ~/تقارير", "cat ملف.txt", "open résumé.pdf", "ls ~/Documents/日本語", "cp Ünïcödé.txt ~/",
+                 "ls ~/Документы", "echo 한국어", "ls ~/שלום", "touch ñandú.md"] {
+        #expect(ShellApprovalLatch.isAcceptableCommand(good), "\(good)")
+    }
+}
+
 @Test func ordinaryUnicodeCommandsStillAllowed() {
     for good in ["echo café", "ls ~/Документы", "echo 日本語", "printf '%s\\n' ✓"] {
         #expect(ShellApprovalLatch.isAcceptableCommand(good), "\(good)")
