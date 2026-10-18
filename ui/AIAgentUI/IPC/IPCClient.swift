@@ -857,22 +857,6 @@ final class IPCClient: ObservableObject {
         )
     }
     
-    /// Answers one specific pending confirmation by id. Computer-use approvals
-    /// use it: the task approval's id is the prompt request id, per-action
-    /// approvals use a backend-issued `cu-approval-…` id. Unlike
-    /// `confirmCurrentToolExecution` it does not depend on `currentRequestId`,
-    /// so it also works for `computer.start` sessions and while the main panel
-    /// is hidden behind the presence overlay.
-    func confirmToolExecution(requestId: String, approved: Bool) async throws {
-        _ = try await sendRPC(
-            method: "tool.confirm",
-            params: [
-                "request_id": AnyCodable(requestId),
-                "approved": AnyCodable(approved),
-            ]
-        )
-    }
-
     /// Sends a screen capture response back to the backend.
     func sendScreenCapture(
         requestId: String,
@@ -1349,7 +1333,16 @@ final class IPCClient: ObservableObject {
         guard let payload = String(data: data, encoding: .utf8) else {
             throw IPCRequestError.invalidPayload("Could not encode request payload.")
         }
-        let requestId = request.id
+        return try await sendEncodedRPC(requestId: request.id, method: method, correlationId: correlationId,
+                                        payload: payload)
+    }
+
+    /// Sends an already-encoded JSON-RPC request and waits for its reply.
+    private func sendEncodedRPC(requestId: String, method: String, correlationId: String,
+                                payload: String) async throws -> String {
+        guard socketManager.state == .connected else {
+            throw IPCRequestError.notConnected
+        }
         requestStartTimes[requestId] = Date()
         DebugLogger.log(
             "rpc_send",
@@ -1481,9 +1474,22 @@ extension IPCClient {
 // MARK: - Live computer use (docs/computer-use-live-protocol.md)
 
 extension IPCClient: LiveComputerIPC {
-    /// `computer.screen_state` (the provider's payload, verbatim).
+    /// `computer.screen_state` (the provider's payload, verbatim). The payload
+    /// (base64 PNG included) is JSON-encoded off the main actor.
     func sendScreenState(_ params: sending [String: Any]) async throws {
-        _ = try await sendRPC(method: "computer.screen_state", params: params.mapValues { AnyCodable($0) })
+        let id = UUID().uuidString
+        let correlation = UUID().uuidString
+        let json: String? = await Task.detached(priority: .userInitiated) {
+            var p = params
+            p["correlation_id"] = correlation
+            let request: [String: Any] = ["jsonrpc": kJSONRPCVersion, "id": id, "method": "computer.screen_state",
+                                          "params": p]
+            guard JSONSerialization.isValidJSONObject(request),
+                  let data = try? JSONSerialization.data(withJSONObject: request) else { return nil }
+            return String(data: data, encoding: .utf8)
+        }.value
+        guard let json else { throw IPCRequestError.invalidPayload("Could not encode computer.screen_state.") }
+        _ = try await sendEncodedRPC(requestId: id, method: "computer.screen_state", correlationId: correlation, payload: json)
     }
 
     /// `computer.act_result` (the executor's payload, verbatim).
@@ -1502,8 +1508,10 @@ extension IPCClient: LiveComputerIPC {
             kind: kind, text: text, askId: askId, point: point, elementId: elementId))
     }
 
-    /// `tool.confirm{request_id, approved, scope?}` for a guard card (C9).
-    func confirmToolExecution(requestId: String, approved: Bool, scope: String?) async throws {
+    /// `tool.confirm{request_id, approved, scope?}`: answers one pending
+    /// confirmation by id (guard cards C9; task / per-action approvals with no
+    /// scope). Independent of `currentRequestId`.
+    func confirmToolExecution(requestId: String, approved: Bool, scope: String? = nil) async throws {
         _ = try await sendRPC(method: "tool.confirm", params: Self.toolConfirmParams(
             requestId: requestId, approved: approved, scope: scope))
     }

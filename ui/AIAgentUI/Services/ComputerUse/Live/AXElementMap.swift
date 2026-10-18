@@ -194,6 +194,19 @@ final class ElementRegistry: @unchecked Sendable {
         return snapshots[id]
     }
 
+    /// Replaces this registry's contents with `other`'s (ids, snapshots and
+    /// perceived pid) in one step: the agent builds a perceive into a scratch
+    /// registry and adopts it only when no act is using the current ids.
+    func adopt(_ other: ElementRegistry) {
+        other.lock.lock()
+        let (els, snaps, p) = (other.elements, other.snapshots, other.pid)
+        other.lock.unlock()
+        lock.lock(); defer { lock.unlock() }
+        elements = els
+        snapshots = snaps
+        pid = p
+    }
+
     /// The smallest listed element whose perceive-time frame contains `point`.
     func snapshot(containing point: CGPoint) -> LiveElement? {
         lock.lock(); defer { lock.unlock() }

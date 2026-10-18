@@ -138,13 +138,19 @@ struct LiveActionExecutor: Sendable {
     /// The app keyboard input is meant for when no element names it.
     var targetPid: @Sendable () -> pid_t? = { TargetApp.current()?.pid }
     /// Brings `pid` to the front; true once it is frontmost.
-    var activate: @Sendable (pid_t) async -> Bool = { pid in await LiveActionExecutor.activateApp(pid) }
+    var activate: @Sendable (pid_t) async -> Bool = { pid in
+        await LiveActionExecutor.activateApp(pid, isHalted: { LiveHalt.shared.isHalted })
+    }
     var openURL: @Sendable (URL) async -> Bool = { url in await MainActor.run { NSWorkspace.shared.open(url) } }
     /// nil on success, else a sentence for the model.
     var openApp: @Sendable (String) async -> String? = { name in await LiveActionExecutor.launchApp(named: name) }
     var findApp: @Sendable (String) -> pid_t? = { name in LiveActionExecutor.runningApp(named: name) }
     /// Runs an approved command (process group, 60 s limit); nil on success.
-    var runShell: @Sendable (String) async -> String? = { cmd in await ShellRunner.run(cmd) }
+    var runShell: @Sendable (String) async -> String? = { cmd in
+        await ShellRunner.run(cmd, isHalted: { LiveHalt.shared.isHalted })
+    }
+    /// K2: the stop flag every injection point checks (`.shared` in the app).
+    var halt: LiveHalt = .shared
     /// Ruling 55b: run_shell needs the owner's on-screen approval of that exact command.
     var shellLatch: ShellApprovalLatch = .shared
     var sleep: @Sendable (Int) async throws -> Void = { ms in try await Task.sleep(nanoseconds: UInt64(ms) * 1_000_000) }
@@ -172,6 +178,38 @@ struct LiveActionExecutor: Sendable {
     init() {}
 
     static let ownAppError = "The target is the AI Agent app itself; nothing was done."
+    static let haltedError = "Stopped by the owner — nothing was done"
+
+    /// K2: stopped by the owner (halt) or the task was cancelled.
+    private var stopped: Bool { halt.isHalted || Task.isCancelled }
+
+    private func haltedResult(_ pre: Precheck, used: String = "ax") -> RunResult {
+        RunResult(outcome: .refused(Self.haltedError, pre), used: used)
+    }
+
+    /// The ONLY way press events are posted outside the typing hop: never once
+    /// stopped. Returns whether it was posted. A release (mouse up / key up)
+    /// for a press that WAS posted always goes out (`release`), so a halt can
+    /// never leave a button or key held down.
+    @discardableResult
+    private func post(_ event: CGEvent) -> Bool {
+        guard !stopped else { return false }
+        events.post(event)
+        return true
+    }
+
+    private func release(_ event: CGEvent) { events.post(event) }
+
+    /// The only AX writes: refused (`.apiDisabled`) once stopped.
+    private func axPerform(_ action: String, on element: AXUIElement) -> AXError {
+        guard !stopped else { return .apiDisabled }
+        return ax.perform(action, on: element)
+    }
+
+    private func axSet(_ attribute: String, to value: AnyObject, on element: AXUIElement) -> AXError {
+        guard !stopped else { return .apiDisabled }
+        return ax.set(attribute, to: value, on: element)
+    }
     /// `kAXErrorCannotComplete` on a press or set: the app may or may not have
     /// done it. Never success and never retried (Ruling 50); the backend
     /// treats the `outcome_unknown:` prefix as "re-perceive".
@@ -326,6 +364,7 @@ struct LiveActionExecutor: Sendable {
         let overlayHere = await onOverlay(p)
         if overlayHere { return Self.ownAppError }
         let overlayNumbers = await overlayNumbers()
+        if stopped { return Self.haltedError }                     // after the MainActor hops
         if topWindowIsOurs(p, overlayNumbers, overlayHere) { return Self.ownAppError }
         // Mouse events land in whatever window is on top there, which may not
         // be the app the model (and the guard) were looking at.
@@ -344,8 +383,10 @@ struct LiveActionExecutor: Sendable {
     private func ensureKeyboardTarget(_ pid: pid_t?) async -> String? {
         guard let target = pid ?? targetPid() else { return "There is no app to send keys to; nothing was done." }
         if target == ownPid { return Self.ownAppError }
+        if stopped { return Self.haltedError }
         if frontmostPid() == target { return nil }
         _ = await activate(target)
+        if stopped { return Self.haltedError }
         guard frontmostPid() == target else {
             return "Could not bring the target app to the front; nothing was typed."
         }
@@ -364,6 +405,7 @@ struct LiveActionExecutor: Sendable {
     /// I3: keyboard events must never reach this app.
     private func keyboardIsSafe() async -> String? {
         if await ourWindowIsKey() { return Self.ownAppError }
+        if stopped { return Self.haltedError }                     // after the MainActor hop
         if let focused = ax.focusedElement(), ax.pid(of: focused) == ownPid { return Self.ownAppError }
         return nil
     }
@@ -371,6 +413,7 @@ struct LiveActionExecutor: Sendable {
     // MARK: Dispatch
 
     private func run(_ r: ActRequest, registry: ElementRegistry) async -> RunResult {
+        if stopped { return haltedResult(.neutral) }
         let pointBased = r.point != nil || r.toPoint != nil
         if r.type == "key" || r.type == "type_text" || (pointBased && ["click", "double_click", "right_click",
                                                                          "scroll", "drag"].contains(r.type)) {
@@ -385,6 +428,7 @@ struct LiveActionExecutor: Sendable {
         case "scroll": return await scroll(r, registry: registry)
         case "drag": return await drag(r, registry: registry)
         case "open_app":
+            if stopped { return haltedResult(.neutral) }
             if let err = await openApp(r.name ?? "") { return RunResult(outcome: .failed(err, .neutral), used: "ax") }
             return RunResult(outcome: .done(.neutral), used: "ax")
         case "focus_window": return await focusWindow(r)
@@ -393,11 +437,14 @@ struct LiveActionExecutor: Sendable {
                 return RunResult(outcome: .refused("Only http or https addresses with a host can be opened; nothing was done.",
                                                    .neutral), used: "ax")
             }
+            if stopped { return haltedResult(.neutral) }
             return await openURL(url)
                 ? RunResult(outcome: .done(.neutral), used: "ax")
                 : RunResult(outcome: .failed("The address could not be opened.", .neutral), used: "ax")
         case "run_shell":
             let command = r.command ?? ""
+            // K2: checked BEFORE the approval is used up.
+            if stopped { return haltedResult(.neutral) }
             guard shellLatch.consume(command) else {
                 return RunResult(outcome: .refused("This command was not approved by the owner on screen; nothing was run.",
                                                    .neutral), used: "ax")
@@ -430,8 +477,9 @@ struct LiveActionExecutor: Sendable {
             case let .success(t): target = t
             case let .failure(e): return refused(e, used: axAction == nil ? "events" : "ax")
             }
+            if stopped { return haltedResult(target.precheck) }
             if let axAction, target.now.actions.contains(axAction as String) {
-                let err = ax.perform(axAction as String, on: target.element)
+                let err = axPerform(axAction as String, on: target.element)
                 // Never retry with events after an AX attempt (double action).
                 if err == .cannotComplete { return busy(target.precheck) }
                 guard err == .success else {
@@ -445,6 +493,7 @@ struct LiveActionExecutor: Sendable {
             if let err = await checkPoint(point, expecting: ax.pid(of: target.element)) {
                 return RunResult(outcome: .refused(err, target.precheck), used: "events")
             }
+            if stopped { return haltedResult(target.precheck, used: "events") }
             postClick(at: point, button: button, count: count)
             return RunResult(outcome: .done(target.precheck), used: "events",
                              after: AXElementMapBuilder.describe(target.element, id: id, reader: reader))
@@ -455,6 +504,7 @@ struct LiveActionExecutor: Sendable {
         if let err = await checkPoint(point, expecting: nil) {
             return RunResult(outcome: .refused(err, .neutral), used: "events")
         }
+        if stopped { return haltedResult(.neutral, used: "events") }
         postClick(at: point, button: button, count: count)
         return RunResult(outcome: .done(.neutral), used: "events")
     }
@@ -465,11 +515,10 @@ struct LiveActionExecutor: Sendable {
             ? (.rightMouseDown, .rightMouseUp) : (.leftMouseDown, .leftMouseUp)
         CursorRestorer(cursor: cursor).preserving {
             for i in 1...max(1, count) {
-                if let e = SyntheticEvents.mouse(down, at: point, button: button, clickState: Int64(i), source: source) {
-                    events.post(e)
-                }
-                if let e = SyntheticEvents.mouse(up, at: point, button: button, clickState: Int64(i), source: source) {
-                    events.post(e)
+                guard let d = SyntheticEvents.mouse(down, at: point, button: button, clickState: Int64(i), source: source),
+                      post(d) else { return }
+                if let u = SyntheticEvents.mouse(up, at: point, button: button, clickState: Int64(i), source: source) {
+                    release(u)
                 }
             }
         }
@@ -531,12 +580,12 @@ struct LiveActionExecutor: Sendable {
         let secure = now?.secure ?? true
         var used = "ax"
         var done = false
-        guard !Task.isCancelled else { return RunResult(outcome: .refused("Stopped before typing.", pre), used: "ax") }
+        if stopped { return haltedResult(pre) }
 
         switch r.mode {
         case "replace_all":
             if ax.isSettable(kAXValueAttribute, on: element) {
-                let e = ax.set(kAXValueAttribute, to: text as NSString, on: element)
+                let e = axSet(kAXValueAttribute, to: text as NSString, on: element)
                 if e == .cannotComplete { return busy(pre) }
                 done = e == .success
             }
@@ -548,7 +597,7 @@ struct LiveActionExecutor: Sendable {
             }
         case "replace_selection":
             if ax.isSettable(kAXSelectedTextAttribute, on: element) {
-                let e = ax.set(kAXSelectedTextAttribute, to: text as NSString, on: element)
+                let e = axSet(kAXSelectedTextAttribute, to: text as NSString, on: element)
                 if e == .cannotComplete { return busy(pre) }
                 done = e == .success
             }
@@ -563,14 +612,14 @@ struct LiveActionExecutor: Sendable {
                 if range[1] > 0 {
                     var caret = CFRange(location: range[0] + range[1], length: 0)
                     if let v = AXValueCreate(.cfRange, &caret) {
-                        let e = ax.set(kAXSelectedTextRangeAttribute, to: v, on: element)
+                        let e = axSet(kAXSelectedTextRangeAttribute, to: v, on: element)
                         if e == .cannotComplete { return busy(pre) }
                         caretOK = e == .success
                     } else { caretOK = false }
                     collapseWithArrow = !caretOK
                 }
                 if caretOK, ax.isSettable(kAXSelectedTextAttribute, on: element) {
-                    let e = ax.set(kAXSelectedTextAttribute, to: text as NSString, on: element)
+                    let e = axSet(kAXSelectedTextAttribute, to: text as NSString, on: element)
                     if e == .cannotComplete { return busy(pre) }
                     done = e == .success
                 }
@@ -608,7 +657,7 @@ struct LiveActionExecutor: Sendable {
         }
         let before = ax.focusedElement()
         // 2. Click.
-        guard !Task.isCancelled else { return RunResult(outcome: .refused("Stopped before the click.", .neutral), used: "events") }
+        if stopped { return haltedResult(.neutral, used: "events") }
         postClick(at: point, button: .left, count: 1)
         // 3. Wait (≤ 300 ms) for the focus to move.
         var focused = ax.focusedElement()
@@ -668,7 +717,7 @@ struct LiveActionExecutor: Sendable {
         let pid = ax.pid(of: element)
         if await ensureKeyboardTarget(pid) != nil { return keyboardRefusal(pre) }
         if let unsafe = await keyboardIsSafe() { return RunResult(outcome: .refused(unsafe, pre), used: "events") }
-        _ = ax.set(kAXFocusedAttribute, to: kCFBooleanTrue, on: element)
+        _ = axSet(kAXFocusedAttribute, to: kCFBooleanTrue, on: element)
         guard let pid, let focused = ax.focusedElement(ofPid: pid), CFEqual(focused, element) else {
             return RunResult(outcome: .refused("The app did not move the keyboard focus (could not focus the target field); "
                 + "nothing was typed.", pre), used: "events")
@@ -679,7 +728,7 @@ struct LiveActionExecutor: Sendable {
             let length = ((raw as? String) ?? (raw as? NSAttributedString)?.string).map { ($0 as NSString).length }
             var all = CFRange(location: 0, length: length ?? 0)
             guard let length, let value = AXValueCreate(.cfRange, &all), length >= 0,
-                  ax.set(kAXSelectedTextRangeAttribute, to: value, on: element) == .success else {
+                  axSet(kAXSelectedTextRangeAttribute, to: value, on: element) == .success else {
                 return RunResult(outcome: .refused("Could not select the field's text to replace it; nothing was typed.",
                                                    pre), used: "events")
             }
@@ -702,14 +751,15 @@ struct LiveActionExecutor: Sendable {
         // X6: before EVERY step, in one MainActor hop that also posts it: none
         // of our windows is key and the target is still frontmost.
         var typed = 0
-        let (events, gate, frontmost) = (self.events, self.ourWindowIsKeyNow, self.frontmostPid)
+        let (events, gate, frontmost, halt) = (self.events, self.ourWindowIsKeyNow, self.frontmostPid, self.halt)
         for step in steps {
             if Task.isCancelled {
                 return RunResult(outcome: .failed("Stopped before the typing finished; \(typed) characters were typed.",
                                                   pre), used: "events")
             }
+            if halt.isHalted { return haltedResult(pre, used: "events") }
             let posted: Bool = await MainActor.run {
-                guard !gate(), frontmost() == pid else { return false }
+                guard !halt.isHalted, !gate(), frontmost() == pid else { return false }
                 let source = SyntheticEvents.makeSource()
                 switch step {
                 case let .key(code):
@@ -731,8 +781,8 @@ struct LiveActionExecutor: Sendable {
     }
 
     private func tap(_ code: CGKeyCode, flags: CGEventFlags, source: CGEventSource?) {
-        if let d = SyntheticEvents.key(code, down: true, flags: flags, source: source) { events.post(d) }
-        if let u = SyntheticEvents.key(code, down: false, flags: flags, source: source) { events.post(u) }
+        guard let d = SyntheticEvents.key(code, down: true, flags: flags, source: source), post(d) else { return }
+        if let u = SyntheticEvents.key(code, down: false, flags: flags, source: source) { release(u) }
     }
 
     private func selectText(_ r: ActRequest, registry: ElementRegistry) async -> RunResult {
@@ -768,11 +818,12 @@ struct LiveActionExecutor: Sendable {
         } else {
             return RunResult(outcome: .refused("select_text needs match or range; nothing was done.", target.precheck), used: "ax")
         }
+        if stopped { return haltedResult(target.precheck) }
         var cf = CFRange(location: range[0], length: range[1])
         guard let value = AXValueCreate(.cfRange, &cf) else {
             return RunResult(outcome: .failed("The app did not accept the selection.", target.precheck), used: "ax")
         }
-        let e = ax.set(kAXSelectedTextRangeAttribute, to: value, on: target.element)
+        let e = axSet(kAXSelectedTextRangeAttribute, to: value, on: target.element)
         if e == .cannotComplete { return busy(target.precheck) }
         guard e == .success else {
             return RunResult(outcome: .failed("The app did not accept the selection.", target.precheck), used: "ax")
@@ -802,7 +853,8 @@ struct LiveActionExecutor: Sendable {
             return RunResult(outcome: .refused("A password field's value can't be set; nothing was done.", target.precheck),
                              used: "ax")
         }
-        let e = ax.set(kAXValueAttribute, to: (r.text ?? "") as NSString, on: target.element)
+        if stopped { return haltedResult(target.precheck) }
+        let e = axSet(kAXValueAttribute, to: (r.text ?? "") as NSString, on: target.element)
         if e == .cannotComplete { return busy(target.precheck) }
         guard e == .success else {
             return RunResult(outcome: .failed("The app did not accept the new value.", target.precheck), used: "ax")
@@ -822,8 +874,7 @@ struct LiveActionExecutor: Sendable {
             return RunResult(outcome: .refused("That key is not available (key not available on this keyboard layout); "
                 + "nothing was done.", .neutral), used: "events")
         }
-        guard !Task.isCancelled else { return RunResult(outcome: .refused("Stopped before the key was sent.", .neutral),
-                                                        used: "events") }
+        if stopped { return haltedResult(.neutral, used: "events") }
         tap(combo.keyCode, flags: combo.flags, source: SyntheticEvents.makeSource())
         return RunResult(outcome: .done(.neutral), used: "events")
     }
@@ -860,10 +911,11 @@ struct LiveActionExecutor: Sendable {
         case "left": (0, n)
         default: (0, -n)
         }
+        if stopped { return haltedResult(target?.precheck ?? .neutral, used: "events") }
         let source = SyntheticEvents.makeSource()
         CursorRestorer(cursor: cursor).preserving {
             cursor.warp(to: at)   // scroll goes to the window under the pointer
-            if let e = SyntheticEvents.scroll(lines: v, horizontal: h, at: at, source: source) { events.post(e) }
+            if let e = SyntheticEvents.scroll(lines: v, horizontal: h, at: at, source: source) { post(e) }
         }
         let pre = target?.precheck ?? .neutral
         let after = target.flatMap { AXElementMapBuilder.describe($0.element, id: $0.id, reader: reader) }
@@ -884,25 +936,28 @@ struct LiveActionExecutor: Sendable {
         case let .success((p, _)): to = p
         case let .failure(e): return RunResult(outcome: .refused("Destination: " + e.text, pre), used: "events")
         }
-        guard !Task.isCancelled else { return RunResult(outcome: .refused("Stopped before the drag.", pre), used: "events") }
+        if stopped { return haltedResult(pre, used: "events") }
         let source = SyntheticEvents.makeSource()
         // X7: on cancellation the button is released where the pointer IS (the
         // last posted point), never at the destination.
         let cancelled: Bool = CursorRestorer(cursor: cursor).preserving {
-            if let e = SyntheticEvents.mouse(.leftMouseDown, at: from, button: .left, source: source) { events.post(e) }
+            var pressed = false
+            if let e = SyntheticEvents.mouse(.leftMouseDown, at: from, button: .left, source: source) { pressed = post(e) }
             var last = from
             var stopped = false
             let steps = 10
             for i in 1...steps {
                 let t = CGFloat(i) / CGFloat(steps)
                 let p = CGPoint(x: from.x + (to.x - from.x) * t, y: from.y + (to.y - from.y) * t)
-                if let e = SyntheticEvents.mouse(.leftMouseDragged, at: p, button: .left, source: source) { events.post(e) }
+                if let e = SyntheticEvents.mouse(.leftMouseDragged, at: p, button: .left, source: source) { post(e) }
                 last = p
-                if Task.isCancelled { stopped = true; break }
+                if Task.isCancelled || halt.isHalted { stopped = true; break }
                 usleep(8_000)
             }
             let release = stopped ? last : to
-            if let e = SyntheticEvents.mouse(.leftMouseUp, at: release, button: .left, source: source) { events.post(e) }
+            if pressed, let e = SyntheticEvents.mouse(.leftMouseUp, at: release, button: .left, source: source) {
+                self.release(e)
+            }
             return stopped
         }
         if cancelled { return RunResult(outcome: .failed("Stopped during drag; the item was not dropped at the destination.",
@@ -926,8 +981,8 @@ struct LiveActionExecutor: Sendable {
         for window in ax.windows(ofPid: pid) {
             let t = (AXElementMapBuilder.values(reader.read(window, [kAXTitleAttribute]))[kAXTitleAttribute] as? String) ?? ""
             guard t.localizedCaseInsensitiveContains(title) else { continue }
-            let raised = ax.perform(kAXRaiseAction, on: window)
-            let main = ax.set(kAXMainAttribute, to: kCFBooleanTrue, on: window)
+            let raised = axPerform(kAXRaiseAction, on: window)
+            let main = axSet(kAXMainAttribute, to: kCFBooleanTrue, on: window)
             if raised == .cannotComplete || main == .cannotComplete { return busy(.neutral) }
             guard raised == .success || main == .success else {
                 return RunResult(outcome: .failed("The window \"\(title)\" could not be brought forward.", .neutral), used: "ax")
@@ -939,14 +994,18 @@ struct LiveActionExecutor: Sendable {
 
     // MARK: Live system helpers
 
-    static func activateApp(_ pid: pid_t) async -> Bool {
+    /// Brings `pid` forward. Aborts (false) the moment `isHalted` is true or
+    /// the task is cancelled; never activates anything once halted.
+    static func activateApp(_ pid: pid_t, isHalted: @Sendable () -> Bool) async -> Bool {
+        guard !isHalted(), !Task.isCancelled else { return false }
         guard let app = NSRunningApplication(processIdentifier: pid) else { return false }
         _ = app.activate()
         for _ in 0..<20 {
+            if isHalted() || Task.isCancelled { return false }
             if NSWorkspace.shared.frontmostApplication?.processIdentifier == pid { return true }
-            try? await Task.sleep(nanoseconds: 25_000_000)
+            do { try await Task.sleep(nanoseconds: 25_000_000) } catch { return false }
         }
-        return NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
+        return !isHalted() && NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
     }
 
     static func runningApp(named name: String) -> pid_t? {

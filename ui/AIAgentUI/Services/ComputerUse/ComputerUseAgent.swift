@@ -45,12 +45,24 @@ final class NoopLiveUISink: LiveUISink {
 /// - task approval (`approval_request` / `approval_resolved`, before a session)
 ///   stays on the existing approval panel.
 ///
-/// Perception and actions run off the main actor, in tasks the kill switch
-/// cancels locally (it never waits for the backend). Ids resolve through one
-/// registry (`ElementRegistry.shared` in the app, Ruling 20). Approved shell
-/// commands are forgotten whenever a session ends, is stopped, or the kill
-/// switch fires (Ruling 55b). Nothing here starts the microphone: voice is
-/// push-to-talk only (T13b-2).
+/// Gates (Rulings 72–74), checked before anything runs; a gated perceive/act
+/// is ANSWERED (with its op_id) and never executed:
+/// - `halted`: set by the kill switch, Stop, a session end (`done` / `error` /
+///   `state: stopped`) and a backend disconnect; cleared ONLY when the owner
+///   approves a new task (a backend `state: running` never clears it). The
+///   agent starts halted.
+/// - `ownerHolds`: set when the app sends `take_over` / `pause`, cleared when it
+///   sends `hand_back` / `resume`.
+/// - no live view: while `uiSink` is the no-op sink, nothing runs (a session
+///   must never run invisibly; 13b-2 binds the overlay).
+/// The executor's `LiveHalt` is set alongside, so work already past its
+/// pre-check injects nothing either (K2).
+///
+/// Perception and actions run off the main actor. At most one act runs at a
+/// time; a perceive may run beside it but its new ids are adopted into the
+/// registry only after the act finished (Ruling 20: one id space). Approved
+/// shell commands are forgotten on every stop. Nothing here starts the
+/// microphone: voice is push-to-talk only (T13b-2).
 @MainActor
 final class ComputerUseAgent {
     private let ipc: any LiveComputerIPC
@@ -58,7 +70,16 @@ final class ComputerUseAgent {
     private var executor: LiveActionExecutor
     private let registry: ElementRegistry
     private let latch: ShellApprovalLatch
+    private let permissions: @MainActor () -> (accessibility: Bool, screenRecording: Bool)
+    private let onPermissionsMissing: @MainActor () -> Void
+
     private var inFlight: [String: (token: UUID, task: Task<Void, Never>)] = [:]
+    private var actInFlight: (opId: String, task: Task<Void, Never>)?
+    /// Bumped by every stop; results of an older generation are dropped.
+    private var generation = 0
+
+    private(set) var halted: Bool
+    private(set) var ownerHolds = false
 
     var uiSink: any LiveUISink = NoopLiveUISink()
 
@@ -71,19 +92,32 @@ final class ComputerUseAgent {
     /// perceive/act operations still running (tests).
     var inFlightCount: Int { inFlight.count }
 
+    static let stoppedAct = "Stopped by the owner — nothing was done"
+    static let pausedAct = "Paused by the owner — nothing was done"
+    static let noViewText = "Live view unavailable — nothing was done"
+
     init(
         ipc: any LiveComputerIPC,
         provider: ScreenStateProvider = .live,
         executor: LiveActionExecutor = LiveActionExecutor(),
         registry: ElementRegistry = .shared,
-        latch: ShellApprovalLatch = .shared
+        latch: ShellApprovalLatch = .shared,
+        startHalted: Bool = true,
+        permissions: @escaping @MainActor () -> (accessibility: Bool, screenRecording: Bool) = {
+            (AXIsProcessTrusted(), CGPreflightScreenCaptureAccess())
+        },
+        onPermissionsMissing: @escaping @MainActor () -> Void = { ComputerUseAgent.showPermissionsOnboarding() }
     ) {
         self.ipc = ipc
         self.provider = provider
         self.executor = executor
         self.registry = registry
         self.latch = latch
+        self.halted = startHalted
+        self.permissions = permissions
+        self.onPermissionsMissing = onPermissionsMissing
         self.executor.overlay = nil
+        if startHalted { executor.halt.halt() }
     }
 
     /// Routes "computer" domain system events. Wired from AppState's onSystemEvent.
@@ -97,17 +131,13 @@ final class ComputerUseAgent {
         case "ui":
             guard let kind = event.payload["kind"] as? String else { return }
             uiSink.apply(kind: kind, payload: event.payload)
-            if Self.endsSession(kind: kind, payload: event.payload) { sessionEnded() }
-        case "approval_request":
-            // Task approval before a session (orchestrator). Answered with
-            // tool.confirm for this exact approval id; no answer = denied.
-            guard let request = ComputerUseApprovalRequest.from(payload: event.payload) else { return }
-            let ipc = self.ipc
-            ComputerUseApprovalController.shared.present(request) { approved in
-                Task { @MainActor in
-                    try? await ipc.confirmToolExecution(requestId: request.approvalId, approved: approved, scope: nil)
-                }
+            if Self.endsSession(kind: kind, payload: event.payload) {
+                sessionEnded()
+                if kind == "done" || kind == "error" { ComputerUseApprovalController.shared.dismissAll() }
             }
+        case "approval_request":
+            guard let request = ComputerUseApprovalRequest.from(payload: event.payload) else { return }
+            presentApproval(request)
         case "approval_resolved":
             if let approvalId = event.payload["approval_id"] as? String {
                 ComputerUseApprovalController.shared.dismiss(approvalId: approvalId)
@@ -120,6 +150,55 @@ final class ComputerUseAgent {
     /// `ui` events that end a session (Ruling 56): done, error, state stopped.
     static func endsSession(kind: String, payload: [String: Any]) -> Bool {
         kind == "done" || kind == "error" || (kind == "state" && (payload["state"] as? String) == "stopped")
+    }
+
+    // MARK: Task approval (J4) and the gates (K1)
+
+    private func presentApproval(_ request: ComputerUseApprovalRequest) {
+        let ipc = self.ipc
+        if request.isTask {
+            let granted = permissions()
+            if !granted.accessibility || !granted.screenRecording {
+                // Restore the onboarding: show what's missing and deny the task
+                // (tool.confirm has no reason field; the notification + modal
+                // carry it).
+                onPermissionsMissing()
+                NotificationCenter.default.post(name: .computerUsePermissionsMissing, object: nil)
+                Task { try? await ipc.confirmToolExecution(requestId: request.approvalId, approved: false, scope: nil) }
+                return
+            }
+        }
+        ComputerUseApprovalController.shared.present(request) { [weak self] approved in
+            Task { @MainActor in
+                self?.taskApprovalAnswered(requestKindIsTask: request.isTask, approved: approved)
+                try? await ipc.confirmToolExecution(requestId: request.approvalId, approved: approved, scope: nil)
+            }
+        }
+    }
+
+    /// The owner answered an approval. Only an APPROVED TASK reopens the gates
+    /// (and starts from a clean state: nothing in flight, no approved commands).
+    func taskApprovalAnswered(requestKindIsTask: Bool, approved: Bool) {
+        guard requestKindIsTask, approved else { return }
+        stopLocally()
+        halted = false
+        ownerHolds = false
+        executor.halt.clear()
+    }
+
+    private static func showPermissionsOnboarding() {
+        let pm = PermissionsManager.shared
+        if pm.checkPermission(.accessibility) != .authorized { pm.requestPermission(.accessibility) }
+        if pm.checkPermission(.screenRecording) != .authorized { pm.requestPermission(.screenRecording) }
+        pm.showPermissionsModal = true
+    }
+
+    /// Why perceive/act may not run now, or nil.
+    private func gate() -> (act: String, perceive: String)? {
+        if halted { return (Self.stoppedAct, "Stopped by the owner") }
+        if ownerHolds { return (Self.pausedAct, "Paused by the owner") }
+        if uiSink is NoopLiveUISink { return (Self.noViewText, Self.noViewText) }
+        return nil
     }
 
     // MARK: Owner input (T13b-2 binds the overlay to these)
@@ -138,7 +217,17 @@ final class ComputerUseAgent {
     }
 
     func sendControl(_ action: String, mode: String? = nil) {
-        if action == "stop" { stopLocally() }
+        switch action {
+        case "stop": stopLocally()
+        case "take_over", "pause":
+            ownerHolds = true
+            executor.halt.halt()
+            cancelInFlight()
+        case "hand_back", "resume":
+            ownerHolds = false
+            if !halted { executor.halt.clear() }
+        default: break
+        }
         let ipc = self.ipc
         Task { try? await ipc.sendControl(action: action, mode: mode) }
     }
@@ -149,8 +238,8 @@ final class ComputerUseAgent {
         Task { try? await ipc.sendSteer(kind: kind, text: text, askId: askId, point: point, elementId: elementId) }
     }
 
-    /// ⌘⌥Esc: stop all local work NOW (cancel in-flight perceive/act, forget
-    /// approved commands, drop the task approval prompt), then tell the
+    /// ⌘⌥Esc: stop all local work NOW (halt, cancel in-flight perceive/act,
+    /// forget approved commands, drop the task approval prompt), then tell the
     /// backend, without waiting for it.
     func killSwitch() {
         stopLocally()
@@ -159,62 +248,108 @@ final class ComputerUseAgent {
         Task { try? await ipc.sendComputerStop() }
     }
 
+    /// J2: the backend went away: same as a stop.
+    func backendDisconnected() {
+        stopLocally()
+        ComputerUseApprovalController.shared.dismissAll()
+    }
+
+    /// Synchronous: halt first (so nothing injects), then cancel and forget.
     private func stopLocally() {
-        for entry in inFlight.values { entry.task.cancel() }
-        inFlight.removeAll()
+        halted = true
+        executor.halt.halt()
+        cancelInFlight()
         latch.clearAll()
     }
 
+    private func cancelInFlight() {
+        generation += 1
+        for entry in inFlight.values { entry.task.cancel() }
+        inFlight.removeAll()
+        actInFlight = nil
+    }
+
     private func sessionEnded() {
-        latch.clearAll()
+        stopLocally()
     }
 
     // MARK: perceive / act
 
     private func startPerceive(_ payload: [String: Any]) {
         let opId = payload["op_id"] as? String ?? ""
+        let ipc = self.ipc
+        if let refusal = gate() {
+            let text = refusal.perceive
+            track("reply-\(UUID().uuidString)") { try? await ipc.sendScreenState(ScreenStateProvider.errorPayload(opId, text)) }
+            return
+        }
         let maxElements = min(max((payload["max_elements"] as? Int) ?? 400, 1), 400)
-        let (provider, ipc) = (self.provider, self.ipc)
-        track(opId) {
+        let (provider, registry) = (self.provider, self.registry)
+        let generation = self.generation
+        track(opId) { [weak self] in
+            let scratch = ElementRegistry()
             let state: [String: Any]
             do {
-                state = try await provider.capture(opId: opId, maxElements: maxElements)
+                state = try await provider.capture(opId: opId, maxElements: maxElements, registry: scratch)
             } catch {
                 return  // cancelled (kill switch / stop): no reply
             }
-            guard !Task.isCancelled else { return }
+            // One id space: adopt the new ids only once no act uses the old ones.
+            while let running = await self?.runningAct() { await running.value }
+            guard !Task.isCancelled, await self?.isCurrent(generation) == true else { return }
+            registry.adopt(scratch)
             try? await ipc.sendScreenState(state)
         }
     }
 
     private func startAct(_ payload: [String: Any]) {
         let opId = payload["op_id"] as? String ?? ""
+        let ipc = self.ipc
+        func refuse(_ text: String) {
+            track("reply-\(UUID().uuidString)") {
+                try? await ipc.sendActResult(LiveActionExecutor.result(opId, .refused(text, .neutral), used: "ax"))
+            }
+        }
+        if let refusal = gate() { refuse(refusal.act); return }
+        if let running = actInFlight {
+            refuse(running.opId == opId ? "duplicate op_id — that action is already running"
+                                         : "busy — one action at a time")
+            return
+        }
         // Hand the payload over as JSON so the off-main task owns its own copy.
         let data = JSONSerialization.isValidJSONObject(payload) ? try? JSONSerialization.data(withJSONObject: payload) : nil
-        let (executor, registry, ipc) = (self.executor, self.registry, self.ipc)
-        track(opId) {
+        let (executor, registry) = (self.executor, self.registry)
+        let generation = self.generation
+        let task = track(opId) { [weak self] in
             let fresh = data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
                 ?? ["op_id": opId]
             let result = await executor.perform(fresh, registry: registry)
-            guard !Task.isCancelled else { return }   // stopped: no reply
+            guard !Task.isCancelled, await self?.isCurrent(generation) == true else { return }   // stopped: dropped
             try? await ipc.sendActResult(result)
         }
+        actInFlight = (opId, task)
     }
 
+    private func runningAct() -> Task<Void, Never>? { actInFlight?.task }
+
+    private func isCurrent(_ g: Int) -> Bool { g == generation && !halted }
+
     /// Runs `body` off the main actor and remembers it until it finishes.
-    private func track(_ opId: String, _ body: @escaping @Sendable () async -> Void) {
+    @discardableResult
+    private func track(_ opId: String, _ body: @escaping @Sendable () async -> Void) -> Task<Void, Never> {
         let key = opId.isEmpty ? UUID().uuidString : opId
         let token = UUID()
-        inFlight[key]?.task.cancel()
         let task = Task.detached(priority: .userInitiated) { [weak self] in
             await body()
             await self?.finished(key, token)
         }
         inFlight[key] = (token, task)
+        return task
     }
 
     private func finished(_ key: String, _ token: UUID) {
         if inFlight[key]?.token == token { inFlight.removeValue(forKey: key) }
+        if let act = actInFlight, act.opId == key, inFlight[key] == nil { actInFlight = nil }
     }
 }
 #endif

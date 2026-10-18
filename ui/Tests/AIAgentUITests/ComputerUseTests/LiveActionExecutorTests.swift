@@ -97,6 +97,7 @@ struct FakeScene {
     let cursor = FakeCursor()
     let system = Calls()
     let latch = ShellApprovalLatch()
+    let halt = LiveHalt()
     var button: AXUIElement!
     var plain: AXUIElement!
     var field: AXUIElement!
@@ -142,6 +143,8 @@ struct FakeScene {
         ex.ourWindowIsKeyNow = { false }
         ex.topWindowIsOurs = { _, _, _ in false }
         ex.shellLatch = latch
+        ex.halt = halt                      // never the process-wide halt in tests
+        ex.runShell = { [system] cmd in system.add("shell:\(cmd)"); return nil }
         return ex
     }
 

@@ -91,7 +91,9 @@ struct ScreenStateProvider: Sendable {
     /// True when this call newly enabled the AX tree (Chromium/Electron).
     var enableTree: @Sendable (_ pid: pid_t) -> Bool
     var windowList: @Sendable (_ pid: pid_t) -> AXWindowListing
-    var elementMap: @Sendable (_ pid: pid_t, _ maxElements: Int) -> ElementMap
+    /// Builds the map INTO `registry` (the agent passes a scratch registry and
+    /// adopts it into `.shared` only once no act is running).
+    var elementMap: @Sendable (_ pid: pid_t, _ maxElements: Int, _ registry: ElementRegistry) -> ElementMap
     var secureScan: @Sendable (_ windows: AXWindowListing) -> SecureFieldScan
     var display: @Sendable () -> DisplayGeometry
     var accessibilityTrusted: @Sendable () -> Bool
@@ -112,7 +114,9 @@ struct ScreenStateProvider: Sendable {
         targetApp: { TargetApp.current() },
         enableTree: { pid in AXEnablement.prepare(pid: pid, deadline: Date().addingTimeInterval(AXEnablement.enableBudget)) },
         windowList: { pid in AXElementMapBuilder.listWindows(pid: pid) },
-        elementMap: { pid, maxElements in AXElementMapBuilder.build(pid: pid, maxElements: maxElements) },
+        elementMap: { pid, maxElements, registry in
+            AXElementMapBuilder.build(pid: pid, maxElements: maxElements, registry: registry)
+        },
         secureScan: { windows in
             AXElementMapBuilder.secureFieldScan(listing: windows, budget: secureScanBudget,
                                                 reader: LiveAXReader(perCallTimeout: 0.25))
@@ -123,7 +127,8 @@ struct ScreenStateProvider: Sendable {
 
     /// The exact `computer.screen_state` params for the perceive `opId`.
     /// Throws only `CancellationError`.
-    func capture(opId: String, maxElements: Int = 400) async throws -> sending [String: Any] {
+    func capture(opId: String, maxElements: Int = 400,
+                 registry: ElementRegistry = .shared) async throws -> sending [String: Any] {
         guard accessibilityTrusted() else {
             return Self.errorPayload(opId, "Accessibility permission is not granted")
         }
@@ -135,7 +140,7 @@ struct ScreenStateProvider: Sendable {
 
         let (elementMap, secureScan, screenshot) = (self.elementMap, self.secureScan, self.screenshot)
         let scanTask = Task.detached(priority: .userInitiated) { secureScan(windows) }
-        let mapTask = Task.detached(priority: .userInitiated) { elementMap(app.pid, maxElements) }
+        let mapTask = Task.detached(priority: .userInitiated) { elementMap(app.pid, maxElements, registry) }
 
         var shot: LiveScreenshot?
         if windows.complete, !windows.windows.isEmpty {

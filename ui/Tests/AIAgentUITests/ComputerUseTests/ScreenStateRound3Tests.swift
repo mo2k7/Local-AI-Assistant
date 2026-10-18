@@ -52,7 +52,7 @@ private func provider(
     walked: [CGRect] = [mainFrame],
     windowLists: [AXWindowListing] = [listing()],
     treeReady: Bool = true,
-    elementMap: @escaping @Sendable (pid_t, Int) -> ElementMap = { _, _ in ElementMap(elements: [], truncated: false, tier: "ax") },
+    elementMap: @escaping @Sendable (pid_t, Int, ElementRegistry) -> ElementMap = { _, _, _ in ElementMap(elements: [], truncated: false, tier: "ax") },
     screenshot: (@Sendable (pid_t, [CGRect]) async throws -> LiveScreenshot)? = nil,
     secureScan: (@Sendable (AXWindowListing) -> SecureFieldScan)? = nil
 ) -> ScreenStateProvider {
@@ -161,7 +161,7 @@ private func imageSent(_ payload: [String: Any]) -> Bool {
     // The tree gets enabled only inside the element map (build(pid:) calls
     // prepare): readiness is checked AFTER the map, so this perceive has no image.
     let enabled = LockFlag()
-    var p = provider(elementMap: { _, _ in enabled.set(); return ElementMap(elements: [], truncated: false, tier: "ax") })
+    var p = provider(elementMap: { _, _, _ in enabled.set(); return ElementMap(elements: [], truncated: false, tier: "ax") })
     p.treeReady = { _ in !enabled.get() }      // freshly enabled ⇒ not ready yet
     #expect(!imageSent(try await p.capture(opId: "op", maxElements: 400)))
 }

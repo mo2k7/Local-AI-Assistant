@@ -1,0 +1,266 @@
+#if os(macOS)
+import AppKit
+import CoreGraphics
+import Foundation
+import Testing
+@testable import AIAgentApp
+
+// 13b-1 fix round 1 (Rulings 72, 73, 74; K1, K2, J1–J4). Fakes only.
+
+@MainActor
+private func gatedAgent(_ ipc: FakeLiveIPC, scene: FakeScene = FakeScene(), startHalted: Bool = false,
+                        latch: ShellApprovalLatch = ShellApprovalLatch(),
+                        permissions: @escaping @MainActor () -> (accessibility: Bool, screenRecording: Bool) = { (true, true) },
+                        onPermissionsMissing: @escaping @MainActor () -> Void = {}) -> ComputerUseAgent {
+    let agent = ComputerUseAgent(ipc: ipc, provider: fakeAgentProvider(), executor: scene.executor(),
+                                 registry: scene.registry, latch: latch, startHalted: startHalted,
+                                 permissions: permissions, onPermissionsMissing: onPermissionsMissing)
+    agent.uiSink = RecordingUISink()
+    return agent
+}
+
+private func lastError(_ results: [[String: Any]]) -> String { (results.last?["error"] as? String) ?? "" }
+private func lastOK(_ results: [[String: Any]]) -> Bool { (results.last?["ok"] as? Bool) ?? false }
+
+// MARK: K1 — halted / ownerHolds gates
+
+@Test @MainActor func actAfterKillIsRefusedNotExecuted() async throws {
+    let ipc = FakeLiveIPC()
+    let scene = FakeScene()
+    let agent = gatedAgent(ipc, scene: scene)
+    agent.killSwitch()
+    agent.handle(event("act", ["op_id": "a1", "action": ["type": "click", "element_id": scene.id("Save")]]))
+    await settle(agent)
+    #expect(ipc.actResults.count == 1)
+    #expect(ipc.actResults.first?["op_id"] as? String == "a1")
+    #expect(!lastOK(ipc.actResults))
+    #expect(lastError(ipc.actResults) == "Stopped by the owner — nothing was done")
+    #expect(scene.nothingExecuted)
+}
+
+@Test @MainActor func perceiveAfterStopIsRefused() async throws {
+    let ipc = FakeLiveIPC()
+    let log = ThreadLog()
+    let scene = FakeScene()
+    let agent = ComputerUseAgent(ipc: ipc, provider: fakeAgentProvider(log: log), executor: scene.executor(),
+                                 registry: scene.registry, latch: ShellApprovalLatch(), startHalted: false)
+    agent.uiSink = RecordingUISink()
+    agent.sendControl("stop")
+    agent.handle(event("perceive", ["op_id": "p1", "max_elements": 400]))
+    await settle(agent)
+    let reply = try #require(ipc.screenStates.first)
+    #expect(Set(reply.keys) == ["op_id", "error"])
+    #expect(reply["error"] as? String == "Stopped by the owner")
+    #expect(log.onMain("screenshot") == nil)          // the provider never ran
+}
+
+@Test @MainActor func backendRunningDoesNotReopenAfterKill() async throws {
+    let ipc = FakeLiveIPC()
+    let scene = FakeScene()
+    let agent = gatedAgent(ipc, scene: scene)
+    agent.killSwitch()
+    agent.handle(event("ui", ["kind": "state", "state": "running", "mode": "auto"]))
+    agent.handle(event("act", ["op_id": "a1", "action": ["type": "click", "element_id": scene.id("Save")]]))
+    await settle(agent)
+    #expect(!lastOK(ipc.actResults))
+    #expect(scene.nothingExecuted)
+}
+
+@Test @MainActor func newTaskApprovalReopens() async throws {
+    let ipc = FakeLiveIPC()
+    let scene = FakeScene()
+    let agent = gatedAgent(ipc, scene: scene, startHalted: true)
+    agent.handle(event("act", ["op_id": "a0", "action": ["type": "click", "element_id": scene.id("Save")]]))
+    await settle(agent)
+    #expect(!lastOK(ipc.actResults))                 // fail closed until a task is approved
+    // A per-action approval does NOT reopen.
+    agent.taskApprovalAnswered(requestKindIsTask: false, approved: true)
+    agent.handle(event("act", ["op_id": "a1", "action": ["type": "click", "element_id": scene.id("Save")]]))
+    await settle(agent)
+    #expect(!lastOK(ipc.actResults))
+    // A denied task does not reopen either.
+    agent.taskApprovalAnswered(requestKindIsTask: true, approved: false)
+    agent.handle(event("act", ["op_id": "a2", "action": ["type": "click", "element_id": scene.id("Save")]]))
+    await settle(agent)
+    #expect(!lastOK(ipc.actResults))
+    // The owner approves a new task: open.
+    agent.taskApprovalAnswered(requestKindIsTask: true, approved: true)
+    agent.handle(event("act", ["op_id": "a3", "action": ["type": "click", "element_id": scene.id("Save")]]))
+    await settle(agent)
+    #expect(lastOK(ipc.actResults), "\(ipc.actResults.last ?? [:])")
+    #expect(scene.ax.calls == ["perform:AXPress"])
+}
+
+@Test @MainActor func takeOverRefusesActsUntilHandBack() async throws {
+    let ipc = FakeLiveIPC()
+    let scene = FakeScene()
+    let agent = gatedAgent(ipc, scene: scene)
+    for hold in ["take_over", "pause"] {
+        agent.sendControl(hold)
+        agent.handle(event("act", ["op_id": "h-\(hold)", "action": ["type": "click", "element_id": scene.id("Save")]]))
+        agent.handle(event("perceive", ["op_id": "hp-\(hold)", "max_elements": 400]))
+        await settle(agent)
+        #expect(!lastOK(ipc.actResults), "\(hold)")
+        #expect(lastError(ipc.actResults) == "Paused by the owner — nothing was done")
+        #expect(ipc.screenStates.last?["error"] as? String == "Paused by the owner")
+        agent.sendControl(hold == "take_over" ? "hand_back" : "resume")
+    }
+    #expect(scene.ax.calls.isEmpty)
+    agent.handle(event("act", ["op_id": "ok", "action": ["type": "click", "element_id": scene.id("Save")]]))
+    await settle(agent)
+    #expect(lastOK(ipc.actResults))
+}
+
+// MARK: K2 — LiveHalt at every injection choke point
+
+@Test @MainActor func killDuringKeyPrecheckPostsNothing() async throws {
+    let scene = FakeScene()
+    var ex = scene.executor()
+    let halt = ex.halt
+    ex.ourWindowIsKey = { halt.halt(); return false }          // the kill lands during the pre-check hop
+    let r = await ex.perform(act(["type": "key", "combo": "return"]), registry: scene.registry)
+    #expect(!ok(r))
+    #expect(scene.poster.events.isEmpty)
+}
+
+@Test @MainActor func killDuringClickPrecheckPostsNothing() async throws {
+    let scene = FakeScene()
+    var ex = scene.executor()
+    let halt = ex.halt
+    ex.ownsPoint = { _ in halt.halt(); return false }
+    let r = await ex.perform(act(["type": "click", "x": 600, "y": 600]), registry: scene.registry)
+    #expect(!ok(r))
+    #expect(scene.poster.events.isEmpty)
+    #expect(scene.cursor.warps.isEmpty)
+    // AX writes are blocked too, even when called directly.
+    let s2 = FakeScene()
+    let ex2 = s2.executor()
+    ex2.halt.halt()
+    let r2 = await ex2.perform(act(["type": "click", "element_id": s2.id("Save")]), registry: s2.registry)
+    #expect(!ok(r2))
+    #expect(s2.ax.calls.isEmpty)
+}
+
+@Test @MainActor func killBeforeSpawnDoesNotConsumeLatchOrSpawn() async throws {
+    let scene = FakeScene()
+    scene.latch.approve("echo hi", scope: .once, token: testToken)
+    let ex = scene.executor()
+    ex.halt.halt()
+    let r = await ex.perform(act(["type": "run_shell", "command": "echo hi"]), registry: scene.registry)
+    #expect(!ok(r))
+    #expect(scene.system.all.isEmpty)              // never spawned
+    #expect(scene.latch.consume("echo hi"))       // and the approval is still there
+}
+
+@Test func activateAppAbortsOnHalt() async throws {
+    let started = Date()
+    let activated = await LiveActionExecutor.activateApp(getpid(), isHalted: { true })
+    #expect(!activated)
+    let elapsed = Date().timeIntervalSince(started)
+    let limit = 0.1
+    #expect(elapsed < limit)
+}
+
+// MARK: J1 / J2 — session end and disconnect
+
+@Test @MainActor func sessionEndCancelsInFlightWork() async throws {
+    let ipc = FakeLiveIPC()
+    let scene = FakeScene()
+    var executor = scene.executor()
+    let waitEnded = ThreadLog()
+    executor.sleep = { ms in defer { waitEnded.mark("ended") }; try await Task.sleep(nanoseconds: UInt64(ms) * 1_000_000) }
+    let agent = ComputerUseAgent(ipc: ipc, provider: fakeAgentProvider(), executor: executor,
+                                 registry: scene.registry, latch: ShellApprovalLatch(), startHalted: false)
+    agent.uiSink = RecordingUISink()
+    agent.handle(event("act", ["op_id": "a1", "action": ["type": "wait", "ms": 10_000]]))
+    try await Task.sleep(nanoseconds: 30_000_000)
+    agent.handle(event("ui", ["kind": "done", "summary": "Finished"]))
+    var ended = false
+    for _ in 0..<100 where !ended { try await Task.sleep(nanoseconds: 5_000_000); ended = waitEnded.onMain("ended") != nil }
+    #expect(ended)
+    #expect(agent.inFlightCount == 0)
+    #expect(ipc.actResults.isEmpty)          // late result of the ended session dropped
+}
+
+@Test @MainActor func disconnectCancelsInFlightAndClearsLatch() async throws {
+    let ipc = FakeLiveIPC()
+    let scene = FakeScene()
+    var executor = scene.executor()
+    let waitEnded = ThreadLog()
+    executor.sleep = { ms in defer { waitEnded.mark("ended") }; try await Task.sleep(nanoseconds: UInt64(ms) * 1_000_000) }
+    let latch = ShellApprovalLatch()
+    latch.approve("ls", scope: .task, token: testToken)
+    let agent = ComputerUseAgent(ipc: ipc, provider: fakeAgentProvider(), executor: executor,
+                                 registry: scene.registry, latch: latch, startHalted: false)
+    agent.uiSink = RecordingUISink()
+    agent.handle(event("act", ["op_id": "a1", "action": ["type": "wait", "ms": 10_000]]))
+    try await Task.sleep(nanoseconds: 30_000_000)
+    agent.backendDisconnected()
+    var ended = false
+    for _ in 0..<100 where !ended { try await Task.sleep(nanoseconds: 5_000_000); ended = waitEnded.onMain("ended") != nil }
+    #expect(ended)
+    #expect(!latch.consume("ls"))
+    agent.handle(event("act", ["op_id": "a2", "action": ["type": "wait", "ms": 1]]))
+    await settle(agent)
+    #expect(!lastOK(ipc.actResults))         // halted until a new task is approved
+}
+
+// MARK: J3 — no UI, no action
+
+@Test @MainActor func noopSinkRefusesPerceiveAndAct() async throws {
+    let ipc = FakeLiveIPC()
+    let scene = FakeScene()
+    let agent = ComputerUseAgent(ipc: ipc, provider: fakeAgentProvider(), executor: scene.executor(),
+                                 registry: scene.registry, latch: ShellApprovalLatch(), startHalted: false)
+    // uiSink left as the no-op default.
+    agent.handle(event("act", ["op_id": "a1", "action": ["type": "click", "element_id": scene.id("Save")]]))
+    agent.handle(event("perceive", ["op_id": "p1", "max_elements": 400]))
+    await settle(agent)
+    #expect(lastError(ipc.actResults) == "Live view unavailable — nothing was done")
+    #expect(ipc.screenStates.first?["error"] as? String == "Live view unavailable — nothing was done")
+    #expect(scene.nothingExecuted)
+}
+
+// MARK: J4 — permissions before the task is approved
+
+@Test @MainActor func missingPermissionsDenyTaskAndPostNotification() async throws {
+    let ipc = FakeLiveIPC()
+    var shown = 0
+    var posted = 0
+    let observer = NotificationCenter.default.addObserver(forName: .computerUsePermissionsMissing, object: nil,
+                                                          queue: nil) { _ in MainActor.assumeIsolated { posted += 1 } }
+    defer { NotificationCenter.default.removeObserver(observer) }
+    let agent = gatedAgent(ipc, startHalted: true, permissions: { (true, false) }, onPermissionsMissing: { shown += 1 })
+    agent.handle(event("approval_request", ["approval_id": "task-1", "kind": "task", "reasons": ["computer_use"],
+                                            "action_type": "computer_use", "summary": "Do the thing"]))
+    for _ in 0..<50 where ipc.confirms.isEmpty { try await Task.sleep(nanoseconds: 5_000_000) }
+    #expect(ipc.confirms.count == 1)
+    #expect(ipc.confirms.first?.requestId == "task-1")
+    let approved = ipc.confirms.first?.approved ?? true
+    #expect(!approved)
+    #expect(shown == 1)
+    #expect(posted == 1)
+}
+
+// MARK: Minor — one act at a time
+
+@Test @MainActor func secondActWhileOneRunsIsBusy() async throws {
+    let ipc = FakeLiveIPC()
+    let scene = FakeScene()
+    var executor = scene.executor()
+    executor.sleep = { ms in try await Task.sleep(nanoseconds: UInt64(ms) * 1_000_000) }
+    let agent = ComputerUseAgent(ipc: ipc, provider: fakeAgentProvider(), executor: executor,
+                                 registry: scene.registry, latch: ShellApprovalLatch(), startHalted: false)
+    agent.uiSink = RecordingUISink()
+    agent.handle(event("act", ["op_id": "a1", "action": ["type": "wait", "ms": 300]]))
+    agent.handle(event("act", ["op_id": "a2", "action": ["type": "wait", "ms": 1]]))
+    agent.handle(event("act", ["op_id": "a1", "action": ["type": "wait", "ms": 1]]))     // duplicate op id
+    await settle(agent)
+    for _ in 0..<100 where ipc.actResults.count < 3 { try await Task.sleep(nanoseconds: 10_000_000) }
+    let byOp = Dictionary(grouping: ipc.actResults, by: { ($0["op_id"] as? String) ?? "" })
+    #expect(byOp["a2"]?.first?["error"] as? String == "busy — one action at a time")
+    let a1 = byOp["a1"] ?? []
+    #expect(a1.count == 2)                        // the running one completed, the duplicate was rejected
+    #expect(a1.contains { ($0["ok"] as? Bool) == true })
+}
+#endif

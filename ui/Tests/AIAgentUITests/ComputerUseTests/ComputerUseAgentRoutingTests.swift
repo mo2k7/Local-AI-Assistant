@@ -48,13 +48,13 @@ final class ThreadLog: @unchecked Sendable {
     func onMain(_ what: String) -> Bool? { lock.lock(); defer { lock.unlock() }; return flags[what] }
 }
 
-private func blank() -> CGImage {
+func blank() -> CGImage {
     let ctx = CGContext(data: nil, width: 20, height: 20, bitsPerComponent: 8, bytesPerRow: 0,
                         space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
     return ctx.makeImage()!
 }
 
-private func fakeProvider(log: ThreadLog = ThreadLog()) -> ScreenStateProvider {
+func fakeAgentProvider(log: ThreadLog = ThreadLog()) -> ScreenStateProvider {
     ScreenStateProvider(
         screenshot: { _, _ in log.mark("screenshot"); return LiveScreenshot(image: blank(), widthPt: 20, heightPt: 20, scale: 1) },
         targetApp: { TargetApp(pid: 4242, name: "TextEdit", bundleID: "com.apple.TextEdit") },
@@ -63,14 +63,14 @@ private func fakeProvider(log: ThreadLog = ThreadLog()) -> ScreenStateProvider {
             AXWindowListing(windows: [.init(element: AXUIElementCreateApplication(959_001),
                                             frame: CGRect(x: 0, y: 0, width: 20, height: 20))], complete: true)
         },
-        elementMap: { _, _ in log.mark("map"); return ElementMap(elements: [], truncated: false, tier: "ax") },
+        elementMap: { _, _, _ in log.mark("map"); return ElementMap(elements: [], truncated: false, tier: "ax") },
         secureScan: { _ in SecureFieldScan(frames: [], complete: true) },
         display: { DisplayGeometry(widthPt: 20, heightPt: 20, scale: 1) },
         accessibilityTrusted: { true }
     )
 }
 
-private func event(_ action: String, _ payload: [String: Any]) -> IPCSystemEvent {
+func event(_ action: String, _ payload: [String: Any]) -> IPCSystemEvent {
     IPCSystemEvent(domain: "computer", action: action, payload: payload, seq: nil)
 }
 
@@ -78,15 +78,15 @@ private func event(_ action: String, _ payload: [String: Any]) -> IPCSystemEvent
 private func makeAgent(ipc: FakeLiveIPC, scene: FakeScene? = nil, log: ThreadLog = ThreadLog(),
                        latch: ShellApprovalLatch = ShellApprovalLatch()) -> (ComputerUseAgent, RecordingUISink) {
     let executor = (scene ?? FakeScene()).executor()
-    let agent = ComputerUseAgent(ipc: ipc, provider: fakeProvider(log: log), executor: executor,
-                                 registry: scene?.registry ?? ElementRegistry(), latch: latch)
+    let agent = ComputerUseAgent(ipc: ipc, provider: fakeAgentProvider(log: log), executor: executor,
+                                 registry: scene?.registry ?? ElementRegistry(), latch: latch, startHalted: false)
     let sink = RecordingUISink()
     agent.uiSink = sink
     return (agent, sink)
 }
 
 @MainActor
-private func settle(_ agent: ComputerUseAgent) async {
+func settle(_ agent: ComputerUseAgent) async {
     for _ in 0..<200 where agent.inFlightCount > 0 { try? await Task.sleep(nanoseconds: 5_000_000) }
 }
 
@@ -122,9 +122,12 @@ private func settle(_ agent: ComputerUseAgent) async {
     await settle(agent)
     for _ in 0..<50 where ipc.steers.isEmpty { try await Task.sleep(nanoseconds: 5_000_000) }
     #expect(ipc.controls.map(\.action) == ["pause", "set_mode"])
-    #expect(ipc.controls.last?.mode == "step")
-    #expect(ipc.steers.first?.askId == "ask-1")
-    #expect(ipc.steers.first?.text == "use the blue one")
+    let lastMode = ipc.controls.last?.mode ?? ""
+    let askId = ipc.steers.first?.askId ?? ""
+    let steerText = ipc.steers.first?.text ?? ""
+    #expect(lastMode == "step")
+    #expect(askId == "ask-1")
+    #expect(steerText == "use the blue one")
 
     // A malformed perceive/act still answers with its op_id (never left hanging).
     agent.handle(event("act", ["op_id": "a2"]))
@@ -162,7 +165,8 @@ private func settle(_ agent: ComputerUseAgent) async {
     // The wire params: scope present for approvals, omitted for a denial.
     let once = IPCClient.toolConfirmParams(requestId: "g1", approved: true, scope: "once")
     #expect(Set(once.keys) == ["request_id", "approved", "scope"])
-    #expect(once["scope"]?.value as? String == "once")
+    let onceScope = (once["scope"]?.value as? String) ?? ""
+    #expect(onceScope == "once")
     let deny = IPCClient.toolConfirmParams(requestId: "g3", approved: false, scope: nil)
     #expect(Set(deny.keys) == ["request_id", "approved"])
     let steer = IPCClient.steerParams(kind: "say", text: "hi", askId: "ask-1", point: nil, elementId: nil)
@@ -202,8 +206,9 @@ private func settle(_ agent: ComputerUseAgent) async {
     }
     let latch = ShellApprovalLatch()
     latch.approve("echo hi", scope: .task, token: testToken)
-    let agent = ComputerUseAgent(ipc: ipc, provider: fakeProvider(), executor: executor,
-                                 registry: scene.registry, latch: latch)
+    let agent = ComputerUseAgent(ipc: ipc, provider: fakeAgentProvider(), executor: executor,
+                                 registry: scene.registry, latch: latch, startHalted: false)
+    agent.uiSink = RecordingUISink()
     agent.handle(event("act", ["op_id": "a1", "action": ["type": "wait", "ms": 10_000]]))
     try await Task.sleep(nanoseconds: 50_000_000)
     #expect(agent.inFlightCount == 1)

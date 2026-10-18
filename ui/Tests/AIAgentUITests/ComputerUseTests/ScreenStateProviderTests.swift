@@ -93,7 +93,7 @@ private func fakeProvider(
         targetApp: { target },
         enableTree: { _ in freshlyEnabled },
         windowList: { _ in windows },
-        elementMap: { _, _ in map },
+        elementMap: { _, _, _ in map },
         secureScan: secureScan,
         display: { DisplayGeometry(widthPt: 1440, heightPt: 900, scale: 2.0) },
         accessibilityTrusted: { trusted }
@@ -241,7 +241,7 @@ private func fakeProvider(
         targetApp: { TargetApp(pid: 1, name: "A", bundleID: "a") },
         enableTree: { _ in false },
         windowList: { _ in listing() },
-        elementMap: { _, max in seen.set(max); return ElementMap(elements: [], truncated: false, tier: "canvas") },
+        elementMap: { _, max, _ in seen.set(max); return ElementMap(elements: [], truncated: false, tier: "canvas") },
         secureScan: { _ in SecureFieldScan(frames: [], complete: true) },
         display: { DisplayGeometry(widthPt: 10, heightPt: 10, scale: 1) },
         accessibilityTrusted: { true }
@@ -587,7 +587,7 @@ private func decodedPNG(_ payload: [String: Any]) throws -> CGImage {
         targetApp: { TargetApp(pid: 1, name: "A", bundleID: "a") },
         enableTree: { _ in false },
         windowList: { _ in listing() },
-        elementMap: { _, _ in
+        elementMap: { _, _, _ in
             mapSawScan.set(scanStarted.wait(timeout: .now() + 1.0) == .success)
             return ElementMap(elements: [], truncated: false, tier: "ax")
         },

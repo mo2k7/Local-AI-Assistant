@@ -812,6 +812,10 @@ final class AppState: ObservableObject {
                 }
 
                 self.isConnected = isConnected
+                #if os(macOS)
+                // J2: a lost backend ends any live computer-use work at once.
+                if wasConnected && !isConnected { self.computerUseAgent?.backendDisconnected() }
+                #endif
                 if isConnected {
                     self.cancelReconnectLoop()
                     self.isManualDisconnect = false
