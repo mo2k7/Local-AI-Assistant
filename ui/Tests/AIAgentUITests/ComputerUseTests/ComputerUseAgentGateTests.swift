@@ -283,12 +283,16 @@ private func lastOK(_ results: [[String: Any]]) -> Bool { (results.last?["ok"] a
         return false
     }
     let epochBefore = registry.epoch
-    let r = await ex.perform(act(["type": "drag", "element_id": scene.id("Save"), "to_element_id": scene.id("Name")]),
+    // Id 3 was "Open me" when the act started; in the adopted registry id 3 is
+    // the "Save" button, which would pass a role/label check on its own.
+    #expect(scene.id("Open me") == 3)
+    let r = await ex.perform(act(["type": "drag", "element_id": scene.id("Save"), "to_element_id": 3]),
                              registry: registry)
     #expect(swapped.get())
     #expect(registry.epoch != epochBefore)
+    #expect(registry.snapshot(3)?.label == "Save")
     #expect(!ok(r))
-    #expect(errorText(r).contains("Destination"))
+    #expect(errorText(r).contains("out of date"))
     #expect(scene.poster.events.isEmpty)
     // A fresh act after the swap uses the new epoch normally.
     let r2 = await scene.executor().perform(act(["type": "click", "element_id": 2]), registry: registry)
