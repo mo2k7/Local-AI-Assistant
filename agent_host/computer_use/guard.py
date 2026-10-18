@@ -149,9 +149,8 @@ _TEXT_ENTRY_ROLES = frozenset(
     {"AXTextField", "AXTextArea", "AXSearchField", "AXComboBox", "AXSecureTextField"}
 )
 _MULTILINE_ROLES = frozenset({"AXTextArea"})
-#: Clicking a menu-bar item only opens its menu; it never commits anything.
-_MENU_TITLE_ROLES = frozenset({"AXMenuBarItem"})
-#: Containers: their label is a title (window, page, list), not what a click does.
+#: Containers: their label is a title (window, page, list). They are not part of the
+#: enclosing-element walk, and a drop onto one is not a specific drop target.
 _CONTAINER_ROLES = frozenset(
     {
         "AXWindow", "AXWebArea", "AXScrollArea", "AXSplitGroup", "AXSheet", "AXBrowser",
@@ -537,12 +536,13 @@ class _Classifier:
     def _label_categories(self, el: Element) -> set[GuardCategory]:
         """Categories implied by activating ``el`` (a click, or Space/Return on it).
 
-        Only focusing a text field and opening a menu-bar menu are exempt. A target that
-        is not itself actionable (static text or an image inside a button, a generic
-        group) is classified by its own label and by each enclosing element (by frame
-        containment, smallest first) up to the first actionable one.
+        Only focusing a text field is exempt (fail closed: menu-bar items and containers
+        are classified by their own label too). A target that is not itself actionable
+        (static text or an image inside a button, a generic group) is also classified by
+        each enclosing non-container element (by frame containment, smallest first) up
+        to the first actionable one; page and window titles are not part of that walk.
         """
-        if _is_text_entry(el) or el.role in _MENU_TITLE_ROLES:
+        if _is_text_entry(el):
             return set()
         found = self._own_label_categories(el)
         if el.role in _ACTIONABLE_ROLES:
@@ -565,10 +565,8 @@ class _Classifier:
         return found
 
     def _own_label_categories(self, el: Element) -> set[GuardCategory]:
-        """The word rules applied to ``el``'s own label (containers have only a title)."""
+        """The word rules applied to ``el``'s own label."""
         found: set[GuardCategory] = set()
-        if el.role in _CONTAINER_ROLES or el.role in _MENU_TITLE_ROLES:
-            return found
         label = _norm(el.label)
         short = len(label.split()) <= _MAX_GENERIC_SUBMIT_WORDS
         if _PURCHASE_WORDS.search(label):

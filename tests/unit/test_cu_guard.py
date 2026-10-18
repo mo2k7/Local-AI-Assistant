@@ -415,17 +415,16 @@ def test_plain_navigation_click_is_not_guarded() -> None:
     search = screen(el(9, "AXSearchField", "Search"))
     assert category_of("click", {"element_id": 9}, search) is None
     assert category_of("click", {"x": 10, "y": 10, **WHY}, search) is None
-    # Opening a menu commits nothing; long non-command labels that merely mention a
-    # submit word ("post", "next") are reading material, not a submit button.
+    # Long non-command labels that merely mention a submit word ("post", "next") are
+    # reading material, not a submit button.
     finder = screen(
-        el(1, "AXMenuBarItem", "Go"),
         el(2, "AXLink", "Read the post about our next release", (10.0, 10.0, 300.0, 20.0)),
         el(3, "AXStaticText", "Sign in to see more", (10.0, 40.0, 200.0, 20.0)),
-        el(4, "AXWebArea", "Delete account - Example", (0.0, 88.0, 1440.0, 812.0)),
+        el(4, "AXWebArea", "Weekly report - Example", (0.0, 88.0, 1440.0, 812.0)),
         app="Finder",
         bundle="com.apple.finder",
     )
-    for element_id in (1, 2, 3, 4):
+    for element_id in (2, 3, 4):
         assert category_of("click", {"element_id": element_id}, finder) is None, element_id
         assert category_of("double_click", {"element_id": element_id}, finder) is None
     # Short labels on links and generic clickable elements count for submit too.
@@ -585,6 +584,29 @@ def test_editor_with_unresolved_focus_fails_closed_to_shell() -> None:
     panel = screen(el(1, "AXTextArea", "Integrated terminal: zsh", focused=True), app="Code",
                    bundle="com.microsoft.VSCode")
     assert category_of("key", {"combo": "return"}, panel) is GuardCategory.SHELL
+
+
+def test_only_text_entry_focus_is_exempt_from_word_rules() -> None:
+    # Menu-bar items and containers are classified by their own label too (fail closed);
+    # only clicking into a text field is exempt.
+    state = screen(
+        el(1, "AXMenuBarItem", "Go", (100.0, 0.0, 30.0, 24.0)),
+        el(2, "AXWebArea", "Delete account - Example", (0.0, 88.0, 1440.0, 812.0)),
+        el(3, "AXTextField", "Delete reason", (200.0, 300.0, 300.0, 30.0)),
+        url="https://account.example/",
+    )
+    assert category_of("click", {"element_id": 1}, state) is GuardCategory.SEND_SUBMIT
+    assert category_of("click", {"element_id": 2}, state) is GuardCategory.DELETE
+    assert category_of("click", {"x": 900, "y": 600, **WHY}, state) is GuardCategory.DELETE
+    assert category_of("click", {"element_id": 3}, state) is None
+    # Page titles are not part of the enclosing walk: text on a page titled "Orders"
+    # is not a purchase because of the title.
+    page = screen(
+        el(1, "AXWebArea", "Orders", (0.0, 88.0, 1440.0, 812.0)),
+        el(2, "AXStaticText", "Welcome back", (100.0, 200.0, 200.0, 20.0)),
+        url="https://shop.example/",
+    )
+    assert category_of("click", {"element_id": 2}, page) is None
 
 
 def test_static_text_inside_delete_button_is_delete() -> None:
