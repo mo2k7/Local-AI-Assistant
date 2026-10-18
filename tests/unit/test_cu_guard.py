@@ -1019,3 +1019,105 @@ def test_guard_module_imports_only_stdlib_and_cu_modules() -> None:
     }
     roots = {name.split(".")[0] for name in imported - local}
     assert roots <= set(sys.stdlib_module_names), roots - set(sys.stdlib_module_names)
+
+
+# --- fix round 1: Critical ------------------------------------------------------------
+
+WEB_LOGIN = "https://bank.example/login"
+
+
+def _login_form(*, bundle: str = "com.google.Chrome", url: str = WEB_LOGIN) -> ScreenState:
+    return screen(
+        el(1, "AXWindow", "Bank", (0.0, 0.0, 1440.0, 900.0), focused=True),
+        el(3, "AXTextField", "Email", (100.0, 100.0, 200.0, 20.0), focused=True),
+        el(
+            4, "AXTextField", "Password", (100.0, 130.0, 200.0, 20.0),
+            subrole="AXSecureTextField", secure=True,
+        ),
+        app="Chrome", bundle=bundle, url=url,
+    )
+
+
+def _category(name: str, args: dict[str, Any], state: ScreenState) -> GuardCategory | None:
+    verdict = Guard().check(plan(name, args, state), state)
+    return verdict.category if verdict else None
+
+
+@pytest.mark.parametrize("url", [WEB_LOGIN, ""])
+def test_tab_in_typed_text_moving_into_password_field_is_credential(url: str) -> None:
+    state = _login_form(url=url, bundle="com.google.Chrome" if url else "com.apple.Safari")
+    args = {"element_id": 3, "text": "user@x.com\tS3cret", "mode": "insert"}
+    verdict = Guard().check(plan("type_text", args, state), state)
+    assert verdict is not None and verdict.category is GuardCategory.CREDENTIAL
+    assert "S3cret" not in verdict.what + verdict.full_what + verdict.why + verdict.target_key
+
+
+def test_tab_then_trailing_newline_is_credential_not_only_submit() -> None:
+    state = _login_form()
+    args = {"element_id": 3, "text": "user@x.com\tS3cret\n", "mode": "insert"}
+    assert _category("type_text", args, state) is GuardCategory.CREDENTIAL
+
+
+@pytest.mark.parametrize("ch", ["\t", "\x1b", "\x0b", "\x0c", "\x00", "\x7f", "\x85", " "])
+def test_control_characters_in_typed_text_outside_terminal_are_credential(ch: str) -> None:
+    # No secure element anywhere: a control character still moves focus or acts as a key.
+    state = screen(
+        el(3, "AXTextField", "Name", (100.0, 100.0, 200.0, 20.0), focused=True),
+        el(5, "AXTextField", "Notes", (100.0, 140.0, 200.0, 20.0)),
+    )
+    args = {"element_id": 3, "text": f"Sam{ch}more", "mode": "insert"}
+    assert _category("type_text", args, state) is GuardCategory.CREDENTIAL
+
+
+def test_newline_mid_text_with_secure_field_present_is_credential() -> None:
+    state = _login_form()
+    args = {"element_id": 3, "text": "user@x.com\nS3cret", "mode": "insert"}
+    assert _category("type_text", args, state) is GuardCategory.CREDENTIAL
+
+
+def test_single_trailing_newline_without_other_controls_stays_submit() -> None:
+    state = _login_form()
+    for text in ("user@x.com\n", "user@x.com\r", "user@x.com\r\n"):
+        args = {"element_id": 3, "text": text, "mode": "insert"}
+        assert _category("type_text", args, state) is GuardCategory.SEND_SUBMIT, text
+
+
+def test_multiline_text_in_native_text_area_without_secure_field_is_not_guarded() -> None:
+    state = screen(
+        el(3, "AXTextArea", "Body", (100.0, 100.0, 600.0, 400.0), focused=True),
+        app="TextEdit", bundle="com.apple.TextEdit",
+    )
+    args = {"element_id": 3, "text": "line one\nline two\n", "mode": "insert"}
+    assert _category("type_text", args, state) is None
+
+
+def _focused_secure(label: str = "Password", *, secure: bool = True) -> ScreenState:
+    return screen(
+        el(1, "AXWindow", "Login", (0.0, 0.0, 1440.0, 900.0)),
+        el(
+            8, "AXTextField", label, (100.0, 100.0, 200.0, 20.0),
+            subrole="AXSecureTextField" if secure else "", focused=True, secure=secure,
+        ),
+    )
+
+
+@pytest.mark.parametrize("combo", ["a", "1", "cmd+v", "shift+a", "return", "space", "delete"])
+def test_key_presses_into_focused_secure_field_are_credential(combo: str) -> None:
+    state = _focused_secure()
+    verdict = Guard().check(plan("key", {"combo": combo}, state), state)
+    assert verdict is not None and verdict.category is GuardCategory.CREDENTIAL
+    assert not verdict.allow_for_task_permitted
+
+
+@pytest.mark.parametrize("label", ["Card number", "CVV", "Verification code"])
+def test_key_presses_into_credential_labelled_field_are_credential(label: str) -> None:
+    state = _focused_secure(label, secure=False)
+    for combo in ("4", "cmd+v", "return"):
+        verdict = Guard().check(plan("key", {"combo": combo}, state), state)
+        assert verdict is not None and verdict.category is GuardCategory.CREDENTIAL, combo
+
+
+@pytest.mark.parametrize("combo", ["tab", "shift+tab", "left", "escape", "up"])
+def test_navigation_keys_in_secure_field_are_not_credential(combo: str) -> None:
+    state = _focused_secure()
+    assert _category("key", {"combo": combo}, state) is None

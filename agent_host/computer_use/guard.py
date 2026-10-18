@@ -382,9 +382,22 @@ def _word_categories(label: str, *, submit: bool) -> set[GuardCategory]:
     return found
 
 
+def _is_control(ch: str) -> bool:
+    """A control or line/paragraph-separator character (tab, escape, NEL, U+2028, ...)."""
+    return unicodedata.category(ch) in ("Cc", "Zl", "Zp")
+
+
 def _has_control(text: str) -> bool:
     """Any control or line/paragraph-separator character (a terminal may run on it)."""
-    return any(unicodedata.category(ch) in ("Cc", "Zl", "Zp") for ch in text)
+    return any(_is_control(ch) for ch in text)
+
+
+def _without_trailing_newline(text: str) -> str:
+    """``text`` minus ONE trailing ``\\r\\n``, ``\\n`` or ``\\r`` (a single final Return)."""
+    for ending in ("\r\n", "\n", "\r"):
+        if text.endswith(ending):
+            return text[: -len(ending)]
+    return text
 
 
 # --- the guard ------------------------------------------------------------------------
@@ -707,15 +720,32 @@ class _Classifier:
         if target is None or not self._typing_receiver_known():
             found.add(GuardCategory.CREDENTIAL)
             return found
-        if _is_secure(target) or _CREDENTIAL_WORDS.search(_norm(target.label)):
+        if self._holds_credential(target):
             found.add(GuardCategory.CREDENTIAL)
         text = str(self.args.get("text", ""))
         if self._in_terminal(target):
             if _has_control(text):
                 found.add(GuardCategory.SHELL)  # any control character may run the command
-        elif ("\n" in text or "\r" in text) and self._sends_on_return(target):
+            return found
+        body = _without_trailing_newline(text)
+        if any(_is_control(ch) and ch not in "\n\r" for ch in body):
+            # C1: Tab (or any other control character) moves focus or acts as a key, so
+            # the rest of the text lands in a field nobody checked (e.g. the password).
+            found.add(GuardCategory.CREDENTIAL)
+        elif ("\n" in body or "\r" in body) and self._has_secure_element():
+            # C1: a Return mid-text submits or moves on in a form that holds a secret field.
+            found.add(GuardCategory.CREDENTIAL)
+        if ("\n" in text or "\r" in text) and self._sends_on_return(target):
             found.add(GuardCategory.SEND_SUBMIT)
         return found
+
+    def _has_secure_element(self) -> bool:
+        return any(_is_secure(el) for el in self.state.elements)
+
+    @staticmethod
+    def _holds_credential(el: Element | None) -> bool:
+        """A secure field, or one whose label names a password, card number, code, ..."""
+        return el is not None and (_is_secure(el) or bool(_CREDENTIAL_WORDS.search(_norm(el.label))))
 
     @staticmethod
     def _terminal_navigation(key: str, modifiers: set[str]) -> bool:
@@ -729,8 +759,12 @@ class _Classifier:
         key = parts[-1]
         modifiers = {_MODIFIER_ALIASES.get(m, m) for m in parts[:-1]}
         focused = self.target
-        if self._in_terminal(focused) and not self._terminal_navigation(key, modifiers):
+        navigation = self._terminal_navigation(key, modifiers)
+        if self._in_terminal(focused) and not navigation:
             found.add(GuardCategory.SHELL)  # fail closed: ctrl+m, ctrl+j, paste, ... can run
+        if self._holds_credential(focused) and not navigation:
+            # C2: typing a secret key by key (or pasting it) is still entering a credential.
+            found.add(GuardCategory.CREDENTIAL)
         if key in _RETURN_KEYS:
             if focused is None or modifiers & _SUBMIT_MODIFIERS or self._sends_on_return(focused):
                 found.add(GuardCategory.SEND_SUBMIT)
