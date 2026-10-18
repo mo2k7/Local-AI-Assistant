@@ -151,6 +151,8 @@ struct LiveActionExecutor: Sendable {
     }
     /// K2: the stop flag every injection point checks (`.shared` in the app).
     var halt: LiveHalt = .shared
+    /// Ruling 84: the clock act expiry is checked against.
+    var now: @Sendable () -> Date = { Date() }
     /// Ruling 55b: run_shell needs the owner's on-screen approval of that exact command.
     var shellLatch: ShellApprovalLatch = .shared
     var sleep: @Sendable (Int) async throws -> Void = { ms in try await Task.sleep(nanoseconds: UInt64(ms) * 1_000_000) }
@@ -183,6 +185,30 @@ struct LiveActionExecutor: Sendable {
 
     /// The registry epoch this act started with (Ruling 81).
     @TaskLocal static var actEpoch: Int?
+    /// The act's `expires_at_ms` (Ruling 84).
+    @TaskLocal static var actExpiryMs: Double?
+
+    static let expiredError = "expired — nothing was done"
+
+    /// `expires_at_ms` of an act payload: a finite number, or nil (missing /
+    /// not a number ⇒ treated as expired). Top level of the payload (Ruling
+    /// 84); also accepted inside `action`.
+    static func expiry(of payload: [String: Any]) -> Double? {
+        let raw = payload["expires_at_ms"] ?? (payload["action"] as? [String: Any])?["expires_at_ms"]
+        guard let n = raw as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(), n.doubleValue.isFinite else { return nil }
+        return n.doubleValue
+    }
+
+    static func isExpired(_ expiryMs: Double?, now: Date) -> Bool {
+        guard let expiryMs else { return true }
+        return now.timeIntervalSince1970 * 1000 > expiryMs
+    }
+
+    /// Past this act's expiry (only inside `perform`).
+    private var expired: Bool {
+        guard let e = Self.actExpiryMs else { return false }
+        return Self.isExpired(e, now: now())
+    }
 
     /// False once the registry was swapped since this act started.
     private func idsCurrent(_ registry: ElementRegistry) -> Bool {
@@ -191,11 +217,14 @@ struct LiveActionExecutor: Sendable {
     }
     static let haltedError = "Stopped by the owner — nothing was done"
 
-    /// K2: stopped by the owner (halt) or the task was cancelled.
-    private var stopped: Bool { halt.isHalted || Task.isCancelled }
+    /// K2 + Ruling 84: stopped by the owner (halt), the task was cancelled,
+    /// or the act's expiry passed.
+    private var stopped: Bool { halt.isHalted || Task.isCancelled || expired }
+
+    private var stopReason: String { expired ? Self.expiredError : Self.haltedError }
 
     private func haltedResult(_ pre: Precheck, used: String = "ax") -> RunResult {
-        RunResult(outcome: .refused(Self.haltedError, pre), used: used)
+        RunResult(outcome: .refused(expired ? Self.expiredError : Self.haltedError, pre), used: used)
     }
 
     /// The ONLY way press events are posted outside the typing hop: never once
@@ -241,6 +270,10 @@ struct LiveActionExecutor: Sendable {
         if Task.isCancelled {
             return Self.result(opId, .refused("Stopped before anything was done.", .neutral), used: "ax")
         }
+        let expiry = Self.expiry(of: payload)
+        if Self.isExpired(expiry, now: now()) {
+            return Self.result(opId, .refused(Self.expiredError, .neutral), used: "ax")
+        }
         guard let raw = payload["action"] as? [String: Any] else {
             return Self.result(opId, .refused("The action was missing; nothing was done.", .neutral), used: "ax")
         }
@@ -251,8 +284,10 @@ struct LiveActionExecutor: Sendable {
         }
         // Ruling 81: ids are resolved against the registry as it was when
         // this act started; a perceive adopted meanwhile makes them stale.
-        let outcome = await Self.$actEpoch.withValue(registry.epoch) {
-            await run(request, registry: registry)
+        let outcome = await Self.$actExpiryMs.withValue(expiry) {
+            await Self.$actEpoch.withValue(registry.epoch) {
+                await run(request, registry: registry)
+            }
         }
         return Self.result(opId, outcome.outcome, used: outcome.used, after: outcome.after)
     }
@@ -381,7 +416,7 @@ struct LiveActionExecutor: Sendable {
         let overlayHere = await onOverlay(p)
         if overlayHere { return Self.ownAppError }
         let overlayNumbers = await overlayNumbers()
-        if stopped { return Self.haltedError }                     // after the MainActor hops
+        if stopped { return stopReason }                     // after the MainActor hops
         if topWindowIsOurs(p, overlayNumbers, overlayHere) { return Self.ownAppError }
         // Mouse events land in whatever window is on top there, which may not
         // be the app the model (and the guard) were looking at.
@@ -400,10 +435,10 @@ struct LiveActionExecutor: Sendable {
     private func ensureKeyboardTarget(_ pid: pid_t?) async -> String? {
         guard let target = pid ?? targetPid() else { return "There is no app to send keys to; nothing was done." }
         if target == ownPid { return Self.ownAppError }
-        if stopped { return Self.haltedError }
+        if stopped { return stopReason }
         if frontmostPid() == target { return nil }
         _ = await activate(target)
-        if stopped { return Self.haltedError }
+        if stopped { return stopReason }
         guard frontmostPid() == target else {
             return "Could not bring the target app to the front; nothing was typed."
         }
@@ -422,7 +457,7 @@ struct LiveActionExecutor: Sendable {
     /// I3: keyboard events must never reach this app.
     private func keyboardIsSafe() async -> String? {
         if await ourWindowIsKey() { return Self.ownAppError }
-        if stopped { return Self.haltedError }                     // after the MainActor hop
+        if stopped { return stopReason }                     // after the MainActor hop
         if let focused = ax.focusedElement(), ax.pid(of: focused) == ownPid { return Self.ownAppError }
         return nil
     }

@@ -29,7 +29,7 @@ private func lastOK(_ results: [[String: Any]]) -> Bool { (results.last?["ok"] a
     let scene = FakeScene()
     let agent = gatedAgent(ipc, scene: scene)
     agent.killSwitch()
-    agent.handle(event("act", ["op_id": "a1", "action": ["type": "click", "element_id": scene.id("Save")]]))
+    agent.handle(event("act", ["expires_at_ms": farFutureMs, "op_id": "a1", "action": ["type": "click", "element_id": scene.id("Save")]]))
     await settle(agent)
     #expect(ipc.actResults.count == 1)
     #expect(ipc.actResults.first?["op_id"] as? String == "a1")
@@ -60,7 +60,7 @@ private func lastOK(_ results: [[String: Any]]) -> Bool { (results.last?["ok"] a
     let agent = gatedAgent(ipc, scene: scene)
     agent.killSwitch()
     agent.handle(event("ui", ["kind": "state", "state": "running", "mode": "auto"]))
-    agent.handle(event("act", ["op_id": "a1", "action": ["type": "click", "element_id": scene.id("Save")]]))
+    agent.handle(event("act", ["expires_at_ms": farFutureMs, "op_id": "a1", "action": ["type": "click", "element_id": scene.id("Save")]]))
     await settle(agent)
     #expect(!lastOK(ipc.actResults))
     #expect(scene.nothingExecuted)
@@ -70,22 +70,22 @@ private func lastOK(_ results: [[String: Any]]) -> Bool { (results.last?["ok"] a
     let ipc = FakeLiveIPC()
     let scene = FakeScene()
     let agent = gatedAgent(ipc, scene: scene, startHalted: true)
-    agent.handle(event("act", ["op_id": "a0", "action": ["type": "click", "element_id": scene.id("Save")]]))
+    agent.handle(event("act", ["expires_at_ms": farFutureMs, "op_id": "a0", "action": ["type": "click", "element_id": scene.id("Save")]]))
     await settle(agent)
     #expect(!lastOK(ipc.actResults))                 // fail closed until a task is approved
     // A per-action approval does NOT reopen.
     agent.taskApprovalAnswered(requestKindIsTask: false, approved: true)
-    agent.handle(event("act", ["op_id": "a1", "action": ["type": "click", "element_id": scene.id("Save")]]))
+    agent.handle(event("act", ["expires_at_ms": farFutureMs, "op_id": "a1", "action": ["type": "click", "element_id": scene.id("Save")]]))
     await settle(agent)
     #expect(!lastOK(ipc.actResults))
     // A denied task does not reopen either.
     agent.taskApprovalAnswered(requestKindIsTask: true, approved: false)
-    agent.handle(event("act", ["op_id": "a2", "action": ["type": "click", "element_id": scene.id("Save")]]))
+    agent.handle(event("act", ["expires_at_ms": farFutureMs, "op_id": "a2", "action": ["type": "click", "element_id": scene.id("Save")]]))
     await settle(agent)
     #expect(!lastOK(ipc.actResults))
     // The owner approves a new task: open.
     agent.taskApprovalAnswered(requestKindIsTask: true, approved: true)
-    agent.handle(event("act", ["op_id": "a3", "action": ["type": "click", "element_id": scene.id("Save")]]))
+    agent.handle(event("act", ["expires_at_ms": farFutureMs, "op_id": "a3", "action": ["type": "click", "element_id": scene.id("Save")]]))
     await settle(agent)
     #expect(lastOK(ipc.actResults), "\(ipc.actResults.last ?? [:])")
     #expect(scene.ax.calls == ["perform:AXPress"])
@@ -97,7 +97,7 @@ private func lastOK(_ results: [[String: Any]]) -> Bool { (results.last?["ok"] a
     let agent = gatedAgent(ipc, scene: scene)
     for hold in ["take_over", "pause"] {
         agent.sendControl(hold)
-        agent.handle(event("act", ["op_id": "h-\(hold)", "action": ["type": "click", "element_id": scene.id("Save")]]))
+        agent.handle(event("act", ["expires_at_ms": farFutureMs, "op_id": "h-\(hold)", "action": ["type": "click", "element_id": scene.id("Save")]]))
         agent.handle(event("perceive", ["op_id": "hp-\(hold)", "max_elements": 400]))
         await settle(agent)
         #expect(!lastOK(ipc.actResults), "\(hold)")
@@ -106,7 +106,7 @@ private func lastOK(_ results: [[String: Any]]) -> Bool { (results.last?["ok"] a
         agent.sendControl(hold == "take_over" ? "hand_back" : "resume")
     }
     #expect(scene.ax.calls.isEmpty)
-    agent.handle(event("act", ["op_id": "ok", "action": ["type": "click", "element_id": scene.id("Save")]]))
+    agent.handle(event("act", ["expires_at_ms": farFutureMs, "op_id": "ok", "action": ["type": "click", "element_id": scene.id("Save")]]))
     await settle(agent)
     #expect(lastOK(ipc.actResults))
 }
@@ -172,7 +172,7 @@ private func lastOK(_ results: [[String: Any]]) -> Bool { (results.last?["ok"] a
     let agent = ComputerUseAgent(ipc: ipc, provider: fakeAgentProvider(), executor: executor,
                                  registry: scene.registry, latch: ShellApprovalLatch(), startHalted: false)
     agent.uiSink = RecordingUISink()
-    agent.handle(event("act", ["op_id": "a1", "action": ["type": "wait", "ms": 10_000]]))
+    agent.handle(event("act", ["expires_at_ms": farFutureMs, "op_id": "a1", "action": ["type": "wait", "ms": 10_000]]))
     try await Task.sleep(nanoseconds: 30_000_000)
     agent.handle(event("ui", ["kind": "done", "summary": "Finished"]))
     var ended = false
@@ -193,14 +193,14 @@ private func lastOK(_ results: [[String: Any]]) -> Bool { (results.last?["ok"] a
     let agent = ComputerUseAgent(ipc: ipc, provider: fakeAgentProvider(), executor: executor,
                                  registry: scene.registry, latch: latch, startHalted: false)
     agent.uiSink = RecordingUISink()
-    agent.handle(event("act", ["op_id": "a1", "action": ["type": "wait", "ms": 10_000]]))
+    agent.handle(event("act", ["expires_at_ms": farFutureMs, "op_id": "a1", "action": ["type": "wait", "ms": 10_000]]))
     try await Task.sleep(nanoseconds: 30_000_000)
     agent.backendDisconnected()
     var ended = false
     for _ in 0..<100 where !ended { try await Task.sleep(nanoseconds: 5_000_000); ended = waitEnded.onMain("ended") != nil }
     #expect(ended)
     #expect(!latch.consume("ls"))
-    agent.handle(event("act", ["op_id": "a2", "action": ["type": "wait", "ms": 1]]))
+    agent.handle(event("act", ["expires_at_ms": farFutureMs, "op_id": "a2", "action": ["type": "wait", "ms": 1]]))
     await settle(agent)
     #expect(!lastOK(ipc.actResults))         // halted until a new task is approved
 }
@@ -213,7 +213,7 @@ private func lastOK(_ results: [[String: Any]]) -> Bool { (results.last?["ok"] a
     let agent = ComputerUseAgent(ipc: ipc, provider: fakeAgentProvider(), executor: scene.executor(),
                                  registry: scene.registry, latch: ShellApprovalLatch(), startHalted: false)
     // uiSink left as the no-op default.
-    agent.handle(event("act", ["op_id": "a1", "action": ["type": "click", "element_id": scene.id("Save")]]))
+    agent.handle(event("act", ["expires_at_ms": farFutureMs, "op_id": "a1", "action": ["type": "click", "element_id": scene.id("Save")]]))
     agent.handle(event("perceive", ["op_id": "p1", "max_elements": 400]))
     await settle(agent)
     #expect(lastError(ipc.actResults) == "Live view unavailable — nothing was done")
@@ -252,9 +252,9 @@ private func lastOK(_ results: [[String: Any]]) -> Bool { (results.last?["ok"] a
     let agent = ComputerUseAgent(ipc: ipc, provider: fakeAgentProvider(), executor: executor,
                                  registry: scene.registry, latch: ShellApprovalLatch(), startHalted: false)
     agent.uiSink = RecordingUISink()
-    agent.handle(event("act", ["op_id": "a1", "action": ["type": "wait", "ms": 300]]))
-    agent.handle(event("act", ["op_id": "a2", "action": ["type": "wait", "ms": 1]]))
-    agent.handle(event("act", ["op_id": "a1", "action": ["type": "wait", "ms": 1]]))     // duplicate op id
+    agent.handle(event("act", ["expires_at_ms": farFutureMs, "op_id": "a1", "action": ["type": "wait", "ms": 300]]))
+    agent.handle(event("act", ["expires_at_ms": farFutureMs, "op_id": "a2", "action": ["type": "wait", "ms": 1]]))
+    agent.handle(event("act", ["expires_at_ms": farFutureMs, "op_id": "a1", "action": ["type": "wait", "ms": 1]]))     // duplicate op id
     await settle(agent)
     for _ in 0..<100 where ipc.actResults.count < 3 { try await Task.sleep(nanoseconds: 10_000_000) }
     let byOp = Dictionary(grouping: ipc.actResults, by: { ($0["op_id"] as? String) ?? "" })
@@ -306,5 +306,65 @@ private func lastOK(_ results: [[String: Any]]) -> Bool { (results.last?["ok"] a
     #expect(r.epoch == e0 + 1)
     r.adopt(ElementRegistry())
     #expect(r.epoch == e0 + 2)
+}
+// MARK: Ruling 84 — act expiry
+
+@Test @MainActor func expiredActIsRefused() async throws {
+    // Executor level.
+    let scene = FakeScene()
+    let past = Date().timeIntervalSince1970 * 1000 - 1
+    let r = await scene.executor().perform(["op_id": "x", "action": ["type": "click", "element_id": scene.id("Save")],
+                                           "expires_at_ms": past], registry: scene.registry)
+    #expect(!ok(r))
+    #expect(errorText(r) == "expired — nothing was done")
+    #expect(scene.nothingExecuted)
+    // Agent level: refused before dispatch, still answered.
+    let ipc = FakeLiveIPC()
+    let s2 = FakeScene()
+    let agent = gatedAgent(ipc, scene: s2)
+    agent.handle(event("act", ["op_id": "a1", "expires_at_ms": past,
+                               "action": ["type": "click", "element_id": s2.id("Save")]]))
+    await settle(agent)
+    #expect(lastError(ipc.actResults) == "expired — nothing was done")
+    #expect(s2.nothingExecuted)
+}
+
+@Test @MainActor func missingExpiryIsRefused() async throws {
+    for expiry: Any? in [nil, "soon", true, NSNull()] {
+        let scene = FakeScene()
+        let r = await scene.executor().perform(clickPayload(scene.id("Save"), expiry: expiry), registry: scene.registry)
+        #expect(errorText(r) == "expired — nothing was done", "\(String(describing: expiry))")
+        #expect(scene.nothingExecuted)
+    }
+}
+
+private func clickPayload(_ id: Int, expiry: Any?) -> sending [String: Any] {
+    var payload: [String: Any] = ["op_id": "x", "action": ["type": "click", "element_id": id]]
+    if let expiry { payload["expires_at_ms"] = expiry }
+    let data = try! JSONSerialization.data(withJSONObject: payload)
+    return try! JSONSerialization.jsonObject(with: data) as! [String: Any]
+}
+
+final class TestClock: @unchecked Sendable {
+    private let lock = NSLock()
+    private var t: Date
+    init(_ t: Date) { self.t = t }
+    func now() -> Date { lock.lock(); defer { lock.unlock() }; return t }
+    func advance(_ s: TimeInterval) { lock.lock(); t = t.addingTimeInterval(s); lock.unlock() }
+}
+
+@Test @MainActor func actExpiringDuringPrecheckPostsNothing() async throws {
+    let scene = FakeScene()
+    let clock = TestClock(Date(timeIntervalSince1970: 1_000_000))
+    var ex = scene.executor()
+    ex.now = { clock.now() }
+    ex.ownsPoint = { _ in clock.advance(5); return false }       // the pre-check outlives the expiry
+    let expiry = clock.now().timeIntervalSince1970 * 1000 + 2_000
+    let r = await ex.perform(["op_id": "x", "action": ["type": "click", "x": 600, "y": 600], "expires_at_ms": expiry],
+                             registry: scene.registry)
+    #expect(!ok(r))
+    #expect(errorText(r) == "expired — nothing was done")
+    #expect(scene.poster.events.isEmpty)
+    #expect(scene.cursor.warps.isEmpty)
 }
 #endif

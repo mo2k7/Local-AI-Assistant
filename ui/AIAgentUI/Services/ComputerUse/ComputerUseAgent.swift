@@ -317,6 +317,11 @@ final class ComputerUseAgent {
             }
         }
         if let refusal = gate() { refuse(refusal.act); return }
+        // Ruling 84: refuse an expired (or expiry-less) act before dispatch.
+        if LiveActionExecutor.isExpired(LiveActionExecutor.expiry(of: payload), now: executor.now()) {
+            refuse(LiveActionExecutor.expiredError)
+            return
+        }
         if let running = actInFlight {
             refuse(running.opId == opId ? "duplicate op_id — that action is already running"
                                          : "busy — one action at a time")

@@ -98,7 +98,7 @@ func settle(_ agent: ComputerUseAgent) async {
     let (agent, sink) = makeAgent(ipc: ipc, scene: scene)
 
     agent.handle(event("perceive", ["op_id": "p1", "max_elements": 400]))
-    agent.handle(event("act", ["op_id": "a1", "action": ["type": "click", "element_id": scene.id("Save"),
+    agent.handle(event("act", ["expires_at_ms": farFutureMs, "op_id": "a1", "action": ["type": "click", "element_id": scene.id("Save"),
                                                          "expect_role": "AXButton", "expect_label": "Save"]]))
     agent.handle(event("ui", ["kind": "step", "index": 1, "text": "Clicking Save", "status": "acting"]))
     await settle(agent)
@@ -130,7 +130,7 @@ func settle(_ agent: ComputerUseAgent) async {
     #expect(steerText == "use the blue one")
 
     // A malformed perceive/act still answers with its op_id (never left hanging).
-    agent.handle(event("act", ["op_id": "a2"]))
+    agent.handle(event("act", ["expires_at_ms": farFutureMs, "op_id": "a2"]))
     await settle(agent)
     let bad = try #require(ipc.actResults.last)
     #expect(bad["op_id"] as? String == "a2")
@@ -184,7 +184,7 @@ func settle(_ agent: ComputerUseAgent) async {
     let log = ThreadLog()
     let (agent, _) = makeAgent(ipc: ipc, scene: scene, log: log)
     agent.handle(event("perceive", ["op_id": "p1", "max_elements": 400]))
-    agent.handle(event("act", ["op_id": "a1", "action": ["type": "click", "element_id": scene.id("Save")]]))
+    agent.handle(event("act", ["expires_at_ms": farFutureMs, "op_id": "a1", "action": ["type": "click", "element_id": scene.id("Save")]]))
     await settle(agent)
     let screenshotOnMain = try #require(log.onMain("screenshot"))
     let mapOnMain = try #require(log.onMain("map"))
@@ -209,7 +209,7 @@ func settle(_ agent: ComputerUseAgent) async {
     let agent = ComputerUseAgent(ipc: ipc, provider: fakeAgentProvider(), executor: executor,
                                  registry: scene.registry, latch: latch, startHalted: false)
     agent.uiSink = RecordingUISink()
-    agent.handle(event("act", ["op_id": "a1", "action": ["type": "wait", "ms": 10_000]]))
+    agent.handle(event("act", ["expires_at_ms": farFutureMs, "op_id": "a1", "action": ["type": "wait", "ms": 10_000]]))
     try await Task.sleep(nanoseconds: 50_000_000)
     #expect(agent.inFlightCount == 1)
 
@@ -271,7 +271,7 @@ func settle(_ agent: ComputerUseAgent) async {
     let (agent, _) = makeAgent(ipc: ipc, scene: scene)
     #expect(agent.overlayHitTester == nil)            // 13b-2 binds LiveOverlayController.shared
     agent.overlayHitTester = FakeOverlay([CGRect(x: 0, y: 0, width: 2000, height: 2000)])
-    agent.handle(event("act", ["op_id": "a1", "action": ["type": "click", "x": 600, "y": 600]]))
+    agent.handle(event("act", ["expires_at_ms": farFutureMs, "op_id": "a1", "action": ["type": "click", "x": 600, "y": 600]]))
     await settle(agent)
     let r = try #require(ipc.actResults.first)
     let okFlag = (r["ok"] as? Bool) ?? true

@@ -156,8 +156,11 @@ struct FakeScene {
 
 /// A fresh (disconnected) payload, so it can be `sending`-passed to the
 /// `@concurrent` executor even when `action` is reused by the test.
+/// Ruling 84: every act carries an expiry; tests use one a minute ahead.
+var farFutureMs: Double { Date().timeIntervalSince1970 * 1000 + 60_000 }
+
 func act(_ action: [String: Any], op: String = "op-1") -> sending [String: Any] {
-    let data = try! JSONSerialization.data(withJSONObject: ["op_id": op, "action": action])
+    let data = try! JSONSerialization.data(withJSONObject: ["op_id": op, "action": action, "expires_at_ms": farFutureMs])
     return try! JSONSerialization.jsonObject(with: data) as! [String: Any]
 }
 
@@ -706,7 +709,7 @@ struct LiveActionExecutorAXTests {
 
     private func perform(_ ex: LiveActionExecutor, _ action: [String: Any],
                          _ registry: ElementRegistry) async -> [String: Any] {
-        await ex.perform(["op_id": "t", "action": action], registry: registry)
+        await ex.perform(["op_id": "t", "action": action, "expires_at_ms": farFutureMs], registry: registry)
     }
 
     @Test func replaceSelectionEditsExactRange() async throws {
