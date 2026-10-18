@@ -109,6 +109,56 @@ final class ScreenCaptureService: Sendable {
         return pngData
     }
 
+    /// Live computer-use capture: the primary display (the one whose top-left
+    /// is the origin of every element frame, protocol C5), rendered at most
+    /// `maxLongEdge` pixels on the long edge, with EVERY window of this process
+    /// left out (the agent overlay, its control bar and guard card included),
+    /// matched by process id so an unbundled dev build is excluded too.
+    func captureLiveScreenshot(maxLongEdge: Int = 1920) async throws -> LiveScreenshot {
+        guard CGPreflightScreenCaptureAccess() else {
+            throw ScreenCaptureError.captureFailedNoPermission
+        }
+        let content = try await SCShareableContent.excludingDesktopWindows(
+            false, onScreenWindowsOnly: true
+        )
+        let mainID = CGMainDisplayID()
+        guard let display = content.displays.first(where: { $0.displayID == mainID })
+            ?? content.displays.first else {
+            throw ScreenCaptureError.noDisplayFound
+        }
+        let filter = SCContentFilter(
+            display: display,
+            excludingApplications: Self.ownApplications(in: content.applications),
+            exceptingWindows: []
+        )
+
+        let widthPt = display.width, heightPt = display.height
+        let backing = NSScreen.screens.first {
+            ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value
+                == display.displayID
+        }?.backingScaleFactor ?? 2.0
+        // Render straight at the target size (no full-res capture + resample).
+        let longest = Double(max(widthPt, heightPt))
+        let factor = min(Double(backing), Double(maxLongEdge) / max(longest, 1))
+        let config = SCStreamConfiguration()
+        config.width = max(1, Int((Double(widthPt) * factor).rounded()))
+        config.height = max(1, Int((Double(heightPt) * factor).rounded()))
+        config.showsCursor = true
+
+        let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
+        return LiveScreenshot(image: image, widthPt: widthPt, heightPt: heightPt, scale: Double(backing))
+    }
+
+    /// This process's applications as ScreenCaptureKit lists them: matched by
+    /// pid (works for unbundled dev builds) or by bundle id.
+    static func ownApplications(
+        in apps: [SCRunningApplication],
+        pid: pid_t = ProcessInfo.processInfo.processIdentifier,
+        bundleID: String? = Bundle.main.bundleIdentifier
+    ) -> [SCRunningApplication] {
+        apps.filter { $0.processID == pid || (bundleID != nil && $0.bundleIdentifier == bundleID) }
+    }
+
     /// Shared capture path: full-resolution screenshot of the main display,
     /// excluding our own window. Used by both the JPEG+OCR read-screen path
     /// and the PNG computer-use path.

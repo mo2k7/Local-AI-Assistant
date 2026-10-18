@@ -39,6 +39,45 @@ struct LiveElement: Codable, Sendable, Equatable {
         case textSelection = "text_selection"
     }
 
+    /// A secure element never carries a value or a selection (C7), however it
+    /// was built: the invariant is enforced here, not left to callers.
+    init(
+        id: Int, role: String, subrole: String, label: String, value: String, frame: [Double],
+        enabled: Bool, focused: Bool, selected: Bool, secure: Bool, textSelection: [Int]?,
+        actions: [String]
+    ) {
+        self.id = id
+        self.role = role
+        self.subrole = subrole
+        self.label = label
+        self.value = secure ? "" : value
+        self.frame = frame
+        self.enabled = enabled
+        self.focused = focused
+        self.selected = selected
+        self.secure = secure
+        self.textSelection = secure ? nil : textSelection
+        self.actions = actions
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            id: try c.decode(Int.self, forKey: .id),
+            role: try c.decode(String.self, forKey: .role),
+            subrole: try c.decode(String.self, forKey: .subrole),
+            label: try c.decode(String.self, forKey: .label),
+            value: try c.decode(String.self, forKey: .value),
+            frame: try c.decode([Double].self, forKey: .frame),
+            enabled: try c.decode(Bool.self, forKey: .enabled),
+            focused: try c.decode(Bool.self, forKey: .focused),
+            selected: try c.decode(Bool.self, forKey: .selected),
+            secure: try c.decode(Bool.self, forKey: .secure),
+            textSelection: try c.decodeIfPresent([Int].self, forKey: .textSelection),
+            actions: try c.decode([String].self, forKey: .actions)
+        )
+    }
+
     // Synthesized encoding would drop a nil `text_selection`; the wire carries
     // the key with `null`.
     func encode(to encoder: Encoder) throws {
@@ -47,13 +86,13 @@ struct LiveElement: Codable, Sendable, Equatable {
         try c.encode(role, forKey: .role)
         try c.encode(subrole, forKey: .subrole)
         try c.encode(label, forKey: .label)
-        try c.encode(value, forKey: .value)
+        try c.encode(secure ? "" : value, forKey: .value)
         try c.encode(frame, forKey: .frame)
         try c.encode(enabled, forKey: .enabled)
         try c.encode(focused, forKey: .focused)
         try c.encode(selected, forKey: .selected)
         try c.encode(secure, forKey: .secure)
-        if let textSelection { try c.encode(textSelection, forKey: .textSelection) }
+        if let textSelection, !secure { try c.encode(textSelection, forKey: .textSelection) }
         else { try c.encodeNil(forKey: .textSelection) }
         try c.encode(actions, forKey: .actions)
     }
@@ -67,9 +106,10 @@ struct LiveElement: Codable, Sendable, Equatable {
     /// for payloads assembled as `[String: Any]`.
     var wirePayload: [String: Any] {
         [
-            "id": id, "role": role, "subrole": subrole, "label": label, "value": value,
+            "id": id, "role": role, "subrole": subrole, "label": label, "value": secure ? "" : value,
             "frame": frame, "enabled": enabled, "focused": focused, "selected": selected,
-            "secure": secure, "text_selection": textSelection.map { $0 as Any } ?? NSNull(),
+            "secure": secure,
+            "text_selection": secure ? NSNull() : (textSelection.map { $0 as Any } ?? NSNull()),
             "actions": actions,
         ]
     }
@@ -80,6 +120,10 @@ struct ElementMap: Sendable, Equatable {
     var truncated: Bool
     /// `"ax"` or `"canvas"` (C10).
     var tier: String
+    /// The perceived window's title ("" when unknown).
+    var windowTitle: String = ""
+    /// The page URL when the window shows a web page (http/https only, else "").
+    var url: String = ""
 }
 
 /// Maps the ids of the most recent element map back to AX elements. Reset by
@@ -215,6 +259,12 @@ enum AXElementMapBuilder {
         var map = walk(window: window, menuBar: menuBar, maxElements: maxElements, maxDepth: maxDepth,
                        deadline: deadline, registry: registry, reader: reader)
         map.truncated = map.truncated || cut
+        if let window, Date() < deadline {
+            let w = values(reader.read(window, [kAXTitleAttribute, kAXDocumentAttribute]), cut: &map.truncated)
+            map.windowTitle = capped((w[kAXTitleAttribute] as? String) ?? "")
+            map.url = pageURL(in: map, registry: registry, reader: reader, deadline: deadline)
+            if map.url.isEmpty { map.url = webURL(w[kAXDocumentAttribute]) }
+        }
         if map.tier == "ax" {
             let focused = appAttrs[kAXFocusedUIElementAttribute].flatMap(asElement)
             map.tier = AXEnablement.tier(focused: focused, reader: reader, deadline: deadline)
@@ -258,6 +308,29 @@ enum AXElementMapBuilder {
         // window itself), the model has to work from the screenshot.
         let tier = window == nil || (fromWindow <= 1 && !walk.truncated) ? "canvas" : "ax"
         return ElementMap(elements: walk.elements, truncated: walk.truncated, tier: tier)
+    }
+
+    /// The page URL of the first listed web area (Safari and Chromium expose
+    /// `AXURL` there), or "".
+    private static func pageURL(
+        in map: ElementMap, registry: ElementRegistry, reader: any AXAttributeReading, deadline: Date
+    ) -> String {
+        guard let area = map.elements.first(where: { $0.role == "AXWebArea" }),
+              let element = registry.resolve(area.id), Date() < deadline else { return "" }
+        return webURL(values(reader.read(element, ["AXURL"]))["AXURL"])
+    }
+
+    /// `value` as an http(s) URL string with a host, else "". Other schemes
+    /// (file:, javascript:, app-specific) are never reported.
+    static func webURL(_ value: AnyObject?) -> String {
+        let text: String
+        if let u = value as? URL { text = u.absoluteString }
+        else if let s = value as? String { text = s }
+        else { return "" }
+        guard let comps = URLComponents(string: text),
+              let scheme = comps.scheme?.lowercased(), scheme == "http" || scheme == "https",
+              let host = comps.host, !host.isEmpty else { return "" }
+        return text.count <= 2048 ? text : ""
     }
 
     /// Re-reads one element as the map lists it (same role, label, value and

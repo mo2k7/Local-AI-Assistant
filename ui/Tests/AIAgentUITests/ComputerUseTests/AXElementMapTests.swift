@@ -303,6 +303,8 @@ struct AXElementMapTests {
         let map = AXElementMapBuilder.build(pid: getpid(), registry: registry)
         #expect(!map.elements.isEmpty)
         #expect(map.elements.first?.role == "AXWindow")
+        #expect(map.windowTitle == map.elements.first?.label)
+        #expect(map.url == "")
         #expect(map.elements.map(\.id) == Array(1...map.elements.count))
         #expect(registry.count == map.elements.count)
         #expect(map.tier == "ax")
