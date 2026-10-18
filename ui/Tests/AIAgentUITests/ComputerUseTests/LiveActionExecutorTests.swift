@@ -107,6 +107,7 @@ private struct FakeScene {
         ex.runShell = { cmd in system.add("shell:\(cmd)"); return nil }
         ex.sleep = { ms in system.add("sleep:\(ms)") }
         ex.screen = { CGRect(x: 0, y: 0, width: 1440, height: 900) }
+        ex.windowOwner = { _ in 4242 }      // the fake target's window is on top everywhere
         return ex
     }
 
@@ -371,6 +372,108 @@ private func flag(_ r: [String: Any], _ key: String, absent: Bool) -> Bool {
     ex.overlay = FakeOverlay([bar])
     r = await ex.perform(act(["type": "click", "x": 600, "y": 600]), registry: scene.registry)
     #expect(ok(r))
+}
+
+@Test @MainActor func refusesPointsCoveredByAnotherApp() async throws {
+    // Another app's window (pid 999) covers (150..450, 150..450): the "Open me"
+    // static text's centre (250, 270) and the coordinates below.
+    let cover = CGRect(x: 150, y: 150, width: 300, height: 300)
+    func covered(_ ex: inout LiveActionExecutor) { ex.windowOwner = { p in cover.contains(p) ? 999 : 4242 } }
+    for action: [String: Any] in [
+        ["type": "click", "x": 300, "y": 300],
+        ["type": "right_click", "x": 300, "y": 300],
+        ["type": "scroll", "x": 300, "y": 300, "direction": "up"],
+        ["type": "drag", "x": 600, "y": 600, "to_x": 300, "to_y": 300],
+        ["type": "type_text", "x": 300, "y": 300, "text": "hi"],
+    ] {
+        let scene = FakeScene()
+        var ex = scene.executor()
+        covered(&ex)
+        let r = await ex.perform(act(action), registry: scene.registry)
+        #expect(!ok(r), "\(action)")
+        #expect(((r["error"] as? String) ?? "").contains("Another window covers"), "\(action)")
+        #expect(scene.nothingExecuted, "\(action)")
+    }
+    // The element fallback click (no AXPress) is refused too, keeping its frame.
+    var scene = FakeScene()
+    var ex = scene.executor()
+    covered(&ex)
+    var r = await ex.perform(act(["type": "click", "element_id": scene.id("Open me")]), registry: scene.registry)
+    #expect(!ok(r))
+    #expect(flag(r, "found", absent: false))
+    #expect(precheck(r)["frame"] as? [Double] == [200, 260, 100, 20])
+    #expect(scene.nothingExecuted)
+
+    // AXPress reaches the element whatever covers it.
+    scene = FakeScene()
+    ex = scene.executor()
+    covered(&ex)
+    r = await ex.perform(act(["type": "click", "element_id": scene.id("Save")]), registry: scene.registry)
+    #expect(ok(r))
+    #expect(scene.ax.calls == ["perform:AXPress"])
+
+    // A point outside the other window proceeds; an unknown owner is refused.
+    scene = FakeScene()
+    ex = scene.executor()
+    covered(&ex)
+    r = await ex.perform(act(["type": "click", "x": 600, "y": 600]), registry: scene.registry)
+    #expect(ok(r))
+    scene = FakeScene()
+    ex = scene.executor()
+    ex.windowOwner = { _ in nil }
+    r = await ex.perform(act(["type": "click", "x": 600, "y": 600]), registry: scene.registry)
+    #expect(!ok(r))
+    #expect(scene.nothingExecuted)
+}
+
+@Test @MainActor func openAppRejectsPathTraversalNames() async throws {
+    for bad in ["../../../../bin/zsh", "/Applications/Calculator", "Calculator/../../x", "..", ".hidden",
+                "a\\b", "Notes\u{0}", "Notes\nEvil", "  "] {
+        #expect(!LiveActionExecutor.isSafeAppName(bad), "\(bad)")
+        let scene = FakeScene()
+        let r = await scene.executor().perform(act(["type": "open_app", "name": bad]), registry: scene.registry)
+        #expect(!ok(r), "\(bad)")
+        #expect(scene.system.all.isEmpty, "\(bad)")
+    }
+    for good in ["Notes", "Google Chrome", "com.apple.TextEdit", "Visual Studio Code"] {
+        #expect(LiveActionExecutor.isSafeAppName(good), "\(good)")
+    }
+    // launchApp refuses on its own too (defence in depth).
+    #expect(await LiveActionExecutor.launchApp(named: "../../bin/zsh") != nil)
+}
+
+@Test func openAppResolvesOnlyInsideAllowedDirectories() throws {
+    let fm = FileManager.default
+    let root = fm.temporaryDirectory.appendingPathComponent("OpenAppTests-\(UUID().uuidString)")
+    let allowed = root.appendingPathComponent("Applications")
+    let outside = root.appendingPathComponent("Elsewhere")
+    defer { try? fm.removeItem(at: root) }
+    func makeApp(_ dir: URL, file: String, name: String, display: String? = nil) throws -> URL {
+        let app = dir.appendingPathComponent("\(file).app")
+        try fm.createDirectory(at: app.appendingPathComponent("Contents"), withIntermediateDirectories: true)
+        var info: [String: Any] = ["CFBundleName": name, "CFBundleIdentifier": "test.\(file)", "CFBundlePackageType": "APPL"]
+        if let display { info["CFBundleDisplayName"] = display }
+        try (info as NSDictionary).write(to: app.appendingPathComponent("Contents/Info.plist"))
+        return app
+    }
+    let notes = try makeApp(allowed, file: "Notes", name: "Notes")
+    _ = try makeApp(allowed, file: "Chrome", name: "Chrome", display: "Google Chrome")
+    let evil = try makeApp(outside, file: "Evil", name: "Evil")
+    // A symlink inside the allowed folder that points outside it.
+    try fm.createSymbolicLink(at: allowed.appendingPathComponent("Sneaky.app"), withDestinationURL: evil)
+
+    let dirs = [allowed]
+    func resolve(_ name: String, bundleLookup: @escaping (String) -> URL? = { _ in nil }) -> URL? {
+        LiveActionExecutor.resolveApp(named: name, in: dirs, bundleLookup: bundleLookup)
+    }
+    #expect(resolve("notes")?.resolvingSymlinksInPath() == notes.resolvingSymlinksInPath())   // case-insensitive
+    #expect(resolve("Google Chrome")?.lastPathComponent == "Chrome.app")                     // display name
+    #expect(resolve("Evil") == nil)                                                           // not in an allowed folder
+    #expect(resolve("Sneaky") == nil)                                                         // symlink escapes
+    #expect(resolve("Note") == nil)                                                           // exact match only
+    // A bundle id that resolves outside the allowed folders is refused.
+    #expect(resolve("test.Evil", bundleLookup: { _ in evil }) == nil)
+    #expect(resolve("test.Notes", bundleLookup: { _ in notes })?.lastPathComponent == "Notes.app")
 }
 
 // MARK: - Text, secure fields, payload validation

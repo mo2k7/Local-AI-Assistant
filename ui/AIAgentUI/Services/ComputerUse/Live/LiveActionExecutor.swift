@@ -119,6 +119,8 @@ struct LiveActionExecutor {
     var screen: @Sendable () -> CGRect = { AXElementMapBuilder.screenBounds() }
     /// nil until Task 13 wires `LiveOverlayController.shared`.
     var overlay: (any OverlayHitTesting)?
+    /// The pid owning the topmost other-app window at `point` (ours skipped), or nil.
+    var windowOwner: @Sendable (CGPoint) -> pid_t? = { p in LiveActionExecutor.topWindowOwner(at: p) }
 
     init() {}
 
@@ -256,11 +258,20 @@ struct LiveActionExecutor {
     }
 
     /// A point we may send mouse input to: on screen and not on our own windows.
-    private func checkPoint(_ p: CGPoint,
+    private func checkPoint(_ p: CGPoint, expecting pid: pid_t?,
         isolation: isolated (any Actor)? = #isolation) async -> String? {
         guard screen().contains(p) else { return "The point (\(Int(p.x)), \(Int(p.y))) is off screen; nothing was done." }
         if await ownsPoint(p) { return Self.ownAppError }
         if await onOverlay(p) { return Self.ownAppError }
+        // Mouse events land in whatever window is on top there, which may not
+        // be the app the model (and the guard) were looking at.
+        guard let expected = pid ?? targetPid() else {
+            return "There is no app to send the click to; nothing was done."
+        }
+        if expected == ownPid { return Self.ownAppError }
+        guard windowOwner(p) == expected else {
+            return "Another window covers that point; nothing was done. Re-read the screen before acting."
+        }
         return nil
     }
 
@@ -342,7 +353,7 @@ struct LiveActionExecutor {
                                  after: AXElementMapBuilder.describe(target.element, id: id, reader: reader))
             }
             let point = target.centre
-            if let err = await checkPoint(point) {
+            if let err = await checkPoint(point, expecting: ax.pid(of: target.element)) {
                 return RunResult(outcome: .refused(err, target.precheck), used: "events")
             }
             postClick(at: point, button: button, count: count)
@@ -352,7 +363,9 @@ struct LiveActionExecutor {
         guard let point = r.point else {
             return RunResult(outcome: .refused("A click needs an element or a point; nothing was done.", .neutral), used: "events")
         }
-        if let err = await checkPoint(point) { return RunResult(outcome: .refused(err, .neutral), used: "events") }
+        if let err = await checkPoint(point, expecting: nil) {
+            return RunResult(outcome: .refused(err, .neutral), used: "events")
+        }
         postClick(at: point, button: button, count: count)
         return RunResult(outcome: .done(.neutral), used: "events")
     }
@@ -389,7 +402,9 @@ struct LiveActionExecutor {
             }
         } else {
             if let point = r.point {
-                if let err = await checkPoint(point) { return RunResult(outcome: .refused(err, .neutral), used: "events") }
+                if let err = await checkPoint(point, expecting: nil) {
+                    return RunResult(outcome: .refused(err, .neutral), used: "events")
+                }
                 postClick(at: point, button: .left, count: 1)
             }
             // Ruling 13: no element_id types into the focused element.
@@ -575,13 +590,15 @@ struct LiveActionExecutor {
         if let id = elementId {
             switch await resolve(id, expectRole: expectRole, expectLabel: expectLabel, registry: registry) {
             case let .success(t):
-                if let err = await checkPoint(t.centre) { return .failure(.init(err, t.precheck)) }
+                if let err = await checkPoint(t.centre, expecting: ax.pid(of: t.element)) {
+                    return .failure(.init(err, t.precheck))
+                }
                 return .success((t.centre, t))
             case let .failure(e): return .failure(e)
             }
         }
         guard let point else { return .failure(.init("This action needs an element or a point; nothing was done.", .neutral)) }
-        if let err = await checkPoint(point) { return .failure(.init(err, .neutral)) }
+        if let err = await checkPoint(point, expecting: nil) { return .failure(.init(err, .neutral)) }
         return .success((point, nil))
     }
 
@@ -683,21 +700,83 @@ struct LiveActionExecutor {
         }?.processIdentifier
     }
 
-    static func launchApp(named name: String) async -> String? {
+    /// The folders apps may be opened from. A resolved app must sit DIRECTLY
+    /// inside one of them (after resolving symlinks).
+    static var appDirectories: [URL] {
+        ["/Applications", "/System/Applications", "/System/Applications/Utilities",
+         FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications").path]
+            .map { URL(fileURLWithPath: $0, isDirectory: true) }
+    }
+
+    /// An app name from the model is never used to build a path. It must not
+    /// contain a path separator, `..`, a control character, or start with `.`.
+    static func isSafeAppName(_ name: String) -> Bool {
+        let trimmed = name.trimmingCharacters(in: .whitespaces)
+        guard !trimmed.isEmpty, trimmed.count <= 255, !trimmed.hasPrefix("."),
+              !trimmed.contains("/"), !trimmed.contains("\\"), !trimmed.contains("..") else { return false }
+        return !trimmed.unicodeScalars.contains { $0.value < 0x20 || $0.value == 0x7F }
+    }
+
+    /// Resolves `name` to an app bundle without ever building a path from it:
+    /// (a) as a bundle identifier through LaunchServices, or (b) by enumerating
+    /// the `.app` bundles in `dirs` and matching their file name,
+    /// `CFBundleName` or `CFBundleDisplayName` exactly (case-insensitive).
+    /// Either way the bundle must resolve directly inside one of `dirs`.
+    static func resolveApp(
+        named name: String, in dirs: [URL],
+        bundleLookup: (String) -> URL? = { NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) }
+    ) -> URL? {
+        guard isSafeAppName(name) else { return nil }
         let wanted = name.trimmingCharacters(in: .whitespaces)
-        let home = FileManager.default.homeDirectoryForCurrentUser.path
-        let dirs = ["/Applications", "/System/Applications", "/System/Applications/Utilities",
-                    "/Applications/Utilities", "\(home)/Applications"]
-        let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: wanted)
-            ?? dirs.lazy.map { URL(fileURLWithPath: "\($0)/\(wanted).app") }
-                .first { FileManager.default.fileExists(atPath: $0.path) }
-        guard let url else { return "No app named \"\(wanted)\" was found." }
+        let allowed = Set(dirs.map { $0.standardizedFileURL.resolvingSymlinksInPath().path })
+        func inside(_ url: URL) -> URL? {
+            let real = url.standardizedFileURL.resolvingSymlinksInPath()
+            return allowed.contains(real.deletingLastPathComponent().path) && real.pathExtension == "app" ? real : nil
+        }
+        if let byID = bundleLookup(wanted), let ok = inside(byID) { return ok }
+        let fm = FileManager.default
+        for dir in dirs {
+            guard let items = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else { continue }
+            for app in items where app.pathExtension == "app" {
+                let info = Bundle(url: app)?.infoDictionary
+                    ?? NSDictionary(contentsOf: app.appendingPathComponent("Contents/Info.plist")) as? [String: Any]
+                let names = [app.deletingPathExtension().lastPathComponent,
+                             info?["CFBundleName"] as? String, info?["CFBundleDisplayName"] as? String]
+                guard names.contains(where: { $0?.caseInsensitiveCompare(wanted) == .orderedSame }) else { continue }
+                if let ok = inside(app) { return ok }
+            }
+        }
+        return nil
+    }
+
+    static func launchApp(named name: String) async -> String? {
+        guard isSafeAppName(name) else { return "That is not a valid app name; nothing was opened." }
+        guard let url = resolveApp(named: name, in: appDirectories) else {
+            return "No app named \"\(name.trimmingCharacters(in: .whitespaces))\" was found in the Applications folders."
+        }
         do {
             _ = try await NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration())
             return nil
         } catch {
-            return "\"\(wanted)\" could not be opened: \(error.localizedDescription)"
+            return "\"\(name)\" could not be opened: \(error.localizedDescription)"
         }
+    }
+
+    /// Topmost on-screen window at `point` that is not ours (window metadata
+    /// only, no pixels): its owner pid, or nil when there is none.
+    static func topWindowOwner(at point: CGPoint) -> pid_t? {
+        let me = ProcessInfo.processInfo.processIdentifier
+        let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
+            as? [[String: Any]] ?? []
+        for w in info {
+            guard let pid = w[kCGWindowOwnerPID as String] as? Int32, pid != me,
+                  let boundsDict = w[kCGWindowBounds as String] as? NSDictionary,
+                  let bounds = CGRect(dictionaryRepresentation: boundsDict),
+                  bounds.contains(point) else { continue }
+            if let alpha = w[kCGWindowAlpha as String] as? Double, alpha <= 0 { continue }
+            return pid
+        }
+        return nil
     }
 
     /// Runs the exact command line the owner approved (the backend guards it),
@@ -894,6 +973,9 @@ struct ActRequest {
         case "open_app", "focus_window":
             guard let name = r.name, !name.trimmingCharacters(in: .whitespaces).isEmpty else {
                 throw fail("\(type) needs an app 'name'")
+            }
+            guard LiveActionExecutor.isSafeAppName(name) else {
+                throw fail("'name' must be an app name, not a path")
             }
         case "navigate":
             guard r.url != nil else { throw fail("navigate needs a 'url'") }
