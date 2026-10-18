@@ -19,6 +19,7 @@ Ring rule: standard library plus ``screen_state`` only.
 import copy
 import math
 import re
+import unicodedata
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
@@ -637,14 +638,30 @@ def _check_navigate(name: str, args: Mapping[str, Any], state: ScreenState) -> _
 def _check_run_shell(name: str, args: Mapping[str, Any], state: ScreenState) -> _Result:
     _text(args, "command", name)  # must not be blank
     command = args["command"]
-    # Ruling 68: no NUL or other C0 control (only tab and newline) and no DEL, so the
-    # guard card's full_what is exactly the string the app executes.
-    if any((ord(ch) < 0x20 and ch not in "\t\n") or ord(ch) == 0x7F for ch in command):
+    # Rulings 68 and 77: only visible text, tab and newline, so the guard card's
+    # full_what is exactly (and visibly) the string the app executes.
+    if any(_hidden_in_command(ch) for ch in command):
         raise _fail(
             name,
-            "'command' contains a control character (only tab and newline are allowed)",
+            "'command' contains a control, format or invisible character (only visible "
+            "text, tab and newline are allowed)",
         )
     return {"command": command}, None
+
+
+def _hidden_in_command(ch: str) -> bool:
+    """Characters a shell command may not contain (Rulings 68, 77)."""
+    code = ord(ch)
+    if ch in "\t\n":
+        return False
+    return (
+        code < 0x20 or code == 0x7F            # C0 controls, DEL
+        or 0x80 <= code <= 0x9F                # C1 controls
+        or code in (0x2028, 0x2029, 0x034F)    # separators, combining grapheme joiner
+        or 0xFE00 <= code <= 0xFE0F            # variation selectors
+        or 0xE0100 <= code <= 0xE01EF          # variation selectors supplement
+        or unicodedata.category(ch) == "Cf"    # bidi, zero-width, BOM, soft hyphen, tags
+    )
 
 
 def _check_wait(name: str, args: Mapping[str, Any], state: ScreenState) -> _Result:

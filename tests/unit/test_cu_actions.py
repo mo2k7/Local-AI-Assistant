@@ -508,3 +508,19 @@ def test_run_shell_allows_tab_and_newline(state: ScreenState) -> None:
     for command in ("printf 'a\tb'", "echo one\necho two"):
         planned = validate_action("run_shell", {"intent": "x", "command": command}, state)
         assert to_payload(planned) == {"type": "run_shell", "command": command}
+
+
+@pytest.mark.parametrize(
+    "char",
+    [
+        "\x80", "\x85", "\x9f",            # C1 controls
+        " ", " ",                # line / paragraph separators
+        "‮", "⁦", "​", "‍", "﻿", "­",  # Cf: bidi, zero-width
+        "\U000e0041",                      # Cf: tag character
+        "͏",                          # combining grapheme joiner
+        "️", "\U000e0100",            # variation selectors
+    ],
+)
+def test_run_shell_rejects_format_and_bidi_characters(state: ScreenState, char: str) -> None:
+    reason = rejected("run_shell", {"intent": "x", "command": f"ls{char} -la"}, state)
+    assert "character" in reason

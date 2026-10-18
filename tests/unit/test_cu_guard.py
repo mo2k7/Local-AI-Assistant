@@ -760,7 +760,10 @@ def test_long_command_truncation_is_marked() -> None:
     short = verdict_for("run_shell", {"command": "ls -la"}, screen())
     assert short is not None and short.what == short.full_what == "Run shell command: ls -la"
     # Characters outside the BMP (e.g. Unicode tag characters) are escaped in full.
-    tagged = verdict_for("run_shell", {"command": "ls\U000e0041"}, screen())
+    # (Validation refuses them in commands, Ruling 77; the escaping is defence in depth.)
+    tagged = Guard().check(
+        PlannedAction(name="run_shell", args={"command": "ls\U000e0041"}, intent="x"), screen()
+    )
     assert tagged is not None and tagged.what == "Run shell command: ls\\U000e0041"
     # A verdict built without full_what falls back to what.
     built = GuardVerdict(GuardCategory.SHELL, "Run x", "why", "k", False)
