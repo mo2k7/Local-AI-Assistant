@@ -394,6 +394,19 @@ private func guardPayload(
 }
 // MARK: - Ruling 32: only provably real input can approve a guard
 
+/// Ruling 46: test panels are never visible or clickable. Never ordered front,
+/// fully transparent, mouse-transparent; callers close it in a `defer`.
+@MainActor
+private func makeInvisibleTestPanel() -> LiveOverlayPanel {
+    let panel = LiveOverlayPanel(contentRect: CGRect(x: 0, y: 0, width: 10, height: 10),
+                                 styleMask: [.borderless, .nonactivatingPanel],
+                                 backing: .buffered, defer: true)
+    panel.alphaValue = 0
+    panel.ignoresMouseEvents = true
+    panel.isReleasedWhenClosed = false
+    return panel
+}
+
 /// Builds (never posts) a mouse event, optionally stamped with the agent's tag.
 private func mouseEvent(
     _ type: CGEventType = .leftMouseDown,
@@ -432,9 +445,8 @@ private func keyEvent(_ keyCode: CGKeyCode, source: CGEventSourceStateID?, tagge
     #expect(LiveOverlayInputFilter.isProvablyRealInput(real))
 
     // The panel (never shown) applies the filter in sendEvent, with no permissive default.
-    let panel = LiveOverlayPanel(contentRect: CGRect(x: 0, y: 0, width: 10, height: 10),
-                                 styleMask: [.borderless, .nonactivatingPanel],
-                                 backing: .buffered, defer: true)
+    let panel = makeInvisibleTestPanel()
+    defer { panel.orderOut(nil); panel.close() }
     #expect(!panel.shouldDeliver(tagged))
     #expect(!panel.shouldDeliver(taggedUp))
     #expect(!panel.shouldDeliver(combined))
@@ -503,9 +515,8 @@ private func keyEvent(_ keyCode: CGKeyCode, source: CGEventSourceStateID?, tagge
     #expect(recorder.guards.isEmpty)
 
     // Synthetic key events never reach the panel's views.
-    let panel = LiveOverlayPanel(contentRect: CGRect(x: 0, y: 0, width: 10, height: 10),
-                                 styleMask: [.borderless, .nonactivatingPanel],
-                                 backing: .buffered, defer: true)
+    let panel = makeInvisibleTestPanel()
+    defer { panel.orderOut(nil); panel.close() }
     let taggedReturn = try #require(keyEvent(36, source: .hidSystemState, tagged: true))
     let combinedReturn = try #require(keyEvent(36, source: .combinedSessionState))
     #expect(!panel.shouldDeliver(taggedReturn))
