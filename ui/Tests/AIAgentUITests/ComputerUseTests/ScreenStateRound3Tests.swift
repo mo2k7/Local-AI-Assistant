@@ -1,0 +1,273 @@
+#if os(macOS)
+import AppKit
+import CoreGraphics
+import Foundation
+import Testing
+@testable import AIAgentApp
+
+// Task 9 fix round 3 (Ruling 70 + W2–W4 + U1). Fakes only: nothing captures
+// the screen, reads another app or shows a window.
+
+private func image() -> CGImage {
+    let ctx = CGContext(data: nil, width: 1440, height: 900, bitsPerComponent: 8, bytesPerRow: 0,
+                        space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+    ctx.setFillColor(CGColor(gray: 1, alpha: 1)); ctx.fill(CGRect(x: 0, y: 0, width: 1440, height: 900))
+    return ctx.makeImage()!
+}
+
+private let mainFrame = CGRect(x: 100, y: 100, width: 800, height: 600)
+
+private func listing(_ frames: [CGRect] = [mainFrame], complete: Bool = true) -> AXWindowListing {
+    AXWindowListing(windows: frames.enumerated().map { i, f in
+        AXWindowListing.Entry(element: AXUIElementCreateApplication(950_000 + Int32(i)), frame: f)
+    }, complete: complete)
+}
+
+private func shot(_ windows: [CapturedWindow]) -> LiveScreenshot {
+    var s = LiveScreenshot(image: image(), widthPt: 1440, heightPt: 900, scale: 2)
+    s.windows = windows
+    return s
+}
+
+/// Successive window lists (the last one repeats).
+final class Lists: @unchecked Sendable {
+    private let lock = NSLock()
+    private var items: [AXWindowListing]
+    init(_ items: [AXWindowListing]) { self.items = items }
+    func next() -> AXWindowListing {
+        lock.lock(); defer { lock.unlock() }
+        return items.count > 1 ? items.removeFirst() : items[0]
+    }
+}
+
+final class LockFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = false
+    func set() { lock.lock(); value = true; lock.unlock() }
+    func get() -> Bool { lock.lock(); defer { lock.unlock() }; return value }
+}
+
+private func provider(
+    captured: [CapturedWindow] = [CapturedWindow(frame: mainFrame, layer: 0)],
+    walked: [CGRect] = [mainFrame],
+    windowLists: [AXWindowListing] = [listing()],
+    treeReady: Bool = true,
+    elementMap: @escaping @Sendable (pid_t, Int) -> ElementMap = { _, _ in ElementMap(elements: [], truncated: false, tier: "ax") },
+    screenshot: (@Sendable (pid_t, [CGRect]) async throws -> LiveScreenshot)? = nil,
+    secureScan: (@Sendable (AXWindowListing) -> SecureFieldScan)? = nil
+) -> ScreenStateProvider {
+    let lists = Lists(windowLists)
+    var p = ScreenStateProvider(
+        screenshot: screenshot ?? { _, _ in shot(captured) },
+        targetApp: { TargetApp(pid: 4242, name: "App", bundleID: "x.app") },
+        enableTree: { _ in false },
+        windowList: { _ in lists.next() },
+        elementMap: elementMap,
+        secureScan: secureScan ?? { _ in SecureFieldScan(frames: [], complete: true, walked: walked) },
+        display: { DisplayGeometry(widthPt: 1440, heightPt: 900, scale: 2) },
+        accessibilityTrusted: { true }
+    )
+    p.treeReady = { _ in treeReady }
+    return p
+}
+
+private func imageSent(_ payload: [String: Any]) -> Bool {
+    !((payload["screenshot_png_b64"] as? String) ?? "").isEmpty
+}
+
+// MARK: W1 — capture ⊆ scanned (Ruling 70)
+
+@Test func unscannedLayerOneWindowDropsImage() async throws {
+    for layer in [0, 1, 100] {
+        let p = provider(captured: [CapturedWindow(frame: mainFrame, layer: 0),
+                                    CapturedWindow(frame: CGRect(x: 950, y: 100, width: 200, height: 200), layer: layer)])
+        let payload = try await p.capture(opId: "op", maxElements: 400)
+        #expect(!imageSent(payload), "layer \(layer)")
+        #expect(payload["error"] == nil)
+    }
+    // Edges off by 3 pt don't count as the walked frame either.
+    let p = provider(captured: [CapturedWindow(frame: mainFrame.insetBy(dx: 3, dy: 0), layer: 0)])
+    let payload = try await p.capture(opId: "op", maxElements: 400)
+    #expect(!imageSent(payload))
+}
+
+@Test func largeHighLayerWindowDropsImage() async throws {
+    let big = CapturedWindow(frame: CGRect(x: 0, y: 0, width: 1000, height: 300), layer: 101)    // wider than 50%
+    let p = provider(captured: [CapturedWindow(frame: mainFrame, layer: 0), big])
+    #expect(!imageSent(try await p.capture(opId: "op", maxElements: 400)))
+    let wide = CapturedWindow(frame: CGRect(x: 0, y: 0, width: 300, height: 500), layer: 200)    // taller than 50%
+    let q = provider(captured: [CapturedWindow(frame: mainFrame, layer: 0), wide])
+    #expect(!imageSent(try await q.capture(opId: "op", maxElements: 400)))
+}
+
+@Test func walkedSheetIsAllowedInImage() async throws {
+    let sheet = CGRect(x: 250, y: 130, width: 500, height: 300)
+    let p = provider(captured: [CapturedWindow(frame: mainFrame, layer: 0),
+                                CapturedWindow(frame: sheet.offsetBy(dx: 1, dy: 1), layer: 0)],
+                     walked: [mainFrame, sheet])
+    #expect(imageSent(try await p.capture(opId: "op", maxElements: 400)))
+}
+
+@Test func smallTooltipLayerWindowAllowed() async throws {
+    let tip = CapturedWindow(frame: CGRect(x: 400, y: 400, width: 200, height: 30), layer: 101)
+    let p = provider(captured: [CapturedWindow(frame: mainFrame, layer: 0), tip])
+    #expect(imageSent(try await p.capture(opId: "op", maxElements: 400)))
+    // The pure rule itself.
+    let display = CGSize(width: 1440, height: 900)
+    #expect(ScreenStateProvider.captureIsCovered([tip], walked: [], display: display))
+    #expect(!ScreenStateProvider.captureIsCovered([CapturedWindow(frame: tip.frame, layer: 100)], walked: [], display: display))
+}
+
+@Test func scanReportsWalkedWindowsAndSheets() {
+    let tree = FakeAXTree()
+    let field = tree.add(role: "AXTextField", frame: (300, 200, 100, 24))
+    let sheet = tree.add(role: "AXSheet", frame: (250, 130, 500, 300), children: [field])
+    let popover = tree.add(role: "AXPopover", frame: (600, 600, 120, 80))
+    let group = tree.add(role: "AXGroup", frame: (110, 110, 50, 50))
+    let win = tree.add(role: "AXWindow", frame: (100, 100, 800, 600), children: [sheet, popover, group])
+    let scan = AXElementMapBuilder.secureFieldScan(windows: [win], budget: 1.0, reader: tree)
+    #expect(scan.complete)
+    #expect(Set(scan.walked.map { [$0.minX, $0.minY, $0.width, $0.height] })
+            == [[100, 100, 800, 600], [250, 130, 500, 300], [600, 600, 120, 80]])
+}
+
+// MARK: W2 — tree readiness
+
+@Test func enableFailureOnChromiumSendsNoImage() async throws {
+    let state = AXEnablement.State()
+    // Every attribute set fails: attempted, not prepared.
+    #expect(!AXEnablement.prepare(pid: 931, attributes: ["AXManualAccessibility"], deadline: nil, state: state,
+                                  now: Date()) { _ in false })
+    #expect(!AXEnablement.isTreeReady(pid: 931, kind: .chromium, state: state, now: Date()))
+    #expect(AXEnablement.isTreeReady(pid: 931, kind: .native, state: state, now: Date()))
+    // Through the provider: not ready ⇒ no image, elements still sent.
+    let payload = try await provider(treeReady: false).capture(opId: "op", maxElements: 400)
+    #expect(!imageSent(payload))
+    #expect(payload["elements"] is [[String: Any]])
+}
+
+@Test func imageWithheldUntilTreeHadTimeToBuild() {
+    let state = AXEnablement.State()
+    let t0 = Date(timeIntervalSince1970: 1_000_000)
+    #expect(AXEnablement.prepare(pid: 932, attributes: ["AXManualAccessibility"], deadline: nil, state: state,
+                                 now: t0) { _ in true })
+    #expect(!AXEnablement.isTreeReady(pid: 932, kind: .electron, state: state, now: t0.addingTimeInterval(1.9)))
+    #expect(AXEnablement.isTreeReady(pid: 932, kind: .electron, state: state, now: t0.addingTimeInterval(2.0)))
+    // Never prepared at all (e.g. a deadline cut it): not ready.
+    #expect(!AXEnablement.isTreeReady(pid: 933, kind: .chromium, state: state, now: t0))
+}
+
+@Test func latePrepareInMapWithholdsImage() async throws {
+    // The tree gets enabled only inside the element map (build(pid:) calls
+    // prepare): readiness is checked AFTER the map, so this perceive has no image.
+    let enabled = LockFlag()
+    var p = provider(elementMap: { _, _ in enabled.set(); return ElementMap(elements: [], truncated: false, tier: "ax") })
+    p.treeReady = { _ in !enabled.get() }      // freshly enabled ⇒ not ready yet
+    #expect(!imageSent(try await p.capture(opId: "op", maxElements: 400)))
+}
+
+// MARK: W3 — window list completeness
+
+@Test func windowFrameReadFailureMakesListingIncomplete() {
+    for errors in [[kAXPositionAttribute: AXError.cannotComplete], [kAXSizeAttribute: AXError.failure]] {
+        let tree = FakeAXTree()
+        let w1 = tree.add(role: "AXWindow", frame: (100, 100, 400, 300))
+        let w2 = tree.add(role: "AXWindow", frame: (600, 100, 300, 300), errors: errors)
+        let app = tree.add(role: "AXApplication", extra: [kAXWindowsAttribute: [w1, w2] as CFArray])
+        #expect(!AXElementMapBuilder.listWindows(app: app, reader: tree).complete)
+    }
+    // A window whose read fails outright, too.
+    let tree = FakeAXTree()
+    let ghost = AXUIElementCreateApplication(930_001)
+    let app = tree.add(role: "AXApplication", extra: [kAXWindowsAttribute: [ghost] as CFArray])
+    #expect(!AXElementMapBuilder.listWindows(app: app, reader: tree).complete)
+}
+
+@Test func tooManyWindowsMakesListingIncomplete() {
+    let tree = FakeAXTree()
+    let windows = (0..<33).map { i in tree.add(role: "AXWindow", frame: (Double(10 + i), 100, 300, 300)) }
+    let app = tree.add(role: "AXApplication", extra: [kAXWindowsAttribute: windows as CFArray])
+    #expect(!AXElementMapBuilder.listWindows(app: app, reader: tree).complete)
+    let ok = tree.add(role: "AXApplication", extra: [kAXWindowsAttribute: Array(windows.prefix(32)) as CFArray])
+    #expect(AXElementMapBuilder.listWindows(app: ok, reader: tree).complete)
+}
+
+@Test func windowListDeadlineMakesListingIncomplete() {
+    let tree = FakeAXTree()
+    let windows = (0..<10).map { i in tree.add(role: "AXWindow", frame: (Double(10 + i), 100, 300, 300)) }
+    let app = tree.add(role: "AXApplication", extra: [kAXWindowsAttribute: windows as CFArray])
+    tree.delay = 0.05
+    let started = Date()
+    let list = AXElementMapBuilder.listWindows(app: app, reader: tree, budget: 0.12)
+    let elapsed = Date().timeIntervalSince(started)
+    #expect(!list.complete)
+    let limit = 0.12 + 0.25 + 0.1
+    #expect(elapsed < limit)
+    #expect(AXElementMapBuilder.windowListBudget == 0.3)
+    #expect(AXEnablement.enableBudget == 0.3)
+}
+
+// MARK: W4 — windows changed during the capture
+
+@Test func windowsChangedDuringCaptureDropsImage() async throws {
+    let moved = mainFrame.offsetBy(dx: 40, dy: 0)
+    let p = provider(windowLists: [listing(), listing([moved])])
+    #expect(!imageSent(try await p.capture(opId: "op", maxElements: 400)))
+    // Within 2 pt is the same set.
+    let q = provider(windowLists: [listing(), listing([mainFrame.offsetBy(dx: 1.5, dy: 0)])])
+    #expect(imageSent(try await q.capture(opId: "op", maxElements: 400)))
+    // A window appeared.
+    let r = provider(windowLists: [listing(), listing([mainFrame, CGRect(x: 0, y: 0, width: 50, height: 50)])])
+    #expect(!imageSent(try await r.capture(opId: "op", maxElements: 400)))
+}
+
+// MARK: Minor — the scan starts before the capture completes
+
+private func waitBriefly(_ s: DispatchSemaphore) -> Bool { s.wait(timeout: .now() + 1.0) == .success }
+
+@Test func scanStartsBeforeCaptureCompletes() async throws {
+    let scanStarted = DispatchSemaphore(value: 0)
+    let captureSawScan = LockFlag()
+    let p = provider(
+        screenshot: { _, _ in
+            if waitBriefly(scanStarted) { captureSawScan.set() }
+            return shot([CapturedWindow(frame: mainFrame, layer: 0)])
+        },
+        secureScan: { _ in scanStarted.signal(); return SecureFieldScan(frames: [], complete: true, walked: [mainFrame]) }
+    )
+    _ = try await p.capture(opId: "op", maxElements: 400)
+    #expect(captureSawScan.get())
+}
+
+// MARK: U1 — scrubIfURL fails closed
+
+@Test func unparseableHttpTextIsStillStripped() {
+    // A raw space makes URLComponents refuse these; they must still be cut.
+    let raw = "https://alice:pw@bank.example/a b?token=t0k&x=1#frag"
+    let out = AXElementMapBuilder.scrubIfURL(raw)
+    #expect(!out.contains("alice"))
+    #expect(!out.contains("pw@"))
+    #expect(!out.contains("t0k"))
+    #expect(!out.contains("frag"))
+    #expect(out.hasPrefix("https://bank.example/a"))
+    let upper = AXElementMapBuilder.scrubIfURL("HTTP://u:p@host/x y?session=s")
+    #expect(!upper.contains("u:p"))
+    #expect(!upper.contains("session=s"))
+}
+
+@Test func nonHttpSchemeUserinfoStripped() {
+    #expect(AXElementMapBuilder.scrubIfURL("postgres://admin:hunter2@db.internal:5432/app?sslmode=require&password=x")
+            == "postgres://db.internal:5432/app?sslmode=require&password=REDACTED")
+    #expect(AXElementMapBuilder.scrubIfURL("wss://u:p@chat.example/socket?token=abc") == "wss://chat.example/socket?token=REDACTED")
+    #expect(AXElementMapBuilder.scrubIfURL("smb://bob:pw@nas/share") == "smb://nas/share")
+    #expect(AXElementMapBuilder.scrubIfURL("/Users/me/file.txt") == "/Users/me/file.txt")
+    #expect(AXElementMapBuilder.scrubIfURL("just some words") == "just some words")
+}
+
+@Test func newSecretKeysRedacted() {
+    for key in ["sid", "ticket", "pin", "csrf", "bearer", "cred", "nonce"] {
+        let out = AXElementMapBuilder.scrubIfURL("https://x.example/p?\(key)=v4lue&q=1")
+        #expect(out == "https://x.example/p?\(key)=REDACTED&q=1", "\(key): \(out)")
+    }
+}
+#endif

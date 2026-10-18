@@ -321,9 +321,9 @@ private final class LockedBox<T>: @unchecked Sendable {
         CaptureWindow(id: 5, ownerPid: target, onScreen: true, frame: main, layer: 101), // target popover / menu
         CaptureWindow(id: 6, ownerPid: nil, onScreen: true, frame: main),              // unknown owner (window server)
     ]
-    #expect(ScreenCaptureService.windowIDsToCapture(windows, targetPid: target, ownPid: me, axFrames: [main]) == [2, 5])
+    #expect(ScreenCaptureService.windowIDsToCapture(windows, targetPid: target, ownPid: me) == [2, 5])
     // Our own windows are excluded even if we were (wrongly) the target.
-    #expect(ScreenCaptureService.windowIDsToCapture(windows, targetPid: me, ownPid: me, axFrames: [main]).isEmpty)
+    #expect(ScreenCaptureService.windowIDsToCapture(windows, targetPid: me, ownPid: me).isEmpty)
 }
 
 private func decodedPNG(_ payload: [String: Any]) throws -> CGImage {
@@ -534,24 +534,16 @@ private func decodedPNG(_ payload: [String: Any]) throws -> CGImage {
                                            CGRect(x: 600, y: 200, width: 300, height: 300)])
 }
 
-@Test func unmatchedLayerZeroWindowIsExcludedFromCapture() {
-    let target: pid_t = 20
-    let scanned = CGRect(x: 100, y: 100, width: 800, height: 600)
-    let windows = [
-        CaptureWindow(id: 1, ownerPid: target, onScreen: true, frame: scanned.offsetBy(dx: 1.5, dy: -1)), // within 2 pt
-        CaptureWindow(id: 2, ownerPid: target, onScreen: true, frame: CGRect(x: 950, y: 100, width: 300, height: 300)), // never scanned
-        CaptureWindow(id: 3, ownerPid: target, onScreen: true, frame: scanned.insetBy(dx: 3, dy: 0)),     // edges off by 3 pt
-    ]
-    #expect(ScreenCaptureService.windowIDsToCapture(windows, targetPid: target, ownPid: 10, axFrames: [scanned]) == [1])
-}
-
-@Test func menuLayerWindowIsCaptured() {
+@Test func captureFilterTakesEveryOnScreenTargetWindow() {
+    // Ruling 70: the filter takes the target's on-screen windows; whether the
+    // image may be SENT is decided afterwards against what the scan walked.
     let target: pid_t = 20
     let windows = [
         CaptureWindow(id: 7, ownerPid: target, onScreen: true, frame: CGRect(x: 300, y: 30, width: 200, height: 400), layer: 101),
         CaptureWindow(id: 8, ownerPid: target, onScreen: true, frame: CGRect(x: 300, y: 30, width: 200, height: 40), layer: 3),
+        CaptureWindow(id: 9, ownerPid: target, onScreen: true, frame: CGRect(x: 0, y: 0, width: 900, height: 700)),
     ]
-    #expect(ScreenCaptureService.windowIDsToCapture(windows, targetPid: target, ownPid: 10, axFrames: []) == [7, 8])
+    #expect(ScreenCaptureService.windowIDsToCapture(windows, targetPid: target, ownPid: 10) == [7, 8, 9])
 }
 
 @Test func noAXWindowsMeansNoImage() async throws {

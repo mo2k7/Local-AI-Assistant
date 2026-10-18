@@ -253,10 +253,12 @@ private final class AppTokenTree: AXAttributeReading, @unchecked Sendable {
     init(base: FakeAXTree, app: AXUIElement, attrs: [String: AnyObject]) {
         self.base = base; self.app = app; self.attrs = attrs
     }
-    private(set) var appReads = 0
+    private let lock = NSLock()
+    private var reads = 0
+    var appReads: Int { lock.lock(); defer { lock.unlock() }; return reads }
     func read(_ element: AXUIElement, _ attributes: [String]) -> AXReadResult {
         guard CFEqual(element, app) else { return base.read(element, attributes) }
-        appReads += 1
+        lock.lock(); reads += 1; lock.unlock()
         if base.delay > 0 { Thread.sleep(forTimeInterval: base.delay) }
         var out: [String: AnyObject] = [:]
         for name in attributes { if let v = attrs[name] { out[name] = v } }

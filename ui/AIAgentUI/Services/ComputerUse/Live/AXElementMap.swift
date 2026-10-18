@@ -408,35 +408,79 @@ enum AXElementMapBuilder {
         comps.user = nil
         comps.password = nil
         comps.fragment = nil
-        if let items = comps.percentEncodedQueryItems {
-            comps.percentEncodedQueryItems = items.map { item in
-                let key = (item.name.removingPercentEncoding ?? item.name).lowercased()
-                guard item.value != nil, secretQueryKeyParts.contains(where: key.contains) else { return item }
-                return URLQueryItem(name: item.name, value: "REDACTED")
-            }
-        }
+        redactSecrets(&comps)
         guard let rebuilt = comps.string else { return "" }
         return rebuilt.count <= maxURLLength ? rebuilt : String(rebuilt.prefix(maxURLLength))
     }
 
     static let maxURLLength = 2048
 
-    /// Ruling 54c: a value, label or title that is, in full (after trimming),
-    /// an absolute http(s) URL is sent scrubbed like the page URL. URLs inside
-    /// longer text and file paths are left as they are.
+    /// Ruling 54c + U1: text that is, in full (after trimming), a URL with a
+    /// `scheme://` is sent scrubbed: user info, fragment and secret query values
+    /// removed, for ANY scheme (http, ws, smb, postgres, …). Text that looks like
+    /// such a URL but can't be parsed fails closed: everything from the first
+    /// `?` or `#` and the user info are cut. URLs inside longer text and file
+    /// paths are left as they are.
     static func scrubIfURL(_ text: String) -> String {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, !trimmed.contains(where: \.isWhitespace),
-              let comps = URLComponents(string: trimmed),
-              let scheme = comps.scheme?.lowercased(), scheme == "http" || scheme == "https",
-              let host = comps.host, !host.isEmpty else { return text }
-        let scrubbed = webURL(trimmed as NSString)
-        return scrubbed.isEmpty ? text : scrubbed
+        guard !trimmed.isEmpty, let schemeEnd = schemeSeparatorEnd(trimmed) else { return text }
+        if trimmed.contains(where: \.isWhitespace) {
+            // Not a single URL. Text that STARTS with an http(s) URL still fails
+            // closed (it can't be parsed); anything else is prose, left alone.
+            let lower = trimmed.lowercased()
+            guard lower.hasPrefix("http://") || lower.hasPrefix("https://") else { return text }
+            return failClosedStrip(trimmed, afterScheme: schemeEnd)
+        }
+        let scheme = trimmed[..<trimmed.index(schemeEnd, offsetBy: -3)].lowercased()
+        if scheme == "http" || scheme == "https" {
+            let scrubbed = webURL(trimmed as NSString)
+            if !scrubbed.isEmpty { return scrubbed }
+        } else if var comps = URLComponents(string: trimmed), comps.scheme != nil {
+            comps.user = nil
+            comps.password = nil
+            comps.fragment = nil
+            redactSecrets(&comps)
+            if let rebuilt = comps.string {
+                return rebuilt.count <= maxURLLength ? rebuilt : String(rebuilt.prefix(maxURLLength))
+            }
+        }
+        return failClosedStrip(trimmed, afterScheme: schemeEnd)
     }
+
+    /// End index of `^[A-Za-z][A-Za-z0-9+.-]*://`, or nil.
+    static func schemeSeparatorEnd(_ text: String) -> String.Index? {
+        guard let first = text.unicodeScalars.first, first.isASCII, CharacterSet.letters.contains(first),
+              let sep = text.range(of: "://") else { return nil }
+        let scheme = text[..<sep.lowerBound]
+        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "+.-"))
+        guard scheme.unicodeScalars.allSatisfy({ $0.isASCII && allowed.contains($0) }) else { return nil }
+        return sep.upperBound
+    }
+
+    private static func failClosedStrip(_ text: String, afterScheme: String.Index) -> String {
+        let prefix = text[..<afterScheme]
+        var rest = text[afterScheme...]
+        if let cut = rest.firstIndex(where: { $0 == "?" || $0 == "#" }) { rest = rest[..<cut] }
+        let authorityEnd = rest.firstIndex(of: "/") ?? rest.endIndex
+        if let at = rest[..<authorityEnd].lastIndex(of: "@") { rest = rest[rest.index(after: at)...] }
+        let out = String(prefix) + String(rest)
+        return out.count <= maxURLLength ? out : String(out.prefix(maxURLLength))
+    }
+
+    private static func redactSecrets(_ comps: inout URLComponents) {
+        guard let items = comps.percentEncodedQueryItems else { return }
+        comps.percentEncodedQueryItems = items.map { item in
+            let key = (item.name.removingPercentEncoding ?? item.name).lowercased()
+            guard item.value != nil, secretQueryKeyParts.contains(where: key.contains) else { return item }
+            return URLQueryItem(name: item.name, value: "REDACTED")
+        }
+    }
+
     /// A query key containing any of these (lowercased) has its value redacted.
     static let secretQueryKeyParts: [String] = [
         "token", "code", "key", "sig", "signature", "secret", "password", "pass", "pwd", "session",
         "sess", "auth", "jwt", "otp", "access", "refresh", "apikey", "api_key", "credential",
+        "sid", "ticket", "pin", "csrf", "bearer", "cred", "nonce",
     ]
 
     // MARK: Secure-field scan
@@ -447,6 +491,10 @@ enum AXElementMapBuilder {
     struct SecureFieldScan: Sendable, Equatable {
         var frames: [CGRect]
         var complete: Bool
+        /// Every window-like frame the scan walked (its windows plus AXSheet,
+        /// AXDrawer, AXPopover, AXMenu nodes). The image may only contain these
+        /// (Ruling 70).
+        var walked: [CGRect] = []
     }
 
     /// `pid`'s windows as AX lists them, front to back, on screen and not
@@ -457,19 +505,32 @@ enum AXElementMapBuilder {
         listWindows(app: AXUIElementCreateApplication(pid), reader: LiveAXReader(perCallTimeout: perCallTimeout))
     }
 
-    static func listWindows(app: AXUIElement, reader: any AXAttributeReading, maxWindows: Int = 32) -> AXWindowListing {
+    /// `listWindows`' own deadline (W3).
+    static let windowListBudget: TimeInterval = 0.3
+
+    /// Incomplete (W3) when: the list can't be read; it has more than
+    /// `maxWindows` entries; any window's position or size can't be read; or
+    /// the deadline trips. Minimised and off-screen windows are skipped.
+    static func listWindows(app: AXUIElement, reader: any AXAttributeReading, maxWindows: Int = 32,
+                            budget: TimeInterval = windowListBudget) -> AXWindowListing {
+        let deadline = Date().addingTimeInterval(budget)
+        let incomplete = AXWindowListing(windows: [], complete: false)
         guard case let .values(v, errors) = reader.read(app, [kAXWindowsAttribute]),
               errors[kAXWindowsAttribute] == nil, let raw = v[kAXWindowsAttribute], raw is [AnyObject] else {
-            return AXWindowListing(windows: [], complete: false)
+            return incomplete
         }
+        let all = asElements(raw)
+        guard all.count <= maxWindows else { return incomplete }
         let screen = screenBounds()
         var entries: [AXWindowListing.Entry] = []
-        for window in asElements(raw).prefix(maxWindows) {
-            let w = values(reader.read(window, [kAXPositionAttribute, kAXSizeAttribute, kAXMinimizedAttribute]))
+        for window in all {
+            guard Date() < deadline else { return incomplete }
+            guard case let .values(w, werrors) = reader.read(window, [kAXPositionAttribute, kAXSizeAttribute,
+                                                                     kAXMinimizedAttribute]) else { return incomplete }
             if (w[kAXMinimizedAttribute] as? Bool) == true { continue }
-            // A window whose frame can't be read can't be matched, so it is
-            // never captured either: skipping it is safe.
-            guard let frame = rect(w), frame.width > 0, frame.height > 0, frame.intersects(screen) else { continue }
+            guard werrors[kAXPositionAttribute] == nil, werrors[kAXSizeAttribute] == nil,
+                  let frame = rect(w) else { return incomplete }
+            guard frame.width > 0, frame.height > 0, frame.intersects(screen) else { continue }
             entries.append(AXWindowListing.Entry(element: window, frame: frame))
         }
         return AXWindowListing(windows: entries, complete: true)
@@ -515,21 +576,24 @@ enum AXElementMapBuilder {
         let asked = [kAXRoleAttribute, kAXSubroleAttribute, kAXPositionAttribute, kAXSizeAttribute,
                      kAXChildrenAttribute]
         var frames: [CGRect] = []
+        var walked: [CGRect] = []
+        func incomplete() -> SecureFieldScan { SecureFieldScan(frames: frames, complete: false, walked: walked) }
         // Depth-first over the whole tree. No subtree is pruned by an
         // ancestor's frame (some apps report wrong container frames); the
         // annotator clips the found frames to the image at the end.
         var stack: [(element: AXUIElement, depth: Int)] = windows.reversed().map { ($0, 0) }
         while let (element, depth) = stack.popLast() {
-            guard Date() < deadline else { return SecureFieldScan(frames: frames, complete: false) }
-            guard case let .values(v, errors) = reader.read(element, asked) else {
-                return SecureFieldScan(frames: frames, complete: false)
-            }
+            guard Date() < deadline else { return incomplete() }
+            guard case let .values(v, errors) = reader.read(element, asked) else { return incomplete() }
             let role = v[kAXRoleAttribute] as? String ?? ""
             let subroleValue = v[kAXSubroleAttribute]
             let subrole = subroleValue as? String ?? ""
             let subroleUnknown = errors[kAXSubroleAttribute] != nil || (subroleValue != nil && !(subroleValue is String))
             let roleUnknown = errors[kAXRoleAttribute] != nil || !(v[kAXRoleAttribute] is String)
             let frame = rect(v)
+            if let frame, frame.width > 0, frame.height > 0, depth == 0 || Self.windowLikeRoles.contains(role) {
+                walked.append(frame)
+            }
             let secure = role == secureRole || subrole == secureRole
                 || (textEntryRoles.contains(role) && subroleUnknown)
             let frameErrored = errors[kAXPositionAttribute] != nil || errors[kAXSizeAttribute] != nil
@@ -538,21 +602,22 @@ enum AXElementMapBuilder {
                 // see of it; if its frame could not be read we cannot, so the
                 // scan is incomplete.
                 // An absent or zero-size frame can't be redacted either.
-                guard !frameErrored, let frame, frame.width > 0, frame.height > 0 else {
-                    return SecureFieldScan(frames: frames, complete: false)
-                }
+                guard !frameErrored, let frame, frame.width > 0, frame.height > 0 else { return incomplete() }
                 frames.append(frame)
                 continue    // the whole frame is redacted; no need to look inside
             }
             // Children we could not list may hold a password field.
-            if errors[kAXChildrenAttribute] != nil { return SecureFieldScan(frames: frames, complete: false) }
+            if errors[kAXChildrenAttribute] != nil { return incomplete() }
             let kids = asElements(v[kAXChildrenAttribute])
             guard !kids.isEmpty else { continue }
-            guard depth < 64 else { return SecureFieldScan(frames: frames, complete: false) }
+            guard depth < 64 else { return incomplete() }
             for kid in kids.reversed() { stack.append((kid, depth + 1)) }
         }
-        return SecureFieldScan(frames: frames, complete: true)
+        return SecureFieldScan(frames: frames, complete: true, walked: walked)
     }
+
+    /// Nodes that the window server may draw as separate windows.
+    static let windowLikeRoles: Set<String> = ["AXSheet", "AXDrawer", "AXPopover", "AXMenu"]
 
     /// Re-reads one element as the map lists it (same role, label, value and
     /// secure rules), whether or not it is on screen. For the executor's

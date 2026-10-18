@@ -125,11 +125,11 @@ final class ScreenCaptureService: Sendable {
 
     /// Live computer-use capture: the primary display (the one whose top-left
     /// is the origin of every element frame, protocol C5), rendered at most
-    /// `maxLongEdge` pixels on the long edge, showing ONLY windows of
-    /// `targetPid` that the secure scan walks (Ruling 54a): layer-0 windows
-    /// whose frame matches one of `axWindowFrames`, plus its menus/popovers
-    /// (layer > 0). Other apps' content never reaches the model, and no window
-    /// of this process (overlay, control bar, guard card, chat) is ever included.
+    /// `maxLongEdge` pixels on the long edge, showing ONLY the on-screen windows
+    /// of `targetPid` (never one of this process). Every included window's
+    /// frame and layer is returned, so the provider can check, after the scan,
+    /// that the image holds nothing the secure scan did not walk (Ruling 70).
+    /// `axWindowFrames` is unused by the filter and kept for the seam.
     func captureLiveScreenshot(
         targetPid: pid_t, axWindowFrames: [CGRect], maxLongEdge: Int = 1920
     ) async throws -> LiveScreenshot {
@@ -150,8 +150,7 @@ final class ScreenCaptureService: Sendable {
                               frame: $0.frame, layer: $0.windowLayer)
             },
             targetPid: targetPid,
-            ownPid: ProcessInfo.processInfo.processIdentifier,
-            axFrames: axWindowFrames
+            ownPid: ProcessInfo.processInfo.processIdentifier
         ))
         let windows = content.windows.filter { wanted.contains($0.windowID) }
         guard !windows.isEmpty else { throw ScreenCaptureError.noTargetWindow }
@@ -171,25 +170,17 @@ final class ScreenCaptureService: Sendable {
         config.showsCursor = true
 
         let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
-        return LiveScreenshot(image: image, widthPt: widthPt, heightPt: heightPt, scale: Double(backing))
+        var shot = LiveScreenshot(image: image, widthPt: widthPt, heightPt: heightPt, scale: Double(backing))
+        shot.windows = windows.map { CapturedWindow(frame: $0.frame, layer: $0.windowLayer) }
+        return shot
     }
 
     /// The windows a live capture includes (pure, for tests): on-screen
-    /// windows owned by `targetPid` — never one owned by this process — that
-    /// are either menus/popovers (layer > 0) or layer-0 windows whose frame
-    /// matches a scanned AX window, every edge within `tolerance` points.
-    static func windowIDsToCapture(
-        _ windows: [CaptureWindow], targetPid: pid_t, ownPid: pid_t, axFrames: [CGRect], tolerance: CGFloat = 2
-    ) -> [CGWindowID] {
+    /// windows owned by `targetPid`, never one owned by this process. Whether
+    /// the image may be SENT is decided later against what the scan walked.
+    static func windowIDsToCapture(_ windows: [CaptureWindow], targetPid: pid_t, ownPid: pid_t) -> [CGWindowID] {
         guard targetPid != ownPid else { return [] }
-        func matches(_ a: CGRect, _ b: CGRect) -> Bool {
-            abs(a.minX - b.minX) <= tolerance && abs(a.minY - b.minY) <= tolerance
-                && abs(a.maxX - b.maxX) <= tolerance && abs(a.maxY - b.maxY) <= tolerance
-        }
-        return windows.filter { w in
-            w.onScreen && w.ownerPid == targetPid && w.ownerPid != ownPid
-                && (w.layer > 0 || axFrames.contains { matches($0, w.frame) })
-        }.map(\.id)
+        return windows.filter { $0.onScreen && $0.ownerPid == targetPid && $0.ownerPid != ownPid }.map(\.id)
     }
 
     /// Shared capture path: full-resolution screenshot of the main display,

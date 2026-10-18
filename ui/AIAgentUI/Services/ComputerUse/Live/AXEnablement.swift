@@ -40,18 +40,40 @@ enum AXEnablement {
         }
     }
 
-    private static let lock = NSLock()
-    nonisolated(unsafe) private static var prepared: Set<pid_t> = []
+    /// Which pids have their tree enabled, and since when (W2).
+    final class State: @unchecked Sendable {
+        static let shared = State()
+        private let lock = NSLock()
+        private var enabledAt: [pid_t: Date] = [:]
 
-    static func isPrepared(_ pid: pid_t) -> Bool {
-        lock.lock(); defer { lock.unlock() }
-        return prepared.contains(pid)
+        init() {}
+
+        func enabledSince(_ pid: pid_t) -> Date? {
+            lock.lock(); defer { lock.unlock() }
+            return enabledAt[pid]
+        }
+
+        /// Records the enable; false if it was already recorded.
+        func markEnabled(_ pid: pid_t, at date: Date) -> Bool {
+            lock.lock(); defer { lock.unlock() }
+            guard enabledAt[pid] == nil else { return false }
+            enabledAt[pid] = date
+            return true
+        }
+    }
+
+    /// The tree-building app gets this long before its image may be sent (W2).
+    static let settleSeconds: TimeInterval = 2.0
+    /// `enableTree`'s own deadline (W3).
+    static let enableBudget: TimeInterval = 0.3
+
+    static func isPrepared(_ pid: pid_t, state: State = .shared) -> Bool {
+        state.enabledSince(pid) != nil
     }
 
     /// Enables the tree for `pid` when it is a Chromium or Electron app.
     /// Idempotent: each process is prepared once. Returns true only on the call
-    /// that newly enabled it (the app may need a moment to build the tree, so
-    /// that perceive sends no image, Ruling 54).
+    /// that newly enabled it.
     @discardableResult
     static func prepare(pid: pid_t, deadline: Date? = nil) -> Bool {
         guard !isPrepared(pid) else { return false }
@@ -65,19 +87,33 @@ enum AXEnablement {
         }
     }
 
-    /// The pid is marked prepared only when EVERY attribute set was attempted
-    /// (a deadline that cut the loop short leaves it unprepared, to retry) and
-    /// at least one succeeded.
-    static func prepare(pid: pid_t, attributes: [String], deadline: Date?, set: (String) -> Bool) -> Bool {
-        guard !isPrepared(pid) else { return false }
+    /// The pid is marked prepared (with the time) only when EVERY attribute
+    /// set was attempted (a deadline that cut the loop short leaves it
+    /// unprepared, to retry) and at least one succeeded.
+    static func prepare(pid: pid_t, attributes: [String], deadline: Date?, state: State = .shared,
+                        now: Date = Date(), set: (String) -> Bool) -> Bool {
+        guard !isPrepared(pid, state: state) else { return false }
         var any = false
         for name in attributes {
             if let deadline, Date() >= deadline { return false }
             if set(name) { any = true }
         }
         guard any else { return false }
-        lock.lock(); defer { lock.unlock() }
-        return prepared.insert(pid).inserted
+        return state.markEnabled(pid, at: now)
+    }
+
+    /// May this perceive send an image for `pid`? Native apps: yes. Chromium /
+    /// Electron: only once the tree was enabled AND has had `settleSeconds` to
+    /// build (an enable that failed, or never ran, means no image).
+    static func isTreeReady(pid: pid_t, kind: AppKind, state: State = .shared, now: Date = Date()) -> Bool {
+        guard kind != .native else { return true }
+        guard let since = state.enabledSince(pid) else { return false }
+        return now.timeIntervalSince(since) >= settleSeconds
+    }
+
+    static func isTreeReady(pid: pid_t) -> Bool {
+        let running = NSRunningApplication(processIdentifier: pid)
+        return isTreeReady(pid: pid, kind: kind(bundleID: running?.bundleIdentifier, bundleURL: running?.bundleURL))
     }
 
     // MARK: Tier

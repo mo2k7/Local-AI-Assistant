@@ -14,6 +14,14 @@ struct LiveScreenshot: @unchecked Sendable {
     let heightPt: Int
     /// The display's backing scale (pixels per point), e.g. 2.0 on Retina.
     let scale: Double
+    /// Every window the image includes (Ruling 70).
+    var windows: [CapturedWindow] = []
+}
+
+/// One window included in a capture: frame (global, top-left) and window layer.
+struct CapturedWindow: Sendable, Equatable {
+    let frame: CGRect
+    let layer: Int
 }
 
 /// The primary display's size, for payloads sent without an image.
@@ -87,6 +95,9 @@ struct ScreenStateProvider: Sendable {
     var secureScan: @Sendable (_ windows: AXWindowListing) -> SecureFieldScan
     var display: @Sendable () -> DisplayGeometry
     var accessibilityTrusted: @Sendable () -> Bool
+    /// W2: may an image be sent for this pid's tree yet? Checked AFTER the
+    /// element map, so a late enable inside the map withholds this image too.
+    var treeReady: @Sendable (_ pid: pid_t) -> Bool = { AXEnablement.isTreeReady(pid: $0) }
     /// Annotation seam (tests); nil means it could not draw.
     var annotate: @Sendable (CGImage, [LiveElement], CGFloat, [CGRect]) -> CGImage? = {
         MarkAnnotator.annotate(image: $0, elements: $1, scale: $2, redact: $3)
@@ -99,7 +110,7 @@ struct ScreenStateProvider: Sendable {
             try await ScreenCaptureService.shared.captureLiveScreenshot(targetPid: pid, axWindowFrames: frames)
         },
         targetApp: { TargetApp.current() },
-        enableTree: { pid in AXEnablement.prepare(pid: pid) },
+        enableTree: { pid in AXEnablement.prepare(pid: pid, deadline: Date().addingTimeInterval(AXEnablement.enableBudget)) },
         windowList: { pid in AXElementMapBuilder.listWindows(pid: pid) },
         elementMap: { pid, maxElements in AXElementMapBuilder.build(pid: pid, maxElements: maxElements) },
         secureScan: { windows in
@@ -141,12 +152,18 @@ struct ScreenStateProvider: Sendable {
                 return Self.errorPayload(opId, text)
             }
         }
+        // W4: the windows must not have changed while the capture ran.
+        let windowsAfter = shot == nil ? windows : windowList(app.pid)
         let scan = await scanTask.value
         let map = await mapTask.value
         try Task.checkCancellation()
 
+        let displaySize = shot.map { CGSize(width: $0.widthPt, height: $0.heightPt) } ?? .zero
+        let imageAllowed = shot != nil && scan.complete && !freshlyEnabled && treeReady(app.pid)
+            && windowsAfter.complete && Self.sameWindows(windows.frames, windowsAfter.frames)
+            && Self.captureIsCovered(shot?.windows ?? [], walked: scan.walked, display: displaySize)
         var encoded = ""
-        if let shot, scan.complete, !freshlyEnabled {
+        if let shot, imageAllowed {
             let imageScale = shot.widthPt > 0 ? CGFloat(shot.image.width) / CGFloat(shot.widthPt) : 1
             let elements = map.elements
             let redact = scan.frames
@@ -176,6 +193,34 @@ struct ScreenStateProvider: Sendable {
             "tier": map.tier,
         ]
     }
+    /// Ruling 70: every captured window is either (a) a frame the scan walked
+    /// (each edge within 2 pt), or (b) a small menu/popover/tooltip window at
+    /// layer ≥ 101 (each side ≤ 50% of the display, area ≤ 25%).
+    static func captureIsCovered(_ captured: [CapturedWindow], walked: [CGRect], display: CGSize) -> Bool {
+        captured.allSatisfy { w in
+            if walked.contains(where: { framesMatch($0, w.frame) }) { return true }
+            guard w.layer >= 101, display.width > 0, display.height > 0 else { return false }
+            return w.frame.width <= display.width * 0.5 && w.frame.height <= display.height * 0.5
+                && w.frame.width * w.frame.height <= display.width * display.height * 0.25
+        }
+    }
+
+    static func framesMatch(_ a: CGRect, _ b: CGRect, tolerance: CGFloat = 2) -> Bool {
+        abs(a.minX - b.minX) <= tolerance && abs(a.minY - b.minY) <= tolerance
+            && abs(a.maxX - b.maxX) <= tolerance && abs(a.maxY - b.maxY) <= tolerance
+    }
+
+    /// The same set of frames (each matched once, within 2 pt).
+    static func sameWindows(_ a: [CGRect], _ b: [CGRect]) -> Bool {
+        guard a.count == b.count else { return false }
+        var remaining = b
+        for frame in a {
+            guard let i = remaining.firstIndex(where: { framesMatch($0, frame) }) else { return false }
+            remaining.remove(at: i)
+        }
+        return true
+    }
+
     static func errorPayload(_ opId: String, _ text: String) -> [String: Any] {
         ["op_id": opId, "error": text]
     }
