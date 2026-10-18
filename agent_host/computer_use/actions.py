@@ -361,8 +361,10 @@ def validate_action(name: str, args: dict, state: ScreenState) -> PlannedAction:
     unknown = sorted(str(k) for k in given if k not in _ALLOWED_ARGS[name])
     if unknown:
         allowed = ", ".join(sorted(_ALLOWED_ARGS[name]))
+        # Keys are model-authored: repr() escapes every line break, and each is capped.
+        shown = ", ".join(repr(k[:60]) for k in unknown[:10])
         raise InvalidAction(
-            f"{name}: unknown argument(s) {', '.join(unknown)}; allowed: {allowed}. "
+            f"{name}: unknown argument(s) {shown}; allowed: {allowed}. "
             "Nothing was done."
         )
 
