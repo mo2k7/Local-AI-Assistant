@@ -174,6 +174,9 @@ struct AXElementMapTests {
         plain.stringValue = "visible text"
         let host = AXTestWindow(views: [secure, plain])
         defer { host.close() }
+        // Being edited: the field editor is live inside the secure field.
+        #expect(host.window.makeFirstResponder(secure))
+        #expect(host.window.firstResponder is NSText)
         let axWindow = try #require(host.axWindow(), "test window not visible to AX")
 
         let spy = RecordingAXReader()
@@ -275,6 +278,9 @@ struct AXElementMapTests {
         let beta = try #require(map.elements.first { $0.label == "Beta" })
         let betaAX = try #require(registry.resolve(beta.id))
         #expect(axString(betaAX, "AXTitle") == "Beta")
+        // The single-element read (for the executor's pre-check and `after`)
+        // describes an element exactly as the map did.
+        #expect(AXElementMapBuilder.describe(betaAX, id: beta.id) == beta)
         #expect(registry.resolve(0) == nil)
         #expect(registry.resolve(map.elements.count + 1) == nil)
 
@@ -300,6 +306,109 @@ struct AXElementMapTests {
         #expect(map.elements.map(\.id) == Array(1...map.elements.count))
         #expect(registry.count == map.elements.count)
         #expect(map.tier == "ax")
+    }
+
+    @Test func subroleReadErrorIsTreatedAsSecure() throws {
+        let field = NSTextField(frame: NSRect(x: 20, y: 200, width: 200, height: 24))
+        field.stringValue = "maybe-a-password"
+        let host = AXTestWindow(views: [field])
+        defer { host.close() }
+        let axWindow = try #require(host.axWindow(), "test window not visible to AX")
+
+        // The subrole read fails (not "no value": a real error), so the builder
+        // cannot know the field is not a password field. It must fail closed.
+        let live = LiveAXReader(perCallTimeout: 0.25)
+        let spy = RecordingAXReader(base: live)
+        spy.intercept = { element, attributes in
+            guard attributes.contains("AXSubrole"), axString(element, "AXRole") == "AXTextField",
+                  case let .values(v, errors) = live.read(element, attributes) else { return nil }
+            var stripped = v
+            stripped["AXSubrole"] = nil
+            var errs = errors
+            errs["AXSubrole"] = .cannotComplete
+            return .values(stripped, errors: errs)
+        }
+        let registry = ElementRegistry()
+        let map = AXElementMapBuilder.build(window: axWindow, menuBar: nil, registry: registry, reader: spy)
+
+        let el = try #require(map.elements.first { $0.role == "AXTextField" })
+        #expect(el.secure)
+        #expect(el.value == "")
+        #expect(el.textSelection == nil)
+        let ax = try #require(registry.resolve(el.id))
+        let asked = spy.attributesRequested(for: ax)
+        #expect(!asked.contains("AXValue"))
+        #expect(!asked.contains("AXSelectedTextRange"))
+        let json = String(decoding: try JSONEncoder().encode(map.elements), as: UTF8.self)
+        #expect(!json.contains("maybe-a-password"))
+    }
+
+    @Test func secureFieldDescendantsNeverRead() throws {
+        let secure = NSSecureTextField(frame: NSRect(x: 20, y: 200, width: 200, height: 24))
+        secure.stringValue = "pw"
+        let host = AXTestWindow(views: [secure])
+        defer { host.close() }
+        // A second window supplies a real text element to graft under the
+        // secure field (web password inputs can carry text children).
+        let leaky = NSTextField(frame: NSRect(x: 20, y: 20, width: 200, height: 24))
+        leaky.stringValue = "child-secret-text"
+        let other = AXTestWindow(views: [leaky])
+        defer { other.close() }
+        let axWindow = try #require(host.axWindow(), "test window not visible to AX")
+        let otherWindow = try #require(other.axWindow(), "second window not visible to AX")
+        var rawKids: CFTypeRef?
+        AXUIElementCopyAttributeValue(otherWindow, kAXChildrenAttribute as CFString, &rawKids)
+        let child = try #require((rawKids as? [AXUIElement])?.first { axString($0, "AXRole") == "AXTextField" })
+
+        let live = LiveAXReader(perCallTimeout: 0.25)
+        let spy = RecordingAXReader(base: live)
+        spy.intercept = { element, attributes in
+            guard attributes.contains("AXChildren"), axString(element, "AXSubrole") == "AXSecureTextField",
+                  case let .values(v, errors) = live.read(element, attributes) else { return nil }
+            var grafted = v
+            grafted["AXChildren"] = [child] as CFArray
+            return .values(grafted, errors: errors)
+        }
+        let map = AXElementMapBuilder.build(window: axWindow, menuBar: nil, registry: ElementRegistry(), reader: spy)
+
+        #expect(map.elements.contains { $0.secure })
+        // The secure subtree is skipped: its descendant is never asked anything.
+        #expect(spy.attributesRequested(for: child).isEmpty)
+        let json = String(decoding: try JSONEncoder().encode(map.elements), as: UTF8.self)
+        #expect(!json.contains("child-secret-text"))
+    }
+
+    @Test func hungAppIsReportedTruncatedNotEmptyCanvas() throws {
+        let app = AXUIElementCreateApplication(getpid())
+        let hung = RecordingAXReader()
+        hung.intercept = { element, _ in CFEqual(element, app) ? .failed(.cannotComplete) : nil }
+        let map = AXElementMapBuilder.build(pid: getpid(), registry: ElementRegistry(), reader: hung)
+        #expect(map.elements.isEmpty)
+        #expect(map.truncated)
+    }
+
+    @Test func tierSamplerStopsAtDeadline() throws {
+        var views: [NSView] = []
+        for i in 0..<40 { views.append(button("t\(i)", NSRect(x: 10 + (i % 10) * 40, y: 10 + (i / 10) * 30, width: 36, height: 24))) }
+        let host = AXTestWindow(views: views)
+        defer { host.close() }
+        let axWindow = try #require(host.axWindow(), "test window not visible to AX")
+
+        // Every element claims to be a text-free group and answers slowly.
+        let slow = RecordingAXReader()
+        slow.intercept = { element, attributes in
+            Thread.sleep(forTimeInterval: 0.02)
+            var kids: CFTypeRef?
+            AXUIElementCopyAttributeValue(element, kAXChildrenAttribute as CFString, &kids)
+            var v: [String: AnyObject] = ["AXRole": "AXGroup" as NSString]
+            if let kids { v["AXChildren"] = kids }
+            return .values(v, errors: [:])
+        }
+        let started = Date()
+        let tier = AXEnablement.tier(focused: axWindow, reader: slow, deadline: Date().addingTimeInterval(0.15))
+        let elapsed = Date().timeIntervalSince(started)
+        #expect(elapsed < 0.4, "sampler took \(elapsed)s past a 0.15s deadline")
+        #expect(tier == "ax")   // out of time: no verdict, keep the AX tier
     }
 }
 

@@ -86,14 +86,18 @@ enum AXEnablement {
 
     /// Reads the focused element's role and a bounded depth-first sample of the
     /// roles below it (depth-first reaches text in deeply nested pages quickly).
-    static func tier(focused: AXUIElement?, reader: any AXAttributeReading, sampleLimit: Int = 150) -> String {
-        guard let focused else { return "ax" }
+    /// Stops at `deadline`; running out of time gives no verdict, so `"ax"`.
+    static func tier(
+        focused: AXUIElement?, reader: any AXAttributeReading, deadline: Date, sampleLimit: Int = 150
+    ) -> String {
+        guard let focused, Date() < deadline else { return "ax" }
         let attrs = AXElementMapBuilder.values(reader.read(focused, [kAXRoleAttribute, kAXChildrenAttribute]))
         let role = attrs[kAXRoleAttribute] as? String
         guard role == "AXWebArea" || role == "AXGroup" else { return "ax" }
         var roles: [String] = []
         var stack = Array(AXElementMapBuilder.asElements(attrs[kAXChildrenAttribute]).reversed())
         while let child = stack.popLast(), roles.count < sampleLimit {
+            guard Date() < deadline else { return "ax" }
             let v = AXElementMapBuilder.values(reader.read(child, [kAXRoleAttribute, kAXChildrenAttribute]))
             guard let r = v[kAXRoleAttribute] as? String else { continue }
             roles.append(r)
