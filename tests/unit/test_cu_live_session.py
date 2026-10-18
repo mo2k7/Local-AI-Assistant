@@ -1033,3 +1033,91 @@ def test_act_result_from_payload() -> None:
     for bad in ("nope", {"ok": True, "error": 3}, {"ok": True, "precheck": []}):
         with pytest.raises(ValueError):
             act_result_from_payload(bad)  # type: ignore[arg-type]
+
+
+# --- fix round 3 -------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_right_click_on_denied_target_is_refused() -> None:
+    canvas = screen(app="Figma", bundle="com.figma.Desktop", tier="canvas")
+    h = Harness(
+        [
+            act_i("click", "delete the selected layer", x=600, y=400, why_coordinates="t"),
+            act_i("right_click", "open the layer menu", x=601, y=403, why_coordinates="i"),
+            done(),
+        ],
+        [canvas],
+        decisions=["deny", "deny"],
+    )
+    await h.run()
+    assert h.actuator.payloads == []
+    assert len(h.prompt.asked) == 1
+    state = screen(el(6, "AXButton", "Delete", (840.0, 520.0, 80.0, 40.0)), app="Finder",
+                   bundle="com.apple.finder")
+    h = Harness(
+        [act_i("click", "delete", element_id=6), act_i("right_click", "menu", element_id=6),
+         done()],
+        [state],
+        decisions=["deny"],
+    )
+    await h.run()
+    assert h.actuator.payloads == []
+    assert "denied by the owner earlier" in h.history(2)[1].note
+
+
+class _StepFailedRaises:
+    def __init__(self, inner: Any) -> None:
+        self.inner = inner
+
+    def emit(self, kind: str, **fields: Any) -> None:
+        self.inner.emit(kind, **fields)
+        if kind == "step" and fields.get("status") == "failed":
+            raise RuntimeError("ui closed")
+
+
+@pytest.mark.asyncio
+async def test_stop_during_unknown_act_with_raising_ui_records_owner_stop() -> None:
+    h = Harness([act("click", element_id=3), done()],
+                [screen(el(3, "AXButton", "Bold", (500.0, 160.0, 48.0, 24.0)))],
+                policy=SessionPolicy(perceive_timeout_s=0.5, act_timeout_s=0.05))
+    h.actuator.gate = asyncio.Event()  # the act never answers: unknown outcome
+    h.session._ui = _StepFailedRaises(h.ui)  # type: ignore[attr-defined]
+    task = asyncio.create_task(h.run())
+    await h.actuator.started.wait()
+    h.session.controls.stop()
+    outcome = await task
+    assert outcome.error == "Stopped by the owner"
+    assert session_end(h)["error"] == "Stopped by the owner"
+
+
+@pytest.mark.asyncio
+async def test_steer_interrupts_even_if_ui_raises() -> None:
+    started = asyncio.Event()
+    cancelled: list[bool] = []
+
+    async def blocker(state):
+        started.set()
+        try:
+            await asyncio.sleep(30)
+        except asyncio.CancelledError:
+            cancelled.append(True)
+            raise
+
+    h = Harness([blocker, done()], [notes("x")])
+    h.session._ui = _RaisingUi(h.ui, {"heard"})  # type: ignore[attr-defined]
+    run = asyncio.create_task(h.run())
+    await started.wait()
+    h.session.controls.steer("say", text="use the blue one")  # must not raise
+    outcome = await asyncio.wait_for(run, timeout=5)
+    assert cancelled and outcome.ok
+    assert h.reasoner.calls[1]["steering"] == ["use the blue one"]
+
+
+@pytest.mark.asyncio
+async def test_done_emit_failure_keeps_success() -> None:
+    h = Harness([done()], [notes("x")])
+    h.session._ui = _RaisingUi(h.ui, {"done"})  # type: ignore[attr-defined]
+    outcome = await h.run()
+    assert outcome.ok and outcome.summary == "Finished"
+    assert session_end(h)["ok"] is True

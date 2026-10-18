@@ -227,7 +227,8 @@ def _signature(action: PlannedAction, state: ScreenState) -> Signature:
     (``_signature_matches``).
     """
     args = action.args
-    name = "click" if action.name == "double_click" else action.name
+    # Every kind of click on a target is the same target for a denial.
+    name = "click" if action.name in ("double_click", "right_click") else action.name
     scope = _host(state.url) or state.bundle_id
     if name == "run_shell":
         return (name, "", (str(args.get("command", "")),), ())
@@ -341,7 +342,8 @@ class LiveSession:
             if point is None:
                 return
             self._pointed = point
-            self._ui.emit(
+            self.controls._interrupt("steer")  # before any emit: a UI failure can't block it
+            self._emit_quietly(
                 "heard", text=f"Pointed at ({point[0]:g}, {point[1]:g})", effect=HEARD_EFFECT
             )
             return
@@ -349,10 +351,11 @@ class LiveSession:
         if not message:
             return
         status = self.add_steering(message, ask_id=event.ask_id)
+        self.controls._interrupt("steer")
         effect = {"answered": ANSWER_EFFECT, "dropped": LATE_ANSWER_EFFECT}.get(
             status, HEARD_EFFECT
         )
-        self._ui.emit("heard", text=message, effect=effect)
+        self._emit_quietly("heard", text=message, effect=effect)
 
     def _point_of(self, event: SteerEvent) -> tuple[float, float] | None:
         """The screen point the owner indicated (the element's centre if only an id)."""
@@ -1004,7 +1007,7 @@ class LiveSession:
                 f"{self._policy.act_timeout_s:g} s. It was not retried; re-check the screen "
                 "before trying again.",
             ))
-            self._ui.emit("step", index=self._step, text=action.intent, status="failed")
+            self._emit_quietly("step", index=self._step, text=action.intent, status="failed")
             if self.controls.stopped:
                 raise _Stopped from None
             return None
@@ -1391,9 +1394,11 @@ class LiveSession:
                 "text": {"summary": summary, "evidence": evidence},
             }
         )
-        self._ui.emit("step", index=self._step, text=action.intent, status="done")
-        self._ui.emit("done", summary=summary)
-        return SessionOutcome(
+        outcome = SessionOutcome(
             ok=True, summary=summary, evidence=evidence, steps=self._executed, error="",
             verified=verified,
         )
+        # The task is complete; a UI that can't show it must not turn it into a failure.
+        self._emit_quietly("step", index=self._step, text=action.intent, status="done")
+        self._emit_quietly("done", summary=summary)
+        return outcome

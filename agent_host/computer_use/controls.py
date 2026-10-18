@@ -240,8 +240,10 @@ class SessionControls:
             ask_id=ask_id if isinstance(ask_id, str) and ask_id else None,
         )
         if self._on_steer is not None:
-            self._on_steer(event)  # appended to steering (and "heard" shown) first
-        self._interrupt("steer")
+            # The session queues the text, then interrupts, then shows "heard".
+            self._on_steer(event)
+        else:
+            self._interrupt("steer")
 
     def undo(self) -> None:
         if self.stopped:
