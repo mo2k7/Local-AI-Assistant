@@ -189,4 +189,90 @@ private func makeMonitor(
     #expect(LiveOverlayInputFilter.isProvablyRealInput(mouse(.leftMouseDown, at: p)))
     #expect(!LiveOverlayInputFilter.isProvablyRealInput(mouse(.leftMouseDown, at: p, tagged: true)))
 }
+// MARK: - Task 11 fix round 1: tap health
+
+@MainActor
+private final class FakeTap {
+    var health: TapHealth = .enabled
+    /// What a re-enable turns a disabled tap into.
+    var reenableResult: TapHealth = .enabled
+    var reenables = 0
+    var degradedReasons: [String] = []
+
+    var probe: TapHealthProbe {
+        TapHealthProbe(status: { [unowned self] in self.health },
+                       reenable: { [unowned self] in
+                           self.reenables += 1
+                           if self.health == .disabled { self.health = self.reenableResult }
+                       })
+    }
+}
+
+@MainActor @Test func disabledTapIsReenabledAndStateReset() {
+    let tap = FakeTap()
+    let counter = FireCounter()
+    let monitor = UserInputMonitor(onRealInput: { counter.count += 1 }, isOverlayInput: { _ in false },
+                                   onDegraded: { tap.degradedReasons.append($0) }, tapHealth: tap.probe)
+    monitor.rearm(at: CGPoint(x: 100, y: 100))
+
+    // Healthy tap: the watchdog does nothing.
+    monitor.checkTapHealth()
+    #expect(tap.reenables == 0)
+
+    // The system disabled the tap: the watchdog re-enables it and forgets the
+    // anchor (events were missed), so the owner's cursor, now elsewhere, does
+    // not look like a jump.
+    tap.health = .disabled
+    monitor.checkTapHealth()
+    #expect(tap.reenables == 1)
+    #expect(tap.health == .enabled)
+    #expect(monitor.reenableCount == 1)
+    #expect(tap.degradedReasons.isEmpty)
+    let degradedAfterReenable = monitor.isDegraded
+    #expect(!degradedAfterReenable)
+    monitor.process(mouse(at: CGPoint(x: 400, y: 400)))  // re-anchor, no fire
+    #expect(counter.count == 0)
+    monitor.process(mouse(at: CGPoint(x: 410, y: 400)))
+    #expect(counter.count == 1)
+
+    // The tap's own "disabled by timeout" notification does the same.
+    monitor.rearm(at: CGPoint(x: 100, y: 100))
+    tap.health = .disabled
+    monitor.tapReceived(type: .tapDisabledByTimeout, event: mouse(at: .zero))
+    #expect(tap.reenables == 2)
+    monitor.process(mouse(at: CGPoint(x: 700, y: 700)))  // re-anchor, no fire
+    #expect(counter.count == 1)
+
+    // A tap that won't come back is reported as degraded.
+    tap.health = .disabled
+    tap.reenableResult = .disabled
+    monitor.checkTapHealth()
+    #expect(tap.degradedReasons == [UserInputMonitor.tapStuckReason])
+    let degradedWhenStuck = monitor.isDegraded
+    #expect(degradedWhenStuck)
+}
+
+@MainActor @Test func deadTapReportsDegraded() {
+    let tap = FakeTap()
+    let monitor = UserInputMonitor(onRealInput: {}, isOverlayInput: { _ in false },
+                                   onDegraded: { tap.degradedReasons.append($0) }, tapHealth: tap.probe)
+    let healthyDegraded = monitor.isDegraded
+    #expect(!healthyDegraded)
+
+    tap.health = .gone
+    monitor.checkTapHealth()
+    let degraded = monitor.isDegraded
+    #expect(degraded)
+    #expect(monitor.degradedReason == UserInputMonitor.tapGoneReason)
+    #expect(tap.degradedReasons == [UserInputMonitor.tapGoneReason])
+    #expect(UserInputMonitor.tapGoneReason.contains("⌘⌥Esc"))
+    let usesTap = monitor.usesEventTap
+    #expect(!usesTap)
+
+    // Reported once, not on every watchdog pass.
+    monitor.checkTapHealth()
+    monitor.checkTapHealth()
+    #expect(tap.degradedReasons.count == 1)
+    #expect(tap.reenables == 0)
+}
 #endif

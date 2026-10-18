@@ -63,6 +63,10 @@ struct OwnerInputDetector: Sendable {
 
     mutating func disarm() { isArmed = false }
 
+    /// Forget where the cursor was (e.g. after the tap was down and events
+    /// were missed); the next real move re-anchors without firing.
+    mutating func resetAnchor() { anchor = nil }
+
     /// Returns true exactly when this event means the owner took over; the
     /// detector then disarms until `rearm`.
     mutating func consider(kind: Kind, location: CGPoint, synthetic: Bool, ownedByOverlay: Bool) -> Bool {
@@ -88,11 +92,44 @@ struct OwnerInputDetector: Sendable {
     }
 }
 
+/// Health of the event tap, as the watchdog sees it.
+enum TapHealth: Sendable, Equatable { case enabled, disabled, gone }
+
+/// How the watchdog reads and repairs the tap. The real probe reads the
+/// CGEventTap; tests inject one.
+struct TapHealthProbe {
+    let status: @MainActor () -> TapHealth
+    let reenable: @MainActor () -> Void
+}
+
+/// Owner-input monitor. **`stop()` is mandatory**: while the tap exists the
+/// monitor retains itself (so the C callback can never see a freed monitor)
+/// and a 1 s watchdog runs; only `stop()` releases both.
 @MainActor
 final class UserInputMonitor {
     private let onRealInput: @MainActor () -> Void
     private let isOverlayInput: @MainActor (CGEvent) -> Bool
+    private let onDegraded: (@MainActor (String) -> Void)?
     private var detector = OwnerInputDetector()
+    private let injectedProbe: TapHealthProbe?
+    private var watchdog: Task<Void, Never>?
+
+    static let watchdogInterval: Duration = .seconds(1)
+    static let tapUnavailableReason =
+        "Owner-input detection limited: the event tap is unavailable (Input Monitoring not granted). "
+        + "Mouse moves and clicks are still watched; key presses only with Accessibility. Use ⌘⌥Esc to stop."
+    static let tapGoneReason =
+        "Owner-input detection limited: the event tap stopped. "
+        + "Mouse moves and clicks are still watched; key presses only with Accessibility. Use ⌘⌥Esc to stop."
+    static let tapStuckReason =
+        "Owner-input detection limited: the event tap was disabled and could not be re-enabled. Use ⌘⌥Esc to stop."
+
+    /// True once detection fell back or the tap could not be kept alive; T13
+    /// shows "Owner-input detection limited — use ⌘⌥Esc" in the panel.
+    private(set) var isDegraded = false
+    private(set) var degradedReason: String?
+    /// How many times the tap was found disabled and re-enabled.
+    private(set) var reenableCount = 0
 
     private var tap: CFMachPort?
     private var runLoopSource: CFRunLoopSource?
@@ -109,12 +146,19 @@ final class UserInputMonitor {
     ///   - isOverlayInput: real input aimed at the live overlay (Pause, Stop,
     ///     the guard card, typing a steer) is the owner talking to the agent,
     ///     not taking over.
+    ///   - onDegraded: called once each time detection becomes limited (fallback
+    ///     monitor, dead or stuck tap), with a reason the panel can show.
+    ///   - tapHealth: test hook replacing the real tap probe.
     init(
         onRealInput: @escaping @MainActor () -> Void,
-        isOverlayInput: @escaping @MainActor (CGEvent) -> Bool = { LiveOverlayController.shared.ownsInput($0) }
+        isOverlayInput: @escaping @MainActor (CGEvent) -> Bool = { LiveOverlayController.shared.ownsInput($0) },
+        onDegraded: (@MainActor (String) -> Void)? = nil,
+        tapHealth: TapHealthProbe? = nil
     ) {
         self.onRealInput = onRealInput
         self.isOverlayInput = isOverlayInput
+        self.onDegraded = onDegraded
+        self.injectedProbe = tapHealth
     }
 
     /// Synthetic = stamped with the agent's tag (Ruling 41). Every untagged
@@ -161,19 +205,103 @@ final class UserInputMonitor {
     func start() {
         guard !isRunning else { return }
         isRunning = true
+        isDegraded = false
+        degradedReason = nil
         rearm()
         if installTap() {
             usesEventTap = true
         } else {
             usesEventTap = false
             installFallback()
+            degrade(Self.tapUnavailableReason)
         }
+        startWatchdog()
     }
 
+    /// Mandatory: tears down the tap, the fallback and the watchdog, and
+    /// releases the monitor's self-retain.
     func stop() {
         guard isRunning else { return }
         isRunning = false
+        watchdog?.cancel()
+        watchdog = nil
         detector.disarm()
+        removeTap()
+        if let fallbackMonitor { NSEvent.removeMonitor(fallbackMonitor) }
+        fallbackMonitor = nil
+        usesEventTap = false
+        isDegraded = false
+        degradedReason = nil
+    }
+
+    func tapReceived(type: CGEventType, event: CGEvent) {
+        if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+            // Events were missed while it was off: re-enable and re-anchor.
+            probe?.reenable()
+            reenableCount += 1
+            detector.resetAnchor()
+            return
+        }
+        process(event)
+    }
+
+    // MARK: Tap health
+
+    private var probe: TapHealthProbe? {
+        if let injectedProbe { return injectedProbe }
+        guard usesEventTap else { return nil }
+        return TapHealthProbe(
+            status: { [weak self] in
+                guard let port = self?.tap else { return .gone }
+                guard CFMachPortIsValid(port) else { return .gone }
+                return CGEvent.tapIsEnabled(tap: port) ? .enabled : .disabled
+            },
+            reenable: { [weak self] in
+                if let port = self?.tap { CGEvent.tapEnable(tap: port, enable: true) }
+            }
+        )
+    }
+
+    /// One watchdog pass (every `watchdogInterval` while started; tests call it).
+    func checkTapHealth() {
+        guard let probe else { return }
+        switch probe.status() {
+        case .enabled:
+            return
+        case .disabled:
+            probe.reenable()
+            reenableCount += 1
+            detector.resetAnchor()
+            if probe.status() != .enabled { degrade(Self.tapStuckReason) }
+        case .gone:
+            if isRunning, usesEventTap {
+                removeTap()
+                usesEventTap = false
+                installFallback()
+            }
+            degrade(Self.tapGoneReason)
+        }
+    }
+
+    private func degrade(_ reason: String) {
+        guard degradedReason != reason else { return }
+        isDegraded = true
+        degradedReason = reason
+        onDegraded?(reason)
+    }
+
+    private func startWatchdog() {
+        watchdog?.cancel()
+        watchdog = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: Self.watchdogInterval)
+                guard !Task.isCancelled, let self, self.isRunning else { return }
+                self.checkTapHealth()
+            }
+        }
+    }
+
+    private func removeTap() {
         if let tap {
             CGEvent.tapEnable(tap: tap, enable: false)
             CFMachPortInvalidate(tap)
@@ -185,16 +313,6 @@ final class UserInputMonitor {
         runLoopSource = nil
         retainedSelf?.release()
         retainedSelf = nil
-        if let fallbackMonitor { NSEvent.removeMonitor(fallbackMonitor) }
-        fallbackMonitor = nil
-    }
-
-    fileprivate func tapReceived(type: CGEventType, event: CGEvent) {
-        if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
-            if let tap { CGEvent.tapEnable(tap: tap, enable: true) }
-            return
-        }
-        process(event)
     }
 
     private func installTap() -> Bool {
