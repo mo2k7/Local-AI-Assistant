@@ -153,12 +153,29 @@ _STORE_PURCHASE_WORDS = {
     "com.apple.appstore": _words("get", "install"),
     "com.apple.installer": _words("install"),
 }
-_CURRENCY_SYMBOLS = re.escape("$" + "".join(chr(c) for c in (0x20AC, 0x00A3, 0x00A5)))
-_CURRENCY_CODES = r"(?:aed|usd|eur|gbp|sar)"
-#: A price: a currency symbol or code next to digits ("$4.99", "4,99 EUR", "AED 120").
+#: Currency symbols: $ EUR GBP JPY/CNY-yen, INR, THB, KRW, TRY, RUB, NGN, PHP, VND, ILS,
+#: the CJK yuan/yen ideographs and the rial sign. Labels are matched after NFKC, which
+#: turns some symbols into letters (the rial sign becomes four Arabic letters), so both
+#: forms count.
+_CURRENCY_CODEPOINTS = (
+    0x24, 0x20AC, 0x00A3, 0x00A5, 0x20B9, 0x0E3F, 0x20A9, 0x20BA, 0x20BD, 0x20A6, 0x20B1,
+    0x20AB, 0x20AA, 0x5143, 0x5186, 0xFDFC,
+)
+_CURRENCY_FORMS = sorted(
+    {form for c in _CURRENCY_CODEPOINTS for form in (chr(c), unicodedata.normalize("NFKC", chr(c)))},
+    key=len,
+    reverse=True,
+)
+_CURRENCY_SYMBOLS = "(?:" + "|".join(re.escape(form) for form in _CURRENCY_FORMS) + ")"
+_CURRENCY_CODES = (
+    r"(?:aed|usd|eur|gbp|sar|inr|thb|krw|jpy|cny|rub|try|qar|kwd|bhd|omr|pkr)"
+)
+#: A price: a currency symbol or code next to digits ("$4.99", "4,99 EUR", "AED 120",
+#: "Rs. 499").
 _PRICE = re.compile(
-    rf"[{_CURRENCY_SYMBOLS}]\s?\d|\d\s?[{_CURRENCY_SYMBOLS}]"
+    rf"{_CURRENCY_SYMBOLS}\s?\d|\d\s?{_CURRENCY_SYMBOLS}"
     rf"|\b{_CURRENCY_CODES}\s?\d|\d\s?{_CURRENCY_CODES}\b"
+    r"|\brs\.?\s?\d"
 )
 #: A bare amount ("9.99"): a price only alone on a short command label.
 _BARE_AMOUNT = re.compile(r"\d[.,]\d{2}\b")
@@ -737,9 +754,9 @@ def _decoded_host(host: str) -> str:
     labels shown as ``?xn--...``)."""
     labels = []
     for label in host.split("."):
-        if label.startswith("xn--"):
+        if label.lower().startswith("xn--"):  # case-insensitive (final follow-up)
             try:
-                labels.append(label.encode("ascii").decode("idna"))
+                labels.append(label.lower().encode("ascii").decode("idna"))
             except UnicodeError:
                 labels.append("?" + label)
         else:
@@ -750,7 +767,7 @@ def _decoded_host(host: str) -> str:
 def _is_lookalike_host(host: str) -> bool:
     """G7: a host with non-ASCII letters, in Unicode or as ``xn--`` punycode, also when
     percent-encoded (``ex%C3%A4mple.com``, ``%78n--...``; round 5)."""
-    host = unquote(host)
+    host = unquote(host).lower()  # %58n-- decodes to "Xn--": lowercase AFTER decoding
     return not host.isascii() or _decoded_host(host) != host
 
 
@@ -1575,7 +1592,7 @@ class _Classifier:
             # R52: always the whole URL, escaped (the secret may sit at its end). G7: the
             # host in its ASCII (punycode) form, with the Unicode form after it.
             url = self._navigate_url()
-            host = unquote(self._navigate_host())  # round 5: percent-encoded hosts
+            host = unquote(self._navigate_host()).lower()  # percent-encoded hosts
             if host.isascii():
                 decoded = _decoded_host(host)
                 if decoded != host:  # "xn--..." that decodes to other letters

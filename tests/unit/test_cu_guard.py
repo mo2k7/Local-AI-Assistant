@@ -2742,3 +2742,43 @@ def test_over_cap_verdicts_are_keyed_by_their_content() -> None:
     second = _verdict("click", {"element_id": 3}, screen(_window(), el(3, "AXButton", "b" * 20_001)))
     assert first.target_key != second.target_key
     assert len(first.target_key) < 200
+
+
+# --- final follow-up ----------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "host", ["%58n--exmple-cua.com", "%58N--exmple-cua.com", "x%4E--exmple-cua.com",
+             "%58%4E--exmple-cua.com", "a.%58n--exmple-cua.com"],
+)
+def test_percent_encoded_uppercase_xn_prefix_is_lookalike(host: str) -> None:
+    verdict = _verdict("navigate", {"url": f"https://{host}/"}, _browser())
+    assert verdict is not None and verdict.category is GuardCategory.SEND_SUBMIT
+    assert "lookalike characters" in verdict.why
+    assert not verdict.allow_for_task_permitted
+    assert f"ex{chr(0xE4)}mple.com)" in verdict.what
+
+
+_MORE_CURRENCY_SYMBOLS = [chr(c) for c in (
+    0x20B9, 0x0E3F, 0x20A9, 0x20BA, 0x20BD, 0x20A6, 0x20B1, 0x20AB, 0x20AA, 0x5143, 0x5186,
+    0xFDFC,
+)]
+
+
+@pytest.mark.parametrize(
+    "label",
+    [f"{sym}199" for sym in _MORE_CURRENCY_SYMBOLS]
+    + [f"199 {sym}" for sym in _MORE_CURRENCY_SYMBOLS]
+    + [f"{code} 120" for code in ("INR", "THB", "KRW", "JPY", "CNY", "RUB", "TRY", "QAR",
+                                   "KWD", "BHD", "OMR", "PKR")]
+    + ["120 JPY", "Rs 499", "Rs. 499", "Rs499", f"Unlock Pro ({chr(0x20B9)}199)", "AED 120"],
+)
+def test_more_currencies_are_purchase(label: str) -> None:
+    state = screen(_window(), el(3, "AXButton", label), url=WEB_SHOP, bundle="com.google.Chrome")
+    assert _cat("click", {"element_id": 3}, state) is GuardCategory.PURCHASE
+
+
+@pytest.mark.parametrize("label", ["Errors 404", "Inbox 120", "Trying 2 options"])
+def test_currency_codes_need_a_word_boundary(label: str) -> None:
+    state = screen(_window(), el(3, "AXButton", label), url=WEB_SHOP, bundle="com.google.Chrome")
+    assert _cat("click", {"element_id": 3}, state) is not GuardCategory.PURCHASE
