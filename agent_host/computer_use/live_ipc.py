@@ -18,6 +18,7 @@ Ring rule: standard library plus this package only.
 import asyncio
 import contextlib
 import logging
+import time
 import uuid
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable
@@ -78,12 +79,16 @@ class Outbox:
         self._closing = False
         self._overflowed = False
 
-    def post(self, action: str, payload: dict[str, Any]) -> None:
-        """Queue a message without waiting (``ui`` events)."""
-        if self._closed or not self._has_room():
-            return
+    def post(self, action: str, payload: dict[str, Any], *, force: bool = False) -> bool:
+        """Queue a message without waiting (``ui`` events); return whether it was queued.
+
+        ``force`` bypasses the size cap (only for the session's final ``state``).
+        """
+        if self._closed or (not force and not self._has_room()):
+            return False
         self._ensure_worker()
         self._queue.put_nowait((action, payload, None))
+        return True
 
     async def send(self, action: str, payload: dict[str, Any]) -> bool:
         """Queue a message after everything posted before it; return whether delivered."""
@@ -224,16 +229,29 @@ class IPCScreenSource:
 
 
 class IPCActuator:
-    """``Actuator``: ``act`` → ``computer.act_result``."""
+    """``Actuator``: ``act`` → ``computer.act_result``.
 
-    def __init__(self, outbox: Outbox, pending: PendingOps) -> None:
+    Every ``act`` carries ``expires_at_ms`` (Ruling 84): unix epoch milliseconds,
+    ``act_timeout_s`` minus one second from now. The app refuses an act it reads after
+    that, so a late delivery can never run after the backend gave up waiting.
+    """
+
+    def __init__(
+        self, outbox: Outbox, pending: PendingOps, *, act_timeout_s: float = 15.0
+    ) -> None:
         self._outbox = outbox
         self._pending = pending
+        self._act_timeout_s = act_timeout_s
+
+    def _expires_at_ms(self) -> int:
+        return int(time.time() * 1000 + self._act_timeout_s * 1000 - 1000)
 
     async def act(self, payload: dict) -> ActResult:
         op_id, future = self._pending.open("act")
         try:
-            delivered = await self._outbox.send("act", {"op_id": op_id, "action": payload})
+            delivered = await self._outbox.send(
+                "act", {"op_id": op_id, "action": payload, "expires_at_ms": self._expires_at_ms()}
+            )
             if not delivered:
                 return ActResult(
                     ok=False, error="The app is not connected; nothing was done.", used="",
@@ -252,13 +270,28 @@ class IPCActuator:
 
 
 class IPCUiSink:
-    """``UiSink``: ``ui`` events, posted in order, never blocking the session."""
+    """``UiSink``: ``ui`` events, posted in order, never blocking the session.
+
+    ``emit`` returns whether the event was queued (False when the outbox is full or
+    closed). A ``state`` that could not be queued is kept, and ``flush_final_state``
+    delivers it at the end of the session past the size cap, so the app always learns
+    that the session stopped.
+    """
 
     def __init__(self, outbox: Outbox) -> None:
         self._outbox = outbox
+        self._unsent_state: dict[str, Any] | None = None
 
-    def emit(self, kind: str, **fields: Any) -> None:
-        self._outbox.post("ui", {"kind": kind, **fields})
+    def emit(self, kind: str, **fields: Any) -> bool:
+        accepted = self._outbox.post("ui", {"kind": kind, **fields})
+        if kind == "state":
+            self._unsent_state = None if accepted else dict(fields)
+        return accepted
+
+    def flush_final_state(self) -> None:
+        if self._unsent_state is not None:
+            self._outbox.post("ui", {"kind": "state", **self._unsent_state}, force=True)
+            self._unsent_state = None
 
 
 class IPCGuardPrompt:

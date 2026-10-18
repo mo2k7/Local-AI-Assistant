@@ -410,6 +410,16 @@ def _png_bytes(state: ScreenState) -> bytes:
         raise ValueError("screen_state: screenshot_png_b64 is not valid base64") from exc
     if not data.startswith(_PNG_SIGNATURE):
         raise ValueError("screen_state: screenshot_png_b64 is not a PNG image")
+    # A real image: the first chunk is a 13-byte IHDR describing at least 1 x 1 pixels
+    # (a bare signature, or a 0 x 0 header, is not an image).
+    if (
+        len(data) < 33
+        or data[8:12] != b"\x00\x00\x00\x0d"
+        or data[12:16] != b"IHDR"
+        or int.from_bytes(data[16:20], "big") < 1
+        or int.from_bytes(data[20:24], "big") < 1
+    ):
+        raise ValueError("screen_state: screenshot_png_b64 is not a valid PNG (no IHDR)")
     return data
 
 

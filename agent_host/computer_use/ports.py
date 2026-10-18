@@ -97,7 +97,7 @@ class UiSink(Protocol):
     the session's outcome or a cancellation).
     """
 
-    def emit(self, kind: str, **fields: Any) -> None: ...
+    def emit(self, kind: str, **fields: Any) -> bool | None: ...
 
 
 class GuardPrompt(Protocol):

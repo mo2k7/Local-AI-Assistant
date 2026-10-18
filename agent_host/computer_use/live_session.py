@@ -401,12 +401,14 @@ class LiveSession:
         self._activity = activity
         self._publish_state()
 
-    def _emit_quietly(self, kind: str, **fields: Any) -> None:
-        """A ``ui`` event that must never break cleanup or replace an outcome."""
+    def _emit_quietly(self, kind: str, **fields: Any) -> bool:
+        """A ``ui`` event that must never break cleanup or replace an outcome. Returns
+        whether it was accepted (a sink may report ``False`` when it couldn't queue it)."""
         try:
-            self._ui.emit(kind, **fields)
+            return self._ui.emit(kind, **fields) is not False
         except Exception:
             logger.warning("computer-use: ui.%s could not be sent", kind, exc_info=True)
+            return False
 
     def _publish_state(self) -> None:
         controls = self.controls if hasattr(self, "controls") else None
@@ -421,8 +423,10 @@ class LiveSession:
                 state = "paused"
         mode = controls.mode if controls is not None else "auto"
         if (state, mode) != self._shown_state:
-            self._shown_state = (state, mode)
-            self._emit_quietly("state", state=state, mode=mode)
+            # Only remember a state the app was actually sent, so a dropped one is
+            # sent again on the next change (and at the end of the session).
+            if self._emit_quietly("state", state=state, mode=mode):
+                self._shown_state = (state, mode)
 
     @property
     def history(self) -> tuple[HistoryItem, ...]:
@@ -804,19 +808,21 @@ class LiveSession:
         what = _one_line(verdict.what, 200) if verdict is not None else (
             f"{action.name.replace('_', ' ')} on the same target"
         )
-        self._audit(
-            {
-                "type": "computer_guard",
-                "step": self._step,
-                "category": verdict.category.value if verdict is not None else None,
-                "decision": "refused_previously_denied",
-                "preallowed": False,
-                "text": {
-                    "what": verdict.full_what if verdict is not None else what,
-                    "target_key": verdict.target_key if verdict is not None else "",
-                },
+        record: dict[str, Any] = {
+            "type": "computer_guard",
+            "step": self._step,
+            "category": verdict.category.value if verdict is not None else None,
+            "decision": "refused_previously_denied",
+            "preallowed": False,
+        }
+        if verdict is not None and verdict.category.value == "credential":
+            record["credential"] = True
+        else:
+            record["text"] = {
+                "what": verdict.full_what if verdict is not None else what,
+                "target_key": verdict.target_key if verdict is not None else "",
             }
-        )
+        self._audit(record)
         self._history.append(HistoryItem(
             action, False,
             f"Not done: {what} is still denied: it was denied by the owner earlier in this "
@@ -862,16 +868,18 @@ class LiveSession:
         return decision
 
     def _audit_guard(self, verdict: GuardVerdict, decision: str, *, preallowed: bool) -> None:
-        self._audit(
-            {
-                "type": "computer_guard",
-                "step": self._step,
-                "category": verdict.category.value,
-                "decision": decision,
-                "preallowed": preallowed,
-                "text": {"what": verdict.full_what, "target_key": verdict.target_key},
-            }
-        )
+        record: dict[str, Any] = {
+            "type": "computer_guard",
+            "step": self._step,
+            "category": verdict.category.value,
+            "decision": decision,
+            "preallowed": preallowed,
+        }
+        if verdict.category.value == "credential":
+            record["credential"] = True  # Ruling 83: no card text or label, not even hashed
+        else:
+            record["text"] = {"what": verdict.full_what, "target_key": verdict.target_key}
+        self._audit(record)
 
     @staticmethod
     def _refusal_note(verdict: GuardVerdict, decision: str) -> str:
@@ -995,6 +1003,23 @@ class LiveSession:
         text["intent"] = action.intent
         if "why_coordinates" in action.args:
             text["why_coordinates"] = action.args["why_coordinates"]
+        if category == "credential" or secure:
+            # Rulings 71 and 83: a credential action is recorded by length only: no
+            # hash, no label, no intent, no key combo (an unsalted hash of a short
+            # password, or the keys pressed into a password field, give it away).
+            credential: dict[str, Any] = {
+                "type": "computer_action",
+                "step": self._step,
+                "action": action.name,
+                "category": category or "credential",
+                "credential": True,
+            }
+            if action.name == "type_text":
+                credential["text_chars"] = len(str(payload.get("text", "")))
+            elif action.name == "key":
+                credential["key_count"] = len(str(payload.get("combo", "")).split("+"))
+            self._audit(credential)
+            return
         record: dict[str, Any] = {
             "type": "computer_action",
             "step": self._step,
@@ -1002,15 +1027,8 @@ class LiveSession:
             "payload": {k: v for k, v in payload.items() if k not in _FREE_TEXT_FIELDS},
             "guard": decision,
             "screen": state.fingerprint(),
+            "text": text,
         }
-        if category == "credential" or secure:
-            # Ruling 71: credential typing is recorded by length only, never hashed (an
-            # unsalted hash of a short password is nearly the password).
-            record["credential"] = True
-            typed = text.pop("text", None)
-            if typed is not None:
-                record["text_chars"] = len(str(typed))
-        record["text"] = text
         self._audit(record)
 
     async def _send(
@@ -1048,8 +1066,13 @@ class LiveSession:
         self._ensure_current()
         target = self._show_target(action, state)
         receiver = self._receiver(action, state, target)
-        secure = receiver is not None and (
-            receiver.secure or "AXSecureTextField" in (receiver.role, receiver.subrole)
+        # A key press goes to the focused element: into a password field it is credential
+        # input too (decided here from the screen until the guard classifies it).
+        into = receiver
+        if action.name == "key" and into is None:
+            into = _focused(state)
+        secure = into is not None and (
+            into.secure or "AXSecureTextField" in (into.role, into.subrole)
         )
         try:
             result = await self._send(action, state, decision, category=category, secure=secure)

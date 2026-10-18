@@ -114,6 +114,8 @@ class App:
         self.perceive_delay = 0.0
         #: The transport stalls this long on a ``ui`` message of this kind.
         self.stall: tuple[str, float] | None = None
+        #: The transport stalls this long AFTER writing a message of this action.
+        self.stall_after: tuple[str, float] | None = None
         self.delivered: list[str] = []
 
     def is_request_in_flight(self, request_id: str) -> bool:
@@ -134,6 +136,8 @@ class App:
         self.sent.append(entry)
         self.delivered.append(entry["action"])
         self.timeline.events.append(("send", entry["action"]))
+        if self.stall_after is not None and entry["action"] == self.stall_after[0]:
+            await asyncio.sleep(self.stall_after[1])
         if not self.connected:
             return False
         action, body = entry["action"], entry["payload"]
@@ -943,3 +947,141 @@ def test_live_ipc_imports_only_stdlib_and_computer_use() -> None:
     assert all(name.startswith("agent_host.computer_use.") for name in local), local
     roots = {name.split(".")[0] for name in imported - local}
     assert roots <= set(sys.stdlib_module_names), roots - set(sys.stdlib_module_names)
+
+
+# --- Task 7 fix round 2 -------------------------------------------------------------------
+
+
+def _secure_textedit(op_id: str, n: int, *, focused: bool = False) -> dict:
+    state = textedit_state(op_id, value="")
+    for element in state["elements"]:
+        if element["id"] == 7:
+            element["secure"] = True
+            element["subrole"] = "AXSecureTextField"
+            element["focused"] = focused
+    return state
+
+
+@pytest.mark.asyncio
+async def test_overflow_abort_delivers_no_queued_act() -> None:
+    model = Model([call("click", intent="Align", element_id=6), BLOCK])
+    infra, app, audit, client = make(model, policy=SessionPolicy(
+        perceive_timeout_s=1.0, act_timeout_s=5.0, reasoner_timeout_s=5.0, ask_timeout_s=2.0))
+    app.stall = ("outline", 0.6)  # the transport stalls; step + act queue behind it
+    task = asyncio.create_task(run(infra, client))
+    await until(lambda: bool(audit.named("computer_action")))  # the act is queued now
+    await asyncio.sleep(0.05)
+    outbox = infra._computer_live._ui._outbox
+    outbox._max_items = outbox._queue.qsize()  # the next message overflows
+    await infra.handle_computer_steer(Req("s", {"kind": "say", "text": "hi"}), client)
+    outcome = await asyncio.wait_for(task, timeout=5)
+    assert "act" not in app.delivered  # the queued act never reaches the app
+    assert "not keeping up" in outcome["output"]
+
+
+@pytest.mark.asyncio
+async def test_abort_still_emits_stopped() -> None:
+    model = Model([call("click", intent="Align", element_id=6), BLOCK])
+    infra, app, audit, client = make(model, policy=SessionPolicy(
+        perceive_timeout_s=1.0, act_timeout_s=5.0, reasoner_timeout_s=5.0, ask_timeout_s=2.0))
+    app.stall = ("outline", 0.6)
+    task = asyncio.create_task(run(infra, client))
+    await until(lambda: bool(audit.named("computer_action")))
+    await asyncio.sleep(0.05)
+    outbox = infra._computer_live._ui._outbox
+    outbox._max_items = outbox._queue.qsize()
+    await infra.handle_computer_steer(Req("s", {"kind": "say", "text": "hi"}), client)
+    await asyncio.wait_for(task, timeout=5)
+    await asyncio.sleep(0.8)  # the stalled transport drains
+    assert app.ui("state") and app.ui("state")[-1]["state"] == "stopped"
+
+
+@pytest.mark.asyncio
+async def test_credential_record_has_no_hashes() -> None:
+    import hashlib
+
+    password = "hunter2"
+    intent = f"Type {password} into the password"
+    model = Model([call("type_text", intent=intent, element_id=7, text=password),
+                   call("done", intent="Finish", summary="x", evidence="y")])
+    infra, app, audit, client = make(model)
+    app.on_perceive = _secure_textedit
+    app.on_guard = lambda card: (True, "once")
+    await run(infra, client)
+    dumped = json.dumps(audit.events)
+    assert hashlib.sha256(intent.encode()).hexdigest() not in dumped
+    assert password not in dumped
+    action = audit.named("computer_action")[0]
+    assert set(action) <= {"action", "category", "credential", "text_chars", "step"}
+    assert action["credential"] is True and action["text_chars"] == 7
+    guard = audit.named("computer_guard")[0]
+    assert "text" not in guard and guard["credential"] is True
+
+
+@pytest.mark.asyncio
+async def test_key_into_secure_field_audited_without_combo() -> None:
+    model = Model([call("key", intent="press", combo="h"),
+                   call("key", intent="press", combo="shift+u"),
+                   call("done", intent="Finish", summary="x", evidence="y")])
+    infra, app, audit, client = make(model)
+    app.on_perceive = lambda op_id, n: _secure_textedit(op_id, n, focused=True)
+    app.on_guard = lambda card: (True, "once")
+    await run(infra, client)
+    records = audit.named("computer_action")
+    assert records and all(r["credential"] is True for r in records)
+    assert [r["key_count"] for r in records] == [1, 2]
+    dumped = json.dumps(records)
+    assert "shift+u" not in dumped and '"combo"' not in dumped
+
+
+@pytest.mark.asyncio
+async def test_act_payload_carries_expiry_before_timeout() -> None:
+    import time as _time
+
+    model = Model(list(TYPE_THEN_DONE))
+    infra, app, audit, client = make(model, policy=SessionPolicy(
+        perceive_timeout_s=1.0, act_timeout_s=15.0, reasoner_timeout_s=5.0, ask_timeout_s=2.0))
+    typed_app(app)
+    before = int(_time.time() * 1000)
+    await run(infra, client)
+    after = int(_time.time() * 1000)
+    act = next(e["payload"] for e in app.sent if e["action"] == "act")
+    assert set(act) == {"op_id", "action", "expires_at_ms"}
+    assert before + 14_000 <= act["expires_at_ms"] <= after + 14_000  # timeout - 1 s
+
+
+@pytest.mark.asyncio
+async def test_timed_out_act_after_the_write_carries_its_expiry() -> None:
+    import time as _time
+
+    model = Model([call("click", intent="Align", element_id=6), BLOCK])
+    infra, app, audit, client = make(model, policy=SessionPolicy(
+        perceive_timeout_s=1.0, act_timeout_s=0.3, reasoner_timeout_s=5.0, ask_timeout_s=2.0))
+    app.stall_after = ("act", 1.0)  # written, then the transport stalls
+    app.on_act = lambda action: None
+    task = asyncio.create_task(run(infra, client))
+    await until(lambda: "act" in app.delivered)
+    sent_at = int(_time.time() * 1000)
+    act = next(e["payload"] for e in app.sent if e["action"] == "act")
+    # The app refuses it once this passes, even if it reads it late.
+    assert act["expires_at_ms"] <= sent_at
+    await until(lambda: model.calls >= 2, timeout=5)
+    await infra.handle_computer_stop(Req("stop", {}), client)
+    await asyncio.wait_for(task, timeout=5)
+
+
+@pytest.mark.asyncio
+async def test_start_during_inflight_act_says_finishing() -> None:
+    model = Model([call("click", intent="Align", element_id=6), BLOCK])
+    infra, app, audit, client = make(model, policy=SessionPolicy(
+        perceive_timeout_s=1.0, act_timeout_s=3.0, reasoner_timeout_s=5.0, ask_timeout_s=2.0))
+    app.on_act = lambda action: None  # the act is in flight (the app hasn't answered)
+    task = asyncio.create_task(run(infra, client))
+    await until(lambda: "act" in app.delivered)
+    await infra.handle_computer_stop(Req("stop", {}), client)
+    await infra.handle_computer_start(Req("start-2", {"task": "again"}), client)
+    await until(lambda: not infra._computer_start_tasks)
+    errors = [e["payload"]["text"] for e in app.sent
+              if e["envelope_id"] == "start-2" and e["payload"].get("kind") == "error"]
+    assert errors == ["The previous action is still finishing — try again in a moment"]
+    await asyncio.wait_for(task, timeout=5)

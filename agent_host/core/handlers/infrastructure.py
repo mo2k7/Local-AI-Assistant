@@ -993,7 +993,12 @@ class InfrastructureHandlers:
 
         if self._computer_session_active:
             busy = (
-                "A computer-use session is already running; only one may drive the machine."
+                # Ruling 85: a stopped session still holds the slot while its last act
+                # returns from the app.
+                "The previous action is still finishing — try again in a moment"
+                if self._computer_stop_requested
+                else "A computer-use session is already running; only one may drive the "
+                "machine."
             )
             return await self._computer_refused(
                 client, envelope_request_id, require_in_flight, busy
@@ -1042,6 +1047,13 @@ class InfrastructureHandlers:
             live = self._computer_live
             if live is not None:
                 live.abort("The app's screen is not keeping up; the session was stopped")
+            # The same brake as an owner stop: nothing queued may reach the app any more.
+            self._stop_computer_use()
+
+        def session_is_live() -> bool:
+            live = self._computer_live
+            stopped = live is not None and live.controls.stopped
+            return not (self._computer_stop_requested or stopped)
 
         outbox = Outbox(
             lambda action, payload: self._computer_send(
@@ -1049,16 +1061,17 @@ class InfrastructureHandlers:
                 require_in_flight=require_in_flight,
             ),
             # After a stop nothing queued for the app (perceive/act/card) is delivered.
-            is_live=lambda: not self._computer_stop_requested,
+            is_live=session_is_live,
             on_overflow=ui_not_keeping_up,
         )
         pending = PendingOps()
         policy = self._computer_live_policy or SessionPolicy()
+        ui_sink = IPCUiSink(outbox)
         session = LiveSession(
             reasoner,
             IPCScreenSource(outbox, pending),
-            IPCActuator(outbox, pending),
-            IPCUiSink(outbox),
+            IPCActuator(outbox, pending, act_timeout_s=policy.act_timeout_s),
+            ui_sink,
             Guard(),
             IPCGuardPrompt(
                 outbox,
@@ -1097,6 +1110,7 @@ class InfrastructureHandlers:
             self._computer_client_address = None
             pending.fail_all("the computer-use session ended")
             self._deny_session_approvals()
+            ui_sink.flush_final_state()  # the app always learns the session stopped
             try:
                 await asyncio.wait_for(outbox.aclose(), timeout=1.0)
             except Exception as exc:  # best effort: the outcome stands

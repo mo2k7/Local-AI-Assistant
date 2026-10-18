@@ -748,3 +748,22 @@ def test_turn_without_image_says_so_and_sends_no_image_part() -> None:
     text = "\n".join(_texts(client.calls[0]["contents"]))
     assert "never click or type by x/y coordinates" in text
     assert "prefer wait" not in text
+
+
+
+@pytest.mark.parametrize(
+    "png",
+    [
+        b"\x89PNG\r\n\x1a\n",                                      # signature only
+        b"\x89PNG\r\n\x1a\n" + b"\x00\x00\x00\x0dIHDR" + b"\x00" * 8 + b"\x08\x06\x00\x00\x00"
+        + b"\x00" * 4,                                                   # 0 x 0 IHDR
+        b"\x89PNG\r\n\x1a\n" + b"\x00\x00\x00\x0dIDAT" + b"\x00" * 17,  # no IHDR first
+    ],
+)
+def test_png_without_a_valid_ihdr_is_not_an_image(png: bytes) -> None:
+    client = FakeClient([_call_response("wait", {"intent": "x", "ms": 100})])
+    state = ScreenState(**{**_state().__dict__,
+                           "screenshot_png_b64": base64.b64encode(png).decode()})
+    with pytest.raises(ValueError):
+        _run(Reasoner(client, MODEL), state)
+    assert client.calls == []
