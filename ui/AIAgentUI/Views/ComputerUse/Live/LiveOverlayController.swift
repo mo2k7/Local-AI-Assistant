@@ -35,7 +35,10 @@ final class LiveOverlayController {
         didSet {
             guard interactionSuspended != oldValue else { return }
             panel?.inputSuspended = interactionSuspended
-            if interactionSuspended { relinquishKeyFocus() }
+            if interactionSuspended {
+                relinquishKeyFocus()
+                model.talkCancelled()  // never keep the mic hot while the agent injects
+            }
             updatePassThrough()
         }
     }
@@ -107,6 +110,7 @@ final class LiveOverlayController {
         hideTask = nil
         removeMonitors()
         setCountdownRunning(false)
+        model.talkCancelled()
         panel?.orderOut(nil)
     }
 
@@ -367,7 +371,16 @@ final class LiveOverlayPanel: NSPanel {
 
     override func sendEvent(_ event: NSEvent) {
         guard shouldDeliver(event) else { return }
-        if event.type == .leftMouseDown { onDeliveredMouseDown?(event) }
+        if event.type == .leftMouseDown {
+            onDeliveredMouseDown?(event)
+            if let model = overlayModel {
+                // Only this press, while it is delivered, can start the mic (Ruling 58).
+                model.dispatchingMouseDown = event
+                defer { model.dispatchingMouseDown = nil }
+                super.sendEvent(event)
+                return
+            }
+        }
         if event.type == .leftMouseUp, let model = overlayModel {
             // Only this mouse-up, while it is being delivered, can approve (Ruling 53).
             model.dispatchingMouseUp = event

@@ -209,9 +209,10 @@ final class LiveOverlayModel: ObservableObject {
     var onSteer: (@MainActor (_ kind: String, _ text: String?, _ point: CGPoint?) -> Void)?
     /// `tool.confirm {request_id: guardId, approved, scope}`.
     var onGuard: (@MainActor (_ guardId: String, _ approved: Bool, _ scope: String) -> Void)?
-    /// The control bar's hold-to-talk mic: true on press, false on release
-    /// (Task 13 wires it to `PushToTalk.begin()` / `end()`).
-    var onTalk: (@MainActor (_ pressed: Bool) -> Void)?
+    /// The control bar's hold-to-talk mic (Task 13b wires it to
+    /// `PushToTalk.begin(source: .button)` / `end()` / `cancel()`).
+    var onTalk: (@MainActor (_ event: TalkEvent) -> Void)?
+    enum TalkEvent: Equatable { case press, release, cancel }
 
     /// The left-mouse-up the overlay panel is dispatching RIGHT NOW (Ruling 53):
     /// set by `LiveOverlayPanel.sendEvent` immediately before delivery and
@@ -220,6 +221,13 @@ final class LiveOverlayModel: ObservableObject {
     /// `NSApp.currentEvent` — which keeps the last, already-handled event — is
     /// never consulted.
     var dispatchingMouseUp: NSEvent?
+    /// The left-mouse-down the panel is dispatching right now (Ruling 58: the
+    /// mic button starts only on a real press being delivered).
+    var dispatchingMouseDown: NSEvent?
+    /// Event number of the last press already used to start the mic.
+    private var consumedTalkPress: Int?
+    /// The mic button is held (a press was accepted and not yet released).
+    private(set) var talkHeld = false
 
     /// Where approvals read the triggering event from. Points at
     /// `dispatchingMouseUp`; a test seam only.
@@ -585,6 +593,7 @@ final class LiveOverlayModel: ObservableObject {
         case "stop":
             state = "stopped"
             pointing = false
+            talkCancelled()
             // Clearing a card never approves anything; the backend denies
             // whatever is pending when a session stops.
             if guardCard != nil { clearGuard() }
@@ -638,6 +647,37 @@ final class LiveOverlayModel: ObservableObject {
         card.answered = true
         guardCard = card
         onGuard?(card.guardId, approved, scope)
+    }
+
+    // MARK: Hold-to-talk mic (Ruling 58)
+
+    /// Mic button pressed. Starts listening only for the real (untagged, HID,
+    /// pid 0), fresh mouse-down being dispatched right now, used once; an
+    /// Accessibility press or a synthetic click never starts the mic.
+    func talkPressed() {
+        guard !talkHeld, let event = dispatchingMouseDown, event.type == .leftMouseDown,
+              LiveOverlayInputFilter.isApprovalEvent(event),
+              uptime() - event.timestamp <= Self.maxClickAge,
+              consumedTalkPress != event.eventNumber
+        else { return }
+        consumedTalkPress = event.eventNumber
+        talkHeld = true
+        onTalk?(.press)
+    }
+
+    /// Mic button released: the utterance is sent.
+    func talkReleased() {
+        guard talkHeld else { return }
+        talkHeld = false
+        onTalk?(.release)
+    }
+
+    /// The hold ended abnormally (button gone, overlay hidden, agent injecting,
+    /// stop): the utterance is dropped.
+    func talkCancelled() {
+        guard talkHeld else { return }
+        talkHeld = false
+        onTalk?(.cancel)
     }
 
     static func notArmedNote(_ card: GuardCard) -> String {

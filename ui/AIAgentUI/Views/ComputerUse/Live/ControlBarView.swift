@@ -70,7 +70,8 @@ struct ControlBarView: View {
 
 /// Hold-to-talk mic. A press gesture, not a Button: there is no Accessibility
 /// "press" that could start listening on the agent's behalf (a transcript is
-/// owner-level steering), and the panel's input filter drops synthetic clicks.
+/// owner-level steering). The model accepts only the real mouse-down being
+/// dispatched (Ruling 58); disappearing mid-hold cancels (nothing is sent).
 private struct TalkButton: View {
     @ObservedObject var model: LiveOverlayModel
     @State private var pressed = false
@@ -87,13 +88,17 @@ private struct TalkButton: View {
                     .onChanged { _ in
                         guard !pressed else { return }
                         pressed = true
-                        model.onTalk?(true)
+                        model.talkPressed()
                     }
                     .onEnded { _ in
                         pressed = false
-                        model.onTalk?(false)
+                        model.talkReleased()
                     }
             )
+            .onDisappear {
+                pressed = false
+                model.talkCancelled()
+            }
             .help("Hold to talk (or hold fn)")
             .accessibilityLabel("Hold to talk")
     }

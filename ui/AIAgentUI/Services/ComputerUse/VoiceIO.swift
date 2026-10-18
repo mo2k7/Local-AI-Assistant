@@ -80,10 +80,17 @@ final class VoiceIO {
         converter = conv
 
         // Convert to PCM16 bytes ON the audio thread, then hop to the actor with
-        // only `Data` (Sendable) — an AVAudioPCMBuffer can't cross actors.
-        input.installTap(onBus: 0, bufferSize: 1024, format: inputFormat) { [weak self] buffer, _ in
-            guard let data = VoiceIO.convertToPCM16(buffer, using: conv, to: outFormat) else { return }
-            Task { @MainActor [weak self] in self?.accumulate(data) }
+        // only `Data` (Sendable) — an AVAudioPCMBuffer can't cross actors. The
+        // tap block is built nonisolated (a block formed here would be inferred
+        // @MainActor and trap on AVFoundation's realtime queue).
+        do {
+            try AudioTapInstaller.install(on: input, bufferSize: 1024, format: inputFormat,
+                                          sink: Self.pcmSink(converter: conv, outFormat: outFormat) { [weak self] data in
+                                              Task { @MainActor in self?.accumulate(data) }
+                                          })
+        } catch {
+            NSLog("VoiceIO: installing the mic tap failed: \(error)")
+            return
         }
         do {
             engine.prepare()
@@ -106,6 +113,17 @@ final class VoiceIO {
         flushFrames()
         if endUtterance {
             Task { try? await self.ipc.sendComputerVoiceEnd() }
+        }
+    }
+
+    /// The realtime-queue sink: converts, then hops to the main actor with Data.
+    private nonisolated static func pcmSink(
+        converter: AVAudioConverter, outFormat: AVAudioFormat,
+        deliver: @escaping @Sendable (Data) -> Void
+    ) -> @Sendable (AVAudioPCMBuffer) -> Void {
+        { @Sendable buffer in
+            guard let data = VoiceIO.convertToPCM16(buffer, using: converter, to: outFormat) else { return }
+            deliver(data)
         }
     }
 
