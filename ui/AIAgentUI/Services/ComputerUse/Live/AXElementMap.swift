@@ -192,11 +192,19 @@ struct LiveAXReader: AXAttributeReading {
         guard err == .success, let array = raw as [AnyObject]?, array.count == attributes.count else {
             return .failed(err == .success ? .failure : err)
         }
+        return Self.classify(attributes, array)
+    }
+
+    /// Splits a multiple-attribute reply into values and per-attribute errors.
+    /// `kAXErrorNoValue` / `kAXErrorAttributeUnsupported` mean "known absent".
+    /// An `NSNull` is NOT known absent: it is recorded as `.failure`, so a
+    /// text field whose subrole comes back null fails closed (secure).
+    static func classify(_ attributes: [String], _ array: [AnyObject]) -> AXReadResult {
         var out: [String: AnyObject] = [:]
         var errors: [String: AXError] = [:]
         for (name, value) in zip(attributes, array) {
-            if value is NSNull { continue }
-            if let attrError = Self.attributeError(value) {
+            if value is NSNull { errors[name] = .failure; continue }
+            if let attrError = attributeError(value) {
                 if attrError != .noValue && attrError != .attributeUnsupported { errors[name] = attrError }
                 continue
             }
@@ -246,7 +254,7 @@ enum AXElementMapBuilder {
         reader: (any AXAttributeReading)? = nil
     ) -> ElementMap {
         let deadline = Date().addingTimeInterval(budget)
-        AXEnablement.prepare(pid: pid)
+        AXEnablement.prepare(pid: pid, deadline: deadline)
         let reader = reader ?? LiveAXReader(perCallTimeout: perCallTimeout)
         let app = AXUIElementCreateApplication(pid)
         var cut = false
@@ -254,7 +262,7 @@ enum AXElementMapBuilder {
             kAXFocusedWindowAttribute, kAXMainWindowAttribute, kAXWindowsAttribute,
             kAXMenuBarAttribute, kAXFocusedUIElementAttribute,
         ]), cut: &cut)
-        let window = frontmostWindow(appAttrs, reader: reader, cut: &cut)
+        let window = frontmostWindow(appAttrs, reader: reader, deadline: deadline, cut: &cut)
         let menuBar = appAttrs[kAXMenuBarAttribute].flatMap(asElement)
         var map = walk(window: window, menuBar: menuBar, maxElements: maxElements, maxDepth: maxDepth,
                        deadline: deadline, registry: registry, reader: reader)
@@ -383,6 +391,8 @@ enum AXElementMapBuilder {
         case failed(AXError)
         /// Readable but without a role: nothing to list.
         case unnamed
+        /// The deadline passed before the read finished; nothing is listed.
+        case outOfTime
     }
 
     // Read in two steps so a secure field's value is never requested.
@@ -411,7 +421,14 @@ enum AXElementMapBuilder {
     /// `clip` costs one call. Value-bearing attributes are requested only once
     /// role and subrole show the element is not secure (C7), failing closed:
     /// a text-entry element whose subrole read errored is treated as secure.
-    static func readNode(_ element: AXUIElement, clip: CGRect?, reader: any AXAttributeReading) -> NodeRead {
+    ///
+    /// With a `deadline`, every AX call is preceded by a deadline check, so a
+    /// read overshoots it by at most one call (≤ the per-call timeout).
+    static func readNode(
+        _ element: AXUIElement, clip: CGRect?, reader: any AXAttributeReading, deadline: Date? = nil
+    ) -> NodeRead {
+        func outOfTime() -> Bool { deadline.map { Date() >= $0 } ?? false }
+        if outOfTime() { return .outOfTime }
         let base: [String: AnyObject]
         let errors: [String: AXError]
         switch reader.read(element, baseAttributes) {
@@ -432,6 +449,7 @@ enum AXElementMapBuilder {
         var value = ""
         var textSelection: [Int]?
         if !secure, !noValueRoles.contains(role), !Walk.containerRoles.contains(role) {
+            if outOfTime() { return .outOfTime }
             var asked = [kAXValueAttribute as String]
             let isText = textRoles.contains(role)
             if isText { asked.append(kAXSelectedTextRangeAttribute) }
@@ -451,6 +469,7 @@ enum AXElementMapBuilder {
             label = value.trimmingCharacters(in: .whitespacesAndNewlines)
         }
 
+        if outOfTime() { return .outOfTime }
         let actions = reader.actionNames(element).filter { !noiseActions.contains($0) }
 
         return .node(NodeInfo(
@@ -522,12 +541,13 @@ enum AXElementMapBuilder {
 
     /// Focused window, else main window, else the first on-screen window.
     private static func frontmostWindow(
-        _ attrs: [String: AnyObject], reader: any AXAttributeReading, cut: inout Bool
+        _ attrs: [String: AnyObject], reader: any AXAttributeReading, deadline: Date, cut: inout Bool
     ) -> AXUIElement? {
         if let w = attrs[kAXFocusedWindowAttribute].flatMap(asElement) { return w }
         if let w = attrs[kAXMainWindowAttribute].flatMap(asElement) { return w }
         let screen = screenBounds()
         for w in asElements(attrs[kAXWindowsAttribute]) {
+            guard Date() < deadline else { cut = true; return nil }
             let v = values(reader.read(w, [kAXPositionAttribute, kAXSizeAttribute, kAXMinimizedAttribute]), cut: &cut)
             if (v[kAXMinimizedAttribute] as? Bool) == true { continue }
             if let r = rect(v), r.width > 0, r.height > 0, r.intersects(screen) { return w }
@@ -614,6 +634,12 @@ private struct Walk {
     /// Clip children to these roles' frames (content outside them is scrolled away).
     static let clippingRoles: Set<String> = ["AXScrollArea", "AXWebArea", "AXWindow"]
 
+    /// False (and the walk stops, flagged) once the deadline has passed.
+    private mutating func inTime() -> Bool {
+        guard Date() < deadline else { truncated = true; stopped = true; return false }
+        return true
+    }
+
     mutating func visitWindow(_ window: AXUIElement) {
         visit(window, depth: 0, clip: screen)
     }
@@ -621,12 +647,14 @@ private struct Walk {
     /// Top-level menu bar items; an open menu's items are listed too. Closed
     /// menus (hundreds of hidden items) are never descended into.
     mutating func visitMenuBar(_ menuBar: AXUIElement) {
+        guard inTime() else { return }
         let bar = AXElementMapBuilder.values(reader.read(menuBar, [kAXChildrenAttribute]), cut: &truncated)
         for item in AXElementMapBuilder.asElements(bar[kAXChildrenAttribute]) {
             guard !stopped else { return }
             guard let node = read(item, clip: screen), let emitted = emit(node, clip: screen) else { continue }
             guard emitted.selected else { continue }   // menu open
             for menu in node.children {
+                guard inTime() else { return }
                 let m = AXElementMapBuilder.values(reader.read(menu, [kAXChildrenAttribute]), cut: &truncated)
                 for entry in AXElementMapBuilder.asElements(m[kAXChildrenAttribute]) {
                     guard !stopped else { return }
@@ -655,9 +683,11 @@ private struct Walk {
 
     /// One element within the budget; nil when pruned, gone or out of time.
     private mutating func read(_ element: AXUIElement, clip: CGRect) -> NodeInfo? {
-        guard Date() < deadline else { truncated = true; stopped = true; return nil }
-        switch AXElementMapBuilder.readNode(element, clip: clip, reader: reader) {
+        switch AXElementMapBuilder.readNode(element, clip: clip, reader: reader, deadline: deadline) {
         case let .node(node): return node
+        case .outOfTime:
+            truncated = true; stopped = true
+            return nil
         case let .failed(err):
             // A timed-out call (hung app) loses this subtree: flag it. An
             // element that vanished mid-read is simply skipped.

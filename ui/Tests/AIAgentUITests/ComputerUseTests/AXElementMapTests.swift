@@ -364,9 +364,11 @@ struct AXElementMapTests {
 
         let live = LiveAXReader(perCallTimeout: 0.25)
         let spy = RecordingAXReader(base: live)
+        var grafts = 0
         spy.intercept = { element, attributes in
             guard attributes.contains("AXChildren"), axString(element, "AXSubrole") == "AXSecureTextField",
                   case let .values(v, errors) = live.read(element, attributes) else { return nil }
+            grafts += 1
             var grafted = v
             grafted["AXChildren"] = [child] as CFArray
             return .values(grafted, errors: errors)
@@ -374,6 +376,7 @@ struct AXElementMapTests {
         let map = AXElementMapBuilder.build(window: axWindow, menuBar: nil, registry: ElementRegistry(), reader: spy)
 
         #expect(map.elements.contains { $0.secure })
+        #expect(grafts > 0, "the graft intercept never fired")
         // The secure subtree is skipped: its descendant is never asked anything.
         #expect(spy.attributesRequested(for: child).isEmpty)
         let json = String(decoding: try JSONEncoder().encode(map.elements), as: UTF8.self)

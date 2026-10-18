@@ -47,7 +47,7 @@ enum AXEnablement {
     /// Idempotent: each process is prepared once. Returns true only on the call
     /// that newly enabled it (the app may need a moment to build the tree).
     @discardableResult
-    static func prepare(pid: pid_t) -> Bool {
+    static func prepare(pid: pid_t, deadline: Date? = nil) -> Bool {
         lock.lock()
         let already = prepared.contains(pid)
         lock.unlock()
@@ -60,8 +60,9 @@ enum AXEnablement {
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, 0.25)
         var any = false
-        for name in attrs where AXUIElementSetAttributeValue(app, name as CFString, kCFBooleanTrue) == .success {
-            any = true
+        for name in attrs {
+            if let deadline, Date() >= deadline { break }
+            if AXUIElementSetAttributeValue(app, name as CFString, kCFBooleanTrue) == .success { any = true }
         }
         guard any else { return false }
         lock.lock()
