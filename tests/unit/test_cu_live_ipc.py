@@ -1060,16 +1060,17 @@ async def test_timed_out_act_after_the_write_carries_its_expiry() -> None:
 
     model = Model([call("click", intent="Align", element_id=6), BLOCK])
     infra, app, audit, client = make(model, policy=SessionPolicy(
-        perceive_timeout_s=1.0, act_timeout_s=0.3, reasoner_timeout_s=5.0, ask_timeout_s=2.0))
-    app.stall_after = ("act", 1.0)  # written, then the transport stalls
+        perceive_timeout_s=1.0, act_timeout_s=3.2, reasoner_timeout_s=5.0, ask_timeout_s=2.0))
+    app.stall_after = ("act", 4.0)  # written, then the transport stalls past the timeout
     app.on_act = lambda action: None
     task = asyncio.create_task(run(infra, client))
     await until(lambda: "act" in app.delivered)
     sent_at = int(_time.time() * 1000)
     act = next(e["payload"] for e in app.sent if e["action"] == "act")
-    # The app refuses it once this passes, even if it reads it late.
-    assert act["expires_at_ms"] <= sent_at
-    await until(lambda: model.calls >= 2, timeout=5)
+    # In the future when sent, and no later than the backend waits: an act the app reads
+    # after the backend gave up is refused.
+    assert sent_at < act["expires_at_ms"] <= sent_at + 3_200
+    await until(lambda: model.calls >= 2, timeout=8)
     await infra.handle_computer_stop(Req("stop", {}), client)
     await asyncio.wait_for(task, timeout=5)
 
@@ -1128,3 +1129,58 @@ async def test_screen_state_without_perceive_id_is_rejected() -> None:
     outcome = await run(infra, client)
     assert outcome["ok"] is False and "read the screen" in outcome["output"]
     assert model.calls == 0
+
+
+# --- Task 7 fix round 3 -------------------------------------------------------------------
+
+
+def _secure_code_field(op_id: str, n: int, *, focused: bool = False) -> dict:
+    state = textedit_state(op_id, value="")
+    for element in state["elements"]:
+        if element["id"] == 7:
+            element.update(secure=True, subrole="AXSecureTextField", focused=focused,
+                           label="Code", role="AXTextField", frame=[400.0, 300.0, 200.0, 24.0])
+    return state
+
+
+_BARE_KEYS = {"action", "category", "credential", "text_chars", "key_count", "step", "undo",
+              "of"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("include_prompt", [False, True])
+async def test_click_retry_on_secure_field_record_is_bare(include_prompt: bool) -> None:
+    model = Model([call("click", intent="Click the code field hunter2", element_id=7), BLOCK])
+    infra, app, audit, client = make(model, config=SimpleNamespace(
+        model_name="gemini-test", audit_include_prompt=include_prompt))
+    app.on_perceive = _secure_code_field  # nothing changes: the click is retried
+    task = asyncio.create_task(run(infra, client))
+    await until(lambda: model.calls >= 2, timeout=8)
+    await infra.handle_computer_stop(Req("stop", {}), client)
+    await asyncio.wait_for(task, timeout=9)
+    records = audit.named("computer_action")
+    assert len(records) == 2  # the click and its retry
+    for record in records:
+        assert set(record) <= _BARE_KEYS, record
+        assert record["credential"] is True and record["category"] == "secure_target"
+    assert "hunter2" not in json.dumps(audit.events)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("combo", ["return", "cmd+delete"])
+@pytest.mark.parametrize("include_prompt", [False, True])
+async def test_guard_record_for_key_into_secure_focus_is_bare(
+    combo: str, include_prompt: bool
+) -> None:
+    model = Model([call("key", intent=f"press {combo}", combo=combo),
+                   call("done", intent="Finish", summary="x", evidence="y")])
+    infra, app, audit, client = make(model, config=SimpleNamespace(
+        model_name="gemini-test", audit_include_prompt=include_prompt))
+    app.on_perceive = lambda op_id, n: _secure_code_field(op_id, n, focused=True)
+    app.on_guard = lambda card: (True, "once")
+    await run(infra, client)
+    guards = audit.named("computer_guard")
+    assert guards
+    for record in guards:
+        assert "text" not in record and record["credential"] is True
+    assert "Code" not in json.dumps(guards)

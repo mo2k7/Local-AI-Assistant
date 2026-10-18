@@ -1213,3 +1213,26 @@ async def test_steer_during_card_then_flip_replans() -> None:
     await asyncio.wait_for(run, timeout=5)
     assert h.actuator.payloads == []  # the countermanded Send is never sent
     assert h.reasoner.calls[-1]["steering"] == ["wait, wrong recipient"]
+
+
+
+@pytest.mark.asyncio
+async def test_undo_record_into_secure_focus_is_bare() -> None:
+    state = screen(el(3, "AXButton", "Bold", (500.0, 160.0, 48.0, 24.0)))
+    pressed = screen(el(3, "AXButton", "Bold", (500.0, 160.0, 48.0, 24.0)), title="Edited")
+    secure_focus = screen(
+        el(3, "AXButton", "Bold", (500.0, 160.0, 48.0, 24.0)),
+        el(9, "AXTextField", "Code", (400.0, 300.0, 200.0, 24.0), subrole="AXSecureTextField",
+           secure=True, focused=True),
+        title="Edited",
+    )
+    blocker = Blocker()
+    h = Harness([act("click", element_id=3), blocker, done()],
+                [state, state, pressed, secure_focus])
+    run = asyncio.create_task(h.run())
+    await blocker.started.wait()
+    h.session.controls.undo()
+    await asyncio.wait_for(run, timeout=5)
+    record = [a for a in h.audits if a["type"] == "computer_action" and a.get("undo")][0]
+    assert record["credential"] is True and record["category"] == "secure_target"
+    assert "text" not in record and "payload" not in record and "screen" not in record

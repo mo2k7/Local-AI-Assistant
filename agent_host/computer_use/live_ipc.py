@@ -46,6 +46,8 @@ GUARD_TIMEOUT_S = 60
 _EXPIRED_MEMORY = 256
 #: More queued messages than this mean the app's UI is not keeping up.
 MAX_QUEUED = 256
+#: The act expiry is computed from at least this timeout (Ruling 84 floor).
+MIN_ACT_TIMEOUT_S = 3.0
 
 
 class Outbox:
@@ -241,7 +243,8 @@ class IPCActuator:
     ) -> None:
         self._outbox = outbox
         self._pending = pending
-        self._act_timeout_s = act_timeout_s
+        # Floored so expires_at_ms (timeout minus 1 s) is always in the future when sent.
+        self._act_timeout_s = max(float(act_timeout_s), MIN_ACT_TIMEOUT_S)
 
     def _expires_at_ms(self) -> int:
         return int(time.time() * 1000 + self._act_timeout_s * 1000 - 1000)

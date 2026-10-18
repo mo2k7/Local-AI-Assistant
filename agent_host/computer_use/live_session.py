@@ -257,6 +257,35 @@ def _signature_matches(a: Signature, b: Signature, tolerance: float) -> bool:
     return True
 
 
+def _is_secure(el: Element | None) -> bool:
+    return el is not None and (el.secure or "AXSecureTextField" in (el.role, el.subrole))
+
+
+def _receiving_element(action: PlannedAction, state: ScreenState) -> Element | None:
+    """What an action lands on: its element, the element under its point, or (for keys
+    and untargeted typing) the focused element."""
+    args = action.args
+    if "element_id" in args:
+        return state.element(args["element_id"])
+    if "x" in args and "y" in args:
+        return _hit(state, float(args["x"]), float(args["y"]))
+    if action.name in ("key", "type_text"):
+        return _focused(state)
+    return None
+
+
+def _bare_category(category: str | None, secure: bool) -> str | None:
+    """Rulings 71/83: whether an audit record must be bare, and its label.
+
+    ``"credential"`` for the CREDENTIAL guard category, ``"secure_target"`` for any
+    action on a secure field or into a secure focus, ``None`` for an ordinary record.
+    The one decision used by every action, guard, refusal and undo record.
+    """
+    if category == "credential":
+        return "credential"
+    return "secure_target" if secure else None
+
+
 def _verdict_key(verdict: GuardVerdict | None) -> tuple[str, str] | None:
     return None if verdict is None else (verdict.category.value, verdict.target_key)
 
@@ -757,17 +786,18 @@ class LiveSession:
         state to plan the next step on (``None`` to perceive afresh)."""
         self._last_step_acted = False
         verdict = self._guard.check(action, state)
+        secure = _is_secure(_receiving_element(action, state))
         signature = _signature(action, state)
         tolerance = self._policy.precheck_tolerance_pt
         if any(
             _signature_matches(signature, denied, tolerance)
             for denied in self._denied_signatures
         ) or (verdict is not None and self._guard.is_denied(verdict)):
-            self._refuse_previously_denied(action, verdict)
+            self._refuse_previously_denied(action, verdict, secure=secure)
             return None
         decision: Decision | Literal["denied_before"] | None = None
         if verdict is not None:
-            decision = await self._decide(verdict, action)
+            decision = await self._decide(verdict, action, secure=secure)
             if decision not in ("once", "task"):
                 self._denied_signatures.append(signature)
                 note = self._refusal_note(verdict, decision)
@@ -804,7 +834,7 @@ class LiveSession:
         )
 
     def _refuse_previously_denied(
-        self, action: PlannedAction, verdict: GuardVerdict | None
+        self, action: PlannedAction, verdict: GuardVerdict | None, *, secure: bool = False
     ) -> None:
         """A proposal matching an earlier denial: refused without asking again."""
         what = _one_line(verdict.what, 200) if verdict is not None else (
@@ -817,8 +847,8 @@ class LiveSession:
             "decision": "refused_previously_denied",
             "preallowed": False,
         }
-        if verdict is not None and verdict.category.value == "credential":
-            record["credential"] = True
+        if _bare_category(verdict.category.value if verdict else None, secure) is not None:
+            record["credential"] = True  # no card text or target, not even hashed
         else:
             record["text"] = {
                 "what": verdict.full_what if verdict is not None else what,
@@ -842,10 +872,11 @@ class LiveSession:
             )
 
     async def _decide(
-        self, verdict: GuardVerdict, action: PlannedAction | None = None
+        self, verdict: GuardVerdict, action: PlannedAction | None = None, *,
+        secure: bool = False,
     ) -> Decision | Literal["denied_before"]:
         if self._guard.is_preallowed(verdict):
-            self._audit_guard(verdict, "task", preallowed=True)
+            self._audit_guard(verdict, "task", preallowed=True, secure=secure)
             return "task"
         if verdict.frame is not None:
             self._ui.emit("outline", frame=list(verdict.frame), color="red")
@@ -866,10 +897,12 @@ class LiveSession:
         except ValueError:  # e.g. "task" where it is not offered: fail closed
             decision = "deny"
             self._guard.record(verdict, decision)
-        self._audit_guard(verdict, decision, preallowed=False)
+        self._audit_guard(verdict, decision, preallowed=False, secure=secure)
         return decision
 
-    def _audit_guard(self, verdict: GuardVerdict, decision: str, *, preallowed: bool) -> None:
+    def _audit_guard(
+        self, verdict: GuardVerdict, decision: str, *, preallowed: bool, secure: bool = False
+    ) -> None:
         record: dict[str, Any] = {
             "type": "computer_guard",
             "step": self._step,
@@ -877,7 +910,7 @@ class LiveSession:
             "decision": decision,
             "preallowed": preallowed,
         }
-        if verdict.category.value == "credential":
+        if _bare_category(verdict.category.value, secure) is not None:
             record["credential"] = True  # Ruling 83: no card text or label, not even hashed
         else:
             record["text"] = {"what": verdict.full_what, "target_key": verdict.target_key}
@@ -997,6 +1030,23 @@ class LiveSession:
         self._ui.emit("step", index=self._step, text=action.intent, status="acting")
         return target
 
+    def _bare_action_record(
+        self, action: PlannedAction, payload: dict[str, Any], bare: str, **extra: Any
+    ) -> dict[str, Any]:
+        record: dict[str, Any] = {
+            "type": "computer_action",
+            **extra,
+            "step": self._step,
+            "action": action.name,
+            "category": bare,
+            "credential": True,
+        }
+        if action.name == "type_text":
+            record["text_chars"] = len(str(action.args.get("text", payload.get("text", ""))))
+        elif action.name == "key":
+            record["key_count"] = len(str(action.args.get("combo", "")).split("+"))
+        return record
+
     @staticmethod
     def _perceive_kw(state: ScreenState) -> dict[str, int]:
         """The ``perceive_id`` of the screen an act was pre-checked against (Ruling 86)."""
@@ -1010,22 +1060,12 @@ class LiveSession:
         text["intent"] = action.intent
         if "why_coordinates" in action.args:
             text["why_coordinates"] = action.args["why_coordinates"]
-        if category == "credential" or secure:
-            # Rulings 71 and 83: a credential action is recorded by length only: no
-            # hash, no label, no intent, no key combo (an unsalted hash of a short
-            # password, or the keys pressed into a password field, give it away).
-            credential: dict[str, Any] = {
-                "type": "computer_action",
-                "step": self._step,
-                "action": action.name,
-                "category": category or "credential",
-                "credential": True,
-            }
-            if action.name == "type_text":
-                credential["text_chars"] = len(str(payload.get("text", "")))
-            elif action.name == "key":
-                credential["key_count"] = len(str(payload.get("combo", "")).split("+"))
-            self._audit(credential)
+        bare = _bare_category(category, secure)
+        if bare is not None:
+            # Rulings 71 and 83: recorded by length only: no hash, label, intent or key
+            # combo (an unsalted hash of a short password, or the keys pressed into a
+            # password field, give it away).
+            self._audit(self._bare_action_record(action, payload, bare))
             return
         record: dict[str, Any] = {
             "type": "computer_action",
@@ -1134,7 +1174,9 @@ class LiveSession:
             if retry is not None and self.controls.mode != "step" and self._is_current():
                 post = retry_state
                 try:
-                    result = await self._send(retry, post, decision, category=category)
+                    result = await self._send(
+                        retry, post, decision, category=category, secure=secure
+                    )
                 except _ActUnknown:
                     self._history.append(HistoryItem(
                         retry, False,
@@ -1356,6 +1398,33 @@ class LiveSession:
         note = "Tried to undo the last step with cmd+z (best effort; check the screen)."
         return undo_action, payload, note, _element_sig(_focused(fresh)), None
 
+    def _audit_undo(
+        self, undo_action: PlannedAction, payload: dict[str, Any], name: str,
+        decision: str | None, fresh: ScreenState,
+    ) -> None:
+        self._audit(
+            {
+                "type": "computer_action",
+                "undo": True,
+                "of": name,
+                "step": self._step,
+                # Audited under the action it is equivalent to (a restore is a
+                # type_text replace_all); the app executes ``payload`` (set_value).
+                "action": undo_action.name,
+                "payload": {
+                    k: v for k, v in to_payload(undo_action).items()
+                    if k not in _FREE_TEXT_FIELDS
+                },
+                "wire_type": payload["type"],
+                "guard": decision,
+                "screen": fresh.fingerprint(),
+                "text": {
+                    **{k: payload[k] for k in _FREE_TEXT_FIELDS if k in payload},
+                    "intent": undo_action.intent,
+                },
+            }
+        )
+
     def _undo_failed(self, entry: _UndoEntry | None, message: str) -> None:
         self._ui.emit("error", text=message)
         if entry is not None:
@@ -1396,12 +1465,13 @@ class LiveSession:
         undo_action, payload, done_note, focus, field = plan
         verdict = self._guard.check(undo_action, fresh)
         decision: str | None = None
+        undo_secure = _is_secure(_receiving_element(undo_action, fresh))
         if verdict is not None:
             if self._guard.is_denied(verdict):
                 self._undo_failed(entry, "Undo not done: that was denied earlier")
                 return
             try:
-                decision = await self._decide(verdict, undo_action)
+                decision = await self._decide(verdict, undo_action, secure=undo_secure)
             except Interrupted:
                 self._undo_failed(entry, "Undo interrupted before the owner decided")
                 return
@@ -1432,28 +1502,13 @@ class LiveSession:
             "step", index=self._step, text=f"Undo: {undo_action.intent}", status="acting"
         )
         self._pointed = None  # the owner's pointing applied to this act
-        self._audit(
-            {
-                "type": "computer_action",
-                "undo": True,
-                "of": name,
-                "step": self._step,
-                # Audited under the action it is equivalent to (a restore is a
-                # type_text replace_all); the app executes ``payload`` (set_value).
-                "action": undo_action.name,
-                "payload": {
-                    k: v for k, v in to_payload(undo_action).items()
-                    if k not in _FREE_TEXT_FIELDS
-                },
-                "wire_type": payload["type"],
-                "guard": decision,
-                "screen": fresh.fingerprint(),
-                "text": {
-                    **{k: payload[k] for k in _FREE_TEXT_FIELDS if k in payload},
-                    "intent": undo_action.intent,
-                },
-            }
-        )
+        undo_secure = _is_secure(_receiving_element(undo_action, fresh))
+        bare = _bare_category(verdict.category.value if verdict else None, undo_secure)
+        if bare is not None:
+            self._audit(self._bare_action_record(
+                undo_action, payload, bare, undo=True, of=name))
+        else:
+            self._audit_undo(undo_action, payload, name, decision, fresh)
         self._executed += 1
         try:
             result = await asyncio.wait_for(
