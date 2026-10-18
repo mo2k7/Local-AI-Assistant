@@ -508,7 +508,7 @@ final class OrderLog: @unchecked Sendable {
 }
 
 @Test @MainActor func returnChunkSettlesBeforeNextChunk() async throws {
-    let scene = FakeScene()
+    let scene = FakeScene(fieldRole: "AXTextArea")
     scene.ax.settable = []
     let log = OrderLog()
     scene.ax.log = log
@@ -533,7 +533,7 @@ final class OrderLog: @unchecked Sendable {
 }
 
 @Test @MainActor func typingStopsWhenReturnMovesFocusToPasswordField() async throws {
-    let scene = FakeScene()
+    let scene = FakeScene(fieldRole: "AXTextArea")
     scene.ax.settable = []
     let secure = scene.secure!
     scene.poster.onPost = { [ax = scene.ax] e in
@@ -565,5 +565,139 @@ final class OrderLog: @unchecked Sendable {
                                            registry: scene.registry)
     #expect(!ok(r))
     #expect(downs < 5)
+}
+// MARK: Ruling 92 — control characters refused; Return/Tab scope by role
+
+@Test @MainActor func typeTextRejectsControlAndSeparatorCharacters() async throws {
+    let bad = ["a\u{0}b", "a\u{1B}[31mb", "a\u{7F}b", "a\u{85}b", "a\u{2028}b", "a\u{2029}b", "a\u{0B}b",
+               "a\u{0C}b", "a\u{9B}b", "a\u{8}b"]
+    for text in bad {
+        let scene = FakeScene(fieldRole: "AXTextArea")
+        scene.ax.settable = []
+        let r = await scene.executor().perform(act(["type": "type_text", "element_id": scene.id("Name"), "text": text]),
+                                               registry: scene.registry)
+        #expect(!ok(r), "\(text.unicodeScalars.map { $0.value })")
+        #expect(errorText(r).contains("text contains control characters"))
+        #expect(scene.poster.events.isEmpty)
+    }
+    for text in ["a\tb", "a\nb", "a\rb", "a\r\nb"] {
+        let scene = FakeScene(fieldRole: "AXTextArea")
+        scene.ax.settable = []
+        let r = await scene.executor().perform(act(["type": "type_text", "element_id": scene.id("Name"), "text": text]),
+                                               registry: scene.registry)
+        #expect(ok(r), "\(text.unicodeScalars.map { $0.value }): \(r)")
+    }
+}
+
+private func keyDowns(_ scene: FakeScene, code: Int64) -> Int {
+    scene.poster.events.filter { $0.type == .keyDown && $0.getIntegerValueField(.keyboardEventKeycode) == code }.count
+}
+
+@Test @MainActor func singleLineFieldStopsAtFirstReturn() async throws {
+    // Events path: "user" + Return, then nothing.
+    var scene = FakeScene()
+    scene.ax.settable = []
+    var r = await scene.executor().perform(act(["type": "type_text", "element_id": scene.id("Name"),
+                                                "text": "user\nhunter2\tx"]), registry: scene.registry)
+    #expect(!ok(r))
+    #expect(errorText(r) == "stopped at Return/Tab after 5 characters — the rest was not typed")
+    #expect((r["typed_chars"] as? Int) == 5)
+    #expect(keyDowns(scene, code: 0) == 1)        // one Unicode chunk ("user")
+    #expect(keyDowns(scene, code: 36) == 1)       // the Return
+    #expect(keyDowns(scene, code: 48) == 0)       // never the Tab after it
+
+    // AX path: the text before the Tab is set through AX, the Tab is a key.
+    scene = FakeScene()
+    r = await scene.executor().perform(act(["type": "type_text", "element_id": scene.id("Name"), "text": "abc\tdef",
+                                            "mode": "replace_all"]), registry: scene.registry)
+    #expect(!ok(r))
+    #expect((r["typed_chars"] as? Int) == 4)
+    #expect(scene.ax.calls.contains("set:\(kAXValueAttribute)"))
+    #expect(keyDowns(scene, code: 48) == 1)
+    #expect(keyDowns(scene, code: 0) == 0)
+
+    // \r\n is one Return; typed_chars counts code points (a, b, \r, \n).
+    scene = FakeScene()
+    scene.ax.settable = []
+    r = await scene.executor().perform(act(["type": "type_text", "element_id": scene.id("Name"), "text": "ab\r\ncd"]),
+                                       registry: scene.registry)
+    #expect((r["typed_chars"] as? Int) == 4)
+    #expect(keyDowns(scene, code: 36) == 1)
+
+    // A combo box (or any non-text-area role) behaves the same.
+    scene = FakeScene(fieldRole: "AXComboBox")
+    scene.ax.settable = []
+    r = await scene.executor().perform(act(["type": "type_text", "element_id": scene.id("Name"), "text": "x\ny"]),
+                                       registry: scene.registry)
+    #expect((r["typed_chars"] as? Int) == 2)
+    #expect(keyDowns(scene, code: 0) == 1)
+}
+
+/// Scripted focus after the first Return: `pattern` (true = the anchored
+/// field) for the first reads, then `tail` forever.
+final class FocusFlicker: @unchecked Sendable {
+    private let lock = NSLock()
+    private var armed = false
+    private var reads = 0
+    let anchor: AXUIElement, other: AXUIElement, pattern: [Bool], tail: Bool?
+    init(anchor: AXUIElement, other: AXUIElement, pattern: [Bool], tail: Bool?) {
+        self.anchor = anchor; self.other = other; self.pattern = pattern; self.tail = tail
+    }
+    func arm() { lock.lock(); armed = true; lock.unlock() }
+    func read() -> AXUIElement? {
+        lock.lock(); defer { lock.unlock() }
+        guard armed else { return anchor }
+        let i = reads; reads += 1
+        let onAnchor = i < pattern.count ? pattern[i] : (tail ?? (i % 2 == 0))   // nil tail: alternate forever
+        return onAnchor ? anchor : other
+    }
+}
+
+@Test @MainActor func textAreaReturnRequiresStableFocusWindow() async throws {
+    // (a) Focus flickers away twice after Return, then settles on the field:
+    //     the next chunk waits for >= 150 ms of stability after the last flicker.
+    var scene = FakeScene(fieldRole: "AXTextArea")
+    scene.ax.settable = []
+    var log = OrderLog()
+    var flicker = FocusFlicker(anchor: scene.field, other: scene.button, pattern: [false, true, false], tail: true)
+    scene.ax.focusScript = { [flicker, log] in let f = flicker.read(); log.add(CFEqual(f, flicker.anchor) ? "A" : "X"); return f }
+    scene.poster.onPost = { [flicker, log] e in
+        guard e.type == .keyDown else { return }
+        if e.getIntegerValueField(.keyboardEventKeycode) == 36 { log.add("return"); flicker.arm() } else { log.add("chunk") }
+    }
+    var ex = scene.executor()
+    ex.sleep = { [log] ms in log.add("sleep:\(ms)") }
+    var r = await ex.perform(act(["type": "type_text", "element_id": scene.id("Name"), "text": "one\ntwo"]),
+                             registry: scene.registry)
+    #expect(ok(r), "\(r)")
+    var entries = log.all
+    let ret = try #require(entries.firstIndex(of: "return"))
+    let next = try #require(entries[(ret + 1)...].firstIndex(of: "chunk"))
+    let window = entries[(ret + 1)..<next]
+    let lastAway = try #require(window.lastIndex(of: "X"))
+    let stableMs = entries[(lastAway + 1)..<next].compactMap { $0.hasPrefix("sleep:") ? Int($0.dropFirst(6)) : nil }
+        .reduce(0, +)
+    #expect(stableMs >= 150, "only \(stableMs) ms of stable focus before the next chunk")
+
+    // (b) Focus never stays put: give up within 500 ms, "two" is never typed.
+    scene = FakeScene(fieldRole: "AXTextArea")
+    scene.ax.settable = []
+    log = OrderLog()
+    flicker = FocusFlicker(anchor: scene.field, other: scene.button, pattern: [], tail: nil)
+    scene.ax.focusScript = { [flicker] in flicker.read() }
+    scene.poster.onPost = { [flicker] e in
+        if e.type == .keyDown, e.getIntegerValueField(.keyboardEventKeycode) == 36 { flicker.arm() }
+    }
+    ex = scene.executor()
+    ex.sleep = { [log] ms in log.add("sleep:\(ms)") }
+    r = await ex.perform(act(["type": "type_text", "element_id": scene.id("Name"), "text": "one\ntwo"]),
+                         registry: scene.registry)
+    #expect(!ok(r))
+    #expect(errorText(r).contains("focus moved after Return/Tab"))
+    entries = log.all
+    let slept = entries.compactMap { $0.hasPrefix("sleep:") ? Int($0.dropFirst(6)) : nil }.reduce(0, +)
+    #expect(slept >= 480)
+    #expect(slept <= 520)
+    #expect(keyDowns(scene, code: 0) == 1)        // only "one"
 }
 #endif

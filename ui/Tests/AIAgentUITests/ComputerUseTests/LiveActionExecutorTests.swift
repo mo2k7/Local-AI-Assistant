@@ -58,7 +58,13 @@ final class FakeAXActions: AXActing, @unchecked Sendable {
     }
     /// Every focus read is logged ("focus") into `log`, if set.
     var log: OrderLog?
-    func focusedElement(ofPid pid: pid_t) -> AXUIElement? { log?.add("focus"); return focused }
+    /// When set, decides what each focus read returns (Ruling 92 flicker tests).
+    var focusScript: (@Sendable () -> AXUIElement?)?
+    func focusedElement(ofPid pid: pid_t) -> AXUIElement? {
+        log?.add("focus")
+        if let focusScript { return focusScript() }
+        return focused
+    }
     func isSettable(_ attribute: String, on element: AXUIElement) -> Bool { settable.contains(attribute) }
     func copy(_ attribute: String, of element: AXUIElement) -> AnyObject? { calls.append("copy:\(attribute)"); return copies[attribute] }
     func pid(of element: AXUIElement) -> pid_t? { pidFor(element) }
@@ -106,10 +112,11 @@ struct FakeScene {
     var secure: AXUIElement!
     var map: ElementMap!
 
-    init() {
+    /// `fieldRole`: the "Name" field's role (AXTextArea for multi-line tests).
+    init(fieldRole: String = "AXTextField") {
         button = tree.add(role: "AXButton", title: "Save", frame: (200, 200, 80, 30), actions: ["AXPress"])
         plain = tree.add(role: "AXStaticText", value: "Open me", frame: (200, 260, 100, 20))
-        field = tree.add(role: "AXTextField", title: "Name", value: "Hello world", frame: (200, 300, 200, 24),
+        field = tree.add(role: fieldRole, title: "Name", value: "Hello world", frame: (200, 300, 200, 24),
                          extra: [kAXFocusedAttribute: kCFBooleanTrue])
         secure = tree.add(role: "AXTextField", subrole: "AXSecureTextField", title: "Password",
                           frame: (200, 340, 200, 24))

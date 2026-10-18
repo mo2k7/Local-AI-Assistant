@@ -303,7 +303,7 @@ struct LiveActionExecutor: Sendable {
                 await run(request, registry: registry)
             }
         }
-        return Self.result(opId, outcome.outcome, used: outcome.used, after: outcome.after)
+        return Self.result(opId, outcome.outcome, used: outcome.used, after: outcome.after, typedChars: outcome.typedChars)
     }
 
     // MARK: Outcome
@@ -327,16 +327,18 @@ struct LiveActionExecutor: Sendable {
         var outcome: Outcome
         var used: String
         var after: LiveElement?
+        var typedChars: Int?
     }
 
-    static func result(_ opId: String, _ outcome: Outcome, used: String, after: LiveElement? = nil) -> [String: Any] {
+    static func result(_ opId: String, _ outcome: Outcome, used: String, after: LiveElement? = nil,
+                       typedChars: Int? = nil) -> [String: Any] {
         let ok: Bool, error: String, pre: Precheck
         switch outcome {
         case let .done(p): ok = true; error = ""; pre = p
         case let .refused(e, p), let .failed(e, p): ok = false; error = e; pre = p
         }
         let frame: Any = pre.frame.map { [$0.origin.x, $0.origin.y, $0.width, $0.height].map(Double.init) } ?? NSNull()
-        return [
+        var payload: [String: Any] = [
             "op_id": opId,
             "ok": ok,
             "error": error,
@@ -344,6 +346,10 @@ struct LiveActionExecutor: Sendable {
             "precheck": ["found": pre.found, "frame": frame, "enabled": pre.enabled],
             "after": ok ? (after?.wirePayload ?? NSNull()) : NSNull(),
         ]
+        // Ruling 92: how much of `text` was typed (Unicode code points) when
+        // typing stopped at a Return/Tab in a single-line field.
+        if let typedChars { payload["typed_chars"] = typedChars }
+        return payload
     }
 
     // MARK: Pre-check
@@ -641,7 +647,20 @@ struct LiveActionExecutor: Sendable {
     /// Types `r.text` into `element` with `r.mode` (AX first, events otherwise).
     private func typeInto(_ element: AXUIElement, id: Int?, now: LiveElement?, pre: Precheck,
                           _ r: ActRequest) async -> RunResult {
-        let text = r.text ?? ""
+        var text = r.text ?? ""
+        // Ruling 92: only a multi-line field (AXTextArea) gets Return/Tab in
+        // the middle of the text. Anywhere else (text field, combo box, web
+        // input, unknown) a Return submits and a Tab moves on, so typing goes
+        // up to and including the FIRST Return/Tab and stops there; the model
+        // re-reads the screen and plans the rest.
+        var terminator: String?
+        var typedChars = 0
+        if now?.role != (kAXTextAreaRole as String),
+           let i = text.firstIndex(where: { $0 == "\n" || $0 == "\r" || $0 == "\r\n" || $0 == "\t" }) {
+            terminator = String(text[i])
+            typedChars = text[...i].unicodeScalars.count
+            text = String(text[..<i])
+        }
         // Unknown = secure (fail closed): no value or range is ever read.
         let secure = now?.secure ?? true
         var used = "ax"
@@ -697,6 +716,12 @@ struct LiveActionExecutor: Sendable {
                 }
                 used = "events"; done = true
             }
+        }
+        if let terminator {
+            // The Return/Tab is always a key press; the field is re-checked first.
+            if let failure = await typeWithEvents(terminator, into: element, secure: secure, pre: pre) { return failure }
+            return RunResult(outcome: .failed("stopped at Return/Tab after \(typedChars) characters — the rest was not typed",
+                                              pre), used: "events", typedChars: typedChars)
         }
         let after = id.flatMap { AXElementMapBuilder.describe(element, id: $0, reader: reader) }
         return RunResult(outcome: .done(pre), used: used, after: after)
@@ -770,25 +795,28 @@ struct LiveActionExecutor: Sendable {
     }
 
     /// Role or subrole says password field, or can't be read (fail closed).
-    /// Polls the pid's focused element every 20 ms (≤ 300 ms) until two
-    /// consecutive reads agree, then reports whether that settled focus is
-    /// `element`. Not settling in time, a halt or a cancellation fails closed.
+    /// Ruling 92: true once the pid's focused element has been `element` on
+    /// every read for at least 150 ms (polled every 20 ms). Time is counted
+    /// as the sleeps actually requested — a lower bound on the real elapsed
+    /// time — and the wait also gives up after 500 ms of wall-clock time (slow
+    /// AX reads). Not settling in time, a halt or a cancellation fails closed.
     private func focusSettlesOn(_ element: AXUIElement, pid: pid_t) async -> Bool {
-        var previous = ax.focusedElement(ofPid: pid)
-        for _ in 0..<15 {
-            do { try await sleep(20) } catch { return false }
+        let (stableMs, budgetMs, pollMs) = (150, 500, 20)
+        let started = ContinuousClock.now
+        func onAnchor() -> Bool { ax.focusedElement(ofPid: pid).map { CFEqual($0, element) } ?? false }
+        var slept = 0
+        var anchoredSince: Int? = onAnchor() ? 0 : nil
+        while slept < budgetMs, ContinuousClock.now - started < .milliseconds(budgetMs) {
+            do { try await sleep(pollMs) } catch { return false }
+            slept += pollMs
             if stopped { return false }
-            let current = ax.focusedElement(ofPid: pid)
-            let same = switch (previous, current) {
-            case (nil, nil): true
-            case let (a?, b?): CFEqual(a, b)
-            default: false
+            if onAnchor() {
+                let since = anchoredSince ?? slept
+                anchoredSince = since
+                if slept - since >= stableMs { return true }
+            } else {
+                anchoredSince = nil
             }
-            if same {
-                guard let current else { return false }
-                return CFEqual(current, element)
-            }
-            previous = current
         }
         return false
     }
@@ -871,7 +899,7 @@ struct LiveActionExecutor: Sendable {
         // of our windows is key and the target is still frontmost.
         var typed = 0
         let (events, gate, frontmost, halt) = (self.events, self.ourWindowIsKeyNow, self.frontmostPid, self.halt)
-        for step in steps {
+        for (index, step) in steps.enumerated() {
             if Task.isCancelled {
                 return RunResult(outcome: .failed("Stopped before the typing finished; \(typed) characters were typed.",
                                                   pre), used: "events")
@@ -903,10 +931,10 @@ struct LiveActionExecutor: Sendable {
                                                   pre), used: "events")
             }
             if case let .chunk(units) = step { typed += String(decoding: units, as: UTF16.self).count }
-            // Ruling 90: Return/Tab can move focus (submit a form, jump to the
-            // password field). Wait for focus to settle — two equal reads 20 ms
-            // apart, at most 300 ms — and stop if it is not on the anchor.
-            if case let .key(code) = step, code == 36 || code == 48 {
+            // Ruling 90/92: Return/Tab can move focus (submit a form, jump to
+            // the password field). Before typing more, focus must stay on the
+            // anchor for >= 150 ms (polled every 20 ms, at most 500 ms).
+            if case let .key(code) = step, code == 36 || code == 48, index < steps.count - 1 {
                 guard await focusSettlesOn(element, pid: pid) else {
                     return RunResult(outcome: .failed("The keyboard focus moved after Return/Tab — stopped after "
                         + "\(typed) characters.", pre), used: "events")
@@ -1379,6 +1407,21 @@ struct ActRequest {
         }
     }
 
+    /// Ruling 92: what `type_text` refuses (nothing is typed).
+    static let textControlError = "text contains control characters"
+
+    /// Ruling 92: no control (Cc) scalar except Tab, Line Feed and Carriage
+    /// Return (\r\n is one Return), and none of NEL, LINE / PARAGRAPH
+    /// SEPARATOR, VT, FF (VT, FF and NEL are Cc too; listed for clarity).
+    static func isTypeableText(_ text: String) -> Bool {
+        let refused: Set<UInt32> = [0x0B, 0x0C, 0x85, 0x2028, 0x2029]
+        return text.unicodeScalars.allSatisfy { s in
+            if refused.contains(s.value) { return false }
+            if s.properties.generalCategory == .control { return s == "\t" || s == "\n" || s == "\r" }
+            return true
+        }
+    }
+
     private static func fail(_ text: String) -> Invalid { Invalid(text: text + "; nothing was done.") }
 
     private static func int(_ a: [String: Any], _ key: String) throws -> Int? {
@@ -1451,6 +1494,7 @@ struct ActRequest {
             guard text.utf16.count <= maxTextUTF16 else {
                 throw fail("'text' must be at most \(maxTextUTF16) UTF-16 units")
             }
+            guard isTypeableText(text) else { throw Invalid(text: textControlError) }
             if let mode = try string(a, "mode") {
                 guard ["insert", "replace_selection", "replace_all"].contains(mode) else {
                     throw fail("'mode' must be insert, replace_selection or replace_all")
