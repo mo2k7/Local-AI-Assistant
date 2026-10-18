@@ -209,6 +209,9 @@ final class LiveOverlayModel: ObservableObject {
     var onSteer: (@MainActor (_ kind: String, _ text: String?, _ point: CGPoint?) -> Void)?
     /// `tool.confirm {request_id: guardId, approved, scope}`.
     var onGuard: (@MainActor (_ guardId: String, _ approved: Bool, _ scope: String) -> Void)?
+    /// The control bar's hold-to-talk mic: true on press, false on release
+    /// (Task 13 wires it to `PushToTalk.begin()` / `end()`).
+    var onTalk: (@MainActor (_ pressed: Bool) -> Void)?
 
     /// The left-mouse-up the overlay panel is dispatching RIGHT NOW (Ruling 53):
     /// set by `LiveOverlayPanel.sendEvent` immediately before delivery and

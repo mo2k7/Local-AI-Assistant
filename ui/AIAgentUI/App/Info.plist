@@ -46,5 +46,7 @@
 	<string>AI Agent needs Apple Events access to interact with other applications.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>AI Agent listens to your voice so you can talk to it while it uses your computer.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>AI Agent turns what you say while holding the talk key into instructions, on this Mac only.</string>
 </dict>
 </plist>

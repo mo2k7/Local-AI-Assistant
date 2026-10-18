@@ -35,6 +35,7 @@ struct ControlBarView: View {
                 .focusable(false)
                 .help(help(for: button.action))
             }
+            if !model.controlButtons.isEmpty { TalkButton(model: model) }
         }
         .foregroundStyle(.white)
         .padding(.leading, 10)
@@ -64,6 +65,37 @@ struct ControlBarView: View {
         case "step_skip": return "Skip the proposed step"
         default: return ""
         }
+    }
+}
+
+/// Hold-to-talk mic. A press gesture, not a Button: there is no Accessibility
+/// "press" that could start listening on the agent's behalf (a transcript is
+/// owner-level steering), and the panel's input filter drops synthetic clicks.
+private struct TalkButton: View {
+    @ObservedObject var model: LiveOverlayModel
+    @State private var pressed = false
+
+    var body: some View {
+        Image(systemName: model.listening ? "mic.fill" : "mic")
+            .font(.system(size: 12, weight: .semibold))
+            .foregroundStyle(model.listening ? LiveOverlayPalette.green : Color.white)
+            .frame(width: 26, height: 20)
+            .background(Capsule().fill(Color.white.opacity(pressed ? 0.35 : 0.18)))
+            .contentShape(Capsule())
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { _ in
+                        guard !pressed else { return }
+                        pressed = true
+                        model.onTalk?(true)
+                    }
+                    .onEnded { _ in
+                        pressed = false
+                        model.onTalk?(false)
+                    }
+            )
+            .help("Hold to talk (or hold fn)")
+            .accessibilityLabel("Hold to talk")
     }
 }
 #endif
