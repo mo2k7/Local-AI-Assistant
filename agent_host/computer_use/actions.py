@@ -622,6 +622,13 @@ def _check_drag(name: str, args: Mapping[str, Any], state: ScreenState) -> _Resu
 
 #: Longest app name ``open_app`` / ``focus_window`` accept (Ruling 48).
 MAX_APP_NAME_CHARS = 100
+#: Names that run code when opened (fix round 2): never an app name.
+_EXECUTABLE_APP_SUFFIXES = (
+    ".command", ".sh", ".tool", ".pkg", ".mpkg", ".terminal", ".workflow", ".scpt",
+    ".applescript",
+)
+#: "<display name>.app" is allowed only for a plain display name.
+_PLAIN_APP_NAME = re.compile(r"[\w .&'()+,-]+")
 
 
 def _app_name(args: Mapping[str, Any], key: str, name: str) -> str:
@@ -640,6 +647,15 @@ def _app_name(args: Mapping[str, Any], key: str, name: str) -> str:
         raise _fail(
             name,
             f"'{key}' must be an application name, not a path or control text "
+            f"(got {value[:60]!r})",
+        )
+    lowered = value.lower()
+    if lowered.endswith(_EXECUTABLE_APP_SUFFIXES) or (
+        lowered.endswith(".app") and not _PLAIN_APP_NAME.fullmatch(value[: -len(".app")])
+    ):
+        raise _fail(
+            name,
+            f"'{key}' must be an application's display name, not a script or installer "
             f"(got {value[:60]!r})",
         )
     return value

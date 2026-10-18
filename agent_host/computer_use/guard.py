@@ -41,7 +41,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Literal
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, urlunsplit
 
 from agent_host.computer_use.actions import PlannedAction
 from agent_host.computer_use.screen_state import Element, ScreenState
@@ -169,8 +169,32 @@ _DESTRUCTIVE_DIALOG_TEXT = re.compile(
 )
 #: Buttons that destroy data when they sit in any dialog (I6).
 _DIALOG_DELETE_WORDS = _words("clear", "reset", "replace", "overwrite")
-#: Buttons that back out of a dialog (safe to press).
-_BACK_OUT_WORDS = _words("cancel", "close", "keep", "no", "back", "not now", "later", "don't")
+#: G1: a button backs out of a dialog ONLY when its whole label is one of these (and it
+#: matches no other rule): "Close Account" or "Cancel Subscription" are not back-outs.
+_BACK_OUT_PHRASES = frozenset(
+    {
+        "cancel", "close", "no", "not now", "later", "back", "go back", "keep",
+        "keep editing", "stay", "dismiss", "never mind", "done reading",
+    }
+)
+#: G8: the Gatekeeper prompt ("... downloaded from the Internet. Are you sure ...").
+_GATEKEEPER_BUNDLES = frozenset({"com.apple.coreservicesuiagent"})
+_GATEKEEPER_TEXT = re.compile(r"downloaded from the internet|are you sure you want to open")
+_OPEN_WORDS = _words("open")
+_OPEN_MENU_ITEM = re.compile(r"^open\b")
+_OPEN_WITH_ITEM = re.compile(r"^open with\b")
+#: G5: how deep below an unlabelled element its text is read; G8: below a row.
+_DESCENDANT_DEPTH = 3
+_ROW_NAME_DEPTH = 2
+_NAME_ROLES = frozenset({"AXTextField", "AXStaticText"})
+#: G3/G4: surfaces a printable key types into when no field has focus.
+_DOCUMENT_SURFACES = frozenset({"AXWebArea", "AXGroup", "AXScrollArea", "AXWindow"})
+#: R52 minor: default ports, so "https://x:443" is the same origin as "https://x".
+_DEFAULT_PORTS = {"https": 443, "http": 80}
+_WHY_LOOKALIKE_HOST = (
+    "This web address uses lookalike characters: letters from other alphabets in the "
+    "host name can imitate a familiar site"
+)
 
 _TEXT_ENTRY_ROLES = frozenset(
     {"AXTextField", "AXTextArea", "AXSearchField", "AXComboBox", "AXSecureTextField"}
@@ -225,12 +249,22 @@ _EXECUTABLE_NAME = re.compile(
     r"\.(?:command|sh|tool|app|pkg|mpkg|terminal|workflow|scpt|applescript)$"
 )
 _OPEN_KEYS = frozenset({"cmd+o", "cmd+down"})
-_DIALOG_SUBROLES = frozenset({"AXDialog", "AXSystemDialog"})
+_DIALOG_SUBROLES = frozenset(
+    {"AXDialog", "AXSystemDialog", "AXApplicationDialog", "AXApplicationAlertDialog"}
+)
 
 _SETTINGS_BUNDLES = frozenset({"com.apple.systempreferences", "com.apple.settings"})
 _SETTINGS_APP_NAMES = frozenset({"system settings", "system preferences", "settings"})
 _CREDENTIAL_BUNDLES = frozenset(
-    {"com.apple.securityagent", "com.apple.keychainaccess", "com.apple.passwords"}
+    {
+        "com.apple.securityagent", "com.apple.keychainaccess", "com.apple.passwords",
+        # G6: password managers, treated exactly like Passwords.app.
+        "com.1password.1password", "com.agilebits.onepassword7",
+        "com.agilebits.onepassword-osx", "com.bitwarden.desktop",
+        "com.dashlane.dashlanephonefinal", "com.keepersecurity.passwordmanager",
+        "com.lastpass.lastpass", "org.keepassxc.keepassxc", "in.sinew.enpass-desktop",
+        "com.markmcguill.strongbox.mac", "me.proton.pass.electron",
+    }
 )
 _TERMINAL_BUNDLES = frozenset(
     {
@@ -604,6 +638,53 @@ def _without_www(host: str) -> str:
     return host[len("www.") :] if host.startswith("www.") else host
 
 
+def _origin(url: str) -> tuple[str, str, int | None] | None:
+    """``(scheme, host, port)`` with the default port filled in, or ``None`` if unparseable."""
+    if not url:
+        return None
+    try:
+        parts = urlsplit(url)
+        scheme = parts.scheme.lower()
+        port = parts.port
+    except ValueError:
+        return None
+    return scheme, (parts.hostname or "").lower(), port or _DEFAULT_PORTS.get(scheme)
+
+
+def _ascii_host(host: str) -> str:
+    try:
+        return host.encode("idna").decode("ascii")
+    except UnicodeError:
+        return host.encode("ascii", "backslashreplace").decode("ascii")
+
+
+def _ascii_host_url(url: str) -> str:
+    """``url`` with its host in ASCII (IDNA / punycode) form (G7)."""
+    parts = urlsplit(url)
+    host = parts.hostname or ""
+    userinfo, _, _ = parts.netloc.rpartition("@")
+    try:
+        port = parts.port
+    except ValueError:
+        port = None
+    netloc = (f"{userinfo}@" if userinfo else "") + _ascii_host(host)
+    if port is not None:
+        netloc += f":{port}"
+    return urlunsplit((parts.scheme, netloc, parts.path, parts.query, parts.fragment))
+
+
+def _union(
+    frames: Iterable[tuple[float, float, float, float]],
+) -> tuple[float, float, float, float]:
+    """The smallest frame covering all of ``frames`` (at least one)."""
+    boxes = list(frames)
+    left = min(x for x, _, _, _ in boxes)
+    top = min(y for _, y, _, _ in boxes)
+    right = max(x + w for x, _, w, _ in boxes)
+    bottom = max(y + h for _, y, _, h in boxes)
+    return (left, top, right - left, bottom - top)
+
+
 def _is_selection(el: Element) -> bool:
     return el.role in _SELECTION_ROLES or el.subrole in _SELECTION_SUBROLES
 
@@ -631,6 +712,8 @@ class _Classifier:
         self.destination = self._resolve_destination()
         self.drop_known = self._drop_target_known()
         self.drop_outside_window = self._drop_outside_front_window()
+        #: G2: the dialog buttons a key may press (set by ``_classify_key``).
+        self.dialog_candidates: list[Element] = []
 
     # -- target ------------------------------------------------------------------------
 
@@ -716,7 +799,7 @@ class _Classifier:
             what=self._what(category),
             why=self._why(category),
             target_key=target_key,
-            # I5: "Allow for this task" only for a target identified by name.
+            # I5 / G2 / G7: "Allow for this task" only for a target identified by name.
             allow_for_task_permitted=GuardVerdict.permits_task(category) and named,
             frame=self._frame(category),
             full_what=self._what(category, full=True),
@@ -755,13 +838,9 @@ class _Classifier:
         if _is_text_entry(el):
             return set()
         found = self._own_label_categories(el)
+        if self._is_unlabelled(el):
+            found |= self._descendant_categories(el)  # G5: the text inside says what it is
         if el.role in _ACTIONABLE_ROLES and not _is_selection(el):
-            if not _norm(el.label) and (el.role in _COMMAND_ROLES or el.role == "AXLink"):
-                # An unlabelled icon button: the text/images inside it say what it does.
-                for inner in self.state.elements:
-                    if inner.id != el.id and _inside(inner.frame, el.frame):
-                        short = len(_norm(inner.label).split()) <= _MAX_GENERIC_SUBMIT_WORDS
-                        found |= _word_categories(_match(inner.label), submit=short)
             return found
         enclosing = sorted(
             (
@@ -777,7 +856,46 @@ class _Classifier:
         for other in enclosing:
             found |= self._own_label_categories(other)
             if other.role in _ACTIONABLE_ROLES and not _is_selection(other):
+                if self._is_unlabelled(other):
+                    found |= self._descendant_categories(other)  # "$4.99" in an icon button
                 break  # R26': the walk continues past rows and cells
+        return found
+
+    @staticmethod
+    def _is_unlabelled(el: Element) -> bool:
+        """G5: an unlabelled group, actionable element or container."""
+        return not _norm(el.label) and (
+            el.role == "AXGroup" or el.role in _ACTIONABLE_ROLES or el.role in _CONTAINER_ROLES
+        )
+
+    def _descendants(self, el: Element, max_depth: int) -> list[Element]:
+        """Elements inside ``el``'s frame at most ``max_depth`` levels down (by containment)."""
+        inside = [
+            o for o in self.state.elements if o.id != el.id and _inside(o.frame, el.frame)
+        ]
+        found = []
+        for d in inside:
+            between = sum(1 for m in inside if m.id != d.id and _inside(d.frame, m.frame))
+            if 1 + between <= max_depth:
+                found.append(d)
+        return found
+
+    def _descendant_categories(self, el: Element) -> set[GuardCategory]:
+        """G5: the word rules over the labels (and static-text values) inside ``el``; a
+        price inside an unlabelled button or link is a purchase."""
+        found: set[GuardCategory] = set()
+        priced = el.role in _COMMAND_ROLES or el.role == "AXLink"
+        for d in self._descendants(el, _DESCENDANT_DEPTH):
+            texts = [d.label, d.value] if d.role == "AXStaticText" else [d.label]
+            for text in texts:
+                words = len(_norm(text).split())
+                matched = _match(text)
+                found |= _word_categories(matched, submit=words <= _MAX_GENERIC_SUBMIT_WORDS)
+                if priced and (
+                    _PRICE.search(matched)
+                    or (_BARE_AMOUNT.search(matched) and words <= _MAX_PRICE_LABEL_WORDS)
+                ):
+                    found.add(GuardCategory.PURCHASE)
         return found
 
     def _own_label_categories(self, el: Element) -> set[GuardCategory]:
@@ -800,12 +918,35 @@ class _Classifier:
         store_words = _STORE_PURCHASE_WORDS.get(self.bundle)
         if store_words is not None and el.role == "AXButton" and store_words.search(label):
             found.add(GuardCategory.PURCHASE)
-        if el.role == "AXButton" and not _BACK_OUT_WORDS.search(label):
+        if el.role == "AXButton" and not self._is_back_out(el):
             if self._in_destructive_dialog(el):
                 found.add(GuardCategory.DELETE)  # unknown dialog button: err toward guarding
             elif _DIALOG_DELETE_WORDS.search(label) and self._dialogs_containing(el):
                 found.add(GuardCategory.DELETE)  # Clear / Reset / Replace in a dialog
+            if _OPEN_WORDS.search(label) and self._in_gatekeeper(el):
+                found.add(GuardCategory.SHELL)  # G8: "Open" on the Gatekeeper prompt runs it
         return found
+
+    @staticmethod
+    def _is_back_out(button: Element) -> bool:
+        """G1: the whole label is a back-out phrase and matches no other rule."""
+        forms = {_norm(button.label), _skeleton(button.label, split=False)}
+        if not forms & _BACK_OUT_PHRASES:
+            return False
+        matched = _match(button.label)
+        return not _word_categories(matched, submit=True) and not _CREDENTIAL_WORDS.search(
+            matched
+        )
+
+    def _in_gatekeeper(self, button: Element) -> bool:
+        if self.bundle in _GATEKEEPER_BUNDLES:
+            return True
+        return any(
+            _GATEKEEPER_TEXT.search(_match(f"{el.label} {el.value}"))
+            for dialog in self._dialogs_containing(button)
+            for el in self.state.elements
+            if el.id != button.id and _inside(el.frame, dialog.frame)
+        )
 
     @staticmethod
     def _is_price(el: Element, label: str, words: int) -> bool:
@@ -868,19 +1009,10 @@ class _Classifier:
         return _word_categories(_match(self.action.intent), submit=True)
 
     def _says_nothing(self, el: Element) -> bool:
-        """I4: a target whose own labels can't tell what a click does.
-
-        A window, web area or scroll area; a group with no labelled element inside; an
-        unlabelled actionable element with no labelled element inside.
-        """
-        if el.role in _OPAQUE_ROLES:
-            return True
-        if el.role == "AXGroup" or (el.role in _ACTIONABLE_ROLES and not _norm(el.label)):
-            return not any(
-                other.id != el.id and _norm(other.label) and _inside(other.frame, el.frame)
-                for other in self.state.elements
-            )
-        return False
+        """I4 / G5: a target whose own label can't tell what a click does, so the intent
+        words count too: a window, web area or scroll area, and any unlabelled group,
+        actionable element or container (whose descendants are read as well)."""
+        return el.role in _OPAQUE_ROLES or self._is_unlabelled(el)
 
     def _classify_click(self) -> set[GuardCategory]:
         found = self._environment()
@@ -889,12 +1021,53 @@ class _Classifier:
             found |= self._label_categories(target)
             if self.bundle in _SCRIPT_BUNDLES and _RUN_WORDS.search(_match(target.label)):
                 found.add(GuardCategory.SHELL)  # I2: Run in Script Editor / Automator
+            if (
+                target.role == "AXMenuItem"
+                and self._is_open_menu_item(target)
+                and self._opens_executable(self._selection_targets(self._focused()))
+            ):
+                found.add(GuardCategory.SHELL)  # G8: Open / Open With on a script
         if target is None or self._says_nothing(target) or self.state.truncated:
             found |= self._intent_categories()  # R27 / I4
         return found
 
     def _opens_executable(self, elements: Iterable[Element]) -> bool:
-        return any(_EXECUTABLE_NAME.search(_match(el.label)) for el in elements)
+        return any(
+            _EXECUTABLE_NAME.search(_match(name)) for el in elements for name in self._names(el)
+        )
+
+    def _names(self, el: Element) -> list[str]:
+        """G8: the names an element shows: its label, a text element's value, and for a
+        row or cell the labels and values of the text inside it (depth <= 2)."""
+        names = [el.label]
+        if el.role in _NAME_ROLES:
+            names.append(el.value)
+        if _is_selection(el):
+            for d in self._descendants(el, _ROW_NAME_DEPTH):
+                if d.role in _NAME_ROLES:
+                    names += [d.label, d.value]
+        return names
+
+    def _focused(self) -> Element | None:
+        return _smallest(el for el in self.state.elements if el.focused)
+
+    def _is_open_menu_item(self, item: Element) -> bool:
+        """G8: "Open", "Open With...", or an item of the Open With submenu."""
+        label = _norm(item.label)
+        if _OPEN_MENU_ITEM.search(label):
+            return True
+        open_with = [
+            el
+            for el in self.state.elements
+            if el.role == "AXMenuItem" and _OPEN_WITH_ITEM.search(_norm(el.label))
+        ]
+        if not open_with:
+            return False
+        menus = [el for el in self.state.elements if el.role == "AXMenu"]
+        item_menus = {m.id for m in menus if _inside(item.frame, m.frame)}
+        parent_menus = {m.id for m in menus for o in open_with if _inside(o.frame, m.frame)}
+        # In a different menu from "Open With" (its submenu), or menus unknown: fail closed.
+        return not item_menus & parent_menus
 
     def _with_enclosing(self, el: Element) -> list[Element]:
         """``el`` and every element whose frame contains it (smallest first)."""
@@ -929,6 +1102,8 @@ class _Classifier:
             return False
         if any(_is_secure(el) for el in self.state.elements):
             return False
+        if self.state.truncated:
+            return False  # G4: a secure field may be among the elements not listed
         canvas = self.state.tier == "canvas"
         if self.point is not None:
             return canvas
@@ -999,20 +1174,29 @@ class _Classifier:
                 found.add(GuardCategory.SEND_SUBMIT)
             if focused is not None:
                 found |= self._label_categories(focused)
-            found |= self._dialog_default_categories()  # I1: Return presses the default
         elif key in _ACTIVATE_KEYS and focused is not None:
             found |= self._label_categories(focused)
         elif key in _DELETE_KEYS and ("cmd" in modifiers or not text_focus):
             # cmd+delete moves the selection to the Trash; a plain Delete with a row,
             # cell, image, list or page focused deletes the selected item (I1).
             found.add(GuardCategory.DELETE)
+        # I1 / G2: Return or cmd+<letter> in a dialog presses one of its buttons.
+        self.dialog_candidates = self._dialog_key_candidates(key, modifiers, combo)
+        for button in self.dialog_candidates:
+            found |= self._own_label_categories(button)
+        printable = combo == "cmd+v" or (
+            (len(key) == 1 or key in ("space", "plus"))
+            and not modifiers & {"cmd", "ctrl", "option"}
+        )
         if (
-            modifiers == {"cmd"}
-            and len(key) == 1
-            and key.isalpha()
-            and key not in _DIALOG_SAFE_LETTERS
+            printable
+            and not navigation
+            and (focused is None or focused.role in _DOCUMENT_SURFACES)
+            and (self._has_secure_element() or self.state.truncated)
         ):
-            found |= self._dialog_letter_categories(key)  # I1: cmd+d = Don't Save, ...
+            # G3 / G4: with no field focused, a printable key or a paste may land in a
+            # secret field (one on screen, or one a truncated map did not list).
+            found.add(GuardCategory.CREDENTIAL)
         if combo in _SEND_COMBOS:
             found.add(GuardCategory.SEND_SUBMIT)  # I1: Mail's Send Message
         if (key == "#" or (key == "3" and modifiers == {"shift"})) and self.host and not (
@@ -1030,25 +1214,29 @@ class _Classifier:
         selected = [el for el in self.state.elements if el.selected]
         return ([focused] if focused is not None else []) + selected
 
-    def _dialog_default_categories(self) -> set[GuardCategory]:
-        """Return in a dialog presses its default button, which the map doesn't mark:
-        take every button that does not back out (fail closed)."""
-        found: set[GuardCategory] = set()
-        for button in self._dialog_buttons():
-            if not _BACK_OUT_WORDS.search(_match(button.label)):
-                found |= self._own_label_categories(button)
-        return found
+    def _dialog_key_candidates(self, key: str, modifiers: set[str], combo: str) -> list[Element]:
+        """The dialog buttons a key may press, keeping only those a rule guards.
 
-    def _dialog_letter_categories(self, letter: str) -> set[GuardCategory]:
-        """cmd+<letter> in a dialog: the buttons it may press (e.g. cmd+d = Don't Save)."""
+        Return (and its equivalents) presses the default button, which the map does not
+        mark: every button that does not back out is a candidate (fail closed). cmd+<letter>
+        may press the default too (except the clipboard letters) and any button with a word
+        starting with that letter (cmd+d = Don't Save, cmd+c = Close Account).
+        """
         if not self._dialogs():
-            return set()
-        found = self._dialog_default_categories()
-        for button in self._dialog_buttons():
-            label = _match(button.label)
-            if label.startswith(letter) or any(w.startswith(letter) for w in label.split()):
-                found |= self._own_label_categories(button)
-        return found
+            return []
+        buttons = self._dialog_buttons()
+        defaults = [b for b in buttons if not self._is_back_out(b)]
+        candidates: list[Element] = []
+        if key in _RETURN_KEYS or combo in _RETURN_EQUIVALENT_COMBOS:
+            candidates = defaults
+        elif modifiers == {"cmd"} and len(key) == 1 and key.isalpha():
+            if key not in _DIALOG_SAFE_LETTERS:
+                candidates = list(defaults)
+            for button in buttons:
+                words = _match(button.label).split()
+                if button not in candidates and any(w.startswith(key) for w in words):
+                    candidates.append(button)
+        return [b for b in candidates if self._own_label_categories(b)]
 
     def _classify_drag(self) -> set[GuardCategory]:
         found = self._environment()
@@ -1091,14 +1279,16 @@ class _Classifier:
         app that is not a known browser, counts as a different host. Same-host paths
         stay unguarded: the page itself could already send data to its own host.
         """
-        try:
-            parts = urlsplit(self._navigate_url())
-            target_host = (parts.hostname or "").lower()
-        except ValueError:  # pragma: no cover - validate_action only passes parseable URLs
-            return {GuardCategory.SEND_SUBMIT}  # fail closed
-        current = self.host if self.bundle in _BROWSER_BUNDLES else ""
-        if not current or _without_www(target_host) != _without_www(current):
-            return {GuardCategory.SEND_SUBMIT}
+        target = _origin(self._navigate_url())
+        current = _origin(self.state.url) if self.bundle in _BROWSER_BUNDLES else None
+        if target is None or current is None or not current[1]:
+            return {GuardCategory.SEND_SUBMIT}  # no current host, or not a browser
+        scheme, host, port = target
+        if (scheme, _without_www(host), port) != (
+            current[0], _without_www(current[1]), current[2]
+        ):
+            return {GuardCategory.SEND_SUBMIT}  # another host, a downgrade, another port
+        parts = urlsplit(self._navigate_url())
         if parts.query or "@" in parts.netloc:
             return {GuardCategory.SEND_SUBMIT}
         return set()
@@ -1149,8 +1339,13 @@ class _Classifier:
         label_limit = None if full else _MAX_LABEL_IN_TEXT
         where = self._where(label_limit)
         if name == "navigate":
-            # R52: always the whole URL, escaped (the secret may sit at its end).
-            return f"Open web address {_visible(self._navigate_url())}"
+            # R52: always the whole URL, escaped (the secret may sit at its end). G7: the
+            # host in its ASCII (punycode) form, with the Unicode form after it.
+            url = self._navigate_url()
+            host = self._navigate_host()
+            if host.isascii():
+                return f"Open web address {_visible(url)}"
+            return f"Open web address {_visible(_ascii_host_url(url))} ({_visible(host)})"
         if name == "run_shell":
             command = _visible(args["command"], None if full else _MAX_COMMAND_IN_TEXT)
             return f"Run shell command: {command}"
@@ -1168,8 +1363,14 @@ class _Classifier:
             secure = " (a password field)" if _is_secure(target) else ""
             return f"Type into {self._describe(target, label_limit)}{secure}{where}"
         if name == "key":
+            combo = _visible(str(args["combo"]), label_limit)
+            if self.dialog_candidates:
+                # G2: name the dialog button(s) that may fire, not the focused element.
+                names = [self._describe(b, label_limit) for b in self.dialog_candidates]
+                fires = names[0] if len(names) == 1 else "one of: " + ", ".join(names)
+                return f"Press {combo} in a dialog, which presses {fires}{where}"
             into = f" in {self._describe(target, label_limit)}" if target is not None else ""
-            return f"Press {_visible(str(args['combo']), label_limit)}{into}{where}"
+            return f"Press {combo}{into}{where}"
         if name == "drag":
             source = (
                 self._describe(target, label_limit) if target is not None else self._at(self.point)
@@ -1193,6 +1394,8 @@ class _Classifier:
             not self.drop_known
         ):
             return _WHY_UNKNOWN_DROP
+        if self.action.name == "navigate" and not self._navigate_host().isascii():
+            return f"{_WHY_LOOKALIKE_HOST}. {_WHY[category]}"  # G7
         return _WHY[category]
 
     def _target_key(self, category: GuardCategory) -> tuple[str, bool]:
@@ -1203,12 +1406,22 @@ class _Classifier:
         if name == "run_shell":
             return f"{category.value}||run_shell|{args['command']}", True
         if name == "navigate":
-            return f"{category.value}|{self._navigate_host()}|navigate|", True  # R37
+            # R52: scoped to scheme + exact host + port; G7: never for a lookalike host.
+            origin = _origin(self._navigate_url())
+            host = self._navigate_host()
+            scope_text = f"{origin[0]}://{origin[1]}:{origin[2]}" if origin else host
+            return f"{category.value}|{scope_text}|navigate|", host.isascii()
         scope = self.host or self.state.bundle_id
         if name == "open_app":
             return f"{category.value}|{scope}|open_app|{_norm(str(args['name']))}", True
         combo = f"|{_norm(str(args['combo']))}" if name == "key" else ""
+        if name == "key" and self.dialog_candidates:
+            # G2: the dialog buttons that may fire, never the focused element; allow once.
+            labels = ",".join(sorted(_norm(b.label) for b in self.dialog_candidates))
+            return f"{category.value}|{scope}|dialog|{labels}{combo}", False
         target = self.target
+        if name == "key" and target is not None and self._activates(target):
+            combo = ""  # Space / Return presses it like a click: same target, same denial
         if name == "drag" and category is GuardCategory.DELETE:
             # Dropping onto the Trash: the drop target is what is being guarded.
             if self.destination is not None:
@@ -1230,7 +1443,14 @@ class _Classifier:
             return f"{category.value}|{scope}|point|{round(x)},{round(y)}", False
         return f"{category.value}|{scope}|{name}|", False
 
+    def _activates(self, el: Element) -> bool:
+        """Whether this key presses ``el`` like a click (Space / Return on a non-field)."""
+        key = str(self.args.get("combo", "")).split("+")[-1]
+        return (key in _ACTIVATE_KEYS or key in _RETURN_KEYS) and not _is_text_entry(el)
+
     def _frame(self, category: GuardCategory) -> tuple[float, float, float, float] | None:
+        if self.action.name == "key" and self.dialog_candidates:
+            return _union(b.frame for b in self.dialog_candidates)  # G2
         if self.action.name == "drag" and category is GuardCategory.DELETE:
             # Outline where the item would be dropped (the Trash, a "Deleted" folder).
             if self.destination is not None:

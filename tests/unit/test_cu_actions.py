@@ -563,3 +563,17 @@ def test_open_app_accepts_plain_names(app: str, state: ScreenState) -> None:
     assert validate_action("open_app", {"intent": "x", "name": app}, state).args == {"name": app}
     focused = validate_action("focus_window", {"intent": "x", "name": app}, state)
     assert focused.args == {"name": app}
+
+
+@pytest.mark.parametrize(
+    "app",
+    ["setup.command", "run.sh", "x.tool", "Install.pkg", "Install.mpkg", "a.terminal",
+     "Flow.workflow", "s.scpt", "s.applescript", "Setup.COMMAND", "rm -rf ~.app", "$(id).app"],
+)
+def test_open_app_rejects_executable_names(app: str, state: ScreenState) -> None:
+    rejected("open_app", {"intent": "x", "name": app}, state)
+
+
+@pytest.mark.parametrize("app", ["Safari.app", "System Settings.app", "Microsoft Word.app"])
+def test_open_app_allows_plain_dot_app_names(app: str, state: ScreenState) -> None:
+    assert validate_action("open_app", {"intent": "x", "name": app}, state).args == {"name": app}
