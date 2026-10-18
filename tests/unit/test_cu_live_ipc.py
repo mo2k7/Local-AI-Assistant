@@ -185,9 +185,13 @@ class Model:
         self.models: list[str] = []
         self.catalog_threads: list[str] = []
         self.calls = 0
+        #: When set, the catalog refresh blocks (in its worker thread) until it is set.
+        self.catalog_gate: threading.Event | None = None
 
     def list_models(self, **kwargs: Any) -> list[dict]:
         self.catalog_threads.append(threading.current_thread().name)
+        if self.catalog_gate is not None:
+            self.catalog_gate.wait(5)
         return []
 
     def supports_computer_agent(self, model: str) -> tuple[bool, str]:
@@ -587,3 +591,47 @@ async def test_guard_payload_carries_what_truncated() -> None:
     app.on_guard = lambda card: (False, None)
     await run(infra, client)
     assert app.ui("guard")[0]["what_truncated"] is False
+
+
+@pytest.mark.asyncio
+async def test_second_session_refused_during_catalog_warmup() -> None:
+    model = Model(list(TYPE_THEN_DONE))
+    model.catalog_gate = threading.Event()
+    infra, app, audit, client = make(model)
+    typed_app(app)
+    first = asyncio.create_task(run(infra, client))
+    await until(lambda: bool(model.catalog_threads))  # the first is warming up
+    second = await run(infra, client)
+    assert second["ok"] is False and "already running" in second["output"]
+    model.catalog_gate.set()
+    assert (await first)["ok"] is True
+    assert len(audit.named("computer_session")) == 2  # one start + one end, one session
+
+
+@pytest.mark.asyncio
+async def test_kill_switch_during_catalog_warmup_prevents_the_session() -> None:
+    model = Model(list(TYPE_THEN_DONE))
+    model.catalog_gate = threading.Event()
+    infra, app, audit, client = make(model)
+    task = asyncio.create_task(run(infra, client))
+    await until(lambda: bool(model.catalog_threads))
+    await infra.handle_computer_stop(Req("stop", {}), client)
+    model.catalog_gate.set()
+    outcome = await task
+    assert outcome["ok"] is False
+    assert not [e for e in app.sent if e["action"] in ("perceive", "act")]
+    assert audit.named("computer_session") == []  # never started
+    assert not infra._computer_session_active
+
+
+@pytest.mark.asyncio
+async def test_computer_start_refusal_reaches_the_app() -> None:
+    message = "The selected model 'tts-1' can't run computer use: it needs image input"
+    model = Model([], supported=(False, message))
+    infra, app, audit, client = make(model)
+    await infra.handle_computer_start(Req("start-1", {"task": "do it", "model": "tts-1"}),
+                                      client)
+    await until(lambda: not infra._computer_start_tasks)
+    assert [e["text"] for e in app.ui("error")] == [message]
+    assert app.ui("state")[-1]["state"] == "stopped"
+    assert all(e["envelope_id"] == "start-1" for e in app.sent)

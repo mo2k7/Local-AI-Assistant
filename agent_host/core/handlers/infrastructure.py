@@ -965,41 +965,54 @@ class InfrastructureHandlers:
         from agent_host.computer_use.types import SessionPolicy
 
         if self._computer_session_active:
-            return {
-                "ok": False,
-                "output": "A computer-use session is already running; only one may drive "
-                "the machine.",
-                "steps": 0,
-            }
-        session_model = (model or getattr(self._config, "model_name", None) or "").strip()
-        # Ruling 23: warm the model catalog off the event loop, then check capability.
-        list_models = getattr(self._gemini_client, "list_models", None)
-        if callable(list_models):
-            try:
-                await asyncio.to_thread(list_models)
-            except Exception as exc:  # unknown ⇒ "unverified"; the first call names it
-                logger.warning("computer-use: could not refresh the model catalog: %s", exc)
-        try:
-            reasoner = Reasoner(self._gemini_client, session_model)
-        except UnsupportedModelError as exc:
-            return {"ok": False, "output": str(exc), "steps": 0}
-        logger.info("computer_use session model: %s", session_model)
-
-        include_text = self._audit_include_prompt()
+            busy = (
+                "A computer-use session is already running; only one may drive the machine."
+            )
+            if not require_in_flight:  # computer.start: tell the app (not the running UI)
+                await self._computer_send(
+                    client, "ui", envelope_request_id, {"kind": "error", "text": busy},
+                    require_in_flight=False,
+                )
+            return {"ok": False, "output": busy, "steps": 0}
+        # Claim the one slot BEFORE the first await: a second start, or a kill switch,
+        # arriving during the catalog warm-up must see this session.
         self._computer_session_active = True
         self._computer_stop_requested = False
         self._computer_client_address = getattr(client, "address", None)
+        started = False
         try:
+            session_model = (model or getattr(self._config, "model_name", None) or "").strip()
+            # Ruling 23: warm the model catalog off the event loop, then check capability.
+            list_models = getattr(self._gemini_client, "list_models", None)
+            if callable(list_models):
+                try:
+                    await asyncio.to_thread(list_models)
+                except Exception as exc:  # unknown ⇒ "unverified"; the first call names it
+                    logger.warning("computer-use: could not refresh the model catalog: %s", exc)
+            if self._computer_stop_requested:
+                return await self._computer_refused(
+                    client, envelope_request_id, require_in_flight, "Stopped by the owner"
+                )
+            try:
+                reasoner = Reasoner(self._gemini_client, session_model)
+            except UnsupportedModelError as exc:
+                return await self._computer_refused(
+                    client, envelope_request_id, require_in_flight, str(exc)
+                )
+            logger.info("computer_use session model: %s", session_model)
+
+            include_text = self._audit_include_prompt()
+            # Audit-before-execute: no audit record, no session (an error propagates).
             self._audit_logger.log_event(
                 "computer_session",
                 {"phase": "start", "model": session_model,
                  **_audit_text_fields("task", task, include_text=include_text)},
             )
-        except BaseException:
-            # Audit-before-execute: no audit record, no session.
-            self._computer_session_active = False
-            self._computer_client_address = None
-            raise
+            started = True
+        finally:
+            if not started:
+                self._computer_session_active = False
+                self._computer_client_address = None
 
         outbox = Outbox(
             lambda action, payload: self._computer_send(
@@ -1053,6 +1066,7 @@ class InfrastructureHandlers:
                 await asyncio.wait_for(outbox.aclose(), timeout=5.0)
             except Exception as exc:  # best effort: the outcome stands
                 logger.debug("computer-use: outbox close failed: %s", exc)
+                outbox.abort()  # never leave the drain worker stuck on a hung send
             self._audit_logger.log_event(
                 "computer_session",
                 {
@@ -1064,6 +1078,21 @@ class InfrastructureHandlers:
                 },
             )
         return outcome
+
+    async def _computer_refused(
+        self, client: Any, envelope_request_id: str, require_in_flight: bool, message: str
+    ) -> dict[str, Any]:
+        """A session that never started. On the ``computer.start`` path nobody else
+        relays the outcome, so the app is told (``ui.error`` then ``ui.state stopped``)."""
+        if not require_in_flight:
+            for payload in (
+                {"kind": "error", "text": message},
+                {"kind": "state", "state": "stopped", "mode": "auto"},
+            ):
+                await self._computer_send(
+                    client, "ui", envelope_request_id, payload, require_in_flight=False
+                )
+        return {"ok": False, "output": message, "steps": 0}
 
     def _audit_include_prompt(self) -> bool:
         return bool(getattr(self._config, "audit_include_prompt", False))

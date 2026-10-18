@@ -81,6 +81,12 @@ class Outbox:
                 await self._worker
         self._closed = True
 
+    def abort(self) -> None:
+        """Stop at once, dropping anything still queued (e.g. the app stopped reading)."""
+        self._closed = True
+        if self._worker is not None and not self._worker.done():
+            self._worker.cancel()
+
     def _ensure_worker(self) -> None:
         if self._worker is None or self._worker.done():
             self._worker = asyncio.get_running_loop().create_task(self._drain())
