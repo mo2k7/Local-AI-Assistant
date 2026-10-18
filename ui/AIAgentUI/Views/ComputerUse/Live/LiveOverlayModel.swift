@@ -59,7 +59,11 @@ struct GuardCard: Equatable {
     let buttons: [String]
     let timeoutSeconds: Int
     let frame: CGRect?
+    /// When the card appeared; Allow is armed only after `allowDwell` (Ruling 32).
+    let shownAt: Date
     let deadline: Date
+    /// Real (hardware) pointer movement has entered the card (Ruling 32).
+    var pointerEntered = false
     /// The owner clicked deny / once / task; further clicks send nothing.
     var answered = false
     /// The countdown ran out. The backend denies; the card only waits for
@@ -74,6 +78,10 @@ struct GuardCard: Equatable {
     var buttonTitles: [String] { buttons.map(GuardCard.buttonTitle(for:)) }
 
     static let knownButtons: Set<String> = ["deny", "show_first", "once", "task"]
+    /// The approving buttons; they need arming, Deny / Show me first never do.
+    static let allowButtons: Set<String> = ["once", "task"]
+    /// How long a card must be on screen before Allow can be clicked.
+    static let allowDwell: TimeInterval = 0.6
 
     static func buttonTitle(for id: String) -> String {
         switch id {
@@ -149,6 +157,8 @@ final class LiveOverlayModel: ObservableObject {
     @Published private(set) var guardCard: GuardCard?
     /// Whole seconds left on the guard card; 0 when there is none.
     @Published private(set) var countdown: Int = 0
+    /// Display copy of `isAllowArmed`, refreshed on every tick / pointer entry.
+    @Published private(set) var allowArmedShown = false
 
     // Extra display state.
     /// The task text (set by the glue layer when the session starts).
@@ -186,6 +196,16 @@ final class LiveOverlayModel: ObservableObject {
     var isFrameRed: Bool { guardCard != nil || state == "awaiting_guard" }
 
     var currentStep: LiveStep? { steps.last(where: \.isOpen) }
+
+    /// "Allow once" / "Allow for this task" can be clicked only once the card
+    /// has been visible for `GuardCard.allowDwell` AND real pointer movement
+    /// has entered it (Ruling 32). This also defeats an accessibility "press"
+    /// on the Allow button, which bypasses the event filter: arming needs a
+    /// real hardware pointer move onto the card.
+    var isAllowArmed: Bool {
+        guard let card = guardCard, card.isLive, card.pointerEntered else { return false }
+        return now().timeIntervalSince(card.shownAt) >= GuardCard.allowDwell
+    }
 
     var barTitle: String {
         if isFinished { return "Done" }
@@ -270,7 +290,8 @@ final class LiveOverlayModel: ObservableObject {
     /// Reset for a new session.
     func reset() {
         state = "running"; mode = "auto"; steps = []; heard = nil; arrow = nil; outline = nil
-        guardCard = nil; countdown = 0; taskText = ""; summary = nil; errorText = nil
+        guardCard = nil; countdown = 0; allowArmedShown = false
+        taskText = ""; summary = nil; errorText = nil
         isFinished = false; pointing = false; listening = false
     }
 
@@ -334,9 +355,11 @@ final class LiveOverlayModel: ObservableObject {
             buttons: buttons,
             timeoutSeconds: timeout,
             frame: LivePayload.frame(p["frame"]),
+            shownAt: now(),
             deadline: now().addingTimeInterval(TimeInterval(timeout))
         )
         guardCard = card
+        allowArmedShown = false
         countdown = timeout
         state = "awaiting_guard"
         pointing = false
@@ -354,6 +377,7 @@ final class LiveOverlayModel: ObservableObject {
     private func clearGuard() {
         guardCard = nil
         countdown = 0
+        allowArmedShown = false
         if outline?.colorName == "red" { outline = nil }
         // Provisional until the backend's next `state` event.
         if state == "awaiting_guard" { state = "running" }
@@ -366,6 +390,7 @@ final class LiveOverlayModel: ObservableObject {
         outline = nil
         guardCard = nil
         countdown = 0
+        allowArmedShown = false
         pointing = false
     }
 
@@ -382,6 +407,21 @@ final class LiveOverlayModel: ObservableObject {
             card.expired = true
             guardCard = card
         }
+        refreshArming()
+    }
+
+    /// Real pointer movement entered the guard card (the controller calls this
+    /// only for provably real hardware events).
+    func guardPointerEntered() {
+        guard var card = guardCard, card.isLive, !card.pointerEntered else { return }
+        card.pointerEntered = true
+        guardCard = card
+        refreshArming()
+    }
+
+    private func refreshArming() {
+        let armed = isAllowArmed
+        if armed != allowArmedShown { allowArmedShown = armed }
     }
 
     // MARK: Owner intents
@@ -424,6 +464,7 @@ final class LiveOverlayModel: ObservableObject {
             return
         }
         guard card.isLive else { return }
+        if GuardCard.allowButtons.contains(buttonId) && !isAllowArmed { return }
         let approved: Bool
         let scope: String
         switch buttonId {
@@ -437,8 +478,9 @@ final class LiveOverlayModel: ObservableObject {
         onGuard?(card.guardId, approved, scope)
     }
 
-    /// A key pressed while the guard card has focus. Return / Enter / Space do
-    /// nothing (no default button); Escape means Deny. No key ever allows.
+    /// A key pressed while the guard card has focus. Return / Enter / Space and
+    /// every other key do nothing (no default button); Escape means Deny. No
+    /// key ever allows, armed or not.
     func guardKey(_ key: String) {
         if key == "escape" { guardChoice("deny") }
     }

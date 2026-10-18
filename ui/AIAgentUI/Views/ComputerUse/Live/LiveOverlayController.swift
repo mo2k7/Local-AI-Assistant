@@ -9,11 +9,16 @@ import SwiftUI
 // `.screenSaver` level. It is click-through everywhere except the control bar,
 // the task panel and the guard card: SwiftUI reports those views' frames
 // (`liveInteractiveRegion()`), and the controller flips `ignoresMouseEvents`
-// as the real cursor enters or leaves them. While the agent is posting input
-// (`interactionSuspended`) or the event is the agent's own synthetic event
-// (`isSyntheticEvent`, wired to `LiveInput.syntheticTag` by Task 11), the whole
-// overlay is click-through and synthetic mouse-downs are dropped, so the agent
-// can never press its own Stop / Allow buttons.
+// as the real cursor enters or leaves them.
+//
+// Fail closed (Ruling 32): the panel delivers a mouse or key event to its views
+// only if it is provably real hardware input — `LiveOverlayInputFilter`: its
+// CGEvent is not stamped with `LiveInput.syntheticTag` AND its source state is
+// `.hidSystemState`. Anything else (the agent's tagged events, combined-session
+// or private sources, events without a CGEvent) is dropped, and while the agent
+// is posting input (`interactionSuspended`) nothing is delivered at all. So the
+// agent can never press its own Stop / Allow buttons; on top of that, Allow is
+// armed only after a real pointer move onto the card and a 600 ms dwell.
 //
 // The glue layer (Task 13) owns the IPC mapping: it sets the model's
 // `onControl` / `onSteer` / `onGuard` and routes `ui` events to `handle(kind:payload:)`.
@@ -29,13 +34,11 @@ final class LiveOverlayController {
     var interactionSuspended = false {
         didSet {
             guard interactionSuspended != oldValue else { return }
+            panel?.inputSuspended = interactionSuspended
             if interactionSuspended { relinquishKeyFocus() }
             updatePassThrough()
         }
     }
-
-    /// Recognises the agent's own synthetic events (Task 11 wires the tag).
-    var isSyntheticEvent: @MainActor (NSEvent) -> Bool = { _ in false }
 
     /// The overlay window, so screen capture (Task 9) can exclude it.
     var overlayWindowNumber: Int? { panel?.windowNumber }
@@ -44,6 +47,7 @@ final class LiveOverlayController {
 
     private var panel: LiveOverlayPanel?
     private var regions = OverlayHitRegions(rects: [])
+    private var guardCardRegion = OverlayHitRegions(rects: [], inflation: 0)
     private var pointingActive = false
     private var monitors: [Any] = []
     private var countdownTask: Task<Void, Never>?
@@ -145,23 +149,16 @@ final class LiveOverlayController {
         p.ignoresMouseEvents = true
         p.sharingType = .none  // keep the overlay out of the agent's screenshots
         p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
-        p.rejectEvent = { [weak self] event in
-            guard let self else { return false }
-            switch event.type {
-            case .leftMouseDown, .leftMouseUp, .rightMouseDown, .rightMouseUp,
-                 .otherMouseDown, .otherMouseUp, .leftMouseDragged, .rightMouseDragged,
-                 .otherMouseDragged:
-                return self.interactionSuspended || self.isSyntheticEvent(event)
-            default:
-                return false
-            }
-        }
+        p.inputSuspended = interactionSuspended
         let host = LiveOverlayHostingView(rootView: LiveOverlayRootView(
             model: model,
             topInset: max(0, screen.frame.maxY - screen.visibleFrame.maxY),
             onRegions: { [weak self] rects in
                 self?.regions = OverlayHitRegions(rects: rects)
                 self?.updatePassThrough()
+            },
+            onGuardCardFrame: { [weak self] frame in
+                self?.guardCardRegion = OverlayHitRegions(rects: frame.map { [$0] } ?? [], inflation: 0)
             },
             onSteerEditingEnded: { [weak self] in self?.relinquishKeyFocus() }
         ))
@@ -206,7 +203,16 @@ final class LiveOverlayController {
     }
 
     private func mouseMoved(_ event: NSEvent) {
-        updatePassThrough(synthetic: isSyntheticEvent(event))
+        let overCard = currentMousePoint().map { guardCardRegion.contains($0) } ?? false
+        pointerMoved(event, overGuardCard: overCard)
+    }
+
+    /// One pointer movement. Only provably real hardware movement can make the
+    /// overlay clickable or arm the guard card's Allow buttons.
+    func pointerMoved(_ event: NSEvent, overGuardCard: Bool) {
+        let real = LiveOverlayInputFilter.isProvablyRealInput(event)
+        updatePassThrough(synthetic: !real)
+        if real && overGuardCard { model.guardPointerEntered() }
     }
 
     private func currentMousePoint() -> CGPoint? {
@@ -259,15 +265,44 @@ final class LiveOverlayController {
 
 // MARK: - Panel
 
+/// Decides whether an event is provably real hardware input (Ruling 32).
+enum LiveOverlayInputFilter {
+    static func isProvablyRealInput(_ event: NSEvent) -> Bool {
+        guard let cg = event.cgEvent else { return false }
+        return isProvablyRealInput(cg)
+    }
+
+    static func isProvablyRealInput(_ event: CGEvent) -> Bool {
+        let hid = Int64(CGEventSourceStateID.hidSystemState.rawValue)
+        return event.getIntegerValueField(.eventSourceUserData) != LiveInput.syntheticTag
+            && event.getIntegerValueField(.eventSourceStateID) == hid
+    }
+
+    /// Mouse buttons, drags, moves and keys: the events that could press a
+    /// control or type into the steer field.
+    static let gatedTypes: Set<NSEvent.EventType> = [
+        .leftMouseDown, .leftMouseUp, .rightMouseDown, .rightMouseUp,
+        .otherMouseDown, .otherMouseUp, .leftMouseDragged, .rightMouseDragged,
+        .otherMouseDragged, .mouseMoved, .keyDown, .keyUp,
+    ]
+}
+
 final class LiveOverlayPanel: NSPanel {
-    /// Drops events the overlay must never act on (the agent's synthetic clicks).
-    var rejectEvent: (@MainActor (NSEvent) -> Bool)?
+    /// True while the executor injects input: no gated event is delivered.
+    var inputSuspended = false
 
     override var canBecomeKey: Bool { true }  // the steer text field needs typing
     override var canBecomeMain: Bool { false }
 
+    /// Fail closed: a gated event reaches the overlay's views only if it is
+    /// provably real hardware input and the agent is not injecting.
+    func shouldDeliver(_ event: NSEvent) -> Bool {
+        guard LiveOverlayInputFilter.gatedTypes.contains(event.type) else { return true }
+        return !inputSuspended && LiveOverlayInputFilter.isProvablyRealInput(event)
+    }
+
     override func sendEvent(_ event: NSEvent) {
-        if let rejectEvent, rejectEvent(event) { return }
+        guard shouldDeliver(event) else { return }
         super.sendEvent(event)
     }
 }
@@ -285,6 +320,13 @@ struct LiveInteractiveRegionKey: PreferenceKey {
     static let defaultValue: [CGRect] = []
     static func reduce(value: inout [CGRect], nextValue: () -> [CGRect]) {
         value.append(contentsOf: nextValue())
+    }
+}
+
+private struct LiveGuardCardFrameKey: PreferenceKey {
+    static let defaultValue: CGRect? = nil
+    static func reduce(value: inout CGRect?, nextValue: () -> CGRect?) {
+        if let next = nextValue() { value = next }
     }
 }
 
@@ -313,6 +355,8 @@ struct LiveOverlayRootView: View {
     /// Menu bar height on the primary display (0 when it auto-hides).
     let topInset: CGFloat
     let onRegions: @MainActor ([CGRect]) -> Void
+    /// The guard card's frame (protocol coordinates), nil when none is shown.
+    let onGuardCardFrame: @MainActor (CGRect?) -> Void
     let onSteerEditingEnded: @MainActor () -> Void
 
     @State private var cardSize = CGSize(width: GuardCardView.width, height: 240)
@@ -341,7 +385,10 @@ struct LiveOverlayRootView: View {
                         target: card.frame, card: cardSize, screen: geo.size)
                     GuardCardView(model: model, card: card)
                         .background(GeometryReader { g in
-                            Color.clear.preference(key: LiveGuardCardSizeKey.self, value: g.size)
+                            Color.clear
+                                .preference(key: LiveGuardCardSizeKey.self, value: g.size)
+                                .preference(key: LiveGuardCardFrameKey.self,
+                                            value: g.frame(in: .named(Self.space)))
                         })
                         .liveInteractiveRegion()
                         .position(x: origin.x + cardSize.width / 2, y: origin.y + cardSize.height / 2)
@@ -354,6 +401,9 @@ struct LiveOverlayRootView: View {
         .ignoresSafeArea()
         .onPreferenceChange(LiveInteractiveRegionKey.self) { rects in
             MainActor.assumeIsolated { onRegions(rects) }
+        }
+        .onPreferenceChange(LiveGuardCardFrameKey.self) { frame in
+            MainActor.assumeIsolated { onGuardCardFrame(frame) }
         }
         .onPreferenceChange(LiveGuardCardSizeKey.self) { size in
             MainActor.assumeIsolated {

@@ -11,6 +11,9 @@ import SwiftUI
 /// - `what` is shown in full (multi-line shell commands included), verbatim,
 ///   never interpreted as Markdown.
 /// - The countdown is display only; the backend owns default-deny.
+/// - Allow once / Allow for this task are armed only after the card has been
+///   up 600 ms and real pointer movement entered it (Ruling 32); the model
+///   enforces this, the view only shows it.
 struct GuardCardView: View {
     @ObservedObject var model: LiveOverlayModel
     let card: GuardCard
@@ -69,13 +72,16 @@ struct GuardCardView: View {
     private var footer: String {
         if card.answered { return "Sent — waiting for the agent…" }
         if card.expired { return "Time ran out — the agent will not do this." }
+        if !model.allowArmedShown && card.buttons.contains(where: GuardCard.allowButtons.contains) {
+            return "Move the pointer onto this card to enable Allow · Esc = Deny · ⌘⌥Esc stops everything"
+        }
         if card.showingTarget { return "The target is outlined in red. Esc = Deny · ⌘⌥Esc stops everything" }
         return "Esc = Deny · ⌘⌥Esc stops everything"
     }
 
     @ViewBuilder
     private func guardButton(_ id: String) -> some View {
-        let enabled = card.isLive
+        let enabled = card.isLive && (!GuardCard.allowButtons.contains(id) || model.allowArmedShown)
         let button = Button {
             model.guardChoice(id)
         } label: {

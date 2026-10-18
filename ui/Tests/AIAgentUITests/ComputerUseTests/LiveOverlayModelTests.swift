@@ -1,4 +1,5 @@
 #if os(macOS)
+import AppKit
 import CoreGraphics
 import Foundation
 import Testing
@@ -38,6 +39,14 @@ private func makeModel() -> (LiveOverlayModel, Recorder, FakeClock) {
 
 private let guardId = "3c1f5a7b9d2e4f60a8b1c3d5e7f90a12"
 
+/// Arm a visible guard card the way a real owner does: the pointer enters the
+/// card and the card has been on screen for the 600 ms dwell (Ruling 32).
+@MainActor
+private func arm(_ model: LiveOverlayModel, _ clock: FakeClock) {
+    model.guardPointerEntered()
+    clock.advance(0.7)
+}
+
 private func guardPayload(
     category: String = "send_submit",
     buttons: [Any] = ["deny", "show_first", "once", "task"],
@@ -58,7 +67,7 @@ private func guardPayload(
 // MARK: - Brief tests
 
 @MainActor @Test func guardEventShowsOnlyPermittedButtons() throws {
-    let (model, recorder, _) = makeModel()
+    let (model, recorder, clock) = makeModel()
     model.apply(kind: "guard", payload: guardPayload(
         category: "shell", buttons: ["deny", "show_first", "once"],
         what: "rm -rf ~/Downloads/tmp"
@@ -71,7 +80,8 @@ private func guardPayload(
     #expect(model.isFrameRed)
     #expect(model.state == "awaiting_guard")
 
-    // "Allow for this task" was not offered, so it cannot be chosen.
+    // "Allow for this task" was not offered, so it cannot be chosen (even armed).
+    arm(model, clock)
     model.guardChoice("task")
     #expect(recorder.guards.isEmpty)
     #expect(model.guardCard != nil)
@@ -173,7 +183,8 @@ private func guardPayload(
     #expect(recorder.controls.isEmpty)
     #expect(recorder.steers.isEmpty)
 
-    // After expiry the buttons are dead: a late "Allow once" sends nothing.
+    // After expiry the buttons are dead: a late, armed "Allow once" sends nothing.
+    model.guardPointerEntered()
     model.guardChoice("once")
     #expect(recorder.guards.isEmpty)
 }
@@ -182,8 +193,9 @@ private func guardPayload(
 
 @MainActor @Test func guardButtonsMapToConfirmPerC9() throws {
     for (button, approved, scope) in [("deny", false, "once"), ("once", true, "once"), ("task", true, "task")] {
-        let (model, recorder, _) = makeModel()
+        let (model, recorder, clock) = makeModel()
         model.apply(kind: "guard", payload: guardPayload())
+        arm(model, clock)
         model.guardChoice(button)
         #expect(recorder.guards.count == 1)
         let sent = try #require(recorder.guards.first)
@@ -214,8 +226,9 @@ private func guardPayload(
 }
 
 @MainActor @Test func returnAndEscapeNeverAllow() {
-    let (model, recorder, _) = makeModel()
+    let (model, recorder, clock) = makeModel()
     model.apply(kind: "guard", payload: guardPayload())
+    arm(model, clock)
     model.guardKey("return")
     model.guardKey("enter")
     model.guardKey("space")
@@ -345,8 +358,11 @@ private func guardPayload(
     let size = LiveOverlayGeometry.arrowSize
     let tip = LiveOverlayGeometry.arrowTip
     let tipOnScreen = CGPoint(x: center.x - size.width / 2 + tip.x, y: center.y - size.height / 2 + tip.y)
-    #expect(abs(tipOnScreen.x - target.x) < 0.001)
-    #expect(abs(tipOnScreen.y - target.y) < 0.001)
+    let tipErrorX = abs(tipOnScreen.x - target.x)
+    let tipErrorY = abs(tipOnScreen.y - target.y)
+    let tolerance: CGFloat = 0.001
+    #expect(tipErrorX < tolerance)
+    #expect(tipErrorY < tolerance)
 }
 
 @Test func guardCardSitsNextToTargetOnScreen() {
@@ -364,7 +380,9 @@ private func guardPayload(
     // Never off the right edge.
     let right = LiveOverlayGeometry.guardCardOrigin(
         target: CGRect(x: 1400, y: 300, width: 30, height: 20), card: card, screen: screen)
-    #expect(right.x + card.width <= screen.width - 16)
+    let cardRightEdge = right.x + card.width
+    let allowedRightEdge = screen.width - 16
+    #expect(cardRightEdge <= allowedRightEdge)
 }
 
 @Test func hitRegionsAreInflatedAndExclusive() {
@@ -373,5 +391,145 @@ private func guardPayload(
     #expect(regions.contains(CGPoint(x: 98, y: 20)))  // inflated a few points
     #expect(!regions.contains(CGPoint(x: 600, y: 600)))
     #expect(!OverlayHitRegions(rects: []).contains(.zero))
+}
+// MARK: - Ruling 32: only provably real input can approve a guard
+
+/// Builds (never posts) a mouse event, optionally stamped with the agent's tag.
+private func mouseEvent(
+    _ type: CGEventType = .leftMouseDown,
+    source: CGEventSourceStateID?,
+    tagged: Bool = false
+) -> NSEvent? {
+    let src = source.flatMap { CGEventSource(stateID: $0) }
+    guard let cg = CGEvent(mouseEventSource: src, mouseType: type,
+                           mouseCursorPosition: CGPoint(x: 10, y: 10), mouseButton: .left)
+    else { return nil }
+    if tagged { cg.setIntegerValueField(.eventSourceUserData, value: LiveInput.syntheticTag) }
+    return NSEvent(cgEvent: cg)
+}
+
+private func keyEvent(_ keyCode: CGKeyCode, source: CGEventSourceStateID?, tagged: Bool = false) -> NSEvent? {
+    let src = source.flatMap { CGEventSource(stateID: $0) }
+    guard let cg = CGEvent(keyboardEventSource: src, virtualKey: keyCode, keyDown: true) else { return nil }
+    if tagged { cg.setIntegerValueField(.eventSourceUserData, value: LiveInput.syntheticTag) }
+    return NSEvent(cgEvent: cg)
+}
+
+@MainActor @Test func syntheticClickOnAllowIsIgnored() throws {
+    // The overlay panel only delivers mouse/key events that are provably real
+    // hardware input; everything else is dropped before any button sees it.
+    let tagged = try #require(mouseEvent(source: .hidSystemState, tagged: true))
+    let combined = try #require(mouseEvent(source: .combinedSessionState))
+    let privateSource = try #require(mouseEvent(source: .privateState))
+    let noSource = try #require(mouseEvent(source: nil))
+    let taggedUp = try #require(mouseEvent(.leftMouseUp, source: .hidSystemState, tagged: true))
+    let real = try #require(mouseEvent(source: .hidSystemState))
+
+    #expect(!LiveOverlayInputFilter.isProvablyRealInput(tagged))
+    #expect(!LiveOverlayInputFilter.isProvablyRealInput(combined))
+    #expect(!LiveOverlayInputFilter.isProvablyRealInput(privateSource))
+    #expect(!LiveOverlayInputFilter.isProvablyRealInput(noSource))
+    #expect(LiveOverlayInputFilter.isProvablyRealInput(real))
+
+    // The panel (never shown) applies the filter in sendEvent, with no permissive default.
+    let panel = LiveOverlayPanel(contentRect: CGRect(x: 0, y: 0, width: 10, height: 10),
+                                 styleMask: [.borderless, .nonactivatingPanel],
+                                 backing: .buffered, defer: true)
+    #expect(!panel.shouldDeliver(tagged))
+    #expect(!panel.shouldDeliver(taggedUp))
+    #expect(!panel.shouldDeliver(combined))
+    #expect(!panel.shouldDeliver(noSource))
+    #expect(panel.shouldDeliver(real))
+    // While the executor is injecting, nothing is delivered, real or not.
+    panel.inputSuspended = true
+    #expect(!panel.shouldDeliver(real))
+
+    // A synthetic pointer move never arms the guard card.
+    let (model, recorder, clock) = makeModel()
+    model.apply(kind: "guard", payload: guardPayload())
+    let controller = LiveOverlayController(model: model)
+    let syntheticMove = try #require(mouseEvent(.mouseMoved, source: .hidSystemState, tagged: true))
+    controller.pointerMoved(syntheticMove, overGuardCard: true)
+    clock.advance(1)
+    model.guardChoice("once")
+    #expect(recorder.guards.isEmpty)
+    // A real move onto the card does.
+    let realMove = try #require(mouseEvent(.mouseMoved, source: .hidSystemState))
+    controller.pointerMoved(realMove, overGuardCard: true)
+    model.guardChoice("once")
+    #expect(recorder.guards.count == 1)
+}
+
+@MainActor @Test func allowNotArmedBeforeDwell() {
+    let (model, recorder, clock) = makeModel()
+    model.apply(kind: "guard", payload: guardPayload())
+
+    // Pointer on the card, but the card has only been up 300 ms.
+    model.guardPointerEntered()
+    clock.advance(0.3)
+    #expect(!model.isAllowArmed)
+    model.guardChoice("once")
+    model.guardChoice("task")
+    #expect(recorder.guards.isEmpty)
+
+    // Dwell passed but the pointer never entered: still not armed.
+    let (model2, recorder2, clock2) = makeModel()
+    model2.apply(kind: "guard", payload: guardPayload())
+    clock2.advance(5)
+    model2.tick()
+    #expect(!model2.isAllowArmed)
+    model2.guardChoice("once")
+    #expect(recorder2.guards.isEmpty)
+
+    // Deny never needs arming.
+    model2.guardChoice("deny")
+    #expect(recorder2.guards.count == 1)
+    let denied = recorder2.guards.first?.approved ?? true
+    #expect(!denied)
+
+    // A new guard re-arms from scratch.
+    clock.advance(1)
+    #expect(model.isAllowArmed)
+    model.apply(kind: "guard", payload: guardPayload(id: "second"))
+    #expect(!model.isAllowArmed)
+}
+
+@MainActor @Test func keyboardCannotApproveGuard() throws {
+    let (model, recorder, clock) = makeModel()
+    model.apply(kind: "guard", payload: guardPayload())
+    arm(model, clock)
+    #expect(model.isAllowArmed)
+    for key in ["return", "enter", "space", "tab", "a", "y", "1"] { model.guardKey(key) }
+    #expect(recorder.guards.isEmpty)
+
+    // Synthetic key events never reach the panel's views.
+    let panel = LiveOverlayPanel(contentRect: CGRect(x: 0, y: 0, width: 10, height: 10),
+                                 styleMask: [.borderless, .nonactivatingPanel],
+                                 backing: .buffered, defer: true)
+    let taggedReturn = try #require(keyEvent(36, source: .hidSystemState, tagged: true))
+    let combinedReturn = try #require(keyEvent(36, source: .combinedSessionState))
+    #expect(!panel.shouldDeliver(taggedReturn))
+    #expect(!panel.shouldDeliver(combinedReturn))
+
+    // Esc is Deny, the only thing a key can do.
+    model.guardKey("escape")
+    #expect(recorder.guards.count == 1)
+    let escApproved = recorder.guards.first?.approved ?? true
+    #expect(!escApproved)
+}
+
+@MainActor @Test func realClickAfterDwellApproves() throws {
+    let (model, recorder, clock) = makeModel()
+    model.apply(kind: "guard", payload: guardPayload())
+    model.guardPointerEntered()
+    clock.advance(0.6)
+    model.tick()
+    #expect(model.isAllowArmed)
+    model.guardChoice("once")
+    #expect(recorder.guards.count == 1)
+    let sent = try #require(recorder.guards.first)
+    #expect(sent.guardId == guardId)
+    #expect(sent.approved)
+    #expect(sent.scope == "once")
 }
 #endif
