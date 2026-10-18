@@ -1,0 +1,540 @@
+#if os(macOS)
+import AppKit
+import ApplicationServices
+import Foundation
+
+// Accessibility element map for live computer use (wire `Element`, see
+// docs/computer-use-live-protocol.md). The builder walks the frontmost window
+// (then the menu bar) of one app, keeps visible elements only, and assigns ids
+// in traversal order. Ids are valid until the next build: they live in an
+// `ElementRegistry` that every build resets.
+//
+// Caps (C10): at most `maxElements` elements, depth `maxDepth`, `perCallTimeout`
+// seconds per AX call, and an overall `budget`. `truncated` is set whenever a
+// cap, a timed-out call or the budget cut the list.
+//
+// Secure text fields (C7): the value of an element whose role or subrole is
+// `AXSecureTextField` is never requested. Role and subrole are read first, and
+// value-bearing attributes are only asked for once both are known not secure.
+
+/// One element on the wire (`Element` in the protocol doc).
+struct LiveElement: Codable, Sendable, Equatable {
+    var id: Int
+    var role: String
+    var subrole: String
+    var label: String
+    var value: String
+    /// `[x, y, w, h]`, screen points, top-left origin of the primary display.
+    var frame: [Double]
+    var enabled: Bool
+    var focused: Bool
+    var selected: Bool
+    var secure: Bool
+    /// `[location, length]` in UTF-16 code units of `value`, or nil.
+    var textSelection: [Int]?
+    var actions: [String]
+
+    enum CodingKeys: String, CodingKey {
+        case id, role, subrole, label, value, frame, enabled, focused, selected, secure, actions
+        case textSelection = "text_selection"
+    }
+
+    // Synthesized encoding would drop a nil `text_selection`; the wire carries
+    // the key with `null`.
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(role, forKey: .role)
+        try c.encode(subrole, forKey: .subrole)
+        try c.encode(label, forKey: .label)
+        try c.encode(value, forKey: .value)
+        try c.encode(frame, forKey: .frame)
+        try c.encode(enabled, forKey: .enabled)
+        try c.encode(focused, forKey: .focused)
+        try c.encode(selected, forKey: .selected)
+        try c.encode(secure, forKey: .secure)
+        if let textSelection { try c.encode(textSelection, forKey: .textSelection) }
+        else { try c.encodeNil(forKey: .textSelection) }
+        try c.encode(actions, forKey: .actions)
+    }
+
+    var frameRect: CGRect {
+        guard frame.count == 4 else { return .null }
+        return CGRect(x: frame[0], y: frame[1], width: frame[2], height: frame[3])
+    }
+
+    /// The same element as a JSON-ready dictionary (`NSNull` for no selection),
+    /// for payloads assembled as `[String: Any]`.
+    var wirePayload: [String: Any] {
+        [
+            "id": id, "role": role, "subrole": subrole, "label": label, "value": value,
+            "frame": frame, "enabled": enabled, "focused": focused, "selected": selected,
+            "secure": secure, "text_selection": textSelection.map { $0 as Any } ?? NSNull(),
+            "actions": actions,
+        ]
+    }
+}
+
+struct ElementMap: Sendable, Equatable {
+    var elements: [LiveElement]
+    var truncated: Bool
+    /// `"ax"` or `"canvas"` (C10).
+    var tier: String
+}
+
+/// Maps the ids of the most recent element map back to AX elements. Reset by
+/// every build, so an id never resolves to an element from an older perceive.
+final class ElementRegistry: @unchecked Sendable {
+    static let shared = ElementRegistry()
+
+    private let lock = NSLock()
+    private var elements: [AXUIElement] = []
+
+    init() {}
+
+    func reset() {
+        lock.lock(); defer { lock.unlock() }
+        elements.removeAll(keepingCapacity: true)
+    }
+
+    /// Registers the next element and returns its id (1-based, traversal order).
+    func register(_ element: AXUIElement) -> Int {
+        lock.lock(); defer { lock.unlock() }
+        elements.append(element)
+        return elements.count
+    }
+
+    func resolve(_ id: Int) -> AXUIElement? {
+        lock.lock(); defer { lock.unlock() }
+        guard id >= 1, id <= elements.count else { return nil }
+        return elements[id - 1]
+    }
+
+    var count: Int {
+        lock.lock(); defer { lock.unlock() }
+        return elements.count
+    }
+}
+
+// MARK: - AX reading seam
+
+enum AXReadResult {
+    /// Attribute name → value, for the attributes that had one.
+    case values([String: AnyObject])
+    case failed(AXError)
+}
+
+/// The only way the builder touches AX, so tests can record what was asked.
+protocol AXAttributeReading {
+    func read(_ element: AXUIElement, _ attributes: [String]) -> AXReadResult
+    func actionNames(_ element: AXUIElement) -> [String]
+}
+
+/// Real reader: one `AXUIElementCopyMultipleAttributeValues` per request, with
+/// the per-call messaging timeout applied to the element first.
+struct LiveAXReader: AXAttributeReading {
+    let perCallTimeout: Float
+
+    func read(_ element: AXUIElement, _ attributes: [String]) -> AXReadResult {
+        AXUIElementSetMessagingTimeout(element, perCallTimeout)
+        var raw: CFArray?
+        let err = AXUIElementCopyMultipleAttributeValues(
+            element, attributes as CFArray, AXCopyMultipleAttributeOptions(rawValue: 0), &raw
+        )
+        guard err == .success, let array = raw as [AnyObject]?, array.count == attributes.count else {
+            return .failed(err == .success ? .failure : err)
+        }
+        var out: [String: AnyObject] = [:]
+        for (name, value) in zip(attributes, array) where !Self.isMissing(value) {
+            out[name] = value
+        }
+        return .values(out)
+    }
+
+    func actionNames(_ element: AXUIElement) -> [String] {
+        AXUIElementSetMessagingTimeout(element, perCallTimeout)
+        var names: CFArray?
+        guard AXUIElementCopyActionNames(element, &names) == .success else { return [] }
+        return (names as? [String]) ?? []
+    }
+
+    /// Per-attribute failures come back as an `AXValue` of type `.axError`.
+    private static func isMissing(_ value: AnyObject) -> Bool {
+        if value is NSNull { return true }
+        if CFGetTypeID(value) == AXValueGetTypeID() {
+            // swiftlint:disable:next force_cast
+            return AXValueGetType(value as! AXValue) == .axError
+        }
+        return false
+    }
+}
+
+// MARK: - Builder
+
+enum AXElementMapBuilder {
+    /// Hard ceiling for one build, so a slow or hostile tree cannot stall the
+    /// loop. The spec's target for a typical window (AX map + screenshot) is
+    /// < 400 ms; this only bounds the worst case.
+    static let defaultBudget: TimeInterval = 1.0
+    static let maxValueScalars = 200
+
+    /// Element map of `pid`'s frontmost window plus its menu bar. Resets `registry`.
+    static func build(
+        pid: pid_t,
+        maxElements: Int = 400,
+        maxDepth: Int = 25,
+        perCallTimeout: Float = 0.25,
+        budget: TimeInterval = defaultBudget,
+        registry: ElementRegistry = .shared
+    ) -> ElementMap {
+        AXEnablement.prepare(pid: pid)
+        let reader = LiveAXReader(perCallTimeout: perCallTimeout)
+        let app = AXUIElementCreateApplication(pid)
+        let appAttrs = values(reader.read(app, [
+            kAXFocusedWindowAttribute, kAXMainWindowAttribute, kAXWindowsAttribute,
+            kAXMenuBarAttribute, kAXFocusedUIElementAttribute,
+        ]))
+        let window = frontmostWindow(appAttrs, reader: reader)
+        let menuBar = appAttrs[kAXMenuBarAttribute].flatMap(asElement)
+        var map = build(window: window, menuBar: menuBar, maxElements: maxElements, maxDepth: maxDepth,
+                        budget: budget, registry: registry, reader: reader)
+        if map.tier == "ax" {
+            let focused = appAttrs[kAXFocusedUIElementAttribute].flatMap(asElement)
+            map.tier = AXEnablement.tier(focused: focused, reader: reader)
+        }
+        return map
+    }
+
+    /// Element map of one window (and optionally a menu bar). Resets `registry`.
+    /// `tier` is `"canvas"` when there is no window or the window exposes
+    /// nothing below itself.
+    static func build(
+        window: AXUIElement?,
+        menuBar: AXUIElement?,
+        maxElements: Int = 400,
+        maxDepth: Int = 25,
+        budget: TimeInterval = defaultBudget,
+        registry: ElementRegistry = .shared,
+        reader: any AXAttributeReading = LiveAXReader(perCallTimeout: 0.25)
+    ) -> ElementMap {
+        registry.reset()
+        var walk = Walk(
+            reader: reader, registry: registry, maxElements: maxElements, maxDepth: maxDepth,
+            deadline: Date().addingTimeInterval(budget), screen: screenBounds()
+        )
+        if let window {
+            walk.visitWindow(window)
+        }
+        let fromWindow = walk.elements.count
+        if let menuBar, !walk.stopped {
+            walk.visitMenuBar(menuBar)
+        }
+        // Without a window, or with a window whose tree is empty (just the
+        // window itself), the model has to work from the screenshot.
+        let tier = window == nil || (fromWindow <= 1 && !walk.truncated) ? "canvas" : "ax"
+        return ElementMap(elements: walk.elements, truncated: walk.truncated, tier: tier)
+    }
+
+    // MARK: Value conversion
+
+    /// Wire text for an AX value: strings capped at 200 Unicode scalars,
+    /// numbers/booleans as their digits ("0"/"1"), anything else "".
+    static func wireValue(_ raw: AnyObject?) -> String {
+        guard let raw else { return "" }
+        let text: String
+        if let s = raw as? String {
+            text = s
+        } else if let a = raw as? NSAttributedString {
+            text = a.string
+        } else if CFGetTypeID(raw) == CFBooleanGetTypeID() {
+            // swiftlint:disable:next force_cast
+            text = CFBooleanGetValue((raw as! CFBoolean)) ? "1" : "0"
+        } else if let n = raw as? NSNumber {
+            text = n.stringValue
+        } else if let u = raw as? URL {
+            text = u.absoluteString
+        } else {
+            return ""
+        }
+        return capped(text)
+    }
+
+    static func capped(_ text: String) -> String {
+        guard text.unicodeScalars.count > maxValueScalars else { return text }
+        var view = String.UnicodeScalarView()
+        view.append(contentsOf: text.unicodeScalars.prefix(maxValueScalars))
+        return String(view)
+    }
+
+    // MARK: Helpers
+
+    static func values(_ result: AXReadResult) -> [String: AnyObject] {
+        if case let .values(v) = result { return v }
+        return [:]
+    }
+
+    static func asElement(_ value: AnyObject) -> AXUIElement? {
+        guard CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
+        // swiftlint:disable:next force_cast
+        return (value as! AXUIElement)
+    }
+
+    static func asElements(_ value: AnyObject?) -> [AXUIElement] {
+        guard let array = value as? [AnyObject] else { return [] }
+        return array.compactMap(asElement)
+    }
+
+    /// Focused window, else main window, else the first on-screen window.
+    private static func frontmostWindow(_ attrs: [String: AnyObject], reader: any AXAttributeReading) -> AXUIElement? {
+        if let w = attrs[kAXFocusedWindowAttribute].flatMap(asElement) { return w }
+        if let w = attrs[kAXMainWindowAttribute].flatMap(asElement) { return w }
+        let screen = screenBounds()
+        for w in asElements(attrs[kAXWindowsAttribute]) {
+            let v = values(reader.read(w, [kAXPositionAttribute, kAXSizeAttribute, kAXMinimizedAttribute]))
+            if (v[kAXMinimizedAttribute] as? Bool) == true { continue }
+            if let r = rect(v), r.width > 0, r.height > 0, r.intersects(screen) { return w }
+        }
+        return nil
+    }
+
+    static func rect(_ v: [String: AnyObject]) -> CGRect? {
+        guard let p = v[kAXPositionAttribute], let s = v[kAXSizeAttribute],
+              CFGetTypeID(p) == AXValueGetTypeID(), CFGetTypeID(s) == AXValueGetTypeID() else { return nil }
+        var point = CGPoint.zero, size = CGSize.zero
+        // swiftlint:disable force_cast
+        guard AXValueGetValue(p as! AXValue, .cgPoint, &point),
+              AXValueGetValue(s as! AXValue, .cgSize, &size) else { return nil }
+        // swiftlint:enable force_cast
+        return CGRect(origin: point, size: size)
+    }
+
+    static func range(_ value: AnyObject?) -> [Int]? {
+        guard let value, CFGetTypeID(value) == AXValueGetTypeID() else { return nil }
+        var r = CFRange()
+        // swiftlint:disable:next force_cast
+        guard AXValueGetValue(value as! AXValue, .cfRange, &r),
+              r.location >= 0, r.length >= 0, r.location < Int(Int32.max) else { return nil }
+        return [r.location, r.length]
+    }
+
+    /// Union of all active displays, in global top-left-origin points.
+    static func screenBounds() -> CGRect {
+        var count: UInt32 = 0
+        guard CGGetActiveDisplayList(0, nil, &count) == .success, count > 0 else {
+            return CGDisplayBounds(CGMainDisplayID())
+        }
+        var ids = [CGDirectDisplayID](repeating: 0, count: Int(count))
+        guard CGGetActiveDisplayList(count, &ids, &count) == .success else {
+            return CGDisplayBounds(CGMainDisplayID())
+        }
+        return ids.prefix(Int(count)).map(CGDisplayBounds).reduce(CGRect.null) { $0.union($1) }
+    }
+}
+
+// MARK: - Traversal
+
+private struct Walk {
+    let reader: any AXAttributeReading
+    let registry: ElementRegistry
+    let maxElements: Int
+    let maxDepth: Int
+    let deadline: Date
+    let screen: CGRect
+
+    var elements: [LiveElement] = []
+    var truncated = false
+    var stopped = false
+
+    init(reader: any AXAttributeReading, registry: ElementRegistry, maxElements: Int, maxDepth: Int,
+         deadline: Date, screen: CGRect) {
+        self.reader = reader
+        self.registry = registry
+        self.maxElements = max(0, maxElements)
+        self.maxDepth = max(0, maxDepth)
+        self.deadline = deadline
+        self.screen = screen
+    }
+
+    // Read in two steps so a secure field's value is never requested.
+    static let baseAttributes: [String] = [
+        kAXRoleAttribute, kAXSubroleAttribute, kAXTitleAttribute, kAXDescriptionAttribute,
+        kAXPlaceholderValueAttribute, kAXHelpAttribute, kAXPositionAttribute, kAXSizeAttribute,
+        kAXEnabledAttribute, kAXFocusedAttribute, kAXSelectedAttribute, kAXChildrenAttribute,
+    ]
+    static let secureRole = "AXSecureTextField"
+
+    /// Roles whose value is selectable text (they get `text_selection`).
+    static let textRoles: Set<String> = ["AXTextField", "AXTextArea", "AXComboBox"]
+
+    /// Structural roles: walked through, listed only if they offer an action.
+    static let containerRoles: Set<String> = [
+        "AXGroup", "AXScrollArea", "AXSplitGroup", "AXSplitter", "AXLayoutArea", "AXLayoutItem",
+        "AXUnknown", "AXToolbar", "AXList", "AXOutline", "AXTable", "AXColumn", "AXBrowser",
+        "AXTabGroup", "AXGrowArea", "AXMatte", "AXRuler", "AXRulerMarker", "AXSheet", "AXDrawer",
+        "AXMenuBar", "AXMenu", "AXApplication", "AXCell", "AXScrollBar", "AXValueIndicator",
+    ]
+    /// Always listed when visible, whatever their label or actions.
+    static let targetRoles: Set<String> = [
+        "AXWindow", "AXWebArea", "AXTextField", "AXTextArea", "AXComboBox", "AXButton",
+        "AXCheckBox", "AXRadioButton", "AXPopUpButton", "AXMenuButton", "AXSlider", "AXLink",
+        "AXMenuBarItem", "AXMenuItem", "AXDisclosureTriangle", "AXIncrementor", "AXColorWell",
+        "AXDateField", "AXRow", "AXSegment",
+    ]
+    /// Roles that carry no useful value.
+    static let noValueRoles: Set<String> = [
+        "AXWindow", "AXWebArea", "AXButton", "AXMenuBarItem", "AXMenuItem", "AXLink", "AXImage",
+        "AXRow",
+    ]
+    /// Not subtrees worth walking (scroll actions cover them).
+    static let prunedRoles: Set<String> = ["AXScrollBar"]
+    /// Actions every element advertises; listing them only costs the model tokens.
+    static let noiseActions: Set<String> = ["AXScrollToVisible", "AXShowDefaultUI", "AXShowAlternateUI"]
+    /// Clip children to these roles' frames (content outside them is scrolled away).
+    static let clippingRoles: Set<String> = ["AXScrollArea", "AXWebArea", "AXWindow"]
+
+    mutating func visitWindow(_ window: AXUIElement) {
+        visit(window, depth: 0, clip: screen)
+    }
+
+    /// Top-level menu bar items; an open menu's items are listed too. Closed
+    /// menus (hundreds of hidden items) are never descended into.
+    mutating func visitMenuBar(_ menuBar: AXUIElement) {
+        let bar = AXElementMapBuilder.values(reader.read(menuBar, [kAXChildrenAttribute]))
+        for item in AXElementMapBuilder.asElements(bar[kAXChildrenAttribute]) {
+            guard !stopped else { return }
+            guard case let .node(node) = readNode(item, clip: screen),
+                  let emitted = emit(node, clip: screen) else { continue }
+            guard emitted.selected else { continue }   // menu open
+            for menu in node.children {
+                let m = AXElementMapBuilder.values(reader.read(menu, [kAXChildrenAttribute]))
+                for entry in AXElementMapBuilder.asElements(m[kAXChildrenAttribute]) {
+                    guard !stopped else { return }
+                    if case let .node(n) = readNode(entry, clip: screen) { _ = emit(n, clip: screen) }
+                }
+            }
+        }
+    }
+
+    private struct Node {
+        let element: AXUIElement
+        let role: String
+        let subrole: String
+        let label: String
+        let value: String
+        let frame: CGRect?
+        let enabled: Bool
+        let focused: Bool
+        let selected: Bool
+        let secure: Bool
+        let textSelection: [Int]?
+        let actions: [String]
+        let children: [AXUIElement]
+    }
+
+    private enum Read {
+        case node(Node)
+        /// Off-window or scrolled away: skip it and its whole subtree.
+        case pruned
+        /// Gone, unreadable, or the budget is spent.
+        case none
+    }
+
+    private mutating func visit(_ element: AXUIElement, depth: Int, clip: CGRect) {
+        guard !stopped else { return }
+        guard case let .node(node) = readNode(element, clip: clip) else { return }
+        _ = emit(node, clip: clip)
+        guard !stopped, !Self.prunedRoles.contains(node.role), !node.children.isEmpty else { return }
+        guard depth < maxDepth else { truncated = true; return }
+        var childClip = clip
+        if Self.clippingRoles.contains(node.role), let frame = node.frame, frame.width > 0, frame.height > 0 {
+            childClip = clip.intersection(frame)
+        }
+        for child in node.children {
+            visit(child, depth: depth + 1, clip: childClip)
+            if stopped { return }
+        }
+    }
+
+    /// Lists `node` if it is a visible target. Returns the listed element.
+    private mutating func emit(_ node: Node, clip: CGRect) -> LiveElement? {
+        guard let frame = node.frame, frame.width > 0, frame.height > 0, frame.intersects(clip) else { return nil }
+        guard isTarget(node) else { return nil }
+        guard elements.count < maxElements else {
+            truncated = true; stopped = true; return nil
+        }
+        let id = registry.register(node.element)
+        let el = LiveElement(
+            id: id, role: node.role, subrole: node.subrole, label: node.label,
+            value: node.secure ? "" : node.value,
+            frame: [frame.origin.x, frame.origin.y, frame.width, frame.height].map(Double.init),
+            enabled: node.enabled, focused: node.focused, selected: node.selected, secure: node.secure,
+            textSelection: node.secure ? nil : node.textSelection, actions: node.actions
+        )
+        elements.append(el)
+        return el
+    }
+
+    private func isTarget(_ node: Node) -> Bool {
+        if node.secure || Self.targetRoles.contains(node.role) { return true }
+        if !node.actions.isEmpty { return true }
+        if Self.containerRoles.contains(node.role) { return false }
+        if node.role == kAXStaticTextRole { return !node.value.isEmpty }
+        return !node.label.isEmpty
+    }
+
+    /// Reads one element: geometry and role first, so an element outside
+    /// `clip` costs one call, and a secure field's value is never asked for.
+    private mutating func readNode(_ element: AXUIElement, clip: CGRect) -> Read {
+        guard Date() < deadline else { truncated = true; stopped = true; return .none }
+        let base: [String: AnyObject]
+        switch reader.read(element, Self.baseAttributes) {
+        case let .values(v): base = v
+        case let .failed(err):
+            // A timed-out call (hung app, kAXErrorCannotComplete after the
+            // messaging timeout) loses this subtree: flag it. An element that
+            // vanished mid-read is simply skipped.
+            if err == .cannotComplete { truncated = true }
+            return .none
+        }
+        guard let role = base[kAXRoleAttribute] as? String else { return .none }
+        let frame = AXElementMapBuilder.rect(base)
+        if let frame, frame.width > 0, frame.height > 0, !frame.intersects(clip) { return .pruned }
+        let subrole = (base[kAXSubroleAttribute] as? String) ?? ""
+        let secure = role == Self.secureRole || subrole == Self.secureRole
+
+        var value = ""
+        var textSelection: [Int]?
+        if !secure, !Self.noValueRoles.contains(role), !Self.containerRoles.contains(role) {
+            var asked = [kAXValueAttribute as String]
+            let isText = Self.textRoles.contains(role)
+            if isText { asked.append(kAXSelectedTextRangeAttribute) }
+            let extra = AXElementMapBuilder.values(reader.read(element, asked))
+            value = AXElementMapBuilder.wireValue(extra[kAXValueAttribute])
+            if isText { textSelection = AXElementMapBuilder.range(extra[kAXSelectedTextRangeAttribute]) }
+        }
+
+        var label = ""
+        for key in [kAXTitleAttribute, kAXDescriptionAttribute, kAXPlaceholderValueAttribute, kAXHelpAttribute] {
+            if let s = base[key] as? String {
+                let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !t.isEmpty { label = AXElementMapBuilder.capped(t); break }
+            }
+        }
+        if label.isEmpty, role == kAXStaticTextRole {
+            label = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+
+        let actions = reader.actionNames(element).filter { !Self.noiseActions.contains($0) }
+
+        return .node(Node(
+            element: element, role: role, subrole: subrole, label: label, value: value,
+            frame: frame,
+            enabled: (base[kAXEnabledAttribute] as? Bool) ?? true,
+            focused: (base[kAXFocusedAttribute] as? Bool) ?? false,
+            selected: (base[kAXSelectedAttribute] as? Bool) ?? false,
+            secure: secure, textSelection: textSelection, actions: actions,
+            children: AXElementMapBuilder.asElements(base[kAXChildrenAttribute])
+        ))
+    }
+}
+#endif
