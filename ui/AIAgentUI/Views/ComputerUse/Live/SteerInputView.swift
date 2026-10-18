@@ -21,17 +21,28 @@ struct SteerInputView: View {
                 .font(.system(size: 10))
                 .foregroundStyle(LiveOverlayPalette.lavender)
                 .accessibilityHidden(true)
-            TextField("Tell the agent…", text: $text)
+            // Multi-line (up to 4 lines, then scroll); invisible / bidi
+            // characters are shown as visible markers (Ruling 79).
+            TextField("Tell the agent…", text: Binding(
+                get: { text },
+                set: { text = LiveOverlayModel.steerDisplayText($0) }
+            ), axis: .vertical)
+                .lineLimit(1...LiveOverlayModel.steerFieldMaxLines)
                 .textFieldStyle(.plain)
                 .font(.system(size: 11))
                 .foregroundStyle(.white)
                 .focused($focused)
                 .onSubmit(submit)
                 .onExitCommand {
-                    text = ""
+                    // Esc clears a non-empty field; with it empty, Esc is Deny again.
+                    if !text.isEmpty {
+                        model.steerClearRequested()
+                        text = ""
+                    }
                     endEditing()
                 }
                 .onChange(of: focused) { _, isFocused in model.steerFieldFocused = isFocused }
+                .onChange(of: text) { _, new in model.steerFieldChanged(to: new) }
             Button(action: submit) {
                 Image(systemName: "paperplane.fill")
                     .font(.system(size: 10))
@@ -65,10 +76,13 @@ struct SteerInputView: View {
     }
 
     private func submit() {
-        // Refused (not the owner's real Return / click): keep the text.
-        guard model.steerTyped(text) else { return }
-        text = ""
-        endEditing()
+        switch model.submitSteer(text) {
+        case .sent, .taintedCleared:
+            text = ""  // the model expects this clear
+            endEditing()
+        case .refused:
+            break  // not the owner's real Return / click: keep the text
+        }
     }
 
     private func endEditing() {

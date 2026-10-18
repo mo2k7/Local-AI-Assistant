@@ -53,6 +53,11 @@ struct GuardCardView: View {
                 }
             }
             whatBox
+            if model.guardWhatNeedsScrolling {
+                Text(verbatim: LiveOverlayModel.scrollHint)
+                    .font(.system(size: 10))
+                    .foregroundStyle(Color(white: 0.45))
+            }
             if !card.why.isEmpty {
                 Text(verbatim: "Why: “\(card.why)”")
                     .font(.system(size: 11))
@@ -95,7 +100,7 @@ struct GuardCardView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 // Each line isolated left-to-right, so RTL letters can't reorder a command.
-                Text(verbatim: card.whatIsEmpty ? "(no details given)" : GuardText.ltrIsolated(card.what))
+                Text(verbatim: card.whatIsEmpty ? "(no details given)" : model.guardWhatDisplayText)
                     .font(.system(size: 11, design: .monospaced))
                     .textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
@@ -129,14 +134,21 @@ struct GuardCardView: View {
                                        value: GuardWhatContent(height: frame.height, endMaxY: frame.maxY))
             })
         }
-        .environment(\.layoutDirection, .leftToRight)
+        .environment(\.layoutDirection, model.guardWhatLayoutDirection)
         .scrollIndicators(.visible)
         .coordinateSpace(.named(Self.scrollSpace))
         .frame(maxHeight: whatMaxHeight)
         .fixedSize(horizontal: false, vertical: true)
         .background(GeometryReader { g in
-            Color.clear.preference(key: GuardWhatViewportKey.self, value: g.size.height)
+            Color.clear
+                .preference(key: GuardWhatViewportKey.self, value: g.size.height)
+                .preference(key: GuardWhatViewportFrameKey.self,
+                            value: g.frame(in: .named(LiveOverlayRootView.space)))
         })
+        .onPreferenceChange(GuardWhatViewportFrameKey.self) { frame in
+            // V1: only real scrolls inside this box can move the read-to-end gate.
+            MainActor.assumeIsolated { model.guardWhatViewportFrame = frame }
+        }
         // Both handlers re-evaluate with the latest of both values (B2).
         .onPreferenceChange(GuardWhatViewportKey.self) { height in
             MainActor.assumeIsolated {
@@ -188,7 +200,7 @@ struct GuardCardView: View {
         .focusable(GuardCard.buttonsFocusable)
         .disabled(!enabled)
         .opacity(enabled ? 1 : 0.45)
-        switch GuardCard.keyBinding(for: id, steerFieldFocused: model.steerFieldFocused) {
+        switch GuardCard.keyBinding(for: id, steerConsumesEscape: model.steerConsumesEscape) {
         case .cancelAction:
             // Esc = Deny. Deliberately no `.defaultAction` anywhere on this card.
             button.keyboardShortcut(.cancelAction)
@@ -216,6 +228,11 @@ struct GuardCardView: View {
         default: return Color(red: 0xE5 / 255.0, green: 0xE7 / 255.0, blue: 0xEB / 255.0)
         }
     }
+}
+
+private struct GuardWhatViewportFrameKey: PreferenceKey {
+    static let defaultValue: CGRect = .zero
+    static func reduce(value: inout CGRect, nextValue: () -> CGRect) { value = nextValue() }
 }
 
 struct GuardWhatContent: Equatable {

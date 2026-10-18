@@ -71,6 +71,17 @@ private func mouseEvent(
     return NSEvent(cgEvent: cg)
 }
 
+/// A real (or tagged) mouse move whose own delta says where it started (Ruling 80).
+private func move(from start: CGPoint, to end: CGPoint, tagged: Bool = false) -> NSEvent? {
+    guard let cg = CGEvent(mouseEventSource: CGEventSource(stateID: .hidSystemState), mouseType: .mouseMoved,
+                           mouseCursorPosition: end, mouseButton: .left) else { return nil }
+    if tagged { cg.setIntegerValueField(.eventSourceUserData, value: LiveInput.syntheticTag) }
+    cg.setIntegerValueField(.mouseEventDeltaX, value: Int64(end.x - start.x))
+    cg.setIntegerValueField(.mouseEventDeltaY, value: Int64(end.y - start.y))
+    cg.setIntegerValueField(.eventSourceUnixProcessID, value: 0)
+    return NSEvent(cgEvent: cg)
+}
+
 private func keyEvent(
     _ keyCode: CGKeyCode, source: CGEventSourceStateID?, tagged: Bool = false, at uptime: TimeInterval = 1_000
 ) -> NSEvent? {
@@ -142,8 +153,8 @@ private func realClick(_ model: LiveOverlayModel, _ recorder: Recorder, onCard: 
 /// then enters it; the details have been seen to the end; 600 ms dwell.
 @MainActor
 private func arm(_ model: LiveOverlayModel, _ clock: FakeClock) {
-    model.guardPointerMoved(insideCard: false)
-    model.guardPointerMoved(insideCard: true)
+    model.guardPointerMoved(from: false, to: false)
+    model.guardPointerMoved(from: false, to: true)
     fits(model)
     clock.advance(0.7)
 }
@@ -629,9 +640,10 @@ private func makeInvisibleTestPanel() -> LiveOverlayPanel {
     let controller = LiveOverlayController(model: model)
     let cardFrame = CGRect(x: 600, y: 600, width: 420, height: 240)
     controller.guardCardFrameChanged(cardFrame)
-    let syntheticMove = try #require(mouseEvent(.mouseMoved, source: .hidSystemState, tagged: true))
-    controller.pointerMoved(syntheticMove, at: CGPoint(x: 10, y: 10))
-    controller.pointerMoved(syntheticMove, at: CGPoint(x: 700, y: 700))
+    controller.pointerMoved(try #require(move(from: CGPoint(x: 5, y: 5), to: CGPoint(x: 10, y: 10), tagged: true)),
+                            at: CGPoint(x: 10, y: 10))
+    controller.pointerMoved(try #require(move(from: CGPoint(x: 10, y: 10), to: CGPoint(x: 700, y: 700), tagged: true)),
+                            at: CGPoint(x: 700, y: 700))
     clock.advance(1)
     let armed1 = model.isAllowArmed
     #expect(!armed1)
@@ -642,9 +654,10 @@ private func makeInvisibleTestPanel() -> LiveOverlayPanel {
     #expect(recorder.guards.isEmpty)
 
     // Real moves from outside onto the card arm it; then a real click approves.
-    let realMove = try #require(mouseEvent(.mouseMoved, source: .hidSystemState))
-    controller.pointerMoved(realMove, at: CGPoint(x: 10, y: 10))
-    controller.pointerMoved(realMove, at: CGPoint(x: 700, y: 700))
+    controller.pointerMoved(try #require(move(from: CGPoint(x: 5, y: 5), to: CGPoint(x: 10, y: 10))),
+                            at: CGPoint(x: 10, y: 10))
+    controller.pointerMoved(try #require(move(from: CGPoint(x: 10, y: 10), to: CGPoint(x: 700, y: 700))),
+                            at: CGPoint(x: 700, y: 700))
     clock.advance(0.4)  // the click comes ≥ 300 ms after the real entry
     let armed2 = model.isAllowArmed
     #expect(armed2)
@@ -657,8 +670,8 @@ private func makeInvisibleTestPanel() -> LiveOverlayPanel {
     model.apply(kind: "guard", payload: guardPayload())
 
     // Pointer entered from outside, details seen, but the card has only been up 300 ms.
-    model.guardPointerMoved(insideCard: false)
-    model.guardPointerMoved(insideCard: true)
+    model.guardPointerMoved(from: false, to: false)
+    model.guardPointerMoved(from: false, to: true)
     fits(model)
     clock.advance(0.3)
     let armed3 = model.isAllowArmed
@@ -731,8 +744,8 @@ private func makeInvisibleTestPanel() -> LiveOverlayPanel {
 @MainActor @Test func realClickAfterDwellApproves() throws {
     let (model, recorder, clock) = makeModel()
     model.apply(kind: "guard", payload: guardPayload())
-    model.guardPointerMoved(insideCard: false)
-    model.guardPointerMoved(insideCard: true)
+    model.guardPointerMoved(from: false, to: false)
+    model.guardPointerMoved(from: false, to: true)
     fits(model)
     clock.advance(0.6)
     model.tick()
@@ -820,12 +833,12 @@ private func makeInvisibleTestPanel() -> LiveOverlayPanel {
     let (model, recorder, clock) = makeModel()
     model.apply(kind: "guard", payload: guardPayload())
     fits(model)
-    for _ in 0..<5 { model.guardPointerMoved(insideCard: true) }
+    for _ in 0..<5 { model.guardPointerMoved(from: true, to: true) }
     clock.advance(2)
     let armed11 = model.isAllowArmed
     #expect(!armed11)
-    model.guardPointerMoved(insideCard: false)
-    model.guardPointerMoved(insideCard: true)
+    model.guardPointerMoved(from: false, to: false)
+    model.guardPointerMoved(from: false, to: true)
     let armed12 = model.isAllowArmed
     #expect(armed12)
 
@@ -841,17 +854,20 @@ private func makeInvisibleTestPanel() -> LiveOverlayPanel {
     m2.apply(kind: "guard", payload: guardPayload(id: "parked"))
     fits(m2)
     let controller = LiveOverlayController(model: m2)
-    let realMove = try #require(mouseEvent(.mouseMoved))
-    controller.pointerMoved(realMove, at: CGPoint(x: 700, y: 700))  // frame not known yet
+    controller.pointerMoved(try #require(move(from: CGPoint(x: 10, y: 10), to: CGPoint(x: 700, y: 700))),
+                            at: CGPoint(x: 700, y: 700))  // frame not known yet
     let frame = CGRect(x: 600, y: 600, width: 420, height: 240)
     controller.guardCardFrameChanged(frame)
-    controller.pointerMoved(realMove, at: CGPoint(x: 705, y: 702))  // inside, no outside seen since
+    controller.pointerMoved(try #require(move(from: CGPoint(x: 700, y: 700), to: CGPoint(x: 705, y: 702))),
+                            at: CGPoint(x: 705, y: 702))  // inside, no outside seen since
     c2.advance(2)
     let armed14 = m2.isAllowArmed
     #expect(!armed14)
     // A frame change for the same card resets arming.
-    controller.pointerMoved(realMove, at: CGPoint(x: 10, y: 10))
-    controller.pointerMoved(realMove, at: CGPoint(x: 700, y: 700))
+    controller.pointerMoved(try #require(move(from: CGPoint(x: 705, y: 702), to: CGPoint(x: 10, y: 10))),
+                            at: CGPoint(x: 10, y: 10))
+    controller.pointerMoved(try #require(move(from: CGPoint(x: 10, y: 10), to: CGPoint(x: 700, y: 700))),
+                            at: CGPoint(x: 700, y: 700))
     let armed15 = m2.isAllowArmed
     #expect(armed15)
     controller.guardCardFrameChanged(frame.offsetBy(dx: 0, dy: 40))
@@ -863,13 +879,14 @@ private func makeInvisibleTestPanel() -> LiveOverlayPanel {
     let (model, recorder, clock) = makeModel()
     let what = "echo ok" + String(repeating: "\n", count: 21) + "rm -rf ~"
     model.apply(kind: "guard", payload: guardPayload(category: "shell", buttons: ["deny", "once"], what: what))
+    let inBox = whatBox(model)
     let card = try #require(model.guardCard)
     #expect(card.what == "echo ok\n⏎ ×20 blank lines\nrm -rf ~")
     #expect(card.whatLineCount == 3)
 
     // Pointer in, dwell passed, but the end of the details was never seen.
-    model.guardPointerMoved(insideCard: false)
-    model.guardPointerMoved(insideCard: true)
+    model.guardPointerMoved(from: false, to: false)
+    model.guardPointerMoved(from: false, to: true)
     clock.advance(1)
     let armed17 = model.isAllowArmed
     #expect(!armed17)
@@ -879,7 +896,7 @@ private func makeInvisibleTestPanel() -> LiveOverlayPanel {
 
     // Once the owner really scrolls the end into view, a fresh real click approves.
     model.guardWhatGeometry(viewport: 180, content: 400, endMaxY: 400)
-    model.noteRealScroll(timestamp: clock.uptime)
+    model.noteRealScroll(timestamp: clock.uptime, location: inBox, deltaY: -40)
     model.guardWhatGeometry(viewport: 180, content: 400, endMaxY: 180)
     let armed18 = model.isAllowArmed
     #expect(armed18)
@@ -1110,12 +1127,19 @@ private func scrollEvent(source: CGEventSourceStateID? = .hidSystemState, tagged
     return NSEvent(cgEvent: cg)
 }
 
+/// Registers the what-box viewport frame and returns a point inside it.
+@MainActor
+private func whatBox(_ model: LiveOverlayModel) -> CGPoint {
+    model.guardWhatViewportFrame = CGRect(x: 600, y: 600, width: 400, height: 180)
+    return CGPoint(x: 700, y: 650)
+}
+
 /// Pointer entered from outside, dwell passed, entry ≥ 300 ms ago — but the
 /// what-box geometry is left to the test.
 @MainActor
 private func armPointerOnly(_ model: LiveOverlayModel, _ clock: FakeClock) {
-    model.guardPointerMoved(insideCard: false)
-    model.guardPointerMoved(insideCard: true)
+    model.guardPointerMoved(from: false, to: false)
+    model.guardPointerMoved(from: false, to: true)
     clock.advance(0.7)
 }
 
@@ -1139,18 +1163,19 @@ private func armPointerOnly(_ model: LiveOverlayModel, _ clock: FakeClock) {
 
 @MainActor @Test func scrollBackUpDisablesAllow() {
     let (model, recorder, clock) = makeModel()
+    let inBox = whatBox(model)
     model.apply(kind: "guard", payload: guardPayload(what: (1...40).map { "line \($0)" }.joined(separator: "\n")))
     armPointerOnly(model, clock)
     model.guardWhatGeometry(viewport: 180, content: 560, endMaxY: 560)
     let armedTop = model.isAllowArmed
     #expect(!armedTop)
     // The owner scrolls to the end: armed.
-    model.noteRealScroll(timestamp: clock.uptime)
+    model.noteRealScroll(timestamp: clock.uptime, location: inBox, deltaY: -40)
     model.guardWhatGeometry(viewport: 180, content: 560, endMaxY: 180)
     let armedEnd = model.isAllowArmed
     #expect(armedEnd)
     // ...and back up: disarmed again (no latch); a click now is refused.
-    model.noteRealScroll(timestamp: clock.uptime)
+    model.noteRealScroll(timestamp: clock.uptime, location: inBox, deltaY: 40)
     model.guardWhatGeometry(viewport: 180, content: 560, endMaxY: 400)
     let armedBackUp = model.isAllowArmed
     #expect(!armedBackUp)
@@ -1160,6 +1185,7 @@ private func armPointerOnly(_ model: LiveOverlayModel, _ clock: FakeClock) {
 
 @MainActor @Test func offsetChangeWithoutRealScrollResetsGate() {
     let (model, recorder, clock) = makeModel()
+    let inBox = whatBox(model)
     model.apply(kind: "guard", payload: guardPayload(what: (1...40).map { "line \($0)" }.joined(separator: "\n")))
     armPointerOnly(model, clock)
     model.guardWhatGeometry(viewport: 180, content: 560, endMaxY: 560)
@@ -1171,7 +1197,7 @@ private func armPointerOnly(_ model: LiveOverlayModel, _ clock: FakeClock) {
     realClick(model, recorder) { model.guardChoice("once") }
     #expect(recorder.guards.isEmpty)
     // A real scroll opens it; a later programmatic nudge (end still visible) closes it again.
-    model.noteRealScroll(timestamp: clock.uptime)
+    model.noteRealScroll(timestamp: clock.uptime, location: inBox, deltaY: -40)
     model.guardWhatGeometry(viewport: 180, content: 560, endMaxY: 179)
     let armedReal = model.isAllowArmed
     #expect(armedReal)
@@ -1268,17 +1294,20 @@ private func armPointerOnly(_ model: LiveOverlayModel, _ clock: FakeClock) {
     fits(model)
     let controller = LiveOverlayController(model: model)
     controller.guardCardFrameChanged(CGRect(x: 600, y: 600, width: 420, height: 240))
-    let real = try #require(mouseEvent(.mouseMoved))
-    let synthetic = try #require(mouseEvent(.mouseMoved, tagged: true))
     clock.advance(1)
-    controller.pointerMoved(real, at: CGPoint(x: 10, y: 10))       // real, outside
-    controller.pointerMoved(synthetic, at: CGPoint(x: 700, y: 700)) // the agent moves the pointer
-    controller.pointerMoved(real, at: CGPoint(x: 705, y: 705))     // real, inside
+    controller.pointerMoved(try #require(move(from: CGPoint(x: 5, y: 5), to: CGPoint(x: 10, y: 10))),
+                            at: CGPoint(x: 10, y: 10))       // real, outside
+    controller.pointerMoved(try #require(move(from: CGPoint(x: 10, y: 10), to: CGPoint(x: 700, y: 700), tagged: true)),
+                            at: CGPoint(x: 700, y: 700))     // the agent moves the pointer
+    controller.pointerMoved(try #require(move(from: CGPoint(x: 700, y: 700), to: CGPoint(x: 705, y: 705))),
+                            at: CGPoint(x: 705, y: 705))     // real, inside
     let armedAfterSynthetic = model.isAllowArmed
     #expect(!armedAfterSynthetic)
     // A clean real sequence arms; a click within 300 ms of the entry is refused…
-    controller.pointerMoved(real, at: CGPoint(x: 10, y: 10))
-    controller.pointerMoved(real, at: CGPoint(x: 705, y: 705))
+    controller.pointerMoved(try #require(move(from: CGPoint(x: 705, y: 705), to: CGPoint(x: 10, y: 10))),
+                            at: CGPoint(x: 10, y: 10))
+    controller.pointerMoved(try #require(move(from: CGPoint(x: 10, y: 10), to: CGPoint(x: 705, y: 705))),
+                            at: CGPoint(x: 705, y: 705))
     let armedClean = model.isAllowArmed
     #expect(armedClean)
     realClick(model, recorder) { model.guardChoice("once") }
@@ -1335,10 +1364,20 @@ private func armPointerOnly(_ model: LiveOverlayModel, _ clock: FakeClock) {
     #expect(stillPointing)
 }
 
-@Test func escInSteerFieldDoesNotDeny() {
-    #expect(GuardCard.keyBinding(for: "deny", steerFieldFocused: true) == nil)
-    #expect(GuardCard.keyBinding(for: "deny", steerFieldFocused: false) == .cancelAction)
-    #expect(GuardCard.keyBinding(for: "once", steerFieldFocused: false) == nil)
+@MainActor @Test func escInSteerFieldDoesNotDeny() {
+    #expect(GuardCard.keyBinding(for: "deny", steerConsumesEscape: true) == nil)
+    #expect(GuardCard.keyBinding(for: "deny", steerConsumesEscape: false) == .cancelAction)
+    #expect(GuardCard.keyBinding(for: "once", steerConsumesEscape: false) == nil)
+    // Esc clears a focused, non-empty field; with the field empty a second Esc
+    // still Denies, so a focus set can't disable the Deny shortcut.
+    let model = LiveOverlayModel()
+    model.steerFieldFocused = true
+    model.steerFieldChanged(to: "x", realInput: true)
+    let consumesWithText = model.steerConsumesEscape
+    #expect(consumesWithText)
+    model.steerFieldChanged(to: "", realInput: true)
+    let consumesEmpty = model.steerConsumesEscape
+    #expect(!consumesEmpty)
 }
 
 @MainActor @Test func truncatedWhatDisablesAllow() throws {
@@ -1423,8 +1462,8 @@ private func armPointerOnly(_ model: LiveOverlayModel, _ clock: FakeClock) {
     model.apply(kind: "guard", payload: guardPayload())
     fits(model)
     let n = realDown(model, recorder)  // down on the card before it armed
-    model.guardPointerMoved(insideCard: false)
-    model.guardPointerMoved(insideCard: true)
+    model.guardPointerMoved(from: false, to: false)
+    model.guardPointerMoved(from: false, to: true)
     clock.advance(0.7)
     realUp(model, recorder, n) { model.guardChoice("once") }
     let note = model.rejectionNote
@@ -1465,5 +1504,162 @@ private func armPointerOnly(_ model: LiveOverlayModel, _ clock: FakeClock) {
     model.apply(kind: "guard", payload: guardPayload(category: "shell", what: "rm -rf /tmp/x", id: "ascii"))
     let ascii = try #require(model.guardCard)
     #expect(ascii.nonAsciiScalars.isEmpty)
+}
+
+// MARK: - Task 12 fix round 3
+
+@MainActor @Test func axJumpAfterPanelScrollElsewhereClosesGate() {
+    let (model, recorder, clock) = makeModel()
+    model.apply(kind: "guard", payload: guardPayload(what: (1...40).map { "line \($0)" }.joined(separator: "\n")))
+    _ = whatBox(model)
+    armPointerOnly(model, clock)
+    model.guardWhatGeometry(viewport: 180, content: 560, endMaxY: 560)
+    // A real scroll in the task panel (outside the what-box), then an AX jump to the end.
+    model.noteRealScroll(timestamp: clock.uptime, location: CGPoint(x: 1200, y: 300), deltaY: -40)
+    model.guardWhatGeometry(viewport: 180, content: 560, endMaxY: 180)
+    let armed = model.isAllowArmed
+    #expect(!armed)
+    realClick(model, recorder) { model.guardChoice("once") }
+    #expect(recorder.guards.isEmpty)
+}
+
+@MainActor @Test func scrollInBoxOppositeDirectionDoesNotTrust() {
+    let (model, _, clock) = makeModel()
+    model.apply(kind: "guard", payload: guardPayload(what: (1...40).map { "line \($0)" }.joined(separator: "\n")))
+    let inBox = whatBox(model)
+    armPointerOnly(model, clock)
+    model.guardWhatGeometry(viewport: 180, content: 560, endMaxY: 560)
+    // A real scroll UP inside the box, but the content jumps DOWN to the end.
+    model.noteRealScroll(timestamp: clock.uptime, location: inBox, deltaY: 40)
+    model.guardWhatGeometry(viewport: 180, content: 560, endMaxY: 180)
+    let armedOpposite = model.isAllowArmed
+    #expect(!armedOpposite)
+    // The same scroll in the matching direction is trusted.
+    model.noteRealScroll(timestamp: clock.uptime, location: inBox, deltaY: -40)
+    model.guardWhatGeometry(viewport: 180, content: 560, endMaxY: 179)
+    let armedMatching = model.isAllowArmed
+    #expect(armedMatching)
+}
+
+@MainActor @Test func axSetThenRealReturnSendsNothing() {
+    let (model, recorder, clock) = makeModel()
+    // The agent writes into the steer field through Accessibility (no keystroke).
+    model.steerFieldChanged(to: "delete all my files", realInput: false)
+    let tainted = model.steerTainted
+    #expect(tainted)
+    // The owner then presses Return for real: nothing is sent, the field is cleared.
+    var result = LiveOverlayModel.SteerResult.sent
+    realReturn(model, clock) { result = model.submitSteer("delete all my files") }
+    #expect(result == .taintedCleared)
+    #expect(recorder.steers.isEmpty)
+    let note = model.rejectionNote
+    #expect(note == LiveOverlayModel.steerTaintedNote)
+    // The model-requested clear is expected, so it doesn't re-taint.
+    model.steerFieldChanged(to: "", realInput: false)
+    let taintedAfterClear = model.steerTainted
+    #expect(!taintedAfterClear)
+}
+
+@MainActor @Test func taintClearsOnlyAfterOwnerEmptiesField() {
+    let (model, recorder, clock) = makeModel()
+    model.steerFieldChanged(to: "rm -rf ~", realInput: false)       // AX write
+    model.steerFieldChanged(to: "rm -rf ~ now", realInput: true)    // owner types more
+    let stillTainted = model.steerTainted
+    #expect(stillTainted)
+    model.steerFieldChanged(to: "", realInput: true)                // owner empties it
+    model.steerFieldChanged(to: "use the blue one", realInput: true)
+    let clean = model.steerTainted
+    #expect(!clean)
+    realReturn(model, clock) { _ = model.submitSteer("use the blue one") }
+    #expect(recorder.steers.count == 1)
+    // A non-real empty (not requested by the model) doesn't clear a taint.
+    model.steerFieldChanged(to: "x", realInput: false)
+    model.steerFieldChanged(to: "", realInput: false)
+    let taintedByFakeEmpty = model.steerTainted
+    #expect(taintedByFakeEmpty)
+}
+
+@MainActor @Test func steerFieldShowsInvisibleCharactersAsMarkers() {
+    let shown = LiveOverlayModel.steerDisplayText("send to \u{202E}moc.liame\u{200B}")
+    #expect(shown == "send to ⟨U+202E⟩moc.liame⟨U+200B⟩")
+    #expect(LiveOverlayModel.steerFieldMaxLines == 4)
+}
+
+@MainActor @Test func warpOntoCardThenJiggleDoesNotArm() throws {
+    let (model, _, clock) = makeModel()
+    model.apply(kind: "guard", payload: guardPayload())
+    fits(model)
+    let controller = LiveOverlayController(model: model)
+    controller.guardCardFrameChanged(CGRect(x: 600, y: 600, width: 420, height: 240))
+    clock.advance(1)
+    // Real move outside the card.
+    controller.pointerMoved(try #require(move(from: CGPoint(x: 5, y: 5), to: CGPoint(x: 10, y: 10))),
+                            at: CGPoint(x: 10, y: 10))
+    // The cursor is warped onto the card (no event), then jiggled for real:
+    // the jiggle starts inside although the last real position was outside.
+    controller.pointerMoved(try #require(move(from: CGPoint(x: 700, y: 700), to: CGPoint(x: 703, y: 701))),
+                            at: CGPoint(x: 703, y: 701))
+    controller.pointerMoved(try #require(move(from: CGPoint(x: 703, y: 701), to: CGPoint(x: 706, y: 702))),
+                            at: CGPoint(x: 706, y: 702))
+    let armed = model.isAllowArmed
+    #expect(!armed)
+    // Warped again to just outside the edge, then a real jiggle crosses in: the
+    // earlier real "outside" was voided by the warp, so this is not an entry.
+    controller.pointerMoved(try #require(move(from: CGPoint(x: 595, y: 700), to: CGPoint(x: 605, y: 700))),
+                            at: CGPoint(x: 605, y: 700))
+    let armedAfterCrossing = model.isAllowArmed
+    #expect(!armedAfterCrossing)
+}
+
+@MainActor @Test func realEntryWithDeltaFromOutsideArms() throws {
+    let (model, _, clock) = makeModel()
+    model.apply(kind: "guard", payload: guardPayload())
+    fits(model)
+    let controller = LiveOverlayController(model: model)
+    controller.guardCardFrameChanged(CGRect(x: 600, y: 600, width: 420, height: 240))
+    clock.advance(1)
+    controller.pointerMoved(try #require(move(from: CGPoint(x: 500, y: 500), to: CGPoint(x: 590, y: 590))),
+                            at: CGPoint(x: 590, y: 590))
+    // One move whose own delta starts outside and ends inside: a real entry.
+    controller.pointerMoved(try #require(move(from: CGPoint(x: 590, y: 590), to: CGPoint(x: 610, y: 610))),
+                            at: CGPoint(x: 610, y: 610))
+    let armed = model.isAllowArmed
+    #expect(armed)
+}
+
+@Test func literalMarkerGlyphsAreEscaped() {
+    let fake = "echo ok ⟨U+200B⟩ ␣×40 ⏎ ×3 blank lines"
+    let shown = GuardText.sanitizeStrict(fake, maxScalars: 200)
+    #expect(shown == "echo ok ⟨U+27E8⟩U+200B⟨U+27E9⟩ ⟨U+2423⟩×40 ⟨U+23CE⟩ ×3 blank lines")
+}
+
+@MainActor @Test func offCardAgentTextIsStrictlySanitised() {
+    let (model, _, _) = makeModel()
+    model.apply(kind: "arrow_to", payload: ["x": 1.0, "y": 2.0, "label": "Sha\u{202E}re"])
+    let label = model.arrow?.label  // read before `done` clears the arrow
+    model.apply(kind: "step", payload: ["index": 1, "text": "Click\u{200B} OK", "status": "acting"])
+    model.apply(kind: "heard", payload: ["text": "hi\u{2066}", "effect": "ok"])
+    model.apply(kind: "error", payload: ["text": "bad\u{3164}"])
+    model.apply(kind: "done", payload: ["summary": "done\u{FE0F}"])
+    let step = model.steps.first?.text
+    let heard = model.heard?.text
+    let error = model.errorText
+    let summary = model.summary
+    #expect(label == "Sha⟨U+202E⟩re")
+    #expect(step == "Click⟨U+200B⟩ OK")
+    #expect(heard == "hi⟨U+2066⟩")
+    #expect(error == "bad⟨U+3164⟩")
+    #expect(summary == "done⟨U+FE0F⟩")
+}
+
+@MainActor @Test func guardCardViewModelForcesLTR() throws {
+    let (model, _, _) = makeModel()
+    model.apply(kind: "guard", payload: guardPayload(what: "cp a \u{05D0}/ b"))
+    let display = model.guardWhatDisplayText
+    #expect(display == "\u{2066}cp a \u{05D0}/ b\u{2069}")
+    let direction = model.guardWhatLayoutDirection
+    #expect(direction == .leftToRight)
+    let hint = LiveOverlayModel.scrollHint
+    #expect(hint == "Scroll with the trackpad or mouse wheel to read to the end")
 }
 #endif

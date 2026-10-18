@@ -95,7 +95,7 @@ final class LiveOverlayController {
     /// Start a fresh session: clears the previous task's state and shows the overlay.
     func beginSession(task: String) {
         model.reset()
-        model.taskText = LivePayload.sanitize(task, max: 1_000)
+        model.taskText = GuardText.sanitizeStrict(task, maxScalars: 1_000)
         show()
     }
 
@@ -273,7 +273,9 @@ final class LiveOverlayController {
             return
         }
         guard let frame = currentGuardFrame else { return }
-        model.guardPointerMoved(insideCard: frame.contains(point))
+        // Ruling 80: where this move started, by its own delta (top-left coordinates).
+        let start = CGPoint(x: point.x - event.deltaX, y: point.y - event.deltaY)
+        model.guardPointerMoved(from: frame.contains(start), to: frame.contains(point))
     }
 
     /// A real left-mouse-down the panel delivered (after its filter).
@@ -404,9 +406,12 @@ final class LiveOverlayPanel: NSPanel {
             return
         }
         if event.type == .scrollWheel {
-            overlayModel?.noteRealScroll(timestamp: event.timestamp)
+            let location = CGPoint(x: event.locationInWindow.x, y: frame.height - event.locationInWindow.y)
+            overlayModel?.noteRealScroll(timestamp: event.timestamp, location: location,
+                                         deltaY: event.scrollingDeltaY)
         }
         if event.type == .keyDown, let model = overlayModel {
+            model.noteRealKeyDown(timestamp: event.timestamp)
             // Only this real Return, while delivered, can send a steer (Ruling 63).
             model.dispatchingKeyDown = event
             defer { model.dispatchingKeyDown = nil }
