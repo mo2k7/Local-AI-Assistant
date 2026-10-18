@@ -623,9 +623,9 @@ def test_static_text_inside_delete_button_is_delete() -> None:
     assert verdict is not None and verdict.category is GuardCategory.DELETE
     # A coordinate click on the text resolves to the text, and is still DELETE.
     assert category_of("click", {"x": 600, "y": 420, **WHY}, state) is GuardCategory.DELETE
-    # The static text's own label counts even outside any button.
+    # R26: static text outside any command element is content, not a command.
     alone = screen(el(1, "AXStaticText", "Remove", (10.0, 10.0, 60.0, 20.0)))
-    assert category_of("click", {"element_id": 1}, alone) is GuardCategory.DELETE
+    assert category_of("click", {"element_id": 1}, alone) is None
     # A text/image inside a generic clickable element inherits that element's label.
     assert category_of("click", {"element_id": 6}, state) is GuardCategory.DELETE
     # An unlabelled icon inside an unlabelled button stays unguarded.
@@ -651,9 +651,8 @@ def test_long_label_with_delete_word_still_guarded() -> None:
         ("AXLink", "Delete this item from my saved list forever"): GuardCategory.DELETE,
         ("AXGroup", "Remove every photo from this shared album now"): GuardCategory.DELETE,
         ("AXLink", "Five ways to order better coffee online"): GuardCategory.PURCHASE,
-        ("AXRow", "Your order has shipped"): GuardCategory.PURCHASE,
-        ("AXCell", "Delete me.txt"): GuardCategory.DELETE,
-        ("AXStaticText", "Erase all content and settings on this Mac"): GuardCategory.DELETE,
+        ("AXButton", "Erase all content and settings on this Mac"): GuardCategory.DELETE,
+        ("AXImage", "Delete forever and never get it back"): GuardCategory.DELETE,
     }
     for (role, label), expected in cases.items():
         state = screen(el(9, role, label))
@@ -762,6 +761,148 @@ def test_long_command_truncation_is_marked() -> None:
     # A verdict built without full_what falls back to what.
     built = GuardVerdict(GuardCategory.SHELL, "Run x", "why", "k", False)
     assert built.full_what == "Run x"
+
+
+def test_canvas_typing_into_focused_document_not_credential() -> None:
+    # R25: a focused document surface (web canvas, generic group) is a known receiver.
+    docs = screen(el(1, "AXWebArea", "Untitled document - Google Docs",
+                     (0.0, 88.0, 1440.0, 812.0), focused=True),
+                  url="https://docs.google.com/document/d/1", app="Google Chrome",
+                  bundle="com.google.Chrome")
+    assert category_of("type_text", {"text": "Hello"}, docs) is None
+    assert category_of("type_text", {"element_id": 1, "text": "Hello"}, docs) is None
+    group = screen(el(1, "AXGroup", "Canvas", (0.0, 88.0, 1440.0, 812.0), focused=True))
+    assert category_of("type_text", {"text": "Hello"}, group) is None
+    canvas = screen(el(1, "AXGroup", "Board", (0.0, 88.0, 1440.0, 812.0), focused=True),
+                    tier="canvas")
+    assert category_of("type_text", {"text": "Hello"}, canvas) is None
+    assert category_of("type_text", {"x": 600, "y": 400, "text": "Hi", **WHY}, canvas) is None
+    # Still CREDENTIAL: a secret-looking focused receiver, or no focused element at all.
+    secret = screen(el(1, "AXGroup", "Password", (0.0, 88.0, 1440.0, 812.0), focused=True))
+    assert category_of("type_text", {"text": "x"}, secret) is GuardCategory.CREDENTIAL
+    nothing = screen(el(1, "AXWebArea", "Page", (0.0, 88.0, 1440.0, 812.0)))
+    verdict = verdict_for("type_text", {"text": "x"}, nothing)
+    assert verdict is not None and verdict.category is GuardCategory.CREDENTIAL
+
+
+def test_selecting_file_row_named_delete_not_guarded() -> None:
+    # R26: rows, cells, outline rows, list items and loose static text are content.
+    finder = screen(
+        el(1, "AXRow", "Delete me.txt", (100.0, 100.0, 600.0, 20.0), subrole="AXOutlineRow"),
+        el(2, "AXCell", "Delete me.txt", (100.0, 100.0, 300.0, 20.0)),
+        el(3, "AXStaticText", "Delete me.txt", (110.0, 102.0, 200.0, 16.0)),
+        el(4, "AXRow", "Your order has shipped", (100.0, 130.0, 600.0, 20.0)),
+        el(5, "AXOutlineRow", "Trash", (100.0, 160.0, 600.0, 20.0)),
+        el(6, "AXListItem", "Remove duplicates (draft)", (100.0, 190.0, 600.0, 20.0)),
+        el(7, "AXStaticText", "Buy milk", (100.0, 220.0, 100.0, 20.0)),
+        app="Finder",
+        bundle="com.apple.finder",
+    )
+    for element_id in range(1, 8):
+        assert category_of("click", {"element_id": element_id}, finder) is None, element_id
+        assert category_of("double_click", {"element_id": element_id}, finder) is None
+    headline = screen(el(1, "AXHeading", "How to delete your old accounts"),
+                      url="https://news.example/")
+    assert category_of("click", {"element_id": 1}, headline) is None
+
+
+def test_delete_button_still_guarded() -> None:
+    state = screen(
+        el(1, "AXButton", "Delete", (100.0, 100.0, 80.0, 24.0)),
+        el(2, "AXStaticText", "Delete", (110.0, 104.0, 60.0, 16.0)),
+        el(3, "AXLink", "Delete account", (100.0, 200.0, 120.0, 20.0)),
+        el(4, "AXMenuItem", "Move to Trash", (100.0, 300.0, 150.0, 20.0)),
+        el(5, "AXButton", "", (300.0, 100.0, 30.0, 30.0)),
+        el(6, "AXImage", "Delete", (305.0, 105.0, 20.0, 20.0)),
+        el(7, "AXMenuBarItem", "Delete", (500.0, 0.0, 60.0, 24.0)),
+        el(8, "AXPopUpButton", "Remove", (100.0, 400.0, 100.0, 24.0)),
+    )
+    for element_id in range(1, 9):
+        assert category_of("click", {"element_id": element_id}, state) is (
+            GuardCategory.DELETE
+        ), element_id
+    toolbar = screen(el(1, "AXButton", "Delete", subrole="AXToolbarButton"))
+    assert category_of("click", {"element_id": 1}, toolbar) is GuardCategory.DELETE
+
+
+def test_unresolved_coordinate_click_uses_intent_words() -> None:
+    canvas = screen(tier="canvas")
+    cases = {
+        "Click Delete": GuardCategory.DELETE,
+        "Press the Buy now button": GuardCategory.PURCHASE,
+        "Click Send to post the reply": GuardCategory.SEND_SUBMIT,
+        "Click Allow": GuardCategory.PERMISSION,
+        "Click Don't Save": GuardCategory.DISCARD_UNSAVED,
+    }
+    for intent, expected in cases.items():
+        args = {"intent": intent, "x": 600, "y": 400, **WHY}
+        verdict = Guard().check(validate_action("click", args, canvas), canvas)
+        assert verdict is not None and verdict.category is expected, intent
+    plain = {"intent": "Click the blue square", "x": 600, "y": 400, **WHY}
+    assert Guard().check(validate_action("click", plain, canvas), canvas) is None
+    # Keys with nothing focused and drags with an unresolved source use the intent too.
+    key = validate_action("key", {"intent": "Delete the selected file", "combo": "cmd+d"},
+                          canvas)
+    key_verdict = Guard().check(key, canvas)
+    assert key_verdict is not None and key_verdict.category is GuardCategory.DELETE
+    # A resolved target is classified by the target, not by the intent.
+    resolved = screen(el(1, "AXButton", "Blue", (500.0, 300.0, 200.0, 200.0)))
+    args = {"intent": "Click Delete", "x": 600, "y": 400, **WHY}
+    assert Guard().check(validate_action("click", args, resolved), resolved) is None
+
+
+def test_drop_outside_front_window_is_delete() -> None:
+    state = screen(
+        el(1, "AXWindow", "Documents", (100.0, 100.0, 800.0, 600.0), focused=True),
+        el(2, "AXCell", "Report.pdf", (150.0, 150.0, 60.0, 60.0)),
+        el(3, "AXCell", "Projects", (300.0, 150.0, 60.0, 60.0)),
+        el(4, "AXImage", "Projects on desktop", (1300.0, 840.0, 60.0, 50.0)),
+        app="Finder",
+        bundle="com.apple.finder",
+    )
+    outside = verdict_for("drag", {"element_id": 2, "to_x": 1320, "to_y": 860, **WHY}, state)
+    assert outside is not None and outside.category is GuardCategory.DELETE
+    assert not outside.allow_for_task_permitted
+    by_id = verdict_for("drag", {"element_id": 2, "to_element_id": 4}, state)
+    assert by_id is not None and by_id.category is GuardCategory.DELETE
+    # Inside the front window, onto a folder: not guarded.
+    assert category_of("drag", {"element_id": 2, "to_element_id": 3}, state) is None
+    assert category_of("drag", {"element_id": 2, "to_x": 320, "to_y": 170, **WHY}, state) is None
+    # A destination id that no longer resolves fails closed as well.
+    stale = PlannedAction(name="drag", args={"element_id": 2, "to_element_id": 999}, intent="x")
+    stale_verdict = Guard().check(stale, state)
+    assert stale_verdict is not None and stale_verdict.category is GuardCategory.DELETE
+
+
+def test_new_task_clears_allowances_keeps_denials() -> None:
+    state = screen(
+        el(1, "AXButton", "Send", (100.0, 100.0, 60.0, 24.0)),
+        el(2, "AXButton", "Next", (200.0, 100.0, 60.0, 24.0)),
+        app="Mail",
+        bundle="com.apple.mail",
+    )
+    guard = Guard()
+    send = guard.check(plan("click", {"element_id": 1}, state), state)
+    nxt = guard.check(plan("click", {"element_id": 2}, state), state)
+    assert send is not None and nxt is not None
+    guard.record(send, "task")
+    guard.record(nxt, "deny")
+    assert guard.is_preallowed(send) and guard.is_denied(nxt)
+    guard.new_task()
+    assert not guard.is_preallowed(send)
+    assert guard.is_denied(nxt)
+
+
+def test_literal_backslash_n_is_distinguishable() -> None:
+    literal = verdict_for("run_shell", {"command": "printf 'a\\nb'"}, screen())
+    newline = verdict_for("run_shell", {"command": "printf 'a\nb'"}, screen())
+    assert literal is not None and newline is not None
+    assert literal.what != newline.what
+    assert literal.what == "Run shell command: printf 'a\\\\nb'"
+    assert newline.what == "Run shell command: printf 'a\\nb'"
+    labelled = verdict_for("click", {"element_id": 9},
+                           screen(el(9, "AXButton", "Send \\u202e")))
+    assert labelled is not None and labelled.what == 'Click "Send \\\\u202e" in Safari'
 
 
 # --- scope rules ----------------------------------------------------------------------

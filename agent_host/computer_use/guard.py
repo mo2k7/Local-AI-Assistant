@@ -165,17 +165,24 @@ _MAX_DROP_AREA_RATIO = 16.0
 #: is also classified by the enclosing elements up to the first actionable one.
 _ACTIONABLE_ROLES = frozenset(
     {
-        "AXButton", "AXLink", "AXMenuItem", "AXCheckBox", "AXRadioButton", "AXPopUpButton",
-        "AXMenuButton", "AXCell", "AXRow", "AXDisclosureTriangle", "AXSwitch",
+        "AXButton", "AXLink", "AXMenuItem", "AXMenuBarItem", "AXCheckBox", "AXRadioButton",
+        "AXPopUpButton", "AXMenuButton", "AXCell", "AXRow", "AXOutlineRow", "AXListItem",
+        "AXDisclosureTriangle", "AXSwitch",
     }
 )
 #: Command roles: submit words count whatever the label's length.
 _COMMAND_ROLES = frozenset(
     {
-        "AXButton", "AXMenuItem", "AXCheckBox", "AXRadioButton", "AXMenuButton",
-        "AXPopUpButton",
+        "AXButton", "AXMenuItem", "AXMenuBarItem", "AXCheckBox", "AXRadioButton",
+        "AXMenuButton", "AXPopUpButton",
     }
 )
+#: Selecting content (R26): rows, cells, outline rows and list items. Their label is the
+#: content (a file name, a mail subject), so it never triggers the word rules.
+_SELECTION_ROLES = frozenset({"AXRow", "AXCell", "AXOutlineRow", "AXListItem", "AXColumn"})
+_SELECTION_SUBROLES = frozenset({"AXOutlineRow", "AXTableRow"})
+#: Static content (R26): counts only through an enclosing command element.
+_STATIC_ROLES = frozenset({"AXStaticText", "AXHeading"})
 #: Other roles count submit words only with a short, command-like label ("Read the post
 #: about our next release" is not a submit button). Delete/purchase/discard/permission
 #: words always count, whatever the length (fail closed).
@@ -323,7 +330,12 @@ def _norm(text: str) -> str:
     return " ".join(text.lower().split())
 
 
+_BACKSLASH = chr(0x5C)
+
+
 def _escape_char(ch: str) -> str:
+    if ch == _BACKSLASH:
+        return _BACKSLASH * 2  # R30: so literal "\\n" text can't pass for an escape
     if ch in _NAMED_ESCAPES:
         return _NAMED_ESCAPES[ch]
     category = unicodedata.category(ch)
@@ -352,6 +364,22 @@ def _visible(text: str, limit: int | None = None) -> str:
         hidden = len(text) - limit
         return "".join(_escape_char(ch) for ch in text[:limit]) + f"… (+{hidden} more chars)"
     return "".join(_escape_char(ch) for ch in text)
+
+
+def _word_categories(label: str, *, submit: bool) -> set[GuardCategory]:
+    """The word rules on a normalised label; submit words only count when ``submit``."""
+    found: set[GuardCategory] = set()
+    if _PURCHASE_WORDS.search(label):
+        found.add(GuardCategory.PURCHASE)
+    if _DELETE_WORDS.search(label):
+        found.add(GuardCategory.DELETE)
+    if _DISCARD_WORDS.search(label):
+        found.add(GuardCategory.DISCARD_UNSAVED)
+    if _PERMISSION_WORDS.search(label) and not _REFUSE_PERMISSION_WORDS.search(label):
+        found.add(GuardCategory.PERMISSION)
+    if submit and _SUBMIT_WORDS.search(label) and not _DISCARD_WORDS.search(label):
+        found.add(GuardCategory.SEND_SUBMIT)
+    return found
 
 
 def _has_control(text: str) -> bool:
@@ -392,6 +420,10 @@ class Guard:
                 )
             self._task_allowed.add(key)
             self._denied.discard(key)
+
+    def new_task(self) -> None:
+        """Start a new task: "Allow for this task" allowances end, denials stay (R29)."""
+        self._task_allowed.clear()
 
     def is_denied(self, verdict: GuardVerdict) -> bool:
         """Whether this category on this target was denied (or timed out) this session."""
@@ -447,6 +479,7 @@ class _Classifier:
         self.to_point = self._point("to_x", "to_y")
         self.destination = self._resolve_destination()
         self.drop_known = self._drop_target_known()
+        self.drop_outside_window = self._drop_outside_front_window()
 
     # -- target ------------------------------------------------------------------------
 
@@ -488,6 +521,28 @@ class _Classifier:
             if source_area > 0 and dest_area > _MAX_DROP_AREA_RATIO * source_area:
                 return False
         return True
+
+    def _front_window(self) -> Element | None:
+        windows = [el for el in self.state.elements if el.role == "AXWindow"]
+        focused = [el for el in windows if el.focused]
+        candidates = focused or windows
+        return candidates[0] if candidates else None
+
+    def _drop_outside_front_window(self) -> bool:
+        """Whether the drop point lies outside the front window (Dock, Trash, desktop)."""
+        if self.action.name != "drag":
+            return False
+        window = self._front_window()
+        if window is None:
+            return False
+        if self.to_point is not None:
+            x, y = self.to_point
+        elif self.destination is not None:
+            fx, fy, fw, fh = self.destination.frame
+            x, y = fx + fw / 2, fy + fh / 2
+        else:
+            return False
+        return not _contains(window.frame, x, y)
 
     def _resolve_destination(self) -> Element | None:
         if "to_element_id" in self.args:
@@ -546,6 +601,13 @@ class _Classifier:
             return set()
         found = self._own_label_categories(el)
         if el.role in _ACTIONABLE_ROLES:
+            if not _norm(el.label) and (el.role in _COMMAND_ROLES or el.role == "AXLink"):
+                # An unlabelled icon button: the text/images inside it say what it does.
+                for inner in self.state.elements:
+                    if inner.id != el.id and _inside(inner.frame, el.frame):
+                        label = _norm(inner.label)
+                        short = len(label.split()) <= _MAX_GENERIC_SUBMIT_WORDS
+                        found |= _word_categories(label, submit=short)
             return found
         enclosing = sorted(
             (
@@ -565,24 +627,20 @@ class _Classifier:
         return found
 
     def _own_label_categories(self, el: Element) -> set[GuardCategory]:
-        """The word rules applied to ``el``'s own label."""
-        found: set[GuardCategory] = set()
+        """The word rules applied to ``el``'s own label.
+
+        Selected content (rows, cells, list items) and static text never count by their
+        own label (R26); static text counts through its enclosing command element.
+        """
+        if (
+            el.role in _SELECTION_ROLES
+            or el.subrole in _SELECTION_SUBROLES
+            or el.role in _STATIC_ROLES
+        ):
+            return set()
         label = _norm(el.label)
         short = len(label.split()) <= _MAX_GENERIC_SUBMIT_WORDS
-        if _PURCHASE_WORDS.search(label):
-            found.add(GuardCategory.PURCHASE)
-        if _DELETE_WORDS.search(label):
-            found.add(GuardCategory.DELETE)
-        if _DISCARD_WORDS.search(label):
-            found.add(GuardCategory.DISCARD_UNSAVED)
-        if _PERMISSION_WORDS.search(label) and not _REFUSE_PERMISSION_WORDS.search(label):
-            found.add(GuardCategory.PERMISSION)
-        if (
-            _SUBMIT_WORDS.search(label)
-            and not _DISCARD_WORDS.search(label)
-            and (el.role in _COMMAND_ROLES or short)
-        ):
-            found.add(GuardCategory.SEND_SUBMIT)
+        found = _word_categories(label, submit=el.role in _COMMAND_ROLES or short)
         if el.role == "AXButton" and self._in_destructive_dialog(el) and not (
             _BACK_OUT_WORDS.search(label)
         ):
@@ -614,16 +672,34 @@ class _Classifier:
             found.add(GuardCategory.CREDENTIAL)
         return found
 
+    def _intent_categories(self) -> set[GuardCategory]:
+        """R27: with no element to classify, the model's own ``intent`` is the evidence."""
+        return _word_categories(_norm(self.action.intent), submit=True)
+
     def _classify_click(self) -> set[GuardCategory]:
         found = self._environment()
         if self.target is not None:
             found |= self._label_categories(self.target)
+        else:
+            found |= self._intent_categories()
         return found
 
     _classify_double_click = _classify_click
 
     def _typing_receiver_known(self) -> bool:
-        return self.target is not None and _is_text_entry(self.target)
+        """Whether the element that will receive typed text is known (R25).
+
+        Unknown only when nothing resolves (no target and nothing focused, or no element
+        under the point), or when a point in an accessible (``ax`` tier) app lands on a
+        non-field (the real field may be missing from the map). A focused or targeted
+        document surface (web canvas, generic group) and canvas-tier points are known.
+        """
+        target = self.target
+        if target is None:
+            return False
+        if _is_text_entry(target):
+            return True
+        return self.point is None or self.state.tier == "canvas"
 
     def _classify_type_text(self) -> set[GuardCategory]:
         found = self._environment()
@@ -664,6 +740,8 @@ class _Classifier:
             found |= self._label_categories(focused)
         elif key in _DELETE_KEYS and "cmd" in modifiers:
             found.add(GuardCategory.DELETE)  # cmd+delete moves the selection to the Trash
+        if focused is None:
+            found |= self._intent_categories()
         return found
 
     def _classify_drag(self) -> set[GuardCategory]:
@@ -676,6 +754,10 @@ class _Classifier:
             found.add(GuardCategory.DELETE)
         elif destination is not None and _DROP_DELETE_WORDS.search(_norm(destination.label)):
             found.add(GuardCategory.DELETE)
+        if self.drop_outside_window:
+            found.add(GuardCategory.DELETE)  # R28: Dock / Trash / desktop, fail closed
+        if self.target is None or destination is None:
+            found |= self._intent_categories()
         return found
 
     def _classify_run_shell(self) -> set[GuardCategory]:
