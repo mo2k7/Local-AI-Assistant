@@ -668,9 +668,13 @@ class GeminiClient:
                 code = getattr(e, "code", None)
                 msg = getattr(e, "message", None) or str(e)
                 if code == self.RATE_LIMIT_STATUS:
-                    last_exc = GeminiRateLimitError(f"Rate limit exceeded: {msg}", status_code=429)
+                    last_exc = GeminiRateLimitError(
+                        f"Rate limit exceeded on model '{model_name}': {msg}", status_code=429
+                    )
                 elif code in self.SERVER_ERROR_STATUSES:
-                    last_exc = GeminiServerError(f"Server error ({code}): {msg}", status_code=code)
+                    last_exc = GeminiServerError(
+                        f"Server error ({code}) from model '{model_name}': {msg}", status_code=code
+                    )
                 else:
                     # e.g. 400 when the selected model can't do computer use:
                     # name the model so the user knows what to change.
@@ -686,7 +690,7 @@ class GeminiClient:
                 delay = min(delay * self.BACKOFF_MULTIPLIER, self.MAX_BACKOFF_DELAY)
         if last_exc:
             raise last_exc
-        raise GeminiClientError("All computer-use retry attempts failed")
+        raise GeminiClientError(f"All retry attempts failed for model '{model_name}'")
 
     def supports_computer_agent(self, model: str) -> tuple[bool, str]:
         """Can ``model`` run the live computer-use agent (image input + function calling)?
