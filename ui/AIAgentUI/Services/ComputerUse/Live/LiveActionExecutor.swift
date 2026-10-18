@@ -770,6 +770,29 @@ struct LiveActionExecutor: Sendable {
     }
 
     /// Role or subrole says password field, or can't be read (fail closed).
+    /// Polls the pid's focused element every 20 ms (≤ 300 ms) until two
+    /// consecutive reads agree, then reports whether that settled focus is
+    /// `element`. Not settling in time, a halt or a cancellation fails closed.
+    private func focusSettlesOn(_ element: AXUIElement, pid: pid_t) async -> Bool {
+        var previous = ax.focusedElement(ofPid: pid)
+        for _ in 0..<15 {
+            do { try await sleep(20) } catch { return false }
+            if stopped { return false }
+            let current = ax.focusedElement(ofPid: pid)
+            let same = switch (previous, current) {
+            case (nil, nil): true
+            case let (a?, b?): CFEqual(a, b)
+            default: false
+            }
+            if same {
+                guard let current else { return false }
+                return CFEqual(current, element)
+            }
+            previous = current
+        }
+        return false
+    }
+
     private func looksSecure(_ element: AXUIElement) -> Bool {
         guard case let .values(v, errors) = reader.read(element, [kAXRoleAttribute, kAXSubroleAttribute]) else { return true }
         if errors[kAXSubroleAttribute] != nil || errors[kAXRoleAttribute] != nil { return true }
@@ -819,21 +842,31 @@ struct LiveActionExecutor: Sendable {
                                                    pre), used: "events")
             }
         }
-        // Build the posting plan: key taps and ≤ 20-unit chunks.
+        // Build the posting plan: key taps and ≤ 20-unit chunks. Ruling 90:
+        // Return (\n, \r, \r\n) and Tab are ALWAYS their own step — never
+        // inside a Unicode chunk — so focus can be re-checked after each one.
         enum Step: Sendable { case key(CGKeyCode), chunk([UniChar]) }
         var steps: [Step] = collapseFirst ? [.key(124)] : []                     // right arrow
-        for (i, line) in text.components(separatedBy: "\n").enumerated() {
-            if i > 0 { steps.append(.key(36)) }                                    // return
-            let units = Array(line.utf16)
+        var pending: [UniChar] = []
+        func flush() {
             var start = 0
-            while start < units.count {
-                var end = min(start + 20, units.count)
+            while start < pending.count {
+                var end = min(start + 20, pending.count)
                 // Never split a surrogate pair across two events.
-                if end < units.count, UTF16.isLeadSurrogate(units[end - 1]) { end -= 1 }
-                steps.append(.chunk(Array(units[start..<end])))
+                if end < pending.count, UTF16.isLeadSurrogate(pending[end - 1]) { end -= 1 }
+                steps.append(.chunk(Array(pending[start..<end])))
                 start = end
             }
+            pending = []
         }
+        for character in text {
+            switch character {
+            case "\n", "\r", "\r\n": flush(); steps.append(.key(36))                // return
+            case "\t": flush(); steps.append(.key(48))                                // tab
+            default: pending.append(contentsOf: character.utf16)
+            }
+        }
+        flush()
         // X6: before EVERY step, in one MainActor hop that also posts it: none
         // of our windows is key and the target is still frontmost.
         var typed = 0
@@ -844,9 +877,11 @@ struct LiveActionExecutor: Sendable {
                                                   pre), used: "events")
             }
             if halt.isHalted { return haltedResult(pre, used: "events") }
-            // The focus must still be on the anchored element, and it must not
-            // have become a password field.
-            guard let now = ax.focusedElement(ofPid: pid), CFEqual(now, element), secure || !looksSecure(element) else {
+            // The focus must still be on the anchored element, and the element
+            // focused NOW must not read as a password field (Ruling 90). A field
+            // that was secure from the start (the model typing into a password
+            // field it was shown as one) keeps that exemption.
+            guard let now = ax.focusedElement(ofPid: pid), CFEqual(now, element), secure || !looksSecure(now) else {
                 return RunResult(outcome: .failed("Stopped — the keyboard focus moved away from the field after \(typed) "
                     + "characters were typed.", pre), used: "events")
             }
@@ -868,6 +903,15 @@ struct LiveActionExecutor: Sendable {
                                                   pre), used: "events")
             }
             if case let .chunk(units) = step { typed += String(decoding: units, as: UTF16.self).count }
+            // Ruling 90: Return/Tab can move focus (submit a form, jump to the
+            // password field). Wait for focus to settle — two equal reads 20 ms
+            // apart, at most 300 ms — and stop if it is not on the anchor.
+            if case let .key(code) = step, code == 36 || code == 48 {
+                guard await focusSettlesOn(element, pid: pid) else {
+                    return RunResult(outcome: .failed("The keyboard focus moved after Return/Tab — stopped after "
+                        + "\(typed) characters.", pre), used: "events")
+                }
+            }
         }
         return nil
     }

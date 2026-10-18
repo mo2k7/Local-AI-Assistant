@@ -56,7 +56,9 @@ final class FakeAXActions: AXActing, @unchecked Sendable {
         if attribute == kAXFocusedAttribute, focusFollowsSet { focused = element }
         return result
     }
-    func focusedElement(ofPid pid: pid_t) -> AXUIElement? { focused }
+    /// Every focus read is logged ("focus") into `log`, if set.
+    var log: OrderLog?
+    func focusedElement(ofPid pid: pid_t) -> AXUIElement? { log?.add("focus"); return focused }
     func isSettable(_ attribute: String, on element: AXUIElement) -> Bool { settable.contains(attribute) }
     func copy(_ attribute: String, of element: AXUIElement) -> AnyObject? { calls.append("copy:\(attribute)"); return copies[attribute] }
     func pid(of element: AXUIElement) -> pid_t? { pidFor(element) }

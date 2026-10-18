@@ -498,4 +498,72 @@ private func waitGone(_ pid: pid_t) async -> Bool {
     #expect(OwnWindows.topWindowIsOurs(at: CGPoint(x: 10, y: 10), windows: parsed, ownPid: 77,
                                        overlayWindowNumbers: [], overlayInteractive: false))
 }
+// MARK: Ruling 90 — Return/Tab are their own chunk and focus settles after them
+
+final class OrderLog: @unchecked Sendable {
+    private let lock = NSLock()
+    private var items: [String] = []
+    func add(_ s: String) { lock.lock(); items.append(s); lock.unlock() }
+    var all: [String] { lock.lock(); defer { lock.unlock() }; return items }
+}
+
+@Test @MainActor func returnChunkSettlesBeforeNextChunk() async throws {
+    let scene = FakeScene()
+    scene.ax.settable = []
+    let log = OrderLog()
+    scene.ax.log = log
+    scene.poster.onPost = { e in
+        guard e.type == .keyDown else { return }
+        let code = e.getIntegerValueField(.keyboardEventKeycode)
+        log.add(code == 36 ? "return" : code == 48 ? "tab" : "chunk")
+    }
+    let r = await scene.executor().perform(act(["type": "type_text", "element_id": scene.id("Name"),
+                                                "text": "ab\tcd\nef"]), registry: scene.registry)
+    #expect(ok(r), "\(r)")
+    let entries = log.all
+    let posts = entries.filter { $0 != "focus" }
+    #expect(posts == ["chunk", "tab", "chunk", "return", "chunk"])     // Tab/Return never inside a chunk
+    // At least two focus reads (the settle) between each Tab/Return and the next chunk.
+    for marker in ["tab", "return"] {
+        let i = try #require(entries.firstIndex(of: marker))
+        let next = try #require(entries[(i + 1)...].firstIndex(of: "chunk"))
+        let reads = entries[(i + 1)..<next].filter { $0 == "focus" }.count
+        #expect(reads >= 2, "\(marker): only \(reads) focus reads before the next chunk")
+    }
+}
+
+@Test @MainActor func typingStopsWhenReturnMovesFocusToPasswordField() async throws {
+    let scene = FakeScene()
+    scene.ax.settable = []
+    let secure = scene.secure!
+    scene.poster.onPost = { [ax = scene.ax] e in
+        if e.type == .keyDown, e.getIntegerValueField(.keyboardEventKeycode) == 36 { ax.focused = secure }
+    }
+    let r = await scene.executor().perform(act(["type": "type_text", "element_id": scene.id("Name"),
+                                                "text": "user\nhunter2"]), registry: scene.registry)
+    #expect(!ok(r))
+    #expect(errorText(r).contains("focus moved after Return/Tab"))
+    #expect(errorText(r).contains("4 characters"))
+    let chunks = scene.poster.events.filter { $0.type == .keyDown && $0.getIntegerValueField(.keyboardEventKeycode) == 0 }
+    #expect(chunks.count == 1)                 // "hunter2" never typed
+}
+
+@Test @MainActor func focusCheckUsesCurrentlyFocusedElementSecureFlag() async throws {
+    // The focused element is still the anchored one, but it now reads as a
+    // password field (e.g. a page swapped the input type): stop.
+    let scene = FakeScene()
+    scene.ax.settable = []
+    var downs = 0
+    let field = scene.field!
+    scene.poster.onPost = { [tree = scene.tree] e in
+        guard e.type == .keyDown else { return }
+        downs += 1
+        if downs == 2 { tree.update(field) { $0.attrs[kAXSubroleAttribute] = "AXSecureTextField" as NSString } }
+    }
+    let text = String(repeating: "abcdefghij", count: 10)          // 5 chunks
+    let r = await scene.executor().perform(act(["type": "type_text", "element_id": scene.id("Name"), "text": text]),
+                                           registry: scene.registry)
+    #expect(!ok(r))
+    #expect(downs < 5)
+}
 #endif
