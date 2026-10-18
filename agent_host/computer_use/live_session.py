@@ -359,7 +359,7 @@ class LiveSession:
             if controls.stopped:
                 state = "stopped"
             elif controls.user_driving:
-                state = "user_driving"
+                state = "taken_over"  # protocol C8 spelling (Ruling 56)
             elif controls.paused:
                 state = "paused"
         mode = controls.mode if controls is not None else "auto"
@@ -418,6 +418,7 @@ class LiveSession:
     def _end_of_session(self, outcome: SessionOutcome | None, final: str) -> None:
         record = {
             "type": "computer_session_end",
+            "outcome": final,  # done / failed / stopped (audit only; the UI sees "stopped")
             "ok": bool(outcome and outcome.ok),
             "steps": self._executed,
             "verified": outcome.verified if outcome else "none",
@@ -431,7 +432,9 @@ class LiveSession:
             self._audit(record)
         except Exception:  # the outcome stands; never mask it with an audit failure
             logger.exception("computer-use: could not write the end-of-session audit record")
-        self._set_activity(final)
+        # Protocol C8 (Ruling 56): the session always ends in state "stopped"; success was
+        # already shown as ui.done{summary} and failure as ui.error{text}.
+        self._set_activity("stopped")
 
     def _failed(self, message: str) -> SessionOutcome:
         self._ui.emit("error", text=message)

@@ -656,7 +656,8 @@ async def test_p5_audit_failures_never_let_an_act_through_and_never_escape() -> 
     outcome = await h.run()  # returns; the failing end-of-session audit is contained
     assert not outcome.ok
     assert h.actuator.payloads == []
-    assert h.ui.of("state")[-1]["state"] == "failed"
+    assert h.ui.of("state")[-1]["state"] == "stopped"  # C8: the end state is "stopped"
+    assert h.ui.of("error")
 
 
 @pytest.mark.asyncio

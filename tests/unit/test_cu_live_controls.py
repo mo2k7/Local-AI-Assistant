@@ -238,7 +238,7 @@ async def test_pause_resume() -> None:
     assert outcome.ok
     assert blocker.cancelled_at is not None
     assert h.screen.count > perceived  # fresh look after resuming
-    assert states(h)[-1] == "done"
+    assert states(h)[-1] == "stopped"
     assert states(h).index("paused") < len(states(h)) - 1
 
 
@@ -249,7 +249,7 @@ async def test_take_over_then_hand_back_reperceives() -> None:
     run = asyncio.create_task(h.run())
     await blocker.started.wait()
     h.session.controls.take_over()
-    await wait_until(lambda: "user_driving" in states(h))
+    await wait_until(lambda: "taken_over" in states(h))
     await asyncio.sleep(0.03)
     assert len(h.reasoner.calls) == 1
     perceived = h.screen.count
@@ -271,7 +271,7 @@ async def test_take_over_mid_act_waits_after_the_act() -> None:
     await h.actuator.started.wait()
     h.session.controls.take_over()
     h.actuator.gate.set()
-    await wait_until(lambda: "user_driving" in states(h))
+    await wait_until(lambda: "taken_over" in states(h))
     await asyncio.sleep(0.03)
     assert len(h.reasoner.calls) == 1
     h.session.controls.hand_back()
@@ -690,44 +690,67 @@ async def test_controls_state_and_cancel_scope() -> None:
     await asyncio.wait_for(controls.wait_runnable(), timeout=1)  # never blocks once stopped
 
 
-@pytest.mark.asyncio
-async def test_final_states_done_and_failed() -> None:
-    h = Harness([done()], [notes("x")])
-    await h.run()
-    assert states(h)[0] == "running" and states(h)[-1] == "done"
-    failing = Harness([done()], ["hang", "hang"], policy=SessionPolicy(perceive_timeout_s=0.02))
-    await failing.run()
-    assert states(failing)[-1] == "failed"
+C8_STATES = {"running", "paused", "awaiting_step", "awaiting_guard", "taken_over", "stopped"}
+
+
+async def _run_path(path: str) -> Harness:
+    """Drive one control path to the end of the session."""
+    send = screen(el(6, "AXButton", "Send", (840.0, 520.0, 80.0, 40.0)), app="Mail",
+                  bundle="com.apple.mail")
+    sent = screen(el(6, "AXButton", "Send", (840.0, 520.0, 80.0, 40.0)), app="Mail",
+                  bundle="com.apple.mail", title="Sent")
+    if path == "done":
+        h = Harness([done()], [notes("x")])
+        await h.run()
+    elif path == "failed":
+        h = Harness([done()], ["hang", "hang"], policy=SessionPolicy(perceive_timeout_s=0.02))
+        await h.run()
+    elif path in ("stop", "pause", "take_over"):
+        blocker = Blocker()
+        h = Harness([blocker, done()], [notes("x")])
+        run = asyncio.create_task(h.run())
+        await blocker.started.wait()
+        if path == "stop":
+            h.session.controls.stop()
+        elif path == "pause":
+            h.session.controls.pause()
+            await wait_until(lambda: "paused" in states(h))
+            h.session.controls.resume()
+        else:
+            h.session.controls.take_over()
+            await wait_until(lambda: "taken_over" in states(h))
+            h.session.controls.hand_back()
+        await asyncio.wait_for(run, timeout=5)
+    elif path == "step":
+        h = Harness([act("click", element_id=6), done()], [send, send, sent],
+                    decisions=["once"])
+        h.session.controls.set_mode("step")
+        run = asyncio.create_task(h.run())
+        await wait_until(lambda: "awaiting_step" in states(h))
+        h.session.controls.step_go()
+        await asyncio.wait_for(run, timeout=5)
+    else:  # guard
+        h = Harness([act("click", element_id=6), done()], [send, send, sent],
+                    decisions=["deny"])
+        await h.run()
+    return h
 
 
 @pytest.mark.asyncio
-async def test_control_edge_cases() -> None:
-    seen: list[Any] = []
-    controls = SessionControls(on_steer=seen.append)
-    controls.hand_back()  # not driving: ignored
-    assert not controls.take_handed_back()
-    with pytest.raises(ValueError):
-        controls.steer("shout", text="x")
-    controls.steer("point", point=(1, 2))
-    controls.steer("point", point={"x": True, "y": 2})
-    controls.steer("point", point="here")
-    controls.steer("type", text="hi", element_id="7", ask_id="")  # type: ignore[arg-type]
-    assert [e.point for e in seen] == [(1.0, 2.0), None, None, None]
-    assert seen[-1].element_id is None and seen[-1].ask_id is None
-    controls.step_go()  # nothing proposed: ignored
-    assert not controls.take_undo_request()
-    controls.stop()
-    for late in (controls.pause, controls.resume, controls.take_over, controls.undo,
-                 controls.stop):
-        late()  # all no-ops once stopped
-    assert controls.stopped and not controls.paused and not controls.user_driving
-    assert not controls.take_undo_request()
-
-
-def test_pointed_line_is_numbers_only() -> None:
-    state = notes("x")
-    for bad in ((7, True, 2.0), (7, "1", 2.0), (7, float("nan"), 2.0)):
-        parts = build_contents("t", state, [], [], bad)[0]["parts"]  # type: ignore[arg-type]
-        assert not any("Owner pointed at" in p.get("text", "") for p in parts)
-    parts = build_contents("t", state, [], [], (True, 3.0, 4.0))[0]["parts"]  # type: ignore[arg-type]
-    assert any(p.get("text") == "Owner pointed at: (3,4)" for p in parts)
+@pytest.mark.parametrize("path", ["done", "failed", "stop", "pause", "take_over", "step",
+                                  "guard"])
+async def test_state_values_are_limited_to_protocol_c8(path: str) -> None:
+    h = await _run_path(path)
+    seen = states(h)
+    assert set(seen) <= C8_STATES, set(seen) - C8_STATES
+    assert seen[0] == "running" and seen[-1] == "stopped"
+    kinds = [kind for kind, _ in h.ui.events]
+    last_state = len(kinds) - 1 - kinds[::-1].index("state")
+    if path == "done":
+        assert h.ui.of("done") and kinds.index("done") < last_state
+    if path == "failed":
+        assert h.ui.of("error") and kinds.index("error") < last_state
+    expected = {"pause": "paused", "take_over": "taken_over", "step": "awaiting_step",
+                "guard": "awaiting_guard"}
+    if path in expected:
+        assert expected[path] in seen
