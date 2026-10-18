@@ -2659,9 +2659,11 @@ def test_runner_version_not_purchase() -> None:
 
 @pytest.mark.parametrize(
     "label",
-    ["1 " * 50_000, "Terminal" + " 1" * 50_000, "(" * 100_000, "a" * 100_000],
+    # Ruling 82: just under the 20,000-scalar cap, matched in FULL.
+    ["1 " * 9_999 + "1", "Terminal" + " 1" * 9_995, "(" * 19_999, "a" * 19_999],
 )
 def test_huge_label_classifies_fast(label: str) -> None:
+    assert len(label) < 20_000
     import time
 
     state = _open_with_state(label)
@@ -2674,11 +2676,11 @@ def test_huge_label_classifies_fast(label: str) -> None:
 def test_huge_label_keeps_its_end_for_extension_rules() -> None:
     state = screen(
         _window(), el(2, "AXOutline", "", (0.0, 0.0, 800.0, 800.0)),
-        el(3, "AXRow", "a" * 100_000 + ".command", (0.0, 100.0, 800.0, 20.0)),
+        el(3, "AXRow", "a" * 19_000 + ".command", (0.0, 100.0, 800.0, 20.0)),
         bundle="com.apple.finder",
     )
     assert _cat("double_click", {"element_id": 3}, state) is GuardCategory.SHELL
-    long_delete = screen(_window(), el(3, "AXButton", "Delete " + "x" * 100_000))
+    long_delete = screen(_window(), el(3, "AXButton", "Delete " + "x" * 19_000))
     assert _cat("click", {"element_id": 3}, long_delete) is GuardCategory.DELETE
 
 
@@ -2691,3 +2693,52 @@ def test_percent_encoded_lookalike_host(url: str) -> None:
     assert "lookalike characters" in verdict.why
     assert not verdict.allow_for_task_permitted
     assert f"(ex{chr(0xE4)}mple.com)" in verdict.what
+
+
+# --- Ruling 82: full-text matching under a hard cap --------------------------------------
+
+TOO_LONG_WHY = "Content too long to check " + chr(0x2014) + " review it yourself"
+
+
+def test_keyword_in_middle_of_long_label_is_found() -> None:
+    label = "x" * 600 + " Delete " + "y" * 892
+    assert len(label) == 1500 and label.index("Delete") == 601
+    state = screen(_window(), el(3, "AXButton", label))
+    assert _cat("click", {"element_id": 3}, state) is GuardCategory.DELETE
+
+
+@pytest.mark.parametrize("where", ["label", "value elsewhere", "typed text", "intent"])
+def test_over_cap_content_is_guarded_allow_once(where: str) -> None:
+    huge = "a" * 20_001
+    elements = [_window(), el(3, "AXButton", "Open"),
+                el(4, "AXTextField", "Password", (10.0, 10.0, 50.0, 20.0),
+                   subrole="AXSecureTextField", secure=True)]
+    name, args, intent = "click", {"element_id": 3}, ""
+    if where == "label":
+        elements[1] = el(3, "AXButton", huge)
+    elif where == "value elsewhere":
+        elements.append(el(5, "AXStaticText", "", (500.0, 500.0, 50.0, 20.0), value=huge))
+    elif where == "typed text":
+        name, args = "type_text", {"element_id": 4, "text": "s3cret" + huge, "mode": "insert"}
+    else:
+        intent = huge
+    state = screen(*elements)
+    verdict = _verdict(name, args, state, intent=intent)
+    assert verdict is not None and verdict.category is GuardCategory.SEND_SUBMIT
+    assert not verdict.allow_for_task_permitted and "task" not in verdict.buttons
+    assert verdict.why == TOO_LONG_WHY
+    assert len(verdict.what) < 1_000
+    assert "s3cret" not in verdict.what + verdict.full_what + verdict.target_key
+
+
+def test_over_cap_does_not_soften_run_shell() -> None:
+    state = screen(_window(), el(3, "AXButton", "a" * 20_001))
+    verdict = _verdict("run_shell", {"command": "ls"}, state)
+    assert verdict.category is GuardCategory.SHELL
+
+
+def test_over_cap_verdicts_are_keyed_by_their_content() -> None:
+    first = _verdict("click", {"element_id": 3}, screen(_window(), el(3, "AXButton", "a" * 20_001)))
+    second = _verdict("click", {"element_id": 3}, screen(_window(), el(3, "AXButton", "b" * 20_001)))
+    assert first.target_key != second.target_key
+    assert len(first.target_key) < 200

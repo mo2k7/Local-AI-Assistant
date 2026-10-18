@@ -35,6 +35,7 @@ any shortening is marked explicitly; it can never hide part of what is being app
 Ring rule: standard library plus ``actions`` / ``screen_state`` only.
 """
 
+import hashlib
 import re
 import unicodedata
 from collections.abc import Iterable
@@ -498,23 +499,16 @@ def _norm(text: str) -> str:
     return _skeleton(text, split=True)
 
 
-#: Round 5: every label / value the guard reads is clipped to this many scalars before
-#: any regex runs (huge labels can't make a rule slow). The start AND the end are kept,
-#: so leading words and end-anchored rules (a ".command" extension) still see them.
-_MAX_EXAMINED_CHARS = 512
-_CLIP_HEAD = 383
-_CLIP_TAIL = 128
-
-
-def _clip(text: str) -> str:
-    if len(text) <= _MAX_EXAMINED_CHARS:
-        return text
-    return f"{text[:_CLIP_HEAD]} {text[-_CLIP_TAIL:]}"
+#: Ruling 82: the rules match the FULL text (they are linear-time), but no single label,
+#: value or argument longer than this is examined at all: the action fails closed with an
+#: allow-once SEND_SUBMIT verdict instead (see ``_Classifier._oversize_verdict``).
+_MAX_EXAMINED_CHARS = 20_000
+_WHY_TOO_LONG = "Content too long to check " + chr(0x2014) + " review it yourself"
 
 
 def _skeleton(text: str, *, split: bool) -> str:
     """The one choke point: every word / pattern rule input passes through here."""
-    text = unicodedata.normalize("NFKD", _clip(text).translate(_PUNCTUATION))
+    text = unicodedata.normalize("NFKD", text.translate(_PUNCTUATION))
     kept: list[str] = []
     for ch in text:
         if ch.isspace():
@@ -898,6 +892,10 @@ class _Classifier:
     # -- classification ----------------------------------------------------------------
 
     def verdict(self) -> GuardVerdict | None:
+        if self.action.name != "run_shell":  # run_shell is SHELL and reads no labels
+            oversize = self._oversize_strings()
+            if oversize:
+                return self._oversize_verdict(oversize)
         handler = getattr(self, f"_classify_{self.action.name}", None)
         found: set[GuardCategory] = set(handler()) if handler else set()
         if not found:
@@ -914,6 +912,31 @@ class _Classifier:
             frame=self._frame(category),
             full_what=self._what(category, full=True),
             deny_key=self._deny_key(category, target_key),
+        )
+
+    def _oversize_strings(self) -> list[str]:
+        """Ruling 82: every string this check could examine that is over the cap."""
+        candidates = [v for v in self.args.values() if isinstance(v, str)]
+        candidates.append(self.action.intent)
+        for el in self.state.elements:
+            candidates += [el.label, el.value]
+        return [text for text in candidates if len(text) > _MAX_EXAMINED_CHARS]
+
+    def _oversize_verdict(self, oversize: list[str]) -> GuardVerdict:
+        """Fail closed without reading the content: SEND_SUBMIT, allow once only. The card
+        never shows typed text (it may be a secret); the key is a hash of the content."""
+        digest = hashlib.sha256("\x00".join(oversize).encode("utf-8", "surrogatepass"))
+        scope = self.host or self.state.bundle_id
+        category = GuardCategory.SEND_SUBMIT
+        return GuardVerdict(
+            category=category,
+            what=self._what_base(full=False),
+            why=_WHY_TOO_LONG,
+            target_key=f"{category.value}|{scope}|oversize|{self.action.name}|"
+            f"{digest.hexdigest()[:32]}",
+            allow_for_task_permitted=False,
+            frame=self._frame(category),
+            full_what=self._what_base(full=True),
         )
 
     def _in_settings(self) -> bool:
