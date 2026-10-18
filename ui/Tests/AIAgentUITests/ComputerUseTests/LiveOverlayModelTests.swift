@@ -16,29 +16,34 @@ private final class Recorder {
     var controls: [(action: String, mode: String?)] = []
     var steers: [(kind: String, text: String?, point: CGPoint?)] = []
     var guards: [(guardId: String, approved: Bool, scope: String)] = []
-    /// What `NSApp.currentEvent` would be while a button action runs.
-    var current: NSEvent?
     var nextEventNumber: Int64 = 1_000
+    let clock: FakeClock
+
+    init(clock: FakeClock) { self.clock = clock }
 
     func attach(_ model: LiveOverlayModel) {
         model.onControl = { [weak self] action, mode in self?.controls.append((action, mode)) }
         model.onSteer = { [weak self] kind, text, point in self?.steers.append((kind, text, point)) }
         model.onGuard = { [weak self] id, approved, scope in self?.guards.append((id, approved, scope)) }
-        model.currentEventProvider = { [weak self] in self?.current }
     }
 }
 
 @MainActor
 private final class FakeClock {
     var now = Date(timeIntervalSince1970: 1_000_000)
-    func advance(_ seconds: TimeInterval) { now = now.addingTimeInterval(seconds) }
+    /// Stands in for `ProcessInfo.systemUptime` (event timestamps are uptime-based).
+    var uptime: TimeInterval = 1_000
+    func advance(_ seconds: TimeInterval) {
+        now = now.addingTimeInterval(seconds)
+        uptime += seconds
+    }
 }
 
 @MainActor
 private func makeModel() -> (LiveOverlayModel, Recorder, FakeClock) {
     let clock = FakeClock()
-    let model = LiveOverlayModel(now: { clock.now })
-    let recorder = Recorder()
+    let model = LiveOverlayModel(now: { clock.now }, uptime: { clock.uptime })
+    let recorder = Recorder(clock: clock)
     recorder.attach(model)
     return (model, recorder, clock)
 }
@@ -51,7 +56,8 @@ private func mouseEvent(
     source: CGEventSourceStateID? = .hidSystemState,
     tagged: Bool = false,
     number: Int64? = nil,
-    pid: Int64? = 0
+    pid: Int64? = 0,
+    at uptime: TimeInterval? = 1_000
 ) -> NSEvent? {
     let src = source.flatMap { CGEventSource(stateID: $0) }
     guard let cg = CGEvent(mouseEventSource: src, mouseType: type,
@@ -61,25 +67,51 @@ private func mouseEvent(
     if let number { cg.setIntegerValueField(.mouseEventNumber, value: number) }
     // Hardware events carry no source pid; constructed ones carry ours unless reset.
     if let pid { cg.setIntegerValueField(.eventSourceUnixProcessID, value: pid) }
+    if let uptime { cg.timestamp = CGEventTimestamp(uptime * 1_000_000_000) }
     return NSEvent(cgEvent: cg)
 }
 
-private func keyEvent(_ keyCode: CGKeyCode, source: CGEventSourceStateID?, tagged: Bool = false) -> NSEvent? {
+private func keyEvent(
+    _ keyCode: CGKeyCode, source: CGEventSourceStateID?, tagged: Bool = false, at uptime: TimeInterval = 1_000
+) -> NSEvent? {
     let src = source.flatMap { CGEventSource(stateID: $0) }
     guard let cg = CGEvent(keyboardEventSource: src, virtualKey: keyCode, keyDown: true) else { return nil }
     if tagged { cg.setIntegerValueField(.eventSourceUserData, value: LiveInput.syntheticTag) }
     cg.setIntegerValueField(.eventSourceUnixProcessID, value: 0)
+    cg.timestamp = CGEventTimestamp(uptime * 1_000_000_000)
     return NSEvent(cgEvent: cg)
 }
 
-/// A real owner click: the overlay sees the hardware mouse-down, and the
-/// mouse-up is the current event while the button action runs.
-@MainActor
-private func realClick(_ model: LiveOverlayModel, _ recorder: Recorder, onCard: Bool = true) {
+/// A real hardware mouse-down delivered to the overlay; returns its event number.
+@MainActor @discardableResult
+private func realDown(_ model: LiveOverlayModel, _ recorder: Recorder, onCard: Bool = true) -> Int64 {
     recorder.nextEventNumber += 1
     let n = recorder.nextEventNumber
-    model.noteMouseDown(mouseEvent(.leftMouseDown, number: n)!, onGuardCard: onCard)
-    recorder.current = mouseEvent(.leftMouseUp, number: n)
+    model.noteMouseDown(mouseEvent(.leftMouseDown, number: n, at: recorder.clock.uptime)!, onGuardCard: onCard)
+    return n
+}
+
+/// What `LiveOverlayPanel.sendEvent` does for a mouse-up (Ruling 53): the event
+/// is "being dispatched" only while `action` (the button action) runs.
+@MainActor
+private func dispatch(_ model: LiveOverlayModel, _ event: NSEvent?, _ action: () -> Void = {}) {
+    model.dispatchingMouseUp = event
+    action()
+    model.dispatchingMouseUp = nil
+    if event?.type == .leftMouseUp { model.mouseUpDispatched() }
+}
+
+@MainActor
+private func realUp(_ model: LiveOverlayModel, _ recorder: Recorder, _ n: Int64, _ action: () -> Void = {}) {
+    dispatch(model, mouseEvent(.leftMouseUp, number: n, at: recorder.clock.uptime), action)
+}
+
+/// A real owner click; `action` runs while its mouse-up is being dispatched.
+@MainActor
+private func realClick(_ model: LiveOverlayModel, _ recorder: Recorder, onCard: Bool = true,
+                       _ action: () -> Void = {}) {
+    let n = realDown(model, recorder, onCard: onCard)
+    realUp(model, recorder, n, action)
 }
 
 /// Arm the card the way a real owner does: the pointer is seen outside it,
@@ -95,8 +127,7 @@ private func arm(_ model: LiveOverlayModel, _ clock: FakeClock) {
 @MainActor
 private func armAndClick(_ model: LiveOverlayModel, _ recorder: Recorder, _ clock: FakeClock, _ button: String) {
     arm(model, clock)
-    realClick(model, recorder)
-    model.guardChoice(button)
+    realClick(model, recorder) { model.guardChoice(button) }
 }
 
 private func guardPayload(
@@ -222,16 +253,14 @@ private func makeInvisibleTestPanel() -> LiveOverlayPanel {
     #expect(model.mode == "step")
 
     // A real click on the chip sends set_mode and switches immediately.
-    realClick(model, recorder, onCard: false)
-    model.selectMode("auto")
+    realClick(model, recorder, onCard: false) { model.selectMode("auto") }
     #expect(recorder.controls.count == 1)
     #expect(recorder.controls.first?.action == "set_mode")
     #expect(recorder.controls.first?.mode == "auto")
     #expect(model.modeChips.filter(\.isOn).map(\.id) == ["auto"])
 
     // Selecting the mode already on sends nothing.
-    realClick(model, recorder, onCard: false)
-    model.selectMode("auto")
+    realClick(model, recorder, onCard: false) { model.selectMode("auto") }
     #expect(recorder.controls.count == 1)
 
     // Step-by-step is the safe direction: no real click needed.
@@ -279,10 +308,8 @@ private func makeInvisibleTestPanel() -> LiveOverlayPanel {
         // Single-shot: the card is answered; further real clicks send nothing.
         let answered = model.guardCard?.answered ?? false
         #expect(answered)
-        realClick(model, recorder)
-        model.guardChoice("once")
-        realClick(model, recorder)
-        model.guardChoice(button)
+        realClick(model, recorder) { model.guardChoice("once") }
+        realClick(model, recorder) { model.guardChoice(button) }
         #expect(recorder.guards.count == 1)
     }
     // Deny needs no arming and no real click.
@@ -360,8 +387,7 @@ private func makeInvisibleTestPanel() -> LiveOverlayPanel {
     #expect(recorder.controls.map(\.action) == ["pause", "take_over"])
 
     // Handing back needs a real click; then it reacts locally at once.
-    realClick(model, recorder, onCard: false)
-    model.control("hand_back")
+    realClick(model, recorder, onCard: false) { model.control("hand_back") }
     #expect(model.state == "running")
     #expect(recorder.controls.map(\.action) == ["pause", "take_over", "hand_back"])
 
@@ -520,9 +546,9 @@ private func makeInvisibleTestPanel() -> LiveOverlayPanel {
     let armed1 = model.isAllowArmed
     #expect(!armed1)
     // A synthetic (tagged) mouse-down is never recorded, so its mouse-up can't approve.
-    model.noteMouseDown(try #require(mouseEvent(.leftMouseDown, tagged: true, number: 77)), onGuardCard: true)
-    recorder.current = mouseEvent(.leftMouseUp, tagged: true, number: 77)
-    model.guardChoice("once")
+    model.noteMouseDown(try #require(mouseEvent(.leftMouseDown, tagged: true, number: 77, at: clock.uptime)),
+                        onGuardCard: true)
+    dispatch(model, mouseEvent(.leftMouseUp, tagged: true, number: 77, at: clock.uptime)) { model.guardChoice("once") }
     #expect(recorder.guards.isEmpty)
 
     // Real moves from outside onto the card arm it; then a real click approves.
@@ -531,8 +557,7 @@ private func makeInvisibleTestPanel() -> LiveOverlayPanel {
     controller.pointerMoved(realMove, at: CGPoint(x: 700, y: 700))
     let armed2 = model.isAllowArmed
     #expect(armed2)
-    realClick(model, recorder)
-    model.guardChoice("once")
+    realClick(model, recorder) { model.guardChoice("once") }
     #expect(recorder.guards.count == 1)
 }
 
@@ -547,10 +572,8 @@ private func makeInvisibleTestPanel() -> LiveOverlayPanel {
     clock.advance(0.3)
     let armed3 = model.isAllowArmed
     #expect(!armed3)
-    realClick(model, recorder)
-    model.guardChoice("once")
-    realClick(model, recorder)
-    model.guardChoice("task")
+    realClick(model, recorder) { model.guardChoice("once") }
+    realClick(model, recorder) { model.guardChoice("task") }
     #expect(recorder.guards.isEmpty)
 
     // Dwell passed but the pointer never entered: still not armed.
@@ -561,8 +584,7 @@ private func makeInvisibleTestPanel() -> LiveOverlayPanel {
     model2.tick()
     let armed4 = model2.isAllowArmed
     #expect(!armed4)
-    realClick(model2, recorder2)
-    model2.guardChoice("once")
+    realClick(model2, recorder2) { model2.guardChoice("once") }
     #expect(recorder2.guards.isEmpty)
 
     // Deny never needs arming.
@@ -594,9 +616,10 @@ private func makeInvisibleTestPanel() -> LiveOverlayPanel {
 
     // A real Return / Space keypress as the triggering event can't approve.
     for code: CGKeyCode in [36, 49, 76] {
-        recorder.current = keyEvent(code, source: .hidSystemState)
-        model.guardChoice("once")
-        model.guardChoice("task")
+        dispatch(model, keyEvent(code, source: .hidSystemState, at: clock.uptime)) {
+            model.guardChoice("once")
+            model.guardChoice("task")
+        }
     }
     #expect(recorder.guards.isEmpty)
 
@@ -624,8 +647,7 @@ private func makeInvisibleTestPanel() -> LiveOverlayPanel {
     model.tick()
     let armed9 = model.isAllowArmed
     #expect(armed9)
-    realClick(model, recorder)
-    model.guardChoice("once")
+    realClick(model, recorder) { model.guardChoice("once") }
     #expect(recorder.guards.count == 1)
     let sent = try #require(recorder.guards.first)
     #expect(sent.guardId == guardId)
@@ -642,38 +664,43 @@ private func makeInvisibleTestPanel() -> LiveOverlayPanel {
     let armed10 = model.isAllowArmed
     #expect(armed10)
 
-    // An Accessibility press: no current event at all.
-    recorder.current = nil
+    // An Accessibility press: no mouse-up is being dispatched.
     model.guardChoice("once")
     #expect(recorder.guards.isEmpty)
     #expect(model.rejectionNote == LiveOverlayModel.clickRejectedNote)
 
     // A real mouse-up the overlay never saw go down (stale / foreign event).
-    recorder.current = mouseEvent(.leftMouseUp, number: 5)
-    model.guardChoice("once")
+    dispatch(model, mouseEvent(.leftMouseUp, number: 5, at: clock.uptime)) { model.guardChoice("once") }
     // A real click whose mouse-down was off the card.
-    realClick(model, recorder, onCard: false)
-    model.guardChoice("once")
+    realClick(model, recorder, onCard: false) { model.guardChoice("once") }
     // A posted event from another process (pid set), tagged, or non-HID.
-    model.noteMouseDown(try #require(mouseEvent(.leftMouseDown, number: 9, pid: 4242)), onGuardCard: true)
-    recorder.current = mouseEvent(.leftMouseUp, number: 9, pid: 4242)
-    model.guardChoice("once")
-    recorder.current = mouseEvent(.leftMouseUp, source: .combinedSessionState, number: 9)
-    model.guardChoice("once")
+    // (Each pairs a valid real down with the bad up, so only the up's check can refuse it.)
+    model.noteMouseDown(try #require(mouseEvent(.leftMouseDown, number: 9, at: clock.uptime)), onGuardCard: true)
+    dispatch(model, mouseEvent(.leftMouseUp, number: 9, pid: 4242, at: clock.uptime)) { model.guardChoice("once") }
+    model.noteMouseDown(try #require(mouseEvent(.leftMouseDown, number: 10, at: clock.uptime)), onGuardCard: true)
+    dispatch(model, mouseEvent(.leftMouseUp, source: .combinedSessionState, number: 10, at: clock.uptime)) {
+        model.guardChoice("once")
+    }
+    model.noteMouseDown(try #require(mouseEvent(.leftMouseDown, number: 11, at: clock.uptime)), onGuardCard: true)
+    dispatch(model, mouseEvent(.leftMouseUp, tagged: true, number: 11, at: clock.uptime)) { model.guardChoice("once") }
     #expect(recorder.guards.isEmpty)
 
     // A real click spent on "Show me first" can't be replayed by a later AX press on Allow.
-    realClick(model, recorder)
-    model.guardChoice("show_first")
+    realClick(model, recorder) { model.guardChoice("show_first") }
     model.guardChoice("once")
+    // ...nor by a second action in the same dispatch.
+    realClick(model, recorder) {
+        model.guardChoice("show_first")
+        model.guardChoice("once")
+    }
     #expect(recorder.guards.isEmpty)
 
     // A mouse-down made before the card armed doesn't count either.
     let (m2, r2, c2) = makeModel()
     m2.apply(kind: "guard", payload: guardPayload())
-    realClick(m2, r2)  // down while not armed
+    let early = realDown(m2, r2)  // down while not armed
     arm(m2, c2)
-    m2.guardChoice("once")
+    realUp(m2, r2, early) { m2.guardChoice("once") }
     #expect(r2.guards.isEmpty)
 
     // Autonomy-releasing controls need a real click too; the state doesn't flip.
@@ -711,8 +738,7 @@ private func makeInvisibleTestPanel() -> LiveOverlayPanel {
     model.guardCardMoved()
     let armed13 = model.isAllowArmed
     #expect(!armed13)
-    realClick(model, recorder)
-    model.guardChoice("once")
+    realClick(model, recorder) { model.guardChoice("once") }
     #expect(recorder.guards.isEmpty)
 
     // Controller: moves while the card's frame is unknown never count as "outside".
@@ -752,8 +778,7 @@ private func makeInvisibleTestPanel() -> LiveOverlayPanel {
     clock.advance(1)
     let armed17 = model.isAllowArmed
     #expect(!armed17)
-    realClick(model, recorder)
-    model.guardChoice("once")
+    realClick(model, recorder) { model.guardChoice("once") }
     #expect(recorder.guards.isEmpty)
     #expect(LiveOverlayModel.notArmedNote(card) == "Scroll to the end of the details to enable Allow.")
 
@@ -761,8 +786,7 @@ private func makeInvisibleTestPanel() -> LiveOverlayPanel {
     model.guardWhatReachedEnd()
     let armed18 = model.isAllowArmed
     #expect(armed18)
-    realClick(model, recorder)
-    model.guardChoice("once")
+    realClick(model, recorder) { model.guardChoice("once") }
     #expect(recorder.guards.count == 1)
 
     // A long command keeps its line count; a backend-truncated one is flagged.
@@ -874,8 +898,7 @@ private func makeInvisibleTestPanel() -> LiveOverlayPanel {
     model.apply(kind: "guard", payload: guardPayload())  // re-sent
     let card = try #require(model.guardCard)
     #expect(card.answered)
-    realClick(model, recorder)
-    model.guardChoice("once")
+    realClick(model, recorder) { model.guardChoice("once") }
     #expect(recorder.guards.count == 1)
 }
 
@@ -899,5 +922,75 @@ private func makeInvisibleTestPanel() -> LiveOverlayPanel {
 @Test func zeroWidthCharactersAreNeutralised() {
     let hidden = "rm\u{200B} -rf\u{2060} ~\u{FEFF}\u{00AD}\u{E0041}"
     #expect(LivePayload.sanitize(hidden, max: 100) == "rm\u{FFFD} -rf\u{FFFD} ~\u{FFFD}\u{FFFD}\u{FFFD}")
+}
+
+// MARK: - Ruling 53: only the mouse-up being dispatched, fresh and unspent
+
+@MainActor @Test func axPressAfterUnconsumedRealClickIsIgnored() {
+    let (model, recorder, clock) = makeModel()
+    model.apply(kind: "guard", payload: guardPayload())
+    arm(model, clock)
+    // The owner clicks the card background: a real down + up that no button uses.
+    realClick(model, recorder)
+    // Then a programmatic (Accessibility) press on Allow, no dispatch in flight.
+    model.guardChoice("once")
+    model.guardChoice("task")
+    #expect(recorder.guards.isEmpty)
+    #expect(model.rejectionNote == LiveOverlayModel.clickRejectedNote)
+}
+
+@MainActor @Test func staleMouseUpIsRejected() {
+    let (model, recorder, clock) = makeModel()
+    model.apply(kind: "guard", payload: guardPayload())
+    arm(model, clock)
+    let n = realDown(model, recorder)
+    let staleTime = clock.uptime - 0.6
+    dispatch(model, mouseEvent(.leftMouseUp, number: n, at: staleTime)) { model.guardChoice("once") }
+    #expect(recorder.guards.isEmpty)
+    // A fresh click still works.
+    realClick(model, recorder) { model.guardChoice("once") }
+    #expect(recorder.guards.count == 1)
+}
+
+@MainActor @Test func lastDownClearedOnEveryMouseUp() {
+    let (model, recorder, clock) = makeModel()
+    model.apply(kind: "guard", payload: guardPayload())
+    arm(model, clock)
+    // An unconsumed real click: its down is spent when the up is delivered...
+    let n = realDown(model, recorder)
+    realUp(model, recorder, n)
+    // ...so the same mouse-up replayed in a later dispatch can't use it.
+    dispatch(model, mouseEvent(.leftMouseUp, number: n, at: clock.uptime)) { model.guardChoice("once") }
+    #expect(recorder.guards.isEmpty)
+
+    // A down on the card followed by a down elsewhere: the card down is gone.
+    let onCard = realDown(model, recorder, onCard: true)
+    let offCard = realDown(model, recorder, onCard: false)
+    dispatch(model, mouseEvent(.leftMouseUp, number: onCard, at: clock.uptime)) { model.guardChoice("once") }
+    dispatch(model, mouseEvent(.leftMouseUp, number: offCard, at: clock.uptime)) { model.guardChoice("once") }
+    #expect(recorder.guards.isEmpty)
+}
+
+@MainActor @Test func onlyDispatchingMouseUpApproves() throws {
+    let (model, recorder, clock) = makeModel()
+    model.apply(kind: "guard", payload: guardPayload())
+    arm(model, clock)
+    let n = realDown(model, recorder)
+    // The valid down exists, but its mouse-up is not being dispatched (e.g. it
+    // is only what NSApp.currentEvent still remembers): refused.
+    model.guardChoice("once")
+    #expect(recorder.guards.isEmpty)
+    #expect(model.dispatchingMouseUp == nil)
+    // While it is being dispatched: accepted.
+    realUp(model, recorder, n) { model.guardChoice("once") }
+    #expect(recorder.guards.count == 1)
+
+    // The default provider reads the dispatch field and nothing else.
+    let fresh = LiveOverlayModel()
+    #expect(fresh.currentEventProvider() == nil)
+    let up = try #require(mouseEvent(.leftMouseUp, number: 1))
+    fresh.dispatchingMouseUp = up
+    let provided = fresh.currentEventProvider()
+    #expect(provided === up)
 }
 #endif

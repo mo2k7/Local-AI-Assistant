@@ -210,12 +210,23 @@ final class LiveOverlayModel: ObservableObject {
     /// `tool.confirm {request_id: guardId, approved, scope}`.
     var onGuard: (@MainActor (_ guardId: String, _ approved: Bool, _ scope: String) -> Void)?
 
-    /// The event that triggered the current action (fix C1). Approvals and
-    /// autonomy-releasing controls require it to be a real left-mouse-up whose
-    /// mouse-down the overlay saw; an Accessibility press has no such event.
-    var currentEventProvider: @MainActor () -> NSEvent? = { NSApp.currentEvent }
+    /// The left-mouse-up the overlay panel is dispatching RIGHT NOW (Ruling 53):
+    /// set by `LiveOverlayPanel.sendEvent` immediately before delivery and
+    /// cleared right after. Outside a dispatch it is nil, so an Accessibility
+    /// press (which arrives with no dispatch in flight) can never approve, and
+    /// `NSApp.currentEvent` — which keeps the last, already-handled event — is
+    /// never consulted.
+    var dispatchingMouseUp: NSEvent?
+
+    /// Where approvals read the triggering event from. Points at
+    /// `dispatchingMouseUp`; a test seam only.
+    var currentEventProvider: @MainActor () -> NSEvent? = { nil }
+
+    /// A mouse-up older than this (by `systemUptime`) is stale (Ruling 53).
+    static let maxClickAge: TimeInterval = 0.5
 
     private let now: @MainActor () -> Date
+    private let uptime: @MainActor () -> TimeInterval
     /// The last real left-mouse-down the overlay received.
     private var lastDown: (number: Int, onGuardCard: Bool, armed: Bool)?
     /// Event number of the last click already used for an action (single use).
@@ -225,8 +236,13 @@ final class LiveOverlayModel: ObservableObject {
 
     static let maxSteps = 200
 
-    init(now: @escaping @MainActor () -> Date = { Date() }) {
+    init(
+        now: @escaping @MainActor () -> Date = { Date() },
+        uptime: @escaping @MainActor () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
+    ) {
         self.now = now
+        self.uptime = uptime
+        currentEventProvider = { [weak self] in self?.dispatchingMouseUp }
     }
 
     // MARK: Derived
@@ -500,8 +516,19 @@ final class LiveOverlayModel: ObservableObject {
     /// A real left-mouse-down delivered to the overlay (the panel calls this
     /// after its fail-closed filter). Remembers whether it landed on an armed card.
     func noteMouseDown(_ event: NSEvent, onGuardCard: Bool) {
-        guard event.type == .leftMouseDown, LiveOverlayInputFilter.isApprovalEvent(event) else { return }
+        guard event.type == .leftMouseDown, LiveOverlayInputFilter.isApprovalEvent(event) else {
+            lastDown = nil
+            return
+        }
+        // A down off the card replaces any card down (Ruling 53), so only a
+        // control on the bar / panel can use it, never Allow.
         lastDown = (event.eventNumber, onGuardCard, onGuardCard && isAllowArmed)
+    }
+
+    /// Called after EVERY delivered left-mouse-up, whether or not a button used
+    /// it: the recorded mouse-down is spent (Ruling 53).
+    func mouseUpDispatched() {
+        lastDown = nil
     }
 
     /// True when the current event is a real left-mouse-up completing a real
@@ -510,6 +537,7 @@ final class LiveOverlayModel: ObservableObject {
     private func takeRealClick(armedCard: Bool) -> Bool {
         guard let event = currentEventProvider(), event.type == .leftMouseUp,
               LiveOverlayInputFilter.isApprovalEvent(event),
+              uptime() - event.timestamp <= Self.maxClickAge,
               let down = lastDown, down.number == event.eventNumber,
               consumedClick != event.eventNumber
         else {

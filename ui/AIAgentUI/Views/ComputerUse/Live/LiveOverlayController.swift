@@ -164,6 +164,7 @@ final class LiveOverlayController {
         p.sharingType = .none  // keep the overlay out of the agent's screenshots
         p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
         p.inputSuspended = interactionSuspended
+        p.overlayModel = model
         p.onDeliveredMouseDown = { [weak self] event in
             guard let self, let point = self.currentMousePoint() else { return }
             self.realMouseDown(event, at: point)
@@ -351,6 +352,8 @@ final class LiveOverlayPanel: NSPanel {
     /// Told about each real left-mouse-down before it is delivered, so an
     /// approving mouse-up can be matched to it (C1).
     var onDeliveredMouseDown: (@MainActor (NSEvent) -> Void)?
+    /// Receives the mouse-up being dispatched (Ruling 53).
+    weak var overlayModel: LiveOverlayModel?
 
     override var canBecomeKey: Bool { true }  // the steer text field needs typing
     override var canBecomeMain: Bool { false }
@@ -365,6 +368,16 @@ final class LiveOverlayPanel: NSPanel {
     override func sendEvent(_ event: NSEvent) {
         guard shouldDeliver(event) else { return }
         if event.type == .leftMouseDown { onDeliveredMouseDown?(event) }
+        if event.type == .leftMouseUp, let model = overlayModel {
+            // Only this mouse-up, while it is being delivered, can approve (Ruling 53).
+            model.dispatchingMouseUp = event
+            defer {
+                model.dispatchingMouseUp = nil
+                model.mouseUpDispatched()
+            }
+            super.sendEvent(event)
+            return
+        }
         super.sendEvent(event)
     }
 }
