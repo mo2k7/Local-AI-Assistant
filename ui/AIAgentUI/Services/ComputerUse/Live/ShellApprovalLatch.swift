@@ -8,8 +8,13 @@ import Foundation
 /// and fails on any other caller. The deliberately awkward initializer name is
 /// the marker that scan looks for.
 struct OverlayApprovalToken: Sendable {
-    init(onlyTheLiveOverlayModelMayCreateThis _: Void) {}
+    /// A private stored property of a type only this file can name: no
+    /// initializer can be added in an extension elsewhere (Z4).
+    private let witness: Witness
+    init(onlyTheLiveOverlayModelMayCreateThis _: Void) { witness = Witness() }
 }
+
+fileprivate struct Witness: Sendable {}
 
 /// App-side, fail-closed gate for `run_shell` (Rulings 55b, 68, X2). The
 /// executor runs a command only when this latch holds that EXACT command,
@@ -109,26 +114,32 @@ enum ShellRunner {
         if Task.isCancelled || isHalted() { return "The command was stopped before it started." }
 
         var attrs: posix_spawnattr_t?
-        posix_spawnattr_init(&attrs)
+        guard posix_spawnattr_init(&attrs) == 0 else { return "The command could not be prepared; nothing was run." }
         defer { posix_spawnattr_destroy(&attrs) }
-        posix_spawnattr_setflags(&attrs, Int16(POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_CLOEXEC_DEFAULT
-                                              | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK))
-        posix_spawnattr_setpgroup(&attrs, 0)          // new group, id = child pid
         var all = sigset_t()
         sigfillset(&all)
         sigdelset(&all, SIGKILL)
         sigdelset(&all, SIGSTOP)
-        posix_spawnattr_setsigdefault(&attrs, &all)
         var none = sigset_t()
         sigemptyset(&none)
-        posix_spawnattr_setsigmask(&attrs, &none)
-
         var actions: posix_spawn_file_actions_t?
-        posix_spawn_file_actions_init(&actions)
+        guard posix_spawn_file_actions_init(&actions) == 0 else {
+            return "The command could not be prepared; nothing was run."
+        }
         defer { posix_spawn_file_actions_destroy(&actions) }
-        posix_spawn_file_actions_addopen(&actions, 0, "/dev/null", O_RDONLY, 0)
-        posix_spawn_file_actions_addopen(&actions, 1, "/dev/null", O_WRONLY, 0)
-        posix_spawn_file_actions_addopen(&actions, 2, "/dev/null", O_WRONLY, 0)
+        let prepared = [
+            posix_spawnattr_setflags(&attrs, Int16(POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_CLOEXEC_DEFAULT
+                                                  | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK)),
+            posix_spawnattr_setpgroup(&attrs, 0),          // new group, id = child pid
+            posix_spawnattr_setsigdefault(&attrs, &all),
+            posix_spawnattr_setsigmask(&attrs, &none),
+            posix_spawn_file_actions_addopen(&actions, 0, "/dev/null", O_RDONLY, 0),
+            posix_spawn_file_actions_addopen(&actions, 1, "/dev/null", O_WRONLY, 0),
+            posix_spawn_file_actions_addopen(&actions, 2, "/dev/null", O_WRONLY, 0),
+        ]
+        guard prepared.allSatisfy({ $0 == 0 }) else {
+            return "The command could not be prepared; nothing was run."
+        }
 
         var pid: pid_t = 0
         let argv: [UnsafeMutablePointer<CChar>?] = [strdup("/bin/zsh"), strdup("-c"), strdup(command), nil]
@@ -156,8 +167,11 @@ enum ShellRunner {
             killer.terminate(reason: .cancelled)
         }
         timer.cancel()
-        // Kill whatever the command left behind in its group, then reap.
+        // Kill whatever the command left behind in its group, then reap. The
+        // delayed SIGKILL is disarmed BEFORE the reap, so it can never hit a
+        // reused pid group.
         await killer.finish()
+        killer.markReaped()
         var status: Int32 = 0
         while waitpid(child, &status, 0) == -1 && errno == EINTR {}
 
@@ -183,6 +197,7 @@ enum ShellRunner {
         private let grace: TimeInterval
         private var termSentAt: Date?
         private var storedReason: Reason?
+        private var reaped = false
 
         init(pgid: pid_t, grace: TimeInterval) { self.pgid = pgid; self.grace = grace }
 
@@ -194,7 +209,22 @@ enum ShellRunner {
             let first = termSentAt == nil
             if first { termSentAt = Date() }
             lock.unlock()
-            if first { _ = Darwin.kill(-pgid, SIGTERM) }
+            guard first else { return }
+            _ = Darwin.kill(-pgid, SIGTERM)
+            // Z1: a group that ignores SIGTERM still dies after the grace period
+            // (its leader may never exit on its own, so `finish` would never run).
+            let (pgid, grace) = (self.pgid, self.grace)
+            DispatchQueue.global().asyncAfter(deadline: .now() + grace) { [weak self] in
+                guard let self else { return }
+                self.lock.lock()
+                if !self.reaped { _ = Darwin.kill(-pgid, SIGKILL) }
+                self.lock.unlock()
+            }
+        }
+
+        /// Called right before the leader is reaped: disarms the delayed kill.
+        func markReaped() {
+            lock.lock(); reaped = true; lock.unlock()
         }
 
         private var sentAt: Date? { lock.lock(); defer { lock.unlock() }; return termSentAt }

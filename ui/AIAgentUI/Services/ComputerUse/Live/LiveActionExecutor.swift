@@ -717,6 +717,10 @@ struct LiveActionExecutor: Sendable {
             return RunResult(outcome: .refused(Self.staleIdsError, .notFound), used: "events")
         }
         if let mapped = registry.snapshot(containing: point) {
+            guard !mapped.secure else {
+                return RunResult(outcome: .refused("The field at that point is a password field; nothing was done.",
+                                                   .notFound), used: "events")
+            }
             guard let el = registry.resolve(mapped.id),
                   let now = AXElementMapBuilder.describe(el, id: mapped.id, reader: reader),
                   now.role == mapped.role, now.label == mapped.label else {
@@ -741,7 +745,8 @@ struct LiveActionExecutor: Sendable {
         // 4. Where did the focus land?
         let clickedNothingTyped = "Clicked at (\(Int(point.x)), \(Int(point.y))), but nothing was typed: "
         guard let focused, ax.pid(of: focused) == target,
-              let hit = ax.element(at: point, inPid: target), isSelfOrAncestor(focused, of: hit) else {
+              let hit = ax.element(at: point, inPid: target), isSelfOrAncestor(focused, of: hit),
+              let hitNow = AXElementMapBuilder.describe(hit, id: 0, reader: reader), !hitNow.secure else {
             return RunResult(outcome: .failed(clickedNothingTyped + "the keyboard focus is not on the field at that point "
                 + "(clicked, but nothing was typed).", .notFound), used: "events")
         }
@@ -762,6 +767,14 @@ struct LiveActionExecutor: Sendable {
         var anchored = r
         anchored.point = nil
         return await typeInto(focused, id: id, now: current, pre: .neutral, anchored)
+    }
+
+    /// Role or subrole says password field, or can't be read (fail closed).
+    private func looksSecure(_ element: AXUIElement) -> Bool {
+        guard case let .values(v, errors) = reader.read(element, [kAXRoleAttribute, kAXSubroleAttribute]) else { return true }
+        if errors[kAXSubroleAttribute] != nil || errors[kAXRoleAttribute] != nil { return true }
+        let secure = AXElementMapBuilder.secureRole
+        return (v[kAXRoleAttribute] as? String) == secure || (v[kAXSubroleAttribute] as? String) == secure
     }
 
     /// `hit` is `element` or one of its descendants (bounded walk up).
@@ -831,6 +844,12 @@ struct LiveActionExecutor: Sendable {
                                                   pre), used: "events")
             }
             if halt.isHalted { return haltedResult(pre, used: "events") }
+            // The focus must still be on the anchored element, and it must not
+            // have become a password field.
+            guard let now = ax.focusedElement(ofPid: pid), CFEqual(now, element), secure || !looksSecure(element) else {
+                return RunResult(outcome: .failed("Stopped — the keyboard focus moved away from the field after \(typed) "
+                    + "characters were typed.", pre), used: "events")
+            }
             let posted: Bool = await MainActor.run {
                 guard !halt.isHalted, !gate(), frontmost() == pid else { return false }
                 let source = SyntheticEvents.makeSource()
@@ -1227,14 +1246,22 @@ enum OwnWindows {
     }
 
     /// The on-screen windows, front to back (window metadata only).
-    nonisolated static func cgWindows() -> [CGWindowInfo] {
+    nonisolated static func cgWindows(ownPid: pid_t = ProcessInfo.processInfo.processIdentifier) -> [CGWindowInfo] {
         let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
             as? [[String: Any]] ?? []
-        return info.compactMap { w in
+        return parseWindows(info, ownPid: ownPid)
+    }
+
+    /// An entry that can't be read counts as an unknown window of OURS,
+    /// covering everything, on top (fail closed).
+    nonisolated static func parseWindows(_ info: [[String: Any]], ownPid: pid_t) -> [CGWindowInfo] {
+        info.map { w in
             guard let pid = w[kCGWindowOwnerPID as String] as? Int32,
                   let number = w[kCGWindowNumber as String] as? Int,
                   let dict = w[kCGWindowBounds as String] as? NSDictionary,
-                  let bounds = CGRect(dictionaryRepresentation: dict) else { return nil }
+                  let bounds = CGRect(dictionaryRepresentation: dict) else {
+                return CGWindowInfo(number: -1, ownerPid: ownPid, bounds: .infinite, alpha: 1)
+            }
             return CGWindowInfo(number: number, ownerPid: pid, bounds: bounds,
                                 alpha: (w[kCGWindowAlpha as String] as? Double) ?? 1)
         }
@@ -1293,8 +1320,8 @@ struct ActRequest {
 
     struct Invalid: Error { let text: String }
 
-    /// At most 10 000 UTF-16 units, the same cap Python enforces for
-    /// type_text (Ruling 66).
+    /// At most 10 000 UTF-16 units: Python `actions.MAX_TYPE_TEXT_UNITS`
+    /// (Ruling 66).
     static let maxTextUTF16 = 10_000
 
     static let types: Set<String> = [

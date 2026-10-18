@@ -73,14 +73,40 @@ private func keyDowns(_ events: [CGEvent]) -> [CGEvent] { events.filter { $0.typ
     #expect(latch.consume(nfc))
 }
 
+/// Z4: any way of making the token outside the two allowed files.
+func tokenScanViolations(_ text: String) -> [String] {
+    let compact = text.replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+    var found: [String] = []
+    if compact.contains("onlyTheLiveOverlayModelMayCreateThis") { found.append("initializer label") }
+    if compact.range(of: #"extension\s+OverlayApprovalToken\b"#, options: .regularExpression) != nil {
+        found.append("extension")
+    }
+    if compact.range(of: #"typealias\s+\w+\s*=\s*OverlayApprovalToken\b"#, options: .regularExpression) != nil {
+        found.append("typealias")
+    }
+    return found
+}
+
 @Test func shellLatchApproveOnlyCalledFromOverlay() throws {
-    // Only the overlay model (13b-2) may construct the token; tests may too.
+    // The scanner catches every bypass form.
+    for bypass in ["let t = OverlayApprovalToken(onlyTheLiveOverlayModelMayCreateThis: ())",
+                   "let t: OverlayApprovalToken = .init(onlyTheLiveOverlayModelMayCreateThis: ())",
+                   "OverlayApprovalToken (\n  onlyTheLiveOverlayModelMayCreateThis : () )",
+                   "extension OverlayApprovalToken { static var any: Self { fatalError() } }",
+                   "extension   OverlayApprovalToken\n{ }",
+                   "typealias Tok = OverlayApprovalToken",
+                   "typealias   T=OverlayApprovalToken"] {
+        #expect(!tokenScanViolations(bypass).isEmpty, "\(bypass)")
+    }
+    #expect(tokenScanViolations("let latch = ShellApprovalLatch.shared").isEmpty)
+
+    // Only the declaring file and the overlay model (13b-2) may do any of it.
     let root = URL(fileURLWithPath: #filePath)
         .deletingLastPathComponent().deletingLastPathComponent()
         .deletingLastPathComponent().deletingLastPathComponent()      // …/ui
         .appendingPathComponent("AIAgentUI")
-    let allowed = "Views/ComputerUse/Live/LiveOverlayModel.swift"
-    let needle = "OverlayApprovalToken(onlyTheLiveOverlayModelMayCreateThis:"
+    let allowed: Set<String> = ["Views/ComputerUse/Live/LiveOverlayModel.swift",
+                                "Services/ComputerUse/Live/ShellApprovalLatch.swift"]
     let files = try #require(FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil))
     var offenders: [String] = []
     var scanned = 0
@@ -88,10 +114,10 @@ private func keyDowns(_ events: [CGEvent]) -> [CGEvent] { events.filter { $0.typ
         scanned += 1
         let text = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
         let rel = url.path.replacingOccurrences(of: root.path + "/", with: "")
-        if text.contains(needle), rel != allowed { offenders.append(rel) }
+        if !allowed.contains(rel), !tokenScanViolations(text).isEmpty { offenders.append(rel) }
     }
     #expect(scanned > 50, "scanned only \(scanned) files under \(root.path)")
-    #expect(offenders.isEmpty, "token constructed outside the overlay model: \(offenders)")
+    #expect(offenders.isEmpty, "token made outside the overlay model: \(offenders)")
 }
 
 // MARK: Ruling 68 — no NUL / C0 / DEL in shell commands
@@ -199,6 +225,9 @@ private func keyDowns(_ events: [CGEvent]) -> [CGEvent] { events.filter { $0.typ
         .split(whereSeparator: \.isNewline).compactMap { Int32($0) }
     #expect(!listed.isEmpty)
     #expect(!listed.contains(leaked), "child inherited fd \(leaked): \(listed)")
+    // Only what a clean `/bin/zsh -c 'ls /dev/fd'` shows by itself: 0–2 plus
+    // the two descriptors zsh/ls open on their own (3 and 4 on macOS).
+    #expect(Set(listed).isSubset(of: [0, 1, 2, 3, 4]), "unexpected descriptors in the child: \(listed)")
 }
 
 // MARK: X4/X5 — layout after activation, with the combo's modifiers
@@ -350,5 +379,123 @@ final class CancelAfterPoster: EventPosting, @unchecked Sendable {
     let succeeded = await task.value
     #expect(!succeeded)
     #expect(scene.ax.calls.isEmpty)
+}
+// MARK: Fix round 3
+
+private func waitGone(_ pid: pid_t) async -> Bool {
+    for _ in 0..<60 {
+        if kill(pid, 0) != 0 && errno == ESRCH { return true }
+        try? await Task.sleep(nanoseconds: 50_000_000)
+    }
+    return false
+}
+
+@Test func runShellKillsGroupWhoseLeaderIgnoresSigterm() async throws {
+    for variant in ["timeout", "cancel"] {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("ShellTERM-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let pidFile = dir.appendingPathComponent("pid").path
+        let cmd = "trap '' TERM; echo $$ > '\(pidFile)'; while true; do sleep 0.1; done"
+        let started = Date()
+        let task = Task { await ShellRunner.run(cmd, timeout: variant == "timeout" ? 0.5 : 60, graceSeconds: 0.5) }
+        if variant == "cancel" {
+            for _ in 0..<40 where !FileManager.default.fileExists(atPath: pidFile) {
+                try await Task.sleep(nanoseconds: 25_000_000)
+            }
+            try await Task.sleep(nanoseconds: 100_000_000)
+            task.cancel()
+        }
+        let result = await task.value
+        let elapsed = Date().timeIntervalSince(started)
+        #expect(result != nil, "\(variant)")
+        let limit = 3.0
+        #expect(elapsed < limit, "\(variant): run took \(elapsed)s")
+        let text = (try? String(contentsOfFile: pidFile, encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let shell = try #require(text.flatMap { pid_t($0) }, "\(variant)")
+        #expect(await waitGone(shell), "\(variant): shell \(shell) survived")
+    }
+}
+
+@Test func systemLayoutResolvesCtrlAndCmdOptionLetterCombosOnUS() async throws {
+    let us = SystemKeyboardLayout(sourceID: "com.apple.keylayout.US")
+    let ctrlC = try #require(await SyntheticEvents.resolve("ctrl+c", layout: us), "US layout not available")
+    #expect(ctrlC.keyCode == 8)
+    #expect(ctrlC.flags.contains(.maskControl))
+    let cmdOptI = try #require(await SyntheticEvents.resolve("cmd+option+i", layout: us))
+    #expect(cmdOptI.keyCode == 34)
+    #expect(cmdOptI.flags.contains(.maskCommand))
+    #expect(cmdOptI.flags.contains(.maskAlternate))
+    let optA = try #require(await SyntheticEvents.resolve("option+a", layout: us))
+    #expect(optA.keyCode == 0)
+    #expect(optA.flags.contains(.maskAlternate))
+}
+
+@Test func commandLayerOnlyWhenCmdIsInTheCombo() async {
+    // Dvorak–QWERTY ⌘ stays right (X5): the ⌘ layer for cmd combos, none otherwise.
+    #expect(await SyntheticEvents.resolve("cmd+option+c", layout: CommandLayerLayout())?.keyCode == 8)
+    #expect(await SyntheticEvents.resolve("ctrl+c", layout: CommandLayerLayout())?.keyCode == 34)
+    #expect(await SyntheticEvents.resolve("option+c", layout: CommandLayerLayout())?.keyCode == 34)
+}
+
+@Test func plusAndAsteriskResolveToMainRowOnUS() async throws {
+    let us = SystemKeyboardLayout(sourceID: "com.apple.keylayout.US")
+    let plus = try #require(await SyntheticEvents.resolve("cmd+plus", layout: us), "cmd+plus refused on US")
+    #expect(plus.keyCode == 24)
+    #expect(plus.flags.contains(.maskShift))
+    let star = try #require(await SyntheticEvents.resolve("cmd+*", layout: us), "cmd+* refused on US")
+    #expect(star.keyCode == 28)
+    #expect(star.flags.contains(.maskShift))
+    let one = try #require(await SyntheticEvents.resolve("cmd+1", layout: us))
+    #expect(one.keyCode == 18)
+}
+
+@Test @MainActor func typeAtPointRefusesWhenFocusIsContainerOfSecureHit() async throws {
+    let point = CGPoint(x: 300, y: 352)                  // inside "Password" (200, 340, 200, 24)
+    // Focus lands on a container whose descendant under the point is secure.
+    var scene = FakeScene()
+    scene.ax.settable = []
+    let container = scene.tree.add(role: "AXGroup", frame: (150, 290, 400, 120))
+    scene.ax.parents = [(child: scene.secure, parent: container)]
+    scene.ax.elementAtPoint = scene.secure
+    scene.poster.onPost = { [ax = scene.ax] e in if e.type == .leftMouseUp { ax.focused = container } }
+    scene.ax.pidFor = { _ in 4242 }
+    // A point only the window covers in the map (so the pre-click check passes).
+    let open = CGPoint(x: 500, y: 400)
+    var r = await scene.executor().perform(act(["type": "type_text", "x": open.x, "y": open.y, "text": "pw"]),
+                                           registry: scene.registry)
+    #expect(!ok(r))
+    #expect(errorText(r).contains("clicked, but nothing was typed"))
+    #expect(scene.poster.events.filter { $0.type == .keyDown }.isEmpty)
+    // The mapped element under the point is secure: refused before the click.
+    scene = FakeScene()
+    r = await scene.executor().perform(act(["type": "type_text", "x": point.x, "y": point.y, "text": "pw"]),
+                                       registry: scene.registry)
+    #expect(!ok(r))
+    #expect(scene.poster.events.isEmpty)
+}
+
+@Test @MainActor func typingStopsWhenFocusMovesToPasswordFieldMidway() async throws {
+    let scene = FakeScene()
+    scene.ax.settable = []
+    let secure = scene.secure!
+    var keyDowns = 0
+    scene.poster.onPost = { [ax = scene.ax] e in
+        if e.type == .keyDown { keyDowns += 1; if keyDowns == 3 { ax.focused = secure } }
+    }
+    let text = String(repeating: "abcdefghij", count: 20)          // 10 chunks
+    let r = await scene.executor().perform(act(["type": "type_text", "element_id": scene.id("Name"), "text": text]),
+                                           registry: scene.registry)
+    #expect(!ok(r))
+    #expect(keyDowns < 10)
+    #expect(errorText(r).contains("focus"))
+}
+
+@Test func cgWindowEntriesThatFailToParseCountAsOursOnTop() {
+    let parsed = OwnWindows.parseWindows([["kCGWindowOwnerPID": "garbage"]], ownPid: 77)
+    #expect(parsed.count == 1)
+    #expect(parsed.first?.ownerPid == 77)
+    #expect(OwnWindows.topWindowIsOurs(at: CGPoint(x: 10, y: 10), windows: parsed, ownPid: 77,
+                                       overlayWindowNumbers: [], overlayInteractive: false))
 }
 #endif
