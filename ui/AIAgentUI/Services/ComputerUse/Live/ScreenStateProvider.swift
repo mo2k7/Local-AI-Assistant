@@ -14,6 +14,8 @@ struct LiveScreenshot: @unchecked Sendable {
     let heightPt: Int
     /// The display's backing scale (pixels per point), e.g. 2.0 on Retina.
     let scale: Double
+    /// How many target-app windows the image shows.
+    var windowCount: Int = 1
 }
 
 /// The app the agent perceives and acts on.
@@ -57,16 +59,30 @@ struct TargetApp: Sendable, Equatable {
 /// The element map (≤ 1.0 s budget, Ruling 15) and the screenshot run
 /// concurrently. Any failure becomes `{op_id, error}` (C1); it never throws
 /// for a perception failure.
+///
+/// Redaction: the screenshot shows only the target app's windows. Secure
+/// fields listed in the map are covered by `MarkAnnotator`. When the map does
+/// not cover everything the image shows (it was truncated, or the target has
+/// more than one window on screen), a separate secure-field scan (no values
+/// read, own 0.3 s budget) finds the rest. If that scan cannot finish, the
+/// payload carries NO image (`screenshot_png_b64: ""`) rather than one that
+/// may show an unredacted field.
 struct ScreenStateProvider: Sendable {
-    var screenshot: @Sendable () async throws -> LiveScreenshot
+    var screenshot: @Sendable (_ targetPid: pid_t) async throws -> LiveScreenshot
     var targetApp: @Sendable () -> TargetApp?
     var elementMap: @Sendable (_ pid: pid_t, _ maxElements: Int) -> ElementMap
+    var secureScan: @Sendable (_ pid: pid_t) -> SecureFieldScan
     var accessibilityTrusted: @Sendable () -> Bool
+    /// Annotation seam (tests); nil means it could not draw.
+    var annotate: @Sendable (CGImage, [LiveElement], CGFloat, [CGRect]) -> CGImage? = {
+        MarkAnnotator.annotate(image: $0, elements: $1, scale: $2, redact: $3)
+    }
 
     static let live = ScreenStateProvider(
-        screenshot: { try await ScreenCaptureService.shared.captureLiveScreenshot() },
+        screenshot: { pid in try await ScreenCaptureService.shared.captureLiveScreenshot(targetPid: pid) },
         targetApp: { TargetApp.current() },
         elementMap: { pid, maxElements in AXElementMapBuilder.build(pid: pid, maxElements: maxElements) },
+        secureScan: { pid in AXElementMapBuilder.secureFieldScan(pid: pid) },
         accessibilityTrusted: { AXIsProcessTrusted() }
     )
 
@@ -84,7 +100,7 @@ struct ScreenStateProvider: Sendable {
 
         let shot: LiveScreenshot
         do {
-            shot = try await screenshot()
+            shot = try await screenshot(app.pid)
         } catch {
             mapTask.cancel()
             _ = await mapTask.value
@@ -95,14 +111,27 @@ struct ScreenStateProvider: Sendable {
         let map = await mapTask.value
         try Task.checkCancellation()
 
-        let imageScale = shot.widthPt > 0 ? CGFloat(shot.image.width) / CGFloat(shot.widthPt) : 1
-        let elements = map.elements
-        let encoded: String? = await Task.detached(priority: .userInitiated) {
-            let annotated = MarkAnnotator.annotate(image: shot.image, elements: elements, scale: imageScale)
-            return Self.pngData(annotated)?.base64EncodedString()
-        }.value
-        guard let encoded else {
-            return Self.errorPayload(opId, "Could not encode the screenshot")
+        var redact: [CGRect] = []
+        var imageAllowed = true
+        if map.truncated || shot.windowCount > 1 {
+            let secureScan = self.secureScan
+            let scan = await Task.detached(priority: .userInitiated) { secureScan(app.pid) }.value
+            redact = scan.frames
+            imageAllowed = scan.complete
+        }
+        try Task.checkCancellation()
+
+        var encoded = ""
+        if imageAllowed {
+            let imageScale = shot.widthPt > 0 ? CGFloat(shot.image.width) / CGFloat(shot.widthPt) : 1
+            let elements = map.elements
+            let annotate = self.annotate
+            // Fail closed: if annotation (redaction) fails, no image is sent.
+            let png: String? = await Task.detached(priority: .userInitiated) { [redact] in
+                guard let annotated = annotate(shot.image, elements, imageScale, redact) else { return nil }
+                return Self.pngData(annotated)?.base64EncodedString()
+            }.value
+            encoded = png ?? ""
         }
 
         return [

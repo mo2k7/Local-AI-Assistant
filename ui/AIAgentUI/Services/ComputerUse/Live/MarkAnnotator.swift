@@ -21,14 +21,19 @@ enum MarkAnnotator {
     static let redactColor = CGColor(srgbRed: 0.55, green: 0.55, blue: 0.58, alpha: 1)
     static let fontSizePt: CGFloat = 10
 
-    static func annotate(image: CGImage, elements: [LiveElement], scale: CGFloat) -> CGImage {
+    /// `redact`: extra frames (screen points) to cover, e.g. secure fields the
+    /// element map did not list.
+    ///
+    /// Fails closed: returns nil (never the original, possibly unredacted,
+    /// image) when it cannot draw.
+    static func annotate(image: CGImage, elements: [LiveElement], scale: CGFloat, redact: [CGRect] = []) -> CGImage? {
         let w = image.width, h = image.height
         guard w > 0, h > 0, scale > 0,
               let ctx = CGContext(
                   data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
                   space: CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB(),
                   bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-              ) else { return image }
+              ) else { return nil }
         let bounds = CGRect(x: 0, y: 0, width: w, height: h)
         ctx.draw(image, in: bounds)
 
@@ -36,13 +41,15 @@ enum MarkAnnotator {
         ctx.translateBy(x: 0, y: CGFloat(h))
         ctx.scaleBy(x: 1, y: -1)
 
-        let font = CTFontCreateWithName("Helvetica-Bold" as CFString, fontSizePt * scale, nil)
-        let pad = 2 * scale
+        let font = CTFontCreateWithName("Helvetica-Bold" as CFString, badgeFontPixels(scale: scale), nil)
+        let pad = 2 * max(scale, 1)
         let badgeHeight = ceil(CTFontGetAscent(font) + CTFontGetDescent(font) + 2 * pad)
 
         // Redactions first, so no badge is painted over by a later redaction.
-        for el in elements where el.secure {
-            let r = pixelRect(el, scale: scale).intersection(bounds)
+        let covered = elements.filter(\.secure).map { pixelRect($0, scale: scale) }
+            + redact.map { CGRect(x: $0.minX * scale, y: $0.minY * scale, width: $0.width * scale, height: $0.height * scale) }
+        for rect in covered {
+            let r = rect.intersection(bounds)
             guard !r.isNull, r.width > 0, r.height > 0 else { continue }
             ctx.setFillColor(redactColor)
             ctx.fill(r)
@@ -74,8 +81,15 @@ enum MarkAnnotator {
             CTLineDraw(line, ctx)
             ctx.restoreGState()
         }
-        return ctx.makeImage() ?? image
+        return ctx.makeImage()
     }
+
+    /// Badge text size in image pixels: 10 pt, never below 11 px (legible
+    /// for the model on a downscaled capture).
+    static func badgeFontPixels(scale: CGFloat) -> CGFloat {
+        max(minFontPixels, fontSizePt * scale)
+    }
+    static let minFontPixels: CGFloat = 11
 
     /// The element's frame in top-left-origin image pixels.
     static func pixelRect(_ el: LiveElement, scale: CGFloat) -> CGRect {

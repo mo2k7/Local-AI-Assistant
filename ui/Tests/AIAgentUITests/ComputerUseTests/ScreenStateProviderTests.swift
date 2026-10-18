@@ -60,9 +60,10 @@ private struct FakeCaptureError: LocalizedError {
 }
 
 private func fakeProvider(
-    screenshot: @escaping @Sendable () async throws -> LiveScreenshot = {
+    screenshot: @escaping @Sendable (pid_t) async throws -> LiveScreenshot = { _ in
         LiveScreenshot(image: blankImage(width: 1440, height: 900), widthPt: 1440, heightPt: 900, scale: 2.0)
     },
+    secureScan: @escaping @Sendable (pid_t) -> SecureFieldScan = { _ in SecureFieldScan(frames: [], complete: true) },
     target: TargetApp? = TargetApp(pid: 4242, name: "TextEdit", bundleID: "com.apple.TextEdit"),
     trusted: Bool = true,
     map: ElementMap = ElementMap(
@@ -78,13 +79,14 @@ private func fakeProvider(
         screenshot: screenshot,
         targetApp: { target },
         elementMap: { _, _ in map },
+        secureScan: secureScan,
         accessibilityTrusted: { trusted }
     )
 }
 
 // MARK: - MarkAnnotator
 
-@Test func annotatorDrawsBadgeForEveryElementWithinBounds() {
+@Test func annotatorDrawsBadgeForEveryElementWithinBounds() throws {
     let base = blankImage(width: 400, height: 300)
     let elements = [
         element(1, [10, 10, 100, 40]),
@@ -92,7 +94,7 @@ private func fakeProvider(
         element(3, [350, 260, 40, 30]),
         element(4, [900, 900, 50, 50]),     // off this display: no badge, no crash
     ]
-    let out = MarkAnnotator.annotate(image: base, elements: elements, scale: 1.0)
+    let out = try #require(MarkAnnotator.annotate(image: base, elements: elements, scale: 1.0))
     #expect(out.width == 400)
     #expect(out.height == 300)
     for el in elements.prefix(3) {
@@ -106,15 +108,15 @@ private func fakeProvider(
     #expect([p.r, p.g, p.b] == [255, 255, 255])
 }
 
-@Test func annotatorScalesPointsToPixels() {
+@Test func annotatorScalesPointsToPixels() throws {
     let base = blankImage(width: 800, height: 600)    // a 2x capture of a 400x300 pt display
-    let out = MarkAnnotator.annotate(image: base, elements: [element(7, [100, 100, 50, 20])], scale: 2.0)
+    let out = try #require(MarkAnnotator.annotate(image: base, elements: [element(7, [100, 100, 50, 20])], scale: 2.0))
     #expect(isBadgeColor(pixel(out, 201, 201)))
     let untouched = pixel(out, 104, 104 + 300)          // the 1x location of the same point, far below
     #expect([untouched.r, untouched.g, untouched.b] == [255, 255, 255])
 }
 
-@Test func secureElementGetsBadgeAndItsContentIsCovered() {
+@Test func secureElementGetsBadgeAndItsContentIsCovered() throws {
     // A mid-gray "field" with dark dots stands in for a password field's bullets.
     let ctx = CGContext(
         data: nil, width: 400, height: 300, bitsPerComponent: 8, bytesPerRow: 0,
@@ -126,7 +128,7 @@ private func fakeProvider(
     let base = ctx.makeImage()!
 
     let secure = element(5, [100, 100, 220, 40], role: "AXTextField", secure: true)
-    let out = MarkAnnotator.annotate(image: base, elements: [secure], scale: 1.0)
+    let out = try #require(MarkAnnotator.annotate(image: base, elements: [secure], scale: 1.0))
     #expect(isBadgeColor(pixel(out, 101, 101)))
     // Every bullet position is covered by one flat redaction color.
     let samples = (0..<8).map { pixel(out, 125 + $0 * 20, 125) } + [pixel(out, 300, 130)]
@@ -141,7 +143,7 @@ private func fakeProvider(
     let base = blankImage(width: 2880, height: 1800)
     let elements = (1...400).map { i in element(i, [Double((i % 40) * 36), Double((i / 40) * 90), 30, 20]) }
     let started = Date()
-    let out = MarkAnnotator.annotate(image: base, elements: elements, scale: 2.0)
+    let out = try #require(MarkAnnotator.annotate(image: base, elements: elements, scale: 2.0))
     let png = try #require(ScreenStateProvider.pngData(out))
     _ = png.base64EncodedString()
     let elapsed = Date().timeIntervalSince(started)
@@ -187,7 +189,7 @@ private func fakeProvider(
 }
 
 @Test func captureFailureReturnsErrorPayloadNotCrash() async throws {
-    let failing = fakeProvider(screenshot: { throw FakeCaptureError() })
+    let failing = fakeProvider(screenshot: { _ in throw FakeCaptureError() })
     let payload = try await failing.capture(opId: "op-1", maxElements: 400)
     #expect(Set(payload.keys) == ["op_id", "error"])
     #expect(payload["op_id"] as? String == "op-1")
@@ -218,9 +220,10 @@ private func fakeProvider(
 @Test func maxElementsIsPassedToTheElementMap() async throws {
     let seen = LockedBox<Int?>(nil)
     let provider = ScreenStateProvider(
-        screenshot: { LiveScreenshot(image: blankImage(width: 10, height: 10), widthPt: 10, heightPt: 10, scale: 1) },
+        screenshot: { _ in LiveScreenshot(image: blankImage(width: 10, height: 10), widthPt: 10, heightPt: 10, scale: 1) },
         targetApp: { TargetApp(pid: 1, name: "A", bundleID: "a") },
         elementMap: { _, max in seen.set(max); return ElementMap(elements: [], truncated: false, tier: "canvas") },
+        secureScan: { _ in SecureFieldScan(frames: [], complete: true) },
         accessibilityTrusted: { true }
     )
     _ = try await provider.capture(opId: "op", maxElements: 123)
@@ -255,5 +258,177 @@ private final class LockedBox<T>: @unchecked Sendable {
     #expect(AXElementMapBuilder.webURL(URL(fileURLWithPath: "/Users/me/notes.txt") as AnyObject?) == "")
     #expect(AXElementMapBuilder.webURL("javascript:alert(1)" as NSString) == "")
     #expect(AXElementMapBuilder.webURL(nil) == "")
+}
+#endif
+
+#if os(macOS)
+// MARK: - Fix round 1: URL scrubbing, target-only capture, full redaction
+
+@Test func urlUserinfoFragmentAndSecretParamsAreScrubbed() {
+    let raw = "https://alice:hunter2@mail.example.com:8443/inbox/42?access_token=abc123&code=9f8e"
+        + "&q=hello&X-Amz-Signature=deadbeef&SessionID=s1&apiKey=k&page=2#token=leak"
+    let out = AXElementMapBuilder.webURL(raw as NSString)
+    #expect(out == "https://mail.example.com:8443/inbox/42?access_token=REDACTED&code=REDACTED"
+        + "&q=hello&X-Amz-Signature=REDACTED&SessionID=REDACTED&apiKey=REDACTED&page=2")
+    #expect(!out.contains("alice"))
+    #expect(!out.contains("hunter2"))
+    #expect(!out.contains("#"))
+    #expect(!out.contains("abc123"))
+    for word in ["jwt", "otp", "refresh_token", "pwd", "password", "auth", "credential", "secret", "sig", "pass", "sess"] {
+        let u = AXElementMapBuilder.webURL("https://x.example/p?\(word)=v4lue" as NSString)
+        #expect(u == "https://x.example/p?\(word)=REDACTED", "\(word) not redacted: \(u)")
+    }
+    // Capped at 2048 characters.
+    let long = "https://example.com/" + String(repeating: "a", count: 5000)
+    #expect(AXElementMapBuilder.webURL(long as NSString).count <= 2048)
+}
+
+@Test func ordinaryQueryParamsSurvive() {
+    let raw = "https://www.google.com/search?q=swift%20testing&hl=en&start=10&tbm=isch"
+    #expect(AXElementMapBuilder.webURL(raw as NSString) == raw)
+    #expect(AXElementMapBuilder.webURL(URL(string: "https://example.com/a/b") as AnyObject?) == "https://example.com/a/b")
+    #expect(AXElementMapBuilder.webURL("https://example.com/?flag" as NSString) == "https://example.com/?flag")
+}
+
+@Test func captureFilterIncludesOnlyTargetAppWindows() {
+    let me: pid_t = 10, target: pid_t = 20, other: pid_t = 30
+    let windows = [
+        CaptureWindow(id: 1, ownerPid: me, onScreen: true),        // our overlay / chat
+        CaptureWindow(id: 2, ownerPid: target, onScreen: true),    // target main window
+        CaptureWindow(id: 3, ownerPid: other, onScreen: true),     // another app: never captured
+        CaptureWindow(id: 4, ownerPid: target, onScreen: false),   // target, minimised / hidden
+        CaptureWindow(id: 5, ownerPid: target, onScreen: true),    // target popover / menu
+        CaptureWindow(id: 6, ownerPid: nil, onScreen: true),       // unknown owner (window server)
+    ]
+    #expect(ScreenCaptureService.windowIDsToCapture(windows, targetPid: target, ownPid: me) == [2, 5])
+    // Our own windows are excluded even if we were (wrongly) the target.
+    #expect(ScreenCaptureService.windowIDsToCapture(windows, targetPid: me, ownPid: me).isEmpty)
+}
+
+private func decodedPNG(_ payload: [String: Any]) throws -> CGImage {
+    let b64 = try #require(payload["screenshot_png_b64"] as? String)
+    let data = try #require(Data(base64Encoded: b64))
+    let rep = try #require(NSBitmapImageRep(data: data))
+    return try #require(rep.cgImage)
+}
+
+@Test func truncatedMapStillRedactsAllSecureFields() async throws {
+    // The map was cut before it reached the password field at (600, 500); the
+    // secure-field pass finds it and its frame is redacted in the screenshot.
+    let truncatedMap = ElementMap(
+        elements: [element(1, [0, 0, 1440, 900], role: "AXWindow", label: "Big page")],
+        truncated: true, tier: "ax", windowTitle: "Big page", url: ""
+    )
+    let scans = LockedBox(0)
+    let provider = fakeProvider(
+        secureScan: { _ in scans.set(scans.get() + 1); return SecureFieldScan(frames: [CGRect(x: 600, y: 500, width: 200, height: 30)], complete: true) },
+        map: truncatedMap
+    )
+    let payload = try await provider.capture(opId: "op", maxElements: 400)
+    #expect(scans.get() == 1)
+    let image = try decodedPNG(payload)
+    #expect(image.width == 1440)
+    let inside = pixel(image, 700, 515), outside = pixel(image, 300, 515)
+    #expect([inside.r, inside.g, inside.b] != [255, 255, 255], "secure field not redacted")
+    #expect([outside.r, outside.g, outside.b] == [255, 255, 255])
+
+    // A complete map of a single-window app needs no extra pass.
+    let quiet = LockedBox(0)
+    _ = try await fakeProvider(secureScan: { _ in quiet.set(quiet.get() + 1); return SecureFieldScan(frames: [], complete: true) })
+        .capture(opId: "op", maxElements: 400)
+    #expect(quiet.get() == 0)
+
+    // But a second on-screen target window is outside the map: scan it too.
+    let multi = LockedBox(0)
+    _ = try await fakeProvider(
+        screenshot: { _ in
+            var shot = LiveScreenshot(image: blankImage(width: 1440, height: 900), widthPt: 1440, heightPt: 900, scale: 2.0)
+            shot.windowCount = 2
+            return shot
+        },
+        secureScan: { _ in multi.set(multi.get() + 1); return SecureFieldScan(frames: [], complete: true) }
+    ).capture(opId: "op", maxElements: 400)
+    #expect(multi.get() == 1)
+}
+
+@Test func secureScanTimeoutDropsScreenshot() async throws {
+    let truncatedMap = ElementMap(
+        elements: [element(1, [0, 0, 1440, 900], role: "AXWindow", label: "Huge")],
+        truncated: true, tier: "ax", windowTitle: "Huge", url: ""
+    )
+    let provider = fakeProvider(
+        secureScan: { _ in SecureFieldScan(frames: [CGRect(x: 10, y: 10, width: 50, height: 20)], complete: false) },
+        map: truncatedMap
+    )
+    let payload = try await provider.capture(opId: "op", maxElements: 400)
+    // No image at all rather than one that may show an unredacted field.
+    #expect(payload["screenshot_png_b64"] as? String == "")
+    #expect(payload["error"] == nil)
+    let elements = try #require(payload["elements"] as? [[String: Any]])
+    #expect(elements.count == 1)
+    let fixtureKeys = Set(try fixtureObject("screen_state_textedit.json").keys)
+    #expect(Set(payload.keys) == fixtureKeys)
+}
+
+@Test func annotatorFailureNeverReturnsUnredactedImage() async throws {
+    // The annotator itself fails closed: no image instead of the original.
+    let base = blankImage(width: 100, height: 100)
+    let secure = element(1, [10, 10, 50, 20], role: "AXTextField", secure: true)
+    #expect(MarkAnnotator.annotate(image: base, elements: [secure], scale: 0) == nil)
+    #expect(MarkAnnotator.annotate(image: base, elements: [secure], scale: -1) == nil)
+    #expect(MarkAnnotator.annotate(image: base, elements: [secure], scale: 1) != nil)
+
+    // And the provider then sends the state with no screenshot at all.
+    var provider = fakeProvider()
+    provider.annotate = { _, _, _, _ in nil }
+    let payload = try await provider.capture(opId: "op", maxElements: 400)
+    #expect(payload["screenshot_png_b64"] as? String == "")
+    #expect(payload["error"] == nil)
+    let elements = try #require(payload["elements"] as? [[String: Any]])
+    #expect(elements.count == 3)
+}
+
+@Test func badgeFontIsAtLeast11Pixels() {
+    #expect(MarkAnnotator.badgeFontPixels(scale: 1) >= 11)
+    #expect(MarkAnnotator.badgeFontPixels(scale: 0.5) >= 11)
+    #expect(MarkAnnotator.badgeFontPixels(scale: 2) == 20)
+}
+
+@Test func secureScanFindsEveryFieldWithoutReadingValues() {
+    let tree = FakeAXTree()
+    var kids: [AXUIElement] = []
+    for i in 0..<600 { kids.append(tree.add(role: "AXButton", title: "b\(i)", frame: (110, 110, 10, 10))) }
+    let pw1 = tree.add(role: "AXTextField", subrole: "AXSecureTextField", value: "pw-one", frame: (120, 300, 200, 24))
+    let pw2 = tree.add(role: "AXTextField", value: "pw-two", frame: (120, 340, 200, 24),
+                       errors: [kAXSubroleAttribute: .cannotComplete])   // unknown subrole: fail closed
+    let plain = tree.add(role: "AXTextField", subrole: "AXSearchField", value: "query", frame: (120, 380, 200, 24))
+    let group = tree.add(role: "AXGroup", frame: (100, 100, 400, 400), children: kids + [pw1, pw2, plain])
+    let win1 = tree.add(role: "AXWindow", frame: (100, 100, 400, 400), children: [group])
+    let pw3 = tree.add(role: "AXTextField", subrole: "AXSecureTextField", frame: (700, 300, 200, 24))
+    let win2 = tree.add(role: "AXWindow", frame: (650, 100, 400, 400), children: [pw3])
+
+    let scan = AXElementMapBuilder.secureFieldScan(windows: [win1, win2], budget: 1.0, reader: tree)
+    #expect(scan.complete)
+    #expect(Set(scan.frames.map { [$0.minX, $0.minY] }) == [[120, 300], [120, 340], [700, 300]])
+    for node in [pw1, pw2, plain] + kids.prefix(3) {
+        #expect(tree.attributesRequested(for: node).isDisjoint(with: ["AXValue", "AXSelectedText", "AXSelectedTextRange"]))
+    }
+}
+
+@Test func secureScanReportsIncompleteWhenOutOfTime() {
+    let tree = FakeAXTree()
+    let kids = (0..<40).map { tree.add(role: "AXButton", title: "s\($0)", frame: (110, 110, 10, 10)) }
+    let win = tree.add(role: "AXWindow", frame: (100, 100, 400, 400), children: kids)
+    tree.delay = 0.02
+    let started = Date()
+    let scan = AXElementMapBuilder.secureFieldScan(windows: [win], budget: 0.1, reader: tree)
+    #expect(!scan.complete)
+    #expect(Date().timeIntervalSince(started) < 0.1 + 0.25 + 0.1)
+
+    // A read that fails (hung app) also leaves the scan incomplete.
+    let hung = FakeAXTree()
+    let ghost = AXUIElementCreateApplication(968_001)          // not in the tree: read fails
+    let w = hung.add(role: "AXWindow", frame: (100, 100, 400, 400), children: [ghost])
+    #expect(!AXElementMapBuilder.secureFieldScan(windows: [w], budget: 1.0, reader: hung).complete)
 }
 #endif

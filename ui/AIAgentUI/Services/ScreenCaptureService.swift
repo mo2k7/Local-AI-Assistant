@@ -14,6 +14,13 @@ struct ScreenCaptureResult: Sendable {
     let height: Int
 }
 
+/// What a live capture needs to know about one window (pure stand-in for SCWindow).
+struct CaptureWindow: Sendable, Equatable {
+    let id: CGWindowID
+    let ownerPid: pid_t?
+    let onScreen: Bool
+}
+
 // MARK: - Errors
 
 enum ScreenCaptureError: LocalizedError, Sendable {
@@ -21,6 +28,7 @@ enum ScreenCaptureError: LocalizedError, Sendable {
     case encodingFailed
     case noDisplayFound
     case unsupportedRuntime
+    case noTargetWindow
 
     var errorDescription: String? {
         switch self {
@@ -32,6 +40,8 @@ enum ScreenCaptureError: LocalizedError, Sendable {
             return "No display found to capture"
         case .unsupportedRuntime:
             return "Screen capture requires macOS 26 or newer runtime APIs"
+        case .noTargetWindow:
+            return "The app being controlled has no window on screen"
         }
     }
 }
@@ -111,10 +121,11 @@ final class ScreenCaptureService: Sendable {
 
     /// Live computer-use capture: the primary display (the one whose top-left
     /// is the origin of every element frame, protocol C5), rendered at most
-    /// `maxLongEdge` pixels on the long edge, with EVERY window of this process
-    /// left out (the agent overlay, its control bar and guard card included),
-    /// matched by process id so an unbundled dev build is excluded too.
-    func captureLiveScreenshot(maxLongEdge: Int = 1920) async throws -> LiveScreenshot {
+    /// `maxLongEdge` pixels on the long edge, showing ONLY the on-screen
+    /// windows of `targetPid`. Other apps' content never reaches the model, and
+    /// no window of this process (overlay, control bar, guard card, chat) is
+    /// ever included, even if it were the target.
+    func captureLiveScreenshot(targetPid: pid_t, maxLongEdge: Int = 1920) async throws -> LiveScreenshot {
         guard CGPreflightScreenCaptureAccess() else {
             throw ScreenCaptureError.captureFailedNoPermission
         }
@@ -126,11 +137,16 @@ final class ScreenCaptureService: Sendable {
             ?? content.displays.first else {
             throw ScreenCaptureError.noDisplayFound
         }
-        let filter = SCContentFilter(
-            display: display,
-            excludingApplications: Self.ownApplications(in: content.applications),
-            exceptingWindows: []
-        )
+        let wanted = Set(Self.windowIDsToCapture(
+            content.windows.map {
+                CaptureWindow(id: $0.windowID, ownerPid: $0.owningApplication?.processID, onScreen: $0.isOnScreen)
+            },
+            targetPid: targetPid,
+            ownPid: ProcessInfo.processInfo.processIdentifier
+        ))
+        let windows = content.windows.filter { wanted.contains($0.windowID) }
+        guard !windows.isEmpty else { throw ScreenCaptureError.noTargetWindow }
+        let filter = SCContentFilter(display: display, including: windows)
 
         let widthPt = display.width, heightPt = display.height
         let backing = NSScreen.screens.first {
@@ -146,17 +162,16 @@ final class ScreenCaptureService: Sendable {
         config.showsCursor = true
 
         let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
-        return LiveScreenshot(image: image, widthPt: widthPt, heightPt: heightPt, scale: Double(backing))
+        var shot = LiveScreenshot(image: image, widthPt: widthPt, heightPt: heightPt, scale: Double(backing))
+        shot.windowCount = windows.count
+        return shot
     }
 
-    /// This process's applications as ScreenCaptureKit lists them: matched by
-    /// pid (works for unbundled dev builds) or by bundle id.
-    static func ownApplications(
-        in apps: [SCRunningApplication],
-        pid: pid_t = ProcessInfo.processInfo.processIdentifier,
-        bundleID: String? = Bundle.main.bundleIdentifier
-    ) -> [SCRunningApplication] {
-        apps.filter { $0.processID == pid || (bundleID != nil && $0.bundleIdentifier == bundleID) }
+    /// The windows a live capture includes: on-screen windows owned by
+    /// `targetPid`, never one owned by this process. (Pure, for tests.)
+    static func windowIDsToCapture(_ windows: [CaptureWindow], targetPid: pid_t, ownPid: pid_t) -> [CGWindowID] {
+        guard targetPid != ownPid else { return [] }
+        return windows.filter { $0.onScreen && $0.ownerPid == targetPid && $0.ownerPid != ownPid }.map(\.id)
     }
 
     /// Shared capture path: full-resolution screenshot of the main display,
