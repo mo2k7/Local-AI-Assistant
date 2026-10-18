@@ -354,12 +354,12 @@ async def test_undo_restores_previous_text_value() -> None:
     note = h.reasoner.calls[2]["history"][-1]
     assert note.ok and "undid" in note.note.lower()
     assert any("Undid" in f.get("text", "") for f in h.ui.of("step"))
-    undo_audits = [a for a in h.audits if a["type"] == "computer_undo"]
+    undo_audits = [a for a in h.audits if a["type"] == "computer_action" and a.get("undo")]
     assert len(undo_audits) == 1 and undo_audits[0]["text"]["text"] == "Meeting notes"
     # Audit before the undo act.
     order = [(kind, data.get("type")) for kind, data in h.log.events if kind in ("audit", "act")]
     restore = order.index(("act", "set_value"))
-    assert order[restore - 1] == ("audit", "computer_undo")
+    assert order[restore - 1] == ("audit", "computer_action")
 
 
 @pytest.mark.asyncio
@@ -503,9 +503,10 @@ async def test_undo_goes_through_guard_and_audit() -> None:
     await typed_then_undo(h)
     assert len(h.prompt.asked) == 1 and h.prompt.asked[0].category == "send_submit"
     assert h.actuator.payloads[-1]["type"] == "set_value"
-    order = [(kind, data.get("type")) for kind, data in h.log.events if kind in ("audit", "act")]
-    restore = order.index(("act", "set_value"))
-    assert order[restore - 1] == ("audit", "computer_undo")  # audited right before the act
+    order = [(kind, data.get("type"), data.get("undo")) for kind, data in h.log.events
+             if kind in ("audit", "act")]
+    restore = order.index(("act", "set_value", None))
+    assert order[restore - 1] == ("audit", "computer_action", True)  # audited right before
 
     denied = Harness(
         [act("type_text", element_id=7, text=" hi"), Blocker(), done()],
@@ -516,7 +517,7 @@ async def test_undo_goes_through_guard_and_audit() -> None:
     await typed_then_undo(denied)
     assert len(denied.actuator.payloads) == 1
     assert "denied" in denied.ui.of("error")[-1]["text"]
-    assert not [a for a in denied.audits if a["type"] == "computer_undo"]
+    assert not [a for a in denied.audits if a.get("undo")]
 
 
 class GatedScreen:
@@ -635,7 +636,8 @@ async def test_ask_user_emits_ui_ask_and_answer_arrives_as_steering() -> None:
     h.session.controls.steer("type", text="blue", ask_id=asked["ask_id"])
     outcome = await asyncio.wait_for(run, timeout=5)
     assert outcome.ok
-    assert h.reasoner.calls[1]["steering"] == ["red", "blue"]
+    assert h.reasoner.calls[1]["steering"] == ["blue"]  # the other question's answer is dropped
+    assert h.ui.of("heard")[0] == {"text": "red", "effect": "ignored — question closed"}
     assert h.ui.of("heard")[-1] == {"text": "blue", "effect": "answer received"}
     assert all("blue" not in item.note for item in h.reasoner.calls[1]["history"])
 
@@ -754,3 +756,217 @@ async def test_state_values_are_limited_to_protocol_c8(path: str) -> None:
                 "guard": "awaiting_guard"}
     if path in expected:
         assert expected[path] in seen
+
+
+
+# --- Task 6 fix round 1 (review probes inverted) ---------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_step_mode_never_retries_a_click() -> None:
+    btn = el(3, "AXButton", "Bold", (500.0, 160.0, 48.0, 24.0))
+    same = screen(btn)  # nothing changes after the click: "no visible effect"
+    h = Harness([act("click", element_id=3), done()], [same])
+    h.session.controls.set_mode("step")
+    run = asyncio.create_task(h.run())
+    await wait_until(lambda: any(f.get("status") == "proposed" for f in h.ui.of("step")))
+    h.session.controls.step_go()  # ONE Go
+    await wait_until(lambda: len(h.reasoner.calls) == 2)
+    await asyncio.wait_for(run, timeout=5)
+    assert len(h.actuator.payloads) == 1  # one Go, one click
+    item = h.reasoner.calls[1]["history"][-1]
+    assert not item.ok and "no visible effect" in item.note
+
+
+@pytest.mark.asyncio
+async def test_switch_to_step_mode_during_guard_card_proposes_first() -> None:
+    send = el(6, "AXButton", "Send", (840.0, 520.0, 80.0, 40.0))
+    st = screen(send, app="Mail", bundle="com.apple.mail")
+    h = Harness([act("click", element_id=6), done()],
+                [st, st, screen(send, app="Mail", bundle="com.apple.mail", title="sent")],
+                decisions=["once"])
+    real_ask = h.prompt.ask
+
+    async def ask(verdict, frame, *args: Any, **kwargs: Any):
+        h.session.controls.set_mode("step")  # the owner flips to step mode on the card
+        return await real_ask(verdict, frame)
+
+    h.prompt.ask = ask  # type: ignore[method-assign]
+    run = asyncio.create_task(h.run())
+    await wait_until(lambda: any(f.get("status") == "proposed" for f in h.ui.of("step")))
+    await asyncio.sleep(0.03)
+    assert h.actuator.payloads == []  # never acts without a proposal in step mode
+    h.session.controls.step_go()
+    await asyncio.wait_for(run, timeout=5)
+    assert len(h.actuator.payloads) == 1
+
+
+@pytest.mark.asyncio
+async def test_guarded_undo_rechecks_after_the_card() -> None:
+    term = screen(el(3, "AXButton", "Clear", (500.0, 160.0, 48.0, 24.0)), app="Terminal",
+                  bundle="com.apple.Terminal")
+    cleared = screen(el(3, "AXButton", "Clear", (500.0, 160.0, 48.0, 24.0)), app="Terminal",
+                     bundle="com.apple.Terminal", title="cleared")
+    blocker = Blocker()
+    h = Harness([act("click", element_id=3), blocker, done()], [term, term, cleared],
+                decisions=["once"])
+    counts: dict[str, int] = {}
+    real_ask = h.prompt.ask
+
+    async def ask(verdict, frame, *args: Any, **kwargs: Any):
+        answer = await real_ask(verdict, frame)
+        counts["at_decision"] = h.screen.count
+        return answer
+
+    h.prompt.ask = ask  # type: ignore[method-assign]
+    real_act = h.actuator.act
+
+    async def act_(payload):
+        if payload.get("combo") == "cmd+z":
+            counts["at_act"] = h.screen.count
+        return await real_act(payload)
+
+    h.actuator.act = act_  # type: ignore[method-assign]
+    run = asyncio.create_task(h.run())
+    await blocker.started.wait()
+    h.session.controls.undo()
+    await asyncio.wait_for(run, timeout=5)
+    assert [v.category for v in h.prompt.asked] == ["shell"]
+    assert counts["at_act"] > counts["at_decision"]  # a fresh look after the card
+
+
+@pytest.mark.asyncio
+async def test_guarded_undo_is_cancelled_when_the_screen_changed_during_the_card() -> None:
+    term = screen(el(3, "AXButton", "Clear", (500.0, 160.0, 48.0, 24.0)), app="Terminal",
+                  bundle="com.apple.Terminal")
+    cleared = screen(el(3, "AXButton", "Clear", (500.0, 160.0, 48.0, 24.0)), app="Terminal",
+                     bundle="com.apple.Terminal", title="cleared")
+    other = screen(el(3, "AXButton", "Clear", (500.0, 160.0, 48.0, 24.0)), app="Notes",
+                   bundle="com.apple.Notes")
+    blocker = Blocker()
+    # start, pre-check, post | undo look (Terminal) | after the card: another app
+    h = Harness([act("click", element_id=3), blocker, done()],
+                [term, term, cleared, cleared, other], decisions=["once"])
+    run = asyncio.create_task(h.run())
+    await blocker.started.wait()
+    h.session.controls.undo()
+    await asyncio.wait_for(run, timeout=5)
+    assert len(h.prompt.asked) == 1
+    assert len(h.actuator.payloads) == 1  # cmd+z never sent
+    assert "screen changed" in h.ui.of("error")[-1]["text"]
+
+
+@pytest.mark.asyncio
+async def test_late_answer_for_closed_ask_is_dropped() -> None:
+    h = Harness([act("ask_user", question="Delete the 40 old drafts?"),
+                 act("ask_user", question="Send the reply to Sam now?"), done()],
+                [notes("x")])
+    run = asyncio.create_task(h.run())
+    await wait_until(lambda: bool(h.ui.of("ask")))
+    old = h.ui.of("ask")[0]["ask_id"]
+    h.session.controls.pause()  # interrupts the first question
+    await asyncio.sleep(0.01)
+    h.session.controls.resume()
+    await wait_until(lambda: len(h.ui.of("ask")) == 2)
+    h.session.controls.steer("type", text="yes", ask_id=old)  # late answer to Q1
+    await asyncio.sleep(0.02)
+    h.session.controls.steer("type", text="no", ask_id=h.ui.of("ask")[1]["ask_id"])
+    await asyncio.wait_for(run, timeout=5)
+    assert h.reasoner.calls[2]["steering"] == ["no"]
+    assert {"text": "yes", "effect": "ignored — question closed"} in h.ui.of("heard")
+    late = [a for a in h.audits if a["type"] == "computer_ask_late_answer"]
+    assert late and late[0]["ask_id"] == old
+
+
+@pytest.mark.asyncio
+async def test_ask_resolved_emitted_on_answer_timeout_and_cancel() -> None:
+    h = Harness([act("ask_user", question="Which?"), done()], [notes("x")])
+    run = asyncio.create_task(h.run())
+    await wait_until(lambda: bool(h.ui.of("ask")))
+    ask_id = h.ui.of("ask")[0]["ask_id"]
+    h.session.controls.steer("say", text="the first")
+    await asyncio.wait_for(run, timeout=5)
+    assert h.ui.of("ask_resolved") == [{"ask_id": ask_id, "reason": "answered"}]
+
+    h = Harness([act("ask_user", question="Which?")], [notes("x")],
+                policy=SessionPolicy(perceive_timeout_s=0.5, ask_timeout_s=0.05))
+    await h.run()
+    assert [f["reason"] for f in h.ui.of("ask_resolved")] == ["timeout"]
+
+    h = Harness([act("ask_user", question="Which?"), done()], [notes("x")])
+    run = asyncio.create_task(h.run())
+    await wait_until(lambda: bool(h.ui.of("ask")))
+    h.session.controls.stop()
+    await asyncio.wait_for(run, timeout=5)
+    assert [f["reason"] for f in h.ui.of("ask_resolved")] == ["cancelled"]
+
+
+@pytest.mark.asyncio
+async def test_task_allowance_is_cleared_at_session_end() -> None:
+    def page(title: str = "Form"):
+        return screen(el(6, "AXButton", "Submit", (840.0, 520.0, 80.0, 40.0)), app="Safari",
+                      bundle="com.apple.Safari", url="https://ex.com/f", title=title)
+
+    h = Harness([act("click", element_id=6), done()], [page(), page(), page("ok")],
+                decisions=["task"])
+    await h.run()
+    verdict = h.prompt.asked[0]
+    assert not h.guard.is_preallowed(verdict)
+
+
+@pytest.mark.asyncio
+async def test_undo_is_audited_shown_and_uses_up_pointing() -> None:
+    state = screen(el(3, "AXButton", "Bold", (500.0, 160.0, 48.0, 24.0)))
+    pressed = screen(el(3, "AXButton", "Bold", (500.0, 160.0, 48.0, 24.0)), title="Edited")
+    blocker = Blocker()
+    h = Harness([act("click", element_id=3), blocker, done()], [state, state, pressed])
+    run = asyncio.create_task(h.run())
+    await blocker.started.wait()
+    h.session.controls.steer("point", point={"x": 1.0, "y": 2.0})
+    h.session.controls.undo()
+    await asyncio.wait_for(run, timeout=5)
+    record = [a for a in h.audits if a["type"] == "computer_action" and a.get("undo")][0]
+    assert record["payload"] == {"type": "key", "combo": "cmd+z"}
+    assert "guard" in record and record["screen"]
+    acting = [f for f in h.ui.of("step") if f.get("status") == "acting"]
+    assert acting[-1]["text"].startswith("Undo:")
+    assert h.reasoner.calls[-1]["pointed_at"] is None  # pointing used up by the undo act
+
+
+@pytest.mark.asyncio
+async def test_stop_during_the_final_perceive_is_stopped_not_done() -> None:
+    h = Harness([done()], [notes("x")])
+    real = h.screen.perceive
+
+    class StoppingScreen:
+        async def perceive(self) -> ScreenState:
+            if h.screen.count == 1:  # the final perceive for done
+                h.session.controls.stop()
+            return await real()
+
+    h.session._screen = StoppingScreen()  # type: ignore[attr-defined]
+    outcome = await h.run()
+    assert not outcome.ok and outcome.error == "Stopped by the owner"
+    assert h.ui.of("done") == []
+
+
+@pytest.mark.asyncio
+async def test_select_text_is_not_undoable() -> None:
+    state = notes("Meeting notes")
+    blocker = Blocker()
+    h = Harness([act("select_text", element_id=7, match="notes"), blocker, done()], [state])
+    run = asyncio.create_task(h.run())
+    await blocker.started.wait()
+    h.session.controls.undo()
+    await asyncio.wait_for(run, timeout=5)
+    assert len(h.actuator.payloads) == 1
+    assert h.ui.of("error")[-1]["text"].startswith("Can't undo that one")
+
+
+@pytest.mark.asyncio
+async def test_retried_click_is_on_the_undo_stack() -> None:
+    state = screen(el(3, "AXButton", "Refresh", (500.0, 160.0, 48.0, 24.0)))
+    h = Harness([act("click", element_id=3), done()], [state])
+    await h.run()
+    assert len(h.actuator.payloads) == 2
+    assert len(h.session._undo_stack) == 2  # type: ignore[attr-defined]
