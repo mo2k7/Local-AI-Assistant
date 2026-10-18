@@ -476,6 +476,39 @@ private func flag(_ r: [String: Any], _ key: String, absent: Bool) -> Bool {
     #expect(resolve("test.Notes", bundleLookup: { _ in notes })?.lastPathComponent == "Notes.app")
 }
 
+@Test @MainActor func busyAppPressReportsOutcomeUnknown() async throws {
+    // kAXErrorCannotComplete: the app may or may not have done it. Never
+    // success, never retried with events (Ruling 50).
+    let actions: [(FakeScene) -> [String: Any]] = [
+        { ["type": "click", "element_id": $0.id("Save")] },
+        { ["type": "type_text", "element_id": $0.id("Name"), "text": "x", "mode": "replace_all"] },
+        { ["type": "type_text", "element_id": $0.id("Name"), "text": "x", "mode": "replace_selection"] },
+        { ["type": "select_text", "element_id": $0.id("Name"), "match": "world"] },
+        { ["type": "set_value", "element_id": $0.id("Name"), "text": "old"] },
+    ]
+    for make in actions {
+        let scene = FakeScene()
+        scene.ax.result = .cannotComplete
+        scene.ax.copies[kAXValueAttribute] = "Hello world" as NSString
+        let action = make(scene)
+        let r = await scene.executor().perform(act(action), registry: scene.registry)
+        #expect(!ok(r), "\(action)")
+        #expect(r["error"] as? String == "outcome_unknown: app busy", "\(action)")
+        #expect(r["after"] is NSNull)
+        #expect(scene.poster.events.isEmpty, "\(action)")
+        #expect(scene.cursor.warps.isEmpty, "\(action)")
+    }
+    // insert: the caret move is busy -> unknown, nothing typed.
+    let scene = FakeScene()
+    var range = CFRange(location: 0, length: 5)
+    scene.ax.copies[kAXSelectedTextRangeAttribute] = AXValueCreate(.cfRange, &range)!
+    scene.ax.result = .cannotComplete
+    let r = await scene.executor().perform(
+        act(["type": "type_text", "element_id": scene.id("Name"), "text": "x", "mode": "insert"]), registry: scene.registry)
+    #expect(r["error"] as? String == "outcome_unknown: app busy")
+    #expect(scene.poster.events.isEmpty)
+}
+
 // MARK: - Text, secure fields, payload validation
 
 @Test @MainActor func typeTextModesUseAXSelectedText() async throws {

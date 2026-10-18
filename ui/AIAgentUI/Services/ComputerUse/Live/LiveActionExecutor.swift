@@ -125,6 +125,14 @@ struct LiveActionExecutor {
     init() {}
 
     static let ownAppError = "The target is the AI Agent app itself; nothing was done."
+    /// `kAXErrorCannotComplete` on a press or set: the app may or may not have
+    /// done it. Never success and never retried (Ruling 50); the backend
+    /// treats the `outcome_unknown:` prefix as "re-perceive".
+    static let busyError = "outcome_unknown: app busy"
+
+    private func busy(_ pre: Precheck) -> RunResult {
+        RunResult(outcome: .failed(Self.busyError, pre), used: "ax")
+    }
     static let movedTolerance: CGFloat = 8
     static let maxWaitMs = 10_000
 
@@ -343,9 +351,9 @@ struct LiveActionExecutor {
             }
             if let axAction, target.now.actions.contains(axAction as String) {
                 let err = ax.perform(axAction as String, on: target.element)
-                // cannotComplete: the app is busy (e.g. a dialog it just opened);
-                // the press was delivered. Never retry with events (double action).
-                guard err == .success || err == .cannotComplete else {
+                // Never retry with events after an AX attempt (double action).
+                if err == .cannotComplete { return busy(target.precheck) }
+                guard err == .success else {
                     return RunResult(outcome: .failed("The app did not accept the press (AX error \(err.rawValue)); "
                         + "nothing else was tried. Re-read the screen.", target.precheck), used: "ax")
                 }
@@ -424,7 +432,9 @@ struct LiveActionExecutor {
         switch r.mode {
         case "replace_all":
             if ax.isSettable(kAXValueAttribute, on: element) {
-                done = ax.set(kAXValueAttribute, to: text as NSString, on: element) == .success
+                let e = ax.set(kAXValueAttribute, to: text as NSString, on: element)
+                if e == .cannotComplete { return busy(pre) }
+                done = e == .success
             }
             if !done {
                 guard await typeWithEvents(text, into: element, selectAll: true) else {
@@ -434,7 +444,9 @@ struct LiveActionExecutor {
             }
         case "replace_selection":
             if ax.isSettable(kAXSelectedTextAttribute, on: element) {
-                done = ax.set(kAXSelectedTextAttribute, to: text as NSString, on: element) == .success
+                let e = ax.set(kAXSelectedTextAttribute, to: text as NSString, on: element)
+                if e == .cannotComplete { return busy(pre) }
+                done = e == .success
             }
             if !done {
                 guard await typeWithEvents(text, into: element) else { return keyboardRefusal(pre) }
@@ -447,12 +459,16 @@ struct LiveActionExecutor {
                 if range[1] > 0 {
                     var caret = CFRange(location: range[0] + range[1], length: 0)
                     if let v = AXValueCreate(.cfRange, &caret) {
-                        caretOK = ax.set(kAXSelectedTextRangeAttribute, to: v, on: element) == .success
+                        let e = ax.set(kAXSelectedTextRangeAttribute, to: v, on: element)
+                        if e == .cannotComplete { return busy(pre) }
+                        caretOK = e == .success
                     } else { caretOK = false }
                     collapseWithArrow = !caretOK
                 }
                 if caretOK, ax.isSettable(kAXSelectedTextAttribute, on: element) {
-                    done = ax.set(kAXSelectedTextAttribute, to: text as NSString, on: element) == .success
+                    let e = ax.set(kAXSelectedTextAttribute, to: text as NSString, on: element)
+                    if e == .cannotComplete { return busy(pre) }
+                    done = e == .success
                 }
             }
             if !done {
@@ -538,8 +554,12 @@ struct LiveActionExecutor {
             return RunResult(outcome: .refused("select_text needs match or range; nothing was done.", target.precheck), used: "ax")
         }
         var cf = CFRange(location: range[0], length: range[1])
-        guard let value = AXValueCreate(.cfRange, &cf),
-              ax.set(kAXSelectedTextRangeAttribute, to: value, on: target.element) == .success else {
+        guard let value = AXValueCreate(.cfRange, &cf) else {
+            return RunResult(outcome: .failed("The app did not accept the selection.", target.precheck), used: "ax")
+        }
+        let e = ax.set(kAXSelectedTextRangeAttribute, to: value, on: target.element)
+        if e == .cannotComplete { return busy(target.precheck) }
+        guard e == .success else {
             return RunResult(outcome: .failed("The app did not accept the selection.", target.precheck), used: "ax")
         }
         return RunResult(outcome: .done(target.precheck), used: "ax",
@@ -564,7 +584,9 @@ struct LiveActionExecutor {
         case let .success(t): target = t
         case let .failure(e): return refused(e, used: "ax")
         }
-        guard ax.set(kAXValueAttribute, to: (r.text ?? "") as NSString, on: target.element) == .success else {
+        let e = ax.set(kAXValueAttribute, to: (r.text ?? "") as NSString, on: target.element)
+        if e == .cannotComplete { return busy(target.precheck) }
+        guard e == .success else {
             return RunResult(outcome: .failed("The app did not accept the new value.", target.precheck), used: "ax")
         }
         return RunResult(outcome: .done(target.precheck), used: "ax",
@@ -674,8 +696,9 @@ struct LiveActionExecutor {
         for window in ax.windows(ofPid: pid) {
             let t = (AXElementMapBuilder.values(reader.read(window, [kAXTitleAttribute]))[kAXTitleAttribute] as? String) ?? ""
             guard t.localizedCaseInsensitiveContains(title) else { continue }
-            _ = ax.perform(kAXRaiseAction, on: window)
-            _ = ax.set(kAXMainAttribute, to: kCFBooleanTrue, on: window)
+            let raised = ax.perform(kAXRaiseAction, on: window)
+            let main = ax.set(kAXMainAttribute, to: kCFBooleanTrue, on: window)
+            if raised == .cannotComplete || main == .cannotComplete { return busy(.neutral) }
             return RunResult(outcome: .done(.neutral), used: "ax")
         }
         return RunResult(outcome: .failed("\"\(name)\" has no window titled \"\(title)\".", .neutral), used: "ax")
