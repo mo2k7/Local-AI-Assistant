@@ -717,7 +717,11 @@ _INVISIBLE = ("Cc", "Cf", "Zl", "Zp")
 
 def test_shell_command_with_newline_and_bidi_is_shown_escaped() -> None:
     command = "ls\nrm -rf ~ \u202e\u200btxt.exe\t\x1b[2J\u2066x\u2069\ufeff\r"
-    verdict = verdict_for("run_shell", {"command": command}, screen())
+    # Validation now refuses ESC/CR in commands (Ruling 68); the card's escaping is still
+    # checked on a hand-built action as defence in depth.
+    verdict = Guard().check(
+        PlannedAction(name="run_shell", args={"command": command}, intent="x"), screen()
+    )
     assert verdict is not None
     for what in (verdict.what, verdict.full_what):
         assert not any(unicodedata.category(ch) in _INVISIBLE for ch in what), what

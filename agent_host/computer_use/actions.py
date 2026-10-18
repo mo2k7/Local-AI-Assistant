@@ -52,6 +52,9 @@ SCROLL_DIRECTIONS = ("up", "down", "left", "right")
 DEFAULT_SCROLL_AMOUNT = 3
 MAX_SCROLL_AMOUNT = 50
 MAX_WAIT_MS = 10_000
+#: Ruling 66: at most this many UTF-16 code units of typed text per action (the Swift
+#: executor enforces the same cap).
+MAX_TYPE_TEXT_UNITS = 10_000
 
 
 class InvalidAction(ValueError):
@@ -533,6 +536,11 @@ def _check_type_text(name: str, args: Mapping[str, Any], state: ScreenState) -> 
     text = _text(args, "text", name, allow_empty=True)
     if mode == "insert" and not text:
         raise _fail(name, "'text' must not be empty when inserting")
+    if len(text.encode("utf-16-le")) // 2 > MAX_TYPE_TEXT_UNITS:
+        raise _fail(
+            name,
+            f"'text' is longer than {MAX_TYPE_TEXT_UNITS} UTF-16 code units; type it in parts",
+        )
     out["text"] = text
     out["mode"] = mode
     return out, target
@@ -565,7 +573,9 @@ def _check_key(name: str, args: Mapping[str, Any], state: ScreenState) -> _Resul
     parts = [part.strip() for part in combo.split("+")]
     if any(not part or any(ch.isspace() for ch in part) for part in parts):
         raise _fail(name, "'combo' must be keys joined by '+', e.g. 'cmd+shift+4'")
-    return {"combo": "+".join(parts)}, None
+    # Ruling 66: the payload always carries the canonical spelling (aliases folded,
+    # modifiers sorted); the Swift executor accepts only canonical names.
+    return {"combo": canonical_combo("+".join(parts))}, None
 
 
 def _check_scroll(name: str, args: Mapping[str, Any], state: ScreenState) -> _Result:
@@ -626,7 +636,15 @@ def _check_navigate(name: str, args: Mapping[str, Any], state: ScreenState) -> _
 
 def _check_run_shell(name: str, args: Mapping[str, Any], state: ScreenState) -> _Result:
     _text(args, "command", name)  # must not be blank
-    return {"command": args["command"]}, None
+    command = args["command"]
+    # Ruling 68: no NUL or other C0 control (only tab and newline) and no DEL, so the
+    # guard card's full_what is exactly the string the app executes.
+    if any((ord(ch) < 0x20 and ch not in "\t\n") or ord(ch) == 0x7F for ch in command):
+        raise _fail(
+            name,
+            "'command' contains a control character (only tab and newline are allowed)",
+        )
+    return {"command": command}, None
 
 
 def _check_wait(name: str, args: Mapping[str, Any], state: ScreenState) -> _Result:

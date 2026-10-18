@@ -468,3 +468,43 @@ def test_actions_module_imports_only_stdlib_and_screen_state() -> None:
     assert local == {"agent_host.computer_use.screen_state"}
     roots = {name.split(".")[0] for name in imported - local}
     assert roots <= set(sys.stdlib_module_names), roots - set(sys.stdlib_module_names)
+
+
+# --- Rulings 66 and 68 ------------------------------------------------------------------
+
+
+def test_type_text_over_cap_rejected(state: ScreenState) -> None:
+    # 10_000 UTF-16 code units: an emoji outside the BMP counts as two.
+    validate_action("type_text", {"intent": "x", "element_id": 7, "text": "a" * 10_000}, state)
+    validate_action("type_text", {"intent": "x", "element_id": 7, "text": "😀" * 5_000}, state)
+    for text in ("a" * 10_001, "😀" * 5_001, "a" + "😀" * 5_000):
+        reason = rejected("type_text", {"intent": "x", "element_id": 7, "text": text}, state)
+        assert "10000" in reason.replace("_", "").replace(",", "")
+
+
+@pytest.mark.parametrize(
+    "combo, canonical",
+    [
+        ("Command+Shift+Enter", "cmd+shift+return"),
+        ("shift+cmd+4", "cmd+shift+4"),
+        ("kp_enter", "keypad_enter"),
+        ("control+option+backspace", "ctrl+option+delete"),
+        ("alt+esc", "option+escape"),
+        ("page_down", "pagedown"),
+    ],
+)
+def test_act_payload_key_is_canonical(state: ScreenState, combo: str, canonical: str) -> None:
+    planned = validate_action("key", {"intent": "x", "combo": combo}, state)
+    assert to_payload(planned) == {"type": "key", "combo": canonical}
+
+
+@pytest.mark.parametrize("control", ["\x00", "\r", "\x1b", "\x7f", "\x08", "\x0b", "\x1f"])
+def test_run_shell_rejects_nul_and_controls(state: ScreenState, control: str) -> None:
+    reason = rejected("run_shell", {"intent": "x", "command": f"ls{control} -la"}, state)
+    assert "control" in reason
+
+
+def test_run_shell_allows_tab_and_newline(state: ScreenState) -> None:
+    for command in ("printf 'a\tb'", "echo one\necho two"):
+        planned = validate_action("run_shell", {"intent": "x", "command": command}, state)
+        assert to_payload(planned) == {"type": "run_shell", "command": command}
