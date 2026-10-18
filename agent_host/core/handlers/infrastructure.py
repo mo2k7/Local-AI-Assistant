@@ -178,6 +178,7 @@ class InfrastructureHandlers:
         self._computer_live: Any = None          # LiveSession while one runs
         self._computer_pending: Any = None       # its PendingOps (op_id → reply)
         self._computer_live_policy: Any = None   # SessionPolicy override (tests)
+        self._computer_guard_timeout_s: float | None = None  # guard timer override (tests)
         # Guard-card ids (in _pending_tool_confirmations) owned by the running
         # session, so stop/disconnect can deny them immediately, and the scope each
         # tool.confirm answered with.
@@ -680,6 +681,15 @@ class InfrastructureHandlers:
             return
 
         owner_client_id, pending_future = pending
+        if owner_client_id != client.address:
+            await client.send(
+                ErrorMessage.invalid_request(
+                    request.id,
+                    "Confirmation must be sent by the same client that initiated the request",
+                ).to_bytes()
+            )
+            await client.send(StatusUpdate.complete(request.id).to_bytes())
+            return
         guard_scopes: dict[str, str] = getattr(self, "_computer_guard_scopes", {})
         if target_request_id in guard_scopes:
             # A guard card (protocol C9): scope "once" (default) or "task".
@@ -692,15 +702,6 @@ class InfrastructureHandlers:
                 )
                 await client.send(StatusUpdate.complete(request.id).to_bytes())
                 return
-        if owner_client_id != client.address:
-            await client.send(
-                ErrorMessage.invalid_request(
-                    request.id,
-                    "Confirmation must be sent by the same client that initiated the request",
-                ).to_bytes()
-            )
-            await client.send(StatusUpdate.complete(request.id).to_bytes())
-            return
 
         if not pending_future.done():
             if target_request_id in guard_scopes:
@@ -834,11 +835,16 @@ class InfrastructureHandlers:
         params = request.params if isinstance(request.params, dict) else {}
         op_id = params.get("op_id")
         pending = self._computer_pending
-        owner_ok = getattr(client, "address", None) == self._computer_client_address
+        owner_ok = (
+            self._computer_session_active
+            and getattr(client, "address", None) == self._computer_client_address
+        )
         if pending is None or not owner_ok:
-            reason = "no_session" if pending is None else "wrong_client"
-        else:
-            reason = pending.resolve(op_id, kind, dict(params))
+            # Not the session's app: dropped, with no audit row it could fill.
+            logger.debug("computer-use: dropped a %s reply from a non-owner client", kind)
+            await client.send(ResultMessage.create(request.id, "ok").to_bytes())
+            return
+        reason = pending.resolve(op_id, kind, dict(params))
         if reason is not None:
             try:
                 self._audit_logger.log_event(
@@ -859,12 +865,21 @@ class InfrastructureHandlers:
         """``computer.control{action, mode?}`` from the session's own client."""
         from agent_host.contracts.types.ipc_messages import ResultMessage
 
+        params = request.params if isinstance(request.params, dict) else {}
+        action = params.get("action")
+        if (
+            action == "stop"
+            and self._computer_session_active
+            and getattr(client, "address", None) == self._computer_client_address
+        ):
+            # Works in every phase, including the catalog warm-up (no session object yet).
+            self._stop_computer_use()
+            await client.send(ResultMessage.create(request.id, "ok").to_bytes())
+            return
         error = self._computer_owner_error(client)
         if error is not None:
             await self._computer_reply_error(request, client, error)
             return
-        params = request.params if isinstance(request.params, dict) else {}
-        action = params.get("action")
         controls = self._computer_live.controls
         handlers = {
             "pause": controls.pause,
@@ -922,11 +937,18 @@ class InfrastructureHandlers:
             return
         await client.send(ResultMessage.create(request.id, "ok").to_bytes())
 
-    def _computer_register_guard(self, guard_id: str, future: Any) -> None:
+    def _computer_register_guard(self, guard_id: str, future: Any) -> bool:
+        """Register a guard card so ``tool.confirm`` can answer it. After a stop the card
+        is denied at once and never shown (returns False)."""
+        if self._computer_stop_requested or not self._computer_session_active:
+            if not future.done():
+                future.set_result(False)
+            return False
         # Owner = the session's client; stop / disconnect deny it like any approval.
         self._pending_tool_confirmations[guard_id] = (self._computer_client_address, future)
         self._computer_approval_ids.add(guard_id)
         self._computer_guard_scopes[guard_id] = "once"
+        return True
 
     def _computer_unregister_guard(self, guard_id: str) -> None:
         self._pending_tool_confirmations.pop(guard_id, None)
@@ -957,6 +979,7 @@ class InfrastructureHandlers:
         """
         from agent_host.computer_use.guard import Guard
         from agent_host.computer_use.live_ipc import (
+            GUARD_TIMEOUT_S,
             IPCActuator,
             IPCGuardPrompt,
             IPCScreenSource,
@@ -972,12 +995,9 @@ class InfrastructureHandlers:
             busy = (
                 "A computer-use session is already running; only one may drive the machine."
             )
-            if not require_in_flight:  # computer.start: tell the app (not the running UI)
-                await self._computer_send(
-                    client, "ui", envelope_request_id, {"kind": "error", "text": busy},
-                    require_in_flight=False,
-                )
-            return {"ok": False, "output": busy, "steps": 0}
+            return await self._computer_refused(
+                client, envelope_request_id, require_in_flight, busy
+            )
         # Claim the one slot BEFORE the first await: a second start, or a kill switch,
         # arriving during the catalog warm-up must see this session.
         self._computer_session_active = True
@@ -1018,11 +1038,19 @@ class InfrastructureHandlers:
                 self._computer_session_active = False
                 self._computer_client_address = None
 
+        def ui_not_keeping_up() -> None:
+            live = self._computer_live
+            if live is not None:
+                live.abort("The app's screen is not keeping up; the session was stopped")
+
         outbox = Outbox(
             lambda action, payload: self._computer_send(
                 client, action, envelope_request_id, payload,
                 require_in_flight=require_in_flight,
-            )
+            ),
+            # After a stop nothing queued for the app (perceive/act/card) is delivered.
+            is_live=lambda: not self._computer_stop_requested,
+            on_overflow=ui_not_keeping_up,
         )
         pending = PendingOps()
         policy = self._computer_live_policy or SessionPolicy()
@@ -1037,6 +1065,7 @@ class InfrastructureHandlers:
                 register=self._computer_register_guard,
                 unregister=self._computer_unregister_guard,
                 scope_of=lambda guard_id: self._computer_guard_scopes.get(guard_id, "once"),
+                timeout_s=self._computer_guard_timeout_s or GUARD_TIMEOUT_S,
             ),
             self._computer_audit,
             policy,
@@ -1060,6 +1089,8 @@ class InfrastructureHandlers:
             logger.error("computer-use session crashed: %s", exc)
             outcome = {"ok": False, "output": f"computer-use session failed: {exc}", "steps": 0}
         finally:
+            # Release the slot first: a stop frees the machine at once, whatever the
+            # transport is doing.
             self._computer_session_active = False
             self._computer_live = None
             self._computer_pending = None
@@ -1067,7 +1098,7 @@ class InfrastructureHandlers:
             pending.fail_all("the computer-use session ended")
             self._deny_session_approvals()
             try:
-                await asyncio.wait_for(outbox.aclose(), timeout=5.0)
+                await asyncio.wait_for(outbox.aclose(), timeout=1.0)
             except Exception as exc:  # best effort: the outcome stands
                 logger.debug("computer-use: outbox close failed: %s", exc)
                 outbox.abort()  # never leave the drain worker stuck on a hung send
@@ -1183,31 +1214,6 @@ class InfrastructureHandlers:
 
         self._stop_computer_use()
         await client.send(ResultMessage.create(request.id, "stopped").to_bytes())
-
-    # ── voice: push-to-talk only. The app transcribes on device (Apple Speech) and
-    # sends the transcript on release; the backend never listens on its own.
-    async def handle_computer_voice_frame(self, request, client) -> None:
-        """Audio frames are not used by the live session (on-device transcription);
-        always-on (``continuous``) frames are refused outright."""
-        from agent_host.contracts.types.ipc_messages import ResultMessage
-
-        if bool(request.params.get("continuous", False)):
-            logger.info("computer-use: continuous microphone frames are not accepted")
-        await client.send(ResultMessage.create(request.id, "ok").to_bytes())
-
-    async def handle_computer_voice_end(self, request, client) -> None:
-        """Push-to-talk release: the transcript becomes steering (``computer.steer``
-        ``say``). Voice never answers a guard card."""
-        from agent_host.contracts.types.ipc_messages import ResultMessage
-
-        transcript = request.params.get("transcript", "")
-        if (
-            isinstance(transcript, str)
-            and transcript.strip()
-            and self._computer_owner_error(client) is None
-        ):
-            self._computer_live.controls.steer("say", text=transcript)
-        await client.send(ResultMessage.create(request.id, "ok").to_bytes())
 
     # ------------------------------------------------------------------
     # handle_device_register

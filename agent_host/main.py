@@ -875,8 +875,7 @@ async def run_server(
     server.register_handler("computer.steer", infra.handle_computer_steer)
     server.register_handler("computer.start", infra.handle_computer_start)
     server.register_handler("computer.stop", infra.handle_computer_stop)
-    server.register_handler("computer.voice_frame", infra.handle_computer_voice_frame)
-    server.register_handler("computer.voice_end", infra.handle_computer_voice_end)
+    # Ruling 76: push-to-talk transcripts arrive only as computer.steer{kind:"say"}.
     # Computer-use interception: the orchestrator drives the real session on a
     # `computer_use` tool call and answers the model with the real outcome —
     # the delegation marker must never reach the model (ambition doc §7).

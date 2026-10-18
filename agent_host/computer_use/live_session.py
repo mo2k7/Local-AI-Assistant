@@ -36,6 +36,7 @@ from agent_host.computer_use.actions import (
     validate_action,
 )
 from agent_host.computer_use.controls import (
+    STOP_ONLY,
     WAIT_INTERRUPTING,
     Interrupted,
     SessionControls,
@@ -63,7 +64,7 @@ INVALID_REPLY = "invalid_reply"
 #: Payload fields holding free text (model-typed text, commands, URLs, and labels or
 #: titles read off the screen): audited under ``"text"``, which the adapter hashes.
 _FREE_TEXT_FIELDS = ("text", "command", "match", "url", "expect_label", "expect_to_label",
-                     "title")
+                     "title", "name")
 _DECISIONS = frozenset({"deny", "timeout", "once", "task"})
 #: Actions whose effect is checked by a change on screen (retry: single clicks only).
 _EFFECT_CHECKED = frozenset({"click", "double_click", "right_click", "key"})
@@ -304,11 +305,18 @@ class LiveSession:
         self._denied_signatures: list[Signature] = []
         self._pointed: tuple[float, float] | None = None
         self._owner_drives = 0
+        self._abort_message: str | None = None
         self._refused_in_row = 0
         self._ran = False
         self.controls = SessionControls(on_change=self._publish_state, on_steer=self._on_steer)
 
     # -- owner input -------------------------------------------------------------------
+
+    def abort(self, message: str) -> None:
+        """End the session for a non-owner reason (e.g. the app's UI can't keep up)."""
+        if self._abort_message is None:
+            self._abort_message = message
+        self.controls.stop()
 
     def add_steering(self, text: str, ask_id: str | None = None) -> str:
         """An owner message (said, typed, or the answer to ``ask_user``) for the model.
@@ -446,10 +454,13 @@ class LiveSession:
                 final = "done"
             except _Stopped:
                 self._governor.stop()
-                outcome = SessionOutcome(
-                    ok=False, summary="", evidence="", steps=self._executed,
-                    error=STOPPED_BY_OWNER, verified="none",
-                )
+                if self._abort_message is not None:
+                    outcome = self._failed(self._abort_message)
+                else:
+                    outcome = SessionOutcome(
+                        ok=False, summary="", evidence="", steps=self._executed,
+                        error=STOPPED_BY_OWNER, verified="none",
+                    )
                 final = "stopped"
             except _SessionFailed as failure:
                 outcome = self._failed(failure.message)
@@ -505,6 +516,8 @@ class LiveSession:
                 state = None  # paused, driven, handed back or undone: look again
             if state is None:
                 state = await self._perceive()
+            if self.controls.stopped:
+                raise _Stopped  # never plan on a screen read around a stop
             # No-progress counts only screens that followed an executed action: waiting
             # for the model or the owner does not change the screen and is not a loop.
             progress_key = state.fingerprint() if acted_last else f"idle-{self._step}"
@@ -675,9 +688,16 @@ class LiveSession:
         timeout = self._policy.perceive_timeout_s
         for attempt in (1, 2):
             try:
-                state = await asyncio.wait_for(self._screen.perceive(), timeout=timeout)
+                # A stop cancels a perceive in flight: after a stop no screen is read, so
+                # none can reach the model.
+                with self.controls.cancel_scope(STOP_ONLY) as scope:
+                    state = await scope.run(
+                        asyncio.wait_for(self._screen.perceive(), timeout=timeout)
+                    )
                 self._latest_state = state
                 return state
+            except Interrupted:
+                raise _Stopped from None
             except TimeoutError:
                 reason = f"Reading the screen timed out after {timeout:g} s"
             except PerceptionError as exc:
@@ -961,30 +981,38 @@ class LiveSession:
 
     def _audit_action(
         self, action: PlannedAction, payload: dict[str, Any], state: ScreenState,
-        decision: str | None,
+        decision: str | None, *, category: str | None = None, secure: bool = False,
     ) -> None:
         text = {key: payload[key] for key in _FREE_TEXT_FIELDS if key in payload}
         text["intent"] = action.intent
         if "why_coordinates" in action.args:
             text["why_coordinates"] = action.args["why_coordinates"]
-        self._audit(
-            {
-                "type": "computer_action",
-                "step": self._step,
-                "action": action.name,
-                "payload": {k: v for k, v in payload.items() if k not in _FREE_TEXT_FIELDS},
-                "guard": decision,
-                "screen": state.fingerprint(),
-                "text": text,
-            }
-        )
+        record: dict[str, Any] = {
+            "type": "computer_action",
+            "step": self._step,
+            "action": action.name,
+            "payload": {k: v for k, v in payload.items() if k not in _FREE_TEXT_FIELDS},
+            "guard": decision,
+            "screen": state.fingerprint(),
+        }
+        if category == "credential" or secure:
+            # Ruling 71: credential typing is recorded by length only, never hashed (an
+            # unsalted hash of a short password is nearly the password).
+            record["credential"] = True
+            typed = text.pop("text", None)
+            if typed is not None:
+                record["text_chars"] = len(str(typed))
+        record["text"] = text
+        self._audit(record)
 
     async def _send(
-        self, action: PlannedAction, state: ScreenState, decision: str | None
+        self, action: PlannedAction, state: ScreenState, decision: str | None,
+        *, category: str | None = None, secure: bool = False,
     ) -> Any:
         self._ensure_current()  # never act on a plan an owner control has overtaken
         payload = to_payload(action)
-        self._audit_action(action, payload, state, decision)  # audit BEFORE execute
+        # Audit BEFORE execute.
+        self._audit_action(action, payload, state, decision, category=category, secure=secure)
         self._executed += 1
         self._last_step_acted = True
         self._refused_in_row = 0
@@ -1012,8 +1040,11 @@ class LiveSession:
         self._ensure_current()
         target = self._show_target(action, state)
         receiver = self._receiver(action, state, target)
+        secure = receiver is not None and (
+            receiver.secure or "AXSecureTextField" in (receiver.role, receiver.subrole)
+        )
         try:
-            result = await self._send(action, state, decision)
+            result = await self._send(action, state, decision, category=category, secure=secure)
         except _ActUnknown:
             self._history.append(HistoryItem(
                 action, False,
@@ -1062,7 +1093,7 @@ class LiveSession:
             if retry is not None and self.controls.mode != "step" and self._is_current():
                 post = retry_state
                 try:
-                    result = await self._send(retry, post, decision)
+                    result = await self._send(retry, post, decision, category=category)
                 except _ActUnknown:
                     self._history.append(HistoryItem(
                         retry, False,
@@ -1388,7 +1419,10 @@ class LiveSession:
                 self._actuator.act(payload), timeout=self._policy.act_timeout_s
             )
         except TimeoutError:
-            self._undo_failed(entry, "Undo result unknown: the app did not answer")
+            self._undo_failed(entry, "Undo result unknown — check the screen")
+            return
+        if not result.ok and str(result.error).startswith(OUTCOME_UNKNOWN_PREFIX):
+            self._undo_failed(entry, "Undo result unknown — check the screen")
             return
         if not result.ok:
             self._undo_failed(entry, f"Undo failed: {_one_line(result.error, 200)}")

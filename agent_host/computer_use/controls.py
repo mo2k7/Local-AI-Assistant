@@ -35,6 +35,8 @@ STEER_KINDS = ("say", "type", "point")
 INTERRUPTING = frozenset({"pause", "stop", "take_over", "steer", "undo"})
 #: Controls that interrupt an owner-facing wait (guard card, ask_user question).
 WAIT_INTERRUPTING = frozenset({"pause", "stop", "take_over", "undo"})
+#: Only a stop interrupts reading the screen.
+STOP_ONLY = frozenset({"stop"})
 
 
 class Interrupted(Exception):
@@ -143,6 +145,8 @@ class SessionControls:
     def cancel_scope(self, on: frozenset[str] = INTERRUPTING) -> Iterator[CancelScope]:
         """Waits run through the yielded scope are cancelled by the controls in ``on``."""
         scope = CancelScope(on)
+        if self.stopped and "stop" in on:
+            scope.interrupted_by = "stop"  # after a stop, nothing new may start waiting
         self._scopes.add(scope)
         try:
             yield scope

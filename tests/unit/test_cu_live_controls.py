@@ -1090,3 +1090,40 @@ async def test_undo_restore_is_audited_as_type_text_replace_all() -> None:
     assert record["action"] == "type_text"
     assert record["payload"]["type"] == "type_text" and record["payload"]["mode"] == "replace_all"
     assert h.actuator.payloads[-1]["type"] == "set_value"  # what the app executes
+
+
+
+@pytest.mark.asyncio
+async def test_scopes_after_a_stop_are_born_interrupted() -> None:
+    controls = SessionControls()
+    controls.stop()
+    with controls.cancel_scope() as scope:
+        with pytest.raises(Interrupted):
+            await scope.run(asyncio.sleep(10))
+
+
+@pytest.mark.asyncio
+async def test_abort_ends_the_session_with_its_reason() -> None:
+    blocker = Blocker()
+    h = Harness([blocker], [notes("x")])
+    run = asyncio.create_task(h.run())
+    await blocker.started.wait()
+    h.session.abort("The app's screen is not keeping up")
+    outcome = await asyncio.wait_for(run, timeout=5)
+    assert not outcome.ok and outcome.error == "The app's screen is not keeping up"
+
+
+@pytest.mark.asyncio
+async def test_undo_with_unknown_outcome_is_reported_as_unknown() -> None:
+    state = screen(el(3, "AXButton", "Bold", (500.0, 160.0, 48.0, 24.0)))
+    pressed = screen(el(3, "AXButton", "Bold", (500.0, 160.0, 48.0, 24.0)), title="Edited")
+    unknown = ActResult(ok=False, error="outcome_unknown: AX timed out", used="ax",
+                        precheck={"found": True}, after=None)
+    blocker = Blocker()
+    h = Harness([act("click", element_id=3), blocker, done()], [state, state, pressed],
+                results=[ok_result(), unknown])
+    run = asyncio.create_task(h.run())
+    await blocker.started.wait()
+    h.session.controls.undo()
+    await asyncio.wait_for(run, timeout=5)
+    assert h.ui.of("error")[-1]["text"] == "Undo result unknown — check the screen"

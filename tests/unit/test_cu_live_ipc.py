@@ -110,6 +110,11 @@ class App:
         self.on_guard: Callable[[dict], tuple[bool, str] | None] = lambda card: None
         self.perceives = 0
         self.connected = True
+        #: Seconds before the app answers a perceive (a slow app).
+        self.perceive_delay = 0.0
+        #: The transport stalls this long on a ``ui`` message of this kind.
+        self.stall: tuple[str, float] | None = None
+        self.delivered: list[str] = []
 
     def is_request_in_flight(self, request_id: str) -> bool:
         return True
@@ -122,7 +127,12 @@ class App:
             "action": system.get("action"),
             "payload": system.get("payload") or {},
         }
+        if self.stall is not None and entry["action"] == "ui" and (
+            entry["payload"].get("kind") == self.stall[0]
+        ):
+            await asyncio.sleep(self.stall[1])
         self.sent.append(entry)
+        self.delivered.append(entry["action"])
         self.timeline.events.append(("send", entry["action"]))
         if not self.connected:
             return False
@@ -132,7 +142,8 @@ class App:
             self.perceives += 1
             reply = self.on_perceive(body["op_id"], self.perceives)
             if reply is not None:
-                loop.create_task(self._reply("handle_computer_screen_state", reply))
+                loop.create_task(self._reply("handle_computer_screen_state", reply,
+                                             delay=self.perceive_delay))
         elif action == "act":
             reply = self.on_act(body["action"])
             if reply is not None:
@@ -145,8 +156,8 @@ class App:
                 loop.create_task(self.confirm(body["guard_id"], approved, scope))
         return True
 
-    async def _reply(self, handler: str, params: dict) -> None:
-        await asyncio.sleep(0)
+    async def _reply(self, handler: str, params: dict, delay: float = 0.0) -> None:
+        await asyncio.sleep(delay)
         assert self.infra is not None and self.client is not None
         await getattr(self.infra, handler)(Req("app-reply", params), self.client)
 
@@ -166,10 +177,10 @@ class App:
         return [e["payload"] for e in self.sent if e["action"] == "act"]
 
 
-def call(name: str, **args: Any) -> SimpleNamespace:
+def call(tool: str, /, **args: Any) -> SimpleNamespace:
     """A Gemini-shaped reply carrying exactly one function call."""
     part = SimpleNamespace(text=None, thought=False,
-                           function_call=SimpleNamespace(name=name, args=args))
+                           function_call=SimpleNamespace(name=tool, args=args))
     return SimpleNamespace(candidates=[SimpleNamespace(content=SimpleNamespace(parts=[part]))])
 
 
@@ -431,7 +442,7 @@ async def test_task_scope_for_a_once_only_card_is_a_denial() -> None:
 
 @pytest.mark.asyncio
 async def test_late_replies_are_dropped_and_audited() -> None:
-    model = Model(list(TYPE_THEN_DONE))
+    model = Model([BLOCK])  # keeps the session (and its owner) alive
     infra, app, audit, client = make(model, policy=SessionPolicy(perceive_timeout_s=0.05,
                                                                 act_timeout_s=1.0))
     late: list[str] = []
@@ -445,7 +456,9 @@ async def test_late_replies_are_dropped_and_audited() -> None:
     app.on_perceive = perceive
     task = asyncio.create_task(run(infra, client))
     await until(lambda: app.perceives >= 2)
+    await until(lambda: model.calls == 1)
     await infra.handle_computer_screen_state(Req("late", textedit_state(late[0])), client)
+    await infra.handle_computer_stop(Req("stop", {}), client)
     await asyncio.wait_for(task, timeout=5)
     dropped = audit.named("computer_late_reply")
     assert dropped and dropped[0]["op_id"] == late[0] and dropped[0]["kind"] == "perceive"
@@ -522,13 +535,12 @@ async def test_push_to_talk_transcript_is_steering() -> None:
     task = asyncio.create_task(run(infra, client))
     await until(lambda: model.calls == 1)
     model.replies.pop(0)  # let the re-plan answer
-    await infra.handle_computer_voice_end(Req("v", {"transcript": "use the blue one"}), client)
+    # Ruling 76: push-to-talk transcripts arrive only as computer.steer{kind:"say"}.
+    await infra.handle_computer_steer(
+        Req("v", {"kind": "say", "text": "use the blue one"}), client)
     outcome = await asyncio.wait_for(task, timeout=5)
     assert outcome["ok"] is True
     assert app.ui("heard")[0]["text"] == "use the blue one"
-    # Continuous (always-on) mic frames are not accepted: push-to-talk only.
-    await infra.handle_computer_voice_frame(Req("f", {"pcm_b64": "AAAA", "continuous": True}),
-                                            client)
 
 
 @pytest.mark.asyncio
@@ -552,7 +564,8 @@ async def test_handlers_without_a_session_are_harmless() -> None:
     await infra.handle_computer_steer(Req("z", {"kind": "say", "text": "hi"}), client)
     await infra.handle_computer_control(Req("w", {"action": "pause"}), client)
     assert [m["type"] for m in client.sent].count("error") >= 2
-    assert audit.named("computer_late_reply")
+    # No session, so no owning client: replies are dropped without an audit row.
+    assert audit.named("computer_late_reply") == []
 
 
 @pytest.mark.asyncio
@@ -652,3 +665,281 @@ async def test_steer_handler_survives_a_failing_session_callback() -> None:
     assert client.errors()  # reported, not raised out of the IPC handler
     await infra.handle_computer_stop(Req("stop", {}), client)
     await asyncio.wait_for(task, timeout=5)
+
+
+# --- Task 7 fix round 1 (reviewer probes made permanent) --------------------------------
+
+
+async def _start_and_wait_for_first_perceive(model: "Model", **kw: Any):
+    infra, app, audit, client = make(model, **kw)
+    app.perceive_delay = 0.3  # the app is slow to answer
+    app.on_perceive = lambda op_id, n: mail_state(op_id)
+    task = asyncio.create_task(run(infra, client))
+    await until(lambda: any(e["action"] == "perceive" for e in app.sent))
+    await asyncio.sleep(0.05)
+    return infra, app, audit, client, task
+
+
+@pytest.mark.asyncio
+async def test_stop_during_perceive_never_calls_model_again() -> None:
+    model = Model([BLOCK])
+    infra, app, audit, client, task = await _start_and_wait_for_first_perceive(model)
+    await infra.handle_computer_control(Req("ctl", {"action": "stop"}), client)
+    outcome = await asyncio.wait_for(task, timeout=5)
+    await asyncio.sleep(0.4)  # the app's late reply arrives after the stop
+    assert outcome["output"] == "Stopped by the owner"
+    assert model.calls == 0  # the screen never went to the model after the stop
+    assert app.acts() == [] and app.ui("guard") == []
+
+
+@pytest.mark.asyncio
+async def test_kill_switch_during_perceive_posts_no_guard_card() -> None:
+    model = Model([call("click", intent="Send", element_id=6), BLOCK])
+    infra, app, audit, client, task = await _start_and_wait_for_first_perceive(model)
+    await infra.handle_computer_stop(Req("stop", {}), client)
+    outcome = await asyncio.wait_for(task, timeout=5)
+    await asyncio.sleep(0.4)
+    assert outcome["ok"] is False and model.calls == 0
+    assert app.ui("guard") == [] and app.acts() == []
+    assert infra._pending_tool_confirmations == {}
+
+
+@pytest.mark.asyncio
+async def test_stop_releases_slot_within_200ms() -> None:
+    model = Model([BLOCK])
+    infra, app, audit, client, task = await _start_and_wait_for_first_perceive(model)
+    loop = asyncio.get_running_loop()
+    stopped_at = loop.time()
+    await infra.handle_computer_stop(Req("stop", {}), client)
+    await until(lambda: not infra._computer_session_active, timeout=0.2)
+    assert loop.time() - stopped_at < 0.2
+    await asyncio.wait_for(task, timeout=5)
+    assert app.ui("state")[-1]["state"] == "stopped"
+
+
+@pytest.mark.asyncio
+async def test_card_registered_after_a_stop_is_denied_unsent() -> None:
+    model = Model([])
+    infra, app, audit, client = make(model)
+    infra._computer_session_active = True
+    infra._computer_stop_requested = True
+    loop = asyncio.get_running_loop()
+    future: asyncio.Future[bool] = loop.create_future()
+    assert infra._computer_register_guard("g" * 32, future) is False
+    assert future.done() and future.result() is False
+    assert infra._pending_tool_confirmations == {}
+
+
+@pytest.mark.asyncio
+async def test_timed_out_act_is_never_delivered_later() -> None:
+    model = Model([call("click", intent="Align", element_id=6), BLOCK])
+    infra, app, audit, client = make(
+        model, policy=SessionPolicy(perceive_timeout_s=1.0, act_timeout_s=0.3,
+                                    reasoner_timeout_s=5.0, ask_timeout_s=2.0))
+    app.stall = ("outline", 1.0)  # the transport stalls on the outline before the act
+    app.on_act = lambda action: None
+    task = asyncio.create_task(run(infra, client))
+    await until(lambda: model.calls >= 2, timeout=5)  # the act timed out; next plan began
+    await asyncio.sleep(0.2)
+    await infra.handle_computer_stop(Req("stop", {}), client)
+    await asyncio.wait_for(task, timeout=5)
+    assert "act" not in app.delivered  # never delivered after its waiter gave up
+
+
+@pytest.mark.asyncio
+async def test_close_flushes_only_ui() -> None:
+    from agent_host.computer_use.live_ipc import Outbox
+
+    gate = asyncio.Event()
+    delivered: list[tuple[str, str]] = []
+
+    async def send(action: str, payload: dict) -> bool:
+        if not delivered and payload.get("kind") == "first":
+            await gate.wait()
+        delivered.append((action, payload.get("kind", payload.get("op_id", ""))))
+        return True
+
+    outbox = Outbox(send)
+    outbox.post("ui", {"kind": "first"})
+    act = asyncio.create_task(outbox.send("act", {"op_id": "a1"}))
+    perceive = asyncio.create_task(outbox.send("perceive", {"op_id": "p1"}))
+    outbox.post("ui", {"kind": "last"})
+    await asyncio.sleep(0)
+    closing = asyncio.create_task(outbox.aclose())
+    await asyncio.sleep(0)
+    gate.set()
+    await asyncio.wait_for(closing, timeout=2)
+    assert delivered == [("ui", "first"), ("ui", "last")]
+    assert await act is False and await perceive is False
+
+
+@pytest.mark.asyncio
+async def test_outbox_overflow_reports_once() -> None:
+    from agent_host.computer_use.live_ipc import Outbox
+
+    gate = asyncio.Event()
+
+    async def send(action: str, payload: dict) -> bool:
+        await gate.wait()
+        return True
+
+    overflows: list[str] = []
+    outbox = Outbox(send, max_items=3, on_overflow=lambda: overflows.append("full"))
+    for i in range(6):
+        outbox.post("ui", {"kind": "step", "i": i})
+    assert overflows == ["full"]
+    assert await asyncio.wait_for(outbox.send("act", {"op_id": "x"}), timeout=1) is False
+    outbox.abort()
+
+
+@pytest.mark.asyncio
+async def test_credential_typing_audits_length_only() -> None:
+    import hashlib
+
+    model = Model([
+        call("type_text", intent="Enter the password", element_id=7, text="hunter2"),
+        call("done", intent="Finish", summary="x", evidence="y"),
+    ])
+    infra, app, audit, client = make(model)
+
+    def perceive(op_id: str, n: int) -> dict:
+        state = textedit_state(op_id, value="")
+        for element in state["elements"]:
+            if element["id"] == 7:
+                element["secure"] = True
+                element["subrole"] = "AXSecureTextField"
+        return state
+
+    app.on_perceive = perceive
+    app.on_guard = lambda card: (True, "once")
+    await run(infra, client)
+    dumped = json.dumps(audit.events)
+    assert hashlib.sha256(b"hunter2").hexdigest() not in dumped and "hunter2" not in dumped
+    record = audit.named("computer_action")[0]
+    assert record["credential"] is True and record["text_chars"] == 7
+    assert "text_sha256" not in record.get("text", {})
+
+
+@pytest.mark.asyncio
+async def test_control_stop_works_during_catalog_warmup() -> None:
+    model = Model([BLOCK])
+    model.catalog_gate = threading.Event()
+    infra, app, audit, client = make(model)
+    task = asyncio.create_task(run(infra, client))
+    await until(lambda: bool(model.catalog_threads))
+    await infra.handle_computer_control(Req("ctl", {"action": "stop"}), client)
+    assert client.errors() == []
+    model.catalog_gate.set()
+    outcome = await asyncio.wait_for(task, timeout=5)
+    assert outcome["ok"] is False
+    assert not any(e["action"] == "perceive" for e in app.sent)
+
+
+@pytest.mark.asyncio
+async def test_guard_deadline_covers_delivery() -> None:
+    model = Model([call("run_shell", intent="ls", command="ls"), BLOCK])
+    infra, app, audit, client = make(model)
+    infra._computer_guard_timeout_s = 0.3
+    app.stall = ("guard", 3600.0)  # the card never gets through
+    task = asyncio.create_task(run(infra, client))
+    # The card never got through, yet its default-deny timer still fired.
+    await until(lambda: any(a["decision"] == "timeout" for a in audit.named("computer_guard")),
+                timeout=3)
+    assert app.acts() == []
+    assert infra._pending_tool_confirmations == {}
+    loop = asyncio.get_running_loop()
+    stopped_at = loop.time()
+    await infra.handle_computer_stop(Req("stop", {}), client)
+    await asyncio.wait_for(task, timeout=5)
+    assert loop.time() - stopped_at < 2.5
+    guard_audits = [a for a in audit.named("computer_guard")]
+    assert guard_audits and guard_audits[0]["decision"] == "timeout"
+
+
+def test_voice_methods_unregistered() -> None:
+    import importlib.util
+
+    main_source = (Path(__file__).resolve().parents[2] / "agent_host" / "main.py").read_text(
+        encoding="utf-8")
+    assert "computer.voice_frame" not in main_source and "computer.voice_end" not in main_source
+    assert not hasattr(InfrastructureHandlers, "handle_computer_voice_frame")
+    assert not hasattr(InfrastructureHandlers, "handle_computer_voice_end")
+    assert importlib.util.find_spec("agent_host.computer_use.voice") is None
+    assert '"speak"' not in (Path(__file__).resolve().parents[2] / "agent_host" / "core"
+                             / "handlers" / "infrastructure.py").read_text(encoding="utf-8")
+
+
+@pytest.mark.asyncio
+async def test_busy_refusal_on_computer_start_also_emits_stopped() -> None:
+    model = Model([BLOCK])
+    infra, app, audit, client = make(model)
+    task = asyncio.create_task(run(infra, client))
+    await until(lambda: model.calls == 1)
+    await infra.handle_computer_start(Req("start-2", {"task": "again"}), client)
+    await until(lambda: not infra._computer_start_tasks)
+    mine = [e["payload"] for e in app.sent if e["envelope_id"] == "start-2"]
+    assert [m["kind"] for m in mine] == ["error", "state"]
+    assert mine[1]["state"] == "stopped"
+    await infra.handle_computer_stop(Req("stop", {}), client)
+    await asyncio.wait_for(task, timeout=5)
+
+
+@pytest.mark.asyncio
+async def test_tool_confirm_checks_the_owner_before_the_scope() -> None:
+    model = Model([call("run_shell", intent="ls", command="ls"), BLOCK])
+    infra, app, audit, client = make(model)
+    task = asyncio.create_task(run(infra, client))
+    await until(lambda: bool(app.ui("guard")))
+    guard_id = app.ui("guard")[0]["guard_id"]
+    other = Client("client-B")
+    await infra.handle_tool_confirm(
+        Req("c", {"request_id": guard_id, "approved": True, "scope": "bogus"}), other)
+    message = json.dumps(other.errors())
+    assert "same client" in message and "scope" not in message
+    await infra.handle_computer_stop(Req("stop", {}), client)
+    await asyncio.wait_for(task, timeout=5)
+
+
+@pytest.mark.asyncio
+async def test_late_reply_from_another_client_is_not_audited() -> None:
+    model = Model([BLOCK])
+    infra, app, audit, client = make(model)
+    task = asyncio.create_task(run(infra, client))
+    await until(lambda: model.calls == 1)
+    other = Client("client-B")
+    await infra.handle_computer_screen_state(Req("x", textedit_state("a" * 32)), other)
+    assert audit.named("computer_late_reply") == []
+    await infra.handle_computer_screen_state(Req("y", textedit_state("b" * 32)), client)
+    assert len(audit.named("computer_late_reply")) == 1
+    await infra.handle_computer_stop(Req("stop", {}), client)
+    await asyncio.wait_for(task, timeout=5)
+
+
+@pytest.mark.asyncio
+async def test_open_app_name_is_hashed_in_the_audit() -> None:
+    model = Model([call("open_app", intent="Open Notes", name="Secret Project Notes"),
+                   call("done", intent="Finish", summary="x", evidence="y")])
+    infra, app, audit, client = make(model)
+    await run(infra, client)
+    record = audit.named("computer_action")[0]
+    assert "name" not in record["payload"] and record["text"]["name_sha256"]
+    assert "Secret Project Notes" not in json.dumps(audit.events)
+
+
+def test_live_ipc_imports_only_stdlib_and_computer_use() -> None:
+    import ast
+    import sys
+
+    from agent_host.computer_use import live_ipc
+
+    tree = ast.parse(Path(live_ipc.__file__).read_text(encoding="utf-8"))
+    imported: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            imported.update(alias.name for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            imported.add(node.module)
+    local = {name for name in imported if name.startswith("agent_host")}
+    assert all(name.startswith("agent_host.computer_use.") for name in local), local
+    roots = {name.split(".")[0] for name in imported - local}
+    assert roots <= set(sys.stdlib_module_names), roots - set(sys.stdlib_module_names)

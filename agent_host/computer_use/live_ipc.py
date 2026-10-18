@@ -43,37 +43,64 @@ MAX_ELEMENTS = 400
 GUARD_TIMEOUT_S = 60
 #: How many expired op ids are remembered to label late replies.
 _EXPIRED_MEMORY = 256
+#: More queued messages than this mean the app's UI is not keeping up.
+MAX_QUEUED = 256
 
 
 class Outbox:
-    """One ordered queue of messages to the app, drained by a single worker task."""
+    """One ordered queue of messages to the app, drained by a single worker task.
 
-    def __init__(self, send: Send) -> None:
+    ``post`` (``ui`` events) is fire-and-forget. ``send`` (``perceive``, ``act``, the
+    guard card) waits for delivery, and its item is **dropped, never delivered later**
+    when its waiter is gone (timed out or cancelled), when ``is_live()`` says the
+    session was stopped, or when the outbox is closing. ``aclose`` therefore flushes
+    only ``ui`` events. More than ``max_items`` queued items mean the app can't keep up:
+    ``on_overflow`` is called once and further items are dropped.
+    """
+
+    def __init__(
+        self,
+        send: Send,
+        *,
+        is_live: Callable[[], bool] | None = None,
+        max_items: int = MAX_QUEUED,
+        on_overflow: Callable[[], None] | None = None,
+    ) -> None:
         self._send = send
+        self._is_live = is_live
+        self._max_items = max_items
+        self._on_overflow = on_overflow
         self._queue: asyncio.Queue[tuple[str, dict[str, Any], asyncio.Future[bool] | None]] = (
             asyncio.Queue()
         )
         self._worker: asyncio.Task[None] | None = None
         self._closed = False
+        self._closing = False
+        self._overflowed = False
 
     def post(self, action: str, payload: dict[str, Any]) -> None:
         """Queue a message without waiting (``ui`` events)."""
-        if self._closed:
+        if self._closed or not self._has_room():
             return
         self._ensure_worker()
         self._queue.put_nowait((action, payload, None))
 
     async def send(self, action: str, payload: dict[str, Any]) -> bool:
         """Queue a message after everything posted before it; return whether delivered."""
-        if self._closed:
+        if self._closed or self._closing or not self._has_room():
             return False
         self._ensure_worker()
         done: asyncio.Future[bool] = asyncio.get_running_loop().create_future()
         self._queue.put_nowait((action, payload, done))
-        return await asyncio.shield(done)
+        try:
+            return await asyncio.shield(done)
+        except asyncio.CancelledError:
+            done.cancel()  # the waiter is gone: the worker drops this item
+            raise
 
     async def aclose(self) -> None:
-        """Deliver what is queued, then stop."""
+        """Deliver the queued ``ui`` events (dropping everything else), then stop."""
+        self._closing = True
         if self._worker is not None and not self._worker.done():
             await self._queue.join()
             self._worker.cancel()
@@ -87,22 +114,44 @@ class Outbox:
         if self._worker is not None and not self._worker.done():
             self._worker.cancel()
 
+    def _has_room(self) -> bool:
+        if self._queue.qsize() < self._max_items:
+            return True
+        if not self._overflowed:
+            self._overflowed = True
+            logger.warning("computer-use: the app is not reading its messages (queue full)")
+            if self._on_overflow is not None:
+                self._on_overflow()
+        return False
+
     def _ensure_worker(self) -> None:
         if self._worker is None or self._worker.done():
             self._worker = asyncio.get_running_loop().create_task(self._drain())
+
+    def _stale(self, done: asyncio.Future[bool] | None) -> bool:
+        if done is None:
+            return False  # ui events always go
+        if done.done():
+            return True  # the waiter timed out or was cancelled
+        return self._closing or (self._is_live is not None and not self._is_live())
 
     async def _drain(self) -> None:
         while True:
             action, payload, done = await self._queue.get()
             try:
-                delivered = await self._send(action, payload)
-            except Exception as exc:  # a broken connection must not kill the session
-                logger.warning("computer-use: could not send %s: %s", action, exc)
-                delivered = False
+                if self._stale(done):
+                    if done is not None and not done.done():
+                        done.set_result(False)
+                    continue
+                try:
+                    delivered = await self._send(action, payload)
+                except Exception as exc:  # a broken connection must not kill the session
+                    logger.warning("computer-use: could not send %s: %s", action, exc)
+                    delivered = False
+                if done is not None and not done.done():
+                    done.set_result(delivered is not False)
             finally:
                 self._queue.task_done()
-            if done is not None and not done.done():
-                done.set_result(delivered is not False)
 
 
 class PendingOps:
@@ -226,7 +275,7 @@ class IPCGuardPrompt:
         self,
         outbox: Outbox,
         *,
-        register: Callable[[str, "asyncio.Future[bool]"], None],
+        register: Callable[[str, "asyncio.Future[bool]"], bool],
         unregister: Callable[[str], None],
         scope_of: Callable[[str], str],
         timeout_s: float = GUARD_TIMEOUT_S,
@@ -264,34 +313,42 @@ class IPCGuardPrompt:
     ) -> Decision:
         guard_id = uuid.uuid4().hex
         future: asyncio.Future[bool] = asyncio.get_running_loop().create_future()
-        self._register(guard_id, future)  # registered before the app can see the card
+        # Registered before the app can see the card; refused (and never shown) once
+        # the session has been stopped.
+        if self._register(guard_id, future) is False:
+            return "deny"
         decision = "cancelled"
         what, what_truncated = self.card_what(verdict)
+        card = {
+            "kind": "guard",
+            "guard_id": guard_id,
+            "category": verdict.category.value,
+            "what": what,
+            "what_truncated": what_truncated,
+            "why": verdict.why,
+            "buttons": list(verdict.buttons),
+            "timeout_s": int(self._timeout_s) if float(self._timeout_s).is_integer()
+            else self._timeout_s,
+            "frame": list(frame) if frame is not None else None,
+            "full_what": self.card_full_what(verdict, action),
+        }
+
+        async def show_and_wait() -> bool | None:
+            if not await self._outbox.send("ui", card):
+                return None
+            return await asyncio.shield(future)
+
         try:
-            delivered = await self._outbox.send(
-                "ui",
-                {
-                    "kind": "guard",
-                    "guard_id": guard_id,
-                    "category": verdict.category.value,
-                    "what": what,
-                    "what_truncated": what_truncated,
-                    "why": verdict.why,
-                    "buttons": list(verdict.buttons),
-                    "timeout_s": int(self._timeout_s) if float(self._timeout_s).is_integer()
-                    else self._timeout_s,
-                    "frame": list(frame) if frame is not None else None,
-                    "full_what": self.card_full_what(verdict, action),
-                },
-            )
-            if not delivered:
-                decision = "deny"  # nobody can see the card: never approve
-                return "deny"
             try:
-                approved = await asyncio.wait_for(asyncio.shield(future), self._timeout_s)
+                # The default-deny deadline covers delivering the card too: a hung
+                # transport still ends in a denial.
+                approved = await asyncio.wait_for(show_and_wait(), self._timeout_s)
             except TimeoutError:
                 decision = "timeout"
                 return "timeout"
+            if approved is None:
+                decision = "deny"  # nobody can see the card: never approve
+                return "deny"
             if approved is not True:
                 decision = "deny"
             elif self._scope_of(guard_id) == "task":

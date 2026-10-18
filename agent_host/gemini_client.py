@@ -543,62 +543,6 @@ class GeminiClient:
             config=config,
         )
 
-    # Computer use runs on the model the user selected (passed per session).
-    # There is deliberately no hard-wired preview model any more; an operator
-    # can still pin one explicitly with AI_AGENT_COMPUTER_USE_MODEL.
-
-    async def computer_use_generate(
-        self,
-        contents: List[Any],
-        *,
-        system_instruction: Optional[str] = None,
-        custom_functions: Optional[List[Dict[str, Any]]] = None,
-        excluded_predefined_functions: Optional[List[str]] = None,
-        environment: str = "browser",
-        model: Optional[str] = None,
-    ) -> Any:
-        """Async single turn against the computer-use preview model.
-
-        This is the ONE place the computer-use loop touches the Gemini API —
-        it reuses this client's ``genai.Client`` (same key/http options), and
-        runs through ``self._client.aio`` so a turn NEVER blocks the event loop
-        (the voice hard-stop must be able to preempt a reasoning call in
-        flight). Returns the raw SDK response; parsing lives in the computer-use
-        reasoner so this method stays free of feature-specific types.
-
-        ``contents`` is a fully-assembled multi-turn list (user task+screenshot,
-        prior model function_calls, and function_responses carrying the frame
-        after each action). Retries 429/5xx with backoff, mirroring
-        ``_execute_with_retry`` but on the async path.
-        """
-        if not contents:
-            raise GeminiClientError("Contents list cannot be empty")
-
-        model_name = (
-            model
-            or os.environ.get("AI_AGENT_COMPUTER_USE_MODEL", "").strip()
-            or self.model_name
-        )
-        env = (
-            types.Environment.ENVIRONMENT_BROWSER
-            if str(environment).lower() == "browser"
-            else types.Environment.ENVIRONMENT_UNSPECIFIED
-        )
-        cu_kwargs: Dict[str, Any] = {"environment": env}
-        if excluded_predefined_functions:
-            cu_kwargs["excluded_predefined_functions"] = list(excluded_predefined_functions)
-        tools: List[types.Tool] = [types.Tool(computer_use=types.ComputerUse(**cu_kwargs))]
-        if custom_functions:
-            tools.append(types.Tool(function_declarations=custom_functions))
-
-        config_kwargs: Dict[str, Any] = {"tools": tools}
-        if system_instruction:
-            config_kwargs["system_instruction"] = system_instruction
-        config = types.GenerateContentConfig(**config_kwargs)
-        return await self._aio_generate_with_retry(
-            model_name=model_name, contents=contents, config=config, label="computer_use_generate",
-        )
-
     async def agent_step_generate(
         self,
         contents: List[Any],

@@ -17,7 +17,7 @@ from agent_host import main as main_module
 from agent_host.computer_use.reasoner import Reasoner, UnsupportedModelError
 from agent_host.computer_use.screen_state import parse_screen_state
 from agent_host.core.handlers.infrastructure import InfrastructureHandlers
-from agent_host.gemini_client import GeminiAPIError, GeminiClient
+from agent_host.gemini_client import GeminiClient
 from agent_host.ipc.protocol import IncomingRequest
 from tests.unit.test_computer_use_task_approval import (  # shared harness
     _approval_prompt,
@@ -116,27 +116,6 @@ def _bare_client(model_name: str, captured: list[str], error=None) -> GeminiClie
         aio=SimpleNamespace(models=SimpleNamespace(generate_content=generate_content))
     )
     return client
-
-
-def test_generate_defaults_to_the_clients_model_not_a_preview(monkeypatch) -> None:
-    monkeypatch.delenv("AI_AGENT_COMPUTER_USE_MODEL", raising=False)
-    captured: list[str] = []
-    client = _bare_client("gemini-3.8-flash", captured)
-    asyncio.run(client.computer_use_generate([{"role": "user", "parts": [{"text": "x"}]}]))
-    assert captured == ["gemini-3.8-flash"]
-
-
-def test_unsupported_model_error_names_the_model(monkeypatch) -> None:
-    from google.genai import errors as genai_errors
-
-    err = genai_errors.ClientError(
-        400, {"error": {"code": 400, "message": "Computer Use is not supported", "status": "INVALID_ARGUMENT"}}
-    )
-    client = _bare_client("gemini-3.8-flash", [], error=err)
-    with pytest.raises(GeminiAPIError) as exc:
-        asyncio.run(client.computer_use_generate(
-            [{"role": "user", "parts": [{"text": "x"}]}], model="gemini-3.8-flash"))
-    assert "gemini-3.8-flash" in str(exc.value)
 
 
 def test_main_module_still_imports() -> None:
