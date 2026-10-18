@@ -114,6 +114,41 @@ private func keyDowns(_ events: [CGEvent]) -> [CGEvent] { events.filter { $0.typ
     }
 }
 
+// MARK: Ruling 77 — no C1 / line-separator / format / bidi / invisible characters
+
+@Test(arguments: [
+    0x80, 0x85, 0x9F,                                   // C1 controls
+    0x2028, 0x2029,                                     // line / paragraph separator
+    0x202A, 0x202B, 0x202C, 0x202D, 0x202E,             // bidi embeddings / overrides
+    0x2066, 0x2067, 0x2068, 0x2069,                     // bidi isolates
+    0x200B, 0x200C, 0x200D, 0x200E, 0x200F,             // zero-width, LRM/RLM
+    0x2060, 0x2061, 0x2062, 0x2063, 0x2064,             // word joiner, invisible operators
+    0xFEFF, 0x00AD,                                     // BOM / ZWNBSP, soft hyphen
+    0xE0001, 0xE0041, 0xE007F,                          // tag characters
+    0x034F,                                             // combining grapheme joiner
+    0xFE00, 0xFE0F, 0xE0100, 0xE01EF,                   // variation selectors
+] as [UInt32])
+@MainActor func runShellRejectsFormatAndBidiCharacters(_ value: UInt32) async throws {
+    let scalar = try #require(Unicode.Scalar(value))
+    let command = "ls" + String(Character(scalar)) + " -la"
+    #expect(!ShellApprovalLatch.isAcceptableCommand(command), "U+\(String(value, radix: 16))")
+    let latch = ShellApprovalLatch()
+    #expect(!latch.approve(command, scope: .task, token: testToken))
+    #expect(!latch.consume(command))
+    let scene = FakeScene()
+    let r = await scene.executor().perform(act(["type": "run_shell", "command": command]), registry: scene.registry)
+    #expect(!ok(r))
+    #expect(scene.system.all.isEmpty)
+    let err = await ShellRunner.run(command, timeout: 5)
+    #expect(err != nil)
+}
+
+@Test func ordinaryUnicodeCommandsStillAllowed() {
+    for good in ["echo café", "ls ~/Документы", "echo 日本語", "printf '%s\\n' ✓"] {
+        #expect(ShellApprovalLatch.isAcceptableCommand(good), "\(good)")
+    }
+}
+
 // MARK: X3 — no inherited file descriptors
 
 @Test func runShellDoesNotInheritAppFileDescriptors() async throws {
@@ -121,8 +156,12 @@ private func keyDowns(_ events: [CGEvent]) -> [CGEvent] { events.filter { $0.typ
     try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: dir) }
     let out = dir.appendingPathComponent("fds.txt").path
-    let leaked = open("/dev/null", O_RDONLY)           // no O_CLOEXEC on purpose
-    #expect(leaked > 2)
+    // No O_CLOEXEC on purpose, and moved to a high number so it can't collide
+    // with the descriptor `ls` opens for /dev/fd itself.
+    let opened = open("/dev/null", O_RDONLY)
+    let leaked = fcntl(opened, F_DUPFD, 200)
+    close(opened)
+    #expect(leaked >= 200)
     defer { close(leaked) }
     let err = await ShellRunner.run("ls /dev/fd > '\(out)'", timeout: 10)
     #expect(err == nil, "\(err ?? "")")

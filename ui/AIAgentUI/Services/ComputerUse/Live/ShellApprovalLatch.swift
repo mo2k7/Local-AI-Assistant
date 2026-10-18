@@ -31,9 +31,22 @@ final class ShellApprovalLatch: @unchecked Sendable {
 
     init() {}
 
-    /// Ruling 68: no NUL, no C0 control other than `\t` / `\n`, no DEL.
+    /// Rulings 68 + 77, checked per Unicode scalar: no NUL, no C0 control other
+    /// than `\t` / `\n`, no DEL, no C1 control (U+0080–009F), no line or
+    /// paragraph separator (U+2028/2029), no format character (general category
+    /// Cf: bidi controls, zero-width characters, U+FEFF, U+00AD, tag
+    /// characters, …), no combining grapheme joiner (U+034F) and no variation
+    /// selector (U+FE00–FE0F, U+E0100–E01EF). These either change what the
+    /// shell runs or hide what the owner approved.
     static func isAcceptableCommand(_ command: String) -> Bool {
-        !command.utf8.contains { byte in (byte < 0x20 && byte != 0x09 && byte != 0x0A) || byte == 0x7F }
+        !command.unicodeScalars.contains { scalar in
+            let v = scalar.value
+            if v < 0x20 { return v != 0x09 && v != 0x0A }
+            if v == 0x7F || (0x80...0x9F).contains(v) { return true }
+            if v == 0x2028 || v == 0x2029 || v == 0x034F { return true }
+            if (0xFE00...0xFE0F).contains(v) || (0xE0100...0xE01EF).contains(v) { return true }
+            return scalar.properties.generalCategory == .format
+        }
     }
 
     /// The owner clicked "Allow" on the SHELL guard card for `command`.
