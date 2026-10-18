@@ -45,6 +45,19 @@ struct ControlBarView: View {
         .shadow(color: .black.opacity(0.35), radius: 7, y: 4)
         .fixedSize()
         .animation(.easeOut(duration: 0.08), value: red)
+        // A refused control is never silent (B1): the note shows under the bar.
+        .overlay(alignment: .bottom) {
+            if let notice = model.barNotice {
+                Text(verbatim: notice)
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                    .background(Capsule().fill(LiveOverlayPalette.deepRed))
+                    .fixedSize()
+                    .offset(y: 28)
+            }
+        }
     }
 
     private func liveDot(red: Bool) -> some View {

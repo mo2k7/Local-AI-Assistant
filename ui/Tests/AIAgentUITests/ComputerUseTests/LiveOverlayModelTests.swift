@@ -106,6 +106,30 @@ private func realUp(_ model: LiveOverlayModel, _ recorder: Recorder, _ n: Int64,
     dispatch(model, mouseEvent(.leftMouseUp, number: n, at: recorder.clock.uptime), action)
 }
 
+/// A real Return keyDown being dispatched into the steer field.
+private func returnKey(source: CGEventSourceStateID? = .hidSystemState, tagged: Bool = false,
+                       keyCode: CGKeyCode = 36, at uptime: TimeInterval) -> NSEvent? {
+    let src = source.flatMap { CGEventSource(stateID: $0) }
+    guard let cg = CGEvent(keyboardEventSource: src, virtualKey: keyCode, keyDown: true) else { return nil }
+    if tagged { cg.setIntegerValueField(.eventSourceUserData, value: LiveInput.syntheticTag) }
+    cg.setIntegerValueField(.eventSourceUnixProcessID, value: 0)
+    cg.timestamp = CGEventTimestamp(uptime * 1_000_000_000)
+    return NSEvent(cgEvent: cg)
+}
+
+@MainActor
+private func dispatchKey(_ model: LiveOverlayModel, _ event: NSEvent?, _ action: () -> Void) {
+    model.dispatchingKeyDown = event
+    action()
+    model.dispatchingKeyDown = nil
+}
+
+@MainActor
+private func realReturn(_ model: LiveOverlayModel, _ clock: FakeClock, _ action: () -> Void) {
+    clock.advance(0.01)  // a distinct keystroke
+    dispatchKey(model, returnKey(at: clock.uptime), action)
+}
+
 /// A real owner click; `action` runs while its mouse-up is being dispatched.
 @MainActor
 private func realClick(_ model: LiveOverlayModel, _ recorder: Recorder, onCard: Bool = true,
@@ -120,8 +144,14 @@ private func realClick(_ model: LiveOverlayModel, _ recorder: Recorder, onCard: 
 private func arm(_ model: LiveOverlayModel, _ clock: FakeClock) {
     model.guardPointerMoved(insideCard: false)
     model.guardPointerMoved(insideCard: true)
-    model.guardWhatReachedEnd()
+    fits(model)
     clock.advance(0.7)
+}
+
+/// The what-box was laid out and everything fits (the live read-to-end gate is open).
+@MainActor
+private func fits(_ model: LiveOverlayModel) {
+    model.guardWhatGeometry(viewport: 180, content: 60, endMaxY: 61)
 }
 
 @MainActor
@@ -173,21 +203,26 @@ private func makeInvisibleTestPanel() -> LiveOverlayPanel {
     #expect(card.buttons == ["deny", "show_first", "once"])
     #expect(!card.buttons.contains("task"))
     #expect(card.buttonTitles == ["Deny", "Show me first", "Allow once"])
-    #expect(model.isFrameRed)
-    #expect(model.state == "awaiting_guard")
+    let value1 = model.isFrameRed
+    #expect(value1)
+    let value2 = model.state
+    #expect(value2 == "awaiting_guard")
 
     // "Allow for this task" was not offered, so it cannot be chosen (even armed, real click).
     armAndClick(model, recorder, clock, "task")
     #expect(recorder.guards.isEmpty)
-    #expect(model.guardCard != nil)
+    let value3 = model.guardCard
+    #expect(value3 != nil)
 
     // Unknown button ids are dropped (they cannot be mapped to tool.confirm).
     model.apply(kind: "guard", payload: guardPayload(buttons: ["deny", "approve_all", 7, "once"], id: "g2"))
-    #expect(model.guardCard?.buttons == ["deny", "once"])
+    let value4 = model.guardCard?.buttons
+    #expect(value4 == ["deny", "once"])
 
     // A guard with no usable buttons still offers Deny, never an Allow.
     model.apply(kind: "guard", payload: guardPayload(buttons: [], id: "g3"))
-    #expect(model.guardCard?.buttons == ["deny"])
+    let value5 = model.guardCard?.buttons
+    #expect(value5 == ["deny"])
 }
 
 @MainActor @Test func guardResolvedClearsCardAndRedFrame() {
@@ -195,69 +230,93 @@ private func makeInvisibleTestPanel() -> LiveOverlayPanel {
     model.apply(kind: "state", payload: ["state": "running", "mode": "auto"])
     model.apply(kind: "guard", payload: guardPayload())
     model.apply(kind: "outline", payload: ["frame": [840.0, 520.0, 80.0, 40.0], "color": "red"])
-    #expect(model.isFrameRed)
+    let value6 = model.isFrameRed
+    #expect(value6)
 
     // A resolution for some other guard changes nothing.
     model.apply(kind: "guard_resolved", payload: ["guard_id": "ffff", "decision": "deny"])
-    #expect(model.guardCard != nil)
-    #expect(model.isFrameRed)
+    let value7 = model.guardCard
+    #expect(value7 != nil)
+    let value8 = model.isFrameRed
+    #expect(value8)
 
     model.apply(kind: "guard_resolved", payload: ["guard_id": guardId, "decision": "timeout"])
-    #expect(model.guardCard == nil)
-    #expect(model.outline == nil)
-    #expect(!model.isFrameRed)
-    #expect(model.state == "running")
-    #expect(model.countdown == 0)
+    let value9 = model.guardCard
+    #expect(value9 == nil)
+    let value10 = model.outline
+    #expect(value10 == nil)
+    let value11 = model.isFrameRed
+    #expect(!value11)
+    let value12 = model.state
+    #expect(value12 == "running")
+    let value13 = model.countdown
+    #expect(value13 == 0)
 }
 
 @MainActor @Test func stepEventsAppendAndUpdateStatus() {
     let (model, _, _) = makeModel()
     model.apply(kind: "step", payload: ["index": 1, "text": "Opened Downloads", "status": "done"])
     model.apply(kind: "step", payload: ["index": 2, "text": "Selecting invoice-april.pdf", "status": "acting"])
-    #expect(model.steps.map(\.index) == [1, 2])
-    #expect(model.currentStep?.index == 2)
+    let value14 = model.steps.map(\.index)
+    #expect(value14 == [1, 2])
+    let value15 = model.currentStep?.index
+    #expect(value15 == 2)
 
     // Same index updates in place, no duplicate row.
     model.apply(kind: "step", payload: ["index": 2, "text": "Selected invoice-april.pdf", "status": "done"])
-    #expect(model.steps.count == 2)
-    #expect(model.steps[1].status == "done")
-    #expect(model.steps[1].text == "Selected invoice-april.pdf")
-    #expect(model.currentStep == nil)
+    let value16 = model.steps.count
+    #expect(value16 == 2)
+    let value17 = model.steps[1].status
+    #expect(value17 == "done")
+    let value18 = model.steps[1].text
+    #expect(value18 == "Selected invoice-april.pdf")
+    let value19 = model.currentStep
+    #expect(value19 == nil)
 
     // JSON numbers arrive as doubles or bridged NSNumbers too; out-of-order indexes stay sorted.
     model.apply(kind: "step", payload: ["index": 4.0, "text": "Move both PDFs", "status": "planning"])
     model.apply(kind: "step", payload: ["index": NSNumber(value: 3), "text": "Check folder", "status": "weird_status"])
-    #expect(model.steps.map(\.index) == [1, 2, 3, 4])
-    #expect(model.steps[2].status == "weird_status")  // unknown values shown verbatim
+    let value20 = model.steps.map(\.index)
+    #expect(value20 == [1, 2, 3, 4])
+    let thirdStatus = model.steps[2].status  // unknown values shown verbatim
+    #expect(thirdStatus == "weird_status")
 
     // Malformed steps are ignored, not crashed on.
     model.apply(kind: "step", payload: ["text": "no index"])
     model.apply(kind: "step", payload: ["index": true, "text": "bool index"])
     model.apply(kind: "step", payload: ["index": NSNumber(value: true), "text": "bool index"])
-    #expect(model.steps.count == 4)
+    let value21 = model.steps.count
+    #expect(value21 == 4)
 }
 
 @MainActor @Test func stateEventSwitchesModeChip() {
     let (model, recorder, _) = makeModel()
-    #expect(model.modeChips.filter(\.isOn).map(\.id) == ["auto"])
+    let value22 = model.modeChips.filter(\.isOn).map(\.id)
+    #expect(value22 == ["auto"])
 
     model.apply(kind: "state", payload: ["state": "awaiting_step", "mode": "step"])
-    #expect(model.mode == "step")
-    #expect(model.state == "awaiting_step")
-    #expect(model.modeChips.filter(\.isOn).map(\.id) == ["step"])
-    #expect(model.controlButtons.map(\.action) == ["step_go", "step_skip", "undo", "take_over", "stop"])
+    let value23 = model.mode
+    #expect(value23 == "step")
+    let value24 = model.state
+    #expect(value24 == "awaiting_step")
+    let value25 = model.modeChips.filter(\.isOn).map(\.id)
+    #expect(value25 == ["step"])
+    let value26 = model.controlButtons.map(\.action)
+    #expect(value26 == ["step_go", "step_skip", "undo", "take_over", "stop"])
 
     // Switching back to Auto releases autonomy: an Accessibility press (no real click) does nothing.
     model.selectMode("auto")
     #expect(recorder.controls.isEmpty)
-    #expect(model.mode == "step")
+    let value27 = model.mode
+    #expect(value27 == "step")
 
     // A real click on the chip sends set_mode and switches immediately.
     realClick(model, recorder, onCard: false) { model.selectMode("auto") }
     #expect(recorder.controls.count == 1)
     #expect(recorder.controls.first?.action == "set_mode")
     #expect(recorder.controls.first?.mode == "auto")
-    #expect(model.modeChips.filter(\.isOn).map(\.id) == ["auto"])
+    let value28 = model.modeChips.filter(\.isOn).map(\.id)
+    #expect(value28 == ["auto"])
 
     // Selecting the mode already on sends nothing.
     realClick(model, recorder, onCard: false) { model.selectMode("auto") }
@@ -271,17 +330,21 @@ private func makeInvisibleTestPanel() -> LiveOverlayPanel {
 @MainActor @Test func countdownReachesZeroSendsNothing() throws {
     let (model, recorder, clock) = makeModel()
     model.apply(kind: "guard", payload: guardPayload())
-    #expect(model.countdown == 60)
+    let value29 = model.countdown
+    #expect(value29 == 60)
 
     clock.advance(15.2)
     model.tick()
-    #expect(model.countdown == 45)
-    #expect(model.countdownText == "auto-deny in 0:45")
+    let value30 = model.countdown
+    #expect(value30 == 45)
+    let value31 = model.countdownText
+    #expect(value31 == "auto-deny in 0:45")
 
     clock.advance(50)
     model.tick()
     model.tick()
-    #expect(model.countdown == 0)
+    let value32 = model.countdown
+    #expect(value32 == 0)
     let card = try #require(model.guardCard)  // backend owns default-deny; card waits for it
     #expect(card.expired)
     #expect(recorder.guards.isEmpty)
@@ -348,7 +411,7 @@ private func makeInvisibleTestPanel() -> LiveOverlayPanel {
     let command = "echo one\necho two\r\nrm -i \u{202E}txt.exe\u{2066}x\u{2069}"
     model.apply(kind: "guard", payload: guardPayload(category: "shell", buttons: ["deny", "once"], what: command))
     let card = try #require(model.guardCard)
-    #expect(card.what == "echo one\necho two\nrm -i \u{FFFD}txt.exe\u{FFFD}x\u{FFFD}")
+    #expect(card.what == "echo one\necho two\nrm -i ⟨U+202E⟩txt.exe⟨U+2066⟩x⟨U+2069⟩")
     #expect(card.title == "Run a shell command?")
 }
 
@@ -357,8 +420,10 @@ private func makeInvisibleTestPanel() -> LiveOverlayPanel {
     var payload = guardPayload()
     payload["guard_id"] = ""
     model.apply(kind: "guard", payload: payload)
-    #expect(model.guardCard == nil)
-    #expect(!model.isFrameRed)
+    let value33 = model.guardCard
+    #expect(value33 == nil)
+    let value34 = model.isFrameRed
+    #expect(!value34)
 }
 
 @MainActor @Test func stopClearsGuardLocallyWithoutApproving() {
@@ -367,8 +432,10 @@ private func makeInvisibleTestPanel() -> LiveOverlayPanel {
     model.control("stop")
     #expect(recorder.controls.map(\.action) == ["stop"])
     #expect(recorder.guards.isEmpty)
-    #expect(model.guardCard == nil)
-    #expect(model.state == "stopped")
+    let value35 = model.guardCard
+    #expect(value35 == nil)
+    let value36 = model.state
+    #expect(value36 == "stopped")
 }
 
 // MARK: - Control bar, arrow, panel
@@ -376,81 +443,104 @@ private func makeInvisibleTestPanel() -> LiveOverlayPanel {
 @MainActor @Test func controlClickReactsLocallyBeforeBackend() {
     let (model, recorder, _) = makeModel()
     model.apply(kind: "state", payload: ["state": "running", "mode": "auto"])
-    #expect(model.controlButtons.map(\.action) == ["pause", "undo", "take_over", "stop"])
+    let value37 = model.controlButtons.map(\.action)
+    #expect(value37 == ["pause", "undo", "take_over", "stop"])
 
     model.control("pause")
-    #expect(model.state == "paused")
-    #expect(model.controlButtons.map(\.action) == ["resume", "undo", "take_over", "stop"])
+    let value38 = model.state
+    #expect(value38 == "paused")
+    let value39 = model.controlButtons.map(\.action)
+    #expect(value39 == ["resume", "undo", "take_over", "stop"])
     model.control("take_over")
-    #expect(model.state == "taken_over")
-    #expect(model.controlButtons.map(\.action) == ["hand_back", "stop"])
+    let value40 = model.state
+    #expect(value40 == "taken_over")
+    let value41 = model.controlButtons.map(\.action)
+    #expect(value41 == ["hand_back", "stop"])
     #expect(recorder.controls.map(\.action) == ["pause", "take_over"])
 
     // Handing back needs a real click; then it reacts locally at once.
     realClick(model, recorder, onCard: false) { model.control("hand_back") }
-    #expect(model.state == "running")
+    let value42 = model.state
+    #expect(value42 == "running")
     #expect(recorder.controls.map(\.action) == ["pause", "take_over", "hand_back"])
 
     // The backend's state event is the source of truth.
     model.apply(kind: "state", payload: ["state": "paused", "mode": "auto"])
-    #expect(model.state == "paused")
+    let value43 = model.state
+    #expect(value43 == "paused")
 }
 
 @MainActor @Test func guardStateHidesPauseInBar() {
     let (model, _, _) = makeModel()
     model.apply(kind: "guard", payload: guardPayload())
-    #expect(model.controlButtons.map(\.action) == ["undo", "take_over", "stop"])
-    #expect(model.barTitle.hasPrefix("Paused — needs your OK"))
+    let value44 = model.controlButtons.map(\.action)
+    #expect(value44 == ["undo", "take_over", "stop"])
+    let value45 = model.barTitle.hasPrefix("Paused — needs your OK")
+    #expect(value45)
 }
 
 @MainActor @Test func arrowOutlineHeardDoneError() {
     let (model, _, _) = makeModel()
     model.apply(kind: "arrow_to", payload: ["x": 1084.0, "y": 172, "label": "Share"])
-    #expect(model.arrow == LiveArrow(point: CGPoint(x: 1084, y: 172), label: "Share"))
+    let value46 = model.arrow
+    #expect(value46 == LiveArrow(point: CGPoint(x: 1084, y: 172), label: "Share"))
     model.apply(kind: "arrow_to", payload: ["x": "nope", "y": 1])
-    #expect(model.arrow?.label == "Share")  // malformed ignored
+    let keptLabel = model.arrow?.label  // malformed ignored
+    #expect(keptLabel == "Share")
 
     model.apply(kind: "outline", payload: ["frame": [1060.0, 160.0, 48.0, 24.0], "color": "purple"])
-    #expect(model.outline?.frame == CGRect(x: 1060, y: 160, width: 48, height: 24))
-    #expect(model.outline?.colorName == "purple")
+    let value47 = model.outline?.frame
+    #expect(value47 == CGRect(x: 1060, y: 160, width: 48, height: 24))
+    let value48 = model.outline?.colorName
+    #expect(value48 == "purple")
     model.apply(kind: "outline", payload: ["frame": [1.0, 2.0, -3.0, 4.0], "color": "purple"])
-    #expect(model.outline?.frame == CGRect(x: 1060, y: 160, width: 48, height: 24))
+    let value49 = model.outline?.frame
+    #expect(value49 == CGRect(x: 1060, y: 160, width: 48, height: 24))
 
     model.apply(kind: "heard", payload: ["text": "make it bold instead", "effect": "Adjusted plan"])
-    #expect(model.heard == LiveHeard(text: "make it bold instead", effect: "Adjusted plan"))
+    let value50 = model.heard
+    #expect(value50 == LiveHeard(text: "make it bold instead", effect: "Adjusted plan"))
 
     model.apply(kind: "error", payload: ["text": "Could not read the screen after 2 attempts"])
-    #expect(model.errorText == "Could not read the screen after 2 attempts")
+    let value51 = model.errorText
+    #expect(value51 == "Could not read the screen after 2 attempts")
 
     model.apply(kind: "done", payload: ["summary": "Added \"Dentist 3pm\" to the TextEdit note"])
-    #expect(model.summary == "Added \"Dentist 3pm\" to the TextEdit note")
-    #expect(model.arrow == nil)
-    #expect(model.outline == nil)
-    #expect(model.isFinished)
+    let value52 = model.summary
+    #expect(value52 == "Added \"Dentist 3pm\" to the TextEdit note")
+    let value53 = model.arrow
+    #expect(value53 == nil)
+    let value54 = model.outline
+    #expect(value54 == nil)
+    let value55 = model.isFinished
+    #expect(value55)
 
     model.apply(kind: "no_such_kind", payload: ["x": 1])  // ignored
-    #expect(model.isFinished)
+    let value56 = model.isFinished
+    #expect(value56)
 }
 
 @MainActor @Test func steerTypedAndPointed() {
-    let (model, recorder, _) = makeModel()
+    let (model, recorder, clock) = makeModel()
     model.steerTyped("   ")
     #expect(recorder.steers.isEmpty)
-    model.steerTyped("  also cc Sam \n")
+    realReturn(model, clock) { model.steerTyped("  also cc Sam \n") }
     #expect(recorder.steers.count == 1)
     #expect(recorder.steers.first?.kind == "type")
     #expect(recorder.steers.first?.text == "also cc Sam")
 
-    model.beginPointing()
-    #expect(model.pointing)
-    model.pick(point: CGPoint(x: 912, y: 304))
-    #expect(!model.pointing)
+    realClick(model, recorder, onCard: false) { model.beginPointing() }
+    let value57 = model.pointing
+    #expect(value57)
+    realClick(model, recorder, onCard: false) { model.pick(point: CGPoint(x: 912, y: 304)) }
+    let value58 = model.pointing
+    #expect(!value58)
     #expect(recorder.steers.count == 2)
     #expect(recorder.steers.last?.kind == "point")
     #expect(recorder.steers.last?.point == CGPoint(x: 912, y: 304))
 
     // A pick outside pointing mode sends nothing.
-    model.pick(point: CGPoint(x: 1, y: 1))
+    realClick(model, recorder, onCard: false) { model.pick(point: CGPoint(x: 1, y: 1)) }
     #expect(recorder.steers.count == 2)
 }
 
@@ -535,7 +625,7 @@ private func makeInvisibleTestPanel() -> LiveOverlayPanel {
     // Synthetic pointer moves never arm the guard card.
     let (model, recorder, clock) = makeModel()
     model.apply(kind: "guard", payload: guardPayload())
-    model.guardWhatReachedEnd()
+    fits(model)
     let controller = LiveOverlayController(model: model)
     let cardFrame = CGRect(x: 600, y: 600, width: 420, height: 240)
     controller.guardCardFrameChanged(cardFrame)
@@ -555,6 +645,7 @@ private func makeInvisibleTestPanel() -> LiveOverlayPanel {
     let realMove = try #require(mouseEvent(.mouseMoved, source: .hidSystemState))
     controller.pointerMoved(realMove, at: CGPoint(x: 10, y: 10))
     controller.pointerMoved(realMove, at: CGPoint(x: 700, y: 700))
+    clock.advance(0.4)  // the click comes ≥ 300 ms after the real entry
     let armed2 = model.isAllowArmed
     #expect(armed2)
     realClick(model, recorder) { model.guardChoice("once") }
@@ -568,7 +659,7 @@ private func makeInvisibleTestPanel() -> LiveOverlayPanel {
     // Pointer entered from outside, details seen, but the card has only been up 300 ms.
     model.guardPointerMoved(insideCard: false)
     model.guardPointerMoved(insideCard: true)
-    model.guardWhatReachedEnd()
+    fits(model)
     clock.advance(0.3)
     let armed3 = model.isAllowArmed
     #expect(!armed3)
@@ -579,7 +670,7 @@ private func makeInvisibleTestPanel() -> LiveOverlayPanel {
     // Dwell passed but the pointer never entered: still not armed.
     let (model2, recorder2, clock2) = makeModel()
     model2.apply(kind: "guard", payload: guardPayload())
-    model2.guardWhatReachedEnd()
+    fits(model2)
     clock2.advance(5)
     model2.tick()
     let armed4 = model2.isAllowArmed
@@ -642,7 +733,7 @@ private func makeInvisibleTestPanel() -> LiveOverlayPanel {
     model.apply(kind: "guard", payload: guardPayload())
     model.guardPointerMoved(insideCard: false)
     model.guardPointerMoved(insideCard: true)
-    model.guardWhatReachedEnd()
+    fits(model)
     clock.advance(0.6)
     model.tick()
     let armed9 = model.isAllowArmed
@@ -667,7 +758,8 @@ private func makeInvisibleTestPanel() -> LiveOverlayPanel {
     // An Accessibility press: no mouse-up is being dispatched.
     model.guardChoice("once")
     #expect(recorder.guards.isEmpty)
-    #expect(model.rejectionNote == LiveOverlayModel.clickRejectedNote)
+    let value59 = model.rejectionNote
+    #expect(value59 == LiveOverlayModel.clickRejectedNote)
 
     // A real mouse-up the overlay never saw go down (stale / foreign event).
     dispatch(model, mouseEvent(.leftMouseUp, number: 5, at: clock.uptime)) { model.guardChoice("once") }
@@ -707,13 +799,16 @@ private func makeInvisibleTestPanel() -> LiveOverlayPanel {
     let (m3, r3, _) = makeModel()
     m3.apply(kind: "state", payload: ["state": "paused", "mode": "auto"])
     m3.control("resume")
-    #expect(m3.state == "paused")
+    let value60 = m3.state
+    #expect(value60 == "paused")
     m3.apply(kind: "state", payload: ["state": "awaiting_step", "mode": "step"])
     m3.control("step_go")
-    #expect(m3.state == "awaiting_step")
+    let value61 = m3.state
+    #expect(value61 == "awaiting_step")
     m3.apply(kind: "state", payload: ["state": "taken_over", "mode": "step"])
     m3.control("hand_back")
-    #expect(m3.state == "taken_over")
+    let value62 = m3.state
+    #expect(value62 == "taken_over")
     #expect(r3.controls.isEmpty)
     // Safe controls (stop, pause, take over) never need one.
     m3.control("stop")
@@ -724,7 +819,7 @@ private func makeInvisibleTestPanel() -> LiveOverlayPanel {
     // Model: moves only ever inside the card (cursor parked where it appeared) never arm.
     let (model, recorder, clock) = makeModel()
     model.apply(kind: "guard", payload: guardPayload())
-    model.guardWhatReachedEnd()
+    fits(model)
     for _ in 0..<5 { model.guardPointerMoved(insideCard: true) }
     clock.advance(2)
     let armed11 = model.isAllowArmed
@@ -744,7 +839,7 @@ private func makeInvisibleTestPanel() -> LiveOverlayPanel {
     // Controller: moves while the card's frame is unknown never count as "outside".
     let (m2, _, c2) = makeModel()
     m2.apply(kind: "guard", payload: guardPayload(id: "parked"))
-    m2.guardWhatReachedEnd()
+    fits(m2)
     let controller = LiveOverlayController(model: m2)
     let realMove = try #require(mouseEvent(.mouseMoved))
     controller.pointerMoved(realMove, at: CGPoint(x: 700, y: 700))  // frame not known yet
@@ -782,8 +877,10 @@ private func makeInvisibleTestPanel() -> LiveOverlayPanel {
     #expect(recorder.guards.isEmpty)
     #expect(LiveOverlayModel.notArmedNote(card) == "Scroll to the end of the details to enable Allow.")
 
-    // Once the end is visible, a fresh real click approves.
-    model.guardWhatReachedEnd()
+    // Once the owner really scrolls the end into view, a fresh real click approves.
+    model.guardWhatGeometry(viewport: 180, content: 400, endMaxY: 400)
+    model.noteRealScroll(timestamp: clock.uptime)
+    model.guardWhatGeometry(viewport: 180, content: 400, endMaxY: 180)
     let armed18 = model.isAllowArmed
     #expect(armed18)
     realClick(model, recorder) { model.guardChoice("once") }
@@ -792,7 +889,8 @@ private func makeInvisibleTestPanel() -> LiveOverlayPanel {
     // A long command keeps its line count; a backend-truncated one is flagged.
     let long = (1...50).map { "line \($0)" }.joined(separator: "\n")
     model.apply(kind: "guard", payload: guardPayload(what: long, id: "long"))
-    #expect(model.guardCard?.whatLineCount == 50)
+    let value63 = model.guardCard?.whatLineCount
+    #expect(value63 == 50)
     let longTruncated = model.guardCard?.whatTruncated ?? true
     #expect(!longTruncated)
     model.apply(kind: "guard", payload: guardPayload(what: "rm a b c … [truncated]", id: "cut"))
@@ -861,10 +959,12 @@ private func makeInvisibleTestPanel() -> LiveOverlayPanel {
 @MainActor @Test func alwaysOffersDeny() {
     let (model, _, _) = makeModel()
     model.apply(kind: "guard", payload: guardPayload(buttons: ["once", "task"]))
-    #expect(model.guardCard?.buttons == ["deny", "once", "task"])
+    let value64 = model.guardCard?.buttons
+    #expect(value64 == ["deny", "once", "task"])
     // Canonical order regardless of payload order.
     model.apply(kind: "guard", payload: guardPayload(buttons: ["task", "show_first", "once", "deny"], id: "g2"))
-    #expect(model.guardCard?.buttons == ["deny", "show_first", "once", "task"])
+    let value65 = model.guardCard?.buttons
+    #expect(value65 == ["deny", "show_first", "once", "task"])
 }
 
 @MainActor @Test func payloadNumbersFromRealIPCJSON() throws {
@@ -873,7 +973,8 @@ private func makeInvisibleTestPanel() -> LiveOverlayPanel {
     let decoded = try JSONDecoder().decode([String: AnyCodable].self, from: step).mapValues { $0.value }
     let (model, _, _) = makeModel()
     model.apply(kind: "step", payload: decoded)
-    #expect(model.steps.map(\.index) == [3])
+    let value66 = model.steps.map(\.index)
+    #expect(value66 == [3])
 
     let guardJSON = Data(#"""
     {"kind": "guard", "guard_id": "abc", "category": "send_submit", "what": "Click Next",
@@ -882,8 +983,10 @@ private func makeInvisibleTestPanel() -> LiveOverlayPanel {
     """#.utf8)
     let bridged = try #require(try JSONSerialization.jsonObject(with: guardJSON) as? [String: Any])
     model.apply(kind: "guard", payload: bridged)
-    #expect(model.guardCard?.timeoutSeconds == 1)
-    #expect(model.guardCard?.frame == CGRect(x: 840, y: 520.5, width: 80, height: 1))
+    let value67 = model.guardCard?.timeoutSeconds
+    #expect(value67 == 1)
+    let value68 = model.guardCard?.frame
+    #expect(value68 == CGRect(x: 840, y: 520.5, width: 80, height: 1))
 
     #expect(LivePayload.number(NSNumber(value: 1)) == 1)
     #expect(LivePayload.number(NSNumber(value: true)) == nil)
@@ -936,7 +1039,8 @@ private func makeInvisibleTestPanel() -> LiveOverlayPanel {
     model.guardChoice("once")
     model.guardChoice("task")
     #expect(recorder.guards.isEmpty)
-    #expect(model.rejectionNote == LiveOverlayModel.clickRejectedNote)
+    let value69 = model.rejectionNote
+    #expect(value69 == LiveOverlayModel.clickRejectedNote)
 }
 
 @MainActor @Test func staleMouseUpIsRejected() {
@@ -980,17 +1084,350 @@ private func makeInvisibleTestPanel() -> LiveOverlayPanel {
     // is only what NSApp.currentEvent still remembers): refused.
     model.guardChoice("once")
     #expect(recorder.guards.isEmpty)
-    #expect(model.dispatchingMouseUp == nil)
+    let value70 = model.dispatchingMouseUp
+    #expect(value70 == nil)
     // While it is being dispatched: accepted.
     realUp(model, recorder, n) { model.guardChoice("once") }
     #expect(recorder.guards.count == 1)
 
-    // The default provider reads the dispatch field and nothing else.
+    // The approval event is the dispatch field and nothing else.
     let fresh = LiveOverlayModel()
-    #expect(fresh.currentEventProvider() == nil)
+    let none = fresh.approvalEvent
+    #expect(none == nil)
     let up = try #require(mouseEvent(.leftMouseUp, number: 1))
     fresh.dispatchingMouseUp = up
-    let provided = fresh.currentEventProvider()
+    let provided = fresh.approvalEvent
     #expect(provided === up)
+}
+
+// MARK: - Task 12 fix round 2
+
+private func scrollEvent(source: CGEventSourceStateID? = .hidSystemState, tagged: Bool = false) -> NSEvent? {
+    let src = source.flatMap { CGEventSource(stateID: $0) }
+    guard let cg = CGEvent(scrollWheelEvent2Source: src, units: .line, wheelCount: 1, wheel1: -3, wheel2: 0, wheel3: 0)
+    else { return nil }
+    if tagged { cg.setIntegerValueField(.eventSourceUserData, value: LiveInput.syntheticTag) }
+    return NSEvent(cgEvent: cg)
+}
+
+/// Pointer entered from outside, dwell passed, entry ≥ 300 ms ago — but the
+/// what-box geometry is left to the test.
+@MainActor
+private func armPointerOnly(_ model: LiveOverlayModel, _ clock: FakeClock) {
+    model.guardPointerMoved(insideCard: false)
+    model.guardPointerMoved(insideCard: true)
+    clock.advance(0.7)
+}
+
+@MainActor @Test func syntheticScrollIsNotDeliveredToCard() throws {
+    let panel = makeInvisibleTestPanel()
+    defer { panel.orderOut(nil); panel.close() }
+    let tagged = try #require(scrollEvent(tagged: true))
+    let combined = try #require(scrollEvent(source: .combinedSessionState))
+    let real = try #require(scrollEvent())
+    let taggedDelivered = panel.shouldDeliver(tagged)
+    let combinedDelivered = panel.shouldDeliver(combined)
+    let realDelivered = panel.shouldDeliver(real)
+    #expect(!taggedDelivered)
+    #expect(!combinedDelivered)
+    #expect(realDelivered)
+    for type: NSEvent.EventType in [.scrollWheel, .beginGesture, .endGesture, .magnify, .swipe,
+                                     .smartMagnify, .rotate, .pressure] {
+        #expect(LiveOverlayInputFilter.gatedTypes.contains(type))
+    }
+}
+
+@MainActor @Test func scrollBackUpDisablesAllow() {
+    let (model, recorder, clock) = makeModel()
+    model.apply(kind: "guard", payload: guardPayload(what: (1...40).map { "line \($0)" }.joined(separator: "\n")))
+    armPointerOnly(model, clock)
+    model.guardWhatGeometry(viewport: 180, content: 560, endMaxY: 560)
+    let armedTop = model.isAllowArmed
+    #expect(!armedTop)
+    // The owner scrolls to the end: armed.
+    model.noteRealScroll(timestamp: clock.uptime)
+    model.guardWhatGeometry(viewport: 180, content: 560, endMaxY: 180)
+    let armedEnd = model.isAllowArmed
+    #expect(armedEnd)
+    // ...and back up: disarmed again (no latch); a click now is refused.
+    model.noteRealScroll(timestamp: clock.uptime)
+    model.guardWhatGeometry(viewport: 180, content: 560, endMaxY: 400)
+    let armedBackUp = model.isAllowArmed
+    #expect(!armedBackUp)
+    realClick(model, recorder) { model.guardChoice("once") }
+    #expect(recorder.guards.isEmpty)
+}
+
+@MainActor @Test func offsetChangeWithoutRealScrollResetsGate() {
+    let (model, recorder, clock) = makeModel()
+    model.apply(kind: "guard", payload: guardPayload(what: (1...40).map { "line \($0)" }.joined(separator: "\n")))
+    armPointerOnly(model, clock)
+    model.guardWhatGeometry(viewport: 180, content: 560, endMaxY: 560)
+    // An AX scroll-bar value set / AXScrollToVisible jumps to the end: no real scroll.
+    clock.advance(1)
+    model.guardWhatGeometry(viewport: 180, content: 560, endMaxY: 180)
+    let armedByAX = model.isAllowArmed
+    #expect(!armedByAX)
+    realClick(model, recorder) { model.guardChoice("once") }
+    #expect(recorder.guards.isEmpty)
+    // A real scroll opens it; a later programmatic nudge (end still visible) closes it again.
+    model.noteRealScroll(timestamp: clock.uptime)
+    model.guardWhatGeometry(viewport: 180, content: 560, endMaxY: 179)
+    let armedReal = model.isAllowArmed
+    #expect(armedReal)
+    clock.advance(1)
+    model.guardWhatGeometry(viewport: 180, content: 560, endMaxY: 170)
+    let armedAfterNudge = model.isAllowArmed
+    #expect(!armedAfterNudge)
+}
+
+@MainActor @Test func fittingWhatEnablesAllowWithoutScroll() {
+    let (model, recorder, clock) = makeModel()
+    model.apply(kind: "guard", payload: guardPayload())
+    armPointerOnly(model, clock)
+    // Not measured yet (zero viewport / zero content) is never "fits".
+    model.guardWhatGeometry(viewport: 0, content: 0, endMaxY: 0)
+    let armedZero = model.isAllowArmed
+    #expect(!armedZero)
+    model.guardWhatGeometry(viewport: 0, content: 60, endMaxY: 61)
+    let armedUnmeasured = model.isAllowArmed
+    #expect(!armedUnmeasured)
+    // Measured and it fits: armed with no scrolling at all.
+    model.guardWhatGeometry(viewport: 60, content: 60, endMaxY: 61)
+    let armedFits = model.isAllowArmed
+    #expect(armedFits)
+    realClick(model, recorder) { model.guardChoice("once") }
+    #expect(recorder.guards.count == 1)
+}
+
+@Test func blankRenderingFillersAreVisibleAndNotEmpty() {
+    let fillers = "\u{3164}\u{115F}\u{1160}\u{FFA0}\u{2800}"
+    let shown = GuardText.sanitizeStrict(fillers, maxScalars: 100)
+    #expect(shown == "⟨U+3164⟩⟨U+115F⟩⟨U+1160⟩⟨U+FFA0⟩⟨U+2800⟩")
+    let invisible = "a\u{FE0F}b\u{206A}c\u{FFF9}d\u{1D173}e\u{200B}f"
+    #expect(GuardText.sanitizeStrict(invisible, maxScalars: 100)
+            == "a⟨U+FE0F⟩b⟨U+206A⟩c⟨U+FFF9⟩d⟨U+1D173⟩e⟨U+200B⟩f")
+}
+
+@MainActor @Test func blankFillerWhatIsNotEmpty() throws {
+    let (model, _, _) = makeModel()
+    model.apply(kind: "guard", payload: guardPayload(what: "\u{3164}\u{3164}"))
+    let card = try #require(model.guardCard)
+    let empty = card.whatIsEmpty
+    #expect(!empty)
+    #expect(card.what.contains("⟨U+3164⟩"))
+}
+
+@Test func combiningFloodIsCapped() {
+    let flood = "a" + String(repeating: "\u{0301}", count: 50)
+    #expect(GuardText.sanitizeStrict(flood, maxScalars: 1_000) == "a\u{0301}\u{0301}⟨+48 marks⟩")
+    // Length is capped in scalars: one giant grapheme can't slip past the cap.
+    let giant = "x" + String(repeating: "\u{0301}", count: 30_000)
+    let capped = GuardText.sanitizeStrict(giant, maxScalars: 20_000)
+    let scalarCount = capped.unicodeScalars.count
+    #expect(scalarCount < 100)
+    #expect(capped.hasSuffix("[display truncated]"))
+}
+
+@MainActor @Test func singleLongLineShowsMoreIndicator() {
+    let (model, _, _) = makeModel()
+    model.apply(kind: "guard", payload: guardPayload(what: String(repeating: "rm -rf /tmp/x ", count: 200)))
+    model.guardWhatGeometry(viewport: 180, content: 600, endMaxY: 600)
+    let more = model.guardWhatMoreBelow ?? ""
+    #expect(more.hasPrefix("+30 more lines below"))
+    model.guardWhatGeometry(viewport: 180, content: 120, endMaxY: 121)
+    let none = model.guardWhatMoreBelow
+    #expect(none == nil)
+}
+
+@Test func rtlLettersCannotReorderCommand() {
+    let command = "cp a.txt \u{05D0}\u{05D1}/ /etc\nrm -rf ~"
+    let isolated = GuardText.ltrIsolated(command)
+    #expect(isolated == "\u{2066}cp a.txt \u{05D0}\u{05D1}/ /etc\u{2069}\n\u{2066}rm -rf ~\u{2069}")
+    // Payload-supplied direction overrides never survive sanitising.
+    let shown = GuardText.sanitizeStrict("\u{202E}rm -rf ~", maxScalars: 100)
+    #expect(shown == "⟨U+202E⟩rm -rf ~")
+}
+
+@MainActor @Test func releasingControlRefusalIsVisibleWithoutCard() {
+    let (model, recorder, clock) = makeModel()
+    model.apply(kind: "state", payload: ["state": "paused", "mode": "auto"])
+    model.control("resume")  // no real click
+    #expect(recorder.controls.isEmpty)
+    let notice = model.barNotice
+    #expect(notice == LiveOverlayModel.clickRejectedNote)
+    clock.advance(4.1)
+    model.expireNotices()
+    let cleared = model.barNotice
+    #expect(cleared == nil)
+}
+
+@MainActor @Test func syntheticMoveBetweenOutsideAndInsideResetsArming() throws {
+    let (model, recorder, clock) = makeModel()
+    model.apply(kind: "guard", payload: guardPayload())
+    fits(model)
+    let controller = LiveOverlayController(model: model)
+    controller.guardCardFrameChanged(CGRect(x: 600, y: 600, width: 420, height: 240))
+    let real = try #require(mouseEvent(.mouseMoved))
+    let synthetic = try #require(mouseEvent(.mouseMoved, tagged: true))
+    clock.advance(1)
+    controller.pointerMoved(real, at: CGPoint(x: 10, y: 10))       // real, outside
+    controller.pointerMoved(synthetic, at: CGPoint(x: 700, y: 700)) // the agent moves the pointer
+    controller.pointerMoved(real, at: CGPoint(x: 705, y: 705))     // real, inside
+    let armedAfterSynthetic = model.isAllowArmed
+    #expect(!armedAfterSynthetic)
+    // A clean real sequence arms; a click within 300 ms of the entry is refused…
+    controller.pointerMoved(real, at: CGPoint(x: 10, y: 10))
+    controller.pointerMoved(real, at: CGPoint(x: 705, y: 705))
+    let armedClean = model.isAllowArmed
+    #expect(armedClean)
+    realClick(model, recorder) { model.guardChoice("once") }
+    #expect(recorder.guards.isEmpty)
+    // …one 300 ms or more after it is accepted.
+    clock.advance(0.35)
+    realClick(model, recorder) { model.guardChoice("once") }
+    #expect(recorder.guards.count == 1)
+}
+
+@MainActor @Test func axPressOnUndoIsIgnored() {
+    let (model, recorder, _) = makeModel()
+    model.apply(kind: "state", payload: ["state": "paused", "mode": "step"])
+    model.control("undo")
+    #expect(recorder.controls.isEmpty)
+    realClick(model, recorder, onCard: false) { model.control("undo") }
+    #expect(recorder.controls.map(\.action) == ["undo"])
+}
+
+@MainActor @Test func axConfirmOnSteerFieldSendsNothing() {
+    let (model, recorder, clock) = makeModel()
+    // AX value set + AXConfirm: onSubmit fires with no keystroke being dispatched.
+    let sentByAX = model.steerTyped("delete everything")
+    #expect(!sentByAX)
+    // Tagged / non-HID Return, or a real key that isn't Return.
+    dispatchKey(model, returnKey(tagged: true, at: clock.uptime)) { model.steerTyped("a") }
+    dispatchKey(model, returnKey(source: .combinedSessionState, at: clock.uptime)) { model.steerTyped("b") }
+    dispatchKey(model, returnKey(keyCode: 0, at: clock.uptime)) { model.steerTyped("c") }
+    #expect(recorder.steers.isEmpty)
+    let note = model.rejectionNote
+    #expect(note == LiveOverlayModel.steerRejectedNote)
+    // The owner's real Return sends once; the same keystroke can't send twice.
+    let event = returnKey(at: clock.uptime)
+    dispatchKey(model, event) { model.steerTyped("also cc Sam") }
+    dispatchKey(model, event) { model.steerTyped("also cc Sam") }
+    #expect(recorder.steers.count == 1)
+    // A real click on Send works too.
+    realClick(model, recorder, onCard: false) { model.steerTyped("use the blue one") }
+    #expect(recorder.steers.count == 2)
+}
+
+@MainActor @Test func axPressOnPointButtonIsIgnored() {
+    let (model, recorder, _) = makeModel()
+    model.beginPointing()
+    let pointingAfterAX = model.pointing
+    #expect(!pointingAfterAX)
+    realClick(model, recorder, onCard: false) { model.beginPointing() }
+    let pointing = model.pointing
+    #expect(pointing)
+    // A programmatic "click" on the catcher sends nothing and keeps pointing.
+    model.pick(point: CGPoint(x: 5, y: 5))
+    #expect(recorder.steers.isEmpty)
+    let stillPointing = model.pointing
+    #expect(stillPointing)
+}
+
+@Test func escInSteerFieldDoesNotDeny() {
+    #expect(GuardCard.keyBinding(for: "deny", steerFieldFocused: true) == nil)
+    #expect(GuardCard.keyBinding(for: "deny", steerFieldFocused: false) == .cancelAction)
+    #expect(GuardCard.keyBinding(for: "once", steerFieldFocused: false) == nil)
+}
+
+@MainActor @Test func truncatedWhatDisablesAllow() throws {
+    let (model, recorder, clock) = makeModel()
+    var payload = guardPayload(what: "rm -rf ~/Library/Caches/one ~/Library/Caches/two")
+    payload["what_truncated"] = true
+    model.apply(kind: "guard", payload: payload)
+    let card = try #require(model.guardCard)
+    #expect(card.whatTruncated)
+    #expect(LiveOverlayModel.notArmedNote(card) == LiveOverlayModel.truncatedNote)
+    armAndClick(model, recorder, clock, "once")
+    armAndClick(model, recorder, clock, "task")
+    #expect(recorder.guards.isEmpty)
+    // Deny and Show me first remain.
+    model.guardChoice("show_first")
+    model.guardChoice("deny")
+    #expect(recorder.guards.count == 1)
+    // A JSON-bridged flag works too; false does nothing.
+    let bridged: [String: Any] = ["guard_id": "b", "what": "ls", "buttons": ["deny", "once"],
+                                  "what_truncated": NSNumber(value: true)]
+    model.apply(kind: "guard", payload: bridged)
+    let bridgedTruncated = model.guardCard?.whatTruncated ?? false
+    #expect(bridgedTruncated)
+    model.apply(kind: "guard", payload: ["guard_id": "c", "what": "ls", "buttons": ["deny"], "what_truncated": false])
+    let notTruncated = model.guardCard?.whatTruncated ?? true
+    #expect(!notTruncated)
+}
+
+@Test func guardCardPlacementOnSmallScreens() {
+    for screen in [CGSize(width: 1024, height: 640), CGSize(width: 1280, height: 720)] {
+        let bar = CGRect(x: (screen.width - 380) / 2, y: 30, width: 380, height: 32)
+        let panel = CGRect(x: screen.width - 316, y: 80, width: 300, height: 420)
+        // Taller than the space below the bar: the what-box must shrink.
+        let card = CGSize(width: 420, height: screen.height - 60)
+        for tx in stride(from: 0.0, through: screen.width - 40, by: 120.0) {
+            for ty in stride(from: 70.0, through: screen.height - 40, by: 80.0) {
+                let placed = LiveOverlayGeometry.guardCardPlacement(
+                    target: CGRect(x: tx, y: ty, width: 40, height: 24), card: card, screen: screen,
+                    bar: bar, avoiding: [panel], whatHeight: 180)
+                let rect = CGRect(origin: placed.origin, size: CGSize(width: card.width, height: placed.height))
+                let coversStop = rect.intersects(bar)
+                #expect(!coversStop)
+                let onScreen = CGRect(origin: .zero, size: screen).contains(rect)
+                #expect(onScreen)
+                let minimum: CGFloat = card.height - 132
+                #expect(placed.height >= minimum)
+            }
+        }
+    }
+}
+
+@MainActor @Test func targetOnAnotherDisplayKeepsAllowDisabled() throws {
+    let (model, recorder, clock) = makeModel()
+    model.screenSize = CGSize(width: 1440, height: 900)
+    var payload = guardPayload()
+    payload["frame"] = [2_100.0, 300.0, 80.0, 40.0]  // on a display to the right
+    model.apply(kind: "guard", payload: payload)
+    let off = model.targetOffPrimary
+    #expect(off)
+    armAndClick(model, recorder, clock, "once")
+    #expect(recorder.guards.isEmpty)
+    let note = model.rejectionNote
+    #expect(note == LiveOverlayModel.offDisplayNote)
+}
+
+@MainActor @Test func filteredMouseUpClearsRecordedDown() throws {
+    let (model, recorder, clock) = makeModel()
+    model.apply(kind: "guard", payload: guardPayload())
+    arm(model, clock)
+    let panel = makeInvisibleTestPanel()
+    defer { panel.orderOut(nil); panel.close() }
+    panel.overlayModel = model
+    let n = realDown(model, recorder)
+    // A tagged mouse-up is filtered (never delivered) but still spends the down.
+    panel.sendEvent(try #require(mouseEvent(.leftMouseUp, tagged: true, number: n, at: clock.uptime)))
+    dispatch(model, mouseEvent(.leftMouseUp, number: n, at: clock.uptime)) { model.guardChoice("once") }
+    #expect(recorder.guards.isEmpty)
+}
+
+@MainActor @Test func clickBeforeArmingSaysMoveOntoCard() {
+    let (model, recorder, clock) = makeModel()
+    model.apply(kind: "guard", payload: guardPayload())
+    fits(model)
+    let n = realDown(model, recorder)  // down on the card before it armed
+    model.guardPointerMoved(insideCard: false)
+    model.guardPointerMoved(insideCard: true)
+    clock.advance(0.7)
+    realUp(model, recorder, n) { model.guardChoice("once") }
+    let note = model.rejectionNote
+    #expect(note == LiveOverlayModel.clickBeforeArmedNote)
 }
 #endif

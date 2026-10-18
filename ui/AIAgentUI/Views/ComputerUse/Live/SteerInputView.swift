@@ -4,6 +4,8 @@ import SwiftUI
 /// Typed steering ("also cc Sam") plus the point-to-steer button.
 /// Submitting sends `computer.steer {kind:"type"}`; the point button arms
 /// point mode, where the next click on screen sends `{kind:"point"}`.
+/// Ruling 63: the model sends only for the owner's real Return in this field
+/// or a real click on Send / Point; Esc here clears the field (never Deny).
 /// `onEditingEnded` lets the controller hand keyboard focus back to the app
 /// the agent is driving, so the agent's keystrokes never land in this field.
 struct SteerInputView: View {
@@ -25,7 +27,22 @@ struct SteerInputView: View {
                 .foregroundStyle(.white)
                 .focused($focused)
                 .onSubmit(submit)
-                .onExitCommand(perform: endEditing)
+                .onExitCommand {
+                    text = ""
+                    endEditing()
+                }
+                .onChange(of: focused) { _, isFocused in model.steerFieldFocused = isFocused }
+            Button(action: submit) {
+                Image(systemName: "paperplane.fill")
+                    .font(.system(size: 10))
+                    .foregroundStyle(LiveOverlayPalette.lavender)
+                    .padding(4)
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .focusable(false)
+            .help("Send to the agent")
+            .accessibilityLabel("Send to the agent")
             Button {
                 endEditing()
                 model.beginPointing()
@@ -48,13 +65,15 @@ struct SteerInputView: View {
     }
 
     private func submit() {
-        model.steerTyped(text)
+        // Refused (not the owner's real Return / click): keep the text.
+        guard model.steerTyped(text) else { return }
         text = ""
         endEditing()
     }
 
     private func endEditing() {
         focused = false
+        model.steerFieldFocused = false
         onEditingEnded()
     }
 }

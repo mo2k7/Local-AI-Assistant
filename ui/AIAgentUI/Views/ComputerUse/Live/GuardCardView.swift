@@ -16,12 +16,15 @@ import SwiftUI
 struct GuardCardView: View {
     @ObservedObject var model: LiveOverlayModel
     let card: GuardCard
+    /// The what-box height for this placement (may be shrunk to fit the screen).
+    var whatMaxHeight: CGFloat = GuardCardView.whatMaxHeight
 
     static let width: CGFloat = 420
     static let whatMaxHeight: CGFloat = 180
     private static let scrollSpace = "guardWhat"
 
     @State private var viewportHeight: CGFloat = 0
+    @State private var content = GuardWhatContent(height: 0, endMaxY: 0)
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -34,21 +37,19 @@ struct GuardCardView: View {
                     .font(.system(size: 11, weight: .semibold).monospacedDigit())
                     .foregroundStyle(Color(white: 0.6))
             }
+            if model.targetOffPrimary {
+                banner(LiveOverlayModel.offDisplayNote)
+            }
             if card.whatTruncated {
-                Text("The details were cut short — you are not seeing everything the agent will do.")
-                    .font(.system(size: 11, weight: .bold))
-                    .foregroundStyle(.white)
-                    .padding(6)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(RoundedRectangle(cornerRadius: 6).fill(LiveOverlayPalette.deepRed))
+                banner(LiveOverlayModel.truncatedNote)
             }
             HStack {
                 Text("The agent wants to:").font(.system(size: 11))
                 Spacer()
-                if card.whatLineCount > 1 {
-                    Text(verbatim: "\(card.whatLineCount) lines")
+                if let more = model.guardWhatMoreBelow {
+                    Text(verbatim: more)
                         .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(Color(white: 0.45))
+                        .foregroundStyle(LiveOverlayPalette.deepRed)
                 }
             }
             whatBox
@@ -81,42 +82,62 @@ struct GuardCardView: View {
         .environment(\.colorScheme, .light)
     }
 
+    private func banner(_ text: String) -> some View {
+        Text(verbatim: text)
+            .font(.system(size: 11, weight: .bold))
+            .foregroundStyle(.white)
+            .padding(6)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 6).fill(LiveOverlayPalette.deepRed))
+    }
+
     private var whatBox: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
-                Text(verbatim: card.whatIsEmpty ? "(no details given)" : card.what)
+                // Each line isolated left-to-right, so RTL letters can't reorder a command.
+                Text(verbatim: card.whatIsEmpty ? "(no details given)" : GuardText.ltrIsolated(card.what))
                     .font(.system(size: 11, design: .monospaced))
                     .textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(7)
-                // End sentinel: once it is inside the viewport the owner has
-                // seen everything (or it all fits).
-                Color.clear
-                    .frame(height: 1)
-                    .background(GeometryReader { g in
-                        Color.clear.preference(key: GuardWhatEndKey.self,
-                                               value: g.frame(in: .named(Self.scrollSpace)).maxY)
-                    })
+                // End sentinel: its position against the viewport is the live
+                // read-to-end gate (fits, or scrolled to the end).
+                Color.clear.frame(height: 1)
             }
+            .background(GeometryReader { g in
+                let frame = g.frame(in: .named(Self.scrollSpace))
+                Color.clear.preference(key: GuardWhatContentKey.self,
+                                       value: GuardWhatContent(height: frame.height, endMaxY: frame.maxY))
+            })
         }
+        .environment(\.layoutDirection, .leftToRight)
         .scrollIndicators(.visible)
         .coordinateSpace(.named(Self.scrollSpace))
-        .frame(maxHeight: Self.whatMaxHeight)
+        .frame(maxHeight: whatMaxHeight)
         .fixedSize(horizontal: false, vertical: true)
         .background(GeometryReader { g in
             Color.clear.preference(key: GuardWhatViewportKey.self, value: g.size.height)
         })
+        // Both handlers re-evaluate with the latest of both values (B2).
         .onPreferenceChange(GuardWhatViewportKey.self) { height in
-            MainActor.assumeIsolated { viewportHeight = height }
-        }
-        .onPreferenceChange(GuardWhatEndKey.self) { endY in
             MainActor.assumeIsolated {
-                if viewportHeight > 0, endY <= viewportHeight + 1 { model.guardWhatReachedEnd() }
+                viewportHeight = height
+                reportGeometry()
+            }
+        }
+        .onPreferenceChange(GuardWhatContentKey.self) { measured in
+            MainActor.assumeIsolated {
+                content = measured
+                reportGeometry()
             }
         }
         .background(RoundedRectangle(cornerRadius: 6)
             .fill(Color(red: 1, green: 0xF1 / 255.0, blue: 0xF2 / 255.0)))
+    }
+
+    private func reportGeometry() {
+        model.guardWhatGeometry(viewport: viewportHeight, content: content.height, endMaxY: content.endMaxY)
     }
 
     private var footer: String {
@@ -149,7 +170,7 @@ struct GuardCardView: View {
         .focusable(GuardCard.buttonsFocusable)
         .disabled(!enabled)
         .opacity(enabled ? 1 : 0.45)
-        switch GuardCard.keyBinding(for: id) {
+        switch GuardCard.keyBinding(for: id, steerFieldFocused: model.steerFieldFocused) {
         case .cancelAction:
             // Esc = Deny. Deliberately no `.defaultAction` anywhere on this card.
             button.keyboardShortcut(.cancelAction)
@@ -179,9 +200,14 @@ struct GuardCardView: View {
     }
 }
 
-private struct GuardWhatEndKey: PreferenceKey {
-    static let defaultValue: CGFloat = .greatestFiniteMagnitude
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = nextValue() }
+struct GuardWhatContent: Equatable {
+    let height: CGFloat
+    let endMaxY: CGFloat
+}
+
+private struct GuardWhatContentKey: PreferenceKey {
+    static let defaultValue = GuardWhatContent(height: 0, endMaxY: 0)
+    static func reduce(value: inout GuardWhatContent, nextValue: () -> GuardWhatContent) { value = nextValue() }
 }
 
 private struct GuardWhatViewportKey: PreferenceKey {

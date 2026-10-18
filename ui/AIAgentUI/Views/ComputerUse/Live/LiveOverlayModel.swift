@@ -61,7 +61,8 @@ struct GuardCard: Equatable {
     let whatLineCount: Int
     /// The payload's `what` was empty or only whitespace: nothing to approve.
     let whatIsEmpty: Bool
-    /// The backend marked `what` as truncated: shown prominently on the card.
+    /// `what` is incomplete — the backend's `what_truncated` flag (Ruling 64) or
+    /// a truncation marker in the text. Allow is disabled; shown prominently.
     let whatTruncated: Bool
     let why: String
     /// Known button ids, always including `deny`, in canonical order
@@ -76,8 +77,14 @@ struct GuardCard: Equatable {
     var pointerSeenOutside = false
     /// Real pointer movement then entered the card from outside (Ruling 32 / C2).
     var pointerEntered = false
-    /// The owner has seen the end of `what` (it fits, or was scrolled to the end) (C3).
-    var whatReadToEnd = false
+    /// Real pointer entry time (A1: the approving click must come ≥ 300 ms later).
+    var pointerEnteredAt: Date?
+    /// Live read-to-end gate (C3′): true only while the end of `what` is in view
+    /// (or it all fits) AND every scroll since it came into view was the
+    /// owner's real scrolling. Re-evaluated on every geometry change; no latch.
+    var whatEndInView = false
+    /// Last measured what-box geometry (nil until measured).
+    var whatGeometry: WhatGeometry?
     /// The owner clicked deny / once / task; further clicks send nothing.
     var answered = false
     /// The countdown ran out. The backend denies; the card only waits for
@@ -98,11 +105,15 @@ struct GuardCard: Equatable {
 
     enum KeyBinding: Equatable { case cancelAction }
 
-    /// The only key binding on the card: Esc = Deny. No button has a default
-    /// (Return) action and no key can ever allow.
-    static func keyBinding(for id: String) -> KeyBinding? {
-        id == "deny" ? .cancelAction : nil
+    /// The only key binding on the card: Esc = Deny — except while the owner is
+    /// typing a steer, where Esc just clears the field (Ruling 63). No button
+    /// has a default (Return) action and no key can ever allow.
+    static func keyBinding(for id: String, steerFieldFocused: Bool = false) -> KeyBinding? {
+        id == "deny" && !steerFieldFocused ? .cancelAction : nil
     }
+
+    /// Minimum time between the real pointer entry and the approving mouse-down (A1).
+    static let entryToClick: TimeInterval = 0.3
     /// The approving buttons; they need arming, Deny / Show me first never do.
     static let allowButtons: Set<String> = ["once", "task"]
     /// How long a card must be on screen before Allow can be clicked.
@@ -130,6 +141,27 @@ struct GuardCard: Equatable {
         case "credential": return "Enter a password or secret?"
         default: return category.isEmpty ? "Needs your OK" : category
         }
+    }
+}
+
+/// The guard card's what-box geometry (points, in the box's scroll space).
+struct WhatGeometry: Equatable {
+    /// Visible height of the scroll viewport; 0 = not measured yet.
+    let viewport: CGFloat
+    /// Full height of the content.
+    let content: CGFloat
+    /// Bottom of the content's end sentinel, relative to the viewport top.
+    let endMaxY: CGFloat
+
+    var isMeasured: Bool { viewport > 0 && content > 0 }
+    var fits: Bool { isMeasured && content <= viewport + 1 }
+    var endVisible: Bool { isMeasured && endMaxY <= viewport + 1 }
+
+    /// "+N more lines below" from the rendered overflow (not newline counts).
+    func moreBelow(lineHeight: CGFloat = 14) -> String? {
+        guard isMeasured, !endVisible else { return nil }
+        let hidden = max(1, Int(((endMaxY - viewport) / lineHeight).rounded(.up)))
+        return "+\(hidden) more line\(hidden == 1 ? "" : "s") below — scroll to read it all"
     }
 }
 
@@ -224,14 +256,32 @@ final class LiveOverlayModel: ObservableObject {
     /// The left-mouse-down the panel is dispatching right now (Ruling 58: the
     /// mic button starts only on a real press being delivered).
     var dispatchingMouseDown: NSEvent?
+    /// The keyDown the panel is dispatching right now (Ruling 63: a steer is
+    /// sent only by the owner's real Return in the steer field).
+    var dispatchingKeyDown: NSEvent?
+    /// Uptime of the last real scroll delivered to the overlay (C3′).
+    private var lastRealScroll: TimeInterval = -1_000
+    /// Timestamp of the last Return already used to send a steer.
+    private var consumedSubmit: TimeInterval?
+    /// The steer field has keyboard focus (Esc then clears it, not Deny).
+    @Published var steerFieldFocused = false
+    /// The primary display's size, so a target elsewhere can't be approved.
+    var screenSize: CGSize?
+    private var rejectionNoteAt: Date?
+    /// How long a refusal note stays up.
+    static let noticeSeconds: TimeInterval = 4
+    static let realScrollWindow: TimeInterval = 0.5
     /// Event number of the last press already used to start the mic.
     private var consumedTalkPress: Int?
     /// The mic button is held (a press was accepted and not yet released).
     private(set) var talkHeld = false
 
-    /// Where approvals read the triggering event from. Points at
-    /// `dispatchingMouseUp`; a test seam only.
-    var currentEventProvider: @MainActor () -> NSEvent? = { nil }
+    /// Optional init-injected override of the approval event (tests only);
+    /// production always reads `dispatchingMouseUp`.
+    private let eventOverride: (@MainActor () -> NSEvent?)?
+
+    /// The event an approval is judged on: the mouse-up being dispatched.
+    var approvalEvent: NSEvent? { eventOverride?() ?? dispatchingMouseUp }
 
     /// A mouse-up older than this (by `systemUptime`) is stale (Ruling 53).
     static let maxClickAge: TimeInterval = 0.5
@@ -244,16 +294,21 @@ final class LiveOverlayModel: ObservableObject {
     private var consumedClick: Int?
 
     static let clickRejectedNote = "Click not accepted — click the button with your mouse or trackpad."
+    static let clickBeforeArmedNote = "Move onto the card, then click Allow."
+    static let steerRejectedNote = "Not sent — press Return in the box, or click Send, yourself."
+    static let truncatedNote = "Command shortened by the agent backend — Allow is disabled."
+    static let offDisplayNote = "Target is on another display — Allow is disabled."
 
     static let maxSteps = 200
 
     init(
         now: @escaping @MainActor () -> Date = { Date() },
-        uptime: @escaping @MainActor () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
+        uptime: @escaping @MainActor () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
+        approvalEvent: (@MainActor () -> NSEvent?)? = nil
     ) {
         self.now = now
         self.uptime = uptime
-        currentEventProvider = { [weak self] in self?.dispatchingMouseUp }
+        self.eventOverride = approvalEvent
     }
 
     // MARK: Derived
@@ -269,14 +324,24 @@ final class LiveOverlayModel: ObservableObject {
     /// on the Allow button, which bypasses the event filter: arming needs a
     /// real hardware pointer move onto the card.
     var isAllowArmed: Bool {
-        guard let card = guardCard, card.isLive, card.pointerEntered, card.whatReadToEnd,
-              !card.whatIsEmpty
+        guard let card = guardCard, card.isLive, card.pointerEntered, card.whatEndInView,
+              !card.whatIsEmpty, !card.whatTruncated, !targetOffPrimary
         else { return false }
         return now().timeIntervalSince(card.shownAt) >= GuardCard.allowDwell
     }
 
-    /// Controls that hand autonomy back to the agent; they need a real click (C1).
-    static let releasingControls: Set<String> = ["resume", "step_go", "hand_back"]
+    /// The guard's target is not on the primary display (only it is covered).
+    var targetOffPrimary: Bool {
+        guard let frame = guardCard?.frame, let screenSize, screenSize.width > 0 else { return false }
+        return !CGRect(origin: .zero, size: screenSize).contains(CGPoint(x: frame.midX, y: frame.midY))
+    }
+
+    /// A refusal shown in the control bar when no guard card is up (B1).
+    var barNotice: String? { guardCard == nil ? rejectionNote : nil }
+
+    /// Controls that hand autonomy back to the agent, or make it act; they need
+    /// a real click (C1, Ruling 62: undo makes the executor act).
+    static let releasingControls: Set<String> = ["resume", "step_go", "hand_back", "undo"]
 
     var barTitle: String {
         if isFinished { return "Done" }
@@ -361,7 +426,7 @@ final class LiveOverlayModel: ObservableObject {
     /// Reset for a new session.
     func reset() {
         state = "running"; mode = "auto"; steps = []; heard = nil; arrow = nil; outline = nil
-        guardCard = nil; countdown = 0; allowArmedShown = false; rejectionNote = nil
+        guardCard = nil; countdown = 0; allowArmedShown = false; rejectionNote = nil; rejectionNoteAt = nil
         lastDown = nil; consumedClick = nil
         taskText = ""; summary = nil; errorText = nil
         isFinished = false; pointing = false; listening = false
@@ -417,16 +482,19 @@ final class LiveOverlayModel: ObservableObject {
         }
         let buttons = GuardCard.canonicalOrder.filter(listed.contains)
         let timeout = min(max(LivePayload.integer(p["timeout_s"]) ?? 60, 1), 600)
-        let rawWhat = LivePayload.text(p["what"], max: 20_000) ?? ""
-        let display = GuardText.display(rawWhat)
+        let rawWhat = p["what"] as? String ?? ""
+        let safeWhat = GuardText.sanitizeStrict(rawWhat, maxScalars: 20_000)
+        let display = GuardText.display(safeWhat)
+        let flagged = (p["what_truncated"] as? Bool) == true
+            || (p["what_truncated"] as? NSNumber).map { LivePayload.isBool($0) && $0.boolValue } == true
         let card = GuardCard(
             guardId: id,
-            category: LivePayload.text(p["category"], max: 64) ?? "",
+            category: GuardText.sanitizeStrict(p["category"] as? String ?? "", maxScalars: 64),
             what: display.text,
             whatLineCount: display.lineCount,
-            whatIsEmpty: rawWhat.allSatisfy { $0.isWhitespace || $0 == "\u{FFFD}" },
-            whatTruncated: GuardText.looksTruncated(rawWhat),
-            why: LivePayload.text(p["why"], max: 300) ?? "",
+            whatIsEmpty: safeWhat.allSatisfy(\.isWhitespace),
+            whatTruncated: flagged || GuardText.looksTruncated(safeWhat),
+            why: GuardText.sanitizeStrict(p["why"] as? String ?? "", maxScalars: 300),
             buttons: buttons,
             timeoutSeconds: timeout,
             frame: LivePayload.frame(p["frame"]),
@@ -486,6 +554,7 @@ final class LiveOverlayModel: ObservableObject {
             guardCard = card
         }
         refreshArming()
+        expireNotices()
     }
 
     /// One real pointer observation against the card's final frame (the
@@ -501,8 +570,22 @@ final class LiveOverlayModel: ObservableObject {
         } else {
             guard card.pointerSeenOutside, !card.pointerEntered else { return }
             card.pointerEntered = true
+            card.pointerEnteredAt = now()
         }
         guardCard = card
+        refreshArming()
+    }
+
+    /// A synthetic / tagged pointer move while a card is up: whatever the real
+    /// pointer did before no longer counts — arming starts over (A1).
+    func guardSyntheticPointerMove() {
+        guard var card = guardCard, card.isLive,
+              card.pointerSeenOutside || card.pointerEntered else { return }
+        card.pointerSeenOutside = false
+        card.pointerEntered = false
+        card.pointerEnteredAt = nil
+        guardCard = card
+        lastDown = nil
         refreshArming()
     }
 
@@ -511,18 +594,45 @@ final class LiveOverlayModel: ObservableObject {
         guard var card = guardCard, card.isLive else { return }
         card.pointerSeenOutside = false
         card.pointerEntered = false
+        card.pointerEnteredAt = nil
         guardCard = card
         lastDown = nil
         refreshArming()
     }
 
-    /// The end of `what` became visible (it fits, or the owner scrolled) (C3).
-    func guardWhatReachedEnd() {
-        guard var card = guardCard, !card.whatReadToEnd else { return }
-        card.whatReadToEnd = true
+    /// A real (filtered, delivered) scroll reached the overlay (C3′).
+    func noteRealScroll(timestamp: TimeInterval) {
+        lastRealScroll = timestamp
+    }
+
+    /// The what-box was laid out or scrolled (C3′ / B2). The gate is live:
+    /// - not measured yet (zero viewport) ⇒ closed, never "fits";
+    /// - everything fits ⇒ open;
+    /// - the scroll offset moved with no real scroll just delivered (AX scroll
+    ///   bar, AXScrollToVisible, a programmatic scroll) ⇒ closed until the
+    ///   owner really scrolls the end back into view;
+    /// - otherwise open exactly while the end is visible (scrolling back up closes it).
+    func guardWhatGeometry(viewport: CGFloat, content: CGFloat, endMaxY: CGFloat) {
+        guard var card = guardCard else { return }
+        let geometry = WhatGeometry(viewport: viewport, content: content, endMaxY: endMaxY)
+        let previous = card.whatGeometry
+        card.whatGeometry = geometry
+        if !geometry.isMeasured {
+            card.whatEndInView = false
+        } else if geometry.fits {
+            card.whatEndInView = true
+        } else if let previous, previous.isMeasured, abs(previous.endMaxY - endMaxY) > 0.5 {
+            let trusted = uptime() - lastRealScroll <= Self.realScrollWindow
+            card.whatEndInView = trusted && geometry.endVisible
+        } else {
+            card.whatEndInView = card.whatEndInView && geometry.endVisible
+        }
         guardCard = card
         refreshArming()
     }
+
+    /// "+N more lines below" for the card, from the rendered geometry.
+    var guardWhatMoreBelow: String? { guardCard?.whatGeometry?.moreBelow() }
 
     /// A real left-mouse-down delivered to the overlay (the panel calls this
     /// after its fail-closed filter). Remembers whether it landed on an armed card.
@@ -532,8 +642,12 @@ final class LiveOverlayModel: ObservableObject {
             return
         }
         // A down off the card replaces any card down (Ruling 53), so only a
-        // control on the bar / panel can use it, never Allow.
-        lastDown = (event.eventNumber, onGuardCard, onGuardCard && isAllowArmed)
+        // control on the bar / panel can use it, never Allow. The down must
+        // come ≥ 300 ms after the real entry (A1).
+        let enteredLongEnough = guardCard?.pointerEnteredAt.map {
+            now().timeIntervalSince($0) >= GuardCard.entryToClick
+        } ?? false
+        lastDown = (event.eventNumber, onGuardCard, onGuardCard && isAllowArmed && enteredLongEnough)
     }
 
     /// Called after EVERY delivered left-mouse-up, whether or not a button used
@@ -546,29 +660,53 @@ final class LiveOverlayModel: ObservableObject {
     /// mouse-down the overlay saw (on an armed card when `armedCard`), not
     /// used before. Consumes it.
     private func takeRealClick(armedCard: Bool) -> Bool {
-        guard let event = currentEventProvider(), event.type == .leftMouseUp,
+        guard let event = approvalEvent, event.type == .leftMouseUp,
               LiveOverlayInputFilter.isApprovalEvent(event),
               uptime() - event.timestamp <= Self.maxClickAge,
               let down = lastDown, down.number == event.eventNumber,
               consumedClick != event.eventNumber
         else {
-            rejectionNote = Self.clickRejectedNote
+            setRejection(Self.clickRejectedNote)
             return false
         }
         if armedCard && !(down.onGuardCard && down.armed) {
-            rejectionNote = Self.clickRejectedNote
+            setRejection(down.onGuardCard ? Self.clickBeforeArmedNote : Self.clickRejectedNote)
             return false
         }
         consumedClick = event.eventNumber
-        rejectionNote = nil
+        setRejection(nil)
         return true
     }
 
     /// Any button use spends the current click, so it can't authorise a later action.
     private func consumeCurrentClick() {
-        if let event = currentEventProvider(), event.type == .leftMouseUp {
+        if let event = approvalEvent, event.type == .leftMouseUp {
             consumedClick = event.eventNumber
         }
+    }
+
+    private func setRejection(_ note: String?) {
+        rejectionNote = note
+        rejectionNoteAt = note == nil ? nil : now()
+    }
+
+    /// Clear a refusal note after `noticeSeconds` (B1). Called by `tick()` and
+    /// the controller's timer.
+    func expireNotices() {
+        guard let at = rejectionNoteAt, now().timeIntervalSince(at) >= Self.noticeSeconds else { return }
+        setRejection(nil)
+    }
+
+    /// A real Return keyDown being dispatched into the steer field (Ruling 63).
+    private func takeRealSubmit() -> Bool {
+        guard let event = dispatchingKeyDown, event.type == .keyDown,
+              event.keyCode == 36 || event.keyCode == 76,
+              LiveOverlayInputFilter.isApprovalEvent(event),
+              uptime() - event.timestamp <= Self.maxClickAge,
+              consumedSubmit != event.timestamp
+        else { return false }
+        consumedSubmit = event.timestamp
+        return true
     }
 
     private func refreshArming() {
@@ -631,7 +769,10 @@ final class LiveOverlayModel: ObservableObject {
         guard card.isLive else { return }
         if GuardCard.allowButtons.contains(buttonId) {
             // Allow needs an armed card AND a real click that started on it (C1/C2).
-            guard isAllowArmed else { rejectionNote = Self.notArmedNote(card); return }
+            guard isAllowArmed else {
+                setRejection(targetOffPrimary ? Self.offDisplayNote : Self.notArmedNote(card))
+                return
+            }
             guard takeRealClick(armedCard: true) else { return }
         } else {
             consumeCurrentClick()
@@ -684,26 +825,40 @@ final class LiveOverlayModel: ObservableObject {
         if card.whatIsEmpty {
             return "Nothing to approve: the agent gave no details."
         }
-        if !card.whatReadToEnd { return "Scroll to the end of the details to enable Allow." }
+        if card.whatTruncated { return truncatedNote }
+        if !card.whatEndInView { return "Scroll to the end of the details to enable Allow." }
         return "Move the pointer onto this card to enable Allow."
     }
 
-    func steerTyped(_ raw: String) {
+    /// Send a typed steer. Ruling 63: only from the owner's real Return in the
+    /// steer field or a real click on Send — an AX value-set + confirm sends
+    /// nothing. Returns whether it was sent (the field keeps refused text).
+    @discardableResult
+    func steerTyped(_ raw: String) -> Bool {
         let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return }
+        guard !text.isEmpty else { return false }
+        guard takeRealSubmit() || takeRealClick(armedCard: false) else {
+            setRejection(Self.steerRejectedNote)
+            return false
+        }
         onSteer?("type", String(text.prefix(2_000)), nil)
+        return true
     }
 
+    /// The point button (real click only, Ruling 63).
     func beginPointing() {
         guard !isFinished, state != "stopped" else { return }
+        guard takeRealClick(armedCard: false) else { return }
         pointing = true
     }
 
     func cancelPointing() { pointing = false }
 
-    /// A click while pointing, in protocol coordinates (top-left of the primary display).
+    /// A click while pointing, in protocol coordinates (top-left of the
+    /// primary display). Real click only (Ruling 63).
     func pick(point: CGPoint) {
         guard pointing else { return }
+        guard takeRealClick(armedCard: false) else { return }
         pointing = false
         onSteer?("point", nil, point)
     }
@@ -794,6 +949,81 @@ enum LivePayload {
 enum GuardText {
     /// Horizontal whitespace runs at least this long become `␣×N`.
     static let whitespaceRunLimit = 8
+    /// Combining marks kept per grapheme; the rest collapse into `⟨+N marks⟩`.
+    static let maxCombiningMarks = 2
+    /// Characters that render blank without being whitespace (C3″).
+    static let blankFillers: Set<UInt32> = [0x3164, 0x115F, 0x1160, 0xFFA0, 0x2800]
+
+    /// Guard-card text (C3″): every scalar that renders invisibly or reorders
+    /// text — controls, bidi controls, default-ignorable and format characters
+    /// (zero-width, variation selectors, tags, U+206A–206F, U+FFF9–FFFB,
+    /// U+1D173–1D17A…), blank fillers — becomes a visible `⟨U+XXXX⟩`; combining
+    /// floods are capped; length is capped in unicode scalars, not Characters.
+    static func sanitizeStrict(_ input: String, maxScalars: Int) -> String {
+        var s = input.replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\u{2028}", with: "\n")
+            .replacingOccurrences(of: "\u{2029}", with: "\n")
+        var truncated = false
+        if s.unicodeScalars.count > maxScalars {
+            s = String(String.UnicodeScalarView(s.unicodeScalars.prefix(maxScalars)))
+            truncated = true
+        }
+        var out = ""
+        for ch in s {
+            if ch == "\n" || ch == "\t" { out.append(ch); continue }
+            var marks = 0
+            var dropped = 0
+            for scalar in ch.unicodeScalars {
+                if isInvisibleOrReordering(scalar) {
+                    out += marker(scalar)
+                } else if isCombiningMark(scalar) {
+                    marks += 1
+                    if marks <= maxCombiningMarks {
+                        out.unicodeScalars.append(scalar)
+                    } else {
+                        dropped += 1
+                    }
+                } else {
+                    out.unicodeScalars.append(scalar)
+                }
+            }
+            if dropped > 0 { out += "⟨+\(dropped) marks⟩" }
+        }
+        return truncated ? out + "\n… [display truncated]" : out
+    }
+
+    static func marker(_ scalar: Unicode.Scalar) -> String {
+        "⟨U+" + String(format: "%04X", scalar.value) + "⟩"
+    }
+
+    static func isInvisibleOrReordering(_ scalar: Unicode.Scalar) -> Bool {
+        let v = scalar.value
+        if v == 0x0A || v == 0x09 { return false }
+        if v <= 0x1F || (0x7F...0x9F).contains(v) { return true }
+        if blankFillers.contains(v) { return true }
+        let props = scalar.properties
+        if props.isDefaultIgnorableCodePoint || props.generalCategory == .format { return true }
+        switch v {
+        case 0x061C, 0x200E, 0x200F, 0x202A...0x202E, 0x2066...0x2069: return true
+        case 0x180E, 0x034F, 0xFFF9...0xFFFB, 0x1D173...0x1D17A, 0x206A...0x206F: return true
+        default: return false
+        }
+    }
+
+    static func isCombiningMark(_ scalar: Unicode.Scalar) -> Bool {
+        switch scalar.properties.generalCategory {
+        case .nonspacingMark, .spacingMark, .enclosingMark: return true
+        default: return false
+        }
+    }
+
+    /// Each line isolated left-to-right (LRI … PDI) so strong RTL letters
+    /// can't visually reorder `/`, spaces or arguments of a command (C3″).
+    static func ltrIsolated(_ text: String) -> String {
+        text.split(separator: "\n", omittingEmptySubsequences: false)
+            .map { "\u{2066}" + $0 + "\u{2069}" }
+            .joined(separator: "\n")
+    }
 
     static func display(_ s: String) -> (text: String, lineCount: Int) {
         var out: [String] = []
@@ -911,6 +1141,40 @@ enum LiveOverlayGeometry {
             }
         }
         return centre
+    }
+
+    /// Placement that may shrink the card's what-box (by up to
+    /// `whatHeight - minWhatHeight`) so the card fits clear of the bar and
+    /// panel; it never covers `bar` (Stop) — if nothing else fits it sits just
+    /// below the bar. Returns the origin and the card height to use.
+    static func guardCardPlacement(
+        target: CGRect?, card: CGSize, screen: CGSize, bar: CGRect?, avoiding: [CGRect],
+        whatHeight: CGFloat, minWhatHeight: CGFloat = 48
+    ) -> (origin: CGPoint, height: CGFloat) {
+        let margin: CGFloat = 16
+        let maxShrink = max(0, whatHeight - minWhatHeight)
+        let all = avoiding + (bar.map { [$0] } ?? [])
+        func clear(_ r: CGRect) -> Bool {
+            r.minX >= margin - 0.5 && r.minY >= margin - 0.5
+                && r.maxX <= screen.width - margin + 0.5 && r.maxY <= screen.height - margin + 0.5
+                && !all.contains { $0.insetBy(dx: -8, dy: -8).intersects(r) }
+        }
+        var shrunk: CGFloat = 0
+        while true {
+            let size = CGSize(width: card.width, height: card.height - shrunk)
+            let origin = guardCardOrigin(target: target, card: size, screen: screen, avoiding: all)
+            if clear(CGRect(origin: origin, size: size)) { return (origin, size.height) }
+            if shrunk >= maxShrink {
+                // Last resort: never over Stop — just below the bar, on screen.
+                var o = origin
+                if let bar, CGRect(origin: o, size: size).intersects(bar.insetBy(dx: -8, dy: -8)) {
+                    o.y = bar.maxY + 8
+                }
+                o.y = min(o.y, max(margin, screen.height - size.height - margin))
+                return (o, size.height)
+            }
+            shrunk = min(maxShrink, shrunk + 20)
+        }
     }
 
     /// Whether a point (protocol coordinates) is on a clickable part of the

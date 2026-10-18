@@ -67,6 +67,10 @@ final class LiveOverlayController {
             .removeDuplicates()
             .sink { [weak self] hasCard in self?.setCountdownRunning(hasCard) }
             .store(in: &cancellables)
+        model.$rejectionNote
+            .compactMap { $0 }
+            .sink { [weak self] _ in self?.scheduleNoticeExpiry() }
+            .store(in: &cancellables)
         model.$pointing
             .removeDuplicates()
             .sink { [weak self] pointing in
@@ -169,8 +173,10 @@ final class LiveOverlayController {
         p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
         p.inputSuspended = interactionSuspended
         p.overlayModel = model
-        p.onDeliveredMouseDown = { [weak self] event in
-            guard let self, let point = self.currentMousePoint() else { return }
+        p.onDeliveredMouseDown = { [weak self, weak p] event in
+            guard let self, let p else { return }
+            // The event's own location (window = primary display, flipped to top-left).
+            let point = CGPoint(x: event.locationInWindow.x, y: p.frame.height - event.locationInWindow.y)
             self.realMouseDown(event, at: point)
         }
         let host = LiveOverlayHostingView(rootView: LiveOverlayRootView(
@@ -188,6 +194,7 @@ final class LiveOverlayController {
         p.contentView = host
         p.setFrame(screen.frame, display: false)
         panel = p
+        model.screenSize = screen.frame.size
 
         screenObserver = NotificationCenter.default.addObserver(
             forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
@@ -199,6 +206,7 @@ final class LiveOverlayController {
     private func refitToPrimaryScreen() {
         guard let panel, let screen = NSScreen.screens.first else { return }
         panel.setFrame(screen.frame, display: true)
+        model.screenSize = screen.frame.size
     }
 
     // MARK: Click-through
@@ -259,7 +267,12 @@ final class LiveOverlayController {
     func pointerMoved(_ event: NSEvent, at point: CGPoint) {
         let real = LiveOverlayInputFilter.isProvablyRealInput(event)
         updatePassThrough(synthetic: !real)
-        guard real, let frame = currentGuardFrame else { return }
+        if !real {
+            // The agent moved the pointer: earlier real movement no longer counts (A1).
+            model.guardSyntheticPointerMove()
+            return
+        }
+        guard let frame = currentGuardFrame else { return }
         model.guardPointerMoved(insideCard: frame.contains(point))
     }
 
@@ -307,6 +320,18 @@ final class LiveOverlayController {
         }
     }
 
+    private var noticeTask: Task<Void, Never>?
+
+    /// Refusal notes clear themselves after `LiveOverlayModel.noticeSeconds` (B1).
+    private func scheduleNoticeExpiry() {
+        noticeTask?.cancel()
+        noticeTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(LiveOverlayModel.noticeSeconds + 0.1))
+            guard !Task.isCancelled else { return }
+            self?.model.expireNotices()
+        }
+    }
+
     private func scheduleHide(after seconds: Double) {
         hideTask?.cancel()
         hideTask = Task { @MainActor [weak self] in
@@ -347,6 +372,9 @@ enum LiveOverlayInputFilter {
         .leftMouseDown, .leftMouseUp, .rightMouseDown, .rightMouseUp,
         .otherMouseDown, .otherMouseUp, .leftMouseDragged, .rightMouseDragged,
         .otherMouseDragged, .mouseMoved, .keyDown, .keyUp,
+        // Scrolling and gestures could satisfy the read-to-end gate (C3′).
+        .scrollWheel, .beginGesture, .endGesture, .magnify, .swipe, .smartMagnify,
+        .rotate, .pressure,
     ]
 }
 
@@ -370,7 +398,21 @@ final class LiveOverlayPanel: NSPanel {
     }
 
     override func sendEvent(_ event: NSEvent) {
-        guard shouldDeliver(event) else { return }
+        guard shouldDeliver(event) else {
+            // A filtered mouse-up still spends any recorded mouse-down (Ruling 53).
+            if event.type == .leftMouseUp { overlayModel?.mouseUpDispatched() }
+            return
+        }
+        if event.type == .scrollWheel {
+            overlayModel?.noteRealScroll(timestamp: event.timestamp)
+        }
+        if event.type == .keyDown, let model = overlayModel {
+            // Only this real Return, while delivered, can send a steer (Ruling 63).
+            model.dispatchingKeyDown = event
+            defer { model.dispatchingKeyDown = nil }
+            super.sendEvent(event)
+            return
+        }
         if event.type == .leftMouseDown {
             onDeliveredMouseDown?(event)
             if let model = overlayModel {
@@ -482,13 +524,26 @@ struct LiveOverlayRootView: View {
             .frame(width: geo.size.width, height: geo.size.height, alignment: .topLeading)
             .coordinateSpace(.named(Self.space))
             .onAppear { screenSize = geo.size; placeCardIfNeeded() }
-            .onChange(of: geo.size) { _, new in screenSize = new; placeCardIfNeeded() }
+            .onChange(of: geo.size) { _, new in
+                // Screen changed: place the card again.
+                screenSize = new
+                placement = nil
+                placeCardIfNeeded()
+            }
         }
         .ignoresSafeArea()
         .onPreferenceChange(LiveInteractiveRegionKey.self) { named in
             MainActor.assumeIsolated {
                 let avoid = named.filter { $0.key != LiveOverlayRegion.guardCard }
-                if avoid != avoidRects { avoidRects = avoid }
+                if avoid != avoidRects {
+                    let barMoved = avoid[LiveOverlayRegion.bar] != avoidRects[LiveOverlayRegion.bar]
+                    avoidRects = avoid
+                    if barMoved, placement != nil {
+                        // The bar moved: re-place so the card never covers Stop.
+                        placement = nil
+                        placeCardIfNeeded()
+                    }
+                }
                 onRegions(named)
             }
         }
@@ -504,6 +559,8 @@ struct LiveOverlayRootView: View {
         let guardId: String
         let origin: CGPoint
         let size: CGSize
+        /// The what-box height after any shrink needed to fit.
+        let whatMaxHeight: CGFloat
     }
 
     @State private var screenSize: CGSize = .zero
@@ -512,7 +569,8 @@ struct LiveOverlayRootView: View {
     @ViewBuilder
     private func guardCardLayer(_ card: GuardCard, screen: CGSize) -> some View {
         let placed = placement?.guardId == card.guardId ? placement : nil
-        let view = GuardCardView(model: model, card: card)
+        let view = GuardCardView(model: model, card: card,
+                                 whatMaxHeight: placed?.whatMaxHeight ?? GuardCardView.whatMaxHeight)
             .background(GeometryReader { g in
                 Color.clear.preference(key: LiveGuardCardSizeKey.self,
                                        value: .init(guardId: card.guardId, size: g.size))
@@ -535,9 +593,15 @@ struct LiveOverlayRootView: View {
               measured.size != .zero, placement?.guardId != card.guardId, screenSize != .zero
         else { return }
         let size = measured.size
-        let origin = LiveOverlayGeometry.guardCardOrigin(
-            target: card.frame, card: size, screen: screenSize, avoiding: Array(avoidRects.values))
-        placement = CardPlacement(guardId: card.guardId, origin: origin, size: size)
+        let bar = avoidRects[LiveOverlayRegion.bar]
+        let others = avoidRects.filter { $0.key != LiveOverlayRegion.bar }.map(\.value)
+        let placed = LiveOverlayGeometry.guardCardPlacement(
+            target: card.frame, card: size, screen: screenSize, bar: bar, avoiding: others,
+            whatHeight: GuardCardView.whatMaxHeight)
+        let shrink = size.height - placed.height
+        placement = CardPlacement(guardId: card.guardId, origin: placed.origin,
+                                  size: CGSize(width: size.width, height: placed.height),
+                                  whatMaxHeight: GuardCardView.whatMaxHeight - shrink)
     }
 
     private var frameColor: Color { model.isFrameRed ? LiveOverlayPalette.red : LiveOverlayPalette.purple }
