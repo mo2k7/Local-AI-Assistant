@@ -2,42 +2,62 @@
 import Darwin
 import Foundation
 
-/// App-side, fail-closed gate for `run_shell` (Ruling 55b). The executor runs a
-/// command only when this latch holds that EXACT command string.
+/// Proof that an approval comes from the owner's real click on a SHELL guard
+/// card. ONLY `Views/ComputerUse/Live/LiveOverlayModel.swift` may construct it
+/// (tests too); `shellLatchApproveOnlyCalledFromOverlay` scans the app sources
+/// and fails on any other caller. The deliberately awkward initializer name is
+/// the marker that scan looks for.
+struct OverlayApprovalToken: Sendable {
+    init(onlyTheLiveOverlayModelMayCreateThis _: Void) {}
+}
+
+/// App-side, fail-closed gate for `run_shell` (Rulings 55b, 68, X2). The
+/// executor runs a command only when this latch holds that EXACT command,
+/// compared as UTF-8 bytes (never Swift `String` equality, which treats
+/// canonically equivalent strings as equal).
 ///
-/// The latch is filled ONLY by the overlay's real-click approval of a guard
-/// card whose category is `shell` (the card's full command text): T12/T13 wire
-/// `LiveOverlayModel`'s approval to `ShellApprovalLatch.shared.approve(_:scope:)`.
-/// Nothing else, including anything the backend sends, may call `approve`.
 /// - `.once`: consumed by the first run of that command.
-/// - `.task`: kept until `clearAll()`, which T13 calls on session end, Stop and
-///   the kill switch.
+/// - `.task`: kept until `clearAll()` (session end, Stop, kill switch).
+/// Commands containing NUL, other C0 controls (except tab and newline) or DEL
+/// are never approved and never consumed.
 final class ShellApprovalLatch: @unchecked Sendable {
     static let shared = ShellApprovalLatch()
 
     enum Scope: String, Sendable { case once, task }
 
     private let lock = NSLock()
-    private var once: [String: Int] = [:]
-    private var task: Set<String> = []
+    private var once: [[UInt8]: Int] = [:]
+    private var task: Set<[UInt8]> = []
 
     init() {}
 
-    /// The owner clicked "Allow" on the SHELL guard card for `command`.
-    func approve(_ command: String, scope: Scope) {
-        lock.lock(); defer { lock.unlock() }
-        switch scope {
-        case .once: once[command, default: 0] += 1
-        case .task: task.insert(command)
-        }
+    /// Ruling 68: no NUL, no C0 control other than `\t` / `\n`, no DEL.
+    static func isAcceptableCommand(_ command: String) -> Bool {
+        !command.utf8.contains { byte in (byte < 0x20 && byte != 0x09 && byte != 0x0A) || byte == 0x7F }
     }
 
-    /// True (and a `.once` approval used up) when `command` is approved.
-    func consume(_ command: String) -> Bool {
+    /// The owner clicked "Allow" on the SHELL guard card for `command`.
+    /// False (nothing recorded) for an unacceptable command.
+    @discardableResult
+    func approve(_ command: String, scope: Scope, token: OverlayApprovalToken) -> Bool {
+        guard Self.isAcceptableCommand(command) else { return false }
+        let key = Array(command.utf8)
         lock.lock(); defer { lock.unlock() }
-        if task.contains(command) { return true }
-        guard let n = once[command], n > 0 else { return false }
-        once[command] = n > 1 ? n - 1 : nil
+        switch scope {
+        case .once: once[key, default: 0] += 1
+        case .task: task.insert(key)
+        }
+        return true
+    }
+
+    /// True (and a `.once` approval used up) when exactly these bytes are approved.
+    func consume(_ command: String) -> Bool {
+        guard Self.isAcceptableCommand(command) else { return false }
+        let key = Array(command.utf8)
+        lock.lock(); defer { lock.unlock() }
+        if task.contains(key) { return true }
+        guard let n = once[key], n > 0 else { return false }
+        once[key] = n > 1 ? n - 1 : nil
         return true
     }
 
@@ -50,15 +70,37 @@ final class ShellApprovalLatch: @unchecked Sendable {
 
 /// Runs one approved command line in its OWN process group, so a timeout, Stop
 /// or task cancellation can kill the whole tree (`kill(-pgid, …)`): SIGTERM,
-/// then SIGKILL after `graceSeconds`. Output is discarded (the protocol has no
-/// field for it). Returns nil on exit status 0, else a sentence for the model.
+/// then SIGKILL after `graceSeconds`. The child gets only /dev/null on fds 0–2
+/// (`POSIX_SPAWN_CLOEXEC_DEFAULT`: no app descriptor is inherited), default
+/// signal dispositions and an empty signal mask. The leader's exit is observed
+/// with `waitid(…WNOWAIT)` and it is reaped only after the group was killed, so
+/// a group signal can never hit a reused pid. Output is discarded. Returns nil
+/// on exit status 0, else a sentence for the model.
+///
+/// Known limit (docs at T14): children that call setsid, double-fork, or are
+/// started through `open` / `launchctl` leave the group and are not killed.
 enum ShellRunner {
-    static func run(_ command: String, timeout: TimeInterval = 60, graceSeconds: TimeInterval = 2) async -> String? {
+    static func run(_ command: String, timeout: TimeInterval = 60, graceSeconds: TimeInterval = 2,
+                    isHalted: @Sendable () -> Bool = { false }) async -> String? {
+        guard ShellApprovalLatch.isAcceptableCommand(command) else {
+            return "The command contains control characters; nothing was run."
+        }
+        if Task.isCancelled || isHalted() { return "The command was stopped before it started." }
+
         var attrs: posix_spawnattr_t?
         posix_spawnattr_init(&attrs)
         defer { posix_spawnattr_destroy(&attrs) }
-        posix_spawnattr_setflags(&attrs, Int16(POSIX_SPAWN_SETPGROUP))
+        posix_spawnattr_setflags(&attrs, Int16(POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_CLOEXEC_DEFAULT
+                                              | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK))
         posix_spawnattr_setpgroup(&attrs, 0)          // new group, id = child pid
+        var all = sigset_t()
+        sigfillset(&all)
+        sigdelset(&all, SIGKILL)
+        sigdelset(&all, SIGSTOP)
+        posix_spawnattr_setsigdefault(&attrs, &all)
+        var none = sigset_t()
+        sigemptyset(&none)
+        posix_spawnattr_setsigmask(&attrs, &none)
 
         var actions: posix_spawn_file_actions_t?
         posix_spawn_file_actions_init(&actions)
@@ -70,61 +112,83 @@ enum ShellRunner {
         var pid: pid_t = 0
         let argv: [UnsafeMutablePointer<CChar>?] = [strdup("/bin/zsh"), strdup("-c"), strdup(command), nil]
         defer { argv.forEach { free($0) } }
+        if Task.isCancelled || isHalted() { return "The command was stopped before it started." }
         let spawned = posix_spawn(&pid, "/bin/zsh", &actions, &attrs, argv, environ)
         guard spawned == 0 else { return "The command could not be started (error \(spawned))." }
 
         let child = pid
         let killer = GroupKiller(pgid: child, grace: graceSeconds)
-        let timer = DispatchWorkItem { killer.kill(reason: .timeout) }
+        let timer = DispatchWorkItem { killer.terminate(reason: .timeout) }
         DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: timer)
 
-        let status: Int32 = await withTaskCancellationHandler {
-            await withCheckedContinuation { (cont: CheckedContinuation<Int32, Never>) in
+        // Observe the exit WITHOUT reaping (the pid, and so the group id, stay
+        // reserved while the leader is a zombie).
+        let info: siginfo_t = await withTaskCancellationHandler {
+            await withCheckedContinuation { (cont: CheckedContinuation<siginfo_t, Never>) in
                 DispatchQueue.global().async {
-                    var st: Int32 = 0
-                    while waitpid(child, &st, 0) == -1 && errno == EINTR {}
-                    cont.resume(returning: st)
+                    var si = siginfo_t()
+                    while waitid(P_PID, id_t(child), &si, WEXITED | WNOWAIT) == -1 && errno == EINTR {}
+                    cont.resume(returning: si)
                 }
             }
         } onCancel: {
-            killer.kill(reason: .cancelled)
+            killer.terminate(reason: .cancelled)
         }
         timer.cancel()
-        // The shell is gone; make sure nothing it started survives it.
-        killer.kill(reason: killer.reason ?? .finished)
+        // Kill whatever the command left behind in its group, then reap.
+        await killer.finish()
+        var status: Int32 = 0
+        while waitpid(child, &status, 0) == -1 && errno == EINTR {}
 
         switch killer.reason {
         case .timeout?: return "The command did not finish within \(Int(timeout)) seconds and was stopped."
         case .cancelled?: return "The command was stopped."
         default: break
         }
-        let exited = (status & 0x7F) == 0
-        let code = (status >> 8) & 0xFF
-        if exited && code == 0 { return nil }
-        return exited ? "The command exited with status \(code)." : "The command was terminated by a signal."
+        if info.si_code == CLD_EXITED && info.si_status == 0 { return nil }
+        return info.si_code == CLD_EXITED
+            ? "The command exited with status \(info.si_status)."
+            : "The command was terminated by a signal."
     }
 
-    /// Sends SIGTERM to the whole group, then SIGKILL after the grace period.
+    /// SIGTERM to the whole group on timeout/cancel. `finish()` runs after the
+    /// leader exited and before it is reaped: it waits out the rest of the
+    /// grace period (if a SIGTERM was sent) and sends the final SIGKILL, so no
+    /// signal is ever sent after the reap.
     final class GroupKiller: @unchecked Sendable {
-        enum Reason { case timeout, cancelled, finished }
+        enum Reason { case timeout, cancelled }
         private let lock = NSLock()
         private let pgid: pid_t
         private let grace: TimeInterval
-        private var sent = false
-        private(set) var reason: Reason?
+        private var termSentAt: Date?
+        private var storedReason: Reason?
 
         init(pgid: pid_t, grace: TimeInterval) { self.pgid = pgid; self.grace = grace }
 
-        func kill(reason: Reason) {
+        var reason: Reason? { lock.lock(); defer { lock.unlock() }; return storedReason }
+
+        func terminate(reason: Reason) {
             lock.lock()
-            if self.reason == nil, reason != .finished { self.reason = reason }
-            let first = !sent
-            sent = true
+            if storedReason == nil { storedReason = reason }
+            let first = termSentAt == nil
+            if first { termSentAt = Date() }
             lock.unlock()
-            guard first else { return }
-            _ = Darwin.kill(-pgid, SIGTERM)
-            let pgid = self.pgid
-            DispatchQueue.global().asyncAfter(deadline: .now() + grace) { _ = Darwin.kill(-pgid, SIGKILL) }
+            if first { _ = Darwin.kill(-pgid, SIGTERM) }
+        }
+
+        private var sentAt: Date? { lock.lock(); defer { lock.unlock() }; return termSentAt }
+
+        func finish() async {
+            if let sentAt {
+                let remaining = grace - Date().timeIntervalSince(sentAt)
+                if remaining > 0 {
+                    // Not cancellable: the group must get its SIGKILL.
+                    await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
+                        DispatchQueue.global().asyncAfter(deadline: .now() + remaining) { c.resume() }
+                    }
+                }
+            }
+            _ = Darwin.kill(-pgid, SIGKILL)
         }
     }
 }

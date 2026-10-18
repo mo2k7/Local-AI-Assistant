@@ -194,6 +194,13 @@ final class ElementRegistry: @unchecked Sendable {
         return snapshots[id]
     }
 
+    /// The smallest listed element whose perceive-time frame contains `point`.
+    func snapshot(containing point: CGPoint) -> LiveElement? {
+        lock.lock(); defer { lock.unlock() }
+        return snapshots.values.filter { $0.frameRect.contains(point) }
+            .min { $0.frameRect.width * $0.frameRect.height < $1.frameRect.width * $1.frameRect.height }
+    }
+
     /// The id of `element` in the current map, if it is listed.
     func id(of element: AXUIElement) -> Int? {
         lock.lock(); defer { lock.unlock() }

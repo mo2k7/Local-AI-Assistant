@@ -201,7 +201,7 @@ private func settle(_ agent: ComputerUseAgent) async {
         try await Task.sleep(nanoseconds: UInt64(ms) * 1_000_000)
     }
     let latch = ShellApprovalLatch()
-    latch.approve("echo hi", scope: .task)
+    latch.approve("echo hi", scope: .task, token: testToken)
     let agent = ComputerUseAgent(ipc: ipc, provider: fakeProvider(), executor: executor,
                                  registry: scene.registry, latch: latch)
     agent.handle(event("act", ["op_id": "a1", "action": ["type": "wait", "ms": 10_000]]))
@@ -231,8 +231,8 @@ private func settle(_ agent: ComputerUseAgent) async {
     ]
     for ending in endings {
         let latch = ShellApprovalLatch()
-        latch.approve("ls", scope: .task)
-        latch.approve("pwd", scope: .once)
+        latch.approve("ls", scope: .task, token: testToken)
+        latch.approve("pwd", scope: .once, token: testToken)
         let (agent, _) = makeAgent(ipc: FakeLiveIPC(), latch: latch)
         agent.handle(event("ui", ["kind": "state", "state": "running", "mode": "auto"]))
         #expect(latch.consume("ls"), "running must not clear the latch")

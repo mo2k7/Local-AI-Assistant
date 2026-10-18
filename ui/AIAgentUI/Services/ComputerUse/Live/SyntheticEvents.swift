@@ -79,7 +79,10 @@ enum SyntheticEvents {
             return Combo(keyCode: code, flags: parsed.flags)
         }
         let character: Character = parsed.key == "plus" ? "+" : Character(parsed.key)
-        guard let stroke = await layout.keyStroke(for: character) else { return nil }
+        // X5: translate with the combo's real modifier layer (⌘, ⌥, ⌃), so
+        // layouts like "Dvorak – QWERTY ⌘" map shortcuts to the right key.
+        let layer = parsed.flags.intersection([.maskCommand, .maskAlternate, .maskControl])
+        guard let stroke = await layout.keyStroke(for: character, modifiers: layer) else { return nil }
         var flags = parsed.flags
         if stroke.shift { flags.insert(.maskShift) }
         return Combo(keyCode: stroke.keyCode, flags: flags)
@@ -144,50 +147,82 @@ struct KeyStroke: Equatable, Sendable {
     let shift: Bool
 }
 
-/// Which key types a character on the current input source.
+/// Which key types a character on the current input source, while the given
+/// modifier layer (⌘ / ⌥ / ⌃) is held. nil when no key produces it there.
 protocol KeyboardLayoutProviding: Sendable {
-    func keyStroke(for character: Character) async -> KeyStroke?
+    func keyStroke(for character: Character, modifiers: CGEventFlags) async -> KeyStroke?
 }
 
 /// The current keyboard layout via Text Input Sources + `UCKeyTranslate`,
-/// cached per input-source id. Input sources without a Unicode key layout
-/// (some input methods) yield no keys, so character keys are refused there.
+/// read when asked (the executor asks after activating the target app, X4),
+/// cached per (input-source id, modifier layer). Dead keys are never mapped
+/// (their base character is not sent); main-keyboard codes win over keypad
+/// codes. Input sources without a Unicode key layout yield no keys, so
+/// character keys are refused there.
 struct SystemKeyboardLayout: KeyboardLayoutProviding {
-    func keyStroke(for character: Character) async -> KeyStroke? {
-        await MainActor.run { Self.currentTable()[character] }
+    func keyStroke(for character: Character, modifiers: CGEventFlags) async -> KeyStroke? {
+        let layer = Self.carbonModifiers(modifiers)
+        return await MainActor.run { Self.currentTable(layer: layer)[character] }
     }
 
     @MainActor private static var cache: [String: [Character: KeyStroke]] = [:]
 
-    @MainActor static func currentTable() -> [Character: KeyStroke] {
+    /// Keypad virtual key codes (never used for a character key).
+    static let keypadCodes: Set<UInt16> = [65, 67, 69, 71, 75, 76, 78, 81, 82, 83, 84, 85, 86, 87, 88, 89, 91, 92]
+
+    static func isKeypad(_ code: UInt16) -> Bool { keypadCodes.contains(code) }
+
+    /// The best code among candidates producing one character: the lowest
+    /// main-keyboard code; nil if only keypad codes produce it.
+    static func preferred(_ codes: [UInt16]) -> UInt16? {
+        codes.filter { !isKeypad($0) }.min()
+    }
+
+    /// ⌘/⌥/⌃ as the Carbon modifier byte `UCKeyTranslate` expects.
+    static func carbonModifiers(_ flags: CGEventFlags) -> UInt32 {
+        var m = 0
+        if flags.contains(.maskCommand) { m |= cmdKey }
+        if flags.contains(.maskAlternate) { m |= optionKey }
+        if flags.contains(.maskControl) { m |= controlKey }
+        return UInt32((m >> 8) & 0xFF)
+    }
+
+    @MainActor static func currentTable(layer: UInt32) -> [Character: KeyStroke] {
         guard let source = TISCopyCurrentKeyboardLayoutInputSource()?.takeRetainedValue() else { return [:] }
         let id: String = {
             guard let raw = TISGetInputSourceProperty(source, kTISPropertyInputSourceID) else { return "" }
             return Unmanaged<CFString>.fromOpaque(raw).takeUnretainedValue() as String
         }()
-        if let cached = cache[id] { return cached }
+        let cacheKey = "\(id)|\(layer)"
+        if let cached = cache[cacheKey] { return cached }
         guard let raw = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData) else { return [:] }
         let data = Unmanaged<CFData>.fromOpaque(raw).takeUnretainedValue()
         guard let bytes = CFDataGetBytePtr(data) else { return [:] }
-        var table: [Character: KeyStroke] = [:]
+        var candidates: [Character: (shift: Bool, codes: [UInt16])] = [:]
         bytes.withMemoryRebound(to: UCKeyboardLayout.self, capacity: 1) { layout in
             for shift in [false, true] {
-                let modifiers: UInt32 = shift ? UInt32((shiftKey >> 8) & 0xFF) : 0
+                let modifiers = layer | (shift ? UInt32((shiftKey >> 8) & 0xFF) : 0)
                 for code in 0..<UInt16(128) {
                     var dead: UInt32 = 0
                     var length = 0
                     var chars = [UniChar](repeating: 0, count: 4)
+                    // Dead-key aware translation: a dead key yields no
+                    // character and a non-zero dead state; skip it.
                     let status = UCKeyTranslate(layout, code, UInt16(kUCKeyActionDown), modifiers,
-                                                UInt32(LMGetKbdType()), OptionBits(kUCKeyTranslateNoDeadKeysMask),
-                                                &dead, chars.count, &length, &chars)
-                    guard status == noErr, length == 1,
+                                                UInt32(LMGetKbdType()), 0, &dead, chars.count, &length, &chars)
+                    guard status == noErr, dead == 0, length == 1,
                           let scalar = Unicode.Scalar(chars[0]) else { continue }
                     let ch = Character(scalar)
-                    if table[ch] == nil { table[ch] = KeyStroke(keyCode: CGKeyCode(code), shift: shift) }
+                    if let existing = candidates[ch], existing.shift != shift { continue }   // unshifted wins
+                    candidates[ch, default: (shift, [])].codes.append(code)
                 }
             }
         }
-        cache[id] = table
+        var table: [Character: KeyStroke] = [:]
+        for (ch, entry) in candidates {
+            if let code = preferred(entry.codes) { table[ch] = KeyStroke(keyCode: CGKeyCode(code), shift: entry.shift) }
+        }
+        cache[cacheKey] = table
         return table
     }
 }

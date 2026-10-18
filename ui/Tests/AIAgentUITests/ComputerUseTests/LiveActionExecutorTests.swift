@@ -14,8 +14,15 @@ import Testing
 // MARK: - Doubles
 
 final class RecordingPoster: EventPosting, @unchecked Sendable {
-    private(set) var events: [CGEvent] = []
-    func post(_ event: CGEvent) { events.append(event.copy() ?? event) }
+    private let lock = NSLock()
+    private var recorded: [CGEvent] = []
+    var events: [CGEvent] { lock.lock(); defer { lock.unlock() }; return recorded }
+    /// Called after each recorded event (e.g. to move the fake focus on a click).
+    var onPost: ((CGEvent) -> Void)?
+    func post(_ event: CGEvent) {
+        lock.lock(); recorded.append(event.copy() ?? event); lock.unlock()
+        onPost?(event)
+    }
 }
 
 final class FakeCursor: CursorControlling, @unchecked Sendable {
@@ -56,6 +63,13 @@ final class FakeAXActions: AXActing, @unchecked Sendable {
     func focusedElement() -> AXUIElement? { focused }
     var windowsList: [AXUIElement] = []
     func windows(ofPid pid: pid_t) -> [AXUIElement] { windowsList }
+    /// What `AXUIElementCopyElementAtPosition` returns (X1).
+    var elementAtPoint: AXUIElement?
+    var parents: [(child: AXUIElement, parent: AXUIElement)] = []
+    func element(at point: CGPoint, inPid pid: pid_t) -> AXUIElement? { elementAtPoint }
+    func parent(of element: AXUIElement) -> AXUIElement? {
+        parents.first { CFEqual($0.child, element) }?.parent
+    }
 }
 
 final class Calls: @unchecked Sendable {
@@ -125,6 +139,8 @@ struct FakeScene {
         ex.windowOwner = { _ in 4242 }      // the fake target's window is on top everywhere
         ex.keyboard = USTestLayout()
         ex.ourWindowIsKey = { false }
+        ex.ourWindowIsKeyNow = { false }
+        ex.topWindowIsOurs = { _, _, _ in false }
         ex.shellLatch = latch
         return ex
     }

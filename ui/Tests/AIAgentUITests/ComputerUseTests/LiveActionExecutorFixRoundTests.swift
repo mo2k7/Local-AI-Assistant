@@ -29,12 +29,12 @@ struct USTestLayout: KeyboardLayoutProviding {
         for (c, k) in shifted { t[c] = KeyStroke(keyCode: k, shift: true) }
         return t
     }()
-    func keyStroke(for character: Character) async -> KeyStroke? { Self.table[character] }
+    func keyStroke(for character: Character, modifiers: CGEventFlags) async -> KeyStroke? { Self.table[character] }
 }
 
 /// AZERTY: the "a" key sits where US has "q" (key code 12); no "`" key.
 struct AZERTYTestLayout: KeyboardLayoutProviding {
-    func keyStroke(for character: Character) async -> KeyStroke? {
+    func keyStroke(for character: Character, modifiers: CGEventFlags) async -> KeyStroke? {
         switch character {
         case "a": KeyStroke(keyCode: 12, shift: false)
         case "q": KeyStroke(keyCode: 0, shift: false)
@@ -45,6 +45,9 @@ struct AZERTYTestLayout: KeyboardLayoutProviding {
 }
 
 private func keyDowns(_ p: RecordingPoster) -> [CGEvent] { p.events.filter { $0.type == .keyDown } }
+
+/// Tests may construct the overlay-only token.
+let testToken = OverlayApprovalToken(onlyTheLiveOverlayModelMayCreateThis: ())
 
 // MARK: I1 — event typing verifies focus; select-all via AX
 
@@ -191,16 +194,17 @@ private func keyDowns(_ p: RecordingPoster) -> [CGEvent] { p.events.filter { $0.
     #expect(keyDowns(s3.poster).first?.getIntegerValueField(.keyboardEventKeycode) == 36)
 }
 
-@Test func keyVocabularyMatchesR39() {
-    // task-3-report.md "R39: the key-name vocabulary" (actions.KEY_MODIFIERS / KEY_NAMES).
-    let modifiers = ["cmd", "ctrl", "option", "shift", "fn"]
-    let fixed: [String] = ["return", "keypad_enter", "tab", "space", "delete", "forward_delete", "escape",
-                           "home", "end", "pageup", "pagedown", "up", "down", "left", "right", "help", "plus"]
-    let fkeys: [String] = (1...20).map { "f\($0)" }
-    let named: [String] = fixed + fkeys
-    let alnum: [String] = "abcdefghijklmnopqrstuvwxyz0123456789".map { String($0) }
-    let punctuation: [String] = "`-=[]\\;',./~!@#$%^&*()_{}|:\"<>?".map { String($0) }
-    let characters: [String] = alnum + punctuation
+@Test func keyVocabularyMatchesR39() throws {
+    // tests/fixtures/computer_use/key_vocabulary.json is R39's list (task-3-report.md),
+    // shared with the Python side.
+    let url = URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent().deletingLastPathComponent()
+        .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        .appendingPathComponent("tests/fixtures/computer_use/key_vocabulary.json")
+    let doc = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+    let modifiers = try #require(doc["modifiers"] as? [String])
+    let named = try #require(doc["named_keys"] as? [String])
+    let characters = try #require(doc["character_keys"] as? [String])
     #expect(KeyVocabulary.modifiers == modifiers)
     #expect(KeyVocabulary.keyNames == named + characters)
     for name in named + characters { #expect(KeyVocabulary.parse("cmd+\(name)") != nil, "\(name)") }
@@ -217,7 +221,7 @@ private func keyDowns(_ p: RecordingPoster) -> [CGEvent] { p.events.filter { $0.
     #expect(!ok(r))
     #expect(scene.system.all.isEmpty)
     // An approval for a different command doesn't count.
-    scene.latch.approve("ls -la", scope: .task)
+    scene.latch.approve("ls -la", scope: .task, token: testToken)
     let r2 = await scene.executor().perform(act(["type": "run_shell", "command": "ls"]), registry: scene.registry)
     #expect(!ok(r2))
     #expect(scene.system.all.isEmpty)
@@ -225,7 +229,7 @@ private func keyDowns(_ p: RecordingPoster) -> [CGEvent] { p.events.filter { $0.
 
 @Test @MainActor func runShellOnceLatchIsConsumed() async throws {
     let scene = FakeScene()
-    scene.latch.approve("echo hi", scope: .once)
+    scene.latch.approve("echo hi", scope: .once, token: testToken)
     let first = await scene.executor().perform(act(["type": "run_shell", "command": "echo hi"]), registry: scene.registry)
     #expect(ok(first))
     let second = await scene.executor().perform(act(["type": "run_shell", "command": "echo hi"]), registry: scene.registry)
@@ -235,7 +239,7 @@ private func keyDowns(_ p: RecordingPoster) -> [CGEvent] { p.events.filter { $0.
 
 @Test @MainActor func runShellTaskLatchClearedOnStop() async throws {
     let scene = FakeScene()
-    scene.latch.approve("echo hi", scope: .task)
+    scene.latch.approve("echo hi", scope: .task, token: testToken)
     for _ in 0..<2 {
         let r = await scene.executor().perform(act(["type": "run_shell", "command": "echo hi"]), registry: scene.registry)
         #expect(ok(r))
@@ -336,7 +340,7 @@ final class CancellingPoster: EventPosting, @unchecked Sendable {
     // Never ordered in (so never visible or clickable for the owner); its
     // view hierarchy is enough for the hit test.
     let window = NSWindow(contentRect: NSRect(x: 200, y: 200, width: 400, height: 300),
-                          styleMask: [.titled, .closable, .fullSizeContentView], backing: .buffered, defer: false)
+                          styleMask: [.titled, .closable], backing: .buffered, defer: false)   // title bar outside the content view
     window.isReleasedWhenClosed = false
     window.alphaValue = 0
     window.hasShadow = false
