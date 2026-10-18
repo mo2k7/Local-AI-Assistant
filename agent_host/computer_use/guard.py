@@ -254,6 +254,27 @@ _TERMINAL_BUNDLES = frozenset(
         "com.apple.automator",
     }
 )
+#: Web browsers: only in these is ``ScreenState.url`` the page a navigate leaves (R52).
+_BROWSER_BUNDLES = frozenset(
+    {
+        "com.apple.safari",
+        "com.apple.safaritechnologypreview",
+        "com.google.chrome",
+        "com.google.chrome.beta",
+        "com.google.chrome.canary",
+        "org.chromium.chromium",
+        "org.mozilla.firefox",
+        "org.mozilla.firefoxdeveloperedition",
+        "com.microsoft.edgemac",
+        "com.brave.browser",
+        "company.thebrowser.browser",  # Arc
+        "com.operasoftware.opera",
+        "com.vivaldi.vivaldi",
+        "com.kagi.kagimacos",  # Orion
+        "app.zen-browser.zen",
+        "com.duckduckgo.macos.browser",
+    }
+)
 #: Apps whose "Run" button runs a script.
 _SCRIPT_BUNDLES = frozenset({"com.apple.scripteditor2", "com.apple.automator"})
 _RUN_WORDS = _words("run")
@@ -335,7 +356,6 @@ _MAX_LABEL_IN_TEXT = 80
 _MAX_COMMAND_IN_TEXT = 500
 #: Typed or sent text shown on the card (R38); the full text is in ``full_what``.
 _MAX_SENT_TEXT = 200
-_MAX_URL_IN_TEXT = 300
 
 #: Unicode categories that are invisible or reorder text: control, format (bidi
 #: overrides/isolates, zero-width), surrogate, private-use, unassigned, line/paragraph
@@ -382,7 +402,9 @@ _IDENTIFIER_SEPARATORS = str.maketrans({"_": " ", "-": " "})
 
 
 def _norm(text: str) -> str:
-    """The skeleton every guard word rule matches against.
+    """The SPLIT skeleton: used for target keys, exact name checks and "is it labelled".
+
+    Word rules never search this alone; they search ``_match`` (both forms, R51).
 
     Compatibility-decomposed (NFKD: full-width and circled letters become plain ones),
     combining marks, invisible characters and blank fillers removed, Cyrillic/Greek
@@ -392,6 +414,10 @@ def _norm(text: str) -> str:
     zero-width space, a Hangul filler or a Cyrillic "e" inside "delete" still reads
     "delete".
     """
+    return _skeleton(text, split=True)
+
+
+def _skeleton(text: str, *, split: bool) -> str:
     text = unicodedata.normalize("NFKD", text.translate(_PUNCTUATION))
     kept: list[str] = []
     for ch in text:
@@ -404,8 +430,22 @@ def _norm(text: str) -> str:
         else:
             kept.append(ch)
     text = unicodedata.normalize("NFKC", "".join(kept).translate(_CONFUSABLES))
-    text = _CAMEL_BOUNDARY.sub(" ", text).translate(_IDENTIFIER_SEPARATORS)
+    if split:
+        text = _CAMEL_BOUNDARY.sub(" ", text).translate(_IDENTIFIER_SEPARATORS)
     return " ".join(text.lower().split())
+
+
+#: Between the two forms in ``_match``: no word pattern can span it (``\s?`` is one char).
+_FORM_SEPARATOR = "\n\n\n"
+
+
+def _match(text: str) -> str:
+    """What every word and pattern rule searches (R51): the SPLIT form ("DeleteAll" reads
+    "delete all") and the JOINED form ("DeLete" reads "delete", which splitting would turn
+    into "de lete"), so a match in either form counts. The joined form comes last, so an
+    end-anchored rule (the executable extension) still sees the end of the label."""
+    split, joined = _skeleton(text, split=True), _skeleton(text, split=False)
+    return split if split == joined else f"{split}{_FORM_SEPARATOR}{joined}"
 
 
 _BACKSLASH = chr(0x5C)
@@ -560,6 +600,10 @@ def _is_text_entry(el: Element) -> bool:
     return el.role in _TEXT_ENTRY_ROLES or el.subrole in _TEXT_ENTRY_ROLES
 
 
+def _without_www(host: str) -> str:
+    return host[len("www.") :] if host.startswith("www.") else host
+
+
 def _is_selection(el: Element) -> bool:
     return el.role in _SELECTION_ROLES or el.subrole in _SELECTION_SUBROLES
 
@@ -693,7 +737,7 @@ class _Classifier:
         ):
             return False
         # Fail closed: with the receiver unknown it may be the integrated terminal.
-        return el is None or "terminal" in _norm(el.label)
+        return el is None or "terminal" in _match(el.label)
 
     def _sends_on_return(self, el: Element) -> bool:
         """Whether Return in ``el`` submits: single-line fields, any web field, chat apps."""
@@ -716,9 +760,8 @@ class _Classifier:
                 # An unlabelled icon button: the text/images inside it say what it does.
                 for inner in self.state.elements:
                     if inner.id != el.id and _inside(inner.frame, el.frame):
-                        label = _norm(inner.label)
-                        short = len(label.split()) <= _MAX_GENERIC_SUBMIT_WORDS
-                        found |= _word_categories(label, submit=short)
+                        short = len(_norm(inner.label).split()) <= _MAX_GENERIC_SUBMIT_WORDS
+                        found |= _word_categories(_match(inner.label), submit=short)
             return found
         enclosing = sorted(
             (
@@ -744,12 +787,12 @@ class _Classifier:
         outline or list never counts by its own label. Elsewhere it keeps the delete,
         purchase, discard and permission words, but not the submit words.
         """
-        label = _norm(el.label)
+        label = _match(el.label)
         if _is_selection(el) or el.role in _STATIC_ROLES:
             if self._in_list_container(el):
                 return set()
             return _word_categories(label, submit=False)
-        words = len(label.split())
+        words = len(_norm(el.label).split())
         short = words <= _MAX_GENERIC_SUBMIT_WORDS
         found = _word_categories(label, submit=el.role in _COMMAND_ROLES or short)
         if self._is_price(el, label, words):
@@ -804,7 +847,7 @@ class _Classifier:
     def _in_destructive_dialog(self, button: Element) -> bool:
         for dialog in self._dialogs_containing(button):
             texts = [
-                _norm(f"{el.label} {el.value}")
+                _match(f"{el.label} {el.value}")
                 for el in self.state.elements
                 if el.id != button.id and _inside(el.frame, dialog.frame)
             ]
@@ -822,7 +865,7 @@ class _Classifier:
 
     def _intent_categories(self) -> set[GuardCategory]:
         """R27: with no element to classify, the model's own ``intent`` is the evidence."""
-        return _word_categories(_norm(self.action.intent), submit=True)
+        return _word_categories(_match(self.action.intent), submit=True)
 
     def _says_nothing(self, el: Element) -> bool:
         """I4: a target whose own labels can't tell what a click does.
@@ -844,14 +887,14 @@ class _Classifier:
         target = self.target
         if target is not None:
             found |= self._label_categories(target)
-            if self.bundle in _SCRIPT_BUNDLES and _RUN_WORDS.search(_norm(target.label)):
+            if self.bundle in _SCRIPT_BUNDLES and _RUN_WORDS.search(_match(target.label)):
                 found.add(GuardCategory.SHELL)  # I2: Run in Script Editor / Automator
         if target is None or self._says_nothing(target) or self.state.truncated:
             found |= self._intent_categories()  # R27 / I4
         return found
 
     def _opens_executable(self, elements: Iterable[Element]) -> bool:
-        return any(_EXECUTABLE_NAME.search(_norm(el.label)) for el in elements)
+        return any(_EXECUTABLE_NAME.search(_match(el.label)) for el in elements)
 
     def _with_enclosing(self, el: Element) -> list[Element]:
         """``el`` and every element whose frame contains it (smallest first)."""
@@ -925,7 +968,7 @@ class _Classifier:
     @staticmethod
     def _holds_credential(el: Element | None) -> bool:
         """A secure field, or one whose label names a password, card number, code, ..."""
-        return el is not None and (_is_secure(el) or bool(_CREDENTIAL_WORDS.search(_norm(el.label))))
+        return el is not None and (_is_secure(el) or bool(_CREDENTIAL_WORDS.search(_match(el.label))))
 
     @staticmethod
     def _terminal_navigation(key: str, modifiers: set[str]) -> bool:
@@ -992,7 +1035,7 @@ class _Classifier:
         take every button that does not back out (fail closed)."""
         found: set[GuardCategory] = set()
         for button in self._dialog_buttons():
-            if not _BACK_OUT_WORDS.search(_norm(button.label)):
+            if not _BACK_OUT_WORDS.search(_match(button.label)):
                 found |= self._own_label_categories(button)
         return found
 
@@ -1002,7 +1045,7 @@ class _Classifier:
             return set()
         found = self._dialog_default_categories()
         for button in self._dialog_buttons():
-            label = _norm(button.label)
+            label = _match(button.label)
             if label.startswith(letter) or any(w.startswith(letter) for w in label.split()):
                 found |= self._own_label_categories(button)
         return found
@@ -1015,7 +1058,7 @@ class _Classifier:
             # area far larger than the item): it may be the Trash, which is not part of
             # the front app's element map. Fail closed.
             found.add(GuardCategory.DELETE)
-        elif destination is not None and _DROP_DELETE_WORDS.search(_norm(destination.label)):
+        elif destination is not None and _DROP_DELETE_WORDS.search(_match(destination.label)):
             found.add(GuardCategory.DELETE)
         if self.drop_outside_window:
             found.add(GuardCategory.DELETE)  # R28: Dock / Trash / desktop, fail closed
@@ -1041,12 +1084,24 @@ class _Classifier:
         return self._host(self._navigate_url())
 
     def _classify_navigate(self) -> set[GuardCategory]:
-        """R37: a URL with a query string submits data (a GET form, or exfiltration)."""
+        """R37 + R52: opening a URL can carry data out (in the host, path or query).
+
+        SEND_SUBMIT unless it stays on the browser's current host (case-insensitive, one
+        leading ``www.`` ignored) with no query and no userinfo. No current host, or an
+        app that is not a known browser, counts as a different host. Same-host paths
+        stay unguarded: the page itself could already send data to its own host.
+        """
         try:
-            query = urlsplit(self._navigate_url()).query
+            parts = urlsplit(self._navigate_url())
+            target_host = (parts.hostname or "").lower()
         except ValueError:  # pragma: no cover - validate_action only passes parseable URLs
             return {GuardCategory.SEND_SUBMIT}  # fail closed
-        return {GuardCategory.SEND_SUBMIT} if query else set()
+        current = self.host if self.bundle in _BROWSER_BUNDLES else ""
+        if not current or _without_www(target_host) != _without_www(current):
+            return {GuardCategory.SEND_SUBMIT}
+        if parts.query or "@" in parts.netloc:
+            return {GuardCategory.SEND_SUBMIT}
+        return set()
 
     # -- verdict text ------------------------------------------------------------------
 
@@ -1094,8 +1149,8 @@ class _Classifier:
         label_limit = None if full else _MAX_LABEL_IN_TEXT
         where = self._where(label_limit)
         if name == "navigate":
-            url = _visible(self._navigate_url(), None if full else _MAX_URL_IN_TEXT)
-            return f"Open web address {url}"
+            # R52: always the whole URL, escaped (the secret may sit at its end).
+            return f"Open web address {_visible(self._navigate_url())}"
         if name == "run_shell":
             command = _visible(args["command"], None if full else _MAX_COMMAND_IN_TEXT)
             return f"Run shell command: {command}"
