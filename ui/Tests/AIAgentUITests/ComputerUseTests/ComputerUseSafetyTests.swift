@@ -2,7 +2,7 @@ import Foundation
 import Testing
 @testable import AIAgentApp
 
-// MARK: - navigate URL policy (mirrors translate.normalize_navigate_url)
+// MARK: - navigate URL policy (NavigateURLPolicy, used by the live executor)
 
 @Test(arguments: [
     "file:///etc/passwd",
@@ -22,41 +22,25 @@ import Testing
     "   ",
 ])
 func navigateRefusesNonWebURLs(_ raw: String) {
-    #expect(MacActionExecutor.validatedNavigateURL(raw) == nil)
+    #expect(NavigateURLPolicy.validatedURL(raw) == nil)
 }
 
 @Test func navigateAllowsWebURLs() {
-    #expect(MacActionExecutor.validatedNavigateURL("https://en.wikipedia.org/wiki/Mouse")?.absoluteString
+    #expect(NavigateURLPolicy.validatedURL("https://en.wikipedia.org/wiki/Mouse")?.absoluteString
             == "https://en.wikipedia.org/wiki/Mouse")
-    #expect(MacActionExecutor.validatedNavigateURL("http://example.com")?.host == "example.com")
-    #expect(MacActionExecutor.validatedNavigateURL("HTTPS://Example.com")?.scheme?.lowercased() == "https")
-    #expect(MacActionExecutor.validatedNavigateURL("  https://ok.example  ")?.host == "ok.example")
+    #expect(NavigateURLPolicy.validatedURL("http://example.com")?.host == "example.com")
+    #expect(NavigateURLPolicy.validatedURL("HTTPS://Example.com")?.scheme?.lowercased() == "https")
+    #expect(NavigateURLPolicy.validatedURL("  https://ok.example  ")?.host == "ok.example")
 }
 
 @Test func navigateBareHostGetsHTTPS() {
-    let url = MacActionExecutor.validatedNavigateURL("example.com/path?q=1")
+    let url = NavigateURLPolicy.validatedURL("example.com/path?q=1")
     #expect(url?.scheme == "https")
     #expect(url?.host == "example.com")
 }
 
 @Test func navigateRefusesControlCharacters() {
-    #expect(MacActionExecutor.validatedNavigateURL("https://exa\nmple.com") == nil)
-}
-
-@Test func decodeRejectsNonWebNavigate() {
-    #expect(ComputerAction.decode(["type": "navigate", "url": "file:///etc/passwd"]) == nil)
-    #expect(ComputerAction.decode(["type": "navigate", "url": "x-apple.systempreferences:com.apple"]) == nil)
-    #expect(ComputerAction.decode(["type": "navigate", "url": "https://example.com"])
-            == .navigate(url: "https://example.com"))
-}
-
-@Test func executorRefusesNonWebNavigateWithoutOpening() async {
-    // Constructed directly (bypassing decode) — the executor must still refuse.
-    let result = await MacActionExecutor().execute(.navigate(url: "smb://fileserver/share"))
-    switch result {
-    case .success: Issue.record("smb:// must not be opened")
-    case .failure: break
-    }
+    #expect(NavigateURLPolicy.validatedURL("https://exa\nmple.com") == nil)
 }
 
 // MARK: - approval request decoding

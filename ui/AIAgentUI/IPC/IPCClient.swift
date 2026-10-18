@@ -908,45 +908,10 @@ final class IPCClient: ObservableObject {
         )
     }
 
-    func sendComputerCaptureResponse(requestId: String, imageBase64: String, widthPt: Int, heightPt: Int, error: String = "") async throws {
-        _ = try await sendRPC(method: "computer.capture_response", params: [
-            "request_id": AnyCodable(requestId),
-            "image_data": AnyCodable(imageBase64),
-            "width_pt": AnyCodable(widthPt),
-            "height_pt": AnyCodable(heightPt),
-            "error": AnyCodable(error),
-        ])
-    }
-
-    func sendComputerExecuteResponse(requestId: String, ok: Bool, error: String = "") async throws {
-        _ = try await sendRPC(method: "computer.execute_response", params: [
-            "request_id": AnyCodable(requestId),
-            "ok": AnyCodable(ok),
-            "error": AnyCodable(error),
-        ])
-    }
-
     /// Requests the backend abort the active computer-use session (kill switch).
+    /// It also denies every pending computer-use approval.
     func sendComputerStop() async throws {
         _ = try await sendRPC(method: "computer.stop", params: [:])
-    }
-
-    /// Streams one base64-encoded PCM16 mic frame to the active computer-use
-    /// session. `continuous` routes it through backend VAD (always-on mic);
-    /// otherwise it buffers until `sendComputerVoiceEnd` (push-to-talk).
-    func sendComputerVoiceFrame(pcmBase64: String, continuous: Bool) async throws {
-        _ = try await sendRPC(method: "computer.voice_frame", params: [
-            "pcm_b64": AnyCodable(pcmBase64),
-            "continuous": AnyCodable(continuous),
-        ])
-    }
-
-    /// Signals end-of-utterance (push-to-talk release). The backend transcribes
-    /// the buffered audio. A frontend that does its own STT may pass a transcript.
-    func sendComputerVoiceEnd(transcript: String = "") async throws {
-        _ = try await sendRPC(method: "computer.voice_end", params: [
-            "transcript": AnyCodable(transcript),
-        ])
     }
 
     /// Sends a proxied tool execution result back to the backend.
@@ -1508,6 +1473,61 @@ extension IPCClient {
         let client = IPCClient()
         // Note: In a real mock, we'd set up fake data
         return client
+    }
+}
+#endif
+
+#if os(macOS)
+// MARK: - Live computer use (docs/computer-use-live-protocol.md)
+
+extension IPCClient: LiveComputerIPC {
+    /// `computer.screen_state` (the provider's payload, verbatim).
+    func sendScreenState(_ params: sending [String: Any]) async throws {
+        _ = try await sendRPC(method: "computer.screen_state", params: params.mapValues { AnyCodable($0) })
+    }
+
+    /// `computer.act_result` (the executor's payload, verbatim).
+    func sendActResult(_ params: sending [String: Any]) async throws {
+        _ = try await sendRPC(method: "computer.act_result", params: params.mapValues { AnyCodable($0) })
+    }
+
+    /// `computer.control{action, mode?}`. The ONLY control sender.
+    func sendControl(action: String, mode: String?) async throws {
+        _ = try await sendRPC(method: "computer.control", params: Self.controlParams(action: action, mode: mode))
+    }
+
+    /// `computer.steer{kind, text?, ask_id?, point?, element_id?}`.
+    func sendSteer(kind: String, text: String?, askId: String?, point: CGPoint?, elementId: Int?) async throws {
+        _ = try await sendRPC(method: "computer.steer", params: Self.steerParams(
+            kind: kind, text: text, askId: askId, point: point, elementId: elementId))
+    }
+
+    /// `tool.confirm{request_id, approved, scope?}` for a guard card (C9).
+    func confirmToolExecution(requestId: String, approved: Bool, scope: String?) async throws {
+        _ = try await sendRPC(method: "tool.confirm", params: Self.toolConfirmParams(
+            requestId: requestId, approved: approved, scope: scope))
+    }
+
+    nonisolated static func toolConfirmParams(requestId: String, approved: Bool, scope: String?) -> [String: AnyCodable] {
+        var p: [String: AnyCodable] = ["request_id": AnyCodable(requestId), "approved": AnyCodable(approved)]
+        if let scope { p["scope"] = AnyCodable(scope) }
+        return p
+    }
+
+    nonisolated static func controlParams(action: String, mode: String?) -> [String: AnyCodable] {
+        var p: [String: AnyCodable] = ["action": AnyCodable(action)]
+        if let mode { p["mode"] = AnyCodable(mode) }
+        return p
+    }
+
+    nonisolated static func steerParams(kind: String, text: String?, askId: String?, point: CGPoint?,
+                                        elementId: Int?) -> [String: AnyCodable] {
+        var p: [String: AnyCodable] = ["kind": AnyCodable(kind)]
+        if let text { p["text"] = AnyCodable(text) }
+        if let askId { p["ask_id"] = AnyCodable(askId) }
+        if let point { p["point"] = AnyCodable(["x": Double(point.x), "y": Double(point.y)]) }
+        if let elementId { p["element_id"] = AnyCodable(elementId) }
+        return p
     }
 }
 #endif
