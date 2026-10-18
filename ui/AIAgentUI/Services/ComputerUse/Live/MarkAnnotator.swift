@@ -49,7 +49,8 @@ enum MarkAnnotator {
         let covered = elements.filter(\.secure).map { pixelRect($0, scale: scale) }
             + redact.map { CGRect(x: $0.minX * scale, y: $0.minY * scale, width: $0.width * scale, height: $0.height * scale) }
         for rect in covered {
-            let r = rect.intersection(bounds)
+            // Outset by 2 px so no anti-aliased sliver of the field survives.
+            let r = rect.insetBy(dx: -2, dy: -2).intersection(bounds)
             guard !r.isNull, r.width > 0, r.height > 0 else { continue }
             ctx.setFillColor(redactColor)
             ctx.fill(r)

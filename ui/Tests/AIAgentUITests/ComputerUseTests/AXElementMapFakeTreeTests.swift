@@ -186,8 +186,35 @@ private func json(_ map: ElementMap) throws -> String {
     let started = Date()
     let map = AXElementMapBuilder.build(window: window, menuBar: nil, budget: budget, registry: ElementRegistry(), reader: tree)
     let elapsed = Date().timeIntervalSince(started)
-    #expect(elapsed <= budget + 0.25 + 0.1, "window build took \(elapsed)s")
+    let limit = budget + 0.25 + 0.1
+    #expect(elapsed <= limit, "window build took \(elapsed)s")
     #expect(map.truncated)
+}
+
+@Test func pidBuildChecksDeadlineBeforeAppRead() throws {
+    // No time left once prepare() returns: the app element is never read.
+    let tree = FakeAXTree()
+    let app = AXUIElementCreateApplication(965_000)
+    let appTree = AppTokenTree(base: tree, app: app, attrs: [:])
+    let map = AXElementMapBuilder.build(pid: 965_000, budget: 0, registry: ElementRegistry(), reader: appTree)
+    #expect(appTree.appReads == 0)
+    #expect(map.truncated)
+    #expect(map.elements.isEmpty)
+}
+
+@Test func prepareMarksPreparedOnlyWhenEverySetWasAttempted() {
+    let pid: pid_t = 964_000
+    let attempted = Calls()
+    // Deadline already passed: nothing attempted, pid not marked.
+    #expect(!AXEnablement.prepare(pid: pid, attributes: ["AXManualAccessibility", "AXEnhancedUserInterface"],
+                                  deadline: Date().addingTimeInterval(-1)) { name in attempted.add(name); return true })
+    #expect(!AXEnablement.isPrepared(pid))
+    // With time, both are attempted and the pid is marked once.
+    #expect(AXEnablement.prepare(pid: pid, attributes: ["AXManualAccessibility", "AXEnhancedUserInterface"],
+                                 deadline: nil) { name in attempted.add(name); return true })
+    #expect(AXEnablement.isPrepared(pid))
+    #expect(attempted.all == ["AXManualAccessibility", "AXEnhancedUserInterface"])
+    #expect(!AXEnablement.prepare(pid: pid, attributes: ["AXManualAccessibility"], deadline: nil) { _ in true })
 }
 
 @Test func deadlineIsHardOnThePidPathToo() throws {
@@ -213,7 +240,8 @@ private func json(_ map: ElementMap) throws -> String {
     let started = Date()
     let map = AXElementMapBuilder.build(pid: pid, budget: 0.3, registry: ElementRegistry(), reader: appTree)
     let elapsed = Date().timeIntervalSince(started)
-    #expect(elapsed <= 0.3 + 0.25 + 0.1, "pid build took \(elapsed)s")
+    let limit = 0.3 + 0.25 + 0.1
+    #expect(elapsed <= limit, "pid build took \(elapsed)s")
     #expect(map.truncated)
 }
 
@@ -225,8 +253,10 @@ private final class AppTokenTree: AXAttributeReading, @unchecked Sendable {
     init(base: FakeAXTree, app: AXUIElement, attrs: [String: AnyObject]) {
         self.base = base; self.app = app; self.attrs = attrs
     }
+    private(set) var appReads = 0
     func read(_ element: AXUIElement, _ attributes: [String]) -> AXReadResult {
         guard CFEqual(element, app) else { return base.read(element, attributes) }
+        appReads += 1
         if base.delay > 0 { Thread.sleep(forTimeInterval: base.delay) }
         var out: [String: AnyObject] = [:]
         for name in attributes { if let v = attrs[name] { out[name] = v } }

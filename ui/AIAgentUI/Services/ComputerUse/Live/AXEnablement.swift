@@ -43,32 +43,41 @@ enum AXEnablement {
     private static let lock = NSLock()
     nonisolated(unsafe) private static var prepared: Set<pid_t> = []
 
+    static func isPrepared(_ pid: pid_t) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return prepared.contains(pid)
+    }
+
     /// Enables the tree for `pid` when it is a Chromium or Electron app.
     /// Idempotent: each process is prepared once. Returns true only on the call
-    /// that newly enabled it (the app may need a moment to build the tree).
+    /// that newly enabled it (the app may need a moment to build the tree, so
+    /// that perceive sends no image, Ruling 54).
     @discardableResult
     static func prepare(pid: pid_t, deadline: Date? = nil) -> Bool {
-        lock.lock()
-        let already = prepared.contains(pid)
-        lock.unlock()
-        guard !already else { return false }
-
+        guard !isPrepared(pid) else { return false }
         let running = NSRunningApplication(processIdentifier: pid)
         let attrs = attributes(for: kind(bundleID: running?.bundleIdentifier, bundleURL: running?.bundleURL))
         guard !attrs.isEmpty else { return false }
-
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, 0.25)
+        return prepare(pid: pid, attributes: attrs, deadline: deadline) { name in
+            AXUIElementSetAttributeValue(app, name as CFString, kCFBooleanTrue) == .success
+        }
+    }
+
+    /// The pid is marked prepared only when EVERY attribute set was attempted
+    /// (a deadline that cut the loop short leaves it unprepared, to retry) and
+    /// at least one succeeded.
+    static func prepare(pid: pid_t, attributes: [String], deadline: Date?, set: (String) -> Bool) -> Bool {
+        guard !isPrepared(pid) else { return false }
         var any = false
-        for name in attrs {
-            if let deadline, Date() >= deadline { break }
-            if AXUIElementSetAttributeValue(app, name as CFString, kCFBooleanTrue) == .success { any = true }
+        for name in attributes {
+            if let deadline, Date() >= deadline { return false }
+            if set(name) { any = true }
         }
         guard any else { return false }
-        lock.lock()
-        let inserted = prepared.insert(pid).inserted
-        lock.unlock()
-        return inserted
+        lock.lock(); defer { lock.unlock() }
+        return prepared.insert(pid).inserted
     }
 
     // MARK: Tier

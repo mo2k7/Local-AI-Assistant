@@ -59,11 +59,24 @@ private struct FakeCaptureError: LocalizedError {
     var errorDescription: String? { "Screen Recording permission is not granted" }
 }
 
+/// One on-screen target window, as the AX window list reports it.
+private func listing(_ frames: [CGRect] = [CGRect(x: 320, y: 120, width: 800, height: 600)],
+                     complete: Bool = true) -> AXWindowListing {
+    AXWindowListing(
+        windows: frames.enumerated().map { i, f in
+            AXWindowListing.Entry(element: AXUIElementCreateApplication(960_000 + Int32(i)), frame: f)
+        },
+        complete: complete
+    )
+}
+
 private func fakeProvider(
-    screenshot: @escaping @Sendable (pid_t) async throws -> LiveScreenshot = { _ in
+    screenshot: @escaping @Sendable (pid_t, [CGRect]) async throws -> LiveScreenshot = { _, _ in
         LiveScreenshot(image: blankImage(width: 1440, height: 900), widthPt: 1440, heightPt: 900, scale: 2.0)
     },
-    secureScan: @escaping @Sendable (pid_t) -> SecureFieldScan = { _ in SecureFieldScan(frames: [], complete: true) },
+    secureScan: @escaping @Sendable (AXWindowListing) -> SecureFieldScan = { _ in SecureFieldScan(frames: [], complete: true) },
+    windows: AXWindowListing = listing(),
+    freshlyEnabled: Bool = false,
     target: TargetApp? = TargetApp(pid: 4242, name: "TextEdit", bundleID: "com.apple.TextEdit"),
     trusted: Bool = true,
     map: ElementMap = ElementMap(
@@ -78,8 +91,11 @@ private func fakeProvider(
     ScreenStateProvider(
         screenshot: screenshot,
         targetApp: { target },
+        enableTree: { _ in freshlyEnabled },
+        windowList: { _ in windows },
         elementMap: { _, _ in map },
         secureScan: secureScan,
+        display: { DisplayGeometry(widthPt: 1440, heightPt: 900, scale: 2.0) },
         accessibilityTrusted: { trusted }
     )
 }
@@ -189,7 +205,7 @@ private func fakeProvider(
 }
 
 @Test func captureFailureReturnsErrorPayloadNotCrash() async throws {
-    let failing = fakeProvider(screenshot: { _ in throw FakeCaptureError() })
+    let failing = fakeProvider(screenshot: { _, _ in throw FakeCaptureError() })
     let payload = try await failing.capture(opId: "op-1", maxElements: 400)
     #expect(Set(payload.keys) == ["op_id", "error"])
     #expect(payload["op_id"] as? String == "op-1")
@@ -220,10 +236,13 @@ private func fakeProvider(
 @Test func maxElementsIsPassedToTheElementMap() async throws {
     let seen = LockedBox<Int?>(nil)
     let provider = ScreenStateProvider(
-        screenshot: { _ in LiveScreenshot(image: blankImage(width: 10, height: 10), widthPt: 10, heightPt: 10, scale: 1) },
+        screenshot: { _, _ in LiveScreenshot(image: blankImage(width: 10, height: 10), widthPt: 10, heightPt: 10, scale: 1) },
         targetApp: { TargetApp(pid: 1, name: "A", bundleID: "a") },
+        enableTree: { _ in false },
+        windowList: { _ in listing() },
         elementMap: { _, max in seen.set(max); return ElementMap(elements: [], truncated: false, tier: "canvas") },
         secureScan: { _ in SecureFieldScan(frames: [], complete: true) },
+        display: { DisplayGeometry(widthPt: 10, heightPt: 10, scale: 1) },
         accessibilityTrusted: { true }
     )
     _ = try await provider.capture(opId: "op", maxElements: 123)
@@ -292,17 +311,18 @@ private final class LockedBox<T>: @unchecked Sendable {
 
 @Test func captureFilterIncludesOnlyTargetAppWindows() {
     let me: pid_t = 10, target: pid_t = 20, other: pid_t = 30
+    let main = CGRect(x: 100, y: 100, width: 800, height: 600)
     let windows = [
-        CaptureWindow(id: 1, ownerPid: me, onScreen: true),        // our overlay / chat
-        CaptureWindow(id: 2, ownerPid: target, onScreen: true),    // target main window
-        CaptureWindow(id: 3, ownerPid: other, onScreen: true),     // another app: never captured
-        CaptureWindow(id: 4, ownerPid: target, onScreen: false),   // target, minimised / hidden
-        CaptureWindow(id: 5, ownerPid: target, onScreen: true),    // target popover / menu
-        CaptureWindow(id: 6, ownerPid: nil, onScreen: true),       // unknown owner (window server)
+        CaptureWindow(id: 1, ownerPid: me, onScreen: true, frame: main),               // our overlay / chat
+        CaptureWindow(id: 2, ownerPid: target, onScreen: true, frame: main),           // target main window
+        CaptureWindow(id: 3, ownerPid: other, onScreen: true, frame: main),            // another app: never captured
+        CaptureWindow(id: 4, ownerPid: target, onScreen: false, frame: main),          // target, minimised / hidden
+        CaptureWindow(id: 5, ownerPid: target, onScreen: true, frame: main, layer: 101), // target popover / menu
+        CaptureWindow(id: 6, ownerPid: nil, onScreen: true, frame: main),              // unknown owner (window server)
     ]
-    #expect(ScreenCaptureService.windowIDsToCapture(windows, targetPid: target, ownPid: me) == [2, 5])
+    #expect(ScreenCaptureService.windowIDsToCapture(windows, targetPid: target, ownPid: me, axFrames: [main]) == [2, 5])
     // Our own windows are excluded even if we were (wrongly) the target.
-    #expect(ScreenCaptureService.windowIDsToCapture(windows, targetPid: me, ownPid: me).isEmpty)
+    #expect(ScreenCaptureService.windowIDsToCapture(windows, targetPid: me, ownPid: me, axFrames: [main]).isEmpty)
 }
 
 private func decodedPNG(_ payload: [String: Any]) throws -> CGImage {
@@ -332,23 +352,13 @@ private func decodedPNG(_ payload: [String: Any]) throws -> CGImage {
     #expect([inside.r, inside.g, inside.b] != [255, 255, 255], "secure field not redacted")
     #expect([outside.r, outside.g, outside.b] == [255, 255, 255])
 
-    // Even a complete map of a single-window app gets the pass (Ruling 31).
-    let always = LockedBox(0)
-    _ = try await fakeProvider(secureScan: { _ in always.set(always.get() + 1); return SecureFieldScan(frames: [], complete: true) })
+    // A complete map gets the pass too (Ruling 31), over exactly the listed windows.
+    let seen = LockedBox<[CGRect]>([])
+    let two = listing([CGRect(x: 0, y: 0, width: 600, height: 400), CGRect(x: 700, y: 100, width: 500, height: 500)])
+    _ = try await fakeProvider(secureScan: { l in seen.set(l.windows.map(\.frame)); return SecureFieldScan(frames: [], complete: true) },
+                               windows: two)
         .capture(opId: "op", maxElements: 400)
-    #expect(always.get() == 1)
-
-    // But a second on-screen target window is outside the map: scan it too.
-    let multi = LockedBox(0)
-    _ = try await fakeProvider(
-        screenshot: { _ in
-            var shot = LiveScreenshot(image: blankImage(width: 1440, height: 900), widthPt: 1440, heightPt: 900, scale: 2.0)
-            shot.windowCount = 2
-            return shot
-        },
-        secureScan: { _ in multi.set(multi.get() + 1); return SecureFieldScan(frames: [], complete: true) }
-    ).capture(opId: "op", maxElements: 400)
-    #expect(multi.get() == 1)
+    #expect(seen.get() == two.windows.map(\.frame))
 }
 
 @Test func screenshotRequiresCompleteSecureScanEvenWhenMapNotTruncated() async throws {
@@ -468,12 +478,214 @@ private func decodedPNG(_ payload: [String: Any]) throws -> CGImage {
     let started = Date()
     let scan = AXElementMapBuilder.secureFieldScan(windows: [win], budget: 0.1, reader: tree)
     #expect(!scan.complete)
-    #expect(Date().timeIntervalSince(started) < 0.1 + 0.25 + 0.1)
+    let elapsed = Date().timeIntervalSince(started)
+    let limit = 0.1 + 0.25 + 0.1
+    #expect(elapsed < limit)
 
     // A read that fails (hung app) also leaves the scan incomplete.
     let hung = FakeAXTree()
     let ghost = AXUIElementCreateApplication(968_001)          // not in the tree: read fails
     let w = hung.add(role: "AXWindow", frame: (100, 100, 400, 400), children: [ghost])
     #expect(!AXElementMapBuilder.secureFieldScan(windows: [w], budget: 1.0, reader: hung).complete)
+}
+// MARK: - Fix round 2 (Ruling 54)
+
+@Test func secureScanWindowsListReadErrorIsIncomplete() {
+    // AXWindows itself fails / errors / is missing: nothing is known about the
+    // windows, so the scan cannot vouch for the image.
+    for setup in ["failed", "errored", "missing"] {
+        let tree = FakeAXTree()
+        let pw = tree.add(role: "AXTextField", subrole: "AXSecureTextField", frame: (120, 150, 200, 24))
+        let win = tree.add(role: "AXWindow", frame: (100, 100, 400, 400), children: [pw])
+        let app: AXUIElement
+        switch setup {
+        case "failed": app = AXUIElementCreateApplication(967_001)            // unknown to the tree: read fails
+        case "errored": app = tree.add(role: "AXApplication", errors: [kAXWindowsAttribute: .cannotComplete])
+        default: app = tree.add(role: "AXApplication")                        // no AXWindows value at all
+        }
+        _ = win
+        let scan = AXElementMapBuilder.secureFieldScan(pid: 967_000, budget: 1.0, reader: tree, app: app)
+        #expect(!scan.complete, "\(setup)")
+        let list = AXElementMapBuilder.listWindows(app: app, reader: tree)
+        #expect(!list.complete, "\(setup)")
+    }
+    // With a readable window list the same tree scans fine.
+    let tree = FakeAXTree()
+    let pw = tree.add(role: "AXTextField", subrole: "AXSecureTextField", frame: (120, 150, 200, 24))
+    let win = tree.add(role: "AXWindow", frame: (100, 100, 400, 400), children: [pw])
+    let app = tree.add(role: "AXApplication", extra: [kAXWindowsAttribute: [win] as CFArray])
+    let scan = AXElementMapBuilder.secureFieldScan(pid: 967_000, budget: 1.0, reader: tree, app: app)
+    #expect(scan.complete)
+    #expect(scan.frames.count == 1)
+}
+
+@Test func windowListSkipsMinimisedAndOffscreenWindowsFrontFirst() {
+    let tree = FakeAXTree()
+    let front = tree.add(role: "AXWindow", frame: (100, 100, 400, 300))
+    let mini = tree.add(role: "AXWindow", frame: (100, 100, 400, 300), extra: [kAXMinimizedAttribute: kCFBooleanTrue])
+    let off = tree.add(role: "AXWindow", frame: (-9000, -9000, 400, 300))
+    let back = tree.add(role: "AXWindow", frame: (600, 200, 300, 300))
+    let app = tree.add(role: "AXApplication", extra: [kAXWindowsAttribute: [front, mini, off, back] as CFArray])
+    let list = AXElementMapBuilder.listWindows(app: app, reader: tree)
+    #expect(list.complete)
+    #expect(list.windows.map(\.frame) == [CGRect(x: 100, y: 100, width: 400, height: 300),
+                                           CGRect(x: 600, y: 200, width: 300, height: 300)])
+}
+
+@Test func unmatchedLayerZeroWindowIsExcludedFromCapture() {
+    let target: pid_t = 20
+    let scanned = CGRect(x: 100, y: 100, width: 800, height: 600)
+    let windows = [
+        CaptureWindow(id: 1, ownerPid: target, onScreen: true, frame: scanned.offsetBy(dx: 1.5, dy: -1)), // within 2 pt
+        CaptureWindow(id: 2, ownerPid: target, onScreen: true, frame: CGRect(x: 950, y: 100, width: 300, height: 300)), // never scanned
+        CaptureWindow(id: 3, ownerPid: target, onScreen: true, frame: scanned.insetBy(dx: 3, dy: 0)),     // edges off by 3 pt
+    ]
+    #expect(ScreenCaptureService.windowIDsToCapture(windows, targetPid: target, ownPid: 10, axFrames: [scanned]) == [1])
+}
+
+@Test func menuLayerWindowIsCaptured() {
+    let target: pid_t = 20
+    let windows = [
+        CaptureWindow(id: 7, ownerPid: target, onScreen: true, frame: CGRect(x: 300, y: 30, width: 200, height: 400), layer: 101),
+        CaptureWindow(id: 8, ownerPid: target, onScreen: true, frame: CGRect(x: 300, y: 30, width: 200, height: 40), layer: 3),
+    ]
+    #expect(ScreenCaptureService.windowIDsToCapture(windows, targetPid: target, ownPid: 10, axFrames: []) == [7, 8])
+}
+
+@Test func noAXWindowsMeansNoImage() async throws {
+    let shots = LockedBox(0)
+    for list in [listing([]), listing(complete: false)] {
+        let provider = fakeProvider(
+            screenshot: { _, _ in
+                shots.set(shots.get() + 1)
+                return LiveScreenshot(image: blankImage(width: 1440, height: 900), widthPt: 1440, heightPt: 900, scale: 2.0)
+            },
+            windows: list
+        )
+        let payload = try await provider.capture(opId: "op", maxElements: 400)
+        #expect(payload["screenshot_png_b64"] as? String == "")
+        #expect(payload["error"] == nil)
+        #expect(payload["width_pt"] as? Int == 1440)
+        let elements = try #require(payload["elements"] as? [[String: Any]])
+        #expect(elements.count == 3)
+    }
+    #expect(shots.get() == 0)   // nothing captured at all
+}
+
+@Test func freshlyEnabledTreeSendsNoImage() async throws {
+    let payload = try await fakeProvider(freshlyEnabled: true).capture(opId: "op", maxElements: 400)
+    #expect(payload["screenshot_png_b64"] as? String == "")
+    let elements = try #require(payload["elements"] as? [[String: Any]])
+    #expect(elements.count == 3)
+    // The next perceive (tree already on) carries the image.
+    let next = try await fakeProvider(freshlyEnabled: false).capture(opId: "op", maxElements: 400)
+    #expect(!((next["screenshot_png_b64"] as? String) ?? "").isEmpty)
+}
+
+@Test func secureScanStartsWithoutWaitingForTheMap() async throws {
+    // The map only finishes once the scan has started (or after 1 s): if the
+    // provider ran them one after the other, the map would see no scan.
+    let scanStarted = DispatchSemaphore(value: 0)
+    let mapSawScan = LockedBox(false)
+    let provider = ScreenStateProvider(
+        screenshot: { _, _ in LiveScreenshot(image: blankImage(width: 100, height: 100), widthPt: 100, heightPt: 100, scale: 1) },
+        targetApp: { TargetApp(pid: 1, name: "A", bundleID: "a") },
+        enableTree: { _ in false },
+        windowList: { _ in listing() },
+        elementMap: { _, _ in
+            mapSawScan.set(scanStarted.wait(timeout: .now() + 1.0) == .success)
+            return ElementMap(elements: [], truncated: false, tier: "ax")
+        },
+        secureScan: { _ in scanStarted.signal(); return SecureFieldScan(frames: [], complete: true) },
+        display: { DisplayGeometry(widthPt: 100, heightPt: 100, scale: 1) },
+        accessibilityTrusted: { true }
+    )
+    _ = try await provider.capture(opId: "op", maxElements: 400)
+    #expect(mapSawScan.get())
+    #expect(ScreenStateProvider.secureScanBudget == 0.5)
+}
+
+@Test func secureElementWithoutFrameMakesScanIncomplete() {
+    for (subrole, errors) in [("AXSecureTextField", [String: AXError]()), (nil, [kAXSubroleAttribute: AXError.cannotComplete])] {
+        let tree = FakeAXTree()
+        let pw = tree.add(role: "AXTextField", subrole: subrole, frame: (120, 150, 0, 0), errors: errors)  // zero size
+        let win = tree.add(role: "AXWindow", frame: (100, 100, 400, 400), children: [pw])
+        #expect(!AXElementMapBuilder.secureFieldScan(windows: [win], budget: 1.0, reader: tree).complete)
+    }
+    // Absent frame (no position/size attributes at all).
+    let tree = FakeAXTree()
+    let pw = tree.add(role: "AXTextField", subrole: "AXSecureTextField")
+    tree.update(pw) { $0.attrs[kAXPositionAttribute] = nil; $0.attrs[kAXSizeAttribute] = nil }
+    let win = tree.add(role: "AXWindow", frame: (100, 100, 400, 400), children: [pw])
+    #expect(!AXElementMapBuilder.secureFieldScan(windows: [win], budget: 1.0, reader: tree).complete)
+}
+
+@Test func secureScanDoesNotPruneByAncestorFrame() {
+    // A group whose own frame is off the window still holds a password field
+    // that is drawn on screen (ancestor frames lie in some apps).
+    let tree = FakeAXTree()
+    let pw = tree.add(role: "AXTextField", subrole: "AXSecureTextField", frame: (150, 150, 200, 24))
+    let group = tree.add(role: "AXGroup", frame: (-5000, -5000, 10, 10), children: [pw])
+    let win = tree.add(role: "AXWindow", frame: (100, 100, 400, 400), children: [group])
+    let scan = AXElementMapBuilder.secureFieldScan(windows: [win], budget: 1.0, reader: tree)
+    #expect(scan.complete)
+    #expect(scan.frames == [CGRect(x: 150, y: 150, width: 200, height: 24)])
+}
+
+@Test func redactionRectIsOutset() throws {
+    let base = blankImage(width: 300, height: 200)
+    let out = try #require(MarkAnnotator.annotate(image: base, elements: [], scale: 1,
+                                                  redact: [CGRect(x: 100, y: 100, width: 50, height: 20)]))
+    let justOutside = pixel(out, 98, 110), farOutside = pixel(out, 95, 110)
+    #expect([justOutside.r, justOutside.g, justOutside.b] != [255, 255, 255], "no 2 px outset")
+    #expect([farOutside.r, farOutside.g, farOutside.b] == [255, 255, 255])
+    let below = pixel(out, 120, 121)
+    #expect([below.r, below.g, below.b] != [255, 255, 255])
+}
+
+@Test func appWithoutWindowsReturnsElementsWithoutImage() async throws {
+    let provider = fakeProvider(screenshot: { _, _ in throw ScreenCaptureError.noTargetWindow })
+    let payload = try await provider.capture(opId: "op", maxElements: 400)
+    #expect(payload["error"] == nil)
+    #expect(payload["screenshot_png_b64"] as? String == "")
+    let fixtureKeys = Set(try fixtureObject("screen_state_textedit.json").keys)
+    #expect(Set(payload.keys) == fixtureKeys)
+    let elements = try #require(payload["elements"] as? [[String: Any]])
+    #expect(elements.count == 3)
+}
+
+@Test func addressBarValueIsScrubbed() throws {
+    let tree = FakeAXTree()
+    let bar = tree.add(role: "AXTextField", title: "Address and search bar",
+                       value: "  https://alex:pw@bank.example/acct?session=abc123&tab=2#frag ",
+                       frame: (120, 110, 300, 24))
+    let link = tree.add(role: "AXLink", title: "https://bank.example/reset?token=t0k", frame: (120, 150, 200, 20))
+    let prose = tree.add(role: "AXStaticText", value: "see https://bank.example/?token=t0k now", frame: (120, 190, 300, 20))
+    let path = tree.add(role: "AXStaticText", value: "/Users/me/Documents/report.pdf", frame: (120, 230, 300, 20))
+    let win = tree.add(role: "AXWindow", title: "https://bank.example/acct?code=9#x", frame: (100, 100, 400, 300),
+                       children: [bar, link, prose, path])
+    let app = tree.add(role: "AXApplication", extra: [kAXFocusedWindowAttribute: win])
+    let map = AXElementMapBuilder.build(pid: 966_000, registry: ElementRegistry(), reader: AppAs(tree, app: app))
+    let values = map.elements.map(\.value), labels = map.elements.map(\.label)
+    #expect(values.contains("https://bank.example/acct?session=REDACTED&tab=2"))
+    #expect(labels.contains("https://bank.example/reset?token=REDACTED"))
+    #expect(values.contains("see https://bank.example/?token=t0k now"))     // embedded: accepted, unchanged
+    #expect(values.contains("/Users/me/Documents/report.pdf"))              // paths untouched
+    #expect(map.windowTitle == "https://bank.example/acct?code=REDACTED")
+    let json = String(decoding: try JSONEncoder().encode(map.elements), as: UTF8.self)
+    #expect(!json.contains("abc123"))
+    #expect(!json.contains("alex"))
+}
+
+/// Routes the pid's application element to `app` in a fake tree.
+private final class AppAs: AXAttributeReading, @unchecked Sendable {
+    let tree: FakeAXTree, app: AXUIElement
+    init(_ tree: FakeAXTree, app: AXUIElement) { self.tree = tree; self.app = app }
+    func read(_ element: AXUIElement, _ attributes: [String]) -> AXReadResult {
+        var pid: pid_t = 0
+        AXUIElementGetPid(element, &pid)
+        return tree.read(pid == 966_000 ? app : element, attributes)
+    }
+    func actionNames(_ element: AXUIElement) -> [String] { tree.actionNames(element) }
 }
 #endif

@@ -117,6 +117,19 @@ struct LiveElement: Codable, Sendable, Equatable {
 
 typealias SecureFieldScan = AXElementMapBuilder.SecureFieldScan
 
+/// The target app's windows as AX lists them (front first): what the secure
+/// scan walks and what the capture may include (Ruling 54a).
+struct AXWindowListing: @unchecked Sendable {
+    struct Entry {
+        let element: AXUIElement
+        let frame: CGRect
+    }
+    var windows: [Entry]
+    /// False when the window list itself could not be read.
+    var complete: Bool
+    var frames: [CGRect] { windows.map(\.frame) }
+}
+
 struct ElementMap: Sendable, Equatable {
     var elements: [LiveElement]
     var truncated: Bool
@@ -280,6 +293,10 @@ enum AXElementMapBuilder {
         let deadline = Date().addingTimeInterval(budget)
         AXEnablement.prepare(pid: pid, deadline: deadline)
         let reader = reader ?? LiveAXReader(perCallTimeout: perCallTimeout)
+        guard Date() < deadline else {
+            registry.reset()
+            return ElementMap(elements: [], truncated: true, tier: "canvas")
+        }
         let app = AXUIElementCreateApplication(pid)
         var cut = false
         let appAttrs = values(reader.read(app, [
@@ -293,7 +310,7 @@ enum AXElementMapBuilder {
         map.truncated = map.truncated || cut
         if let window, Date() < deadline {
             let w = values(reader.read(window, [kAXTitleAttribute, kAXDocumentAttribute]), cut: &map.truncated)
-            map.windowTitle = capped((w[kAXTitleAttribute] as? String) ?? "")
+            map.windowTitle = scrubIfURL(capped((w[kAXTitleAttribute] as? String) ?? ""))
             map.url = pageURL(in: map, registry: registry, reader: reader, deadline: deadline)
             if map.url.isEmpty { map.url = webURL(w[kAXDocumentAttribute]) }
         }
@@ -383,6 +400,19 @@ enum AXElementMapBuilder {
     }
 
     static let maxURLLength = 2048
+
+    /// Ruling 54c: a value, label or title that is, in full (after trimming),
+    /// an absolute http(s) URL is sent scrubbed like the page URL. URLs inside
+    /// longer text and file paths are left as they are.
+    static func scrubIfURL(_ text: String) -> String {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !trimmed.contains(where: \.isWhitespace),
+              let comps = URLComponents(string: trimmed),
+              let scheme = comps.scheme?.lowercased(), scheme == "http" || scheme == "https",
+              let host = comps.host, !host.isEmpty else { return text }
+        let scrubbed = webURL(trimmed as NSString)
+        return scrubbed.isEmpty ? text : scrubbed
+    }
     /// A query key containing any of these (lowercased) has its value redacted.
     static let secretQueryKeyParts: [String] = [
         "token", "code", "key", "sig", "signature", "secret", "password", "pass", "pwd", "session",
@@ -399,20 +429,58 @@ enum AXElementMapBuilder {
         var complete: Bool
     }
 
+    /// `pid`'s windows as AX lists them, front to back, on screen and not
+    /// minimised, with their frames (one read for the list plus one per
+    /// window). `complete` is false when the list itself could not be read:
+    /// a failed request, an `AXWindows` error, or no value at all.
+    static func listWindows(pid: pid_t, perCallTimeout: Float = 0.25) -> AXWindowListing {
+        listWindows(app: AXUIElementCreateApplication(pid), reader: LiveAXReader(perCallTimeout: perCallTimeout))
+    }
+
+    static func listWindows(app: AXUIElement, reader: any AXAttributeReading, maxWindows: Int = 32) -> AXWindowListing {
+        guard case let .values(v, errors) = reader.read(app, [kAXWindowsAttribute]),
+              errors[kAXWindowsAttribute] == nil, let raw = v[kAXWindowsAttribute], raw is [AnyObject] else {
+            return AXWindowListing(windows: [], complete: false)
+        }
+        let screen = screenBounds()
+        var entries: [AXWindowListing.Entry] = []
+        for window in asElements(raw).prefix(maxWindows) {
+            let w = values(reader.read(window, [kAXPositionAttribute, kAXSizeAttribute, kAXMinimizedAttribute]))
+            if (w[kAXMinimizedAttribute] as? Bool) == true { continue }
+            // A window whose frame can't be read can't be matched, so it is
+            // never captured either: skipping it is safe.
+            guard let frame = rect(w), frame.width > 0, frame.height > 0, frame.intersects(screen) else { continue }
+            entries.append(AXWindowListing.Entry(element: window, frame: frame))
+        }
+        return AXWindowListing(windows: entries, complete: true)
+    }
+
     /// Every secure text field in `pid`'s windows (no element cap), reading
     /// only role, subrole, frame and children — never a value. Fails closed
-    /// like the map: a text-entry element with an unknown subrole counts.
+    /// like the map: a text-entry element with an unknown subrole counts, and
+    /// an unreadable window list makes the scan incomplete. `app` is a test seam.
     static func secureFieldScan(
-        pid: pid_t, budget: TimeInterval = 0.3, perCallTimeout: Float = 0.25,
-        reader: (any AXAttributeReading)? = nil
+        pid: pid_t, budget: TimeInterval = 0.5, perCallTimeout: Float = 0.25,
+        reader: (any AXAttributeReading)? = nil, app: AXUIElement? = nil
     ) -> SecureFieldScan {
         let deadline = Date().addingTimeInterval(budget)
         let reader = reader ?? LiveAXReader(perCallTimeout: perCallTimeout)
-        let app = AXUIElementCreateApplication(pid)
-        guard case let .values(v, _) = reader.read(app, [kAXWindowsAttribute]) else {
-            return SecureFieldScan(frames: [], complete: false)
-        }
-        return secureFieldScan(windows: asElements(v[kAXWindowsAttribute]), deadline: deadline, reader: reader)
+        let listing = listWindows(app: app ?? AXUIElementCreateApplication(pid), reader: reader)
+        return secureFieldScan(listing: listing, deadline: deadline, reader: reader)
+    }
+
+    /// Scans exactly the windows in `listing` (front first).
+    static func secureFieldScan(
+        listing: AXWindowListing, budget: TimeInterval, reader: any AXAttributeReading
+    ) -> SecureFieldScan {
+        secureFieldScan(listing: listing, deadline: Date().addingTimeInterval(budget), reader: reader)
+    }
+
+    private static func secureFieldScan(
+        listing: AXWindowListing, deadline: Date, reader: any AXAttributeReading
+    ) -> SecureFieldScan {
+        guard listing.complete else { return SecureFieldScan(frames: [], complete: false) }
+        return secureFieldScan(windows: listing.windows.map(\.element), deadline: deadline, reader: reader)
     }
 
     static func secureFieldScan(
@@ -426,11 +494,12 @@ enum AXElementMapBuilder {
     ) -> SecureFieldScan {
         let asked = [kAXRoleAttribute, kAXSubroleAttribute, kAXPositionAttribute, kAXSizeAttribute,
                      kAXChildrenAttribute]
-        let screen = screenBounds()
         var frames: [CGRect] = []
-        // Depth-first; each entry carries the clip its content is drawn within.
-        var stack: [(element: AXUIElement, clip: CGRect, depth: Int)] = windows.reversed().map { ($0, screen, 0) }
-        while let (element, clip, depth) = stack.popLast() {
+        // Depth-first over the whole tree. No subtree is pruned by an
+        // ancestor's frame (some apps report wrong container frames); the
+        // annotator clips the found frames to the image at the end.
+        var stack: [(element: AXUIElement, depth: Int)] = windows.reversed().map { ($0, 0) }
+        while let (element, depth) = stack.popLast() {
             guard Date() < deadline else { return SecureFieldScan(frames: frames, complete: false) }
             guard case let .values(v, errors) = reader.read(element, asked) else {
                 return SecureFieldScan(frames: frames, complete: false)
@@ -439,7 +508,7 @@ enum AXElementMapBuilder {
             let subroleValue = v[kAXSubroleAttribute]
             let subrole = subroleValue as? String ?? ""
             let subroleUnknown = errors[kAXSubroleAttribute] != nil || (subroleValue != nil && !(subroleValue is String))
-            let roleUnknown = errors[kAXRoleAttribute] != nil
+            let roleUnknown = errors[kAXRoleAttribute] != nil || !(v[kAXRoleAttribute] is String)
             let frame = rect(v)
             let secure = role == secureRole || subrole == secureRole
                 || (textEntryRoles.contains(role) && subroleUnknown)
@@ -448,25 +517,19 @@ enum AXElementMapBuilder {
                 // Unknown role: it may be a password field. Redact what we can
                 // see of it; if its frame could not be read we cannot, so the
                 // scan is incomplete.
-                if frameErrored { return SecureFieldScan(frames: frames, complete: false) }
-                guard let frame, frame.width > 0, frame.height > 0 else {
-                    if roleUnknown { return SecureFieldScan(frames: frames, complete: false) }
-                    continue
+                // An absent or zero-size frame can't be redacted either.
+                guard !frameErrored, let frame, frame.width > 0, frame.height > 0 else {
+                    return SecureFieldScan(frames: frames, complete: false)
                 }
                 frames.append(frame)
                 continue    // the whole frame is redacted; no need to look inside
             }
-            if let frame, frame.width > 0, frame.height > 0, !frame.intersects(clip) { continue }  // not drawn
             // Children we could not list may hold a password field.
             if errors[kAXChildrenAttribute] != nil { return SecureFieldScan(frames: frames, complete: false) }
             let kids = asElements(v[kAXChildrenAttribute])
             guard !kids.isEmpty else { continue }
             guard depth < 64 else { return SecureFieldScan(frames: frames, complete: false) }
-            var childClip = clip
-            if Walk.clippingRoles.contains(role), let frame, frame.width > 0, frame.height > 0 {
-                childClip = clip.intersection(frame)
-            }
-            for kid in kids.reversed() { stack.append((kid, childClip, depth + 1)) }
+            for kid in kids.reversed() { stack.append((kid, depth + 1)) }
         }
         return SecureFieldScan(frames: frames, complete: true)
     }
@@ -504,8 +567,8 @@ enum AXElementMapBuilder {
         func liveElement(id: Int) -> LiveElement {
             let f = frame ?? .zero
             return LiveElement(
-                id: id, role: role, subrole: subrole, label: label,
-                value: secure ? "" : value,
+                id: id, role: role, subrole: subrole, label: AXElementMapBuilder.scrubIfURL(label),
+                value: secure ? "" : AXElementMapBuilder.scrubIfURL(value),
                 frame: [f.origin.x, f.origin.y, f.width, f.height].map(Double.init),
                 enabled: enabled, focused: focused, selected: selected, secure: secure,
                 textSelection: secure ? nil : textSelection, actions: actions
