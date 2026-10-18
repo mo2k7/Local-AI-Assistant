@@ -11,7 +11,10 @@ import Testing
 //
 // The AX suite is skipped (visibly, as "skipped") when the test process is not
 // trusted for Accessibility; grant the terminal running `swift test`
-// Accessibility access to run it.
+// Accessibility access to run it. Its windows are invisible and click-through
+// (alpha 0, ignoresMouseEvents, no shadow, transient), never key or main, and
+// always ordered out and closed in a `defer` (Ruling 46). The same security
+// properties are also covered without AX trust in AXElementMapFakeTreeTests.
 
 // MARK: - Test host
 
@@ -63,17 +66,25 @@ final class AXTestWindow {
         )
         window.isReleasedWhenClosed = false
         window.title = title
+        // Never visible or clickable for the owner (Ruling 46): fully
+        // transparent, click-through, no shadow, kept out of window cycling.
+        window.alphaValue = 0
+        window.ignoresMouseEvents = true
+        window.hasShadow = false
+        window.collectionBehavior = [.transient, .ignoresCycle]
         for view in views { window.contentView?.addSubview(view) }
+        // AX lists only windows that are ordered in; never made key or main.
         window.orderFrontRegardless()
     }
 
-    /// AX needs a launched NSApplication; an accessory app has no Dock icon and
-    /// no menu bar, so the test process never takes over the owner's menu bar.
+    /// AX needs a launched NSApplication. The policy is `.prohibited`: no Dock
+    /// icon, no menu bar, and the test process can never become active or take
+    /// keyboard focus from the owner (Ruling 46). Nothing here calls activate.
     private static func launchOnce() {
         guard !launched else { return }
         launched = true
         let app = NSApplication.shared
-        app.setActivationPolicy(.accessory)
+        app.setActivationPolicy(.prohibited)
         app.finishLaunching()
     }
 
