@@ -243,7 +243,11 @@ class Actuator(Protocol):
 
 
 class UiSink(Protocol):
-    """Send one ``ui`` event (``kind`` plus its fields) to the app; must not block."""
+    """Send one ``ui`` event (``kind`` plus its fields) to the app; must not block.
+
+    It should not raise; LiveSession tolerates failures (a failing emit never replaces
+    the session's outcome or a cancellation).
+    """
 
     def emit(self, kind: str, **fields: Any) -> None: ...
 

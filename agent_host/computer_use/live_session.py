@@ -31,6 +31,7 @@ from urllib.parse import urlsplit
 from agent_host.computer_use.actions import (
     InvalidAction,
     PlannedAction,
+    canonical_combo,
     to_payload,
     validate_action,
 )
@@ -117,8 +118,6 @@ class _ActUnknown(Exception):
 #: Actions whose guard target does not come from the screen (only their own arguments):
 #: no fresh re-verification before acting.
 _NOT_SCREEN_RESOLVED = frozenset({"wait", "navigate", "open_app", "run_shell", "focus_window"})
-#: Grid for point signatures: proposals within the same 8 pt cell are the same target.
-_POINT_GRID_PT = 8.0
 
 
 STOPPED_BY_OWNER = "Stopped by the owner"
@@ -184,51 +183,67 @@ def _hit(state: ScreenState, x: float, y: float) -> Element | None:
     return min(hits, key=lambda el: el.frame[2] * el.frame[3]) if hits else None
 
 
-def _element_sig(el: Element | None) -> tuple[str, ...]:
+def _element_sig(el: Element | None) -> tuple[Any, ...]:
     return ("none",) if el is None else ("el", el.role, label_skeleton(el.label))
 
 
-def _target_sigs(action: PlannedAction, state: ScreenState) -> tuple[tuple[str, ...], ...]:
+def _target_sigs(action: PlannedAction, state: ScreenState) -> tuple[tuple[Any, ...], ...]:
     """What the action lands on, as resolved from ``state`` (independent of ids).
 
-    Element ids give that element; points the element under them (or the point on an
-    8 pt grid when nothing is there); keys and untargeted typing the focused element.
+    Element ids give that element; points the element under them (or ``("pt", x, y)``
+    when nothing is there); keys and untargeted typing the focused element.
     """
     args = action.args
-    sigs: list[tuple[str, ...]] = []
+    sigs: list[tuple[Any, ...]] = []
     for id_key, x_key, y_key in (("element_id", "x", "y"), ("to_element_id", "to_x", "to_y")):
         if id_key in args:
             sigs.append(_element_sig(state.element(args[id_key])))
         elif x_key in args and y_key in args:
             x, y = float(args[x_key]), float(args[y_key])
             under = _hit(state, x, y)
-            sigs.append(
-                _element_sig(under) if under is not None
-                else ("pt", str(round(x / _POINT_GRID_PT)), str(round(y / _POINT_GRID_PT)))
-            )
+            sigs.append(_element_sig(under) if under is not None else ("pt", x, y))
         elif id_key == "element_id" and action.name in ("key", "type_text"):
             sigs.append(_element_sig(_focused(state)))
     return tuple(sigs)
 
 
-def _signature(action: PlannedAction, state: ScreenState) -> tuple[str, ...]:
-    """An intent-independent identity for "the same action on the same target".
+Signature = tuple[str, str, tuple[str, ...], tuple[tuple[Any, ...], ...]]
+
+
+def _signature(action: PlannedAction, state: ScreenState) -> Signature:
+    """An intent-independent identity for "the same action on the same target":
+    (name, app/host scope, own arguments, resolved targets).
 
     Used to keep denials sticky even when the model rewords its intent (the guard falls
-    back to intent words when nothing resolves, so its own key can change).
+    back to intent words when nothing resolves, so its own key can change). Key combos
+    are canonical (aliases, modifier order); points are compared by distance
+    (``_signature_matches``).
     """
     args = action.args
     name = "click" if action.name == "double_click" else action.name
     scope = _host(state.url) or state.bundle_id
     if name == "run_shell":
-        return (name, str(args.get("command", "")))
+        return (name, "", (str(args.get("command", "")),), ())
     if name == "navigate":
-        return (name, _host(str(args.get("url", ""))))
+        return (name, "", (_host(str(args.get("url", ""))),), ())
     if name in ("open_app", "focus_window"):
-        return (name, str(args.get("name", "")).casefold(), str(args.get("title", "")).casefold())
-    extra = (str(args.get("combo", "")),) if name == "key" else ()
-    flat = tuple(part for sig in _target_sigs(action, state) for part in sig)
-    return (name, scope, *extra, *flat)
+        own = (str(args.get("name", "")).casefold(), str(args.get("title", "")).casefold())
+        return (name, "", own, ())
+    extra = (canonical_combo(str(args.get("combo", ""))),) if name == "key" else ()
+    return (name, scope, extra, _target_sigs(action, state))
+
+
+def _signature_matches(a: Signature, b: Signature, tolerance: float) -> bool:
+    """Same action and arguments on the same targets; points within ``tolerance`` pt."""
+    if a[:3] != b[:3] or len(a[3]) != len(b[3]):
+        return False
+    for ta, tb in zip(a[3], b[3], strict=True):
+        if ta[0] == "pt" and tb[0] == "pt":
+            if math.hypot(float(ta[1]) - float(tb[1]), float(ta[2]) - float(tb[2])) > tolerance:
+                return False
+        elif ta != tb:
+            return False
+    return True
 
 
 def _verdict_key(verdict: GuardVerdict | None) -> tuple[str, str] | None:
@@ -278,7 +293,7 @@ class LiveSession:
         self._activity = "running"
         self._shown_state: tuple[str, str] | None = None
         self._plan_generation = 0
-        self._denied_signatures: set[tuple[str, ...]] = set()
+        self._denied_signatures: list[Signature] = []
         self._pointed: tuple[float, float] | None = None
         self._owner_drives = 0
         self._refused_in_row = 0
@@ -351,6 +366,13 @@ class LiveSession:
         self._activity = activity
         self._publish_state()
 
+    def _emit_quietly(self, kind: str, **fields: Any) -> None:
+        """A ``ui`` event that must never break cleanup or replace an outcome."""
+        try:
+            self._ui.emit(kind, **fields)
+        except Exception:
+            logger.warning("computer-use: ui.%s could not be sent", kind, exc_info=True)
+
     def _publish_state(self) -> None:
         controls = self.controls if hasattr(self, "controls") else None
         state = self._activity
@@ -365,7 +387,7 @@ class LiveSession:
         mode = controls.mode if controls is not None else "auto"
         if (state, mode) != self._shown_state:
             self._shown_state = (state, mode)
-            self._ui.emit("state", state=state, mode=mode)
+            self._emit_quietly("state", state=state, mode=mode)
 
     @property
     def history(self) -> tuple[HistoryItem, ...]:
@@ -437,11 +459,12 @@ class LiveSession:
         self._set_activity("stopped")
 
     def _failed(self, message: str) -> SessionOutcome:
-        self._ui.emit("error", text=message)
-        return SessionOutcome(
+        outcome = SessionOutcome(
             ok=False, summary="", evidence="", steps=self._executed, error=message,
             verified="none",
         )
+        self._emit_quietly("error", text=message)
+        return outcome
 
     async def _loop(self, task: str) -> SessionOutcome:
         state: ScreenState | None = None
@@ -657,16 +680,18 @@ class LiveSession:
         self._last_step_acted = False
         verdict = self._guard.check(action, state)
         signature = _signature(action, state)
-        if signature in self._denied_signatures or (
-            verdict is not None and self._guard.is_denied(verdict)
-        ):
+        tolerance = self._policy.precheck_tolerance_pt
+        if any(
+            _signature_matches(signature, denied, tolerance)
+            for denied in self._denied_signatures
+        ) or (verdict is not None and self._guard.is_denied(verdict)):
             self._refuse_previously_denied(action, verdict)
             return None
         decision: Decision | Literal["denied_before"] | None = None
         if verdict is not None:
             decision = await self._decide(verdict)
             if decision not in ("once", "task"):
-                self._denied_signatures.add(signature)
+                self._denied_signatures.append(signature)
                 note = self._refusal_note(verdict, decision)
                 self._history.append(HistoryItem(action, False, note))
                 self._ui.emit("step", index=self._step, text=action.intent, status="skipped")
@@ -963,8 +988,10 @@ class LiveSession:
             not ok and action.name == "click" and not guarded and post.tier == "ax"
             and self._is_current()
         ):
-            retry = self._retarget(action, state, post) if target is not None else action
+            # The retry is a new act: same app/host, same targets, same (no) verdict.
+            retry_state, retry = await self._precheck(action, state, None)
             if retry is not None:
+                post = retry_state
                 try:
                     result = await self._send(retry, post, decision)
                 except _ActUnknown:
@@ -1052,7 +1079,12 @@ class LiveSession:
                 "Typed, but unverified — could not read back the field; check the screen "
                 "before typing it again."
             )
-        if text in readback.value:
+        previous_value = receiver.value if receiver is not None else ""
+        mode = str(action.args.get("mode", "insert"))
+        if mode == "replace_all":
+            if readback.value == text:
+                return True, ""
+        elif text in readback.value and readback.value != previous_value:
             return True, ""
         if "\n" in text or "\r" in text:
             return False, (

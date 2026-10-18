@@ -808,6 +808,176 @@ async def test_a_session_runs_only_once() -> None:
         await h.session.run("again")
 
 
+# --- fix round 2 (re-review probes made permanent) -------------------------------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("denied_x, reworded_x", [(603, 605), (603.9, 604.1), (600, 607.5)])
+async def test_e1_denied_point_cannot_be_escaped_across_a_grid_boundary(
+    denied_x: float, reworded_x: float
+) -> None:
+    canvas = screen(app="Figma", bundle="com.figma.Desktop", tier="canvas")
+    h = Harness(
+        [
+            act_i("click", "delete the selected layer", x=denied_x, y=400, why_coordinates="t"),
+            act_i("click", "open the layer menu", x=reworded_x, y=400, why_coordinates="i"),
+            done(),
+        ],
+        [canvas],
+        decisions=["deny"],
+    )
+    await h.run()
+    assert h.actuator.payloads == []
+    assert len(h.prompt.asked) == 1
+    # Further than the tolerance (8 pt) is a different spot: that one is asked about.
+    far = Harness(
+        [
+            act_i("click", "delete the selected layer", x=600, y=400, why_coordinates="t"),
+            act_i("click", "delete the other layer", x=609, y=400, why_coordinates="i"),
+            done(),
+        ],
+        [canvas],
+        decisions=["deny", "deny"],
+    )
+    await far.run()
+    assert len(far.prompt.asked) == 2
+
+
+@pytest.mark.asyncio
+async def test_e1_denied_drag_and_scroll_points_match_by_distance() -> None:
+    canvas = screen(app="Figma", bundle="com.figma.Desktop", tier="canvas")
+    h = Harness(
+        [
+            act_i("drag", "move it to the trash", x=100, y=100, to_x=700, to_y=500,
+                  why_coordinates="t"),
+            act_i("drag", "tidy up", x=103, y=98, to_x=705, to_y=503, why_coordinates="t"),
+            done(),
+        ],
+        [canvas],
+        decisions=["deny"],
+    )
+    await h.run()
+    assert h.actuator.payloads == []
+    assert len(h.prompt.asked) == 1
+
+
+@pytest.mark.asyncio
+async def test_e2_denied_key_aliases_are_not_reasked() -> None:
+    state = screen(el(1, "AXGroup", "Doc", (0.0, 0.0, 1440.0, 900.0)), app="Finder",
+                   bundle="com.apple.finder")
+    h = Harness(
+        [
+            act_i("key", "delete the file", combo="cmd+backspace"),
+            act_i("key", "move on", combo="command+backspace"),
+            act_i("key", "go", combo="cmd+delete"),
+            done(),
+        ],
+        [state],
+        decisions=["deny", "deny", "deny"],
+        policy=SessionPolicy(perceive_timeout_s=0.5, max_refused_in_row=5),
+    )
+    await h.run()
+    assert h.actuator.payloads == []
+    assert len(h.prompt.asked) == 1
+
+
+@pytest.mark.asyncio
+async def test_e2b_denied_return_aliases_and_modifier_order_are_not_reasked() -> None:
+    state = screen(el(1, "AXGroup", "Doc", (0.0, 0.0, 1440.0, 900.0)), app="Mail",
+                   bundle="com.apple.mail")
+    h = Harness(
+        [
+            act_i("key", "send it", combo="cmd+shift+return"),
+            act_i("key", "next", combo="shift+command+enter"),
+            done(),
+        ],
+        [state],
+        decisions=["deny", "deny"],
+    )
+    await h.run()
+    assert h.actuator.payloads == []
+    assert len(h.prompt.asked) == 1
+
+
+class _RaisingUi:
+    def __init__(self, inner: Any, kinds: set[str], states: set[str] | None = None) -> None:
+        self.inner, self.kinds, self.states = inner, kinds, states or set()
+
+    def emit(self, kind: str, **fields: Any) -> None:
+        self.inner.emit(kind, **fields)
+        if kind in self.kinds or (kind == "state" and fields.get("state") in self.states):
+            raise RuntimeError(f"ui closed on {kind}")
+
+
+@pytest.mark.asyncio
+async def test_e6_failing_ui_emits_never_replace_the_outcome() -> None:
+    h = Harness([act("click", element_id=3), done()],
+                [screen(el(3, "AXButton", "Bold", (500.0, 160.0, 48.0, 24.0)))])
+    h.session._ui = _RaisingUi(h.ui, {"step", "error"}, {"stopped"})  # type: ignore[attr-defined]
+    outcome = await h.run()  # returns, never raises the emit error
+    assert not outcome.ok and "ui closed on step" in outcome.error
+    end = session_end(h)
+    assert end["error"] == outcome.error and end["error"] != "cancelled"
+
+
+@pytest.mark.asyncio
+async def test_e6c_cancellation_survives_a_failing_ui() -> None:
+    h = Harness([act("click", element_id=3), done()],
+                [screen(el(3, "AXButton", "Bold", (500.0, 160.0, 48.0, 24.0)))])
+    h.session._ui = _RaisingUi(h.ui, set(), {"stopped"})  # type: ignore[attr-defined]
+    h.actuator.gate = asyncio.Event()
+    task = asyncio.create_task(h.session.run("t"))
+    await h.actuator.started.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert session_end(h)["error"] == "cancelled"
+
+
+@pytest.mark.asyncio
+async def test_p11_click_retry_goes_through_the_full_precheck() -> None:
+    plain = screen(el(3, "AXButton", "OK", (800.0, 450.0, 80.0, 30.0)), app="Finder",
+                   bundle="com.apple.finder")
+    dialog = screen(
+        el(1, "AXSheet", "", (500.0, 300.0, 400.0, 200.0)),
+        el(2, "AXStaticText", "This item will be deleted immediately.",
+           (520.0, 320.0, 360.0, 40.0)),
+        el(3, "AXButton", "OK", (800.0, 450.0, 80.0, 30.0)),
+        app="Finder",
+        bundle="com.apple.finder",
+    )
+    # start, pre-check, post (no visible effect), retry pre-check sees a delete dialog
+    h = Harness([act("click", element_id=3), done()], [plain, plain, plain, dialog])
+    await h.run()
+    assert len(h.actuator.payloads) == 1  # the retry is not sent into the new dialog
+    other_app = screen(el(3, "AXButton", "OK", (800.0, 450.0, 80.0, 30.0)), app="Notes",
+                       bundle="com.apple.Notes")
+    h = Harness([act("click", element_id=3), done()], [plain, plain, plain, other_app])
+    await h.run()
+    assert len(h.actuator.payloads) == 1
+
+
+@pytest.mark.asyncio
+async def test_typing_text_that_was_already_there_is_not_success() -> None:
+    state = notes("Dentist")
+    unchanged = el(7, "AXTextArea", "Text", TEXT, value="Dentist", focused=True)
+    h = Harness([act("type_text", element_id=7, text="Dentist"), done()], [state],
+                results=[ok_result(after=unchanged)])
+    await h.run()
+    assert not h.history(1)[0].ok
+    # replace_all must leave exactly the text.
+    replaced = el(7, "AXTextArea", "Text", TEXT, value="Dentist 3pm", focused=True)
+    h = Harness([act("type_text", element_id=7, text="Dentist", mode="replace_all"), done()],
+                [notes("old")], results=[ok_result(after=replaced)])
+    await h.run()
+    assert not h.history(1)[0].ok
+    exact = el(7, "AXTextArea", "Text", TEXT, value="Dentist", focused=True)
+    h = Harness([act("type_text", element_id=7, text="Dentist", mode="replace_all"), done()],
+                [notes("old")], results=[ok_result(after=exact)])
+    await h.run()
+    assert h.history(1)[0].ok
+
+
 # --- payload helpers (for the IPC adapter) -----------------------------------------------
 
 

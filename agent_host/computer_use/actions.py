@@ -121,6 +121,43 @@ def normalize_navigate_url(raw: object) -> str | None:
     return url
 
 
+# --- key combos -----------------------------------------------------------------------
+
+#: Ruling 39 aliases (the T3 fix branch adds the full vocabulary; this must stay identical).
+KEY_ALIASES = {
+    "command": "cmd",
+    "control": "ctrl",
+    "opt": "option",
+    "alt": "option",
+    "enter": "return",
+    "kp_enter": "keypad_enter",
+    "esc": "escape",
+    "backspace": "delete",
+    "forwarddelete": "forward_delete",
+    "page_up": "pageup",
+    "pgup": "pageup",
+    "page_down": "pagedown",
+    "pgdn": "pagedown",
+    "spacebar": "space",
+}
+KEY_MODIFIERS = ("cmd", "ctrl", "option", "shift", "fn")
+
+
+def canonical_combo(combo: str) -> str:
+    """One spelling per key press: aliases folded, modifiers sorted, the key last.
+
+    ``"Command + Shift + Enter"`` and ``"shift+cmd+return"`` both give
+    ``"cmd+shift+return"``. Used to compare key presses (e.g. a denied one), never to
+    validate them.
+    """
+    parts = [KEY_ALIASES.get(part, part) for part in
+             (p.strip().lower() for p in str(combo).split("+")) if part]
+    if not parts:
+        return ""
+    *modifiers, key = parts
+    return "+".join([*sorted(set(modifiers)), key])
+
+
 # --- declarations ---------------------------------------------------------------------
 
 _INTENT = {
