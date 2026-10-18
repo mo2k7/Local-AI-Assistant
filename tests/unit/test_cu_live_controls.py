@@ -970,3 +970,123 @@ async def test_retried_click_is_on_the_undo_stack() -> None:
     await h.run()
     assert len(h.actuator.payloads) == 2
     assert len(h.session._undo_stack) == 2  # type: ignore[attr-defined]
+
+
+# --- Task 6 fix round 2 ------------------------------------------------------------------
+
+
+def _proposed(h: Harness) -> int:
+    return sum(f.get("status") == "proposed" for f in h.ui.of("step"))
+
+
+class _FlippingScreen:
+    """Flips the session to step mode inside the ``flip_at``-th perceive."""
+
+    def __init__(self, h: Harness, flip_at: int) -> None:
+        self.h, self.flip_at = h, flip_at
+
+    async def perceive(self) -> ScreenState:
+        if self.h.screen.count + 1 == self.flip_at:
+            self.h.session.controls.set_mode("step")
+        return await self.h.screen.perceive()
+
+
+@pytest.mark.asyncio
+async def test_flip_to_step_during_precheck_proposes_before_acting() -> None:
+    btn = el(3, "AXButton", "Bold", (500.0, 160.0, 48.0, 24.0))
+    h = Harness([act("click", element_id=3), done()],
+                [screen(btn), screen(btn), screen(btn), screen(btn, title="bold")])
+    h.session._screen = _FlippingScreen(h, flip_at=2)  # type: ignore[attr-defined]
+    run = asyncio.create_task(h.run())
+    await wait_until(lambda: _proposed(h) >= 1)
+    await asyncio.sleep(0.05)
+    assert h.actuator.payloads == []  # nothing sent before the owner's Go
+    h.session.controls.step_go()
+    await asyncio.wait_for(run, timeout=5)
+    assert len(h.actuator.payloads) == 1 and _proposed(h) == 1
+
+
+@pytest.mark.asyncio
+async def test_flip_to_step_during_retry_precheck_sends_no_retry() -> None:
+    btn = el(3, "AXButton", "Bold", (500.0, 160.0, 48.0, 24.0))
+    h = Harness([act("click", element_id=3), done()], [screen(btn)])
+    # perceives: 1 start, 2 pre-check, 3 post (no effect), 4 retry pre-check
+    h.session._screen = _FlippingScreen(h, flip_at=4)  # type: ignore[attr-defined]
+    run = asyncio.create_task(h.run())
+    await wait_until(lambda: _proposed(h) >= 1 or run.done())
+    h.session.controls.set_mode("auto")
+    await asyncio.wait_for(run, timeout=5)
+    assert len(h.actuator.payloads) == 1  # the retry was never sent after the flip
+    first = h.reasoner.calls[1]["history"][0]
+    assert not first.ok and "no visible effect" in first.note
+
+
+@pytest.mark.asyncio
+async def test_dropped_late_answer_does_not_replan_or_void_a_proposal() -> None:
+    btn = el(3, "AXButton", "Bold", (500.0, 160.0, 48.0, 24.0))
+    h = Harness([act("click", element_id=3), done()],
+                [screen(btn), screen(btn), screen(btn, title="bold")])
+    h.session.controls.set_mode("step")
+    run = asyncio.create_task(h.run())
+    await wait_until(lambda: _proposed(h) == 1)
+    generation = h.session.controls.generation
+    h.session.controls.steer("type", text="yes", ask_id="f" * 32)  # no such open question
+    assert h.session.controls.generation == generation
+    h.session.controls.step_go()
+    await asyncio.wait_for(run, timeout=5)
+    assert len(h.actuator.payloads) == 1 and len(h.reasoner.calls) == 2
+
+
+@pytest.mark.asyncio
+async def test_late_answer_audit_failure_keeps_steer_safe() -> None:
+    blocker = Blocker()
+    h = Harness([blocker, done()], [notes("x")])
+
+    def failing_audit(record: dict) -> None:
+        h.audits.append(record)
+        if record["type"] == "computer_ask_late_answer":
+            raise OSError("disk full")
+
+    h.session._audit = failing_audit  # type: ignore[attr-defined]
+    run = asyncio.create_task(h.run())
+    await blocker.started.wait()
+    h.session.controls.steer("type", text="yes", ask_id="f" * 32)  # must not raise
+    assert {"text": "yes", "effect": "ignored — question closed"} in h.ui.of("heard")
+    h.session.controls.steer("say", text="carry on")
+    await asyncio.wait_for(run, timeout=5)
+    assert h.reasoner.calls[1]["steering"] == ["carry on"]  # "yes" never forwarded
+
+
+@pytest.mark.asyncio
+async def test_same_tick_duplicate_answers_only_the_first_counts() -> None:
+    h = Harness([act("ask_user", question="Which?"), done()], [notes("x")])
+    run = asyncio.create_task(h.run())
+    await wait_until(lambda: bool(h.ui.of("ask")))
+    ask_id = h.ui.of("ask")[0]["ask_id"]
+    h.session.controls.steer("type", text="red", ask_id=ask_id)
+    h.session.controls.steer("type", text="blue", ask_id=ask_id)  # same tick
+    await asyncio.wait_for(run, timeout=5)
+    assert h.reasoner.calls[1]["steering"] == ["red"]
+    assert {"text": "blue", "effect": "ignored — question closed"} in h.ui.of("heard")
+
+
+@pytest.mark.asyncio
+async def test_undo_restore_is_audited_as_type_text_replace_all() -> None:
+    before = notes("Meeting notes")
+    typed = el(7, "AXTextArea", "Text", TEXT, value="Meeting notes Dentist", focused=True)
+    restored = el(7, "AXTextArea", "Text", TEXT, value="Meeting notes", focused=True)
+    blocker = Blocker()
+    h = Harness(
+        [act("type_text", element_id=7, text=" Dentist"), blocker, done()],
+        [before, before, notes("Meeting notes Dentist"), notes("Meeting notes Dentist"),
+         before],
+        results=[ok_result(after=typed), ok_result(after=restored)],
+    )
+    run = asyncio.create_task(h.run())
+    await blocker.started.wait()
+    h.session.controls.undo()
+    await asyncio.wait_for(run, timeout=5)
+    record = [a for a in h.audits if a["type"] == "computer_action" and a.get("undo")][0]
+    assert record["action"] == "type_text"
+    assert record["payload"]["type"] == "type_text" and record["payload"]["mode"] == "replace_all"
+    assert h.actuator.payloads[-1]["type"] == "set_value"  # what the app executes

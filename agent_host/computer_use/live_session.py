@@ -322,15 +322,19 @@ class LiveSession:
         if not message:
             return "empty"
         if ask_id is not None and ask_id != self._pending_ask_id:
-            self._audit(
-                {"type": "computer_ask_late_answer", "step": self._step, "ask_id": ask_id,
-                 "note": "late answer dropped", "text": {"answer": message}}
-            )
+            try:
+                self._audit(
+                    {"type": "computer_ask_late_answer", "step": self._step, "ask_id": ask_id,
+                     "note": "late answer dropped", "text": {"answer": message}}
+                )
+            except Exception:  # still dropped: never forwarded to the model
+                logger.warning("computer-use: late-answer audit failed", exc_info=True)
             return "dropped"
         self._steering.append(message)
         answered = self._pending_ask_id is not None
         if answered:
             self._answers += 1
+            self._pending_ask_id = None  # the first answer closes the question
         self._steering_arrived.set()
         return "answered" if answered else "steering"
 
@@ -351,7 +355,8 @@ class LiveSession:
         if not message:
             return
         status = self.add_steering(message, ask_id=event.ask_id)
-        self.controls._interrupt("steer")
+        if status in ("answered", "steering"):
+            self.controls._interrupt("steer")  # a dropped late answer changes nothing
         effect = {"answered": ANSWER_EFFECT, "dropped": LATE_ANSWER_EFFECT}.get(
             status, HEARD_EFFECT
         )
@@ -640,14 +645,18 @@ class LiveSession:
         self._point_at(action, state)
         self._ui.emit("step", index=self._step, text=action.intent, status="proposed")
         self._set_activity("awaiting_step")
+        generation = self.controls.generation
         waited_from = time.monotonic()
         try:
             decision = await self.controls.wait_step()
         finally:
             self._owner_wait += time.monotonic() - waited_from
             self._set_activity("running")
-        if decision == "go" and not self._is_current():
-            return "interrupted"
+        if decision == "go":
+            if self.controls.generation != generation or not self.controls.runnable:
+                return "interrupted"
+            # The owner approved this action as proposed on the current screen.
+            self._plan_generation = self.controls.generation
         return decision
 
     def _governor_message(self, why: str) -> str:
@@ -732,19 +741,24 @@ class LiveSession:
                 self._ui.emit("step", index=self._step, text=action.intent, status="skipped")
                 return None
 
-        if self.controls.mode == "step" and not proposed:
-            # Switched to step mode after planning (e.g. while the guard card was up):
-            # nothing acts in step mode without being proposed and Go'd.
-            step = await self._propose(action, state)
-            if step == "skip":
-                self._history.append(HistoryItem(
-                    action, False, "The owner skipped this step; nothing was done."))
-                self._ui.emit("step", index=self._step, text=action.intent, status="skipped")
-                return None
-            if step != "go":
-                raise _Superseded
-
-        fresh, targeted = await self._precheck(action, state, verdict)
+        while True:
+            if self.controls.mode == "step" and not proposed:
+                # Switched to step mode after planning (e.g. while the guard card was up,
+                # or during the pre-check): nothing acts without a proposal and a Go.
+                step = await self._propose(action, state)
+                if step == "skip":
+                    self._history.append(HistoryItem(
+                        action, False, "The owner skipped this step; nothing was done."))
+                    self._ui.emit("step", index=self._step, text=action.intent,
+                                  status="skipped")
+                    return None
+                if step != "go":
+                    raise _Superseded
+                proposed = True
+            fresh, targeted = await self._precheck(action, state, verdict)
+            if targeted is not None and self.controls.mode == "step" and not proposed:
+                continue  # flipped to step mode during the pre-check: propose first
+            break
         if targeted is None:
             self._history.append(HistoryItem(action, False, self._stale_note(action, state)))
             self._ui.emit("step", index=self._step, text=action.intent, status="failed")
@@ -1044,7 +1058,8 @@ class LiveSession:
         ):
             # The retry is a new act: same app/host, same targets, same (no) verdict.
             retry_state, retry = await self._precheck(action, state, None)
-            if retry is not None:
+            # A flip to step mode (or any control) during the retry's pre-check: no retry.
+            if retry is not None and self.controls.mode != "step" and self._is_current():
                 post = retry_state
                 try:
                     result = await self._send(retry, post, decision)
@@ -1351,8 +1366,14 @@ class LiveSession:
                 "undo": True,
                 "of": name,
                 "step": self._step,
-                "action": payload["type"],
-                "payload": {k: v for k, v in payload.items() if k not in _FREE_TEXT_FIELDS},
+                # Audited under the action it is equivalent to (a restore is a
+                # type_text replace_all); the app executes ``payload`` (set_value).
+                "action": undo_action.name,
+                "payload": {
+                    k: v for k, v in to_payload(undo_action).items()
+                    if k not in _FREE_TEXT_FIELDS
+                },
+                "wire_type": payload["type"],
                 "guard": decision,
                 "screen": fresh.fingerprint(),
                 "text": {

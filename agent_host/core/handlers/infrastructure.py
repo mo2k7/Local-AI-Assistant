@@ -916,6 +916,10 @@ class InfrastructureHandlers:
         except ValueError as exc:
             await self._computer_reply_error(request, client, str(exc))
             return
+        except Exception as exc:  # a steer must never take the IPC handler down
+            logger.warning("computer-use: steer failed: %s", exc, exc_info=True)
+            await self._computer_reply_error(request, client, "The steer could not be applied")
+            return
         await client.send(ResultMessage.create(request.id, "ok").to_bytes())
 
     def _computer_register_guard(self, guard_id: str, future: Any) -> None:

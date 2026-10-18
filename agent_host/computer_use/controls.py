@@ -210,7 +210,12 @@ class SessionControls:
     def set_mode(self, mode: str) -> None:
         if mode not in MODES:
             raise ValueError(f"unknown mode {mode!r}; use one of {', '.join(MODES)}")
+        previous = self.mode
         self.mode = mode  # type: ignore[assignment]
+        if mode == "step" and previous != "step":
+            # A plan made in auto mode is out of date: nothing acts in step mode
+            # without being proposed (leaving step mode approves the proposal instead).
+            self.generation += 1
         if mode == "auto" and self.awaiting_step:
             self._decide_step("go")  # leaving step mode approves the proposed step
         self._changed()

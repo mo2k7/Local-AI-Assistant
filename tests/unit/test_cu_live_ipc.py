@@ -635,3 +635,20 @@ async def test_computer_start_refusal_reaches_the_app() -> None:
     assert [e["text"] for e in app.ui("error")] == [message]
     assert app.ui("state")[-1]["state"] == "stopped"
     assert all(e["envelope_id"] == "start-1" for e in app.sent)
+
+
+@pytest.mark.asyncio
+async def test_steer_handler_survives_a_failing_session_callback() -> None:
+    model = Model([BLOCK])
+    infra, app, audit, client = make(model)
+    task = asyncio.create_task(run(infra, client))
+    await until(lambda: model.calls == 1)
+
+    def boom(*args: Any, **kwargs: Any) -> None:
+        raise RuntimeError("callback failed")
+
+    infra._computer_live.controls.steer = boom  # type: ignore[method-assign]
+    await infra.handle_computer_steer(Req("s", {"kind": "say", "text": "hi"}), client)
+    assert client.errors()  # reported, not raised out of the IPC handler
+    await infra.handle_computer_stop(Req("stop", {}), client)
+    await asyncio.wait_for(task, timeout=5)
