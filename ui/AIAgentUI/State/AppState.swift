@@ -932,15 +932,19 @@ final class AppState: ObservableObject {
         let cuAgent = ComputerUseAgent(ipc: ipcClient)
         self.computerUseAgent = cuAgent
 
-        // ⌘⌥Esc kill switch: hide the presence overlay and stop the backend session.
+        // ⌘⌥Esc kill switch: dismiss the overlays and stop the backend session.
         // Registered here (rather than AppDelegate) because ipcClient is owned by AppState.
         // Uses GlobalHotkeyManager's dedicated kill-switch path so it does not clobber Cmd+K.
         let killSwitchClient = ipcClient
         GlobalHotkeyManager.shared.onKillSwitchPressed = {
             PresenceOverlayController.shared.hide()
-            // computer.stop also makes the backend deny every pending
+            LiveOverlayController.shared.hide()
+            // Stopping also makes the backend deny every pending
             // computer-use approval; drop the prompt immediately.
             ComputerUseApprovalController.shared.dismissAll()
+            // Live session: computer.control{stop}. Legacy session: computer.stop.
+            // Sent independently so neither waits on the other.
+            Task { @MainActor in try? await killSwitchClient.sendControl(action: "stop") }
             Task { @MainActor in try? await killSwitchClient.sendComputerStop() }
         }
         GlobalHotkeyManager.shared.registerKillSwitch(

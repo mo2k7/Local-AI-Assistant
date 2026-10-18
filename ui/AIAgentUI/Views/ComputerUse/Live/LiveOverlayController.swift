@@ -118,6 +118,20 @@ final class LiveOverlayController {
         return regions.contains(point)
     }
 
+    /// Real input aimed at the overlay itself (a click on the bar, panel or
+    /// guard card, anything while pointing, typing into the steer field). The
+    /// owner-input monitor does not count it as taking over.
+    func ownsInput(_ event: CGEvent) -> Bool {
+        guard isVisible else { return false }
+        switch event.type {
+        case .keyDown, .keyUp:
+            return panel?.isKeyWindow ?? false
+        default:
+            // CGEvent locations are global, top-left of the primary display = protocol coordinates.
+            return containsInteractivePoint(event.location)
+        }
+    }
+
     /// Give keyboard focus back to the app the agent is driving (after typing a
     /// steer, and before the agent injects input).
     func relinquishKeyFocus() {
@@ -272,10 +286,9 @@ enum LiveOverlayInputFilter {
         return isProvablyRealInput(cg)
     }
 
+    /// The same predicate as `UserInputMonitor.isSynthetic` (inverted): one implementation.
     static func isProvablyRealInput(_ event: CGEvent) -> Bool {
-        let hid = Int64(CGEventSourceStateID.hidSystemState.rawValue)
-        return event.getIntegerValueField(.eventSourceUserData) != LiveInput.syntheticTag
-            && event.getIntegerValueField(.eventSourceStateID) == hid
+        LiveInput.isProvablyRealHardware(event)
     }
 
     /// Mouse buttons, drags, moves and keys: the events that could press a

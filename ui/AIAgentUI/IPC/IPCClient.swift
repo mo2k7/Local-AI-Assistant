@@ -931,6 +931,14 @@ final class IPCClient: ObservableObject {
         _ = try await sendRPC(method: "computer.stop", params: [:])
     }
 
+    /// Live computer use: `computer.control {action, mode?}`
+    /// (docs/computer-use-live-protocol.md §2).
+    func sendControl(action: String, mode: String? = nil) async throws {
+        var params: [String: AnyCodable] = ["action": AnyCodable(action)]
+        if let mode { params["mode"] = AnyCodable(mode) }
+        _ = try await sendRPC(method: "computer.control", params: params)
+    }
+
     /// Streams one base64-encoded PCM16 mic frame to the active computer-use
     /// session. `continuous` routes it through backend VAD (always-on mic);
     /// otherwise it buffers until `sendComputerVoiceEnd` (push-to-talk).
