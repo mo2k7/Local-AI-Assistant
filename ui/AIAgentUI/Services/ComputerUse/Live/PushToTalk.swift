@@ -54,9 +54,12 @@ protocol SpeechRecognizing: AnyObject {
     /// Start capturing and recognising, on-device only. Results and errors
     /// arrive on the main actor; a result with `isFinal` ends the session.
     /// Idempotent: tears down any previous session first.
+    /// `onInterrupted` fires when the audio route changes under the session
+    /// (e.g. a microphone switch, `AVAudioEngineConfigurationChange`).
     func start(
         onResult: @escaping @MainActor (_ text: String, _ isFinal: Bool) -> Void,
-        onError: @escaping @MainActor (_ message: String) -> Void
+        onError: @escaping @MainActor (_ message: String) -> Void,
+        onInterrupted: @escaping @MainActor (_ reason: String) -> Void
     ) throws
     /// Stop capturing; the final result (or an error) follows.
     func finish()
@@ -74,6 +77,10 @@ final class PushToTalk {
     static let unavailablePrefix = "Voice unavailable — type instead"
     static let maxSessionSeconds: TimeInterval = 60
     static let finalTimeoutSeconds: TimeInterval = 3
+    static let deviceChangedNotice = "Microphone changed — hold the talk key again"
+    /// Consecutive polls that must find the hold gone before cancelling (a
+    /// real release may be in flight).
+    static let lostReleasePolls = 2
 
     private let onPartial: @MainActor (String) -> Void
     private let onFinal: @MainActor (String) -> Void
@@ -101,6 +108,9 @@ final class PushToTalk {
     /// Bumped per session so late callbacks from an old session are dropped.
     private var session = 0
     private var poller: Task<Void, Never>?
+    private var missedPolls = 0
+    /// Why the last session was dropped (`cancelAll(reason:)`), for logs / tests.
+    private(set) var lastCancelReason: String?
 
     /// - Parameters:
     ///   - now: monotonic seconds (default `systemUptime`).
@@ -118,7 +128,7 @@ final class PushToTalk {
         microphone: (any MicrophoneAuthorizing)? = nil,
         now: (@MainActor () -> TimeInterval)? = nil,
         isHeld: (@MainActor (TalkSource) -> Bool)? = nil,
-        isSuspended: @escaping @MainActor () -> Bool = { false },
+        isSuspended: @escaping @MainActor () -> Bool,
         pollInterval: Duration? = .milliseconds(200),
         releaseTail: Duration? = .milliseconds(250)
     ) {
@@ -148,7 +158,7 @@ final class PushToTalk {
     // MARK: Hold / release
 
     /// Talk key / mic button pressed (the caller has checked provenance).
-    func begin(source: TalkSource = .button) {
+    func begin(source: TalkSource) {
         guard !isHeld, !isListening, !permissionPending, !isSuspended() else { return }
         isHeld = true
         self.source = source
@@ -194,6 +204,13 @@ final class PushToTalk {
         recognizer.cancel()
     }
 
+    /// Drop whatever is going on, from any path (kill switch, stop, hide,
+    /// suspension). Idempotent; nothing is sent.
+    func cancelAll(reason: String) {
+        lastCancelReason = reason
+        cancel()
+    }
+
     // MARK: Safety poll (I3)
 
     /// One safety check (every 200 ms while capturing; tests call it).
@@ -205,8 +222,11 @@ final class PushToTalk {
         if ended {
             if t - endedAt > Self.finalTimeoutSeconds { cancel() }
         } else if !isHeldProbe(source) {
-            // The release was lost: the key / button is no longer down.
-            cancel()
+            // The release was lost: the key / button is no longer down (after a grace poll).
+            missedPolls += 1
+            if missedPolls >= Self.lostReleasePolls { cancel() }
+        } else {
+            missedPolls = 0
         }
     }
 
@@ -279,6 +299,7 @@ final class PushToTalk {
         session += 1
         let current = session
         ended = false
+        missedPolls = 0
         do {
             try recognizer.start(
                 onResult: { [weak self] text, isFinal in
@@ -286,6 +307,9 @@ final class PushToTalk {
                 },
                 onError: { [weak self] _ in
                     self?.failed(session: current)
+                },
+                onInterrupted: { [weak self] _ in
+                    self?.interrupted(session: current)
                 }
             )
             isListening = true
@@ -306,8 +330,10 @@ final class PushToTalk {
     private func received(_ text: String, isFinal: Bool, session current: Int) {
         guard current == session, isListening else { return }
         if isFinal {
-            // The recognizer may finish on its own while still held: always tear down (I4).
+            // The recognizer may finish on its own while still held: always tear
+            // down (I4) and clear the hold so a new press can start at once.
             isListening = false
+            isHeld = false
             ended = false
             stopPolling()
             recognizer.cancel()
@@ -323,6 +349,13 @@ final class PushToTalk {
     private func failed(session current: Int) {
         guard current == session, isListening else { return }
         cancel()
+    }
+
+    /// The microphone changed under the session: drop it and say so.
+    private func interrupted(session current: Int) {
+        guard current == session, isListening else { return }
+        cancelAll(reason: "audio device changed")
+        onUnavailable(Self.deviceChangedNotice)
     }
 }
 
@@ -367,7 +400,7 @@ final class PushToTalkKeyMonitor {
         onCancel: @escaping @MainActor () -> Void = {},
         onUnavailable: @escaping @MainActor (String) -> Void = { _ in },
         isTrusted: @escaping @MainActor () -> Bool = { AXIsProcessTrusted() },
-        isSuspended: @escaping @MainActor () -> Bool = { false }
+        isSuspended: @escaping @MainActor () -> Bool
     ) {
         self.onPress = onPress
         self.onRelease = onRelease
@@ -410,29 +443,100 @@ final class PushToTalkKeyMonitor {
         isLatched = false
     }
 
+    /// The utterance was cancelled from elsewhere (stop, hide, kill switch,
+    /// suspension): ignore this fn hold until fn is released (P1).
+    func cancelHold() {
+        if isDown { isLatched = true }
+    }
+
     /// One `flagsChanged` / `keyDown` event (tests feed constructed events).
     func handle(_ event: NSEvent) {
         if event.type == .keyDown {
             // fn + any key while talking: cancel and latch until fn is released (I2).
-            guard isDown, !isLatched else { return }
-            isLatched = true
-            onCancel()
+            latchAndCancel()
             return
         }
         guard event.type == .flagsChanged else { return }
-        let down = PushToTalkKey.isTalkKeyDown(event.modifierFlags)
-        if down {
-            guard !isDown, !isLatched, !isSuspended(), PushToTalkKey.isRealPress(event) else { return }
-            isDown = true
-            onPress()
-        } else {
-            // Releasing is always honoured (it only ends capture).
-            let wasLatched = isLatched
-            isLatched = false
-            guard isDown else { return }
-            isDown = false
-            if !wasLatched { onRelease() }
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask).subtracting(.capsLock)
+        if isDown {
+            if !flags.contains(.function) {
+                // Released: honoured unless the hold was cancelled.
+                let wasLatched = isLatched
+                isDown = false
+                isLatched = false
+                if !wasLatched { onRelease() }
+            } else if flags != .function {
+                // Another modifier joined fn (e.g. ⌘ of ⌘⌥Esc): cancel, never send (P2).
+                latchAndCancel()
+            }
+            return
         }
+        guard PushToTalkKey.isTalkKeyDown(event.modifierFlags), !isSuspended(),
+              PushToTalkKey.isRealPress(event) else { return }
+        isDown = true
+        isLatched = false
+        onPress()
+    }
+
+    private func latchAndCancel() {
+        guard isDown, !isLatched else { return }
+        isLatched = true
+        onCancel()
+    }
+}
+
+// MARK: - Session glue (mic button + fn key + recognizer)
+
+/// Wires the overlay's mic button and the fn key to one `PushToTalk`, so every
+/// cancel path (Stop, hide, suspension, kill switch, button gone) drops the
+/// utterance whichever way it was started, and a cancelled fn hold stays
+/// latched until fn is released (P1). Task 13b creates one per live session.
+@MainActor
+final class PushToTalkSession {
+    let ptt: PushToTalk
+    private(set) var keys: PushToTalkKeyMonitor!
+
+    init(
+        model: LiveOverlayModel,
+        ptt: PushToTalk,
+        isSuspended: @escaping @MainActor () -> Bool,
+        isTrusted: @escaping @MainActor () -> Bool = { AXIsProcessTrusted() },
+        onUnavailable: @escaping @MainActor (String) -> Void
+    ) {
+        self.ptt = ptt
+        keys = PushToTalkKeyMonitor(
+            onPress: { [weak self] in self?.ptt.begin(source: .key) },
+            onRelease: { [weak self] in self?.ptt.end() },
+            onCancel: { [weak self] in self?.ptt.cancelAll(reason: "fn combined with another key") },
+            onUnavailable: onUnavailable,
+            isTrusted: isTrusted,
+            isSuspended: isSuspended
+        )
+        model.onTalk = { [weak self] event in
+            guard let self else { return }
+            switch event {
+            case .press: self.ptt.begin(source: .button)
+            case .release: self.ptt.end()
+            case .cancel: self.cancelAll(reason: "overlay cancel")
+            }
+        }
+    }
+
+    /// Start watching the fn key (installs monitors; never called by tests).
+    func start() { keys.start() }
+
+    /// Mandatory at session end.
+    func stop() {
+        keys.stop()
+        ptt.cancelAll(reason: "session ended")
+    }
+
+    /// ⌘⌥Esc: drop any utterance, key or button; never send it.
+    func killSwitch() { cancelAll(reason: "kill switch") }
+
+    private func cancelAll(reason: String) {
+        ptt.cancelAll(reason: reason)
+        keys.cancelHold()
     }
 }
 
@@ -448,12 +552,20 @@ enum AudioTapInstaller {
         format: AVAudioFormat?,
         sink: @escaping @Sendable (AVAudioPCMBuffer) -> Void
     ) throws {
-        let block: AVAudioNodeTapBlock = { @Sendable buffer, _ in sink(buffer) }
+        let block: AVAudioNodeTapBlock = makeTapBlock(sink: sink)
         if #available(macOS 27, *) {
             try node.__installTap(onBus: 0, bufferSize: bufferSize, format: format, error: (), block: block)
         } else {
             node.installTap(onBus: 0, bufferSize: bufferSize, format: format, block: block)
         }
+    }
+
+    /// The tap block: `@Sendable` by type and built in a nonisolated function,
+    /// so it can never be (or become) main-actor isolated.
+    nonisolated static func makeTapBlock(
+        sink: @escaping @Sendable (AVAudioPCMBuffer) -> Void
+    ) -> @Sendable (AVAudioPCMBuffer, AVAudioTime) -> Void {
+        { @Sendable buffer, _ in sink(buffer) }
     }
 
     /// A usable input format (I6): a real sample rate and at least one channel.
@@ -522,6 +634,7 @@ final class AppleSpeechRecognizer: SpeechRecognizing {
     private var request: SFSpeechAudioBufferRecognitionRequest?
     private var task: SFSpeechRecognitionTask?
     private var tapInstalled = false
+    private var configObserver: NSObjectProtocol?
 
     init(locale: Locale = .current) {
         recognizer = SFSpeechRecognizer(locale: locale)
@@ -541,7 +654,8 @@ final class AppleSpeechRecognizer: SpeechRecognizing {
 
     func start(
         onResult: @escaping @MainActor (String, Bool) -> Void,
-        onError: @escaping @MainActor (String) -> Void
+        onError: @escaping @MainActor (String) -> Void,
+        onInterrupted: @escaping @MainActor (String) -> Void
     ) throws {
         // Idempotent (I4): never two taps / two engines.
         cancel()
@@ -567,6 +681,19 @@ final class AppleSpeechRecognizer: SpeechRecognizing {
         self.request = request
         task = recognizer.recognitionTask(with: request, resultHandler: Self.resultHandler(
             onResult: onResult, onError: onError))
+        configObserver = Self.observeConfigurationChange(of: engine, onInterrupted)
+    }
+
+    /// A device switch reconfigures the engine (the tap's format is now wrong).
+    /// The observer block is built nonisolated and hops to the main actor.
+    nonisolated static func observeConfigurationChange(
+        of engine: AVAudioEngine, _ onInterrupted: @escaping @MainActor (String) -> Void
+    ) -> NSObjectProtocol {
+        NotificationCenter.default.addObserver(
+            forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil
+        ) { @Sendable _ in
+            Task { @MainActor in onInterrupted("audio configuration changed") }
+        }
     }
 
     func finish() {
@@ -582,6 +709,8 @@ final class AppleSpeechRecognizer: SpeechRecognizing {
     }
 
     private func teardownAudio() {
+        if let configObserver { NotificationCenter.default.removeObserver(configObserver) }
+        configObserver = nil
         if engine.isRunning { engine.stop() }
         if tapInstalled {
             engine.inputNode.removeTap(onBus: 0)

@@ -110,7 +110,7 @@ private struct TalkButton: View {
             )
             .onDisappear {
                 pressed = false
-                model.talkCancelled()
+                model.talkButtonDisappeared()
             }
             .help("Hold to talk (or hold fn)")
             .accessibilityLabel("Hold to talk")

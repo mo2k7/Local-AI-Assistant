@@ -816,10 +816,14 @@ final class LiveOverlayModel: ObservableObject {
     /// The hold ended abnormally (button gone, overlay hidden, agent injecting,
     /// stop): the utterance is dropped.
     func talkCancelled() {
-        guard talkHeld else { return }
+        // Always emitted (P1): an fn-key hold has no button hold recorded here,
+        // and must be dropped by Stop / hide / suspension too.
         talkHeld = false
         onTalk?(.cancel)
     }
+
+    /// The mic button left the screen mid-hold (or at all): cancel.
+    func talkButtonDisappeared() { talkCancelled() }
 
     static func notArmedNote(_ card: GuardCard) -> String {
         if card.whatIsEmpty {
