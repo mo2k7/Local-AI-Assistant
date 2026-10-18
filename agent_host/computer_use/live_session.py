@@ -121,6 +121,9 @@ _NOT_SCREEN_RESOLVED = frozenset({"wait", "navigate", "open_app", "run_shell", "
 
 
 STOPPED_BY_OWNER = "Stopped by the owner"
+#: An ``act_result`` error with this prefix means the app can't tell whether the action
+#: happened (Ruling 50): handled exactly like an act timeout (re-perceive, never retry).
+OUTCOME_UNKNOWN_PREFIX = "outcome_unknown:"
 HEARD_EFFECT = "adjusting at next step"
 ANSWER_EFFECT = "answer received"
 #: Actions recorded for undo (scroll, wait and right-click change no content).
@@ -791,7 +794,9 @@ class LiveSession:
         try:
             # A stop / take-over / pause / undo abandons the card: nothing is recorded.
             with self.controls.cancel_scope(WAIT_INTERRUPTING) as scope:
-                answer = await scope.run(self._prompt.ask(verdict, verdict.frame))
+                answer = await scope.run(
+                    self._prompt.ask(verdict, verdict.frame, action=action)
+                )
         finally:
             self._owner_wait += time.monotonic() - waited_from
             self._set_activity("running")
@@ -962,11 +967,14 @@ class LiveSession:
         self._pointed = None  # the owner's pointing applied to this step
         try:
             # Never cancelled by an owner control; bounded so a hung app can't hang us.
-            return await asyncio.wait_for(
+            result = await asyncio.wait_for(
                 self._actuator.act(payload), timeout=self._policy.act_timeout_s
             )
         except TimeoutError:
             raise _ActUnknown from None
+        if not result.ok and str(result.error).startswith(OUTCOME_UNKNOWN_PREFIX):
+            raise _ActUnknown  # Ruling 50: the app can't tell whether it happened
+        return result
 
     async def _execute(
         self,

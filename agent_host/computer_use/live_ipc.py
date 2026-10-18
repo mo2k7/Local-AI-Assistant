@@ -232,6 +232,14 @@ class IPCGuardPrompt:
         self._timeout_s = timeout_s
 
     @staticmethod
+    def card_what(verdict: GuardVerdict) -> tuple[str, bool]:
+        """The card text and whether it was shortened (Ruling 64: then the app offers only
+        Deny and Show me first). Shell and credential cards are never shortened."""
+        if verdict.category in (GuardCategory.SHELL, GuardCategory.CREDENTIAL):
+            return verdict.full_what, False
+        return verdict.what, verdict.what != verdict.full_what
+
+    @staticmethod
     def card_full_what(verdict: GuardVerdict, action: PlannedAction | None) -> str:
         """For a shell card, the exact command string (the app latches it, Ruling 55b)."""
         if (
@@ -252,6 +260,7 @@ class IPCGuardPrompt:
         future: asyncio.Future[bool] = asyncio.get_running_loop().create_future()
         self._register(guard_id, future)  # registered before the app can see the card
         decision = "cancelled"
+        what, what_truncated = self.card_what(verdict)
         try:
             delivered = await self._outbox.send(
                 "ui",
@@ -259,7 +268,8 @@ class IPCGuardPrompt:
                     "kind": "guard",
                     "guard_id": guard_id,
                     "category": verdict.category.value,
-                    "what": verdict.what,
+                    "what": what,
+                    "what_truncated": what_truncated,
                     "why": verdict.why,
                     "buttons": list(verdict.buttons),
                     "timeout_s": int(self._timeout_s) if float(self._timeout_s).is_integer()

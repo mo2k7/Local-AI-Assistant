@@ -425,3 +425,26 @@ async def test_denied_task_is_not_re_prompted_in_the_same_request(
         assert len(refusals) == 2 and all(r["ok"] is False for r in refusals)
     finally:
         await _stop(run_task)
+
+
+@pytest.mark.anyio
+async def test_unsupported_model_is_refused_before_any_approval_prompt(
+    server_harness, monkeypatch
+) -> None:
+    reason = "The selected model 'tts-1' can't run computer use: it needs image input"
+    monkeypatch.setattr(
+        _ComputerUseCallingClient, "supports_computer_agent",
+        lambda self, model: (False, reason), raising=False,
+    )
+    run_task, server, client, session_id = await _start(server_harness)
+    try:
+        rid = "req-cu-unsupported"
+        await _prompt(server, client, session_id, rid)
+        await _wait_until(lambda: _status_complete(client, rid), what="request complete")
+        assert _approval_prompt(client, rid) is None  # the owner is never asked
+        assert server_harness.launches == []
+        responses = _computer_use_function_responses()
+        assert responses and responses[0]["ok"] is False
+        assert reason in responses[0]["output"] and "NOT operated" in responses[0]["output"]
+    finally:
+        await _stop(run_task)

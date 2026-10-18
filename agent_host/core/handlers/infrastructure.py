@@ -13,7 +13,6 @@ import logging
 import math
 import os
 import time
-import uuid
 from typing import Any
 
 from agent_host.core.services.prompt_service import (
@@ -64,132 +63,27 @@ def _audit_text_fields(
     return fields
 
 
-def _safety_view(entry: Any) -> dict[str, Any]:
-    """Flatten a lifted Gemini safety_decision for the approval prompt."""
-    if not isinstance(entry, dict):
-        return {"function": "", "decision": str(entry), "explanation": ""}
-    decision = entry.get("decision")
-    if isinstance(decision, dict):
-        return {
-            "function": str(entry.get("function") or ""),
-            "decision": str(decision.get("decision") or ""),
-            "explanation": str(decision.get("explanation") or ""),
-        }
-    return {
-        "function": str(entry.get("function") or ""),
-        "decision": "" if decision is None else str(decision),
-        "explanation": "",
-    }
+_LIVE_FREE_TEXT_NEVER_STORED = frozenset({"text"})
 
 
-class _IPCComputerUseApprover:
-    """``ActionApprovalClient`` over the EXISTING tool-confirmation channel.
+def _live_audit_record(record: dict[str, Any], *, include_text: bool) -> tuple[str, dict[str, Any]]:
+    """Audit-safe form of a live-session record: ``(event type, data)``.
 
-    Each per-action approval registers a fresh ``cu-approval-<uuid>`` key in
-    ``_pending_tool_confirmations`` (owner = the session's client), tells the
-    app via a ``computer``/``approval_request`` lifecycle event carrying the
-    exact action, and waits for that client's ``tool.confirm {request_id:
-    <approval_id>, approved}``. A unique key per approval means a late or
-    duplicated click can never approve a different action. Fails closed:
-    undeliverable prompt, timeout, stop, disconnect → not approved.
+    Every value under the record's ``"text"`` mapping is free text (typed text,
+    commands, intents, screen labels, guard card text, summaries) and is reduced to a
+    SHA-256 hash and length unless ``audit_include_prompt`` is on. Typed text itself
+    (the ``text`` key) is never stored, even then: it can be a password.
     """
-
-    def __init__(
-        self,
-        handlers: "InfrastructureHandlers",
-        *,
-        client: Any,
-        envelope_request_id: str,
-        require_in_flight: bool,
-        timeout_seconds: float,
-    ) -> None:
-        self._h = handlers
-        self._client = client
-        self._envelope = envelope_request_id
-        self._require_in_flight = require_in_flight
-        self._timeout = float(timeout_seconds)
-
-    async def request_approval(self, request: Any) -> str:
-        from agent_host.computer_use.ports import (
-            APPROVAL_APPROVED,
-            APPROVAL_DENIED,
-            APPROVAL_TIMEOUT,
-        )
-
-        h = self._h
-        if h._computer_stop_requested:
-            return APPROVAL_DENIED
-        approval_id = f"cu-approval-{uuid.uuid4().hex}"
-        future: asyncio.Future[bool] = asyncio.get_running_loop().create_future()
-        # Register BEFORE telling the app: a stop/disconnect landing at any
-        # later point finds this entry and resolves it as denied.
-        h._pending_tool_confirmations[approval_id] = (self._client.address, future)
-        h._computer_approval_ids.add(approval_id)
-        decision = APPROVAL_DENIED
-        try:
-            if h._computer_stop_requested:
-                return APPROVAL_DENIED
-            delivered = await h._computer_send(
-                self._client,
-                "approval_request",
-                self._envelope,
-                {
-                    "approval_id": approval_id,
-                    "kind": request.kind,
-                    "reasons": list(request.reasons),
-                    "action_type": request.action_type,
-                    "summary": request.summary,
-                    "action": dict(request.action),
-                    "safety": [_safety_view(entry) for entry in request.safety],
-                    "timeout_seconds": self._timeout,
-                },
-                require_in_flight=self._require_in_flight,
-            )
-            if delivered is False:
-                return APPROVAL_DENIED  # nobody can see the prompt → never approve
-            await self._send_status(awaiting=True, detail=request.action_type)
-            try:
-                approved = await asyncio.wait_for(future, timeout=self._timeout)
-            except asyncio.TimeoutError:
-                decision = APPROVAL_TIMEOUT
-                return decision
-            decision = APPROVAL_APPROVED if approved is True else APPROVAL_DENIED
-            return decision
-        finally:
-            h._pending_tool_confirmations.pop(approval_id, None)
-            h._computer_approval_ids.discard(approval_id)
-            if not future.done():
-                future.cancel()
-            try:
-                # Lets the app dismiss the prompt (timeout / stop / answered).
-                await h._computer_send(
-                    self._client,
-                    "approval_resolved",
-                    self._envelope,
-                    {"approval_id": approval_id, "decision": decision},
-                    require_in_flight=self._require_in_flight,
-                )
-                await self._send_status(awaiting=False, detail="computer_use")
-            except Exception as exc:  # best effort; the decision stands
-                logger.debug("approval_resolved notify failed: %s", exc)
-
-    async def _send_status(self, *, awaiting: bool, detail: str) -> None:
-        # Only the prompt path has a request the status bar is tracking.
-        if not self._require_in_flight:
-            return
-        from agent_host.contracts.types.ipc_messages import StatusUpdate
-
-        status = (
-            StatusUpdate.awaiting_approval(self._envelope, f"Awaiting approval for {detail}")
-            if awaiting
-            else StatusUpdate.calling_tool(self._envelope, detail)
-        )
-        await self._h._ipc_bridge.send_request_message(
-            client=self._client,
-            request_id=self._envelope,
-            payload=status.to_bytes(),
-            require_in_flight=True,
-        )
+    event = str(record.get("type") or "computer_event")
+    data: dict[str, Any] = {k: v for k, v in record.items() if k not in ("type", "text")}
+    free = record.get("text")
+    if isinstance(free, dict) and free:
+        hashed: dict[str, Any] = {}
+        for key, value in free.items():
+            keep = include_text and key not in _LIVE_FREE_TEXT_NEVER_STORED
+            hashed.update(_audit_text_fields(str(key), value, include_text=keep))
+        data["text"] = hashed
+    return event, data
 
 
 class InfrastructureHandlers:
@@ -278,18 +172,17 @@ class InfrastructureHandlers:
         # Will be set after construction via set_nlp_preload_task()
         self._plan_mode_nlp_preload_task: asyncio.Task[None] | None = None
 
-        # Computer-use session state (Plan 3). `_gemini_cu` is injected at
-        # composition root (main.py); the registry/runner are created per
-        # session, mirroring `_pending_screen_captures`. Only one session may
-        # drive the machine at a time — there is exactly one mouse.
-        self._computer_registry: Any = None
-        self._computer_runner: Any = None
+        # Live computer-use session state. Only one session may drive the machine
+        # at a time — there is exactly one mouse.
         self._computer_session_active: bool = False
-        self._computer_voice: Any = None
-        self._gemini_cu: Any = None
-        # Per-action approval keys (in _pending_tool_confirmations) owned by
-        # the running session, so stop/disconnect can deny them immediately.
+        self._computer_live: Any = None          # LiveSession while one runs
+        self._computer_pending: Any = None       # its PendingOps (op_id → reply)
+        self._computer_live_policy: Any = None   # SessionPolicy override (tests)
+        # Guard-card ids (in _pending_tool_confirmations) owned by the running
+        # session, so stop/disconnect can deny them immediately, and the scope each
+        # tool.confirm answered with.
         self._computer_approval_ids: set[str] = set()
+        self._computer_guard_scopes: dict[str, str] = {}
         # Set when the ACTIVE session is stopped (kill switch / computer.stop /
         # disconnect); closes the race with an approval about to register.
         self._computer_stop_requested: bool = False
@@ -787,6 +680,18 @@ class InfrastructureHandlers:
             return
 
         owner_client_id, pending_future = pending
+        guard_scopes: dict[str, str] = getattr(self, "_computer_guard_scopes", {})
+        if target_request_id in guard_scopes:
+            # A guard card (protocol C9): scope "once" (default) or "task".
+            scope = request.params.get("scope", "once")
+            if scope not in ("once", "task"):
+                await client.send(
+                    ErrorMessage.invalid_request(
+                        request.id, "scope must be 'once' or 'task'"
+                    ).to_bytes()
+                )
+                await client.send(StatusUpdate.complete(request.id).to_bytes())
+                return
         if owner_client_id != client.address:
             await client.send(
                 ErrorMessage.invalid_request(
@@ -798,6 +703,10 @@ class InfrastructureHandlers:
             return
 
         if not pending_future.done():
+            if target_request_id in guard_scopes:
+                guard_scopes[target_request_id] = str(
+                    request.params.get("scope", "once")
+                )
             pending_future.set_result(approved_value)
 
         acknowledgement = ResultMessage.create(
@@ -864,7 +773,7 @@ class InfrastructureHandlers:
         await client.send(StatusUpdate.complete(request.id).to_bytes())
 
     # ------------------------------------------------------------------
-    # computer.* handlers (Plan 3 — mirror handle_screen_capture)
+    # computer.* handlers — the live computer-use session (docs/computer-use-live-protocol.md)
     # ------------------------------------------------------------------
 
     # request senders (lifecycle events to the app)
@@ -882,10 +791,9 @@ class InfrastructureHandlers:
 
         ``request_id`` must be an id the IPC bridge knows (the in-flight prompt
         request, or an RPC id with ``require_in_flight=False``). Per-operation
-        correlation ids for capture/execute round-trips ride in ``payload``
-        ["request_id"] — the Swift agent answers with that one. Using the
-        per-op uuid as the envelope id silently drops the send (the bridge
-        gates unknown ids when ``require_in_flight`` is set).
+        correlation ids ride in ``payload["op_id"]``. Using the per-op id as the
+        envelope id would silently drop the send (the bridge gates unknown ids when
+        ``require_in_flight`` is set).
         """
         from agent_host.contracts.types.ipc_messages import SystemMessage
 
@@ -899,25 +807,127 @@ class InfrastructureHandlers:
         )
         return delivered is not False
 
-    async def handle_computer_capture_response(self, request, client) -> None:
+    def _computer_audit(self, record: dict) -> None:
+        """``Auditor`` for the live session: free text is hashed, screenshots never kept."""
+        event, data = _live_audit_record(record, include_text=self._audit_include_prompt())
+        self._audit_logger.log_event(event, data)
+
+    def _computer_owner_error(self, client: Any) -> str | None:
+        """Why ``client`` may not drive the running session (``None`` if it may)."""
+        if self._computer_live is None:
+            return "No computer-use session is running"
+        if getattr(client, "address", None) != self._computer_client_address:
+            return "Only the client that started the session can control it"
+        return None
+
+    async def _computer_reply_error(self, request: Any, client: Any, message: str) -> None:
+        from agent_host.contracts.types.ipc_messages import ErrorMessage, StatusUpdate
+
+        await client.send(ErrorMessage.invalid_request(request.id, message).to_bytes())
+        await client.send(StatusUpdate.complete(request.id).to_bytes())
+
+    async def _computer_app_reply(self, request: Any, client: Any, kind: str) -> None:
+        """``computer.screen_state`` / ``computer.act_result``: hand the reply to the
+        waiting op, or drop it (late / unknown op id) with an audit note (Ruling 47)."""
         from agent_host.contracts.types.ipc_messages import ResultMessage
 
-        self._computer_registry.resolve(request.params.get("request_id"), {
-            "image_data": request.params.get("image_data", ""),
-            "width_pt": request.params.get("width_pt", 0),
-            "height_pt": request.params.get("height_pt", 0),
-            "error": request.params.get("error", ""),
-        })
+        params = request.params if isinstance(request.params, dict) else {}
+        op_id = params.get("op_id")
+        pending = self._computer_pending
+        owner_ok = getattr(client, "address", None) == self._computer_client_address
+        if pending is None or not owner_ok:
+            reason = "no_session" if pending is None else "wrong_client"
+        else:
+            reason = pending.resolve(op_id, kind, dict(params))
+        if reason is not None:
+            try:
+                self._audit_logger.log_event(
+                    "computer_late_reply",
+                    {"kind": kind, "op_id": str(op_id)[:64], "reason": reason},
+                )
+            except Exception as exc:  # the drop stands even if the note can't be written
+                logger.warning("computer-use: late-reply audit failed: %s", exc)
         await client.send(ResultMessage.create(request.id, "ok").to_bytes())
 
-    async def handle_computer_execute_response(self, request, client) -> None:
+    async def handle_computer_screen_state(self, request, client) -> None:
+        await self._computer_app_reply(request, client, "perceive")
+
+    async def handle_computer_act_result(self, request, client) -> None:
+        await self._computer_app_reply(request, client, "act")
+
+    async def handle_computer_control(self, request, client) -> None:
+        """``computer.control{action, mode?}`` from the session's own client."""
         from agent_host.contracts.types.ipc_messages import ResultMessage
 
-        self._computer_registry.resolve(request.params.get("request_id"), {
-            "ok": request.params.get("ok", False),
-            "error": request.params.get("error", ""),
-        })
+        error = self._computer_owner_error(client)
+        if error is not None:
+            await self._computer_reply_error(request, client, error)
+            return
+        params = request.params if isinstance(request.params, dict) else {}
+        action = params.get("action")
+        controls = self._computer_live.controls
+        handlers = {
+            "pause": controls.pause,
+            "resume": controls.resume,
+            "undo": controls.undo,
+            "take_over": controls.take_over,
+            "hand_back": controls.hand_back,
+            "step_go": controls.step_go,
+            "step_skip": controls.step_skip,
+        }
+        if action == "stop":
+            self._stop_computer_use()
+        elif action == "set_mode":
+            try:
+                controls.set_mode(str(params.get("mode", "")))
+            except ValueError as exc:
+                await self._computer_reply_error(request, client, str(exc))
+                return
+        elif action in handlers:
+            handlers[action]()
+        else:
+            await self._computer_reply_error(
+                request, client, f"Unknown computer.control action: {str(action)[:40]!r}"
+            )
+            return
         await client.send(ResultMessage.create(request.id, "ok").to_bytes())
+
+    async def handle_computer_steer(self, request, client) -> None:
+        """``computer.steer{kind, text?, point?, element_id?, ask_id?}`` → the session.
+
+        An ``ask_id`` that is not the open question is dropped by the session
+        (Ruling 44 / 59).
+        """
+        from agent_host.contracts.types.ipc_messages import ResultMessage
+
+        error = self._computer_owner_error(client)
+        if error is not None:
+            await self._computer_reply_error(request, client, error)
+            return
+        params = request.params if isinstance(request.params, dict) else {}
+        try:
+            self._computer_live.controls.steer(
+                str(params.get("kind", "")),
+                text=params.get("text") if isinstance(params.get("text"), str) else None,
+                point=params.get("point"),
+                element_id=params.get("element_id"),
+                ask_id=params.get("ask_id") if isinstance(params.get("ask_id"), str) else None,
+            )
+        except ValueError as exc:
+            await self._computer_reply_error(request, client, str(exc))
+            return
+        await client.send(ResultMessage.create(request.id, "ok").to_bytes())
+
+    def _computer_register_guard(self, guard_id: str, future: Any) -> None:
+        # Owner = the session's client; stop / disconnect deny it like any approval.
+        self._pending_tool_confirmations[guard_id] = (self._computer_client_address, future)
+        self._computer_approval_ids.add(guard_id)
+        self._computer_guard_scopes[guard_id] = "once"
+
+    def _computer_unregister_guard(self, guard_id: str) -> None:
+        self._pending_tool_confirmations.pop(guard_id, None)
+        self._computer_approval_ids.discard(guard_id)
+        self._computer_guard_scopes.pop(guard_id, None)
 
     async def run_computer_session(
         self,
@@ -928,184 +938,121 @@ class InfrastructureHandlers:
         require_in_flight: bool = True,
         model: str | None = None,
     ) -> dict[str, Any]:
-        """Run one computer-use session to completion; return the REAL outcome.
+        """Run one live computer-use session to completion; return the REAL outcome.
 
-        ``model`` is the model the user selected; the session runs on exactly
-        that model (falling back only to the app's configured model when the
-        caller has none) — never a substitute.
+        Single entry point for the orchestrator's ``computer_use`` interception
+        (launched only AFTER the owner approved the task) and the ``computer.start`` RPC.
+        The session runs on exactly ``model``, the owner's selection (else the app's
+        configured model), never a substitute: a model that can't do computer use is
+        refused here, before anything reaches the app.
 
-        Single entry point for both the orchestrator's ``computer_use``
-        interception (the active path, launched only AFTER the user approved
-        the task) and the ``computer.start`` RPC (user-initiated from the app).
-        Lifecycle events (``capture``/``execute`` round-trips and
-        ``step``/``done``/``error`` progress) stream to the client under
-        ``envelope_request_id``; the terminal event becomes the returned
-        outcome so the model is answered with what actually happened.
-
-        Inside the session, run_shell / Gemini safety_decision / high-stakes
-        typing each wait for a per-action approval from this client
-        (``_IPCComputerUseApprover``) and fail closed.
+        Messages to the app (``perceive``, ``act``, ``ui``) stream under
+        ``envelope_request_id``; replies arrive through ``computer.screen_state`` /
+        ``computer.act_result``, owner input through ``computer.control`` /
+        ``computer.steer`` / ``tool.confirm`` (guard cards).
         """
-        import base64 as _b64
-
-        from agent_host.computer_use.backend_os_client import (
-            BackendOSActionClient,
-            PendingRegistry,
+        from agent_host.computer_use.guard import Guard
+        from agent_host.computer_use.live_ipc import (
+            IPCActuator,
+            IPCGuardPrompt,
+            IPCScreenSource,
+            IPCUiSink,
+            Outbox,
+            PendingOps,
         )
-        from agent_host.computer_use.runner import ComputerUseRunner
-        from agent_host.computer_use.session import ComputerUseSession
+        from agent_host.computer_use.live_session import LiveSession
+        from agent_host.computer_use.reasoner import Reasoner, UnsupportedModelError
         from agent_host.computer_use.types import SessionPolicy
-        from agent_host.computer_use.voice import (
-            BackendVoiceControlClient,
-            load_default_stt,
-            load_default_tts,
-            load_default_vad,
-        )
 
         if self._computer_session_active:
             return {
                 "ok": False,
-                "output": "A computer-use session is already running; only one may drive the machine.",
+                "output": "A computer-use session is already running; only one may drive "
+                "the machine.",
                 "steps": 0,
             }
-        if self._gemini_cu is None:
-            return {
-                "ok": False,
-                "output": "Computer-use reasoning client is not configured.",
-                "steps": 0,
-            }
-
-        policy = SessionPolicy()
-        registry = PendingRegistry()
-        self._computer_registry = registry
-        os_client = BackendOSActionClient(
-            lambda action, op_rid, payload: self._computer_send(
-                client,
-                action,
-                envelope_request_id,
-                payload,
-                require_in_flight=require_in_flight,
-            ),
-            registry,
-        )
-
-        # Voice channel (§9). Engines degrade to silent if unavailable, so this
-        # is always safe to create; the frontend streams PCM to voice_frame/
-        # voice_end and plays back the `speak` lifecycle event's audio.
-        async def speak_out(audio: Any) -> None:
-            await self._computer_send(
-                client, "speak", envelope_request_id,
-                {
-                    "pcm_b64": _b64.b64encode(audio.pcm16).decode("ascii"),
-                    "sample_rate": audio.sample_rate,
-                },
-                require_in_flight=require_in_flight,
-            )
-
-        voice = BackendVoiceControlClient(
-            stt=load_default_stt(), tts=load_default_tts(),
-            vad=load_default_vad(), speak_out=speak_out,
-        )
-        self._computer_voice = voice
-
-        include_text = self._audit_include_prompt()
-        approver = _IPCComputerUseApprover(
-            self,
-            client=client,
-            envelope_request_id=envelope_request_id,
-            require_in_flight=require_in_flight,
-            timeout_seconds=self._confirmation_timeout_seconds,
-        )
-
-        def audit_cb(entry: dict) -> None:
-            if entry.get("type") == "approval":
-                record = {k: v for k, v in entry.items() if k not in ("type", "detail")}
-                record.update(_audit_text_fields(
-                    "detail", entry.get("detail", ""), include_text=include_text))
-                self._audit_logger.log_event("computer_approval", record)
-                return
-            self._audit_logger.log_event("computer_action", {"action": entry})
-
-        session_model = model or getattr(self._config, "model_name", None)
-        reasoner = (
-            self._gemini_cu.with_model(session_model)
-            if hasattr(self._gemini_cu, "with_model") else self._gemini_cu
-        )
+        session_model = (model or getattr(self._config, "model_name", None) or "").strip()
+        # Ruling 23: warm the model catalog off the event loop, then check capability.
+        list_models = getattr(self._gemini_client, "list_models", None)
+        if callable(list_models):
+            try:
+                await asyncio.to_thread(list_models)
+            except Exception as exc:  # unknown ⇒ "unverified"; the first call names it
+                logger.warning("computer-use: could not refresh the model catalog: %s", exc)
+        try:
+            reasoner = Reasoner(self._gemini_client, session_model)
+        except UnsupportedModelError as exc:
+            return {"ok": False, "output": str(exc), "steps": 0}
         logger.info("computer_use session model: %s", session_model)
 
-        def factory() -> Any:
-            session = ComputerUseSession(
-                reasoner, os_client, policy, audit=audit_cb, voice=voice,
-                approver=approver)
-            if self._computer_stop_requested:  # stop raced the session start
-                session.stop()
-            return session
-
-        outcome: dict[str, Any] = {"ok": False, "output": "", "steps": 0}
-
-        # StepEvent.kind → lifecycle action. ask/listening drive the presence
-        # overlay's speaking/listening states; step/done/error as before.
-        _action_for = {
-            "done": "done", "error": "error", "step": "step",
-            "ask": "ask", "listening": "listening",
-        }
-
-        async def emit(ev: Any) -> None:
-            if ev.kind == "step" and ev.action is not None:
-                outcome["steps"] += 1
-            elif ev.kind == "done":
-                outcome["ok"] = True
-                outcome["output"] = ev.text or "Task completed."
-            elif ev.kind == "error":
-                outcome["ok"] = False
-                outcome["output"] = ev.error or "computer-use session error"
-            await self._computer_send(
-                client,
-                _action_for.get(ev.kind, "step"),
-                envelope_request_id,
-                {
-                    "text": ev.text,
-                    "action": ev.action,
-                    "high_stakes": ev.high_stakes,
-                    "error": ev.error,
-                },
-                require_in_flight=require_in_flight,
-            )
-
-        runner = ComputerUseRunner(factory, emit)
-        self._computer_runner = runner
+        include_text = self._audit_include_prompt()
         self._computer_session_active = True
         self._computer_stop_requested = False
         self._computer_client_address = getattr(client, "address", None)
         try:
             self._audit_logger.log_event(
                 "computer_session",
-                {"phase": "start", **_audit_text_fields("task", task, include_text=include_text)},
+                {"phase": "start", "model": session_model,
+                 **_audit_text_fields("task", task, include_text=include_text)},
             )
         except BaseException:
             # Audit-before-execute: no audit record, no session.
             self._computer_session_active = False
             self._computer_client_address = None
-            self._computer_voice = None
             raise
+
+        outbox = Outbox(
+            lambda action, payload: self._computer_send(
+                client, action, envelope_request_id, payload,
+                require_in_flight=require_in_flight,
+            )
+        )
+        pending = PendingOps()
+        policy = self._computer_live_policy or SessionPolicy()
+        session = LiveSession(
+            reasoner,
+            IPCScreenSource(outbox, pending),
+            IPCActuator(outbox, pending),
+            IPCUiSink(outbox),
+            Guard(),
+            IPCGuardPrompt(
+                outbox,
+                register=self._computer_register_guard,
+                unregister=self._computer_unregister_guard,
+                scope_of=lambda guard_id: self._computer_guard_scopes.get(guard_id, "once"),
+            ),
+            self._computer_audit,
+            policy,
+        )
+        self._computer_live = session
+        self._computer_pending = pending
+        if self._computer_stop_requested:  # a stop raced the session start
+            session.controls.stop()
+
+        outcome: dict[str, Any] = {"ok": False, "output": "", "steps": 0}
         try:
-            # Governor already bounds the loop at policy.max_seconds; the extra
-            # margin only catches a wedged capture/execute await.
-            await asyncio.wait_for(runner.run(task), timeout=policy.max_seconds + 30.0)
-        except asyncio.TimeoutError:
-            runner.stop()
-            outcome["ok"] = False
-            outcome["output"] = "computer-use session timed out"
+            result = await session.run(task)
+            outcome = {
+                "ok": result.ok,
+                "output": result.summary if result.ok else result.error,
+                "steps": result.steps,
+                "verified": result.verified,
+                "evidence": result.evidence,
+            }
         except Exception as exc:  # session bugs must not kill the prompt turn
             logger.error("computer-use session crashed: %s", exc)
-            outcome["ok"] = False
-            outcome["output"] = f"computer-use session failed: {exc}"
+            outcome = {"ok": False, "output": f"computer-use session failed: {exc}", "steps": 0}
         finally:
             self._computer_session_active = False
-            self._computer_voice = None
+            self._computer_live = None
+            self._computer_pending = None
             self._computer_client_address = None
-            registry.cancel_all()
+            pending.fail_all("the computer-use session ended")
             self._deny_session_approvals()
+            try:
+                await asyncio.wait_for(outbox.aclose(), timeout=5.0)
+            except Exception as exc:  # best effort: the outcome stands
+                logger.debug("computer-use: outbox close failed: %s", exc)
             self._audit_logger.log_event(
                 "computer_session",
                 {
@@ -1122,10 +1069,11 @@ class InfrastructureHandlers:
         return bool(getattr(self._config, "audit_include_prompt", False))
 
     def _deny_session_approvals(self) -> int:
-        """Resolve every pending per-action approval as DENIED and drop it."""
+        """Resolve every pending guard card of the session as DENIED and drop it."""
         denied = 0
         for approval_id in list(self._computer_approval_ids):
             self._computer_approval_ids.discard(approval_id)
+            self._computer_guard_scopes.pop(approval_id, None)
             pending = self._pending_tool_confirmations.pop(approval_id, None)
             if pending is None:
                 continue
@@ -1146,29 +1094,31 @@ class InfrastructureHandlers:
             logger.warning("denying computer_use task approvals failed: %s", exc)
             return 0
 
-    def _stop_computer_use(self, *, client_address: str | None = None) -> None:
-        """The brake: stop the active session, unblock its pending ops, and
-        resolve every pending computer-use approval as DENIED right away."""
+    def _stop_computer_use(
+        self, *, client_address: str | None = None, disconnected: bool = False
+    ) -> None:
+        """The brake: stop the active session and resolve every pending computer-use
+        approval as DENIED right away. An act already in flight is allowed to return
+        (the app finishes it); on a disconnect nothing can answer, so open operations
+        fail at once instead of waiting for their timeouts."""
         if self._computer_session_active:
             self._computer_stop_requested = True
-        runner = getattr(self, "_computer_runner", None)
-        if runner is not None:
-            runner.stop()
-        registry = getattr(self, "_computer_registry", None)
-        if registry is not None:
-            registry.cancel_all()
+        session = self._computer_live
+        if session is not None:
+            session.controls.stop()
+        if disconnected and self._computer_pending is not None:
+            self._computer_pending.fail_all("the app disconnected")
         self._deny_session_approvals()
         self._deny_task_approvals(client_address)
 
     async def handle_computer_start(self, request, client) -> None:
         """User-initiated session from the app (no model in the loop to
-        approve, so starting it IS the user's task approval). Per-action
-        approvals still apply inside the session.
+        approve, so starting it IS the user's task approval). Guard cards still
+        apply inside the session.
 
         Runs as a background task: the IPC server awaits each handler before
         reading the client's next message, so an inline session could never
-        receive this client's capture/execute responses, ``tool.confirm`` or
-        ``computer.stop``.
+        receive this client's replies, ``tool.confirm`` or ``computer.control``.
         """
         from agent_host.contracts.types.ipc_messages import ResultMessage
 
@@ -1195,54 +1145,35 @@ class InfrastructureHandlers:
             logger.error("computer.start session failed: %s", exc)
 
     async def handle_computer_stop(self, request, client) -> None:
+        """The kill switch (⌘⌥Esc): stop and deny everything, from any state."""
         from agent_host.contracts.types.ipc_messages import ResultMessage
 
         self._stop_computer_use()
         await client.send(ResultMessage.create(request.id, "stopped").to_bytes())
 
-    # ── voice channel (§9): mic frames stream in, speech streams out ──────
+    # ── voice: push-to-talk only. The app transcribes on device (Apple Speech) and
+    # sends the transcript on release; the backend never listens on its own.
     async def handle_computer_voice_frame(self, request, client) -> None:
-        """Append one base64 PCM16 frame to the active session's utterance
-        buffer (push-to-talk / continuous mic)."""
-        import base64
-
+        """Audio frames are not used by the live session (on-device transcription);
+        always-on (``continuous``) frames are refused outright."""
         from agent_host.contracts.types.ipc_messages import ResultMessage
 
-        voice = getattr(self, "_computer_voice", None)
-        if voice is not None:
-            pcm_b64 = request.params.get("pcm_b64", "")
-            # `continuous` frames (VAD-driven, always-on mic) route through the
-            # detector; push-to-talk frames just buffer until voice_end.
-            continuous = bool(request.params.get("continuous", False))
-            if pcm_b64:
-                try:
-                    pcm = base64.b64decode(pcm_b64)
-                    if continuous:
-                        await voice.feed_continuous(pcm)
-                    else:
-                        voice.push_frame(pcm)
-                except Exception as exc:  # malformed frame must not kill the session
-                    logger.warning("bad voice frame: %s", exc)
-            # A live partial transcript (frontend-side) can trip the stop-word
-            # reflex immediately, even mid-speech.
-            partial = request.params.get("partial_transcript", "")
-            if partial:
-                voice.note_partial_transcript(partial)
+        if bool(request.params.get("continuous", False)):
+            logger.info("computer-use: continuous microphone frames are not accepted")
         await client.send(ResultMessage.create(request.id, "ok").to_bytes())
 
     async def handle_computer_voice_end(self, request, client) -> None:
-        """End-of-utterance (push-to-talk release / VAD offset): transcribe and
-        enqueue the resulting signal. Or accept a frontend-provided transcript
-        directly (WhisperKit path)."""
+        """Push-to-talk release: the transcript becomes steering (``computer.steer``
+        ``say``). Voice never answers a guard card."""
         from agent_host.contracts.types.ipc_messages import ResultMessage
 
-        voice = getattr(self, "_computer_voice", None)
-        if voice is not None:
-            transcript = request.params.get("transcript", "")
-            if transcript:
-                await voice.submit_transcript(transcript)
-            else:
-                await voice.end_utterance()
+        transcript = request.params.get("transcript", "")
+        if (
+            isinstance(transcript, str)
+            and transcript.strip()
+            and self._computer_owner_error(client) is None
+        ):
+            self._computer_live.controls.steer("say", text=transcript)
         await client.send(ResultMessage.create(request.id, "ok").to_bytes())
 
     # ------------------------------------------------------------------
@@ -1482,7 +1413,7 @@ class InfrastructureHandlers:
         # Computer-use brake first: the only client that could approve or see
         # this session's prompts is gone, so deny everything it owned now.
         if self._computer_session_active and self._computer_client_address == address:
-            self._stop_computer_use(client_address=address)
+            self._stop_computer_use(client_address=address, disconnected=True)
         else:
             self._deny_task_approvals(address)
         for session_task, owner in list(self._computer_start_tasks.items()):

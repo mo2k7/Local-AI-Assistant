@@ -263,12 +263,6 @@ def test_navigate_rejects_non_http(state: ScreenState) -> None:
     assert normalize_navigate_url("HTTP://Example.com") == "HTTP://Example.com"
 
 
-def test_translate_reuses_the_moved_url_policy() -> None:
-    from agent_host.computer_use import translate
-
-    assert translate.normalize_navigate_url is actions.normalize_navigate_url
-
-
 def test_done_requires_evidence(state: ScreenState) -> None:
     rejected("done", {"intent": "Finish", "summary": "Added the reminder"}, state)
     rejected("done", {"intent": "Finish", "summary": "Added", "evidence": "   "}, state)

@@ -187,10 +187,12 @@ class FakeGuardPrompt:
     def __init__(self, decisions: list[str] | None = None, delay: float = 0.0) -> None:
         self.decisions = list(decisions or [])
         self.asked: list[GuardVerdict] = []
+        self.actions: list[Any] = []
         self.delay = delay
 
-    async def ask(self, verdict: GuardVerdict, frame) -> str:
+    async def ask(self, verdict: GuardVerdict, frame, action=None) -> str:
         self.asked.append(verdict)
+        self.actions.append(action)
         if self.delay:
             await asyncio.sleep(self.delay)
         return self.decisions.pop(0) if self.decisions else "deny"
