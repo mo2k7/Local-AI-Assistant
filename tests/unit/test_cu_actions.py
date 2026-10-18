@@ -83,6 +83,13 @@ def without_expect(payload: dict[str, Any]) -> dict[str, Any]:
     return {k: v for k, v in payload.items() if not k.startswith("expect_")}
 
 
+def assert_doc_expect_fields_match(payload: dict[str, Any], doc_entry: dict[str, Any]) -> None:
+    """Pre-check fields shown in a doc example must equal what ``to_payload`` sends."""
+    for key, value in doc_entry.items():
+        if key.startswith("expect_"):
+            assert payload.get(key) == value, (key, doc_entry)
+
+
 def rejected(name: str, args: dict[str, Any], state: ScreenState) -> str:
     with pytest.raises(InvalidAction) as info:
         validate_action(name, args, state)
@@ -381,10 +388,12 @@ def test_payload_shape_matches_protocol(state: ScreenState) -> None:
     act = examples["act"]
     wire = act["action"]
 
-    args = {k: v for k, v in wire.items() if k != "type"}
+    # The doc's examples may show the pre-check fields; the model never sends them.
+    args = {k: v for k, v in without_expect(wire).items() if k != "type"}
     planned = validate_action(wire["type"], {"intent": "Add the reminder", **args}, state)
     payload = to_payload(planned)
-    assert without_expect(payload) == wire
+    assert without_expect(payload) == without_expect(wire)
+    assert_doc_expect_fields_match(payload, wire)
     # Ruling 6: element-targeted actions carry the element's role and label for the
     # app's pre-check (ids are only meaningful within one perceive).
     assert payload["expect_role"] == "AXTextArea"
@@ -392,14 +401,15 @@ def test_payload_shape_matches_protocol(state: ScreenState) -> None:
     json.dumps(payload)  # wire-serialisable
 
     for entry in examples["act.actions"]:
-        args = {k: v for k, v in entry.items() if k != "type"}
+        args = {k: v for k, v in without_expect(entry).items() if k != "type"}
         args["intent"] = f"do {entry['type']}"
         if "x" in args or "to_x" in args:
             args["why_coordinates"] = "no element covers that spot"
         payload = to_payload(validate_action(entry["type"], args, state))
         assert set(payload) <= PAYLOAD_FIELDS, entry
         assert "intent" not in payload and "why_coordinates" not in payload
-        assert without_expect(payload) == entry, entry
+        assert without_expect(payload) == without_expect(entry), entry
+        assert_doc_expect_fields_match(payload, entry)
         if "element_id" in entry:
             target = state.element(entry["element_id"])
             assert target is not None
