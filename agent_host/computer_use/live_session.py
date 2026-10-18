@@ -25,6 +25,7 @@ import time
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from typing import Any, Literal, Protocol
+from urllib.parse import urlsplit
 
 from agent_host.computer_use.actions import (
     InvalidAction,
@@ -51,8 +52,10 @@ logger = logging.getLogger(__name__)
 PERCEIVE_FAILED = "Could not read the screen after 2 attempts"
 #: Name of the history entry that tells the model its reply was not a valid action.
 INVALID_REPLY = "invalid_reply"
-#: Payload fields holding free text: audited under ``"text"`` (hashed by the adapter).
-_FREE_TEXT_FIELDS = ("text", "command", "match", "url")
+#: Payload fields holding free text (model-typed text, commands, URLs, and labels or
+#: titles read off the screen): audited under ``"text"``, which the adapter hashes.
+_FREE_TEXT_FIELDS = ("text", "command", "match", "url", "expect_label", "expect_to_label",
+                     "title")
 _DECISIONS = frozenset({"deny", "timeout", "once", "task"})
 #: Actions whose effect is checked by a change on screen (retry: single clicks only).
 _EFFECT_CHECKED = frozenset({"click", "double_click", "right_click", "key"})
@@ -101,6 +104,17 @@ def _centre(frame: tuple[float, float, float, float]) -> tuple[float, float]:
     return (x + w / 2, y + h / 2)
 
 
+def _host(url: str) -> str:
+    try:
+        return (urlsplit(url).hostname or "").lower() if url else ""
+    except ValueError:
+        return ""
+
+
+def _verdict_key(verdict: GuardVerdict | None) -> tuple[str, str] | None:
+    return None if verdict is None else (verdict.category.value, verdict.target_key)
+
+
 def _describe(el: Element) -> str:
     label = _one_line(el.label, 60)
     return f'#{el.id} {el.role} "{label}"' if label else f"#{el.id} {el.role}"
@@ -135,6 +149,7 @@ class LiveSession:
         self._step = 0
         self._executed = 0
         self._started = time.monotonic()
+        self._owner_wait = 0.0  # time spent waiting for the owner (not counted as work)
         self._last_step_acted = False
 
     # -- owner input -------------------------------------------------------------------
@@ -198,9 +213,8 @@ class LiveSession:
             # No-progress counts only screens that followed an executed action: waiting
             # for the model or the owner does not change the screen and is not a loop.
             progress_key = state.fingerprint() if acted_last else f"idle-{self._step}"
-            go_on, why = self._governor.should_continue(
-                self._step, time.monotonic() - self._started, progress_key
-            )
+            working = time.monotonic() - self._started - self._owner_wait
+            go_on, why = self._governor.should_continue(self._step, working, progress_key)
             if not go_on:
                 raise _SessionFailed(self._governor_message(why))
             self._step += 1
@@ -305,7 +319,7 @@ class LiveSession:
                 self._ui.emit("step", index=self._step, text=action.intent, status="skipped")
                 return None
 
-        fresh, targeted = await self._precheck(action, state)
+        fresh, targeted = await self._precheck(action, state, verdict)
         if targeted is None:
             self._history.append(HistoryItem(action, False, self._stale_note(action, state)))
             self._ui.emit("step", index=self._step, text=action.intent, status="failed")
@@ -321,7 +335,11 @@ class LiveSession:
         if verdict.frame is not None:
             self._ui.emit("outline", frame=list(verdict.frame), color="red")
         self._ui.emit("state", state="awaiting_guard", mode="auto")
-        answer = await self._prompt.ask(verdict, verdict.frame)
+        waited_from = time.monotonic()
+        try:
+            answer = await self._prompt.ask(verdict, verdict.frame)
+        finally:
+            self._owner_wait += time.monotonic() - waited_from
         decision: Decision = answer if answer in _DECISIONS else "deny"
         try:
             self._guard.record(verdict, decision)
@@ -360,17 +378,31 @@ class LiveSession:
         return f"Not done: {what} was denied by the user. Do not try it again; find another way."
 
     async def _precheck(
-        self, action: PlannedAction, state: ScreenState
+        self, action: PlannedAction, state: ScreenState, verdict: GuardVerdict | None
     ) -> tuple[ScreenState, PlannedAction | None]:
-        """The target must still be there: re-perceive and re-target (ids renumber)."""
-        if "element_id" not in action.args and "to_element_id" not in action.args:
+        """Just before acting, the screen must still be the one the decision was made on.
+
+        Element targets (and every guarded action) are checked on a fresh perceive: the
+        same app and web host, the target found again by role/label within the tolerance
+        and enabled (re-targeted to its fresh id, since ids renumber), and the guard's
+        verdict on the fresh screen identical to the one decided on. Otherwise nothing is
+        done and the model re-plans on the fresh screen. One confirming re-perceive is
+        allowed for a screen that is still settling.
+        """
+        needs_element = "element_id" in action.args or "to_element_id" in action.args
+        if not needs_element and verdict is None:
             return state, action
         fresh = state
-        for _ in range(2):  # one confirming re-perceive before giving up
+        for _ in range(2):
             fresh = await self._perceive()
-            targeted = self._retarget(action, state, fresh)
-            if targeted is not None:
-                return fresh, targeted
+            if fresh.bundle_id != state.bundle_id or _host(fresh.url) != _host(state.url):
+                continue
+            targeted = self._retarget(action, state, fresh) if needs_element else action
+            if targeted is None:
+                continue
+            if _verdict_key(self._guard.check(targeted, fresh)) != _verdict_key(verdict):
+                continue
+            return fresh, targeted
         return fresh, None
 
     def _match(self, old: Element, fresh: ScreenState) -> Element | None:
@@ -411,8 +443,9 @@ class LiveSession:
         target = state.element(action.args.get("element_id", -1))
         what = _describe(target) if target is not None else "the target"
         return (
-            f"The screen changed before acting: {what} moved, disappeared or was disabled, "
-            "so nothing was done. Re-plan on the new screen."
+            f"The screen changed before acting ({what} moved, disappeared, was disabled, "
+            "or the app, page or focus changed), so nothing was done. Re-plan on the new "
+            "screen."
         )
 
     # -- acting ------------------------------------------------------------------------
@@ -522,6 +555,9 @@ class LiveSession:
                 != (target.value, target.focused, target.selected, target.enabled)
             )
             if not changed:
+                if action.name == "key":
+                    # Many keys (copy, escape, modifiers) change nothing visible by nature.
+                    return True, "No visible change on screen after the key press."
                 return False, "The action had no visible effect."
         return True, ""
 
@@ -560,16 +596,20 @@ class LiveSession:
             {"type": "computer_ask", "step": self._step, "text": {"question": question}}
         )
         before = len(self._steering)
-        deadline = time.monotonic() + self._policy.ask_timeout_s
-        while len(self._steering) <= before:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise _SessionFailed("No answer from the owner to the agent's question")
-            self._steering_arrived.clear()
-            try:
-                await asyncio.wait_for(self._steering_arrived.wait(), timeout=remaining)
-            except TimeoutError:
-                continue
+        waited_from = time.monotonic()
+        deadline = waited_from + self._policy.ask_timeout_s
+        try:
+            while len(self._steering) <= before:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise _SessionFailed("No answer from the owner to the agent's question")
+                self._steering_arrived.clear()
+                try:
+                    await asyncio.wait_for(self._steering_arrived.wait(), timeout=remaining)
+                except TimeoutError:
+                    continue
+        finally:
+            self._owner_wait += time.monotonic() - waited_from
         # The answer itself is a steering entry (a "User said:" line), never a note.
         self._history.append(
             HistoryItem(action, True, "Asked the owner; the answer is in the owner's messages.")

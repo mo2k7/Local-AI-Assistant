@@ -176,12 +176,15 @@ class FakeUi:
 
 
 class FakeGuardPrompt:
-    def __init__(self, decisions: list[str] | None = None) -> None:
+    def __init__(self, decisions: list[str] | None = None, delay: float = 0.0) -> None:
         self.decisions = list(decisions or [])
         self.asked: list[GuardVerdict] = []
+        self.delay = delay
 
     async def ask(self, verdict: GuardVerdict, frame) -> str:
         self.asked.append(verdict)
+        if self.delay:
+            await asyncio.sleep(self.delay)
         return self.decisions.pop(0) if self.decisions else "deny"
 
 
@@ -195,6 +198,7 @@ class Harness:
         decisions: list[str] | None = None,
         policy: SessionPolicy | None = None,
         guard: Guard | None = None,
+        prompt_delay: float = 0.0,
     ) -> None:
         self.log = Log()
         self.reasoner = FakeReasoner(steps)
@@ -202,7 +206,7 @@ class Harness:
         self.actuator = FakeActuator(results, self.log)
         self.ui = FakeUi()
         self.guard = guard or Guard()
-        self.prompt = FakeGuardPrompt(decisions)
+        self.prompt = FakeGuardPrompt(decisions, prompt_delay)
         self.audits: list[dict[str, Any]] = []
         self.session = LiveSession(
             self.reasoner,
@@ -260,8 +264,13 @@ async def test_happy_path_type_then_done_with_evidence() -> None:
     ]
     second = h.history(1)
     assert len(second) == 1 and second[0].ok and second[0].action.name == "type_text"
-    kinds = h.ui.kinds()
-    assert kinds.index("arrow_to") < kinds.index("outline") or "outline" in kinds
+    # Shown before acting: arrow, then the purple outline, then the "acting" step.
+    shown = [
+        (kind, fields.get("color") or fields.get("status"))
+        for kind, fields in h.ui.events
+        if kind in ("arrow_to", "outline") or fields.get("status") == "acting"
+    ]
+    assert shown == [("arrow_to", None), ("outline", "purple"), ("step", "acting")]
     assert h.ui.of("step")[0]["status"] == "planning"
     assert h.ui.of("done") == [{"summary": "Finished"}]
     assert h.ui.of("outline")[0]["color"] == "purple"
@@ -410,11 +419,17 @@ async def test_audit_happens_before_act() -> None:
     assert len(acts) == 2
     for index in acts:
         assert events[index - 1] == "audit"
+    key_step = h.history(2)[1]
+    assert key_step.ok and "No visible change" in key_step.note
     action_audits = [a for a in h.audits if a["type"] == "computer_action"]
     assert [a["action"] for a in action_audits] == ["type_text", "key"]
     # Free text sits under "text" (the audit adapter hashes it); never a screenshot.
     assert action_audits[0]["text"]["text"] == "b"
     assert "text" not in action_audits[0]["payload"]
+    # Screen-derived labels are free text as well (mail subjects, document names).
+    assert action_audits[0]["text"]["expect_label"] == "Text"
+    assert "expect_label" not in action_audits[0]["payload"]
+    assert action_audits[0]["payload"]["expect_role"] == "AXTextArea"
     assert all("screenshot" not in str(a) for a in h.audits)
 
 
@@ -679,6 +694,98 @@ async def test_acting_without_progress_stops_the_session() -> None:
     h = Harness([bad, bad, act("wait", ms=0), bad, bad, act("wait", ms=0), done()],
                 [notes("same")])
     assert (await h.run()).ok
+
+
+@pytest.mark.asyncio
+async def test_precheck_rejects_match_in_another_app() -> None:
+    planned = screen(el(6, "AXButton", "Send", (840.0, 520.0, 80.0, 40.0)),
+                     app="Mail", bundle="com.apple.mail")
+    other_app = screen(el(6, "AXButton", "Send", (840.0, 520.0, 80.0, 40.0)),
+                       app="Messages", bundle="com.apple.MobileSMS")
+    h = Harness([act("click", element_id=6), done()], [planned, other_app],
+                decisions=["once"])
+    await h.run()
+    assert h.actuator.payloads == []
+    assert "changed" in h.history(1)[0].note
+    # Same app, another web host: also stale.
+    page_a = screen(el(6, "AXLink", "Next", (10.0, 10.0, 60.0, 20.0)),
+                    app="Safari", bundle="com.apple.Safari", url="https://a.example/1")
+    page_b = screen(el(6, "AXLink", "Next", (10.0, 10.0, 60.0, 20.0)),
+                    app="Safari", bundle="com.apple.Safari", url="https://b.example/1")
+    h = Harness([act("click", element_id=6), done()], [page_a, page_b], decisions=["task"])
+    await h.run()
+    assert h.actuator.payloads == []
+    # An unparsable URL on both screens is the same (empty) host.
+    odd = screen(el(6, "AXButton", "Bold", (10.0, 10.0, 60.0, 20.0)), url="http://[::1")
+    odd_after = screen(el(6, "AXButton", "Bold", (10.0, 10.0, 60.0, 20.0)), url="http://[::1",
+                       title="Changed")
+    h = Harness([act("click", element_id=6), done()], [odd, odd, odd_after])
+    await h.run()
+    assert len(h.actuator.payloads) == 1
+
+
+@pytest.mark.asyncio
+async def test_guard_rechecked_on_the_fresh_screen() -> None:
+    # Planned as a harmless "OK"; by the time it is pressed it confirms a delete.
+    planned = screen(el(3, "AXButton", "OK", (800.0, 450.0, 80.0, 30.0)), app="Finder",
+                     bundle="com.apple.finder")
+    dialog = screen(
+        el(1, "AXSheet", "", (500.0, 300.0, 400.0, 200.0)),
+        el(2, "AXStaticText", "This item will be deleted immediately.",
+           (520.0, 320.0, 360.0, 40.0)),
+        el(3, "AXButton", "OK", (800.0, 450.0, 80.0, 30.0)),
+        app="Finder",
+        bundle="com.apple.finder",
+    )
+    h = Harness([act("click", element_id=3), done()], [planned, dialog])
+    await h.run()
+    assert h.actuator.payloads == []
+    assert h.prompt.asked == []  # never acted, re-planned instead
+    assert "changed" in h.history(1)[0].note
+
+
+@pytest.mark.asyncio
+async def test_guarded_key_after_owner_wait_rechecks_focus() -> None:
+    search = el(1, "AXSearchField", "Search", (400.0, 100.0, 300.0, 30.0), focused=True)
+    to_field = el(2, "AXTextField", "To", (400.0, 200.0, 300.0, 30.0), focused=True)
+    planned = screen(search, app="Mail", bundle="com.apple.mail")
+    moved_focus = screen(
+        el(1, "AXSearchField", "Search", (400.0, 100.0, 300.0, 30.0)), to_field,
+        app="Mail", bundle="com.apple.mail",
+    )
+    h = Harness([act("key", combo="return"), done()], [planned, moved_focus],
+                decisions=["once"])
+    await h.run()
+    assert len(h.prompt.asked) == 1
+    assert h.actuator.payloads == []  # Return would now go to another field
+    # Same focus after the wait: it runs.
+    sent = screen(search, app="Mail", bundle="com.apple.mail", title="Results")
+    h = Harness([act("key", combo="return"), done()], [planned, planned, sent],
+                decisions=["once"])
+    await h.run()
+    assert h.actuator.payloads == [{"type": "key", "combo": "return"}]
+
+
+@pytest.mark.asyncio
+async def test_owner_wait_does_not_count_toward_time_limit() -> None:
+    policy = SessionPolicy(max_seconds=0.25, perceive_timeout_s=0.5, ask_timeout_s=5.0)
+    h = Harness([act("ask_user", question="Which?"), done()], [notes("x")], policy=policy)
+
+    async def answer_late() -> None:
+        await asyncio.sleep(0.4)
+        h.session.add_steering("the first one")
+
+    outcome, _ = await asyncio.gather(h.run(), answer_late())
+    assert outcome.ok
+
+    state = screen(el(6, "AXButton", "Send", (840.0, 520.0, 80.0, 40.0)),
+                   app="Mail", bundle="com.apple.mail")
+    sent = screen(el(6, "AXButton", "Send", (840.0, 520.0, 80.0, 40.0)),
+                  app="Mail", bundle="com.apple.mail", title="Sent")
+    h = Harness([act("click", element_id=6), done()], [state, state, sent],
+                decisions=["once"], policy=policy, prompt_delay=0.4)
+    outcome = await h.run()
+    assert outcome.ok and len(h.actuator.payloads) == 1
 
 
 # --- payload helpers (for the IPC adapter) -----------------------------------------------
