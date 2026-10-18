@@ -90,6 +90,7 @@ class Planner(Protocol):
         state: ScreenState,
         history: Sequence[HistoryItem],
         steering: Sequence[str],
+        pointed_at: tuple[int | None, float, float] | None = None,
     ) -> PlannedAction | InvalidTurn: ...
 
 
@@ -144,6 +145,8 @@ class _UndoEntry:
     target: Element | None
     previous_value: str | None  # set only when it can be restored exactly
     category: str | None
+    bundle_id: str = ""  # the screen the step ran on: a restore must find the same one
+    host: str = ""
 
 
 def _one_line(text: object, limit: int = _MAX_NOTE_CHARS) -> str:
@@ -274,6 +277,7 @@ class LiveSession:
         self._shown_state: tuple[str, str] | None = None
         self._plan_generation = 0
         self._denied_signatures: set[tuple[str, ...]] = set()
+        self._pointed: tuple[float, float] | None = None
         self._refused_in_row = 0
         self._ran = False
         self.controls = SessionControls(on_change=self._publish_state, on_steer=self._on_steer)
@@ -297,33 +301,46 @@ class LiveSession:
         return answered
 
     def _on_steer(self, event: SteerEvent) -> None:
-        """``controls.steer``: compose the steering line and show "heard" immediately."""
+        """``controls.steer``: queue the owner's words, or remember where they pointed,
+        and show "heard" immediately."""
         if event.kind == "point":
-            message = self._pointed_message(event)
-            answered = self.add_steering(message, ask_id="point") if message else False
-        else:
-            message = (event.text or "").strip()
-            answered = self.add_steering(message, ask_id=event.ask_id) if message else False
-        if message:
-            self._ui.emit("heard", text=message, effect=ANSWER_EFFECT if answered else HEARD_EFFECT)
+            point = self._point_of(event)
+            if point is None:
+                return
+            self._pointed = point
+            self._ui.emit(
+                "heard", text=f"Pointed at ({point[0]:g}, {point[1]:g})", effect=HEARD_EFFECT
+            )
+            return
+        message = (event.text or "").strip()
+        if not message:
+            return
+        answered = self.add_steering(message, ask_id=event.ask_id)
+        self._ui.emit("heard", text=message, effect=ANSWER_EFFECT if answered else HEARD_EFFECT)
 
-    def _pointed_message(self, event: SteerEvent) -> str:
+    def _point_of(self, event: SteerEvent) -> tuple[float, float] | None:
+        """The screen point the owner indicated (the element's centre if only an id)."""
+        if event.point is not None:
+            return event.point
         state = self._latest_state
         target = (
             state.element(event.element_id)
             if state is not None and event.element_id is not None
             else None
         )
-        if target is not None:
-            x, y = _centre(target.frame)
-            label = _one_line(target.label, 60).replace('"', "'")
-            return (
-                f'User pointed at element #{target.id} ({_one_line(target.role, 40)} "{label}" '
-                f"at {x:.0f},{y:.0f})"
-            )
-        if event.point is not None:
-            return f"User pointed at the screen point ({event.point[0]:g}, {event.point[1]:g})"
-        return ""
+        return _centre(target.frame) if target is not None else None
+
+    def _pointed_for(self, state: ScreenState) -> tuple[int | None, float, float] | None:
+        """Where the owner pointed, resolved on ``state`` (ids renumber per perceive).
+
+        Structured data only (Ruling 49): the reasoner renders it outside the steering
+        block, and the element's label reaches the model only through the element list.
+        """
+        if self._pointed is None:
+            return None
+        x, y = self._pointed
+        under = _hit(state, x, y)
+        return (under.id if under is not None else None, x, y)
 
     # -- state shown to the owner ------------------------------------------------------
 
@@ -448,7 +465,8 @@ class LiveSession:
                     reply = await scope.run(
                         asyncio.wait_for(
                             self._reasoner.next_action(
-                                task, state, list(self._history), list(self._steering)
+                                task, state, list(self._history), list(self._steering),
+                                pointed_at=self._pointed_for(state),
                             ),
                             timeout=self._policy.reasoner_timeout_s,
                         )
@@ -907,7 +925,7 @@ class LiveSession:
                 raise _Stopped from None
             return None
         if result.ok and action.name in _UNDO_TRACKED:
-            self._undo_stack.append(self._undo_entry(action, target, category))
+            self._undo_stack.append(self._undo_entry(action, target, category, state))
         if self.controls.stopped:  # the act returned; halt before anything else
             note = "Done just before the owner stopped the session." if result.ok else (
                 f"The action failed: {_one_line(result.error, 200)}"
@@ -1079,7 +1097,8 @@ class LiveSession:
 
     @staticmethod
     def _undo_entry(
-        action: PlannedAction, target: Element | None, category: str | None
+        action: PlannedAction, target: Element | None, category: str | None,
+        state: ScreenState,
     ) -> _UndoEntry:
         previous: str | None = None
         if (
@@ -1090,7 +1109,7 @@ class LiveSession:
         ):
             previous = target.value
         return _UndoEntry(action=action, target=target, previous_value=previous,
-                          category=category)
+                          category=category, bundle_id=state.bundle_id, host=_host(state.url))
 
     def _undo_failed(self, entry: _UndoEntry | None, message: str) -> None:
         self._ui.emit("error", text=message)
@@ -1118,11 +1137,42 @@ class LiveSession:
             return
 
         if entry.previous_value is not None and entry.target is not None:
+            # Same checks as before any act: same app and page, the same field (role,
+            # label, position), not secure, and the guard's verdict on the restore.
             fresh = await self._perceive()
+            if fresh.bundle_id != entry.bundle_id or _host(fresh.url) != entry.host:
+                self._undo_failed(
+                    entry, "Can't undo that one: a different app or page is in front now"
+                )
+                return
             field = self._match(entry.target, fresh)
             if field is None:
                 self._undo_failed(entry, "Can't undo that one: the field is no longer on screen")
                 return
+            if field.secure or "AXSecureTextField" in (field.role, field.subrole):
+                self._undo_failed(entry, "Can't undo that one: the field is a secure field")
+                return
+            restore = PlannedAction(
+                name="type_text",
+                args={"element_id": field.id, "text": entry.previous_value,
+                      "mode": "replace_all"},
+                intent="Undo: restore the previous text",
+                expect_role=field.role,
+                expect_label=field.label,
+            )
+            verdict = self._guard.check(restore, fresh)
+            if verdict is not None:
+                if self._guard.is_denied(verdict):
+                    self._undo_failed(entry, "Undo not done: that was denied earlier")
+                    return
+                try:
+                    decision = await self._decide(verdict)
+                except Interrupted:
+                    self._undo_failed(entry, "Undo interrupted before the owner decided")
+                    return
+                if decision not in ("once", "task"):
+                    self._undo_failed(entry, "Undo not done: denied by the owner")
+                    return
             payload: dict[str, Any] = {
                 "type": "set_value",
                 "element_id": field.id,

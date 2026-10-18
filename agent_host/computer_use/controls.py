@@ -163,7 +163,9 @@ class SessionControls:
             await self._step_event.wait()
         finally:
             self.awaiting_step = False
-        decision = self._step_decision or "interrupted"
+        decision: StepDecision = (
+            self._step_decision if self._step_decision is not None else "interrupted"
+        )
         self._changed()
         return decision
 

@@ -109,9 +109,10 @@ class FakeReasoner:
         self.steps = list(steps)
         self.calls: list[dict[str, Any]] = []
 
-    async def next_action(self, task, state, history, steering):
+    async def next_action(self, task, state, history, steering, pointed_at=None):
         self.calls.append(
-            {"task": task, "state": state, "history": list(history), "steering": list(steering)}
+            {"task": task, "state": state, "history": list(history), "steering": list(steering),
+             "pointed_at": pointed_at}
         )
         if not self.steps:
             raise AssertionError("reasoner called more often than scripted")

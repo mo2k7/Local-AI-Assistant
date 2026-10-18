@@ -397,7 +397,7 @@ async def test_session_starts_a_new_guard_task() -> None:
 @pytest.mark.asyncio
 async def test_model_error_fails_the_session_cleanly() -> None:
     class Boom:
-        async def next_action(self, *args: Any) -> Any:
+        async def next_action(self, *args: Any, **kwargs: Any) -> Any:
             raise RuntimeError("The model 'gemini-x' returned an error")
 
     h = Harness([], [notes("x")])
