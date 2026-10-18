@@ -122,6 +122,8 @@ _NOT_SCREEN_RESOLVED = frozenset({"wait", "navigate", "open_app", "run_shell", "
 
 
 STOPPED_BY_OWNER = "Stopped by the owner"
+#: Ruling 86: the app refuses an act whose perceive_id is no longer its latest screen.
+SCREEN_CHANGED_PREFIX = "screen changed since this action was planned"
 #: An ``act_result`` error with this prefix means the app can't tell whether the action
 #: happened (Ruling 50): handled exactly like an act timeout (re-perceive, never retry).
 OUTCOME_UNKNOWN_PREFIX = "outcome_unknown:"
@@ -995,6 +997,11 @@ class LiveSession:
         self._ui.emit("step", index=self._step, text=action.intent, status="acting")
         return target
 
+    @staticmethod
+    def _perceive_kw(state: ScreenState) -> dict[str, int]:
+        """The ``perceive_id`` of the screen an act was pre-checked against (Ruling 86)."""
+        return {"perceive_id": state.perceive_id} if state.perceive_id >= 0 else {}
+
     def _audit_action(
         self, action: PlannedAction, payload: dict[str, Any], state: ScreenState,
         decision: str | None, *, category: str | None = None, secure: bool = False,
@@ -1046,7 +1053,8 @@ class LiveSession:
         try:
             # Never cancelled by an owner control; bounded so a hung app can't hang us.
             result = await asyncio.wait_for(
-                self._actuator.act(payload), timeout=self._policy.act_timeout_s
+                self._actuator.act(payload, **self._perceive_kw(state)),
+                timeout=self._policy.act_timeout_s,
             )
         except TimeoutError:
             raise _ActUnknown from None
@@ -1094,7 +1102,9 @@ class LiveSession:
             self._history.append(HistoryItem(action, result.ok, note))
             raise _Stopped
         if not result.ok:
-            if result.precheck.get("found") is False:
+            if result.precheck.get("found") is False or str(result.error).startswith(
+                SCREEN_CHANGED_PREFIX
+            ):
                 note = (
                     "The app found the target had changed when it tried to act, so nothing "
                     "was done. Re-plan on the new screen."
@@ -1447,10 +1457,14 @@ class LiveSession:
         self._executed += 1
         try:
             result = await asyncio.wait_for(
-                self._actuator.act(payload), timeout=self._policy.act_timeout_s
+                self._actuator.act(payload, **self._perceive_kw(fresh)),
+                timeout=self._policy.act_timeout_s,
             )
         except TimeoutError:
             self._undo_failed(entry, "Undo result unknown — check the screen")
+            return
+        if not result.ok and str(result.error).startswith(SCREEN_CHANGED_PREFIX):
+            self._undo_failed(entry, SCREEN_CHANGED_UNDO)
             return
         if not result.ok and str(result.error).startswith(OUTCOME_UNKNOWN_PREFIX):
             self._undo_failed(entry, "Undo result unknown — check the screen")

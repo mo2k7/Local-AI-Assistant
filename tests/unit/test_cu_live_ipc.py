@@ -74,6 +74,7 @@ class Runtime:
 def textedit_state(op_id: str, *, value: str = TEXT_VALUE, **changes: Any) -> dict[str, Any]:
     payload = copy.deepcopy(TEXTEDIT)
     payload["op_id"] = op_id
+    payload["perceive_id"] = 1  # the fake app numbers its perceives (Ruling 86)
     payload["screenshot_png_b64"] = ""  # legal (Rulings 21/31)
     for element in payload["elements"]:
         if element["id"] == 7:
@@ -109,6 +110,7 @@ class App:
         }
         self.on_guard: Callable[[dict], tuple[bool, str] | None] = lambda card: None
         self.perceives = 0
+        self.number_perceives = True
         self.connected = True
         #: Seconds before the app answers a perceive (a slow app).
         self.perceive_delay = 0.0
@@ -145,6 +147,8 @@ class App:
         if action == "perceive":
             self.perceives += 1
             reply = self.on_perceive(body["op_id"], self.perceives)
+            if reply is not None and self.number_perceives:
+                reply = {**reply, "perceive_id": self.perceives}
             if reply is not None:
                 loop.create_task(self._reply("handle_computer_screen_state", reply,
                                              delay=self.perceive_delay))
@@ -1046,7 +1050,7 @@ async def test_act_payload_carries_expiry_before_timeout() -> None:
     await run(infra, client)
     after = int(_time.time() * 1000)
     act = next(e["payload"] for e in app.sent if e["action"] == "act")
-    assert set(act) == {"op_id", "action", "expires_at_ms"}
+    assert set(act) == {"op_id", "action", "expires_at_ms", "perceive_id"}
     assert before + 14_000 <= act["expires_at_ms"] <= after + 14_000  # timeout - 1 s
 
 
@@ -1085,3 +1089,42 @@ async def test_start_during_inflight_act_says_finishing() -> None:
               if e["envelope_id"] == "start-2" and e["payload"].get("kind") == "error"]
     assert errors == ["The previous action is still finishing — try again in a moment"]
     await asyncio.wait_for(task, timeout=5)
+
+
+
+# --- Ruling 86: perceive ids --------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_act_payload_carries_precheck_perceive_id() -> None:
+    model = Model(list(TYPE_THEN_DONE))
+    infra, app, audit, client = make(model)
+    typed_app(app)
+    await run(infra, client)
+    act = next(e["payload"] for e in app.sent if e["action"] == "act")
+    # perceive 1 planned the step; perceive 2 was its fresh pre-check.
+    assert act["perceive_id"] == 2
+
+
+@pytest.mark.asyncio
+async def test_screen_state_without_perceive_id_is_rejected() -> None:
+    from agent_host.computer_use.ports import PerceptionError, screen_state_from_payload
+
+    payload = textedit_state("o" * 32)
+    del payload["perceive_id"]
+    with pytest.raises(ValueError) as info:
+        screen_state_from_payload(payload)
+    assert not isinstance(info.value, PerceptionError)
+    for bad in (-1, "3", 2.5, True):
+        with pytest.raises(ValueError):
+            screen_state_from_payload({**payload, "perceive_id": bad})
+    assert screen_state_from_payload({**payload, "perceive_id": 7}).perceive_id == 7
+
+    model = Model([BLOCK])
+    infra, app, audit, client = make(model)
+    app.number_perceives = False
+    app.on_perceive = lambda op_id, n: {k: v for k, v in textedit_state(op_id).items()
+                                        if k != "perceive_id"}
+    outcome = await run(infra, client)
+    assert outcome["ok"] is False and "read the screen" in outcome["output"]
+    assert model.calls == 0

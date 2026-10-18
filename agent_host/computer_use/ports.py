@@ -35,7 +35,12 @@ def screen_state_from_payload(payload: Mapping[str, Any]) -> ScreenState:
         error = payload.get("error")
         if isinstance(error, str) and error:
             raise PerceptionError(error)
-    return parse_screen_state(payload)
+    state = parse_screen_state(payload)
+    if state.perceive_id < 0:
+        # Ruling 86: without its perceive_id an act could not name the screen it was
+        # checked against, so the state is unusable (a perceive error).
+        raise ValueError("screen_state: 'perceive_id' is required")
+    return state
 
 
 @dataclass(frozen=True)
@@ -82,12 +87,15 @@ class ScreenSource(Protocol):
 class Actuator(Protocol):
     """Perform one ``act`` ActionPayload and return the app's ``act_result``.
 
+    ``perceive_id`` names the screen the action was pre-checked against (Ruling 86);
+    the app refuses an act whose perceive is no longer its latest.
+
     The session times each call out (``act_timeout_s``) and then treats the outcome as
     unknown (it re-perceives, never retries). The adapter must drop a late
     ``act_result`` for an ``op_id`` that already timed out.
     """
 
-    async def act(self, payload: dict) -> ActResult: ...
+    async def act(self, payload: dict, *, perceive_id: int | None = None) -> ActResult: ...
 
 
 class UiSink(Protocol):

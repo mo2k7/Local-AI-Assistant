@@ -159,14 +159,16 @@ class FakeActuator:
     def __init__(self, results: list[ActResult] | None = None, log: Log | None = None) -> None:
         self.results = list(results or [])
         self.payloads: list[dict[str, Any]] = []
+        self.perceive_ids: list[int | None] = []
         self.log = log
         #: When set, each act waits for this event (to test controls arriving mid-act).
         self.gate: asyncio.Event | None = None
         self.started = asyncio.Event()
         self.finished: list[dict[str, Any]] = []
 
-    async def act(self, payload: dict) -> ActResult:
+    async def act(self, payload: dict, *, perceive_id: int | None = None) -> ActResult:
         self.payloads.append(payload)
+        self.perceive_ids.append(perceive_id)
         if self.log is not None:
             self.log.add("act", payload)
         self.started.set()

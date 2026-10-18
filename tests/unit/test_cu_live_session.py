@@ -1121,3 +1121,18 @@ async def test_done_emit_failure_keeps_success() -> None:
     outcome = await h.run()
     assert outcome.ok and outcome.summary == "Finished"
     assert session_end(h)["ok"] is True
+
+
+
+@pytest.mark.asyncio
+async def test_perceive_id_refusal_triggers_replan() -> None:
+    state = screen(el(3, "AXButton", "Bold", (500.0, 160.0, 48.0, 24.0)))
+    refused = ActResult(ok=False, used="ax", precheck={"found": True}, after=None,
+                        error="screen changed since this action was planned — nothing was done")
+    h = Harness([act("click", element_id=3), done()], [state], results=[refused])
+    outcome = await h.run()
+    assert outcome.ok
+    assert len(h.actuator.payloads) == 1  # never retried blindly
+    note = h.history(1)[0]
+    assert not note.ok and "Re-plan on the new screen" in note.note  # handled as stale
+    assert not note.note.startswith("The action failed")

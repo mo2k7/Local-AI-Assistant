@@ -445,6 +445,7 @@ def test_value_objects_are_frozen_and_have_the_contract_fields() -> None:
         "elements",
         "truncated",
         "tier",
+        "perceive_id",  # Ruling 86
     ]
 
 

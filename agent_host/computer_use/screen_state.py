@@ -75,6 +75,8 @@ class ScreenState:
     elements: tuple[Element, ...]
     truncated: bool
     tier: str
+    #: The app's number for this perceive (Ruling 86); -1 when the payload had none.
+    perceive_id: int = -1
 
     def element(self, id: int) -> Element | None:
         """The element with this id, or ``None``."""
@@ -221,7 +223,18 @@ def parse_screen_state(payload: Mapping[str, Any]) -> ScreenState:
         elements=elements,
         truncated=_get_bool(payload, "truncated", "screen_state"),
         tier=tier,
+        perceive_id=_get_perceive_id(payload),
     )
+
+
+def _get_perceive_id(payload: Mapping[str, Any]) -> int:
+    """``perceive_id`` (Ruling 86): absent ⇒ -1; present ⇒ a non-negative integer."""
+    if "perceive_id" not in payload:
+        return -1
+    value = payload["perceive_id"]
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ValueError("screen_state: 'perceive_id' must be a non-negative integer")
+    return value
 
 
 def parse_element(payload: Mapping[str, Any], *, where: str = "element") -> Element:

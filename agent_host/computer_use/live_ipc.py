@@ -246,12 +246,15 @@ class IPCActuator:
     def _expires_at_ms(self) -> int:
         return int(time.time() * 1000 + self._act_timeout_s * 1000 - 1000)
 
-    async def act(self, payload: dict) -> ActResult:
+    async def act(self, payload: dict, *, perceive_id: int | None = None) -> ActResult:
         op_id, future = self._pending.open("act")
+        message: dict[str, Any] = {
+            "op_id": op_id, "action": payload, "expires_at_ms": self._expires_at_ms()
+        }
+        if perceive_id is not None:
+            message["perceive_id"] = perceive_id  # Ruling 86
         try:
-            delivered = await self._outbox.send(
-                "act", {"op_id": op_id, "action": payload, "expires_at_ms": self._expires_at_ms()}
-            )
+            delivered = await self._outbox.send("act", message)
             if not delivered:
                 return ActResult(
                     ok=False, error="The app is not connected; nothing was done.", used="",
