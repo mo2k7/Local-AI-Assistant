@@ -662,9 +662,10 @@ private func decodedPNG(_ payload: [String: Any]) throws -> CGImage {
     let app = tree.add(role: "AXApplication", extra: [kAXFocusedWindowAttribute: win])
     let map = AXElementMapBuilder.build(pid: 966_000, registry: ElementRegistry(), reader: AppAs(tree, app: app))
     let values = map.elements.map(\.value), labels = map.elements.map(\.label)
-    #expect(values.contains("https://bank.example/acct?session=REDACTED&tab=2"))
+    // Whitespace around the URL is kept; the URL itself is scrubbed.
+    #expect(values.contains { $0.trimmingCharacters(in: .whitespaces) == "https://bank.example/acct?session=REDACTED&tab=2" })
     #expect(labels.contains("https://bank.example/reset?token=REDACTED"))
-    #expect(values.contains("see https://bank.example/?token=t0k now"))     // embedded: accepted, unchanged
+    #expect(values.contains("see https://bank.example/?token=REDACTED now"))   // embedded: scrubbed too (Ruling 75)
     #expect(values.contains("/Users/me/Documents/report.pdf"))              // paths untouched
     #expect(map.windowTitle == "https://bank.example/acct?code=REDACTED")
     let json = String(decoding: try JSONEncoder().encode(map.elements), as: UTF8.self)

@@ -242,23 +242,25 @@ private func waitBriefly(_ s: DispatchSemaphore) -> Bool { s.wait(timeout: .now(
 // MARK: U1 — scrubIfURL fails closed
 
 @Test func unparseableHttpTextIsStillStripped() {
-    // A raw space makes URLComponents refuse these; they must still be cut.
-    let raw = "https://alice:pw@bank.example/a b?token=t0k&x=1#frag"
+    // An unterminated IPv6 literal makes URLComponents refuse these; they
+    // must still be cut (user info, and everything from ? or #).
+    let raw = "https://alice:pw@[bad/a?token=t0k&x=1#frag"
     let out = AXElementMapBuilder.scrubIfURL(raw)
     #expect(!out.contains("alice"))
     #expect(!out.contains("pw@"))
     #expect(!out.contains("t0k"))
     #expect(!out.contains("frag"))
-    #expect(out.hasPrefix("https://bank.example/a"))
-    let upper = AXElementMapBuilder.scrubIfURL("HTTP://u:p@host/x y?session=s")
-    #expect(!upper.contains("u:p"))
-    #expect(!upper.contains("session=s"))
+    #expect(out == "https://[bad/a")
+    let upper = AXElementMapBuilder.scrubIfURL("HTTP://u:p@[h/x?session=s")
+    #expect(upper == "HTTP://[h/x")
 }
 
 @Test func nonHttpSchemeUserinfoStripped() {
+    // Ruling 75: anything but a cleanly parsed http(s) URL loses its query
+    // and fragment entirely.
     #expect(AXElementMapBuilder.scrubIfURL("postgres://admin:hunter2@db.internal:5432/app?sslmode=require&password=x")
-            == "postgres://db.internal:5432/app?sslmode=require&password=REDACTED")
-    #expect(AXElementMapBuilder.scrubIfURL("wss://u:p@chat.example/socket?token=abc") == "wss://chat.example/socket?token=REDACTED")
+            == "postgres://db.internal:5432/app")
+    #expect(AXElementMapBuilder.scrubIfURL("wss://u:p@chat.example/socket?token=abc") == "wss://chat.example/socket")
     #expect(AXElementMapBuilder.scrubIfURL("smb://bob:pw@nas/share") == "smb://nas/share")
     #expect(AXElementMapBuilder.scrubIfURL("/Users/me/file.txt") == "/Users/me/file.txt")
     #expect(AXElementMapBuilder.scrubIfURL("just some words") == "just some words")
@@ -269,5 +271,51 @@ private func waitBriefly(_ s: DispatchSemaphore) -> Bool { s.wait(timeout: .now(
         let out = AXElementMapBuilder.scrubIfURL("https://x.example/p?\(key)=v4lue&q=1")
         #expect(out == "https://x.example/p?\(key)=REDACTED&q=1", "\(key): \(out)")
     }
+}
+// MARK: Ruling 75 follow-up
+
+@Test func compoundSchemeUserinfoStripped() {
+    #expect(AXElementMapBuilder.scrubIfURL("jdbc:mysql://u:p@h/db?password=x") == "jdbc:mysql://h/db")
+    #expect(AXElementMapBuilder.scrubIfURL("git+ssh://git:tok@host/repo.git#main") == "git+ssh://host/repo.git")
+}
+
+@Test func embeddedUrlInTextScrubbed() {
+    #expect(AXElementMapBuilder.scrubIfURL("see https://u:p@x.com/?token=1 now") == "see https://x.com/?token=REDACTED now")
+    #expect(AXElementMapBuilder.scrubIfURL("open smb://bob:pw@nas/share?x=1 please") == "open smb://nas/share please")
+    // No "://" at all: untouched, whitespace included.
+    #expect(AXElementMapBuilder.scrubIfURL("  plain text, /Users/me/a.txt  ") == "  plain text, /Users/me/a.txt  ")
+}
+
+@Test func nonHttpWithWhitespaceStripped() {
+    #expect(AXElementMapBuilder.scrubIfURL("postgres://admin:pw@db/app?password=x and more")
+            == "postgres://db/app and more")
+    #expect(AXElementMapBuilder.scrubIfURL("ws://a:b@h/s#frag\tnext") == "ws://h/s\tnext")
+}
+
+@Test func reusedPidIsNotTreatedAsPrepared() {
+    let launch = LaunchDates()
+    let state = AXEnablement.State(launchDate: { launch.date(for: $0) })
+    let t0 = Date(timeIntervalSince1970: 2_000_000)
+    launch.set(941, Date(timeIntervalSince1970: 1_000))
+    #expect(AXEnablement.prepare(pid: 941, attributes: ["AXManualAccessibility"], deadline: nil, state: state,
+                                 now: t0) { _ in true })
+    #expect(AXEnablement.isTreeReady(pid: 941, kind: .chromium, state: state, now: t0.addingTimeInterval(5)))
+    // The pid now belongs to a different process (different launch date).
+    launch.set(941, Date(timeIntervalSince1970: 9_000))
+    #expect(!AXEnablement.isPrepared(941, state: state))
+    #expect(!AXEnablement.isTreeReady(pid: 941, kind: .chromium, state: state, now: t0.addingTimeInterval(5)))
+    // Termination clears the entry too.
+    launch.set(942, Date(timeIntervalSince1970: 1_000))
+    #expect(AXEnablement.prepare(pid: 942, attributes: ["AXManualAccessibility"], deadline: nil, state: state,
+                                 now: t0) { _ in true })
+    state.forget(942)
+    #expect(!AXEnablement.isPrepared(942, state: state))
+}
+
+final class LaunchDates: @unchecked Sendable {
+    private let lock = NSLock()
+    private var dates: [pid_t: Date] = [:]
+    func set(_ pid: pid_t, _ d: Date) { lock.lock(); dates[pid] = d; lock.unlock() }
+    func date(for pid: pid_t) -> Date? { lock.lock(); defer { lock.unlock() }; return dates[pid] }
 }
 #endif

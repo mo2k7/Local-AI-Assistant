@@ -40,25 +40,58 @@ enum AXEnablement {
         }
     }
 
-    /// Which pids have their tree enabled, and since when (W2).
+    /// Which pids have their tree enabled, and since when (W2). Entries are
+    /// keyed on (pid, launch date) so a reused pid never inherits another
+    /// process's enable (Ruling 75); they are dropped when the app terminates.
     final class State: @unchecked Sendable {
-        static let shared = State()
+        static let shared: State = {
+            let state = State()
+            state.observeTerminations()
+            return state
+        }()
+
         private let lock = NSLock()
-        private var enabledAt: [pid_t: Date] = [:]
+        private var enabled: [pid_t: (launch: Date?, at: Date)] = [:]
+        private let launchDate: @Sendable (pid_t) -> Date?
+        private var observer: NSObjectProtocol?
 
-        init() {}
-
-        func enabledSince(_ pid: pid_t) -> Date? {
-            lock.lock(); defer { lock.unlock() }
-            return enabledAt[pid]
+        init(launchDate: @escaping @Sendable (pid_t) -> Date? = { NSRunningApplication(processIdentifier: $0)?.launchDate }) {
+            self.launchDate = launchDate
         }
 
-        /// Records the enable; false if it was already recorded.
-        func markEnabled(_ pid: pid_t, at date: Date) -> Bool {
+        /// When `pid`'s tree was enabled, if it was enabled for THIS process.
+        func enabledSince(_ pid: pid_t) -> Date? {
+            let current = launchDate(pid)
             lock.lock(); defer { lock.unlock() }
-            guard enabledAt[pid] == nil else { return false }
-            enabledAt[pid] = date
+            guard let entry = enabled[pid] else { return nil }
+            guard entry.launch == current else {
+                enabled.removeValue(forKey: pid)        // stale: another process now has this pid
+                return nil
+            }
+            return entry.at
+        }
+
+        /// Records the enable; false if it was already recorded for this process.
+        func markEnabled(_ pid: pid_t, at date: Date) -> Bool {
+            guard enabledSince(pid) == nil else { return false }
+            let launch = launchDate(pid)
+            lock.lock(); defer { lock.unlock() }
+            enabled[pid] = (launch, date)
             return true
+        }
+
+        func forget(_ pid: pid_t) {
+            lock.lock(); defer { lock.unlock() }
+            enabled.removeValue(forKey: pid)
+        }
+
+        private func observeTerminations() {
+            observer = NSWorkspace.shared.notificationCenter.addObserver(
+                forName: NSWorkspace.didTerminateApplicationNotification, object: nil, queue: nil
+            ) { [weak self] note in
+                let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+                if let pid = app?.processIdentifier { self?.forget(pid) }
+            }
         }
     }
 

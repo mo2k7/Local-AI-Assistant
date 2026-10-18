@@ -415,36 +415,60 @@ enum AXElementMapBuilder {
 
     static let maxURLLength = 2048
 
-    /// Ruling 54c + U1: text that is, in full (after trimming), a URL with a
-    /// `scheme://` is sent scrubbed: user info, fragment and secret query values
-    /// removed, for ANY scheme (http, ws, smb, postgres, …). Text that looks like
-    /// such a URL but can't be parsed fails closed: everything from the first
-    /// `?` or `#` and the user info are cut. URLs inside longer text and file
-    /// paths are left as they are.
+    /// Ruling 54c / U1 / Ruling 75: every whitespace-separated token of `text`
+    /// that contains `://` is scrubbed, whatever comes before it (compound
+    /// schemes like `jdbc:mysql://`, URLs inside longer text):
+    /// - a token that `URLComponents` parses cleanly as an http(s) URL with a
+    ///   host keeps its path; user info and fragment go, secret query values
+    ///   become `REDACTED` (`webURL`);
+    /// - any other token loses, after each `://`, the user info (up to the
+    ///   first `@` before the next `/`, `?` or `#`) and everything from the
+    ///   first `?` or `#`.
+    /// Text without `://` (prose, file paths) is returned unchanged.
     static func scrubIfURL(_ text: String) -> String {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, let schemeEnd = schemeSeparatorEnd(trimmed) else { return text }
-        if trimmed.contains(where: \.isWhitespace) {
-            // Not a single URL. Text that STARTS with an http(s) URL still fails
-            // closed (it can't be parsed); anything else is prose, left alone.
-            let lower = trimmed.lowercased()
-            guard lower.hasPrefix("http://") || lower.hasPrefix("https://") else { return text }
-            return failClosedStrip(trimmed, afterScheme: schemeEnd)
+        guard text.contains("://") else { return text }
+        var out = ""
+        var token = ""
+        func flush() {
+            if !token.isEmpty { out += token.contains("://") ? scrubToken(token) : token }
+            token = ""
         }
-        let scheme = trimmed[..<trimmed.index(schemeEnd, offsetBy: -3)].lowercased()
-        if scheme == "http" || scheme == "https" {
-            let scrubbed = webURL(trimmed as NSString)
+        for ch in text {
+            if ch.isWhitespace { flush(); out.append(ch) } else { token.append(ch) }
+        }
+        flush()
+        return out.count <= maxURLLength ? out : String(out.prefix(maxURLLength))
+    }
+
+    private static func scrubToken(_ token: String) -> String {
+        let lower = token.lowercased()
+        if lower.hasPrefix("http://") || lower.hasPrefix("https://"),
+           let comps = URLComponents(string: token), let scheme = comps.scheme?.lowercased(),
+           scheme == "http" || scheme == "https", let host = comps.host, !host.isEmpty {
+            let scrubbed = webURL(token as NSString)
             if !scrubbed.isEmpty { return scrubbed }
-        } else if var comps = URLComponents(string: trimmed), comps.scheme != nil {
-            comps.user = nil
-            comps.password = nil
-            comps.fragment = nil
-            redactSecrets(&comps)
-            if let rebuilt = comps.string {
-                return rebuilt.count <= maxURLLength ? rebuilt : String(rebuilt.prefix(maxURLLength))
-            }
         }
-        return failClosedStrip(trimmed, afterScheme: schemeEnd)
+        return stripEveryAuthority(token)
+    }
+
+    /// Fail-closed strip of a token: after each `://`, drop the user info and
+    /// everything from the first `?` or `#`.
+    static func stripEveryAuthority(_ token: String) -> String {
+        var result = ""
+        var rest = Substring(token)
+        while let sep = rest.range(of: "://") {
+            result += rest[..<sep.upperBound]
+            var after = rest[sep.upperBound...]
+            let authorityEnd = after.firstIndex(where: { $0 == "/" || $0 == "?" || $0 == "#" }) ?? after.endIndex
+            if let at = after[..<authorityEnd].firstIndex(of: "@") { after = after[after.index(after: at)...] }
+            if let cut = after.firstIndex(where: { $0 == "?" || $0 == "#" }) {
+                result += after[..<cut]
+                return result
+            }
+            rest = after
+        }
+        result += rest
+        return result
     }
 
     /// End index of `^[A-Za-z][A-Za-z0-9+.-]*://`, or nil.
@@ -455,16 +479,6 @@ enum AXElementMapBuilder {
         let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "+.-"))
         guard scheme.unicodeScalars.allSatisfy({ $0.isASCII && allowed.contains($0) }) else { return nil }
         return sep.upperBound
-    }
-
-    private static func failClosedStrip(_ text: String, afterScheme: String.Index) -> String {
-        let prefix = text[..<afterScheme]
-        var rest = text[afterScheme...]
-        if let cut = rest.firstIndex(where: { $0 == "?" || $0 == "#" }) { rest = rest[..<cut] }
-        let authorityEnd = rest.firstIndex(of: "/") ?? rest.endIndex
-        if let at = rest[..<authorityEnd].lastIndex(of: "@") { rest = rest[rest.index(after: at)...] }
-        let out = String(prefix) + String(rest)
-        return out.count <= maxURLLength ? out : String(out.prefix(maxURLLength))
     }
 
     private static func redactSecrets(_ comps: inout URLComponents) {
