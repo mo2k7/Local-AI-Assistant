@@ -145,8 +145,10 @@ class _UndoEntry:
     target: Element | None
     previous_value: str | None  # set only when it can be restored exactly
     category: str | None
-    bundle_id: str = ""  # the screen the step ran on: a restore must find the same one
+    bundle_id: str = ""  # the screen the step ran on: an undo must find the same one
     host: str = ""
+    left_value: str | None = None  # what the step left in the field (restore only if so)
+    owner_drives: int = 0  # owner take-overs before the step: an undo after more is refused
 
 
 def _one_line(text: object, limit: int = _MAX_NOTE_CHARS) -> str:
@@ -278,6 +280,7 @@ class LiveSession:
         self._plan_generation = 0
         self._denied_signatures: set[tuple[str, ...]] = set()
         self._pointed: tuple[float, float] | None = None
+        self._owner_drives = 0
         self._refused_in_row = 0
         self._ran = False
         self.controls = SessionControls(on_change=self._publish_state, on_steer=self._on_steer)
@@ -556,6 +559,7 @@ class LiveSession:
                 self._publish_state()
                 continue
             if self.controls.take_handed_back():
+                self._owner_drives += 1
                 self._history.append(HistoryItem(
                     PlannedAction(name="owner_took_over", args={}, intent=""), True,
                     "The user changed things while driving; this is a fresh look at the "
@@ -891,6 +895,7 @@ class LiveSession:
         self._executed += 1
         self._last_step_acted = True
         self._refused_in_row = 0
+        self._pointed = None  # the owner's pointing applied to this step
         try:
             # Never cancelled by an owner control; bounded so a hung app can't hang us.
             return await asyncio.wait_for(
@@ -924,8 +929,6 @@ class LiveSession:
             if self.controls.stopped:
                 raise _Stopped from None
             return None
-        if result.ok and action.name in _UNDO_TRACKED:
-            self._undo_stack.append(self._undo_entry(action, target, category, state))
         if self.controls.stopped:  # the act returned; halt before anything else
             note = "Done just before the owner stopped the session." if result.ok else (
                 f"The action failed: {_one_line(result.error, 200)}"
@@ -945,6 +948,13 @@ class LiveSession:
             return None
 
         post = await self._perceive()
+        if action.name in _UNDO_TRACKED:
+            left = result.after if result.after is not None else (
+                self._match(receiver, post) if receiver is not None else None
+            )
+            self._undo_stack.append(
+                self._undo_entry(action, receiver, category, state, left)
+            )
         ok, note = self._post_check(action, state, post, receiver, result.after)
         if (
             not ok and action.name == "click" and not guarded and post.tier == "ax"
@@ -1095,10 +1105,9 @@ class LiveSession:
 
     # -- undo --------------------------------------------------------------------------
 
-    @staticmethod
     def _undo_entry(
-        action: PlannedAction, target: Element | None, category: str | None,
-        state: ScreenState,
+        self, action: PlannedAction, target: Element | None, category: str | None,
+        state: ScreenState, left: Element | None = None,
     ) -> _UndoEntry:
         previous: str | None = None
         if (
@@ -1108,8 +1117,16 @@ class LiveSession:
             and len(target.value) <= _MAX_RESTORABLE_CHARS
         ):
             previous = target.value
-        return _UndoEntry(action=action, target=target, previous_value=previous,
-                          category=category, bundle_id=state.bundle_id, host=_host(state.url))
+        left_value = (
+            left.value
+            if left is not None and not left.secure and len(left.value) <= _MAX_RESTORABLE_CHARS
+            else None
+        )
+        return _UndoEntry(
+            action=action, target=target, previous_value=previous, category=category,
+            bundle_id=state.bundle_id, host=_host(state.url), left_value=left_value,
+            owner_drives=self._owner_drives,
+        )
 
     def _undo_failed(self, entry: _UndoEntry | None, message: str) -> None:
         self._ui.emit("error", text=message)
@@ -1136,15 +1153,20 @@ class LiveSession:
             self._undo_failed(entry, f"Can't undo that one ({name.replace('_', ' ')})")
             return
 
+        if entry.owner_drives != self._owner_drives:
+            self._undo_failed(
+                entry, "Can't undo that one: the owner changed things since that step"
+            )
+            return
+        # Same checks as before any act: a fresh look, the same app and page, and the
+        # guard's verdict on what the undo will send.
+        fresh = await self._perceive()
+        if fresh.bundle_id != entry.bundle_id or _host(fresh.url) != entry.host:
+            self._undo_failed(
+                entry, "Can't undo that one: a different app or page is in front now"
+            )
+            return
         if entry.previous_value is not None and entry.target is not None:
-            # Same checks as before any act: same app and page, the same field (role,
-            # label, position), not secure, and the guard's verdict on the restore.
-            fresh = await self._perceive()
-            if fresh.bundle_id != entry.bundle_id or _host(fresh.url) != entry.host:
-                self._undo_failed(
-                    entry, "Can't undo that one: a different app or page is in front now"
-                )
-                return
             field = self._match(entry.target, fresh)
             if field is None:
                 self._undo_failed(entry, "Can't undo that one: the field is no longer on screen")
@@ -1152,7 +1174,13 @@ class LiveSession:
             if field.secure or "AXSecureTextField" in (field.role, field.subrole):
                 self._undo_failed(entry, "Can't undo that one: the field is a secure field")
                 return
-            restore = PlannedAction(
+            if entry.left_value is None or field.value != entry.left_value:
+                # Never wipe text the step did not leave there (e.g. the owner's typing).
+                self._undo_failed(
+                    entry, "Can't undo that one: the field has changed since that step"
+                )
+                return
+            undo_action = PlannedAction(
                 name="type_text",
                 args={"element_id": field.id, "text": entry.previous_value,
                       "mode": "replace_all"},
@@ -1160,19 +1188,6 @@ class LiveSession:
                 expect_role=field.role,
                 expect_label=field.label,
             )
-            verdict = self._guard.check(restore, fresh)
-            if verdict is not None:
-                if self._guard.is_denied(verdict):
-                    self._undo_failed(entry, "Undo not done: that was denied earlier")
-                    return
-                try:
-                    decision = await self._decide(verdict)
-                except Interrupted:
-                    self._undo_failed(entry, "Undo interrupted before the owner decided")
-                    return
-                if decision not in ("once", "task"):
-                    self._undo_failed(entry, "Undo not done: denied by the owner")
-                    return
             payload: dict[str, Any] = {
                 "type": "set_value",
                 "element_id": field.id,
@@ -1182,8 +1197,31 @@ class LiveSession:
             }
             done_note = f"Undid the last step: restored the previous text of {_describe(field)}."
         else:
+            undo_action = PlannedAction(
+                name="key", args={"combo": "cmd+z"}, intent="Undo the last step"
+            )
             payload = {"type": "key", "combo": "cmd+z"}
             done_note = "Tried to undo the last step with cmd+z (best effort; check the screen)."
+
+        verdict = self._guard.check(undo_action, fresh)
+        if verdict is not None:
+            if self._guard.is_denied(verdict):
+                self._undo_failed(entry, "Undo not done: that was denied earlier")
+                return
+            try:
+                decision = await self._decide(verdict)
+            except Interrupted:
+                self._undo_failed(entry, "Undo interrupted before the owner decided")
+                return
+            if decision not in ("once", "task"):
+                self._undo_failed(entry, "Undo not done: denied by the owner")
+                return
+        # The owner may have stopped, paused or taken over while we looked or asked.
+        if self.controls.stopped:
+            raise _Stopped
+        if not self.controls.runnable:
+            self._undo_failed(entry, "Undo not done: the owner paused or took over")
+            return
 
         self._audit(
             {

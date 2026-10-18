@@ -324,10 +324,11 @@ def _neutralise_steering_marker(text: str) -> str:
     should never fire; it keeps the invariant even if a renderer regresses.
     """
     lines = text.splitlines()
-    if not any(line.lstrip().startswith(STEERING_PREFIX) for line in lines):
+    markers = (STEERING_PREFIX, POINTED_PREFIX)  # both owner-channel prefixes (Ruling 49)
+    if not any(line.lstrip().startswith(markers) for line in lines):
         return text
     return "\n".join(
-        f"(screen text) {line}" if line.lstrip().startswith(STEERING_PREFIX) else line
+        f"(screen text) {line}" if line.lstrip().startswith(markers) else line
         for line in lines
     )
 
