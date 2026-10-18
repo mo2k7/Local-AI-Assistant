@@ -415,29 +415,29 @@ def test_plain_navigation_click_is_not_guarded() -> None:
     search = screen(el(9, "AXSearchField", "Search"))
     assert category_of("click", {"element_id": 9}, search) is None
     assert category_of("click", {"x": 10, "y": 10, **WHY}, search) is None
-    # Opening a menu, selecting a row or a file, reading a headline commits nothing.
+    # Opening a menu commits nothing; long non-command labels that merely mention a
+    # submit word ("post", "next") are reading material, not a submit button.
     finder = screen(
         el(1, "AXMenuBarItem", "Go"),
-        el(2, "AXCell", "Delete me.txt"),
-        el(3, "AXRow", "Your order has shipped"),
-        el(4, "AXStaticText", "Remove"),
-        el(5, "AXLink", "Five ways to order better coffee online"),
+        el(2, "AXLink", "Read the post about our next release", (10.0, 10.0, 300.0, 20.0)),
+        el(3, "AXStaticText", "Sign in to see more", (10.0, 40.0, 200.0, 20.0)),
+        el(4, "AXWebArea", "Delete account - Example", (0.0, 88.0, 1440.0, 812.0)),
         app="Finder",
         bundle="com.apple.finder",
     )
-    for element_id in (1, 2, 3, 4, 5):
+    for element_id in (1, 2, 3, 4):
         assert category_of("click", {"element_id": element_id}, finder) is None, element_id
         assert category_of("double_click", {"element_id": element_id}, finder) is None
-    # Short labels on links and generic clickable elements still count.
+    # Short labels on links and generic clickable elements count for submit too.
     web = screen(
-        el(1, "AXLink", "Place order"),
-        el(2, "AXGroup", "Delete"),
-        el(3, "AXGroup", "Delete this item from my saved list forever"),
+        el(1, "AXLink", "Place order", (10.0, 10.0, 100.0, 20.0)),
+        el(2, "AXGroup", "Delete", (10.0, 40.0, 100.0, 20.0)),
+        el(3, "AXLink", "Next", (10.0, 70.0, 100.0, 20.0)),
         url="https://shop.example/",
     )
     assert category_of("click", {"element_id": 1}, web) is GuardCategory.PURCHASE
     assert category_of("click", {"element_id": 2}, web) is GuardCategory.DELETE
-    assert category_of("click", {"element_id": 3}, web) is None
+    assert category_of("click", {"element_id": 3}, web) is GuardCategory.SEND_SUBMIT
 
 
 def test_edge_rules() -> None:
@@ -538,6 +538,7 @@ def test_drag_to_trash_by_coordinates_is_delete() -> None:
         el(1, "AXCell", "Report.pdf", (100.0, 100.0, 60.0, 60.0)),
         el(2, "AXDockItem", "Trash", (1300.0, 850.0, 50.0, 50.0)),
         el(3, "AXGroup", "Desktop", (0.0, 0.0, 1440.0, 900.0)),
+        el(4, "AXCell", "Projects", (600.0, 380.0, 60.0, 60.0)),
         app="Finder",
         bundle="com.apple.finder",
     )
@@ -553,8 +554,9 @@ def test_drag_to_trash_by_coordinates_is_delete() -> None:
         assert category_of(
             "drag", {"element_id": 1, "to_x": 1320, "to_y": 870, **WHY}, bin_state
         ) is GuardCategory.DELETE, label
-    # A drop onto an ordinary element is not guarded.
-    assert category_of("drag", {"element_id": 1, "to_x": 700, "to_y": 400, **WHY}, state) is None
+    # A drop onto an ordinary element (a folder) is not guarded.
+    assert category_of("drag", {"element_id": 1, "to_x": 630, "to_y": 410, **WHY}, state) is None
+    assert category_of("drag", {"element_id": 1, "to_element_id": 4}, state) is None
 
 
 def test_drag_to_unresolvable_point_is_guarded() -> None:
@@ -566,6 +568,127 @@ def test_drag_to_unresolvable_point_is_guarded() -> None:
     assert not verdict.allow_for_task_permitted
     assert verdict.what == 'Drag "Report.pdf" onto the point (1320, 870) in Finder'
     assert verdict.target_key == "delete|com.apple.finder|point|1320,870"
+
+
+def test_editor_with_unresolved_focus_fails_closed_to_shell() -> None:
+    # Electron AX trees are often truncated: with nothing focused in VS Code / Cursor the
+    # key may land in the integrated terminal, so it is SHELL (never task-allowable).
+    for bundle in ("com.microsoft.VSCode", "com.todesktop.230313mzl4w4u92"):
+        state = screen(el(1, "AXGroup", "Editor"), app="Code", bundle=bundle)
+        for combo in ("ctrl+m", "return", "cmd+v"):
+            verdict = verdict_for("key", {"combo": combo}, state)
+            assert verdict is not None, (bundle, combo)
+            assert verdict.category is GuardCategory.SHELL, (bundle, combo)
+            assert not verdict.allow_for_task_permitted
+        assert category_of("key", {"combo": "up"}, state) is None
+    # "terminal" anywhere in the focused label counts.
+    panel = screen(el(1, "AXTextArea", "Integrated terminal: zsh", focused=True), app="Code",
+                   bundle="com.microsoft.VSCode")
+    assert category_of("key", {"combo": "return"}, panel) is GuardCategory.SHELL
+
+
+def test_static_text_inside_delete_button_is_delete() -> None:
+    state = screen(
+        el(1, "AXButton", "Delete account", (500.0, 400.0, 200.0, 40.0)),
+        el(2, "AXStaticText", "Delete account", (520.0, 410.0, 160.0, 20.0)),
+        el(3, "AXButton", "", (800.0, 400.0, 40.0, 40.0)),
+        el(4, "AXImage", "", (808.0, 408.0, 24.0, 24.0)),
+        el(5, "AXGroup", "Remove", (900.0, 400.0, 100.0, 40.0)),
+        el(6, "AXStaticText", "x", (910.0, 410.0, 20.0, 20.0)),
+        url="https://account.example/settings",
+    )
+    verdict = verdict_for("click", {"element_id": 2}, state)
+    assert verdict is not None and verdict.category is GuardCategory.DELETE
+    # A coordinate click on the text resolves to the text, and is still DELETE.
+    assert category_of("click", {"x": 600, "y": 420, **WHY}, state) is GuardCategory.DELETE
+    # The static text's own label counts even outside any button.
+    alone = screen(el(1, "AXStaticText", "Remove", (10.0, 10.0, 60.0, 20.0)))
+    assert category_of("click", {"element_id": 1}, alone) is GuardCategory.DELETE
+    # A text/image inside a generic clickable element inherits that element's label.
+    assert category_of("click", {"element_id": 6}, state) is GuardCategory.DELETE
+    # An unlabelled icon inside an unlabelled button stays unguarded.
+    assert category_of("click", {"element_id": 4}, state) is None
+
+
+def test_image_inside_buy_link_is_purchase() -> None:
+    state = screen(
+        el(1, "AXLink", "Buy now", (500.0, 400.0, 200.0, 200.0)),
+        el(2, "AXImage", "Product photo", (510.0, 410.0, 180.0, 150.0)),
+        url="https://shop.example/item",
+    )
+    verdict = verdict_for("click", {"element_id": 2}, state)
+    assert verdict is not None and verdict.category is GuardCategory.PURCHASE
+    assert not verdict.allow_for_task_permitted
+    assert category_of("double_click", {"x": 600, "y": 480, **WHY}, state) is (
+        GuardCategory.PURCHASE
+    )
+
+
+def test_long_label_with_delete_word_still_guarded() -> None:
+    cases = {
+        ("AXLink", "Delete this item from my saved list forever"): GuardCategory.DELETE,
+        ("AXGroup", "Remove every photo from this shared album now"): GuardCategory.DELETE,
+        ("AXLink", "Five ways to order better coffee online"): GuardCategory.PURCHASE,
+        ("AXRow", "Your order has shipped"): GuardCategory.PURCHASE,
+        ("AXCell", "Delete me.txt"): GuardCategory.DELETE,
+        ("AXStaticText", "Erase all content and settings on this Mac"): GuardCategory.DELETE,
+    }
+    for (role, label), expected in cases.items():
+        state = screen(el(9, role, label))
+        assert category_of("click", {"element_id": 9}, state) is expected, (role, label)
+    # The length relaxation only ever applies to submit words.
+    long_submit = screen(el(9, "AXLink", "Continue reading the rest of this story"))
+    assert category_of("click", {"element_id": 9}, long_submit) is None
+
+
+def test_drag_onto_container_is_guarded() -> None:
+    source = el(1, "AXCell", "Report.pdf", (100.0, 100.0, 60.0, 60.0))
+    for role in ("AXWindow", "AXGroup", "AXScrollArea", "AXWebArea", "AXSplitGroup", "AXList"):
+        state = screen(source, el(2, role, "Files", (0.0, 0.0, 1440.0, 900.0)),
+                       app="Finder", bundle="com.apple.finder")
+        by_point = verdict_for("drag", {"element_id": 1, "to_x": 1320, "to_y": 870, **WHY}, state)
+        assert by_point is not None and by_point.category is GuardCategory.DELETE, role
+        assert not by_point.allow_for_task_permitted
+        by_id = verdict_for("drag", {"element_id": 1, "to_element_id": 2}, state)
+        assert by_id is not None and by_id.category is GuardCategory.DELETE, role
+    # A destination far larger than the dragged item is not a specific drop target.
+    huge = screen(source, el(2, "AXTextArea", "Notes", (0.0, 0.0, 1400.0, 880.0)),
+                  app="Finder", bundle="com.apple.finder")
+    assert category_of("drag", {"element_id": 1, "to_element_id": 2}, huge) is (
+        GuardCategory.DELETE
+    )
+
+
+def test_combining_marks_and_fillers_do_not_hide_delete() -> None:
+    for label in (
+        "De\u0301lete",  # combining acute
+        "De\u0336lete",  # combining strikethrough
+        "Del\u3164ete",  # Hangul filler
+        "Del\u115fete",
+        "Del\u1160ete",
+        "Del\uffa0ete",
+        "Del\u2800ete",  # braille blank
+        "Del\u034fete",  # combining grapheme joiner
+        "Del\u00adete",  # soft hyphen
+        "\uff24\uff25\uff2c\uff25\uff34\uff25",  # full-width DELETE
+        "D\u0435l\u0435t\u0435",  # Cyrillic e
+        "\u0412uy now",  # Cyrillic B
+    ):
+        state = screen(el(9, "AXButton", label))
+        verdict = verdict_for("click", {"element_id": 9}, state)
+        assert verdict is not None, repr(label)
+        assert verdict.category in (GuardCategory.DELETE, GuardCategory.PURCHASE), repr(label)
+        # The card still shows the fillers escaped rather than hiding them.
+        fillers = "\u3164\u115f\u1160\uffa0\u2800\u034f\u00ad"
+        assert not any(ch in verdict.what for ch in fillers), repr(label)
+    # Credential labels and settings names use the same skeleton.
+    field = screen(el(9, "AXTextField", "Pass\u3164word"))
+    assert category_of("type_text", {"element_id": 9, "text": "x"}, field) is (
+        GuardCategory.CREDENTIAL
+    )
+    assert category_of("open_app", {"name": "Syst\u0435m S\u0435ttings"}, screen()) is (
+        GuardCategory.SETTINGS
+    )
 
 
 _INVISIBLE = ("Cc", "Cf", "Zl", "Zp")

@@ -149,24 +149,38 @@ _TEXT_ENTRY_ROLES = frozenset(
     {"AXTextField", "AXTextArea", "AXSearchField", "AXComboBox", "AXSecureTextField"}
 )
 _MULTILINE_ROLES = frozenset({"AXTextArea"})
-#: Roles that only show content or open a menu: clicking them never commits anything.
-_CONTENT_ROLES = frozenset(
+#: Clicking a menu-bar item only opens its menu; it never commits anything.
+_MENU_TITLE_ROLES = frozenset({"AXMenuBarItem"})
+#: Containers: their label is a title (window, page, list), not what a click does.
+_CONTAINER_ROLES = frozenset(
     {
-        "AXMenuBarItem", "AXRow", "AXCell", "AXStaticText", "AXImage", "AXColumn",
-        "AXOutline", "AXTable", "AXList", "AXHeading", "AXWindow", "AXWebArea",
-        "AXScrollArea", "AXSheet", "AXBrowser",
+        "AXWindow", "AXWebArea", "AXScrollArea", "AXSplitGroup", "AXSheet", "AXBrowser",
+        "AXTable", "AXOutline", "AXList", "AXApplication", "AXTabGroup",
     }
 )
-#: Command roles: their label says what pressing them does, whatever its length.
+#: A drop onto one of these is not a specific drop target (fail closed).
+_DROP_CONTAINER_ROLES = _CONTAINER_ROLES | {"AXGroup"}
+#: How much larger than the dragged item a drop target may be and still be specific.
+_MAX_DROP_AREA_RATIO = 16.0
+#: Elements a click activates. A click on anything else (text, image, generic group)
+#: is also classified by the enclosing elements up to the first actionable one.
+_ACTIONABLE_ROLES = frozenset(
+    {
+        "AXButton", "AXLink", "AXMenuItem", "AXCheckBox", "AXRadioButton", "AXPopUpButton",
+        "AXMenuButton", "AXCell", "AXRow", "AXDisclosureTriangle", "AXSwitch",
+    }
+)
+#: Command roles: submit words count whatever the label's length.
 _COMMAND_ROLES = frozenset(
     {
         "AXButton", "AXMenuItem", "AXCheckBox", "AXRadioButton", "AXMenuButton",
         "AXPopUpButton",
     }
 )
-#: Links and generic clickable elements count only with a short, command-like label
-#: (a headline or a file name mentioning "order" is not a purchase).
-_MAX_GENERIC_LABEL_WORDS = 4
+#: Other roles count submit words only with a short, command-like label ("Read the post
+#: about our next release" is not a submit button). Delete/purchase/discard/permission
+#: words always count, whatever the length (fail closed).
+_MAX_GENERIC_SUBMIT_WORDS = 4
 _SECURE = "AXSecureTextField"
 _DIALOG_ROLES = frozenset({"AXSheet"})
 _DIALOG_SUBROLES = frozenset({"AXDialog", "AXSystemDialog"})
@@ -258,17 +272,55 @@ _MAX_COMMAND_IN_TEXT = 500
 #: separators. Always escaped on the card, removed before word matching.
 _INVISIBLE_CATEGORIES = frozenset({"Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp"})
 _NAMED_ESCAPES = {"\n": "\\n", "\r": "\\r", "\t": "\\t"}
+#: Letters that render blank: Hangul fillers (U+115F, U+1160, U+3164, U+FFA0), the
+#: braille blank (U+2800) and the combining grapheme joiner (U+034F).
+_FILLERS = frozenset(chr(code) for code in (0x115F, 0x1160, 0x3164, 0xFFA0, 0x2800, 0x034F))
+_MARK_CATEGORIES = frozenset({"Mn", "Me"})
+#: Typographic punctuation folded before matching: curly apostrophes, the ellipsis.
+_PUNCTUATION = str.maketrans({0x2019: "'", 0x2018: "'", 0x2026: " "})
+#: Cyrillic and Greek letters that look like Latin ones (word matching only).
+_CONFUSABLES = str.maketrans(
+    {
+        # Cyrillic capitals: A B E K M H O P C T X Y I J S
+        0x0410: "a", 0x0412: "b", 0x0415: "e", 0x041A: "k", 0x041C: "m", 0x041D: "h",
+        0x041E: "o", 0x0420: "p", 0x0421: "c", 0x0422: "t", 0x0425: "x", 0x0423: "y",
+        0x0406: "i", 0x0408: "j", 0x0405: "s",
+        # Cyrillic small: a e o p c y x i j s d l q w h
+        0x0430: "a", 0x0435: "e", 0x043E: "o", 0x0440: "p", 0x0441: "c", 0x0443: "y",
+        0x0445: "x", 0x0456: "i", 0x0458: "j", 0x0455: "s", 0x0501: "d", 0x04CF: "l",
+        0x051B: "q", 0x051D: "w", 0x04BB: "h",
+        # Greek capitals: A B E Z H I K M N O P T Y X
+        0x0391: "a", 0x0392: "b", 0x0395: "e", 0x0396: "z", 0x0397: "h", 0x0399: "i",
+        0x039A: "k", 0x039C: "m", 0x039D: "n", 0x039F: "o", 0x03A1: "p", 0x03A4: "t",
+        0x03A5: "y", 0x03A7: "x",
+        # Greek small: o a v p i k u
+        0x03BF: "o", 0x03B1: "a", 0x03BD: "v", 0x03C1: "p", 0x03B9: "i", 0x03BA: "k",
+        0x03C5: "u",
+    }
+)
 
 
 def _norm(text: str) -> str:
-    """For matching: case-folded, straight apostrophes, single spaces, no ellipsis, and
-    invisible characters removed (a zero-width space cannot split "delete")."""
-    text = text.replace("’", "'").replace("‘", "'").replace("…", " ")
-    text = "".join(
-        " " if ch.isspace() else ch
-        for ch in text
-        if ch.isspace() or unicodedata.category(ch) not in _INVISIBLE_CATEGORIES
-    )
+    """The skeleton every guard word rule matches against.
+
+    Compatibility-decomposed (NFKD: full-width and circled letters become plain ones),
+    combining marks, invisible characters and blank fillers removed, Cyrillic/Greek
+    look-alikes folded to Latin, recomposed (NFKC), case-folded, with straight
+    apostrophes and single spaces. A label with a combining accent, a zero-width space,
+    a Hangul filler or a Cyrillic "e" inside "delete" still reads "delete".
+    """
+    text = unicodedata.normalize("NFKD", text.translate(_PUNCTUATION))
+    kept: list[str] = []
+    for ch in text:
+        if ch.isspace():
+            kept.append(" ")
+        elif ch in _FILLERS:
+            continue
+        elif unicodedata.category(ch) in _INVISIBLE_CATEGORIES | _MARK_CATEGORIES:
+            continue
+        else:
+            kept.append(ch)
+    text = unicodedata.normalize("NFKC", "".join(kept).translate(_CONFUSABLES))
     return " ".join(text.lower().split())
 
 
@@ -276,7 +328,11 @@ def _escape_char(ch: str) -> str:
     if ch in _NAMED_ESCAPES:
         return _NAMED_ESCAPES[ch]
     category = unicodedata.category(ch)
-    if category in _INVISIBLE_CATEGORIES or (category == "Zs" and ch != " "):
+    if (
+        category in _INVISIBLE_CATEGORIES
+        or ch in _FILLERS
+        or (category == "Zs" and ch != " ")
+    ):
         code = ord(ch)
         if code <= 0xFF:
             return f"\\x{code:02x}"
@@ -391,6 +447,7 @@ class _Classifier:
         self.target = self._resolve()
         self.to_point = self._point("to_x", "to_y")
         self.destination = self._resolve_destination()
+        self.drop_known = self._drop_target_known()
 
     # -- target ------------------------------------------------------------------------
 
@@ -419,6 +476,19 @@ class _Classifier:
         if self.point is not None:
             return self._hit(self.point)
         return _smallest(el for el in self.state.elements if el.focused)
+
+    def _drop_target_known(self) -> bool:
+        """Whether the drop lands on a specific element (not nothing, not a container)."""
+        dest = self.destination
+        if dest is None or dest.role in _DROP_CONTAINER_ROLES:
+            return False
+        source = self.target
+        if source is not None:
+            source_area = source.frame[2] * source.frame[3]
+            dest_area = dest.frame[2] * dest.frame[3]
+            if source_area > 0 and dest_area > _MAX_DROP_AREA_RATIO * source_area:
+                return False
+        return True
 
     def _resolve_destination(self) -> Element | None:
         if "to_element_id" in self.args:
@@ -455,24 +525,52 @@ class _Classifier:
         """A terminal app, or a code editor whose integrated terminal is ``el``."""
         if self.bundle in _TERMINAL_BUNDLES:
             return True
-        return (
-            self.bundle in _EDITOR_BUNDLES
-            and el is not None
-            and _norm(el.label).startswith("terminal")
-        )
+        if self.bundle not in _EDITOR_BUNDLES:
+            return False
+        # Fail closed: with the receiver unknown it may be the integrated terminal.
+        return el is None or "terminal" in _norm(el.label)
 
     def _sends_on_return(self, el: Element) -> bool:
         """Whether Return in ``el`` submits: single-line fields, any web field, chat apps."""
         return _is_single_line(el) or bool(self.host) or self.bundle in _CHAT_BUNDLES
 
     def _label_categories(self, el: Element) -> set[GuardCategory]:
-        """Categories implied by activating ``el`` (a click, or Space/Return on it)."""
-        found: set[GuardCategory] = set()
-        if _is_text_entry(el) or el.role in _CONTENT_ROLES:
-            return found  # focusing a field, opening a menu or selecting a row commits nothing
-        label = _norm(el.label)
-        if el.role not in _COMMAND_ROLES and len(label.split()) > _MAX_GENERIC_LABEL_WORDS:
+        """Categories implied by activating ``el`` (a click, or Space/Return on it).
+
+        Only focusing a text field and opening a menu-bar menu are exempt. A target that
+        is not itself actionable (static text or an image inside a button, a generic
+        group) is classified by its own label and by each enclosing element (by frame
+        containment, smallest first) up to the first actionable one.
+        """
+        if _is_text_entry(el) or el.role in _MENU_TITLE_ROLES:
+            return set()
+        found = self._own_label_categories(el)
+        if el.role in _ACTIONABLE_ROLES:
             return found
+        enclosing = sorted(
+            (
+                other
+                for other in self.state.elements
+                if other.id != el.id
+                and other.role not in _CONTAINER_ROLES
+                and not _is_text_entry(other)
+                and _inside(el.frame, other.frame)
+            ),
+            key=lambda other: other.frame[2] * other.frame[3],
+        )
+        for other in enclosing:
+            found |= self._own_label_categories(other)
+            if other.role in _ACTIONABLE_ROLES:
+                break
+        return found
+
+    def _own_label_categories(self, el: Element) -> set[GuardCategory]:
+        """The word rules applied to ``el``'s own label (containers have only a title)."""
+        found: set[GuardCategory] = set()
+        if el.role in _CONTAINER_ROLES or el.role in _MENU_TITLE_ROLES:
+            return found
+        label = _norm(el.label)
+        short = len(label.split()) <= _MAX_GENERIC_SUBMIT_WORDS
         if _PURCHASE_WORDS.search(label):
             found.add(GuardCategory.PURCHASE)
         if _DELETE_WORDS.search(label):
@@ -481,7 +579,11 @@ class _Classifier:
             found.add(GuardCategory.DISCARD_UNSAVED)
         if _PERMISSION_WORDS.search(label) and not _REFUSE_PERMISSION_WORDS.search(label):
             found.add(GuardCategory.PERMISSION)
-        if _SUBMIT_WORDS.search(label) and not _DISCARD_WORDS.search(label):
+        if (
+            _SUBMIT_WORDS.search(label)
+            and not _DISCARD_WORDS.search(label)
+            and (el.role in _COMMAND_ROLES or short)
+        ):
             found.add(GuardCategory.SEND_SUBMIT)
         if el.role == "AXButton" and self._in_destructive_dialog(el) and not (
             _BACK_OUT_WORDS.search(label)
@@ -569,11 +671,12 @@ class _Classifier:
     def _classify_drag(self) -> set[GuardCategory]:
         found = self._environment()
         destination = self.destination
-        if destination is None:
-            # Nothing under the drop point: it may be the Trash (the Dock is not part of
-            # the front app's element map). Fail closed.
+        if not self.drop_known:
+            # Nothing specific under the drop point (nothing at all, a container, or an
+            # area far larger than the item): it may be the Trash, which is not part of
+            # the front app's element map. Fail closed.
             found.add(GuardCategory.DELETE)
-        elif _DROP_DELETE_WORDS.search(_norm(destination.label)):
+        elif destination is not None and _DROP_DELETE_WORDS.search(_norm(destination.label)):
             found.add(GuardCategory.DELETE)
         return found
 
@@ -643,7 +746,7 @@ class _Classifier:
         ):
             return _WHY_UNKNOWN_FIELD
         if category is GuardCategory.DELETE and self.action.name == "drag" and (
-            self.destination is None
+            not self.drop_known
         ):
             return _WHY_UNKNOWN_DROP
         return _WHY[category]
