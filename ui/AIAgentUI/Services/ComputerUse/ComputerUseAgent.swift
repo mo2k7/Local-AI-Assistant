@@ -294,11 +294,17 @@ final class ComputerUseAgent {
             } catch {
                 return  // cancelled (kill switch / stop): no reply
             }
-            // One id space: adopt the new ids only once no act uses the old ones.
-            while let running = await self?.runningAct() { await running.value }
-            guard !Task.isCancelled, await self?.isCurrent(generation) == true else { return }
-            registry.adopt(scratch)
-            try? await ipc.sendScreenState(state)
+            // One id space (Ruling 81): adopt the new ids in ONE main-actor
+            // step that re-checks no act is running (none can start meanwhile)
+            // and the session is current; otherwise wait for the act and retry.
+            while true {
+                guard !Task.isCancelled, let agent = self else { return }
+                switch await agent.adoptIfIdle(scratch, into: registry, generation: generation) {
+                case .adopted: try? await ipc.sendScreenState(state); return
+                case .stale: return
+                case let .wait(running): await running.value
+                }
+            }
         }
     }
 
@@ -330,7 +336,15 @@ final class ComputerUseAgent {
         actInFlight = (opId, task)
     }
 
-    private func runningAct() -> Task<Void, Never>? { actInFlight?.task }
+    private enum Adoption { case adopted, stale, wait(Task<Void, Never>) }
+
+    /// Synchronous on the main actor: `startAct` can't interleave with it.
+    private func adoptIfIdle(_ scratch: ElementRegistry, into registry: ElementRegistry, generation: Int) -> Adoption {
+        guard isCurrent(generation) else { return .stale }
+        if let running = actInFlight { return .wait(running.task) }
+        registry.adopt(scratch)
+        return .adopted
+    }
 
     private func isCurrent(_ g: Int) -> Bool { g == generation && !halted }
 

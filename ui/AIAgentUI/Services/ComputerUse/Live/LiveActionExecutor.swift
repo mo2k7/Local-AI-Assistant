@@ -178,6 +178,17 @@ struct LiveActionExecutor: Sendable {
     init() {}
 
     static let ownAppError = "The target is the AI Agent app itself; nothing was done."
+    static let staleIdsError = "The screen was re-read while this action was starting, so its element ids are out of "
+        + "date; nothing was done. Re-read the screen before acting."
+
+    /// The registry epoch this act started with (Ruling 81).
+    @TaskLocal static var actEpoch: Int?
+
+    /// False once the registry was swapped since this act started.
+    private func idsCurrent(_ registry: ElementRegistry) -> Bool {
+        guard let start = Self.actEpoch else { return true }
+        return registry.epoch == start
+    }
     static let haltedError = "Stopped by the owner — nothing was done"
 
     /// K2: stopped by the owner (halt) or the task was cancelled.
@@ -238,7 +249,11 @@ struct LiveActionExecutor: Sendable {
         case let .success(r): request = r
         case let .failure(e): return Self.result(opId, .refused(e.text, .neutral), used: "ax")
         }
-        let outcome = await run(request, registry: registry)
+        // Ruling 81: ids are resolved against the registry as it was when
+        // this act started; a perceive adopted meanwhile makes them stale.
+        let outcome = await Self.$actEpoch.withValue(registry.epoch) {
+            await run(request, registry: registry)
+        }
         return Self.result(opId, outcome.outcome, used: outcome.used, after: outcome.after)
     }
 
@@ -316,12 +331,14 @@ struct LiveActionExecutor: Sendable {
     private func resolveSync(_ id: Int, expectRole: String?, expectLabel: String?,
                              registry: ElementRegistry) -> Result<Target, RefusalError> {
         let gone = "Element \(id) is not on the screen any more; nothing was done. Re-read the screen before acting."
+        guard idsCurrent(registry) else { return .failure(.init(Self.staleIdsError, .notFound)) }
         guard let element = registry.resolve(id) else { return .failure(.init(gone, .notFound)) }
         if ax.pid(of: element) == ownPid { return .failure(.init(Self.ownAppError, .notFound)) }
         guard let now = AXElementMapBuilder.describe(element, id: id, reader: reader) else {
             return .failure(.init(gone, .notFound))
         }
         let snapshot = registry.snapshot(id)
+        guard idsCurrent(registry) else { return .failure(.init(Self.staleIdsError, .notFound)) }
         let role = expectRole ?? snapshot?.role
         let label = expectLabel ?? snapshot?.label
         if let role, role != now.role {
@@ -552,7 +569,7 @@ struct LiveActionExecutor: Sendable {
                 // read: same element, same role and label, not a password field.
                 let moved = "The keyboard focus is not where it was when the screen was read; nothing was typed. "
                     + "Re-read the screen before acting."
-                guard let snap = registry.focusedSnapshot(), let snapElement = registry.resolve(snap.id),
+                guard idsCurrent(registry), let snap = registry.focusedSnapshot(), let snapElement = registry.resolve(snap.id),
                       CFEqual(snapElement, focused),
                       let current = AXElementMapBuilder.describe(focused, id: snap.id, reader: reader),
                       current.role == snap.role, current.label == snap.label, !current.secure else {
@@ -647,6 +664,9 @@ struct LiveActionExecutor: Sendable {
         guard let target = targetPid() else {
             return RunResult(outcome: .refused("There is no app to type into; nothing was done.", .notFound), used: "events")
         }
+        guard idsCurrent(registry) else {
+            return RunResult(outcome: .refused(Self.staleIdsError, .notFound), used: "events")
+        }
         if let mapped = registry.snapshot(containing: point) {
             guard let el = registry.resolve(mapped.id),
                   let now = AXElementMapBuilder.describe(el, id: mapped.id, reader: reader),
@@ -674,6 +694,10 @@ struct LiveActionExecutor: Sendable {
         guard let focused, ax.pid(of: focused) == target,
               let hit = ax.element(at: point, inPid: target), isSelfOrAncestor(focused, of: hit) else {
             return RunResult(outcome: .failed(clickedNothingTyped + "the keyboard focus is not on the field at that point "
+                + "(clicked, but nothing was typed).", .notFound), used: "events")
+        }
+        guard idsCurrent(registry) else {
+            return RunResult(outcome: .failed(clickedNothingTyped + "the screen was re-read meanwhile "
                 + "(clicked, but nothing was typed).", .notFound), used: "events")
         }
         let id = registry.id(of: focused)

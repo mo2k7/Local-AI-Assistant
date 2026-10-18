@@ -263,4 +263,44 @@ private func lastOK(_ results: [[String: Any]]) -> Bool { (results.last?["ok"] a
     #expect(a1.count == 2)                        // the running one completed, the duplicate was rejected
     #expect(a1.contains { ($0["ok"] as? Bool) == true })
 }
+// MARK: Ruling 81 — registry epoch
+
+@Test @MainActor func actResolvesNothingAfterRegistrySwapMidAct() async throws {
+    // A drag from "Save" to "Name": while the start point is being checked, a
+    // perceive's ids are adopted. The destination id must not resolve against
+    // the new registry: refused as stale, and nothing is posted.
+    let scene = FakeScene()
+    var ex = scene.executor()
+    let registry = scene.registry
+    let other = ElementRegistry()
+    _ = AXElementMapBuilder.build(window: scene.tree.add(role: "AXWindow", title: "W2", frame: (100, 100, 600, 400),
+                                                         children: [scene.field, scene.button]),
+                                  menuBar: nil, registry: other, reader: scene.tree)
+    other.perceivedPid = 4242
+    let swapped = LockFlag()
+    ex.ownsPoint = { _ in
+        if !swapped.get() { registry.adopt(other); swapped.set() }
+        return false
+    }
+    let epochBefore = registry.epoch
+    let r = await ex.perform(act(["type": "drag", "element_id": scene.id("Save"), "to_element_id": scene.id("Name")]),
+                             registry: registry)
+    #expect(swapped.get())
+    #expect(registry.epoch != epochBefore)
+    #expect(!ok(r))
+    #expect(errorText(r).contains("Destination"))
+    #expect(scene.poster.events.isEmpty)
+    // A fresh act after the swap uses the new epoch normally.
+    let r2 = await scene.executor().perform(act(["type": "click", "element_id": 2]), registry: registry)
+    #expect(flag(r2, "found", absent: false))
+}
+
+@Test func registryEpochAdvancesOnResetAndAdopt() {
+    let r = ElementRegistry()
+    let e0 = r.epoch
+    r.reset()
+    #expect(r.epoch == e0 + 1)
+    r.adopt(ElementRegistry())
+    #expect(r.epoch == e0 + 2)
+}
 #endif

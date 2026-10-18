@@ -151,14 +151,23 @@ final class ElementRegistry: @unchecked Sendable {
     /// The element as the map listed it (frame at perceive time), by id.
     private var snapshots: [Int: LiveElement] = [:]
     private var pid: pid_t?
+    private var epochValue = 0
 
     init() {}
+
+    /// Advances on every `reset` and `adopt` (Ruling 81): an act captures it
+    /// when it starts and treats every id as stale once it changed.
+    var epoch: Int {
+        lock.lock(); defer { lock.unlock() }
+        return epochValue
+    }
 
     func reset() {
         lock.lock(); defer { lock.unlock() }
         elements.removeAll(keepingCapacity: true)
         snapshots.removeAll(keepingCapacity: true)
         pid = nil
+        epochValue += 1
     }
 
     /// The app the current map was perceived from (I5: input is refused when
@@ -205,6 +214,7 @@ final class ElementRegistry: @unchecked Sendable {
         elements = els
         snapshots = snaps
         pid = p
+        epochValue += 1
     }
 
     /// The smallest listed element whose perceive-time frame contains `point`.
