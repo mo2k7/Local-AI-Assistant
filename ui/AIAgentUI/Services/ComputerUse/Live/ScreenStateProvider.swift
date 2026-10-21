@@ -14,8 +14,9 @@ struct LiveScreenshot: @unchecked Sendable {
     let heightPt: Int
     /// The display's backing scale (pixels per point), e.g. 2.0 on Retina.
     let scale: Double
-    /// Every window the image includes (Ruling 70).
-    var windows: [CapturedWindow] = []
+    /// Every window the image includes (Ruling 70). Required (L3): an image
+    /// that names no window is never "covered".
+    var windows: [CapturedWindow]
 }
 
 /// One window included in a capture: frame (global, top-left) and window layer.
@@ -86,7 +87,7 @@ struct TargetApp: Sendable, Equatable {
 /// image (`screenshot_png_b64: ""`) but still the elements. Other failures
 /// become `{op_id, error}` (C1); it never throws for a perception failure.
 struct ScreenStateProvider: Sendable {
-    var screenshot: @Sendable (_ targetPid: pid_t, _ axWindowFrames: [CGRect]) async throws -> LiveScreenshot
+    var screenshot: @Sendable (_ targetPid: pid_t) async throws -> LiveScreenshot
     var targetApp: @Sendable () -> TargetApp?
     /// True when this call newly enabled the AX tree (Chromium/Electron).
     var enableTree: @Sendable (_ pid: pid_t) -> Bool
@@ -108,9 +109,7 @@ struct ScreenStateProvider: Sendable {
     static let secureScanBudget: TimeInterval = 0.5
 
     static let live = ScreenStateProvider(
-        screenshot: { pid, frames in
-            try await ScreenCaptureService.shared.captureLiveScreenshot(targetPid: pid, axWindowFrames: frames)
-        },
+        screenshot: { pid in try await ScreenCaptureService.shared.captureLiveScreenshot(targetPid: pid) },
         targetApp: { TargetApp.current() },
         enableTree: { pid in AXEnablement.prepare(pid: pid, deadline: Date().addingTimeInterval(AXEnablement.enableBudget)) },
         windowList: { pid in AXElementMapBuilder.listWindows(pid: pid) },
@@ -145,7 +144,7 @@ struct ScreenStateProvider: Sendable {
         var shot: LiveScreenshot?
         if windows.complete, !windows.windows.isEmpty {
             do {
-                shot = try await screenshot(app.pid, windows.frames)
+                shot = try await screenshot(app.pid)
             } catch let error as ScreenCaptureError where error == .noTargetWindow {
                 shot = nil      // no capturable window: elements without an image
             } catch {
@@ -200,14 +199,22 @@ struct ScreenStateProvider: Sendable {
     }
     /// Ruling 70: every captured window is either (a) a frame the scan walked
     /// (each edge within 2 pt), or (b) a small menu/popover/tooltip window at
-    /// layer ≥ 101 (each side ≤ 50% of the display, area ≤ 25%).
+    /// layer ≥ 101 (each side ≤ 50% of the display, area ≤ 25%). The (b)
+    /// windows TOGETHER may cover at most 25% of the display, and an empty
+    /// list is not covered (L3: nothing proves what the image holds).
     static func captureIsCovered(_ captured: [CapturedWindow], walked: [CGRect], display: CGSize) -> Bool {
-        captured.allSatisfy { w in
-            if walked.contains(where: { framesMatch($0, w.frame) }) { return true }
+        guard !captured.isEmpty else { return false }
+        let displayArea = display.width * display.height
+        var unscannedArea: CGFloat = 0
+        for w in captured {
+            if walked.contains(where: { framesMatch($0, w.frame) }) { continue }
             guard w.layer >= 101, display.width > 0, display.height > 0 else { return false }
-            return w.frame.width <= display.width * 0.5 && w.frame.height <= display.height * 0.5
-                && w.frame.width * w.frame.height <= display.width * display.height * 0.25
+            let area = w.frame.width * w.frame.height
+            guard w.frame.width <= display.width * 0.5, w.frame.height <= display.height * 0.5,
+                  area <= displayArea * 0.25 else { return false }
+            unscannedArea += area
         }
+        return unscannedArea <= displayArea * 0.25
     }
 
     static func framesMatch(_ a: CGRect, _ b: CGRect, tolerance: CGFloat = 2) -> Bool {

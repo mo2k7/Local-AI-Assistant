@@ -64,7 +64,8 @@ func blank() -> CGImage {
 
 func fakeAgentProvider(log: ThreadLog = ThreadLog()) -> ScreenStateProvider {
     ScreenStateProvider(
-        screenshot: { _, _ in log.mark("screenshot"); return LiveScreenshot(image: blank(), widthPt: 20, heightPt: 20, scale: 1) },
+        screenshot: { _ in log.mark("screenshot"); return LiveScreenshot(image: blank(), widthPt: 20, heightPt: 20, scale: 1,
+                                                                         windows: [incidentalWindow]) },
         targetApp: { TargetApp(pid: 4242, name: "TextEdit", bundleID: "com.apple.TextEdit") },
         enableTree: { _ in false },
         windowList: { _ in

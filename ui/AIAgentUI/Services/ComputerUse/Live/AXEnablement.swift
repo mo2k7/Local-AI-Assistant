@@ -13,21 +13,40 @@ import Foundation
 ///   and is known to disturb window animations in other apps.
 enum AXEnablement {
     enum AppKind: Equatable, Sendable {
-        case chromium, electron, native
+        /// Chromium browsers and apps embedding the Chromium Embedded Framework.
+        case chromium
+        case electron
+        /// Firefox builds its web-content tree when AXEnhancedUserInterface is set.
+        case firefox
+        case native
     }
 
     static let chromiumBundleIDs: Set<String> = [
         "com.google.Chrome", "com.google.Chrome.beta", "com.google.Chrome.dev",
         "com.google.Chrome.canary", "org.chromium.Chromium", "com.brave.Browser",
-        "com.brave.Browser.beta", "com.microsoft.edgemac", "com.microsoft.edgemac.Beta",
+        "com.brave.Browser.beta", "com.brave.Browser.nightly", "com.microsoft.edgemac",
+        "com.microsoft.edgemac.Beta", "com.microsoft.edgemac.Dev", "com.microsoft.edgemac.Canary",
         "com.vivaldi.Vivaldi", "company.thebrowser.Browser", "com.operasoftware.Opera",
+        "com.operasoftware.OperaGX",
     ]
 
+    static let firefoxBundleIDs: Set<String> = [
+        "org.mozilla.firefox", "org.mozilla.firefoxdeveloperedition", "org.mozilla.nightly",
+    ]
+
+    /// Lazy-AX apps (L4) are never `.native`: they get the enable and the settle.
     static func kind(bundleID: String?, bundleURL: URL?) -> AppKind {
         if let bundleID, chromiumBundleIDs.contains(bundleID) { return .chromium }
+        if let bundleID, firefoxBundleIDs.contains(bundleID) { return .firefox }
         if let bundleURL {
-            let electron = bundleURL.appendingPathComponent("Contents/Frameworks/Electron Framework.framework")
-            if FileManager.default.fileExists(atPath: electron.path) { return .electron }
+            let frameworks = bundleURL.appendingPathComponent("Contents/Frameworks")
+            let fm = FileManager.default
+            if fm.fileExists(atPath: frameworks.appendingPathComponent("Electron Framework.framework").path) {
+                return .electron
+            }
+            if fm.fileExists(atPath: frameworks.appendingPathComponent("Chromium Embedded Framework.framework").path) {
+                return .chromium
+            }
         }
         return .native
     }
@@ -36,9 +55,14 @@ enum AXEnablement {
         switch kind {
         case .chromium: return ["AXManualAccessibility", "AXEnhancedUserInterface"]
         case .electron: return ["AXManualAccessibility"]
+        case .firefox: return ["AXEnhancedUserInterface"]
         case .native: return []
         }
     }
+
+    /// The settle clock: monotonic seconds since boot (wall-clock changes
+    /// can't shorten or skip the settle).
+    static func uptime() -> TimeInterval { ProcessInfo.processInfo.systemUptime }
 
     /// Which pids have their tree enabled, and since when (W2). Entries are
     /// keyed on (pid, launch date) so a reused pid never inherits another
@@ -46,12 +70,12 @@ enum AXEnablement {
     final class State: @unchecked Sendable {
         static let shared: State = {
             let state = State()
-            state.observeTerminations()
+            state.observeTerminations(on: NSWorkspace.shared.notificationCenter)
             return state
         }()
 
         private let lock = NSLock()
-        private var enabled: [pid_t: (launch: Date?, at: Date)] = [:]
+        private var enabled: [pid_t: (launch: Date?, at: TimeInterval)] = [:]
         private let launchDate: @Sendable (pid_t) -> Date?
         private var observer: NSObjectProtocol?
 
@@ -59,8 +83,9 @@ enum AXEnablement {
             self.launchDate = launchDate
         }
 
-        /// When `pid`'s tree was enabled, if it was enabled for THIS process.
-        func enabledSince(_ pid: pid_t) -> Date? {
+        /// When `pid`'s tree was enabled (uptime seconds), if it was enabled
+        /// for THIS process.
+        func enabledSince(_ pid: pid_t) -> TimeInterval? {
             let current = launchDate(pid)
             lock.lock(); defer { lock.unlock() }
             guard let entry = enabled[pid] else { return nil }
@@ -72,7 +97,7 @@ enum AXEnablement {
         }
 
         /// Records the enable; false if it was already recorded for this process.
-        func markEnabled(_ pid: pid_t, at date: Date) -> Bool {
+        func markEnabled(_ pid: pid_t, at date: TimeInterval) -> Bool {
             guard enabledSince(pid) == nil else { return false }
             let launch = launchDate(pid)
             lock.lock(); defer { lock.unlock() }
@@ -85,8 +110,10 @@ enum AXEnablement {
             enabled.removeValue(forKey: pid)
         }
 
-        private func observeTerminations() {
-            observer = NSWorkspace.shared.notificationCenter.addObserver(
+        /// Forgets a pid when its app terminates (the token is kept for the
+        /// state's lifetime).
+        func observeTerminations(on center: NotificationCenter) {
+            observer = center.addObserver(
                 forName: NSWorkspace.didTerminateApplicationNotification, object: nil, queue: nil
             ) { [weak self] note in
                 let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
@@ -104,7 +131,7 @@ enum AXEnablement {
         state.enabledSince(pid) != nil
     }
 
-    /// Enables the tree for `pid` when it is a Chromium or Electron app.
+    /// Enables the tree for `pid` when it is a Chromium, CEF, Electron or Firefox app.
     /// Idempotent: each process is prepared once. Returns true only on the call
     /// that newly enabled it.
     @discardableResult
@@ -123,8 +150,10 @@ enum AXEnablement {
     /// The pid is marked prepared (with the time) only when EVERY attribute
     /// set was attempted (a deadline that cut the loop short leaves it
     /// unprepared, to retry) and at least one succeeded.
+    /// `now` is read AFTER the sets, so the settle starts once the app was
+    /// actually asked to build its tree.
     static func prepare(pid: pid_t, attributes: [String], deadline: Date?, state: State = .shared,
-                        now: Date = Date(), set: (String) -> Bool) -> Bool {
+                        now: () -> TimeInterval = uptime, set: (String) -> Bool) -> Bool {
         guard !isPrepared(pid, state: state) else { return false }
         var any = false
         for name in attributes {
@@ -132,16 +161,16 @@ enum AXEnablement {
             if set(name) { any = true }
         }
         guard any else { return false }
-        return state.markEnabled(pid, at: now)
+        return state.markEnabled(pid, at: now())
     }
 
     /// May this perceive send an image for `pid`? Native apps: yes. Chromium /
     /// Electron: only once the tree was enabled AND has had `settleSeconds` to
     /// build (an enable that failed, or never ran, means no image).
-    static func isTreeReady(pid: pid_t, kind: AppKind, state: State = .shared, now: Date = Date()) -> Bool {
+    static func isTreeReady(pid: pid_t, kind: AppKind, state: State = .shared, now: TimeInterval = uptime()) -> Bool {
         guard kind != .native else { return true }
         guard let since = state.enabledSince(pid) else { return false }
-        return now.timeIntervalSince(since) >= settleSeconds
+        return now - since >= settleSeconds
     }
 
     static func isTreeReady(pid: pid_t) -> Bool {

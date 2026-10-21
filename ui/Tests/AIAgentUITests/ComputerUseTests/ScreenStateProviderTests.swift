@@ -70,9 +70,14 @@ private func listing(_ frames: [CGRect] = [CGRect(x: 320, y: 120, width: 800, he
     )
 }
 
+/// L3: a screenshot always names the windows it includes. Tests that are not
+/// about coverage use one small layer-101 window (allowed without a walk).
+let incidentalWindow = CapturedWindow(frame: CGRect(x: 0, y: 0, width: 10, height: 10), layer: 101)
+
 private func fakeProvider(
-    screenshot: @escaping @Sendable (pid_t, [CGRect]) async throws -> LiveScreenshot = { _, _ in
-        LiveScreenshot(image: blankImage(width: 1440, height: 900), widthPt: 1440, heightPt: 900, scale: 2.0)
+    screenshot: @escaping @Sendable (pid_t) async throws -> LiveScreenshot = { _ in
+        LiveScreenshot(image: blankImage(width: 1440, height: 900), widthPt: 1440, heightPt: 900, scale: 2.0,
+                       windows: [incidentalWindow])
     },
     secureScan: @escaping @Sendable (AXWindowListing) -> SecureFieldScan = { _ in SecureFieldScan(frames: [], complete: true) },
     windows: AXWindowListing = listing(),
@@ -205,7 +210,7 @@ private func fakeProvider(
 }
 
 @Test func captureFailureReturnsErrorPayloadNotCrash() async throws {
-    let failing = fakeProvider(screenshot: { _, _ in throw FakeCaptureError() })
+    let failing = fakeProvider(screenshot: { _ in throw FakeCaptureError() })
     let payload = try await failing.capture(opId: "op-1", maxElements: 400)
     #expect(Set(payload.keys) == ["op_id", "error"])
     #expect(payload["op_id"] as? String == "op-1")
@@ -237,7 +242,8 @@ private func fakeProvider(
 @Test func maxElementsIsPassedToTheElementMap() async throws {
     let seen = LockedBox<Int?>(nil)
     let provider = ScreenStateProvider(
-        screenshot: { _, _ in LiveScreenshot(image: blankImage(width: 10, height: 10), widthPt: 10, heightPt: 10, scale: 1) },
+        screenshot: { _ in LiveScreenshot(image: blankImage(width: 10, height: 10), widthPt: 10, heightPt: 10, scale: 1,
+                                               windows: [incidentalWindow]) },
         targetApp: { TargetApp(pid: 1, name: "A", bundleID: "a") },
         enableTree: { _ in false },
         windowList: { _ in listing() },
@@ -550,9 +556,10 @@ private func decodedPNG(_ payload: [String: Any]) throws -> CGImage {
     let shots = LockedBox(0)
     for list in [listing([]), listing(complete: false)] {
         let provider = fakeProvider(
-            screenshot: { _, _ in
+            screenshot: { _ in
                 shots.set(shots.get() + 1)
-                return LiveScreenshot(image: blankImage(width: 1440, height: 900), widthPt: 1440, heightPt: 900, scale: 2.0)
+                return LiveScreenshot(image: blankImage(width: 1440, height: 900), widthPt: 1440, heightPt: 900, scale: 2.0,
+                       windows: [incidentalWindow])
             },
             windows: list
         )
@@ -583,7 +590,8 @@ private func decodedPNG(_ payload: [String: Any]) throws -> CGImage {
     let scanStarted = DispatchSemaphore(value: 0)
     let mapSawScan = LockedBox(false)
     let provider = ScreenStateProvider(
-        screenshot: { _, _ in LiveScreenshot(image: blankImage(width: 100, height: 100), widthPt: 100, heightPt: 100, scale: 1) },
+        screenshot: { _ in LiveScreenshot(image: blankImage(width: 100, height: 100), widthPt: 100, heightPt: 100, scale: 1,
+                                               windows: [incidentalWindow]) },
         targetApp: { TargetApp(pid: 1, name: "A", bundleID: "a") },
         enableTree: { _ in false },
         windowList: { _ in listing() },
@@ -639,7 +647,7 @@ private func decodedPNG(_ payload: [String: Any]) throws -> CGImage {
 }
 
 @Test func appWithoutWindowsReturnsElementsWithoutImage() async throws {
-    let provider = fakeProvider(screenshot: { _, _ in throw ScreenCaptureError.noTargetWindow })
+    let provider = fakeProvider(screenshot: { _ in throw ScreenCaptureError.noTargetWindow })
     let payload = try await provider.capture(opId: "op", maxElements: 400)
     #expect(payload["error"] == nil)
     #expect(payload["screenshot_png_b64"] as? String == "")

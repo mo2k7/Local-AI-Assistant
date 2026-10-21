@@ -24,9 +24,7 @@ private func listing(_ frames: [CGRect] = [mainFrame], complete: Bool = true) ->
 }
 
 private func shot(_ windows: [CapturedWindow]) -> LiveScreenshot {
-    var s = LiveScreenshot(image: image(), widthPt: 1440, heightPt: 900, scale: 2)
-    s.windows = windows
-    return s
+    LiveScreenshot(image: image(), widthPt: 1440, heightPt: 900, scale: 2, windows: windows)
 }
 
 /// Successive window lists (the last one repeats).
@@ -53,12 +51,12 @@ private func provider(
     windowLists: [AXWindowListing] = [listing()],
     treeReady: Bool = true,
     elementMap: @escaping @Sendable (pid_t, Int, ElementRegistry) -> ElementMap = { _, _, _ in ElementMap(elements: [], truncated: false, tier: "ax") },
-    screenshot: (@Sendable (pid_t, [CGRect]) async throws -> LiveScreenshot)? = nil,
+    screenshot: (@Sendable (pid_t) async throws -> LiveScreenshot)? = nil,
     secureScan: (@Sendable (AXWindowListing) -> SecureFieldScan)? = nil
 ) -> ScreenStateProvider {
     let lists = Lists(windowLists)
     var p = ScreenStateProvider(
-        screenshot: screenshot ?? { _, _ in shot(captured) },
+        screenshot: screenshot ?? { _ in shot(captured) },
         targetApp: { TargetApp(pid: 4242, name: "App", bundleID: "x.app") },
         enableTree: { _ in false },
         windowList: { _ in lists.next() },
@@ -137,9 +135,9 @@ private func imageSent(_ payload: [String: Any]) -> Bool {
     let state = AXEnablement.State()
     // Every attribute set fails: attempted, not prepared.
     #expect(!AXEnablement.prepare(pid: 931, attributes: ["AXManualAccessibility"], deadline: nil, state: state,
-                                  now: Date()) { _ in false })
-    #expect(!AXEnablement.isTreeReady(pid: 931, kind: .chromium, state: state, now: Date()))
-    #expect(AXEnablement.isTreeReady(pid: 931, kind: .native, state: state, now: Date()))
+                                  now: { 1_000 }) { _ in false })
+    #expect(!AXEnablement.isTreeReady(pid: 931, kind: .chromium, state: state, now: 1_000))
+    #expect(AXEnablement.isTreeReady(pid: 931, kind: .native, state: state, now: 1_000))
     // Through the provider: not ready ⇒ no image, elements still sent.
     let payload = try await provider(treeReady: false).capture(opId: "op", maxElements: 400)
     #expect(!imageSent(payload))
@@ -148,11 +146,11 @@ private func imageSent(_ payload: [String: Any]) -> Bool {
 
 @Test func imageWithheldUntilTreeHadTimeToBuild() {
     let state = AXEnablement.State()
-    let t0 = Date(timeIntervalSince1970: 1_000_000)
+    let t0: TimeInterval = 1_000_000          // monotonic uptime seconds
     #expect(AXEnablement.prepare(pid: 932, attributes: ["AXManualAccessibility"], deadline: nil, state: state,
-                                 now: t0) { _ in true })
-    #expect(!AXEnablement.isTreeReady(pid: 932, kind: .electron, state: state, now: t0.addingTimeInterval(1.9)))
-    #expect(AXEnablement.isTreeReady(pid: 932, kind: .electron, state: state, now: t0.addingTimeInterval(2.0)))
+                                 now: { t0 }) { _ in true })
+    #expect(!AXEnablement.isTreeReady(pid: 932, kind: .electron, state: state, now: t0 + 1.9))
+    #expect(AXEnablement.isTreeReady(pid: 932, kind: .electron, state: state, now: t0 + 2.0))
     // Never prepared at all (e.g. a deadline cut it): not ready.
     #expect(!AXEnablement.isTreeReady(pid: 933, kind: .chromium, state: state, now: t0))
 }
@@ -229,7 +227,7 @@ private func waitBriefly(_ s: DispatchSemaphore) -> Bool { s.wait(timeout: .now(
     let scanStarted = DispatchSemaphore(value: 0)
     let captureSawScan = LockFlag()
     let p = provider(
-        screenshot: { _, _ in
+        screenshot: { _ in
             if waitBriefly(scanStarted) { captureSawScan.set() }
             return shot([CapturedWindow(frame: mainFrame, layer: 0)])
         },
@@ -295,19 +293,19 @@ private func waitBriefly(_ s: DispatchSemaphore) -> Bool { s.wait(timeout: .now(
 @Test func reusedPidIsNotTreatedAsPrepared() {
     let launch = LaunchDates()
     let state = AXEnablement.State(launchDate: { launch.date(for: $0) })
-    let t0 = Date(timeIntervalSince1970: 2_000_000)
+    let t0: TimeInterval = 2_000_000
     launch.set(941, Date(timeIntervalSince1970: 1_000))
     #expect(AXEnablement.prepare(pid: 941, attributes: ["AXManualAccessibility"], deadline: nil, state: state,
-                                 now: t0) { _ in true })
-    #expect(AXEnablement.isTreeReady(pid: 941, kind: .chromium, state: state, now: t0.addingTimeInterval(5)))
+                                 now: { t0 }) { _ in true })
+    #expect(AXEnablement.isTreeReady(pid: 941, kind: .chromium, state: state, now: t0 + 5))
     // The pid now belongs to a different process (different launch date).
     launch.set(941, Date(timeIntervalSince1970: 9_000))
     #expect(!AXEnablement.isPrepared(941, state: state))
-    #expect(!AXEnablement.isTreeReady(pid: 941, kind: .chromium, state: state, now: t0.addingTimeInterval(5)))
+    #expect(!AXEnablement.isTreeReady(pid: 941, kind: .chromium, state: state, now: t0 + 5))
     // Termination clears the entry too.
     launch.set(942, Date(timeIntervalSince1970: 1_000))
     #expect(AXEnablement.prepare(pid: 942, attributes: ["AXManualAccessibility"], deadline: nil, state: state,
-                                 now: t0) { _ in true })
+                                 now: { t0 }) { _ in true })
     state.forget(942)
     #expect(!AXEnablement.isPrepared(942, state: state))
 }

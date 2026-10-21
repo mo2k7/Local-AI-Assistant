@@ -452,8 +452,8 @@ enum AXElementMapBuilder {
     ///   host keeps its path; user info and fragment go, secret query values
     ///   become `REDACTED` (`webURL`);
     /// - any other token loses, after each `://`, the user info (up to the
-    ///   first `@` before the next `/`, `?` or `#`) and everything from the
-    ///   first `?` or `#`.
+    ///   LAST `@` before the next `/`, `?` or `#`: a password may contain `@`)
+    ///   and everything from the first `?` or `#`.
     /// Text without `://` (prose, file paths) is returned unchanged.
     static func scrubIfURL(_ text: String) -> String {
         guard text.contains("://") else { return text }
@@ -481,8 +481,9 @@ enum AXElementMapBuilder {
         return stripEveryAuthority(token)
     }
 
-    /// Fail-closed strip of a token: after each `://`, drop the user info and
-    /// everything from the first `?` or `#`.
+    /// Fail-closed strip of a token: after each `://`, drop the user info (up
+    /// to the last `@` in the authority, L1) and everything from the first `?`
+    /// or `#`.
     static func stripEveryAuthority(_ token: String) -> String {
         var result = ""
         var rest = Substring(token)
@@ -490,7 +491,7 @@ enum AXElementMapBuilder {
             result += rest[..<sep.upperBound]
             var after = rest[sep.upperBound...]
             let authorityEnd = after.firstIndex(where: { $0 == "/" || $0 == "?" || $0 == "#" }) ?? after.endIndex
-            if let at = after[..<authorityEnd].firstIndex(of: "@") { after = after[after.index(after: at)...] }
+            if let at = after[..<authorityEnd].lastIndex(of: "@") { after = after[after.index(after: at)...] }
             if let cut = after.firstIndex(where: { $0 == "?" || $0 == "#" }) {
                 result += after[..<cut]
                 return result
@@ -501,23 +502,32 @@ enum AXElementMapBuilder {
         return result
     }
 
-    /// End index of `^[A-Za-z][A-Za-z0-9+.-]*://`, or nil.
-    static func schemeSeparatorEnd(_ text: String) -> String.Index? {
-        guard let first = text.unicodeScalars.first, first.isASCII, CharacterSet.letters.contains(first),
-              let sep = text.range(of: "://") else { return nil }
-        let scheme = text[..<sep.lowerBound]
-        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "+.-"))
-        guard scheme.unicodeScalars.allSatisfy({ $0.isASCII && allowed.contains($0) }) else { return nil }
-        return sep.upperBound
-    }
-
+    /// Query values become `REDACTED` when the key looks secret, or (L2) when
+    /// the value, percent-decoded once, holds a nested URL (`://`) or a
+    /// `;`-separated pair whose key looks secret (`a=1;token=…`).
     private static func redactSecrets(_ comps: inout URLComponents) {
         guard let items = comps.percentEncodedQueryItems else { return }
         comps.percentEncodedQueryItems = items.map { item in
+            guard let value = item.value else { return item }
             let key = (item.name.removingPercentEncoding ?? item.name).lowercased()
-            guard item.value != nil, secretQueryKeyParts.contains(where: key.contains) else { return item }
-            return URLQueryItem(name: item.name, value: "REDACTED")
+            let decoded = value.removingPercentEncoding ?? value
+            return isSecretKey(key) || valueNeedsRedaction(decoded) ? URLQueryItem(name: item.name, value: "REDACTED")
+                                                                     : item
         }
+    }
+
+    private static func isSecretKey(_ key: String) -> Bool {
+        secretQueryKeyParts.contains(where: key.lowercased().contains)
+    }
+
+    /// A (decoded) query value hiding a URL or a secret `;` pair.
+    private static func valueNeedsRedaction(_ value: String) -> Bool {
+        if value.contains("://") { return true }
+        for pair in value.split(separator: ";", omittingEmptySubsequences: true).dropFirst() {
+            let key = pair.split(separator: "=", maxSplits: 1).first.map(String.init) ?? ""
+            if isSecretKey(key.removingPercentEncoding ?? key) { return true }
+        }
+        return false
     }
 
     /// A query key containing any of these (lowercased) has its value redacted.

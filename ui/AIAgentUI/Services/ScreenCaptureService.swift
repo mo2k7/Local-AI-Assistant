@@ -129,10 +129,7 @@ final class ScreenCaptureService: Sendable {
     /// of `targetPid` (never one of this process). Every included window's
     /// frame and layer is returned, so the provider can check, after the scan,
     /// that the image holds nothing the secure scan did not walk (Ruling 70).
-    /// `axWindowFrames` is unused by the filter and kept for the seam.
-    func captureLiveScreenshot(
-        targetPid: pid_t, axWindowFrames: [CGRect], maxLongEdge: Int = 1920
-    ) async throws -> LiveScreenshot {
+    func captureLiveScreenshot(targetPid: pid_t, maxLongEdge: Int = 1920) async throws -> LiveScreenshot {
         guard CGPreflightScreenCaptureAccess() else {
             throw ScreenCaptureError.captureFailedNoPermission
         }
@@ -170,9 +167,8 @@ final class ScreenCaptureService: Sendable {
         config.showsCursor = true
 
         let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
-        var shot = LiveScreenshot(image: image, widthPt: widthPt, heightPt: heightPt, scale: Double(backing))
-        shot.windows = windows.map { CapturedWindow(frame: $0.frame, layer: $0.windowLayer) }
-        return shot
+        return LiveScreenshot(image: image, widthPt: widthPt, heightPt: heightPt, scale: Double(backing),
+                              windows: windows.map { CapturedWindow(frame: $0.frame, layer: $0.windowLayer) })
     }
 
     /// The windows a live capture includes (pure, for tests): on-screen
