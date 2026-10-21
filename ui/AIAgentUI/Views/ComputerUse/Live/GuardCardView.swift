@@ -140,7 +140,6 @@ struct GuardCardView: View {
         }
         .environment(\.layoutDirection, model.guardWhatLayoutDirection)
         .scrollIndicators(.visible)
-        .scrollBounceBehavior(.basedOnSize)
         .coordinateSpace(.named(Self.scrollSpace))
         .frame(maxHeight: whatMaxHeight)
         .fixedSize(horizontal: false, vertical: true)
@@ -240,14 +239,29 @@ struct GuardCardView: View {
 private struct ScrollElasticityFixer: NSViewRepresentable {
     let elasticity: NSScrollView.Elasticity
 
-    func makeNSView(context: Context) -> NSView {
-        let view = NSView()
-        Task { @MainActor in view.enclosingScrollView?.verticalScrollElasticity = elasticity }
+    /// Applies the elasticity as soon as it is inside a window (F7).
+    final class FixerView: NSView {
+        var elasticity: NSScrollView.Elasticity = .none
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            apply()
+        }
+        override func viewDidMoveToSuperview() {
+            super.viewDidMoveToSuperview()
+            apply()
+        }
+        func apply() { enclosingScrollView?.verticalScrollElasticity = elasticity }
+    }
+
+    func makeNSView(context: Context) -> FixerView {
+        let view = FixerView()
+        view.elasticity = elasticity
         return view
     }
 
-    func updateNSView(_ view: NSView, context: Context) {
-        view.enclosingScrollView?.verticalScrollElasticity = elasticity
+    func updateNSView(_ view: FixerView, context: Context) {
+        view.elasticity = elasticity
+        view.apply()
     }
 }
 

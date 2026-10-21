@@ -2,6 +2,7 @@
 import AppKit
 import CoreGraphics
 import Foundation
+import SwiftUI
 import Testing
 @testable import AIAgentApp
 
@@ -1747,7 +1748,7 @@ private func cmdKey(_ keyCode: CGKeyCode, tagged: Bool = false,
     #expect(LiveOverlayPanel.keyEquivalentDecision(cut) == .performReal(.cut))
     // The panel performs it under the dispatch marker: the change is real.
     let model = LiveOverlayModel(uptime: { 1_000 })
-    model.withRealKeyDispatch(paste) { _ = model.steerFieldSet("pasted text") }
+    model.withRealKeyDispatch(paste, fieldText: "") { _ = model.steerFieldSet("pasted text") }
     let tainted = model.steerTainted
     #expect(!tainted)
 }
@@ -1830,9 +1831,12 @@ private func cmdKey(_ keyCode: CGKeyCode, tagged: Bool = false,
     #expect(note == LiveOverlayModel.pointerMovedNote)
     let armedAfter = model.isAllowArmed
     #expect(!armedAfter)
-    // A down exactly where the last real move ended is fine (for release controls too).
+    // After the warp, a fresh real entry onto the bar re-enables release
+    // controls, and a down where the last real move ended is fine.
     model.apply(kind: "state", payload: ["state": "paused", "mode": "auto"])
-    model.realPointerMoved(start: CGPoint(x: 850, y: 800), end: CGPoint(x: 100, y: 30), card: card)
+    model.controlRegions = [CGRect(x: 50, y: 20, width: 350, height: 30)]
+    model.realPointerMoved(start: CGPoint(x: 850, y: 800), end: CGPoint(x: 100, y: 80), card: card)
+    model.realPointerMoved(start: CGPoint(x: 100, y: 80), end: CGPoint(x: 100, y: 30), card: card)
     recorder.nextEventNumber += 1
     let m = recorder.nextEventNumber
     model.noteMouseDown(try #require(mouseEvent(.leftMouseDown, number: m, at: clock.uptime)),
@@ -1843,7 +1847,7 @@ private func cmdKey(_ keyCode: CGKeyCode, tagged: Bool = false,
 
 @MainActor @Test func edgeClampedMoveIsNotTreatedAsWarp() {
     let (model, _, clock) = makeModel()
-    model.screenSize = CGSize(width: 1440, height: 900)
+    model.displayBounds = { _ in CGRect(x: 0, y: 0, width: 1440, height: 900) }
     model.apply(kind: "guard", payload: guardPayload(id: "edge"))
     fits(model)
     let card = CGRect(x: 0, y: 300, width: 420, height: 240)
@@ -1893,5 +1897,204 @@ private func cmdKey(_ keyCode: CGKeyCode, tagged: Bool = false,
     let first = capped.nonAsciiScalars.first
     #expect(first == "U+0430 CYRILLIC SMALL LETTER A")
     #expect(capped.nonAsciiScalars.count == 20)
+}
+
+// MARK: - Task 12 fix round 5 (final)
+
+@MainActor @Test func axSetThenRealCmdVIsTainted() throws {
+    let model = LiveOverlayModel(uptime: { 1_000 })
+    typed(model) { _ = model.steerFieldSet("ab") }
+    // AX injected text into the field editor; the binding hasn't seen it.
+    // A real cmd+v goes through performKeyEquivalent — the snapshot still runs.
+    let paste = try #require(cmdKey(9))
+    model.withRealKeyDispatch(paste, fieldText: "ab; rm -rf ~") {
+        _ = model.steerFieldSet("ab; rm -rf ~ pasted")
+    }
+    let tainted = model.steerTainted
+    #expect(tainted)
+}
+
+@MainActor @Test func axTextInUnfocusedFieldThenImmediateTypingIsTainted() throws {
+    let model = LiveOverlayModel(uptime: { 1_000 })
+    model.steerFieldFocused = false  // SwiftUI's focus flag hasn't caught up yet
+    // The panel reads the field editor whenever it is first responder.
+    let editor = NSTextView()
+    editor.isFieldEditor = true
+    editor.string = "agent text"
+    let text = LiveOverlayPanel.fieldEditorText(editor)
+    #expect(text == "agent text")
+    #expect(LiveOverlayPanel.fieldEditorText(NSTextView()) == nil)  // not a field editor
+    model.withRealKeyDispatch(try #require(returnKey(keyCode: 0, at: 1_000)), fieldText: text) {
+        _ = model.steerFieldSet("agent textx")
+    }
+    let tainted = model.steerTainted
+    #expect(tainted)
+}
+
+@MainActor @Test func noOpBindingWriteOnEndEditingDoesNotTaint() {
+    let model = LiveOverlayModel(uptime: { 1_000 })
+    typed(model) { _ = model.steerFieldSet("abc") }
+    _ = model.steerFieldSet("abc")  // SwiftUI re-writes the same value on end editing
+    let tainted = model.steerTainted
+    #expect(!tainted)
+}
+
+@MainActor
+private func warpModel(_ bounds: @escaping @MainActor (CGPoint) -> CGRect?) -> (LiveOverlayModel, FakeClock) {
+    let (model, _, clock) = makeModel()
+    model.displayBounds = bounds
+    model.apply(kind: "guard", payload: guardPayload(id: "warp"))
+    fits(model)
+    clock.advance(1)
+    return (model, clock)
+}
+
+@MainActor @Test func warpAlongEdgeIsDetected() {
+    let (model, _) = warpModel { _ in CGRect(x: 0, y: 0, width: 1440, height: 900) }
+    let card = CGRect(x: 0, y: 300, width: 420, height: 240)
+    model.realPointerMoved(start: CGPoint(x: 690, y: 100), end: CGPoint(x: 700, y: 100), card: card)
+    // Warped to the left edge (no event), then a real move along the edge:
+    // its delta doesn't push into the edge, so x is compared — a warp.
+    model.realPointerMoved(start: CGPoint(x: 0, y: 103), end: CGPoint(x: 0, y: 100), card: card)
+    let warped = model.lastMoveWasWarp
+    #expect(warped)
+    // The same along the top edge.
+    model.realPointerMoved(start: CGPoint(x: 0, y: 100), end: CGPoint(x: 300, y: 500), card: card)
+    model.realPointerMoved(start: CGPoint(x: 297, y: 0), end: CGPoint(x: 300, y: 0), card: card)
+    let warpedTop = model.lastMoveWasWarp
+    #expect(warpedTop)
+}
+
+@MainActor @Test func warpIntoCornerIsDetected() {
+    let (model, _) = warpModel { _ in CGRect(x: 0, y: 0, width: 1440, height: 900) }
+    let card = CGRect(x: 0, y: 0, width: 420, height: 240)
+    model.realPointerMoved(start: CGPoint(x: 690, y: 690), end: CGPoint(x: 700, y: 700), card: card)
+    // Warped next to the corner, then pushed into it: the last real end isn't
+    // between the edge and the start, so neither axis may be skipped.
+    model.realPointerMoved(start: CGPoint(x: 4, y: 4), end: CGPoint(x: 0, y: 0), card: card)
+    let warped = model.lastMoveWasWarp
+    #expect(warped)
+    let armed = model.isAllowArmed
+    #expect(!armed)
+}
+
+@MainActor @Test func secondaryDisplayDoesNotDisableWarpCheck() {
+    let primary = CGRect(x: 0, y: 0, width: 1440, height: 900)
+    let secondary = CGRect(x: 1440, y: 0, width: 1920, height: 1080)
+    let (model, _) = warpModel { p in secondary.contains(p) ? secondary : primary }
+    model.screenSize = primary.size  // the old rule used only the primary's size
+    let card = CGRect(x: 2500, y: 300, width: 420, height: 240)
+    model.realPointerMoved(start: CGPoint(x: 1990, y: 500), end: CGPoint(x: 2000, y: 500), card: card)
+    // Warped across the secondary display, then a tiny real move.
+    model.realPointerMoved(start: CGPoint(x: 3000, y: 503), end: CGPoint(x: 3000, y: 500), card: card)
+    let warped = model.lastMoveWasWarp
+    #expect(warped)
+}
+
+@MainActor @Test func queuedMovesUseEventLocation() throws {
+    let (model, _, clock) = makeModel()
+    model.apply(kind: "guard", payload: guardPayload())
+    fits(model)
+    let controller = LiveOverlayController(model: model)
+    controller.guardCardFrameChanged(CGRect(x: 600, y: 600, width: 420, height: 240))
+    clock.advance(1)
+    // Three queued moves: each is judged by its OWN location, not by where the
+    // pointer happens to be now (this machine's real cursor).
+    for (from, to) in [(CGPoint(x: 500, y: 500), CGPoint(x: 550, y: 550)),
+                       (CGPoint(x: 550, y: 550), CGPoint(x: 590, y: 640)),
+                       (CGPoint(x: 590, y: 640), CGPoint(x: 620, y: 650))] {
+        controller.mouseMovedEvent(try #require(move(from: from, to: to)))
+    }
+    let armed = model.isAllowArmed
+    #expect(armed)
+}
+
+@MainActor @Test func keyEquivalentsSwallowedWhileSuspended() throws {
+    let panel = makeInvisibleTestPanel()
+    defer { panel.orderOut(nil); panel.close() }
+    panel.inputSuspended = true
+    let paste = try #require(cmdKey(9))
+    let selectAll = try #require(cmdKey(0))
+    #expect(panel.decision(for: paste) == .swallow)
+    #expect(panel.decision(for: selectAll) == .swallow)
+    let handled = panel.performKeyEquivalent(with: selectAll)
+    #expect(handled)
+    panel.inputSuspended = false
+    #expect(panel.decision(for: selectAll) == .passThrough)
+}
+
+@MainActor @Test func elasticityAppliedToWhatBoxScrollView() throws {
+    // Ruling 46: an invisible, never-ordered-front, mouse-transparent test window.
+    let (model, _, _) = makeModel()
+    model.apply(kind: "guard", payload: guardPayload(what: (1...40).map { "line \($0)" }.joined(separator: "\n")))
+    let card = try #require(model.guardCard)
+    let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 500, height: 600), styleMask: [.borderless],
+                          backing: .buffered, defer: true)
+    window.alphaValue = 0
+    window.ignoresMouseEvents = true
+    window.isReleasedWhenClosed = false
+    defer { window.orderOut(nil); window.close() }
+    let host = NSHostingView(rootView: GuardCardView(model: model, card: card))
+    window.contentView = host
+    host.layoutSubtreeIfNeeded()
+    RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+    func scrollViews(in view: NSView) -> [NSScrollView] {
+        (view as? NSScrollView).map { [$0] } ?? [] + view.subviews.flatMap(scrollViews(in:))
+    }
+    let found = scrollViews(in: host)
+    #expect(!found.isEmpty)
+    let elastic = found.filter { $0.verticalScrollElasticity != .none }.count
+    #expect(elastic == 0)
+}
+
+@MainActor @Test func pasteDetectionIgnoresKeyboardLayout() throws {
+    // A layout where "v" is not on keycode 9 (e.g. Dvorak "v" = keycode 47).
+    let cg = try #require(CGEvent(keyboardEventSource: CGEventSource(stateID: .hidSystemState),
+                                  virtualKey: 47, keyDown: true))
+    cg.flags = .maskCommand
+    cg.keyboardSetUnicodeString(stringLength: 1, unicodeString: [UniChar(118)])  // "v"
+    cg.setIntegerValueField(.eventSourceUnixProcessID, value: 0)
+    let event = try #require(NSEvent(cgEvent: cg))
+    #expect(LiveOverlayPanel.keyEquivalentDecision(event) == .performReal(.paste))
+}
+
+@MainActor @Test func warpThenJiggleThenClickOnResumeIsRefused() throws {
+    let (model, recorder, clock) = makeModel()
+    model.displayBounds = { _ in CGRect(x: 0, y: 0, width: 1440, height: 900) }
+    model.apply(kind: "state", payload: ["state": "paused", "mode": "auto"])
+    let bar = CGRect(x: 50, y: 20, width: 350, height: 30)
+    model.controlRegions = [bar]
+    model.realPointerMoved(start: CGPoint(x: 600, y: 300), end: CGPoint(x: 600, y: 310), card: nil)
+    // Warped onto Resume (no event), then a real jiggle there.
+    model.realPointerMoved(start: CGPoint(x: 100, y: 30), end: CGPoint(x: 102, y: 31), card: nil)
+    model.realPointerMoved(start: CGPoint(x: 102, y: 31), end: CGPoint(x: 103, y: 32), card: nil)
+    realClick(model, recorder, onCard: false) { model.control("resume") }
+    #expect(recorder.controls.isEmpty)
+    let note = model.rejectionNote
+    #expect(note == LiveOverlayModel.pointerMovedNote)
+    // A fresh real entry onto the bar lifts it.
+    model.realPointerMoved(start: CGPoint(x: 103, y: 32), end: CGPoint(x: 103, y: 80), card: nil)
+    model.realPointerMoved(start: CGPoint(x: 103, y: 80), end: CGPoint(x: 104, y: 35), card: nil)
+    clock.advance(0.1)
+    realClick(model, recorder, onCard: false) { model.control("resume") }
+    #expect(recorder.controls.map(\.action) == ["resume"])
+}
+
+@MainActor @Test func steerKeepsJoinersAndEmojiSelector() {
+    let model = LiveOverlayModel(uptime: { 1_000 })
+    var stored = ""
+    // ZWJ (family emoji), ZWNJ (Persian), VS16 (emoji presentation) are kept.
+    typed(model) { stored = model.steerFieldSet("👨\u{200D}👩 \u{0645}\u{200C}\u{06CC} ❤\u{FE0F} \u{202E}x") }
+    #expect(stored == "👨\u{200D}👩 \u{0645}\u{200C}\u{06CC} ❤\u{FE0F} x")
+}
+
+@MainActor @Test func longSteerIsShortenedWithNote() {
+    let (model, recorder, clock) = makeModel()
+    let long = String(repeating: "a", count: 2_500)
+    realReturn(model, clock) { _ = model.submitSteer(long) }
+    let sentCount = recorder.steers.first?.text?.count
+    #expect(sentCount == 2_000)
+    let note = model.steerNotice
+    #expect(note == LiveOverlayModel.steerShortenedNote)
 }
 #endif

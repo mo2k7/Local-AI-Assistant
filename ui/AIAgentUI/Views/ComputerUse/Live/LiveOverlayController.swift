@@ -175,8 +175,9 @@ final class LiveOverlayController {
         p.overlayModel = model
         p.onDeliveredMouseDown = { [weak self, weak p] event in
             guard let self, let p else { return }
-            // The event's own location (window = primary display, flipped to top-left).
-            let point = CGPoint(x: event.locationInWindow.x, y: p.frame.height - event.locationInWindow.y)
+            // The event's own location (global top-left; window coordinates as a fallback).
+            let point = event.cgEvent?.location
+                ?? CGPoint(x: event.locationInWindow.x, y: p.frame.height - event.locationInWindow.y)
             self.realMouseDown(event, at: point)
         }
         let host = LiveOverlayHostingView(rootView: LiveOverlayRootView(
@@ -185,6 +186,7 @@ final class LiveOverlayController {
             onRegions: { [weak self] named in
                 guard let self else { return }
                 self.regions = OverlayHitRegions(rects: Array(named.values))
+                self.model.controlRegions = named.filter { $0.key != LiveOverlayRegion.guardCard }.map(\.value)
                 self.guardCardFrameChanged(named[LiveOverlayRegion.guardCard])
                 self.updatePassThrough()
             },
@@ -232,8 +234,12 @@ final class LiveOverlayController {
         monitors.removeAll()
     }
 
-    private func mouseMoved(_ event: NSEvent) {
-        guard let point = currentMousePoint() else { return }
+    private func mouseMoved(_ event: NSEvent) { mouseMovedEvent(event) }
+
+    /// F5: each (possibly queued) move is judged at its OWN location (global,
+    /// top-left), never at wherever the pointer happens to be now.
+    func mouseMovedEvent(_ event: NSEvent) {
+        guard let point = event.cgEvent?.location ?? currentMousePoint() else { return }
         pointerMoved(event, at: point)
     }
 
@@ -409,17 +415,29 @@ final class LiveOverlayPanel: NSPanel {
         guard event.type == .keyDown,
               event.modifierFlags.intersection(.deviceIndependentFlagsMask).contains(.command)
         else { return .passThrough }
+        // By character, not physical key code, so every keyboard layout works.
         let action: EditAction
-        switch event.keyCode {
-        case 9: action = .paste
-        case 7: action = .cut
+        switch event.charactersIgnoringModifiers?.lowercased() {
+        case "v": action = .paste
+        case "x": action = .cut
         default: return .passThrough
         }
         return LiveOverlayInputFilter.isApprovalEvent(event) ? .performReal(action) : .swallow
     }
 
+    /// F6: while the agent injects input, every key equivalent is swallowed.
+    func decision(for event: NSEvent) -> KeyEquivalentDecision {
+        inputSuspended ? .swallow : Self.keyEquivalentDecision(event)
+    }
+
+    /// The steer field's editor text, if the field editor is first responder (F3).
+    static func fieldEditorText(_ responder: NSResponder?) -> String? {
+        guard let editor = responder as? NSTextView, editor.isFieldEditor else { return nil }
+        return editor.string
+    }
+
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        switch Self.keyEquivalentDecision(event) {
+        switch decision(for: event) {
         case .passThrough:
             return super.performKeyEquivalent(with: event)
         case .swallow:
@@ -427,7 +445,10 @@ final class LiveOverlayPanel: NSPanel {
         case .performReal(let action):
             let selector = action == .paste ? #selector(NSText.paste(_:)) : #selector(NSText.cut(_:))
             if let model = overlayModel {
-                model.withRealKeyDispatch(event) { _ = NSApp.sendAction(selector, to: nil, from: self) }
+                // F1: the same entry as the keyDown path — snapshot first, then the marker.
+                let previous = model.beginRealKeyDispatch(event, fieldText: Self.fieldEditorText(firstResponder))
+                _ = NSApp.sendAction(selector, to: nil, from: self)
+                model.endRealKeyDispatch(restoring: previous)
             }
             return true
         }
@@ -445,14 +466,10 @@ final class LiveOverlayPanel: NSPanel {
                                          deltaY: event.scrollingDeltaY)
         }
         if event.type == .keyDown, let model = overlayModel {
-            // Ruling 91: before this keystroke edits anything, the steer field
-            // must still hold exactly what was last accepted.
-            if model.steerFieldFocused {
-                model.steerKeyDispatchBegins(fieldText: (firstResponder as? NSTextView)?.string)
-            }
-            // Only this real Return, while delivered, can send a steer (Ruling 63).
-            model.dispatchingKeyDown = event
-            defer { model.dispatchingKeyDown = nil }
+            // F1 / F3: snapshot (whenever the field editor is first responder),
+            // then the marker — the same helper as the key-equivalent path.
+            let previous = model.beginRealKeyDispatch(event, fieldText: Self.fieldEditorText(firstResponder))
+            defer { model.endRealKeyDispatch(restoring: previous) }
             super.sendEvent(event)
             return
         }

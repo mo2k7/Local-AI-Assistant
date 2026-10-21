@@ -354,6 +354,26 @@ final class LiveOverlayModel: ObservableObject {
     /// Where the last real pointer move ended (Ruling 88b: positional warp check).
     private var lastRealEnd: CGPoint?
     static let warpTolerance: CGFloat = 3
+    /// The last real move was a warp (for tests / diagnostics).
+    private(set) var lastMoveWasWarp = false
+    /// After a warp, approvals and release controls stay refused until a fresh
+    /// real entry onto the card or a control region (round 5 minor).
+    private var warpLockout = false
+    /// The control bar and task panel, in protocol coordinates (set by the controller).
+    var controlRegions: [CGRect] = []
+    /// Bounds (global, top-left origin) of the display containing a point (F2).
+    var displayBounds: @MainActor (CGPoint) -> CGRect? = LiveOverlayModel.screenBounds(containing:)
+
+    /// The real displays, flipped to the protocol's top-left global coordinates.
+    static func screenBounds(containing point: CGPoint) -> CGRect? {
+        guard let primaryHeight = NSScreen.screens.first?.frame.height else { return nil }
+        for screen in NSScreen.screens {
+            let f = screen.frame
+            let flipped = CGRect(x: f.minX, y: primaryHeight - f.maxY, width: f.width, height: f.height)
+            if flipped.insetBy(dx: -1, dy: -1).contains(point) { return flipped }
+        }
+        return nil
+    }
     /// Event number of the last click already used for an action (single use).
     private var consumedClick: Int?
 
@@ -365,6 +385,8 @@ final class LiveOverlayModel: ObservableObject {
     static let steerTaintedNote = "The text changed without your typing — please type it again"
     static let scrollHint = "Scroll with the trackpad or mouse wheel to read to the end"
     static let steerFieldMaxLines = 4
+    static let steerMaxCharacters = 2_000
+    static let steerShortenedNote = "Message shortened to 2000 characters"
     enum SteerResult: Equatable { case sent, refused, taintedCleared }
     static let truncatedNote = "Command shortened by the agent backend — Allow is disabled."
     static let offDisplayNote = "Target is on another display — Allow is disabled."
@@ -670,7 +692,14 @@ final class LiveOverlayModel: ObservableObject {
     /// the display is clamped first.
     func realPointerMoved(start: CGPoint, end: CGPoint, card: CGRect?) {
         let warped = isWarp(start: start, end: end)
+        lastMoveWasWarp = warped
         lastRealEnd = end
+        if warped {
+            warpLockout = true
+        } else if warpLockout {
+            let regions = controlRegions + (card.map { [$0] } ?? [])
+            if regions.contains(where: { !$0.contains(start) && $0.contains(end) }) { warpLockout = false }
+        }
         guard let card, guardCard != nil else { return }
         let endInside = card.contains(end)
         if warped {
@@ -681,23 +710,38 @@ final class LiveOverlayModel: ObservableObject {
         guardPointerMoved(from: card.contains(start), to: endInside)
     }
 
+    /// F2: compared on the display the pointer is ON. An axis is skipped only
+    /// when this move's own delta pushes INTO that edge, the end lies on it, and
+    /// the last real end lies between the edge and the computed start (± 3 pt)
+    /// — i.e. the edge ate the delta. Start and last end are clamped alike.
     private func isWarp(start: CGPoint, end: CGPoint) -> Bool {
-        guard let last = lastRealEnd else { return false }
+        guard var last = lastRealEnd else { return false }
         var from = start
-        var dx: CGFloat
-        var dy: CGFloat
-        if let size = screenSize, size.width > 0, size.height > 0 {
-            from.x = min(max(from.x, 0), size.width)
-            from.y = min(max(from.y, 0), size.height)
-            dx = abs(from.x - last.x)
-            dy = abs(from.y - last.y)
-            if end.x <= 0 || end.x >= size.width - 1 { dx = 0 }
-            if end.y <= 0 || end.y >= size.height - 1 { dy = 0 }
-        } else {
-            dx = abs(from.x - last.x)
-            dy = abs(from.y - last.y)
+        let bounds = displayBounds(end) ?? displayBounds(last)
+        if let b = bounds {
+            from = Self.clamp(from, to: b)
+            last = Self.clamp(last, to: b)
+        }
+        var dx = abs(from.x - last.x)
+        var dy = abs(from.y - last.y)
+        if let b = bounds {
+            let t = Self.warpTolerance
+            let deltaX = end.x - start.x
+            let deltaY = end.y - start.y
+            let intoX = (deltaX < 0 && end.x <= b.minX + 0.5) || (deltaX > 0 && end.x >= b.maxX - 1)
+            let intoY = (deltaY < 0 && end.y <= b.minY + 0.5) || (deltaY > 0 && end.y >= b.maxY - 1)
+            if intoX && Self.between(last.x, end.x, from.x, tolerance: t) { dx = 0 }
+            if intoY && Self.between(last.y, end.y, from.y, tolerance: t) { dy = 0 }
         }
         return hypot(dx, dy) > Self.warpTolerance
+    }
+
+    private static func clamp(_ p: CGPoint, to b: CGRect) -> CGPoint {
+        CGPoint(x: min(max(p.x, b.minX), b.maxX), y: min(max(p.y, b.minY), b.maxY))
+    }
+
+    private static func between(_ v: CGFloat, _ a: CGFloat, _ b: CGFloat, tolerance: CGFloat) -> Bool {
+        v >= min(a, b) - tolerance && v <= max(a, b) + tolerance
     }
 
     /// A synthetic / tagged pointer move while a card is up: whatever the real
@@ -792,6 +836,7 @@ final class LiveOverlayModel: ObservableObject {
         if let location, let last = lastRealEnd,
            hypot(location.x - last.x, location.y - last.y) > Self.warpTolerance {
             guardSyntheticPointerMove()
+            warpLockout = true
             lastDown = (event.eventNumber, onGuardCard, false, true)
             return
         }
@@ -823,7 +868,7 @@ final class LiveOverlayModel: ObservableObject {
             setRejection(Self.clickRejectedNote)
             return false
         }
-        if down.warped {
+        if down.warped || warpLockout {
             setRejection(Self.pointerMovedNote)
             return false
         }
@@ -1025,7 +1070,8 @@ final class LiveOverlayModel: ObservableObject {
         }
         steerClearRequested()
         // B3: exactly the field's text is sent (it never contains markers).
-        onSteer?("type", String(raw.prefix(2_000)), nil)
+        if raw.count > Self.steerMaxCharacters { steerNotice = Self.steerShortenedNote }
+        onSteer?("type", String(raw.prefix(Self.steerMaxCharacters)), nil)
         return .sent
     }
 
@@ -1042,6 +1088,8 @@ final class LiveOverlayModel: ObservableObject {
     /// replaced by markers; the returned text is what the field holds and sends.
     func steerFieldSet(_ raw: String) -> String {
         let cleaned = GuardText.removingInvisible(raw)
+        // F4: SwiftUI re-writes the same value (e.g. on end editing): not a change.
+        if cleaned == steerAcceptedText { return cleaned }
         steerNotice = cleaned == raw ? nil : Self.invisibleRemovedNote
         if isRealKeyDispatch {
             if cleaned.isEmpty { steerTainted = false }
@@ -1061,13 +1109,27 @@ final class LiveOverlayModel: ObservableObject {
         steerTainted = true
     }
 
-    /// Run `body` as if `event` (a real key equivalent such as cmd+v) were
-    /// being dispatched, so the resulting edit is judged real.
-    func withRealKeyDispatch(_ event: NSEvent, _ body: () -> Void) {
+    /// F1: the ONE entry for a real key dispatch, used by both the panel's
+    /// keyDown path and its key-equivalent (cmd+v / cmd+x) path: first the
+    /// snapshot check (field editor text vs last accepted), then the marker.
+    /// Returns the previous marker for `endRealKeyDispatch`.
+    @discardableResult
+    func beginRealKeyDispatch(_ event: NSEvent, fieldText: String?) -> NSEvent? {
+        steerKeyDispatchBegins(fieldText: fieldText)
         let previous = dispatchingKeyDown
         dispatchingKeyDown = event
-        body()
+        return previous
+    }
+
+    func endRealKeyDispatch(restoring previous: NSEvent?) {
         dispatchingKeyDown = previous
+    }
+
+    /// `beginRealKeyDispatch` + `body` + `endRealKeyDispatch`.
+    func withRealKeyDispatch(_ event: NSEvent, fieldText: String?, _ body: () -> Void) {
+        let previous = beginRealKeyDispatch(event, fieldText: fieldText)
+        body()
+        endRealKeyDispatch(restoring: previous)
     }
 
     /// The model / view clears the field itself (after a send, or Esc).
@@ -1197,6 +1259,8 @@ enum GuardText {
     static let maxCombiningMarks = 2
     /// Characters that render blank without being whitespace (C3″).
     static let blankFillers: Set<UInt32> = [0x3164, 0x115F, 0x1160, 0xFFA0, 0x2800]
+    /// Kept in owner-typed steer text: ZWNJ, ZWJ, VS16.
+    static let steerKeptJoiners: Set<UInt32> = [0x200C, 0x200D, 0xFE0F]
     /// ⟨ ⟩ ␣ ⏎ — the glyphs our own markers use.
     static let markerGlyphs: Set<UInt32> = [0x27E8, 0x27E9, 0x2423, 0x23CE]
 
@@ -1246,7 +1310,9 @@ enum GuardText {
             .replacingOccurrences(of: "\u{2029}", with: "\n")
         var out = String.UnicodeScalarView()
         for scalar in s.unicodeScalars {
-            if markerGlyphs.contains(scalar.value) || !isInvisibleOrReordering(scalar) {
+            // ZWNJ, ZWJ and VS16 are benign and needed (Persian / Indic text, emoji).
+            if markerGlyphs.contains(scalar.value) || steerKeptJoiners.contains(scalar.value)
+                || !isInvisibleOrReordering(scalar) {
                 out.append(scalar)
             }
         }
