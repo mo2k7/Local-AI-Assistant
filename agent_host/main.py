@@ -865,22 +865,17 @@ async def run_server(
     server.register_handler("ipc.ack", handle_ipc_ack)
     server.register_handler("tool.confirm", infra.handle_tool_confirm)
     server.register_handler("screen.capture_response", infra.handle_screen_capture)
-    server.register_handler(
-        "computer.capture_response", infra.handle_computer_capture_response
-    )
-    server.register_handler(
-        "computer.execute_response", infra.handle_computer_execute_response
-    )
+    # Live computer use (docs/computer-use-live-protocol.md): the app answers
+    # perceive/act with screen_state/act_result; owner input arrives as
+    # control/steer (and tool.confirm for guard cards). The session reasons on the
+    # owner's selected model through the existing Gemini client.
+    server.register_handler("computer.screen_state", infra.handle_computer_screen_state)
+    server.register_handler("computer.act_result", infra.handle_computer_act_result)
+    server.register_handler("computer.control", infra.handle_computer_control)
+    server.register_handler("computer.steer", infra.handle_computer_steer)
     server.register_handler("computer.start", infra.handle_computer_start)
     server.register_handler("computer.stop", infra.handle_computer_stop)
-    server.register_handler("computer.voice_frame", infra.handle_computer_voice_frame)
-    server.register_handler("computer.voice_end", infra.handle_computer_voice_end)
-    # Computer-use: the reasoner drives the CU loop THROUGH the existing Gemini
-    # client (reuses its genai.Client/key/http options; calls the async
-    # computer_use_generate) — no separate client or connection is created.
-    from agent_host.computer_use.gemini_cu import GeminiComputerUseReasoner
-
-    infra._gemini_cu = GeminiComputerUseReasoner(gemini_client)
+    # Ruling 76: push-to-talk transcripts arrive only as computer.steer{kind:"say"}.
     # Computer-use interception: the orchestrator drives the real session on a
     # `computer_use` tool call and answers the model with the real outcome —
     # the delegation marker must never reach the model (ambition doc §7).

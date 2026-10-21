@@ -11,9 +11,24 @@ this file and against the fixtures in `tests/fixtures/computer_use/`:
 | `screen_state_chrome_truncated.json` | `computer.screen_state`, `truncated: true`, contains a secure field |
 | `act_result_ok.json` | `computer.act_result`, success, `after` present |
 | `act_result_stale.json` | `computer.act_result`, refused by the pre-check (element moved) |
+| `screen_state_live_mail.json` | `computer.screen_state` exactly as sent: `perceive_id`, no screenshot, a secure field |
+| `act_live.json` | `act` exactly as sent: `expires_at_ms`, `perceive_id`, `expect_role` / `expect_label` |
+| `act_result_typed_partial.json` | `computer.act_result`, typing stopped at a Return/Tab, `typed_chars` |
+| `act_result_outcome_unknown.json` | `computer.act_result`, `outcome_unknown:` (the app cannot tell whether it happened) |
+| `act_result_screen_changed.json` | `computer.act_result`, refused: the app perceived again since the backend's pre-check |
+| `act_result_expired.json` | `computer.act_result`, refused: read after `expires_at_ms` |
 
 Fixtures are the payload (`params` / lifecycle `payload`) only, never the envelope. The Python model
-that parses them is `agent_host/computer_use/screen_state.py`.
+that parses them is `agent_host/computer_use/screen_state.py`; the session's parsers are
+`screen_state_from_payload` and `act_result_from_payload` in `agent_host/computer_use/ports.py`.
+`screen_state_textedit.json` and `screen_state_chrome_truncated.json` are the capture payload before
+the app tags it with `perceive_id` (C11); `screen_state_live_mail.json` is the message as sent.
+
+This file was amended in Task 14 to match what was built. The rulings that changed the wire are
+cited where they apply: empty screenshots (R21/R31), `ui.ask` / `ask_resolved` (R44/R59), the C8
+state names (R56), `set_value` (R57), `guard_resolved` decisions (R61), `what_truncated` (R64),
+`outcome_unknown:` (R50), `expires_at_ms` (R84), `perceive_id` (R86), `typed_chars` (R92),
+`owner_auth` (R100), and the `expect_*` pre-check fields (R6/R10/R11).
 
 ## 1. Transport
 
@@ -62,16 +77,16 @@ App → backend: JSON-RPC methods. All carry `op_id` (uuid hex) where a reply is
 | Direction | action / method | payload |
 |---|---|---|
 | B→A | `perceive` | `{op_id, max_elements: 400}` |
-| A→B | `computer.screen_state` | `{op_id, error?, screenshot_png_b64, width_pt, height_pt, scale, app_name, bundle_id, window_title, url, elements: [Element], truncated, tier: "ax"\|"canvas"}` |
-| B→A | `act` | `{op_id, action: ActionPayload}` |
-| A→B | `computer.act_result` | `{op_id, ok, error, used: "ax"\|"events", precheck: {found, frame, enabled}, after: Element\|null}` |
-| B→A | `ui` | `{kind, ...}` kinds: `arrow_to{x,y,label}`, `outline{frame,color}`, `step{index,text,status}`, `heard{text,effect}`, `state{state, mode}`, `guard{guard_id, category, what, why, buttons:[...], timeout_s, frame}`, `guard_resolved{guard_id, decision}`, `done{summary}`, `error{text}` |
+| A→B | `computer.screen_state` | `{op_id, perceive_id, error?, screenshot_png_b64 ("" allowed), width_pt, height_pt, scale, app_name, bundle_id, window_title, url, elements: [Element], truncated, tier: "ax"\|"canvas"}` |
+| B→A | `act` | `{op_id, action: ActionPayload, expires_at_ms, perceive_id}` |
+| A→B | `computer.act_result` | `{op_id, ok, error, used: "ax"\|"events", precheck: {found, frame, enabled}, after: Element\|null, typed_chars?}` |
+| B→A | `ui` | `{kind, ...}` kinds: `arrow_to{x,y,label}`, `outline{frame,color}`, `step{index,text,status}`, `heard{text,effect}`, `state{state, mode}`, `guard{guard_id, category, what, what_truncated, full_what, why, buttons:[...], timeout_s, frame, owner_auth}`, `guard_resolved{guard_id, decision}`, `ask{ask_id, question}`, `ask_resolved{ask_id, reason}`, `done{summary}`, `error{text}` |
 | A→B | `computer.control` | `{action: pause\|resume\|stop\|undo\|take_over\|hand_back\|step_go\|step_skip\|set_mode, mode?: "auto"\|"step"}` |
-| A→B | `computer.steer` | `{kind: "say"\|"type"\|"point", text?, point?: {x,y}, element_id?}` |
+| A→B | `computer.steer` | `{kind: "say"\|"type"\|"point", text?, point?: {x,y}, element_id?, ask_id?}` |
 | A→B | `tool.confirm` (existing) | `{request_id: guard_id, approved: bool, scope?: "once"\|"task"}` (`scope` defaults to `"once"`) |
 
 `Element = {id:int, role, subrole, label, value (≤200 chars, "" if secure), frame:[x,y,w,h] (screen pts, top-left origin), enabled, focused, selected, secure, text_selection:[loc,len]|null, actions:[str]}`
-`ActionPayload = {type, element_id?, x?, y?, text?, mode?, match?, range?, combo?, direction?, amount?, to_element_id?, to_x?, to_y?, name?, title?, url?, command?, ms?, expect_role?, expect_label?}`
+`ActionPayload = {type, element_id?, x?, y?, text?, mode?, match?, range?, combo?, direction?, amount?, to_element_id?, to_x?, to_y?, name?, title?, url?, command?, ms?, expect_role?, expect_label?, expect_to_role?, expect_to_label?}`
 
 ## 3. Examples
 
@@ -145,6 +160,111 @@ and nothing else besides `op_id`:
 {"op_id": "c0a8e5d27b1f4a3e9d6c2b1a0f9e8d7c", "error": "Screen Recording permission is not granted"}
 ```
 
+The message exactly as the app sends it (identical to `screen_state_live_mail.json`): tagged with
+`perceive_id` (C11), with no screenshot this turn (C15), and a secure field whose value is never read
+(C7):
+
+<!-- example: computer.screen_state.live -->
+```json
+{
+  "op_id": "4e6a8c0b2d1f43a5b7c9e1d3f5a7b9c1",
+  "perceive_id": 3,
+  "screenshot_png_b64": "",
+  "width_pt": 1440,
+  "height_pt": 900,
+  "scale": 2.0,
+  "app_name": "Mail",
+  "bundle_id": "com.apple.mail",
+  "window_title": "New Message",
+  "url": "",
+  "elements": [
+    {
+      "id": 1,
+      "role": "AXWindow",
+      "subrole": "",
+      "label": "New Message",
+      "value": "",
+      "frame": [
+        0.0,
+        0.0,
+        1440.0,
+        900.0
+      ],
+      "enabled": true,
+      "focused": false,
+      "selected": false,
+      "secure": false,
+      "text_selection": null,
+      "actions": []
+    },
+    {
+      "id": 4,
+      "role": "AXTextField",
+      "subrole": "",
+      "label": "Subject",
+      "value": "Dentist",
+      "frame": [
+        400.0,
+        200.0,
+        600.0,
+        30.0
+      ],
+      "enabled": true,
+      "focused": true,
+      "selected": false,
+      "secure": false,
+      "text_selection": [
+        7,
+        0
+      ],
+      "actions": []
+    },
+    {
+      "id": 5,
+      "role": "AXTextField",
+      "subrole": "AXSecureTextField",
+      "label": "Password",
+      "value": "",
+      "frame": [
+        400.0,
+        260.0,
+        600.0,
+        30.0
+      ],
+      "enabled": true,
+      "focused": false,
+      "selected": false,
+      "secure": true,
+      "text_selection": null,
+      "actions": []
+    },
+    {
+      "id": 6,
+      "role": "AXButton",
+      "subrole": "",
+      "label": "Send",
+      "value": "",
+      "frame": [
+        840.0,
+        520.0,
+        80.0,
+        40.0
+      ],
+      "enabled": true,
+      "focused": false,
+      "selected": false,
+      "secure": false,
+      "text_selection": null,
+      "actions": [
+        "AXPress"
+      ]
+    }
+  ],
+  "truncated": false,
+  "tier": "ax"
+}
+```
+
 ### `act` (backend to app)
 
 <!-- example: act -->
@@ -154,13 +274,18 @@ and nothing else besides `op_id`:
   "action": {
     "type": "type_text",
     "element_id": 7,
-    "expect_role": "AXTextArea",
-    "expect_label": "Text",
     "text": "\nDentist 3pm",
-    "mode": "insert"
-  }
+    "mode": "insert",
+    "expect_role": "AXTextArea",
+    "expect_label": "Text"
+  },
+  "expires_at_ms": 1792600000000,
+  "perceive_id": 1
 }
 ```
+
+`expires_at_ms` (C12) and `perceive_id` (C11) are top-level; the `expect_*` fields (C3) are inside
+`action`. The rest of this section shows `action` objects without them.
 
 More `action` objects, one per action `type` (field meanings are in C3):
 
@@ -228,6 +353,13 @@ More `action` objects, one per action `type` (field meanings are in C3):
 ]
 ```
 
+`set_value` (R57) is sent only by the backend's undo, to restore a field's exact previous text:
+
+<!-- example: act.set_value -->
+```json
+{"type": "set_value", "element_id": 7, "text": "Meeting notes\nBuy milk\nCall Sam", "expect_role": "AXTextArea", "expect_label": "Text"}
+```
+
 ### `computer.act_result` (app to backend)
 
 Success (identical to `act_result_ok.json`; it answers the `act` example above):
@@ -272,6 +404,90 @@ Refused by the pre-check because the element is no longer where the last `screen
 }
 ```
 
+Typing stopped at a Return or Tab in a single-line field (C13; `act_result_typed_partial.json`):
+
+<!-- example: computer.act_result.typed_partial -->
+```json
+{
+  "op_id": "9b2d4f6a8c0e4a1b93d5f7a9c1e3b5d7",
+  "ok": false,
+  "error": "stopped at Return/Tab after 5 characters — the rest was not typed",
+  "used": "events",
+  "precheck": {
+    "found": true,
+    "frame": [
+      400.0,
+      200.0,
+      600.0,
+      30.0
+    ],
+    "enabled": true
+  },
+  "after": null,
+  "typed_chars": 5
+}
+```
+
+The app cannot tell whether the action happened (C1; `act_result_outcome_unknown.json`):
+
+<!-- example: computer.act_result.outcome_unknown -->
+```json
+{
+  "op_id": "9b2d4f6a8c0e4a1b93d5f7a9c1e3b5d7",
+  "ok": false,
+  "error": "outcome_unknown: the app stopped answering during the click; it may or may not have happened",
+  "used": "events",
+  "precheck": {
+    "found": true,
+    "frame": [
+      840.0,
+      520.0,
+      80.0,
+      40.0
+    ],
+    "enabled": true
+  },
+  "after": null
+}
+```
+
+Refused because the app perceived again after the backend's pre-check (C11;
+`act_result_screen_changed.json`):
+
+<!-- example: computer.act_result.screen_changed -->
+```json
+{
+  "op_id": "9b2d4f6a8c0e4a1b93d5f7a9c1e3b5d7",
+  "ok": false,
+  "error": "screen changed since this action was planned (perceive 3, now 4); nothing was done",
+  "used": "ax",
+  "precheck": {
+    "found": true,
+    "frame": null,
+    "enabled": true
+  },
+  "after": null
+}
+```
+
+Refused because the app read the act after its `expires_at_ms` (C12; `act_result_expired.json`):
+
+<!-- example: computer.act_result.expired -->
+```json
+{
+  "op_id": "9b2d4f6a8c0e4a1b93d5f7a9c1e3b5d7",
+  "ok": false,
+  "error": "expired — nothing was done",
+  "used": "ax",
+  "precheck": {
+    "found": true,
+    "frame": null,
+    "enabled": true
+  },
+  "after": null
+}
+```
+
 ### `ui` (backend to app)
 
 One example per `kind`. The spellings of the enumerated values are fixed by C8.
@@ -307,17 +523,70 @@ One example per `kind`. The spellings of the enumerated values are fixed by C8.
   "kind": "guard",
   "guard_id": "3c1f5a7b9d2e4f60a8b1c3d5e7f90a12",
   "category": "send_submit",
-  "what": "Click \"Next\" to submit the sign-in form on accounts.example.com",
-  "why": "Submitting a form can't be undone from here",
-  "buttons": ["deny", "show_first", "once", "task"],
+  "what": "Click \"Send\" in Mail",
+  "what_truncated": false,
+  "full_what": "Click \"Send\" in Mail",
+  "why": "Submitting or sending can't be undone from here",
+  "buttons": [
+    "deny",
+    "show_first",
+    "once",
+    "task"
+  ],
   "timeout_s": 60,
-  "frame": [840.0, 520.0, 80.0, 40.0]
+  "frame": [
+    840.0,
+    520.0,
+    80.0,
+    40.0
+  ],
+  "owner_auth": false
+}
+```
+
+A high-risk card (`owner_auth: true`, C9): the app asks for Touch ID or the login password before
+"Allow once" takes effect. A shell card is never shortened and its `full_what` is the exact command
+(R55b, R64):
+
+<!-- example: ui.guard.shell -->
+```json
+{
+  "kind": "guard",
+  "guard_id": "8e0a2c4e6f8143a5b7d9f1a3c5e7b9d0",
+  "category": "shell",
+  "what": "Run shell command: ls -la ~/Desktop",
+  "what_truncated": false,
+  "full_what": "ls -la ~/Desktop",
+  "why": "A shell command can change or delete anything on this Mac",
+  "buttons": [
+    "deny",
+    "show_first",
+    "once"
+  ],
+  "timeout_s": 60,
+  "frame": [
+    400.0,
+    200.0,
+    600.0,
+    30.0
+  ],
+  "owner_auth": true
 }
 ```
 
 <!-- example: ui.guard_resolved -->
 ```json
 {"kind": "guard_resolved", "guard_id": "3c1f5a7b9d2e4f60a8b1c3d5e7f90a12", "decision": "once"}
+```
+
+<!-- example: ui.ask -->
+```json
+{"kind": "ask", "ask_id": "6b8d0f2a4c6e48a1b3d5f7091a2b3c4d", "question": "Which colour should the heading be?"}
+```
+
+<!-- example: ui.ask_resolved -->
+```json
+{"kind": "ask_resolved", "ask_id": "6b8d0f2a4c6e48a1b3d5f7091a2b3c4d", "reason": "answered"}
 ```
 
 <!-- example: ui.done -->
@@ -359,6 +628,13 @@ One example per `kind`. The spellings of the enumerated values are fixed by C8.
 {"kind": "point", "point": {"x": 912.0, "y": 304.0}, "element_id": 12}
 ```
 
+An answer to the open `ui.ask` question carries its `ask_id` (C14):
+
+<!-- example: computer.steer.answer -->
+```json
+{"kind": "type", "text": "dark blue", "ask_id": "6b8d0f2a4c6e48a1b3d5f7091a2b3c4d"}
+```
+
 ### `tool.confirm` (app to backend, existing method)
 
 "Allow once":
@@ -392,7 +668,13 @@ so that the two lanes cannot drift. A change to any of them is a change to this 
 every other field may be missing, and the backend treats the whole message as a failed perception
 (`parse_screen_state` raises `ValueError` carrying the app's text). In `computer.act_result`, `error`
 is always present: `""` when `ok` is true, otherwise one human-readable sentence that the backend may
-show to the model. Code must not parse it.
+show to the model. Code must not parse it, except for three machine-readable prefixes:
+
+| `error` starts with | Meaning | Backend |
+|---|---|---|
+| `outcome_unknown:` | The app cannot tell whether the action happened (R50) | Treated like an act timeout: never retried, the model is told to re-check the screen |
+| `screen changed since this action was planned` | The app perceived again after the backend's pre-check (R86, C11) | Nothing was done; re-perceive and re-plan |
+| `expired — nothing was done` | The act was read after `expires_at_ms` (R84, C12) | Nothing was done; reported as a failed step, never retried |
 
 **C2. Pre-check.** `precheck` describes the target element as the app found it just before acting:
 `found` (it still resolves), `frame` (its current `[x, y, w, h]`, or `null` when `found` is false or
@@ -411,18 +693,22 @@ element target (`key`, `open_app`, a click by coordinates, ...) reports
 `ask_user` and `done` are handled inside the backend and are never sent. `intent` is not part of the
 payload (the app learns it from the `ui` `step` message). Only the fields an action needs are present,
 except that every action with an `element_id` also carries `expect_role` and `expect_label`.
+`set_value` (R57) is sent only by the backend's undo: it sets `text` as the element's whole value
+through AX, never by typing.
 
 **Element ids are assigned per perceive**, in traversal order, and are **not stable across
 perceives**: the same id in a later `screen_state` may be a different element. An `act` may only
 target an id taken from the most recent `screen_state` the app sent, and says which element it
-means through `expect_role` and `expect_label`, copied from that element.
+means through `expect_role` and `expect_label`, copied from that element. Likewise every
+`to_element_id` carries `expect_to_role` and `expect_to_label` (R6/R10/R11). The app's pre-check
+refuses the act (nothing is done) when the element it resolves no longer has that role and label.
 
 | Field | Meaning |
 |---|---|
 | `element_id` | Target element; resolved by the app against the most recent `screen_state` it sent |
 | `expect_role`, `expect_label` | The `role` and `label` of the `element_id` element in that `screen_state`; the app refuses the action (C2) if the resolved element's role or label differ. Present exactly when `element_id` is |
 | `x`, `y` | Target point, screen points, top-left origin (fallback when no element fits) |
-| `text` | `type_text`: the text to type |
+| `text` | `type_text`: the text to type (at most 10 000 UTF-16 units; no control characters except tab, newline and return, and no U+0085, U+2028, U+2029 (R66, R92)). `set_value`: the whole new value |
 | `mode` | `type_text`: `insert`, `replace_selection` or `replace_all` |
 | `match` | `select_text`: select the first occurrence of this literal string in the element's value |
 | `range` | `select_text`: `[location, length]` in UTF-16 code units of the element's value |
@@ -433,6 +719,7 @@ means through `expect_role` and `expect_label`, copied from that element.
 | `url` | `navigate`: http or https URL with a host |
 | `command` | `run_shell`: the exact command line |
 | `ms` | `wait`: milliseconds |
+| `expect_to_role`, `expect_to_label` | Pre-check: the role and label `to_element_id` must still have |
 
 **C4. `after`.** The target element re-read after acting, as a full `Element`. `null` when the action
 has no element target or when `ok` is false.
@@ -457,22 +744,64 @@ it receives for a secure element and shows the model `••••`.
 | `state.mode` | `auto`, `step` |
 | `outline.color` | `purple` (agent target), `red` (guard) |
 | `guard.category` | `delete`, `send_submit`, `purchase`, `shell`, `settings`, `discard_unsaved`, `permission`, `credential` |
-| `guard.buttons` | any of `deny`, `show_first`, `once`, `task`, in display order; `task` is absent when "Allow for this task" is not permitted (`shell`, `purchase`, `credential`, `delete`) |
-| `guard_resolved.decision` | `deny`, `timeout`, `once`, `task` |
+| `guard.buttons` | any of `deny`, `show_first`, `once`, `task`, in display order; `task` is absent when "Allow for this task" is not permitted (`shell`, `purchase`, `credential`, `delete`; any target that is a container (R97); and any card where the click lands on another element than the one named (R105/R105b)) |
+| `guard.owner_auth` | `true` for `shell`, `credential`, `purchase`, `delete`, `permission`, `settings` (R100); `false` otherwise |
+| `guard_resolved.decision` | `once`, `task`, `deny`, `timeout`, `cancelled` (R61) |
+| `ask_resolved.reason` | `answered`, `timeout`, `cancelled` (R59) |
 
 The app shows an unknown value of any of these verbatim rather than failing. `heard.effect` is display
-text, e.g. `Adjusted plan`. `step.index` counts from 1. `guard.timeout_s` is 60.
+text, e.g. `Adjusted plan`. `step.index` counts from 1. `guard.timeout_s` is 60. `state.state` uses
+only the six C8 values (R56); the backend always ends a session with `state: "stopped"`.
+`guard.what` may be shortened for display; `what_truncated` says so and `full_what` is never
+shortened (R64). Shell and credential cards are never shortened, and a shell card's `full_what` is
+the exact command (R55b).
 
 **C9. Guard round trip.** The backend sends `ui` `guard`; its `guard_id` is the `request_id` of the
 `tool.confirm` that answers it. A click maps to `tool.confirm` as follows: `deny` is `approved: false`;
 `once` is `approved: true, scope: "once"`; `task` is `approved: true, scope: "task"`. `show_first` is
 local to the app (it only emphasises the target): it sends nothing and does not resolve the guard. The
 backend owns the timer: if no `tool.confirm` arrives within `timeout_s` it denies and emits
-`guard_resolved` with `decision: "timeout"`. The backend rejects `scope: "task"` for a guard that did
-not offer `task`. A decision never comes from voice.
+`guard_resolved` with `decision: "timeout"`. A stop, take-over, pause or undo abandons the card with
+`decision: "cancelled"`. The backend rejects `scope: "task"` for a guard that did not offer `task`.
+A decision never comes from voice. When `owner_auth` is `true` (R100) the app requires Touch ID or the
+login password before it sends an approving `tool.confirm`; the app treats the union of this flag and
+its own list as authoritative (fail closed).
 
 **C10. Perception limits.** The backend asks for `max_elements: 400`. The app returns visible elements
 only, to depth 25, spending at most 0.25 s on any single AX call, and sets `truncated: true` when any
 cap cut the list. `value` is at most 200 characters. `tier` is `"ax"` when the app exposed an
 accessibility tree and `"canvas"` when it did not (then `elements` may be empty and the model works
 from the screenshot and coordinates).
+
+**C11. `perceive_id` (R86).** The app numbers its perceives and tags every `computer.screen_state`
+with `perceive_id` (a non-negative integer); a state without one is unusable and the backend treats
+it as a perception error. Every `act` carries the `perceive_id` of the state the backend's pre-check
+used. If the app has perceived again since then, it refuses the act with the `screen changed since
+this action was planned` prefix (C1) and does nothing.
+
+**C12. `expires_at_ms` (R84).** Every `act` carries `expires_at_ms`: unix epoch milliseconds,
+`max(act_timeout, 3 s) − 1 s` after it was sent, so it always expires before the backend stops
+waiting. The app refuses an act it reads after that (or whose `expires_at_ms` is missing or not a
+number) with `expired — nothing was done`, and stops a long act (typing, a drag) between steps once
+it expires.
+
+**C13. `typed_chars` (R92).** A `type_text` that stops part-way replies `ok: false` with
+`typed_chars`: the number of UTF-16 code units of `text` actually entered, Return/Tab terminators
+included (`\r\n` counts as 2). In a single-line field typing stops at the first Return or Tab with
+`stopped at Return/Tab after N characters — the rest was not typed`. Every partial reply carries
+`typed_chars`. The backend never retypes: it records exactly that prefix as typed (undo and history)
+and re-plans on a fresh perceive. `typed_chars` is absent when nothing was typed.
+
+**C14. `ask_user` round trip (R44, R59).** The backend shows a question with `ui.ask{ask_id,
+question}`. Any `computer.steer` with text answers it; one carrying a different `ask_id` is a late
+answer and is dropped (audited, never shown to the model). The backend always closes the question
+with `ui.ask_resolved{ask_id, reason}`, whatever ended it.
+
+**C15. No screenshot (R21, R31).** `screenshot_png_b64` may be `""` (no Screen Recording permission,
+or redaction failed closed). The model then works from the element list only, and coordinates
+(`x`/`y`, `to_x`/`to_y`) are refused for that turn.
+
+**C16. Steering fields.** `kind` is `say` (push-to-talk transcript), `type` (typed steer) or `point`.
+`text` is the message. A `point` steer carries `point: {x, y}` in screen points (C5) and, when the app
+resolved one, the `element_id` under it; the next model turn is told what the owner pointed at.
+`ask_id` is set only on an answer to an open `ui.ask` (C14).

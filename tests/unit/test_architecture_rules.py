@@ -212,6 +212,61 @@ class TestCoreImportRules:
 
 
 # =========================================================================
+# computer_use: core reaches it only lazily, it reaches nothing outward
+# =========================================================================
+
+
+class TestComputerUseImportRules:
+    """``core`` may use the live computer-use package only through documented lazy
+    imports in the IPC handlers; the package imports only stdlib, contracts and itself."""
+
+    _CORE_ALLOWED: frozenset[tuple[str, str]] = frozenset({
+        ("handlers/infrastructure.py", "agent_host.computer_use.guard"),
+        ("handlers/infrastructure.py", "agent_host.computer_use.live_ipc"),
+        ("handlers/infrastructure.py", "agent_host.computer_use.live_session"),
+        ("handlers/infrastructure.py", "agent_host.computer_use.reasoner"),
+        ("handlers/infrastructure.py", "agent_host.computer_use.types"),
+    })
+
+    def _core_imports(self) -> list[tuple[str, str, bool]]:
+        found: list[tuple[str, str, bool]] = []
+        for filepath in _get_python_files(AGENT_HOST / "core"):
+            rel = str(filepath.relative_to(AGENT_HOST / "core"))
+            tree = ast.parse(filepath.read_text())
+            module_level = {id(node) for node in tree.body}
+            for node in ast.walk(tree):
+                if isinstance(node, ast.ImportFrom) and node.module and node.module.startswith(
+                    "agent_host.computer_use"
+                ):
+                    found.append((rel, node.module, id(node) in module_level))
+        return found
+
+    def test_core_imports_of_computer_use_are_documented_and_lazy(self):
+        violations = [
+            f"{rel} imports {mod}" + (" at module level" if top else "")
+            for rel, mod, top in self._core_imports()
+            if top or (rel, mod) not in self._CORE_ALLOWED
+        ]
+        assert violations == [], "Undocumented core→computer_use imports:\n" + "\n".join(
+            violations
+        )
+
+    def test_computer_use_imports_nothing_outward(self):
+        import sys
+
+        violations = []
+        for filepath in _get_python_files(AGENT_HOST / "computer_use"):
+            rel = filepath.relative_to(AGENT_HOST / "computer_use")
+            for mod in _extract_imports(filepath):
+                if mod.startswith("agent_host."):
+                    if not mod.startswith(("agent_host.computer_use", "agent_host.contracts")):
+                        violations.append(f"{rel} imports {mod}")
+                elif mod.split(".")[0] not in sys.stdlib_module_names:
+                    violations.append(f"{rel} imports third-party {mod}")
+        assert violations == [], "computer_use imports outward:\n" + "\n".join(violations)
+
+
+# =========================================================================
 # Ring 3: Adapters — no cross-adapter imports
 # =========================================================================
 

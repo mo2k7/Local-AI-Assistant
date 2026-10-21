@@ -1,0 +1,1673 @@
+# agent_host/computer_use/live_session.py
+"""The live computer-use loop: perceive → plan → guard → pre-check → audit → act →
+post-check, one verified step at a time.
+
+Every step starts from a fresh ``ScreenState`` (element ids are only valid within one
+perceive). The model's reply is re-validated against that state, classified by the
+``Guard`` (a stop for the owner on anything destructive), and checked again just before
+acting: the target must still be in a fresh perceive, within ``precheck_tolerance_pt`` of
+where it was and enabled, or nothing is done and the model re-plans on the new screen.
+The action is written to the audit log before it is sent, and its effect is checked
+afterwards (typed text must appear; a click or key must change something).
+
+Nothing the model says is ever taken as success by itself: ``done`` needs evidence and a
+final successful perceive, and ``max_invalid_turns`` replies in a row without a valid
+action fail the session with a clear message.
+
+Ring rule: standard library plus this package only. The ports (screen, actuator, ui,
+guard prompt, audit) are Protocols in ``ports.py``; the IPC adapters implement them.
+"""
+
+import asyncio
+import logging
+import math
+import time
+import uuid
+from collections.abc import Sequence
+from dataclasses import dataclass, replace
+from typing import Any, Literal, Protocol
+from urllib.parse import urlsplit
+
+from agent_host.computer_use.actions import (
+    InvalidAction,
+    PlannedAction,
+    canonical_combo,
+    to_payload,
+    validate_action,
+)
+from agent_host.computer_use.controls import (
+    STOP_ONLY,
+    WAIT_INTERRUPTING,
+    Interrupted,
+    SessionControls,
+    SteerEvent,
+)
+from agent_host.computer_use.governor import SafetyGovernor
+from agent_host.computer_use.guard import Decision, Guard, GuardVerdict, label_skeleton
+from agent_host.computer_use.ports import (
+    ActResult,
+    Actuator,
+    Auditor,
+    GuardPrompt,
+    PerceptionError,
+    ScreenSource,
+    UiSink,
+)
+from agent_host.computer_use.reasoner import HistoryItem, InvalidTurn
+from agent_host.computer_use.screen_state import Element, ScreenState, is_container
+from agent_host.computer_use.types import SessionPolicy
+
+logger = logging.getLogger(__name__)
+
+PERCEIVE_FAILED = "Could not read the screen after 2 attempts"
+#: Name of the history entry that tells the model its reply was not a valid action.
+INVALID_REPLY = "invalid_reply"
+#: Payload fields holding free text (model-typed text, commands, URLs, and labels or
+#: titles read off the screen): audited under ``"text"``, which the adapter hashes.
+_FREE_TEXT_FIELDS = ("text", "command", "match", "url", "expect_label", "expect_to_label",
+                     "title", "name")
+_DECISIONS = frozenset({"deny", "timeout", "once", "task"})
+#: Actions whose effect is checked by a change on screen (retry: single clicks only).
+_EFFECT_CHECKED = frozenset({"click", "double_click", "right_click", "key"})
+_MAX_NOTE_CHARS = 300
+
+
+@dataclass(frozen=True)
+class SessionOutcome:
+    """How a session ended. ``verified`` says how ``done`` was confirmed."""
+
+    ok: bool
+    summary: str
+    evidence: str
+    steps: int
+    error: str
+    verified: Literal["exact", "visual", "none"]
+
+
+class Planner(Protocol):
+    """What the session needs from the reasoner (``Reasoner`` satisfies it)."""
+
+    async def next_action(
+        self,
+        task: str,
+        state: ScreenState,
+        history: Sequence[HistoryItem],
+        steering: Sequence[str],
+        pointed_at: tuple[int | None, float, float] | None = None,
+    ) -> PlannedAction | InvalidTurn: ...
+
+
+class _SessionFailed(Exception):
+    """Ends the session with ``message`` shown to the owner."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message)
+        self.message = message
+
+
+class _Stopped(Exception):
+    """The owner pressed stop (or the kill switch)."""
+
+
+class _Superseded(Exception):
+    """A plan made before an owner control (steer, pause, take-over, undo) is out of date."""
+
+
+class _ActUnknown(Exception):
+    """The app did not answer an ``act`` in time: its outcome is unknown."""
+
+
+#: Actions whose guard target does not come from the screen (only their own arguments):
+#: no fresh re-verification before acting.
+_NOT_SCREEN_RESOLVED = frozenset({"wait", "navigate", "open_app", "run_shell", "focus_window"})
+
+
+STOPPED_BY_OWNER = "Stopped by the owner"
+#: Ruling 86: the app refuses an act whose perceive_id is no longer its latest screen.
+SCREEN_CHANGED_PREFIX = "screen changed since this action was planned"
+#: An ``act_result`` error with this prefix means the app can't tell whether the action
+#: happened (Ruling 50): handled exactly like an act timeout (re-perceive, never retry).
+OUTCOME_UNKNOWN_PREFIX = "outcome_unknown:"
+HEARD_EFFECT = "adjusting at next step"
+ANSWER_EFFECT = "answer received"
+#: Actions recorded for undo (scroll, wait and right-click change no content).
+_UNDO_TRACKED = frozenset(
+    {"click", "double_click", "type_text", "select_text", "key", "drag", "run_shell",
+     "navigate", "open_app", "focus_window"}
+)
+#: Steps that cannot be taken back: undo reports it instead of pretending.
+_NOT_UNDOABLE_ACTIONS = frozenset(
+    {"run_shell", "navigate", "open_app", "focus_window", "select_text"}
+)
+SCREEN_CHANGED_UNDO = "Can't undo that one: the screen changed — undo cancelled"
+LATE_ANSWER_EFFECT = "ignored — question closed"
+_NOT_UNDOABLE_CATEGORIES = frozenset(
+    {"send_submit", "purchase", "shell", "credential", "permission", "settings",
+     "discard_unsaved"}
+)
+#: Values this long may be cut off (the app caps them), so they can't be restored.
+_MAX_RESTORABLE_CHARS = 199
+
+
+@dataclass(frozen=True)
+class _UndoEntry:
+    action: PlannedAction
+    target: Element | None
+    previous_value: str | None  # set only when it can be restored exactly
+    category: str | None
+    bundle_id: str = ""  # the screen the step ran on: an undo must find the same one
+    host: str = ""
+    left_value: str | None = None  # what the step left in the field (restore only if so)
+    owner_drives: int = 0  # owner take-overs before the step: an undo after more is refused
+
+
+def _one_line(text: object, limit: int = _MAX_NOTE_CHARS) -> str:
+    flat = " ".join(str(text).split())
+    return flat if len(flat) <= limit else flat[:limit] + "…"
+
+
+def _centre(frame: tuple[float, float, float, float]) -> tuple[float, float]:
+    x, y, w, h = frame
+    return (x + w / 2, y + h / 2)
+
+
+def _host(url: str) -> str:
+    try:
+        return (urlsplit(url).hostname or "").lower() if url else ""
+    except ValueError:
+        return ""
+
+
+def _focused(state: ScreenState) -> Element | None:
+    """The receiver of keys and untargeted typing: the smallest focused element."""
+    focused = [el for el in state.elements if el.focused]
+    return min(focused, key=lambda el: el.frame[2] * el.frame[3]) if focused else None
+
+
+def _hit(state: ScreenState, x: float, y: float) -> Element | None:
+    """The smallest element whose frame contains the point (Ruling 12)."""
+    hits = [
+        el for el in state.elements
+        if el.frame[0] <= x <= el.frame[0] + el.frame[2]
+        and el.frame[1] <= y <= el.frame[1] + el.frame[3]
+    ]
+    return min(hits, key=lambda el: el.frame[2] * el.frame[3]) if hits else None
+
+
+def _element_sig(el: Element | None) -> tuple[Any, ...]:
+    return ("none",) if el is None else ("el", el.role, label_skeleton(el.label))
+
+
+def _target_sigs(
+    action: PlannedAction, state: ScreenState, *, points_on_containers: bool = False
+) -> tuple[tuple[Any, ...], ...]:
+    """What the action lands on, as resolved from ``state`` (independent of ids).
+
+    Element ids give that element; points the element under them (or ``("pt", x, y)``
+    when nothing is there); keys and untargeted typing the focused element. With
+    ``points_on_containers`` (denial signatures, Ruling 95) a point on a container is
+    kept as the point itself, and an element id naming a container becomes the point the
+    click lands on (its frame centre): a container denial is always a physical point.
+    """
+    args = action.args
+    sigs: list[tuple[Any, ...]] = []
+    for id_key, x_key, y_key in (("element_id", "x", "y"), ("to_element_id", "to_x", "to_y")):
+        if id_key in args:
+            target = state.element(args[id_key])
+            if points_on_containers and target is not None and is_container(target, state):
+                # Fix round 5: the physical click point, where the executor clicks an
+                # element (its frame centre), so id and x/y forms of one spot match.
+                fx, fy, fw, fh = target.frame
+                sigs.append(("pt", fx + fw / 2, fy + fh / 2))
+            else:
+                sigs.append(_element_sig(target))
+        elif x_key in args and y_key in args:
+            x, y = float(args[x_key]), float(args[y_key])
+            under = _hit(state, x, y)
+            if under is None or (points_on_containers and is_container(under, state)):
+                sigs.append(("pt", x, y))
+            else:
+                sigs.append(_element_sig(under))
+        elif id_key == "element_id" and action.name in ("key", "type_text"):
+            sigs.append(_element_sig(_focused(state)))
+    return tuple(sigs)
+
+
+Signature = tuple[
+    str, str, tuple[str, ...], tuple[tuple[Any, ...], ...], tuple[tuple[float, float], ...]
+]
+#: Ruling 104: actions that land at a physical point (an element id: its frame centre).
+_POINTED_ACTIONS = frozenset({"click", "double_click", "right_click", "scroll", "drag"})
+
+
+def _physical_points(
+    action: PlannedAction, state: ScreenState
+) -> tuple[tuple[float, float], ...]:
+    """Ruling 104: where a pointed action actually lands - the given x/y, or for an
+    element id its frame centre (what the executor clicks). Empty for other actions."""
+    if action.name not in _POINTED_ACTIONS:
+        return ()
+    args = action.args
+    points: list[tuple[float, float]] = []
+    for id_key, x_key, y_key in (("element_id", "x", "y"), ("to_element_id", "to_x", "to_y")):
+        if id_key in args:
+            target = state.element(args[id_key])
+            if target is not None:
+                fx, fy, fw, fh = target.frame
+                points.append((fx + fw / 2, fy + fh / 2))
+        elif x_key in args and y_key in args:
+            points.append((float(args[x_key]), float(args[y_key])))
+    return tuple(points)
+
+
+def _signature(action: PlannedAction, state: ScreenState) -> Signature:
+    """An intent-independent identity for "the same action on the same target":
+    (name, app/host scope, own arguments, resolved targets, physical points).
+
+    Used to keep denials sticky even when the model rewords its intent (the guard falls
+    back to intent words when nothing resolves, so its own key can change). Key combos
+    are canonical (aliases, modifier order); points are compared by distance
+    (``_signature_matches``), and a point on a container is kept as a point (Ruling 95).
+    Ruling 104: the physical points are kept too, so the same pixel matches whatever
+    element (or form, id or x/y) the proposal resolves to.
+    """
+    args = action.args
+    # Every kind of click on a target is the same target for a denial.
+    name = "click" if action.name in ("double_click", "right_click") else action.name
+    scope = _host(state.url) or state.bundle_id
+    if name == "run_shell":
+        return (name, "", (str(args.get("command", "")),), (), ())
+    if name == "navigate":
+        return (name, "", (_host(str(args.get("url", ""))),), (), ())
+    if name in ("open_app", "focus_window"):
+        own = (str(args.get("name", "")).casefold(), str(args.get("title", "")).casefold())
+        return (name, "", own, (), ())
+    extra = (canonical_combo(str(args.get("combo", ""))),) if name == "key" else ()
+    return (
+        name, scope, extra,
+        _target_sigs(action, state, points_on_containers=True),
+        _physical_points(action, state),
+    )
+
+
+def _point_keyed(signature: Signature) -> bool:
+    """Ruling 95: every target is a point (on a container or on nothing), so the denial
+    is matched by distance only, never by the guard's element-keyed denial."""
+    return bool(signature[3]) and all(target[0] == "pt" for target in signature[3])
+
+
+def _signature_matches(a: Signature, b: Signature, tolerance: float) -> bool:
+    """Same action (click kinds folded), scope and arguments, and EITHER the same targets
+    (points within ``tolerance`` pt) OR the same physical points within ``tolerance`` pt
+    (Ruling 104: the same pixel, whatever it resolves to)."""
+    if a[:3] != b[:3]:
+        return False
+    if a[4] and len(a[4]) == len(b[4]) and all(
+        math.hypot(pa[0] - pb[0], pa[1] - pb[1]) <= tolerance
+        for pa, pb in zip(a[4], b[4], strict=True)
+    ):
+        return True
+    return _targets_match(a, b, tolerance)
+
+
+def _targets_match(a: Signature, b: Signature, tolerance: float) -> bool:
+    if len(a[3]) != len(b[3]):
+        return False
+    for ta, tb in zip(a[3], b[3], strict=True):
+        if ta[0] == "pt" and tb[0] == "pt":
+            if math.hypot(float(ta[1]) - float(tb[1]), float(ta[2]) - float(tb[2])) > tolerance:
+                return False
+        elif ta != tb:
+            return False
+    return True
+
+
+def _is_secure(el: Element | None) -> bool:
+    return el is not None and (el.secure or "AXSecureTextField" in (el.role, el.subrole))
+
+
+def _receiving_element(action: PlannedAction, state: ScreenState) -> Element | None:
+    """What an action lands on: its element, the element under its point, or (for keys
+    and untargeted typing) the focused element."""
+    args = action.args
+    if "element_id" in args:
+        return state.element(args["element_id"])
+    if "x" in args and "y" in args:
+        return _hit(state, float(args["x"]), float(args["y"]))
+    if action.name in ("key", "type_text"):
+        return _focused(state)
+    return None
+
+
+def _bare_category(category: str | None, secure: bool) -> str | None:
+    """Rulings 71/83: whether an audit record must be bare, and its label.
+
+    ``"credential"`` for the CREDENTIAL guard category, ``"secure_target"`` for any
+    action on a secure field or into a secure focus, ``None`` for an ordinary record.
+    The one decision used by every action, guard, refusal and undo record.
+    """
+    if category == "credential":
+        return "credential"
+    return "secure_target" if secure else None
+
+
+def _verdict_key(
+    verdict: GuardVerdict | None,
+) -> tuple[str, str, str, tuple[str, ...], bool] | None:
+    # 105b / 107: any change in what sits under the click point (the deny key, the set of
+    # landing elements, whether a task allowance is offered) makes the action stale.
+    if verdict is None:
+        return None
+    return (
+        verdict.category.value,
+        verdict.target_key,
+        verdict.deny_key,
+        tuple(sorted(verdict.landing_keys)),
+        verdict.allow_for_task_permitted,
+    )
+
+
+def _describe(el: Element) -> str:
+    label = _one_line(el.label, 60)
+    return f'#{el.id} {el.role} "{label}"' if label else f"#{el.id} {el.role}"
+
+
+class LiveSession:
+    """One live computer-use task on the owner's Mac."""
+
+    def __init__(
+        self,
+        reasoner: Planner,
+        screen: ScreenSource,
+        actuator: Actuator,
+        ui: UiSink,
+        guard: Guard,
+        guard_prompt: GuardPrompt,
+        audit: Auditor,
+        policy: SessionPolicy,
+    ) -> None:
+        self._reasoner = reasoner
+        self._screen = screen
+        self._actuator = actuator
+        self._ui = ui
+        self._guard = guard
+        self._prompt = guard_prompt
+        self._audit = audit
+        self._policy = policy
+        self._governor = SafetyGovernor(policy)
+        self._history: list[HistoryItem] = []
+        self._steering: list[str] = []
+        self._steering_arrived = asyncio.Event()
+        self._step = 0
+        self._executed = 0
+        self._started = time.monotonic()
+        self._owner_wait = 0.0  # time spent waiting for the owner (not counted as work)
+        self._last_step_acted = False
+        self._latest_state: ScreenState | None = None
+        self._undo_stack: list[_UndoEntry] = []
+        self._pending_ask_id: str | None = None
+        self._answers = 0
+        self._activity = "running"
+        self._shown_state: tuple[str, str] | None = None
+        self._plan_generation = 0
+        self._plan_mode_generation = 0
+        self._denied_signatures: list[Signature] = []
+        self._pointed: tuple[float, float] | None = None
+        self._owner_drives = 0
+        self._abort_message: str | None = None
+        self._refused_in_row = 0
+        self._ran = False
+        self.controls = SessionControls(on_change=self._publish_state, on_steer=self._on_steer)
+
+    # -- owner input -------------------------------------------------------------------
+
+    def abort(self, message: str) -> None:
+        """End the session for a non-owner reason (e.g. the app's UI can't keep up)."""
+        if self._abort_message is None:
+            self._abort_message = message
+        self.controls.stop()
+
+    def add_steering(self, text: str, ask_id: str | None = None) -> str:
+        """An owner message (said, typed, or the answer to ``ask_user``) for the model.
+
+        Returns ``"answered"`` when it answers the open question (any message while one is
+        open, or one carrying its ``ask_id``), ``"steering"`` for plain steering, and
+        ``"dropped"`` when it carries the ``ask_id`` of a question that is not open (a
+        late answer: never shown to the model, only audited), or ``"empty"``.
+        """
+        message = str(text).strip()
+        if not message:
+            return "empty"
+        if ask_id is not None and ask_id != self._pending_ask_id:
+            try:
+                self._audit(
+                    {"type": "computer_ask_late_answer", "step": self._step, "ask_id": ask_id,
+                     "note": "late answer dropped", "text": {"answer": message}}
+                )
+            except Exception:  # still dropped: never forwarded to the model
+                logger.warning("computer-use: late-answer audit failed", exc_info=True)
+            return "dropped"
+        self._steering.append(message)
+        answered = self._pending_ask_id is not None
+        if answered:
+            self._answers += 1
+            self._pending_ask_id = None  # the first answer closes the question
+        self._steering_arrived.set()
+        return "answered" if answered else "steering"
+
+    def _on_steer(self, event: SteerEvent) -> None:
+        """``controls.steer``: queue the owner's words, or remember where they pointed,
+        and show "heard" immediately."""
+        if event.kind == "point":
+            point = self._point_of(event)
+            if point is None:
+                return
+            self._pointed = point
+            self.controls._interrupt("steer")  # before any emit: a UI failure can't block it
+            self._emit_quietly(
+                "heard", text=f"Pointed at ({point[0]:g}, {point[1]:g})", effect=HEARD_EFFECT
+            )
+            return
+        message = (event.text or "").strip()
+        if not message:
+            return
+        status = self.add_steering(message, ask_id=event.ask_id)
+        if status in ("answered", "steering"):
+            self.controls._interrupt("steer")  # a dropped late answer changes nothing
+        effect = {"answered": ANSWER_EFFECT, "dropped": LATE_ANSWER_EFFECT}.get(
+            status, HEARD_EFFECT
+        )
+        self._emit_quietly("heard", text=message, effect=effect)
+
+    def _point_of(self, event: SteerEvent) -> tuple[float, float] | None:
+        """The screen point the owner indicated (the element's centre if only an id)."""
+        if event.point is not None:
+            return event.point
+        state = self._latest_state
+        target = (
+            state.element(event.element_id)
+            if state is not None and event.element_id is not None
+            else None
+        )
+        return _centre(target.frame) if target is not None else None
+
+    def _pointed_for(self, state: ScreenState) -> tuple[int | None, float, float] | None:
+        """Where the owner pointed, resolved on ``state`` (ids renumber per perceive).
+
+        Structured data only (Ruling 49): the reasoner renders it outside the steering
+        block, and the element's label reaches the model only through the element list.
+        """
+        if self._pointed is None:
+            return None
+        x, y = self._pointed
+        under = _hit(state, x, y)
+        return (under.id if under is not None else None, x, y)
+
+    # -- state shown to the owner ------------------------------------------------------
+
+    def _set_activity(self, activity: str) -> None:
+        self._activity = activity
+        self._publish_state()
+
+    def _emit_quietly(self, kind: str, **fields: Any) -> bool:
+        """A ``ui`` event that must never break cleanup or replace an outcome. Returns
+        whether it was accepted (a sink may report ``False`` when it couldn't queue it)."""
+        try:
+            return self._ui.emit(kind, **fields) is not False
+        except Exception:
+            logger.warning("computer-use: ui.%s could not be sent", kind, exc_info=True)
+            return False
+
+    def _publish_state(self) -> None:
+        controls = self.controls if hasattr(self, "controls") else None
+        state = self._activity
+        if controls is not None and self._activity in ("running", "awaiting_step",
+                                                         "awaiting_guard"):
+            if controls.stopped:
+                state = "stopped"
+            elif controls.user_driving:
+                state = "taken_over"  # protocol C8 spelling (Ruling 56)
+            elif controls.paused:
+                state = "paused"
+        mode = controls.mode if controls is not None else "auto"
+        if (state, mode) != self._shown_state:
+            # Only remember a state the app was actually sent, so a dropped one is
+            # sent again on the next change (and at the end of the session).
+            if self._emit_quietly("state", state=state, mode=mode):
+                self._shown_state = (state, mode)
+
+    @property
+    def history(self) -> tuple[HistoryItem, ...]:
+        return tuple(self._history)
+
+    @property
+    def steering(self) -> tuple[str, ...]:
+        return tuple(self._steering)
+
+    # -- the loop ----------------------------------------------------------------------
+
+    async def run(self, task: str) -> SessionOutcome:
+        """Run ``task`` until ``done``, a failure, a stop, or a governor limit.
+
+        A session runs once. The end-of-session audit record and the final ``ui.state``
+        are always written, also when the run is cancelled (then the record says
+        ``error="cancelled"`` and the cancellation propagates).
+        """
+        if self._ran:
+            raise RuntimeError("a LiveSession runs one task; create a new one")
+        self._ran = True
+        self._guard.new_task()  # "Allow for this task" never carries over (Ruling 29)
+        self._started = time.monotonic()
+        self._set_activity("running")
+        outcome: SessionOutcome | None = None
+        final = "failed"
+        try:
+            try:
+                outcome = await self._loop(task)
+                final = "done"
+            except _Stopped:
+                self._governor.stop()
+                if self._abort_message is not None:
+                    outcome = self._failed(self._abort_message)
+                else:
+                    outcome = SessionOutcome(
+                        ok=False, summary="", evidence="", steps=self._executed,
+                        error=STOPPED_BY_OWNER, verified="none",
+                    )
+                final = "stopped"
+            except _SessionFailed as failure:
+                outcome = self._failed(failure.message)
+            except Exception as exc:  # model/API/IPC/audit errors end the session cleanly
+                logger.warning("computer-use session failed: %s", exc, exc_info=True)
+                outcome = self._failed(f"The session stopped: {_one_line(exc)}")
+        except asyncio.CancelledError:
+            final = "stopped"
+            raise
+        finally:
+            self._end_of_session(outcome, final)
+        return outcome
+
+    def _end_of_session(self, outcome: SessionOutcome | None, final: str) -> None:
+        record = {
+            "type": "computer_session_end",
+            "outcome": final,  # done / failed / stopped (audit only; the UI sees "stopped")
+            "ok": bool(outcome and outcome.ok),
+            "steps": self._executed,
+            "verified": outcome.verified if outcome else "none",
+            "error": outcome.error if outcome else "cancelled",
+            "text": {
+                "summary": outcome.summary if outcome else "",
+                "evidence": outcome.evidence if outcome else "",
+            },
+        }
+        try:
+            self._audit(record)
+        except Exception:  # the outcome stands; never mask it with an audit failure
+            logger.exception("computer-use: could not write the end-of-session audit record")
+        try:
+            self._guard.new_task()  # no "Allow for this task" outlives the session
+        except Exception:
+            logger.exception("computer-use: could not clear the guard's task allowances")
+        # Protocol C8 (Ruling 56): the session always ends in state "stopped"; success was
+        # already shown as ui.done{summary} and failure as ui.error{text}.
+        self._set_activity("stopped")
+
+    def _failed(self, message: str) -> SessionOutcome:
+        outcome = SessionOutcome(
+            ok=False, summary="", evidence="", steps=self._executed, error=message,
+            verified="none",
+        )
+        self._emit_quietly("error", text=message)
+        return outcome
+
+    async def _loop(self, task: str) -> SessionOutcome:
+        state: ScreenState | None = None
+        acted_last = False
+        invalid = 0
+        while True:
+            if await self._checkpoint():
+                state = None  # paused, driven, handed back or undone: look again
+            if state is None:
+                state = await self._perceive()
+            if self.controls.stopped:
+                raise _Stopped  # never plan on a screen read around a stop
+            # No-progress counts only screens that followed an executed action: waiting
+            # for the model or the owner does not change the screen and is not a loop.
+            progress_key = state.fingerprint() if acted_last else f"idle-{self._step}"
+            working = time.monotonic() - self._started - self._owner_wait
+            go_on, why = self._governor.should_continue(self._step, working, progress_key)
+            if not go_on:
+                raise _SessionFailed(self._governor_message(why))
+            self._step += 1
+            acted_last = False
+            self._emit_quietly(
+                "step", index=self._step, text="Planning the next step", status="planning"
+            )
+
+            self._plan_generation = self.controls.generation
+            self._plan_mode_generation = self.controls.mode_generation
+            try:
+                with self.controls.cancel_scope() as scope:
+                    reply = await scope.run(
+                        asyncio.wait_for(
+                            self._reasoner.next_action(
+                                task, state, list(self._history), list(self._steering),
+                                pointed_at=self._pointed_for(state),
+                            ),
+                            timeout=self._policy.reasoner_timeout_s,
+                        )
+                    )
+            except TimeoutError:
+                reply = InvalidTurn(
+                    reason=(
+                        f"The model did not answer within {self._policy.reasoner_timeout_s:g} "
+                        "s. Reply with exactly one function call."
+                    ),
+                    raw_text="",
+                )
+            except Interrupted:
+                state = None  # steer / pause / take-over / undo / stop: handled up top
+                continue
+            if not self._is_current():
+                state = None
+                continue
+            action, problem = self._validated(reply, state)
+            if action is None:
+                invalid += 1
+                self._history.append(
+                    HistoryItem(
+                        PlannedAction(name=INVALID_REPLY, args={}, intent=""), False, problem
+                    )
+                )
+                self._ui.emit(
+                    "step", index=self._step, text="The reply was not a valid action",
+                    status="failed",
+                )
+                if invalid >= self._policy.max_invalid_turns:
+                    raise _SessionFailed(
+                        f"The model did not produce a valid action {invalid} times in a row"
+                    )
+                state = None
+                continue
+            invalid = 0
+
+            if action.name == "done":
+                if self.controls.stopped:
+                    raise _Stopped
+                return await self._finish(action)
+            if action.name == "ask_user":
+                try:
+                    await self._ask_owner(action)
+                except Interrupted:
+                    pass
+                state = None
+                continue
+            proposed = self.controls.mode == "step"
+            if proposed:
+                decision = await self._propose(action, state)
+                if decision == "skip":
+                    self._history.append(HistoryItem(
+                        action, False, "The owner skipped this step; nothing was done."))
+                    self._emit_quietly("step", index=self._step, text=action.intent,
+                                  status="skipped")
+                    continue
+                if decision != "go":
+                    state = None
+                    continue
+
+            try:
+                next_state = await self._attempt(action, state, proposed=proposed)
+            except Interrupted:
+                self._history.append(HistoryItem(
+                    action, False, "Not done: the owner interrupted before deciding."))
+                next_state = None
+            except _Superseded:
+                next_state = None
+            acted_last = next_state is not None and self._last_step_acted
+            state = next_state
+
+    async def _checkpoint(self) -> bool:
+        """Honour the owner's controls between steps. Returns whether to look again."""
+        look_again = False
+        while True:
+            if self.controls.stopped:
+                raise _Stopped
+            if not self.controls.runnable:
+                self._publish_state()
+                waited_from = time.monotonic()
+                try:
+                    await self.controls.wait_runnable()
+                finally:
+                    self._owner_wait += time.monotonic() - waited_from
+                look_again = True
+                self._publish_state()
+                continue
+            if self.controls.take_handed_back():
+                self._owner_drives += 1
+                self._history.append(HistoryItem(
+                    PlannedAction(name="owner_took_over", args={}, intent=""), True,
+                    "The user changed things while driving; this is a fresh look at the "
+                    "screen.",
+                ))
+                look_again = True
+                continue
+            if self.controls.take_undo_request():
+                await self._undo()
+                look_again = True
+                continue
+            return look_again
+
+    def _is_current(self) -> bool:
+        """Whether no owner control arrived since this step was planned."""
+        return (
+            self.controls.generation == self._plan_generation
+            and self.controls.mode_generation == self._plan_mode_generation
+            and self.controls.runnable
+        )
+
+    def _ensure_current(self) -> None:
+        if self.controls.stopped:
+            raise _Stopped
+        if not self._is_current():
+            raise _Superseded
+
+    async def _propose(self, action: PlannedAction, state: ScreenState) -> str:
+        """Step mode: show the planned step and wait for the owner's Go or Skip."""
+        self._point_at(action, state)
+        self._ui.emit("step", index=self._step, text=action.intent, status="proposed")
+        self._set_activity("awaiting_step")
+        generation = self.controls.generation
+        waited_from = time.monotonic()
+        try:
+            decision = await self.controls.wait_step()
+        finally:
+            self._owner_wait += time.monotonic() - waited_from
+            self._set_activity("running")
+        if decision == "go":
+            if self.controls.generation != generation or not self.controls.runnable:
+                return "interrupted"
+            # The owner approved this action as proposed: that settles a flip to step
+            # mode, and nothing else (a steer, undo or pause since planning still
+            # supersedes the plan).
+            self._plan_mode_generation = self.controls.mode_generation
+        return decision
+
+    def _governor_message(self, why: str) -> str:
+        if why == "max_steps":
+            return f"Stopped after {self._policy.max_steps} steps without finishing"
+        if why == "max_seconds":
+            return f"Stopped after {self._policy.max_seconds:g} s without finishing"
+        if why == "no_progress":
+            return "Stopped: the screen stopped changing, so the task was not progressing"
+        return "Stopped"
+
+    # -- perception --------------------------------------------------------------------
+
+    async def _perceive(self) -> ScreenState:
+        """One perceive with a timeout, retried once (Ruling 15)."""
+        timeout = self._policy.perceive_timeout_s
+        for attempt in (1, 2):
+            try:
+                # A stop cancels a perceive in flight: after a stop no screen is read, so
+                # none can reach the model.
+                with self.controls.cancel_scope(STOP_ONLY) as scope:
+                    state = await scope.run(
+                        asyncio.wait_for(self._screen.perceive(), timeout=timeout)
+                    )
+                self._latest_state = state
+                return state
+            except Interrupted:
+                raise _Stopped from None
+            except TimeoutError:
+                reason = f"Reading the screen timed out after {timeout:g} s"
+            except PerceptionError as exc:
+                reason = f"The app could not read the screen ({_one_line(exc, 120)})"
+            except ValueError as exc:
+                logger.warning("malformed screen_state: %s", exc)
+                reason = "The app sent an unreadable screen description"
+            if attempt == 1:
+                self._ui.emit(
+                    "step", index=max(self._step, 1), text=f"{reason}; trying again",
+                    status="planning",
+                )
+        raise _SessionFailed(PERCEIVE_FAILED)
+
+    # -- validation, guard, pre-check --------------------------------------------------
+
+    @staticmethod
+    def _validated(
+        reply: object, state: ScreenState
+    ) -> tuple[PlannedAction | None, str]:
+        """Re-validate the reply against ``state``; never trust the planner's object."""
+        if isinstance(reply, InvalidTurn):
+            return None, reply.reason
+        if not isinstance(reply, PlannedAction):
+            return None, "The reply was not an action. Nothing was done."
+        try:
+            args = {**reply.args, "intent": reply.intent}
+            action = validate_action(reply.name, args, state)
+        except InvalidAction as exc:
+            return None, exc.reason
+        if not state.screenshot_png_b64 and ("x" in action.args or "to_x" in action.args):
+            # Without an image the model cannot have seen what is at a point.
+            return None, (
+                "No screenshot this turn: x/y coordinates can't be used. Target an element "
+                "id from the list, or wait and look again. Nothing was done."
+            )
+        return action, ""
+
+    async def _attempt(
+        self, action: PlannedAction, state: ScreenState, *, proposed: bool = False
+    ) -> ScreenState | None:
+        """Guard, pre-check, act and post-check one action. Returns the latest perceived
+        state to plan the next step on (``None`` to perceive afresh)."""
+        self._last_step_acted = False
+        verdict = self._guard.check(action, state)
+        secure = _is_secure(_receiving_element(action, state))
+        signature = _signature(action, state)
+        tolerance = self._policy.precheck_tolerance_pt
+        if any(
+            _signature_matches(signature, denied, tolerance)
+            for denied in self._denied_signatures
+        ) or (
+            verdict is not None
+            and (
+                # R95: elsewhere on a page is asked again, but (105b) never an element the
+                # click lands on that was denied (e.g. a Send under a wrapper named by id).
+                self._guard.is_landing_denied(verdict)
+                if _point_keyed(signature)
+                else self._guard.is_denied(verdict)
+            )
+        ):
+            self._refuse_previously_denied(action, verdict, secure=secure)
+            return None
+        decision: Decision | Literal["denied_before"] | None = None
+        if verdict is not None:
+            decision = await self._decide(verdict, action, secure=secure)
+            if decision not in ("once", "task"):
+                self._denied_signatures.append(signature)
+                note = self._refusal_note(verdict, decision)
+                self._history.append(HistoryItem(action, False, note))
+                self._emit_quietly("step", index=self._step, text=action.intent, status="skipped")
+                return None
+
+        while True:
+            if self.controls.mode == "step" and not proposed:
+                # Switched to step mode after planning (e.g. while the guard card was up,
+                # or during the pre-check): nothing acts without a proposal and a Go.
+                step = await self._propose(action, state)
+                if step == "skip":
+                    self._history.append(HistoryItem(
+                        action, False, "The owner skipped this step; nothing was done."))
+                    self._emit_quietly("step", index=self._step, text=action.intent,
+                                  status="skipped")
+                    return None
+                if step != "go":
+                    raise _Superseded
+                proposed = True
+            fresh, targeted = await self._precheck(action, state, verdict)
+            if targeted is not None and self.controls.mode == "step" and not proposed:
+                continue  # flipped to step mode during the pre-check: propose first
+            break
+        if targeted is None:
+            self._history.append(HistoryItem(action, False, self._stale_note(action, state)))
+            self._ui.emit("step", index=self._step, text=action.intent, status="failed")
+            self._count_refused()
+            return fresh
+        return await self._execute(
+            targeted, fresh, guarded=verdict is not None, decision=decision,
+            category=verdict.category.value if verdict is not None else None,
+        )
+
+    def _refuse_previously_denied(
+        self, action: PlannedAction, verdict: GuardVerdict | None, *, secure: bool = False
+    ) -> None:
+        """A proposal matching an earlier denial: refused without asking again."""
+        what = _one_line(verdict.what, 200) if verdict is not None else (
+            f"{action.name.replace('_', ' ')} on the same target"
+        )
+        record: dict[str, Any] = {
+            "type": "computer_guard",
+            "step": self._step,
+            "category": verdict.category.value if verdict is not None else None,
+            "decision": "refused_previously_denied",
+            "preallowed": False,
+        }
+        if _bare_category(verdict.category.value if verdict else None, secure) is not None:
+            record["credential"] = True  # no card text or target, not even hashed
+        else:
+            record["text"] = {
+                "what": verdict.full_what if verdict is not None else what,
+                "target_key": verdict.target_key if verdict is not None else "",
+            }
+        self._audit(record)
+        self._history.append(HistoryItem(
+            action, False,
+            f"Not done: {what} is still denied: it was denied by the owner earlier in this "
+            "session (not asked again). Find another way or use ask_user.",
+        ))
+        self._emit_quietly("step", index=self._step, text=action.intent, status="skipped")
+        self._count_refused()
+
+    def _count_refused(self) -> None:
+        self._refused_in_row += 1
+        if self._refused_in_row >= self._policy.max_refused_in_row:
+            raise _SessionFailed(
+                "Stopped: the agent kept proposing actions that were denied or no longer on "
+                f"screen ({self._refused_in_row} in a row)"
+            )
+
+    async def _decide(
+        self, verdict: GuardVerdict, action: PlannedAction | None = None, *,
+        secure: bool = False,
+    ) -> Decision | Literal["denied_before"]:
+        if self._guard.is_preallowed(verdict):
+            self._audit_guard(verdict, "task", preallowed=True, secure=secure)
+            return "task"
+        if verdict.frame is not None:
+            self._ui.emit("outline", frame=list(verdict.frame), color="red")
+        self._set_activity("awaiting_guard")
+        waited_from = time.monotonic()
+        try:
+            # A stop / take-over / pause / undo abandons the card: nothing is recorded.
+            with self.controls.cancel_scope(WAIT_INTERRUPTING) as scope:
+                answer = await scope.run(
+                    self._prompt.ask(verdict, verdict.frame, action=action)
+                )
+        finally:
+            self._owner_wait += time.monotonic() - waited_from
+            self._set_activity("running")
+        decision: Decision = answer if answer in _DECISIONS else "deny"
+        try:
+            self._guard.record(verdict, decision)
+        except ValueError:  # e.g. "task" where it is not offered: fail closed
+            decision = "deny"
+            self._guard.record(verdict, decision)
+        self._audit_guard(verdict, decision, preallowed=False, secure=secure)
+        return decision
+
+    def _audit_guard(
+        self, verdict: GuardVerdict, decision: str, *, preallowed: bool, secure: bool = False
+    ) -> None:
+        record: dict[str, Any] = {
+            "type": "computer_guard",
+            "step": self._step,
+            "category": verdict.category.value,
+            "decision": decision,
+            "preallowed": preallowed,
+        }
+        if _bare_category(verdict.category.value, secure) is not None:
+            record["credential"] = True  # Ruling 83: no card text or label, not even hashed
+        else:
+            record["text"] = {"what": verdict.full_what, "target_key": verdict.target_key}
+        self._audit(record)
+
+    @staticmethod
+    def _refusal_note(verdict: GuardVerdict, decision: str) -> str:
+        what = _one_line(verdict.what, 200)
+        if decision == "denied_before":
+            return (
+                f"Not done: {what} is still denied by the user (it was not asked again). "
+                "Find another way or use ask_user."
+            )
+        if decision == "timeout":
+            return (
+                f"Not done: {what} was denied (the user did not answer within the time "
+                "limit). Do not try it again; find another way."
+            )
+        return f"Not done: {what} was denied by the user. Do not try it again; find another way."
+
+    async def _precheck(
+        self, action: PlannedAction, state: ScreenState, verdict: GuardVerdict | None
+    ) -> tuple[ScreenState, PlannedAction | None]:
+        """Just before acting, the screen must still be the one the decision was made on.
+
+        Every action whose target comes from the screen (element ids, points, the focused
+        element for keys and untargeted typing; all but ``wait``, ``navigate``,
+        ``open_app``, ``run_shell`` and ``focus_window``) is checked on a fresh perceive:
+        the same app and web host; element targets found again by role/label within the
+        tolerance and enabled (re-targeted to their fresh ids, since ids renumber); points
+        and focus resolving to the same element; and the guard's verdict on the fresh
+        screen identical to the one decided on. Otherwise nothing is done and the model
+        re-plans on the fresh screen. One confirming re-perceive is allowed for a screen
+        that is still settling.
+        """
+        if action.name in _NOT_SCREEN_RESOLVED:
+            return state, action
+        needs_element = "element_id" in action.args or "to_element_id" in action.args
+        planned_targets = _target_sigs(action, state)
+        fresh = state
+        for _ in range(2):
+            fresh = await self._perceive()
+            if fresh.bundle_id != state.bundle_id or _host(fresh.url) != _host(state.url):
+                continue
+            targeted = self._retarget(action, state, fresh) if needs_element else action
+            if targeted is None:
+                continue
+            # Points and focus resolve to the same element (or the same empty spot) ...
+            if _target_sigs(targeted, fresh) != planned_targets:
+                continue
+            # ... and the guard says exactly what it said when this was decided (no
+            # verdict must stay no verdict: a newly-guarded action goes back to the guard).
+            if _verdict_key(self._guard.check(targeted, fresh)) != _verdict_key(verdict):
+                continue
+            return fresh, targeted
+        return fresh, None
+
+    def _match(self, old: Element, fresh: ScreenState) -> Element | None:
+        tolerance = self._policy.precheck_tolerance_pt
+        ox, oy = _centre(old.frame)
+        best: tuple[float, Element] | None = None
+        for el in fresh.elements:
+            if el.role != old.role or el.label != old.label or not el.enabled:
+                continue
+            cx, cy = _centre(el.frame)
+            distance = math.hypot(cx - ox, cy - oy)
+            if distance <= tolerance and (best is None or distance < best[0]):
+                best = (distance, el)
+        return best[1] if best else None
+
+    def _retarget(
+        self, action: PlannedAction, planned: ScreenState, fresh: ScreenState
+    ) -> PlannedAction | None:
+        args = dict(action.args)
+        changes: dict[str, str] = {}
+        for key, role_field, label_field in (
+            ("element_id", "expect_role", "expect_label"),
+            ("to_element_id", "expect_to_role", "expect_to_label"),
+        ):
+            if key not in args:
+                continue
+            old = planned.element(args[key])
+            match = self._match(old, fresh) if old is not None else None
+            if match is None:
+                return None
+            args[key] = match.id
+            changes[role_field] = match.role
+            changes[label_field] = match.label
+        return replace(action, args=args, **changes)
+
+    @staticmethod
+    def _stale_note(action: PlannedAction, state: ScreenState) -> str:
+        target = state.element(action.args.get("element_id", -1))
+        what = _describe(target) if target is not None else "the target"
+        return (
+            f"The screen changed before acting ({what} moved, disappeared, was disabled, "
+            "or the app, page or focus changed), so nothing was done. Re-plan on the new "
+            "screen."
+        )
+
+    # -- acting ------------------------------------------------------------------------
+
+    def _point_at(self, action: PlannedAction, state: ScreenState) -> Element | None:
+        target = state.element(action.args["element_id"]) if "element_id" in action.args else None
+        if target is not None:
+            x, y = _centre(target.frame)
+            self._ui.emit("arrow_to", x=x, y=y, label=target.label)
+            self._ui.emit("outline", frame=list(target.frame), color="purple")
+        elif "x" in action.args:
+            self._ui.emit(
+                "arrow_to", x=float(action.args["x"]), y=float(action.args["y"]), label=""
+            )
+        return target
+
+    def _show_target(self, action: PlannedAction, state: ScreenState) -> Element | None:
+        target = self._point_at(action, state)
+        self._ui.emit("step", index=self._step, text=action.intent, status="acting")
+        return target
+
+    def _bare_action_record(
+        self, action: PlannedAction, payload: dict[str, Any], bare: str, **extra: Any
+    ) -> dict[str, Any]:
+        record: dict[str, Any] = {
+            "type": "computer_action",
+            **extra,
+            "step": self._step,
+            "action": action.name,
+            "category": bare,
+            "credential": True,
+        }
+        if action.name == "type_text":
+            record["text_chars"] = len(str(action.args.get("text", payload.get("text", ""))))
+        elif action.name == "key":
+            record["key_count"] = len(str(action.args.get("combo", "")).split("+"))
+        return record
+
+    @staticmethod
+    def _perceive_kw(state: ScreenState) -> dict[str, int]:
+        """The ``perceive_id`` of the screen an act was pre-checked against (Ruling 86)."""
+        return {"perceive_id": state.perceive_id} if state.perceive_id >= 0 else {}
+
+    def _audit_action(
+        self, action: PlannedAction, payload: dict[str, Any], state: ScreenState,
+        decision: str | None, *, category: str | None = None, secure: bool = False,
+    ) -> None:
+        text = {key: payload[key] for key in _FREE_TEXT_FIELDS if key in payload}
+        text["intent"] = action.intent
+        if "why_coordinates" in action.args:
+            text["why_coordinates"] = action.args["why_coordinates"]
+        bare = _bare_category(category, secure)
+        if bare is not None:
+            # Rulings 71 and 83: recorded by length only: no hash, label, intent or key
+            # combo (an unsalted hash of a short password, or the keys pressed into a
+            # password field, give it away).
+            self._audit(self._bare_action_record(action, payload, bare))
+            return
+        record: dict[str, Any] = {
+            "type": "computer_action",
+            "step": self._step,
+            "action": action.name,
+            "payload": {k: v for k, v in payload.items() if k not in _FREE_TEXT_FIELDS},
+            "guard": decision,
+            "screen": state.fingerprint(),
+            "text": text,
+        }
+        self._audit(record)
+
+    async def _send(
+        self, action: PlannedAction, state: ScreenState, decision: str | None,
+        *, category: str | None = None, secure: bool = False,
+    ) -> Any:
+        self._ensure_current()  # never act on a plan an owner control has overtaken
+        payload = to_payload(action)
+        # Audit BEFORE execute.
+        self._audit_action(action, payload, state, decision, category=category, secure=secure)
+        self._executed += 1
+        self._last_step_acted = True
+        self._refused_in_row = 0
+        self._pointed = None  # the owner's pointing applied to this step
+        try:
+            # Never cancelled by an owner control; bounded so a hung app can't hang us.
+            result = await asyncio.wait_for(
+                self._actuator.act(payload, **self._perceive_kw(state)),
+                timeout=self._policy.act_wait_s,
+            )
+        except TimeoutError:
+            raise _ActUnknown from None
+        if not result.ok and str(result.error).startswith(OUTCOME_UNKNOWN_PREFIX):
+            raise _ActUnknown  # Ruling 50: the app can't tell whether it happened
+        return result
+
+    async def _execute(
+        self,
+        action: PlannedAction,
+        state: ScreenState,
+        *,
+        guarded: bool,
+        decision: str | None,
+        category: str | None = None,
+    ) -> ScreenState | None:
+        self._ensure_current()
+        target = self._show_target(action, state)
+        receiver = self._receiver(action, state, target)
+        # One rule with _attempt: what the action lands on (its element, the element
+        # under its point, or the focus for keys and untargeted typing).
+        secure = _is_secure(_receiving_element(action, state))
+        try:
+            result = await self._send(action, state, decision, category=category, secure=secure)
+        except _ActUnknown:
+            self._history.append(HistoryItem(
+                action, False,
+                f"The result is unknown: the app did not answer within "
+                f"{self._policy.act_wait_s:g} s. It was not retried; re-check the screen "
+                "before trying again.",
+            ))
+            self._emit_quietly("step", index=self._step, text=action.intent, status="failed")
+            if self.controls.stopped:
+                raise _Stopped from None
+            return None
+        if self.controls.stopped:  # the act returned; halt before anything else
+            note = "Done just before the owner stopped the session." if result.ok else (
+                f"The action failed: {_one_line(result.error, 200)}"
+            )
+            self._history.append(HistoryItem(action, result.ok, note))
+            raise _Stopped
+        if not result.ok and action.name == "type_text" and result.typed_chars:
+            return await self._typed_part_way(action, state, receiver, category, result)
+        if not result.ok:
+            if result.precheck.get("found") is False or str(result.error).startswith(
+                SCREEN_CHANGED_PREFIX
+            ):
+                note = (
+                    "The app found the target had changed when it tried to act, so nothing "
+                    "was done. Re-plan on the new screen."
+                )
+            else:
+                note = f"The action failed: {_one_line(result.error, 200)}"
+            self._history.append(HistoryItem(action, False, note))
+            self._emit_quietly("step", index=self._step, text=action.intent, status="failed")
+            return None
+
+        post = await self._perceive()
+        if action.name in _UNDO_TRACKED:
+            left = result.after if result.after is not None else (
+                self._match(receiver, post) if receiver is not None else None
+            )
+            self._undo_stack.append(
+                self._undo_entry(action, receiver, category, state, left)
+            )
+        ok, note = self._post_check(action, state, post, receiver, result.after)
+        if (
+            not ok and action.name == "click" and not guarded and post.tier == "ax"
+            and self._is_current() and self.controls.mode != "step"  # one Go, one click
+        ):
+            # The retry is a new act: same app/host, same targets, same (no) verdict.
+            retry_state, retry = await self._precheck(action, state, None)
+            # A flip to step mode (or any control) during the retry's pre-check: no retry.
+            if retry is not None and self.controls.mode != "step" and self._is_current():
+                post = retry_state
+                retry_secure = secure or _is_secure(_receiving_element(retry, post))
+                try:
+                    result = await self._send(
+                        retry, post, decision, category=category, secure=retry_secure
+                    )
+                except _ActUnknown:
+                    self._history.append(HistoryItem(
+                        retry, False,
+                        "The first click had no visible effect; the retry's result is unknown "
+                        "(the app did not answer). Re-check the screen before trying again.",
+                    ))
+                    return None
+                again = await self._perceive()
+                if result.ok:
+                    self._undo_stack.append(
+                        self._undo_entry(retry, receiver, category, post, result.after)
+                    )
+                    ok, note = self._post_check(retry, post, again, target, result.after)
+                    if not ok:
+                        note = "The click had no visible effect (tried twice)."
+                else:
+                    note = f"The retried click failed: {_one_line(result.error, 200)}"
+                post, action = again, retry
+        self._history.append(HistoryItem(action, ok, note))
+        self._emit_quietly(
+            "step", index=self._step, text=action.intent, status="done" if ok else "failed"
+        )
+        return post
+
+    def _post_check(
+        self,
+        action: PlannedAction,
+        before: ScreenState,
+        after_state: ScreenState,
+        target: Element | None,
+        after: Element | None,
+    ) -> tuple[bool, str]:
+        if action.name == "type_text":
+            return self._typed_check(action, before, after_state, target, after)
+        if before.tier == "canvas" or after_state.tier == "canvas":
+            return True, "Done; this app is checked from the screenshot only."
+        if action.name in _EFFECT_CHECKED:
+            changed = after_state.fingerprint() != before.fingerprint() or (
+                target is not None
+                and after is not None
+                and (after.value, after.focused, after.selected, after.enabled)
+                != (target.value, target.focused, target.selected, target.enabled)
+            )
+            if not changed:
+                if action.name == "key":
+                    # Many keys (copy, escape, modifiers) change nothing visible by nature.
+                    return True, "No visible change on screen after the key press."
+                return False, "The action had no visible effect."
+        return True, ""
+
+    async def _typed_part_way(
+        self, action: PlannedAction, state: ScreenState, receiver: Element | None,
+        category: str | None, result: ActResult,
+    ) -> ScreenState:
+        """Ruling 92: the app typed only part of the text (it stops at a Return/Tab in a
+        single-line field). A partial result: never retyped. The undo entry holds only
+        what was entered; the model re-plans on a fresh look."""
+        # typed_chars counts UTF-16 units actually entered, Return/Tab included
+        # ("\r\n" is 2), on every partial reply: slice by UTF-16 units, not code points.
+        typed = result.typed_chars or 0
+        units = str(action.args.get("text", "")).encode("utf-16-le")
+        entered = units[: 2 * typed].decode("utf-16-le", errors="ignore")
+        partial = replace(action, args={**action.args, "text": entered})
+        post = await self._perceive()
+        left = result.after if result.after is not None else (
+            self._match(receiver, post) if receiver is not None else None
+        )
+        self._undo_stack.append(self._undo_entry(partial, receiver, category, state, left))
+        # History records the entered prefix as the step; the note gives counts only.
+        self._history.append(HistoryItem(
+            partial, False,
+            f"Typing stopped part-way after {typed} characters (of {len(units) // 2}; it "
+            "stops at a Return or Tab); the rest was not typed. Look at the field now and "
+            "re-plan from what is there — don't retype the whole text.",
+        ))
+        self._emit_quietly("step", index=self._step, text=action.intent, status="failed")
+        if self.controls.stopped:
+            raise _Stopped
+        return post
+
+    def _receiver(
+        self, action: PlannedAction, state: ScreenState, target: Element | None
+    ) -> Element | None:
+        """Where typed text goes (Ruling 12): the target, the element under the point,
+        or the focused element."""
+        if action.name != "type_text" or target is not None:
+            return target
+        if "x" in action.args and "y" in action.args:
+            return _hit(state, float(action.args["x"]), float(action.args["y"]))
+        return _focused(state)
+
+    def _typed_check(
+        self,
+        action: PlannedAction,
+        before: ScreenState,
+        after_state: ScreenState,
+        receiver: Element | None,
+        after: Element | None,
+    ) -> tuple[bool, str]:
+        """Success only when the typed text is read back from the receiving field."""
+        text = str(action.args.get("text", ""))
+        secure = (receiver is not None and receiver.secure) or (after is not None and after.secure)
+        if secure:
+            return False, "Typed into a secure field — not verified (its value is never read)."
+        if before.tier == "canvas" or after_state.tier == "canvas":
+            return False, (
+                "Typed, but unverified — could not read back the text in this app; check the "
+                "screenshot before typing it again."
+            )
+        readback = after
+        if readback is None and receiver is not None:
+            # Ids renumber on every perceive: find the field again by role/label/position.
+            readback = self._match(receiver, after_state)
+        if readback is None:
+            return False, (
+                "Typed, but unverified — could not read back the field; check the screen "
+                "before typing it again."
+            )
+        previous_value = receiver.value if receiver is not None else ""
+        mode = str(action.args.get("mode", "insert"))
+        if mode == "replace_all":
+            if readback.value == text:
+                return True, ""
+        elif text in readback.value and readback.value != previous_value:
+            return True, ""
+        if "\n" in text or "\r" in text:
+            return False, (
+                "Typed text that includes Return, unverified (it may have been submitted); "
+                "check the screen before typing it again."
+            )
+        if len(readback.value) >= 200:
+            return False, "Typed, but unverified — the field is too long to confirm the text."
+        return False, "The typed text did not appear in the field."
+
+    # -- ask_user and done -------------------------------------------------------------
+
+    async def _ask_owner(self, action: PlannedAction) -> None:
+        """Show the question (``ui.ask``, Ruling 44) and wait for the answer, which
+        arrives as steering (``add_steering``, optionally carrying the ``ask_id``)."""
+        question = str(action.args["question"])
+        ask_id = uuid.uuid4().hex
+        self._audit(
+            {"type": "computer_ask", "step": self._step, "ask_id": ask_id,
+             "text": {"question": question}}
+        )
+        before = self._answers
+        self._pending_ask_id = ask_id
+        self._ui.emit("ask", ask_id=ask_id, question=question)
+        waited_from = time.monotonic()
+        reason = "cancelled"
+        try:
+            with self.controls.cancel_scope(WAIT_INTERRUPTING) as scope:
+                await scope.run(self._wait_for_answer(before))
+            reason = "answered"
+        except _SessionFailed:
+            reason = "timeout"
+            raise
+        except Interrupted:
+            self._history.append(HistoryItem(
+                action, False, "The question was interrupted before the owner answered."))
+            raise
+        finally:
+            self._pending_ask_id = None
+            self._owner_wait += time.monotonic() - waited_from
+            # Ruling 59: the app closes the question whenever it closes, for any reason.
+            self._emit_quietly("ask_resolved", ask_id=ask_id, reason=reason)
+        # The answer itself is a steering entry (a "User said:" line), never a note.
+        self._history.append(
+            HistoryItem(action, True, "Asked the owner; the answer is in the owner's messages.")
+        )
+        self._ui.emit("step", index=self._step, text=question, status="done")
+
+    async def _wait_for_answer(self, before: int) -> None:
+        deadline = time.monotonic() + self._policy.ask_timeout_s
+        while self._answers <= before:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise _SessionFailed("No answer from the owner to the agent's question")
+            self._steering_arrived.clear()
+            try:
+                await asyncio.wait_for(self._steering_arrived.wait(), timeout=remaining)
+            except TimeoutError:
+                continue
+
+    # -- undo --------------------------------------------------------------------------
+
+    def _undo_entry(
+        self, action: PlannedAction, target: Element | None, category: str | None,
+        state: ScreenState, left: Element | None = None,
+    ) -> _UndoEntry:
+        previous: str | None = None
+        if (
+            action.name in ("type_text", "select_text")
+            and target is not None
+            and not target.secure
+            and len(target.value) <= _MAX_RESTORABLE_CHARS
+        ):
+            previous = target.value
+        left_value = (
+            left.value
+            if left is not None and not left.secure and len(left.value) <= _MAX_RESTORABLE_CHARS
+            else None
+        )
+        return _UndoEntry(
+            action=action, target=target, previous_value=previous, category=category,
+            bundle_id=state.bundle_id, host=_host(state.url), left_value=left_value,
+            owner_drives=self._owner_drives,
+        )
+
+    def _undo_plan(
+        self, entry: _UndoEntry, fresh: ScreenState
+    ) -> (
+        tuple[PlannedAction, dict[str, Any], str, tuple[Any, ...], Element | None] | str
+    ):
+        """What the undo would send on ``fresh``, or why it can't be undone there.
+
+        Returns (equivalent action for the guard, payload, note, focus signature, field).
+        """
+        if fresh.bundle_id != entry.bundle_id or _host(fresh.url) != entry.host:
+            return "Can't undo that one: a different app or page is in front now"
+        if entry.previous_value is not None and entry.target is not None:
+            field = self._match(entry.target, fresh)
+            if field is None:
+                return "Can't undo that one: the field is no longer on screen"
+            if field.secure or "AXSecureTextField" in (field.role, field.subrole):
+                return "Can't undo that one: the field is a secure field"
+            if entry.left_value is None or field.value != entry.left_value:
+                # Never wipe text the step did not leave there (e.g. the owner's typing).
+                return "Can't undo that one: the field has changed since that step"
+            undo_action = PlannedAction(
+                name="type_text",
+                args={"element_id": field.id, "text": entry.previous_value,
+                      "mode": "replace_all"},
+                intent="restore the previous text",
+                expect_role=field.role,
+                expect_label=field.label,
+            )
+            payload: dict[str, Any] = {
+                "type": "set_value",
+                "element_id": field.id,
+                "text": entry.previous_value,
+                "expect_role": field.role,
+                "expect_label": field.label,
+            }
+            note = f"Undid the last step: restored the previous text of {_describe(field)}."
+            return undo_action, payload, note, _element_sig(field), field
+        undo_action = PlannedAction(name="key", args={"combo": "cmd+z"}, intent="cmd+z")
+        payload = {"type": "key", "combo": "cmd+z"}
+        note = "Tried to undo the last step with cmd+z (best effort; check the screen)."
+        return undo_action, payload, note, _element_sig(_focused(fresh)), None
+
+    def _audit_undo(
+        self, undo_action: PlannedAction, payload: dict[str, Any], name: str,
+        decision: str | None, fresh: ScreenState,
+    ) -> None:
+        self._audit(
+            {
+                "type": "computer_action",
+                "undo": True,
+                "of": name,
+                "step": self._step,
+                # Audited under the action it is equivalent to (a restore is a
+                # type_text replace_all); the app executes ``payload`` (set_value).
+                "action": undo_action.name,
+                "payload": {
+                    k: v for k, v in to_payload(undo_action).items()
+                    if k not in _FREE_TEXT_FIELDS
+                },
+                "wire_type": payload["type"],
+                "guard": decision,
+                "screen": fresh.fingerprint(),
+                "text": {
+                    **{k: payload[k] for k in _FREE_TEXT_FIELDS if k in payload},
+                    "intent": undo_action.intent,
+                },
+            }
+        )
+
+    def _undo_failed(self, entry: _UndoEntry | None, message: str) -> None:
+        self._ui.emit("error", text=message)
+        if entry is not None:
+            self._history.append(HistoryItem(
+                PlannedAction(name="owner_undo", args={}, intent=f"undo {entry.action.name}"),
+                False, f"The owner asked to undo the last step; it was not undone: {message}",
+            ))
+
+    async def _undo(self) -> None:
+        """Undo the last content-changing step, or say plainly that it can't be undone.
+
+        Text typed or selected into a readable field is restored exactly (``set_value``
+        with the recorded previous value). Other steps get a best-effort cmd+z, reported
+        as such. Shell commands, navigation, submissions, purchases and the like are
+        refused. Nothing is ever reported as undone unless the app confirmed the act.
+        """
+        if not self._undo_stack:
+            self._undo_failed(None, "Nothing to undo")
+            return
+        entry = self._undo_stack[-1]
+        name = entry.action.name
+        if name in _NOT_UNDOABLE_ACTIONS or entry.category in _NOT_UNDOABLE_CATEGORIES:
+            self._undo_failed(entry, f"Can't undo that one ({name.replace('_', ' ')})")
+            return
+
+        if entry.owner_drives != self._owner_drives:
+            self._undo_failed(
+                entry, "Can't undo that one: the owner changed things since that step"
+            )
+            return
+        # Same checks as before any act: a fresh look, the same app and page, the same
+        # field (or focus), and the guard's verdict on what the undo will send.
+        fresh = await self._perceive()
+        plan = self._undo_plan(entry, fresh)
+        if isinstance(plan, str):
+            self._undo_failed(entry, plan)
+            return
+        undo_action, payload, done_note, focus, field = plan
+        verdict = self._guard.check(undo_action, fresh)
+        decision: str | None = None
+        undo_secure = _is_secure(_receiving_element(undo_action, fresh))
+        if verdict is not None:
+            if self._guard.is_denied(verdict):
+                self._undo_failed(entry, "Undo not done: that was denied earlier")
+                return
+            try:
+                decision = await self._decide(verdict, undo_action, secure=undo_secure)
+            except Interrupted:
+                self._undo_failed(entry, "Undo interrupted before the owner decided")
+                return
+            if decision not in ("once", "task"):
+                self._undo_failed(entry, "Undo not done: denied by the owner")
+                return
+            # The card may have been up for up to 60 s: look again and re-check it all.
+            fresh = await self._perceive()
+            again = self._undo_plan(entry, fresh)
+            if (
+                isinstance(again, str)
+                or again[3] != focus
+                or _verdict_key(self._guard.check(again[0], fresh)) != _verdict_key(verdict)
+            ):
+                self._undo_failed(entry, SCREEN_CHANGED_UNDO)
+                return
+            undo_action, payload, done_note, focus, field = again
+        # The owner may have stopped, paused or taken over while we looked or asked.
+        if self.controls.stopped:
+            raise _Stopped
+        if not self.controls.runnable:
+            self._undo_failed(entry, "Undo not done: the owner paused or took over")
+            return
+
+        if field is not None:
+            self._ui.emit("outline", frame=list(field.frame), color="purple")
+        self._ui.emit(
+            "step", index=self._step, text=f"Undo: {undo_action.intent}", status="acting"
+        )
+        self._pointed = None  # the owner's pointing applied to this act
+        undo_secure = _is_secure(_receiving_element(undo_action, fresh))
+        bare = _bare_category(verdict.category.value if verdict else None, undo_secure)
+        if bare is not None:
+            self._audit(self._bare_action_record(
+                undo_action, payload, bare, undo=True, of=name))
+        else:
+            self._audit_undo(undo_action, payload, name, decision, fresh)
+        self._executed += 1
+        try:
+            result = await asyncio.wait_for(
+                self._actuator.act(payload, **self._perceive_kw(fresh)),
+                timeout=self._policy.act_wait_s,
+            )
+        except TimeoutError:
+            self._undo_failed(entry, "Undo result unknown — check the screen")
+            return
+        if not result.ok and str(result.error).startswith(SCREEN_CHANGED_PREFIX):
+            self._undo_failed(entry, SCREEN_CHANGED_UNDO)
+            return
+        if not result.ok and str(result.error).startswith(OUTCOME_UNKNOWN_PREFIX):
+            self._undo_failed(entry, "Undo result unknown — check the screen")
+            return
+        if not result.ok:
+            self._undo_failed(entry, f"Undo failed: {_one_line(result.error, 200)}")
+            return
+        self._undo_stack.pop()
+        self._history.append(HistoryItem(
+            PlannedAction(name="owner_undo", args={}, intent=f"undo {name}"), True, done_note))
+        self._ui.emit("step", index=self._step, text=done_note, status="done")
+
+    async def _finish(self, action: PlannedAction) -> SessionOutcome:
+        """Accept ``done`` only with evidence and a final successful perceive."""
+        summary = str(action.args["summary"])
+        evidence = str(action.args["evidence"])
+        final = await self._perceive()
+        if self.controls.stopped:
+            raise _Stopped
+        verified: Literal["exact", "visual"] = "exact" if final.tier == "ax" else "visual"
+        self._audit(
+            {
+                "type": "computer_done",
+                "step": self._step,
+                "verified": verified,
+                "screen": final.fingerprint(),
+                "text": {"summary": summary, "evidence": evidence},
+            }
+        )
+        outcome = SessionOutcome(
+            ok=True, summary=summary, evidence=evidence, steps=self._executed, error="",
+            verified=verified,
+        )
+        # The task is complete; a UI that can't show it must not turn it into a failure.
+        self._emit_quietly("step", index=self._step, text=action.intent, status="done")
+        self._emit_quietly("done", summary=summary)
+        return outcome

@@ -425,6 +425,26 @@ class PromptOrchestrator:
             ],
         )
 
+    def _computer_use_unsupported_reason(self, model: str | None) -> str | None:
+        """Why the selected model can't run computer use (``None`` when it can, or when
+        the client can't tell). Reads only the cached model catalog."""
+        check = getattr(self._gemini_client, "supports_computer_agent", None)
+        if not callable(check):
+            return None
+        name = (model or getattr(self._config, "model_name", "") or "").strip()
+        try:
+            ok, reason = check(name)
+        except Exception as exc:  # an unverifiable model is allowed; the session names it
+            logger.warning("computer_use capability check failed for %r: %s", name, exc)
+            return None
+        if ok:
+            return None
+        return (
+            f"{reason or f'The selected model {name!r} cannot run computer use.'} "
+            "The computer was NOT operated. Do not call computer_use again for this "
+            "request; tell the user to pick a model with image input and function calling."
+        )
+
     def set_computer_use_launcher(self, launcher: Any) -> None:
         """Wire the computer-use session entry point (set from main.py)."""
         self._computer_use_launcher = launcher
@@ -1617,6 +1637,17 @@ class PromptOrchestrator:
                     continue
 
                 _is_computer_use = tool_call.name == "computer_use"
+                if _is_computer_use and computer_use_refusal is None:
+                    # Refuse up front, before asking the owner to approve a task the
+                    # selected model can't run (never substitute another model).
+                    _cu_unsupported = self._computer_use_unsupported_reason(effective_model)
+                    if _cu_unsupported is not None:
+                        computer_use_refusal = _cu_unsupported
+                        self._audit_computer_use_task_decision(
+                            request_id=request_id,
+                            decision="unsupported_model",
+                            task=str((tool_call.arguments or {}).get("task", "")),
+                        )
                 if (
                     tool_call.name in self._destructive_tool_names
                     or tool_call.name in ALWAYS_CONFIRM_TOOL_NAMES

@@ -75,6 +75,8 @@ class ScreenState:
     elements: tuple[Element, ...]
     truncated: bool
     tier: str
+    #: The app's number for this perceive (Ruling 86); -1 when the payload had none.
+    perceive_id: int = -1
 
     def element(self, id: int) -> Element | None:
         """The element with this id, or ``None``."""
@@ -221,7 +223,18 @@ def parse_screen_state(payload: Mapping[str, Any]) -> ScreenState:
         elements=elements,
         truncated=_get_bool(payload, "truncated", "screen_state"),
         tier=tier,
+        perceive_id=_get_perceive_id(payload),
     )
+
+
+def _get_perceive_id(payload: Mapping[str, Any]) -> int:
+    """``perceive_id`` (Ruling 86): absent ⇒ -1; present ⇒ a non-negative integer."""
+    if "perceive_id" not in payload:
+        return -1
+    value = payload["perceive_id"]
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ValueError("screen_state: 'perceive_id' must be a non-negative integer")
+    return value
 
 
 def parse_element(payload: Mapping[str, Any], *, where: str = "element") -> Element:
@@ -319,3 +332,45 @@ def _parse_actions(value: Any, where: str) -> tuple[str, ...]:
     if not isinstance(value, list | tuple) or not all(isinstance(a, str) for a in value):
         raise ValueError(f"{where}: 'actions' must be a list of strings")
     return tuple(value)
+
+
+#: Rulings 95/97: roles that hold a whole page, pane or collection. The ONE list: the
+#: guard and the session both import it.
+CONTAINER_ROLES = frozenset(
+    {
+        "AXWindow", "AXWebArea", "AXScrollArea", "AXSplitGroup", "AXSheet", "AXBrowser",
+        "AXTable", "AXOutline", "AXList", "AXApplication", "AXTabGroup", "AXGroup",
+        "AXLayoutArea",
+    }
+)
+#: ... or any element covering at least this share of the window.
+CONTAINER_WINDOW_SHARE = 0.25
+
+
+def _window_area(state: ScreenState) -> float:
+    """The window for the 25% rule, failing closed: the largest AXWindow, else the
+    bounding box of every element. Never the screen size (a big element in a smaller
+    window would slip under 25%). The payload carries no separate front-window frame."""
+    windows = [w for w in state.elements if w.role == "AXWindow"]
+    if windows:
+        return max(w.frame[2] * w.frame[3] for w in windows)
+    if not state.elements:
+        return 0.0
+    left = min(e.frame[0] for e in state.elements)
+    top = min(e.frame[1] for e in state.elements)
+    right = max(e.frame[0] + e.frame[2] for e in state.elements)
+    bottom = max(e.frame[1] + e.frame[3] for e in state.elements)
+    return max(right - left, 0.0) * max(bottom - top, 0.0)
+
+
+def is_container(el: Element, state: ScreenState) -> bool:
+    """Whether ``el`` is a container (Rulings 95/97): a container role, or any element
+    covering at least 25% of the window (see ``_window_area``).
+
+    The one definition used by the session (point-keyed denials) and the guard (no
+    "Allow for this task" on a container).
+    """
+    if el.role in CONTAINER_ROLES:
+        return True
+    window_area = _window_area(state)
+    return window_area > 0 and el.frame[2] * el.frame[3] >= CONTAINER_WINDOW_SHARE * window_area
