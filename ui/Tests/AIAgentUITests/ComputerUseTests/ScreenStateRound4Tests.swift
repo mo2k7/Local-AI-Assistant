@@ -225,3 +225,77 @@ private func fakeBundle(_ name: String, _ paths: [String]) throws -> URL {
     #expect(AXEnablement.kind(bundleID: "com.google.Chromeapp", bundleURL: nil) == .native)
 }
 #endif
+
+#if os(macOS)
+// MARK: Ruling 103 (1, 3, 4)
+
+@Test func chromiumDetectedByRendererHelperStructure() throws {
+    let fm = FileManager.default
+    // The real ChatGPT/Codex layout: a framework whose NAME has no mark.
+    let codex = try fakeBundleR103("Codex", [
+        "Contents/Frameworks/Codex Framework.framework/Versions/A/Helpers/Codex (Renderer).app/",
+        "Contents/Frameworks/Codex Framework.framework/Versions/A/Helpers/app_mode_loader",
+    ], links: [("Contents/Frameworks/Codex Framework.framework/Helpers", "Versions/A/Helpers"),
+               ("Contents/Frameworks/Codex Framework.framework/Versions/Current", "A")])
+    let swiftshader = try fakeBundleR103("Shady", [
+        "Contents/Frameworks/Shady Framework.framework/Libraries/libvk_swiftshader.dylib",
+    ])
+    let electronish = try fakeBundleR103("Elly", ["Contents/Frameworks/Elly Helper (Renderer).app/"])
+    let plain = try fakeBundleR103("Plain", ["Contents/Frameworks/Sparkle.framework/Versions/A/Resources/"])
+    defer { for u in [codex, swiftshader, electronish, plain] { try? fm.removeItem(at: u) } }
+    #expect(AXEnablement.kind(bundleID: "com.openai.codex", bundleURL: codex) == .chromium)
+    #expect(AXEnablement.kind(bundleID: "com.example.shady", bundleURL: swiftshader) == .chromium)
+    #expect(AXEnablement.kind(bundleID: "com.example.elly", bundleURL: electronish) == .chromium)
+    #expect(AXEnablement.kind(bundleID: "com.example.plain", bundleURL: plain) == .native)
+    for id in ["com.brave.Browser.app.x", "com.vivaldi.Vivaldi.app.x", "org.chromium.Chromium.app.x",
+               "com.google.Chrome.beta.app.x", "com.google.Chrome.dev.app.x", "com.google.Chrome.canary.app.x"] {
+        #expect(AXEnablement.kind(bundleID: id, bundleURL: nil) == .chromium, "\(id)")
+    }
+}
+
+private func fakeBundleR103(_ name: String, _ paths: [String], links: [(String, String)] = []) throws -> URL {
+    let fm = FileManager.default
+    let app = fm.temporaryDirectory.appendingPathComponent("\(name)-\(UUID().uuidString).app")
+    for p in paths {
+        let url = app.appendingPathComponent(p)
+        if p.hasSuffix("/") {
+            try fm.createDirectory(at: url, withIntermediateDirectories: true)
+        } else {
+            try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            fm.createFile(atPath: url.path, contents: Data())
+        }
+    }
+    for (at, dest) in links {
+        try fm.createSymbolicLink(atPath: app.appendingPathComponent(at).path, withDestinationPath: dest)
+    }
+    return app
+}
+
+@Test func undecodableValueWithNestedSecretRedacted() {
+    for raw in ["https://a.com/?next=https%3A%2F%2Fb.com%2F%3Ftoken%3Dabc%&page=2",
+                "https://a.com/?next=https%3A%2F%2Fb.com%2F%3Ftoken%3Dabc%FF&page=2",
+                "https://a.com/?next=https%3A%2F%2Fb.com%2Fcaf%E9%3Ftoken%3Dabc&page=2"] {
+        for s in [AXElementMapBuilder.webURL(raw as NSString), AXElementMapBuilder.scrubIfURL("see \(raw) now")] {
+            #expect(!s.contains("b.com") && !s.contains("abc"), "\(raw) → \(s)")
+        }
+    }
+}
+
+@Test func appKindIsCachedPerProcess() {
+    let launch = LaunchDates()
+    let state = AXEnablement.State(launchDate: { launch.date(for: $0) })
+    launch.set(99_201, Date(timeIntervalSince1970: 1_000))
+    let computed = Calls()
+    let first = state.kind(for: 99_201) { computed.add("k"); return .chromium }
+    let second = state.kind(for: 99_201) { computed.add("k"); return .native }
+    #expect(first == .chromium)
+    #expect(second == .chromium)
+    #expect(computed.all.count == 1)
+    // A new process on the same pid recomputes; so does a termination.
+    launch.set(99_201, Date(timeIntervalSince1970: 2_000))
+    #expect(state.kind(for: 99_201) { computed.add("k"); return .firefox } == .firefox)
+    state.forget(99_201)
+    #expect(state.kind(for: 99_201) { computed.add("k"); return .native } == .native)
+    #expect(computed.all.count == 3)
+}
+#endif

@@ -317,3 +317,32 @@ final class LaunchDates: @unchecked Sendable {
     func date(for pid: pid_t) -> Date? { lock.lock(); defer { lock.unlock() }; return dates[pid] }
 }
 #endif
+
+#if os(macOS)
+// MARK: Ruling 103 (2) — an unbuilt web area withholds the image
+
+@Test func emptyWebAreaWithholdsImage() async throws {
+    // Through the provider: the map reports an unbuilt web area ⇒ no image.
+    let unbuilt = provider(elementMap: { _, _, _ in
+        ElementMap(elements: [], truncated: false, tier: "ax", webAreaUnbuilt: true)
+    })
+    let payload = try await unbuilt.capture(opId: "op", maxElements: 400)
+    #expect(!imageSent(payload))
+    #expect(payload["elements"] is [[String: Any]])
+    #expect(imageSent(try await provider().capture(opId: "op", maxElements: 400)))   // control
+
+    // The walk flags a web area with no children, or whose children read failed.
+    for variant in ["empty", "failed", "built"] {
+        let tree = FakeAXTree()
+        let text = tree.add(role: "AXStaticText", value: "Hello", frame: (150, 150, 100, 20))
+        let web = tree.add(role: "AXWebArea", title: "Page", frame: (110, 110, 700, 500),
+                           children: variant == "built" ? [text] : [],
+                           errors: variant == "failed" ? [kAXChildrenAttribute: .cannotComplete] : [:])
+        let win = tree.add(role: "AXWindow", title: "W", frame: (100, 100, 800, 600), children: [web])
+        let map = AXElementMapBuilder.build(window: win, menuBar: nil, registry: ElementRegistry(), reader: tree)
+        let flagged = map.webAreaUnbuilt
+        // (R36: no Bool == Bool inside #expect.)
+        if variant == "built" { #expect(!flagged, "\(variant)") } else { #expect(flagged, "\(variant)") }
+    }
+}
+#endif

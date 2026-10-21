@@ -135,6 +135,10 @@ struct ElementMap: Sendable, Equatable {
     var truncated: Bool
     /// `"ax"` or `"canvas"` (C10).
     var tier: String
+    /// Ruling 103: an `AXWebArea` was listed with no children, or its
+    /// children could not be read. Its tree is not built yet (or not
+    /// exposed): no image may be sent for this perceive.
+    var webAreaUnbuilt: Bool = false
     /// The perceived window's title ("" when unknown).
     var windowTitle: String = ""
     /// The page URL when the window shows a web page (http/https only, else "").
@@ -406,7 +410,8 @@ enum AXElementMapBuilder {
         // Without a window, or with a window whose tree is empty (just the
         // window itself), the model has to work from the screenshot.
         let tier = window == nil || (fromWindow <= 1 && !walk.truncated) ? "canvas" : "ax"
-        return ElementMap(elements: walk.elements, truncated: walk.truncated, tier: tier)
+        return ElementMap(elements: walk.elements, truncated: walk.truncated, tier: tier,
+                          webAreaUnbuilt: walk.webAreaUnbuilt)
     }
 
     /// The page URL of the first listed web area (Safari and Chromium expose
@@ -532,7 +537,10 @@ enum AXElementMapBuilder {
                 guard let eq = part.firstIndex(of: "=") else { continue }   // a bare word is not a pair
                 if isSecretKey(String(part[..<eq])) { return true }
             }
-            guard let next = form.removingPercentEncoding, next != form else { return false }
+            // Ruling 103: a value that can't be decoded (stray `%`, invalid
+            // UTF-8 such as `%FF` / Latin-1 `%E9`) is redacted: fail closed.
+            guard let next = form.removingPercentEncoding else { return true }
+            guard next != form else { return false }
             if round == 4 { return true }
             form = next
         }
@@ -711,6 +719,8 @@ enum AXElementMapBuilder {
         let textSelection: [Int]?
         let actions: [String]
         let children: [AXUIElement]
+        /// The children read errored (Ruling 103).
+        var childrenFailed = false
 
         func liveElement(id: Int) -> LiveElement {
             let f = frame ?? .zero
@@ -820,7 +830,8 @@ enum AXElementMapBuilder {
             focused: (base[kAXFocusedAttribute] as? Bool) ?? false,
             selected: (base[kAXSelectedAttribute] as? Bool) ?? false,
             secure: secure, textSelection: textSelection, actions: actions,
-            children: asElements(base[kAXChildrenAttribute])
+            children: asElements(base[kAXChildrenAttribute]),
+            childrenFailed: errors[kAXChildrenAttribute] != nil
         ))
     }
 
@@ -943,6 +954,8 @@ private struct Walk {
     var elements: [LiveElement] = []
     var truncated = false
     var stopped = false
+    /// Ruling 103: a web area with no (readable) children was met.
+    var webAreaUnbuilt = false
 
     init(reader: any AXAttributeReading, registry: ElementRegistry, maxElements: Int, maxDepth: Int,
          deadline: Date, screen: CGRect) {
@@ -1008,6 +1021,7 @@ private struct Walk {
     private mutating func visit(_ element: AXUIElement, depth: Int, clip: CGRect) {
         guard !stopped, let node = read(element, clip: clip) else { return }
         _ = emit(node, clip: clip)
+        if node.role == "AXWebArea", node.children.isEmpty || node.childrenFailed { webAreaUnbuilt = true }
         // A secure element's subtree is never walked: a web password input
         // can carry text children whose own AXValue would expose the secret.
         guard !stopped, !node.secure, !Self.prunedRoles.contains(node.role), !node.children.isEmpty else { return }

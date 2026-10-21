@@ -35,7 +35,11 @@ enum AXEnablement {
     ]
 
     /// PWA shims ("installed web apps") are Chromium windows (N3).
-    static let chromiumShimPrefixes = ["com.google.Chrome.app.", "com.microsoft.edgemac.app."]
+    static let chromiumShimPrefixes = [
+        "com.google.Chrome.app.", "com.google.Chrome.beta.app.", "com.google.Chrome.dev.app.",
+        "com.google.Chrome.canary.app.", "com.microsoft.edgemac.app.", "com.brave.Browser.app.",
+        "com.vivaldi.Vivaldi.app.", "org.chromium.Chromium.app.",
+    ]
 
     /// A framework under `Contents/Frameworks` whose name contains one of these
     /// marks a Chromium derivative (N3), whatever its bundle id.
@@ -61,6 +65,7 @@ enum AXEnablement {
             if names.contains(where: { name in chromiumFrameworkMarks.contains(where: name.contains) }) {
                 return .chromium            // includes "Chromium Embedded Framework"
             }
+            if hasChromiumStructure(frameworks: frameworks, entries: names) { return .chromium }
             let macOS = bundleURL.appendingPathComponent("Contents/MacOS")
             if fm.fileExists(atPath: macOS.appendingPathComponent("XUL").path)
                 || fm.fileExists(atPath: macOS.appendingPathComponent("XUL.framework").path)
@@ -69,6 +74,38 @@ enum AXEnablement {
             }
         }
         return .native
+    }
+
+    /// Ruling 103: Chromium by STRUCTURE, whatever the framework is called
+    /// (ChatGPT ships "Codex Framework.framework"):
+    /// - a `* (Renderer).app` (incl. `* Helper (Renderer).app`) in a
+    ///   framework's `Helpers/`, or directly in `Contents/Frameworks/`;
+    /// - `Libraries/libvk_swiftshader.dylib` in a framework.
+    /// Both the framework root and `Versions/Current` are checked.
+    static func hasChromiumStructure(frameworks: URL, entries: [String]) -> Bool {
+        let fm = FileManager.default
+        func isRenderer(_ name: String) -> Bool { name.hasSuffix(" (Renderer).app") }
+        if entries.contains(where: isRenderer) { return true }
+        for fw in entries where fw.hasSuffix(".framework") {
+            let root = frameworks.appendingPathComponent(fw)
+            for base in [root, root.appendingPathComponent("Versions/Current")] {
+                let helpers = (try? fm.contentsOfDirectory(atPath: base.appendingPathComponent("Helpers").path)) ?? []
+                if helpers.contains(where: isRenderer) { return true }
+                if fm.fileExists(atPath: base.appendingPathComponent("Libraries/libvk_swiftshader.dylib").path) {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
+    /// `pid`'s kind, cached per process (Ruling 103 perf): bundle contents are
+    /// read once per (pid, launch date), and the entry goes with the app.
+    static func kind(pid: pid_t, state: State = .shared) -> AppKind {
+        state.kind(for: pid) {
+            let running = NSRunningApplication(processIdentifier: pid)
+            return kind(bundleID: running?.bundleIdentifier, bundleURL: running?.bundleURL)
+        }
     }
 
     static func attributes(for kind: AppKind) -> [String] {
@@ -96,6 +133,7 @@ enum AXEnablement {
 
         private let lock = NSLock()
         private var enabled: [pid_t: (launch: Date?, at: TimeInterval)] = [:]
+        private var kinds: [pid_t: (launch: Date?, kind: AppKind)] = [:]
         private let launchDate: @Sendable (pid_t) -> Date?
         private var observer: NSObjectProtocol?
 
@@ -128,6 +166,18 @@ enum AXEnablement {
         func forget(_ pid: pid_t) {
             lock.lock(); defer { lock.unlock() }
             enabled.removeValue(forKey: pid)
+            kinds.removeValue(forKey: pid)
+        }
+
+        /// The cached kind for THIS process on `pid`, else `compute()` (stored).
+        func kind(for pid: pid_t, compute: () -> AppKind) -> AppKind {
+            let launch = launchDate(pid)
+            lock.lock()
+            if let entry = kinds[pid], entry.launch == launch { lock.unlock(); return entry.kind }
+            lock.unlock()
+            let computed = compute()
+            lock.lock(); kinds[pid] = (launch, computed); lock.unlock()
+            return computed
         }
 
         /// Forgets a pid when its app terminates (the token is kept for the
@@ -157,8 +207,7 @@ enum AXEnablement {
     @discardableResult
     static func prepare(pid: pid_t, deadline: Date? = nil) -> Bool {
         guard !isPrepared(pid) else { return false }
-        let running = NSRunningApplication(processIdentifier: pid)
-        let attrs = attributes(for: kind(bundleID: running?.bundleIdentifier, bundleURL: running?.bundleURL))
+        let attrs = attributes(for: kind(pid: pid))
         guard !attrs.isEmpty else { return false }
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, 0.25)
@@ -197,8 +246,7 @@ enum AXEnablement {
     }
 
     static func isTreeReady(pid: pid_t) -> Bool {
-        let running = NSRunningApplication(processIdentifier: pid)
-        return isTreeReady(pid: pid, kind: kind(bundleID: running?.bundleIdentifier, bundleURL: running?.bundleURL))
+        isTreeReady(pid: pid, kind: kind(pid: pid))
     }
 
     // MARK: Tier

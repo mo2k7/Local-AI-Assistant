@@ -163,7 +163,8 @@ struct ScreenStateProvider: Sendable {
         try Task.checkCancellation()
 
         let displaySize = shot.map { CGSize(width: $0.widthPt, height: $0.heightPt) } ?? .zero
-        let imageAllowed = shot != nil && scan.complete && !freshlyEnabled && treeReady(app.pid)
+        // Ruling 103: an unbuilt web area (any app, detected or not) withholds the image.
+        let imageAllowed = shot != nil && scan.complete && !freshlyEnabled && treeReady(app.pid) && !map.webAreaUnbuilt
             && windowsAfter.complete && Self.sameWindows(windows.frames, windowsAfter.frames)
             && Self.captureIsCovered(shot?.windows ?? [], walked: scan.walked, display: displaySize)
         var encoded = ""
