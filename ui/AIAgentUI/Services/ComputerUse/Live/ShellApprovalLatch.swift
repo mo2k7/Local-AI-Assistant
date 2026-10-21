@@ -26,6 +26,14 @@ struct OverlayApprovalToken: Sendable {
 
 fileprivate struct Witness: Sendable {}
 
+/// Polish: the nonce never shows up in logs, `print`, `dump` or a debugger's
+/// reflection (an approval token is a capability).
+extension OverlayApprovalToken: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
+    var description: String { "OverlayApprovalToken(<redacted>)" }
+    var debugDescription: String { description }
+    var customMirror: Mirror { Mirror(self, children: [], displayStyle: .struct) }
+}
+
 /// Minted once per launch from the system CSPRNG; never 0.
 fileprivate let launchNonce: UInt64 = {
     var n: UInt64 = 0

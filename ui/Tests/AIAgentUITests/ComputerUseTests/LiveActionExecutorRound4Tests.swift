@@ -126,7 +126,10 @@ private func typedChars(_ r: [String: Any]) -> Int? { r["typed_chars"] as? Int }
 @Test @MainActor func typingStopsWhenFocusSetIsRefused() async throws {
     let scene = FakeScene(fieldRole: "AXTextArea")
     scene.ax.settable = []
-    scene.ax.refused = [kAXFocusedAttribute]          // focus already reads as the field
+    scene.ax.refused = [kAXFocusedAttribute]
+    // Polish: a refused write is accepted only when the field already has
+    // focus (Terminal); here focus is elsewhere, so nothing may be typed.
+    scene.ax.focused = scene.button
     let r = await scene.executor().perform(act(["type": "type_text", "element_id": scene.id("Name"), "text": "abc"]),
                                            registry: scene.registry)
     #expect(!ok(r))

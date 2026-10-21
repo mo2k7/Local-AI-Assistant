@@ -162,7 +162,9 @@ enum AXEnablement {
         guard !attrs.isEmpty else { return false }
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, 0.25)
-        return prepare(pid: pid, attributes: attrs, deadline: deadline) { name in
+        // The caller's wall-clock deadline becomes a budget on the monotonic clock.
+        let monotonicDeadline = deadline.map { uptime() + $0.timeIntervalSinceNow }
+        return prepare(pid: pid, attributes: attrs, deadline: monotonicDeadline) { name in
             AXUIElementSetAttributeValue(app, name as CFString, kCFBooleanTrue) == .success
         }
     }
@@ -172,12 +174,13 @@ enum AXEnablement {
     /// unprepared, to retry) and at least one succeeded.
     /// `now` is read AFTER the sets, so the settle starts once the app was
     /// actually asked to build its tree.
-    static func prepare(pid: pid_t, attributes: [String], deadline: Date?, state: State = .shared,
+    /// `deadline` is on the same monotonic clock as `now` (uptime seconds).
+    static func prepare(pid: pid_t, attributes: [String], deadline: TimeInterval?, state: State = .shared,
                         now: () -> TimeInterval = uptime, set: (String) -> Bool) -> Bool {
         guard !isPrepared(pid, state: state) else { return false }
         var any = false
         for name in attributes {
-            if let deadline, Date() >= deadline { return false }
+            if let deadline, now() >= deadline { return false }
             if set(name) { any = true }
         }
         guard any else { return false }

@@ -207,7 +207,7 @@ private func json(_ map: ElementMap) throws -> String {
     let attempted = Calls()
     // Deadline already passed: nothing attempted, pid not marked.
     #expect(!AXEnablement.prepare(pid: pid, attributes: ["AXManualAccessibility", "AXEnhancedUserInterface"],
-                                  deadline: Date().addingTimeInterval(-1)) { name in attempted.add(name); return true })
+                                  deadline: AXEnablement.uptime() - 1) { name in attempted.add(name); return true })
     #expect(!AXEnablement.isPrepared(pid))
     // With time, both are attempted and the pid is marked once.
     #expect(AXEnablement.prepare(pid: pid, attributes: ["AXManualAccessibility", "AXEnhancedUserInterface"],

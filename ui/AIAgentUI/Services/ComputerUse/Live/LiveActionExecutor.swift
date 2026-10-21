@@ -363,8 +363,8 @@ struct LiveActionExecutor: Sendable {
             "precheck": ["found": pre.found, "frame": frame, "enabled": pre.enabled],
             "after": ok ? (after?.wirePayload ?? NSNull()) : NSNull(),
         ]
-        // Ruling 92: how much of `text` was typed (Unicode code points) when
-        // typing stopped at a Return/Tab in a single-line field.
+        // Rulings 92/T3: how much of `text` was entered, in UTF-16 units
+        // (Return/Tab included), on every partial type_text reply.
         if let typedChars { payload["typed_chars"] = typedChars }
         return payload
     }
@@ -904,8 +904,10 @@ struct LiveActionExecutor: Sendable {
         // T2: a refused focus write stops the typing (never ignored).
         let focusSet = axSet(kAXFocusedAttribute, to: kCFBooleanTrue, on: element)
         if stopped { return stoppedResult() }
-        guard focusSet == .success else { return fail("Could not focus the target field") }
+        // A refused write is fine only when the field already has focus
+        // (Terminal reports AXFocused as not settable); otherwise stop.
         guard let pid, let focused = ax.focusedElement(ofPid: pid), CFEqual(focused, element) else {
+            if focusSet != .success { return fail("Could not focus the target field") }
             return fail("The app did not move the keyboard focus (could not focus the target field)")
         }
         if selectAll {
@@ -1129,7 +1131,7 @@ struct LiveActionExecutor: Sendable {
         if stopped { return haltedResult(target?.precheck ?? .neutral, used: "events") }
         let source = SyntheticEvents.makeSource()
         CursorRestorer(cursor: cursor).preserving {
-            guard !halt.isHalted else { return }   // no warp once stopped
+            guard !stopped else { return }   // no warp once stopped (halt, cancel or expiry)
             cursor.warp(to: at)   // scroll goes to the window under the pointer
             if let e = SyntheticEvents.scroll(lines: v, horizontal: h, at: at, source: source) { post(e) }
         }
@@ -1163,14 +1165,19 @@ struct LiveActionExecutor: Sendable {
             var stopped = false
             let steps = 10
             for i in 1...steps {
+                // Checked BEFORE each move (halt, cancel or expiry, T2): a
+                // stop after the final move still releases at the destination
+                // the pointer is already on, and that drop is reported as done.
+                if self.stopped { stopped = true; break }
                 let t = CGFloat(i) / CGFloat(steps)
                 let p = CGPoint(x: from.x + (to.x - from.x) * t, y: from.y + (to.y - from.y) * t)
                 // The release lands on the last point actually posted.
                 if let e = SyntheticEvents.mouse(.leftMouseDragged, at: p, button: .left, source: source), post(e) {
                     last = p
+                } else {
+                    stopped = true; break
                 }
-                if self.stopped { stopped = true; break }       // halt, cancel or expiry (T2)
-                usleep(8_000)
+                if i < steps { usleep(8_000) }
             }
             let release = stopped ? last : to
             if pressed, let e = SyntheticEvents.mouse(.leftMouseUp, at: release, button: .left, source: source) {

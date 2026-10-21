@@ -73,8 +73,18 @@ private func keyDowns(_ events: [CGEvent]) -> [CGEvent] { events.filter { $0.typ
     #expect(latch.consume(nfc))
 }
 
-/// Z4: any way of making the token outside the two allowed files.
+/// Z4: any way of making the token outside the two allowed files. Matched on
+/// the raw text AND on a copy with `//` and `/* */` comments removed, so a
+/// comment between the type name and `.init` can't hide it (and a `//` inside
+/// a string literal can't hide the rest of its line).
 func tokenScanViolations(_ text: String) -> [String] {
+    let uncommented = text
+        .replacingOccurrences(of: #"/\*[\s\S]*?\*/"#, with: " ", options: .regularExpression)
+        .replacingOccurrences(of: #"//[^\n]*"#, with: " ", options: .regularExpression)
+    return Array(Set(tokenScanViolationsIn(text) + tokenScanViolationsIn(uncommented))).sorted()
+}
+
+private func tokenScanViolationsIn(_ text: String) -> [String] {
     let compact = text.replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
     var found: [String] = []
     if compact.contains("onlyTheLiveOverlayModelMayCreateThis") { found.append("initializer label") }
