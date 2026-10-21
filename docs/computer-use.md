@@ -1,341 +1,320 @@
-# Computer-Use Runbook
+# Computer Use — Live Design Runbook
 
-The computer-use feature lets the agent *drive the Mac* — it captures the screen,
-sends the screenshot to Google's Gemini computer-use model, and replays the
-returned actions (clicks, typing, scrolling, app launches, shell commands) on the
-real machine. You approve the **task** once before anything starts; after that
-the model→action loop runs on its own until the task is done, a safety limit
-trips, or you stop it — **except** for shell commands, actions Gemini flags with
-a `safety_decision`, and high-stakes typing, which each need your explicit
-approval (see [Approvals](#approvals-human-in-the-loop)).
+Computer use lets the agent operate the Mac the way a person would: it looks at the screen, decides
+one step, does it, and looks again. You watch every step on an overlay and can steer, pause, undo,
+take over or stop at any time. Risky steps stop at a guard card that only a real click (and, for
+high-risk categories, Touch ID or your login password) can approve.
 
-> **Read the [Privacy reality](#privacy-reality) and [Autonomy & safety](#autonomy--safety-decisions)
-> sections before using this on a machine with sensitive data on screen.**
+This file describes the **live design** built in the 2026-10-17 redesign:
 
----
+- the spec: `docs/superpowers/specs/2026-10-17-live-computer-use-design.md`;
+- the wire contract: `docs/computer-use-live-protocol.md`;
+- the owner's on-device checklist: `docs/computer-use-live-checklist.md`.
 
-## Starting / stopping a session
+The old loop (Gemini's computer-use tool, a whole-screen screenshot, coordinate replay,
+`ActionApprovalClient`, server-side voice) is **retired**. `docs/computer-use-updated.md` and
+`docs/computer-use-ambition.md` describe that loop and are kept only as history.
 
-The session is driven over the WebSocket IPC as two JSON-RPC methods (registered
-in `agent_host/main.py`, handled in `agent_host/core/handlers/infrastructure.py`):
-
-- **Via the agent (normal path)** — when the model calls the `computer_use`
-  tool, the orchestrator (`agent_host/core/orchestrator.py`) first asks **you**
-  to approve the task (see below). Only after an explicit approval does it call
-  `InfrastructureHandlers.run_computer_session`; denial or timeout launches
-  nothing and the model is told the computer was **not** operated.
-- **Start (from the app)** — `computer.start` with `{ "task": "<goal>" }`. The
-  user starting it from the app is the task approval. The backend replies
-  `"started"` and runs the session as a background task (so the client can
-  still send `tool.confirm` / `computer.stop` while it runs).
-- Either way the backend streams `computer`-domain lifecycle events (`step` /
-  `done` / `error` / `approval_request` / `approval_resolved`) to the UI, which
-  drives the Spotlight presence overlay and the approval prompt.
-- **Stop** — `computer.stop`. Stops the runner's session
-  (`SafetyGovernor.stop()`), cancels any in-flight capture/execute requests
-  (`PendingRegistry.cancel_all()`), and resolves every pending computer-use
-  approval (task or per-action) as **denied** immediately. The backend replies
-  `"stopped"`. A client disconnect does the same for that client's session.
-
-### Kill switch — ⌘⌥Esc
-
-Press **Command + Option + Escape** at any time to abort. This is wired in
-`ui/AIAgentUI/State/AppState.swift` (`GlobalHotkeyManager.onKillSwitchPressed`):
-it hides the presence overlay and any approval prompt immediately and sends
-`computer.stop` to the backend (which denies anything still awaiting approval).
-It uses a dedicated kill-switch hotkey path so it does **not** clobber the Cmd+K
-global hotkey.
+> Read [What is not protected](#what-is-not-protected) and [Privacy](#privacy) before you use this on
+> a machine with sensitive data on screen.
 
 ---
 
-## Safety limits
+## 1. Architecture
 
-Every session runs under a `SafetyGovernor` (`agent_host/computer_use/governor.py`)
-with a `SessionPolicy` (`types.py`) whose defaults are:
-
-- `max_steps = 40` — hard cap on model turns.
-- `max_seconds = 300.0` — wall-clock cap.
-- `loop_repeat_limit = 4` — stops if the screenshot hash repeats (no-progress
-  loop detection).
-
-Hitting any limit ends the session with an `error` event (`max_steps`,
-`max_seconds`, `no_progress`, or `killed`).
-
-### Error recovery (Plan 5 Task 6)
-
-- An **action that fails** (`execute` returns `ok=False`) is reported on its
-  `step` event's `error` field and the loop **continues** — the model re-plans
-  from the next screenshot.
-- A **capture that fails / times out** (e.g. the app disconnects mid-session)
-  emits a single `error` event (`capture_failed: …`) and stops cleanly, instead
-  of wedging.
-- `BackendOSActionClient` capture/execute requests time out after `timeout`
-  seconds (default 30s). On timeout the pending request is discarded so it can't
-  leak, and the `asyncio.TimeoutError` surfaces as a session `error`.
-
----
-
-## Where the audit log lives
-
-Every dispatched action is written to the encrypted, append-only audit log
-**before** it executes (`run_computer_session` registers
-`audit_cb → AuditLogger.log_event("computer_action", {"action": action})`).
-Also logged:
-
-- `computer_session` start/end. The free-text **task** and final **output** are
-  recorded only as `task_sha256`/`task_chars` and `output_sha256`/`output_chars`
-  unless `audit_include_prompt` is enabled (secure default: off); when enabled
-  the text is also logged after the `redaction.py` pipeline.
-- `computer_approval` for every approval decision (`approved` / `denied` /
-  `timeout`), with the kind (`task`, `run_shell`, `safety_decision`,
-  `high_stakes_text`) and the shown text as hash + length (text only when
-  `audit_include_prompt` is on). A denied action is never logged as a
-  `computer_action` because it never runs.
-
-- Default path: `~/.local/share/ai-agent/audit.log`
-  (`_default_audit_log_path()` in `agent_host/config.py`).
-- Override with `AI_AGENT_AUDIT_LOG_PATH`.
-- The log is AES-256-GCM encrypted and HMAC-chained (append-only) — see the
-  security invariants in `CLAUDE.md`. **Executed `run_shell` commands and
-  `open_app` launches appear verbatim** in the `computer_action` records.
-
----
-
-## Required macOS permissions
-
-Computer-use refuses to capture or act unless **both** of these are granted
-(`ComputerUseAgent.permissionsOK()`):
-
-1. **Accessibility** — to move the cursor, click, type, and send key combos.
-2. **Screen Recording** — to capture the screen the model reasons over.
-
-If either is missing, capture/execute reply `error: "permissions_missing"`, and
-(Plan 5 Task 1) the app now makes that **actionable**: it triggers the OS prompts
-for the two permissions, raises `showPermissionsModal`, and posts
-`.computerUsePermissionsMissing` to open the existing permissions surface
-(`PermissionsView` / `PermissionsManager`). macOS TCC permissions cannot be
-granted programmatically — the user must toggle them in
-**System Settings → Privacy & Security**.
-
----
-
-## Privacy reality
-
-**Screenshots of your screen are sent to Google.** Each step uploads an image of
-the active display to **the model you selected in the app** — computer use runs
-only on that model (there is no hidden substitute; if the selected model can't
-do computer use, the task fails with an error naming it). An operator can pin a
-model explicitly with `AI_AGENT_COMPUTER_USE_MODEL`, used only when no model is
-selected (`agent_host/computer_use/gemini_cu.py`). Anything visible — open documents,
-messages, passwords, notifications — is included in that image. Do not run
-computer-use over sensitive content you would not paste into a Gemini prompt.
-Close or move private windows off the captured display first.
-
----
-
-## Autonomy & safety decisions
-
-The model is an **untrusted principal**. Everything below fails closed: no
-answer, a timeout, an error, the kill switch or a disconnect all mean *denied*.
-
-### Approvals (human in the loop)
-
-1. **Task approval — before any session.** `computer_use` is on the mandatory
-   confirmation path (`ALWAYS_CONFIRM_TOOL_NAMES` in `orchestrator.py`, plus
-   `destructive_tool_names` in `main.py`). It reuses the existing mechanism:
-   `_pending_tool_confirmations[request_id]`, an `awaiting_approval` status, and
-   the client answering `tool.confirm {request_id, approved}`. Denied / timed out
-   (`confirmation_timeout_seconds`, 60s) → no session; the model gets
-   `ok: false … the computer was NOT operated`, and a retry in the same request
-   is refused without asking again. The system-prompt `request_permission`
-   step is no longer the gate.
-2. **Per-action approval — inside the session.** The session
-   (`agent_host/computer_use/session.py`) awaits the injected
-   `ActionApprovalClient` (`ports.py`; default `DenyAllApprover`) **before** it
-   audits or executes:
-   - every **`run_shell`** — the prompt shows the **exact** command;
-   - every action from a turn carrying a Gemini **`safety_decision`** — the
-     prompt shows the decision/explanation. Only after you approve is
-     `safety_acknowledgement: true` sent back to Gemini for that call;
-   - **typed text** matching the high-stakes hints
-     (`submit`/`send`/`buy`/`purchase`/`delete`/`password`).
-
-   Denied / timed out → the action does **not** run, no
-   `safety_acknowledgement` is sent, the rest of that turn is skipped, and the
-   function response tells the model the user declined so it can adapt or
-   stop. Each approval uses a unique `cu-approval-<uuid>` id in
-   `_pending_tool_confirmations` (owner = the session's client), so a late
-   click can never approve a different action.
-3. **The prompt** is a floating panel above the presence overlay
-   (`ui/AIAgentUI/Views/ComputerUse/ComputerUseApprovalView.swift`), so it is
-   usable while the main panel is hidden. It answers with
-   `tool.confirm {request_id: <approval_id>, approved}`.
-
-There is still **no shell allow/deny list**: the command you approve runs as-is
-in `zsh`. `open_app`, clicks, scrolling and ordinary typing run without
-prompting.
-
-> **Residual risk:** the shell gate covers the `run_shell` *function* only. The
-> model can still reach a shell through the GUI — e.g. `open_app("Terminal")`
-> then `type_text_at(..., press_enter=true)` — and typed text is only gated when
-> it matches the high-stakes hints (a typed `rm -rf ~` matches none of them).
-> The task approval, the overlay, the audit log and ⌘⌥Esc are the brakes on
-> that path.
-
-### `navigate` only opens web URLs
-
-`navigate` is executed with `NSWorkspace.open`, which would open *any*
-registered scheme. Only `http`/`https` URLs with a host are allowed (a bare host
-gets `https://`); `file:`, `javascript:`, `x-apple.systempreferences:`, `smb:`,
-`zoommtg:` and the rest are refused — in `translate.py`
-(`normalize_navigate_url`, the model is told why) **and** again in Swift
-(`MacActionExecutor.validatedNavigateURL`, also enforced by
-`ComputerAction.decode`).
-
----
-
-## On-device / live verification checklist
-
-The interception gap is **closed** and the reasoning path is **calibrated
-against the live model** (2026-07-03). What remains is genuinely on-device: real
-cursor/screen and (for voice) the local ML models. Status per task below.
-
-**Done (verified):**
-- §7 interception — `computer_use` runs the real session; the audit log shows
-  every dispatched action (a live run logged 5 `computer_action` events where the
-  old fabrication logged 0). Backends: `orchestrator.py` →
-  `InfrastructureHandlers.run_computer_session`.
-- Task 2 live calibration — multi-turn `build_contents`, real function vocabulary
-  (`click_at`, `type_text_at`, `hover_at`, `scroll_at`/`scroll_document`,
-  `drag_and_drop`, `key_combination`, `navigate`, `go_back`/`go_forward`,
-  `open_web_browser`, `wait_5_seconds`), 0-999 coords, PNG capture, per-turn
-  `url` — all reconciled against `gemini-2.5-computer-use-preview-10-2025` and
-  pinned in `tests/unit/test_computer_use_translate.py`.
-- Voice (§9) backend — STT/TTS/VAD pipeline + ternary `ask_user` + double-poll
-  interrupts, all headless-tested; Swift audio layer compiles.
-
-### Task 1 — permissions grant flow ⟦ON-DEVICE⟧
-- With Accessibility **and** Screen Recording revoked, start a session.
-- **Pass:** the grant prompt / permissions UI appears; after granting both and
-  re-running, capture/execute proceed (no more `permissions_missing`).
-
-### Task 2 — live Gemini-CU calibration ⟦LIVE⟧
-`gemini_cu.py` (`_build_contents`, `_CUSTOM_FUNCTIONS`) and `translate.py` pin
-**assumed** predefined-function names (`click_at`, `double_click_at`,
-`type_text_at`, `scroll`, `drag_and_drop`, `key_combination`,
-`open_web_browser`) and a **single-turn** content build. These must be
-reconciled against the real model — **do not edit the fixtures blindly**:
-1. ⟦LIVE⟧ Run one real `generate_content` with the computer-use tool against a
-   captured screenshot; log the exact function-call `name`s and `args` keys.
-2. Update `translate_call` **and** its pinned fixtures in
-   `tests/unit/test_computer_use_translate.py` together to match the real
-   names/arg keys, then `pytest tests/unit/test_computer_use_translate.py -v`
-   → PASS.
-3. Implement the real multi-turn `_build_contents`: after the first turn, for
-   each executed call append a `function_response` part carrying
-   `{text: status/url}` plus the new screenshot image (per the docs'
-   `get_function_responses` shape) and the prior model turn. Keep
-   `parse_response` (already unit-tested) unchanged.
-4. ⟦LIVE⟧ **Pass:** a 3–5 step browser task drives multiple real model turns to
-   a final text answer (the loop terminates correctly).
-
-### Task 3 — coordinate calibration ⟦ON-DEVICE⟧
-The model returns normalized coords; `coordinates.denormalize` maps them to the
-`width_pt`/`height_pt` the Service reports, and `MacActionExecutor` replays via
-CGEvent global points.
-1. ⟦ON-DEVICE⟧ Run `MacActionExecutor().execute(.move(x: cx, y: cy))` for
-   several known points; measure cursor landing vs. where a known UI element
-   actually is on the captured screenshot.
-2. If off, confirm `ComputerUseAgent.doCapture` reports the `width_pt/height_pt`
-   the Service denormalizes against, and that CGEvent uses **top-left global
-   points**; document the final mapping in a comment.
-- **Pass:** clicking a denormalized model coordinate lands on the correct
-  on-screen element within a few pixels, across the whole screen.
-
-### Task 4 — acceptance: browser task E2E ⟦LIVE⟧
-- From a clean state:
-  `computer.start { task: "Open Safari, go to en.wikipedia.org, search for
-  'computer mouse', and tell me the first sentence." }`
-- **Pass:** the agent opens/uses Safari, navigates, searches, and reads the
-  result back as a final answer; the Spotlight overlay tracks each action;
-  ⌘⌥Esc stops it mid-run; the audit log shows every action. Record a screen
-  capture of the run.
-
-### Task 5 — acceptance: open_app + run_shell + native best-effort ⟦LIVE⟧
-1. ⟦LIVE⟧ `task: "Open the Calculator app and compute 12 × 9"` (exercises
-   `open_app` + native clicks).
-2. ⟦LIVE⟧ `task: "Make a folder called demo on my Desktop"` (the model may pick
-   `run_shell mkdir ~/Desktop/demo` or Finder).
-- **Pass:** both complete; the `run_shell` approval prompt shows the exact
-  command and nothing runs until you approve; approved `run_shell` actions appear
-  verbatim in the audit log; native-app clicks succeed often enough to be useful
-  (note failure modes for a future Accessibility-API fallback).
-
-### Task 5b — approvals ⟦ON-DEVICE⟧ (unverified on a real Mac)
-The approval flow is covered headlessly (`tests/unit/test_computer_use_approval_*.py`,
-`test_computer_use_task_approval.py`, Swift `ComputerUseSafetyTests`). Still to
-check on device:
-1. Ask the agent to use the computer. **Pass:** the task prompt appears; Deny →
-   nothing moves and the agent says it did not operate the computer.
-2. Approve a task that needs a shell command. **Pass:** with the main panel
-   hidden and the overlay up, the command prompt is visible and clickable above
-   the overlay; Deny → the command does not run.
-3. While a prompt is up, press ⌘⌥Esc. **Pass:** the prompt and overlay vanish at
-   once and the session ends as `killed` (no 60s wait).
-4. Unverified against the live model: whether Gemini accepts a function
-   response for a declined `require_confirmation` call (no
-   `safety_acknowledgement`). If it rejects it, the next turn fails as
-   `reason_failed` — which is still fail-closed.
-
-### Task 6 — disconnection ⟦ON-DEVICE⟧
-- The unit half is done (see [Error recovery](#error-recovery-plan-5-task-6)).
-- ⟦ON-DEVICE⟧ **Pass:** killing the app mid-session stops the backend session
-  within the timeout without wedging.
-
-### Task 7 — performance ⟦ON-DEVICE⟧
-- Step 1 (overlay throttle to ≤20 Hz, drop redundant states) is done in
-  `PresenceOverlayController.update()`.
-- ⟦ON-DEVICE⟧ Step 2: confirm per-step latency is dominated by the model call
-  (~1–3s), not capture/encode. If capture is heavy, cap the PNG longest side
-  (the existing `maxDimension = 2048` default is fine — normalized coords stay
-  valid regardless).
-- **Pass:** a 10-step task runs smoothly; the overlay doesn't stutter; CPU stays
-  reasonable.
-
-## Voice (§9) — talk to it while it works
-
-Voice is a concurrent out-of-band channel, not a mode. The mic streams to the
-backend (16 kHz PCM); the backend runs VAD/STT/TTS. It is fully **opt-in**: with
-no models installed the pipeline degrades to silent and the rest of the loop is
-unaffected.
-
-### Enabling the local models
-The engines load lazily and are absent from the default install (heavy wheels;
-avoids breaking the Python 3.14 env). Install them when you want live voice:
-
-```bash
-poetry run pip install faster-whisper   # STT  (base.en; CPU int8 on Mac)
-poetry run pip install mlx-audio         # TTS  (Kokoro-82M, on-device)
-poetry run pip install torch numpy       # VAD  (Silero via torch.hub) + audio math
+```
+            Python backend (agent_host/computer_use/)                  SwiftUI app (ui/…/ComputerUse/Live/)
+ ┌──────────────────────────────────────────────────────────┐        ┌──────────────────────────────────────────┐
+ │ LiveSession (live_session.py)                            │ perceive│ ScreenStateProvider: AX element map,      │
+ │  1 perceive ─────────────────────────────────────────────┼────────►│  target-app-only screenshot, secure-field │
+ │  2 plan: Reasoner (reasoner.py) on the owner's model     │◄────────┤  redaction, URL scrub, perceive_id        │
+ │  3 re-validate: actions.validate_action                  │ screen_ │                                           │
+ │  4 guard: Guard.check (guard.py) ─► card ───────────────►│ state   │ LiveOverlay: steps, arrows, outlines,     │
+ │      (tool.confirm ◄── real click [+ Touch ID])          │   ui    │  guard cards, steer field, push-to-talk   │
+ │  5 pre-check: fresh perceive; same app/host, targets,    │◄────────┤ LiveInputMonitor: owner take-over         │
+ │      verdict                                             │ act     │ LiveActionExecutor: AX first, tagged      │
+ │  6 audit (before execute)                                │────────►│  events second, expiry, perceive_id check │
+ │  7 act ──────────────────────────────────────────────────┼◄────────┤ ShellRunner + ShellApprovalLatch          │
+ │  8 post-check: did the screen change as intended?        │ act_    │ ComputerUseAgent: halt latch, kill switch │
+ └──────────────────────────────────────────────────────────┘ result  └──────────────────────────────────────────┘
 ```
 
-Toggles (all default to the engine, which self-disables if missing):
-`AI_AGENT_VOICE_STT=off|faster-whisper`, `AI_AGENT_VOICE_TTS=off|kokoro`,
-`AI_AGENT_VOICE_VAD=off|silero`, `AI_AGENT_VOICE_STT_MODEL=base.en`.
+**One step** goes through these stages:
 
-The Mac app needs **Microphone** permission (added to `Info.plist` /
-`AIAgent.entitlements`); it prompts on first use.
+1. **Perceive.** The backend asks the app for a `screen_state`. That is an annotated screenshot of the target app only, plus an accessibility (AX) element map with ids, roles, labels, values and frames. Each perceive is numbered (`perceive_id`).
+2. **Plan.** The reasoner sends the state, the history and your steering to **the model you selected**. It never substitutes another model. The model replies with exactly one action, whose `intent` is shown to you.
+3. **Re-validate.** `actions.validate_action` checks the action against the vocabulary and the same screen. This covers ids, coordinates, key names, text limits and shell characters.
+4. **Guard.** `Guard.check` classifies the action. If it is risky, a guard card waits for you.
+5. **Pre-check.** A fresh perceive must show the same app and web host, the same targets (by role and label, within 8 pt) and the same guard verdict. Otherwise the session re-plans instead of acting.
+6. **Audit**, then **act.** The app performs the action, preferring AX actions over synthetic events.
+7. **Post-check.** The backend confirms the screen changed as the action intended. An unguarded single click with no visible effect is retried once, through the full pre-check. Nothing else is ever retried.
 
-### Task 8 — voice acceptance ⟦LIVE⟧
-Start a computer-use session, then while it runs:
-1. Speak an interjection ("actually, check AMD instead"). **Pass:** the overlay
-   shows *Listening…*, the next reasoning turn incorporates it (no separate code
-   path from a typed goal).
-2. Trigger an `ask_user` (give a deliberately ambiguous task). **Pass:** the
-   agent *speaks* a clarifying question (Kokoro), the overlay shows *asking…*,
-   the loop pauses, and your spoken reply resumes it.
-3. Say a stop-word ("stop"/"wait"). **Pass:** the session hard-stops immediately
-   — same path as ⌘⌥Esc — even mid-action-boundary and even while it's speaking
-   (half-duplex: mic muted during TTS, stop-words still honored).
-- The grounding rule binds voice too (§11): a spoken *answer* that skipped
-  grounding is refused the same way a typed one is; a spoken *question* is fine.
+**Python lane.** The backend modules are:
+
+| Module | Role |
+|---|---|
+| `live_session.py` | the loop |
+| `reasoner.py` | the prompt and reply parsing |
+| `actions.py` | vocabulary and validation |
+| `guard.py` | categories, cards and denials |
+| `controls.py` | pause, step, take-over, steer and undo |
+| `live_ipc.py` | outbox, pending ops, IPC adapters, guard prompt |
+| `ports.py` / `screen_state.py` | parsers |
+| `agent_host/core/handlers/infrastructure.py` | the RPC handlers |
+
+**Swift lane.** The app modules are:
+
+| Module | Role |
+|---|---|
+| `ScreenStateProvider` / `AXElementMap` / `MarkAnnotator` | perception |
+| `LiveActionExecutor` | acting |
+| `LiveOverlay*` | the UI |
+| `LiveInputMonitor` | take-over |
+| `PushToTalk*` | voice |
+| `ShellRunner` / `ShellApprovalLatch` | shell commands |
+| `ComputerUseAgent` | session wiring |
+
+### Starting, steering and stopping
+
+- **Start.** Computer use starts in one of two ways:
+  - The agent calls its `computer_use` tool and **you approve the task** first. Denial or a timeout launches nothing.
+  - You start a task from the app with `computer.start`; starting it is the approval.
+- **One driver.** Only one session runs at a time. A start while an act is still finishing says *"The previous action is still finishing — try again in a moment."*
+- **Controls (`computer.control`):**
+  - pause and resume;
+  - **step mode**, where each step waits for **Go** or **Skip**;
+  - **undo** of the last content-changing step: it restores a field's exact previous text, or tries a best-effort ⌘Z, and refuses steps it cannot undo;
+  - **take over** and **hand back**.
+- **Steering (`computer.steer`):**
+  - type in the steer field, or hold **fn/Globe** (or the mic button) to talk; transcription is Apple Speech, **on device only**;
+  - **point** at something on screen.
+  - Steering interrupts the current wait. Your words reach the model as owner messages; pointing reaches it as a structured element and coordinates, never as free text.
+- **Questions.** When the agent asks you something (`ask_user`), the question shows in the panel. Your next steer answers it, and a late answer to a closed question is dropped.
+- **Kill switch: ⌘⌥Esc.** It works from any state; see [Kill switch](#kill-switch).
+
+---
+
+## 2. Safety mechanisms (by ruling family)
+
+The model is an **untrusted principal**. Everything below fails closed: no answer, a timeout, an
+error, a disconnect, a stop or the kill switch all mean *nothing more happens* and pending cards
+are denied.
+
+### 2.1 Validation (actions.py)
+
+- **One vocabulary.** Unknown actions and unknown key names are rejected. Key combos are canonical, with aliases folded and modifiers sorted (R39/R66).
+- **Ids are per-perceive.** Every element-targeted act carries `expect_role` / `expect_label` (and `expect_to_*`), and the app refuses it if the element no longer matches (R6/R10/R11). Coordinates need an image that turn and a stated reason (R21/R31).
+- **`type_text`:**
+  - at most 10 000 UTF-16 units (R66);
+  - no control characters except tab, newline and return, and no U+0085, U+2028, U+2029, U+000B or U+000C (R92).
+  - If the app stops typing at a Return/Tab, the backend records only the prefix actually typed (`typed_chars`) and re-plans. It **never retypes** (R92).
+- **`run_shell`:** NUL, C0/C1 controls, line separators, every Cf/Default_Ignorable code point, unassigned, private-use and surrogate scalars, and variation selectors are rejected (R68/R77/R78). Non-English letters stay allowed.
+- **`open_app`:** never builds a filesystem path from model text. The app resolves the name by bundle id or by display name, only directly inside `/Applications`, `/System/Applications(/Utilities)` or `~/Applications` (one subfolder level, symlinks resolved) (R48/R55c).
+- **`navigate`:** opens `http(s)` URLs only.
+
+### 2.2 Guard categories (guard.py)
+
+| Category | Typical trigger | "Allow for this task"? | Touch ID / password? |
+|---|---|---|---|
+| `delete` | Delete, Move to Trash, drag to the Trash, ⌘⌫ in Finder | never | yes |
+| `send_submit` | Send, Submit, Return in a form, navigating to another host or with a query | yes (by target) | no |
+| `purchase` | Buy, Pay, Checkout, Subscribe | never | yes |
+| `shell` | `run_shell`; typing a command into a terminal; launchers | never | yes |
+| `settings` | anything in System Settings | yes | yes |
+| `discard_unsaved` | Don't Save, Discard, Revert | yes | no |
+| `permission` | Allow, Grant access | yes | yes |
+| `credential` | typing into a secure, secret-labelled or unknown field; keys into a secure focus | never | yes |
+
+**How actions are classified:**
+
+- Word rules run on the target's label, and on each enclosing element when the target itself says nothing. A coordinate click on nothing known falls back to the model's `intent` words.
+- The most severe category wins.
+- Over-long content (more than 20 000 scalars) is guarded as `send_submit` "Content too long to check", allow once only (R82).
+
+**Judge where the click lands (R104/R105/R105b/R107):**
+
+- An element named by id is clicked at its frame centre. Whatever lies under that point is judged too, including every element tied for the smallest area. So a wrapper, row or same-frame parent can never hide a Send or Delete.
+- When the landing element contributes the category, the card names it, e.g. `Click "Send" (inside "Message actions")`. Such a card is **Allow once** only.
+
+**Containers (R95/R97):**
+
+- A container is a web area, window, scroll area, group, split group, layout area, sheet, table, outline, list, browser, tab group or application, or anything covering at least 25% of the window. "The window" is the largest AXWindow, else the bounding box of all elements; never the screen size.
+- A container is never task-allowed, and a denial on a container is keyed on the **point**. Denying one click on a web page does not block the rest of the page.
+
+**Denials are sticky for the session:**
+
+- A re-proposal is refused without asking again, however it is reworded.
+- A re-proposal matches a denial by:
+  - the same target key;
+  - the same physical point within 8 pt (click kinds folded);
+  - or the same landing element, whatever category it reports.
+- A new task clears "Allow for this task" allowances but keeps denials (R29).
+
+**Pre-check (R45/R86/R84):**
+
+- The verdict, including the deny key, the set of landing elements and task permission, must be identical on the fresh screen, or the step is re-planned.
+- The app refuses any act whose `perceive_id` is no longer its latest perceive.
+- It also refuses any act read after `expires_at_ms`.
+
+### 2.3 Guard cards and owner authentication (R32, R53, R64, R100, R101)
+
+**Approving a card needs a real click:**
+
+- Only a **real** click on the card approves. The click must be provably real HID input: not tagged as the agent's own synthetic events, `.hidSystemState`, and pid 0.
+- It must be the mouse-up being dispatched right now, after at least 600 ms of visibility and a real pointer entry.
+- The keyboard never approves, and voice never approves.
+- A warp of the pointer (no event) resets arming, including across displays (R80/R88b/R98).
+
+**What the card shows:**
+
+- The card text may be shortened for display. If so, `what_truncated` disables Allow until you read the full text.
+- Shell and credential cards are never shortened.
+
+**Owner authentication (R100):** for `shell`, `credential`, `purchase`, `delete`, `permission` and `settings`, Allow also requires **Touch ID**, or your login password on Macs without it.
+
+- A fresh authentication context is used per card, with no reuse window.
+- Cancelling sends nothing.
+- The backend sends `owner_auth: true` on those cards. The app treats the union of that flag and its own list as authoritative.
+
+**The overlay is hidden from Accessibility (R101).** Another process cannot find or `AXPress` the Allow button.
+
+### 2.4 Shell commands (R55b, R99)
+
+- **The latch.** `run_shell` runs only if `ShellApprovalLatch` holds the **exact** command.
+  - The latch is filled only by a real-click (and authenticated) approval of that command's SHELL card.
+  - "Once" is consumed by one run. "Task" lasts until session end, Stop or the kill switch clears it.
+  - This is defence in depth against a buggy or compromised backend.
+- **Disclaimed TCC.** The child is spawned with `responsibility_spawnattrs_setdisclaim`, so it does **not** inherit the app's Accessibility, Screen Recording or Input Monitoring grants. If the symbol is missing or the call fails, `run_shell` is refused.
+- **Stopping a command.** The command's process group is killed on timeout, Stop, cancel and the kill switch.
+
+### 2.5 Screenshots and redaction (R21, R22, R31, R54, R70, R75, R103)
+
+**Only the target app is captured:**
+
+- Screenshots contain only the target app's windows: never other apps, never this app's overlay.
+- An image is sent only if every captured window matches a window the AX scan walked. Small floating layers such as menus and popovers are excepted.
+
+**Secure fields are redacted:**
+
+- A value-free secure-field scan runs on **every** perceive, and every secure field is blacked out.
+- If the scan cannot complete (a read error, a frameless secure field, a time budget exceeded), the state carries **no screenshot** at all. The model then works from the element list, and coordinates are refused that turn.
+- Secure field values are never read; they are `""` on the wire.
+
+**Chromium-style apps get no image until their AX tree is ready.** This covers Chrome, Electron and Codex-style apps, detected by their bundle *structure*. The rules:
+
+- No image is sent on the first perceive after AX is enabled for them.
+- No image is sent for 2 s after the enable.
+- No image is sent while any web area is empty or unreadable.
+
+**URLs are scrubbed.** Anywhere a URL appears (address bar, labels, values, titles), userinfo and fragments are removed and credential-like query values are replaced with `REDACTED`.
+
+### 2.6 Real-input provenance (R41, R58, R63, R79, R91, R102, R106)
+
+The two directions use different tests:
+
+- Approving anything requires the strict "provably real hardware" predicate (§2.3).
+- Detecting **you** uses the opposite, fail-toward-pause rule: any input event not tagged as the agent's own counts as yours.
+
+**The steer field accepts only what you typed:**
+
+- It is an AppKit text view with a shadow buffer built from real keystrokes only. That includes IME composition, option-key accents and a real ⌘V.
+- AX value-setting, context-menu paste, drag-and-drop and undo all **taint** the field. A tainted message is not sent, and the field asks you to retype.
+
+**Push-to-talk:**
+
+- It starts only on provably real input.
+- It is force-ended, with nothing sent, when the overlay suspends for an agent action, the panel hides, or you Stop.
+- Typed and spoken steers are owner-level messages. They never approve a card.
+
+### 2.7 Take-over (R41, R60, R74)
+
+- **Your input pauses the agent.** Any real mouse or keyboard input of yours outside the overlay takes over: the agent pauses (`taken_over`) until you hand back.
+- **Password fields.** When secure keyboard input turns on (you focus a password field), the agent pauses and shows why.
+- **The app enforces it too.** While you hold control, the app refuses every perceive and act (`ownerHolds`), independently of the backend.
+
+### 2.8 Kill switch
+
+**⌘⌥Esc** works from any state:
+
+- the app halts locally at once;
+- in-flight acts stop between steps;
+- the shell latch is cleared;
+- push-to-talk is disarmed;
+- pending cards are denied;
+- `computer.stop` goes to the backend, which stops the session, denies everything pending and shows `stopped`.
+
+While the app's `halted` latch is set it refuses every perceive and act. Only an owner-approved new task clears it (R72/R85/R96).
+
+### 2.9 Limits, timeouts and audit
+
+**Limits.** `SessionPolicy` (`types.py`) sets:
+
+- 40 steps;
+- 300 s (time you spend answering is not counted);
+- 4 identical screens in a row ends the session as *no progress*;
+- 5 s per perceive (one retry);
+- 90 s per model call;
+- an act wait of `max(act_timeout_s, 3 s)`.
+
+**Timeouts.** A timed-out act or an `outcome_unknown:` reply is never retried; the model is told to re-check the screen (R47/R50). Late replies for expired ops are dropped and audited.
+
+**Audit.** Every action is written to the encrypted, HMAC-chained audit log **before** it is executed.
+
+- **Record types:**
+  - `computer_session`, `computer_action`, `computer_guard`, `computer_ask`, `computer_done`, `computer_session_end`;
+  - `computer_late_reply`, `computer_ask_late_answer`.
+- **Free text is stored only as a hash and a length.** That covers the task, intents, card text and typed text. Plain text is added only with `AI_AGENT_AUDIT_INCLUDE_PROMPT` on.
+- **Typed text is never stored.**
+- **Credential and secure-target records are bare** (R71/R83): action, category, `credential: true` and a length or key count only. They carry no hash.
+- **Path.** The log lives at `~/.local/share/ai-agent/audit.log`; `AI_AGENT_AUDIT_LOG_PATH` overrides it.
+
+---
+
+## What is not protected
+
+These are known limits. Several are on the on-device checklist.
+
+- **Escaping the process-group kill.** A shell child that calls `setsid`, double-forks, or starts through `open` / `launchctl` leaves the process group and survives Stop and the kill switch.
+  - A disclaimed child that itself asks for Accessibility or Apple Events can trigger a macOS permission prompt *in its own name*. Clicking Allow there grants it.
+- **Word lists are English.** Guard word rules (Send, Delete, Buy, …) do not recognise other languages. A Send button labelled in another language is unguarded unless another rule catches it, such as Return in a form, a submit role or the intent fallback.
+- **Canvas apps.** Apps with no useful AX tree (`tier: "canvas"`: games, Figma-style canvases, some Electron views) give the guard nothing to read. It falls back to the model's stated intent and to the screen-level rules, which a misleading intent can evade.
+- **VM and remote-desktop windows.** Inside a VM, Screen Sharing or a remote-desktop window, the whole guest is one opaque element. The guard cannot see what a click inside it does.
+- **A password revealed in a plain field.** A password shown in a non-secure field ("show password", or pasted into a note) is an ordinary value. It can appear in the screenshot and the element map sent to the model.
+- **Other apps' synthetic input.** Approval needs real hardware input. Take-over, however, counts *any* untagged input as yours, so another process posting events pauses the agent (safe, but noisy).
+- **Scan/capture race.** The secure-field scan and the screenshot are not atomic. A secure field that appears between them, inside an already-matched window, can be missed for one frame.
+- **Multi-display.** The overlay covers the primary display. A guard target on another display keeps Allow disabled.
+- **VoiceOver.** VoiceOver cannot operate the overlay, because it is deliberately hidden from Accessibility.
+
+## Privacy
+
+**Screenshots and the element map go to Google.** Each step sends them to the model you selected:
+
+- an image of the **target app's windows**, with secure fields blacked out;
+- the visible element labels and values (values up to 200 characters, secure ones empty);
+- the window title and a scrubbed URL.
+
+Anything visible in that app is included. Do not run computer use over content you would not paste into a Gemini prompt. Voice never leaves the Mac; transcription is on device only.
+
+## Required permissions
+
+| Permission | Why | Without it |
+|---|---|---|
+| Accessibility | read the element map, AX actions, synthetic input | no session |
+| Screen Recording | screenshots | no screenshots; perceive reports the missing permission |
+| Input Monitoring | take-over keyboard detection | the monitor falls back (key events need Accessibility); the panel shows "degraded" |
+| Microphone + Speech Recognition | push-to-talk | type instead |
+
+Set **System Settings → Keyboard → "Press 🌐 key to: Do Nothing"** so fn/Globe reaches push-to-talk.
+TCC grants survive relaunches only with stable code signing; `scripts/start_latest_app.sh` handles
+that.
+
+## How to run it
+
+1. Backend and app: `./scripts/start_latest_app.sh` (clean build of both). You can also run `./scripts/run_backend.sh`, then `./scripts/run_frontend.sh`. `.env` needs `GOOGLE_API_KEY`.
+2. Grant the permissions above, then select a model in the app.
+3. Ask the agent for something that needs the screen, e.g. *"Add 'Dentist 3pm' to my open TextEdit note"*. Approve the task, or start it from the app.
+4. Watch the overlay. Steer, point, pause, take over or undo as needed; ⌘⌥Esc stops everything.
+5. Tests:
+   - `poetry run pytest tests/unit/test_cu_*.py tests/integration/test_cu_live_e2e.py` is headless (a fake app and a scripted model).
+   - The Swift suite is `swift test` in `ui/`. Real-AX tests are opt-in: `AIAGENT_UI_AX_TESTS=1`.
+6. Before trusting it on a real machine, work through `docs/computer-use-live-checklist.md`, starting with its **LOAD-BEARING** items.

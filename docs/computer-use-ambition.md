@@ -1,5 +1,10 @@
 # Computer-Use — The Ambition
 
+> **SUPERSEDED (2026-10-17 live redesign).** This document describes the retired computer-use loop
+> (Gemini's computer-use tool, coordinate replay, `ActionApprovalClient`, server-side voice). None of
+> it is the current design. See `docs/computer-use.md` (runbook and safety model) and
+> `docs/computer-use-live-protocol.md` (wire contract). Kept for history only.
+
 > **North star (the user's own framing):** *"Give this agent computer vision and
 > use capabilities to use a computer like a normal human — and I can talk to it
 > to do things."*
