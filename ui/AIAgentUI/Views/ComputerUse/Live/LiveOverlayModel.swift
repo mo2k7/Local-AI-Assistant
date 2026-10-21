@@ -1311,6 +1311,38 @@ final class LiveOverlayModel: ObservableObject {
     /// The shadow buffer: the steer text as last accepted from real typing.
     var steerShadowBuffer: String { steerAcceptedText }
 
+    /// Ruling 106: one real keystroke's edit, applied to the shadow buffer as a
+    /// DELTA. `viewText` is what the view holds before the edit: if it differs
+    /// from the buffer, the view drifted (an AX set, a programmatic change) —
+    /// the field is tainted and the edit refused, so a keystroke can never
+    /// launder drifted text. Returns the new buffer, or nil when refused.
+    func steerApplyKeystroke(viewText: String, range: NSRange, replacement: String) -> String? {
+        guard isRealKeyDispatch else { return nil }
+        guard viewText == steerAcceptedText else {
+            steerTainted = true
+            setRejection(Self.steerTaintedNote)
+            return nil
+        }
+        let buffer = steerAcceptedText as NSString
+        guard range.location != NSNotFound, NSMaxRange(range) <= buffer.length else {
+            steerTainted = true
+            return nil
+        }
+        let cleaned = GuardText.removingInvisible(replacement)
+        steerNotice = cleaned == replacement ? nil : Self.invisibleRemovedNote
+        let next = buffer.replacingCharacters(in: range, with: cleaned)
+        if next.isEmpty { steerTainted = false }
+        steerAcceptedText = next
+        steerFieldHasText = !next.isEmpty
+        return next
+    }
+
+    /// Ruling 106: the view must hold exactly the buffer (after a change, and
+    /// whenever the field takes focus); if not, it drifted: tainted.
+    func steerVerifyView(_ viewText: String) {
+        if viewText != steerAcceptedText { steerTainted = true }
+    }
+
     /// Send from the AppKit field: the shadow buffer is what is sent. If the
     /// view's text has drifted from it (changed without the owner typing),
     /// nothing is sent and the field is cleared with the taint note.

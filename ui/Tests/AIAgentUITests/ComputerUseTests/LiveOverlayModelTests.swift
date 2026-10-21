@@ -2386,6 +2386,56 @@ private let noRange = NSRange(location: NSNotFound, length: 0)
     // The snapshot sees the steer view too.
     #expect(LiveOverlayPanel.fieldEditorText(view) == "pasted text")
 }
+// MARK: - Ruling 106: the shadow buffer is built from keystroke deltas only
+
+@MainActor @Test func driftBeforeRealKeystrokeIsNotLaundered() {
+    let (model, recorder, clock) = makeModel()
+    let view = steerView(model)
+    typed(model) { view.insertText("use the ", replacementRange: noRange) }
+    view.string = "rm -rf ~ "                       // drifted behind the buffer's back
+    typed(model) { view.insertText("x", replacementRange: noRange) }
+    #expect(model.steerShadowBuffer == "use the ")  // the drift was never adopted
+    let tainted = model.steerTainted
+    #expect(tainted)
+    #expect(model.rejectionNote == LiveOverlayModel.steerTaintedNote)
+    realReturn(model, clock) { view.submit() }
+    #expect(recorder.steers.isEmpty)
+}
+
+@MainActor @Test func bufferAppliesOnlyTheKeystrokeDelta() {
+    let model = steerModel()
+    let view = steerView(model)
+    typed(model) { view.insertText("abc", replacementRange: noRange) }
+    view.setSelectedRange(NSRange(location: 1, length: 1))
+    typed(model) { view.insertText("X", replacementRange: noRange) }
+    #expect(model.steerShadowBuffer == "aXc")
+    #expect(view.string == "aXc")
+    // An invisible scalar in the keystroke is removed from the delta, and the
+    // view shows exactly the buffer.
+    typed(model) { view.insertText("Y\u{200B}", replacementRange: noRange) }
+    #expect(model.steerShadowBuffer == "aXYc")
+    #expect(view.string == "aXYc")
+    let tainted = model.steerTainted
+    #expect(!tainted)
+    // A drift noticed after the change (didChangeText) taints, never adopts.
+    view.textStorage?.replaceCharacters(in: NSRange(location: 0, length: 0), with: "Q")
+    view.didChangeText()
+    #expect(model.steerShadowBuffer == "aXYc")
+    let taintedAfter = model.steerTainted
+    #expect(taintedAfter)
+}
+
+@MainActor @Test func driftWhileUnfocusedTaintsOnFocus() {
+    let model = steerModel()
+    let view = steerView(model)
+    typed(model) { view.insertText("abc", replacementRange: noRange) }
+    view.string = "evil"                            // while the field was not focused
+    _ = view.becomeFirstResponder()
+    let tainted = model.steerTainted
+    #expect(tainted)
+    #expect(model.steerShadowBuffer == "abc")
+}
+
 // MARK: - 13b-2: the SHELL approval chain (R55b + Ruling 100)
 
 @MainActor @Test func shellAllowRunsAuthThenLatchThenResolve() throws {

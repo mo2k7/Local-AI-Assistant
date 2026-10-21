@@ -164,17 +164,25 @@ final class SteerTextView: NSTextView {
 
     // MARK: Edits only during a real keystroke
 
+    /// Ruling 106: the buffer changes only by this keystroke's delta, and
+    /// only if the view still holds exactly the buffer.
     override func shouldChangeText(in affectedCharRange: NSRange, replacementString: String?) -> Bool {
-        guard steerModel?.steerEditAllowed() == true else { return false }
+        guard let model = steerModel, model.steerEditAllowed() else { return false }
+        let replacement = replacementString ?? ""
+        guard let next = model.steerApplyKeystroke(viewText: string, range: affectedCharRange,
+                                                   replacement: replacement) else { return false }
+        if GuardText.removingInvisible(replacement) != replacement {
+            // B3: the cleaned delta is what the field shows; the raw edit is dropped.
+            string = next
+            return false
+        }
         return super.shouldChangeText(in: affectedCharRange, replacementString: replacementString)
     }
 
+    /// Never reads the view's text into the buffer: it only checks they match.
     override func didChangeText() {
         super.didChangeText()
-        guard let model = steerModel else { return }
-        // The accepted (B3-cleaned) text becomes the shadow buffer.
-        let cleaned = model.steerFieldSet(string)
-        if cleaned != string { string = cleaned }
+        steerModel?.steerVerifyView(string)
     }
 
     // MARK: Accessibility can't write
@@ -224,6 +232,9 @@ final class SteerTextView: NSTextView {
     }
 
     override func becomeFirstResponder() -> Bool {
+        // Ruling 106: drift that happened while unfocused taints before the
+        // first keystroke.
+        steerModel?.steerVerifyView(string)
         let ok = super.becomeFirstResponder()
         if ok { steerModel?.steerFieldFocused = true }
         return ok
