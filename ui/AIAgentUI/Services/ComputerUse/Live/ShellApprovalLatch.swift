@@ -135,8 +135,37 @@ final class ShellApprovalLatch: @unchecked Sendable {
 /// Known limit (docs at T14): children that call setsid, double-fork, or are
 /// started through `open` / `launchctl` leave the group and are not killed.
 enum ShellRunner {
+    // MARK: Ruling 99 — no inherited TCC grants
+
+    /// Shown on every shell approval (the panel, and the live SHELL guard card).
+    static let permissionNote = ComputerUseApprovalRequest.shellPermissionNote
+
+    static let disclaimUnavailableError = "shell commands are disabled: could not drop inherited permissions"
+
+    /// Marks the spawn attributes so the child is its OWN TCC-responsible
+    /// process: it does not inherit this app's Accessibility, Screen Recording
+    /// or Input Monitoring grants. Returns 0 on success.
+    typealias Disclaim = @Sendable (inout posix_spawnattr_t?) -> Int32
+
+    private typealias DisclaimFunction = @convention(c) (UnsafeMutablePointer<posix_spawnattr_t?>, Int32) -> Int32
+
+    /// `responsibility_spawnattrs_setdisclaim`, resolved at run time from the
+    /// process's loaded images (exported by libquarantine), or nil.
+    static func disclaimFunction() -> UnsafeMutableRawPointer? {
+        let rtldDefault = UnsafeMutableRawPointer(bitPattern: -2)      // RTLD_DEFAULT
+        return dlsym(rtldDefault, "responsibility_spawnattrs_setdisclaim")
+    }
+
+    /// The real disclaim: -1 when the symbol is missing (fail closed).
+    static let systemDisclaim: Disclaim = { attrs in
+        guard let symbol = disclaimFunction() else { return -1 }
+        let setDisclaim = unsafeBitCast(symbol, to: DisclaimFunction.self)
+        return setDisclaim(&attrs, 1)
+    }
+
     static func run(_ command: String, timeout: TimeInterval = 60, graceSeconds: TimeInterval = 2,
-                    isHalted: @Sendable () -> Bool = { false }) async -> String? {
+                    isHalted: @Sendable () -> Bool = { false },
+                    disclaim: Disclaim = systemDisclaim) async -> String? {
         guard ShellApprovalLatch.isAcceptableCommand(command) else {
             return "The command contains control characters; nothing was run."
         }
@@ -169,6 +198,8 @@ enum ShellRunner {
         guard prepared.allSatisfy({ $0 == 0 }) else {
             return "The command could not be prepared; nothing was run."
         }
+        // Ruling 99: never spawn with this app's TCC grants; no fallback.
+        guard disclaim(&attrs) == 0 else { return disclaimUnavailableError }
 
         var pid: pid_t = 0
         let argv: [UnsafeMutablePointer<CChar>?] = [strdup("/bin/zsh"), strdup("-c"), strdup(command), nil]

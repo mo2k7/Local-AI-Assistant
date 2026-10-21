@@ -52,6 +52,13 @@ struct ComputerUseApprovalRequest: Sendable, Equatable, Identifiable {
     }
 
     var isTask: Bool { kind == "task" }
+
+    /// Ruling 99: shell commands run with the TCC responsibility disclaimed.
+    static let shellPermissionNote = "Runs without this app's Accessibility or Screen Recording permission. "
+        + "If macOS asks you to grant a permission for it, choose Don't Allow unless you expect it."
+
+    /// Extra line for the card (shell commands only).
+    var permissionNote: String? { isShellCommand ? Self.shellPermissionNote : nil }
     var isShellCommand: Bool { actionType == "run_shell" || reasons.contains("run_shell") }
     var hasSafetyDecision: Bool { !safety.isEmpty || reasons.contains("safety_decision") }
 
