@@ -131,6 +131,8 @@ final class LiveSessionGlue: LiveSessionHooks {
     func sessionStarted(task: String) {
         guard let agent else { return }
         sessionActive = true
+        lastState = nil
+        openAsk = nil
         overlay.beginSession(task: task)
         // R73: bound only when the overlay is really on screen (no screen ⇒
         // nothing may run invisibly).
@@ -156,10 +158,26 @@ final class LiveSessionGlue: LiveSessionHooks {
     /// taken_over, stopped) disarms it, so the owner reaching for a guard card
     /// or the bar is never a take-over, and a hand-back re-arms it.
     private func uiEvent(kind: String, payload: [String: Any]) {
-        guard kind == "state", sessionActive, let monitor,
-              let state = payload["state"] as? String else { return }
-        if state == "running" { monitor.rearm() } else { monitor.disarm() }
+        guard sessionActive, let monitor else { return }
+        switch kind {
+        case "state":
+            guard let state = payload["state"] as? String else { return }
+            lastState = state
+        case "ask":
+            // I4: the owner answers by clicking and typing in the steer field;
+            // that must not read as a take-over while the question is open.
+            if let id = payload["ask_id"] as? String { openAsk = id }
+        case "ask_resolved":
+            if let id = payload["ask_id"] as? String, id == openAsk { openAsk = nil }
+        default:
+            return
+        }
+        if lastState == "running", openAsk == nil { monitor.rearm() } else { monitor.disarm() }
     }
+
+    /// The latest `ui.state` and the open question (I4 / Ruling 108).
+    private var lastState: String?
+    private var openAsk: String?
 
     /// The pause before the overlay hides after a session end (same as `done`).
     static let hideDelay: TimeInterval = 2.5
