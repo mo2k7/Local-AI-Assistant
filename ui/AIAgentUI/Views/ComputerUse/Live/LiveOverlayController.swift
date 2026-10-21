@@ -398,6 +398,13 @@ final class LiveOverlayPanel: NSPanel {
     override var canBecomeKey: Bool { true }  // the steer text field needs typing
     override var canBecomeMain: Bool { false }
 
+    // Ruling 101: the overlay is invisible to Accessibility, so no AX client
+    // (the agent's own executor included) can find, read or press its controls.
+    override func isAccessibilityElement() -> Bool { false }
+    override func accessibilityChildren() -> [Any]? { nil }
+    override func accessibilityHitTest(_ point: NSPoint) -> Any? { nil }
+    override var accessibilityFocusedUIElement: Any? { nil }
+
     /// Fail closed: a gated event reaches the overlay's views only if it is
     /// provably real hardware input and the agent is not injecting.
     func shouldDeliver(_ event: NSEvent) -> Bool {
@@ -518,6 +525,12 @@ final class LiveOverlayPanel: NSPanel {
 /// Lets the first click on the non-key, non-activating panel hit the buttons.
 final class LiveOverlayHostingView<Content: View>: NSHostingView<Content> {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    // Ruling 101: no accessibility tree under the overlay.
+    override func isAccessibilityElement() -> Bool { false }
+    override func accessibilityChildren() -> [Any]? { nil }
+    override func accessibilityHitTest(_ point: NSPoint) -> Any? { nil }
+    override var accessibilityFocusedUIElement: Any? { nil }
 }
 
 // MARK: - Root view
@@ -610,6 +623,7 @@ struct LiveOverlayRootView: View {
             }
         }
         .ignoresSafeArea()
+        .accessibilityHidden(true)  // Ruling 101
         .onPreferenceChange(LiveInteractiveRegionKey.self) { named in
             MainActor.assumeIsolated {
                 let avoid = named.filter { $0.key != LiveOverlayRegion.guardCard }

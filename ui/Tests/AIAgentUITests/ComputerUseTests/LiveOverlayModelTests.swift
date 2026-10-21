@@ -2290,4 +2290,35 @@ private final class FakeAuthContext: OwnerAuthContext {
     #expect(contexts.allSatisfy { $0.reuseDuration == 0 })
     #expect(results == [true, true])
 }
+
+// MARK: - Ruling 101: the overlay is invisible to Accessibility
+
+@MainActor @Test func overlayPanelExposesNoAccessibilityChildren() {
+    let (model, _, _) = makeModel()
+    model.apply(kind: "guard", payload: guardPayload())
+    let panel = makeInvisibleTestPanel()
+    defer { panel.orderOut(nil); panel.close() }
+    let host = LiveOverlayHostingView(rootView: LiveOverlayRootView(
+        model: model, topInset: 0, onRegions: { _ in }, onSteerEditingEnded: {}))
+    panel.contentView = host
+    host.layoutSubtreeIfNeeded()
+    RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+
+    let panelIsElement = panel.isAccessibilityElement()
+    let hostIsElement = host.isAccessibilityElement()
+    #expect(!panelIsElement)
+    #expect(!hostIsElement)
+    let panelChildren = panel.accessibilityChildren()?.count ?? 0
+    let hostChildren = host.accessibilityChildren()?.count ?? 0
+    #expect(panelChildren == 0)
+    #expect(hostChildren == 0)
+    let panelHit = panel.accessibilityHitTest(NSPoint(x: 5, y: 5)) == nil
+    let hostHit = host.accessibilityHitTest(NSPoint(x: 5, y: 5)) == nil
+    #expect(panelHit)
+    #expect(hostHit)
+    let panelFocused = panel.accessibilityFocusedUIElement == nil
+    let hostFocused = host.accessibilityFocusedUIElement == nil
+    #expect(panelFocused)
+    #expect(hostFocused)
+}
 #endif
