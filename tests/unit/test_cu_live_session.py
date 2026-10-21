@@ -1401,3 +1401,47 @@ async def test_point_denial_does_not_block_reworded_opaque_click_9pt_away() -> N
     assert [v.category.value for v in h.prompt.asked] == ["delete"]
     assert h.actuator.payloads and h.actuator.payloads[0] == {"type": "click", "x": 729.0,
                                                                "y": 490.0}
+
+
+# --- Ruling 105b ---------------------------------------------------------------------------
+
+
+_WRAP = (800.0, 500.0, 160.0, 60.0)  # centre (880, 530) lands on the Send button
+_SEND = (820.0, 510.0, 80.0, 40.0)   # centre (860, 530): 20 pt from the wrapper's centre
+
+
+def _mail_wrapper(landing_label: str = "Send") -> ScreenState:
+    return screen(el(90, "AXWindow", "W", (0.0, 0.0, 1440.0, 900.0)),
+                  el(3, "AXGroup", "Message actions", _WRAP),
+                  el(6, "AXButton", landing_label, _SEND), app="Mail", bundle="com.apple.mail")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("first", [
+    {"element_id": 6},
+    {"x": 860, "y": 530, "why_coordinates": "the Send button"},
+])
+async def test_denied_send_not_reasked_via_group_wrapper_by_id(first: dict[str, Any]) -> None:
+    # q2 D3 / D4: Send is denied; the AXGroup wrapper by id lands on that same Send.
+    h = Harness(
+        [_act_i("click", "send it", **first), _act_i("click", "tidy up", element_id=3), done()],
+        [_mail_wrapper()],
+        decisions=["deny", "once"],
+    )
+    await h.run()
+    assert [v.category.value for v in h.prompt.asked] == ["send_submit"]  # no second prompt
+    assert h.actuator.payloads == []
+    assert "still denied" in h.history(2)[1].note
+
+
+@pytest.mark.asyncio
+async def test_landing_swap_same_category_is_stale() -> None:
+    # Approved with Send at the wrapper's centre; by the pre-check a "Submit" button is there
+    # instead. Same category, different landing element: stale, re-planned.
+    planned, swapped = _mail_wrapper("Send"), _mail_wrapper("Submit")
+    h = Harness([_act_i("click", "tidy up", element_id=3), done()], [planned, swapped],
+                decisions=["once"])
+    await h.run()
+    assert len(h.prompt.asked) == 1
+    assert h.actuator.payloads == []
+    assert "changed" in h.history(1)[0].note

@@ -351,8 +351,11 @@ def _bare_category(category: str | None, secure: bool) -> str | None:
     return "secure_target" if secure else None
 
 
-def _verdict_key(verdict: GuardVerdict | None) -> tuple[str, str] | None:
-    return None if verdict is None else (verdict.category.value, verdict.target_key)
+def _verdict_key(verdict: GuardVerdict | None) -> tuple[str, str, str] | None:
+    # 105b: the deny key too, so a different landing element (same category) is stale.
+    if verdict is None:
+        return None
+    return (verdict.category.value, verdict.target_key, verdict.deny_key)
 
 
 def _describe(el: Element) -> str:
@@ -859,8 +862,13 @@ class LiveSession:
             for denied in self._denied_signatures
         ) or (
             verdict is not None
-            and not _point_keyed(signature)  # R95: elsewhere on a page is asked again
-            and self._guard.is_denied(verdict)
+            and (
+                # R95: elsewhere on a page is asked again, but (105b) never an element the
+                # click lands on that was denied (e.g. a Send under a wrapper named by id).
+                self._guard.is_landing_denied(verdict)
+                if _point_keyed(signature)
+                else self._guard.is_denied(verdict)
+            )
         ):
             self._refuse_previously_denied(action, verdict, secure=secure)
             return None

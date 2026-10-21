@@ -124,6 +124,9 @@ class GuardVerdict:
     #: Space / Return on a button shares its click's ``deny_key``, so a denied button stays
     #: denied when re-proposed by keyboard; task allowances only ever use ``target_key``.
     deny_key: str = ""
+    #: Ruling 105b: the keys of the elements the click may land on (under its physical
+    #: point) that are not the named one and not containers; a denial covers them too.
+    landing_keys: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if not self.full_what:
@@ -684,8 +687,9 @@ class Guard:
             raise ValueError(f"unknown guard decision {decision!r}")
         key = verdict.target_key
         if decision in ("deny", "timeout"):
-            self._denied.update((key, verdict.deny_key))
-            self._task_allowed.difference_update((key, verdict.deny_key))  # R2
+            keys = (key, verdict.deny_key, *verdict.landing_keys)
+            self._denied.update(keys)
+            self._task_allowed.difference_update(keys)  # R2
         elif decision == "task":
             if not verdict.allow_for_task_permitted:
                 raise ValueError(
@@ -701,7 +705,16 @@ class Guard:
 
     def is_denied(self, verdict: GuardVerdict) -> bool:
         """Whether this category on this target was denied (or timed out) this session."""
-        return verdict.target_key in self._denied or verdict.deny_key in self._denied
+        return (
+            verdict.target_key in self._denied
+            or verdict.deny_key in self._denied
+            or self.is_landing_denied(verdict)
+        )
+
+    def is_landing_denied(self, verdict: GuardVerdict) -> bool:
+        """Ruling 105b: whether an element this click may land on was denied (checked even
+        for point-keyed proposals, where the named element's own key is not)."""
+        return any(key in self._denied for key in verdict.landing_keys)
 
     def is_preallowed(self, verdict: GuardVerdict) -> bool:
         """Whether the owner allowed this category on this target for the task."""
@@ -936,21 +949,33 @@ class _Classifier:
             oversize = self._oversize_strings()
             if oversize:
                 return self._oversize_verdict(oversize)
-        found = self._categories()
+        named_found = self._categories()
         # Ruling 104: an element named by id is clicked at its frame centre; whatever is
-        # under that point is judged too (a wrapper or row cannot hide a Send or Delete).
-        landing = self._landing_action()
-        landing_found: set[GuardCategory] = set()
-        lander: _Classifier | None = None
-        if landing is not None:
-            lander = _Classifier(landing[0], self.state, inside=landing[1])
-            landing_found = lander._categories()
-            found |= landing_found
+        # under that point (every element tied there, 105b) is judged too: a wrapper or row
+        # cannot hide a Send or Delete.
+        landers = [
+            (_Classifier(aimed, self.state, inside=inside), other)
+            for aimed, inside, other in self._landings()
+        ]
+        landed = [(lander, other, lander._categories()) for lander, other in landers]
+        found = set(named_found)
+        for _lander, _other, cats in landed:
+            found |= cats
         if not found:
             return None
         category = next(c for c in _SEVERITY if c in found)
         target_key, named = self._target_key(category)
-        if lander is not None and category in landing_found:
+        # 105b: the keys of every (non-container) landing element that said anything, so a
+        # denial covers them and a denied one is never re-asked through a wrapper.
+        landing_keys = tuple(
+            lander._target_key(category)[0]
+            for lander, other, cats in landed
+            if cats and not is_container(other, self.state)
+        )
+        winner = next(((lander, other) for lander, other, cats in landed if category in cats),
+                      None)
+        if winner is not None:
+            lander = winner[0]
             # Ruling 105: the verdict is about the element the click lands on. The card
             # names and outlines it, it is allow-once only, and a denial covers both the
             # named element (target_key) and the landing one (deny_key).
@@ -963,59 +988,79 @@ class _Classifier:
                 frame=lander._frame(category),
                 full_what=lander._what(category, full=True),
                 deny_key=lander._target_key(category)[0],
+                landing_keys=landing_keys,
             )
+        extra = [other for _lander, other, cats in landed if cats - named_found]
         keyed = self._keyed_element(category)
         return GuardVerdict(
             category=category,
             what=self._what(category),
-            why=self._why(category),
+            why=self._why(category) + "".join(
+                f" It also clicks {self._describe(other, _MAX_LABEL_IN_TEXT)} inside it."
+                for other in extra
+            ),
             target_key=target_key,
             # I5 / G2 / G7: "Allow for this task" only for a target identified by name.
             # Ruling 97: never for a container (a web area, window, pane, or anything
             # covering a quarter of the window): it would allow every point on it.
+            # 105b (N3): never when a landing element adds a category of its own.
             allow_for_task_permitted=(
                 GuardVerdict.permits_task(category)
                 and named
                 and not (keyed is not None and is_container(keyed, self.state))
+                and not extra
             ),
             frame=self._frame(category),
             full_what=self._what(category, full=True),
             deny_key=self._deny_key(category, target_key),
+            landing_keys=landing_keys,
         )
 
     def _categories(self) -> set[GuardCategory]:
         handler = getattr(self, f"_classify_{self.action.name}", None)
         return set(handler()) if handler else set()
 
-    def _landing_action(self) -> tuple[PlannedAction, Element] | None:
-        """Ruling 104: the same action aimed at the PHYSICAL points (each element id
-        replaced by its frame centre, where the executor clicks), when some centre lands
-        on a different element than the one named; else ``None``. Also returns the first
-        named element whose centre moved (the card says the click is inside it)."""
+    def _ties(self, point: tuple[float, float]) -> list[Element]:
+        """Ruling 105b: EVERY element tied for the smallest area at ``point`` (a same-frame
+        wrapper listed first must not hide the button under it)."""
+        x, y = point
+        hits = [el for el in self.state.elements if _contains(el.frame, x, y)]
+        if not hits:
+            return []
+        smallest = min(el.frame[2] * el.frame[3] for el in hits)
+        return [el for el in hits if el.frame[2] * el.frame[3] == smallest]
+
+    def _landings(self) -> list[tuple[PlannedAction, Element, Element]]:
+        """Rulings 104/105b: for each physical point of a pointed action (an element id's
+        frame centre, where the executor clicks, or the given x/y), every OTHER element the
+        click may land on there: the smallest element(s) under the point. Returns
+        ``(the action aimed at that element, the element it is inside, that element)``."""
         if self.action.name not in _POINTED_ACTIONS:
-            return None
-        args = dict(self.args)
-        moved: Element | None = None
+            return []
+        out: list[tuple[PlannedAction, Element, Element]] = []
         for id_key, x_key, y_key in (
             ("element_id", "x", "y"), ("to_element_id", "to_x", "to_y")
         ):
-            if id_key not in args:
+            resolved: Element | None
+            if id_key in self.args:
+                resolved = self.state.element(self.args[id_key])
+                if resolved is None:
+                    continue
+                fx, fy, fw, fh = resolved.frame
+                point = (fx + fw / 2, fy + fh / 2)
+            elif x_key in self.args and y_key in self.args:
+                point = (float(self.args[x_key]), float(self.args[y_key]))
+                resolved = self._hit(point)
+            else:
                 continue
-            named = self.state.element(args[id_key])
-            if named is None:
-                continue
-            fx, fy, fw, fh = named.frame
-            centre = (fx + fw / 2, fy + fh / 2)
-            hit = self._hit(centre)
-            if hit is None or hit.id == named.id:
-                continue
-            del args[id_key]
-            args[x_key], args[y_key] = centre
-            moved = moved or named
-        if moved is None:
-            return None
-        action = PlannedAction(name=self.action.name, args=args, intent=self.action.intent)
-        return action, moved
+            for other in self._ties(point):
+                if resolved is not None and other.id == resolved.id:
+                    continue
+                args = {k: v for k, v in self.args.items() if k not in (x_key, y_key)}
+                args[id_key] = other.id
+                aimed = PlannedAction(name=self.action.name, args=args, intent=self.action.intent)
+                out.append((aimed, resolved if resolved is not None else other, other))
+        return out
 
     def _oversize_strings(self) -> list[str]:
         """Ruling 82: every string this check could examine that is over the cap."""
@@ -1379,6 +1424,13 @@ class _Classifier:
         )
         return [el, *enclosing]
 
+    def _classify_right_click(self) -> set[GuardCategory]:
+        """A right-click only opens a context menu - except on a menu item, which may
+        activate on the secondary button's release (105b): judged like a click."""
+        if self.target is not None and self.target.role == "AXMenuItem":
+            return self._classify_click()
+        return set()
+
     def _classify_double_click(self) -> set[GuardCategory]:
         found = self._classify_click()
         if self.target is not None and self._opens_executable(self._with_enclosing(self.target)):
@@ -1693,8 +1745,8 @@ class _Classifier:
             return f"Run shell command: {command}"
         if name == "open_app":
             return f"Open {_visible(str(args['name']), label_limit)}"
-        if name in ("click", "double_click"):
-            verb = "Click" if name == "click" else "Double-click"
+        if name in ("click", "double_click", "right_click"):
+            verb = {"click": "Click", "double_click": "Double-click"}.get(name, "Right-click")
             if target is not None:
                 inside = self._inside_text(target, label_limit)
                 return f"{verb} {self._describe(target, label_limit)}{inside}{where}"

@@ -3049,3 +3049,71 @@ def test_denial_records_landing_key_too() -> None:
     again = guard.check(validate_action("click", {"intent": "y", "element_id": 3}, state),
                         state)
     assert again is not None and guard.is_denied(again)
+
+
+# --- Ruling 105b ---------------------------------------------------------------------------
+
+
+_TIE = (800.0, 500.0, 120.0, 60.0)
+
+
+def _tied(role: str) -> ScreenState:
+    # A labelled wrapper listed first, with the SAME frame as the Send button under it.
+    return screen(_W104, el(3, role, "Message actions", _TIE), el(6, "AXButton", "Send", _TIE),
+                  app="Mail", bundle="com.apple.mail")
+
+
+@pytest.mark.parametrize("role", ["AXButton", "AXLink", "AXGroup"])
+def test_equal_frame_wrapper_does_not_hide_send_by_id(role: str) -> None:
+    state = _tied(role)
+    verdict = Guard().check(validate_action("click", {"intent": "x", "element_id": 3}, state),
+                            state)
+    assert verdict is not None and verdict.category is GuardCategory.SEND_SUBMIT, role
+    assert not verdict.allow_for_task_permitted
+
+
+@pytest.mark.parametrize("role", ["AXButton", "AXLink", "AXGroup"])
+def test_equal_frame_wrapper_does_not_hide_send_by_point(role: str) -> None:
+    state = _tied(role)
+    action = validate_action("click", {"intent": "x", "x": 860, "y": 530, **WHY}, state)
+    verdict = Guard().check(action, state)
+    assert verdict is not None and verdict.category is GuardCategory.SEND_SUBMIT, role
+
+
+@pytest.mark.parametrize("role", ["AXButton", "AXLink", "AXGroup"])
+def test_equal_frame_wrapper_does_not_hide_send_double_click(role: str) -> None:
+    state = _tied(role)
+    for args in ({"element_id": 3}, {"x": 860, "y": 530, **WHY}):
+        action = validate_action("double_click", {"intent": "x", **args}, state)
+        verdict = Guard().check(action, state)
+        assert verdict is not None and verdict.category is GuardCategory.SEND_SUBMIT, (role, args)
+
+
+def test_row_with_send_at_centre_offers_no_task_allow() -> None:
+    # q3 D9: the named row discards (task-allowable on its own); the Send at its centre adds
+    # a category the row does not have, so "Allow for this task" is never offered.
+    row = el(3, "AXRow", "Discard draft", _TIE)
+    alone = screen(_W104, row, app="Mail", bundle="com.apple.mail")
+    by_itself = Guard().check(validate_action("click", {"intent": "x", "element_id": 3}, alone),
+                              alone)
+    assert by_itself is not None and by_itself.allow_for_task_permitted
+    state = screen(_W104, row, el(6, "AXButton", "Send", (820.0, 510.0, 80.0, 40.0)),
+                   app="Mail", bundle="com.apple.mail")
+    verdict = Guard().check(validate_action("click", {"intent": "x", "element_id": 3}, state),
+                            state)
+    assert verdict is not None and not verdict.allow_for_task_permitted
+    assert "task" not in verdict.buttons
+    assert 'also clicks "Send" inside it' in verdict.why
+
+
+def test_right_click_on_menu_item_move_to_trash_is_delete() -> None:
+    finder = screen(_W104, el(4, "AXMenuItem", "Move to Trash", (300.0, 300.0, 160.0, 22.0)),
+                    el(5, "AXButton", "Send", (600.0, 300.0, 80.0, 30.0)),
+                    app="Finder", bundle="com.apple.finder")
+    for args in ({"element_id": 4}, {"x": 380, "y": 311, **WHY}):
+        action = validate_action("right_click", {"intent": "x", **args}, finder)
+        verdict = Guard().check(action, finder)
+        assert verdict is not None and verdict.category is GuardCategory.DELETE, args
+    # A right_click elsewhere still only opens a context menu: unguarded.
+    action = validate_action("right_click", {"intent": "x", "element_id": 5}, finder)
+    assert Guard().check(action, finder) is None
