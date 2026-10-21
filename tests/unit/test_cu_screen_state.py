@@ -601,6 +601,8 @@ def test_doc_ui_examples_cover_every_kind_field_for_field() -> None:
         "state",
         "guard",
         "guard_resolved",
+        "ask",
+        "ask_resolved",
         "done",
         "error",
     }
@@ -642,7 +644,8 @@ def test_doc_action_examples_only_use_documented_payload_fields() -> None:
 
     examples = doc_examples()
     actions = [examples["act"]["action"], *examples["act.actions"]]
-    assert set(examples["act"]) == {"op_id", "action"}
+    # Rulings 84 / 86: every act carries its expiry and the perceive it was checked against.
+    assert set(examples["act"]) == {"op_id", "action", "expires_at_ms", "perceive_id"}
     for action in actions:
         assert set(action) <= allowed, action
     assert {a["type"] for a in actions} == {
@@ -682,7 +685,7 @@ def test_doc_control_steer_and_confirm_examples() -> None:
 
     for name in ("computer.steer.say", "computer.steer.type", "computer.steer.point"):
         assert examples[name]["kind"] in {"say", "type", "point"}
-        assert set(examples[name]) <= {"kind", "text", "point", "element_id"}
+        assert set(examples[name]) <= {"kind", "text", "point", "element_id", "ask_id"}
     assert set(examples["computer.steer.point"]["point"]) == {"x", "y"}
 
     guard_id = examples["ui.guard"]["guard_id"]

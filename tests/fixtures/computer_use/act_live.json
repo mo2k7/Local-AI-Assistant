@@ -1,0 +1,13 @@
+{
+  "op_id": "7f3a9c1e2b4d4e58a0c6d1f9b2e3a4c5",
+  "action": {
+    "type": "type_text",
+    "element_id": 7,
+    "text": "\nDentist 3pm",
+    "mode": "insert",
+    "expect_role": "AXTextArea",
+    "expect_label": "Text"
+  },
+  "expires_at_ms": 1792600000000,
+  "perceive_id": 1
+}
