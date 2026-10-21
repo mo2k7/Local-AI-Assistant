@@ -326,7 +326,8 @@ final class IPCClient: ObservableObject {
     // MARK: - Private Properties
     
     /// The underlying socket manager
-    private let socketManager: SocketManager
+    /// The transport (internal: tests feed received bytes through its `ingest`).
+    let socketManager: SocketManager
 
     /// Shared token required for backend auth.hello handshake.
     private var authToken: String?
@@ -499,13 +500,6 @@ final class IPCClient: ObservableObject {
         }
     }
     
-    #if DEBUG
-    /// Received bytes, exactly as the socket hands them over (tests only; not
-    /// in release builds).
-    nonisolated func ingestReceivedData(_ data: Data) {
-        socketManager.ingest(data)
-    }
-    #endif
 
     // MARK: - Public Methods
 

@@ -33,6 +33,8 @@ final class FakeOverlayDriver: LiveOverlayDriving {
         model.talkDisarmed()
         onHidden?()
     }
+    var visible = true
+    var isVisible: Bool { visible && !began.isEmpty }
     private(set) var scheduledHides: [TimeInterval] = []
     func scheduleHide(after seconds: TimeInterval) { scheduledHides.append(seconds) }
 }
@@ -381,6 +383,63 @@ extension GlueWorld {
     k.startSession()
     k.agent.killSwitch()
     #expect(k.overlay.hides == 1)
+}
+
+// MARK: 13b-2 fix round 1 — minors
+
+@Test @MainActor func lateRestoreFromCancelledActDoesNotClearNextActSuspension() {
+    let w = GlueWorld()
+    w.startSession()
+    let a = w.glue.injectionBegan()                 // act A (later cancelled, still finishing)
+    let b = w.glue.injectionBegan()                 // act B starts
+    w.glue.injectionEnded(a)                        // A's late restore
+    #expect(w.overlay.interactionSuspended)         // B is still injecting
+    w.glue.injectionEnded(b)
+    #expect(!w.overlay.interactionSuspended)
+    w.glue.injectionEnded(b)                        // a repeated end changes nothing
+    #expect(!w.overlay.interactionSuspended)
+}
+
+@Test func noTestBackdoorsInAppTarget() throws {
+    let root = URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent().deletingLastPathComponent()
+        .deletingLastPathComponent().deletingLastPathComponent()
+        .appendingPathComponent("AIAgentUI")
+    let files = try #require(FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil))
+    var hits: [String] = []
+    for case let url as URL in files where url.pathExtension == "swift" {
+        let text = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
+        for marker in ["makeForTesting", "ingestReceivedData"] where text.contains(marker) {
+            hits.append("\(url.lastPathComponent): \(marker)")
+        }
+    }
+    #expect(hits.isEmpty, "\(hits)")
+}
+
+@Test @MainActor func pttKeyMonitorStoppedAfterStop() async throws {
+    let w = GlueWorld()
+    w.startSession()
+    #expect(w.overlay.model.onTalk != nil)
+    w.overlay.model.onControl?("stop", nil)
+    // `stop()` (not just disarm) ran: the key monitor is torn down and the mic
+    // button unbound.
+    #expect(w.overlay.model.onTalk == nil)
+    let k = GlueWorld()
+    k.startSession()
+    k.agent.killSwitch()
+    #expect(k.overlay.model.onTalk == nil)
+    #expect(k.pttSessions.last?.ptt.lastCancelReason == "kill switch")
+}
+
+@Test @MainActor func noScreenKeepsSinkUnbound() async throws {
+    let w = GlueWorld()
+    w.overlay.visible = false                       // `show()` found no screen
+    w.startSession()
+    #expect(w.agent.uiSink is NoopLiveUISink)       // R73: nothing runs invisibly
+    w.agent.handle(w.click("a1"))
+    await settle(w.agent)
+    #expect((w.ipc.actResults.last?["error"] as? String) == ComputerUseAgent.noViewText)
+    #expect(w.scene.nothingExecuted)
 }
 
 // MARK: 7 — push-to-talk

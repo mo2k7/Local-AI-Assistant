@@ -8,6 +8,8 @@ import Foundation
 @MainActor
 protocol LiveOverlayDriving: AnyObject {
     var model: LiveOverlayModel { get }
+    /// The overlay is on screen (false when `show()` found no screen).
+    var isVisible: Bool { get }
     /// True while the executor injects input (R34): the overlay is click-through
     /// and the owner-input monitor ignores our own events.
     var interactionSuspended: Bool { get set }
@@ -43,8 +45,10 @@ protocol LiveSessionHooks: AnyObject, Sendable {
     func sessionEnded()
     /// ⌘⌥Esc.
     func killSwitchPressed()
-    /// The executor is (true) / no longer (false) injecting input.
-    func injection(_ active: Bool)
+    /// The executor starts injecting input; the token ends exactly this injection.
+    func injectionBegan() -> UUID
+    /// One injection is over (a late or repeated end only removes its own token).
+    func injectionEnded(_ token: UUID)
 }
 
 /// Callbacks a new owner-input monitor reports to.
@@ -127,8 +131,10 @@ final class LiveSessionGlue: LiveSessionHooks {
     func sessionStarted(task: String) {
         guard let agent else { return }
         sessionActive = true
-        agent.uiSink = sink
         overlay.beginSession(task: task)
+        // R73: bound only when the overlay is really on screen (no screen ⇒
+        // nothing may run invisibly).
+        if overlay.isVisible { agent.uiSink = sink }
         replacePTT()
         monitor?.stop()
         let model = overlay.model
@@ -170,6 +176,8 @@ final class LiveSessionGlue: LiveSessionHooks {
         sessionActive = false
         agent?.uiSink = NoopLiveUISink()
         monitor?.stop()
+        // Tear the session down (fn-key monitor off, mic button unbound), then disarm.
+        ptt?.stop()
         ptt?.stopped()
     }
 
@@ -184,13 +192,26 @@ final class LiveSessionGlue: LiveSessionHooks {
         replaceOnHide = false
         overlay.hide()
         replaceOnHide = true
+        ptt?.stop()            // fn-key monitor off, mic button unbound
         ptt?.killSwitch()
     }
 
     private var replaceOnHide = true
 
-    func injection(_ active: Bool) {
-        overlay.interactionSuspended = active
+    /// One token per injecting act: the overlay stays suspended while ANY is
+    /// open, so act A's late restore can't clear act B's suspension.
+    private var injections: Set<UUID> = []
+
+    func injectionBegan() -> UUID {
+        let token = UUID()
+        injections.insert(token)
+        overlay.interactionSuspended = true
+        return token
+    }
+
+    func injectionEnded(_ token: UUID) {
+        injections.remove(token)
+        if injections.isEmpty { overlay.interactionSuspended = false }
     }
 
     // MARK: Overlay → agent

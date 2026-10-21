@@ -45,7 +45,7 @@ private func typedChars(_ r: [String: Any]) -> Int? { r["typed_chars"] as? Int }
     #expect(tokenScanViolations("let latch = ShellApprovalLatch.shared").isEmpty)
 }
 
-@Test func forgedZeroNonceTokenIsRejected() {
+@Test @MainActor func forgedZeroNonceTokenIsRejected() {
     // The token carries a per-launch nonce (8 bytes), so it is no longer a
     // zero-size value anyone can bit-cast into existence.
     let size = MemoryLayout<OverlayApprovalToken>.size
@@ -59,7 +59,7 @@ private func typedChars(_ r: [String: Any]) -> Int? { r["typed_chars"] as? Int }
         #expect(!latch.approve("echo hi", scope: .task, token: forged))
     }
     #expect(!latch.consume("echo hi"))
-    #expect(latch.approve("echo hi", scope: .once, token: testToken))
+    #expect(approveThroughOverlay(latch, "echo hi", scope: .once))
     #expect(latch.consume("echo hi"))
 }
 
@@ -181,7 +181,7 @@ private func typedChars(_ r: [String: Any]) -> Int? { r["typed_chars"] as? Int }
 
 @Test @MainActor func haltCheckSeesExpiry() async throws {
     let scene = FakeScene()
-    scene.latch.approve("echo hi", scope: .once, token: testToken)
+    approveThroughOverlay(scene.latch, "echo hi", scope: .once)
     let clock = TestClock(Date())
     var ex = scene.executor()
     ex.now = { clock.now() }
