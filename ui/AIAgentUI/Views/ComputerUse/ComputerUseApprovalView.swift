@@ -144,6 +144,14 @@ struct ComputerUseApprovalView: View {
             .frame(maxHeight: 120)
             .background(Color.black.opacity(0.25), in: RoundedRectangle(cornerRadius: 6))
 
+            if let note = request.permissionNote {
+                Label {
+                    Text(note).font(.callout)
+                } icon: {
+                    Image(systemName: "lock.shield").foregroundStyle(.secondary)
+                }
+            }
+
             ForEach(Array(request.safety.enumerated()), id: \.offset) { _, note in
                 Label {
                     Text(note.explanation.isEmpty ? "Gemini safety check: \(note.decision)" : note.explanation)

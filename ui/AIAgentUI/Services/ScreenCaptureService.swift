@@ -14,6 +14,17 @@ struct ScreenCaptureResult: Sendable {
     let height: Int
 }
 
+/// What a live capture needs to know about one window (pure stand-in for SCWindow).
+struct CaptureWindow: Sendable, Equatable {
+    let id: CGWindowID
+    let ownerPid: pid_t?
+    let onScreen: Bool
+    /// Global points, top-left origin.
+    var frame: CGRect = .zero
+    /// 0 = normal window; > 0 = menus, popovers, tooltips.
+    var layer: Int = 0
+}
+
 // MARK: - Errors
 
 enum ScreenCaptureError: LocalizedError, Sendable {
@@ -21,6 +32,7 @@ enum ScreenCaptureError: LocalizedError, Sendable {
     case encodingFailed
     case noDisplayFound
     case unsupportedRuntime
+    case noTargetWindow
 
     var errorDescription: String? {
         switch self {
@@ -32,6 +44,8 @@ enum ScreenCaptureError: LocalizedError, Sendable {
             return "No display found to capture"
         case .unsupportedRuntime:
             return "Screen capture requires macOS 26 or newer runtime APIs"
+        case .noTargetWindow:
+            return "The app being controlled has no window on screen"
         }
     }
 }
@@ -107,6 +121,62 @@ final class ScreenCaptureService: Sendable {
             throw ScreenCaptureError.encodingFailed
         }
         return pngData
+    }
+
+    /// Live computer-use capture: the primary display (the one whose top-left
+    /// is the origin of every element frame, protocol C5), rendered at most
+    /// `maxLongEdge` pixels on the long edge, showing ONLY the on-screen windows
+    /// of `targetPid` (never one of this process). Every included window's
+    /// frame and layer is returned, so the provider can check, after the scan,
+    /// that the image holds nothing the secure scan did not walk (Ruling 70).
+    func captureLiveScreenshot(targetPid: pid_t, maxLongEdge: Int = 1920) async throws -> LiveScreenshot {
+        guard CGPreflightScreenCaptureAccess() else {
+            throw ScreenCaptureError.captureFailedNoPermission
+        }
+        let content = try await SCShareableContent.excludingDesktopWindows(
+            false, onScreenWindowsOnly: true
+        )
+        let mainID = CGMainDisplayID()
+        guard let display = content.displays.first(where: { $0.displayID == mainID })
+            ?? content.displays.first else {
+            throw ScreenCaptureError.noDisplayFound
+        }
+        let wanted = Set(Self.windowIDsToCapture(
+            content.windows.map {
+                CaptureWindow(id: $0.windowID, ownerPid: $0.owningApplication?.processID, onScreen: $0.isOnScreen,
+                              frame: $0.frame, layer: $0.windowLayer)
+            },
+            targetPid: targetPid,
+            ownPid: ProcessInfo.processInfo.processIdentifier
+        ))
+        let windows = content.windows.filter { wanted.contains($0.windowID) }
+        guard !windows.isEmpty else { throw ScreenCaptureError.noTargetWindow }
+        let filter = SCContentFilter(display: display, including: windows)
+
+        let widthPt = display.width, heightPt = display.height
+        let backing = NSScreen.screens.first {
+            ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value
+                == display.displayID
+        }?.backingScaleFactor ?? 2.0
+        // Render straight at the target size (no full-res capture + resample).
+        let longest = Double(max(widthPt, heightPt))
+        let factor = min(Double(backing), Double(maxLongEdge) / max(longest, 1))
+        let config = SCStreamConfiguration()
+        config.width = max(1, Int((Double(widthPt) * factor).rounded()))
+        config.height = max(1, Int((Double(heightPt) * factor).rounded()))
+        config.showsCursor = true
+
+        let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
+        return LiveScreenshot(image: image, widthPt: widthPt, heightPt: heightPt, scale: Double(backing),
+                              windows: windows.map { CapturedWindow(frame: $0.frame, layer: $0.windowLayer) })
+    }
+
+    /// The windows a live capture includes (pure, for tests): on-screen
+    /// windows owned by `targetPid`, never one owned by this process. Whether
+    /// the image may be SENT is decided later against what the scan walked.
+    static func windowIDsToCapture(_ windows: [CaptureWindow], targetPid: pid_t, ownPid: pid_t) -> [CGWindowID] {
+        guard targetPid != ownPid else { return [] }
+        return windows.filter { $0.onScreen && $0.ownerPid == targetPid && $0.ownerPid != ownPid }.map(\.id)
     }
 
     /// Shared capture path: full-resolution screenshot of the main display,
