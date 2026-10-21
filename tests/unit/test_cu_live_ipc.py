@@ -1326,3 +1326,19 @@ async def test_run_shell_uses_shell_act_timeout_and_expiry() -> None:
         "op_id": act_msg["op_id"], "ok": False, "error": "halted — the owner stopped",
         "used": "events", "precheck": {"found": True}, "after": None}), client)
     await asyncio.wait_for(session, timeout=5)
+
+
+@pytest.mark.asyncio
+async def test_guard_payload_carries_action_name() -> None:
+    # Ruling 109 addendum: every card names the planned action, so the app can tell a
+    # run_shell card from other SHELL cards without parsing `what`.
+    model = Model([call("run_shell", intent="List", command="ls ~/Desktop"),
+                   call("click", intent="Send", element_id=6),
+                   call("done", intent="Finish", summary="x", evidence="y")])
+    infra, app, audit, client = make(model)
+    app.on_perceive = lambda op_id, n: mail_state(op_id)
+    app.on_guard = lambda card: (False, None)
+    await run(infra, client)
+    cards = app.ui("guard")
+    assert [c["action"] for c in cards] == ["run_shell", "click"]
+    assert cards[0]["command"] == "ls ~/Desktop" and "command" not in cards[1]

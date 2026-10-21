@@ -390,6 +390,8 @@ class IPCGuardPrompt:
             "full_what": self.card_full_what(verdict, action),
             # Ruling 100: the app asks for Touch ID / the login password to approve.
             "owner_auth": verdict.category in OWNER_AUTH_CATEGORIES,
+            # Ruling 109: the planned action's name, so the app never infers it from `what`.
+            "action": action.name if action is not None else "",
         }
         if action is not None and action.name == "run_shell":
             # Ruling 109: the exact command the act will carry; the app latches only this

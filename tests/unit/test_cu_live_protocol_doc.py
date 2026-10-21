@@ -84,6 +84,7 @@ def test_guard_card_example_matches_what_the_backend_sends() -> None:
     assert shell["owner_auth"] is True and "task" not in shell["buttons"]
     # Ruling 109: run_shell cards carry the exact command; other cards never do.
     assert shell["command"] == shell["full_what"] == "ls -la ~/Desktop"
+    assert shell["action"] == "run_shell" and card["action"] == "click"
     assert "command" not in card
     owner_auth_row = next(line for line in doc_text().splitlines()
                           if line.startswith("| `guard.owner_auth`"))

@@ -80,7 +80,7 @@ App → backend: JSON-RPC methods. All carry `op_id` (uuid hex) where a reply is
 | A→B | `computer.screen_state` | `{op_id, perceive_id, error?, screenshot_png_b64 ("" allowed), width_pt, height_pt, scale, app_name, bundle_id, window_title, url, elements: [Element], truncated, tier: "ax"\|"canvas"}` |
 | B→A | `act` | `{op_id, action: ActionPayload, expires_at_ms, perceive_id}` |
 | A→B | `computer.act_result` | `{op_id, ok, error, used: "ax"\|"events", precheck: {found, frame, enabled}, after: Element\|null, typed_chars?}` |
-| B→A | `ui` | `{kind, ...}` kinds: `arrow_to{x,y,label}`, `outline{frame,color}`, `step{index,text,status}`, `heard{text,effect}`, `state{state, mode}`, `guard{guard_id, category, what, what_truncated, full_what, why, buttons:[...], timeout_s, frame, owner_auth}`, `guard_resolved{guard_id, decision}`, `ask{ask_id, question}`, `ask_resolved{ask_id, reason}`, `done{summary}`, `error{text}` |
+| B→A | `ui` | `{kind, ...}` kinds: `arrow_to{x,y,label}`, `outline{frame,color}`, `step{index,text,status}`, `heard{text,effect}`, `state{state, mode}`, `guard{guard_id, category, action, what, what_truncated, full_what, why, buttons:[...], timeout_s, frame, owner_auth}`, `guard_resolved{guard_id, decision}`, `ask{ask_id, question}`, `ask_resolved{ask_id, reason}`, `done{summary}`, `error{text}` |
 | A→B | `computer.control` | `{action: pause\|resume\|stop\|undo\|take_over\|hand_back\|step_go\|step_skip\|set_mode, mode?: "auto"\|"step"}` |
 | A→B | `computer.steer` | `{kind: "say"\|"type"\|"point", text?, point?: {x,y}, element_id?, ask_id?}` |
 | A→B | `tool.confirm` (existing) | `{request_id: guard_id, approved: bool, scope?: "once"\|"task"}` (`scope` defaults to `"once"`) |
@@ -481,6 +481,7 @@ One example per `kind`. The spellings of the enumerated values are fixed by C8.
   "kind": "guard",
   "guard_id": "3c1f5a7b9d2e4f60a8b1c3d5e7f90a12",
   "category": "send_submit",
+  "action": "click",
   "what": "Click \"Send\" in Mail",
   "what_truncated": false,
   "full_what": "Click \"Send\" in Mail",
@@ -513,6 +514,7 @@ carry; it is the only thing the app's shell latch approves:
   "kind": "guard",
   "guard_id": "8e0a2c4e6f8143a5b7d9f1a3c5e7b9d0",
   "category": "shell",
+  "action": "run_shell",
   "what": "Run shell command: ls -la ~/Desktop",
   "what_truncated": false,
   "full_what": "ls -la ~/Desktop",
@@ -724,7 +726,9 @@ A decision never comes from voice. When `owner_auth` is `true` (R100) the app re
 login password before it sends an approving `tool.confirm`; the app treats the union of this flag and
 its own list as authoritative (fail closed).
 
-`command` (R109) is present only on a card for a `run_shell` action and holds the exact command string
+`action` (R109) is the planned action's name (`run_shell`, `click`, `type_text`, ...) on every
+card, so the app decides what kind of card it is from `action`, never from `what`.
+`command` (R109) is present only on a card whose `action` is `run_shell` and holds the exact command string
 the `act` will carry. The app latches only `command` for that act (never `what` / `full_what`, which
 are display text); a SHELL card without a string `command` cannot be approved, and SHELL-category
 cards for other actions (typing into a terminal, a launcher) never fill the latch.
