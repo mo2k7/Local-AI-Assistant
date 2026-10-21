@@ -74,6 +74,16 @@ NO_TASK_SCOPE = frozenset(
     {GuardCategory.SHELL, GuardCategory.PURCHASE, GuardCategory.CREDENTIAL, GuardCategory.DELETE}
 )
 
+#: Ruling 100: cards the owner must confirm with Touch ID / the login password. The ONE
+#: list on the Python side (sent as ``owner_auth`` on ``ui.guard``); the app enforces it
+#: and treats the union of this flag and its own list as authoritative (fail closed).
+OWNER_AUTH_CATEGORIES = frozenset(
+    {
+        GuardCategory.SHELL, GuardCategory.CREDENTIAL, GuardCategory.PURCHASE,
+        GuardCategory.DELETE, GuardCategory.PERMISSION, GuardCategory.SETTINGS,
+    }
+)
+
 #: When an action matches several categories, the first in this order wins: the
 #: categories that can only be allowed once come first.
 _SEVERITY = (

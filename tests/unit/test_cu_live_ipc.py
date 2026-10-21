@@ -1190,3 +1190,37 @@ async def test_guard_record_for_key_into_secure_focus_is_bare(
     for record in guards:
         assert "text" not in record and record["credential"] is True
     assert "Code" not in json.dumps(guards)
+
+
+# --- Ruling 100: owner authentication for high-risk cards ----------------------------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "category, owner_auth",
+    [("shell", True), ("credential", True), ("purchase", True), ("delete", True),
+     ("permission", True), ("settings", True), ("send_submit", False)],
+)
+async def test_guard_payload_owner_auth_for_high_risk_categories(
+    category: str, owner_auth: bool
+) -> None:
+    from agent_host.computer_use.guard import OWNER_AUTH_CATEGORIES, GuardCategory, GuardVerdict
+    from agent_host.computer_use.live_ipc import IPCGuardPrompt, Outbox
+
+    assert {c.value for c in OWNER_AUTH_CATEGORIES} == {
+        "shell", "credential", "purchase", "delete", "permission", "settings"}
+    cards: list[dict] = []
+
+    async def send(action: str, payload: dict) -> bool:
+        if payload.get("kind") == "guard":
+            cards.append(payload)
+        return True
+
+    prompt = IPCGuardPrompt(Outbox(send), register=lambda gid, fut: True,
+                            unregister=lambda gid: None, scope_of=lambda gid: "once",
+                            timeout_s=0.05)
+    verdict = GuardVerdict(category=GuardCategory(category), what="Do it", why="because",
+                           target_key=f"{category}|x|AXButton|it",
+                           allow_for_task_permitted=False)
+    assert await prompt.ask(verdict, None) == "timeout"  # unanswered: default deny
+    assert len(cards) == 1 and cards[0]["owner_auth"] is owner_auth

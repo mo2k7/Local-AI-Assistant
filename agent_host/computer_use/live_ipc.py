@@ -25,7 +25,12 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 
 from agent_host.computer_use.actions import PlannedAction
-from agent_host.computer_use.guard import Decision, GuardCategory, GuardVerdict
+from agent_host.computer_use.guard import (
+    OWNER_AUTH_CATEGORIES,
+    Decision,
+    GuardCategory,
+    GuardVerdict,
+)
 from agent_host.computer_use.ports import (
     ActResult,
     PerceptionError,
@@ -374,6 +379,8 @@ class IPCGuardPrompt:
             else self._timeout_s,
             "frame": list(frame) if frame is not None else None,
             "full_what": self.card_full_what(verdict, action),
+            # Ruling 100: the app asks for Touch ID / the login password to approve.
+            "owner_auth": verdict.category in OWNER_AUTH_CATEGORIES,
         }
 
         async def show_and_wait() -> bool | None:
