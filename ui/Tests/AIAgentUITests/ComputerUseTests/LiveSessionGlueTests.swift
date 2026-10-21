@@ -347,7 +347,7 @@ extension GlueWorld {
     func expectClearedAndHiding(_ label: String) {
         #expect(overlay.model.guardCard == nil, "\(label)")
         #expect(overlay.model.ask == nil, "\(label)")
-        #expect(overlay.scheduledHides.last == 2.5, "\(label)")
+        #expect(overlay.scheduledHides == [2.5], "\(label)")       // exactly one hide, 2.5 s
     }
 }
 
