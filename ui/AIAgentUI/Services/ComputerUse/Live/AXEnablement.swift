@@ -34,18 +34,38 @@ enum AXEnablement {
         "org.mozilla.firefox", "org.mozilla.firefoxdeveloperedition", "org.mozilla.nightly",
     ]
 
-    /// Lazy-AX apps (L4) are never `.native`: they get the enable and the settle.
+    /// PWA shims ("installed web apps") are Chromium windows (N3).
+    static let chromiumShimPrefixes = ["com.google.Chrome.app.", "com.microsoft.edgemac.app."]
+
+    /// A framework under `Contents/Frameworks` whose name contains one of these
+    /// marks a Chromium derivative (N3), whatever its bundle id.
+    static let chromiumFrameworkMarks = ["Chromium", "Chrome", "Electron", "Edge", "Brave", "Opera", "Vivaldi",
+                                         "Yandex", "Whale"]
+
+    /// Lazy-AX apps (L4/N3) are never `.native`: they get the enable and the
+    /// settle. Known ids first, then the bundle's contents (Gecko derivatives
+    /// ship XUL; Chromium derivatives ship a Chromium-family framework).
     static func kind(bundleID: String?, bundleURL: URL?) -> AppKind {
-        if let bundleID, chromiumBundleIDs.contains(bundleID) { return .chromium }
-        if let bundleID, firefoxBundleIDs.contains(bundleID) { return .firefox }
+        if let bundleID {
+            if chromiumBundleIDs.contains(bundleID) { return .chromium }
+            if firefoxBundleIDs.contains(bundleID) { return .firefox }
+            if chromiumShimPrefixes.contains(where: bundleID.hasPrefix) { return .chromium }
+        }
         if let bundleURL {
             let frameworks = bundleURL.appendingPathComponent("Contents/Frameworks")
             let fm = FileManager.default
             if fm.fileExists(atPath: frameworks.appendingPathComponent("Electron Framework.framework").path) {
                 return .electron
             }
-            if fm.fileExists(atPath: frameworks.appendingPathComponent("Chromium Embedded Framework.framework").path) {
-                return .chromium
+            let names = (try? fm.contentsOfDirectory(atPath: frameworks.path)) ?? []
+            if names.contains(where: { name in chromiumFrameworkMarks.contains(where: name.contains) }) {
+                return .chromium            // includes "Chromium Embedded Framework"
+            }
+            let macOS = bundleURL.appendingPathComponent("Contents/MacOS")
+            if fm.fileExists(atPath: macOS.appendingPathComponent("XUL").path)
+                || fm.fileExists(atPath: macOS.appendingPathComponent("XUL.framework").path)
+                || fm.fileExists(atPath: frameworks.appendingPathComponent("XUL.framework").path) {
+                return .firefox
             }
         }
         return .native

@@ -127,3 +127,101 @@ final class UptimeClock: @unchecked Sendable {
     func advance(_ s: TimeInterval) { lock.lock(); t += s; lock.unlock() }
 }
 #endif
+
+#if os(macOS)
+// MARK: Task 9 fix round 5 (N1–N3)
+
+private func leaks(_ s: String, _ secrets: [String]) -> [String] { secrets.filter { s.contains($0) } }
+
+@Test func doublePercentEncodedNestedUrlRedacted() {
+    for raw in ["https://a.com/?next=https%253A%252F%252Fb.com%252F%253Ftoken%253Dabc&page=2",
+                "https://a.com/?next=https%25253A%25252F%25252Fb.com%25252F&page=2"] {
+        let s = AXElementMapBuilder.webURL(raw as NSString)
+        #expect(leaks(s, ["b.com", "abc"]).isEmpty, "\(raw) → \(s)")
+        #expect(s.contains("page=2"), "\(s)")
+    }
+}
+
+@Test func strayPercentDoesNotHideNestedUrl() {
+    let raw = "https://a.com/?x=5%&next=https%3A%2F%2Fb.com%2F%3Ftoken%3Dabc&page=2"
+    for s in [AXElementMapBuilder.webURL(raw as NSString), AXElementMapBuilder.scrubIfURL("see \(raw) now")] {
+        #expect(leaks(s, ["b.com", "abc"]).isEmpty, "\(s)")
+    }
+    let viaURL = URL(string: "https://a.com/?x=100%25&next=https%253A%252F%252Fb.com%252F%253Ftoken%253Dabc")
+    let s = AXElementMapBuilder.webURL(viaURL.map { $0 as NSURL })
+    #expect(leaks(s, ["b.com", "abc"]).isEmpty, "\(s)")
+}
+
+@Test func embeddedSecretPairInDecodedValueRedacted() {
+    for raw in ["https://a.com/?state=x%26token%3Dabc&page=2",
+                "https://a.com/?next=%2Fcb%3Ftoken%3Dabc&page=2",
+                "https://a.com/?next=//b.com/cb?token=abc&page=2"] {
+        let s = AXElementMapBuilder.webURL(raw as NSString)
+        #expect(leaks(s, ["abc"]).isEmpty, "\(raw) → \(s)")
+        #expect(s.contains("page=2"), "\(s)")
+    }
+    // A harmless word that happens to be a key name is not a pair: kept.
+    #expect(AXElementMapBuilder.webURL("https://a.com/?q=token&page=2" as NSString) == "https://a.com/?q=token&page=2")
+}
+
+@Test func leadingSemicolonPairsRedacted() {
+    for raw in ["https://a.com/p?a=;token=abc&b=2", "https://a.com/p?a=;;token=abc&b=2"] {
+        let s = AXElementMapBuilder.webURL(raw as NSString)
+        #expect(leaks(s, ["abc"]).isEmpty, "\(raw) → \(s)")
+        #expect(s.contains("b=2"), "\(s)")
+    }
+}
+
+@Test func userinfoWithRawSpecialCharsStripped() {
+    for (raw, secret) in [("postgres://admin:pa#ss@db/app", "pa"), ("redis://u:p?w@cache:6379/0", "p?w"),
+                          ("mongodb://root:a/b@db:27017/x", "a/b"), ("ftp://me:x#y?z/q@files/pub", "x#y")] {
+        let s = AXElementMapBuilder.scrubIfURL(raw)
+        #expect(!s.contains("admin") && !s.contains("root") && !s.contains(secret + "@") && !s.contains("me:"),
+                "\(raw) → \(s)")
+        #expect(!s.contains("@"), "\(raw) → \(s)")
+    }
+    #expect(AXElementMapBuilder.scrubIfURL("postgres://admin:pa#ss@db/app") == "postgres://db/app")
+}
+
+private func fakeBundle(_ name: String, _ paths: [String]) throws -> URL {
+    let fm = FileManager.default
+    let app = fm.temporaryDirectory.appendingPathComponent("\(name)-\(UUID().uuidString).app")
+    for p in paths {
+        let url = app.appendingPathComponent(p)
+        if p.hasSuffix(".framework") || p.hasSuffix("/") {
+            try fm.createDirectory(at: url, withIntermediateDirectories: true)
+        } else {
+            try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            fm.createFile(atPath: url.path, contents: Data())
+        }
+    }
+    return app
+}
+
+@Test func geckoDerivativeDetectedByXUL() throws {
+    let zen = try fakeBundle("Zen", ["Contents/MacOS/XUL"])
+    let other = try fakeBundle("Wolf", ["Contents/MacOS/XUL.framework"])
+    defer { try? FileManager.default.removeItem(at: zen); try? FileManager.default.removeItem(at: other) }
+    #expect(AXEnablement.kind(bundleID: "app.zen-browser.zen", bundleURL: zen) == .firefox)
+    #expect(AXEnablement.kind(bundleID: "io.gitlab.librewolf", bundleURL: other) == .firefox)
+}
+
+@Test func chromiumDerivativeDetectedByFramework() throws {
+    let fm = FileManager.default
+    for fw in ["Thorium Chromium Framework.framework", "Yandex Framework.framework", "Whale Framework.framework",
+               "Microsoft Edge Framework.framework", "Google Chrome Framework.framework"] {
+        let app = try fakeBundle("Derivative", ["Contents/Frameworks/\(fw)"])
+        defer { try? fm.removeItem(at: app) }
+        #expect(AXEnablement.kind(bundleID: "com.example.browser", bundleURL: app) == .chromium, "\(fw)")
+    }
+    let plain = try fakeBundle("Plain", ["Contents/Frameworks/Sparkle.framework"])
+    defer { try? fm.removeItem(at: plain) }
+    #expect(AXEnablement.kind(bundleID: "com.example.plain", bundleURL: plain) == .native)
+}
+
+@Test func pwaShimTreatedAsChromium() {
+    #expect(AXEnablement.kind(bundleID: "com.google.Chrome.app.abcdefghijklmnop", bundleURL: nil) == .chromium)
+    #expect(AXEnablement.kind(bundleID: "com.microsoft.edgemac.app.qrstuv", bundleURL: nil) == .chromium)
+    #expect(AXEnablement.kind(bundleID: "com.google.Chromeapp", bundleURL: nil) == .native)
+}
+#endif
