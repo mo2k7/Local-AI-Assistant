@@ -1227,12 +1227,14 @@ async def test_undo_record_into_secure_focus_is_bare() -> None:
         title="Edited",
     )
     blocker = Blocker()
+    # A key into a secure focus is the guard's CREDENTIAL (T3), so the owner is asked.
     h = Harness([act("click", element_id=3), blocker, done()],
-                [state, state, pressed, secure_focus])
+                [state, state, pressed, secure_focus], decisions=["once"])
     run = asyncio.create_task(h.run())
     await blocker.started.wait()
     h.session.controls.undo()
     await asyncio.wait_for(run, timeout=5)
+    assert [v.category.value for v in h.prompt.asked] == ["credential"]
     record = [a for a in h.audits if a["type"] == "computer_action" and a.get("undo")][0]
-    assert record["credential"] is True and record["category"] == "secure_target"
+    assert record["credential"] is True and record["category"] == "credential"  # the guard verdict (T3)
     assert "text" not in record and "payload" not in record and "screen" not in record

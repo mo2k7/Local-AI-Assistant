@@ -57,6 +57,60 @@ MAX_WAIT_MS = 10_000
 #: executor enforces the same cap).
 MAX_TYPE_TEXT_UNITS = 10_000
 
+# --- key vocabulary (R39) ---------------------------------------------------------------
+# The ONLY key names a ``key`` combo may use. The Swift executor maps exactly these, so
+# the guard and the executor can never disagree about which key a name means. Aliases
+# are folded to the canonical name before the payload is built.
+
+#: Modifier names, in any order before the one key.
+KEY_MODIFIERS = ("cmd", "ctrl", "option", "shift", "fn")
+_NAMED_KEYS = (
+    "return", "keypad_enter", "tab", "space", "delete", "forward_delete", "escape",
+    "home", "end", "pageup", "pagedown", "up", "down", "left", "right", "help",
+    # "+" is the separator, so the plus key is spelled out.
+    "plus",
+    *(f"f{n}" for n in range(1, 21)),
+)
+#: Single printable ASCII characters (letters, digits, punctuation; US layout).
+_CHARACTER_KEYS = tuple("abcdefghijklmnopqrstuvwxyz0123456789") + tuple(
+    '`-=[]\\;\',./~!@#$%^&*()_{}|:"<>?'
+)
+#: Every key name a combo may end with.
+KEY_NAMES = _NAMED_KEYS + _CHARACTER_KEYS
+#: Accepted spellings and the canonical name each one becomes.
+KEY_ALIASES = {
+    "command": "cmd",
+    "control": "ctrl",
+    "opt": "option",
+    "alt": "option",
+    "enter": "return",
+    "kp_enter": "keypad_enter",
+    "esc": "escape",
+    "backspace": "delete",
+    "forwarddelete": "forward_delete",
+    "page_up": "pageup",
+    "page_down": "pagedown",
+    "pgup": "pageup",
+    "pgdn": "pagedown",
+    "spacebar": "space",
+}
+_KEY_NAME_SET = frozenset(KEY_NAMES)
+
+
+def canonical_combo(combo: str) -> str:
+    """One spelling per key press: aliases folded, modifiers sorted, the key last.
+
+    ``"Command + Shift + Enter"`` and ``"shift+cmd+return"`` both give
+    ``"cmd+shift+return"``. Used to compare key presses (e.g. a denied one), never to
+    validate them.
+    """
+    parts = [KEY_ALIASES.get(part, part) for part in
+             (p.strip().lower() for p in str(combo).split("+")) if part]
+    if not parts:
+        return ""
+    *modifiers, key = parts
+    return "+".join([*sorted(set(modifiers)), key])
+
 
 class InvalidAction(ValueError):
     """A function call that must not be executed. ``reason`` is shown to the model."""
@@ -123,43 +177,6 @@ def normalize_navigate_url(raw: object) -> str | None:
     if not host or any(ch.isspace() for ch in host):
         return None
     return url
-
-
-# --- key combos -----------------------------------------------------------------------
-
-#: Ruling 39 aliases (the T3 fix branch adds the full vocabulary; this must stay identical).
-KEY_ALIASES = {
-    "command": "cmd",
-    "control": "ctrl",
-    "opt": "option",
-    "alt": "option",
-    "enter": "return",
-    "kp_enter": "keypad_enter",
-    "esc": "escape",
-    "backspace": "delete",
-    "forwarddelete": "forward_delete",
-    "page_up": "pageup",
-    "pgup": "pageup",
-    "page_down": "pagedown",
-    "pgdn": "pagedown",
-    "spacebar": "space",
-}
-KEY_MODIFIERS = ("cmd", "ctrl", "option", "shift", "fn")
-
-
-def canonical_combo(combo: str) -> str:
-    """One spelling per key press: aliases folded, modifiers sorted, the key last.
-
-    ``"Command + Shift + Enter"`` and ``"shift+cmd+return"`` both give
-    ``"cmd+shift+return"``. Used to compare key presses (e.g. a denied one), never to
-    validate them.
-    """
-    parts = [KEY_ALIASES.get(part, part) for part in
-             (p.strip().lower() for p in str(combo).split("+")) if part]
-    if not parts:
-        return ""
-    *modifiers, key = parts
-    return "+".join([*sorted(set(modifiers)), key])
 
 
 # --- declarations ---------------------------------------------------------------------
@@ -256,8 +273,11 @@ _DECLARATIONS: tuple[dict[str, Any], ...] = (
             "combo": {
                 "type": "string",
                 "description": (
-                    "Lowercase modifiers and one key joined by '+', e.g. 'cmd+s', "
-                    "'cmd+shift+4', 'return', 'escape'."
+                    "Modifiers (cmd, ctrl, option, shift, fn) then exactly one key, joined "
+                    "by '+', e.g. 'cmd+s', 'cmd+shift+4', 'return', 'escape'. Keys: a "
+                    "letter, digit or punctuation character, f1-f20, return, keypad_enter, "
+                    "tab, space, delete (backspace), forward_delete, escape, home, end, "
+                    "pageup, pagedown, up, down, left, right, help, plus."
                 ),
             }
         },
@@ -570,13 +590,31 @@ def _check_select_text(name: str, args: Mapping[str, Any], state: ScreenState) -
 
 
 def _check_key(name: str, args: Mapping[str, Any], state: ScreenState) -> _Result:
+    """Canonical ``modifier+...+key`` (R39): known names only, one key last, no repeats."""
     combo = _text(args, "combo", name).lower()
     parts = [part.strip() for part in combo.split("+")]
     if any(not part or any(ch.isspace() for ch in part) for part in parts):
         raise _fail(name, "'combo' must be keys joined by '+', e.g. 'cmd+shift+4'")
-    # Ruling 66: the payload always carries the canonical spelling (aliases folded,
-    # modifiers sorted); the Swift executor accepts only canonical names.
-    return {"combo": canonical_combo("+".join(parts))}, None
+    parts = [KEY_ALIASES.get(part, part) for part in parts]
+    *modifiers, key = parts
+    if key not in _KEY_NAME_SET:
+        raise _fail(
+            name,
+            f"unknown key {key[:30]!r} (exactly one key, last); use a letter, digit or "
+            "punctuation character, f1-f20, or one of: " + ", ".join(_NAMED_KEYS[:17]),
+        )
+    for modifier in modifiers:
+        if modifier not in KEY_MODIFIERS:
+            raise _fail(
+                name,
+                f"{modifier[:30]!r} is not a modifier ({', '.join(KEY_MODIFIERS)}); "
+                "a combo is modifiers then exactly one key",
+            )
+    if len(set(modifiers)) != len(modifiers):
+        raise _fail(name, "a modifier is repeated in 'combo'")
+    # Ruling 66 (over R39's "order given"): the payload carries the canonical spelling,
+    # modifiers sorted, so the session's denial signatures and the executor's input agree.
+    return {"combo": canonical_combo("+".join([*modifiers, key]))}, None
 
 
 def _check_scroll(name: str, args: Mapping[str, Any], state: ScreenState) -> _Result:
@@ -609,12 +647,53 @@ def _check_drag(name: str, args: Mapping[str, Any], state: ScreenState) -> _Resu
     return out, target
 
 
+#: Longest app name ``open_app`` / ``focus_window`` accept (Ruling 48).
+MAX_APP_NAME_CHARS = 100
+#: Names that run code when opened (fix round 2): never an app name.
+_EXECUTABLE_APP_SUFFIXES = (
+    ".command", ".sh", ".tool", ".pkg", ".mpkg", ".terminal", ".workflow", ".scpt",
+    ".applescript",
+)
+#: "<display name>.app" is allowed only for a plain display name.
+_PLAIN_APP_NAME = re.compile(r"[\w .&'()+,-]+")
+
+
+def _app_name(args: Mapping[str, Any], key: str, name: str) -> str:
+    """An app NAME (Ruling 48): no path separators, ``..``, leading dot or control
+    characters, at most ``MAX_APP_NAME_CHARS``. The reason shows the name escaped."""
+    value = _text(args, key, name)
+    raw = str(args[key])  # check before stripping: trailing NEL / U+2028 count too
+    if len(value) > MAX_APP_NAME_CHARS:
+        raise _fail(name, f"'{key}' must be at most {MAX_APP_NAME_CHARS} characters")
+    pathlike = "/" in value or "\\" in value or ".." in value or value.startswith(".")
+    control = any(
+        unicodedata.category(ch) in ("Cc", "Cf", "Zl", "Zp") or (ch.isspace() and ch != " ")
+        for ch in raw.strip(" ")
+    )
+    if pathlike or control:
+        raise _fail(
+            name,
+            f"'{key}' must be an application name, not a path or control text "
+            f"(got {value[:60]!r})",
+        )
+    lowered = value.lower()
+    if lowered.endswith(_EXECUTABLE_APP_SUFFIXES) or (
+        lowered.endswith(".app") and not _PLAIN_APP_NAME.fullmatch(value[: -len(".app")])
+    ):
+        raise _fail(
+            name,
+            f"'{key}' must be an application's display name, not a script or installer "
+            f"(got {value[:60]!r})",
+        )
+    return value
+
+
 def _check_open_app(name: str, args: Mapping[str, Any], state: ScreenState) -> _Result:
-    return {"name": _text(args, "name", name)}, None
+    return {"name": _app_name(args, "name", name)}, None
 
 
 def _check_focus_window(name: str, args: Mapping[str, Any], state: ScreenState) -> _Result:
-    out: dict[str, Any] = {"name": _text(args, "name", name)}
+    out: dict[str, Any] = {"name": _app_name(args, "name", name)}
     if "title" in args:
         title = _text(args, "title", name, allow_empty=True).strip()
         if title:
@@ -632,6 +711,12 @@ def _check_navigate(name: str, args: Mapping[str, Any], state: ScreenState) -> _
             "only http:// or https:// URLs with a host name can be opened; other schemes "
             "(file:, javascript:, app or system-settings schemes, smb:, ...) are blocked",
         )
+    try:
+        port = urlsplit(url).port
+    except ValueError:
+        port = -1
+    if port is not None and not 1 <= port <= 65535:
+        raise _fail(name, "the URL's port must be a number from 1 to 65535")
     return {"url": url}, None
 
 

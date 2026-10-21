@@ -485,6 +485,7 @@ async def test_outcome_unknown_act_result_is_never_retried() -> None:
         for element in state["elements"]:
             if element["id"] == 8:
                 element["enabled"] = True
+                element["label"] = "Bold"  # "Share" is guarded since T3; this test is not
         return state
 
     app.on_perceive = perceive

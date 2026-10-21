@@ -79,8 +79,8 @@ async def test_happy_path_type_then_done_with_evidence() -> None:
 
 @pytest.mark.asyncio
 async def test_stale_element_triggers_reperceive_not_click() -> None:
-    planned = screen(el(6, "AXButton", "Share", (1060.0, 160.0, 48.0, 24.0)))
-    moved = screen(el(6, "AXButton", "Share", (1060.0, 220.0, 48.0, 24.0)))  # 60 pt lower
+    planned = screen(el(6, "AXButton", "Bold", (1060.0, 160.0, 48.0, 24.0)))
+    moved = screen(el(6, "AXButton", "Bold", (1060.0, 220.0, 48.0, 24.0)))  # 60 pt lower
     h = Harness(
         [act("click", element_id=6), done()],
         [planned, moved, moved, moved],
@@ -526,14 +526,14 @@ async def test_precheck_rejects_match_in_another_app() -> None:
 
 @pytest.mark.asyncio
 async def test_guard_rechecked_on_the_fresh_screen() -> None:
-    # Planned as a harmless "OK"; by the time it is pressed it confirms a delete.
-    planned = screen(el(3, "AXButton", "OK", (800.0, 450.0, 80.0, 30.0)), app="Finder",
+    # Planned as a harmless "Proceed"; by the time it is pressed it confirms a delete.
+    planned = screen(el(3, "AXButton", "Proceed", (800.0, 450.0, 80.0, 30.0)), app="Finder",
                      bundle="com.apple.finder")
     dialog = screen(
         el(1, "AXSheet", "", (500.0, 300.0, 400.0, 200.0)),
         el(2, "AXStaticText", "This item will be deleted immediately.",
            (520.0, 320.0, 360.0, 40.0)),
-        el(3, "AXButton", "OK", (800.0, 450.0, 80.0, 30.0)),
+        el(3, "AXButton", "Proceed", (800.0, 450.0, 80.0, 30.0)),
         app="Finder",
         bundle="com.apple.finder",
     )
@@ -936,13 +936,13 @@ async def test_e6c_cancellation_survives_a_failing_ui() -> None:
 
 @pytest.mark.asyncio
 async def test_p11_click_retry_goes_through_the_full_precheck() -> None:
-    plain = screen(el(3, "AXButton", "OK", (800.0, 450.0, 80.0, 30.0)), app="Finder",
+    plain = screen(el(3, "AXButton", "Proceed", (800.0, 450.0, 80.0, 30.0)), app="Finder",
                    bundle="com.apple.finder")
     dialog = screen(
         el(1, "AXSheet", "", (500.0, 300.0, 400.0, 200.0)),
         el(2, "AXStaticText", "This item will be deleted immediately.",
            (520.0, 320.0, 360.0, 40.0)),
-        el(3, "AXButton", "OK", (800.0, 450.0, 80.0, 30.0)),
+        el(3, "AXButton", "Proceed", (800.0, 450.0, 80.0, 30.0)),
         app="Finder",
         bundle="com.apple.finder",
     )
@@ -950,7 +950,7 @@ async def test_p11_click_retry_goes_through_the_full_precheck() -> None:
     h = Harness([act("click", element_id=3), done()], [plain, plain, plain, dialog])
     await h.run()
     assert len(h.actuator.payloads) == 1  # the retry is not sent into the new dialog
-    other_app = screen(el(3, "AXButton", "OK", (800.0, 450.0, 80.0, 30.0)), app="Notes",
+    other_app = screen(el(3, "AXButton", "Proceed", (800.0, 450.0, 80.0, 30.0)), app="Notes",
                        bundle="com.apple.Notes")
     h = Harness([act("click", element_id=3), done()], [plain, plain, plain, other_app])
     await h.run()
