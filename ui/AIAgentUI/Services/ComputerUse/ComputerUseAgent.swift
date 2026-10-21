@@ -123,7 +123,10 @@ final class ComputerUseAgent {
         latch: ShellApprovalLatch = .shared,
         startHalted: Bool = true,
         permissions: @escaping @MainActor () -> (accessibility: Bool, screenRecording: Bool) = {
-            (AXIsProcessTrusted(), CGPreflightScreenCaptureAccess())
+            // Screen Recording via the app's ScreenCaptureKit probe (the cached
+            // result; the call also refreshes it). Anything but `.authorized` —
+            // not yet probed, denied, an error — counts as missing (fail closed).
+            (AXIsProcessTrusted(), PermissionsManager.shared.checkPermission(.screenRecording) == .authorized)
         },
         presentApproval: @escaping @MainActor (ComputerUseApprovalRequest, @escaping @MainActor (Bool) -> Void) -> Void = {
             ComputerUseApprovalController.shared.present($0, respond: $1)

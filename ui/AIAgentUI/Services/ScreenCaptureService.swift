@@ -130,12 +130,14 @@ final class ScreenCaptureService: Sendable {
     /// frame and layer is returned, so the provider can check, after the scan,
     /// that the image holds nothing the secure scan did not walk (Ruling 70).
     func captureLiveScreenshot(targetPid: pid_t, maxLongEdge: Int = 1920) async throws -> LiveScreenshot {
-        guard CGPreflightScreenCaptureAccess() else {
+        // The ScreenCaptureKit call is the permission probe (as in
+        // PermissionsManager): without the grant it throws — fail closed.
+        let content: SCShareableContent
+        do {
+            content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+        } catch {
             throw ScreenCaptureError.captureFailedNoPermission
         }
-        let content = try await SCShareableContent.excludingDesktopWindows(
-            false, onScreenWindowsOnly: true
-        )
         let mainID = CGMainDisplayID()
         guard let display = content.displays.first(where: { $0.displayID == mainID })
             ?? content.displays.first else {
