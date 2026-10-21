@@ -31,7 +31,7 @@ The old loop (Gemini's computer-use tool, a whole-screen screenshot, coordinate 
  │  3 re-validate: actions.validate_action                  │ screen_ │                                           │
  │  4 guard: Guard.check (guard.py) ─► card ───────────────►│ state   │ LiveOverlay: steps, arrows, outlines,     │
  │      (tool.confirm ◄── real click [+ Touch ID])          │   ui    │  guard cards, steer field, push-to-talk   │
- │  5 pre-check: fresh perceive; same app/host, targets,    │◄────────┤ LiveInputMonitor: owner take-over         │
+ │  5 pre-check: fresh perceive; same app/host, targets,    │◄────────┤ UserInputMonitor: owner take-over         │
  │      verdict                                             │ act     │ LiveActionExecutor: AX first, tagged      │
  │  6 audit (before execute)                                │────────►│  events second, expiry, perceive_id check │
  │  7 act ──────────────────────────────────────────────────┼◄────────┤ ShellRunner + ShellApprovalLatch          │
@@ -69,16 +69,16 @@ The old loop (Gemini's computer-use tool, a whole-screen screenshot, coordinate 
 | `ScreenStateProvider` / `AXElementMap` / `MarkAnnotator` | perception |
 | `LiveActionExecutor` | acting |
 | `LiveOverlay*` | the UI |
-| `LiveInputMonitor` | take-over |
+| `UserInputMonitor` | take-over |
 | `PushToTalk*` | voice |
 | `ShellRunner` / `ShellApprovalLatch` | shell commands |
 | `ComputerUseAgent` | session wiring |
 
 ### Starting, steering and stopping
 
-- **Start.** Computer use starts in one of two ways:
-  - The agent calls its `computer_use` tool and **you approve the task** first. Denial or a timeout launches nothing.
-  - You start a task from the app with `computer.start`; starting it is the approval.
+- **Start.** You ask for the task in chat. The agent calls its `computer_use` tool and **you approve the task** on the approval card first; denial or a timeout launches nothing.
+  - `computer.start` is a backend-internal / test entry point. The app's own gate refuses it: the app runs a session only after an owner-approved task.
+  - Waiting for that approval, and the whole session, never counts toward the chat's prompt timeout (R112).
 - **One driver.** Only one session runs at a time. A start while an act is still finishing says *"The previous action is still finishing — try again in a moment."*
 - **Controls (`computer.control`):**
   - pause and resume;
@@ -250,13 +250,18 @@ While the app's `halted` latch is set it refuses every perceive and act. Only an
 **Limits.** `SessionPolicy` (`types.py`) sets:
 
 - 40 steps;
-- 300 s (time you spend answering is not counted);
+- 600 s of **agent time** (`max_agent_seconds`, R112). Time spent waiting for you is not counted: guard cards, questions, step-mode Go, pause and take-over. The session is also exempt from the chat's prompt timeout;
 - 4 identical screens in a row ends the session as *no progress*;
 - 5 s per perceive (one retry);
 - 90 s per model call;
-- an act wait of `max(act_timeout_s, 3 s)`.
+- an act wait of `max(act_timeout_s, 3 s)` (15 s), or 60 s for a `run_shell` act (`shell_act_timeout_s`, R111). The app kills the command when its act expires.
 
 **Timeouts.** A timed-out act or an `outcome_unknown:` reply is never retried; the model is told to re-check the screen (R47/R50). Late replies for expired ops are dropped and audited.
+
+**Owner holds (R110).** A pause or take-over during a perceive (including the pre-check) is an interruption, not a failure: the session waits for the hand-back and looks again. The app's `owner_hold:` replies get the same treatment.
+
+- An act cut off by a hold is an unknown outcome and is never retried.
+- A hold during the after-act look records the act as done but unverified.
 
 **Audit.** Every action is written to the encrypted, HMAC-chained audit log **before** it is executed.
 
@@ -300,7 +305,7 @@ Anything visible in that app is included. Do not run computer use over content y
 | Permission | Why | Without it |
 |---|---|---|
 | Accessibility | read the element map, AX actions, synthetic input | no session |
-| Screen Recording | screenshots | no screenshots; perceive reports the missing permission |
+| Screen Recording | screenshots | the task is denied and the permissions onboarding opens |
 | Input Monitoring | take-over keyboard detection | the monitor falls back (key events need Accessibility); the panel shows "degraded" |
 | Microphone + Speech Recognition | push-to-talk | type instead |
 
@@ -312,7 +317,7 @@ that.
 
 1. Backend and app: `./scripts/start_latest_app.sh` (clean build of both). You can also run `./scripts/run_backend.sh`, then `./scripts/run_frontend.sh`. `.env` needs `GOOGLE_API_KEY`.
 2. Grant the permissions above, then select a model in the app.
-3. Ask the agent for something that needs the screen, e.g. *"Add 'Dentist 3pm' to my open TextEdit note"*. Approve the task, or start it from the app.
+3. Ask the agent for something that needs the screen, e.g. *"Add 'Dentist 3pm' to my open TextEdit note"*. Approve the task on its approval card.
 4. Watch the overlay. Steer, point, pause, take over or undo as needed; ⌘⌥Esc stops everything.
 5. Tests:
    - `poetry run pytest tests/unit/test_cu_*.py tests/integration/test_cu_live_e2e.py` is headless (a fake app and a scripted model).
