@@ -2849,3 +2849,48 @@ def test_task_allow_on_button_still_works() -> None:
     again = guard.check(validate_action("click", {"intent": "send it", "element_id": 5}, state),
                         state)
     assert again is not None and guard.is_preallowed(again)
+
+
+def _trash_drop(role: str, frame: tuple[float, float, float, float]) -> ScreenState:
+    return screen(el(1, "AXCell", "Report.pdf", (100.0, 100.0, 60.0, 60.0)),
+                  el(2, role, "Trash", frame), app="Finder", bundle="com.apple.finder")
+
+
+def test_delete_drag_onto_container_destination_not_task_allowable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A DELETE drag is keyed on its drop destination: the container check must look at
+    # that same element, not the (named, small) drag source.
+    cases = [("AXGroup", (500.0, 100.0, 300.0, 300.0)),   # container role
+             ("AXList", (500.0, 100.0, 900.0, 700.0))]    # covers >= 25% of the window
+    for role, frame in cases:
+        state = _trash_drop(role, frame)
+        for args in ({"element_id": 1, "to_element_id": 2},
+                     {"element_id": 1, "to_x": frame[0] + 10, "to_y": frame[1] + 10, **WHY}):
+            action = validate_action("drag", {"intent": "x", **args}, state)
+            classifier = guard_module._Classifier(action, state)
+            assert classifier._keyed_element(GuardCategory.DELETE) is state.element(2)
+            verdict = Guard().check(action, state)
+            assert verdict is not None and verdict.category is GuardCategory.DELETE
+            assert verdict.target_key.startswith(f"delete|com.apple.finder|{role}|")
+            assert not verdict.allow_for_task_permitted  # DELETE is never task-scoped
+            # Even if DELETE were task-scoped, a container destination never is (R97).
+            with monkeypatch.context() as m:
+                m.setattr(GuardVerdict, "permits_task", staticmethod(lambda c: True))
+                widened = Guard().check(action, state)
+                assert widened is not None and not widened.allow_for_task_permitted, role
+
+
+def test_delete_drag_onto_named_trash_still_task_allowable_if_category_permits(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    state = _trash_drop("AXDockItem", (1300.0, 850.0, 50.0, 50.0))
+    action = validate_action("drag", {"intent": "x", "element_id": 1, "to_element_id": 2}, state)
+    verdict = Guard().check(action, state)
+    assert verdict is not None and verdict.category is GuardCategory.DELETE
+    # DELETE is never task-allowable today ...
+    assert not verdict.allow_for_task_permitted and "task" not in verdict.buttons
+    # ... and the container rule alone does not block a named Dock Trash.
+    monkeypatch.setattr(GuardVerdict, "permits_task", staticmethod(lambda c: True))
+    widened = Guard().check(action, state)
+    assert widened is not None and widened.allow_for_task_permitted

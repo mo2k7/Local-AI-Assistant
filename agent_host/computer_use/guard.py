@@ -924,6 +924,7 @@ class _Classifier:
             return None
         category = next(c for c in _SEVERITY if c in found)
         target_key, named = self._target_key(category)
+        keyed = self._keyed_element(category)
         return GuardVerdict(
             category=category,
             what=self._what(category),
@@ -935,7 +936,7 @@ class _Classifier:
             allow_for_task_permitted=(
                 GuardVerdict.permits_task(category)
                 and named
-                and not (self.target is not None and is_container(self.target, self.state))
+                and not (keyed is not None and is_container(keyed, self.state))
             ),
             frame=self._frame(category),
             full_what=self._what(category, full=True),
@@ -1665,6 +1666,18 @@ class _Classifier:
             return f"{_WHY_LOOKALIKE_HOST}. {_WHY[category]}"  # G7
         return _WHY[category]
 
+    def _keyed_element(self, category: GuardCategory) -> Element | None:
+        """The element the verdict is keyed on: ``_target_key`` keys on it and Ruling 97's
+        container check looks at it. A DELETE drag is keyed on its drop destination
+        (dropping onto the Trash is what is guarded; ``None`` for a bare drop point);
+        everything else on the resolved target."""
+        if self.action.name == "drag" and category is GuardCategory.DELETE:
+            if self.destination is not None:
+                return self.destination
+            if self.to_point is not None:
+                return None
+        return self.target
+
     def _target_key(self, category: GuardCategory) -> tuple[str, bool]:
         """``(target_key, named)``: ``named`` is False when nothing names the target
         (an unlabelled element, a bare point, a key with nothing focused); then "Allow for
@@ -1686,14 +1699,13 @@ class _Classifier:
             # G2: the dialog buttons that may fire, never the focused element; allow once.
             labels = ",".join(sorted(_norm(b.label) for b in self.dialog_candidates))
             return f"{category.value}|{scope}|dialog|{labels}{combo}", False
-        target = self.target
-        if name == "drag" and category is GuardCategory.DELETE:
-            # Dropping onto the Trash: the drop target is what is being guarded.
-            if self.destination is not None:
-                target = self.destination
-            elif self.to_point is not None:
-                x, y = self.to_point
-                return f"{category.value}|{scope}|point|{round(x)},{round(y)}", False
+        target = self._keyed_element(category)
+        if (
+            name == "drag" and category is GuardCategory.DELETE
+            and self.destination is None and self.to_point is not None
+        ):
+            x, y = self.to_point  # a drop onto nothing known: keyed on the point
+            return f"{category.value}|{scope}|point|{round(x)},{round(y)}", False
         if target is not None:
             return self._element_key(category, scope, target, combo)
         if name == "key":
