@@ -351,11 +351,20 @@ def _bare_category(category: str | None, secure: bool) -> str | None:
     return "secure_target" if secure else None
 
 
-def _verdict_key(verdict: GuardVerdict | None) -> tuple[str, str, str] | None:
-    # 105b: the deny key too, so a different landing element (same category) is stale.
+def _verdict_key(
+    verdict: GuardVerdict | None,
+) -> tuple[str, str, str, tuple[str, ...], bool] | None:
+    # 105b / 107: any change in what sits under the click point (the deny key, the set of
+    # landing elements, whether a task allowance is offered) makes the action stale.
     if verdict is None:
         return None
-    return (verdict.category.value, verdict.target_key, verdict.deny_key)
+    return (
+        verdict.category.value,
+        verdict.target_key,
+        verdict.deny_key,
+        tuple(sorted(verdict.landing_keys)),
+        verdict.allow_for_task_permitted,
+    )
 
 
 def _describe(el: Element) -> str:

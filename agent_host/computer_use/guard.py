@@ -127,6 +127,9 @@ class GuardVerdict:
     #: Ruling 105b: the keys of the elements the click may land on (under its physical
     #: point) that are not the named one and not containers; a denial covers them too.
     landing_keys: tuple[str, ...] = ()
+    #: Ruling 107: the identity (not category) key of the element a pointed action is
+    #: keyed on; a denial records it so the element is refused when it is a landing later.
+    element_key: str = ""
 
     def __post_init__(self) -> None:
         if not self.full_what:
@@ -687,7 +690,10 @@ class Guard:
             raise ValueError(f"unknown guard decision {decision!r}")
         key = verdict.target_key
         if decision in ("deny", "timeout"):
-            keys = (key, verdict.deny_key, *verdict.landing_keys)
+            keys = tuple(
+                k for k in (key, verdict.deny_key, verdict.element_key, *verdict.landing_keys)
+                if k
+            )
             self._denied.update(keys)
             self._task_allowed.difference_update(keys)  # R2
         elif decision == "task":
@@ -965,11 +971,12 @@ class _Classifier:
             return None
         category = next(c for c in _SEVERITY if c in found)
         target_key, named = self._target_key(category)
-        # 105b: the keys of every (non-container) landing element that said anything, so a
-        # denial covers them and a denied one is never re-asked through a wrapper.
+        # 105b / 107: every (non-container) landing element that said anything, keyed on
+        # the element itself (not the category), so a denial covers it whatever category
+        # it reports next time, and a denied one is never re-asked through a wrapper.
         landing_keys = tuple(
-            lander._target_key(category)[0]
-            for lander, other, cats in landed
+            self._identity_key(other)
+            for _lander, other, cats in landed
             if cats and not is_container(other, self.state)
         )
         winner = next(((lander, other) for lander, other, cats in landed if category in cats),
@@ -989,6 +996,7 @@ class _Classifier:
                 full_what=lander._what(category, full=True),
                 deny_key=lander._target_key(category)[0],
                 landing_keys=landing_keys,
+                element_key=self._named_identity(category),
             )
         extra = [other for _lander, other, cats in landed if cats - named_found]
         keyed = self._keyed_element(category)
@@ -1014,11 +1022,29 @@ class _Classifier:
             full_what=self._what(category, full=True),
             deny_key=self._deny_key(category, target_key),
             landing_keys=landing_keys,
+            element_key=self._named_identity(category),
         )
 
     def _categories(self) -> set[GuardCategory]:
         handler = getattr(self, f"_classify_{self.action.name}", None)
         return set(handler()) if handler else set()
+
+    def _identity_key(self, el: Element) -> str:
+        """Ruling 107: an element's identity for landing denials, independent of category:
+        app/host scope, role, normalised label and rounded frame."""
+        scope = self.host or self.state.bundle_id
+        x, y, w, h = (round(v) for v in el.frame)
+        return f"element|{scope}|{el.role}|{_norm(el.label)}|{x},{y},{w},{h}"
+
+    def _named_identity(self, category: GuardCategory) -> str:
+        """The identity of the element a pointed action's verdict is keyed on ("" when
+        none, or a container: a container is never denied as a whole, R95)."""
+        if self.action.name not in _POINTED_ACTIONS:
+            return ""
+        keyed = self._keyed_element(category)
+        if keyed is None or is_container(keyed, self.state):
+            return ""
+        return self._identity_key(keyed)
 
     def _ties(self, point: tuple[float, float]) -> list[Element]:
         """Ruling 105b: EVERY element tied for the smallest area at ``point`` (a same-frame

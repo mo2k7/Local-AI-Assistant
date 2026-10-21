@@ -1445,3 +1445,21 @@ async def test_landing_swap_same_category_is_stale() -> None:
     assert len(h.prompt.asked) == 1
     assert h.actuator.payloads == []
     assert "changed" in h.history(1)[0].note
+
+
+@pytest.mark.asyncio
+async def test_landing_set_change_is_stale() -> None:
+    # Approved with Send under the wrapper's centre; by the pre-check a same-frame "Post"
+    # button sits there too. Category, target and deny key are unchanged, but what the
+    # click may land on changed: stale, re-planned.
+    planned = _mail_wrapper("Send")
+    extra = screen(el(90, "AXWindow", "W", (0.0, 0.0, 1440.0, 900.0)),
+                   el(3, "AXGroup", "Message actions", _WRAP),
+                   el(6, "AXButton", "Send", _SEND), el(7, "AXButton", "Post", _SEND),
+                   app="Mail", bundle="com.apple.mail")
+    h = Harness([_act_i("click", "tidy up", element_id=3), done()], [planned, extra],
+                decisions=["once"])
+    await h.run()
+    assert len(h.prompt.asked) == 1
+    assert h.actuator.payloads == []
+    assert "changed" in h.history(1)[0].note

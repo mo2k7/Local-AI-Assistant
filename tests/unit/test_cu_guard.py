@@ -3117,3 +3117,34 @@ def test_right_click_on_menu_item_move_to_trash_is_delete() -> None:
     # A right_click elsewhere still only opens a context menu: unguarded.
     action = validate_action("right_click", {"intent": "x", "element_id": 5}, finder)
     assert Guard().check(action, finder) is None
+
+
+# --- Ruling 107: landing denials are about the element, not the category -------------------
+
+
+def test_landing_denial_matches_across_categories() -> None:
+    send = el(6, "AXButton", "Send", (820.0, 510.0, 80.0, 40.0))
+    as_submit = screen(_W104, el(3, "AXGroup", "Message actions", (800.0, 500.0, 160.0, 60.0)),
+                       send, app="Mail", bundle="com.apple.mail")
+    guard = Guard()
+    first = guard.check(
+        validate_action("click", {"intent": "x", "element_id": 3}, as_submit), as_submit)
+    assert first is not None and first.category is GuardCategory.SEND_SUBMIT
+    guard.record(first, "deny")
+    # The same Send under a wrapper that deletes: the verdict's category is now DELETE, but
+    # the landing element is the one already denied.
+    as_delete = screen(_W104, el(4, "AXRow", "Delete draft", (800.0, 500.0, 160.0, 60.0)),
+                       send, app="Mail", bundle="com.apple.mail")
+    second = guard.check(
+        validate_action("click", {"intent": "x", "element_id": 4}, as_delete), as_delete)
+    assert second is not None and second.category is GuardCategory.DELETE
+    assert guard.is_landing_denied(second) and guard.is_denied(second)
+    # Denied directly by id first: a wrapper landing on it is refused too.
+    direct_guard = Guard()
+    direct = direct_guard.check(
+        validate_action("click", {"intent": "x", "element_id": 6}, as_submit), as_submit)
+    assert direct is not None
+    direct_guard.record(direct, "deny")
+    via = direct_guard.check(
+        validate_action("click", {"intent": "x", "element_id": 4}, as_delete), as_delete)
+    assert via is not None and direct_guard.is_landing_denied(via)
