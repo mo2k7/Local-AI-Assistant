@@ -36,7 +36,7 @@ from agent_host.computer_use.actions import (
     validate_action,
 )
 from agent_host.computer_use.controls import (
-    STOP_ONLY,
+    PERCEIVE_INTERRUPTING,
     WAIT_INTERRUPTING,
     Interrupted,
     SessionControls,
@@ -113,8 +113,18 @@ class _Superseded(Exception):
     """A plan made before an owner control (steer, pause, take-over, undo) is out of date."""
 
 
+class _OwnerHold(_Superseded):
+    """Ruling 110: the owner paused or took over while the screen was being read (or the
+    app answered ``owner_hold:``). An interruption: wait, then look again."""
+
+
 class _ActUnknown(Exception):
-    """The app did not answer an ``act`` in time: its outcome is unknown."""
+    """The app did not answer an ``act`` in time (or could not tell, or the owner took
+    over while it ran): its outcome is unknown."""
+
+    def __init__(self, *, owner_hold: bool = False) -> None:
+        super().__init__("owner_hold" if owner_hold else "unknown")
+        self.owner_hold = owner_hold
 
 
 #: Actions whose guard target does not come from the screen (only their own arguments):
@@ -128,6 +138,10 @@ SCREEN_CHANGED_PREFIX = "screen changed since this action was planned"
 #: An ``act_result`` error with this prefix means the app can't tell whether the action
 #: happened (Ruling 50): handled exactly like an act timeout (re-perceive, never retry).
 OUTCOME_UNKNOWN_PREFIX = "outcome_unknown:"
+#: Ruling 110: the app's reply to a perceive / act cancelled or refused by an owner hold.
+OWNER_HOLD_PREFIX = "owner_hold:"
+#: How long to back off when the app reports a hold the controls don't know about yet.
+_OWNER_HOLD_BACKOFF_S = 0.25
 HEARD_EFFECT = "adjusting at next step"
 ANSWER_EFFECT = "answer received"
 #: Actions recorded for undo (scroll, wait and right-click change no content).
@@ -628,7 +642,11 @@ class LiveSession:
             if await self._checkpoint():
                 state = None  # paused, driven, handed back or undone: look again
             if state is None:
-                state = await self._perceive()
+                try:
+                    state = await self._perceive()
+                except _OwnerHold:
+                    await self._hold_backoff()
+                    continue  # _checkpoint waits for the hand-back, then a fresh look
             if self.controls.stopped:
                 raise _Stopped  # never plan on a screen read around a stop
             # No-progress counts only screens that followed an executed action: waiting
@@ -694,7 +712,12 @@ class LiveSession:
             if action.name == "done":
                 if self.controls.stopped:
                     raise _Stopped
-                return await self._finish(action)
+                try:
+                    return await self._finish(action)
+                except _OwnerHold:
+                    await self._hold_backoff()
+                    state = None  # look again after the hold; the model confirms done
+                    continue
             if action.name == "ask_user":
                 try:
                     await self._ask_owner(action)
@@ -725,6 +748,15 @@ class LiveSession:
                 next_state = None
             acted_last = next_state is not None and self._last_step_acted
             state = next_state
+
+    async def _hold_backoff(self) -> None:
+        """The app reported an owner hold the controls may not know yet: don't spin."""
+        if self.controls.runnable and not self.controls.stopped:
+            waited_from = time.monotonic()
+            try:
+                await asyncio.sleep(_OWNER_HOLD_BACKOFF_S)
+            finally:
+                self._owner_wait += time.monotonic() - waited_from
 
     async def _checkpoint(self) -> bool:
         """Honour the owner's controls between steps. Returns whether to look again."""
@@ -809,22 +841,31 @@ class LiveSession:
         for attempt in (1, 2):
             try:
                 # A stop cancels a perceive in flight: after a stop no screen is read, so
-                # none can reach the model.
-                with self.controls.cancel_scope(STOP_ONLY) as scope:
+                # none can reach the model. An owner hold (pause, take-over) cancels it too
+                # (Ruling 110): the session waits and looks again, it does not fail.
+                with self.controls.cancel_scope(PERCEIVE_INTERRUPTING) as scope:
                     state = await scope.run(
                         asyncio.wait_for(self._screen.perceive(), timeout=timeout)
                     )
                 self._latest_state = state
                 return state
             except Interrupted:
-                raise _Stopped from None
+                if self.controls.stopped:
+                    raise _Stopped from None
+                raise _OwnerHold from None
             except TimeoutError:
                 reason = f"Reading the screen timed out after {timeout:g} s"
             except PerceptionError as exc:
+                if str(exc).startswith(OWNER_HOLD_PREFIX):
+                    raise _OwnerHold from None  # never a failure; no retry is used
                 reason = f"The app could not read the screen ({_one_line(exc, 120)})"
             except ValueError as exc:
                 logger.warning("malformed screen_state: %s", exc)
                 reason = "The app sent an unreadable screen description"
+            if self.controls.stopped:
+                raise _Stopped
+            if not self.controls.runnable:
+                raise _OwnerHold  # the owner holds control: wait, then look again
             if attempt == 1:
                 self._ui.emit(
                     "step", index=max(self._step, 1), text=f"{reason}; trying again",
@@ -1186,6 +1227,9 @@ class LiveSession:
             raise _ActUnknown from None
         if not result.ok and str(result.error).startswith(OUTCOME_UNKNOWN_PREFIX):
             raise _ActUnknown  # Ruling 50: the app can't tell whether it happened
+        if not result.ok and str(result.error).startswith(OWNER_HOLD_PREFIX):
+            # Ruling 110: the owner took over while it ran; it may have partly happened.
+            raise _ActUnknown(owner_hold=True)
         return result
 
     async def _execute(
@@ -1205,9 +1249,12 @@ class LiveSession:
         secure = _is_secure(_receiving_element(action, state))
         try:
             result = await self._send(action, state, decision, category=category, secure=secure)
-        except _ActUnknown:
+        except _ActUnknown as unknown:
             self._history.append(HistoryItem(
                 action, False,
+                "The result is unknown: the owner took over while it ran, so it may not "
+                "have completed. It was not retried; re-check the screen before trying "
+                "again." if unknown.owner_hold else
                 f"The result is unknown: the app did not answer within "
                 f"{self._policy.act_wait_s:g} s. It was not retried; re-check the screen "
                 "before trying again.",
@@ -1238,7 +1285,11 @@ class LiveSession:
             self._emit_quietly("step", index=self._step, text=action.intent, status="failed")
             return None
 
-        post = await self._perceive()
+        try:
+            post = await self._perceive()
+        except _OwnerHold:
+            self._done_unverified(action, receiver, category, state, result.after)
+            return None
         if action.name in _UNDO_TRACKED:
             left = result.after if result.after is not None else (
                 self._match(receiver, post) if receiver is not None else None
@@ -1252,7 +1303,12 @@ class LiveSession:
             and self._is_current() and self.controls.mode != "step"  # one Go, one click
         ):
             # The retry is a new act: same app/host, same targets, same (no) verdict.
-            retry_state, retry = await self._precheck(action, state, None)
+            try:
+                retry_state, retry = await self._precheck(action, state, None)
+            except _OwnerHold:
+                self._history.append(HistoryItem(
+                    action, False, f"{note} Not retried: the owner took over."))
+                return None
             # A flip to step mode (or any control) during the retry's pre-check: no retry.
             if retry is not None and self.controls.mode != "step" and self._is_current():
                 post = retry_state
@@ -1261,14 +1317,27 @@ class LiveSession:
                     result = await self._send(
                         retry, post, decision, category=category, secure=retry_secure
                     )
-                except _ActUnknown:
+                except _ActUnknown as unknown:
+                    why = (
+                        "the owner took over while it ran" if unknown.owner_hold
+                        else "the app did not answer"
+                    )
                     self._history.append(HistoryItem(
                         retry, False,
                         "The first click had no visible effect; the retry's result is unknown "
-                        "(the app did not answer). Re-check the screen before trying again.",
+                        f"({why}). Re-check the screen before trying again.",
                     ))
                     return None
-                again = await self._perceive()
+                try:
+                    again = await self._perceive()
+                except _OwnerHold:
+                    if not result.ok:
+                        self._history.append(HistoryItem(
+                            retry, False,
+                            f"The retried click failed: {_one_line(result.error, 200)}"))
+                        return None
+                    self._done_unverified(retry, receiver, category, post, result.after)
+                    return None
                 if result.ok:
                     self._undo_stack.append(
                         self._undo_entry(retry, receiver, category, post, result.after)
@@ -1314,7 +1383,7 @@ class LiveSession:
     async def _typed_part_way(
         self, action: PlannedAction, state: ScreenState, receiver: Element | None,
         category: str | None, result: ActResult,
-    ) -> ScreenState:
+    ) -> ScreenState | None:
         """Ruling 92: the app typed only part of the text (it stops at a Return/Tab in a
         single-line field). A partial result: never retyped. The undo entry holds only
         what was entered; the model re-plans on a fresh look."""
@@ -1324,8 +1393,11 @@ class LiveSession:
         units = str(action.args.get("text", "")).encode("utf-16-le")
         entered = units[: 2 * typed].decode("utf-16-le", errors="ignore")
         partial = replace(action, args={**action.args, "text": entered})
-        post = await self._perceive()
-        left = result.after if result.after is not None else (
+        try:
+            post: ScreenState | None = await self._perceive()
+        except _OwnerHold:
+            post = None  # recorded below; the session waits for the hand-back
+        left = result.after if result.after is not None or post is None else (
             self._match(receiver, post) if receiver is not None else None
         )
         self._undo_stack.append(self._undo_entry(partial, receiver, category, state, left))
@@ -1340,6 +1412,24 @@ class LiveSession:
         if self.controls.stopped:
             raise _Stopped
         return post
+
+    def _done_unverified(
+        self, action: PlannedAction, receiver: Element | None, category: str | None,
+        state: ScreenState, after: Element | None,
+    ) -> None:
+        """Ruling 110: the app performed the act, but the owner took over before the
+        result could be checked. Record it as done-but-unverified (and undoable), then
+        let the session wait for the hand-back and look again."""
+        if action.name in _UNDO_TRACKED:
+            self._undo_stack.append(self._undo_entry(action, receiver, category, state, after))
+        self._history.append(HistoryItem(
+            action, False,
+            "Done (the app performed it), but unverified: the owner took over before the "
+            "result could be checked. Look at the screen before repeating it.",
+        ))
+        self._emit_quietly("step", index=self._step, text=action.intent, status="done")
+        if self.controls.stopped:
+            raise _Stopped
 
     def _receiver(
         self, action: PlannedAction, state: ScreenState, target: Element | None
@@ -1571,7 +1661,11 @@ class LiveSession:
             return
         # Same checks as before any act: a fresh look, the same app and page, the same
         # field (or focus), and the guard's verdict on what the undo will send.
-        fresh = await self._perceive()
+        try:
+            fresh = await self._perceive()
+        except _OwnerHold:
+            self._undo_failed(entry, "Undo not done: the owner paused or took over")
+            return
         plan = self._undo_plan(entry, fresh)
         if isinstance(plan, str):
             self._undo_failed(entry, plan)
@@ -1593,7 +1687,11 @@ class LiveSession:
                 self._undo_failed(entry, "Undo not done: denied by the owner")
                 return
             # The card may have been up for up to 60 s: look again and re-check it all.
-            fresh = await self._perceive()
+            try:
+                fresh = await self._perceive()
+            except _OwnerHold:
+                self._undo_failed(entry, "Undo not done: the owner paused or took over")
+                return
             again = self._undo_plan(entry, fresh)
             if (
                 isinstance(again, str)
@@ -1635,7 +1733,9 @@ class LiveSession:
         if not result.ok and str(result.error).startswith(SCREEN_CHANGED_PREFIX):
             self._undo_failed(entry, SCREEN_CHANGED_UNDO)
             return
-        if not result.ok and str(result.error).startswith(OUTCOME_UNKNOWN_PREFIX):
+        if not result.ok and str(result.error).startswith(
+            (OUTCOME_UNKNOWN_PREFIX, OWNER_HOLD_PREFIX)
+        ):
             self._undo_failed(entry, "Undo result unknown — check the screen")
             return
         if not result.ok:

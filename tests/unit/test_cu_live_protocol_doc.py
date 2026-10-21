@@ -9,7 +9,11 @@ from typing import Any
 
 from agent_host.computer_use.actions import validate_action
 from agent_host.computer_use.guard import OWNER_AUTH_CATEGORIES, Guard, GuardCategory
-from agent_host.computer_use.live_session import OUTCOME_UNKNOWN_PREFIX, SCREEN_CHANGED_PREFIX
+from agent_host.computer_use.live_session import (
+    OUTCOME_UNKNOWN_PREFIX,
+    OWNER_HOLD_PREFIX,
+    SCREEN_CHANGED_PREFIX,
+)
 from agent_host.computer_use.ports import act_result_from_payload, screen_state_from_payload
 from tests.unit.test_cu_screen_state import doc_examples, doc_text, table_row
 
@@ -68,7 +72,7 @@ def test_act_result_fixtures_for_each_refusal_kind() -> None:
     assert "typed_chars" in table_row("computer.act_result")
     text = doc_text()
     for needle in ("UTF-16", OUTCOME_UNKNOWN_PREFIX, SCREEN_CHANGED_PREFIX,
-                   "expired — nothing was done"):
+                   "expired — nothing was done", OWNER_HOLD_PREFIX):
         assert needle in text, needle
 
 

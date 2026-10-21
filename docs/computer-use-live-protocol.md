@@ -626,15 +626,17 @@ so that the two lanes cannot drift. A change to any of them is a change to this 
 **C1. Errors and `op_id`.** A reply carries the `op_id` of the request it answers. In
 `computer.screen_state`, `error` is optional; when it is a non-empty string the app could not perceive,
 every other field may be missing, and the backend treats the whole message as a failed perception
-(`parse_screen_state` raises `ValueError` carrying the app's text). In `computer.act_result`, `error`
+(`parse_screen_state` raises `ValueError` carrying the app's text), except an `owner_hold:` error,
+which is an interruption (below). In `computer.act_result`, `error`
 is always present: `""` when `ok` is true, otherwise one human-readable sentence that the backend may
-show to the model. Code must not parse it, except for three machine-readable prefixes:
+show to the model. Code must not parse it, except for four machine-readable prefixes:
 
 | `error` starts with | Meaning | Backend |
 |---|---|---|
 | `outcome_unknown:` | The app cannot tell whether the action happened (R50) | Treated like an act timeout: never retried, the model is told to re-check the screen |
 | `screen changed since this action was planned` | The app perceived again after the backend's pre-check (R86, C11) | Nothing was done; re-perceive and re-plan |
 | `expired — nothing was done` | The act was read after `expires_at_ms` (R84, C12) | Nothing was done; reported as a failed step, never retried |
+| `owner_hold:` | The owner paused or took over (R110). On an `act`: it was cancelled or refused by the hold and may have partly happened. On a `screen_state` `error`: the perceive was cancelled or refused by the hold | An interruption, not a failure: an act is treated like `outcome_unknown:` (never retried); a perceive is never a perception failure. The backend waits for the hand-back, then looks again |
 
 **C2. Pre-check.** `precheck` describes the target element as the app found it just before acting:
 `found` (it still resolves), `frame` (its current `[x, y, w, h]`, or `null` when `found` is false or

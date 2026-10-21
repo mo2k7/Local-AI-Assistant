@@ -37,6 +37,9 @@ INTERRUPTING = frozenset({"pause", "stop", "take_over", "steer", "undo"})
 WAIT_INTERRUPTING = frozenset({"pause", "stop", "take_over", "undo"})
 #: Only a stop interrupts reading the screen.
 STOP_ONLY = frozenset({"stop"})
+#: Ruling 110: a stop or an owner hold (pause, take-over) interrupts reading the screen;
+#: a hold is an interruption (wait, then look again), never a perception failure.
+PERCEIVE_INTERRUPTING = frozenset({"stop", "pause", "take_over"})
 
 
 class Interrupted(Exception):
