@@ -78,12 +78,21 @@ func tokenScanViolations(_ text: String) -> [String] {
     let compact = text.replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
     var found: [String] = []
     if compact.contains("onlyTheLiveOverlayModelMayCreateThis") { found.append("initializer label") }
-    if compact.range(of: #"extension\s+OverlayApprovalToken\b"#, options: .regularExpression) != nil {
+    // Module-qualified forms (AIAgentApp.OverlayApprovalToken) count too (Ruling 94).
+    if compact.range(of: #"extension\s+(\w+\s*\.\s*)?OverlayApprovalToken\b"#, options: .regularExpression) != nil {
         found.append("extension")
     }
-    if compact.range(of: #"typealias\s+\w+\s*=\s*OverlayApprovalToken\b"#, options: .regularExpression) != nil {
+    if compact.range(of: #"typealias\s+\w+\s*=\s*(\w+\s*\.\s*)?OverlayApprovalToken\b"#,
+                      options: .regularExpression) != nil {
         found.append("typealias")
     }
+    // An unlabelled initializer reference (`OverlayApprovalToken.init`, e.g.
+    // passed to `map`) or the metatype (`OverlayApprovalToken.self`, e.g. for
+    // `unsafeBitCast`).
+    if compact.range(of: #"OverlayApprovalToken\s*\.\s*(init|self)\b"#, options: .regularExpression) != nil {
+        found.append("init reference or metatype")
+    }
+    if compact.range(of: #"\bunsafeBitCast\s*\("#, options: .regularExpression) != nil { found.append("unsafeBitCast") }
     return found
 }
 
@@ -543,7 +552,8 @@ final class OrderLog: @unchecked Sendable {
                                                 "text": "user\nhunter2"]), registry: scene.registry)
     #expect(!ok(r))
     #expect(errorText(r).contains("focus moved after Return/Tab"))
-    #expect(errorText(r).contains("4 characters"))
+    #expect(errorText(r).contains("5 characters"))          // "user" + Return (T3: terminators count)
+    #expect((r["typed_chars"] as? Int) == 5)
     let chunks = scene.poster.events.filter { $0.type == .keyDown && $0.getIntegerValueField(.keyboardEventKeycode) == 0 }
     #expect(chunks.count == 1)                 // "hunter2" never typed
 }

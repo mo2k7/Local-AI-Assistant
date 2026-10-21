@@ -50,9 +50,15 @@ final class FakeAXActions: AXActing, @unchecked Sendable {
         onMainThread.append(Thread.isMainThread)
         calls.append("perform:\(action)"); return result
     }
+    /// Called on every AX write (T10 r4: advance a clock mid-act).
+    var onSet: ((String) -> Void)?
+    /// Attributes whose writes are refused (`.failure`).
+    var refused: Set<String> = []
     func set(_ attribute: String, to value: AnyObject, on element: AXUIElement) -> AXError {
         onMainThread.append(Thread.isMainThread)
         calls.append("set:\(attribute)")
+        onSet?(attribute)
+        if refused.contains(attribute) { return .failure }
         if attribute == kAXFocusedAttribute, focusFollowsSet { focused = element }
         return result
     }

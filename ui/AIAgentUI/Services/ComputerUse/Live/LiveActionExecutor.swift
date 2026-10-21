@@ -239,8 +239,12 @@ struct LiveActionExecutor: Sendable {
     /// or the act's expiry passed.
     private var stopped: Bool { halt.isHalted || Task.isCancelled || expired }
 
-    /// This executor's halt, for the system seams (Q1).
-    private var haltCheck: HaltCheck { let halt = self.halt; return { halt.isHalted } }
+    /// The full `stopped` predicate (halt, cancellation, this act's expiry) as
+    /// a closure, for the system seams (Q1) and the typing hop (T10 r4).
+    private var haltCheck: HaltCheck {
+        let (halt, now, expiry) = (self.halt, self.now, Self.actExpiryMs)
+        return { halt.isHalted || Task.isCancelled || (expiry.map { Self.isExpired($0, now: now()) } ?? false) }
+    }
 
     private var stopReason: String { expired ? Self.expiredError : Self.haltedError }
 
@@ -297,7 +301,8 @@ struct LiveActionExecutor: Sendable {
         }
         // Ruling 86: the act must have been planned against the perceive whose
         // ids the registry holds now.
-        guard Self.perceiveId(of: payload) == registry.epoch else {
+        let epoch = registry.epoch          // bound once: the R86 guard and the act's ids
+        guard Self.perceiveId(of: payload) == epoch else {
             return Self.result(opId, .refused(Self.screenChangedError, .notFound), used: "ax")
         }
         guard let raw = payload["action"] as? [String: Any] else {
@@ -311,7 +316,7 @@ struct LiveActionExecutor: Sendable {
         // Ruling 81: ids are resolved against the registry as it was when
         // this act started; a perceive adopted meanwhile makes them stale.
         let outcome = await Self.$actExpiryMs.withValue(expiry) {
-            await Self.$actEpoch.withValue(registry.epoch) {
+            await Self.$actEpoch.withValue(epoch) {
                 await run(request, registry: registry)
             }
         }
@@ -666,11 +671,9 @@ struct LiveActionExecutor: Sendable {
         // up to and including the FIRST Return/Tab and stops there; the model
         // re-reads the screen and plans the rest.
         var terminator: String?
-        var typedChars = 0
         if now?.role != (kAXTextAreaRole as String),
            let i = text.firstIndex(where: { $0 == "\n" || $0 == "\r" || $0 == "\r\n" || $0 == "\t" }) {
             terminator = String(text[i])
-            typedChars = text[...i].unicodeScalars.count
             text = String(text[..<i])
         }
         // Unknown = secure (fail closed): no value or range is ever read.
@@ -730,8 +733,12 @@ struct LiveActionExecutor: Sendable {
             }
         }
         if let terminator {
-            // The Return/Tab is always a key press; the field is re-checked first.
-            if let failure = await typeWithEvents(terminator, into: element, secure: secure, pre: pre) { return failure }
+            // The Return/Tab is always a key press; the field is re-checked
+            // first. The prefix is already in the field: the reply says so.
+            let entered = text.utf16.count
+            if let failure = await typeWithEvents(terminator, into: element, secure: secure, alreadyEntered: entered,
+                                                  pre: pre) { return failure }
+            let typedChars = entered + terminator.utf16.count
             return RunResult(outcome: .failed("stopped at Return/Tab after \(typedChars) characters — the rest was not typed",
                                               pre), used: "events", typedChars: typedChars)
         }
@@ -806,33 +813,37 @@ struct LiveActionExecutor: Sendable {
         return await typeInto(focused, id: id, now: current, pre: .neutral, anchored)
     }
 
-    /// Role or subrole says password field, or can't be read (fail closed).
-    /// Ruling 92: true once the pid's focused element has been `element` on
-    /// every read for at least 150 ms (polled every 20 ms). Time is counted
+    private enum Settle { case settled, moved, stopped }
+
+    /// Ruling 92: `.settled` once the pid's focused element has been `element`
+    /// on every read for at least 150 ms (polled every 20 ms). Time is counted
     /// as the sleeps actually requested — a lower bound on the real elapsed
     /// time — and the wait also gives up after 500 ms of wall-clock time (slow
-    /// AX reads). Not settling in time, a halt or a cancellation fails closed.
-    private func focusSettlesOn(_ element: AXUIElement, pid: pid_t) async -> Bool {
+    /// AX reads): `.moved`. A halt, cancellation or expiry: `.stopped` (T2:
+    /// reported as such, not as "focus moved").
+    private func focusSettlesOn(_ element: AXUIElement, pid: pid_t) async -> Settle {
         let (stableMs, budgetMs, pollMs) = (150, 500, 20)
         let started = ContinuousClock.now
         func onAnchor() -> Bool { ax.focusedElement(ofPid: pid).map { CFEqual($0, element) } ?? false }
         var slept = 0
         var anchoredSince: Int? = onAnchor() ? 0 : nil
+        if stopped { return .stopped }
         while slept < budgetMs, ContinuousClock.now - started < .milliseconds(budgetMs) {
-            do { try await sleep(pollMs) } catch { return false }
+            do { try await sleep(pollMs) } catch { return .stopped }
             slept += pollMs
-            if stopped { return false }
+            if stopped { return .stopped }
             if onAnchor() {
                 let since = anchoredSince ?? slept
                 anchoredSince = since
-                if slept - since >= stableMs { return true }
+                if slept - since >= stableMs { return .settled }
             } else {
                 anchoredSince = nil
             }
         }
-        return false
+        return stopped ? .stopped : .moved
     }
 
+    /// Role or subrole says password field, or can't be read (fail closed).
     private func looksSecure(_ element: AXUIElement) -> Bool {
         guard case let .values(v, errors) = reader.read(element, [kAXRoleAttribute, kAXSubroleAttribute]) else { return true }
         if errors[kAXSubroleAttribute] != nil || errors[kAXRoleAttribute] != nil { return true }
@@ -859,17 +870,43 @@ struct LiveActionExecutor: Sendable {
     /// when typed, else the refusal/failure to report. Before any key event:
     /// the element's app is frontmost and none of our windows is key (I3), and
     /// the focus really moved to `element` (I1). Select-all for `replace_all`
-    /// goes through `AXSelectedTextRange`, never cmd+A. Cancellation stops the
-    /// typing between chunks (I8).
+    /// goes through `AXSelectedTextRange`, never cmd+A. A halt, cancellation
+    /// or expiry (the full `stopped` predicate, R84) stops the typing between
+    /// steps AND inside the hop that posts each one.
+    ///
+    /// `alreadyEntered`: UTF-16 units of the act's text the caller already
+    /// entered (an AX-set prefix). Every reply after any text was entered
+    /// carries `typed_chars` (UTF-16 units, Return/Tab included) and never
+    /// says "nothing was typed" (T3).
     private func typeWithEvents(_ text: String, into element: AXUIElement, secure: Bool, selectAll: Bool = false,
-                                collapseFirst: Bool = false, pre: Precheck) async -> RunResult? {
+                                collapseFirst: Bool = false, alreadyEntered: Int = 0,
+                                pre: Precheck) async -> RunResult? {
+        var typed = alreadyEntered
+        func fail(_ reason: String) -> RunResult {
+            typed == 0
+                ? RunResult(outcome: .refused(reason + "; nothing was typed.", pre), used: "events")
+                : RunResult(outcome: .failed(reason + "; \(typed) characters were typed before it stopped.", pre),
+                            used: "events", typedChars: typed)
+        }
+        func stoppedResult() -> RunResult {
+            if expired { return fail("expired") }
+            if halt.isHalted { return fail("Stopped by the owner") }
+            return fail("Stopped before the typing finished")
+        }
+        if stopped { return stoppedResult() }
         let pid = ax.pid(of: element)
-        if await ensureKeyboardTarget(pid) != nil { return keyboardRefusal(pre) }
-        if let unsafe = await keyboardIsSafe() { return RunResult(outcome: .refused(unsafe, pre), used: "events") }
-        _ = axSet(kAXFocusedAttribute, to: kCFBooleanTrue, on: element)
+        if await ensureKeyboardTarget(pid) != nil {
+            return stopped ? stoppedResult() : fail("Could not send the keys to the target app")
+        }
+        if await keyboardIsSafe() != nil {
+            return stopped ? stoppedResult() : fail("The keyboard focus is in the AI Agent app itself")
+        }
+        // T2: a refused focus write stops the typing (never ignored).
+        let focusSet = axSet(kAXFocusedAttribute, to: kCFBooleanTrue, on: element)
+        if stopped { return stoppedResult() }
+        guard focusSet == .success else { return fail("Could not focus the target field") }
         guard let pid, let focused = ax.focusedElement(ofPid: pid), CFEqual(focused, element) else {
-            return RunResult(outcome: .refused("The app did not move the keyboard focus (could not focus the target field); "
-                + "nothing was typed.", pre), used: "events")
+            return fail("The app did not move the keyboard focus (could not focus the target field)")
         }
         if selectAll {
             // The length is needed for the range, and a secure value is never read.
@@ -878,15 +915,15 @@ struct LiveActionExecutor: Sendable {
             var all = CFRange(location: 0, length: length ?? 0)
             guard let length, let value = AXValueCreate(.cfRange, &all), length >= 0,
                   axSet(kAXSelectedTextRangeAttribute, to: value, on: element) == .success else {
-                return RunResult(outcome: .refused("Could not select the field's text to replace it; nothing was typed.",
-                                                   pre), used: "events")
+                return stopped ? stoppedResult() : fail("Could not select the field's text to replace it")
             }
         }
         // Build the posting plan: key taps and ≤ 20-unit chunks. Ruling 90:
         // Return (\n, \r, \r\n) and Tab are ALWAYS their own step — never
         // inside a Unicode chunk — so focus can be re-checked after each one.
-        enum Step: Sendable { case key(CGKeyCode), chunk([UniChar]) }
-        var steps: [Step] = collapseFirst ? [.key(124)] : []                     // right arrow
+        // `units`: UTF-16 units of the text each step enters (\r\n is 2).
+        enum Step: Sendable { case key(CGKeyCode, units: Int), chunk([UniChar]) }
+        var steps: [Step] = collapseFirst ? [.key(124, units: 0)] : []          // right arrow
         var pending: [UniChar] = []
         func flush() {
             var start = 0
@@ -901,55 +938,57 @@ struct LiveActionExecutor: Sendable {
         }
         for character in text {
             switch character {
-            case "\n", "\r", "\r\n": flush(); steps.append(.key(36))                // return
-            case "\t": flush(); steps.append(.key(48))                                // tab
+            case "\n", "\r", "\r\n": flush(); steps.append(.key(36, units: character.utf16.count))   // return
+            case "\t": flush(); steps.append(.key(48, units: 1))                                      // tab
             default: pending.append(contentsOf: character.utf16)
             }
         }
         flush()
-        // X6: before EVERY step, in one MainActor hop that also posts it: none
-        // of our windows is key and the target is still frontmost.
-        var typed = 0
-        let (events, gate, frontmost, halt) = (self.events, self.ourWindowIsKeyNow, self.frontmostPid, self.halt)
+        // X6: before EVERY step, in one MainActor hop that also posts it: not
+        // stopped (halt, cancel, expiry), none of our windows is key and the
+        // target is still frontmost.
+        enum Hop: Sendable { case posted, stopped, notFrontmost }
+        let (events, gate, frontmost, isStopped) = (self.events, self.ourWindowIsKeyNow, self.frontmostPid, self.haltCheck)
         for (index, step) in steps.enumerated() {
-            if Task.isCancelled {
-                return RunResult(outcome: .failed("Stopped before the typing finished; \(typed) characters were typed.",
-                                                  pre), used: "events")
-            }
-            if halt.isHalted { return haltedResult(pre, used: "events") }
+            if stopped { return stoppedResult() }
             // The focus must still be on the anchored element, and the element
             // focused NOW must not read as a password field (Ruling 90). A field
             // that was secure from the start (the model typing into a password
             // field it was shown as one) keeps that exemption.
             guard let now = ax.focusedElement(ofPid: pid), CFEqual(now, element), secure || !looksSecure(now) else {
-                return RunResult(outcome: .failed("Stopped — the keyboard focus moved away from the field after \(typed) "
-                    + "characters were typed.", pre), used: "events")
+                return fail("Stopped — the keyboard focus moved away from the field")
             }
-            let posted: Bool = await MainActor.run {
-                guard !halt.isHalted, !gate(), frontmost() == pid else { return false }
+            let hop: Hop = await MainActor.run {
+                if isStopped() { return .stopped }
+                guard !gate(), frontmost() == pid else { return .notFrontmost }
                 let source = SyntheticEvents.makeSource()
                 switch step {
-                case let .key(code):
+                case let .key(code, _):
                     if let d = SyntheticEvents.key(code, down: true, flags: [], source: source) { events.post(d) }
                     if let u = SyntheticEvents.key(code, down: false, flags: [], source: source) { events.post(u) }
                 case let .chunk(units):
                     if let d = SyntheticEvents.unicode(units, down: true, source: source) { events.post(d) }
                     if let u = SyntheticEvents.unicode(units, down: false, source: source) { events.post(u) }
                 }
-                return true
+                return .posted
             }
-            guard posted else {
-                return RunResult(outcome: .failed("Stopped — focus left the target app after \(typed) characters were typed.",
-                                                  pre), used: "events")
+            switch hop {
+            case .posted: break
+            case .stopped: return stoppedResult()
+            case .notFrontmost: return fail("Stopped — focus left the target app")
             }
-            if case let .chunk(units) = step { typed += String(decoding: units, as: UTF16.self).count }
+            switch step {
+            case let .chunk(units): typed += units.count
+            case let .key(_, units): typed += units
+            }
             // Ruling 90/92: Return/Tab can move focus (submit a form, jump to
             // the password field). Before typing more, focus must stay on the
             // anchor for >= 150 ms (polled every 20 ms, at most 500 ms).
-            if case let .key(code) = step, code == 36 || code == 48, index < steps.count - 1 {
-                guard await focusSettlesOn(element, pid: pid) else {
-                    return RunResult(outcome: .failed("The keyboard focus moved after Return/Tab — stopped after "
-                        + "\(typed) characters.", pre), used: "events")
+            if case let .key(code, _) = step, code == 36 || code == 48, index < steps.count - 1 {
+                switch await focusSettlesOn(element, pid: pid) {
+                case .settled: break
+                case .stopped: return stoppedResult()
+                case .moved: return fail("The keyboard focus moved after Return/Tab")
                 }
             }
         }
@@ -1130,7 +1169,7 @@ struct LiveActionExecutor: Sendable {
                 if let e = SyntheticEvents.mouse(.leftMouseDragged, at: p, button: .left, source: source), post(e) {
                     last = p
                 }
-                if Task.isCancelled || halt.isHalted { stopped = true; break }
+                if self.stopped { stopped = true; break }       // halt, cancel or expiry (T2)
                 usleep(8_000)
             }
             let release = stopped ? last : to
@@ -1139,8 +1178,10 @@ struct LiveActionExecutor: Sendable {
             }
             return stopped
         }
-        if cancelled { return RunResult(outcome: .failed("Stopped during drag; the item was not dropped at the destination.",
-                                                         pre), used: "events") }
+        if cancelled {
+            let why = expired ? "expired during the drag" : "Stopped during drag"
+            return RunResult(outcome: .failed("\(why); the item was not dropped at the destination.", pre), used: "events")
+        }
         let after = target.flatMap { AXElementMapBuilder.describe($0.element, id: $0.id, reader: reader) }
         return RunResult(outcome: .done(pre), used: "events", after: after)
     }
