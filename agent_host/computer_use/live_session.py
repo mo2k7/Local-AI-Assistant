@@ -1221,7 +1221,7 @@ class LiveSession:
             # Never cancelled by an owner control; bounded so a hung app can't hang us.
             result = await asyncio.wait_for(
                 self._actuator.act(payload, **self._perceive_kw(state)),
-                timeout=self._policy.act_wait_s,
+                timeout=self._policy.act_wait_for(action.name),  # Ruling 111
             )
         except TimeoutError:
             raise _ActUnknown from None
@@ -1256,7 +1256,8 @@ class LiveSession:
                 "have completed. It was not retried; re-check the screen before trying "
                 "again." if unknown.owner_hold else
                 f"The result is unknown: the app did not answer within "
-                f"{self._policy.act_wait_s:g} s. It was not retried; re-check the screen "
+                f"{self._policy.act_wait_for(action.name):g} s. It was not retried; re-check "
+                "the screen "
                 "before trying again.",
             ))
             self._emit_quietly("step", index=self._step, text=action.intent, status="failed")

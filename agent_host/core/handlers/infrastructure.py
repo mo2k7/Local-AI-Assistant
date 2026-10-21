@@ -1070,7 +1070,10 @@ class InfrastructureHandlers:
         session = LiveSession(
             reasoner,
             IPCScreenSource(outbox, pending),
-            IPCActuator(outbox, pending, act_timeout_s=policy.act_timeout_s),
+            IPCActuator(
+                outbox, pending, act_timeout_s=policy.act_timeout_s,
+                shell_act_timeout_s=policy.shell_act_timeout_s,
+            ),
             ui_sink,
             Guard(),
             IPCGuardPrompt(

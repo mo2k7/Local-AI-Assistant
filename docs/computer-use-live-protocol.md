@@ -742,8 +742,9 @@ used. If the app has perceived again since then, it refuses the act with the `sc
 this action was planned` prefix (C1) and does nothing.
 
 **C12. `expires_at_ms` (R84).** Every `act` carries `expires_at_ms`: unix epoch milliseconds,
-`max(act_timeout, 3 s) − 1 s` after it was sent, so it always expires before the backend stops
-waiting. The app refuses an act it reads after that (or whose `expires_at_ms` is missing or not a
+`max(act_timeout, 3 s) − 1 s` after it was sent (15 s − 1 s by default; a `run_shell` act uses the
+shell act timeout, 60 s − 1 s, R111), so it always expires before the backend stops waiting. The app
+kills a shell command's process group when its act expires, so a command never outlives its act. The app refuses an act it reads after that (or whose `expires_at_ms` is missing or not a
 number) with `expired — nothing was done`, and stops a long act (typing, a drag) between steps once
 it expires.
 
