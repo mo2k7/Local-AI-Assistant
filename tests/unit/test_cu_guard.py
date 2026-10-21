@@ -365,7 +365,7 @@ def test_delete_discard_purchase_settings_permission() -> None:
 
     # Settings: any interaction in System Settings, and opening it.
     for bundle in ("com.apple.systempreferences", "com.apple.Settings"):
-        settings = screen(el(9, "AXCheckBox", "Wi-Fi"), app="System Settings", bundle=bundle)
+        settings = screen(el(90, "AXWindow", "Window", (0.0, 0.0, 1440.0, 900.0)), el(9, "AXCheckBox", "Wi-Fi"), app="System Settings", bundle=bundle)
         verdict = verdict_for("click", {"element_id": 9}, settings)
         assert verdict is not None and verdict.category is GuardCategory.SETTINGS, bundle
         assert verdict.allow_for_task_permitted
@@ -902,6 +902,7 @@ def test_drop_outside_front_window_is_delete() -> None:
 
 def test_new_task_clears_allowances_keeps_denials() -> None:
     state = screen(
+        el(90, "AXWindow", "Window", (0.0, 0.0, 1440.0, 900.0)), 
         el(1, "AXButton", "Send", (100.0, 100.0, 60.0, 24.0)),
         el(2, "AXButton", "Next", (200.0, 100.0, 60.0, 24.0)),
         app="Mail",
@@ -936,6 +937,7 @@ def test_literal_backslash_n_is_distinguishable() -> None:
 
 def test_allow_for_task_covers_same_target_only() -> None:
     state = screen(
+        el(90, "AXWindow", "Window", (0.0, 0.0, 1440.0, 900.0)), 
         el(1, "AXSearchField", "Search", (400.0, 100.0, 300.0, 30.0), focused=True),
         el(2, "AXButton", "Send", (800.0, 100.0, 60.0, 30.0)),
         el(3, "AXButton", "Save", (900.0, 100.0, 60.0, 30.0)),
@@ -950,6 +952,7 @@ def test_allow_for_task_covers_same_target_only() -> None:
 
     # The same search box again (even re-perceived with a new id and frame) is covered.
     again_state = screen(
+        el(90, "AXWindow", "Window", (0.0, 0.0, 1440.0, 900.0)), 
         el(7, "AXSearchField", "SEARCH", (410.0, 120.0, 300.0, 30.0), focused=True),
         app="Mail",
         bundle="com.apple.mail",
@@ -962,15 +965,15 @@ def test_allow_for_task_covers_same_target_only() -> None:
     save = guard.check(plan("click", {"element_id": 3}, state), state)
     assert send is not None and not guard.is_preallowed(send)
     assert save is not None and not guard.is_preallowed(save)
-    other_app = screen(el(1, "AXSearchField", "Search", focused=True), app="Notes",
+    other_app = screen(el(90, "AXWindow", "Window", (0.0, 0.0, 1440.0, 900.0)), el(1, "AXSearchField", "Search", focused=True), app="Notes",
                        bundle="com.apple.Notes")
     elsewhere = guard.check(plan("key", {"combo": "return"}, other_app), other_app)
     assert elsewhere is not None and not guard.is_preallowed(elsewhere)
 
     # Web forms are scoped by host.
-    web_a = screen(el(1, "AXTextField", "Search", focused=True), url="https://a.example/x")
-    web_a2 = screen(el(4, "AXTextField", "Search", focused=True), url="https://a.example/y?q=1")
-    web_b = screen(el(1, "AXTextField", "Search", focused=True), url="https://b.example/x")
+    web_a = screen(el(90, "AXWindow", "Window", (0.0, 0.0, 1440.0, 900.0)), el(1, "AXTextField", "Search", focused=True), url="https://a.example/x")
+    web_a2 = screen(el(90, "AXWindow", "Window", (0.0, 0.0, 1440.0, 900.0)), el(4, "AXTextField", "Search", focused=True), url="https://a.example/y?q=1")
+    web_b = screen(el(90, "AXWindow", "Window", (0.0, 0.0, 1440.0, 900.0)), el(1, "AXTextField", "Search", focused=True), url="https://b.example/x")
     first = guard.check(plan("key", {"combo": "return"}, web_a), web_a)
     assert first is not None
     guard.record(first, "task")
@@ -2894,3 +2897,50 @@ def test_delete_drag_onto_named_trash_still_task_allowable_if_category_permits(
     monkeypatch.setattr(GuardVerdict, "permits_task", staticmethod(lambda c: True))
     widened = Guard().check(action, state)
     assert widened is not None and widened.allow_for_task_permitted
+
+
+# --- Task 7 fix round 5 (P2: one fail-closed container predicate) ---------------------------
+
+
+def test_large_table_is_container_without_axwindow() -> None:
+    from agent_host.computer_use.screen_state import is_container
+
+    # p3: a "Send" table at 31% of a 900x700 window; with no AXWindow listed.
+    table = el(9, "AXTable", "Send", (100.0, 100.0, 640.0, 500.0))
+    for state in (screen(table, url="https://m.example/"),
+                  screen(el(1, "AXWindow", "Mail", (0.0, 0.0, 900.0, 700.0)), table,
+                         url="https://m.example/")):
+        assert is_container(table, state)
+        action = validate_action("click", {"intent": "send the message", "x": 120, "y": 110,
+                                           **WHY}, state)
+        verdict = Guard().check(action, state)
+        assert verdict is not None and not verdict.allow_for_task_permitted
+    # Not a container role, no AXWindow: the window is the elements' bounding box (never
+    # the screen size, which would let a big element slip under 25%).
+    cell = el(9, "AXCell", "Send", (100.0, 100.0, 640.0, 500.0))
+    state = screen(el(2, "AXStaticText", "Inbox", (0.0, 0.0, 10.0, 10.0)), cell)
+    assert is_container(cell, state)  # 72% of the bounding box (25% of the screen)
+    small = el(3, "AXButton", "Send", (20.0, 20.0, 60.0, 20.0))
+    assert not is_container(small, screen(el(2, "AXStaticText", "Inbox", (0.0, 0.0, 740.0, 600.0)),
+                                          small))
+
+
+def test_sheet_and_list_roles_are_containers() -> None:
+    from agent_host.computer_use.screen_state import is_container
+
+    for role in ("AXSheet", "AXTable", "AXOutline", "AXList", "AXBrowser", "AXTabGroup",
+                 "AXApplication", "AXWebArea", "AXWindow", "AXScrollArea", "AXGroup",
+                 "AXSplitGroup", "AXLayoutArea"):
+        small = el(9, role, "x", (10.0, 10.0, 20.0, 20.0))
+        state = screen(el(1, "AXWindow", "W", (0.0, 0.0, 1000.0, 800.0)), small)
+        assert is_container(small, state), role
+
+
+def test_container_roles_single_source() -> None:
+    from agent_host.computer_use import screen_state
+
+    assert not hasattr(guard_module, "_CONTAINER_ROLES")  # no private copy
+    assert guard_module.CONTAINER_ROLES is screen_state.CONTAINER_ROLES
+    assert {"AXWindow", "AXWebArea", "AXScrollArea", "AXSplitGroup", "AXSheet", "AXBrowser",
+            "AXTable", "AXOutline", "AXList", "AXApplication", "AXTabGroup", "AXGroup",
+            "AXLayoutArea"} <= screen_state.CONTAINER_ROLES

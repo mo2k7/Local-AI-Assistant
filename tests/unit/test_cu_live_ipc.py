@@ -87,6 +87,10 @@ def mail_state(op_id: str, title: str = "New Message") -> dict[str, Any]:
     payload = textedit_state(op_id, app_name="Mail", bundle_id="com.apple.mail",
                              window_title=title)
     payload["elements"] = [
+        # A window: without one the 25% container rule measures the elements' bounding box.
+        {"id": 1, "role": "AXWindow", "subrole": "", "label": title, "value": "",
+         "frame": [0.0, 0.0, 1440.0, 900.0], "enabled": True, "focused": False,
+         "selected": False, "secure": False, "text_selection": None, "actions": []},
         {"id": 6, "role": "AXButton", "subrole": "", "label": "Send", "value": "",
          "frame": [840.0, 520.0, 80.0, 40.0], "enabled": True, "focused": False,
          "selected": False, "secure": False, "text_selection": None, "actions": ["AXPress"]},
@@ -598,7 +602,7 @@ async def test_guard_payload_carries_what_truncated() -> None:
 
     def perceive(op_id: str, n: int) -> dict:
         state = mail_state(op_id)
-        state["elements"][0]["label"] = long_label
+        next(e for e in state["elements"] if e["id"] == 6)["label"] = long_label
         return state
 
     app.on_perceive = perceive

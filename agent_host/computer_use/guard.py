@@ -45,7 +45,12 @@ from typing import Literal
 from urllib.parse import unquote, urlsplit, urlunsplit
 
 from agent_host.computer_use.actions import PlannedAction, canonical_combo
-from agent_host.computer_use.screen_state import Element, ScreenState, is_container
+from agent_host.computer_use.screen_state import (
+    CONTAINER_ROLES,
+    Element,
+    ScreenState,
+    is_container,
+)
 
 
 _Frame = tuple[float, float, float, float]
@@ -265,16 +270,12 @@ _TEXT_ENTRY_ROLES = frozenset(
     {"AXTextField", "AXTextArea", "AXSearchField", "AXComboBox", "AXSecureTextField"}
 )
 _MULTILINE_ROLES = frozenset({"AXTextArea"})
-#: Containers: their label is a title (window, page, list). They are not part of the
-#: enclosing-element walk, and a drop onto one is not a specific drop target.
-_CONTAINER_ROLES = frozenset(
-    {
-        "AXWindow", "AXWebArea", "AXScrollArea", "AXSplitGroup", "AXSheet", "AXBrowser",
-        "AXTable", "AXOutline", "AXList", "AXApplication", "AXTabGroup",
-    }
-)
+#: Containers (screen_state.CONTAINER_ROLES, the one list): their label is a title
+#: (window, page, list). The walk up enclosing elements skips them but still reads groups
+#: and layout areas (R26'), and a drop onto any of them is not a specific drop target.
+_WALK_SKIPPED_ROLES = CONTAINER_ROLES - {"AXGroup", "AXLayoutArea"}
 #: A drop onto one of these is not a specific drop target (fail closed).
-_DROP_CONTAINER_ROLES = _CONTAINER_ROLES | {"AXGroup"}
+_DROP_CONTAINER_ROLES = CONTAINER_ROLES
 #: How much larger than the dragged item a drop target may be and still be specific.
 _MAX_DROP_AREA_RATIO = 16.0
 #: Elements a click activates. A click on anything else (text, image, generic group)
@@ -1010,7 +1011,7 @@ class _Classifier:
                 other
                 for other in self.state.elements
                 if other.id != el.id
-                and other.role not in _CONTAINER_ROLES
+                and other.role not in _WALK_SKIPPED_ROLES
                 and not _is_text_entry(other)
                 and _inside(el.frame, other.frame)
             ),
@@ -1028,7 +1029,7 @@ class _Classifier:
     def _is_unlabelled(el: Element) -> bool:
         """G5: an unlabelled group, actionable element or container."""
         return not _norm(el.label) and (
-            el.role == "AXGroup" or el.role in _ACTIONABLE_ROLES or el.role in _CONTAINER_ROLES
+            el.role in _ACTIONABLE_ROLES or el.role in CONTAINER_ROLES
         )
 
     def _descendants(self, el: Element, max_depth: int | None) -> list[Element]:

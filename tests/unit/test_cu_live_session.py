@@ -190,9 +190,9 @@ async def test_guard_deny_is_told_to_model_and_never_reasked() -> None:
 
 @pytest.mark.asyncio
 async def test_guard_once_acts_and_task_scope_skips_the_next_prompt() -> None:
-    state = screen(el(6, "AXButton", "Send", (840.0, 520.0, 80.0, 40.0)),
+    state = screen(el(1, "AXWindow", "Mail", (0.0, 0.0, 1440.0, 900.0)), el(6, "AXButton", "Send", (840.0, 520.0, 80.0, 40.0)),
                    app="Mail", bundle="com.apple.mail")
-    sent = screen(el(6, "AXButton", "Send", (840.0, 520.0, 80.0, 40.0)),
+    sent = screen(el(1, "AXWindow", "Mail", (0.0, 0.0, 1440.0, 900.0)), el(6, "AXButton", "Send", (840.0, 520.0, 80.0, 40.0)),
                   app="Mail", bundle="com.apple.mail", title="Sent")
     h = Harness(
         [act("click", element_id=6), act("click", element_id=6), done()],
@@ -384,7 +384,7 @@ async def test_governor_limits_steps() -> None:
 @pytest.mark.asyncio
 async def test_session_starts_a_new_guard_task() -> None:
     guard = Guard()
-    state = screen(el(6, "AXButton", "Send", (840.0, 520.0, 80.0, 40.0)),
+    state = screen(el(1, "AXWindow", "Mail", (0.0, 0.0, 1440.0, 900.0)), el(6, "AXButton", "Send", (840.0, 520.0, 80.0, 40.0)),
                    app="Mail", bundle="com.apple.mail")
     verdict = guard.check(validate_action("click", {"intent": "x", "element_id": 6}, state),
                           state)
@@ -1170,7 +1170,8 @@ async def test_coordinate_click_on_secure_field_record_is_bare() -> None:
 
 @pytest.mark.asyncio
 async def test_act_timeout_floor_applies_to_session_wait_and_expiry() -> None:
-    from agent_host.computer_use.live_ipc import MIN_ACT_TIMEOUT_S, IPCActuator, Outbox, PendingOps
+    from agent_host.computer_use.live_ipc import IPCActuator, Outbox, PendingOps
+    from agent_host.computer_use.types import MIN_ACT_TIMEOUT_S
 
     policy = SessionPolicy(perceive_timeout_s=0.5, act_timeout_s=0.05)
     # The session waits at least as long as the app may still act (the IPC expiry).
@@ -1274,3 +1275,69 @@ async def test_denial_on_a_button_stays_element_keyed() -> None:
     )
     await h.run()
     assert len(h.prompt.asked) == 1 and h.actuator.payloads == []
+
+
+# --- Task 7 fix round 5 (P1: a container denial is the physical click point) ---------------
+
+
+@pytest.mark.asyncio
+async def test_container_denial_by_id_blocks_same_spot_by_point() -> None:
+    # Denied by element id: the click would land on the frame centre (720, 490). The same
+    # spot by x/y, reworded, is still refused.
+    h = Harness(
+        [_act_i("click", "delete the row", element_id=1),
+         _act_i("click", "open the help", x=722, y=493, why_coordinates="centre"),
+         done()],
+        [_web_page()],
+        decisions=["deny", "once"],
+    )
+    await h.run()
+    assert [v.category.value for v in h.prompt.asked] == ["delete"]
+    assert h.actuator.payloads == []
+    second = h.history(2)[1]
+    assert not second.ok and "still denied" in second.note
+
+
+@pytest.mark.asyncio
+async def test_container_denial_by_point_blocks_same_spot_by_id() -> None:
+    h = Harness(
+        [_act_i("click", "delete the row", x=720, y=490, why_coordinates="centre"),
+         _act_i("double_click", "open the help", element_id=1),
+         done()],
+        [_web_page()],
+        decisions=["deny", "once"],
+    )
+    await h.run()
+    assert [v.category.value for v in h.prompt.asked] == ["delete"]
+    assert h.actuator.payloads == []
+    second = h.history(2)[1]
+    assert not second.ok and "still denied" in second.note
+
+
+@pytest.mark.asyncio
+async def test_container_denial_by_id_still_allows_far_point() -> None:
+    h = Harness(
+        [_act_i("click", "delete the row", element_id=1),
+         _act_i("click", "open the help", x=100, y=800, why_coordinates="help link"),
+         done()],
+        [_web_page()],
+        decisions=["deny"],
+    )
+    await h.run()
+    assert [v.category.value for v in h.prompt.asked] == ["delete"]
+    assert h.actuator.payloads and all(
+        p == {"type": "click", "x": 100.0, "y": 800.0} for p in h.actuator.payloads
+    )
+
+
+def test_non_finite_act_timeout_uses_default() -> None:
+    from agent_host.computer_use.live_ipc import IPCActuator, Outbox, PendingOps
+
+    async def _send(_message: dict) -> None:
+        return None
+
+    default = SessionPolicy().act_timeout_s
+    for bad in (float("nan"), float("inf"), float("-inf")):
+        assert SessionPolicy(act_timeout_s=bad).act_wait_s == default
+        actuator = IPCActuator(Outbox(_send), PendingOps(), act_timeout_s=bad)
+        assert actuator.act_wait_s == default

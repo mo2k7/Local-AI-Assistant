@@ -334,26 +334,43 @@ def _parse_actions(value: Any, where: str) -> tuple[str, ...]:
     return tuple(value)
 
 
-#: Rulings 95/97: roles that hold a whole page or pane.
+#: Rulings 95/97: roles that hold a whole page, pane or collection. The ONE list: the
+#: guard and the session both import it.
 CONTAINER_ROLES = frozenset(
-    {"AXWebArea", "AXWindow", "AXScrollArea", "AXGroup", "AXSplitGroup", "AXLayoutArea"}
+    {
+        "AXWindow", "AXWebArea", "AXScrollArea", "AXSplitGroup", "AXSheet", "AXBrowser",
+        "AXTable", "AXOutline", "AXList", "AXApplication", "AXTabGroup", "AXGroup",
+        "AXLayoutArea",
+    }
 )
 #: ... or any element covering at least this share of the window.
 CONTAINER_WINDOW_SHARE = 0.25
 
 
+def _window_area(state: ScreenState) -> float:
+    """The window for the 25% rule, failing closed: the largest AXWindow, else the
+    bounding box of every element. Never the screen size (a big element in a smaller
+    window would slip under 25%). The payload carries no separate front-window frame."""
+    windows = [w for w in state.elements if w.role == "AXWindow"]
+    if windows:
+        return max(w.frame[2] * w.frame[3] for w in windows)
+    if not state.elements:
+        return 0.0
+    left = min(e.frame[0] for e in state.elements)
+    top = min(e.frame[1] for e in state.elements)
+    right = max(e.frame[0] + e.frame[2] for e in state.elements)
+    bottom = max(e.frame[1] + e.frame[3] for e in state.elements)
+    return max(right - left, 0.0) * max(bottom - top, 0.0)
+
+
 def is_container(el: Element, state: ScreenState) -> bool:
     """Whether ``el`` is a container (Rulings 95/97): a container role, or any element
-    covering at least 25% of the window (the largest AXWindow, else the screen).
+    covering at least 25% of the window (see ``_window_area``).
 
     The one definition used by the session (point-keyed denials) and the guard (no
     "Allow for this task" on a container).
     """
     if el.role in CONTAINER_ROLES:
         return True
-    windows = [w for w in state.elements if w.role == "AXWindow"]
-    window_area = (
-        max(w.frame[2] * w.frame[3] for w in windows) if windows
-        else float(state.width_pt) * float(state.height_pt)
-    )
+    window_area = _window_area(state)
     return window_area > 0 and el.frame[2] * el.frame[3] >= CONTAINER_WINDOW_SHARE * window_area

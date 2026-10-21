@@ -206,13 +206,21 @@ def _target_sigs(
     Element ids give that element; points the element under them (or ``("pt", x, y)``
     when nothing is there); keys and untargeted typing the focused element. With
     ``points_on_containers`` (denial signatures, Ruling 95) a point on a container is
-    kept as the point itself.
+    kept as the point itself, and an element id naming a container becomes the point the
+    click lands on (its frame centre): a container denial is always a physical point.
     """
     args = action.args
     sigs: list[tuple[Any, ...]] = []
     for id_key, x_key, y_key in (("element_id", "x", "y"), ("to_element_id", "to_x", "to_y")):
         if id_key in args:
-            sigs.append(_element_sig(state.element(args[id_key])))
+            target = state.element(args[id_key])
+            if points_on_containers and target is not None and is_container(target, state):
+                # Fix round 5: the physical click point, where the executor clicks an
+                # element (its frame centre), so id and x/y forms of one spot match.
+                fx, fy, fw, fh = target.frame
+                sigs.append(("pt", fx + fw / 2, fy + fh / 2))
+            else:
+                sigs.append(_element_sig(target))
         elif x_key in args and y_key in args:
             x, y = float(args[x_key]), float(args[y_key])
             under = _hit(state, x, y)

@@ -33,7 +33,7 @@ from agent_host.computer_use.ports import (
     screen_state_from_payload,
 )
 from agent_host.computer_use.screen_state import ScreenState
-from agent_host.computer_use.types import MIN_ACT_TIMEOUT_S
+from agent_host.computer_use.types import floored_act_timeout
 
 logger = logging.getLogger(__name__)
 
@@ -244,7 +244,7 @@ class IPCActuator:
         self._pending = pending
         # Floored so expires_at_ms (timeout minus 1 s) is always in the future when sent;
         # the same floor as the session's wait (SessionPolicy.act_wait_s).
-        self._act_timeout_s = max(float(act_timeout_s), MIN_ACT_TIMEOUT_S)
+        self._act_timeout_s = floored_act_timeout(act_timeout_s)
 
     @property
     def act_wait_s(self) -> float:
