@@ -2386,4 +2386,59 @@ private let noRange = NSRange(location: NSNotFound, length: 0)
     // The snapshot sees the steer view too.
     #expect(LiveOverlayPanel.fieldEditorText(view) == "pasted text")
 }
+// MARK: - 13b-2: the SHELL approval chain (R55b + Ruling 100)
+
+@MainActor @Test func shellAllowRunsAuthThenLatchThenResolve() throws {
+    for scope in ["once", "task"] {
+        let (model, recorder, clock) = makeModel()
+        let auth = ManualAuth()
+        model.ownerAuth = auth
+        let latch = ShellApprovalLatch()
+        model.shellLatch = latch
+        let command = "ls -la ~/Documents\necho done"
+        var order: [String] = []
+        model.onGuard = { id, approved, sentScope in
+            // The latch already holds the exact command when the answer is sent.
+            order.append("resolve:\(approved):\(sentScope):latched=\(latch.consume(command))")
+        }
+        model.apply(kind: "guard", payload: guardPayload(category: "shell", buttons: ["deny", "once", "task"],
+                                                         what: command))
+        #expect(model.guardCard?.permissionNote == ShellRunner.permissionNote)
+        armAndClick(model, recorder, clock, scope)
+        #expect(order.isEmpty)                                   // the click alone sends nothing
+        #expect(auth.reasons.count == 1)
+        #expect(!latch.consume(command))                         // and approves nothing yet
+        auth.finish(true)
+        #expect(order == ["resolve:true:\(scope):latched=true"])
+    }
+}
+
+@MainActor @Test func shellAuthFailureLeavesLatchEmpty() throws {
+    let (model, recorder, clock) = makeModel()
+    let auth = ManualAuth()
+    model.ownerAuth = auth
+    let latch = ShellApprovalLatch()
+    model.shellLatch = latch
+    model.apply(kind: "guard", payload: guardPayload(category: "shell", buttons: ["deny", "once"], what: "rm -rf build"))
+    armAndClick(model, recorder, clock, "once")
+    auth.finish(false)
+    #expect(recorder.guards.isEmpty)
+    #expect(!latch.consume("rm -rf build"))
+    // A command the latch refuses (a bidi override) is never answered either.
+    let (m2, r2, c2) = makeModel()
+    let a2 = ManualAuth()
+    m2.ownerAuth = a2
+    let l2 = ShellApprovalLatch()
+    m2.shellLatch = l2
+    m2.apply(kind: "guard", payload: guardPayload(category: "shell", buttons: ["deny", "once"],
+                                                  what: "echo safe\u{202E}fdsa"))
+    armAndClick(m2, r2, c2, "once")
+    a2.finish(true)
+    #expect(r2.guards.isEmpty)
+    #expect(m2.rejectionNote == LiveOverlayModel.shellNotApprovedNote)
+    // Non-shell cards carry no permission note.
+    let (m3, _, _) = makeModel()
+    m3.apply(kind: "guard", payload: guardPayload(category: "send_submit"))
+    #expect(m3.guardCard?.permissionNote == nil)
+}
 #endif

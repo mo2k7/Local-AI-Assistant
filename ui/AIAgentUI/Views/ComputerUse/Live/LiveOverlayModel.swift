@@ -3,7 +3,54 @@ import CoreFoundation
 import AppKit
 import CoreGraphics
 import Foundation
+import Security
 import SwiftUI
+
+// MARK: - Shell approval token (Ruling 94, moved here in 13b-2)
+
+/// Proof that a shell approval comes from the owner's real click on a SHELL
+/// guard card, after device-owner authentication (Ruling 100). Its init is
+/// `fileprivate`: only this file can create one, and the compiler enforces it.
+/// The per-launch nonce makes a bit-cast or zeroed value worthless, and the
+/// source scan (`tokenScanViolations`) stays as a backstop.
+struct OverlayApprovalToken: Sendable {
+    private let nonce: UInt64
+    /// A private stored property of a type only this file can name: no
+    /// initializer can be added in an extension elsewhere (Z4).
+    private let witness: OverlayTokenWitness
+
+    fileprivate init() {
+        nonce = overlayTokenNonce
+        witness = OverlayTokenWitness()
+    }
+
+    /// Minted by this file in this launch (the latch checks it).
+    var isGenuine: Bool { nonce == overlayTokenNonce }
+
+    #if DEBUG
+    /// Tests only (absent from release builds; the source scan forbids it in app code).
+    static func makeForTesting() -> OverlayApprovalToken { OverlayApprovalToken() }
+    #endif
+}
+
+fileprivate struct OverlayTokenWitness: Sendable {}
+
+/// The nonce never shows up in logs, `print`, `dump` or reflection.
+extension OverlayApprovalToken: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
+    var description: String { "OverlayApprovalToken(<redacted>)" }
+    var debugDescription: String { description }
+    var customMirror: Mirror { Mirror(self, children: [], displayStyle: .struct) }
+}
+
+/// Minted once per launch from the system CSPRNG; never 0.
+fileprivate let overlayTokenNonce: UInt64 = {
+    var n: UInt64 = 0
+    while n == 0 {
+        let status = withUnsafeMutableBytes(of: &n) { SecRandomCopyBytes(kSecRandomDefault, $0.count, $0.baseAddress!) }
+        if status != errSecSuccess { n = UInt64.random(in: 1...UInt64.max) }    // also a CSPRNG on Darwin
+    }
+    return n
+}()
 
 // Live control overlay state (Task 12).
 //
@@ -36,6 +83,11 @@ struct LiveStep: Identifiable, Equatable {
 struct LiveHeard: Equatable {
     let text: String
     let effect: String
+}
+
+struct LiveAsk: Equatable {
+    let id: String
+    let question: String
 }
 
 struct LiveArrow: Equatable {
@@ -73,6 +125,9 @@ struct GuardCard: Equatable {
     /// Known button ids, always including `deny`, in canonical order
     /// deny · show_first · once · task (never payload order).
     let buttons: [String]
+    /// SHELL cards: the backend's command exactly as sent (never the display
+    /// text): what the latch approves after owner authentication (13b-2).
+    var rawShellCommand: String?
     let timeoutSeconds: Int
     let frame: CGRect?
     /// When the card appeared; Allow is armed only after `allowDwell` (Ruling 32).
@@ -106,6 +161,9 @@ struct GuardCard: Equatable {
     var authPending = false
 
     var isLive: Bool { !answered && !expired }
+
+    /// Ruling 99: SHELL cards say the command runs without our permissions.
+    var permissionNote: String? { category == "shell" ? ShellRunner.permissionNote : nil }
 
     var title: String { GuardCard.title(forCategory: category) }
     var buttonTitles: [String] { buttons.map(GuardCard.buttonTitle(for:)) }
@@ -304,6 +362,14 @@ final class LiveOverlayModel: ObservableObject {
     @Published var listening = false
     /// Mic strip text (Task 13 sets "Voice unavailable — type instead" etc.).
     @Published var voiceStatus: String = "Hold fn to talk"
+    /// Owner-input detection is limited for this session (T11 `onDegraded`).
+    @Published var ownerInputNote: String?
+    /// A temporary limitation, e.g. a password field holds secure input (T11 `onLimited`).
+    @Published var ownerInputLimitation: String?
+    /// The open question from the agent (`ui.ask`, R44/R59), answered in the steer field.
+    @Published private(set) var ask: LiveAsk?
+    /// Bumped to ask the steer field to take keyboard focus (an `ask` arrived).
+    @Published private(set) var steerFocusRequests = 0
 
     // Callbacks to the glue layer.
     /// `computer.control {action, mode?}`.
@@ -364,6 +430,8 @@ final class LiveOverlayModel: ObservableObject {
 
     /// Device-owner authentication for high-risk approvals (Ruling 100).
     var ownerAuth: OwnerAuthenticating = LAOwnerAuthenticator()
+    /// Where an authenticated SHELL approval is recorded (13b-2; a test seam).
+    var shellLatch: ShellApprovalLatch = .shared
 
     /// Optional init-injected override of the approval event (tests only);
     /// production always reads `dispatchingMouseUp`.
@@ -538,6 +606,9 @@ final class LiveOverlayModel: ObservableObject {
         case "guard": applyGuard(payload)
         case "guard_resolved": applyGuardResolved(payload)
         case "done": applyDone(payload)
+        case "ask": applyAsk(payload)
+        case "ask_resolved":
+            if let id = LivePayload.text(payload["ask_id"], max: 128), ask?.id == id { ask = nil }
         case "error":
             if let text = LivePayload.text(payload["text"], max: 1_000) { errorText = text }
         default: break
@@ -551,6 +622,19 @@ final class LiveOverlayModel: ObservableObject {
         lastDown = nil; consumedClick = nil
         taskText = ""; summary = nil; errorText = nil
         isFinished = false; pointing = false; listening = false
+        ask = nil; ownerInputNote = nil; ownerInputLimitation = nil
+    }
+
+    private func applyAsk(_ p: [String: Any]) {
+        guard let id = LivePayload.text(p["ask_id"], max: 128), !id.isEmpty,
+              let question = LivePayload.text(p["question"], max: 1_000) else { return }
+        ask = LiveAsk(id: id, question: GuardText.sanitizeStrict(question, maxScalars: 1_000))
+        steerFocusRequests += 1
+    }
+
+    /// What push-to-talk has heard so far (the heard line, before the backend's own `heard`).
+    func voicePartial(_ text: String) {
+        heard = LiveHeard(text: GuardText.sanitizeStrict(text, maxScalars: 500), effect: "")
     }
 
     private func applyArrow(_ p: [String: Any]) {
@@ -626,6 +710,7 @@ final class LiveOverlayModel: ObservableObject {
             || (p["owner_auth"] as? NSNumber).map { LivePayload.isBool($0) && $0.boolValue } == true
         card.ownerAuthRequired = flaggedAuth || GuardCard.highRiskCategories.contains(card.category)
         if card.category == "shell" {
+            card.rawShellCommand = rawWhat
             let summary = GuardCard.nonAsciiSummary(rawWhat)
             card.nonAsciiScalars = summary.entries
             card.nonAsciiMore = summary.more
@@ -1098,10 +1183,24 @@ final class LiveOverlayModel: ObservableObject {
             return
         }
         guard card.isLive, isAllowArmed, card.buttons.contains(button) else { return }
+        let scope = button == "task" ? "task" : "once"
+        if card.category == "shell" {
+            // 13b-2 chain: real click → owner auth → latch → answer. Only this
+            // success branch ever creates a token or approves a command; if the
+            // latch refuses (unacceptable characters), nothing is sent.
+            guard let command = card.rawShellCommand,
+                  shellLatch.approve(command, scope: scope == "task" ? .task : .once, token: OverlayApprovalToken())
+            else {
+                setRejection(Self.shellNotApprovedNote)
+                return
+            }
+        }
         card.answered = true
         guardCard = card
-        onGuard?(card.guardId, true, button == "task" ? "task" : "once")
+        onGuard?(card.guardId, true, scope)
     }
+
+    static let shellNotApprovedNote = "Not approved — this command can't be allowed. Deny it, or ask for a different one."
 
     static let ownerAuthFailedNote = "Not approved — Touch ID or password didn't succeed. Allow again or Deny."
 

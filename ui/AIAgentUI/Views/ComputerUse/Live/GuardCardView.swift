@@ -67,6 +67,13 @@ struct GuardCardView: View {
                     .lineLimit(4)
                     .fixedSize(horizontal: false, vertical: true)
             }
+            if let note = card.permissionNote {
+                // Ruling 99: the command runs without this app's permissions.
+                Text(verbatim: note)
+                    .font(.system(size: 10))
+                    .foregroundStyle(Color(white: 0.6))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             HStack(spacing: 6) {
                 ForEach(card.buttons, id: \.self) { id in
                     guardButton(id)

@@ -95,8 +95,22 @@ private struct SteerTextField: NSViewRepresentable {
         return scroll
     }
 
+    func makeCoordinator() -> Coordinator { Coordinator(seen: model.steerFocusRequests) }
+
+    /// The last focus request the field acted on (`ui.ask`, 13b-2).
+    @MainActor final class Coordinator {
+        var seenFocusRequests: Int
+        init(seen: Int) { seenFocusRequests = seen }
+    }
+
     func updateNSView(_ scroll: NSScrollView, context: Context) {
-        (scroll.documentView as? SteerTextView)?.onEditingEnded = onEditingEnded
+        guard let view = scroll.documentView as? SteerTextView else { return }
+        view.onEditingEnded = onEditingEnded
+        // An agent question arrived: put the owner's cursor in the field.
+        if model.steerFocusRequests != context.coordinator.seenFocusRequests {
+            context.coordinator.seenFocusRequests = model.steerFocusRequests
+            view.window?.makeFirstResponder(view)
+        }
     }
 }
 

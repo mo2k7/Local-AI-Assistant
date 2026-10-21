@@ -665,6 +665,7 @@ final class AppState: ObservableObject {
     /// Computer-Use OS-action agent: handles `computer.*` IPC lifecycle events
     /// (screen capture + pointer/keyboard/app/shell execution) on macOS.
     private var computerUseAgent: ComputerUseAgent?
+    private var liveSessionGlue: LiveSessionGlue?
     private var systemEventRouter: SystemEventRouter?
     private var permissionsMissingObserver: NSObjectProtocol?
     #endif
@@ -937,6 +938,10 @@ final class AppState: ObservableObject {
         // Computer-Use OS-action agent shares the existing IPCClient instance.
         let cuAgent = ComputerUseAgent(ipc: ipcClient)
         self.computerUseAgent = cuAgent
+        // 13b-2: the live overlay (T12), owner-input monitor (T11) and
+        // push-to-talk (T13a), bound to the agent's session lifecycle.
+        cuAgent.overlayHitTester = LiveOverlayController.shared
+        self.liveSessionGlue = LiveSessionGlue(agent: cuAgent, overlay: LiveOverlayController.shared)
         // Q4: the ONE wiring from a permission denial to the onboarding modal.
         permissionsMissingObserver = NotificationCenter.default.addObserver(
             forName: .computerUsePermissionsMissing, object: nil, queue: .main

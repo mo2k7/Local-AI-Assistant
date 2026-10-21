@@ -23,6 +23,8 @@ struct TaskPanelView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 stepsList
+                if let ask = model.ask { askBox(ask) }
+                if let note = model.ownerInputLimitation ?? model.ownerInputNote { ownerInputBox(note) }
                 if let heard = model.heard { heardBox(heard) }
                 if let error = model.errorText { errorBox(error) }
                 if let summary = model.summary { summaryBox(summary) }
@@ -107,6 +109,26 @@ struct TaskPanelView: View {
                     .strokeBorder(isNow ? LiveOverlayPalette.purple : Color.clear, lineWidth: 1)
             )
             .opacity(dim ? 0.55 : 1)
+    }
+
+    /// `ui.ask`: the agent's question; the steer field takes focus to answer it.
+    private func askBox(_ ask: LiveAsk) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text("❓ The agent asks:").bold()
+            Text(verbatim: ask.question).fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(6)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 5).fill(LiveOverlayPalette.purple.opacity(0.25)))
+    }
+
+    /// T11: owner-input detection is limited (degraded) or paused (secure input).
+    private func ownerInputBox(_ note: String) -> some View {
+        Text(verbatim: "⚠︎ " + note)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(6)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 5).fill(Color.orange.opacity(0.22)))
     }
 
     private func heardBox(_ heard: LiveHeard) -> some View {

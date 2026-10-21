@@ -103,6 +103,12 @@ private func tokenScanViolationsIn(_ text: String) -> [String] {
         found.append("init reference or metatype")
     }
     if compact.range(of: #"\bunsafeBitCast\s*\("#, options: .regularExpression) != nil { found.append("unsafeBitCast") }
+    // 13b-2: the init is fileprivate; any construction or the DEBUG test
+    // factory outside the overlay model is a violation.
+    if compact.range(of: #"\bOverlayApprovalToken\s*\("#, options: .regularExpression) != nil {
+        found.append("construction")
+    }
+    if compact.contains("makeForTesting") { found.append("test factory") }
     return found
 }
 
@@ -124,14 +130,18 @@ private func tokenScanViolationsIn(_ text: String) -> [String] {
         .deletingLastPathComponent().deletingLastPathComponent()
         .deletingLastPathComponent().deletingLastPathComponent()      // …/ui
         .appendingPathComponent("AIAgentUI")
-    let allowed: Set<String> = ["Views/ComputerUse/Live/LiveOverlayModel.swift",
-                                "Services/ComputerUse/Live/ShellApprovalLatch.swift"]
+    // 13b-2: only the overlay model (where the token lives). The latch file
+    // is scanned too, minus its one disclaim bit-cast (Ruling 99).
+    let allowed: Set<String> = ["Views/ComputerUse/Live/LiveOverlayModel.swift"]
     let files = try #require(FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil))
     var offenders: [String] = []
     var scanned = 0
     for case let url as URL in files where url.pathExtension == "swift" {
         scanned += 1
-        let text = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
+        var text = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
+        if url.lastPathComponent == "ShellApprovalLatch.swift" {
+            text = text.replacingOccurrences(of: "unsafeBitCast(symbol, to: DisclaimFunction.self)", with: "")
+        }
         let rel = url.path.replacingOccurrences(of: root.path + "/", with: "")
         if !allowed.contains(rel), !tokenScanViolations(text).isEmpty { offenders.append(rel) }
     }

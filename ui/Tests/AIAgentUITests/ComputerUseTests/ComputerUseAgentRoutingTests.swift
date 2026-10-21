@@ -15,6 +15,7 @@ final class FakeLiveIPC: LiveComputerIPC {
     private(set) var actResults: [[String: Any]] = []
     private(set) var controls: [(action: String, mode: String?)] = []
     private(set) var steers: [(kind: String, text: String?, askId: String?)] = []
+    private(set) var steerDetails: [(point: CGPoint?, elementId: Int?)] = []
     private(set) var confirms: [(requestId: String, approved: Bool, scope: String?)] = []
     private(set) var stops = 0
     /// The backend never answers the stop RPC (kill switch must not wait for it).
@@ -33,6 +34,7 @@ final class FakeLiveIPC: LiveComputerIPC {
     func sendControl(action: String, mode: String?) async throws { controls.append((action, mode)) }
     func sendSteer(kind: String, text: String?, askId: String?, point: CGPoint?, elementId: Int?) async throws {
         steers.append((kind, text, askId))
+        steerDetails.append((point, elementId))
     }
     func confirmToolExecution(requestId: String, approved: Bool, scope: String?) async throws {
         confirms.append((requestId, approved, scope))

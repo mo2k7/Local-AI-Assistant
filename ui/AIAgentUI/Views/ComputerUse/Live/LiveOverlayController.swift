@@ -48,6 +48,14 @@ final class LiveOverlayController {
 
     var isVisible: Bool { panel?.isVisible ?? false }
 
+    /// Called after every `hide()` (13b-2 re-creates push-to-talk: hide disarms it).
+    var onHidden: (@MainActor () -> Void)?
+
+    /// The overlay panel's window number, for the executor's X8 check: our only
+    /// window that may sit on top of a point and still let the agent act there
+    /// (where it is click-through).
+    static func windowNumbers(panelNumber: Int?) -> Set<Int> { panelNumber.map { [$0] } ?? [] }
+
     private var panel: LiveOverlayPanel?
     private var regions = OverlayHitRegions(rects: [])
     /// The guard card's final frame, for the card it was measured for (C2).
@@ -116,6 +124,7 @@ final class LiveOverlayController {
         setCountdownRunning(false)
         model.talkDisarmed()
         panel?.orderOut(nil)
+        onHidden?()
     }
 
     /// Whether `point` (protocol coordinates: top-left of the primary display)
@@ -763,4 +772,13 @@ struct LiveOverlayRootView: View {
         }
     }
 }
+// MARK: - 13b-2 glue conformances
+
+/// R43 / X8: the executor refuses points on the overlay's controls and lets
+/// the agent act through the click-through rest of the panel.
+extension LiveOverlayController: OverlayHitTesting {
+    var overlayWindowNumbers: Set<Int> { Self.windowNumbers(panelNumber: overlayWindowNumber) }
+}
+
+extension LiveOverlayController: LiveOverlayDriving {}
 #endif

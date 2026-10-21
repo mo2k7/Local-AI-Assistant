@@ -95,6 +95,13 @@ final class ComputerUseAgent {
 
     var uiSink: any LiveUISink = NoopLiveUISink()
 
+    /// 13b-2: the live overlay / monitor / push-to-talk glue (session lifecycle,
+    /// injections). nil in tests that drive the agent alone.
+    weak var live: (any LiveSessionHooks)?
+
+    /// Whether the executor has the overlay hit-tester (tests).
+    var executorOverlayIsSet: Bool { executor.overlay != nil }
+
     /// The overlay's interactive regions, for the executor's own-app refusal
     /// (Ruling 43). nil here; T13b-2 sets `LiveOverlayController.shared`.
     var overlayHitTester: (any OverlayHitTesting)? {
@@ -198,6 +205,7 @@ final class ComputerUseAgent {
             if request.isTask, approved {
                 if self.stops == stopsWhenShown {
                     self.taskApprovalAnswered(requestKindIsTask: true, approved: true)
+                    self.live?.sessionStarted(task: request.summary)
                 } else {
                     effective = false   // stopped meanwhile: the task is not started
                 }
@@ -268,7 +276,9 @@ final class ComputerUseAgent {
 
     func sendControl(_ action: String, mode: String? = nil) {
         switch action {
-        case "stop": stopLocally()
+        case "stop":
+            stopLocally()
+            live?.sessionEnded()
         case "take_over", "pause":
             ownerHolds = true
             executor.halt.halt()
@@ -293,6 +303,7 @@ final class ComputerUseAgent {
     /// backend, without waiting for it.
     func killSwitch() {
         stopLocally()
+        live?.killSwitchPressed()
         ComputerUseApprovalController.shared.dismissAll()
         let ipc = self.ipc
         Task { try? await ipc.sendComputerStop() }
@@ -301,6 +312,7 @@ final class ComputerUseAgent {
     /// J2: the backend went away: same as a stop.
     func backendDisconnected() {
         stopLocally()
+        live?.sessionEnded()
         ComputerUseApprovalController.shared.dismissAll()
     }
 
@@ -324,6 +336,7 @@ final class ComputerUseAgent {
 
     private func sessionEnded() {
         stopLocally()
+        live?.sessionEnded()
     }
 
     // MARK: perceive / act
@@ -399,10 +412,16 @@ final class ComputerUseAgent {
         let data = JSONSerialization.isValidJSONObject(payload) ? try? JSONSerialization.data(withJSONObject: payload) : nil
         let (executor, registry) = (self.executor, self.registry)
         let generation = self.generation
-        let (token, task) = trackWithToken(opId) { [weak self] in
+        // R34: the overlay is click-through (and the monitor ignores our events)
+        // for exactly as long as the executor may inject; restored after
+        // `perform` returns, whatever happened (it always returns).
+        let live = self.live
+        live?.injection(true)
+        let (token, task) = trackWithToken(opId) { [weak self, weak live] in
             let fresh = data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
                 ?? ["op_id": opId]
             let result = await executor.perform(fresh, registry: registry)
+            await MainActor.run { live?.injection(false) }
             guard !Task.isCancelled, await self?.isCurrent(generation) == true else { return }   // stopped: dropped
             try? await ipc.sendActResult(result)
         }

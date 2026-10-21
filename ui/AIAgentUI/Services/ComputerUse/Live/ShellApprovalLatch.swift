@@ -1,48 +1,6 @@
 #if os(macOS)
 import Darwin
 import Foundation
-import Security
-
-/// Proof that an approval comes from the owner's real click on a SHELL guard
-/// card. ONLY `Views/ComputerUse/Live/LiveOverlayModel.swift` may construct it
-/// (tests too); `shellLatchApproveOnlyCalledFromOverlay` scans the app sources
-/// and fails on any other caller. The deliberately awkward initializer name is
-/// the marker that scan looks for.
-///
-/// Ruling 94: the token carries this launch's random nonce, which the latch
-/// checks, so a bit-cast or zeroed value is not a token. (13b-2 moves the type
-/// into LiveOverlayModel.swift with a `fileprivate init`, so the compiler
-/// enforces who constructs it; the source scan stays as a backstop.)
-struct OverlayApprovalToken: Sendable {
-    fileprivate let nonce: UInt64
-    /// A private stored property of a type only this file can name: no
-    /// initializer can be added in an extension elsewhere (Z4).
-    private let witness: Witness
-    init(onlyTheLiveOverlayModelMayCreateThis _: Void) {
-        nonce = launchNonce
-        witness = Witness()
-    }
-}
-
-fileprivate struct Witness: Sendable {}
-
-/// Polish: the nonce never shows up in logs, `print`, `dump` or a debugger's
-/// reflection (an approval token is a capability).
-extension OverlayApprovalToken: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
-    var description: String { "OverlayApprovalToken(<redacted>)" }
-    var debugDescription: String { description }
-    var customMirror: Mirror { Mirror(self, children: [], displayStyle: .struct) }
-}
-
-/// Minted once per launch from the system CSPRNG; never 0.
-fileprivate let launchNonce: UInt64 = {
-    var n: UInt64 = 0
-    while n == 0 {
-        let status = withUnsafeMutableBytes(of: &n) { SecRandomCopyBytes(kSecRandomDefault, $0.count, $0.baseAddress!) }
-        if status != errSecSuccess { n = UInt64.random(in: 1...UInt64.max) }    // also a CSPRNG on Darwin
-    }
-    return n
-}()
 
 /// App-side, fail-closed gate for `run_shell` (Rulings 55b, 68, X2). The
 /// executor runs a command only when this latch holds that EXACT command,
@@ -94,7 +52,7 @@ final class ShellApprovalLatch: @unchecked Sendable {
     /// False (nothing recorded) for an unacceptable command.
     @discardableResult
     func approve(_ command: String, scope: Scope, token: OverlayApprovalToken) -> Bool {
-        guard token.nonce == launchNonce else { return false }      // Ruling 94: a forged token
+        guard token.isGenuine else { return false }      // Ruling 94: a forged / bit-cast token
         guard Self.isAcceptableCommand(command) else { return false }
         let key = Array(command.utf8)
         lock.lock(); defer { lock.unlock() }

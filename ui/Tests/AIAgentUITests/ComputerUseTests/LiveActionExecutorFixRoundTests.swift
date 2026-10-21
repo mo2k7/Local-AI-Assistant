@@ -47,7 +47,7 @@ struct AZERTYTestLayout: KeyboardLayoutProviding {
 private func keyDowns(_ p: RecordingPoster) -> [CGEvent] { p.events.filter { $0.type == .keyDown } }
 
 /// Tests may construct the overlay-only token.
-let testToken = OverlayApprovalToken(onlyTheLiveOverlayModelMayCreateThis: ())
+let testToken = OverlayApprovalToken.makeForTesting()
 
 // MARK: I1 — event typing verifies focus; select-all via AX
 

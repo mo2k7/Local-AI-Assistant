@@ -1,0 +1,388 @@
+#if os(macOS)
+import AppKit
+import CoreGraphics
+import Foundation
+import Testing
+@testable import AIAgentApp
+
+// Task 13b-2: the live overlay, owner-input monitor and push-to-talk bound to
+// ComputerUseAgent. Ruling 46: no panel is created or shown (the overlay is a
+// fake driver around a real model), no event tap or key monitor is installed,
+// no microphone or recogniser is touched, nothing is posted.
+
+@MainActor
+final class FakeOverlayDriver: LiveOverlayDriving {
+    let model = LiveOverlayModel()
+    var interactionSuspended = false { didSet { suspendLog.append(interactionSuspended) } }
+    private(set) var suspendLog: [Bool] = []
+    var onHidden: (@MainActor () -> Void)?
+    private(set) var handled: [String] = []
+    private(set) var began: [String] = []
+    private(set) var hides = 0
+    func handle(kind: String, payload: [String: Any]) {
+        handled.append(kind)
+        model.apply(kind: kind, payload: payload)
+    }
+    func beginSession(task: String) {
+        began.append(task)
+        model.reset()
+        model.taskText = task
+    }
+    func hide() {
+        hides += 1
+        model.talkDisarmed()
+        onHidden?()
+    }
+}
+
+@MainActor
+private final class StubRecognizer: SpeechRecognizing {
+    var isAvailable = true
+    var supportsOnDeviceRecognition = true
+    func start(onResult: @escaping @MainActor (String, Bool) -> Void, onError: @escaping @MainActor (String) -> Void,
+               onInterrupted: @escaping @MainActor (String) -> Void) throws {}
+    func finish() {}
+    func cancel() {}
+}
+
+@MainActor
+private final class StubAuthorization: SpeechAuthorizing, MicrophoneAuthorizing {
+    var status: SpeechAuthorization = .authorized
+    func request(_ completion: @escaping @MainActor (SpeechAuthorization) -> Void) { completion(.authorized) }
+}
+
+/// Everything the glue built, for the tests to drive.
+@MainActor
+final class GlueWorld {
+    let ipc = FakeLiveIPC()
+    let scene: FakeScene
+    let overlay = FakeOverlayDriver()
+    let panels = PanelLog()
+    let agent: ComputerUseAgent
+    var glue: LiveSessionGlue!
+    private(set) var monitors: [UserInputMonitor] = []
+    private(set) var pttSessions: [PushToTalkSession] = []
+    private(set) var pttCallbacks: [LivePTTCallbacks] = []
+    var tapInstalls = true
+    var secureInput = false
+
+    init(executor: ((FakeScene) -> LiveActionExecutor)? = nil) {
+        let scene = FakeScene()
+        self.scene = scene
+        agent = ComputerUseAgent(ipc: ipc, provider: fakeAgentProvider(), executor: executor?(scene) ?? scene.executor(),
+                                 registry: scene.registry, latch: ShellApprovalLatch(), startHalted: true,
+                                 permissions: { (true, true) },
+                                 presentApproval: { [panels] request, respond in panels.add(request.approvalId, respond) })
+        glue = LiveSessionGlue(
+            agent: agent, overlay: overlay, registry: scene.registry,
+            makeMonitor: { [unowned self] cb in
+                let monitor = UserInputMonitor(
+                    onRealInput: cb.onRealInput, isOverlayInput: { _ in false },
+                    onDegraded: cb.onDegraded, onLimited: cb.onLimited,
+                    tapHealth: TapHealthProbe(status: { .enabled }, reenable: {}),
+                    fallback: FallbackMonitorHooks(install: { _ in nil }, remove: { _ in }),
+                    eventTapInstaller: { [unowned self] in self.tapInstalls },
+                    isSecureInputEnabled: { [unowned self] in self.secureInput })
+                monitors.append(monitor)
+                return monitor
+            },
+            makePTT: { [unowned self] model, cb in
+                let ptt = PushToTalk(onPartial: cb.onPartial, onFinal: cb.onFinal, onUnavailable: cb.onUnavailable,
+                                     recognizer: StubRecognizer(), authorization: StubAuthorization(),
+                                     microphone: StubAuthorization(), isHeld: { _ in true },
+                                     isSuspended: cb.isSuspended, pollInterval: nil, releaseTail: nil)
+                let session = PushToTalkSession(model: model, ptt: ptt, isSuspended: cb.isSuspended,
+                                                isTrusted: { false }, onUnavailable: cb.onUnavailable)
+                pttSessions.append(session)
+                pttCallbacks.append(cb)
+                return session
+            },
+            startsKeyMonitors: false)
+    }
+
+    /// The owner approves a task: the live session starts.
+    func startSession(_ id: String = "task-1", summary: String = "Do it") {
+        agent.handle(event("approval_request", ["approval_id": id, "kind": "task", "reasons": ["computer_use"],
+                                                "action_type": "computer_use", "summary": summary]))
+        panels.shown.last?.respond(true)
+    }
+
+    func click(_ op: String) -> IPCSystemEvent {
+        event("act", ["expires_at_ms": farFutureMs, "perceive_id": 1, "op_id": op,
+                      "action": ["type": "click", "element_id": scene.id("Save")]])
+    }
+}
+
+@MainActor private func lastActOK(_ ipc: FakeLiveIPC) -> Bool { (ipc.actResults.last?["ok"] as? Bool) ?? false }
+
+@MainActor private func waitFor(_ condition: @MainActor () -> Bool) async {
+    for _ in 0..<100 where !condition() { try? await Task.sleep(nanoseconds: 5_000_000) }
+}
+
+// MARK: 1 — the overlay sink lifts the no-view refusal
+
+@Test @MainActor func boundOverlaySinkLiftsNoUIRefusal() async throws {
+    let w = GlueWorld()
+    #expect(w.agent.uiSink is NoopLiveUISink)
+    w.startSession(summary: "Rename the file")
+    #expect(w.agent.uiSink is LiveOverlaySink)
+    #expect(w.overlay.began == ["Rename the file"])
+    w.agent.handle(w.click("a1"))
+    await settle(w.agent)
+    #expect(lastActOK(w.ipc), "\(w.ipc.actResults.last ?? [:])")
+    // ui events reach the overlay model.
+    w.agent.handle(event("ui", ["kind": "step", "index": 1, "text": "Open Finder", "status": "acting"]))
+    #expect(w.overlay.handled == ["step"])
+    #expect(w.overlay.model.steps.map(\.text) == ["Open Finder"])
+    // Session end: the sink is unbound, the refusal is back.
+    w.agent.handle(event("ui", ["kind": "done", "summary": "ok"]))
+    #expect(w.overlay.handled == ["step", "done"])
+    #expect(w.agent.uiSink is NoopLiveUISink)
+}
+
+// MARK: 2 — overlay hit-testing
+
+@Test @MainActor func overlayWindowNumbersExcludeClickThroughPanel() {
+    let controller = LiveOverlayController(model: LiveOverlayModel())   // no panel is ever created here
+    let tester: any OverlayHitTesting = controller
+    #expect(tester.overlayWindowNumbers.isEmpty)                         // no panel yet: nothing excluded
+    let me: pid_t = 77, other: pid_t = 88
+    let p = CGPoint(x: 400, y: 300)
+    let panel = OwnWindows.CGWindowInfo(number: 41, ownerPid: me, bounds: CGRect(x: 0, y: 0, width: 1440, height: 900), alpha: 1)
+    let target = OwnWindows.CGWindowInfo(number: 3, ownerPid: other, bounds: CGRect(x: 0, y: 0, width: 1000, height: 800), alpha: 1)
+    #expect(!OwnWindows.topWindowIsOurs(at: p, windows: [panel, target], ownPid: me,
+                                        overlayWindowNumbers: LiveOverlayController.windowNumbers(panelNumber: 41),
+                                        overlayInteractive: false))
+    #expect(OwnWindows.topWindowIsOurs(at: p, windows: [panel, target], ownPid: me,
+                                       overlayWindowNumbers: LiveOverlayController.windowNumbers(panelNumber: 41),
+                                       overlayInteractive: true))
+    #expect(LiveOverlayController.windowNumbers(panelNumber: nil).isEmpty)
+    // The agent hands the overlay to its executor.
+    let w = GlueWorld()
+    w.agent.overlayHitTester = controller
+    #expect(w.agent.executorOverlayIsSet)
+}
+
+// MARK: 3 — the approval token lives in the overlay model
+
+@Test func approvalTokenOnlyConstructibleInOverlayModel() throws {
+    let root = URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent().deletingLastPathComponent()
+        .deletingLastPathComponent().deletingLastPathComponent()
+        .appendingPathComponent("AIAgentUI")
+    let model = try String(contentsOf: root.appendingPathComponent("Views/ComputerUse/Live/LiveOverlayModel.swift"),
+                           encoding: .utf8)
+    #expect(model.contains("struct OverlayApprovalToken"))
+    #expect(model.contains("fileprivate init()"))
+    let latch = try String(contentsOf: root.appendingPathComponent(
+        "Services/ComputerUse/Live/ShellApprovalLatch.swift"), encoding: .utf8)
+    #expect(!latch.contains("struct OverlayApprovalToken"))
+    #expect(!latch.contains("onlyTheLiveOverlayModelMayCreateThis"))
+    #expect(tokenScanViolations("let t = OverlayApprovalToken.makeForTesting()").contains("test factory"))
+    #expect(tokenScanViolations("let t = OverlayApprovalToken()").contains("construction"))
+}
+
+// MARK: 5 — overlay actions reach the agent
+
+@Test @MainActor func overlayActionsReachAgentHooks() async throws {
+    let w = GlueWorld()
+    w.startSession()
+    let model = w.overlay.model
+    model.onControl?("take_over", nil)
+    #expect(w.agent.ownerHolds)
+    model.onControl?("hand_back", nil)
+    #expect(!w.agent.ownerHolds)
+    model.onControl?("pause", nil)
+    #expect(w.agent.ownerHolds)
+    model.onControl?("resume", nil)
+    model.onControl?("undo", nil)
+    model.onControl?("set_mode", "step")
+    model.onSteer?("type", "use the blue one", nil)
+    model.onSteer?("point", nil, CGPoint(x: 240, y: 215))               // inside "Save"
+    model.onGuard?("g1", true, "once")
+    model.onGuard?("g2", false, "once")
+    await waitFor { w.ipc.controls.count >= 6 && w.ipc.steers.count >= 2 && w.ipc.confirms.count >= 3 }
+    #expect(w.ipc.controls.map(\.action) == ["take_over", "hand_back", "pause", "resume", "undo", "set_mode"])
+    #expect(w.ipc.controls.last?.mode == "step")
+    #expect(w.ipc.steers.map(\.kind) == ["type", "point"])
+    #expect(w.ipc.steerDetails.last?.elementId == w.scene.id("Save"))
+    #expect(w.ipc.steerDetails.last?.point == CGPoint(x: 240, y: 215))
+    let guards = w.ipc.confirms.filter { $0.requestId.hasPrefix("g") }
+    #expect(guards.map(\.requestId) == ["g1", "g2"])
+    #expect(guards.map(\.approved) == [true, false])
+    #expect(guards.map(\.scope) == ["once", nil])
+}
+
+// MARK: 6 — owner-input monitor
+
+@Test @MainActor func realInputTriggersTakeOver() async throws {
+    let w = GlueWorld()
+    w.startSession()
+    let monitor = try #require(w.monitors.last)
+    #expect(monitor.isRunning)
+    let click = try #require(CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown,
+                                     mouseCursorPosition: CGPoint(x: 10, y: 10), mouseButton: .left))
+    monitor.process(click)                                    // untagged = the owner's (never posted)
+    #expect(w.agent.ownerHolds)
+    await waitFor { !w.ipc.controls.isEmpty }
+    #expect(w.ipc.controls.map(\.action) == ["take_over"])
+}
+
+@Test @MainActor func monitorStoppedOnKillSwitch() async throws {
+    let w = GlueWorld()
+    w.startSession()
+    let monitor = try #require(w.monitors.last)
+    #expect(monitor.isRunning)
+    w.agent.killSwitch()
+    #expect(!monitor.isRunning)
+    #expect(w.overlay.hides >= 1)
+    // Session end stops it too.
+    w.startSession("task-2")
+    let second = try #require(w.monitors.last)
+    #expect(second.isRunning)
+    w.agent.handle(event("ui", ["kind": "done", "summary": "ok"]))
+    #expect(!second.isRunning)
+}
+
+@Test @MainActor func degradedAndLimitedShownInPanel() async throws {
+    let w = GlueWorld()
+    w.tapInstalls = false                                     // no tap: detection is limited
+    w.startSession()
+    #expect(w.overlay.model.ownerInputNote == UserInputMonitor.tapUnavailableReason)
+    w.secureInput = true
+    try #require(w.monitors.last).checkSecureInput()
+    #expect(w.overlay.model.ownerInputLimitation == UserInputMonitor.secureInputReason)
+    w.secureInput = false
+    try #require(w.monitors.last).checkSecureInput()
+    #expect(w.overlay.model.ownerInputLimitation == nil)
+}
+
+// MARK: 7 — push-to-talk
+
+@Test @MainActor func pttSessionRecreatedAfterHide() async throws {
+    let w = GlueWorld()
+    w.startSession()
+    #expect(w.pttSessions.count == 1)
+    let first = try #require(w.pttSessions.first)
+    w.overlay.hide()                                          // hide disarms for good
+    #expect(first.isDisarmed)
+    #expect(w.pttSessions.count == 2)
+    let second = try #require(w.pttSessions.last)
+    #expect(!second.isDisarmed)
+    #expect(w.overlay.model.onTalk != nil)
+    // A new live session: the old one is stopped first, then replaced.
+    w.startSession("task-2")
+    #expect(second.isDisarmed)
+    #expect(w.pttSessions.count == 3)
+}
+
+@Test @MainActor func pttFinalBecomesSayStee() async throws {
+    let w = GlueWorld()
+    w.startSession()
+    let cb = try #require(w.pttCallbacks.last)
+    cb.onPartial("click the bl")
+    #expect(w.overlay.model.heard?.text == "click the bl")
+    cb.onFinal("click the blue one")
+    await waitFor { !w.ipc.steers.isEmpty }
+    #expect(w.ipc.steers.map(\.kind) == ["say"])
+    #expect(w.ipc.steers.first?.text == "click the blue one")
+    // Suspended while the agent injects, and after the session: nothing is sent.
+    w.overlay.interactionSuspended = true
+    #expect(cb.isSuspended())
+    w.overlay.interactionSuspended = false
+    #expect(!cb.isSuspended())
+    w.agent.handle(event("ui", ["kind": "done", "summary": "ok"]))
+    #expect(cb.isSuspended())
+    cb.onFinal("late words")
+    try await Task.sleep(nanoseconds: 30_000_000)
+    #expect(w.ipc.steers.count == 1)
+}
+
+@Test @MainActor func killSwitchDisarmsPtt() async throws {
+    let w = GlueWorld()
+    w.startSession()
+    let session = try #require(w.pttSessions.last)
+    #expect(!session.isDisarmed)
+    w.agent.killSwitch()
+    #expect(session.isDisarmed)
+    #expect(session.ptt.lastCancelReason == "kill switch")
+}
+
+// MARK: 8 — ask
+
+@Test @MainActor func askRendersAndResolves() async throws {
+    let w = GlueWorld()
+    w.startSession()
+    let focusBefore = w.overlay.model.steerFocusRequests
+    w.agent.handle(event("ui", ["kind": "ask", "ask_id": "q1", "question": "Which file should I open?"]))
+    #expect(w.overlay.model.ask?.question == "Which file should I open?")
+    #expect(w.overlay.model.steerFocusRequests == focusBefore + 1)
+    w.overlay.model.onSteer?("type", "report.pdf", nil)
+    await waitFor { !w.ipc.steers.isEmpty }
+    #expect(w.ipc.steers.first?.askId == "q1")
+    // A resolution for another question changes nothing; the right one closes it.
+    w.agent.handle(event("ui", ["kind": "ask_resolved", "ask_id": "other", "reason": "answered"]))
+    #expect(w.overlay.model.ask != nil)
+    w.agent.handle(event("ui", ["kind": "ask_resolved", "ask_id": "q1", "reason": "answered"]))
+    #expect(w.overlay.model.ask == nil)
+    w.overlay.model.onSteer?("type", "and close it", nil)
+    await waitFor { w.ipc.steers.count >= 2 }
+    #expect(w.ipc.steers.last?.askId == nil)
+}
+
+// MARK: 9 — interaction suspended around every injection
+
+@Test @MainActor func interactionSuspendedAroundAct() async throws {
+    let during = Calls()
+    var overlayRef: FakeOverlayDriver?
+    let w = GlueWorld(executor: { scene in
+        var ex = scene.executor()
+        ex.sleep = { ms in
+            let suspended = await MainActor.run { overlayRef?.interactionSuspended ?? false }
+            during.add("during:\(suspended)")
+        }
+        return ex
+    })
+    overlayRef = w.overlay
+    w.startSession()
+    w.agent.handle(event("act", ["expires_at_ms": farFutureMs, "perceive_id": 1, "op_id": "w1",
+                                 "action": ["type": "wait", "ms": 10]]))
+    await settle(w.agent)
+    await waitFor { w.overlay.suspendLog.count >= 2 }
+    #expect(during.all == ["during:true"])
+    #expect(w.overlay.suspendLog == [true, false])
+    #expect(!w.overlay.interactionSuspended)
+    // A refused act (gated) never toggles it.
+    w.agent.sendControl("take_over")
+    w.agent.handle(w.click("a2"))
+    await settle(w.agent)
+    #expect(w.overlay.suspendLog == [true, false])
+}
+
+// MARK: 10 — pending cards are denied by the kill switch and by a disconnect
+
+@Test @MainActor func killSwitchWithPendingCardDeniesIt() async throws {
+    let w = GlueWorld()
+    w.startSession()
+    w.agent.handle(event("approval_request", ["approval_id": "shell-1", "kind": "action", "reasons": ["run_shell"],
+                                              "action_type": "run_shell", "summary": "ls"]))
+    w.agent.killSwitch()
+    await waitFor { w.ipc.confirms.contains { $0.requestId == "shell-1" } }
+    #expect(w.ipc.confirms.filter { $0.requestId == "shell-1" }.map(\.approved) == [false])
+    w.panels.shown.last?.respond(true)                        // the stale card's late click
+    try await Task.sleep(nanoseconds: 20_000_000)
+    #expect(w.ipc.confirms.filter { $0.requestId == "shell-1" }.map(\.approved) == [false])
+}
+
+@Test @MainActor func disconnectWithPendingCardDeniesIt() async throws {
+    let w = GlueWorld()
+    w.startSession()
+    w.agent.handle(event("approval_request", ["approval_id": "shell-2", "kind": "action", "reasons": ["run_shell"],
+                                              "action_type": "run_shell", "summary": "ls"]))
+    w.agent.backendDisconnected()
+    await waitFor { w.ipc.confirms.contains { $0.requestId == "shell-2" } }
+    #expect(w.ipc.confirms.filter { $0.requestId == "shell-2" }.map(\.approved) == [false])
+    #expect(w.agent.uiSink is NoopLiveUISink)
+    #expect(!(try #require(w.monitors.last)).isRunning)
+}
+#endif
