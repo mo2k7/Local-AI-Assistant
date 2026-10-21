@@ -1238,3 +1238,75 @@ async def test_undo_record_into_secure_focus_is_bare() -> None:
     record = [a for a in h.audits if a["type"] == "computer_action" and a.get("undo")][0]
     assert record["credential"] is True and record["category"] == "credential"  # the guard verdict (T3)
     assert "text" not in record and "payload" not in record and "screen" not in record
+
+
+# --- Ruling 92: typing stopped at a Return/Tab --------------------------------------------
+
+
+STOPPED_AT_RETURN = "stopped at Return/Tab after 5 characters — the rest was not typed"
+
+
+def test_act_result_parses_typed_chars() -> None:
+    from agent_host.computer_use.ports import act_result_from_payload
+
+    base = {"ok": False, "error": STOPPED_AT_RETURN, "used": "events", "precheck": {}}
+    assert act_result_from_payload(base).typed_chars is None
+    assert act_result_from_payload({**base, "typed_chars": 5}).typed_chars == 5
+    assert act_result_from_payload({**base, "typed_chars": 5.0}).typed_chars == 5
+    for bad in (-1, True, "5", 2.5):
+        with pytest.raises(ValueError):
+            act_result_from_payload({**base, "typed_chars": bad})
+
+
+@pytest.mark.asyncio
+async def test_stopped_at_return_triggers_replan_not_retype() -> None:
+    frame = (400.0, 200.0, 300.0, 30.0)
+    before = screen(el(4, "AXTextField", "Name", frame, value="", focused=True))
+    left = el(4, "AXTextField", "Name", frame, value="user", focused=True)
+    after = screen(left, title="Untitled — Edited")
+    stopped = ActResult(ok=False, error=STOPPED_AT_RETURN, used="events",
+                        precheck={"found": True}, after=left, typed_chars=5)
+    h = Harness(
+        [act("type_text", element_id=4, text="user\nhunter2"), done()],
+        [before, before, after],
+        results=[stopped],
+        decisions=["once", "once"],
+    )
+    outcome = await h.run()
+
+    assert outcome.ok
+    assert len(h.actuator.payloads) == 1  # never retyped
+    assert h.reasoner.calls[1]["state"] is after  # re-perceived, then re-planned on it
+    note = h.history(1)[0]
+    assert not note.ok
+    assert "5 characters" in note.note and "retype" in note.note.lower()
+    assert "hunter2" not in note.note and "user" not in note.note
+    # The undo entry holds only what was actually typed ("user" + the Return).
+    entry = h.session._undo_stack[-1]
+    assert entry.action.args["text"] == "user\n"
+    assert entry.previous_value == "" and entry.left_value == "user"
+
+
+@pytest.mark.asyncio
+async def test_typed_chars_prefix_is_utf16_and_not_retyped() -> None:
+    # typed_chars counts UTF-16 units, terminators included ("\r\n" is 2): "😀é\r\n" is 5.
+    frame = (400.0, 200.0, 300.0, 30.0)
+    before = screen(el(4, "AXTextField", "Name", frame, value="", focused=True))
+    left = el(4, "AXTextField", "Name", frame, value="😀é", focused=True)
+    after = screen(left, title="Untitled — Edited")
+    stopped = ActResult(ok=False, error=STOPPED_AT_RETURN, used="events",
+                        precheck={"found": True}, after=left, typed_chars=5)
+    h = Harness(
+        [act("type_text", element_id=4, text="😀é\r\nzz"), done()],
+        [before, before, after],
+        results=[stopped],
+        decisions=["once", "once"],
+    )
+    await h.run()
+
+    assert len(h.actuator.payloads) == 1  # the rest is never retyped by the session
+    typed = "😀é\r\n"  # by code points the first 5 would wrongly include a "z"
+    assert h.session._undo_stack[-1].action.args["text"] == typed
+    item = h.history(1)[0]
+    assert item.action.args["text"] == typed  # history records what was entered
+    assert not item.ok and "5 characters" in item.note

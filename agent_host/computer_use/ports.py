@@ -52,6 +52,9 @@ class ActResult:
     used: str
     precheck: Mapping[str, Any]
     after: Element | None
+    #: Ruling 92: UTF-16 units of a type_text's text actually entered (Return/Tab
+    #: included) when typing stopped part-way; ``None`` when the app did not say.
+    typed_chars: int | None = None
 
 
 def act_result_from_payload(payload: Mapping[str, Any]) -> ActResult:
@@ -70,7 +73,18 @@ def act_result_from_payload(payload: Mapping[str, Any]) -> ActResult:
         raise ValueError("act_result: 'precheck' must be an object")
     raw_after = payload.get("after")
     after = None if raw_after is None else parse_element(raw_after, where="act_result.after")
-    return ActResult(ok=ok, error=error, used=used, precheck=dict(precheck), after=after)
+    typed_chars = payload.get("typed_chars")
+    if typed_chars is not None:
+        if (
+            isinstance(typed_chars, bool)
+            or not isinstance(typed_chars, int | float)
+            or (isinstance(typed_chars, float) and not typed_chars.is_integer())
+            or typed_chars < 0
+        ):
+            raise ValueError("act_result: 'typed_chars' must be a non-negative integer")
+        typed_chars = int(typed_chars)
+    return ActResult(ok=ok, error=error, used=used, precheck=dict(precheck), after=after,
+                     typed_chars=typed_chars)
 
 
 class ScreenSource(Protocol):

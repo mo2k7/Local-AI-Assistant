@@ -45,6 +45,7 @@ from agent_host.computer_use.controls import (
 from agent_host.computer_use.governor import SafetyGovernor
 from agent_host.computer_use.guard import Decision, Guard, GuardVerdict, label_skeleton
 from agent_host.computer_use.ports import (
+    ActResult,
     Actuator,
     Auditor,
     GuardPrompt,
@@ -1136,6 +1137,8 @@ class LiveSession:
             )
             self._history.append(HistoryItem(action, result.ok, note))
             raise _Stopped
+        if not result.ok and action.name == "type_text" and result.typed_chars:
+            return await self._typed_part_way(action, state, receiver, category, result)
         if not result.ok:
             if result.precheck.get("found") is False or str(result.error).startswith(
                 SCREEN_CHANGED_PREFIX
@@ -1222,6 +1225,36 @@ class LiveSession:
                     return True, "No visible change on screen after the key press."
                 return False, "The action had no visible effect."
         return True, ""
+
+    async def _typed_part_way(
+        self, action: PlannedAction, state: ScreenState, receiver: Element | None,
+        category: str | None, result: ActResult,
+    ) -> ScreenState:
+        """Ruling 92: the app typed only part of the text (it stops at a Return/Tab in a
+        single-line field). A partial result: never retyped. The undo entry holds only
+        what was entered; the model re-plans on a fresh look."""
+        # typed_chars counts UTF-16 units actually entered, Return/Tab included
+        # ("\r\n" is 2), on every partial reply: slice by UTF-16 units, not code points.
+        typed = result.typed_chars or 0
+        units = str(action.args.get("text", "")).encode("utf-16-le")
+        entered = units[: 2 * typed].decode("utf-16-le", errors="ignore")
+        partial = replace(action, args={**action.args, "text": entered})
+        post = await self._perceive()
+        left = result.after if result.after is not None else (
+            self._match(receiver, post) if receiver is not None else None
+        )
+        self._undo_stack.append(self._undo_entry(partial, receiver, category, state, left))
+        # History records the entered prefix as the step; the note gives counts only.
+        self._history.append(HistoryItem(
+            partial, False,
+            f"Typing stopped part-way after {typed} characters (of {len(units) // 2}; it "
+            "stops at a Return or Tab); the rest was not typed. Look at the field now and "
+            "re-plan from what is there — don't retype the whole text.",
+        ))
+        self._emit_quietly("step", index=self._step, text=action.intent, status="failed")
+        if self.controls.stopped:
+            raise _Stopped
+        return post
 
     def _receiver(
         self, action: PlannedAction, state: ScreenState, target: Element | None

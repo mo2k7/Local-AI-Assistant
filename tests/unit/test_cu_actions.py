@@ -693,3 +693,20 @@ def test_canonical_combo_matches_the_r39_table(combo: str, canonical: str) -> No
     from agent_host.computer_use.actions import canonical_combo
 
     assert canonical_combo(combo) == canonical
+
+
+# --- Ruling 92 --------------------------------------------------------------------------
+
+
+def test_type_text_rejects_control_and_separator_characters(state: ScreenState) -> None:
+    # Tab, newline and carriage return are typed (Swift stops at Return/Tab and reports).
+    for text in ("a\tb", "line one\nline two", "a\r\nb", "café ☕"):
+        validate_action("type_text", {"intent": "x", "element_id": 7, "text": text}, state)
+    banned = [cp for cp in range(0x20) if cp not in (0x09, 0x0A, 0x0D)]
+    banned += list(range(0x7F, 0xA0))  # DEL and C1, including U+0085 (NEL)
+    banned += [0x0B, 0x0C, 0x85, 0x2028, 0x2029]
+    for cp in banned:
+        text = "ok" + chr(cp) + "ok"
+        reason = rejected("type_text", {"intent": "x", "element_id": 7, "text": text}, state)
+        assert f"U+{cp:04X}" in reason, (hex(cp), reason)
+        assert "ok" + chr(cp) not in reason  # the text itself is never echoed

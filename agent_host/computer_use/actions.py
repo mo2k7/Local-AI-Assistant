@@ -547,6 +547,23 @@ def _check_pointer(name: str, args: Mapping[str, Any], state: ScreenState) -> _R
     return out, target
 
 
+#: Ruling 92: line and page separators typed as text (U+0085 is also C1; U+000B/U+000C are
+#: also C0). Tab, newline and return are the only control characters type_text accepts.
+_TYPE_TEXT_SEPARATORS = frozenset("\u0085\u2028\u2029\u000b\u000c")
+_TYPE_TEXT_CONTROLS_ALLOWED = frozenset("\t\n\r")
+
+
+def _untypeable(text: str) -> str | None:
+    """The first character type_text refuses (any Cc but tab/newline/return, or a
+    line/page separator), else ``None``."""
+    for char in text:
+        if char in _TYPE_TEXT_CONTROLS_ALLOWED:
+            continue
+        if char in _TYPE_TEXT_SEPARATORS or unicodedata.category(char) == "Cc":
+            return char
+    return None
+
+
 def _check_type_text(name: str, args: Mapping[str, Any], state: ScreenState) -> _Result:
     out: dict[str, Any] = {}
     target = _target(name, args, out, state, required=False)
@@ -561,6 +578,14 @@ def _check_type_text(name: str, args: Mapping[str, Any], state: ScreenState) -> 
         raise _fail(
             name,
             f"'text' is longer than {MAX_TYPE_TEXT_UNITS} UTF-16 code units; type it in parts",
+        )
+    bad = _untypeable(text)
+    if bad is not None:
+        # Name the code point only: the text itself may be private.
+        raise _fail(
+            name,
+            f"'text' contains the control or separator character U+{ord(bad):04X}; only tab, "
+            "newline and return may be typed",
         )
     out["text"] = text
     out["mode"] = mode

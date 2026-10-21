@@ -530,10 +530,12 @@ def test_typed_newline_in_terminal_is_shell() -> None:
     state = terminal()
     for text in ("rm -rf ~/x\n", "ls\r", "a\r\nb", "sleep 1\x03", "x\x1b[A", "ls\t",
                  "ls\x85", "ls\u2028"):
-        assert category_of("type_text", {"element_id": 1, "text": text}, state) is (
+        # Hand-built: Ruling 92 makes validation refuse most of these first; the guard
+        # still classifies them (defense in depth).
+        assert _typed_category({"element_id": 1, "text": text}, state) is (
             GuardCategory.SHELL
         ), repr(text)
-        assert category_of("type_text", {"text": text}, state) is GuardCategory.SHELL
+        assert _typed_category({"text": text}, state) is GuardCategory.SHELL
     assert category_of("type_text", {"element_id": 1, "text": "rm -rf ~/x"}, state) is None
     code = screen(el(1, "AXTextArea", "Terminal 1, zsh", focused=True), app="Cursor",
                   bundle="com.todesktop.230313mzl4w4u92")
@@ -1066,6 +1068,13 @@ def _login_form(*, bundle: str = "com.google.Chrome", url: str = WEB_LOGIN) -> S
     )
 
 
+def _typed_category(args: dict[str, Any], state: ScreenState) -> GuardCategory | None:
+    """The guard's category for a hand-built type_text (validation bypassed)."""
+    action = PlannedAction(name="type_text", args={"mode": "insert", **args}, intent="x")
+    verdict = Guard().check(action, state)
+    return verdict.category if verdict else None
+
+
 def _category(name: str, args: dict[str, Any], state: ScreenState) -> GuardCategory | None:
     verdict = Guard().check(plan(name, args, state), state)
     return verdict.category if verdict else None
@@ -1094,7 +1103,8 @@ def test_control_characters_in_typed_text_outside_terminal_are_credential(ch: st
         el(5, "AXTextField", "Notes", (100.0, 140.0, 200.0, 20.0)),
     )
     args = {"element_id": 3, "text": f"Sam{ch}more", "mode": "insert"}
-    assert _category("type_text", args, state) is GuardCategory.CREDENTIAL
+    # Hand-built: Ruling 92 makes validation refuse all but tab first (defense in depth).
+    assert _typed_category(args, state) is GuardCategory.CREDENTIAL
 
 
 def test_newline_mid_text_with_secure_field_present_is_credential() -> None:
