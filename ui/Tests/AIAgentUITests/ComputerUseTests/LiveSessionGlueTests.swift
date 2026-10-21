@@ -347,7 +347,7 @@ extension GlueWorld {
     func expectClearedAndHiding(_ label: String) {
         #expect(overlay.model.guardCard == nil, "\(label)")
         #expect(overlay.model.ask == nil, "\(label)")
-        #expect(overlay.scheduledHides.last == 2.5, "\(label)")
+        #expect(overlay.scheduledHides == [2.5], "\(label)")       // exactly one hide, 2.5 s
     }
 }
 
@@ -440,6 +440,37 @@ extension GlueWorld {
     await settle(w.agent)
     #expect((w.ipc.actResults.last?["error"] as? String) == ComputerUseAgent.noViewText)
     #expect(w.scene.nothingExecuted)
+}
+
+// MARK: Final-review I4 — an open question keeps the monitor disarmed
+
+@Test @MainActor func askDisarmsMonitorUntilResolved() async throws {
+    let w = GlueWorld()
+    w.startSession()
+    w.state("running")
+    let monitor = try #require(w.monitors.last)
+    w.agent.handle(event("ui", ["kind": "ask", "ask_id": "q1", "question": "Which file?"]))
+    let armedDuringAsk = monitor.isArmed
+    #expect(!armedDuringAsk)
+    monitor.process(try #require(ownerClick()))          // the owner clicks into the steer field to answer
+    #expect(!w.agent.ownerHolds)
+    w.state("running")                                   // a running state while the question is open
+    let stillDisarmed = monitor.isArmed
+    #expect(!stillDisarmed)
+    w.agent.handle(event("ui", ["kind": "ask_resolved", "ask_id": "q1", "reason": "answered"]))
+    let rearmed = monitor.isArmed
+    #expect(rearmed)
+    monitor.process(try #require(ownerClick()))
+    #expect(w.agent.ownerHolds)
+    // Resolved while not running (paused): stays disarmed.
+    let p = GlueWorld()
+    p.startSession()
+    p.state("running")
+    p.agent.handle(event("ui", ["kind": "ask", "ask_id": "q2", "question": "?"]))
+    p.state("paused")
+    p.agent.handle(event("ui", ["kind": "ask_resolved", "ask_id": "q2", "reason": "answered"]))
+    let pausedArmed = try #require(p.monitors.last).isArmed
+    #expect(!pausedArmed)
 }
 
 // MARK: 7 — push-to-talk

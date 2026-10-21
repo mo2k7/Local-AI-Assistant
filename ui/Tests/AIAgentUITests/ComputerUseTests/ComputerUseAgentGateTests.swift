@@ -81,8 +81,9 @@ private func lastOK(_ results: [[String: Any]]) -> Bool { (results.last?["ok"] a
         agent.handle(event("perceive", ["op_id": "hp-\(hold)", "max_elements": 400]))
         await settle(agent)
         #expect(!lastOK(ipc.actResults), "\(hold)")
-        #expect(lastError(ipc.actResults) == "Paused by the owner — nothing was done")
-        #expect(ipc.screenStates.last?["error"] as? String == "Paused by the owner")
+        // Ruling 110: hold refusals carry the `owner_hold:` prefix.
+        #expect(lastError(ipc.actResults) == "owner_hold: paused by the owner — nothing was done")
+        #expect(ipc.screenStates.last?["error"] as? String == "owner_hold: paused by the owner")
         agent.sendControl(hold == "take_over" ? "hand_back" : "resume")
     }
     #expect(scene.ax.calls.isEmpty)

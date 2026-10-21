@@ -2456,8 +2456,9 @@ private let noRange = NSRange(location: NSNotFound, length: 0)
             // The latch already holds the exact command when the answer is sent.
             order.append("resolve:\(approved):\(sentScope):latched=\(latch.consume(command))")
         }
-        model.apply(kind: "guard", payload: guardPayload(category: "shell", buttons: ["deny", "once", "task"],
-                                                         what: command))
+        var payload = guardPayload(category: "shell", buttons: ["deny", "once", "task"], what: command)
+        payload["command"] = command                       // Ruling 109: the run_shell command field
+        model.apply(kind: "guard", payload: payload)
         #expect(model.guardCard?.permissionNote == ShellRunner.permissionNote)
         armAndClick(model, recorder, clock, scope)
         #expect(order.isEmpty)                                   // the click alone sends nothing
@@ -2474,7 +2475,9 @@ private let noRange = NSRange(location: NSNotFound, length: 0)
     model.ownerAuth = auth
     let latch = ShellApprovalLatch()
     model.shellLatch = latch
-    model.apply(kind: "guard", payload: guardPayload(category: "shell", buttons: ["deny", "once"], what: "rm -rf build"))
+    var rmPayload = guardPayload(category: "shell", buttons: ["deny", "once"], what: "rm -rf build")
+    rmPayload["command"] = "rm -rf build"
+    model.apply(kind: "guard", payload: rmPayload)
     armAndClick(model, recorder, clock, "once")
     auth.finish(false)
     #expect(recorder.guards.isEmpty)
@@ -2485,8 +2488,9 @@ private let noRange = NSRange(location: NSNotFound, length: 0)
     m2.ownerAuth = a2
     let l2 = ShellApprovalLatch()
     m2.shellLatch = l2
-    m2.apply(kind: "guard", payload: guardPayload(category: "shell", buttons: ["deny", "once"],
-                                                  what: "echo safe\u{202E}fdsa"))
+    var bidi = guardPayload(category: "shell", buttons: ["deny", "once"], what: "echo safe\u{202E}fdsa")
+    bidi["command"] = "echo safe\u{202E}fdsa"
+    m2.apply(kind: "guard", payload: bidi)
     armAndClick(m2, r2, c2, "once")
     a2.finish(true)
     #expect(r2.guards.isEmpty)
@@ -2683,5 +2687,150 @@ private final class HandAuthContext: OwnerAuthContext {
     _ = view.becomeFirstResponder()
     let tainted = model.steerTainted
     #expect(tainted)
+}
+// MARK: - Final-review fix pass: Ruling 109 (run_shell cards latch `command` only)
+
+/// The protocol doc's `ui.guard.shell` example (docs/computer-use-live-protocol.md),
+/// verbatim once the Python lane's Ruling 109 `command` field is in the doc; this
+/// literal mirrors it (with `command`) until then.
+private let docShellGuardFallback = """
+{
+  "kind": "guard",
+  "guard_id": "8e0a2c4e6f8143a5b7d9f1a3c5e7b9d0",
+  "category": "shell",
+  "what": "Run shell command: ls -la ~/Desktop",
+  "what_truncated": false,
+  "full_what": "ls -la ~/Desktop",
+  "command": "ls -la ~/Desktop",
+  "action": "run_shell",
+  "why": "A shell command can change or delete anything on this Mac",
+  "buttons": ["deny", "show_first", "once"],
+  "timeout_s": 60,
+  "frame": [400.0, 200.0, 600.0, 30.0],
+  "owner_auth": true
+}
+"""
+
+/// The doc's example block when the repo's doc already carries `command`, else the mirror.
+private func docShellGuardExample() throws -> [String: Any] {
+    let repo = URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        .deletingLastPathComponent().deletingLastPathComponent()
+    var json = docShellGuardFallback
+    if let doc = try? String(contentsOf: repo.appendingPathComponent("docs/computer-use-live-protocol.md"),
+                             encoding: .utf8),
+       let marker = doc.range(of: "<!-- example: ui.guard.shell -->"),
+       let open = doc.range(of: "```json\n", range: marker.upperBound..<doc.endIndex),
+       let close = doc.range(of: "\n```", range: open.upperBound..<doc.endIndex) {
+        let block = String(doc[open.upperBound..<close.lowerBound])
+        if block.contains("\"command\"") { json = block }
+    }
+    let object = try JSONSerialization.jsonObject(with: Data(json.utf8))
+    return try #require(object as? [String: Any])
+}
+
+@MainActor @Test func protocolDocShellExampleLatchesExactCommand() throws {
+    let (model, recorder, clock) = makeModel()
+    let auth = ManualAuth()
+    model.ownerAuth = auth
+    let latch = ShellApprovalLatch()
+    model.shellLatch = latch
+    var payload = try docShellGuardExample()
+    payload["frame"] = NSNull()                         // keep the card on the primary display in tests
+    let command = try #require(payload["command"] as? String)
+    model.apply(kind: "guard", payload: payload)
+    armAndClick(model, recorder, clock, "once")
+    auth.finish(true)
+    #expect(recorder.guards.map(\.approved) == [true])
+    #expect(latch.consume(command))                     // exactly the command, not the display text
+    #expect(!latch.consume(payload["what"] as? String ?? ""))
+    // The visible block shows the command itself.
+    let shown = model.guardCard?.what ?? ""
+    #expect(shown.contains("ls -la ~/Desktop"))
+    #expect(!shown.contains("Run shell command"))
+}
+
+@MainActor @Test func nonRunShellShellCardDoesNotLatch() throws {
+    let (model, recorder, clock) = makeModel()
+    let auth = ManualAuth()
+    model.ownerAuth = auth
+    let latch = ShellApprovalLatch()
+    model.shellLatch = latch
+    // A SHELL-category card for typing into Terminal: no `command` field.
+    model.apply(kind: "guard", payload: guardPayload(category: "shell", buttons: ["deny", "once"],
+                                                     what: "Type into Terminal: rm -rf build"))
+    armAndClick(model, recorder, clock, "once")
+    #expect(auth.reasons.count == 1)                    // still owner-authenticated
+    auth.finish(true)
+    #expect(recorder.guards.map(\.approved) == [true])
+    #expect(!latch.consume("Type into Terminal: rm -rf build"))
+    #expect(!latch.consume("rm -rf build"))
+}
+
+@MainActor @Test func missingCommandDisablesAllow() throws {
+    for bad in [nil, 42 as Any, "" as Any] as [Any?] {
+        let (model, recorder, clock) = makeModel()
+        let auth = ManualAuth()
+        model.ownerAuth = auth
+        let latch = ShellApprovalLatch()
+        model.shellLatch = latch
+        // A run_shell card (its text says so) whose `command` is missing or not a usable string.
+        var payload = guardPayload(category: "shell", buttons: ["deny", "once"], what: "Run shell command: ls -la")
+        if let bad { payload["command"] = bad }
+        model.apply(kind: "guard", payload: payload)
+        armAndClick(model, recorder, clock, "once")
+        #expect(auth.reasons.isEmpty, "\(String(describing: bad))")
+        #expect(recorder.guards.isEmpty, "\(String(describing: bad))")
+        #expect(model.rejectionNote == LiveOverlayModel.commandMissingNote, "\(String(describing: bad))")
+        // Deny still works.
+        model.guardChoice("deny")
+        #expect(recorder.guards.map(\.approved) == [false])
+    }
+}
+@MainActor @Test func actionFieldDecidesRunShellCard() throws {
+    // `action: "run_shell"` makes it a run_shell card even without the text prefix.
+    let (model, recorder, clock) = makeModel()
+    let auth = ManualAuth()
+    model.ownerAuth = auth
+    let latch = ShellApprovalLatch()
+    model.shellLatch = latch
+    var payload = guardPayload(category: "shell", buttons: ["deny", "once"], what: "List the Desktop")
+    payload["action"] = "run_shell"
+    payload["command"] = "ls -la ~/Desktop"
+    model.apply(kind: "guard", payload: payload)
+    armAndClick(model, recorder, clock, "once")
+    auth.finish(true)
+    #expect(recorder.guards.map(\.approved) == [true])
+    #expect(latch.consume("ls -la ~/Desktop"))
+    // `action: "run_shell"` without a usable command: Allow is disabled.
+    let (m2, r2, c2) = makeModel()
+    let a2 = ManualAuth()
+    m2.ownerAuth = a2
+    var missing = guardPayload(category: "shell", buttons: ["deny", "once"], what: "List the Desktop")
+    missing["action"] = "run_shell"
+    m2.apply(kind: "guard", payload: missing)
+    armAndClick(m2, r2, c2, "once")
+    #expect(a2.reasons.isEmpty)
+    #expect(r2.guards.isEmpty)
+    #expect(m2.rejectionNote == LiveOverlayModel.commandMissingNote)
+}
+
+@MainActor @Test func nonRunShellActionWithShellLikeTextDoesNotLatch() throws {
+    // `action` present and not run_shell: never latches, whatever the text or `command` say.
+    let (model, recorder, clock) = makeModel()
+    let auth = ManualAuth()
+    model.ownerAuth = auth
+    let latch = ShellApprovalLatch()
+    model.shellLatch = latch
+    var payload = guardPayload(category: "shell", buttons: ["deny", "once"], what: "Run shell command: rm -rf build")
+    payload["action"] = "type_text"
+    payload["command"] = "rm -rf build"
+    model.apply(kind: "guard", payload: payload)
+    armAndClick(model, recorder, clock, "once")
+    #expect(auth.reasons.count == 1)                    // still owner-authenticated
+    auth.finish(true)
+    #expect(recorder.guards.map(\.approved) == [true])
+    #expect(!latch.consume("rm -rf build"))
+    #expect(!latch.consume("Run shell command: rm -rf build"))
 }
 #endif

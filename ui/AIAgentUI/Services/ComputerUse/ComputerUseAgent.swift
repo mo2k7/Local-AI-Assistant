@@ -79,6 +79,8 @@ final class ComputerUseAgent {
     private static let log = Logger(subsystem: "com.aiagent.ui", category: "ComputerUse")
 
     private var inFlight: [String: (token: UUID, task: Task<Void, Never>)] = [:]
+    /// op_ids of the perceives in `inFlight` (Ruling 110: answered on an owner hold).
+    private var perceiveOps: Set<String> = []
     /// The one running act, identified by its track token (Q3), not its op_id.
     private var actInFlight: (token: UUID, opId: String, task: Task<Void, Never>)?
     /// Bumped by every stop / hold; results of an older generation are dropped.
@@ -89,6 +91,8 @@ final class ComputerUseAgent {
     /// Approvals shown and not yet answered (Ruling 96): a stop denies them
     /// all, and a late click on one of them sends nothing.
     private var pendingApprovals: Set<String> = []
+    /// Task approvals seen and not yet resolved by the backend (M1).
+    private var taskApprovalIds: Set<String> = []
 
     private(set) var halted: Bool
     private(set) var ownerHolds = false
@@ -112,7 +116,12 @@ final class ComputerUseAgent {
     var inFlightCount: Int { inFlight.count }
 
     static let stoppedAct = "Stopped by the owner — nothing was done"
-    static let pausedAct = "Paused by the owner — nothing was done"
+    /// Ruling 110: every owner-hold reply starts with `owner_hold:` (an
+    /// interruption, not a failure, for the backend).
+    static let ownerHoldPrefix = "owner_hold: "
+    static let pausedAct = "owner_hold: paused by the owner — nothing was done"
+    static let pausedPerceive = "owner_hold: paused by the owner"
+    static let interruptedAct = "owner_hold: paused by the owner — the action may not have completed"
     static let noViewText = "Live view unavailable — nothing was done"
 
     init(
@@ -166,6 +175,12 @@ final class ComputerUseAgent {
             if let approvalId = event.payload["approval_id"] as? String {
                 pendingApprovals.remove(approvalId)
                 ComputerUseApprovalController.shared.dismiss(approvalId: approvalId)
+                // M1: the backend did not accept this TASK (timeout / denied),
+                // even if the owner's click raced it locally: no session runs.
+                let decision = event.payload["decision"] as? String
+                if taskApprovalIds.remove(approvalId) != nil, decision != "approved" {
+                    sessionEnded()
+                }
             }
         default:
             break   // the old capture/execute/step/speak protocol is retired
@@ -201,6 +216,7 @@ final class ComputerUseAgent {
         // could race), and only if nothing stopped since the panel was shown.
         let stopsWhenShown = stops
         pendingApprovals.insert(request.approvalId)
+        if request.isTask { taskApprovalIds.insert(request.approvalId) }
         presentPanel(request) { [weak self] approved in
             // Ruling 96: answered once. A card a stop already denied sends nothing.
             guard let self, self.pendingApprovals.remove(request.approvalId) != nil else { return }
@@ -257,7 +273,7 @@ final class ComputerUseAgent {
     /// Why perceive/act may not run now, or nil.
     private func gate() -> (act: String, perceive: String)? {
         if halted { return (Self.stoppedAct, "Stopped by the owner") }
-        if ownerHolds { return (Self.pausedAct, "Paused by the owner") }
+        if ownerHolds { return (Self.pausedAct, Self.pausedPerceive) }
         if uiSink is NoopLiveUISink { return (Self.noViewText, Self.noViewText) }
         return nil
     }
@@ -285,7 +301,22 @@ final class ComputerUseAgent {
         case "take_over", "pause":
             ownerHolds = true
             executor.halt.halt()
+            // Ruling 110: what the hold interrupts is answered, never left silent.
+            let perceives = inFlight.keys.filter { perceiveOps.contains($0) }.sorted()
+            let act = actInFlight?.opId
             cancelInFlight()
+            let ipc = self.ipc
+            for op in perceives {
+                track("reply-\(UUID().uuidString)") {
+                    try? await ipc.sendScreenState(ScreenStateProvider.errorPayload(op, Self.pausedPerceive))
+                }
+            }
+            if let act {
+                track("reply-\(UUID().uuidString)") {
+                    try? await ipc.sendActResult(LiveActionExecutor.result(act, .failed(Self.interruptedAct, .neutral),
+                                                                           used: "ax"))
+                }
+            }
         case "hand_back", "resume":
             ownerHolds = false
             if !halted { executor.halt.clear() }
@@ -333,6 +364,7 @@ final class ComputerUseAgent {
         generation += 1
         for entry in inFlight.values { entry.task.cancel() }
         inFlight.removeAll()
+        perceiveOps.removeAll()
         actInFlight?.task.cancel()      // even if its inFlight entry was replaced (Q3)
         actInFlight = nil
     }
@@ -360,6 +392,7 @@ final class ComputerUseAgent {
         let maxElements = min(max((payload["max_elements"] as? Int) ?? 400, 1), 400)
         let (provider, registry) = (self.provider, self.registry)
         let generation = self.generation
+        perceiveOps.insert(opId)
         track(opId) { [weak self] in
             let scratch = ElementRegistry()
             let state: [String: Any]
@@ -462,7 +495,10 @@ final class ComputerUseAgent {
 
     /// Both entries are matched by the token of the task that finished (Q3).
     private func finished(_ key: String, _ token: UUID) {
-        if inFlight[key]?.token == token { inFlight.removeValue(forKey: key) }
+        if inFlight[key]?.token == token {
+            inFlight.removeValue(forKey: key)
+            perceiveOps.remove(key)
+        }
         if actInFlight?.token == token { actInFlight = nil }
     }
 }

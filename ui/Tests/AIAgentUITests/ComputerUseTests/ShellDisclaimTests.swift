@@ -64,3 +64,43 @@ func disclaimedChildIsNotAXTrusted() async throws {
     #expect(text == "false", "child reported \(text)")
 }
 #endif
+
+#if os(macOS)
+// MARK: Ruling 111 — a shell command never outlives its act
+
+private func shellAct(_ command: String, expiresAtMs: Double) -> sending [String: Any] {
+    let data = try! JSONSerialization.data(withJSONObject: ["op_id": "s1", "expires_at_ms": expiresAtMs,
+                                                            "perceive_id": 1,
+                                                            "action": ["type": "run_shell", "command": command]])
+    return try! JSONSerialization.jsonObject(with: data) as! [String: Any]
+}
+
+@Test func shellTimeoutIsBoundedByActExpiry() {
+    let now = Date(timeIntervalSince1970: 2_000_000)
+    let nowMs = now.timeIntervalSince1970 * 1000
+    #expect(LiveActionExecutor.shellTimeout(now: now) == 60)                         // no act: the 60 s cap
+    let soon = LiveActionExecutor.$actExpiryMs.withValue(nowMs + 5_000) { LiveActionExecutor.shellTimeout(now: now) }
+    #expect(abs(soon - 5) < 0.001)
+    let far = LiveActionExecutor.$actExpiryMs.withValue(nowMs + 600_000) { LiveActionExecutor.shellTimeout(now: now) }
+    #expect(far == 60)
+}
+
+@Test @MainActor func shellKilledAtActExpiry() async throws {
+    let marker = FileManager.default.temporaryDirectory.appendingPathComponent("r111-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: marker) }
+    let command = "sleep 20; touch '\(marker.path)'"
+    let scene = FakeScene()
+    approveThroughOverlay(scene.latch, command, scope: .once)
+    var ex = scene.executor()
+    ex.runShell = LiveActionExecutor().runShell                 // the real runner (process group, disclaim)
+    let expiry = Date().timeIntervalSince1970 * 1000 + 1_500
+    let started = Date()
+    let r = await ex.perform(shellAct(command, expiresAtMs: expiry), registry: scene.registry)
+    let elapsed = Date().timeIntervalSince(started)
+    #expect(!ok(r))
+    #expect(elapsed < 6, "ran \(elapsed) s — the command outlived its act")
+    #expect(errorText(r).contains("expired"), "\(errorText(r))")
+    try await Task.sleep(nanoseconds: 300_000_000)
+    #expect(!FileManager.default.fileExists(atPath: marker.path))   // the group was killed, nothing ran on
+}
+#endif

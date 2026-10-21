@@ -155,7 +155,7 @@ struct LiveActionExecutor: Sendable {
     var findApp: @Sendable (String) -> pid_t? = { name in LiveActionExecutor.runningApp(named: name) }
     /// Runs an approved command (process group, 60 s limit); nil on success.
     var runShell: @Sendable (String, @escaping HaltCheck) async -> String? = { cmd, isHalted in
-        await ShellRunner.run(cmd, isHalted: isHalted)
+        await ShellRunner.run(cmd, timeout: LiveActionExecutor.shellTimeout(), isHalted: isHalted)
     }
     /// K2: the stop flag every injection point checks (`.shared` in the app).
     var halt: LiveHalt = .shared
@@ -197,6 +197,19 @@ struct LiveActionExecutor: Sendable {
     @TaskLocal static var actExpiryMs: Double?
 
     static let expiredError = "expired — nothing was done"
+
+    /// Ruling 111: a shell command's limit is the 60 s cap or the time left
+    /// until its act's `expires_at_ms`, whichever is shorter; at that point the
+    /// process group is killed, so the command never outlives its act.
+    static let shellTimeoutCap: TimeInterval = 60
+
+    static func shellTimeout(now: Date = Date()) -> TimeInterval {
+        guard let expiryMs = actExpiryMs else { return shellTimeoutCap }
+        let left = expiryMs / 1000 - now.timeIntervalSince1970
+        return max(0.05, min(shellTimeoutCap, left))
+    }
+
+    static let shellExpiredError = "expired — the command was stopped at the action's expiry"
     static let screenChangedError = "screen changed since this action was planned — nothing was done"
 
     /// `perceive_id` of an act payload, when it is an integer.
@@ -538,7 +551,10 @@ struct LiveActionExecutor: Sendable {
                 return RunResult(outcome: .refused("This command was not approved by the owner on screen; nothing was run.",
                                                    .neutral), used: "ax")
             }
-            if let err = await runShell(command, haltCheck) { return RunResult(outcome: .failed(err, .neutral), used: "ax") }
+            if let err = await runShell(command, haltCheck) {
+                // Killed at the act's expiry (Ruling 111): say so, not "timed out".
+                return RunResult(outcome: .failed(expired ? Self.shellExpiredError : err, .neutral), used: "ax")
+            }
             return RunResult(outcome: .done(.neutral), used: "ax")
         case "wait":
             do { try await sleep(r.ms ?? 0) } catch {

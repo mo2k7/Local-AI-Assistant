@@ -152,3 +152,47 @@ private func click(_ op: String, _ scene: FakeScene) -> IPCSystemEvent {
     #expect(opened.all == ["Fakery.app"])
 }
 #endif
+
+#if os(macOS)
+// MARK: Final review M1 — a task approval the backend did not accept ends the session
+
+@Test @MainActor func approvalTimeoutRaceEndsSession() async throws {
+    for decision in ["timeout", "denied"] {
+        let ipc = FakeLiveIPC()
+        let scene = FakeScene()
+        let panels = PanelLog()
+        let agent = ComputerUseAgent(ipc: ipc, provider: fakeAgentProvider(), executor: scene.executor(),
+                                     registry: scene.registry, latch: ShellApprovalLatch(), startHalted: true,
+                                     permissions: { (true, true) },
+                                     presentApproval: { request, respond in panels.add(request.approvalId, respond) })
+        agent.uiSink = RecordingUISink()
+        agent.handle(event("approval_request", ["approval_id": "t1", "kind": "task", "reasons": ["computer_use"],
+                                                "action_type": "computer_use", "summary": "Do it"]))
+        panels.shown.last?.respond(true)                 // the owner approved locally…
+        #expect(!agent.halted)
+        // …but the backend had already timed out / denied it.
+        agent.handle(event("approval_resolved", ["approval_id": "t1", "decision": decision]))
+        #expect(agent.halted, "\(decision)")
+        agent.handle(event("act", ["expires_at_ms": farFutureMs, "perceive_id": 1, "op_id": "a1",
+                                   "action": ["type": "click", "element_id": scene.id("Save")]]))
+        await settle(agent)
+        #expect(scene.nothingExecuted, "\(decision)")
+    }
+    // An approved resolution, and a per-action denial, leave the session running.
+    let ipc = FakeLiveIPC()
+    let panels = PanelLog()
+    let agent = ComputerUseAgent(ipc: ipc, provider: fakeAgentProvider(), executor: FakeScene().executor(),
+                                 registry: ElementRegistry(), latch: ShellApprovalLatch(), startHalted: true,
+                                 permissions: { (true, true) },
+                                 presentApproval: { request, respond in panels.add(request.approvalId, respond) })
+    agent.uiSink = RecordingUISink()
+    agent.handle(event("approval_request", ["approval_id": "t2", "kind": "task", "reasons": ["computer_use"],
+                                            "action_type": "computer_use", "summary": "Do it"]))
+    panels.shown.last?.respond(true)
+    agent.handle(event("approval_resolved", ["approval_id": "t2", "decision": "approved"]))
+    agent.handle(event("approval_request", ["approval_id": "s1", "kind": "action", "reasons": ["run_shell"],
+                                            "action_type": "run_shell", "summary": "ls"]))
+    agent.handle(event("approval_resolved", ["approval_id": "s1", "decision": "denied"]))
+    #expect(!agent.halted)
+}
+#endif
