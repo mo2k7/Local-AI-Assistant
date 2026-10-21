@@ -198,11 +198,35 @@ def _element_sig(el: Element | None) -> tuple[Any, ...]:
     return ("none",) if el is None else ("el", el.role, label_skeleton(el.label))
 
 
-def _target_sigs(action: PlannedAction, state: ScreenState) -> tuple[tuple[Any, ...], ...]:
+#: Ruling 95: roles that hold a whole page or pane; a denied point on one is not a denial
+#: of every point on it.
+_CONTAINER_ROLES = frozenset(
+    {"AXWebArea", "AXWindow", "AXScrollArea", "AXGroup", "AXSplitGroup", "AXLayoutArea"}
+)
+_CONTAINER_WINDOW_SHARE = 0.25
+
+
+def _is_container(el: Element, state: ScreenState) -> bool:
+    """A container role, or any element covering at least 25% of the window."""
+    if el.role in _CONTAINER_ROLES:
+        return True
+    windows = [w for w in state.elements if w.role == "AXWindow"]
+    window_area = (
+        max(w.frame[2] * w.frame[3] for w in windows) if windows
+        else float(state.width_pt) * float(state.height_pt)
+    )
+    return window_area > 0 and el.frame[2] * el.frame[3] >= _CONTAINER_WINDOW_SHARE * window_area
+
+
+def _target_sigs(
+    action: PlannedAction, state: ScreenState, *, points_on_containers: bool = False
+) -> tuple[tuple[Any, ...], ...]:
     """What the action lands on, as resolved from ``state`` (independent of ids).
 
     Element ids give that element; points the element under them (or ``("pt", x, y)``
-    when nothing is there); keys and untargeted typing the focused element.
+    when nothing is there); keys and untargeted typing the focused element. With
+    ``points_on_containers`` (denial signatures, Ruling 95) a point on a container is
+    kept as the point itself.
     """
     args = action.args
     sigs: list[tuple[Any, ...]] = []
@@ -212,7 +236,10 @@ def _target_sigs(action: PlannedAction, state: ScreenState) -> tuple[tuple[Any, 
         elif x_key in args and y_key in args:
             x, y = float(args[x_key]), float(args[y_key])
             under = _hit(state, x, y)
-            sigs.append(_element_sig(under) if under is not None else ("pt", x, y))
+            if under is None or (points_on_containers and _is_container(under, state)):
+                sigs.append(("pt", x, y))
+            else:
+                sigs.append(_element_sig(under))
         elif id_key == "element_id" and action.name in ("key", "type_text"):
             sigs.append(_element_sig(_focused(state)))
     return tuple(sigs)
@@ -228,7 +255,7 @@ def _signature(action: PlannedAction, state: ScreenState) -> Signature:
     Used to keep denials sticky even when the model rewords its intent (the guard falls
     back to intent words when nothing resolves, so its own key can change). Key combos
     are canonical (aliases, modifier order); points are compared by distance
-    (``_signature_matches``).
+    (``_signature_matches``), and a point on a container is kept as a point (Ruling 95).
     """
     args = action.args
     # Every kind of click on a target is the same target for a denial.
@@ -242,7 +269,13 @@ def _signature(action: PlannedAction, state: ScreenState) -> Signature:
         own = (str(args.get("name", "")).casefold(), str(args.get("title", "")).casefold())
         return (name, "", own, ())
     extra = (canonical_combo(str(args.get("combo", ""))),) if name == "key" else ()
-    return (name, scope, extra, _target_sigs(action, state))
+    return (name, scope, extra, _target_sigs(action, state, points_on_containers=True))
+
+
+def _point_keyed(signature: Signature) -> bool:
+    """Ruling 95: every target is a point (on a container or on nothing), so the denial
+    is matched by distance only, never by the guard's element-keyed denial."""
+    return bool(signature[3]) and all(target[0] == "pt" for target in signature[3])
 
 
 def _signature_matches(a: Signature, b: Signature, tolerance: float) -> bool:
@@ -793,7 +826,11 @@ class LiveSession:
         if any(
             _signature_matches(signature, denied, tolerance)
             for denied in self._denied_signatures
-        ) or (verdict is not None and self._guard.is_denied(verdict)):
+        ) or (
+            verdict is not None
+            and not _point_keyed(signature)  # R95: elsewhere on a page is asked again
+            and self._guard.is_denied(verdict)
+        ):
             self._refuse_previously_denied(action, verdict, secure=secure)
             return None
         decision: Decision | Literal["denied_before"] | None = None

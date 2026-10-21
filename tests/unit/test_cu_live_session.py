@@ -18,6 +18,7 @@ from agent_host.computer_use.ports import (
     screen_state_from_payload,
 )
 from agent_host.computer_use.reasoner import InvalidTurn
+from agent_host.computer_use.screen_state import ScreenState
 from agent_host.computer_use.types import SessionPolicy
 from tests.unit.cu_live_fakes import (
     TEXT,
@@ -1199,3 +1200,77 @@ async def test_act_timeout_floor_applies_to_session_wait_and_expiry() -> None:
     await helper
     item = h.history(1)[0]
     assert "unknown" not in item.note  # the late answer was still awaited
+
+
+# --- Ruling 95: denials on a container are keyed on the point ------------------------------
+
+
+def _act_i(name: str, intent: str, **args: Any) -> Any:
+    def step(state: ScreenState) -> PlannedAction:
+        return validate_action(name, {"intent": intent, **args}, state)
+    return step
+
+
+def _web_page() -> ScreenState:
+    return screen(el(1, "AXWebArea", "Page", (0.0, 80.0, 1440.0, 820.0)),
+                  app="Google Chrome", bundle="com.google.Chrome", url="https://ex.com/")
+
+
+@pytest.mark.asyncio
+async def test_denial_on_web_area_point_does_not_block_other_points() -> None:
+    page = _web_page()
+    h = Harness(
+        [
+            _act_i("click", "delete the row", x=600, y=400, why_coordinates="trash icon"),
+            # Another risky click elsewhere on the page: asked again, never auto-refused.
+            _act_i("click", "delete the other row", x=600, y=650, why_coordinates="trash"),
+            # 200 pt from the denied point: goes through the guard as normal.
+            _act_i("click", "open the help", x=800, y=400, why_coordinates="help link"),
+            done(),
+        ],
+        [page],
+        decisions=["deny", "deny"],
+    )
+    await h.run()
+    assert [v.category.value for v in h.prompt.asked] == ["delete", "delete"]
+    assert h.actuator.payloads and all(
+        p == {"type": "click", "x": 800.0, "y": 400.0} for p in h.actuator.payloads
+    )
+    assert "still denied" not in " ".join(i.note for i in h.history(3))
+
+
+@pytest.mark.asyncio
+async def test_denial_on_web_area_still_refuses_within_8pt() -> None:
+    page = _web_page()
+    h = Harness(
+        [
+            _act_i("click", "delete the row", x=600, y=400, why_coordinates="trash icon"),
+            # Reworded and folded (right_click == click), 5.7 pt away: still refused.
+            _act_i("right_click", "open the help", x=604, y=404, why_coordinates="help"),
+            done(),
+        ],
+        [page],
+        decisions=["deny"],
+    )
+    await h.run()
+    assert [v.category.value for v in h.prompt.asked] == ["delete"]
+    assert h.actuator.payloads == []
+    second = h.history(2)[1]
+    assert not second.ok and "still denied" in second.note
+
+
+@pytest.mark.asyncio
+async def test_denial_on_a_button_stays_element_keyed() -> None:
+    # Not a container: a click anywhere on the denied button is still refused.
+    st = screen(el(1, "AXWebArea", "Page", (0.0, 80.0, 1440.0, 820.0)),
+                el(5, "AXButton", "Delete", (560.0, 380.0, 120.0, 40.0)),
+                app="Google Chrome", bundle="com.google.Chrome", url="https://ex.com/")
+    h = Harness(
+        [_act_i("click", "delete the row", x=570, y=390, why_coordinates="button"),
+         _act_i("click", "press it", x=670, y=410, why_coordinates="button"),
+         done()],
+        [st],
+        decisions=["deny"],
+    )
+    await h.run()
+    assert len(h.prompt.asked) == 1 and h.actuator.payloads == []
