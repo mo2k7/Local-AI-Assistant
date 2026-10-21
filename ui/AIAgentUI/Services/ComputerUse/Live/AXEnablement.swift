@@ -102,9 +102,10 @@ enum AXEnablement {
     /// `pid`'s kind, cached per process (Ruling 103 perf): bundle contents are
     /// read once per (pid, launch date), and the entry goes with the app.
     static func kind(pid: pid_t, state: State = .shared) -> AppKind {
-        state.kind(for: pid) {
-            let running = NSRunningApplication(processIdentifier: pid)
-            return kind(bundleID: running?.bundleIdentifier, bundleURL: running?.bundleURL)
+        let running = NSRunningApplication(processIdentifier: pid)
+        // No bundle URL: the contents checks could not run, so never cache.
+        return state.kind(for: pid, cacheable: running?.bundleURL != nil) {
+            kind(bundleID: running?.bundleIdentifier, bundleURL: running?.bundleURL)
         }
     }
 
@@ -142,9 +143,10 @@ enum AXEnablement {
         }
 
         /// When `pid`'s tree was enabled (uptime seconds), if it was enabled
-        /// for THIS process.
+        /// for THIS process. A process without a launch date can't be told
+        /// apart from a later one on the same pid: never "enabled".
         func enabledSince(_ pid: pid_t) -> TimeInterval? {
-            let current = launchDate(pid)
+            guard let current = launchDate(pid) else { return nil }
             lock.lock(); defer { lock.unlock() }
             guard let entry = enabled[pid] else { return nil }
             guard entry.launch == current else {
@@ -156,8 +158,7 @@ enum AXEnablement {
 
         /// Records the enable; false if it was already recorded for this process.
         func markEnabled(_ pid: pid_t, at date: TimeInterval) -> Bool {
-            guard enabledSince(pid) == nil else { return false }
-            let launch = launchDate(pid)
+            guard enabledSince(pid) == nil, let launch = launchDate(pid) else { return false }   // nil: never recorded
             lock.lock(); defer { lock.unlock() }
             enabled[pid] = (launch, date)
             return true
@@ -170,8 +171,10 @@ enum AXEnablement {
         }
 
         /// The cached kind for THIS process on `pid`, else `compute()` (stored).
-        func kind(for pid: pid_t, compute: () -> AppKind) -> AppKind {
-            let launch = launchDate(pid)
+        /// Nothing is cached without a launch date (nil == nil is not the same
+        /// process) or when the caller says the input was incomplete.
+        func kind(for pid: pid_t, cacheable: Bool = true, compute: () -> AppKind) -> AppKind {
+            guard cacheable, let launch = launchDate(pid) else { return compute() }
             lock.lock()
             if let entry = kinds[pid], entry.launch == launch { lock.unlock(); return entry.kind }
             lock.unlock()

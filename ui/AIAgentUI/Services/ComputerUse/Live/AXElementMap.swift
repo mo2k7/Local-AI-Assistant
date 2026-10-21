@@ -566,6 +566,10 @@ enum AXElementMapBuilder {
         /// AXDrawer, AXPopover, AXMenu nodes). The image may only contain these
         /// (Ruling 70).
         var walked: [CGRect] = []
+        /// Ruling 103 follow-up: the (uncapped) scan walked an `AXWebArea`
+        /// with no children. Withholds the image even when the capped map
+        /// never reached it. (Failed children already make the scan incomplete.)
+        var unbuiltWebArea = false
     }
 
     /// `pid`'s windows as AX lists them, front to back, on screen and not
@@ -648,7 +652,10 @@ enum AXElementMapBuilder {
                      kAXChildrenAttribute]
         var frames: [CGRect] = []
         var walked: [CGRect] = []
-        func incomplete() -> SecureFieldScan { SecureFieldScan(frames: frames, complete: false, walked: walked) }
+        var unbuiltWebArea = false
+        func incomplete() -> SecureFieldScan {
+            SecureFieldScan(frames: frames, complete: false, walked: walked, unbuiltWebArea: unbuiltWebArea)
+        }
         // Depth-first over the whole tree. No subtree is pruned by an
         // ancestor's frame (some apps report wrong container frames); the
         // annotator clips the found frames to the image at the end.
@@ -680,11 +687,12 @@ enum AXElementMapBuilder {
             // Children we could not list may hold a password field.
             if errors[kAXChildrenAttribute] != nil { return incomplete() }
             let kids = asElements(v[kAXChildrenAttribute])
+            if role == "AXWebArea", kids.isEmpty { unbuiltWebArea = true }
             guard !kids.isEmpty else { continue }
             guard depth < 64 else { return incomplete() }
             for kid in kids.reversed() { stack.append((kid, depth + 1)) }
         }
-        return SecureFieldScan(frames: frames, complete: true, walked: walked)
+        return SecureFieldScan(frames: frames, complete: true, walked: walked, unbuiltWebArea: unbuiltWebArea)
     }
 
     /// Nodes that the window server may draw as separate windows.

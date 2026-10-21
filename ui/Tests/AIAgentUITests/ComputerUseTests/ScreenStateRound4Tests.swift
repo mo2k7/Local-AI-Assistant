@@ -71,7 +71,7 @@ import Testing
 // MARK: L4 — lazy-AX browsers get the enable and the settle
 
 @Test func knownLazyBrowsersRequireSettle() throws {
-    let state = AXEnablement.State()
+    let state = launchedState()
     for id in ["com.brave.Browser", "com.microsoft.edgemac", "com.vivaldi.Vivaldi", "com.operasoftware.Opera",
                "company.thebrowser.Browser", "com.google.Chrome.canary", "org.chromium.Chromium",
                "org.mozilla.firefox", "org.mozilla.firefoxdeveloperedition"] {
@@ -97,7 +97,7 @@ import Testing
 // MARK: Minors — monotonic settle clock, enabledAt after the sets, observer
 
 @Test func enabledAtIsRecordedAfterTheAttributeSets() {
-    let state = AXEnablement.State()
+    let state = launchedState()
     let clock = UptimeClock(100)
     #expect(AXEnablement.prepare(pid: 99_002, attributes: ["AXManualAccessibility", "AXEnhancedUserInterface"],
                                  deadline: nil, state: state, now: { clock.now }) { _ in clock.advance(1); return true })
@@ -108,7 +108,7 @@ import Testing
 
 @Test func terminationObserverForgetsThePid() throws {
     let center = NotificationCenter()                              // private: nothing system-wide
-    let state = AXEnablement.State()
+    let state = launchedState()
     state.observeTerminations(on: center)
     let me = NSRunningApplication.current
     #expect(AXEnablement.prepare(pid: me.processIdentifier, attributes: ["AXManualAccessibility"], deadline: nil,
@@ -297,5 +297,30 @@ private func fakeBundleR103(_ name: String, _ paths: [String], links: [(String, 
     state.forget(99_201)
     #expect(state.kind(for: 99_201) { computed.add("k"); return .native } == .native)
     #expect(computed.all.count == 3)
+}
+#endif
+
+#if os(macOS)
+/// A readiness state whose processes all have a known launch date.
+func launchedState() -> AXEnablement.State {
+    AXEnablement.State(launchDate: { _ in Date(timeIntervalSince1970: 1_000) })
+}
+
+@Test func nilLaunchDateIsNeverCached() {
+    let state = AXEnablement.State(launchDate: { _ in nil })
+    let computed = Calls()
+    _ = state.kind(for: 99_301) { computed.add("k"); return .chromium }
+    _ = state.kind(for: 99_301) { computed.add("k"); return .chromium }
+    #expect(computed.all.count == 2)                   // nil == nil is never a hit
+    // No bundle URL: not cached either, even with a launch date.
+    let dated = launchedState()
+    _ = dated.kind(for: 99_302, cacheable: false) { computed.add("u"); return .native }
+    _ = dated.kind(for: 99_302, cacheable: false) { computed.add("u"); return .native }
+    #expect(computed.all.filter { $0 == "u" }.count == 2)
+    // The readiness record is not kept for a process without a launch date.
+    _ = AXEnablement.prepare(pid: 99_303, attributes: ["AXManualAccessibility"], deadline: nil, state: state,
+                             now: { 1 }) { _ in true }
+    #expect(!AXEnablement.isPrepared(99_303, state: state))
+    #expect(!AXEnablement.isTreeReady(pid: 99_303, kind: .chromium, state: state, now: 1_000))
 }
 #endif

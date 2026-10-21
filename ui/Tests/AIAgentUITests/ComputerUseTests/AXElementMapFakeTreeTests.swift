@@ -204,17 +204,18 @@ private func json(_ map: ElementMap) throws -> String {
 
 @Test func prepareMarksPreparedOnlyWhenEverySetWasAttempted() {
     let pid: pid_t = 964_000
+    let state = launchedState()
     let attempted = Calls()
     // Deadline already passed: nothing attempted, pid not marked.
     #expect(!AXEnablement.prepare(pid: pid, attributes: ["AXManualAccessibility", "AXEnhancedUserInterface"],
-                                  deadline: AXEnablement.uptime() - 1) { name in attempted.add(name); return true })
-    #expect(!AXEnablement.isPrepared(pid))
+                                  deadline: AXEnablement.uptime() - 1, state: state) { name in attempted.add(name); return true })
+    #expect(!AXEnablement.isPrepared(pid, state: state))
     // With time, both are attempted and the pid is marked once.
     #expect(AXEnablement.prepare(pid: pid, attributes: ["AXManualAccessibility", "AXEnhancedUserInterface"],
-                                 deadline: nil) { name in attempted.add(name); return true })
-    #expect(AXEnablement.isPrepared(pid))
+                                 deadline: nil, state: state) { name in attempted.add(name); return true })
+    #expect(AXEnablement.isPrepared(pid, state: state))
     #expect(attempted.all == ["AXManualAccessibility", "AXEnhancedUserInterface"])
-    #expect(!AXEnablement.prepare(pid: pid, attributes: ["AXManualAccessibility"], deadline: nil) { _ in true })
+    #expect(!AXEnablement.prepare(pid: pid, attributes: ["AXManualAccessibility"], deadline: nil, state: state) { _ in true })
 }
 
 @Test func deadlineIsHardOnThePidPathToo() throws {

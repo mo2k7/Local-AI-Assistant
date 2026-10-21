@@ -92,7 +92,7 @@ final class ReadHookCursor: CursorControlling, @unchecked Sendable {
 }
 
 @Test func enableDeadlineUsesMonotonicClock() {
-    let state = AXEnablement.State()
+    let state = launchedState()
     let clock = UptimeClock(100)
     let attempted = Calls()
     // Deadline 5 s out on the uptime clock; each set takes 10 s.

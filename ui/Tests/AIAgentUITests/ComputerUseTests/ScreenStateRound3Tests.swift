@@ -132,7 +132,7 @@ private func imageSent(_ payload: [String: Any]) -> Bool {
 // MARK: W2 — tree readiness
 
 @Test func enableFailureOnChromiumSendsNoImage() async throws {
-    let state = AXEnablement.State()
+    let state = launchedState()
     // Every attribute set fails: attempted, not prepared.
     #expect(!AXEnablement.prepare(pid: 931, attributes: ["AXManualAccessibility"], deadline: nil, state: state,
                                   now: { 1_000 }) { _ in false })
@@ -145,7 +145,7 @@ private func imageSent(_ payload: [String: Any]) -> Bool {
 }
 
 @Test func imageWithheldUntilTreeHadTimeToBuild() {
-    let state = AXEnablement.State()
+    let state = launchedState()
     let t0: TimeInterval = 1_000_000          // monotonic uptime seconds
     #expect(AXEnablement.prepare(pid: 932, attributes: ["AXManualAccessibility"], deadline: nil, state: state,
                                  now: { t0 }) { _ in true })
@@ -332,17 +332,72 @@ final class LaunchDates: @unchecked Sendable {
     #expect(imageSent(try await provider().capture(opId: "op", maxElements: 400)))   // control
 
     // The walk flags a web area with no children, or whose children read failed.
-    for variant in ["empty", "failed", "built"] {
+    for variant in ["empty", "failed", "failedWithChildren", "built"] {
         let tree = FakeAXTree()
         let text = tree.add(role: "AXStaticText", value: "Hello", frame: (150, 150, 100, 20))
         let web = tree.add(role: "AXWebArea", title: "Page", frame: (110, 110, 700, 500),
-                           children: variant == "built" ? [text] : [],
+                           children: variant == "built" || variant == "failedWithChildren" ? [text] : [],
                            errors: variant == "failed" ? [kAXChildrenAttribute: .cannotComplete] : [:])
         let win = tree.add(role: "AXWindow", title: "W", frame: (100, 100, 800, 600), children: [web])
-        let map = AXElementMapBuilder.build(window: win, menuBar: nil, registry: ElementRegistry(), reader: tree)
+        // "failedWithChildren": the children value comes back AND the read
+        // reports an error for it (only the error marks it unbuilt).
+        let reader: any AXAttributeReading = variant == "failedWithChildren"
+            ? ChildrenErrorReader(base: tree, target: web) : tree
+        let map = AXElementMapBuilder.build(window: win, menuBar: nil, registry: ElementRegistry(), reader: reader)
         let flagged = map.webAreaUnbuilt
         // (R36: no Bool == Bool inside #expect.)
         if variant == "built" { #expect(!flagged, "\(variant)") } else { #expect(flagged, "\(variant)") }
     }
+}
+#endif
+
+#if os(macOS)
+// MARK: Ruling 103 follow-up — the scan sees web areas the capped map misses
+
+@Test func emptyWebAreaBeyondMapCapStillWithholdsImage() async throws {
+    let tree = FakeAXTree()
+    var kids: [AXUIElement] = []
+    for i in 0..<420 {                                   // more than the map's 400 cap
+        kids.append(tree.add(role: "AXButton", title: "B\(i)", frame: (110 + Double(i % 20) * 30, 110 + Double(i / 20) * 20, 25, 15),
+                             actions: ["AXPress"]))
+    }
+    let web = tree.add(role: "AXWebArea", title: "Page", frame: (110, 560, 700, 100), children: [])
+    let win = tree.add(role: "AXWindow", title: "W", frame: (100, 100, 800, 600), children: kids + [web])
+    let map = AXElementMapBuilder.build(window: win, menuBar: nil, maxElements: 400, registry: ElementRegistry(),
+                                        reader: tree)
+    let mapFlag = map.webAreaUnbuilt
+    #expect(!mapFlag)                                   // the map never reached it
+    #expect(map.truncated)
+    let scan = AXElementMapBuilder.secureFieldScan(windows: [win], budget: 2.0, reader: tree)
+    #expect(scan.complete)
+    let scanFlag = scan.unbuiltWebArea
+    #expect(scanFlag)                                   // the uncapped scan did
+    // Through the provider: the scan's flag alone withholds the image.
+    let p = provider(secureScan: { _ in
+        var s = SecureFieldScan(frames: [], complete: true, walked: [mainFrame])
+        s.unbuiltWebArea = true
+        return s
+    })
+    let payload = try await p.capture(opId: "op", maxElements: 400)
+    #expect(!imageSent(payload))
+    #expect(imageSent(try await provider().capture(opId: "op", maxElements: 400)))   // control
+}
+#endif
+
+#if os(macOS)
+/// Returns `base`'s values, but reports an error for `target`'s children even
+/// though their value came back (a partial read).
+struct ChildrenErrorReader: AXAttributeReading, @unchecked Sendable {
+    let base: FakeAXTree
+    let target: AXUIElement
+    func read(_ element: AXUIElement, _ attributes: [String]) -> AXReadResult {
+        let result = base.read(element, attributes)
+        guard CFEqual(element, target), attributes.contains(kAXChildrenAttribute),
+              case let .values(v, errors) = result else { return result }
+        var errs = errors
+        errs[kAXChildrenAttribute] = .cannotComplete
+        return .values(v, errors: errs)
+    }
+    func actionNames(_ element: AXUIElement) -> [String] { base.actionNames(element) }
 }
 #endif
