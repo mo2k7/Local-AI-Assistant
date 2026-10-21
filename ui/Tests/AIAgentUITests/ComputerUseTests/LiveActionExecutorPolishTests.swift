@@ -106,6 +106,9 @@ final class ReadHookCursor: CursorControlling, @unchecked Sendable {
 }
 
 @Test func tokenDescriptionAndMirrorHideTheNonce() {
+    // No test factory exists any more; the redaction does not depend on the
+    // value, so a bit-cast value stands in for a token.
+    let testToken = unsafeBitCast(UInt64(0x1234_5678_9ABC_DEF0), to: OverlayApprovalToken.self)
     let text = String(describing: testToken) + String(reflecting: testToken)
     #expect(!text.contains("nonce"), "\(text)")
     #expect(Mirror(reflecting: testToken).children.isEmpty)

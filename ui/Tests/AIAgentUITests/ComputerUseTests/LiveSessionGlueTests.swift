@@ -33,6 +33,10 @@ final class FakeOverlayDriver: LiveOverlayDriving {
         model.talkDisarmed()
         onHidden?()
     }
+    var visible = true
+    var isVisible: Bool { visible && !began.isEmpty }
+    private(set) var scheduledHides: [TimeInterval] = []
+    func scheduleHide(after seconds: TimeInterval) { scheduledHides.append(seconds) }
 }
 
 @MainActor
@@ -215,11 +219,25 @@ final class GlueWorld {
 
 // MARK: 6 — owner-input monitor
 
+/// Builds (never posts) an untagged mouse-down: the owner's, as far as the monitor can tell.
+func ownerClick() -> CGEvent? {
+    CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown, mouseCursorPosition: CGPoint(x: 10, y: 10),
+            mouseButton: .left)
+}
+
+extension GlueWorld {
+    func state(_ s: String) { agent.handle(event("ui", ["kind": "state", "state": s, "mode": "auto"])) }
+    var takeOvers: Int { ipc.controls.filter { $0.action == "take_over" }.count }
+}
+
 @Test @MainActor func realInputTriggersTakeOver() async throws {
     let w = GlueWorld()
     w.startSession()
     let monitor = try #require(w.monitors.last)
     #expect(monitor.isRunning)
+    let armedBeforeRunning = monitor.isArmed
+    #expect(!armedBeforeRunning)                              // armed only once the session runs
+    w.state("running")
     let click = try #require(CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown,
                                      mouseCursorPosition: CGPoint(x: 10, y: 10), mouseButton: .left))
     monitor.process(click)                                    // untagged = the owner's (never posted)
@@ -255,6 +273,173 @@ final class GlueWorld {
     w.secureInput = false
     try #require(w.monitors.last).checkSecureInput()
     #expect(w.overlay.model.ownerInputLimitation == nil)
+}
+
+// MARK: Ruling 108 — the monitor's arming follows the session state
+
+@Test @MainActor func monitorRearmsAfterHandBack() async throws {
+    let w = GlueWorld()
+    w.startSession()
+    w.state("running")
+    let monitor = try #require(w.monitors.last)
+    monitor.process(try #require(ownerClick()))
+    #expect(w.agent.ownerHolds)
+    w.state("taken_over")
+    w.overlay.model.onControl?("hand_back", nil)
+    #expect(!w.agent.ownerHolds)
+    w.state("running")
+    let armed = monitor.isArmed
+    #expect(armed)
+    monitor.process(try #require(ownerClick()))           // the owner grabs it again
+    #expect(w.agent.ownerHolds)
+    await waitFor { w.takeOvers >= 2 }
+    #expect(w.takeOvers == 2)
+}
+
+@Test @MainActor func monitorDisarmedWhileAwaitingGuard() async throws {
+    let w = GlueWorld()
+    w.startSession()
+    w.state("running")
+    w.state("awaiting_guard")
+    let monitor = try #require(w.monitors.last)
+    let armed = monitor.isArmed
+    #expect(!armed)
+    monitor.process(try #require(ownerClick()))           // moving to the card is not a take-over
+    #expect(!w.agent.ownerHolds)
+    try await Task.sleep(nanoseconds: 20_000_000)
+    #expect(w.takeOvers == 0)
+}
+
+@Test @MainActor func monitorDisarmedWhilePaused() async throws {
+    let w = GlueWorld()
+    w.startSession()
+    w.state("running")
+    for s in ["paused", "awaiting_step"] {
+        w.state(s)
+        let monitor = try #require(w.monitors.last)
+        let armed = monitor.isArmed
+        #expect(!armed, "\(s)")
+        w.state("running")
+        let rearmed = monitor.isArmed
+        #expect(rearmed, "\(s)")
+    }
+    // `stopped` ends the session: disarmed and stopped, and a later `running`
+    // (a stale event) does not re-arm it.
+    w.state("stopped")
+    let monitor = try #require(w.monitors.last)
+    let armedAfterStop = monitor.isArmed
+    #expect(!armedAfterStop)
+    #expect(!monitor.isRunning)
+    w.state("running")
+    let rearmedAfterStop = monitor.isArmed
+    #expect(!rearmedAfterStop)
+}
+
+// MARK: I1 — the overlay hides after every session end
+
+extension GlueWorld {
+    /// A guard card and an open question are on screen.
+    func cardAndAsk() {
+        agent.handle(event("ui", ["kind": "guard", "guard_id": "g1", "category": "send_submit", "what": "Send it",
+                                  "buttons": ["deny", "once"], "timeout_s": 60]))
+        agent.handle(event("ui", ["kind": "ask", "ask_id": "q1", "question": "Which one?"]))
+    }
+    func expectClearedAndHiding(_ label: String) {
+        #expect(overlay.model.guardCard == nil, "\(label)")
+        #expect(overlay.model.ask == nil, "\(label)")
+        #expect(overlay.scheduledHides.last == 2.5, "\(label)")
+    }
+}
+
+@Test @MainActor func overlayHidesAfterLocalStop() async throws {
+    let w = GlueWorld()
+    w.startSession()
+    w.cardAndAsk()
+    #expect(w.overlay.model.guardCard != nil)
+    w.overlay.model.onControl?("stop", nil)                   // the bar's Stop, sent locally
+    w.expectClearedAndHiding("stop")
+    // The backend's later `stopped` goes to the no-op sink; the overlay is already on its way out.
+    w.state("stopped")
+    #expect(w.overlay.scheduledHides == [2.5])
+}
+
+@Test @MainActor func overlayHidesAfterError() async throws {
+    let w = GlueWorld()
+    w.startSession()
+    w.cardAndAsk()
+    w.agent.handle(event("ui", ["kind": "error", "text": "The model failed"]))
+    #expect(w.overlay.model.errorText == "The model failed")    // shown before the hide
+    w.expectClearedAndHiding("error")
+}
+
+@Test @MainActor func overlayHidesAfterDisconnect() async throws {
+    let w = GlueWorld()
+    w.startSession()
+    w.cardAndAsk()
+    w.agent.backendDisconnected()
+    w.expectClearedAndHiding("disconnect")
+    // The kill switch still hides at once.
+    let k = GlueWorld()
+    k.startSession()
+    k.agent.killSwitch()
+    #expect(k.overlay.hides == 1)
+}
+
+// MARK: 13b-2 fix round 1 — minors
+
+@Test @MainActor func lateRestoreFromCancelledActDoesNotClearNextActSuspension() {
+    let w = GlueWorld()
+    w.startSession()
+    let a = w.glue.injectionBegan()                 // act A (later cancelled, still finishing)
+    let b = w.glue.injectionBegan()                 // act B starts
+    w.glue.injectionEnded(a)                        // A's late restore
+    #expect(w.overlay.interactionSuspended)         // B is still injecting
+    w.glue.injectionEnded(b)
+    #expect(!w.overlay.interactionSuspended)
+    w.glue.injectionEnded(b)                        // a repeated end changes nothing
+    #expect(!w.overlay.interactionSuspended)
+}
+
+@Test func noTestBackdoorsInAppTarget() throws {
+    let root = URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent().deletingLastPathComponent()
+        .deletingLastPathComponent().deletingLastPathComponent()
+        .appendingPathComponent("AIAgentUI")
+    let files = try #require(FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil))
+    var hits: [String] = []
+    for case let url as URL in files where url.pathExtension == "swift" {
+        let text = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
+        for marker in ["makeForTesting", "ingestReceivedData"] where text.contains(marker) {
+            hits.append("\(url.lastPathComponent): \(marker)")
+        }
+    }
+    #expect(hits.isEmpty, "\(hits)")
+}
+
+@Test @MainActor func pttKeyMonitorStoppedAfterStop() async throws {
+    let w = GlueWorld()
+    w.startSession()
+    #expect(w.overlay.model.onTalk != nil)
+    w.overlay.model.onControl?("stop", nil)
+    // `stop()` (not just disarm) ran: the key monitor is torn down and the mic
+    // button unbound.
+    #expect(w.overlay.model.onTalk == nil)
+    let k = GlueWorld()
+    k.startSession()
+    k.agent.killSwitch()
+    #expect(k.overlay.model.onTalk == nil)
+    #expect(k.pttSessions.last?.ptt.lastCancelReason == "kill switch")
+}
+
+@Test @MainActor func noScreenKeepsSinkUnbound() async throws {
+    let w = GlueWorld()
+    w.overlay.visible = false                       // `show()` found no screen
+    w.startSession()
+    #expect(w.agent.uiSink is NoopLiveUISink)       // R73: nothing runs invisibly
+    w.agent.handle(w.click("a1"))
+    await settle(w.agent)
+    #expect((w.ipc.actResults.last?["error"] as? String) == ComputerUseAgent.noViewText)
+    #expect(w.scene.nothingExecuted)
 }
 
 // MARK: 7 — push-to-talk

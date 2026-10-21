@@ -47,7 +47,6 @@ struct AZERTYTestLayout: KeyboardLayoutProviding {
 private func keyDowns(_ p: RecordingPoster) -> [CGEvent] { p.events.filter { $0.type == .keyDown } }
 
 /// Tests may construct the overlay-only token.
-let testToken = OverlayApprovalToken.makeForTesting()
 
 // MARK: I1 — event typing verifies focus; select-all via AX
 
@@ -222,7 +221,7 @@ let testToken = OverlayApprovalToken.makeForTesting()
     #expect(!ok(r))
     #expect(scene.system.all.isEmpty)
     // An approval for a different command doesn't count.
-    scene.latch.approve("ls -la", scope: .task, token: testToken)
+    approveThroughOverlay(scene.latch, "ls -la", scope: .task)
     let r2 = await scene.executor().perform(act(["type": "run_shell", "command": "ls"]), registry: scene.registry)
     #expect(!ok(r2))
     #expect(scene.system.all.isEmpty)
@@ -230,7 +229,7 @@ let testToken = OverlayApprovalToken.makeForTesting()
 
 @Test @MainActor func runShellOnceLatchIsConsumed() async throws {
     let scene = FakeScene()
-    scene.latch.approve("echo hi", scope: .once, token: testToken)
+    approveThroughOverlay(scene.latch, "echo hi", scope: .once)
     let first = await scene.executor().perform(act(["type": "run_shell", "command": "echo hi"]), registry: scene.registry)
     #expect(ok(first))
     let second = await scene.executor().perform(act(["type": "run_shell", "command": "echo hi"]), registry: scene.registry)
@@ -240,7 +239,7 @@ let testToken = OverlayApprovalToken.makeForTesting()
 
 @Test @MainActor func runShellTaskLatchClearedOnStop() async throws {
     let scene = FakeScene()
-    scene.latch.approve("echo hi", scope: .task, token: testToken)
+    approveThroughOverlay(scene.latch, "echo hi", scope: .task)
     for _ in 0..<2 {
         let r = await scene.executor().perform(act(["type": "run_shell", "command": "echo hi"]), registry: scene.registry)
         #expect(ok(r))

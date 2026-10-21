@@ -138,7 +138,7 @@ final class HaltingClock: @unchecked Sendable {
 
 @Test @MainActor func killBeforeSpawnDoesNotConsumeLatchOrSpawn() async throws {
     let scene = FakeScene()
-    scene.latch.approve("echo hi", scope: .once, token: testToken)
+    approveThroughOverlay(scene.latch, "echo hi", scope: .once)
     var ex = scene.executor()
     // Read 1: the expiry check in perform; read 2: the top-of-run `stopped`
     // check (which therefore passes); the halt lands right after it.
@@ -196,7 +196,7 @@ final class HaltingClock: @unchecked Sendable {
     let waitEnded = ThreadLog()
     executor.sleep = { ms in defer { waitEnded.mark("ended") }; try await Task.sleep(nanoseconds: UInt64(ms) * 1_000_000) }
     let latch = ShellApprovalLatch()
-    latch.approve("ls", scope: .task, token: testToken)
+    approveThroughOverlay(latch, "ls", scope: .task)
     let agent = ComputerUseAgent(ipc: ipc, provider: fakeAgentProvider(), executor: executor,
                                  registry: scene.registry, latch: latch, startHalted: false)
     agent.uiSink = RecordingUISink()

@@ -350,7 +350,7 @@ final class LiveOverlayController {
         }
     }
 
-    private func scheduleHide(after seconds: Double) {
+    func scheduleHide(after seconds: Double) {
         hideTask?.cancel()
         hideTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .seconds(seconds))

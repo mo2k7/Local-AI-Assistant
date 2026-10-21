@@ -51,7 +51,7 @@ private func actEvent(_ op: String, _ action: [String: Any]) -> IPCSystemEvent {
 @Test @MainActor func nonSharedHaltIsUsedBySpawnAndActivation() async throws {
     // The seams receive the EXECUTOR's halt, not LiveHalt.shared.
     let scene = FakeScene()
-    scene.latch.approve("echo hi", scope: .once, token: testToken)
+    approveThroughOverlay(scene.latch, "echo hi", scope: .once)
     var ex = scene.executor()
     let halt = ex.halt
     let seen = Calls()

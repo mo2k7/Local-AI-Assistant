@@ -48,12 +48,13 @@ private func click(_ op: String, _ scene: FakeScene) -> IPCSystemEvent {
     }
     // Fed from a background queue in uneven chunks, like the socket's queue.
     let all = lines.reduce(Data(), +)
+    let socket = client.socketManager
     await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
         DispatchQueue.global(qos: .userInitiated).async {
             var start = 0, step = 7
             while start < all.count {
                 let end = min(all.count, start + step)
-                client.ingestReceivedData(all.subdata(in: start..<end))
+                socket.ingest(all.subdata(in: start..<end))
                 start = end
                 step = step * 3 % 1_009 + 1
             }

@@ -27,10 +27,6 @@ struct OverlayApprovalToken: Sendable {
     /// Minted by this file in this launch (the latch checks it).
     var isGenuine: Bool { nonce == overlayTokenNonce }
 
-    #if DEBUG
-    /// Tests only (absent from release builds; the source scan forbids it in app code).
-    static func makeForTesting() -> OverlayApprovalToken { OverlayApprovalToken() }
-    #endif
 }
 
 fileprivate struct OverlayTokenWitness: Sendable {}
@@ -641,6 +637,14 @@ final class LiveOverlayModel: ObservableObject {
               let question = LivePayload.text(p["question"], max: 1_000) else { return }
         ask = LiveAsk(id: id, question: GuardText.sanitizeStrict(question, maxScalars: 1_000))
         steerFocusRequests += 1
+    }
+
+    /// The session ended locally (Stop, error, disconnect, kill switch): no
+    /// card or question stays up (the glue hides the overlay next).
+    func endSession() {
+        if guardCard != nil { clearGuard() }
+        ask = nil
+        pointing = false
     }
 
     /// What push-to-talk has heard so far (the heard line, before the backend's own `heard`).
@@ -1358,7 +1362,7 @@ final class LiveOverlayModel: ObservableObject {
     /// launder drifted text. Returns the new buffer, or nil when refused.
     func steerApplyKeystroke(viewText: String, range: NSRange, replacement: String) -> String? {
         guard isRealKeyDispatch else { return nil }
-        guard viewText == steerAcceptedText else {
+        guard Self.sameUnits(viewText, steerAcceptedText) else {
             steerTainted = true
             setRejection(Self.steerTaintedNote)
             return nil
@@ -1380,14 +1384,18 @@ final class LiveOverlayModel: ObservableObject {
     /// Ruling 106: the view must hold exactly the buffer (after a change, and
     /// whenever the field takes focus); if not, it drifted: tainted.
     func steerVerifyView(_ viewText: String) {
-        if viewText != steerAcceptedText { steerTainted = true }
+        if !Self.sameUnits(viewText, steerAcceptedText) { steerTainted = true }
     }
+
+    /// Ruling 106: the same UTF-16 code units (Swift `==` treats canonically
+    /// equivalent strings as equal; a drift to a decomposed form must taint).
+    static func sameUnits(_ a: String, _ b: String) -> Bool { a.utf16.elementsEqual(b.utf16) }
 
     /// Send from the AppKit field: the shadow buffer is what is sent. If the
     /// view's text has drifted from it (changed without the owner typing),
     /// nothing is sent and the field is cleared with the taint note.
     func submitSteerView(_ viewText: String) -> SteerResult {
-        if viewText != steerAcceptedText {
+        if !Self.sameUnits(viewText, steerAcceptedText) {
             steerTainted = false
             steerClearRequested()
             setRejection(Self.steerTaintedNote)

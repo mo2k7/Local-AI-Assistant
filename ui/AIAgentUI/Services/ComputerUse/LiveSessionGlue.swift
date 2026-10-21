@@ -8,6 +8,8 @@ import Foundation
 @MainActor
 protocol LiveOverlayDriving: AnyObject {
     var model: LiveOverlayModel { get }
+    /// The overlay is on screen (false when `show()` found no screen).
+    var isVisible: Bool { get }
     /// True while the executor injects input (R34): the overlay is click-through
     /// and the owner-input monitor ignores our own events.
     var interactionSuspended: Bool { get set }
@@ -16,6 +18,8 @@ protocol LiveOverlayDriving: AnyObject {
     func handle(kind: String, payload: [String: Any])
     func beginSession(task: String)
     func hide()
+    /// Hide after `seconds` (cancelled by a new `show`).
+    func scheduleHide(after seconds: TimeInterval)
 }
 
 /// The agent's `ui` events, forwarded to the overlay (lifts Ruling 73's
@@ -23,8 +27,13 @@ protocol LiveOverlayDriving: AnyObject {
 @MainActor
 final class LiveOverlaySink: LiveUISink {
     private unowned let overlay: any LiveOverlayDriving
+    /// Sees every event first (the glue drives the monitor's arming from `state`).
+    var onEvent: (@MainActor (String, [String: Any]) -> Void)?
     init(overlay: any LiveOverlayDriving) { self.overlay = overlay }
-    func apply(kind: String, payload: [String: Any]) { overlay.handle(kind: kind, payload: payload) }
+    func apply(kind: String, payload: [String: Any]) {
+        onEvent?(kind, payload)
+        overlay.handle(kind: kind, payload: payload)
+    }
 }
 
 /// The agent's session lifecycle, as the glue sees it.
@@ -36,8 +45,10 @@ protocol LiveSessionHooks: AnyObject, Sendable {
     func sessionEnded()
     /// ⌘⌥Esc.
     func killSwitchPressed()
-    /// The executor is (true) / no longer (false) injecting input.
-    func injection(_ active: Bool)
+    /// The executor starts injecting input; the token ends exactly this injection.
+    func injectionBegan() -> UUID
+    /// One injection is over (a late or repeated end only removes its own token).
+    func injectionEnded(_ token: UUID)
 }
 
 /// Callbacks a new owner-input monitor reports to.
@@ -98,6 +109,7 @@ final class LiveSessionGlue: LiveSessionHooks {
         self.startsKeyMonitors = startsKeyMonitors
         sink = LiveOverlaySink(overlay: overlay)
         agent.live = self
+        sink.onEvent = { [weak self] kind, payload in self?.uiEvent(kind: kind, payload: payload) }
         bindModel()
         overlay.onHidden = { [weak self] in self?.overlayHidden() }
     }
@@ -119,8 +131,10 @@ final class LiveSessionGlue: LiveSessionHooks {
     func sessionStarted(task: String) {
         guard let agent else { return }
         sessionActive = true
-        agent.uiSink = sink
         overlay.beginSession(task: task)
+        // R73: bound only when the overlay is really on screen (no screen ⇒
+        // nothing may run invisibly).
+        if overlay.isVisible { agent.uiSink = sink }
         replacePTT()
         monitor?.stop()
         let model = overlay.model
@@ -134,18 +148,42 @@ final class LiveSessionGlue: LiveSessionHooks {
         ))
         monitor = next
         next.start()
+        next.disarm()          // Ruling 108: armed by the first `running` state, not before
     }
+
+    /// Ruling 108: the owner-input monitor is armed exactly while the session
+    /// is `running`; every other state (paused, awaiting_step, awaiting_guard,
+    /// taken_over, stopped) disarms it, so the owner reaching for a guard card
+    /// or the bar is never a take-over, and a hand-back re-arms it.
+    private func uiEvent(kind: String, payload: [String: Any]) {
+        guard kind == "state", sessionActive, let monitor,
+              let state = payload["state"] as? String else { return }
+        if state == "running" { monitor.rearm() } else { monitor.disarm() }
+    }
+
+    /// The pause before the overlay hides after a session end (same as `done`).
+    static let hideDelay: TimeInterval = 2.5
 
     func sessionEnded() {
         overlay.model.cancelOwnerAuth()
+        // I1: whatever ended it (Stop, error, disconnect, done), the glue clears
+        // the card and any question and hides the overlay itself — the backend's
+        // later events go to the no-op sink.
+        if sessionActive {     // once per session (a later stale `stopped` changes nothing)
+            overlay.model.endSession()
+            overlay.scheduleHide(after: Self.hideDelay)
+        }
         sessionActive = false
         agent?.uiSink = NoopLiveUISink()
         monitor?.stop()
+        // Tear the session down (fn-key monitor off, mic button unbound), then disarm.
+        ptt?.stop()
         ptt?.stopped()
     }
 
     func killSwitchPressed() {
         overlay.model.cancelOwnerAuth()
+        overlay.model.endSession()
         sessionActive = false
         agent?.uiSink = NoopLiveUISink()
         monitor?.stop()
@@ -154,13 +192,26 @@ final class LiveSessionGlue: LiveSessionHooks {
         replaceOnHide = false
         overlay.hide()
         replaceOnHide = true
+        ptt?.stop()            // fn-key monitor off, mic button unbound
         ptt?.killSwitch()
     }
 
     private var replaceOnHide = true
 
-    func injection(_ active: Bool) {
-        overlay.interactionSuspended = active
+    /// One token per injecting act: the overlay stays suspended while ANY is
+    /// open, so act A's late restore can't clear act B's suspension.
+    private var injections: Set<UUID> = []
+
+    func injectionBegan() -> UUID {
+        let token = UUID()
+        injections.insert(token)
+        overlay.interactionSuspended = true
+        return token
+    }
+
+    func injectionEnded(_ token: UUID) {
+        injections.remove(token)
+        if injections.isEmpty { overlay.interactionSuspended = false }
     }
 
     // MARK: Overlay → agent

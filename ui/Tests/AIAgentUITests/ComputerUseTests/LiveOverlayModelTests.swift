@@ -2675,4 +2675,13 @@ private final class HandAuthContext: OwnerAuthContext {
         #expect(view.writingToolsBehavior == .none)
     }
 }
+@MainActor @Test func canonicallyEquivalentDriftIsDetected() {
+    let model = steerModel()
+    let view = steerView(model)
+    typed(model) { view.insertText("caf\u{E9}", replacementRange: noRange) }   // é precomposed
+    view.string = "cafe\u{301}"                    // == as Swift Strings, different code units
+    _ = view.becomeFirstResponder()
+    let tainted = model.steerTainted
+    #expect(tainted)
+}
 #endif

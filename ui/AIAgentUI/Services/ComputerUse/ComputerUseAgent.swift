@@ -123,7 +123,10 @@ final class ComputerUseAgent {
         latch: ShellApprovalLatch = .shared,
         startHalted: Bool = true,
         permissions: @escaping @MainActor () -> (accessibility: Bool, screenRecording: Bool) = {
-            (AXIsProcessTrusted(), CGPreflightScreenCaptureAccess())
+            // Screen Recording via the app's ScreenCaptureKit probe (the cached
+            // result; the call also refreshes it). Anything but `.authorized` —
+            // not yet probed, denied, an error — counts as missing (fail closed).
+            (AXIsProcessTrusted(), PermissionsManager.shared.checkPermission(.screenRecording) == .authorized)
         },
         presentApproval: @escaping @MainActor (ComputerUseApprovalRequest, @escaping @MainActor (Bool) -> Void) -> Void = {
             ComputerUseApprovalController.shared.present($0, respond: $1)
@@ -416,12 +419,12 @@ final class ComputerUseAgent {
         // for exactly as long as the executor may inject; restored after
         // `perform` returns, whatever happened (it always returns).
         let live = self.live
-        live?.injection(true)
+        let injection = live?.injectionBegan()
         let (token, task) = trackWithToken(opId) { [weak self, weak live] in
             let fresh = data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
                 ?? ["op_id": opId]
             let result = await executor.perform(fresh, registry: registry)
-            await MainActor.run { live?.injection(false) }
+            if let injection { await MainActor.run { live?.injectionEnded(injection) } }
             guard !Task.isCancelled, await self?.isCurrent(generation) == true else { return }   // stopped: dropped
             try? await ipc.sendActResult(result)
         }

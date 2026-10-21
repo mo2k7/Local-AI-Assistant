@@ -63,12 +63,12 @@ private func keyDowns(_ events: [CGEvent]) -> [CGEvent] { events.filter { $0.typ
 
 // MARK: X2 — shell latch: bytes, capability token
 
-@Test func shellLatchComparesBytesNotCanonicalForms() {
+@Test @MainActor func shellLatchComparesBytesNotCanonicalForms() {
     let latch = ShellApprovalLatch()
     let nfc = "echo caf\u{E9}"            // é precomposed
     let nfd = "echo cafe\u{301}"          // e + combining acute: == nfc as Swift Strings
     #expect(nfc == nfd)
-    #expect(latch.approve(nfc, scope: .task, token: testToken))
+    #expect(approveThroughOverlay(latch, nfc, scope: .task))
     #expect(!latch.consume(nfd))
     #expect(latch.consume(nfc))
 }
@@ -155,7 +155,7 @@ private func tokenScanViolationsIn(_ text: String) -> [String] {
     for bad in ["ls\u{0}rm -rf ~", "echo \u{1B}[2J", "ls\u{7F}", "ls\u{8}", "a\rb"] {
         #expect(!ShellApprovalLatch.isAcceptableCommand(bad), "\(bad.debugDescription)")
         let latch = ShellApprovalLatch()
-        #expect(!latch.approve(bad, scope: .task, token: testToken))
+        #expect(!approveThroughOverlay(latch, bad, scope: .task))
         #expect(!latch.consume(bad))
         let scene = FakeScene()
         let r = await scene.executor().perform(act(["type": "run_shell", "command": bad]), registry: scene.registry)
@@ -188,7 +188,7 @@ private func tokenScanViolationsIn(_ text: String) -> [String] {
     let command = "ls" + String(Character(scalar)) + " -la"
     #expect(!ShellApprovalLatch.isAcceptableCommand(command), "U+\(String(value, radix: 16))")
     let latch = ShellApprovalLatch()
-    #expect(!latch.approve(command, scope: .task, token: testToken))
+    #expect(!approveThroughOverlay(latch, command, scope: .task))
     #expect(!latch.consume(command))
     let scene = FakeScene()
     let r = await scene.executor().perform(act(["type": "run_shell", "command": command]), registry: scene.registry)
@@ -212,7 +212,7 @@ private func tokenScanViolationsIn(_ text: String) -> [String] {
     let command = "ls" + String(Character(scalar)) + " -la"
     #expect(!ShellApprovalLatch.isAcceptableCommand(command), "U+\(String(value, radix: 16))")
     let latch = ShellApprovalLatch()
-    #expect(!latch.approve(command, scope: .task, token: testToken))
+    #expect(!approveThroughOverlay(latch, command, scope: .task))
     #expect(!latch.consume(command))
     let scene = FakeScene()
     let r = await scene.executor().perform(act(["type": "run_shell", "command": command]), registry: scene.registry)
