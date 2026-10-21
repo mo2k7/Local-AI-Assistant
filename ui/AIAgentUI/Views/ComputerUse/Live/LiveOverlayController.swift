@@ -114,7 +114,7 @@ final class LiveOverlayController {
         hideTask = nil
         removeMonitors()
         setCountdownRunning(false)
-        model.talkCancelled()
+        model.talkDisarmed()
         panel?.orderOut(nil)
     }
 

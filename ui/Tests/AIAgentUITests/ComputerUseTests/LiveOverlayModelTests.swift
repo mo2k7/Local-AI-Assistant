@@ -1489,10 +1489,11 @@ private func armPointerOnly(_ model: LiveOverlayModel, _ clock: FakeClock) {
         what: "ls \u{0627} caf\u{00E9} \u{00E9}\u{202E}x \u{0378}"))
     let card = try #require(model.guardCard)
     let listed = card.nonAsciiScalars
+    // Suspicious first (bidi, then non-Latin letters), then the rest in order seen.
     #expect(listed == [
+        "U+202E RIGHT-TO-LEFT OVERRIDE",
         "U+0627 ARABIC LETTER ALEF",
         "U+00E9 LATIN SMALL LETTER E WITH ACUTE",
-        "U+202E RIGHT-TO-LEFT OVERRIDE",
         "U+0378",
     ])
     let more = card.nonAsciiMore
@@ -1859,5 +1860,38 @@ private func cmdKey(_ keyCode: CGKeyCode, tagged: Bool = false,
 
 @Test func noElasticityOnWhatBox() {
     #expect(GuardCardView.whatBoxVerticalElasticity == .none)
+}
+
+// MARK: - Ruling 78 fix: whole command scanned, suspicious characters first
+
+@MainActor @Test func shellCardListsNonAsciiPastCRLFPadding() throws {
+    let (model, _, _) = makeModel()
+    // 15 000 CRLFs (30 000 scalars) push the homoglyph past a 20 000-scalar scan.
+    let padded = String(repeating: "\r\n", count: 15_000) + "ech\u{0430} hi"
+    model.apply(kind: "guard", payload: guardPayload(category: "shell", buttons: ["deny", "once"], what: padded))
+    let card = try #require(model.guardCard)
+    let listed = card.nonAsciiScalars
+    #expect(listed.contains("U+0430 CYRILLIC SMALL LETTER A"))
+}
+
+@MainActor @Test func suspiciousScalarsListedFirst() throws {
+    let (model, _, _) = makeModel()
+    model.apply(kind: "guard", payload: guardPayload(
+        category: "shell", buttons: ["deny", "once"], what: "caf\u{00E9} na\u{00EF}ve \u{0430}pp \u{202E}x"))
+    let card = try #require(model.guardCard)
+    let listed = card.nonAsciiScalars
+    #expect(listed == [
+        "U+202E RIGHT-TO-LEFT OVERRIDE",
+        "U+0430 CYRILLIC SMALL LETTER A",
+        "U+00E9 LATIN SMALL LETTER E WITH ACUTE",
+        "U+00EF LATIN SMALL LETTER I WITH DIAERESIS",
+    ])
+    // Over the cap, the suspicious ones still make the list.
+    let accents = (0..<30).map { String(UnicodeScalar(0x00C0 + $0)!) }.joined()
+    model.apply(kind: "guard", payload: guardPayload(category: "shell", what: accents + " \u{0430}", id: "cap"))
+    let capped = try #require(model.guardCard)
+    let first = capped.nonAsciiScalars.first
+    #expect(first == "U+0430 CYRILLIC SMALL LETTER A")
+    #expect(capped.nonAsciiScalars.count == 20)
 }
 #endif

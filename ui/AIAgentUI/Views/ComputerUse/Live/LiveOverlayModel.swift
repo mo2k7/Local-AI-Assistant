@@ -111,22 +111,39 @@ struct GuardCard: Equatable {
 
     var nonAsciiMoreText: String? { nonAsciiMore > 0 ? "+\(nonAsciiMore) more" : nil }
 
-    /// Distinct non-ASCII scalars of `text`, named, capped.
+    /// Distinct non-ASCII scalars of the WHOLE `text` (no scan cap — padding
+    /// can't push a homoglyph out of view), named, the suspicious ones FIRST
+    /// (format / bidi / invisible, then non-Latin letters such as Cyrillic or
+    /// fullwidth homoglyphs, then the rest), capped at `nonAsciiCap` entries.
     static func nonAsciiSummary(_ text: String) -> (entries: [String], more: Int) {
         var seen = Set<UInt32>()
-        var entries: [String] = []
-        var more = 0
+        var distinct: [Unicode.Scalar] = []
         for scalar in text.unicodeScalars where scalar.value > 0x7F {
-            guard seen.insert(scalar.value).inserted else { continue }
-            guard entries.count < nonAsciiCap else { more += 1; continue }
-            let code = "U+" + String(format: "%04X", scalar.value)
-            if let name = scalar.properties.name, !name.isEmpty {
-                entries.append(code + " " + name)
-            } else {
-                entries.append(code)
-            }
+            if seen.insert(scalar.value).inserted { distinct.append(scalar) }
         }
-        return (entries, more)
+        let ordered = distinct.enumerated()
+            .sorted { lhs, rhs in
+                let (lp, rp) = (suspicion(lhs.element), suspicion(rhs.element))
+                return lp != rp ? lp < rp : lhs.offset < rhs.offset
+            }
+            .map(\.element)
+        let entries = ordered.prefix(nonAsciiCap).map { scalar -> String in
+            let code = "U+" + String(format: "%04X", scalar.value)
+            if let name = scalar.properties.name, !name.isEmpty { return code + " " + name }
+            return code
+        }
+        return (Array(entries), max(0, ordered.count - nonAsciiCap))
+    }
+
+    /// 0 = invisible / format / bidi; 1 = letters outside the Latin script
+    /// (homoglyph risk); 2 = everything else (accented Latin, symbols).
+    static func suspicion(_ scalar: Unicode.Scalar) -> Int {
+        if GuardText.isInvisibleOrReordering(scalar) { return 0 }
+        let v = scalar.value
+        let latin = (0x00C0...0x024F).contains(v) || (0x1E00...0x1EFF).contains(v)
+            || (0x2C60...0x2C7F).contains(v) || (0xA720...0xA7FF).contains(v) || (0xAB30...0xAB6F).contains(v)
+        if scalar.properties.isAlphabetic && !latin { return 1 }
+        return 2
     }
     static let canonicalOrder = ["deny", "show_first", "once", "task"]
     /// No guard button is keyboard-focusable, so Tab + Space can never press one.
@@ -273,7 +290,9 @@ final class LiveOverlayModel: ObservableObject {
     /// The control bar's hold-to-talk mic (Task 13b wires it to
     /// `PushToTalk.begin(source: .button)` / `end()` / `cancel()`).
     var onTalk: (@MainActor (_ event: TalkEvent) -> Void)?
-    enum TalkEvent: Equatable { case press, release, cancel }
+    /// `.cancel` drops the current utterance (transient: suspension, button
+    /// gone); `.disarm` ends voice for this session (Stop, overlay hidden).
+    enum TalkEvent: Equatable { case press, release, cancel, disarm }
 
     /// The left-mouse-up the overlay panel is dispatching RIGHT NOW (Ruling 53):
     /// set by `LiveOverlayPanel.sendEvent` immediately before delivery and
@@ -553,7 +572,7 @@ final class LiveOverlayModel: ObservableObject {
             deadline: now().addingTimeInterval(TimeInterval(timeout))
         )
         if card.category == "shell" {
-            let summary = GuardCard.nonAsciiSummary(String(rawWhat.unicodeScalars.prefix(20_000)))
+            let summary = GuardCard.nonAsciiSummary(rawWhat)
             card.nonAsciiScalars = summary.entries
             card.nonAsciiMore = summary.more
         }
@@ -870,7 +889,7 @@ final class LiveOverlayModel: ObservableObject {
         case "stop":
             state = "stopped"
             pointing = false
-            talkCancelled()
+            talkDisarmed()
             // Clearing a card never approves anything; the backend denies
             // whatever is pending when a session stops.
             if guardCard != nil { clearGuard() }
@@ -967,6 +986,12 @@ final class LiveOverlayModel: ObservableObject {
 
     /// The mic button left the screen mid-hold (or at all): cancel.
     func talkButtonDisappeared() { talkCancelled() }
+
+    /// Stop / overlay hidden: voice is over for this session (Ruling 93).
+    func talkDisarmed() {
+        talkHeld = false
+        onTalk?(.disarm)
+    }
 
     static func notArmedNote(_ card: GuardCard) -> String {
         if card.whatIsEmpty {

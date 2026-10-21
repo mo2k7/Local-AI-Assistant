@@ -111,6 +111,9 @@ final class PushToTalk {
     private var missedPolls = 0
     /// Why the last session was dropped (`cancelAll(reason:)`), for logs / tests.
     private(set) var lastCancelReason: String?
+    /// Voice is over for this live session (kill switch, Stop, hide): `begin`
+    /// refuses for good; a new session gets a new `PushToTalk` (Ruling 93).
+    private(set) var isDisarmed = false
 
     /// - Parameters:
     ///   - now: monotonic seconds (default `systemUptime`).
@@ -159,7 +162,7 @@ final class PushToTalk {
 
     /// Talk key / mic button pressed (the caller has checked provenance).
     func begin(source: TalkSource) {
-        guard !isHeld, !isListening, !permissionPending, !isSuspended() else { return }
+        guard !isDisarmed, !isHeld, !isListening, !permissionPending, !isSuspended() else { return }
         isHeld = true
         self.source = source
         // On-device support first: never ask for permission we can't use (I6).
@@ -209,6 +212,12 @@ final class PushToTalk {
     func cancelAll(reason: String) {
         lastCancelReason = reason
         cancel()
+    }
+
+    /// Drop everything and never start again in this session.
+    func disarm(reason: String) {
+        isDisarmed = true
+        cancelAll(reason: reason)
     }
 
     // MARK: Safety poll (I3)
@@ -295,7 +304,7 @@ final class PushToTalk {
     }
 
     private func startIfAllowed() {
-        guard isHeld, !isListening, !permissionPending, !isSuspended() else { return }
+        guard !isDisarmed, isHeld, !isListening, !permissionPending, !isSuspended() else { return }
         session += 1
         let current = session
         ended = false
@@ -393,6 +402,8 @@ final class PushToTalkKeyMonitor {
     private(set) var isDown = false
     /// fn+key happened: the utterance was cancelled; ignore fn until released.
     private(set) var isLatched = false
+    /// Modifier flags of the last REAL flagsChanged, for rising-edge detection.
+    private var lastRealFlags: NSEvent.ModifierFlags = []
 
     init(
         onPress: @escaping @MainActor () -> Void,
@@ -458,6 +469,9 @@ final class PushToTalkKeyMonitor {
         }
         guard event.type == .flagsChanged else { return }
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask).subtracting(.capsLock)
+        let real = PushToTalkKey.isRealPress(event)
+        let fnWasDown = lastRealFlags.contains(.function)
+        if real { lastRealFlags = flags }
         if isDown {
             if !flags.contains(.function) {
                 // Released: honoured unless the hold was cancelled.
@@ -471,8 +485,10 @@ final class PushToTalkKeyMonitor {
             }
             return
         }
-        guard PushToTalkKey.isTalkKeyDown(event.modifierFlags), !isSuspended(),
-              PushToTalkKey.isRealPress(event) else { return }
+        // Rising edge only (Ruling 93): fn went from up to down with nothing
+        // else held — "⌘ held, fn down, ⌘ up" does not start talking.
+        guard real, !fnWasDown, PushToTalkKey.isTalkKeyDown(event.modifierFlags), !isSuspended()
+        else { return }
         isDown = true
         isLatched = false
         onPress()
@@ -495,6 +511,11 @@ final class PushToTalkKeyMonitor {
 final class PushToTalkSession {
     let ptt: PushToTalk
     private(set) var keys: PushToTalkKeyMonitor!
+    private weak var model: LiveOverlayModel?
+
+    /// Voice is over for this session (kill switch, Stop, hide). Never re-armed:
+    /// 13b creates a new session per live session (Ruling 93).
+    var isDisarmed: Bool { ptt.isDisarmed }
 
     init(
         model: LiveOverlayModel,
@@ -504,6 +525,7 @@ final class PushToTalkSession {
         onUnavailable: @escaping @MainActor (String) -> Void
     ) {
         self.ptt = ptt
+        self.model = model
         keys = PushToTalkKeyMonitor(
             onPress: { [weak self] in self?.ptt.begin(source: .key) },
             onRelease: { [weak self] in self?.ptt.end() },
@@ -518,6 +540,7 @@ final class PushToTalkSession {
             case .press: self.ptt.begin(source: .button)
             case .release: self.ptt.end()
             case .cancel: self.cancelAll(reason: "overlay cancel")
+            case .disarm: self.disarm(reason: "stopped or hidden")
             }
         }
     }
@@ -525,17 +548,29 @@ final class PushToTalkSession {
     /// Start watching the fn key (installs monitors; never called by tests).
     func start() { keys.start() }
 
-    /// Mandatory at session end.
+    /// Mandatory at session end: stops the key monitor, unbinds the mic button.
     func stop() {
         keys.stop()
-        ptt.cancelAll(reason: "session ended")
+        model?.onTalk = nil
+        ptt.disarm(reason: "session ended")
     }
 
-    /// ⌘⌥Esc: drop any utterance, key or button; never send it.
-    func killSwitch() { cancelAll(reason: "kill switch") }
+    /// ⌘⌥Esc: drop any utterance, key or button; never send it, never restart.
+    func killSwitch() { disarm(reason: "kill switch") }
+
+    /// The task was stopped.
+    func stopped() { disarm(reason: "stopped") }
+
+    /// The overlay was hidden.
+    func hidden() { disarm(reason: "hidden") }
 
     private func cancelAll(reason: String) {
         ptt.cancelAll(reason: reason)
+        keys.cancelHold()
+    }
+
+    private func disarm(reason: String) {
+        ptt.disarm(reason: reason)
         keys.cancelHold()
     }
 }

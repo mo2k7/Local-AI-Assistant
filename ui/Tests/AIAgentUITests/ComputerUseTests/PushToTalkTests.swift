@@ -455,7 +455,8 @@ private func makeKeyMonitor(trusted: Bool = true, suspended: Bool = false) -> (P
     model.talkPressed()
     model.dispatchingMouseDown = nil
     model.control("stop")
-    #expect(events == [.press, .cancel, .press, .cancel, .press, .cancel])
+    // Suspension cancels; hide and Stop disarm the session (Ruling 93).
+    #expect(events == [.press, .cancel, .press, .disarm, .press, .disarm])
 }
 
 // MARK: - Teardown and races (I4)
@@ -582,11 +583,14 @@ private func makeSession() -> (PushToTalkSession, LiveOverlayModel, FakeRecogniz
     session.keys.handle(try flagsEvent([]))
     #expect(recognizer.finishes == 0)
     #expect(world.finals.isEmpty)
-    // Suspension (the agent injecting) cancels a key hold too.
-    session.keys.handle(try flagsEvent(.maskSecondaryFn))
-    #expect(recognizer.starts == 2)
-    controller.interactionSuspended = true
-    #expect(recognizer.cancels == 2)
+    // Suspension (the agent injecting) cancels a key hold too (fresh session:
+    // hiding disarmed this one for good).
+    let (fresh, freshModel, freshRecognizer, _, _) = makeSession()
+    let freshController = LiveOverlayController(model: freshModel)
+    fresh.keys.handle(try flagsEvent(.maskSecondaryFn))
+    #expect(freshRecognizer.starts == 1)
+    freshController.interactionSuspended = true
+    #expect(freshRecognizer.cancels == 1)
 }
 
 @MainActor @Test func killSwitchCancelsFnHold() throws {
@@ -640,12 +644,6 @@ private func makeSession() -> (PushToTalkSession, LiveOverlayModel, FakeRecogniz
     #expect(recognizer.finishes == 0)  // the tail keeps the last syllable
     try await Task.sleep(for: .milliseconds(200))
     #expect(recognizer.finishes == 1)
-    // A cancel during the tail suppresses the finish.
-    ptt.begin(source: .button)
-    ptt.end()
-    ptt.cancel()
-    try await Task.sleep(for: .milliseconds(200))
-    #expect(recognizer.finishes == 1)
 }
 
 @MainActor @Test func talkButtonDisappearCancels() {
@@ -689,5 +687,98 @@ private func makeSession() -> (PushToTalkSession, LiveOverlayModel, FakeRecogniz
     // A new press can start immediately.
     ptt.begin(source: .key)
     #expect(recognizer.starts == 2)
+}
+
+// MARK: - 13a fix round 3 (Ruling 93)
+
+@MainActor @Test func noNewUtteranceAfterKillSwitch() throws {
+    let (session, model, recognizer, _, _) = makeSession()
+    session.killSwitch()
+    session.keys.handle(try flagsEvent([]))
+    session.keys.handle(try flagsEvent(.maskSecondaryFn))  // a fresh, real press
+    model.dispatchingMouseDown = realMouseDown(number: 10)
+    model.talkPressed()                                     // and the mic button
+    model.dispatchingMouseDown = nil
+    #expect(recognizer.starts == 0)
+    let disarmed = session.isDisarmed
+    #expect(disarmed)
+}
+
+@MainActor @Test func noNewUtteranceAfterStop() throws {
+    let (session, model, recognizer, _, _) = makeSession()
+    model.control("stop")
+    session.keys.handle(try flagsEvent(.maskSecondaryFn))
+    #expect(recognizer.starts == 0)
+    // Re-showing a "running" state doesn't re-arm this session.
+    model.apply(kind: "state", payload: ["state": "running", "mode": "auto"])
+    session.keys.handle(try flagsEvent([]))
+    session.keys.handle(try flagsEvent(.maskSecondaryFn))
+    #expect(recognizer.starts == 0)
+}
+
+@MainActor @Test func noNewUtteranceAfterHide() throws {
+    let (session, model, recognizer, _, _) = makeSession()
+    let controller = LiveOverlayController(model: model)
+    controller.hide()
+    session.keys.handle(try flagsEvent(.maskSecondaryFn))
+    #expect(recognizer.starts == 0)
+    // A transient suspension, by contrast, does NOT disarm.
+    let (other, otherModel, otherRecognizer, _, _) = makeSession()
+    let otherController = LiveOverlayController(model: otherModel)
+    otherController.interactionSuspended = true
+    otherController.interactionSuspended = false
+    other.keys.handle(try flagsEvent(.maskSecondaryFn))
+    #expect(otherRecognizer.starts == 1)
+}
+
+@MainActor @Test func stopUnbindsMicButton() {
+    let (session, model, _, _, _) = makeSession()
+    let boundBefore = model.onTalk != nil
+    #expect(boundBefore)
+    session.stop()
+    let boundAfter = model.onTalk != nil
+    #expect(!boundAfter)
+}
+
+@MainActor @Test func fnRisingEdgeOnly() throws {
+    let (monitor, log) = makeKeyMonitor()
+    // ⌘ held, fn down, ⌘ up: fn never went down alone — no press.
+    monitor.handle(try flagsEvent(.maskCommand))
+    monitor.handle(try flagsEvent([.maskCommand, .maskSecondaryFn]))
+    monitor.handle(try flagsEvent(.maskSecondaryFn))
+    #expect(log.presses == 0)
+    // fn up, then fn down alone: a press.
+    monitor.handle(try flagsEvent([]))
+    monitor.handle(try flagsEvent(.maskSecondaryFn))
+    #expect(log.presses == 1)
+    // A synthetic fn-up can't fake the "up" before a real one.
+    monitor.handle(try flagsEvent([]))
+    monitor.handle(try flagsEvent([.maskCommand, .maskSecondaryFn]))
+    monitor.handle(try flagsEvent([], tagged: true))
+    monitor.handle(try flagsEvent(.maskSecondaryFn))
+    #expect(log.presses == 1)
+}
+
+@MainActor @Test func releaseTailCancelSuppressesFinish() async throws {
+    let (ptt, recognizer, _, _, _) = makePTT(releaseTail: .milliseconds(40))
+    ptt.begin(source: .button)
+    ptt.end()
+    ptt.cancel()  // during the tail
+    try await Task.sleep(for: .milliseconds(200))
+    #expect(recognizer.finishes == 0)
+}
+
+@MainActor @Test func pollGraceNeedsConsecutiveMisses() {
+    let (ptt, recognizer, _, _, world) = makePTT()
+    ptt.begin(source: .key)
+    world.held = false
+    ptt.tick()          // miss
+    world.held = true
+    ptt.tick()          // hit: resets the count
+    world.held = false
+    ptt.tick()          // miss
+    #expect(recognizer.cancels == 0)
+    ptt.tick()          // second consecutive miss
+    #expect(recognizer.cancels == 1)
 }
 #endif
