@@ -2996,3 +2996,56 @@ def test_click_by_id_unions_hit_element_verdict() -> None:
     action = validate_action("drag", {"intent": "x", "element_id": 1, "to_element_id": 3}, drag)
     verdict = Guard().check(action, drag)
     assert verdict is not None and verdict.category is GuardCategory.DELETE
+
+
+# --- Ruling 105: a verdict the landing element contributed is about that element ------------
+
+
+def _wrapper_mail() -> ScreenState:
+    return screen(_W104, el(3, "AXGroup", "Message actions", (800.0, 500.0, 120.0, 60.0)),
+                  el(6, "AXButton", "Send", (820.0, 510.0, 80.0, 40.0)),
+                  app="Mail", bundle="com.apple.mail")
+
+
+def test_landing_contributed_verdict_is_allow_once_only() -> None:
+    state = _wrapper_mail()
+    for name in ("click", "double_click"):
+        verdict = Guard().check(
+            validate_action(name, {"intent": "tidy up", "element_id": 3}, state), state)
+        assert verdict is not None and verdict.category is GuardCategory.SEND_SUBMIT
+        assert verdict.allow_for_task_permitted is False
+        assert "task" not in verdict.buttons
+    # Clicking the Send button itself is unchanged (task-allowable).
+    direct = Guard().check(validate_action("click", {"intent": "x", "element_id": 6}, state),
+                           state)
+    assert direct is not None and direct.allow_for_task_permitted is True
+
+
+def test_card_names_landing_element_inside_wrapper() -> None:
+    state = _wrapper_mail()
+    verdict = Guard().check(
+        validate_action("click", {"intent": "tidy up", "element_id": 3}, state), state)
+    assert verdict is not None
+    assert verdict.what.startswith('Click "Send" (inside "Message actions")'), verdict.what
+    assert verdict.full_what.startswith('Click "Send" (inside "Message actions")')
+    assert verdict.frame == (820.0, 510.0, 80.0, 40.0)  # the outline is the Send button
+    double = Guard().check(
+        validate_action("double_click", {"intent": "x", "element_id": 3}, state), state)
+    assert double is not None and double.what.startswith(
+        'Double-click "Send" (inside "Message actions")')
+
+
+def test_denial_records_landing_key_too() -> None:
+    state = _wrapper_mail()
+    guard = Guard()
+    via_wrapper = guard.check(
+        validate_action("click", {"intent": "tidy up", "element_id": 3}, state), state)
+    assert via_wrapper is not None
+    guard.record(via_wrapper, "deny")
+    # The named wrapper and the landing Send button are both denied now.
+    direct = guard.check(validate_action("click", {"intent": "x", "element_id": 6}, state),
+                         state)
+    assert direct is not None and guard.is_denied(direct)
+    again = guard.check(validate_action("click", {"intent": "y", "element_id": 3}, state),
+                        state)
+    assert again is not None and guard.is_denied(again)

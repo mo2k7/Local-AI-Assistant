@@ -839,9 +839,13 @@ def _is_single_line(el: Element) -> bool:
 class _Classifier:
     """One ``check``: resolves the target, collects matching categories, builds the verdict."""
 
-    def __init__(self, action: PlannedAction, state: ScreenState) -> None:
+    def __init__(
+        self, action: PlannedAction, state: ScreenState, *, inside: Element | None = None
+    ) -> None:
         self.action = action
         self.state = state
+        #: Ruling 105: the element named by id that this (landing) click is inside.
+        self.inside = inside
         self.args = action.args
         self.bundle = state.bundle_id.lower()
         self.host = self._host(state.url)
@@ -936,12 +940,30 @@ class _Classifier:
         # Ruling 104: an element named by id is clicked at its frame centre; whatever is
         # under that point is judged too (a wrapper or row cannot hide a Send or Delete).
         landing = self._landing_action()
+        landing_found: set[GuardCategory] = set()
+        lander: _Classifier | None = None
         if landing is not None:
-            found |= _Classifier(landing, self.state)._categories()
+            lander = _Classifier(landing[0], self.state, inside=landing[1])
+            landing_found = lander._categories()
+            found |= landing_found
         if not found:
             return None
         category = next(c for c in _SEVERITY if c in found)
         target_key, named = self._target_key(category)
+        if lander is not None and category in landing_found:
+            # Ruling 105: the verdict is about the element the click lands on. The card
+            # names and outlines it, it is allow-once only, and a denial covers both the
+            # named element (target_key) and the landing one (deny_key).
+            return GuardVerdict(
+                category=category,
+                what=lander._what(category),
+                why=lander._why(category),
+                target_key=target_key,
+                allow_for_task_permitted=False,
+                frame=lander._frame(category),
+                full_what=lander._what(category, full=True),
+                deny_key=lander._target_key(category)[0],
+            )
         keyed = self._keyed_element(category)
         return GuardVerdict(
             category=category,
@@ -965,14 +987,15 @@ class _Classifier:
         handler = getattr(self, f"_classify_{self.action.name}", None)
         return set(handler()) if handler else set()
 
-    def _landing_action(self) -> PlannedAction | None:
+    def _landing_action(self) -> tuple[PlannedAction, Element] | None:
         """Ruling 104: the same action aimed at the PHYSICAL points (each element id
         replaced by its frame centre, where the executor clicks), when some centre lands
-        on a different element than the one named; else ``None``."""
+        on a different element than the one named; else ``None``. Also returns the first
+        named element whose centre moved (the card says the click is inside it)."""
         if self.action.name not in _POINTED_ACTIONS:
             return None
         args = dict(self.args)
-        moved = False
+        moved: Element | None = None
         for id_key, x_key, y_key in (
             ("element_id", "x", "y"), ("to_element_id", "to_x", "to_y")
         ):
@@ -988,10 +1011,11 @@ class _Classifier:
                 continue
             del args[id_key]
             args[x_key], args[y_key] = centre
-            moved = True
-        if not moved:
+            moved = moved or named
+        if moved is None:
             return None
-        return PlannedAction(name=self.action.name, args=args, intent=self.action.intent)
+        action = PlannedAction(name=self.action.name, args=args, intent=self.action.intent)
+        return action, moved
 
     def _oversize_strings(self) -> list[str]:
         """Ruling 82: every string this check could examine that is over the cap."""
@@ -1672,7 +1696,8 @@ class _Classifier:
         if name in ("click", "double_click"):
             verb = "Click" if name == "click" else "Double-click"
             if target is not None:
-                return f"{verb} {self._describe(target, label_limit)}{where}"
+                inside = self._inside_text(target, label_limit)
+                return f"{verb} {self._describe(target, label_limit)}{inside}{where}"
             x, y = self.point or (0.0, 0.0)
             return f"{verb} at ({x:g}, {y:g}){where}"
         if name == "type_text":
@@ -1698,7 +1723,8 @@ class _Classifier:
                 if self.destination is not None
                 else self._at(self.to_point)
             )
-            return f"Drag {source} onto {onto}{where}"
+            inside = self._inside_text(None, label_limit)
+            return f"Drag {source} onto {onto}{inside}{where}"
         return f"{name}{where}"  # pragma: no cover - every guarded action is handled above
 
     def _why(self, category: GuardCategory) -> str:
@@ -1802,6 +1828,12 @@ class _Classifier:
             return target_key
         scope = self.host or self.state.bundle_id
         return self._element_key(category, scope, target, "")[0]
+
+    def _inside_text(self, target: Element | None, label_limit: int | None) -> str:
+        """Ruling 105: ' (inside "Wrapper")' when this click lands inside a named element."""
+        if self.inside is None or (target is not None and target.id == self.inside.id):
+            return ""
+        return f" (inside {self._describe(self.inside, label_limit)})"
 
     def _frame(self, category: GuardCategory) -> tuple[float, float, float, float] | None:
         if self.action.name == "key" and self.dialog_candidates:
