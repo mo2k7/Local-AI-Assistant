@@ -91,6 +91,8 @@ final class ComputerUseAgent {
     /// Approvals shown and not yet answered (Ruling 96): a stop denies them
     /// all, and a late click on one of them sends nothing.
     private var pendingApprovals: Set<String> = []
+    /// Task approvals seen and not yet resolved by the backend (M1).
+    private var taskApprovalIds: Set<String> = []
 
     private(set) var halted: Bool
     private(set) var ownerHolds = false
@@ -173,6 +175,12 @@ final class ComputerUseAgent {
             if let approvalId = event.payload["approval_id"] as? String {
                 pendingApprovals.remove(approvalId)
                 ComputerUseApprovalController.shared.dismiss(approvalId: approvalId)
+                // M1: the backend did not accept this TASK (timeout / denied),
+                // even if the owner's click raced it locally: no session runs.
+                let decision = event.payload["decision"] as? String
+                if taskApprovalIds.remove(approvalId) != nil, decision != "approved" {
+                    sessionEnded()
+                }
             }
         default:
             break   // the old capture/execute/step/speak protocol is retired
@@ -208,6 +216,7 @@ final class ComputerUseAgent {
         // could race), and only if nothing stopped since the panel was shown.
         let stopsWhenShown = stops
         pendingApprovals.insert(request.approvalId)
+        if request.isTask { taskApprovalIds.insert(request.approvalId) }
         presentPanel(request) { [weak self] approved in
             // Ruling 96: answered once. A card a stop already denied sends nothing.
             guard let self, self.pendingApprovals.remove(request.approvalId) != nil else { return }
