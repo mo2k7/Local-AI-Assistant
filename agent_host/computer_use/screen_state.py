@@ -332,3 +332,28 @@ def _parse_actions(value: Any, where: str) -> tuple[str, ...]:
     if not isinstance(value, list | tuple) or not all(isinstance(a, str) for a in value):
         raise ValueError(f"{where}: 'actions' must be a list of strings")
     return tuple(value)
+
+
+#: Rulings 95/97: roles that hold a whole page or pane.
+CONTAINER_ROLES = frozenset(
+    {"AXWebArea", "AXWindow", "AXScrollArea", "AXGroup", "AXSplitGroup", "AXLayoutArea"}
+)
+#: ... or any element covering at least this share of the window.
+CONTAINER_WINDOW_SHARE = 0.25
+
+
+def is_container(el: Element, state: ScreenState) -> bool:
+    """Whether ``el`` is a container (Rulings 95/97): a container role, or any element
+    covering at least 25% of the window (the largest AXWindow, else the screen).
+
+    The one definition used by the session (point-keyed denials) and the guard (no
+    "Allow for this task" on a container).
+    """
+    if el.role in CONTAINER_ROLES:
+        return True
+    windows = [w for w in state.elements if w.role == "AXWindow"]
+    window_area = (
+        max(w.frame[2] * w.frame[3] for w in windows) if windows
+        else float(state.width_pt) * float(state.height_pt)
+    )
+    return window_area > 0 and el.frame[2] * el.frame[3] >= CONTAINER_WINDOW_SHARE * window_area

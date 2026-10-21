@@ -2804,3 +2804,48 @@ def test_more_currencies_are_purchase(label: str) -> None:
 def test_currency_codes_need_a_word_boundary(label: str) -> None:
     state = screen(_window(), el(3, "AXButton", label), url=WEB_SHOP, bundle="com.google.Chrome")
     assert _cat("click", {"element_id": 3}, state) is not GuardCategory.PURCHASE
+
+
+# --- Ruling 97: no "Allow for this task" on a container ------------------------------------
+
+
+def _web(*extra: Element) -> ScreenState:
+    return screen(el(1, "AXWebArea", "Page", (0.0, 80.0, 1440.0, 820.0)),
+                  el(5, "AXButton", "Send", (560.0, 380.0, 120.0, 40.0)), *extra,
+                  app="Google Chrome", bundle="com.google.Chrome", url="https://ex.com/")
+
+
+def test_container_target_verdict_is_not_task_allowable() -> None:
+    from agent_host.computer_use.screen_state import is_container
+
+    big = el(6, "AXList", "Send queue", (0.0, 80.0, 1000.0, 600.0))  # 46% of the screen
+    state = _web(big)
+    assert is_container(state.element(1), state) and is_container(big, state)
+    assert not is_container(state.element(5), state)
+    for args in (
+        {"x": 100, "y": 800, "why_coordinates": "blank page"},  # a point on the web area
+        {"element_id": 1},
+        {"element_id": 6},  # not a container role, but covers >= 25% of the window
+    ):
+        action = validate_action("click", {"intent": "send the message", **args}, state)
+        guard = Guard()
+        verdict = guard.check(action, state)
+        assert verdict is not None and verdict.category is GuardCategory.SEND_SUBMIT, args
+        assert verdict.allow_for_task_permitted is False, args
+        assert "task" not in verdict.buttons
+        with pytest.raises(ValueError):
+            guard.record(verdict, "task")
+        assert not guard.is_preallowed(verdict)
+
+
+def test_task_allow_on_button_still_works() -> None:
+    state = _web()
+    guard = Guard()
+    action = validate_action("click", {"intent": "send", "element_id": 5}, state)
+    verdict = guard.check(action, state)
+    assert verdict is not None and verdict.allow_for_task_permitted is True
+    assert verdict.buttons[-1] == "task"
+    guard.record(verdict, "task")
+    again = guard.check(validate_action("click", {"intent": "send it", "element_id": 5}, state),
+                        state)
+    assert again is not None and guard.is_preallowed(again)

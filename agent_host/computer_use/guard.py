@@ -45,7 +45,7 @@ from typing import Literal
 from urllib.parse import unquote, urlsplit, urlunsplit
 
 from agent_host.computer_use.actions import PlannedAction, canonical_combo
-from agent_host.computer_use.screen_state import Element, ScreenState
+from agent_host.computer_use.screen_state import Element, ScreenState, is_container
 
 
 _Frame = tuple[float, float, float, float]
@@ -930,7 +930,13 @@ class _Classifier:
             why=self._why(category),
             target_key=target_key,
             # I5 / G2 / G7: "Allow for this task" only for a target identified by name.
-            allow_for_task_permitted=GuardVerdict.permits_task(category) and named,
+            # Ruling 97: never for a container (a web area, window, pane, or anything
+            # covering a quarter of the window): it would allow every point on it.
+            allow_for_task_permitted=(
+                GuardVerdict.permits_task(category)
+                and named
+                and not (self.target is not None and is_container(self.target, self.state))
+            ),
             frame=self._frame(category),
             full_what=self._what(category, full=True),
             deny_key=self._deny_key(category, target_key),

@@ -54,7 +54,7 @@ from agent_host.computer_use.ports import (
     UiSink,
 )
 from agent_host.computer_use.reasoner import HistoryItem, InvalidTurn
-from agent_host.computer_use.screen_state import Element, ScreenState
+from agent_host.computer_use.screen_state import Element, ScreenState, is_container
 from agent_host.computer_use.types import SessionPolicy
 
 logger = logging.getLogger(__name__)
@@ -198,26 +198,6 @@ def _element_sig(el: Element | None) -> tuple[Any, ...]:
     return ("none",) if el is None else ("el", el.role, label_skeleton(el.label))
 
 
-#: Ruling 95: roles that hold a whole page or pane; a denied point on one is not a denial
-#: of every point on it.
-_CONTAINER_ROLES = frozenset(
-    {"AXWebArea", "AXWindow", "AXScrollArea", "AXGroup", "AXSplitGroup", "AXLayoutArea"}
-)
-_CONTAINER_WINDOW_SHARE = 0.25
-
-
-def _is_container(el: Element, state: ScreenState) -> bool:
-    """A container role, or any element covering at least 25% of the window."""
-    if el.role in _CONTAINER_ROLES:
-        return True
-    windows = [w for w in state.elements if w.role == "AXWindow"]
-    window_area = (
-        max(w.frame[2] * w.frame[3] for w in windows) if windows
-        else float(state.width_pt) * float(state.height_pt)
-    )
-    return window_area > 0 and el.frame[2] * el.frame[3] >= _CONTAINER_WINDOW_SHARE * window_area
-
-
 def _target_sigs(
     action: PlannedAction, state: ScreenState, *, points_on_containers: bool = False
 ) -> tuple[tuple[Any, ...], ...]:
@@ -236,7 +216,7 @@ def _target_sigs(
         elif x_key in args and y_key in args:
             x, y = float(args[x_key]), float(args[y_key])
             under = _hit(state, x, y)
-            if under is None or (points_on_containers and _is_container(under, state)):
+            if under is None or (points_on_containers and is_container(under, state)):
                 sigs.append(("pt", x, y))
             else:
                 sigs.append(_element_sig(under))
