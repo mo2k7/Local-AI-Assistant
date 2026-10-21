@@ -1136,3 +1136,66 @@ async def test_perceive_id_refusal_triggers_replan() -> None:
     note = h.history(1)[0]
     assert not note.ok and "Re-plan on the new screen" in note.note  # handled as stale
     assert not note.note.startswith("The action failed")
+
+
+# --- Task 7 fix round 4 ---------------------------------------------------------------------
+
+
+_BARE_ACTION_KEYS = {"type", "action", "category", "credential", "text_chars", "key_count",
+                     "step", "undo", "of"}
+
+
+@pytest.mark.asyncio
+async def test_coordinate_click_on_secure_field_record_is_bare() -> None:
+    # An x/y click on a password field is as secret as one by element id: the first
+    # attempt AND its retry are bare records (Rulings 71/83), never the intent text.
+    code = el(9, "AXTextField", "Code", (400.0, 300.0, 200.0, 24.0),
+              subrole="AXSecureTextField", secure=True)
+    state = screen(code)
+    h = Harness(
+        [act("click", x=500, y=312, why_coordinates="the code field",
+             intent="Click the code field hunter2"), done()],
+        [state],
+    )
+    await h.run()
+    assert len(h.actuator.payloads) == 2  # no visible effect: retried once
+    records = [a for a in h.audits if a["type"] == "computer_action"]
+    assert len(records) == 2
+    for record in records:
+        assert set(record) <= _BARE_ACTION_KEYS, record
+        assert record["credential"] is True and record["category"] == "secure_target"
+    assert "hunter2" not in repr(records)
+
+
+@pytest.mark.asyncio
+async def test_act_timeout_floor_applies_to_session_wait_and_expiry() -> None:
+    from agent_host.computer_use.live_ipc import MIN_ACT_TIMEOUT_S, IPCActuator, Outbox, PendingOps
+
+    policy = SessionPolicy(perceive_timeout_s=0.5, act_timeout_s=0.05)
+    # The session waits at least as long as the app may still act (the IPC expiry).
+    assert policy.act_wait_s == MIN_ACT_TIMEOUT_S
+    assert SessionPolicy(act_timeout_s=20.0).act_wait_s == 20.0
+
+    async def _send(_message: dict) -> None:
+        return None
+
+    actuator = IPCActuator(Outbox(_send), PendingOps(), act_timeout_s=policy.act_timeout_s)
+    assert actuator.act_wait_s == policy.act_wait_s
+
+    state = screen(el(3, "AXButton", "Refresh", (500.0, 160.0, 48.0, 24.0)),
+                   title="Before")
+    after = screen(el(3, "AXButton", "Refresh", (500.0, 160.0, 48.0, 24.0)),
+                   title="After")
+    h = Harness([act("click", element_id=3), done()], [state, state, after], policy=policy)
+    h.actuator.gate = asyncio.Event()
+
+    async def answer_late() -> None:
+        await h.actuator.started.wait()
+        await asyncio.sleep(0.3)  # past act_timeout_s, well inside the floored wait
+        h.actuator.gate.set()
+
+    helper = asyncio.create_task(answer_late())
+    await h.run()
+    await helper
+    item = h.history(1)[0]
+    assert "unknown" not in item.note  # the late answer was still awaited

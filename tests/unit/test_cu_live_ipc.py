@@ -745,10 +745,11 @@ async def test_timed_out_act_is_never_delivered_later() -> None:
     infra, app, audit, client = make(
         model, policy=SessionPolicy(perceive_timeout_s=1.0, act_timeout_s=0.3,
                                     reasoner_timeout_s=5.0, ask_timeout_s=2.0))
-    app.stall = ("outline", 1.0)  # the transport stalls on the outline before the act
+    # The transport stalls on the outline before the act, past the floored act wait (3 s).
+    app.stall = ("outline", 3.6)
     app.on_act = lambda action: None
     task = asyncio.create_task(run(infra, client))
-    await until(lambda: model.calls >= 2, timeout=5)  # the act timed out; next plan began
+    await until(lambda: model.calls >= 2, timeout=8)  # the act timed out; next plan began
     await asyncio.sleep(0.2)
     await infra.handle_computer_stop(Req("stop", {}), client)
     await asyncio.wait_for(task, timeout=5)

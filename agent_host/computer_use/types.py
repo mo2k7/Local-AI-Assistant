@@ -3,6 +3,10 @@
 
 from dataclasses import dataclass
 
+#: No act is waited on (or given an expiry) shorter than this (Ruling 84 floor). The
+#: session's wait and the IPC expiry both use it, so the expiry never outlives the wait.
+MIN_ACT_TIMEOUT_S = 3.0
+
 
 @dataclass
 class SessionPolicy:
@@ -17,3 +21,8 @@ class SessionPolicy:
     reasoner_timeout_s: float = 90.0     # one model call (Ruling 47)
     act_timeout_s: float = 15.0          # one act round trip; a timeout = unknown outcome
     max_refused_in_row: int = 3          # stale / previously-denied proposals in a row
+
+    @property
+    def act_wait_s(self) -> float:
+        """How long one act is waited on: ``act_timeout_s`` floored at the minimum."""
+        return max(float(self.act_timeout_s), MIN_ACT_TIMEOUT_S)

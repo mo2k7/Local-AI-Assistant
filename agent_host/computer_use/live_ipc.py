@@ -33,6 +33,7 @@ from agent_host.computer_use.ports import (
     screen_state_from_payload,
 )
 from agent_host.computer_use.screen_state import ScreenState
+from agent_host.computer_use.types import MIN_ACT_TIMEOUT_S
 
 logger = logging.getLogger(__name__)
 
@@ -46,8 +47,6 @@ GUARD_TIMEOUT_S = 60
 _EXPIRED_MEMORY = 256
 #: More queued messages than this mean the app's UI is not keeping up.
 MAX_QUEUED = 256
-#: The act expiry is computed from at least this timeout (Ruling 84 floor).
-MIN_ACT_TIMEOUT_S = 3.0
 
 
 class Outbox:
@@ -243,8 +242,13 @@ class IPCActuator:
     ) -> None:
         self._outbox = outbox
         self._pending = pending
-        # Floored so expires_at_ms (timeout minus 1 s) is always in the future when sent.
+        # Floored so expires_at_ms (timeout minus 1 s) is always in the future when sent;
+        # the same floor as the session's wait (SessionPolicy.act_wait_s).
         self._act_timeout_s = max(float(act_timeout_s), MIN_ACT_TIMEOUT_S)
+
+    @property
+    def act_wait_s(self) -> float:
+        return self._act_timeout_s
 
     def _expires_at_ms(self) -> int:
         return int(time.time() * 1000 + self._act_timeout_s * 1000 - 1000)

@@ -1094,7 +1094,7 @@ class LiveSession:
             # Never cancelled by an owner control; bounded so a hung app can't hang us.
             result = await asyncio.wait_for(
                 self._actuator.act(payload, **self._perceive_kw(state)),
-                timeout=self._policy.act_timeout_s,
+                timeout=self._policy.act_wait_s,
             )
         except TimeoutError:
             raise _ActUnknown from None
@@ -1114,21 +1114,16 @@ class LiveSession:
         self._ensure_current()
         target = self._show_target(action, state)
         receiver = self._receiver(action, state, target)
-        # A key press goes to the focused element: into a password field it is credential
-        # input too (decided here from the screen until the guard classifies it).
-        into = receiver
-        if action.name == "key" and into is None:
-            into = _focused(state)
-        secure = into is not None and (
-            into.secure or "AXSecureTextField" in (into.role, into.subrole)
-        )
+        # One rule with _attempt: what the action lands on (its element, the element
+        # under its point, or the focus for keys and untargeted typing).
+        secure = _is_secure(_receiving_element(action, state))
         try:
             result = await self._send(action, state, decision, category=category, secure=secure)
         except _ActUnknown:
             self._history.append(HistoryItem(
                 action, False,
                 f"The result is unknown: the app did not answer within "
-                f"{self._policy.act_timeout_s:g} s. It was not retried; re-check the screen "
+                f"{self._policy.act_wait_s:g} s. It was not retried; re-check the screen "
                 "before trying again.",
             ))
             self._emit_quietly("step", index=self._step, text=action.intent, status="failed")
@@ -1173,9 +1168,10 @@ class LiveSession:
             # A flip to step mode (or any control) during the retry's pre-check: no retry.
             if retry is not None and self.controls.mode != "step" and self._is_current():
                 post = retry_state
+                retry_secure = secure or _is_secure(_receiving_element(retry, post))
                 try:
                     result = await self._send(
-                        retry, post, decision, category=category, secure=secure
+                        retry, post, decision, category=category, secure=retry_secure
                     )
                 except _ActUnknown:
                     self._history.append(HistoryItem(
@@ -1513,7 +1509,7 @@ class LiveSession:
         try:
             result = await asyncio.wait_for(
                 self._actuator.act(payload, **self._perceive_kw(fresh)),
-                timeout=self._policy.act_timeout_s,
+                timeout=self._policy.act_wait_s,
             )
         except TimeoutError:
             self._undo_failed(entry, "Undo result unknown — check the screen")
