@@ -23,8 +23,13 @@ protocol LiveOverlayDriving: AnyObject {
 @MainActor
 final class LiveOverlaySink: LiveUISink {
     private unowned let overlay: any LiveOverlayDriving
+    /// Sees every event first (the glue drives the monitor's arming from `state`).
+    var onEvent: (@MainActor (String, [String: Any]) -> Void)?
     init(overlay: any LiveOverlayDriving) { self.overlay = overlay }
-    func apply(kind: String, payload: [String: Any]) { overlay.handle(kind: kind, payload: payload) }
+    func apply(kind: String, payload: [String: Any]) {
+        onEvent?(kind, payload)
+        overlay.handle(kind: kind, payload: payload)
+    }
 }
 
 /// The agent's session lifecycle, as the glue sees it.
@@ -98,6 +103,7 @@ final class LiveSessionGlue: LiveSessionHooks {
         self.startsKeyMonitors = startsKeyMonitors
         sink = LiveOverlaySink(overlay: overlay)
         agent.live = self
+        sink.onEvent = { [weak self] kind, payload in self?.uiEvent(kind: kind, payload: payload) }
         bindModel()
         overlay.onHidden = { [weak self] in self?.overlayHidden() }
     }
@@ -134,6 +140,17 @@ final class LiveSessionGlue: LiveSessionHooks {
         ))
         monitor = next
         next.start()
+        next.disarm()          // Ruling 108: armed by the first `running` state, not before
+    }
+
+    /// Ruling 108: the owner-input monitor is armed exactly while the session
+    /// is `running`; every other state (paused, awaiting_step, awaiting_guard,
+    /// taken_over, stopped) disarms it, so the owner reaching for a guard card
+    /// or the bar is never a take-over, and a hand-back re-arms it.
+    private func uiEvent(kind: String, payload: [String: Any]) {
+        guard kind == "state", sessionActive, let monitor,
+              let state = payload["state"] as? String else { return }
+        if state == "running" { monitor.rearm() } else { monitor.disarm() }
     }
 
     func sessionEnded() {

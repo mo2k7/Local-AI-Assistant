@@ -215,11 +215,25 @@ final class GlueWorld {
 
 // MARK: 6 — owner-input monitor
 
+/// Builds (never posts) an untagged mouse-down: the owner's, as far as the monitor can tell.
+func ownerClick() -> CGEvent? {
+    CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown, mouseCursorPosition: CGPoint(x: 10, y: 10),
+            mouseButton: .left)
+}
+
+extension GlueWorld {
+    func state(_ s: String) { agent.handle(event("ui", ["kind": "state", "state": s, "mode": "auto"])) }
+    var takeOvers: Int { ipc.controls.filter { $0.action == "take_over" }.count }
+}
+
 @Test @MainActor func realInputTriggersTakeOver() async throws {
     let w = GlueWorld()
     w.startSession()
     let monitor = try #require(w.monitors.last)
     #expect(monitor.isRunning)
+    let armedBeforeRunning = monitor.isArmed
+    #expect(!armedBeforeRunning)                              // armed only once the session runs
+    w.state("running")
     let click = try #require(CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown,
                                      mouseCursorPosition: CGPoint(x: 10, y: 10), mouseButton: .left))
     monitor.process(click)                                    // untagged = the owner's (never posted)
@@ -255,6 +269,66 @@ final class GlueWorld {
     w.secureInput = false
     try #require(w.monitors.last).checkSecureInput()
     #expect(w.overlay.model.ownerInputLimitation == nil)
+}
+
+// MARK: Ruling 108 — the monitor's arming follows the session state
+
+@Test @MainActor func monitorRearmsAfterHandBack() async throws {
+    let w = GlueWorld()
+    w.startSession()
+    w.state("running")
+    let monitor = try #require(w.monitors.last)
+    monitor.process(try #require(ownerClick()))
+    #expect(w.agent.ownerHolds)
+    w.state("taken_over")
+    w.overlay.model.onControl?("hand_back", nil)
+    #expect(!w.agent.ownerHolds)
+    w.state("running")
+    let armed = monitor.isArmed
+    #expect(armed)
+    monitor.process(try #require(ownerClick()))           // the owner grabs it again
+    #expect(w.agent.ownerHolds)
+    await waitFor { w.takeOvers >= 2 }
+    #expect(w.takeOvers == 2)
+}
+
+@Test @MainActor func monitorDisarmedWhileAwaitingGuard() async throws {
+    let w = GlueWorld()
+    w.startSession()
+    w.state("running")
+    w.state("awaiting_guard")
+    let monitor = try #require(w.monitors.last)
+    let armed = monitor.isArmed
+    #expect(!armed)
+    monitor.process(try #require(ownerClick()))           // moving to the card is not a take-over
+    #expect(!w.agent.ownerHolds)
+    try await Task.sleep(nanoseconds: 20_000_000)
+    #expect(w.takeOvers == 0)
+}
+
+@Test @MainActor func monitorDisarmedWhilePaused() async throws {
+    let w = GlueWorld()
+    w.startSession()
+    w.state("running")
+    for s in ["paused", "awaiting_step"] {
+        w.state(s)
+        let monitor = try #require(w.monitors.last)
+        let armed = monitor.isArmed
+        #expect(!armed, "\(s)")
+        w.state("running")
+        let rearmed = monitor.isArmed
+        #expect(rearmed, "\(s)")
+    }
+    // `stopped` ends the session: disarmed and stopped, and a later `running`
+    // (a stale event) does not re-arm it.
+    w.state("stopped")
+    let monitor = try #require(w.monitors.last)
+    let armedAfterStop = monitor.isArmed
+    #expect(!armedAfterStop)
+    #expect(!monitor.isRunning)
+    w.state("running")
+    let rearmedAfterStop = monitor.isArmed
+    #expect(!rearmedAfterStop)
 }
 
 // MARK: 7 — push-to-talk
