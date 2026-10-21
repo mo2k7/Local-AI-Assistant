@@ -137,17 +137,25 @@ struct LiveActionExecutor: Sendable {
     var frontmostPid: @Sendable () -> pid_t? = { NSWorkspace.shared.frontmostApplication?.processIdentifier }
     /// The app keyboard input is meant for when no element names it.
     var targetPid: @Sendable () -> pid_t? = { TargetApp.current()?.pid }
+    /// The system seams below get the EXECUTOR's halt check as their second
+    /// argument (Q1: never `LiveHalt.shared` — tests and future sessions use
+    /// their own `LiveHalt`) and check it at the last moment before acting.
+    typealias HaltCheck = @Sendable () -> Bool
     /// Brings `pid` to the front; true once it is frontmost.
-    var activate: @Sendable (pid_t) async -> Bool = { pid in
-        await LiveActionExecutor.activateApp(pid, isHalted: { LiveHalt.shared.isHalted })
+    var activate: @Sendable (pid_t, @escaping HaltCheck) async -> Bool = { pid, isHalted in
+        await LiveActionExecutor.activateApp(pid, isHalted: isHalted)
     }
-    var openURL: @Sendable (URL) async -> Bool = { url in await MainActor.run { NSWorkspace.shared.open(url) } }
+    var openURL: @Sendable (URL, @escaping HaltCheck) async -> Bool = { url, isHalted in
+        await LiveActionExecutor.openInWorkspace(url, isHalted: isHalted)
+    }
     /// nil on success, else a sentence for the model.
-    var openApp: @Sendable (String) async -> String? = { name in await LiveActionExecutor.launchApp(named: name) }
+    var openApp: @Sendable (String, @escaping HaltCheck) async -> String? = { name, isHalted in
+        await LiveActionExecutor.launchApp(named: name, isHalted: isHalted)
+    }
     var findApp: @Sendable (String) -> pid_t? = { name in LiveActionExecutor.runningApp(named: name) }
     /// Runs an approved command (process group, 60 s limit); nil on success.
-    var runShell: @Sendable (String) async -> String? = { cmd in
-        await ShellRunner.run(cmd, isHalted: { LiveHalt.shared.isHalted })
+    var runShell: @Sendable (String, @escaping HaltCheck) async -> String? = { cmd, isHalted in
+        await ShellRunner.run(cmd, isHalted: isHalted)
     }
     /// K2: the stop flag every injection point checks (`.shared` in the app).
     var halt: LiveHalt = .shared
@@ -219,9 +227,10 @@ struct LiveActionExecutor: Sendable {
         return Self.isExpired(e, now: now())
     }
 
-    /// False once the registry was swapped since this act started.
+    /// False once the registry was swapped since this act started, and
+    /// (fail closed) outside an act, where there is no starting epoch.
     private func idsCurrent(_ registry: ElementRegistry) -> Bool {
-        guard let start = Self.actEpoch else { return true }
+        guard let start = Self.actEpoch else { return false }
         return registry.epoch == start
     }
     static let haltedError = "Stopped by the owner — nothing was done"
@@ -229,6 +238,9 @@ struct LiveActionExecutor: Sendable {
     /// K2 + Ruling 84: stopped by the owner (halt), the task was cancelled,
     /// or the act's expiry passed.
     private var stopped: Bool { halt.isHalted || Task.isCancelled || expired }
+
+    /// This executor's halt, for the system seams (Q1).
+    private var haltCheck: HaltCheck { let halt = self.halt; return { halt.isHalted } }
 
     private var stopReason: String { expired ? Self.expiredError : Self.haltedError }
 
@@ -457,7 +469,7 @@ struct LiveActionExecutor: Sendable {
         if target == ownPid { return Self.ownAppError }
         if stopped { return stopReason }
         if frontmostPid() == target { return nil }
-        _ = await activate(target)
+        _ = await activate(target, haltCheck)
         if stopped { return stopReason }
         guard frontmostPid() == target else {
             return "Could not bring the target app to the front; nothing was typed."
@@ -501,7 +513,7 @@ struct LiveActionExecutor: Sendable {
         case "drag": return await drag(r, registry: registry)
         case "open_app":
             if stopped { return haltedResult(.neutral) }
-            if let err = await openApp(r.name ?? "") { return RunResult(outcome: .failed(err, .neutral), used: "ax") }
+            if let err = await openApp(r.name ?? "", haltCheck) { return RunResult(outcome: .failed(err, .neutral), used: "ax") }
             return RunResult(outcome: .done(.neutral), used: "ax")
         case "focus_window": return await focusWindow(r)
         case "navigate":
@@ -510,7 +522,7 @@ struct LiveActionExecutor: Sendable {
                                                    .neutral), used: "ax")
             }
             if stopped { return haltedResult(.neutral) }
-            return await openURL(url)
+            return await openURL(url, haltCheck)
                 ? RunResult(outcome: .done(.neutral), used: "ax")
                 : RunResult(outcome: .failed("The address could not be opened.", .neutral), used: "ax")
         case "run_shell":
@@ -521,7 +533,7 @@ struct LiveActionExecutor: Sendable {
                 return RunResult(outcome: .refused("This command was not approved by the owner on screen; nothing was run.",
                                                    .neutral), used: "ax")
             }
-            if let err = await runShell(command) { return RunResult(outcome: .failed(err, .neutral), used: "ax") }
+            if let err = await runShell(command, haltCheck) { return RunResult(outcome: .failed(err, .neutral), used: "ax") }
             return RunResult(outcome: .done(.neutral), used: "ax")
         case "wait":
             do { try await sleep(r.ms ?? 0) } catch {
@@ -1078,6 +1090,7 @@ struct LiveActionExecutor: Sendable {
         if stopped { return haltedResult(target?.precheck ?? .neutral, used: "events") }
         let source = SyntheticEvents.makeSource()
         CursorRestorer(cursor: cursor).preserving {
+            guard !halt.isHalted else { return }   // no warp once stopped
             cursor.warp(to: at)   // scroll goes to the window under the pointer
             if let e = SyntheticEvents.scroll(lines: v, horizontal: h, at: at, source: source) { post(e) }
         }
@@ -1113,8 +1126,10 @@ struct LiveActionExecutor: Sendable {
             for i in 1...steps {
                 let t = CGFloat(i) / CGFloat(steps)
                 let p = CGPoint(x: from.x + (to.x - from.x) * t, y: from.y + (to.y - from.y) * t)
-                if let e = SyntheticEvents.mouse(.leftMouseDragged, at: p, button: .left, source: source) { post(e) }
-                last = p
+                // The release lands on the last point actually posted.
+                if let e = SyntheticEvents.mouse(.leftMouseDragged, at: p, button: .left, source: source), post(e) {
+                    last = p
+                }
                 if Task.isCancelled || halt.isHalted { stopped = true; break }
                 usleep(8_000)
             }
@@ -1138,7 +1153,7 @@ struct LiveActionExecutor: Sendable {
             return RunResult(outcome: .failed("\"\(name)\" is not running.", .neutral), used: "ax")
         }
         if pid == ownPid { return RunResult(outcome: .refused(Self.ownAppError, .neutral), used: "ax") }
-        guard await activate(pid) else {
+        guard await activate(pid, haltCheck) else {
             return RunResult(outcome: .failed("Could not bring \"\(name)\" to the front.", .neutral), used: "ax")
         }
         guard let title = r.title, !title.isEmpty else { return RunResult(outcome: .done(.neutral), used: "ax") }
@@ -1160,17 +1175,38 @@ struct LiveActionExecutor: Sendable {
 
     /// Brings `pid` forward. Aborts (false) the moment `isHalted` is true or
     /// the task is cancelled; never activates anything once halted.
-    static func activateApp(_ pid: pid_t, isHalted: @Sendable () -> Bool) async -> Bool {
+    /// `frontmost` / `activateNow` are seams (tests never activate anything);
+    /// `activateNow` asks the app to come forward and is false when there is
+    /// no such app.
+    static func activateApp(
+        _ pid: pid_t, isHalted: @Sendable () -> Bool,
+        frontmost: @Sendable () -> pid_t? = { NSWorkspace.shared.frontmostApplication?.processIdentifier },
+        activateNow: @Sendable (pid_t) -> Bool = { pid in
+            guard let app = NSRunningApplication(processIdentifier: pid) else { return false }
+            _ = app.activate()
+            return true
+        }
+    ) async -> Bool {
         guard !isHalted(), !Task.isCancelled else { return false }
-        guard let app = NSRunningApplication(processIdentifier: pid) else { return false }
-        _ = app.activate()
+        guard activateNow(pid) else { return false }
         for _ in 0..<20 {
             if isHalted() || Task.isCancelled { return false }
-            if NSWorkspace.shared.frontmostApplication?.processIdentifier == pid { return true }
+            if frontmost() == pid { return true }
             do { try await Task.sleep(nanoseconds: 25_000_000) } catch { return false }
         }
-        return !isHalted() && NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
+        return !isHalted() && frontmost() == pid
     }
+
+    /// `navigate`: opens `url` in the default browser. The halt is checked
+    /// INSIDE the main-actor hop, immediately before `NSWorkspace.open` (Q1).
+    static func openInWorkspace(_ url: URL, isHalted: @escaping @Sendable () -> Bool) async -> Bool {
+        await MainActor.run {
+            guard !isHalted(), !Task.isCancelled else { return false }
+            return NSWorkspace.shared.open(url)
+        }
+    }
+
+    static let stoppedOpenError = "Stopped by the owner — nothing was opened."
 
     static func runningApp(named name: String) -> pid_t? {
         let wanted = name.trimmingCharacters(in: .whitespaces)
@@ -1258,7 +1294,8 @@ struct LiveActionExecutor: Sendable {
         return nil
     }
 
-    static func launchApp(named name: String) async -> String? {
+    static func launchApp(named name: String, isHalted: @Sendable () -> Bool) async -> String? {
+        if isHalted() || Task.isCancelled { return stoppedOpenError }
         guard isSafeAppName(name) else { return "That is not a valid app name; nothing was opened." }
         guard let url = resolveApp(named: name, in: appDirectories, nestedIn: nestedAppRoots) else {
             return "No app named \"\(name.trimmingCharacters(in: .whitespaces))\" was found in the Applications folders."
@@ -1267,6 +1304,8 @@ struct LiveActionExecutor: Sendable {
                               bundleID: Bundle(url: url)?.bundleIdentifier) else {
             return "The AI Agent app can't open itself; nothing was opened."
         }
+        // Q1: the last check before anything is launched.
+        if isHalted() || Task.isCancelled { return stoppedOpenError }
         do {
             _ = try await NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration())
             return nil

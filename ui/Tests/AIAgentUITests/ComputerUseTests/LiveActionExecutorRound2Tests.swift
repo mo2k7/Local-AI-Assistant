@@ -255,7 +255,7 @@ struct LoggingLayout: KeyboardLayoutProviding {
     let log = ActivationLog()
     var ex = scene.executor()
     ex.frontmostPid = { log.isActivated ? 4242 : 1111 }     // another app is in front at first
-    ex.activate = { _ in log.activate(); return true }
+    ex.activate = { _, _ in log.activate(); return true }
     ex.keyboard = LoggingLayout(log: log)
     let r = await ex.perform(act(["type": "key", "combo": "cmd+a"]), registry: scene.registry)
     #expect(ok(r), "\(r)")

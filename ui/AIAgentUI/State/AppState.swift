@@ -665,6 +665,8 @@ final class AppState: ObservableObject {
     /// Computer-Use OS-action agent: handles `computer.*` IPC lifecycle events
     /// (screen capture + pointer/keyboard/app/shell execution) on macOS.
     private var computerUseAgent: ComputerUseAgent?
+    private var systemEventRouter: SystemEventRouter?
+    private var permissionsMissingObserver: NSObjectProtocol?
     #endif
 
     /// Abstracted AI model service (macOS: IPCClient wrapper, iOS: direct Gemini REST)
@@ -935,6 +937,13 @@ final class AppState: ObservableObject {
         // Computer-Use OS-action agent shares the existing IPCClient instance.
         let cuAgent = ComputerUseAgent(ipc: ipcClient)
         self.computerUseAgent = cuAgent
+        // Q4: the ONE wiring from a permission denial to the onboarding modal.
+        permissionsMissingObserver = NotificationCenter.default.addObserver(
+            forName: .computerUsePermissionsMissing, object: nil, queue: .main
+        ) { note in
+            let missing = note.userInfo?["missing"] as? [String] ?? ["accessibility", "screen_recording"]
+            MainActor.assumeIsolated { ComputerUseAgent.showPermissionsOnboarding(missing: missing) }
+        }
 
         // ⌘⌥Esc kill switch: cancel the in-flight perceive/act locally, forget
         // approved shell commands, drop the approval prompt, then send
@@ -949,13 +958,19 @@ final class AppState: ObservableObject {
             modifiers: [ModifierMask.command, ModifierMask.option].reduce(into: UInt32(0)) { $0 |= $1.rawValue }
         )
         #endif
-        ipcClient.onSystemEvent = { [weak self] event in
-            Task { @MainActor [weak self] in
-                await self?.handleSystemEvent(event)
+        // Ruling 89: computer.* events reach the agent synchronously and in
+        // arrival order; everything else is handled serially by the router.
+        let router = SystemEventRouter(
+            computer: { [weak self] event in
                 #if os(macOS)
                 self?.computerUseAgent?.handle(event)   // route computer.* to the OS-action agent
                 #endif
-            }
+            },
+            other: { [weak self] event in await self?.handleSystemEvent(event) }
+        )
+        systemEventRouter = router
+        ipcClient.onSystemEvent = { [weak router] event in
+            router?.receive(event)
         }
     }
 

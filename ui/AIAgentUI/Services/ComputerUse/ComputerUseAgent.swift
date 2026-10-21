@@ -1,11 +1,14 @@
 #if os(macOS)
 import AppKit
 import Foundation
+import os
 
 extension Notification.Name {
     /// Posted when a computer-use request arrives but Accessibility / Screen
     /// Recording are missing. The app surfaces the permissions onboarding UI so
-    /// the refusal becomes actionable (Plan 5 Task 1).
+    /// the refusal becomes actionable (Plan 5 Task 1). `userInfo["missing"]`
+    /// is the missing subset of `["accessibility", "screen_recording"]`; AppState
+    /// is the one observer that opens the modal (Q4).
     static let computerUsePermissionsMissing =
         Notification.Name("computerUsePermissionsMissing")
 }
@@ -71,12 +74,18 @@ final class ComputerUseAgent {
     private let registry: ElementRegistry
     private let latch: ShellApprovalLatch
     private let permissions: @MainActor () -> (accessibility: Bool, screenRecording: Bool)
-    private let onPermissionsMissing: @MainActor () -> Void
+    /// Shows the task approval panel; `respond` is called on the main actor.
+    private let presentPanel: @MainActor (ComputerUseApprovalRequest, @escaping @MainActor (Bool) -> Void) -> Void
+    private static let log = Logger(subsystem: "com.aiagent.ui", category: "ComputerUse")
 
     private var inFlight: [String: (token: UUID, task: Task<Void, Never>)] = [:]
-    private var actInFlight: (opId: String, task: Task<Void, Never>)?
-    /// Bumped by every stop; results of an older generation are dropped.
+    /// The one running act, identified by its track token (Q3), not its op_id.
+    private var actInFlight: (token: UUID, opId: String, task: Task<Void, Never>)?
+    /// Bumped by every stop / hold; results of an older generation are dropped.
     private var generation = 0
+    /// Bumped by every local stop (kill switch, Stop, session end,
+    /// disconnect). An approval shown before a stop can't reopen the gates (Q2).
+    private var stops = 0
 
     private(set) var halted: Bool
     private(set) var ownerHolds = false
@@ -106,7 +115,9 @@ final class ComputerUseAgent {
         permissions: @escaping @MainActor () -> (accessibility: Bool, screenRecording: Bool) = {
             (AXIsProcessTrusted(), CGPreflightScreenCaptureAccess())
         },
-        onPermissionsMissing: @escaping @MainActor () -> Void = { ComputerUseAgent.showPermissionsOnboarding() }
+        presentApproval: @escaping @MainActor (ComputerUseApprovalRequest, @escaping @MainActor (Bool) -> Void) -> Void = {
+            ComputerUseApprovalController.shared.present($0, respond: $1)
+        }
     ) {
         self.ipc = ipc
         self.provider = provider
@@ -115,7 +126,7 @@ final class ComputerUseAgent {
         self.latch = latch
         self.halted = startHalted
         self.permissions = permissions
-        self.onPermissionsMissing = onPermissionsMissing
+        self.presentPanel = presentApproval
         self.executor.overlay = nil
         if startHalted { executor.halt.halt() }
     }
@@ -137,7 +148,7 @@ final class ComputerUseAgent {
             }
         case "approval_request":
             guard let request = ComputerUseApprovalRequest.from(payload: event.payload) else { return }
-            presentApproval(request)
+            requestApproval(request)
         case "approval_resolved":
             if let approvalId = event.payload["approval_id"] as? String {
                 ComputerUseApprovalController.shared.dismiss(approvalId: approvalId)
@@ -154,30 +165,44 @@ final class ComputerUseAgent {
 
     // MARK: Task approval (J4) and the gates (K1)
 
-    private func presentApproval(_ request: ComputerUseApprovalRequest) {
+    private func requestApproval(_ request: ComputerUseApprovalRequest) {
         let ipc = self.ipc
         if request.isTask {
             let granted = permissions()
-            if !granted.accessibility || !granted.screenRecording {
-                // Restore the onboarding: show what's missing and deny the task
-                // (tool.confirm has no reason field; the notification + modal
-                // carry it).
-                onPermissionsMissing()
-                NotificationCenter.default.post(name: .computerUsePermissionsMissing, object: nil)
+            var missing: [String] = []
+            if !granted.accessibility { missing.append("accessibility") }
+            if !granted.screenRecording { missing.append("screen_recording") }
+            if !missing.isEmpty {
+                // Q4: deny the task. tool.confirm has no reason field, so the
+                // reason is logged and carried by the notification (AppState
+                // opens the permissions modal naming the missing grants).
+                Self.log.notice("Computer-use task denied: missing permissions \(missing.joined(separator: ", "), privacy: .public)")
+                NotificationCenter.default.post(name: .computerUsePermissionsMissing, object: self,
+                                                userInfo: ["missing": missing])
                 Task { try? await ipc.confirmToolExecution(requestId: request.approvalId, approved: false, scope: nil) }
                 return
             }
         }
-        ComputerUseApprovalController.shared.present(request) { [weak self] approved in
-            Task { @MainActor in
-                self?.taskApprovalAnswered(requestKindIsTask: request.isTask, approved: approved)
-                try? await ipc.confirmToolExecution(requestId: request.approvalId, approved: approved, scope: nil)
+        // Q2: the click is applied SYNCHRONOUSLY (no deferred reopen a kill
+        // could race), and only if nothing stopped since the panel was shown.
+        let stopsWhenShown = stops
+        presentPanel(request) { [weak self] approved in
+            var effective = approved
+            if request.isTask, approved {
+                if let self, self.stops == stopsWhenShown {
+                    self.taskApprovalAnswered(requestKindIsTask: true, approved: true)
+                } else {
+                    effective = false   // stopped meanwhile: the task is not started
+                }
             }
+            Task { try? await ipc.confirmToolExecution(requestId: request.approvalId, approved: effective, scope: nil) }
         }
     }
 
     /// The owner answered an approval. Only an APPROVED TASK reopens the gates
     /// (and starts from a clean state: nothing in flight, no approved commands).
+    /// Clearing `ownerHolds` here is intended: a new task is owner-initiated
+    /// (Ruling 74, accepted in 13b-1 round 2).
     func taskApprovalAnswered(requestKindIsTask: Bool, approved: Bool) {
         guard requestKindIsTask, approved else { return }
         stopLocally()
@@ -186,10 +211,16 @@ final class ComputerUseAgent {
         executor.halt.clear()
     }
 
-    private static func showPermissionsOnboarding() {
+    /// Opens the permissions onboarding for the missing grants. Called by
+    /// AppState's single `.computerUsePermissionsMissing` observer.
+    static func showPermissionsOnboarding(missing: [String]) {
         let pm = PermissionsManager.shared
-        if pm.checkPermission(.accessibility) != .authorized { pm.requestPermission(.accessibility) }
-        if pm.checkPermission(.screenRecording) != .authorized { pm.requestPermission(.screenRecording) }
+        if missing.contains("accessibility"), pm.checkPermission(.accessibility) != .authorized {
+            pm.requestPermission(.accessibility)
+        }
+        if missing.contains("screen_recording"), pm.checkPermission(.screenRecording) != .authorized {
+            pm.requestPermission(.screenRecording)
+        }
         pm.showPermissionsModal = true
     }
 
@@ -256,6 +287,7 @@ final class ComputerUseAgent {
 
     /// Synchronous: halt first (so nothing injects), then cancel and forget.
     private func stopLocally() {
+        stops += 1
         halted = true
         executor.halt.halt()
         cancelInFlight()
@@ -266,6 +298,7 @@ final class ComputerUseAgent {
         generation += 1
         for entry in inFlight.values { entry.task.cancel() }
         inFlight.removeAll()
+        actInFlight?.task.cancel()      // even if its inFlight entry was replaced (Q3)
         actInFlight = nil
     }
 
@@ -278,9 +311,14 @@ final class ComputerUseAgent {
     private func startPerceive(_ payload: [String: Any]) {
         let opId = payload["op_id"] as? String ?? ""
         let ipc = self.ipc
-        if let refusal = gate() {
-            let text = refusal.perceive
+        func refuse(_ text: String) {
             track("reply-\(UUID().uuidString)") { try? await ipc.sendScreenState(ScreenStateProvider.errorPayload(opId, text)) }
+        }
+        if let refusal = gate() { refuse(refusal.perceive); return }
+        // Q3: an op_id names one operation; never overwrite a running one.
+        if opId.isEmpty { refuse("missing op_id"); return }
+        if inFlight[opId] != nil || actInFlight?.opId == opId {
+            refuse("duplicate op_id — an operation with that op_id is already running")
             return
         }
         let maxElements = min(max((payload["max_elements"] as? Int) ?? 400, 1), 400)
@@ -322,6 +360,7 @@ final class ComputerUseAgent {
             }
         }
         if let refusal = gate() { refuse(refusal.act); return }
+        if opId.isEmpty { refuse("missing op_id"); return }
         // Ruling 84: refuse an expired (or expiry-less) act before dispatch.
         if LiveActionExecutor.isExpired(LiveActionExecutor.expiry(of: payload), now: executor.now()) {
             refuse(LiveActionExecutor.expiredError)
@@ -332,18 +371,22 @@ final class ComputerUseAgent {
                                          : "busy — one action at a time")
             return
         }
+        if inFlight[opId] != nil {
+            refuse("duplicate op_id — an operation with that op_id is already running")
+            return
+        }
         // Hand the payload over as JSON so the off-main task owns its own copy.
         let data = JSONSerialization.isValidJSONObject(payload) ? try? JSONSerialization.data(withJSONObject: payload) : nil
         let (executor, registry) = (self.executor, self.registry)
         let generation = self.generation
-        let task = track(opId) { [weak self] in
+        let (token, task) = trackWithToken(opId) { [weak self] in
             let fresh = data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
                 ?? ["op_id": opId]
             let result = await executor.perform(fresh, registry: registry)
             guard !Task.isCancelled, await self?.isCurrent(generation) == true else { return }   // stopped: dropped
             try? await ipc.sendActResult(result)
         }
-        actInFlight = (opId, task)
+        actInFlight = (token, opId, task)
     }
 
     private enum Adoption { case adopted(perceiveId: Int), stale, wait(Task<Void, Never>) }
@@ -359,8 +402,12 @@ final class ComputerUseAgent {
     private func isCurrent(_ g: Int) -> Bool { g == generation && !halted }
 
     /// Runs `body` off the main actor and remembers it until it finishes.
-    @discardableResult
-    private func track(_ opId: String, _ body: @escaping @Sendable () async -> Void) -> Task<Void, Never> {
+    private func track(_ opId: String, _ body: @escaping @Sendable () async -> Void) {
+        _ = trackWithToken(opId, body)
+    }
+
+    private func trackWithToken(_ opId: String,
+                                _ body: @escaping @Sendable () async -> Void) -> (UUID, Task<Void, Never>) {
         let key = opId.isEmpty ? UUID().uuidString : opId
         let token = UUID()
         let task = Task.detached(priority: .userInitiated) { [weak self] in
@@ -368,12 +415,13 @@ final class ComputerUseAgent {
             await self?.finished(key, token)
         }
         inFlight[key] = (token, task)
-        return task
+        return (token, task)
     }
 
+    /// Both entries are matched by the token of the task that finished (Q3).
     private func finished(_ key: String, _ token: UUID) {
         if inFlight[key]?.token == token { inFlight.removeValue(forKey: key) }
-        if let act = actInFlight, act.opId == key, inFlight[key] == nil { actInFlight = nil }
+        if actInFlight?.token == token { actInFlight = nil }
     }
 }
 #endif

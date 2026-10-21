@@ -20,8 +20,16 @@ final class FakeLiveIPC: LiveComputerIPC {
     /// The backend never answers the stop RPC (kill switch must not wait for it).
     var stopNeverReturns = false
 
-    func sendScreenState(_ params: sending [String: Any]) async throws { screenStates.append(params) }
-    func sendActResult(_ params: sending [String: Any]) async throws { actResults.append(params) }
+    /// Called with "screen_state:<op>" / "act_result:<op>" on each send.
+    var onSend: ((String) -> Void)?
+    func sendScreenState(_ params: sending [String: Any]) async throws {
+        onSend?("screen_state:\((params["op_id"] as? String) ?? "")")
+        screenStates.append(params)
+    }
+    func sendActResult(_ params: sending [String: Any]) async throws {
+        onSend?("act_result:\((params["op_id"] as? String) ?? "")")
+        actResults.append(params)
+    }
     func sendControl(action: String, mode: String?) async throws { controls.append((action, mode)) }
     func sendSteer(kind: String, text: String?, askId: String?, point: CGPoint?, elementId: Int?) async throws {
         steers.append((kind, text, askId))

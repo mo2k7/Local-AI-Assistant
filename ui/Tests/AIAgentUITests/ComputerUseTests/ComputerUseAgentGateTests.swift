@@ -10,11 +10,12 @@ import Testing
 @MainActor
 private func gatedAgent(_ ipc: FakeLiveIPC, scene: FakeScene = FakeScene(), startHalted: Bool = false,
                         latch: ShellApprovalLatch = ShellApprovalLatch(),
-                        permissions: @escaping @MainActor () -> (accessibility: Bool, screenRecording: Bool) = { (true, true) },
-                        onPermissionsMissing: @escaping @MainActor () -> Void = {}) -> ComputerUseAgent {
+                        permissions: @escaping @MainActor () -> (accessibility: Bool, screenRecording: Bool) = { (true, true) }
+) -> ComputerUseAgent {
     let agent = ComputerUseAgent(ipc: ipc, provider: fakeAgentProvider(), executor: scene.executor(),
                                  registry: scene.registry, latch: latch, startHalted: startHalted,
-                                 permissions: permissions, onPermissionsMissing: onPermissionsMissing)
+                                 permissions: permissions,
+                                 presentApproval: { _, _ in Issue.record("no approval panel in tests") })
     agent.uiSink = RecordingUISink()
     return agent
 }
@@ -141,11 +142,29 @@ private func lastOK(_ results: [[String: Any]]) -> Bool { (results.last?["ok"] a
     #expect(s2.ax.calls.isEmpty)
 }
 
+/// A clock that halts `halt` the n-th time it is read (to land a kill at an
+/// exact point after the top-of-run check).
+final class HaltingClock: @unchecked Sendable {
+    private let lock = NSLock()
+    private var reads = 0
+    let atRead: Int
+    let halt: LiveHalt
+    init(atRead: Int, halt: LiveHalt) { self.atRead = atRead; self.halt = halt }
+    func now() -> Date {
+        lock.lock(); reads += 1; let n = reads; lock.unlock()
+        if n == atRead { halt.halt() }
+        return Date()
+    }
+}
+
 @Test @MainActor func killBeforeSpawnDoesNotConsumeLatchOrSpawn() async throws {
     let scene = FakeScene()
     scene.latch.approve("echo hi", scope: .once, token: testToken)
-    let ex = scene.executor()
-    ex.halt.halt()
+    var ex = scene.executor()
+    // Read 1: the expiry check in perform; read 2: the top-of-run `stopped`
+    // check (which therefore passes); the halt lands right after it.
+    let clock = HaltingClock(atRead: 2, halt: ex.halt)
+    ex.now = { clock.now() }
     let r = await ex.perform(act(["type": "run_shell", "command": "echo hi"]), registry: scene.registry)
     #expect(!ok(r))
     #expect(scene.system.all.isEmpty)              // never spawned
@@ -153,11 +172,20 @@ private func lastOK(_ results: [[String: Any]]) -> Bool { (results.last?["ok"] a
 }
 
 @Test func activateAppAbortsOnHalt() async throws {
+    // Halted from the start: nothing is activated.
+    let calls = Calls()
+    var activated = await LiveActionExecutor.activateApp(4242, isHalted: { true }, frontmost: { 1 },
+                                                         activateNow: { calls.add("activate:\($0)"); return true })
+    #expect(!activated)
+    #expect(calls.all.isEmpty)
+    // Halted while waiting for the app to come forward: the loop gives up at once.
+    let flag = LockFlag()
     let started = Date()
-    let activated = await LiveActionExecutor.activateApp(getpid(), isHalted: { true })
+    activated = await LiveActionExecutor.activateApp(4242, isHalted: { flag.get() }, frontmost: { 1 },
+                                                     activateNow: { _ in flag.set(); return true })
     #expect(!activated)
     let elapsed = Date().timeIntervalSince(started)
-    let limit = 0.1
+    let limit = 0.2
     #expect(elapsed < limit)
 }
 
@@ -225,12 +253,15 @@ private func lastOK(_ results: [[String: Any]]) -> Bool { (results.last?["ok"] a
 
 @Test @MainActor func missingPermissionsDenyTaskAndPostNotification() async throws {
     let ipc = FakeLiveIPC()
-    var shown = 0
-    var posted = 0
-    let observer = NotificationCenter.default.addObserver(forName: .computerUsePermissionsMissing, object: nil,
-                                                          queue: nil) { _ in MainActor.assumeIsolated { posted += 1 } }
+    var posted: [[String]] = []
+    let agent = gatedAgent(ipc, startHalted: true, permissions: { (true, false) })
+    // Only this agent's notification (other tests post theirs in parallel).
+    let observer = NotificationCenter.default.addObserver(forName: .computerUsePermissionsMissing, object: agent,
+                                                          queue: nil) { note in
+        let missing = note.userInfo?["missing"] as? [String] ?? []
+        MainActor.assumeIsolated { posted.append(missing) }
+    }
     defer { NotificationCenter.default.removeObserver(observer) }
-    let agent = gatedAgent(ipc, startHalted: true, permissions: { (true, false) }, onPermissionsMissing: { shown += 1 })
     agent.handle(event("approval_request", ["approval_id": "task-1", "kind": "task", "reasons": ["computer_use"],
                                             "action_type": "computer_use", "summary": "Do the thing"]))
     for _ in 0..<50 where ipc.confirms.isEmpty { try await Task.sleep(nanoseconds: 5_000_000) }
@@ -238,8 +269,7 @@ private func lastOK(_ results: [[String: Any]]) -> Bool { (results.last?["ok"] a
     #expect(ipc.confirms.first?.requestId == "task-1")
     let approved = ipc.confirms.first?.approved ?? true
     #expect(!approved)
-    #expect(shown == 1)
-    #expect(posted == 1)
+    #expect(posted == [["screen_recording"]])    // only the missing grant
 }
 
 // MARK: Minor — one act at a time

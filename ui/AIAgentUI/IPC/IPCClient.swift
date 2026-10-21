@@ -211,6 +211,44 @@ struct IPCSystemEvent {
     let seq: Int?
 }
 
+/// Ruling 89: one serial path for backend system events.
+///
+/// `computer`-domain events (perceive / act / ui / approvals, the session
+/// ends) go to `computer` SYNCHRONOUSLY, in arrival order, before any await,
+/// and never through one `Task` per event, which could reorder a stop
+/// relative to a later act. Every other event is queued and handed to the
+/// async `other` handler one at a time, also in arrival order.
+@MainActor
+final class SystemEventRouter {
+    private let computer: @MainActor (IPCSystemEvent) -> Void
+    private let other: @MainActor (IPCSystemEvent) async -> Void
+    private var pending: [IPCSystemEvent] = []
+    private var draining = false
+
+    init(computer: @escaping @MainActor (IPCSystemEvent) -> Void,
+         other: @escaping @MainActor (IPCSystemEvent) async -> Void) {
+        self.computer = computer
+        self.other = other
+    }
+
+    func receive(_ event: IPCSystemEvent) {
+        if event.domain == "computer" {
+            computer(event)
+            return
+        }
+        pending.append(event)
+        guard !draining else { return }
+        draining = true
+        Task { @MainActor [weak self] in
+            while let self, !self.pending.isEmpty {
+                let next = self.pending.removeFirst()
+                await self.other(next)
+            }
+            self?.draining = false
+        }
+    }
+}
+
 struct IPCRequestTimeoutPayload {
     let requestId: String
     let code: String

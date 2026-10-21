@@ -140,10 +140,10 @@ struct FakeScene {
         ex.frontmostPid = { 4242 }
         ex.targetPid = { 4242 }
         let system = self.system
-        ex.activate = { pid in system.add("activate:\(pid)"); return true }
-        ex.openURL = { url in system.add("open:\(url.absoluteString)"); return true }
-        ex.openApp = { name in system.add("app:\(name)"); return nil }
-        ex.runShell = { cmd in system.add("shell:\(cmd)"); return nil }
+        ex.activate = { pid, _ in system.add("activate:\(pid)"); return true }
+        ex.openURL = { url, _ in system.add("open:\(url.absoluteString)"); return true }
+        ex.openApp = { name, _ in system.add("app:\(name)"); return nil }
+        ex.runShell = { cmd, _ in system.add("shell:\(cmd)"); return nil }
         ex.sleep = { ms in system.add("sleep:\(ms)") }
         ex.screen = { CGRect(x: 0, y: 0, width: 1440, height: 900) }
         ex.windowOwner = { _ in 4242 }      // the fake target's window is on top everywhere
@@ -153,7 +153,7 @@ struct FakeScene {
         ex.topWindowIsOurs = { _, _, _ in false }
         ex.shellLatch = latch
         ex.halt = halt                      // never the process-wide halt in tests
-        ex.runShell = { [system] cmd in system.add("shell:\(cmd)"); return nil }
+        ex.runShell = { [system] cmd, _ in system.add("shell:\(cmd)"); return nil }
         return ex
     }
 
@@ -386,7 +386,7 @@ func flag(_ r: [String: Any], _ key: String, absent: Bool) -> Bool {
     scene = FakeScene()
     ex = scene.executor()
     ex.frontmostPid = { 1 }
-    ex.activate = { _ in false }
+    ex.activate = { _, _ in false }
     r = await ex.perform(act(["type": "key", "combo": "return"]), registry: scene.registry)
     #expect(!ok(r))
     #expect(scene.poster.events.isEmpty)
@@ -497,7 +497,7 @@ func flag(_ r: [String: Any], _ key: String, absent: Bool) -> Bool {
         #expect(LiveActionExecutor.isSafeAppName(good), "\(good)")
     }
     // launchApp refuses on its own too (defence in depth).
-    #expect(await LiveActionExecutor.launchApp(named: "../../bin/zsh") != nil)
+    #expect(await LiveActionExecutor.launchApp(named: "../../bin/zsh", isHalted: { false }) != nil)
 }
 
 @Test func openAppResolvesOnlyInsideAllowedDirectories() throws {
@@ -712,10 +712,10 @@ struct LiveActionExecutorAXTests {
         ex.ownsPoint = { _ in false }
         ex.frontmostPid = { getpid() }
         ex.targetPid = { getpid() }
-        ex.activate = { _ in true }      // never activates anything
-        ex.openURL = { _ in false }
-        ex.openApp = { _ in "disabled in tests" }
-        ex.runShell = { _ in "disabled in tests" }
+        ex.activate = { _, _ in true }      // never activates anything
+        ex.openURL = { _, _ in false }
+        ex.openApp = { _, _ in "disabled in tests" }
+        ex.runShell = { _, _ in "disabled in tests" }
         return ex
     }
 
