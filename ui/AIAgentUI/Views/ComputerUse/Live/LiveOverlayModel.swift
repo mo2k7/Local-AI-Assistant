@@ -171,6 +171,16 @@ struct GuardCard: Equatable {
     static let knownButtons: Set<String> = ["deny", "show_first", "once", "task"]
     /// Categories whose Allow always needs device-owner authentication (Ruling 100).
     static let highRiskCategories: Set<String> = ["shell", "credential", "purchase", "delete", "permission", "settings"]
+    /// T12 review: fail closed — every category except these needs owner auth.
+    static let lowRiskCategories: Set<String> = ["send_submit", "discard_unsaved"]
+
+    static func normalizedCategory(_ raw: String) -> String {
+        raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+
+    static func requiresOwnerAuth(category: String) -> Bool {
+        !lowRiskCategories.contains(normalizedCategory(category))
+    }
 
     /// The short reason shown by Touch ID / the password prompt: category verb
     /// only, never agent text.
@@ -617,6 +627,7 @@ final class LiveOverlayModel: ObservableObject {
 
     /// Reset for a new session.
     func reset() {
+        cancelOwnerAuth()
         state = "running"; mode = "auto"; steps = []; heard = nil; arrow = nil; outline = nil
         guardCard = nil; countdown = 0; allowArmedShown = false; rejectionNote = nil; rejectionNoteAt = nil
         lastDown = nil; consumedClick = nil
@@ -681,6 +692,7 @@ final class LiveOverlayModel: ObservableObject {
         // A re-send of the guard already on screen changes nothing (it must not
         // reset `answered`, arming or the countdown).
         if guardCard?.guardId == id { return }
+        cancelOwnerAuth()      // a replaced card's prompt is void
         var listed: Set<String> = ["deny"]  // Deny is always offered (I3)
         if let raw = p["buttons"] as? [Any] {
             for case let b as String in raw where GuardCard.knownButtons.contains(b) { listed.insert(b) }
@@ -694,7 +706,7 @@ final class LiveOverlayModel: ObservableObject {
             || (p["what_truncated"] as? NSNumber).map { LivePayload.isBool($0) && $0.boolValue } == true
         var card = GuardCard(
             guardId: id,
-            category: GuardText.sanitizeStrict(p["category"] as? String ?? "", maxScalars: 64),
+            category: GuardCard.normalizedCategory(GuardText.sanitizeStrict(p["category"] as? String ?? "", maxScalars: 64)),
             what: display.text,
             whatLineCount: display.lineCount,
             whatIsEmpty: safeWhat.allSatisfy(\.isWhitespace),
@@ -708,7 +720,7 @@ final class LiveOverlayModel: ObservableObject {
         )
         let flaggedAuth = (p["owner_auth"] as? Bool) == true
             || (p["owner_auth"] as? NSNumber).map { LivePayload.isBool($0) && $0.boolValue } == true
-        card.ownerAuthRequired = flaggedAuth || GuardCard.highRiskCategories.contains(card.category)
+        card.ownerAuthRequired = flaggedAuth || GuardCard.requiresOwnerAuth(category: card.category)
         if card.category == "shell" {
             card.rawShellCommand = rawWhat
             let summary = GuardCard.nonAsciiSummary(rawWhat)
@@ -734,6 +746,7 @@ final class LiveOverlayModel: ObservableObject {
     }
 
     private func clearGuard() {
+        cancelOwnerAuth()
         guardCard = nil
         countdown = 0
         allowArmedShown = false
@@ -744,6 +757,7 @@ final class LiveOverlayModel: ObservableObject {
     }
 
     private func applyDone(_ p: [String: Any]) {
+        cancelOwnerAuth()
         summary = LivePayload.text(p["summary"], max: 2_000) ?? ""
         isFinished = true
         arrow = nil
@@ -1056,6 +1070,7 @@ final class LiveOverlayModel: ObservableObject {
             state = "stopped"
             pointing = false
             talkDisarmed()
+            cancelOwnerAuth()
             // Clearing a card never approves anything; the backend denies
             // whatever is pending when a session stops.
             if guardCard != nil { clearGuard() }
@@ -1109,14 +1124,17 @@ final class LiveOverlayModel: ObservableObject {
                 card.authPending = true
                 guardCard = card
                 let id = card.guardId
+                let attempt = UUID()
+                authAttempt = attempt
                 ownerAuth.authenticate(reason: GuardCard.authReason(forCategory: card.category)) { [weak self] ok in
-                    self?.ownerAuthFinished(guardId: id, button: buttonId, ok: ok)
+                    self?.ownerAuthFinished(guardId: id, button: buttonId, ok: ok, attempt: attempt)
                 }
                 return
             }
         } else {
             consumeCurrentClick()
         }
+        if buttonId == "deny" { cancelOwnerAuth() }
         let approved: Bool
         let scope: String
         switch buttonId {
@@ -1174,7 +1192,9 @@ final class LiveOverlayModel: ObservableObject {
     /// The device-owner authentication for `guardId` finished. Approved only if
     /// it succeeded AND the same card is still open, live and armed; otherwise
     /// nothing is sent (a late result for a closed / replaced card is dropped).
-    private func ownerAuthFinished(guardId: String, button: String, ok: Bool) {
+    private func ownerAuthFinished(guardId: String, button: String, ok: Bool, attempt: UUID) {
+        guard authAttempt == attempt else { return }    // a cancelled / older attempt
+        authAttempt = nil
         guard var card = guardCard, card.guardId == guardId, card.authPending else { return }
         card.authPending = false
         guardCard = card
@@ -1182,7 +1202,10 @@ final class LiveOverlayModel: ObservableObject {
             setRejection(Self.ownerAuthFailedNote)
             return
         }
-        guard card.isLive, isAllowArmed, card.buttons.contains(button) else { return }
+        guard card.isLive, isAllowArmed, card.buttons.contains(button) else {
+            if card.isLive { setRejection(Self.authNotAppliedNote) }
+            return
+        }
         let scope = button == "task" ? "task" : "once"
         if card.category == "shell" {
             // 13b-2 chain: real click → owner auth → latch → answer. Only this
@@ -1201,6 +1224,23 @@ final class LiveOverlayModel: ObservableObject {
     }
 
     static let shellNotApprovedNote = "Not approved — this command can't be allowed. Deny it, or ask for a different one."
+
+    static let authNotAppliedNote = "Approval not applied: the pointer moved; try again"
+
+    /// T12 review: the in-flight owner authentication, by attempt nonce.
+    private var authAttempt: UUID?
+
+    /// Abandon any owner authentication in flight (card closed / replaced /
+    /// denied, stop, done, hide, kill switch). A late reply is dropped.
+    func cancelOwnerAuth() {
+        guard authAttempt != nil else { return }
+        authAttempt = nil
+        ownerAuth.cancel()
+        if var card = guardCard, card.authPending {
+            card.authPending = false
+            guardCard = card
+        }
+    }
 
     static let ownerAuthFailedNote = "Not approved — Touch ID or password didn't succeed. Allow again or Deny."
 

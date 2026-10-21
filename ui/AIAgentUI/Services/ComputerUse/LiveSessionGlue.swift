@@ -137,6 +137,7 @@ final class LiveSessionGlue: LiveSessionHooks {
     }
 
     func sessionEnded() {
+        overlay.model.cancelOwnerAuth()
         sessionActive = false
         agent?.uiSink = NoopLiveUISink()
         monitor?.stop()
@@ -144,6 +145,7 @@ final class LiveSessionGlue: LiveSessionHooks {
     }
 
     func killSwitchPressed() {
+        overlay.model.cancelOwnerAuth()
         sessionActive = false
         agent?.uiSink = NoopLiveUISink()
         monitor?.stop()

@@ -67,6 +67,12 @@ struct SteerInputView: View {
     }
 }
 
+/// The steer field's scroll view: hidden from Accessibility (R101, T12 review).
+final class SteerScrollView: NSScrollView {
+    override func isAccessibilityElement() -> Bool { false }
+    override func accessibilityChildren() -> [Any]? { nil }
+}
+
 /// Lets the Send button reach the AppKit text view.
 @MainActor
 final class SteerFieldHandle {
@@ -79,8 +85,8 @@ private struct SteerTextField: NSViewRepresentable {
     let handle: SteerFieldHandle
     let onEditingEnded: @MainActor () -> Void
 
-    func makeNSView(context: Context) -> NSScrollView {
-        let scroll = NSScrollView()
+    func makeNSView(context: Context) -> SteerScrollView {
+        let scroll = SteerScrollView()
         scroll.drawsBackground = false
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
@@ -103,7 +109,7 @@ private struct SteerTextField: NSViewRepresentable {
         init(seen: Int) { seenFocusRequests = seen }
     }
 
-    func updateNSView(_ scroll: NSScrollView, context: Context) {
+    func updateNSView(_ scroll: SteerScrollView, context: Context) {
         guard let view = scroll.documentView as? SteerTextView else { return }
         view.onEditingEnded = onEditingEnded
         // An agent question arrived: put the owner's cursor in the field.
@@ -155,6 +161,7 @@ final class SteerTextView: NSTextView {
         isAutomaticDataDetectionEnabled = false
         isContinuousSpellCheckingEnabled = false
         inlinePredictionType = .no
+        if #available(macOS 15.0, *) { writingToolsBehavior = .none }   // no Writing Tools rewrites
         unregisterDraggedTypes()
         drawsBackground = false
         textColor = .white
@@ -187,6 +194,8 @@ final class SteerTextView: NSTextView {
 
     // MARK: Accessibility can't write
 
+    override func isAccessibilityElement() -> Bool { false }
+    override func accessibilityChildren() -> [Any]? { nil }
     override func setAccessibilityValue(_ accessibilityValue: Any?) {}
     override func setAccessibilitySelectedTextRange(_ accessibilitySelectedTextRange: NSRange) {}
     override func setAccessibilitySelectedText(_ accessibilitySelectedText: String?) {}
@@ -195,6 +204,12 @@ final class SteerTextView: NSTextView {
     // MARK: Return / Esc / focus
 
     override func keyDown(with event: NSEvent) {
+        // IME: while a composition is open, Return / Esc belong to the input
+        // method (commit / cancel it); they never send or clear the field.
+        if hasMarkedText(), event.keyCode == 36 || event.keyCode == 76 || event.keyCode == 53 {
+            super.keyDown(with: event)
+            return
+        }
         let plainReturn = (event.keyCode == 36 || event.keyCode == 76)
             && !event.modifierFlags.contains(.shift) && !event.modifierFlags.contains(.option)
         if plainReturn {

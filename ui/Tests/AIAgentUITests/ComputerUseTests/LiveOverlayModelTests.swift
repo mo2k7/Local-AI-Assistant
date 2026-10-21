@@ -64,10 +64,12 @@ private final class AutoApproveAuth: OwnerAuthenticating {
 private final class ManualAuth: OwnerAuthenticating {
     var reasons: [String] = []
     var pending: [@MainActor (Bool) -> Void] = []
+    var cancels = 0
     func authenticate(reason: String, completion: @escaping @MainActor (Bool) -> Void) {
         reasons.append(reason)
         pending.append(completion)
     }
+    func cancel() { cancels += 1 }
     func finish(_ ok: Bool) { if !pending.isEmpty { pending.removeFirst()(ok) } }
 }
 
@@ -2269,6 +2271,7 @@ private final class FakeAuthContext: OwnerAuthContext {
         evaluated.append(reason)
         reply(true)
     }
+    func invalidate() {}
 }
 
 @MainActor @Test func freshContextPerAttempt() async {
@@ -2288,7 +2291,9 @@ private final class FakeAuthContext: OwnerAuthContext {
     }
     #expect(contexts.count == 2)
     #expect(contexts.allSatisfy { $0.reuseDuration == 0 })
-    #expect(results == [true, true])
+    // T12 review: the second attempt supersedes the first (one prompt at a
+    // time); the first's reply carries a stale nonce and is dropped.
+    #expect(results == [true])
 }
 
 // MARK: - Ruling 101: the overlay is invisible to Accessibility
@@ -2490,5 +2495,184 @@ private let noRange = NSRange(location: NSNotFound, length: 0)
     let (m3, _, _) = makeModel()
     m3.apply(kind: "guard", payload: guardPayload(category: "send_submit"))
     #expect(m3.guardCard?.permissionNote == nil)
+}
+// MARK: - 13b-2 → T12 review fixes
+
+@MainActor @Test func returnCommitsMarkedTextInsteadOfSending() throws {
+    let (model, recorder, clock) = makeModel()
+    let view = steerView(model)
+    typed(model) { view.insertText("ni", replacementRange: noRange) }
+    typed(model) { view.setMarkedText("か", selectedRange: NSRange(location: 1, length: 0), replacementRange: noRange) }
+    let marked = view.hasMarkedText()
+    #expect(marked)
+    let enter = try #require(returnKey(at: clock.uptime + 0.01))
+    realReturn(model, clock) { view.keyDown(with: enter) }
+    #expect(recorder.steers.isEmpty)                    // the composition is not sent
+    #expect(view.string.hasPrefix("ni"))                // nor cleared
+    #expect(model.rejectionNote == nil)
+    // Esc during a composition goes to the input method too (never clears the field).
+    let esc = try #require(keyEvent(53, source: .hidSystemState, at: clock.uptime + 0.02))
+    dispatchKey(model, esc) { view.keyDown(with: esc) }
+    #expect(view.string.hasPrefix("ni"))
+}
+
+private func shellGuard(_ id: String = guardId, ownerAuth: Bool? = nil, category: String = "shell") -> [String: Any] {
+    var p = guardPayload(category: category, buttons: ["deny", "once"], what: "ls -la", id: id)
+    if let ownerAuth { p["owner_auth"] = ownerAuth }
+    return p
+}
+
+@MainActor @Test func authInvalidatedWhenCardCloses() {
+    for close in ["resolved", "replaced", "stop", "done", "deny"] {
+        let (model, recorder, clock) = makeModel()
+        let auth = ManualAuth()
+        model.ownerAuth = auth
+        model.apply(kind: "guard", payload: shellGuard())
+        armAndClick(model, recorder, clock, "once")
+        #expect(auth.reasons.count == 1, "\(close)")
+        switch close {
+        case "resolved": model.apply(kind: "guard_resolved", payload: ["guard_id": guardId, "decision": "timeout"])
+        case "replaced": model.apply(kind: "guard", payload: shellGuard("next"))
+        case "stop": model.control("stop")
+        case "done": model.apply(kind: "done", payload: ["summary": "ok"])
+        default: model.guardChoice("deny")
+        }
+        #expect(auth.cancels == 1, "\(close)")
+        auth.finish(true)                               // a late success for the closed card
+        #expect(!recorder.guards.contains { $0.approved }, "\(close)")
+    }
+}
+
+/// A context the test answers by hand.
+@MainActor
+private final class HandAuthContext: OwnerAuthContext {
+    var reply: (@Sendable (Bool) -> Void)?
+    var invalidated = false
+    func setAllowableReuseDuration(_ seconds: TimeInterval) {}
+    func evaluateDeviceOwner(reason: String, reply: @escaping @Sendable (Bool) -> Void) { self.reply = reply }
+    func invalidate() { invalidated = true }
+}
+
+@MainActor @Test func staleAttemptNonceIgnored() async throws {
+    // The model: a cancelled attempt's late success never approves.
+    let (model, recorder, clock) = makeModel()
+    let auth = ManualAuth()
+    model.ownerAuth = auth
+    model.apply(kind: "guard", payload: shellGuard())
+    armAndClick(model, recorder, clock, "once")          // attempt A
+    model.cancelOwnerAuth()
+    armAndClick(model, recorder, clock, "once")          // attempt B
+    #expect(auth.reasons.count == 2)
+    auth.finish(true)                                    // A replies
+    #expect(recorder.guards.isEmpty)
+    auth.finish(true)                                    // B replies
+    #expect(recorder.guards.count == 1)
+
+    // The authenticator: a new attempt invalidates the previous context; a
+    // reply from it is dropped.
+    var contexts: [HandAuthContext] = []
+    let la = LAOwnerAuthenticator(makeContext: { let c = HandAuthContext(); contexts.append(c); return c })
+    var results: [String] = []
+    la.authenticate(reason: "r") { results.append("A:\($0)") }
+    la.authenticate(reason: "r") { results.append("B:\($0)") }
+    #expect(contexts.count == 2)
+    let firstInvalidated = contexts[0].invalidated
+    #expect(firstInvalidated)
+    contexts[0].reply?(true)
+    contexts[1].reply?(true)
+    for _ in 0..<50 where results.isEmpty { try await Task.sleep(nanoseconds: 2_000_000) }
+    try await Task.sleep(nanoseconds: 10_000_000)
+    #expect(results == ["B:true"])
+    // cancel() dismisses the prompt in flight; its reply is dropped.
+    la.authenticate(reason: "r") { results.append("C:\($0)") }
+    la.cancel()
+    let thirdInvalidated = contexts[2].invalidated
+    #expect(thirdInvalidated)
+    contexts[2].reply?(true)
+    try await Task.sleep(nanoseconds: 20_000_000)
+    #expect(results == ["B:true"])
+}
+
+@MainActor @Test func denyWhilePendingCancelsAuth() {
+    let (model, recorder, clock) = makeModel()
+    let auth = ManualAuth()
+    model.ownerAuth = auth
+    model.apply(kind: "guard", payload: shellGuard())
+    armAndClick(model, recorder, clock, "once")
+    model.guardChoice("deny")
+    #expect(auth.cancels == 1)
+    #expect(recorder.guards.map(\.approved) == [false])
+    auth.finish(true)
+    #expect(recorder.guards.map(\.approved) == [false])
+}
+
+@MainActor @Test func secondAllowWhilePendingIsIgnored() {
+    let (model, recorder, clock) = makeModel()
+    let auth = ManualAuth()
+    model.ownerAuth = auth
+    model.apply(kind: "guard", payload: shellGuard())
+    armAndClick(model, recorder, clock, "once")
+    armAndClick(model, recorder, clock, "once")
+    #expect(auth.reasons.count == 1)
+    auth.finish(true)
+    #expect(recorder.guards.count == 1)
+}
+
+@MainActor @Test func ownerAuthFalseWithHighRiskCategoryStillRequiresAuth() {
+    let (model, recorder, clock) = makeModel()
+    let auth = ManualAuth()
+    model.ownerAuth = auth
+    model.apply(kind: "guard", payload: shellGuard(ownerAuth: false))
+    armAndClick(model, recorder, clock, "once")
+    #expect(auth.reasons.count == 1)
+    #expect(recorder.guards.isEmpty)
+}
+
+@MainActor @Test func unknownCategoryRequiresOwnerAuth() {
+    for category in ["weird_new_category", "", "SHELL ", "Navigate", "type_text"] {
+        let (model, recorder, clock) = makeModel()
+        let auth = ManualAuth()
+        model.ownerAuth = auth
+        model.apply(kind: "guard", payload: guardPayload(category: category, buttons: ["deny", "once"]))
+        armAndClick(model, recorder, clock, "once")
+        #expect(auth.reasons.count == 1, "'\(category)'")
+        #expect(recorder.guards.isEmpty, "'\(category)'")
+    }
+    for category in [" Send_Submit ", "discard_unsaved"] {
+        let (model, recorder, clock) = makeModel()
+        let auth = ManualAuth()
+        model.ownerAuth = auth
+        model.apply(kind: "guard", payload: guardPayload(category: category, buttons: ["deny", "once"]))
+        armAndClick(model, recorder, clock, "once")
+        #expect(auth.reasons.isEmpty, "'\(category)'")
+        #expect(recorder.guards.count == 1, "'\(category)'")
+    }
+}
+
+@MainActor @Test func authSuccessAfterArmingLostShowsNote() {
+    let (model, recorder, clock) = makeModel()
+    let auth = ManualAuth()
+    model.ownerAuth = auth
+    model.apply(kind: "guard", payload: shellGuard())
+    armAndClick(model, recorder, clock, "once")
+    model.guardSyntheticPointerMove()                    // arming was lost meanwhile (a warp)
+    auth.finish(true)
+    #expect(recorder.guards.isEmpty)
+    #expect(model.rejectionNote == LiveOverlayModel.authNotAppliedNote)
+}
+
+@MainActor @Test func steerTextViewIsNotAnAccessibilityElement() {
+    let model = steerModel()
+    let view = steerView(model)
+    let element = view.isAccessibilityElement()
+    #expect(!element)
+    #expect(view.accessibilityChildren() == nil)
+    let scroll = SteerScrollView()
+    let scrollElement = scroll.isAccessibilityElement()
+    #expect(!scrollElement)
+    #expect(scroll.accessibilityChildren() == nil)
+    if #available(macOS 15.0, *) {
+        #expect(view.writingToolsBehavior == .none)
+    }
 }
 #endif

@@ -123,6 +123,7 @@ final class LiveOverlayController {
         removeMonitors()
         setCountdownRunning(false)
         model.talkDisarmed()
+        model.cancelOwnerAuth()
         panel?.orderOut(nil)
         onHidden?()
     }
