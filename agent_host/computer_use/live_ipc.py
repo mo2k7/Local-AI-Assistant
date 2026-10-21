@@ -382,6 +382,10 @@ class IPCGuardPrompt:
             # Ruling 100: the app asks for Touch ID / the login password to approve.
             "owner_auth": verdict.category in OWNER_AUTH_CATEGORIES,
         }
+        if action is not None and action.name == "run_shell":
+            # Ruling 109: the exact command the act will carry; the app latches only this
+            # (never the display text, which is escaped and prefixed).
+            card["command"] = str(action.args.get("command", ""))
 
         async def show_and_wait() -> bool | None:
             if not await self._outbox.send("ui", card):

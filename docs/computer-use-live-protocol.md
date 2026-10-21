@@ -504,7 +504,8 @@ One example per `kind`. The spellings of the enumerated values are fixed by C8.
 
 A high-risk card (`owner_auth: true`, C9): the app asks for Touch ID or the login password before
 "Allow once" takes effect. A shell card is never shortened and its `full_what` is the exact command
-(R55b, R64):
+(R55b, R64). A `run_shell` card also carries `command` (R109, C9), the exact string the `act` will
+carry; it is the only thing the app's shell latch approves:
 
 <!-- example: ui.guard.shell -->
 ```json
@@ -528,7 +529,8 @@ A high-risk card (`owner_auth: true`, C9): the app asks for Touch ID or the logi
     600.0,
     30.0
   ],
-  "owner_auth": true
+  "owner_auth": true,
+  "command": "ls -la ~/Desktop"
 }
 ```
 
@@ -719,6 +721,11 @@ backend owns the timer: if no `tool.confirm` arrives within `timeout_s` it denie
 A decision never comes from voice. When `owner_auth` is `true` (R100) the app requires Touch ID or the
 login password before it sends an approving `tool.confirm`; the app treats the union of this flag and
 its own list as authoritative (fail closed).
+
+`command` (R109) is present only on a card for a `run_shell` action and holds the exact command string
+the `act` will carry. The app latches only `command` for that act (never `what` / `full_what`, which
+are display text); a SHELL card without a string `command` cannot be approved, and SHELL-category
+cards for other actions (typing into a terminal, a launcher) never fill the latch.
 
 **C10. Perception limits.** The backend asks for `max_elements: 400`. The app returns visible elements
 only, to depth 25, spending at most 0.25 s on any single AX call, and sets `truncated: true` when any

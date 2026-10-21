@@ -1224,3 +1224,48 @@ async def test_guard_payload_owner_auth_for_high_risk_categories(
                            allow_for_task_permitted=False)
     assert await prompt.ask(verdict, None) == "timeout"  # unanswered: default deny
     assert len(cards) == 1 and cards[0]["owner_auth"] is owner_auth
+
+
+# --- Ruling 109: the exact command on a run_shell card ---------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_guard_payload_carries_exact_command_for_run_shell_only() -> None:
+    from agent_host.computer_use.actions import validate_action
+    from agent_host.computer_use.guard import Guard
+    from agent_host.computer_use.live_ipc import IPCGuardPrompt, Outbox
+    from agent_host.computer_use.ports import screen_state_from_payload
+
+    cards: list[dict] = []
+
+    async def send(action: str, payload: dict) -> bool:
+        if payload.get("kind") == "guard":
+            cards.append(payload)
+        return True
+
+    prompt = IPCGuardPrompt(Outbox(send), register=lambda gid, fut: True,
+                            unregister=lambda gid: None, scope_of=lambda gid: "once",
+                            timeout_s=0.05)
+    state = screen_state_from_payload({**textedit_state("p1"), "perceive_id": 1})
+    command = "printf 'a\\nb'  |  wc -l"  # escapes and double spaces: never the display text
+    shell = validate_action("run_shell", {"intent": "Count", "command": command}, state)
+    verdict = Guard().check(shell, state)
+    assert verdict is not None
+    await prompt.ask(verdict, None, action=shell)
+    assert cards[-1]["command"] == command == shell.args["command"]
+    assert cards[-1]["what"] != command  # the display text differs; the app latches `command`
+    # A SHELL-category card that is not run_shell (typing into a terminal) has no command.
+    term = screen_state_from_payload({
+        **textedit_state("p2"), "perceive_id": 2, "app_name": "Terminal",
+        "bundle_id": "com.apple.Terminal"})
+    typed = validate_action("type_text", {"intent": "x", "element_id": 7, "text": "ls\n"}, term)
+    typed_verdict = Guard().check(typed, term)
+    assert typed_verdict is not None and typed_verdict.category.value == "shell"
+    await prompt.ask(typed_verdict, None, action=typed)
+    assert "command" not in cards[-1]
+    click = validate_action("click", {"intent": "x", "element_id": 8}, state)
+    send_verdict = Guard().check(
+        validate_action("click", {"intent": "Send it", "element_id": 8}, state), state)
+    if send_verdict is not None:
+        await prompt.ask(send_verdict, None, action=click)
+        assert "command" not in cards[-1]
