@@ -1,4 +1,5 @@
 #if os(macOS)
+import AppKit
 import SwiftUI
 
 /// Typed steering ("also cc Sam") plus the point-to-steer button.
@@ -6,14 +7,16 @@ import SwiftUI
 /// point mode, where the next click on screen sends `{kind:"point"}`.
 /// Ruling 63: the model sends only for the owner's real Return in this field
 /// or a real click on Send / Point; Esc here clears the field (never Deny).
+/// Ruling 102: the field is an AppKit `SteerTextView` with a shadow buffer —
+/// edits are accepted only during a real keystroke, and what is sent is the
+/// shadow buffer, never whatever the view happens to hold.
 /// `onEditingEnded` lets the controller hand keyboard focus back to the app
 /// the agent is driving, so the agent's keystrokes never land in this field.
 struct SteerInputView: View {
     @ObservedObject var model: LiveOverlayModel
     let onEditingEnded: @MainActor () -> Void
 
-    @State private var text = ""
-    @FocusState private var focused: Bool
+    @State private var field = SteerFieldHandle()
 
     var body: some View {
         HStack(spacing: 6) {
@@ -21,32 +24,17 @@ struct SteerInputView: View {
                 .font(.system(size: 10))
                 .foregroundStyle(LiveOverlayPalette.lavender)
                 .accessibilityHidden(true)
-            // Multi-line (up to 4 lines, then scroll). Every edit is judged in
-            // the setter, synchronously inside the keyDown dispatch (Ruling 91);
-            // invisible characters are removed, never shown as markers (B3).
-            TextField("Tell the agent…", text: Binding(
-                get: { text },
-                set: { text = model.steerFieldSet($0) }
-            ), axis: .vertical)
-                .lineLimit(1...LiveOverlayModel.steerFieldMaxLines)
-                .autocorrectionDisabled()
-                .textFieldStyle(.plain)
-                .font(.system(size: 11))
-                .foregroundStyle(.white)
-                .focused($focused)
-                .onSubmit(submit)
-                .onExitCommand {
-                    // Esc clears a non-empty field (a real Esc also clears a
-                    // taint); with it empty, Esc is Deny again.
-                    if !text.isEmpty {
-                        model.steerEscapePressed()
-                        model.steerClearRequested()
-                        text = ""
+            SteerTextField(model: model, handle: field, onEditingEnded: onEditingEnded)
+                .frame(minHeight: 16, maxHeight: CGFloat(LiveOverlayModel.steerFieldMaxLines) * 15)
+                .overlay(alignment: .topLeading) {
+                    if !model.steerFieldHasText {
+                        Text("Tell the agent…")
+                            .font(.system(size: 11))
+                            .foregroundStyle(Color.white.opacity(0.4))
+                            .allowsHitTesting(false)
                     }
-                    endEditing()
                 }
-                .onChange(of: focused) { _, isFocused in model.steerFieldFocused = isFocused }
-            Button(action: submit) {
+            Button { field.view?.submit() } label: {
                 Image(systemName: "paperplane.fill")
                     .font(.system(size: 10))
                     .foregroundStyle(LiveOverlayPalette.lavender)
@@ -58,7 +46,7 @@ struct SteerInputView: View {
             .help("Send to the agent")
             .accessibilityLabel("Send to the agent")
             Button {
-                endEditing()
+                field.view?.endEditing()
                 model.beginPointing()
             } label: {
                 Image(systemName: "hand.point.up.left.fill")
@@ -77,21 +65,160 @@ struct SteerInputView: View {
         .padding(.vertical, 5)
         .background(RoundedRectangle(cornerRadius: 8).fill(Color.white.opacity(0.08)))
     }
+}
 
-    private func submit() {
-        switch model.submitSteer(text) {
+/// Lets the Send button reach the AppKit text view.
+@MainActor
+final class SteerFieldHandle {
+    weak var view: SteerTextView?
+}
+
+/// The steer field (Ruling 102): a scrolling `SteerTextView`, up to four lines.
+private struct SteerTextField: NSViewRepresentable {
+    let model: LiveOverlayModel
+    let handle: SteerFieldHandle
+    let onEditingEnded: @MainActor () -> Void
+
+    func makeNSView(context: Context) -> NSScrollView {
+        let scroll = NSScrollView()
+        scroll.drawsBackground = false
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
+        scroll.borderType = .noBorder
+        let view = SteerTextView(model: model)
+        view.onEditingEnded = onEditingEnded
+        view.autoresizingMask = [.width]
+        view.isVerticallyResizable = true
+        view.textContainer?.widthTracksTextView = true
+        scroll.documentView = view
+        handle.view = view
+        return scroll
+    }
+
+    func updateNSView(_ scroll: NSScrollView, context: Context) {
+        (scroll.documentView as? SteerTextView)?.onEditingEnded = onEditingEnded
+    }
+}
+
+/// An `NSTextView` whose edits are accepted only while a real keystroke is
+/// being dispatched (Ruling 102 / 91 / R41). Accessibility setters do nothing,
+/// automatic substitutions are off, drags are not accepted, undo is off.
+/// The model's accepted text is the shadow buffer: Return sends the buffer, and
+/// if the view's string has drifted from it, nothing is sent (tainted).
+@MainActor
+final class SteerTextView: NSTextView {
+    private weak var steerModel: LiveOverlayModel?
+    var onEditingEnded: (@MainActor () -> Void)?
+
+    init(model: LiveOverlayModel) {
+        steerModel = model
+        let storage = NSTextStorage()
+        let layout = NSLayoutManager()
+        storage.addLayoutManager(layout)
+        let container = NSTextContainer(size: NSSize(width: 220, height: CGFloat.greatestFiniteMagnitude))
+        layout.addTextContainer(container)
+        super.init(frame: NSRect(x: 0, y: 0, width: 220, height: 16), textContainer: container)
+        configure()
+    }
+
+    override init(frame frameRect: NSRect, textContainer container: NSTextContainer?) {
+        super.init(frame: frameRect, textContainer: container)
+        configure()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+    private func configure() {
+        isRichText = false
+        importsGraphics = false
+        allowsUndo = false
+        isAutomaticTextReplacementEnabled = false
+        isAutomaticSpellingCorrectionEnabled = false
+        isAutomaticQuoteSubstitutionEnabled = false
+        isAutomaticDashSubstitutionEnabled = false
+        isAutomaticLinkDetectionEnabled = false
+        isAutomaticDataDetectionEnabled = false
+        isContinuousSpellCheckingEnabled = false
+        inlinePredictionType = .no
+        unregisterDraggedTypes()
+        drawsBackground = false
+        textColor = .white
+        insertionPointColor = .white
+        font = .systemFont(ofSize: 11)
+    }
+
+    // MARK: Edits only during a real keystroke
+
+    override func shouldChangeText(in affectedCharRange: NSRange, replacementString: String?) -> Bool {
+        guard steerModel?.steerEditAllowed() == true else { return false }
+        return super.shouldChangeText(in: affectedCharRange, replacementString: replacementString)
+    }
+
+    override func didChangeText() {
+        super.didChangeText()
+        guard let model = steerModel else { return }
+        // The accepted (B3-cleaned) text becomes the shadow buffer.
+        let cleaned = model.steerFieldSet(string)
+        if cleaned != string { string = cleaned }
+    }
+
+    // MARK: Accessibility can't write
+
+    override func setAccessibilityValue(_ accessibilityValue: Any?) {}
+    override func setAccessibilitySelectedTextRange(_ accessibilitySelectedTextRange: NSRange) {}
+    override func setAccessibilitySelectedText(_ accessibilitySelectedText: String?) {}
+    override func setAccessibilitySelectedTextRanges(_ accessibilitySelectedTextRanges: [NSValue]?) {}
+
+    // MARK: Return / Esc / focus
+
+    override func keyDown(with event: NSEvent) {
+        let plainReturn = (event.keyCode == 36 || event.keyCode == 76)
+            && !event.modifierFlags.contains(.shift) && !event.modifierFlags.contains(.option)
+        if plainReturn {
+            submit()
+            return
+        }
+        if event.keyCode == 53, !string.isEmpty {
+            // Esc clears a non-empty field (a real Esc also clears a taint);
+            // with it empty, Esc travels on (Deny on a guard card).
+            steerModel?.steerEscapePressed()
+            steerModel?.steerClearRequested()
+            string = ""
+            endEditing()
+            return
+        }
+        super.keyDown(with: event)
+    }
+
+    /// Send the shadow buffer (Return or a real click on Send).
+    func submit() {
+        guard let model = steerModel else { return }
+        switch model.submitSteerView(string) {
         case .sent, .taintedCleared:
-            text = ""  // the model expects this clear
+            string = ""
             endEditing()
         case .refused:
-            break  // not the owner's real Return / click: keep the text
+            break
         }
     }
 
-    private func endEditing() {
-        focused = false
-        model.steerFieldFocused = false
-        onEditingEnded()
+    func endEditing() {
+        if window?.firstResponder === self { window?.makeFirstResponder(nil) }
+        steerModel?.steerFieldFocused = false
+        onEditingEnded?()
+    }
+
+    override func becomeFirstResponder() -> Bool {
+        let ok = super.becomeFirstResponder()
+        if ok { steerModel?.steerFieldFocused = true }
+        return ok
+    }
+
+    override func resignFirstResponder() -> Bool {
+        let ok = super.resignFirstResponder()
+        if ok { steerModel?.steerFieldFocused = false }
+        return ok
     }
 }
 #endif

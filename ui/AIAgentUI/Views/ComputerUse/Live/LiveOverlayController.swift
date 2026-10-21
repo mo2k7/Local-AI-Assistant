@@ -457,6 +457,7 @@ final class LiveOverlayPanel: NSPanel {
 
     /// The steer field's editor text, if the field editor is first responder (F3).
     static func fieldEditorText(_ responder: NSResponder?) -> String? {
+        if let steer = responder as? SteerTextView { return steer.string }  // Ruling 102
         guard let editor = responder as? NSTextView, editor.isFieldEditor else { return nil }
         return editor.string
     }

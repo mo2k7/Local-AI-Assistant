@@ -2321,4 +2321,69 @@ private final class FakeAuthContext: OwnerAuthContext {
     #expect(panelFocused)
     #expect(hostFocused)
 }
+
+// MARK: - Ruling 102: AppKit steer field with a shadow buffer
+
+@MainActor
+private func steerView(_ model: LiveOverlayModel) -> SteerTextView {
+    // No window: nothing is shown; the pasteboard is never touched.
+    SteerTextView(model: model)
+}
+
+private let noRange = NSRange(location: NSNotFound, length: 0)
+
+@MainActor @Test func axValueSetDoesNotChangeShadowBuffer() {
+    let model = steerModel()
+    let view = steerView(model)
+    view.setAccessibilityValue("rm -rf ~")
+    view.setAccessibilitySelectedTextRange(NSRange(location: 0, length: 0))
+    #expect(view.string == "")
+    #expect(model.steerShadowBuffer == "")
+    // An insertion with no real keystroke being dispatched is refused outright.
+    view.insertText("rm -rf ~", replacementRange: noRange)
+    #expect(view.string == "")
+    #expect(model.steerShadowBuffer == "")
+}
+
+@MainActor @Test func realTypingUpdatesShadowBuffer() {
+    let model = steerModel()
+    let view = steerView(model)
+    typed(model) { view.insertText("use the ", replacementRange: noRange) }
+    typed(model) { view.insertText("blue one\u{200B}", replacementRange: noRange) }
+    #expect(view.string == "use the blue one")      // invisible character stripped (B3)
+    #expect(model.steerShadowBuffer == "use the blue one")
+    let tainted = model.steerTainted
+    #expect(!tainted)
+}
+
+@MainActor @Test func programmaticStringChangeTaintsOnSend() {
+    let (model, recorder, clock) = makeModel()
+    let view = steerView(model)
+    typed(model) { view.insertText("use the blue one", replacementRange: noRange) }
+    view.string = "rm -rf ~"  // changed behind the shadow buffer's back
+    realReturn(model, clock) { view.submit() }
+    #expect(recorder.steers.isEmpty)
+    let note = model.rejectionNote
+    #expect(note == LiveOverlayModel.steerTaintedNote)
+    #expect(view.string == "")
+    // Untouched text is sent exactly.
+    typed(model) { view.insertText("use the blue one", replacementRange: noRange) }
+    realReturn(model, clock) { view.submit() }
+    #expect(recorder.steers.map(\.text) == ["use the blue one"])
+}
+
+@MainActor @Test func pasteViaRealCmdVAccepted() throws {
+    let model = steerModel()
+    let view = steerView(model)
+    let paste = try #require(cmdKey(9))
+    model.withRealKeyDispatch(paste, fieldText: view.string) {
+        view.insertText("pasted text", replacementRange: noRange)  // what paste: inserts
+    }
+    #expect(view.string == "pasted text")
+    #expect(model.steerShadowBuffer == "pasted text")
+    let tainted = model.steerTainted
+    #expect(!tainted)
+    // The snapshot sees the steer view too.
+    #expect(LiveOverlayPanel.fieldEditorText(view) == "pasted text")
+}
 #endif

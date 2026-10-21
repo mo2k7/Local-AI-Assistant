@@ -1205,6 +1205,26 @@ final class LiveOverlayModel: ObservableObject {
         endRealKeyDispatch(restoring: previous)
     }
 
+    /// Ruling 102: the AppKit steer field accepts an edit only while a real
+    /// keystroke (or real cmd+v / cmd+x) is being dispatched.
+    func steerEditAllowed() -> Bool { isRealKeyDispatch }
+
+    /// The shadow buffer: the steer text as last accepted from real typing.
+    var steerShadowBuffer: String { steerAcceptedText }
+
+    /// Send from the AppKit field: the shadow buffer is what is sent. If the
+    /// view's text has drifted from it (changed without the owner typing),
+    /// nothing is sent and the field is cleared with the taint note.
+    func submitSteerView(_ viewText: String) -> SteerResult {
+        if viewText != steerAcceptedText {
+            steerTainted = false
+            steerClearRequested()
+            setRejection(Self.steerTaintedNote)
+            return .taintedCleared
+        }
+        return submitSteer(steerAcceptedText)
+    }
+
     /// The model / view clears the field itself (after a send, or Esc).
     func steerClearRequested() {
         steerAcceptedText = ""
