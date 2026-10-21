@@ -33,6 +33,8 @@ final class FakeOverlayDriver: LiveOverlayDriving {
         model.talkDisarmed()
         onHidden?()
     }
+    private(set) var scheduledHides: [TimeInterval] = []
+    func scheduleHide(after seconds: TimeInterval) { scheduledHides.append(seconds) }
 }
 
 @MainActor
@@ -329,6 +331,56 @@ extension GlueWorld {
     w.state("running")
     let rearmedAfterStop = monitor.isArmed
     #expect(!rearmedAfterStop)
+}
+
+// MARK: I1 — the overlay hides after every session end
+
+extension GlueWorld {
+    /// A guard card and an open question are on screen.
+    func cardAndAsk() {
+        agent.handle(event("ui", ["kind": "guard", "guard_id": "g1", "category": "send_submit", "what": "Send it",
+                                  "buttons": ["deny", "once"], "timeout_s": 60]))
+        agent.handle(event("ui", ["kind": "ask", "ask_id": "q1", "question": "Which one?"]))
+    }
+    func expectClearedAndHiding(_ label: String) {
+        #expect(overlay.model.guardCard == nil, "\(label)")
+        #expect(overlay.model.ask == nil, "\(label)")
+        #expect(overlay.scheduledHides.last == 2.5, "\(label)")
+    }
+}
+
+@Test @MainActor func overlayHidesAfterLocalStop() async throws {
+    let w = GlueWorld()
+    w.startSession()
+    w.cardAndAsk()
+    #expect(w.overlay.model.guardCard != nil)
+    w.overlay.model.onControl?("stop", nil)                   // the bar's Stop, sent locally
+    w.expectClearedAndHiding("stop")
+    // The backend's later `stopped` goes to the no-op sink; the overlay is already on its way out.
+    w.state("stopped")
+    #expect(w.overlay.scheduledHides == [2.5])
+}
+
+@Test @MainActor func overlayHidesAfterError() async throws {
+    let w = GlueWorld()
+    w.startSession()
+    w.cardAndAsk()
+    w.agent.handle(event("ui", ["kind": "error", "text": "The model failed"]))
+    #expect(w.overlay.model.errorText == "The model failed")    // shown before the hide
+    w.expectClearedAndHiding("error")
+}
+
+@Test @MainActor func overlayHidesAfterDisconnect() async throws {
+    let w = GlueWorld()
+    w.startSession()
+    w.cardAndAsk()
+    w.agent.backendDisconnected()
+    w.expectClearedAndHiding("disconnect")
+    // The kill switch still hides at once.
+    let k = GlueWorld()
+    k.startSession()
+    k.agent.killSwitch()
+    #expect(k.overlay.hides == 1)
 }
 
 // MARK: 7 — push-to-talk

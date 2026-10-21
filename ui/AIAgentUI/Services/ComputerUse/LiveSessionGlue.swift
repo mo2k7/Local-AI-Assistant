@@ -16,6 +16,8 @@ protocol LiveOverlayDriving: AnyObject {
     func handle(kind: String, payload: [String: Any])
     func beginSession(task: String)
     func hide()
+    /// Hide after `seconds` (cancelled by a new `show`).
+    func scheduleHide(after seconds: TimeInterval)
 }
 
 /// The agent's `ui` events, forwarded to the overlay (lifts Ruling 73's
@@ -153,8 +155,18 @@ final class LiveSessionGlue: LiveSessionHooks {
         if state == "running" { monitor.rearm() } else { monitor.disarm() }
     }
 
+    /// The pause before the overlay hides after a session end (same as `done`).
+    static let hideDelay: TimeInterval = 2.5
+
     func sessionEnded() {
         overlay.model.cancelOwnerAuth()
+        // I1: whatever ended it (Stop, error, disconnect, done), the glue clears
+        // the card and any question and hides the overlay itself — the backend's
+        // later events go to the no-op sink.
+        if sessionActive {     // once per session (a later stale `stopped` changes nothing)
+            overlay.model.endSession()
+            overlay.scheduleHide(after: Self.hideDelay)
+        }
         sessionActive = false
         agent?.uiSink = NoopLiveUISink()
         monitor?.stop()
@@ -163,6 +175,7 @@ final class LiveSessionGlue: LiveSessionHooks {
 
     func killSwitchPressed() {
         overlay.model.cancelOwnerAuth()
+        overlay.model.endSession()
         sessionActive = false
         agent?.uiSink = NoopLiveUISink()
         monitor?.stop()

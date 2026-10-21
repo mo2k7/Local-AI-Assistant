@@ -643,6 +643,14 @@ final class LiveOverlayModel: ObservableObject {
         steerFocusRequests += 1
     }
 
+    /// The session ended locally (Stop, error, disconnect, kill switch): no
+    /// card or question stays up (the glue hides the overlay next).
+    func endSession() {
+        if guardCard != nil { clearGuard() }
+        ask = nil
+        pointing = false
+    }
+
     /// What push-to-talk has heard so far (the heard line, before the backend's own `heard`).
     func voicePartial(_ text: String) {
         heard = LiveHeard(text: GuardText.sanitizeStrict(text, maxScalars: 500), effect: "")
