@@ -125,8 +125,8 @@ struct GuardCard: Equatable {
     /// latch approves after owner authentication. nil when it is missing / not
     /// a usable string (Allow is then disabled).
     var rawShellCommand: String?
-    /// This SHELL card is for `run_shell` (it carries `command`, or its text says
-    /// so). Only these ever touch the latch; other SHELL cards (typing into a
+    /// This SHELL card is for `run_shell` (`action == "run_shell"`; without an
+    /// `action`, it carries `command` or its text says so). Only these ever touch the latch; other SHELL cards (typing into a
     /// terminal, launchers) are answered without latching.
     var isRunShell = false
     let timeoutSeconds: Int
@@ -718,8 +718,15 @@ final class LiveOverlayModel: ObservableObject {
         // Ruling 109: a run_shell card latches ONLY `command`, and shows it.
         let commandValue = p["command"]
         let shellCommand = (commandValue as? String).flatMap { $0.isEmpty ? nil : $0 }
-        let isRunShell = category == "shell"
-            && (commandValue != nil || (p["what"] as? String ?? "").hasPrefix(GuardCard.runShellWhatPrefix))
+        // The backend's `action` decides (run_shell or not); the text prefix is a
+        // fallback only when `action` is absent. Any other action never latches.
+        let isRunShell: Bool
+        if let action = p["action"] {
+            isRunShell = category == "shell" && (action as? String) == "run_shell"
+        } else {
+            isRunShell = category == "shell"
+                && (commandValue != nil || (p["what"] as? String ?? "").hasPrefix(GuardCard.runShellWhatPrefix))
+        }
         let rawWhat = isRunShell ? (shellCommand ?? (p["what"] as? String ?? "")) : (p["what"] as? String ?? "")
         let safeWhat = GuardText.sanitizeStrict(rawWhat, maxScalars: 20_000)
         let display = GuardText.display(safeWhat)

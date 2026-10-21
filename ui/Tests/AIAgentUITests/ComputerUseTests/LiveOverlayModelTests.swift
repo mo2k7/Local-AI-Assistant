@@ -2702,6 +2702,7 @@ private let docShellGuardFallback = """
   "what_truncated": false,
   "full_what": "ls -la ~/Desktop",
   "command": "ls -la ~/Desktop",
+  "action": "run_shell",
   "why": "A shell command can change or delete anything on this Mac",
   "buttons": ["deny", "show_first", "once"],
   "timeout_s": 60,
@@ -2785,5 +2786,51 @@ private func docShellGuardExample() throws -> [String: Any] {
         model.guardChoice("deny")
         #expect(recorder.guards.map(\.approved) == [false])
     }
+}
+@MainActor @Test func actionFieldDecidesRunShellCard() throws {
+    // `action: "run_shell"` makes it a run_shell card even without the text prefix.
+    let (model, recorder, clock) = makeModel()
+    let auth = ManualAuth()
+    model.ownerAuth = auth
+    let latch = ShellApprovalLatch()
+    model.shellLatch = latch
+    var payload = guardPayload(category: "shell", buttons: ["deny", "once"], what: "List the Desktop")
+    payload["action"] = "run_shell"
+    payload["command"] = "ls -la ~/Desktop"
+    model.apply(kind: "guard", payload: payload)
+    armAndClick(model, recorder, clock, "once")
+    auth.finish(true)
+    #expect(recorder.guards.map(\.approved) == [true])
+    #expect(latch.consume("ls -la ~/Desktop"))
+    // `action: "run_shell"` without a usable command: Allow is disabled.
+    let (m2, r2, c2) = makeModel()
+    let a2 = ManualAuth()
+    m2.ownerAuth = a2
+    var missing = guardPayload(category: "shell", buttons: ["deny", "once"], what: "List the Desktop")
+    missing["action"] = "run_shell"
+    m2.apply(kind: "guard", payload: missing)
+    armAndClick(m2, r2, c2, "once")
+    #expect(a2.reasons.isEmpty)
+    #expect(r2.guards.isEmpty)
+    #expect(m2.rejectionNote == LiveOverlayModel.commandMissingNote)
+}
+
+@MainActor @Test func nonRunShellActionWithShellLikeTextDoesNotLatch() throws {
+    // `action` present and not run_shell: never latches, whatever the text or `command` say.
+    let (model, recorder, clock) = makeModel()
+    let auth = ManualAuth()
+    model.ownerAuth = auth
+    let latch = ShellApprovalLatch()
+    model.shellLatch = latch
+    var payload = guardPayload(category: "shell", buttons: ["deny", "once"], what: "Run shell command: rm -rf build")
+    payload["action"] = "type_text"
+    payload["command"] = "rm -rf build"
+    model.apply(kind: "guard", payload: payload)
+    armAndClick(model, recorder, clock, "once")
+    #expect(auth.reasons.count == 1)                    // still owner-authenticated
+    auth.finish(true)
+    #expect(recorder.guards.map(\.approved) == [true])
+    #expect(!latch.consume("rm -rf build"))
+    #expect(!latch.consume("Run shell command: rm -rf build"))
 }
 #endif
