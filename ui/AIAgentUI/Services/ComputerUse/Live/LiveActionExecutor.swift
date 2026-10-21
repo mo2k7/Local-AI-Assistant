@@ -1335,10 +1335,17 @@ struct LiveActionExecutor: Sendable {
         return nil
     }
 
-    static func launchApp(named name: String, isHalted: @Sendable () -> Bool) async -> String? {
+    /// `directories` / `nestedRoots` / `open` are seams (tests never launch anything).
+    static func launchApp(
+        named name: String, isHalted: @Sendable () -> Bool,
+        directories: [URL] = appDirectories, nestedRoots: [URL] = nestedAppRoots,
+        open: @Sendable (URL) async throws -> Void = { url in
+            _ = try await NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration())
+        }
+    ) async -> String? {
         if isHalted() || Task.isCancelled { return stoppedOpenError }
         guard isSafeAppName(name) else { return "That is not a valid app name; nothing was opened." }
-        guard let url = resolveApp(named: name, in: appDirectories, nestedIn: nestedAppRoots) else {
+        guard let url = resolveApp(named: name, in: directories, nestedIn: nestedRoots) else {
             return "No app named \"\(name.trimmingCharacters(in: .whitespaces))\" was found in the Applications folders."
         }
         guard isAllowedAppURL(url, ownBundleURL: Bundle.main.bundleURL, ownBundleID: Bundle.main.bundleIdentifier,
@@ -1348,7 +1355,7 @@ struct LiveActionExecutor: Sendable {
         // Q1: the last check before anything is launched.
         if isHalted() || Task.isCancelled { return stoppedOpenError }
         do {
-            _ = try await NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration())
+            try await open(url)
             return nil
         } catch {
             return "\"\(name)\" could not be opened: \(error.localizedDescription)"

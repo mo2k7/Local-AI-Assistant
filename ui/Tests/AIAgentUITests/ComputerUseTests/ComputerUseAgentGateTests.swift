@@ -67,30 +67,9 @@ private func lastOK(_ results: [[String: Any]]) -> Bool { (results.last?["ok"] a
     #expect(scene.nothingExecuted)
 }
 
-@Test @MainActor func newTaskApprovalReopens() async throws {
-    let ipc = FakeLiveIPC()
-    let scene = FakeScene()
-    let agent = gatedAgent(ipc, scene: scene, startHalted: true)
-    agent.handle(event("act", ["expires_at_ms": farFutureMs, "perceive_id": 1, "op_id": "a0", "action": ["type": "click", "element_id": scene.id("Save")]]))
-    await settle(agent)
-    #expect(!lastOK(ipc.actResults))                 // fail closed until a task is approved
-    // A per-action approval does NOT reopen.
-    agent.taskApprovalAnswered(requestKindIsTask: false, approved: true)
-    agent.handle(event("act", ["expires_at_ms": farFutureMs, "perceive_id": 1, "op_id": "a1", "action": ["type": "click", "element_id": scene.id("Save")]]))
-    await settle(agent)
-    #expect(!lastOK(ipc.actResults))
-    // A denied task does not reopen either.
-    agent.taskApprovalAnswered(requestKindIsTask: true, approved: false)
-    agent.handle(event("act", ["expires_at_ms": farFutureMs, "perceive_id": 1, "op_id": "a2", "action": ["type": "click", "element_id": scene.id("Save")]]))
-    await settle(agent)
-    #expect(!lastOK(ipc.actResults))
-    // The owner approves a new task: open.
-    agent.taskApprovalAnswered(requestKindIsTask: true, approved: true)
-    agent.handle(event("act", ["expires_at_ms": farFutureMs, "perceive_id": 1, "op_id": "a3", "action": ["type": "click", "element_id": scene.id("Save")]]))
-    await settle(agent)
-    #expect(lastOK(ipc.actResults), "\(ipc.actResults.last ?? [:])")
-    #expect(scene.ax.calls == ["perform:AXPress"])
-}
+// newTaskApprovalReopens moved to ComputerUseAgentRuling96Tests
+// (`newTaskApprovalReopensOnlyThroughThePanel`): `taskApprovalAnswered` is
+// private now, reachable only through the generation-checked panel answer.
 
 @Test @MainActor func takeOverRefusesActsUntilHandBack() async throws {
     let ipc = FakeLiveIPC()

@@ -86,6 +86,9 @@ final class ComputerUseAgent {
     /// Bumped by every local stop (kill switch, Stop, session end,
     /// disconnect). An approval shown before a stop can't reopen the gates (Q2).
     private var stops = 0
+    /// Approvals shown and not yet answered (Ruling 96): a stop denies them
+    /// all, and a late click on one of them sends nothing.
+    private var pendingApprovals: Set<String> = []
 
     private(set) var halted: Bool
     private(set) var ownerHolds = false
@@ -151,6 +154,7 @@ final class ComputerUseAgent {
             requestApproval(request)
         case "approval_resolved":
             if let approvalId = event.payload["approval_id"] as? String {
+                pendingApprovals.remove(approvalId)
                 ComputerUseApprovalController.shared.dismiss(approvalId: approvalId)
             }
         default:
@@ -186,10 +190,13 @@ final class ComputerUseAgent {
         // Q2: the click is applied SYNCHRONOUSLY (no deferred reopen a kill
         // could race), and only if nothing stopped since the panel was shown.
         let stopsWhenShown = stops
+        pendingApprovals.insert(request.approvalId)
         presentPanel(request) { [weak self] approved in
+            // Ruling 96: answered once. A card a stop already denied sends nothing.
+            guard let self, self.pendingApprovals.remove(request.approvalId) != nil else { return }
             var effective = approved
             if request.isTask, approved {
-                if let self, self.stops == stopsWhenShown {
+                if self.stops == stopsWhenShown {
                     self.taskApprovalAnswered(requestKindIsTask: true, approved: true)
                 } else {
                     effective = false   // stopped meanwhile: the task is not started
@@ -199,11 +206,23 @@ final class ComputerUseAgent {
         }
     }
 
+    /// Ruling 96: every approval still on screen is dismissed and answered
+    /// `false`, so a stale card can never approve anything after a stop.
+    private func denyPendingApprovals() {
+        let pending = pendingApprovals
+        pendingApprovals.removeAll()
+        let ipc = self.ipc
+        for id in pending.sorted() {
+            ComputerUseApprovalController.shared.dismiss(approvalId: id)
+            Task { try? await ipc.confirmToolExecution(requestId: id, approved: false, scope: nil) }
+        }
+    }
+
     /// The owner answered an approval. Only an APPROVED TASK reopens the gates
     /// (and starts from a clean state: nothing in flight, no approved commands).
     /// Clearing `ownerHolds` here is intended: a new task is owner-initiated
     /// (Ruling 74, accepted in 13b-1 round 2).
-    func taskApprovalAnswered(requestKindIsTask: Bool, approved: Bool) {
+    private func taskApprovalAnswered(requestKindIsTask: Bool, approved: Bool) {
         guard requestKindIsTask, approved else { return }
         stopLocally()
         halted = false
@@ -292,6 +311,7 @@ final class ComputerUseAgent {
         executor.halt.halt()
         cancelInFlight()
         latch.clearAll()
+        denyPendingApprovals()
     }
 
     private func cancelInFlight() {

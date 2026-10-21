@@ -69,6 +69,20 @@ private func actEvent(_ op: String, _ action: [String: Any]) -> IPCSystemEvent {
     ex2.activate = { _, isHalted in seen2.add("before:\(isHalted())"); halt2.halt(); seen2.add("after:\(isHalted())"); return false }
     _ = await ex2.perform(act(["type": "key", "combo": "return"]), registry: s2.registry)
     #expect(seen2.all == ["before:false", "after:true"])
+
+    // Ruling 96: the open_app and navigate seams get the executor's halt too.
+    let s3 = FakeScene()
+    var ex3 = s3.executor()
+    let halt3 = ex3.halt
+    let seen3 = Calls()
+    ex3.openApp = { _, isHalted in seen3.add("app-before:\(isHalted())"); halt3.halt(); seen3.add("app-after:\(isHalted())"); return nil }
+    _ = await ex3.perform(act(["type": "open_app", "name": "Notes"]), registry: s3.registry)
+    let s4 = FakeScene()
+    var ex4 = s4.executor()
+    let halt4 = ex4.halt
+    ex4.openURL = { _, isHalted in seen3.add("url-before:\(isHalted())"); halt4.halt(); seen3.add("url-after:\(isHalted())"); return false }
+    _ = await ex4.perform(act(["type": "navigate", "url": "https://example.com/"]), registry: s4.registry)
+    #expect(seen3.all == ["app-before:false", "app-after:true", "url-before:false", "url-after:true"])
     // (Not asserting on LiveHalt.shared: other suites halt it in parallel.
     // "after:true" already shows the seam reads the executor's own halt.)
 }
@@ -89,6 +103,10 @@ private func actEvent(_ op: String, _ action: [String: Any]) -> IPCSystemEvent {
     agent.handle(actEvent("a1", ["type": "click", "element_id": scene.id("Save")]))
     await settle(agent)
     #expect(scene.nothingExecuted)
+    for _ in 0..<20 { await Task.yield() }
+    // Ruling 96: exactly one answer, and it is a denial (never a late true).
+    #expect(ipc.confirms.map(\.approved) == [false])
+    #expect(ipc.confirms.map(\.requestId) == ["t1"])
 
     // (b) Approve, then kill at once (before any Task could run): halted.
     ipc = FakeLiveIPC()

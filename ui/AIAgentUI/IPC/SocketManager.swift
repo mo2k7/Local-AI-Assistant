@@ -133,6 +133,12 @@ final class SocketManager {
         setupParser()
     }
 
+    /// Feeds received bytes to the line parser (the socket's queue in
+    /// production; tests call it the same way).
+    nonisolated func ingest(_ data: Data) {
+        parser.processData(data)
+    }
+
     private func setupParser() {
         parser.onMessageReceived = { [weak self] message in
             self?.dispatcher.dispatch(message)
@@ -415,7 +421,7 @@ final class SocketManager {
                     }
                     if let data, !data.isEmpty {
                         self.queue.async {
-                            self.parser.processData(data)
+                            self.ingest(data)
                         }
                         self.onDataReceived?(data)
                     }

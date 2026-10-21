@@ -211,6 +211,13 @@ struct IPCSystemEvent {
     let seq: Int?
 }
 
+/// Hands a value that is only ever read on the receiving side across the
+/// socket-queue → main-queue hop (the sender never touches it again).
+struct UncheckedSendableBox<Value>: @unchecked Sendable {
+    let value: Value
+    init(_ value: Value) { self.value = value }
+}
+
 /// Ruling 89: one serial path for backend system events.
 ///
 /// `computer`-domain events (perceive / act / ui / approvals, the session
@@ -478,13 +485,25 @@ final class IPCClient: ObservableObject {
             }
         }
 
+        // Ruling 96: system messages (every computer-use event) reach
+        // `handleSystemMessage` strictly in arrival order. The dispatcher runs
+        // on the socket's serial queue, and `DispatchQueue.main.async` is FIFO;
+        // a `Task` per message gives no ordering guarantee.
         socketManager.dispatcher.onSystemMessage = { [weak self] response, requestId in
-            Task { @MainActor in
-                self?.handleSystemMessage(response, requestId: requestId)
+            let message = UncheckedSendableBox((response, requestId))
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    self?.handleSystemMessage(message.value.0, requestId: message.value.1)
+                }
             }
         }
     }
     
+    /// Received bytes, exactly as the socket hands them over (tests).
+    nonisolated func ingestReceivedData(_ data: Data) {
+        socketManager.ingest(data)
+    }
+
     // MARK: - Public Methods
 
     func configureAuthToken(_ token: String?) {
