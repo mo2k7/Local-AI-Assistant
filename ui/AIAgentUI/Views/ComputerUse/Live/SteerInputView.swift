@@ -29,6 +29,7 @@ struct SteerInputView: View {
                 set: { text = model.steerFieldSet($0) }
             ), axis: .vertical)
                 .lineLimit(1...LiveOverlayModel.steerFieldMaxLines)
+                .autocorrectionDisabled()
                 .textFieldStyle(.plain)
                 .font(.system(size: 11))
                 .foregroundStyle(.white)

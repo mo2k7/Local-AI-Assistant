@@ -370,7 +370,7 @@ final class LiveOverlayModel: ObservableObject {
         for screen in NSScreen.screens {
             let f = screen.frame
             let flipped = CGRect(x: f.minX, y: primaryHeight - f.maxY, width: f.width, height: f.height)
-            if flipped.insetBy(dx: -1, dy: -1).contains(point) { return flipped }
+            if flipped.contains(point) { return flipped }
         }
         return nil
     }
@@ -380,6 +380,7 @@ final class LiveOverlayModel: ObservableObject {
     static let clickRejectedNote = "Click not accepted — click the button with your mouse or trackpad."
         static let clickBeforeArmedNote = "Move onto the card, then click Allow."
     static let pointerMovedNote = "Pointer moved unexpectedly — move onto the card and click again"
+    static let pointerMovedControlNote = "Pointer moved unexpectedly — move onto the control and click again"
     static let invisibleRemovedNote = "Invisible characters removed"
     static let steerRejectedNote = "Not sent — press Return in the box, or click Send, yourself."
     static let steerTaintedNote = "The text changed without your typing — please type it again"
@@ -714,17 +715,20 @@ final class LiveOverlayModel: ObservableObject {
     /// when this move's own delta pushes INTO that edge, the end lies on it, and
     /// the last real end lies between the edge and the computed start (± 3 pt)
     /// — i.e. the edge ate the delta. Start and last end are clamped alike.
+    /// Ruling 98: `lastRealEnd` is never clamped; `start` is clamped only when
+    /// it lies outside EVERY display; the edge allowance applies only when the
+    /// last end and this end are on the SAME display — across displays the raw
+    /// global coordinates are compared.
     private func isWarp(start: CGPoint, end: CGPoint) -> Bool {
-        guard var last = lastRealEnd else { return false }
+        guard let last = lastRealEnd else { return false }
+        let endDisplay = displayBounds(end)
         var from = start
-        let bounds = displayBounds(end) ?? displayBounds(last)
-        if let b = bounds {
+        if displayBounds(start) == nil, let b = endDisplay ?? displayBounds(last) {
             from = Self.clamp(from, to: b)
-            last = Self.clamp(last, to: b)
         }
         var dx = abs(from.x - last.x)
         var dy = abs(from.y - last.y)
-        if let b = bounds {
+        if let b = endDisplay, displayBounds(last) == b {
             let t = Self.warpTolerance
             let deltaX = end.x - start.x
             let deltaY = end.y - start.y
@@ -869,7 +873,8 @@ final class LiveOverlayModel: ObservableObject {
             return false
         }
         if down.warped || warpLockout {
-            setRejection(Self.pointerMovedNote)
+            // R5: name the region the click was on.
+            setRejection(armedCard || down.onGuardCard ? Self.pointerMovedNote : Self.pointerMovedControlNote)
             return false
         }
         if armedCard && !(down.onGuardCard && down.armed) {
@@ -1077,8 +1082,14 @@ final class LiveOverlayModel: ObservableObject {
 
     /// A real (untagged, HID, pid 0) keyDown is being dispatched right now.
     private var isRealKeyDispatch: Bool {
-        dispatchingKeyDown.map { LiveOverlayInputFilter.isApprovalEvent($0) } ?? false
+        // R3: the keystroke must also be what the app is handling right now —
+        // an AX write serviced in a nested run loop during a keystroke is not.
+        guard let key = dispatchingKeyDown, LiveOverlayInputFilter.isApprovalEvent(key) else { return false }
+        return currentAppEvent() === key
     }
+
+    /// The event the app is currently handling (`NSApp.currentEvent`); a test seam.
+    var currentAppEvent: @MainActor () -> NSEvent? = { NSApp.currentEvent }
 
     /// The steer field's Binding `set` (Ruling 91): runs synchronously inside
     /// the panel's keyDown dispatch for real typing. A change made with no real

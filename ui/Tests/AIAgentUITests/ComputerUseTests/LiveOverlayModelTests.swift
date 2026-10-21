@@ -44,6 +44,7 @@ private final class FakeClock {
 private func makeModel() -> (LiveOverlayModel, Recorder, FakeClock) {
     let clock = FakeClock()
     let model = LiveOverlayModel(now: { clock.now }, uptime: { clock.uptime })
+    model.currentAppEvent = { [weak model] in model?.dispatchingKeyDown }
     let recorder = Recorder(clock: clock)
     recorder.attach(model)
     return (model, recorder, clock)
@@ -134,6 +135,15 @@ private func dispatchKey(_ model: LiveOverlayModel, _ event: NSEvent?, _ action:
     model.dispatchingKeyDown = event
     action()
     model.dispatchingKeyDown = nil
+}
+
+/// A model in a world without nested run loops: the app's current event is the
+/// keystroke being dispatched (R3).
+@MainActor
+private func steerModel(uptime: TimeInterval = 1_000) -> LiveOverlayModel {
+    let model = LiveOverlayModel(uptime: { uptime })
+    model.currentAppEvent = { [weak model] in model?.dispatchingKeyDown }
+    return model
 }
 
 /// A real (non-Return) keystroke being dispatched while `action` runs.
@@ -1377,7 +1387,7 @@ private func armPointerOnly(_ model: LiveOverlayModel, _ clock: FakeClock) {
     #expect(GuardCard.keyBinding(for: "once", steerConsumesEscape: false) == nil)
     // Esc clears a focused, non-empty field; with the field empty a second Esc
     // still Denies, so a focus set can't disable the Deny shortcut.
-    let model = LiveOverlayModel(uptime: { 1_000 })
+    let model = steerModel()
     model.steerFieldFocused = true
     typed(model) { _ = model.steerFieldSet("x") }
     let consumesWithText = model.steerConsumesEscape
@@ -1591,7 +1601,7 @@ private func armPointerOnly(_ model: LiveOverlayModel, _ clock: FakeClock) {
 }
 
 @MainActor @Test func invisibleCharactersRemovedOnInputWithNote() {
-    let model = LiveOverlayModel(uptime: { 1_000 })
+    let model = steerModel()
     var stored = ""
     typed(model) { stored = model.steerFieldSet("send to \u{202E}moc.liame\u{200B}") }
     #expect(stored == "send to moc.liame")
@@ -1681,7 +1691,7 @@ private func armPointerOnly(_ model: LiveOverlayModel, _ clock: FakeClock) {
 // MARK: - Task 12 fix round 4
 
 @MainActor @Test func axSetWithinWindowAfterRealKeyIsTainted() {
-    let model = LiveOverlayModel(uptime: { 1_000.1 })
+    let model = steerModel(uptime: 1_000.1)
     // A real keystroke was just delivered (t = 1000)…
     typed(model) { _ = model.steerFieldSet("use") }
     // …and 100 ms later, with no keystroke being dispatched, the text changes.
@@ -1691,7 +1701,7 @@ private func armPointerOnly(_ model: LiveOverlayModel, _ clock: FakeClock) {
 }
 
 @MainActor @Test func bindingSetDuringRealKeyDispatchIsReal() {
-    let model = LiveOverlayModel(uptime: { 1_000 })
+    let model = steerModel()
     typed(model) { _ = model.steerFieldSet("a") }
     typed(model) { _ = model.steerFieldSet("ab") }
     let tainted = model.steerTainted
@@ -1703,7 +1713,7 @@ private func armPointerOnly(_ model: LiveOverlayModel, _ clock: FakeClock) {
 }
 
 @MainActor @Test func axSetBetweenKeystrokesTaintsOnNextKey() {
-    let model = LiveOverlayModel(uptime: { 1_000 })
+    let model = steerModel()
     typed(model) { _ = model.steerFieldSet("ab") }
     // An AX set changed the field editor without going through the binding;
     // the next real keystroke finds the mismatch.
@@ -1711,7 +1721,7 @@ private func armPointerOnly(_ model: LiveOverlayModel, _ clock: FakeClock) {
     let tainted = model.steerTainted
     #expect(tainted)
     // Matching text is fine.
-    let clean = LiveOverlayModel(uptime: { 1_000 })
+    let clean = steerModel()
     typed(clean) { _ = clean.steerFieldSet("ab") }
     clean.steerKeyDispatchBegins(fieldText: "ab")
     let cleanTainted = clean.steerTainted
@@ -1747,14 +1757,14 @@ private func cmdKey(_ keyCode: CGKeyCode, tagged: Bool = false,
     let cut = try #require(cmdKey(7))
     #expect(LiveOverlayPanel.keyEquivalentDecision(cut) == .performReal(.cut))
     // The panel performs it under the dispatch marker: the change is real.
-    let model = LiveOverlayModel(uptime: { 1_000 })
+    let model = steerModel()
     model.withRealKeyDispatch(paste, fieldText: "") { _ = model.steerFieldSet("pasted text") }
     let tainted = model.steerTainted
     #expect(!tainted)
 }
 
 @MainActor @Test func steerFieldNeverContainsMarkers() {
-    let model = LiveOverlayModel(uptime: { 1_000 })
+    let model = steerModel()
     var stored = ""
     typed(model) { stored = model.steerFieldSet("a\u{200B}b") }
     // Editing again doesn't multiply anything.
@@ -1778,7 +1788,7 @@ private func cmdKey(_ keyCode: CGKeyCode, tagged: Bool = false,
 }
 
 @MainActor @Test func realEscClearsTaintedField() {
-    let model = LiveOverlayModel(uptime: { 1_000 })
+    let model = steerModel()
     _ = model.steerFieldSet("agent text")
     let tainted = model.steerTainted
     #expect(tainted)
@@ -1902,7 +1912,7 @@ private func cmdKey(_ keyCode: CGKeyCode, tagged: Bool = false,
 // MARK: - Task 12 fix round 5 (final)
 
 @MainActor @Test func axSetThenRealCmdVIsTainted() throws {
-    let model = LiveOverlayModel(uptime: { 1_000 })
+    let model = steerModel()
     typed(model) { _ = model.steerFieldSet("ab") }
     // AX injected text into the field editor; the binding hasn't seen it.
     // A real cmd+v goes through performKeyEquivalent — the snapshot still runs.
@@ -1915,7 +1925,7 @@ private func cmdKey(_ keyCode: CGKeyCode, tagged: Bool = false,
 }
 
 @MainActor @Test func axTextInUnfocusedFieldThenImmediateTypingIsTainted() throws {
-    let model = LiveOverlayModel(uptime: { 1_000 })
+    let model = steerModel()
     model.steerFieldFocused = false  // SwiftUI's focus flag hasn't caught up yet
     // The panel reads the field editor whenever it is first responder.
     let editor = NSTextView()
@@ -1932,7 +1942,7 @@ private func cmdKey(_ keyCode: CGKeyCode, tagged: Bool = false,
 }
 
 @MainActor @Test func noOpBindingWriteOnEndEditingDoesNotTaint() {
-    let model = LiveOverlayModel(uptime: { 1_000 })
+    let model = steerModel()
     typed(model) { _ = model.steerFieldSet("abc") }
     _ = model.steerFieldSet("abc")  // SwiftUI re-writes the same value on end editing
     let tainted = model.steerTainted
@@ -2071,7 +2081,7 @@ private func warpModel(_ bounds: @escaping @MainActor (CGPoint) -> CGRect?) -> (
     realClick(model, recorder, onCard: false) { model.control("resume") }
     #expect(recorder.controls.isEmpty)
     let note = model.rejectionNote
-    #expect(note == LiveOverlayModel.pointerMovedNote)
+    #expect(note == LiveOverlayModel.pointerMovedControlNote)
     // A fresh real entry onto the bar lifts it.
     model.realPointerMoved(start: CGPoint(x: 103, y: 32), end: CGPoint(x: 103, y: 80), card: nil)
     model.realPointerMoved(start: CGPoint(x: 103, y: 80), end: CGPoint(x: 104, y: 35), card: nil)
@@ -2081,7 +2091,7 @@ private func warpModel(_ bounds: @escaping @MainActor (CGPoint) -> CGRect?) -> (
 }
 
 @MainActor @Test func steerKeepsJoinersAndEmojiSelector() {
-    let model = LiveOverlayModel(uptime: { 1_000 })
+    let model = steerModel()
     var stored = ""
     // ZWJ (family emoji), ZWNJ (Persian), VS16 (emoji presentation) are kept.
     typed(model) { stored = model.steerFieldSet("👨\u{200D}👩 \u{0645}\u{200C}\u{06CC} ❤\u{FE0F} \u{202E}x") }
@@ -2096,5 +2106,53 @@ private func warpModel(_ bounds: @escaping @MainActor (CGPoint) -> CGRect?) -> (
     #expect(sentCount == 2_000)
     let note = model.steerNotice
     #expect(note == LiveOverlayModel.steerShortenedNote)
+}
+
+// MARK: - Closing commit (Ruling 98 + hardening)
+
+@MainActor @Test func crossDisplayWarpNearSharedEdgeIsDetected() {
+    let a = CGRect(x: 0, y: 0, width: 1440, height: 900)
+    let b = CGRect(x: 1440, y: 0, width: 1920, height: 1080)
+    let (model, _) = warpModel { p in b.contains(p) ? b : (a.contains(p) ? a : nil) }
+    let card = CGRect(x: 2500, y: 300, width: 420, height: 240)
+    model.realPointerMoved(start: CGPoint(x: 1990, y: 500), end: CGPoint(x: 2000, y: 500), card: card)
+    // Warped to just right of the shared edge (no event), then a real move
+    // crosses onto display A: compared in raw global coordinates — a warp.
+    model.realPointerMoved(start: CGPoint(x: 1441, y: 500), end: CGPoint(x: 1439, y: 500), card: card)
+    let warped = model.lastMoveWasWarp
+    #expect(warped)
+    // The production display lookup has no overlap at the exact shared edge.
+    let screens = [a, b]
+    let owner = screens.filter { $0.contains(CGPoint(x: 1440, y: 500)) }
+    #expect(owner == [b])
+}
+
+@MainActor @Test func nestedRunLoopWriteIsNotReal() throws {
+    let model = LiveOverlayModel(uptime: { 1_000 })
+    let key = try #require(returnKey(keyCode: 0, at: 1_000))
+    // A keystroke is being dispatched, but the app is servicing something else
+    // (an AX write inside a nested run loop): its current event is not the key.
+    model.currentAppEvent = { nil }
+    dispatchKey(model, key) { _ = model.steerFieldSet("rm -rf ~") }
+    let tainted = model.steerTainted
+    #expect(tainted)
+    // When the current event IS the keystroke, the edit is real.
+    let clean = LiveOverlayModel(uptime: { 1_000 })
+    clean.currentAppEvent = { key }
+    dispatchKey(clean, key) { _ = clean.steerFieldSet("use the blue one") }
+    let cleanTainted = clean.steerTainted
+    #expect(!cleanTainted)
+}
+
+@MainActor @Test func steerFieldEditorHasAutomaticSubstitutionsOff() throws {
+    let panel = makeInvisibleTestPanel()
+    defer { panel.orderOut(nil); panel.close() }
+    let field = NSTextField()
+    let editor = try #require(panel.fieldEditor(true, for: field) as? NSTextView)
+    #expect(!editor.isAutomaticTextReplacementEnabled)
+    #expect(!editor.isAutomaticSpellingCorrectionEnabled)
+    #expect(!editor.isAutomaticQuoteSubstitutionEnabled)
+    #expect(!editor.isAutomaticDashSubstitutionEnabled)
+    #expect(editor.inlinePredictionType == .no)
 }
 #endif

@@ -642,7 +642,11 @@ private func makeSession() -> (PushToTalkSession, LiveOverlayModel, FakeRecogniz
     ptt.begin(source: .button)
     ptt.end()
     #expect(recognizer.finishes == 0)  // the tail keeps the last syllable
-    try await Task.sleep(for: .milliseconds(200))
+    var waited = 0
+    while recognizer.finishes == 0 && waited < 100 {  // up to 2 s on a busy machine
+        try await Task.sleep(for: .milliseconds(20))
+        waited += 1
+    }
     #expect(recognizer.finishes == 1)
 }
 

@@ -430,6 +430,24 @@ final class LiveOverlayPanel: NSPanel {
         inputSuspended ? .swallow : Self.keyEquivalentDecision(event)
     }
 
+    /// R4: the steer field's editor never substitutes text on its own
+    /// (autocorrect, text replacement, quotes/dashes, inline predictions) — any
+    /// such change outside a real keystroke would taint the field.
+    override func fieldEditor(_ createFlag: Bool, for object: Any?) -> NSText? {
+        let editor = super.fieldEditor(createFlag, for: object)
+        if let textView = editor as? NSTextView { Self.configureSteerFieldEditor(textView) }
+        return editor
+    }
+
+    static func configureSteerFieldEditor(_ editor: NSTextView) {
+        editor.isAutomaticTextReplacementEnabled = false
+        editor.isAutomaticSpellingCorrectionEnabled = false
+        editor.isAutomaticQuoteSubstitutionEnabled = false
+        editor.isAutomaticDashSubstitutionEnabled = false
+        editor.isContinuousSpellCheckingEnabled = false
+        editor.inlinePredictionType = .no
+    }
+
     /// The steer field's editor text, if the field editor is first responder (F3).
     static func fieldEditorText(_ responder: NSResponder?) -> String? {
         guard let editor = responder as? NSTextView, editor.isFieldEditor else { return nil }
