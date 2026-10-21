@@ -121,9 +121,14 @@ struct GuardCard: Equatable {
     /// Known button ids, always including `deny`, in canonical order
     /// deny · show_first · once · task (never payload order).
     let buttons: [String]
-    /// SHELL cards: the backend's command exactly as sent (never the display
-    /// text): what the latch approves after owner authentication (13b-2).
+    /// run_shell cards (Ruling 109): the payload's `command`, exactly — what the
+    /// latch approves after owner authentication. nil when it is missing / not
+    /// a usable string (Allow is then disabled).
     var rawShellCommand: String?
+    /// This SHELL card is for `run_shell` (it carries `command`, or its text says
+    /// so). Only these ever touch the latch; other SHELL cards (typing into a
+    /// terminal, launchers) are answered without latching.
+    var isRunShell = false
     let timeoutSeconds: Int
     let frame: CGRect?
     /// When the card appeared; Allow is armed only after `allowDwell` (Ruling 32).
@@ -166,6 +171,10 @@ struct GuardCard: Equatable {
 
     static let knownButtons: Set<String> = ["deny", "show_first", "once", "task"]
     /// Categories whose Allow always needs device-owner authentication (Ruling 100).
+    /// The backend's display text for a run_shell card (Ruling 109 fallback
+    /// detection when `command` is absent).
+    static let runShellWhatPrefix = "Run shell command:"
+
     static let highRiskCategories: Set<String> = ["shell", "credential", "purchase", "delete", "permission", "settings"]
     /// T12 review: fail closed — every category except these needs owner auth.
     static let lowRiskCategories: Set<String> = ["send_submit", "discard_unsaved"]
@@ -520,7 +529,8 @@ final class LiveOverlayModel: ObservableObject {
     /// real hardware pointer move onto the card.
     var isAllowArmed: Bool {
         guard let card = guardCard, card.isLive, card.pointerEntered, card.whatEndInView,
-              !card.whatIsEmpty, !card.whatTruncated, !targetOffPrimary
+              !card.whatIsEmpty, !card.whatTruncated, !targetOffPrimary,
+              !(card.isRunShell && card.rawShellCommand == nil)      // Ruling 109
         else { return false }
         return now().timeIntervalSince(card.shownAt) >= GuardCard.allowDwell
     }
@@ -703,14 +713,21 @@ final class LiveOverlayModel: ObservableObject {
         }
         let buttons = GuardCard.canonicalOrder.filter(listed.contains)
         let timeout = min(max(LivePayload.integer(p["timeout_s"]) ?? 60, 1), 600)
-        let rawWhat = p["what"] as? String ?? ""
+        let category = GuardCard.normalizedCategory(
+            GuardText.sanitizeStrict(p["category"] as? String ?? "", maxScalars: 64))
+        // Ruling 109: a run_shell card latches ONLY `command`, and shows it.
+        let commandValue = p["command"]
+        let shellCommand = (commandValue as? String).flatMap { $0.isEmpty ? nil : $0 }
+        let isRunShell = category == "shell"
+            && (commandValue != nil || (p["what"] as? String ?? "").hasPrefix(GuardCard.runShellWhatPrefix))
+        let rawWhat = isRunShell ? (shellCommand ?? (p["what"] as? String ?? "")) : (p["what"] as? String ?? "")
         let safeWhat = GuardText.sanitizeStrict(rawWhat, maxScalars: 20_000)
         let display = GuardText.display(safeWhat)
         let flagged = (p["what_truncated"] as? Bool) == true
             || (p["what_truncated"] as? NSNumber).map { LivePayload.isBool($0) && $0.boolValue } == true
         var card = GuardCard(
             guardId: id,
-            category: GuardCard.normalizedCategory(GuardText.sanitizeStrict(p["category"] as? String ?? "", maxScalars: 64)),
+            category: category,
             what: display.text,
             whatLineCount: display.lineCount,
             whatIsEmpty: safeWhat.allSatisfy(\.isWhitespace),
@@ -725,8 +742,9 @@ final class LiveOverlayModel: ObservableObject {
         let flaggedAuth = (p["owner_auth"] as? Bool) == true
             || (p["owner_auth"] as? NSNumber).map { LivePayload.isBool($0) && $0.boolValue } == true
         card.ownerAuthRequired = flaggedAuth || GuardCard.requiresOwnerAuth(category: card.category)
+        card.isRunShell = isRunShell
+        card.rawShellCommand = isRunShell ? shellCommand : nil
         if card.category == "shell" {
-            card.rawShellCommand = rawWhat
             let summary = GuardCard.nonAsciiSummary(rawWhat)
             card.nonAsciiScalars = summary.entries
             card.nonAsciiMore = summary.more
@@ -1211,7 +1229,7 @@ final class LiveOverlayModel: ObservableObject {
             return
         }
         let scope = button == "task" ? "task" : "once"
-        if card.category == "shell" {
+        if card.isRunShell {
             // 13b-2 chain: real click → owner auth → latch → answer. Only this
             // success branch ever creates a token or approves a command; if the
             // latch refuses (unacceptable characters), nothing is sent.
@@ -1226,6 +1244,8 @@ final class LiveOverlayModel: ObservableObject {
         guardCard = card
         onGuard?(card.guardId, true, scope)
     }
+
+    static let commandMissingNote = "Command missing — can't approve"
 
     static let shellNotApprovedNote = "Not approved — this command can't be allowed. Deny it, or ask for a different one."
 
@@ -1249,6 +1269,7 @@ final class LiveOverlayModel: ObservableObject {
     static let ownerAuthFailedNote = "Not approved — Touch ID or password didn't succeed. Allow again or Deny."
 
     static func notArmedNote(_ card: GuardCard) -> String {
+        if card.isRunShell, card.rawShellCommand == nil { return commandMissingNote }
         if card.whatIsEmpty {
             return "Nothing to approve: the agent gave no details."
         }

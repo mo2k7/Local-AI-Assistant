@@ -43,7 +43,8 @@ func approveThroughOverlay(_ latch: ShellApprovalLatch, _ command: String,
     var approved = false
     model.onGuard = { _, ok, _ in approved = ok }
     model.apply(kind: "guard", payload: ["guard_id": "token-\(UUID().uuidString)", "category": "shell",
-                                         "what": command, "buttons": ["deny", "once", "task"], "timeout_s": 60])
+                                         "what": "Run shell command: " + command, "command": command,
+                                         "buttons": ["deny", "once", "task"], "timeout_s": 60])
     // Arm: pointer seen outside, then inside; details read to the end; dwell.
     model.guardPointerMoved(from: false, to: false)
     model.guardPointerMoved(from: false, to: true)
