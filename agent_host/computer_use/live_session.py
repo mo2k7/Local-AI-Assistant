@@ -827,8 +827,11 @@ class LiveSession:
     def _governor_message(self, why: str) -> str:
         if why == "max_steps":
             return f"Stopped after {self._policy.max_steps} steps without finishing"
-        if why == "max_seconds":
-            return f"Stopped after {self._policy.max_seconds:g} s without finishing"
+        if why == "max_agent_seconds":
+            return (
+                f"Stopped after {self._policy.max_agent_seconds:g} s of agent time without "
+                "finishing"
+            )
         if why == "no_progress":
             return "Stopped: the screen stopped changing, so the task was not progressing"
         return "Stopped"

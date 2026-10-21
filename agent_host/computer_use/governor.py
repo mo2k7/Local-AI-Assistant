@@ -17,8 +17,8 @@ class SafetyGovernor:
             return (False, "killed")
         if step >= self._p.max_steps:
             return (False, "max_steps")
-        if elapsed >= self._p.max_seconds:
-            return (False, "max_seconds")
+        if elapsed >= self._p.max_agent_seconds:  # agent time only (Ruling 112)
+            return (False, "max_agent_seconds")
         if screenshot_hash == self._last_hash:
             self._repeat += 1
             # _repeat counts identical screenshots after the first; the first

@@ -2,14 +2,20 @@
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
+import contextvars
 import json
 import threading
 import time
 import uuid
+from collections.abc import Awaitable, Iterator
 from dataclasses import asdict, dataclass, field
 from enum import Enum
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Mapping, TypeVar
+
+_T = TypeVar("_T")
 
 
 class ReliabilityError(RuntimeError):
@@ -80,6 +86,101 @@ _ALLOWED_TRANSITIONS: dict[RequestState, set[RequestState]] = {
 }
 
 
+class PromptClock:
+    """Ruling 112: how much of a prompt's time is exempt from its prompt timeout.
+
+    A computer-use session runs inside a prompt but is governed by its own limits (agent
+    time only, owner time excluded), so the time spent inside it never counts toward the
+    prompt timeout or the remaining prompt budget.
+    """
+
+    def __init__(self) -> None:
+        self._exempt_total = 0.0
+        self._exempt_since: float | None = None
+        self._depth = 0
+
+    @property
+    def exempt(self) -> bool:
+        return self._depth > 0
+
+    def exempt_seconds(self) -> float:
+        running = 0.0 if self._exempt_since is None else time.monotonic() - self._exempt_since
+        return self._exempt_total + running
+
+    @contextlib.contextmanager
+    def exemption(self) -> Iterator[None]:
+        if self._depth == 0:
+            self._exempt_since = time.monotonic()
+        self._depth += 1
+        try:
+            yield
+        finally:
+            self._depth -= 1
+            if self._depth == 0 and self._exempt_since is not None:
+                self._exempt_total += time.monotonic() - self._exempt_since
+                self._exempt_since = None
+
+
+_PROMPT_CLOCK: contextvars.ContextVar[PromptClock | None] = contextvars.ContextVar(
+    "prompt_clock", default=None
+)
+
+
+def current_prompt_clock() -> PromptClock | None:
+    """The clock of the prompt this code runs in (``None`` outside a timed prompt)."""
+    return _PROMPT_CLOCK.get()
+
+
+@contextlib.contextmanager
+def exempt_from_prompt_timeout() -> Iterator[None]:
+    """Time spent inside this block does not count toward the enclosing prompt's timeout
+    (Ruling 112: a computer-use session has its own agent-time limits)."""
+    clock = _PROMPT_CLOCK.get()
+    if clock is None:
+        yield
+        return
+    with clock.exemption():
+        yield
+
+
+_PROMPT_TIMEOUT_POLL_S = 0.05
+
+
+async def run_with_prompt_timeout(awaitable: Awaitable[_T], timeout_seconds: float) -> _T:
+    """``asyncio.wait_for`` for a whole prompt, except that exempt time (a computer-use
+    session, Ruling 112) is not counted. Raises ``asyncio.TimeoutError`` like wait_for.
+
+    The awaitable runs in the CURRENT task (as ``wait_for`` does on Python 3.12+), so code
+    that relies on ``asyncio.current_task()`` (request registration, cancellation) is
+    unaffected; a small watcher task expires the timeout when the non-exempt time is up.
+    """
+    clock = PromptClock()
+    token = _PROMPT_CLOCK.set(clock)
+    loop = asyncio.get_running_loop()
+    started = time.monotonic()
+    try:
+        async with asyncio.timeout(None) as deadline:
+
+            async def watch() -> None:
+                while True:
+                    used = time.monotonic() - started - clock.exempt_seconds()
+                    remaining = float(timeout_seconds) - used
+                    if remaining <= 0 and not clock.exempt:
+                        deadline.reschedule(loop.time())  # expire now
+                        return
+                    await asyncio.sleep(
+                        _PROMPT_TIMEOUT_POLL_S if clock.exempt else max(remaining, 0.001)
+                    )
+
+            watcher = asyncio.ensure_future(watch())
+            try:
+                return await awaitable
+            finally:
+                watcher.cancel()
+    finally:
+        _PROMPT_CLOCK.reset(token)
+
+
 @dataclass(frozen=True)
 class TimeoutBudget:
     """Centralized timeout budget for a request."""
@@ -94,7 +195,10 @@ class TimeoutBudget:
     started_at: float = field(default_factory=time.monotonic)
 
     def elapsed_seconds(self) -> float:
-        return max(0.0, time.monotonic() - self.started_at)
+        # Ruling 112: time inside a computer-use session is not prompt time.
+        clock = _PROMPT_CLOCK.get()
+        exempt = clock.exempt_seconds() if clock is not None else 0.0
+        return max(0.0, time.monotonic() - self.started_at - exempt)
 
     def remaining_prompt_seconds(self) -> float:
         return max(0.0, float(self.prompt_timeout_seconds) - self.elapsed_seconds())

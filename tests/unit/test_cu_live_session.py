@@ -443,7 +443,7 @@ async def test_malformed_screen_state_is_retried_and_non_action_replies_are_inva
 @pytest.mark.asyncio
 async def test_time_limit_stops_the_session() -> None:
     h = Harness([act("wait", ms=0)] * 3, [notes("a"), notes("b")],
-                policy=SessionPolicy(max_seconds=0.0, perceive_timeout_s=0.5))
+                policy=SessionPolicy(max_agent_seconds=0.0, perceive_timeout_s=0.5))
     outcome = await h.run()
     assert not outcome.ok and "without finishing" in outcome.error
 
@@ -569,7 +569,7 @@ async def test_guarded_key_after_owner_wait_rechecks_focus() -> None:
 
 @pytest.mark.asyncio
 async def test_owner_wait_does_not_count_toward_time_limit() -> None:
-    policy = SessionPolicy(max_seconds=0.25, perceive_timeout_s=0.5, ask_timeout_s=5.0)
+    policy = SessionPolicy(max_agent_seconds=0.25, perceive_timeout_s=0.5, ask_timeout_s=5.0)
     h = Harness([act("ask_user", question="Which?"), done()], [notes("x")], policy=policy)
 
     async def answer_late() -> None:
@@ -1463,3 +1463,52 @@ async def test_landing_set_change_is_stale() -> None:
     assert len(h.prompt.asked) == 1
     assert h.actuator.payloads == []
     assert "changed" in h.history(1)[0].note
+
+
+# --- Ruling 112: only agent time counts ------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_owner_wait_time_not_counted_toward_limits() -> None:
+    # 0.3 s of agent time allowed; the owner spends longer than that on a guard card, a
+    # take-over and a question. None of it counts.
+    assert SessionPolicy().max_agent_seconds == 600.0
+    policy = SessionPolicy(max_agent_seconds=0.3, perceive_timeout_s=0.5, ask_timeout_s=5.0)
+    send = screen(el(6, "AXButton", "Send", (840.0, 520.0, 80.0, 40.0)),
+                  app="Mail", bundle="com.apple.mail")
+    sent = screen(el(6, "AXButton", "Send", (840.0, 520.0, 80.0, 40.0)),
+                  app="Mail", bundle="com.apple.mail", title="Sent")
+    h = Harness([act("click", element_id=6), act("ask_user", question="Anything else?"),
+                 done()],
+                [send, send, sent], decisions=["once"], policy=policy, prompt_delay=0.4)
+
+    async def owner() -> None:
+        while not h.ui.of("ask"):
+            await asyncio.sleep(0.01)
+        h.session.controls.take_over()
+        await asyncio.sleep(0.4)
+        h.session.controls.hand_back()
+        await asyncio.sleep(0.05)
+        h.session.add_steering("no, that's all")
+
+    helper = asyncio.create_task(owner())
+    outcome = await h.run()
+    await helper
+    assert outcome.ok, outcome.error
+
+
+@pytest.mark.asyncio
+async def test_agent_time_limit_still_ends_session() -> None:
+    policy = SessionPolicy(max_agent_seconds=0.15, perceive_timeout_s=0.5)
+    slow = [act("wait", ms=100)] * 20
+    h = Harness(slow, [notes(f"text {i}") for i in range(60)], policy=policy)  # progress
+    real_act = h.actuator.act
+
+    async def slow_act(payload: dict, *, perceive_id: int | None = None) -> Any:
+        await asyncio.sleep(0.05)  # agent time: the app performing each wait
+        return await real_act(payload, perceive_id=perceive_id)
+
+    h.actuator.act = slow_act  # type: ignore[method-assign]
+    outcome = await h.run()
+    assert not outcome.ok
+    assert "agent time" in outcome.error

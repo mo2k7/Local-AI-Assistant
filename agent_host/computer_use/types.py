@@ -24,7 +24,9 @@ def floored_act_timeout(seconds: float, default: float = DEFAULT_ACT_TIMEOUT_S) 
 @dataclass
 class SessionPolicy:
     max_steps: int = 40
-    max_seconds: float = 300.0
+    # Ruling 112: active agent time only; owner waits (cards, questions, step-mode Go,
+    # pause, take-over) are not counted.
+    max_agent_seconds: float = 600.0
     loop_repeat_limit: int = 4
     # Live session (live_session.py) only:
     perceive_timeout_s: float = 5.0      # per perceive; one retry (Ruling 15)
