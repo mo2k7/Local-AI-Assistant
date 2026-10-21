@@ -45,12 +45,31 @@ private func makeModel() -> (LiveOverlayModel, Recorder, FakeClock) {
     let clock = FakeClock()
     let model = LiveOverlayModel(now: { clock.now }, uptime: { clock.uptime })
     model.currentAppEvent = { [weak model] in model?.dispatchingKeyDown }
+    model.ownerAuth = AutoApproveAuth()  // other gates are under test here; R100 tests use a manual fake
     let recorder = Recorder(clock: clock)
     recorder.attach(model)
     return (model, recorder, clock)
 }
 
 private let guardId = "3c1f5a7b9d2e4f60a8b1c3d5e7f90a12"
+
+/// Device-owner authentication that always succeeds at once (tests of other gates).
+@MainActor
+private final class AutoApproveAuth: OwnerAuthenticating {
+    func authenticate(reason: String, completion: @escaping @MainActor (Bool) -> Void) { completion(true) }
+}
+
+/// Device-owner authentication the test completes by hand (Ruling 100).
+@MainActor
+private final class ManualAuth: OwnerAuthenticating {
+    var reasons: [String] = []
+    var pending: [@MainActor (Bool) -> Void] = []
+    func authenticate(reason: String, completion: @escaping @MainActor (Bool) -> Void) {
+        reasons.append(reason)
+        pending.append(completion)
+    }
+    func finish(_ ok: Bool) { if !pending.isEmpty { pending.removeFirst()(ok) } }
+}
 
 /// Builds (never posts) a mouse event as an NSEvent.
 private func mouseEvent(
@@ -2154,5 +2173,121 @@ private func warpModel(_ bounds: @escaping @MainActor (CGPoint) -> CGRect?) -> (
     #expect(!editor.isAutomaticQuoteSubstitutionEnabled)
     #expect(!editor.isAutomaticDashSubstitutionEnabled)
     #expect(editor.inlinePredictionType == .no)
+}
+
+// MARK: - Ruling 100: device-owner authentication for high-risk approvals
+
+@MainActor @Test func highRiskAllowRequiresOwnerAuth() throws {
+    let (model, recorder, clock) = makeModel()
+    let auth = ManualAuth()
+    model.ownerAuth = auth
+    model.apply(kind: "guard", payload: guardPayload(category: "shell", buttons: ["deny", "once"], what: "ls -la"))
+    armAndClick(model, recorder, clock, "once")
+    #expect(recorder.guards.isEmpty)                     // not approved by the click alone
+    #expect(auth.reasons == ["approve: run shell command"])  // short, no agent text
+    auth.finish(true)
+    #expect(recorder.guards.count == 1)
+    let sent = try #require(recorder.guards.first)
+    #expect(sent.approved)
+    #expect(sent.scope == "once")
+    // Every high-risk category needs it.
+    for category in ["credential", "purchase", "delete", "permission", "settings"] {
+        let (m, r, c) = makeModel()
+        let a = ManualAuth()
+        m.ownerAuth = a
+        m.apply(kind: "guard", payload: guardPayload(category: category, buttons: ["deny", "once"]))
+        armAndClick(m, r, c, "once")
+        #expect(r.guards.isEmpty)
+        #expect(a.reasons.count == 1)
+    }
+}
+
+@MainActor @Test func authFailureSendsNothing() throws {
+    let (model, recorder, clock) = makeModel()
+    let auth = ManualAuth()
+    model.ownerAuth = auth
+    model.apply(kind: "guard", payload: guardPayload(category: "delete", buttons: ["deny", "once"]))
+    armAndClick(model, recorder, clock, "once")
+    auth.finish(false)  // failed or cancelled
+    #expect(recorder.guards.isEmpty)
+    let card = try #require(model.guardCard)
+    let answered = card.answered
+    #expect(!answered)
+    // The owner can still Deny.
+    model.guardChoice("deny")
+    #expect(recorder.guards.count == 1)
+    let approved = recorder.guards.first?.approved ?? true
+    #expect(!approved)
+}
+
+@MainActor @Test func staleAuthResultForClosedCardIsDropped() {
+    let (model, recorder, clock) = makeModel()
+    let auth = ManualAuth()
+    model.ownerAuth = auth
+    model.apply(kind: "guard", payload: guardPayload(category: "shell", buttons: ["deny", "once"]))
+    armAndClick(model, recorder, clock, "once")
+    // The card closes (timeout) and a different one opens before auth returns.
+    model.apply(kind: "guard_resolved", payload: ["guard_id": guardId, "decision": "timeout"])
+    model.apply(kind: "guard", payload: guardPayload(category: "shell", buttons: ["deny", "once"], id: "next"))
+    arm(model, clock)  // even fully armed, the new card must not inherit the old auth
+    auth.finish(true)
+    #expect(recorder.guards.isEmpty)
+}
+
+@MainActor @Test func lowRiskAllowStaysSingleClick() {
+    let (model, recorder, clock) = makeModel()
+    let auth = ManualAuth()
+    model.ownerAuth = auth
+    model.apply(kind: "guard", payload: guardPayload(category: "send_submit"))
+    armAndClick(model, recorder, clock, "once")
+    #expect(recorder.guards.count == 1)
+    #expect(auth.reasons.isEmpty)
+}
+
+@MainActor @Test func ownerAuthFlagFromPayloadIsHonoured() {
+    let (model, recorder, clock) = makeModel()
+    let auth = ManualAuth()
+    model.ownerAuth = auth
+    var payload = guardPayload(category: "send_submit")
+    payload["owner_auth"] = true
+    model.apply(kind: "guard", payload: payload)
+    armAndClick(model, recorder, clock, "task")
+    #expect(recorder.guards.isEmpty)
+    #expect(auth.reasons.count == 1)
+    auth.finish(true)
+    #expect(recorder.guards.first?.scope == "task")
+}
+
+@MainActor
+private final class FakeAuthContext: OwnerAuthContext {
+    static var created = 0
+    var reuseDuration: TimeInterval = -1
+    var evaluated: [String] = []
+    init() { FakeAuthContext.created += 1 }
+    func setAllowableReuseDuration(_ seconds: TimeInterval) { reuseDuration = seconds }
+    func evaluateDeviceOwner(reason: String, reply: @escaping @Sendable (Bool) -> Void) {
+        evaluated.append(reason)
+        reply(true)
+    }
+}
+
+@MainActor @Test func freshContextPerAttempt() async {
+    var contexts: [FakeAuthContext] = []
+    let authenticator = LAOwnerAuthenticator(makeContext: {
+        let context = FakeAuthContext()
+        contexts.append(context)
+        return context
+    })
+    var results: [Bool] = []
+    authenticator.authenticate(reason: "approve: delete") { results.append($0) }
+    authenticator.authenticate(reason: "approve: delete") { results.append($0) }
+    var waited = 0
+    while results.count < 2 && waited < 100 {
+        try? await Task.sleep(for: .milliseconds(10))
+        waited += 1
+    }
+    #expect(contexts.count == 2)
+    #expect(contexts.allSatisfy { $0.reuseDuration == 0 })
+    #expect(results == [true, true])
 }
 #endif

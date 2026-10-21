@@ -99,6 +99,11 @@ struct GuardCard: Equatable {
     var expired = false
     /// "Show me first" was clicked: emphasise the target, nothing is sent.
     var showingTarget = false
+    /// Ruling 100: Allow needs device-owner authentication (high-risk category
+    /// or the backend's `owner_auth: true` — the union, fail closed).
+    var ownerAuthRequired = false
+    /// An authentication attempt for this card is in progress.
+    var authPending = false
 
     var isLive: Bool { !answered && !expired }
 
@@ -106,6 +111,26 @@ struct GuardCard: Equatable {
     var buttonTitles: [String] { buttons.map(GuardCard.buttonTitle(for:)) }
 
     static let knownButtons: Set<String> = ["deny", "show_first", "once", "task"]
+    /// Categories whose Allow always needs device-owner authentication (Ruling 100).
+    static let highRiskCategories: Set<String> = ["shell", "credential", "purchase", "delete", "permission", "settings"]
+
+    /// The short reason shown by Touch ID / the password prompt: category verb
+    /// only, never agent text.
+    static func authReason(forCategory category: String) -> String {
+        let verb: String
+        switch category {
+        case "shell": verb = "run shell command"
+        case "credential": verb = "enter credentials"
+        case "purchase": verb = "make a purchase"
+        case "delete": verb = "delete"
+        case "permission": verb = "grant a permission"
+        case "settings": verb = "change a system setting"
+        case "send_submit": verb = "send or submit"
+        case "discard_unsaved": verb = "discard unsaved work"
+        default: verb = "this action"
+        }
+        return "approve: " + verb
+    }
     static let nonAsciiHeading = "Contains non-ASCII characters:"
     static let nonAsciiCap = 20
 
@@ -336,6 +361,9 @@ final class LiveOverlayModel: ObservableObject {
     private var consumedTalkPress: Int?
     /// The mic button is held (a press was accepted and not yet released).
     private(set) var talkHeld = false
+
+    /// Device-owner authentication for high-risk approvals (Ruling 100).
+    var ownerAuth: OwnerAuthenticating = LAOwnerAuthenticator()
 
     /// Optional init-injected override of the approval event (tests only);
     /// production always reads `dispatchingMouseUp`.
@@ -594,6 +622,9 @@ final class LiveOverlayModel: ObservableObject {
             shownAt: now(),
             deadline: now().addingTimeInterval(TimeInterval(timeout))
         )
+        let flaggedAuth = (p["owner_auth"] as? Bool) == true
+            || (p["owner_auth"] as? NSNumber).map { LivePayload.isBool($0) && $0.boolValue } == true
+        card.ownerAuthRequired = flaggedAuth || GuardCard.highRiskCategories.contains(card.category)
         if card.category == "shell" {
             let summary = GuardCard.nonAsciiSummary(rawWhat)
             card.nonAsciiScalars = summary.entries
@@ -986,6 +1017,18 @@ final class LiveOverlayModel: ObservableObject {
                 return
             }
             guard takeRealClick(armedCard: true) else { return }
+            if card.ownerAuthRequired {
+                // Ruling 100: every gate passed — now the device owner must
+                // authenticate; only then (same card, still armed) is it sent.
+                guard !card.authPending else { return }
+                card.authPending = true
+                guardCard = card
+                let id = card.guardId
+                ownerAuth.authenticate(reason: GuardCard.authReason(forCategory: card.category)) { [weak self] ok in
+                    self?.ownerAuthFinished(guardId: id, button: buttonId, ok: ok)
+                }
+                return
+            }
         } else {
             consumeCurrentClick()
         }
@@ -1042,6 +1085,25 @@ final class LiveOverlayModel: ObservableObject {
         talkHeld = false
         onTalk?(.disarm)
     }
+
+    /// The device-owner authentication for `guardId` finished. Approved only if
+    /// it succeeded AND the same card is still open, live and armed; otherwise
+    /// nothing is sent (a late result for a closed / replaced card is dropped).
+    private func ownerAuthFinished(guardId: String, button: String, ok: Bool) {
+        guard var card = guardCard, card.guardId == guardId, card.authPending else { return }
+        card.authPending = false
+        guardCard = card
+        guard ok else {
+            setRejection(Self.ownerAuthFailedNote)
+            return
+        }
+        guard card.isLive, isAllowArmed, card.buttons.contains(button) else { return }
+        card.answered = true
+        guardCard = card
+        onGuard?(card.guardId, true, button == "task" ? "task" : "once")
+    }
+
+    static let ownerAuthFailedNote = "Not approved — Touch ID or password didn't succeed. Allow again or Deny."
 
     static func notArmedNote(_ card: GuardCard) -> String {
         if card.whatIsEmpty {

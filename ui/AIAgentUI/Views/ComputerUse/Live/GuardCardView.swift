@@ -176,6 +176,7 @@ struct GuardCardView: View {
 
     private var footer: String {
         if card.answered { return "Sent — waiting for the agent…" }
+        if card.authPending { return "Confirm with Touch ID or your password…" }
         if card.expired { return "Time ran out — the agent will not do this." }
         if let note = model.rejectionNote { return note }
         if !model.allowArmedShown && card.buttons.contains(where: GuardCard.allowButtons.contains) {
