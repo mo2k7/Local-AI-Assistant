@@ -233,31 +233,61 @@ def _target_sigs(
     return tuple(sigs)
 
 
-Signature = tuple[str, str, tuple[str, ...], tuple[tuple[Any, ...], ...]]
+Signature = tuple[
+    str, str, tuple[str, ...], tuple[tuple[Any, ...], ...], tuple[tuple[float, float], ...]
+]
+#: Ruling 104: actions that land at a physical point (an element id: its frame centre).
+_POINTED_ACTIONS = frozenset({"click", "double_click", "right_click", "scroll", "drag"})
+
+
+def _physical_points(
+    action: PlannedAction, state: ScreenState
+) -> tuple[tuple[float, float], ...]:
+    """Ruling 104: where a pointed action actually lands - the given x/y, or for an
+    element id its frame centre (what the executor clicks). Empty for other actions."""
+    if action.name not in _POINTED_ACTIONS:
+        return ()
+    args = action.args
+    points: list[tuple[float, float]] = []
+    for id_key, x_key, y_key in (("element_id", "x", "y"), ("to_element_id", "to_x", "to_y")):
+        if id_key in args:
+            target = state.element(args[id_key])
+            if target is not None:
+                fx, fy, fw, fh = target.frame
+                points.append((fx + fw / 2, fy + fh / 2))
+        elif x_key in args and y_key in args:
+            points.append((float(args[x_key]), float(args[y_key])))
+    return tuple(points)
 
 
 def _signature(action: PlannedAction, state: ScreenState) -> Signature:
     """An intent-independent identity for "the same action on the same target":
-    (name, app/host scope, own arguments, resolved targets).
+    (name, app/host scope, own arguments, resolved targets, physical points).
 
     Used to keep denials sticky even when the model rewords its intent (the guard falls
     back to intent words when nothing resolves, so its own key can change). Key combos
     are canonical (aliases, modifier order); points are compared by distance
     (``_signature_matches``), and a point on a container is kept as a point (Ruling 95).
+    Ruling 104: the physical points are kept too, so the same pixel matches whatever
+    element (or form, id or x/y) the proposal resolves to.
     """
     args = action.args
     # Every kind of click on a target is the same target for a denial.
     name = "click" if action.name in ("double_click", "right_click") else action.name
     scope = _host(state.url) or state.bundle_id
     if name == "run_shell":
-        return (name, "", (str(args.get("command", "")),), ())
+        return (name, "", (str(args.get("command", "")),), (), ())
     if name == "navigate":
-        return (name, "", (_host(str(args.get("url", ""))),), ())
+        return (name, "", (_host(str(args.get("url", ""))),), (), ())
     if name in ("open_app", "focus_window"):
         own = (str(args.get("name", "")).casefold(), str(args.get("title", "")).casefold())
-        return (name, "", own, ())
+        return (name, "", own, (), ())
     extra = (canonical_combo(str(args.get("combo", ""))),) if name == "key" else ()
-    return (name, scope, extra, _target_sigs(action, state, points_on_containers=True))
+    return (
+        name, scope, extra,
+        _target_sigs(action, state, points_on_containers=True),
+        _physical_points(action, state),
+    )
 
 
 def _point_keyed(signature: Signature) -> bool:
@@ -267,8 +297,21 @@ def _point_keyed(signature: Signature) -> bool:
 
 
 def _signature_matches(a: Signature, b: Signature, tolerance: float) -> bool:
-    """Same action and arguments on the same targets; points within ``tolerance`` pt."""
-    if a[:3] != b[:3] or len(a[3]) != len(b[3]):
+    """Same action (click kinds folded), scope and arguments, and EITHER the same targets
+    (points within ``tolerance`` pt) OR the same physical points within ``tolerance`` pt
+    (Ruling 104: the same pixel, whatever it resolves to)."""
+    if a[:3] != b[:3]:
+        return False
+    if a[4] and len(a[4]) == len(b[4]) and all(
+        math.hypot(pa[0] - pb[0], pa[1] - pb[1]) <= tolerance
+        for pa, pb in zip(a[4], b[4], strict=True)
+    ):
+        return True
+    return _targets_match(a, b, tolerance)
+
+
+def _targets_match(a: Signature, b: Signature, tolerance: float) -> bool:
+    if len(a[3]) != len(b[3]):
         return False
     for ta, tb in zip(a[3], b[3], strict=True):
         if ta[0] == "pt" and tb[0] == "pt":

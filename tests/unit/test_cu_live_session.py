@@ -18,7 +18,7 @@ from agent_host.computer_use.ports import (
     screen_state_from_payload,
 )
 from agent_host.computer_use.reasoner import InvalidTurn
-from agent_host.computer_use.screen_state import ScreenState
+from agent_host.computer_use.screen_state import Element, ScreenState
 from agent_host.computer_use.types import SessionPolicy
 from tests.unit.cu_live_fakes import (
     TEXT,
@@ -1341,3 +1341,63 @@ def test_non_finite_act_timeout_uses_default() -> None:
         assert SessionPolicy(act_timeout_s=bad).act_wait_s == default
         actuator = IPCActuator(Outbox(_send), PendingOps(), act_timeout_s=bad)
         assert actuator.act_wait_s == default
+
+
+# --- Ruling 104: judge where the click actually lands ---------------------------------------
+
+
+def _page_with(*extra: Element) -> ScreenState:
+    return screen(el(90, "AXWindow", "W", (0.0, 0.0, 1440.0, 900.0)),
+                  el(1, "AXWebArea", "Page", (0.0, 80.0, 1440.0, 820.0)), *extra,
+                  app="Google Chrome", bundle="com.google.Chrome", url="https://ex.com/")
+
+
+@pytest.mark.asyncio
+async def test_container_id_denial_blocks_child_hit_at_same_pixel() -> None:
+    # a1: denied by id on the web area (it would click the centre, 720,490); the same pixel
+    # by x/y now resolves to a child static text - still the same physical click.
+    child = el(5, "AXStaticText", "Row 3", (700.0, 480.0, 60.0, 20.0))
+    h = Harness(
+        [_act_i("click", "delete the row", element_id=1),
+         _act_i("click", "delete the row", x=720, y=490, why_coordinates="centre"),
+         done()],
+        [_page_with(child)],
+        decisions=["deny", "once"],
+    )
+    await h.run()
+    assert [v.category.value for v in h.prompt.asked] == ["delete"]
+    assert h.actuator.payloads == []
+    assert "still denied" in h.history(2)[1].note
+
+
+@pytest.mark.asyncio
+async def test_point_denial_on_button_blocks_container_id_with_same_centre() -> None:
+    # a2: a Delete button denied by x/y at 720,490; the web area by id clicks the same pixel.
+    button = el(6, "AXButton", "Delete", (690.0, 475.0, 60.0, 30.0))
+    h = Harness(
+        [_act_i("click", "delete it", x=720, y=490, why_coordinates="the button"),
+         _act_i("click", "open the help", element_id=1),
+         done()],
+        [_page_with(button)],
+        decisions=["deny", "once"],
+    )
+    await h.run()
+    assert [v.category.value for v in h.prompt.asked] == ["delete"]
+    assert h.actuator.payloads == []
+    assert "still denied" in h.history(2)[1].note
+
+
+@pytest.mark.asyncio
+async def test_point_denial_does_not_block_reworded_opaque_click_9pt_away() -> None:
+    # Ruling 95 accepted behaviour stays: an opaque target > 8 pt away goes through the guard.
+    h = Harness(
+        [_act_i("click", "delete the row", x=720, y=490, why_coordinates="c"),
+         _act_i("click", "open the help", x=729, y=490, why_coordinates="c"),
+         done()],
+        [_page_with()],
+        decisions=["deny"],
+    )
+    await h.run()
+    assert [v.category.value for v in h.prompt.asked] == ["delete"]
+    assert h.actuator.payloads and h.actuator.payloads[0] == {"type": "click", "x": 729.0,
+                                                               "y": 490.0}

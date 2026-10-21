@@ -74,6 +74,9 @@ NO_TASK_SCOPE = frozenset(
     {GuardCategory.SHELL, GuardCategory.PURCHASE, GuardCategory.CREDENTIAL, GuardCategory.DELETE}
 )
 
+#: Ruling 104: actions that land at a physical point (an element id is its frame centre).
+_POINTED_ACTIONS = frozenset({"click", "double_click", "right_click", "scroll", "drag"})
+
 #: Ruling 100: cards the owner must confirm with Touch ID / the login password. The ONE
 #: list on the Python side (sent as ``owner_auth`` on ``ui.guard``); the app enforces it
 #: and treats the union of this flag and its own list as authoritative (fail closed).
@@ -929,8 +932,12 @@ class _Classifier:
             oversize = self._oversize_strings()
             if oversize:
                 return self._oversize_verdict(oversize)
-        handler = getattr(self, f"_classify_{self.action.name}", None)
-        found: set[GuardCategory] = set(handler()) if handler else set()
+        found = self._categories()
+        # Ruling 104: an element named by id is clicked at its frame centre; whatever is
+        # under that point is judged too (a wrapper or row cannot hide a Send or Delete).
+        landing = self._landing_action()
+        if landing is not None:
+            found |= _Classifier(landing, self.state)._categories()
         if not found:
             return None
         category = next(c for c in _SEVERITY if c in found)
@@ -953,6 +960,38 @@ class _Classifier:
             full_what=self._what(category, full=True),
             deny_key=self._deny_key(category, target_key),
         )
+
+    def _categories(self) -> set[GuardCategory]:
+        handler = getattr(self, f"_classify_{self.action.name}", None)
+        return set(handler()) if handler else set()
+
+    def _landing_action(self) -> PlannedAction | None:
+        """Ruling 104: the same action aimed at the PHYSICAL points (each element id
+        replaced by its frame centre, where the executor clicks), when some centre lands
+        on a different element than the one named; else ``None``."""
+        if self.action.name not in _POINTED_ACTIONS:
+            return None
+        args = dict(self.args)
+        moved = False
+        for id_key, x_key, y_key in (
+            ("element_id", "x", "y"), ("to_element_id", "to_x", "to_y")
+        ):
+            if id_key not in args:
+                continue
+            named = self.state.element(args[id_key])
+            if named is None:
+                continue
+            fx, fy, fw, fh = named.frame
+            centre = (fx + fw / 2, fy + fh / 2)
+            hit = self._hit(centre)
+            if hit is None or hit.id == named.id:
+                continue
+            del args[id_key]
+            args[x_key], args[y_key] = centre
+            moved = True
+        if not moved:
+            return None
+        return PlannedAction(name=self.action.name, args=args, intent=self.action.intent)
 
     def _oversize_strings(self) -> list[str]:
         """Ruling 82: every string this check could examine that is over the cap."""

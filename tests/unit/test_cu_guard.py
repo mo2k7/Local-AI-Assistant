@@ -2058,7 +2058,9 @@ def test_unlabelled_group_reads_static_text_values_up_to_depth_three() -> None:
         elements = [_window(), el(2, "AXGroup", "", (0.0, 0.0, 800.0, 800.0))]
         for level in range(1, depth):
             inset = 10.0 * level
-            size = 800.0 - 2 * inset
+            # Nested in the top-left so the outer group's centre (400, 400), where a click
+            # by id lands (Ruling 104), is on the outer group itself.
+            size = 380.0 - 2 * inset
             elements.append(el(10 + level, "AXGroup", "", (inset, inset, size, size)))
         inset = 10.0 * depth
         elements.append(
@@ -2944,3 +2946,53 @@ def test_container_roles_single_source() -> None:
     assert {"AXWindow", "AXWebArea", "AXScrollArea", "AXSplitGroup", "AXSheet", "AXBrowser",
             "AXTable", "AXOutline", "AXList", "AXApplication", "AXTabGroup", "AXGroup",
             "AXLayoutArea"} <= screen_state.CONTAINER_ROLES
+
+
+# --- Ruling 104: the guard also judges the element under the physical click point ----------
+
+
+_W104 = el(90, "AXWindow", "W", (0.0, 0.0, 1440.0, 900.0))
+
+
+def test_double_click_wrapper_by_id_with_send_at_centre_is_guarded() -> None:
+    # a3: a labelled wrapper group named by id; its centre is a Send button.
+    mail = screen(_W104, el(3, "AXGroup", "Message actions", (800.0, 500.0, 120.0, 60.0)),
+                  el(6, "AXButton", "Send", (820.0, 510.0, 80.0, 40.0)),
+                  app="Mail", bundle="com.apple.mail")
+    for name in ("click", "double_click"):  # a right_click opens a menu: never guarded
+        action = validate_action(name, {"intent": "tidy up", "element_id": 3}, mail)
+        verdict = Guard().check(action, mail)
+        assert verdict is not None and verdict.category is GuardCategory.SEND_SUBMIT, name
+
+
+def test_double_click_row_with_delete_at_centre_is_guarded() -> None:
+    # a4: a table row named by id; the Delete button sits at its centre.
+    row = screen(_W104, el(3, "AXRow", "Invoice from Bob", (100.0, 300.0, 900.0, 40.0),
+                           subrole="AXTableRow"),
+                 el(6, "AXButton", "Delete", (520.0, 305.0, 60.0, 30.0)),
+                 app="Mail", bundle="com.apple.mail")
+    action = validate_action("double_click", {"intent": "open it", "element_id": 3}, row)
+    verdict = Guard().check(action, row)
+    assert verdict is not None and verdict.category is GuardCategory.DELETE
+
+
+def test_click_by_id_unions_hit_element_verdict() -> None:
+    # The named element's own verdict is kept and unioned with the hit element's; the most
+    # severe category wins. Nothing different at the centre: unchanged.
+    state = screen(_W104, el(3, "AXGroup", "Checkout", (800.0, 500.0, 120.0, 60.0)),
+                   el(6, "AXButton", "Send", (820.0, 510.0, 80.0, 40.0)))
+    verdict = Guard().check(validate_action("click", {"intent": "x", "element_id": 3}, state),
+                            state)
+    assert verdict is not None and verdict.category is GuardCategory.PURCHASE
+    plain = screen(_W104, el(3, "AXGroup", "Toolbar", (800.0, 500.0, 120.0, 60.0)),
+                   el(6, "AXButton", "Bold", (820.0, 510.0, 80.0, 40.0)))
+    assert Guard().check(validate_action("click", {"intent": "x", "element_id": 3}, plain),
+                         plain) is None
+    # A drag's source and destination are judged where they land too.
+    drag = screen(_W104, el(1, "AXCell", "Report.pdf", (100.0, 100.0, 60.0, 60.0)),
+                  el(3, "AXGroup", "Dock area", (1250.0, 800.0, 150.0, 100.0)),
+                  el(2, "AXDockItem", "Trash", (1300.0, 825.0, 50.0, 50.0)),
+                  app="Finder", bundle="com.apple.finder")
+    action = validate_action("drag", {"intent": "x", "element_id": 1, "to_element_id": 3}, drag)
+    verdict = Guard().check(action, drag)
+    assert verdict is not None and verdict.category is GuardCategory.DELETE
