@@ -9,20 +9,24 @@ from dataclasses import dataclass
 MIN_ACT_TIMEOUT_S = 3.0
 #: What a non-finite (NaN, infinite) act timeout means: the SessionPolicy default.
 DEFAULT_ACT_TIMEOUT_S = 15.0
+#: Ruling 111: a run_shell act runs a command, which may take a while.
+DEFAULT_SHELL_ACT_TIMEOUT_S = 60.0
 
 
-def floored_act_timeout(seconds: float) -> float:
+def floored_act_timeout(seconds: float, default: float = DEFAULT_ACT_TIMEOUT_S) -> float:
     """The act timeout actually used: non-finite becomes the default, then the floor."""
     value = float(seconds)
     if not math.isfinite(value):
-        value = DEFAULT_ACT_TIMEOUT_S
+        value = default
     return max(value, MIN_ACT_TIMEOUT_S)
 
 
 @dataclass
 class SessionPolicy:
     max_steps: int = 40
-    max_seconds: float = 300.0
+    # Ruling 112: active agent time only; owner waits (cards, questions, step-mode Go,
+    # pause, take-over) are not counted.
+    max_agent_seconds: float = 600.0
     loop_repeat_limit: int = 4
     # Live session (live_session.py) only:
     perceive_timeout_s: float = 5.0      # per perceive; one retry (Ruling 15)
@@ -32,9 +36,18 @@ class SessionPolicy:
     reasoner_timeout_s: float = 90.0     # one model call (Ruling 47)
     # One act round trip; a timeout = unknown outcome.
     act_timeout_s: float = DEFAULT_ACT_TIMEOUT_S
+    # One run_shell act (Ruling 111); the app kills the command at the act's expiry.
+    shell_act_timeout_s: float = DEFAULT_SHELL_ACT_TIMEOUT_S
     max_refused_in_row: int = 3          # stale / previously-denied proposals in a row
 
     @property
     def act_wait_s(self) -> float:
         """How long one act is waited on: ``act_timeout_s`` floored at the minimum."""
         return floored_act_timeout(self.act_timeout_s)
+
+    def act_wait_for(self, action_name: str) -> float:
+        """How long an act of ``action_name`` is waited on (and its expiry, minus 1 s):
+        run_shell gets ``shell_act_timeout_s`` (Ruling 111), every other act ``act_wait_s``."""
+        if action_name == "run_shell":
+            return floored_act_timeout(self.shell_act_timeout_s, DEFAULT_SHELL_ACT_TIMEOUT_S)
+        return self.act_wait_s

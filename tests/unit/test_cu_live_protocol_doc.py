@@ -9,7 +9,11 @@ from typing import Any
 
 from agent_host.computer_use.actions import validate_action
 from agent_host.computer_use.guard import OWNER_AUTH_CATEGORIES, Guard, GuardCategory
-from agent_host.computer_use.live_session import OUTCOME_UNKNOWN_PREFIX, SCREEN_CHANGED_PREFIX
+from agent_host.computer_use.live_session import (
+    OUTCOME_UNKNOWN_PREFIX,
+    OWNER_HOLD_PREFIX,
+    SCREEN_CHANGED_PREFIX,
+)
 from agent_host.computer_use.ports import act_result_from_payload, screen_state_from_payload
 from tests.unit.test_cu_screen_state import doc_examples, doc_text, table_row
 
@@ -68,7 +72,7 @@ def test_act_result_fixtures_for_each_refusal_kind() -> None:
     assert "typed_chars" in table_row("computer.act_result")
     text = doc_text()
     for needle in ("UTF-16", OUTCOME_UNKNOWN_PREFIX, SCREEN_CHANGED_PREFIX,
-                   "expired — nothing was done"):
+                   "expired — nothing was done", OWNER_HOLD_PREFIX):
         assert needle in text, needle
 
 
@@ -78,6 +82,10 @@ def test_guard_card_example_matches_what_the_backend_sends() -> None:
     assert card["owner_auth"] is (GuardCategory(card["category"]) in OWNER_AUTH_CATEGORIES)
     shell = doc_examples()["ui.guard.shell"]
     assert shell["owner_auth"] is True and "task" not in shell["buttons"]
+    # Ruling 109: run_shell cards carry the exact command; other cards never do.
+    assert shell["command"] == shell["full_what"] == "ls -la ~/Desktop"
+    assert shell["action"] == "run_shell" and card["action"] == "click"
+    assert "command" not in card
     owner_auth_row = next(line for line in doc_text().splitlines()
                           if line.startswith("| `guard.owner_auth`"))
     for category in OWNER_AUTH_CATEGORIES:

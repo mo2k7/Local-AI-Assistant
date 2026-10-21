@@ -38,7 +38,7 @@ from agent_host.computer_use.ports import (
     screen_state_from_payload,
 )
 from agent_host.computer_use.screen_state import ScreenState
-from agent_host.computer_use.types import floored_act_timeout
+from agent_host.computer_use.types import DEFAULT_SHELL_ACT_TIMEOUT_S, floored_act_timeout
 
 logger = logging.getLogger(__name__)
 
@@ -243,25 +243,34 @@ class IPCActuator:
     """
 
     def __init__(
-        self, outbox: Outbox, pending: PendingOps, *, act_timeout_s: float = 15.0
+        self, outbox: Outbox, pending: PendingOps, *, act_timeout_s: float = 15.0,
+        shell_act_timeout_s: float = DEFAULT_SHELL_ACT_TIMEOUT_S,
     ) -> None:
         self._outbox = outbox
         self._pending = pending
         # Floored so expires_at_ms (timeout minus 1 s) is always in the future when sent;
-        # the same floor as the session's wait (SessionPolicy.act_wait_s).
+        # the same floor as the session's wait (SessionPolicy.act_wait_s / act_wait_for).
         self._act_timeout_s = floored_act_timeout(act_timeout_s)
+        self._shell_act_timeout_s = floored_act_timeout(
+            shell_act_timeout_s, DEFAULT_SHELL_ACT_TIMEOUT_S
+        )
 
     @property
     def act_wait_s(self) -> float:
         return self._act_timeout_s
 
-    def _expires_at_ms(self) -> int:
-        return int(time.time() * 1000 + self._act_timeout_s * 1000 - 1000)
+    def _expires_at_ms(self, payload: dict) -> int:
+        # Ruling 111: a run_shell act lives as long as its command may run.
+        wait = (
+            self._shell_act_timeout_s if payload.get("type") == "run_shell"
+            else self._act_timeout_s
+        )
+        return int(time.time() * 1000 + wait * 1000 - 1000)
 
     async def act(self, payload: dict, *, perceive_id: int | None = None) -> ActResult:
         op_id, future = self._pending.open("act")
         message: dict[str, Any] = {
-            "op_id": op_id, "action": payload, "expires_at_ms": self._expires_at_ms()
+            "op_id": op_id, "action": payload, "expires_at_ms": self._expires_at_ms(payload)
         }
         if perceive_id is not None:
             message["perceive_id"] = perceive_id  # Ruling 86
@@ -381,7 +390,13 @@ class IPCGuardPrompt:
             "full_what": self.card_full_what(verdict, action),
             # Ruling 100: the app asks for Touch ID / the login password to approve.
             "owner_auth": verdict.category in OWNER_AUTH_CATEGORIES,
+            # Ruling 109: the planned action's name, so the app never infers it from `what`.
+            "action": action.name if action is not None else "",
         }
+        if action is not None and action.name == "run_shell":
+            # Ruling 109: the exact command the act will carry; the app latches only this
+            # (never the display text, which is escaped and prefixed).
+            card["command"] = str(action.args.get("command", ""))
 
         async def show_and_wait() -> bool | None:
             if not await self._outbox.send("ui", card):

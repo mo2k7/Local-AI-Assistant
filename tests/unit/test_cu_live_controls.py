@@ -1310,3 +1310,109 @@ async def test_typed_chars_prefix_is_utf16_and_not_retyped() -> None:
     item = h.history(1)[0]
     assert item.action.args["text"] == typed  # history records what was entered
     assert not item.ok and "5 characters" in item.note
+
+
+# --- Ruling 110: an owner hold during a perceive or an act is an interruption ----------------
+
+
+OWNER_HOLD_PERCEIVE = "owner_hold: paused by the owner"
+OWNER_HOLD_ACT = "owner_hold: paused by the owner — the action may not have completed"
+
+
+async def _hand_back_after(h: Harness, delay: float) -> None:
+    await asyncio.sleep(delay)
+    h.session.controls.hand_back()
+
+
+@pytest.mark.asyncio
+async def test_take_over_during_perceive_does_not_fail_session() -> None:
+    # probe_takeover: the app cancels the in-flight perceive on take_over (no reply), then
+    # answers the next one with an owner_hold: refusal while the hold is still on its side.
+    from agent_host.computer_use.ports import PerceptionError
+
+    h = Harness([done()], ["hang", PerceptionError(OWNER_HOLD_PERCEIVE), notes("x")],
+                policy=SessionPolicy(perceive_timeout_s=0.5))
+
+    async def owner() -> None:
+        await asyncio.sleep(0.1)
+        h.session.controls.take_over()  # the owner moved the mouse mid-perceive
+        await _hand_back_after(h, 0.2)
+
+    helper = asyncio.create_task(owner())
+    outcome = await h.run()
+    await helper
+    assert outcome.ok, outcome.error
+    states = [f["state"] for f in h.ui.of("state")]
+    assert "taken_over" in states
+    assert not any("could not read the screen" in (s.get("text") or "")
+                   for s in h.ui.of("step"))
+
+
+@pytest.mark.asyncio
+async def test_take_over_during_precheck_resumes_after_hand_back() -> None:
+    state = screen(el(3, "AXButton", "Bold", (500.0, 160.0, 48.0, 24.0)))
+    pressed = screen(el(3, "AXButton", "Bold", (500.0, 160.0, 48.0, 24.0)), title="Edited")
+    h = Harness(
+        [act("click", element_id=3), act("click", element_id=3), done()],
+        [state, "hang", state, state, pressed],
+        policy=SessionPolicy(perceive_timeout_s=0.5),
+    )
+
+    async def owner() -> None:
+        while h.screen.count < 2:  # the pre-check perceive is in flight
+            await asyncio.sleep(0.01)
+        h.session.controls.take_over()
+        await _hand_back_after(h, 0.2)
+
+    helper = asyncio.create_task(owner())
+    outcome = await h.run()
+    await helper
+    assert outcome.ok, outcome.error
+    assert len(h.actuator.payloads) == 1  # nothing ran during the hold; one click after
+    assert len(h.reasoner.calls) == 3  # re-planned after the hand-back
+
+
+@pytest.mark.asyncio
+async def test_owner_hold_act_reply_is_unknown_not_retried() -> None:
+    state = screen(el(3, "AXButton", "Bold", (500.0, 160.0, 48.0, 24.0)))
+    held = ActResult(ok=False, error=OWNER_HOLD_ACT, used="events",
+                     precheck={"found": True}, after=None)
+    h = Harness([act("click", element_id=3), done()], [state], results=[held])
+    h.actuator.gate = asyncio.Event()
+
+    async def owner() -> None:
+        await h.actuator.started.wait()
+        h.session.controls.take_over()
+        h.actuator.gate.set()  # the app replies owner_hold: to the act in flight
+        await _hand_back_after(h, 0.2)
+
+    helper = asyncio.create_task(owner())
+    outcome = await h.run()
+    await helper
+    assert outcome.ok
+    assert len(h.actuator.payloads) == 1  # never retried
+    note = h.history(1)[0].note
+    assert not h.history(1)[0].ok and "unknown" in note and "owner" in note
+
+
+@pytest.mark.asyncio
+async def test_take_over_during_post_act_perceive_records_done_unverified() -> None:
+    state = screen(el(3, "AXButton", "Bold", (500.0, 160.0, 48.0, 24.0)))
+    pressed = screen(el(3, "AXButton", "Bold", (500.0, 160.0, 48.0, 24.0)), title="Edited")
+    h = Harness([act("click", element_id=3), done()], [state, state, "hang", pressed],
+                policy=SessionPolicy(perceive_timeout_s=0.5))
+
+    async def owner() -> None:
+        await h.actuator.started.wait()
+        while h.screen.count < 3:  # the post-act perceive is in flight
+            await asyncio.sleep(0.01)
+        h.session.controls.take_over()
+        await _hand_back_after(h, 0.2)
+
+    helper = asyncio.create_task(owner())
+    outcome = await h.run()
+    await helper
+    assert outcome.ok, outcome.error
+    assert len(h.actuator.payloads) == 1
+    item = next(i for i in h.history(1) if i.action.name == "click")
+    assert "unverified" in item.note and "owner" in item.note

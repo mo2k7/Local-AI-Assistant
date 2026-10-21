@@ -80,7 +80,7 @@ App → backend: JSON-RPC methods. All carry `op_id` (uuid hex) where a reply is
 | A→B | `computer.screen_state` | `{op_id, perceive_id, error?, screenshot_png_b64 ("" allowed), width_pt, height_pt, scale, app_name, bundle_id, window_title, url, elements: [Element], truncated, tier: "ax"\|"canvas"}` |
 | B→A | `act` | `{op_id, action: ActionPayload, expires_at_ms, perceive_id}` |
 | A→B | `computer.act_result` | `{op_id, ok, error, used: "ax"\|"events", precheck: {found, frame, enabled}, after: Element\|null, typed_chars?}` |
-| B→A | `ui` | `{kind, ...}` kinds: `arrow_to{x,y,label}`, `outline{frame,color}`, `step{index,text,status}`, `heard{text,effect}`, `state{state, mode}`, `guard{guard_id, category, what, what_truncated, full_what, why, buttons:[...], timeout_s, frame, owner_auth}`, `guard_resolved{guard_id, decision}`, `ask{ask_id, question}`, `ask_resolved{ask_id, reason}`, `done{summary}`, `error{text}` |
+| B→A | `ui` | `{kind, ...}` kinds: `arrow_to{x,y,label}`, `outline{frame,color}`, `step{index,text,status}`, `heard{text,effect}`, `state{state, mode}`, `guard{guard_id, category, action, what, what_truncated, full_what, why, buttons:[...], timeout_s, frame, owner_auth}`, `guard_resolved{guard_id, decision}`, `ask{ask_id, question}`, `ask_resolved{ask_id, reason}`, `done{summary}`, `error{text}` |
 | A→B | `computer.control` | `{action: pause\|resume\|stop\|undo\|take_over\|hand_back\|step_go\|step_skip\|set_mode, mode?: "auto"\|"step"}` |
 | A→B | `computer.steer` | `{kind: "say"\|"type"\|"point", text?, point?: {x,y}, element_id?, ask_id?}` |
 | A→B | `tool.confirm` (existing) | `{request_id: guard_id, approved: bool, scope?: "once"\|"task"}` (`scope` defaults to `"once"`) |
@@ -523,6 +523,7 @@ One example per `kind`. The spellings of the enumerated values are fixed by C8.
   "kind": "guard",
   "guard_id": "3c1f5a7b9d2e4f60a8b1c3d5e7f90a12",
   "category": "send_submit",
+  "action": "click",
   "what": "Click \"Send\" in Mail",
   "what_truncated": false,
   "full_what": "Click \"Send\" in Mail",
@@ -546,7 +547,8 @@ One example per `kind`. The spellings of the enumerated values are fixed by C8.
 
 A high-risk card (`owner_auth: true`, C9): the app asks for Touch ID or the login password before
 "Allow once" takes effect. A shell card is never shortened and its `full_what` is the exact command
-(R55b, R64):
+(R55b, R64). A `run_shell` card also carries `command` (R109, C9), the exact string the `act` will
+carry; it is the only thing the app's shell latch approves:
 
 <!-- example: ui.guard.shell -->
 ```json
@@ -554,6 +556,7 @@ A high-risk card (`owner_auth: true`, C9): the app asks for Touch ID or the logi
   "kind": "guard",
   "guard_id": "8e0a2c4e6f8143a5b7d9f1a3c5e7b9d0",
   "category": "shell",
+  "action": "run_shell",
   "what": "Run shell command: ls -la ~/Desktop",
   "what_truncated": false,
   "full_what": "ls -la ~/Desktop",
@@ -570,7 +573,8 @@ A high-risk card (`owner_auth: true`, C9): the app asks for Touch ID or the logi
     600.0,
     30.0
   ],
-  "owner_auth": true
+  "owner_auth": true,
+  "command": "ls -la ~/Desktop"
 }
 ```
 
@@ -666,15 +670,17 @@ so that the two lanes cannot drift. A change to any of them is a change to this 
 **C1. Errors and `op_id`.** A reply carries the `op_id` of the request it answers. In
 `computer.screen_state`, `error` is optional; when it is a non-empty string the app could not perceive,
 every other field may be missing, and the backend treats the whole message as a failed perception
-(`parse_screen_state` raises `ValueError` carrying the app's text). In `computer.act_result`, `error`
+(`parse_screen_state` raises `ValueError` carrying the app's text), except an `owner_hold:` error,
+which is an interruption (below). In `computer.act_result`, `error`
 is always present: `""` when `ok` is true, otherwise one human-readable sentence that the backend may
-show to the model. Code must not parse it, except for three machine-readable prefixes:
+show to the model. Code must not parse it, except for four machine-readable prefixes:
 
 | `error` starts with | Meaning | Backend |
 |---|---|---|
 | `outcome_unknown:` | The app cannot tell whether the action happened (R50) | Treated like an act timeout: never retried, the model is told to re-check the screen |
 | `screen changed since this action was planned` | The app perceived again after the backend's pre-check (R86, C11) | Nothing was done; re-perceive and re-plan |
 | `expired — nothing was done` | The act was read after `expires_at_ms` (R84, C12) | Nothing was done; reported as a failed step, never retried |
+| `owner_hold:` | The owner paused or took over (R110). On an `act`: it was cancelled or refused by the hold and may have partly happened. On a `screen_state` `error`: the perceive was cancelled or refused by the hold | An interruption, not a failure: an act is treated like `outcome_unknown:` (never retried); a perceive is never a perception failure. The backend waits for the hand-back, then looks again |
 
 **C2. Pre-check.** `precheck` describes the target element as the app found it just before acting:
 `found` (it still resolves), `frame` (its current `[x, y, w, h]`, or `null` when `found` is false or
@@ -767,6 +773,13 @@ A decision never comes from voice. When `owner_auth` is `true` (R100) the app re
 login password before it sends an approving `tool.confirm`; the app treats the union of this flag and
 its own list as authoritative (fail closed).
 
+`action` (R109) is the planned action's name (`run_shell`, `click`, `type_text`, ...) on every
+card, so the app decides what kind of card it is from `action`, never from `what`.
+`command` (R109) is present only on a card whose `action` is `run_shell` and holds the exact command string
+the `act` will carry. The app latches only `command` for that act (never `what` / `full_what`, which
+are display text); a SHELL card without a string `command` cannot be approved, and SHELL-category
+cards for other actions (typing into a terminal, a launcher) never fill the latch.
+
 **C10. Perception limits.** The backend asks for `max_elements: 400`. The app returns visible elements
 only, to depth 25, spending at most 0.25 s on any single AX call, and sets `truncated: true` when any
 cap cut the list. `value` is at most 200 characters. `tier` is `"ax"` when the app exposed an
@@ -780,8 +793,9 @@ used. If the app has perceived again since then, it refuses the act with the `sc
 this action was planned` prefix (C1) and does nothing.
 
 **C12. `expires_at_ms` (R84).** Every `act` carries `expires_at_ms`: unix epoch milliseconds,
-`max(act_timeout, 3 s) − 1 s` after it was sent, so it always expires before the backend stops
-waiting. The app refuses an act it reads after that (or whose `expires_at_ms` is missing or not a
+`max(act_timeout, 3 s) − 1 s` after it was sent (15 s − 1 s by default; a `run_shell` act uses the
+shell act timeout, 60 s − 1 s, R111), so it always expires before the backend stops waiting. The app
+kills a shell command's process group when its act expires, so a command never outlives its act. The app refuses an act it reads after that (or whose `expires_at_ms` is missing or not a
 number) with `expired — nothing was done`, and stops a long act (typing, a drag) between steps once
 it expires.
 

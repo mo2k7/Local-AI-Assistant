@@ -1224,3 +1224,121 @@ async def test_guard_payload_owner_auth_for_high_risk_categories(
                            allow_for_task_permitted=False)
     assert await prompt.ask(verdict, None) == "timeout"  # unanswered: default deny
     assert len(cards) == 1 and cards[0]["owner_auth"] is owner_auth
+
+
+# --- Ruling 109: the exact command on a run_shell card ---------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_guard_payload_carries_exact_command_for_run_shell_only() -> None:
+    from agent_host.computer_use.actions import validate_action
+    from agent_host.computer_use.guard import Guard
+    from agent_host.computer_use.live_ipc import IPCGuardPrompt, Outbox
+    from agent_host.computer_use.ports import screen_state_from_payload
+
+    cards: list[dict] = []
+
+    async def send(action: str, payload: dict) -> bool:
+        if payload.get("kind") == "guard":
+            cards.append(payload)
+        return True
+
+    prompt = IPCGuardPrompt(Outbox(send), register=lambda gid, fut: True,
+                            unregister=lambda gid: None, scope_of=lambda gid: "once",
+                            timeout_s=0.05)
+    state = screen_state_from_payload({**textedit_state("p1"), "perceive_id": 1})
+    command = "printf 'a\\nb'  |  wc -l"  # escapes and double spaces: never the display text
+    shell = validate_action("run_shell", {"intent": "Count", "command": command}, state)
+    verdict = Guard().check(shell, state)
+    assert verdict is not None
+    await prompt.ask(verdict, None, action=shell)
+    assert cards[-1]["command"] == command == shell.args["command"]
+    assert cards[-1]["what"] != command  # the display text differs; the app latches `command`
+    # A SHELL-category card that is not run_shell (typing into a terminal) has no command.
+    term = screen_state_from_payload({
+        **textedit_state("p2"), "perceive_id": 2, "app_name": "Terminal",
+        "bundle_id": "com.apple.Terminal"})
+    typed = validate_action("type_text", {"intent": "x", "element_id": 7, "text": "ls\n"}, term)
+    typed_verdict = Guard().check(typed, term)
+    assert typed_verdict is not None and typed_verdict.category.value == "shell"
+    await prompt.ask(typed_verdict, None, action=typed)
+    assert "command" not in cards[-1]
+    click = validate_action("click", {"intent": "x", "element_id": 8}, state)
+    send_verdict = Guard().check(
+        validate_action("click", {"intent": "Send it", "element_id": 8}, state), state)
+    if send_verdict is not None:
+        await prompt.ask(send_verdict, None, action=click)
+        assert "command" not in cards[-1]
+
+
+# --- Ruling 111: a run_shell act gets its own (longer) wait and expiry ------------------------
+
+
+@pytest.mark.asyncio
+async def test_run_shell_uses_shell_act_timeout_and_expiry() -> None:
+    import contextlib
+    import time as _time
+
+    from agent_host.computer_use.live_ipc import IPCActuator, Outbox, PendingOps
+
+    policy = SessionPolicy()
+    assert policy.shell_act_timeout_s == 60.0
+    assert policy.act_wait_for("run_shell") == 60.0
+    assert policy.act_wait_for("click") == policy.act_wait_s == 15.0
+    assert SessionPolicy(shell_act_timeout_s=float("nan")).act_wait_for("run_shell") == 60.0
+
+    sent: list[dict] = []
+
+    async def send(action: str, payload: dict) -> bool:
+        sent.append(payload)
+        return True
+
+    actuator = IPCActuator(Outbox(send), PendingOps(), act_timeout_s=policy.act_timeout_s,
+                           shell_act_timeout_s=policy.shell_act_timeout_s)
+    for payload, wait in (({"type": "run_shell", "command": "sleep 30"}, 60.0),
+                          ({"type": "click", "x": 1.0, "y": 2.0}, 15.0)):
+        before = int(_time.time() * 1000)
+        task = asyncio.create_task(actuator.act(payload, perceive_id=1))
+        await until(lambda p=payload: bool(sent) and sent[-1]["action"] == p)
+        after = int(_time.time() * 1000)
+        expires = sent[-1]["expires_at_ms"]
+        assert before + (wait - 1) * 1000 <= expires <= after + (wait - 1) * 1000
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+
+    # The session waits as long as the app may still run the command (60 s, not 15 s).
+    model = Model([call("run_shell", intent="Wait", command="sleep 20"), BLOCK])
+    infra, app, audit, client = make(model, policy=SessionPolicy(
+        perceive_timeout_s=1.0, act_timeout_s=1.0, reasoner_timeout_s=5.0, ask_timeout_s=2.0,
+        shell_act_timeout_s=60.0))
+    app.on_guard = lambda card: (True, "once")
+    app.on_act = lambda action: None  # the command is still running
+    session = asyncio.create_task(run(infra, client))
+    await until(lambda: bool(app.acts()))
+    act_msg = app.acts()[0]
+    assert act_msg["expires_at_ms"] - int(_time.time() * 1000) > 50_000
+    await asyncio.sleep(3.5)  # past the 3 s floor of an ordinary act
+    assert model.calls == 1  # still waiting for the shell act; not timed out
+    await infra.handle_computer_stop(Req("stop", {}), client)
+    # The app halts locally, kills the command and answers the act it was running.
+    await infra.handle_computer_act_result(Req("halted", {
+        "op_id": act_msg["op_id"], "ok": False, "error": "halted — the owner stopped",
+        "used": "events", "precheck": {"found": True}, "after": None}), client)
+    await asyncio.wait_for(session, timeout=5)
+
+
+@pytest.mark.asyncio
+async def test_guard_payload_carries_action_name() -> None:
+    # Ruling 109 addendum: every card names the planned action, so the app can tell a
+    # run_shell card from other SHELL cards without parsing `what`.
+    model = Model([call("run_shell", intent="List", command="ls ~/Desktop"),
+                   call("click", intent="Send", element_id=6),
+                   call("done", intent="Finish", summary="x", evidence="y")])
+    infra, app, audit, client = make(model)
+    app.on_perceive = lambda op_id, n: mail_state(op_id)
+    app.on_guard = lambda card: (False, None)
+    await run(infra, client)
+    cards = app.ui("guard")
+    assert [c["action"] for c in cards] == ["run_shell", "click"]
+    assert cards[0]["command"] == "ls ~/Desktop" and "command" not in cards[1]

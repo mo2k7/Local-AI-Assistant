@@ -30,7 +30,11 @@ from agent_host.core.services.prompt_service import (
     _VERBOSITY_LEVEL_BY_NAME,
 )
 from agent_host.contracts.types.domain import ExecutionMode, MemoryMode
-from agent_host.core.reliability import TimeoutBudget
+from agent_host.core.reliability import (
+    TimeoutBudget,
+    exempt_from_prompt_timeout,
+    run_with_prompt_timeout,
+)
 from agent_host.observability import (
     reset_request_context,
     set_request_context,
@@ -534,7 +538,8 @@ class InfrastructureHandlers:
                 # as in-flight for request-scoped status/result routing.
                 await task_start_gate.wait()
                 try:
-                    await asyncio.wait_for(
+                    # Ruling 112: a computer-use session inside this prompt is exempt.
+                    await run_with_prompt_timeout(
                         orchestrator.process_prompt(
                             request,
                             client,
@@ -551,7 +556,7 @@ class InfrastructureHandlers:
                             deep_think,
                             correlation_id,
                         ),
-                        timeout=timeout_budget.prompt_timeout_seconds,
+                        timeout_budget.prompt_timeout_seconds,
                     )
                 except asyncio.TimeoutError:
                     timeout_data = {
@@ -977,6 +982,23 @@ class InfrastructureHandlers:
         ``computer.act_result``, owner input through ``computer.control`` /
         ``computer.steer`` / ``tool.confirm`` (guard cards).
         """
+        # Ruling 112: the session has its own limits (agent time only, owner time
+        # excluded); it never counts toward the enclosing prompt's timeout.
+        with exempt_from_prompt_timeout():
+            return await self._run_computer_session(
+                task=task, client=client, envelope_request_id=envelope_request_id,
+                require_in_flight=require_in_flight, model=model,
+            )
+
+    async def _run_computer_session(
+        self,
+        *,
+        task: str,
+        client: Any,
+        envelope_request_id: str,
+        require_in_flight: bool = True,
+        model: str | None = None,
+    ) -> dict[str, Any]:
         from agent_host.computer_use.guard import Guard
         from agent_host.computer_use.live_ipc import (
             GUARD_TIMEOUT_S,
@@ -1070,7 +1092,10 @@ class InfrastructureHandlers:
         session = LiveSession(
             reasoner,
             IPCScreenSource(outbox, pending),
-            IPCActuator(outbox, pending, act_timeout_s=policy.act_timeout_s),
+            IPCActuator(
+                outbox, pending, act_timeout_s=policy.act_timeout_s,
+                shell_act_timeout_s=policy.shell_act_timeout_s,
+            ),
             ui_sink,
             Guard(),
             IPCGuardPrompt(

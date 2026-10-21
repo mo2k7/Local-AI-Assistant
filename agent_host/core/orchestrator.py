@@ -8,6 +8,7 @@ closure captures from the outer scope.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import logging
 import time
@@ -17,6 +18,7 @@ from typing import Any, Callable, Optional
 from google.genai import types
 
 from agent_host.contracts.types.domain import ExecutionMode
+from agent_host.core.reliability import exempt_from_prompt_timeout
 from agent_host.contracts.types.tool_context import (
     ImageToolContext,
     NoteToolContext,
@@ -1723,10 +1725,17 @@ class PromptOrchestrator:
                                     require_in_flight=True,
                                 )
                             try:
-                                approved = await asyncio.wait_for(
-                                    confirmation_future,
-                                    timeout=self._confirmation_timeout_seconds,
-                                )
+                                # Ruling 112: waiting for the owner to approve a
+                                # computer-use task is not prompt time.
+                                with (
+                                    exempt_from_prompt_timeout()
+                                    if _is_computer_use
+                                    else contextlib.nullcontext()
+                                ):
+                                    approved = await asyncio.wait_for(
+                                        confirmation_future,
+                                        timeout=self._confirmation_timeout_seconds,
+                                    )
                             except asyncio.TimeoutError:
                                 if not _is_computer_use:
                                     raise
