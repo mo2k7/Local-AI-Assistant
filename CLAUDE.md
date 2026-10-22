@@ -60,9 +60,16 @@ The LLM is treated as an **untrusted principal**. Do not weaken these without ex
 ## Environment
 
 - Python **3.13** venv, in-project at `.venv/` (`poetry.toml` sets `in-project = true`).
-  If it breaks (e.g. Homebrew Python upgrade, or console-script shims pointing at an
+  On the iCloud checkout `.venv` is a symlink to `.venv.nosync/`. iCloud never syncs
+  `*.nosync` names, so it can't offload the env's files, which would make imports hang.
+  `start_latest_app.sh` sets this up, and moves a real `.venv` there once.
+  If the env breaks (e.g. Homebrew Python upgrade, or console-script shims pointing at an
   old project path after the folder moved), recreate it:
-  `rm -rf .venv && poetry env use python3.13 && poetry install`.
+  `rm -rf .venv .venv.nosync && python3.13 -m venv .venv.nosync && ln -s .venv.nosync .venv && poetry install`
+  (or delete both and let `start_latest_app.sh` rebuild it).
+- The app build (`start_latest_app.sh`/`run_frontend.sh`) writes to
+  `~/Library/Caches/com.aiagent.AIAgentApp/swift-build`, not `ui/.build`. It is incremental;
+  `--clean` wipes it, and a failed incremental build is retried once from clean.
 - `.env` required (`GOOGLE_API_KEY`); see `.env.example` for all `AI_AGENT_*` flags.
   The backend validates the key at startup by listing models live, so it needs network
   and a valid key to start.

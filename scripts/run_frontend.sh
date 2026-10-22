@@ -73,7 +73,7 @@ if [[ "${SKIP_BUILD}" -eq 0 ]]; then
   echo "[frontend] Building Swift frontend…"
   if ! (
     cd "${PROJECT_ROOT}"
-    swift build --package-path ui -c debug
+    swift build --package-path ui -c debug --scratch-path "${AI_AGENT_SWIFT_BUILD_DIR}"
   ) >>"${LOG_FILE}" 2>&1; then
     echo "[frontend] FATAL: Swift build failed. See ${LOG_FILE}" >&2
     exit 1
@@ -82,7 +82,7 @@ if [[ "${SKIP_BUILD}" -eq 0 ]]; then
 fi
 
 # Verify the binary actually exists before trying to run
-BINARY_PATH="${PROJECT_ROOT}/ui/.build/debug/AIAgentApp"
+BINARY_PATH="${AI_AGENT_SWIFT_BUILD_DIR}/debug/AIAgentApp"
 if [[ ! -x "${BINARY_PATH}" ]]; then
   echo "[frontend] FATAL: built binary not found at ${BINARY_PATH}" >&2
   exit 1
@@ -127,7 +127,7 @@ rm -rf "${APP_BUNDLE}"
 mkdir -p "${APP_BUNDLE}/Contents/MacOS"
 cp "${BINARY_PATH}" "${APP_BUNDLE}/Contents/MacOS/AIAgentApp"
 # SwiftPM resource bundles are looked up next to the executable — carry them over.
-for _res in "${PROJECT_ROOT}"/ui/.build/debug/*.bundle; do
+for _res in "${AI_AGENT_SWIFT_BUILD_DIR}"/debug/*.bundle; do
   [[ -e "${_res}" ]] && cp -R "${_res}" "${APP_BUNDLE}/Contents/MacOS/" 2>/dev/null || true
 done
 cat > "${APP_BUNDLE}/Contents/Info.plist" <<PLIST
