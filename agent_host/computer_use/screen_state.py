@@ -1,0 +1,376 @@
+# agent_host/computer_use/screen_state.py
+"""Screen State: what the Mac app perceived, as the backend and the model see it.
+
+This is the Python half of the ``computer.screen_state`` wire contract documented in
+``docs/computer-use-live-protocol.md`` (the Swift half is ``LiveElement`` /
+``ScreenStateProvider``). Both sides are tested against the shared fixtures in
+``tests/fixtures/computer_use/``.
+
+Ring rule: standard library only. Nothing here may import another ``agent_host`` module.
+
+The app is an untrusted source of text (labels and values come from whatever app is on
+screen), and the model is an untrusted principal, so this module is deliberately
+defensive in two directions:
+
+* ``parse_screen_state`` / ``parse_element`` validate the wire payload strictly and raise
+  ``ValueError`` (never ``KeyError`` / ``TypeError``) on anything malformed, and they never
+  keep the value of a secure (password) field, even if the sender included one.
+* ``to_model_text`` renders every string JSON-quoted on a single line, so element text can
+  neither fake extra element lines nor break the one-line-per-element format.
+"""
+
+import hashlib
+import json
+import math
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from typing import Any
+
+#: What a secure field's value is replaced with in text shown to the model.
+SECURE_MASK = "••••"
+#: Last line of ``to_model_text`` when the element list is incomplete.
+TRUNCATION_MARKER = "(element list truncated)"
+#: Shown instead of an empty string when there are no elements (e.g. canvas apps).
+NO_ELEMENTS_LINE = "(no accessible elements)"
+
+TIERS = ("ax", "canvas")
+
+_SECURE_ROLE = "AXSecureTextField"
+_MAX_RENDERED_CHARS = 200
+# Characters ``str.splitlines`` treats as line breaks that ``json.dumps`` leaves raw.
+_LINE_BREAKS = {"\x85": "\\u0085", "\u2028": "\\u2028", "\u2029": "\\u2029"}
+
+
+@dataclass(frozen=True)
+class Element:
+    """One accessibility element. ``frame`` is (x, y, w, h) in screen points, top-left origin."""
+
+    id: int
+    role: str
+    subrole: str
+    label: str
+    value: str
+    frame: tuple[float, float, float, float]
+    enabled: bool
+    focused: bool
+    selected: bool
+    secure: bool
+    text_selection: tuple[int, int] | None
+    actions: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class ScreenState:
+    """A perception result: annotated-screenshot payload plus the element map."""
+
+    # repr=False: a base64 screenshot is megabytes and must not land in logs/test output.
+    screenshot_png_b64: str = field(repr=False)
+    width_pt: int
+    height_pt: int
+    scale: float
+    app_name: str
+    bundle_id: str
+    window_title: str
+    url: str
+    elements: tuple[Element, ...]
+    truncated: bool
+    tier: str
+    #: The app's number for this perceive (Ruling 86); -1 when the payload had none.
+    perceive_id: int = -1
+
+    def element(self, id: int) -> Element | None:
+        """The element with this id, or ``None``."""
+        for el in self.elements:
+            if el.id == id:
+                return el
+        return None
+
+    def fingerprint(self) -> str:
+        """Hash of what is visible, for change detection (progress / post-checks).
+
+        Covers app, window title, url and each element's (id, role, label, value, frame).
+        The screenshot is excluded (it changes with the cursor, clock, animations), and so
+        are focus/selection flags. Order of ``elements`` does not matter.
+        """
+        rows = sorted(
+            (el.id, el.role, el.label, el.value, tuple(float(c) for c in el.frame))
+            for el in self.elements
+        )
+        canonical = json.dumps(
+            [
+                self.app_name,
+                self.window_title,
+                self.url,
+                [
+                    [r_id, role, label, value, list(frame)]
+                    for r_id, role, label, value, frame in rows
+                ],
+            ],
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
+        return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+    def to_model_text(self, limit: int = 400) -> str:
+        """The element list as the model reads it: one line per element.
+
+        ``#id role "label" = "value" [flags]`` — the ``= "value"`` part is omitted when the
+        value is empty, a secure field's value is always shown as ``"••••"``, and flags
+        (``focused``, ``selected``, ``disabled``, ``secure``, ``sel=loc,len``) are omitted
+        when none apply. At most ``limit`` elements are listed; if the list was cut (by
+        ``limit`` or by the app's own cap) the last line is ``(element list truncated)``.
+        """
+        shown = self.elements[: max(limit, 0)]
+        lines = [_element_line(el) for el in shown]
+        if not lines:
+            lines.append(NO_ELEMENTS_LINE)
+        if self.truncated or len(shown) < len(self.elements):
+            lines.append(TRUNCATION_MARKER)
+        return "\n".join(lines)
+
+
+# --- rendering ------------------------------------------------------------------------
+
+
+def _quote(text: str) -> str:
+    """JSON-quote ``text`` onto one physical line (also neutralises Unicode line breaks)."""
+    if len(text) > _MAX_RENDERED_CHARS:
+        text = text[:_MAX_RENDERED_CHARS] + "…"
+    quoted = json.dumps(text, ensure_ascii=False)
+    for raw, escaped in _LINE_BREAKS.items():
+        quoted = quoted.replace(raw, escaped)
+    return quoted
+
+
+def _token(text: str) -> str:
+    """A role rendered as a bare token: whitespace/control characters become underscores."""
+    cleaned = "".join(ch if ch.isprintable() and not ch.isspace() else "_" for ch in text)
+    return cleaned[:60] or "?"
+
+
+def _element_line(el: Element) -> str:
+    parts = [f"#{el.id}", _token(el.role), _quote(el.label)]
+    if el.secure:
+        parts.append(f"= {_quote(SECURE_MASK)}")
+    elif el.value:
+        parts.append(f"= {_quote(el.value)}")
+
+    flags: list[str] = []
+    if el.focused:
+        flags.append("focused")
+    if el.selected:
+        flags.append("selected")
+    if not el.enabled:
+        flags.append("disabled")
+    if el.secure:
+        flags.append("secure")
+    elif el.text_selection is not None:
+        flags.append(f"sel={el.text_selection[0]},{el.text_selection[1]}")
+    if flags:
+        parts.append(f"[{' '.join(flags)}]")
+    return " ".join(parts)
+
+
+# --- parsing --------------------------------------------------------------------------
+
+
+def parse_screen_state(payload: Mapping[str, Any]) -> ScreenState:
+    """Validate a ``computer.screen_state`` payload and build a ``ScreenState``.
+
+    Raises ``ValueError`` if ``payload`` is not a mapping, has a non-empty ``error`` (the
+    app could not perceive; the message carries the app's text), is missing a key, has a
+    wrongly-typed value, has an unknown ``tier`` or has duplicate element ids. Unknown
+    extra keys are ignored. The value of every secure element is discarded.
+    """
+    if not isinstance(payload, Mapping):
+        raise ValueError(f"screen_state: payload must be an object, got {type(payload).__name__}")
+
+    error = payload.get("error")
+    if error not in (None, ""):
+        if isinstance(error, str):
+            raise ValueError(f"screen_state: perception failed: {error}")
+        raise ValueError("screen_state: 'error' must be a string")
+
+    tier = _get_str(payload, "tier", "screen_state")
+    if tier not in TIERS:
+        raise ValueError(f"screen_state: 'tier' must be one of {TIERS}, got {tier!r}")
+
+    raw_elements = _get(payload, "elements", "screen_state")
+    if not isinstance(raw_elements, list | tuple):
+        raise ValueError("screen_state: 'elements' must be a list")
+    elements = tuple(
+        parse_element(raw, where=f"elements[{i}]") for i, raw in enumerate(raw_elements)
+    )
+    seen: set[int] = set()
+    for el in elements:
+        if el.id in seen:
+            raise ValueError(f"screen_state: duplicate element id {el.id}")
+        seen.add(el.id)
+
+    scale = _get_number(payload, "scale", "screen_state")
+    if scale <= 0:
+        raise ValueError("screen_state: 'scale' must be positive")
+
+    return ScreenState(
+        screenshot_png_b64=_get_str(payload, "screenshot_png_b64", "screen_state"),
+        width_pt=_get_int(payload, "width_pt", "screen_state"),
+        height_pt=_get_int(payload, "height_pt", "screen_state"),
+        scale=scale,
+        app_name=_get_str(payload, "app_name", "screen_state"),
+        bundle_id=_get_str(payload, "bundle_id", "screen_state"),
+        window_title=_get_str(payload, "window_title", "screen_state"),
+        url=_get_str(payload, "url", "screen_state"),
+        elements=elements,
+        truncated=_get_bool(payload, "truncated", "screen_state"),
+        tier=tier,
+        perceive_id=_get_perceive_id(payload),
+    )
+
+
+def _get_perceive_id(payload: Mapping[str, Any]) -> int:
+    """``perceive_id`` (Ruling 86): absent ⇒ -1; present ⇒ a non-negative integer."""
+    if "perceive_id" not in payload:
+        return -1
+    value = payload["perceive_id"]
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ValueError("screen_state: 'perceive_id' must be a non-negative integer")
+    return value
+
+
+def parse_element(payload: Mapping[str, Any], *, where: str = "element") -> Element:
+    """Validate one wire ``Element`` (also used for ``act_result.after``).
+
+    Same rules as ``parse_screen_state``. The value is dropped when the element is secure,
+    which includes any element whose role or subrole is ``AXSecureTextField`` even if the
+    sender forgot to set ``secure``.
+    """
+    if not isinstance(payload, Mapping):
+        raise ValueError(f"{where}: must be an object, got {type(payload).__name__}")
+
+    role = _get_str(payload, "role", where)
+    subrole = _get_str(payload, "subrole", where)
+    secure = _get_bool(payload, "secure", where) or _SECURE_ROLE in (role, subrole)
+    value = _get_str(payload, "value", where)
+
+    return Element(
+        id=_get_int(payload, "id", where),
+        role=role,
+        subrole=subrole,
+        label=_get_str(payload, "label", where),
+        value="" if secure else value,
+        frame=_parse_frame(_get(payload, "frame", where), f"{where}.frame"),
+        enabled=_get_bool(payload, "enabled", where),
+        focused=_get_bool(payload, "focused", where),
+        selected=_get_bool(payload, "selected", where),
+        secure=secure,
+        text_selection=_parse_selection(_get(payload, "text_selection", where), where),
+        actions=_parse_actions(_get(payload, "actions", where), where),
+    )
+
+
+def _get(payload: Mapping[str, Any], key: str, where: str) -> Any:
+    if key not in payload:
+        raise ValueError(f"{where}: missing key {key!r}")
+    return payload[key]
+
+
+def _get_str(payload: Mapping[str, Any], key: str, where: str) -> str:
+    value = _get(payload, key, where)
+    if not isinstance(value, str):
+        raise ValueError(f"{where}: {key!r} must be a string, got {type(value).__name__}")
+    return value
+
+
+def _get_bool(payload: Mapping[str, Any], key: str, where: str) -> bool:
+    value = _get(payload, key, where)
+    if not isinstance(value, bool):
+        raise ValueError(f"{where}: {key!r} must be a boolean, got {type(value).__name__}")
+    return value
+
+
+def _get_int(payload: Mapping[str, Any], key: str, where: str) -> int:
+    value = _get(payload, key, where)
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError(f"{where}: {key!r} must be an integer, got {type(value).__name__}")
+    return value
+
+
+def _get_number(payload: Mapping[str, Any], key: str, where: str) -> float:
+    return _as_number(_get(payload, key, where), f"{where}: {key!r}")
+
+
+def _as_number(value: Any, what: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        raise ValueError(f"{what} must be a number, got {type(value).__name__}")
+    if not math.isfinite(value):
+        raise ValueError(f"{what} must be finite")
+    return float(value)
+
+
+def _parse_frame(value: Any, what: str) -> tuple[float, float, float, float]:
+    if not isinstance(value, list | tuple) or len(value) != 4:
+        raise ValueError(f"{what} must be a list of 4 numbers [x, y, w, h]")
+    x, y, w, h = (_as_number(v, what) for v in value)
+    if w < 0 or h < 0:
+        raise ValueError(f"{what} must not have a negative width or height")
+    return (x, y, w, h)
+
+
+def _parse_selection(value: Any, where: str) -> tuple[int, int] | None:
+    if value is None:
+        return None
+    if (
+        not isinstance(value, list | tuple)
+        or len(value) != 2
+        or any(isinstance(v, bool) or not isinstance(v, int) or v < 0 for v in value)
+    ):
+        raise ValueError(f"{where}: 'text_selection' must be null or [location, length] integers")
+    return (value[0], value[1])
+
+
+def _parse_actions(value: Any, where: str) -> tuple[str, ...]:
+    if not isinstance(value, list | tuple) or not all(isinstance(a, str) for a in value):
+        raise ValueError(f"{where}: 'actions' must be a list of strings")
+    return tuple(value)
+
+
+#: Rulings 95/97: roles that hold a whole page, pane or collection. The ONE list: the
+#: guard and the session both import it.
+CONTAINER_ROLES = frozenset(
+    {
+        "AXWindow", "AXWebArea", "AXScrollArea", "AXSplitGroup", "AXSheet", "AXBrowser",
+        "AXTable", "AXOutline", "AXList", "AXApplication", "AXTabGroup", "AXGroup",
+        "AXLayoutArea",
+    }
+)
+#: ... or any element covering at least this share of the window.
+CONTAINER_WINDOW_SHARE = 0.25
+
+
+def _window_area(state: ScreenState) -> float:
+    """The window for the 25% rule, failing closed: the largest AXWindow, else the
+    bounding box of every element. Never the screen size (a big element in a smaller
+    window would slip under 25%). The payload carries no separate front-window frame."""
+    windows = [w for w in state.elements if w.role == "AXWindow"]
+    if windows:
+        return max(w.frame[2] * w.frame[3] for w in windows)
+    if not state.elements:
+        return 0.0
+    left = min(e.frame[0] for e in state.elements)
+    top = min(e.frame[1] for e in state.elements)
+    right = max(e.frame[0] + e.frame[2] for e in state.elements)
+    bottom = max(e.frame[1] + e.frame[3] for e in state.elements)
+    return max(right - left, 0.0) * max(bottom - top, 0.0)
+
+
+def is_container(el: Element, state: ScreenState) -> bool:
+    """Whether ``el`` is a container (Rulings 95/97): a container role, or any element
+    covering at least 25% of the window (see ``_window_area``).
+
+    The one definition used by the session (point-keyed denials) and the guard (no
+    "Allow for this task" on a container).
+    """
+    if el.role in CONTAINER_ROLES:
+        return True
+    window_area = _window_area(state)
+    return window_area > 0 and el.frame[2] * el.frame[3] >= CONTAINER_WINDOW_SHARE * window_area

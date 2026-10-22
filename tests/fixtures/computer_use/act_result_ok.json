@@ -1,0 +1,25 @@
+{
+  "op_id": "7f3a9c1e2b4d4e58a0c6d1f9b2e3a4c5",
+  "ok": true,
+  "error": "",
+  "used": "ax",
+  "precheck": {
+    "found": true,
+    "frame": [320.0, 200.0, 800.0, 520.0],
+    "enabled": true
+  },
+  "after": {
+    "id": 7,
+    "role": "AXTextArea",
+    "subrole": "",
+    "label": "Text",
+    "value": "Meeting notes\nBuy milk\nCall Sam\nDentist 3pm",
+    "frame": [320.0, 200.0, 800.0, 520.0],
+    "enabled": true,
+    "focused": true,
+    "selected": false,
+    "secure": false,
+    "text_selection": [43, 0],
+    "actions": []
+  }
+}

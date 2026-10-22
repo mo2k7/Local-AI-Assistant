@@ -1,0 +1,17 @@
+{
+  "op_id": "9b2d4f6a8c0e4a1b93d5f7a9c1e3b5d7",
+  "ok": false,
+  "error": "outcome_unknown: the app stopped answering during the click; it may or may not have happened",
+  "used": "events",
+  "precheck": {
+    "found": true,
+    "frame": [
+      840.0,
+      520.0,
+      80.0,
+      40.0
+    ],
+    "enabled": true
+  },
+  "after": null
+}

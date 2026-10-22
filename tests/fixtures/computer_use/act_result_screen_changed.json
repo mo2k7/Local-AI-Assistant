@@ -1,0 +1,12 @@
+{
+  "op_id": "9b2d4f6a8c0e4a1b93d5f7a9c1e3b5d7",
+  "ok": false,
+  "error": "screen changed since this action was planned (perceive 3, now 4); nothing was done",
+  "used": "ax",
+  "precheck": {
+    "found": true,
+    "frame": null,
+    "enabled": true
+  },
+  "after": null
+}

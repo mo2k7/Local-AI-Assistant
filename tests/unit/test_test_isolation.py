@@ -52,9 +52,23 @@ def test_hash_pin_rotation_settings_are_not_inherited() -> None:
 
 
 def test_guarded_security_files_are_tracked() -> None:
+    # Only tracked files can be required here. The hash-pin store is a gitignored
+    # runtime file (absent in a clean checkout), so it is guarded only when present.
     digests = guarded_file_digests()
-    assert ".ai-agent-security/unified_planning_hash_store.json" in digests
     assert (
         "agent_host/adapters/tools/browse_web/data/browse_security_attestation.json"
         in digests
+    )
+    store = REPO_ROOT / ".ai-agent-security" / "unified_planning_hash_store.json"
+    if store.is_file():
+        assert ".ai-agent-security/unified_planning_hash_store.json" in digests
+
+
+def test_guarded_globs_cover_the_runtime_hash_pin_store(tmp_path: Path) -> None:
+    store = tmp_path / ".ai-agent-security" / "unified_planning_hash_store.json"
+    store.parent.mkdir()
+    store.write_text("{}", encoding="utf-8")
+
+    assert ".ai-agent-security/unified_planning_hash_store.json" in guarded_file_digests(
+        tmp_path
     )

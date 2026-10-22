@@ -219,7 +219,8 @@ def format_tool_belt(tools: Sequence[dict[str, Any]]) -> str:
     if "computer_use" in available_tool_names:
         lines.extend(
             [
-                "- Use `computer_use` whenever the user wants you to **operate the Mac like a human would**: open an app and interact with it, click/type/scroll, browse inside an app (Safari, Mail, etc.), or run terminal commands as part of a task. It captures the screen and drives the real cursor/keyboard.",
+                "- Use `computer_use` whenever the user wants you to **operate the Mac like a human would**: open an app and interact with it, click/type/scroll, browse inside an app (Safari, Mail, etc.), or run terminal commands as part of a task. It works live and element-precise: it reads the screen's accessibility elements (with a screenshot), acts on exact controls, and checks each step's effect while the user watches and can pause, steer or take over.",
+                "- `computer_use` stops for the user's OK before anything destructive (deleting, sending or submitting, purchases, shell commands, settings changes, permissions, credentials). Describe the task plainly; never ask it to type passwords. If it reports a step as denied or unverified, tell the user rather than claiming success.",
                 "- Route requests like 'open Safari and …', 'use my computer to …', 'control my Mac', 'open <app> and do X', 'go to <site> and …', or any multi-step on-screen task to `computer_use`.",
                 "- Prefer `computer_use` over `open_item` for ANY request that involves *doing something* in an app, not merely revealing a file. `open_item` only surfaces a file/app in Finder; it cannot click, type, or navigate.",
             ]

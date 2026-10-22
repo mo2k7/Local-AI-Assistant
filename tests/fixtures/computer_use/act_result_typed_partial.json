@@ -1,0 +1,18 @@
+{
+  "op_id": "9b2d4f6a8c0e4a1b93d5f7a9c1e3b5d7",
+  "ok": false,
+  "error": "stopped at Return/Tab after 5 characters — the rest was not typed",
+  "used": "events",
+  "precheck": {
+    "found": true,
+    "frame": [
+      400.0,
+      200.0,
+      600.0,
+      30.0
+    ],
+    "enabled": true
+  },
+  "after": null,
+  "typed_chars": 5
+}

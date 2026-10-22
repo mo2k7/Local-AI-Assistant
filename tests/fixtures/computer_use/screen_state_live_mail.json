@@ -1,0 +1,97 @@
+{
+  "op_id": "4e6a8c0b2d1f43a5b7c9e1d3f5a7b9c1",
+  "perceive_id": 3,
+  "screenshot_png_b64": "",
+  "width_pt": 1440,
+  "height_pt": 900,
+  "scale": 2.0,
+  "app_name": "Mail",
+  "bundle_id": "com.apple.mail",
+  "window_title": "New Message",
+  "url": "",
+  "elements": [
+    {
+      "id": 1,
+      "role": "AXWindow",
+      "subrole": "",
+      "label": "New Message",
+      "value": "",
+      "frame": [
+        0.0,
+        0.0,
+        1440.0,
+        900.0
+      ],
+      "enabled": true,
+      "focused": false,
+      "selected": false,
+      "secure": false,
+      "text_selection": null,
+      "actions": []
+    },
+    {
+      "id": 4,
+      "role": "AXTextField",
+      "subrole": "",
+      "label": "Subject",
+      "value": "Dentist",
+      "frame": [
+        400.0,
+        200.0,
+        600.0,
+        30.0
+      ],
+      "enabled": true,
+      "focused": true,
+      "selected": false,
+      "secure": false,
+      "text_selection": [
+        7,
+        0
+      ],
+      "actions": []
+    },
+    {
+      "id": 5,
+      "role": "AXTextField",
+      "subrole": "AXSecureTextField",
+      "label": "Password",
+      "value": "",
+      "frame": [
+        400.0,
+        260.0,
+        600.0,
+        30.0
+      ],
+      "enabled": true,
+      "focused": false,
+      "selected": false,
+      "secure": true,
+      "text_selection": null,
+      "actions": []
+    },
+    {
+      "id": 6,
+      "role": "AXButton",
+      "subrole": "",
+      "label": "Send",
+      "value": "",
+      "frame": [
+        840.0,
+        520.0,
+        80.0,
+        40.0
+      ],
+      "enabled": true,
+      "focused": false,
+      "selected": false,
+      "secure": false,
+      "text_selection": null,
+      "actions": [
+        "AXPress"
+      ]
+    }
+  ],
+  "truncated": false,
+  "tier": "ax"
+}

@@ -1,0 +1,122 @@
+"""The protocol doc matches the wire as built (Task 14): every ruling that changed a message
+has a doc example, and the new live fixtures are what the backend accepts."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+from agent_host.computer_use.actions import validate_action
+from agent_host.computer_use.guard import OWNER_AUTH_CATEGORIES, Guard, GuardCategory
+from agent_host.computer_use.live_session import (
+    OUTCOME_UNKNOWN_PREFIX,
+    OWNER_HOLD_PREFIX,
+    SCREEN_CHANGED_PREFIX,
+)
+from agent_host.computer_use.ports import act_result_from_payload, screen_state_from_payload
+from tests.unit.test_cu_screen_state import doc_examples, doc_text, table_row
+
+FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "computer_use"
+
+
+def load(name: str) -> dict[str, Any]:
+    data: dict[str, Any] = json.loads((FIXTURES / name).read_text(encoding="utf-8"))
+    return data
+
+
+def test_live_screen_state_fixture_is_the_doc_example_and_parses() -> None:
+    fixture = load("screen_state_live_mail.json")
+    assert doc_examples()["computer.screen_state.live"] == fixture
+    state = screen_state_from_payload(fixture)  # perceive_id required (Ruling 86)
+    assert state.perceive_id == 3
+    assert fixture["screenshot_png_b64"] == ""  # legal: no image this turn (Rulings 21/31)
+    secure = state.element(5)
+    assert secure is not None and secure.secure and secure.value == ""
+    assert "perceive_id" in table_row("computer.screen_state")
+
+
+def test_live_act_fixture_is_the_doc_example() -> None:
+    fixture = load("act_live.json")
+    examples = doc_examples()
+    assert examples["act"] == fixture
+    assert set(fixture) == {"op_id", "action", "expires_at_ms", "perceive_id"}
+    row = table_row("act")
+    for field in ("expires_at_ms", "perceive_id"):
+        assert field in row
+    action = fixture["action"]
+    assert action["expect_role"] == "AXTextArea" and action["expect_label"] == "Text"
+    assert "expect_role" in doc_text() and "expect_to_label" in doc_text()
+    # set_value (Ruling 57): the undo restore, sent only by the backend.
+    set_value = examples["act.set_value"]
+    assert set_value["type"] == "set_value"
+    assert set(set_value) == {"type", "element_id", "text", "expect_role", "expect_label"}
+
+
+def test_act_result_fixtures_for_each_refusal_kind() -> None:
+    examples = doc_examples()
+    partial = load("act_result_typed_partial.json")
+    assert examples["computer.act_result.typed_partial"] == partial
+    assert act_result_from_payload(partial).typed_chars == 5
+    unknown = load("act_result_outcome_unknown.json")
+    assert examples["computer.act_result.outcome_unknown"] == unknown
+    assert unknown["error"].startswith(OUTCOME_UNKNOWN_PREFIX)
+    changed = load("act_result_screen_changed.json")
+    assert examples["computer.act_result.screen_changed"] == changed
+    assert changed["error"].startswith(SCREEN_CHANGED_PREFIX)
+    expired = load("act_result_expired.json")
+    assert examples["computer.act_result.expired"] == expired
+    for payload in (partial, unknown, changed, expired):
+        result = act_result_from_payload(payload)
+        assert not result.ok and result.after is None
+    assert "typed_chars" in table_row("computer.act_result")
+    text = doc_text()
+    for needle in ("UTF-16", OUTCOME_UNKNOWN_PREFIX, SCREEN_CHANGED_PREFIX,
+                   "expired — nothing was done", OWNER_HOLD_PREFIX):
+        assert needle in text, needle
+
+
+def test_guard_card_example_matches_what_the_backend_sends() -> None:
+    card = doc_examples()["ui.guard"]
+    assert {"what_truncated", "full_what", "owner_auth"} <= set(card)
+    assert card["owner_auth"] is (GuardCategory(card["category"]) in OWNER_AUTH_CATEGORIES)
+    shell = doc_examples()["ui.guard.shell"]
+    assert shell["owner_auth"] is True and "task" not in shell["buttons"]
+    # Ruling 109: run_shell cards carry the exact command; other cards never do.
+    assert shell["command"] == shell["full_what"] == "ls -la ~/Desktop"
+    assert shell["action"] == "run_shell" and card["action"] == "click"
+    assert "command" not in card
+    owner_auth_row = next(line for line in doc_text().splitlines()
+                          if line.startswith("| `guard.owner_auth`"))
+    for category in OWNER_AUTH_CATEGORIES:
+        assert f"`{category.value}`" in owner_auth_row
+
+
+def test_ask_examples_and_c8_vocabulary() -> None:
+    examples = doc_examples()
+    assert set(examples["ui.ask"]) == {"kind", "ask_id", "question"}
+    assert set(examples["ui.ask_resolved"]) == {"kind", "ask_id", "reason"}
+    assert examples["ui.ask_resolved"]["ask_id"] == examples["ui.ask"]["ask_id"]
+    answer = examples["computer.steer.answer"]
+    assert answer["ask_id"] == examples["ui.ask"]["ask_id"]
+    lines = doc_text().splitlines()
+
+    def row(field: str) -> str:
+        return next(line for line in lines if line.startswith(f"| `{field}`"))
+
+    for value in ("once", "task", "deny", "timeout", "cancelled"):
+        assert f"`{value}`" in row("guard_resolved.decision")
+    for value in ("answered", "timeout", "cancelled"):
+        assert f"`{value}`" in row("ask_resolved.reason")
+    for value in ("running", "paused", "awaiting_step", "awaiting_guard", "taken_over",
+                  "stopped"):
+        assert f"`{value}`" in row("state.state")
+
+
+def test_doc_guard_example_is_reproducible_by_the_guard() -> None:
+    # The doc's send_submit card is what the guard says for a Send button by id.
+    state = screen_state_from_payload(load("screen_state_live_mail.json"))
+    verdict = Guard().check(validate_action("click", {"intent": "x", "element_id": 6}, state),
+                            state)
+    assert verdict is not None and verdict.category is GuardCategory.SEND_SUBMIT
+    assert doc_examples()["ui.guard"]["category"] == "send_submit"

@@ -11,7 +11,15 @@ func renderSettingsForReview() async throws {
         .environment(\.colorScheme, .light)
     let view = NSHostingView(rootView: root)
     view.frame = NSRect(x: 0, y: 0, width: 520, height: 740)
+    // Rendered off screen only (Ruling 46): never ordered in, transparent,
+    // click-through, no shadow, never key, and always closed.
     let window = NSWindow(contentRect: view.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    window.alphaValue = 0
+    window.ignoresMouseEvents = true
+    window.hasShadow = false
+    window.collectionBehavior = [.transient, .ignoresCycle]
+    defer { window.orderOut(nil); window.close() }
     window.contentView = view
     window.appearance = NSAppearance(named: .aqua)
     view.layoutSubtreeIfNeeded()

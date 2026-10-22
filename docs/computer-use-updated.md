@@ -1,5 +1,10 @@
 # Computer-Use — Live Voice & Human-Default Procedures
 
+> **SUPERSEDED (2026-10-17 live redesign).** This document describes the retired computer-use loop
+> (Gemini's computer-use tool, coordinate replay, `ActionApprovalClient`, server-side voice). None of
+> it is the current design. See `docs/computer-use.md` (runbook and safety model) and
+> `docs/computer-use-live-protocol.md` (wire contract). Kept for history only.
+
 *Addendum to the ambition doc — continues the section numbering from §8 (the acceptance
 test). Assumes that context and doesn't repeat it. For the operational how-to, see the
 companion `computer-use.md` runbook, same as the parent doc.*

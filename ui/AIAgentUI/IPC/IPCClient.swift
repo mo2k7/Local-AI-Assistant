@@ -211,6 +211,51 @@ struct IPCSystemEvent {
     let seq: Int?
 }
 
+/// Hands a value that is only ever read on the receiving side across the
+/// socket-queue → main-queue hop (the sender never touches it again).
+struct UncheckedSendableBox<Value>: @unchecked Sendable {
+    let value: Value
+    init(_ value: Value) { self.value = value }
+}
+
+/// Ruling 89: one serial path for backend system events.
+///
+/// `computer`-domain events (perceive / act / ui / approvals, the session
+/// ends) go to `computer` SYNCHRONOUSLY, in arrival order, before any await,
+/// and never through one `Task` per event, which could reorder a stop
+/// relative to a later act. Every other event is queued and handed to the
+/// async `other` handler one at a time, also in arrival order.
+@MainActor
+final class SystemEventRouter {
+    private let computer: @MainActor (IPCSystemEvent) -> Void
+    private let other: @MainActor (IPCSystemEvent) async -> Void
+    private var pending: [IPCSystemEvent] = []
+    private var draining = false
+
+    init(computer: @escaping @MainActor (IPCSystemEvent) -> Void,
+         other: @escaping @MainActor (IPCSystemEvent) async -> Void) {
+        self.computer = computer
+        self.other = other
+    }
+
+    func receive(_ event: IPCSystemEvent) {
+        if event.domain == "computer" {
+            computer(event)
+            return
+        }
+        pending.append(event)
+        guard !draining else { return }
+        draining = true
+        Task { @MainActor [weak self] in
+            while let self, !self.pending.isEmpty {
+                let next = self.pending.removeFirst()
+                await self.other(next)
+            }
+            self?.draining = false
+        }
+    }
+}
+
 struct IPCRequestTimeoutPayload {
     let requestId: String
     let code: String
@@ -281,7 +326,8 @@ final class IPCClient: ObservableObject {
     // MARK: - Private Properties
     
     /// The underlying socket manager
-    private let socketManager: SocketManager
+    /// The transport (internal: tests feed received bytes through its `ingest`).
+    let socketManager: SocketManager
 
     /// Shared token required for backend auth.hello handshake.
     private var authToken: String?
@@ -440,13 +486,21 @@ final class IPCClient: ObservableObject {
             }
         }
 
+        // Ruling 96: system messages (every computer-use event) reach
+        // `handleSystemMessage` strictly in arrival order. The dispatcher runs
+        // on the socket's serial queue, and `DispatchQueue.main.async` is FIFO;
+        // a `Task` per message gives no ordering guarantee.
         socketManager.dispatcher.onSystemMessage = { [weak self] response, requestId in
-            Task { @MainActor in
-                self?.handleSystemMessage(response, requestId: requestId)
+            let message = UncheckedSendableBox((response, requestId))
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    self?.handleSystemMessage(message.value.0, requestId: message.value.1)
+                }
             }
         }
     }
     
+
     // MARK: - Public Methods
 
     func configureAuthToken(_ token: String?) {
@@ -857,22 +911,6 @@ final class IPCClient: ObservableObject {
         )
     }
     
-    /// Answers one specific pending confirmation by id. Computer-use approvals
-    /// use it: the task approval's id is the prompt request id, per-action
-    /// approvals use a backend-issued `cu-approval-…` id. Unlike
-    /// `confirmCurrentToolExecution` it does not depend on `currentRequestId`,
-    /// so it also works for `computer.start` sessions and while the main panel
-    /// is hidden behind the presence overlay.
-    func confirmToolExecution(requestId: String, approved: Bool) async throws {
-        _ = try await sendRPC(
-            method: "tool.confirm",
-            params: [
-                "request_id": AnyCodable(requestId),
-                "approved": AnyCodable(approved),
-            ]
-        )
-    }
-
     /// Sends a screen capture response back to the backend.
     func sendScreenCapture(
         requestId: String,
@@ -908,45 +946,10 @@ final class IPCClient: ObservableObject {
         )
     }
 
-    func sendComputerCaptureResponse(requestId: String, imageBase64: String, widthPt: Int, heightPt: Int, error: String = "") async throws {
-        _ = try await sendRPC(method: "computer.capture_response", params: [
-            "request_id": AnyCodable(requestId),
-            "image_data": AnyCodable(imageBase64),
-            "width_pt": AnyCodable(widthPt),
-            "height_pt": AnyCodable(heightPt),
-            "error": AnyCodable(error),
-        ])
-    }
-
-    func sendComputerExecuteResponse(requestId: String, ok: Bool, error: String = "") async throws {
-        _ = try await sendRPC(method: "computer.execute_response", params: [
-            "request_id": AnyCodable(requestId),
-            "ok": AnyCodable(ok),
-            "error": AnyCodable(error),
-        ])
-    }
-
     /// Requests the backend abort the active computer-use session (kill switch).
+    /// It also denies every pending computer-use approval.
     func sendComputerStop() async throws {
         _ = try await sendRPC(method: "computer.stop", params: [:])
-    }
-
-    /// Streams one base64-encoded PCM16 mic frame to the active computer-use
-    /// session. `continuous` routes it through backend VAD (always-on mic);
-    /// otherwise it buffers until `sendComputerVoiceEnd` (push-to-talk).
-    func sendComputerVoiceFrame(pcmBase64: String, continuous: Bool) async throws {
-        _ = try await sendRPC(method: "computer.voice_frame", params: [
-            "pcm_b64": AnyCodable(pcmBase64),
-            "continuous": AnyCodable(continuous),
-        ])
-    }
-
-    /// Signals end-of-utterance (push-to-talk release). The backend transcribes
-    /// the buffered audio. A frontend that does its own STT may pass a transcript.
-    func sendComputerVoiceEnd(transcript: String = "") async throws {
-        _ = try await sendRPC(method: "computer.voice_end", params: [
-            "transcript": AnyCodable(transcript),
-        ])
     }
 
     /// Sends a proxied tool execution result back to the backend.
@@ -1384,7 +1387,16 @@ final class IPCClient: ObservableObject {
         guard let payload = String(data: data, encoding: .utf8) else {
             throw IPCRequestError.invalidPayload("Could not encode request payload.")
         }
-        let requestId = request.id
+        return try await sendEncodedRPC(requestId: request.id, method: method, correlationId: correlationId,
+                                        payload: payload)
+    }
+
+    /// Sends an already-encoded JSON-RPC request and waits for its reply.
+    private func sendEncodedRPC(requestId: String, method: String, correlationId: String,
+                                payload: String) async throws -> String {
+        guard socketManager.state == .connected else {
+            throw IPCRequestError.notConnected
+        }
         requestStartTimes[requestId] = Date()
         DebugLogger.log(
             "rpc_send",
@@ -1508,6 +1520,76 @@ extension IPCClient {
         let client = IPCClient()
         // Note: In a real mock, we'd set up fake data
         return client
+    }
+}
+#endif
+
+#if os(macOS)
+// MARK: - Live computer use (docs/computer-use-live-protocol.md)
+
+extension IPCClient: LiveComputerIPC {
+    /// `computer.screen_state` (the provider's payload, verbatim). The payload
+    /// (base64 PNG included) is JSON-encoded off the main actor.
+    func sendScreenState(_ params: sending [String: Any]) async throws {
+        let id = UUID().uuidString
+        let correlation = UUID().uuidString
+        let json: String? = await Task.detached(priority: .userInitiated) {
+            var p = params
+            p["correlation_id"] = correlation
+            let request: [String: Any] = ["jsonrpc": kJSONRPCVersion, "id": id, "method": "computer.screen_state",
+                                          "params": p]
+            guard JSONSerialization.isValidJSONObject(request),
+                  let data = try? JSONSerialization.data(withJSONObject: request) else { return nil }
+            return String(data: data, encoding: .utf8)
+        }.value
+        guard let json else { throw IPCRequestError.invalidPayload("Could not encode computer.screen_state.") }
+        _ = try await sendEncodedRPC(requestId: id, method: "computer.screen_state", correlationId: correlation, payload: json)
+    }
+
+    /// `computer.act_result` (the executor's payload, verbatim).
+    func sendActResult(_ params: sending [String: Any]) async throws {
+        _ = try await sendRPC(method: "computer.act_result", params: params.mapValues { AnyCodable($0) })
+    }
+
+    /// `computer.control{action, mode?}`. The ONLY control sender.
+    func sendControl(action: String, mode: String?) async throws {
+        _ = try await sendRPC(method: "computer.control", params: Self.controlParams(action: action, mode: mode))
+    }
+
+    /// `computer.steer{kind, text?, ask_id?, point?, element_id?}`.
+    func sendSteer(kind: String, text: String?, askId: String?, point: CGPoint?, elementId: Int?) async throws {
+        _ = try await sendRPC(method: "computer.steer", params: Self.steerParams(
+            kind: kind, text: text, askId: askId, point: point, elementId: elementId))
+    }
+
+    /// `tool.confirm{request_id, approved, scope?}`: answers one pending
+    /// confirmation by id (guard cards C9; task / per-action approvals with no
+    /// scope). Independent of `currentRequestId`.
+    func confirmToolExecution(requestId: String, approved: Bool, scope: String? = nil) async throws {
+        _ = try await sendRPC(method: "tool.confirm", params: Self.toolConfirmParams(
+            requestId: requestId, approved: approved, scope: scope))
+    }
+
+    nonisolated static func toolConfirmParams(requestId: String, approved: Bool, scope: String?) -> [String: AnyCodable] {
+        var p: [String: AnyCodable] = ["request_id": AnyCodable(requestId), "approved": AnyCodable(approved)]
+        if let scope { p["scope"] = AnyCodable(scope) }
+        return p
+    }
+
+    nonisolated static func controlParams(action: String, mode: String?) -> [String: AnyCodable] {
+        var p: [String: AnyCodable] = ["action": AnyCodable(action)]
+        if let mode { p["mode"] = AnyCodable(mode) }
+        return p
+    }
+
+    nonisolated static func steerParams(kind: String, text: String?, askId: String?, point: CGPoint?,
+                                        elementId: Int?) -> [String: AnyCodable] {
+        var p: [String: AnyCodable] = ["kind": AnyCodable(kind)]
+        if let text { p["text"] = AnyCodable(text) }
+        if let askId { p["ask_id"] = AnyCodable(askId) }
+        if let point { p["point"] = AnyCodable(["x": Double(point.x), "y": Double(point.y)]) }
+        if let elementId { p["element_id"] = AnyCodable(elementId) }
+        return p
     }
 }
 #endif

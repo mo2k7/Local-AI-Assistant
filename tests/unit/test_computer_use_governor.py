@@ -10,8 +10,8 @@ def test_step_cap():
 
 
 def test_wallclock_cap():
-    g = SafetyGovernor(SessionPolicy(max_seconds=1.0))
-    assert g.should_continue(0, 2.0, "a") == (False, "max_seconds")
+    g = SafetyGovernor(SessionPolicy(max_agent_seconds=1.0))
+    assert g.should_continue(0, 2.0, "a") == (False, "max_agent_seconds")
 
 
 def test_loop_detection():

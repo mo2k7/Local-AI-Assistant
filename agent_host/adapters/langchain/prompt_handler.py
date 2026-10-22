@@ -30,7 +30,7 @@ from agent_host.contracts.types.tool_context import (
     NoteToolContext,
     ScreenToolContext,
 )
-from agent_host.core.reliability import TimeoutBudget
+from agent_host.core.reliability import TimeoutBudget, run_with_prompt_timeout
 from agent_host.core.services.prompt_service import (
     _VERBOSITY_LEVEL_BY_NAME,
     _model_supports_native_deep_think,
@@ -612,9 +612,9 @@ def create_langgraph_prompt_handler(
                             len(final_text),
                         )
 
-                    await asyncio.wait_for(
-                        _consume_graph(),
-                        timeout=timeout_budget.prompt_timeout_seconds,
+                    # Ruling 112: a computer-use session inside this prompt is exempt.
+                    await run_with_prompt_timeout(
+                        _consume_graph(), timeout_budget.prompt_timeout_seconds
                     )
                 except asyncio.TimeoutError:
                     timeout_data = {

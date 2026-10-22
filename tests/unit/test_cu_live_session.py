@@ -1,0 +1,1514 @@
+"""Tests for the live computer-use session loop (Task 5): perceive → plan → guard →
+pre-check → audit → act → post-check, with every port faked."""
+
+from __future__ import annotations
+
+import asyncio
+from typing import Any
+
+import pytest
+
+from agent_host.computer_use.actions import PlannedAction, validate_action
+from agent_host.computer_use.guard import Guard
+from agent_host.computer_use.live_session import SessionOutcome
+from agent_host.computer_use.ports import (
+    ActResult,
+    PerceptionError,
+    act_result_from_payload,
+    screen_state_from_payload,
+)
+from agent_host.computer_use.reasoner import InvalidTurn
+from agent_host.computer_use.screen_state import Element, ScreenState
+from agent_host.computer_use.types import SessionPolicy
+from tests.unit.cu_live_fakes import (
+    TEXT,
+    Harness,
+    act,
+    done,
+    el,
+    notes,
+    ok_result,
+    screen,
+)
+
+# --- the brief's tests ------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_happy_path_type_then_done_with_evidence() -> None:
+    before, after_typing = notes("Meeting notes"), notes("Meeting notes\nDentist 3pm")
+    typed = el(7, "AXTextArea", "Text", TEXT, value="Meeting notes\nDentist 3pm", focused=True)
+    h = Harness(
+        [act("type_text", element_id=7, text="\nDentist 3pm"), done("#7 ends with Dentist 3pm")],
+        [before, before, after_typing],
+        results=[ok_result(after=typed)],
+    )
+    outcome = await h.run()
+
+    assert outcome == SessionOutcome(
+        ok=True,
+        summary="Finished",
+        evidence="#7 ends with Dentist 3pm",
+        steps=1,
+        error="",
+        verified="exact",
+    )
+    assert h.actuator.payloads == [
+        {
+            "type": "type_text",
+            "element_id": 7,
+            "text": "\nDentist 3pm",
+            "mode": "insert",
+            "expect_role": "AXTextArea",
+            "expect_label": "Text",
+        }
+    ]
+    second = h.history(1)
+    assert len(second) == 1 and second[0].ok and second[0].action.name == "type_text"
+    # Shown before acting: arrow, then the purple outline, then the "acting" step.
+    shown = [
+        (kind, fields.get("color") or fields.get("status"))
+        for kind, fields in h.ui.events
+        if kind in ("arrow_to", "outline") or fields.get("status") == "acting"
+    ]
+    assert shown == [("arrow_to", None), ("outline", "purple"), ("step", "acting")]
+    assert h.ui.of("step")[0]["status"] == "planning"
+    assert h.ui.of("done") == [{"summary": "Finished"}]
+    assert h.ui.of("outline")[0]["color"] == "purple"
+    assert h.ui.of("arrow_to")[0] == {"x": 720.0, "y": 460.0, "label": "Text"}
+
+
+@pytest.mark.asyncio
+async def test_stale_element_triggers_reperceive_not_click() -> None:
+    planned = screen(el(6, "AXButton", "Bold", (1060.0, 160.0, 48.0, 24.0)))
+    moved = screen(el(6, "AXButton", "Bold", (1060.0, 220.0, 48.0, 24.0)))  # 60 pt lower
+    h = Harness(
+        [act("click", element_id=6), done()],
+        [planned, moved, moved, moved],
+    )
+    outcome = await h.run()
+
+    assert outcome.ok
+    assert h.actuator.payloads == []  # never clicked whatever is now at the old frame
+    note = h.history(1)[0]
+    assert not note.ok and "changed" in note.note and "nothing was done" in note.note
+    # Pre-check perceive, then one confirming re-perceive, then a fresh plan.
+    assert h.screen.count >= 3
+    assert h.reasoner.calls[1]["state"] is moved
+
+
+@pytest.mark.asyncio
+async def test_precheck_retargets_to_the_fresh_element_id() -> None:
+    planned = screen(el(6, "AXButton", "Bold", (500.0, 160.0, 48.0, 24.0)))
+    renumbered = screen(
+        el(1, "AXButton", "Italic", (560.0, 160.0, 48.0, 24.0)),
+        el(12, "AXButton", "Bold", (503.0, 162.0, 48.0, 24.0)),  # within 8 pt
+    )
+    clicked = screen(el(12, "AXButton", "Bold", (503.0, 162.0, 48.0, 24.0)),
+                     title="Untitled — Edited")
+    h = Harness([act("click", element_id=6), done()], [planned, renumbered, clicked])
+    await h.run()
+    assert h.actuator.payloads[0]["element_id"] == 12
+    assert h.actuator.payloads[0]["expect_label"] == "Bold"
+
+
+@pytest.mark.asyncio
+async def test_disabled_element_is_stale() -> None:
+    planned = screen(el(6, "AXButton", "Send", (500.0, 160.0, 48.0, 24.0)))
+    disabled = screen(el(6, "AXButton", "Send", (500.0, 160.0, 48.0, 24.0), enabled=False))
+    h = Harness([act("click", element_id=6), done()], [planned, disabled],
+                decisions=["once"])
+    await h.run()
+    assert h.actuator.payloads == []
+
+
+@pytest.mark.asyncio
+async def test_app_precheck_refusal_is_replanned_not_retried() -> None:
+    state = screen(el(6, "AXButton", "Bold", (500.0, 160.0, 48.0, 24.0)))
+    refused = ActResult(ok=False, error="Element 6 moved; nothing was done.", used="ax",
+                        precheck={"found": False, "frame": None, "enabled": True}, after=None)
+    h = Harness([act("click", element_id=6), done()], [state], results=[refused])
+    outcome = await h.run()
+    assert outcome.ok
+    assert len(h.actuator.payloads) == 1  # no blind retry
+    note = h.history(1)[0]
+    assert not note.ok and "nothing was done" in note.note
+
+
+@pytest.mark.asyncio
+async def test_type_text_postcheck_detects_missing_text() -> None:
+    state = notes("Meeting notes")
+    unchanged = el(7, "AXTextArea", "Text", TEXT, value="Meeting notes", focused=True)
+    h = Harness(
+        [act("type_text", element_id=7, text="Dentist"), done()],
+        [state],
+        results=[ok_result(after=unchanged)],
+    )
+    await h.run()
+    item = h.history(1)[0]
+    assert not item.ok
+    assert "did not appear" in item.note
+
+
+@pytest.mark.asyncio
+async def test_type_text_postcheck_skips_secure_fields() -> None:
+    state = screen(el(3, "AXTextField", "Password", (500.0, 300.0, 300.0, 30.0),
+                      subrole="AXSecureTextField", secure=True, focused=True))
+    after = el(3, "AXTextField", "Password", (500.0, 300.0, 300.0, 30.0),
+               subrole="AXSecureTextField", secure=True, focused=True)
+    h = Harness([act("type_text", element_id=3, text="hunter2"), done()], [state],
+                results=[ok_result(after=after)], decisions=["once"])
+    await h.run()
+    assert len(h.prompt.asked) == 1 and h.prompt.asked[0].category == "credential"
+    item = h.history(1)[0]
+    assert not item.ok and "secure field" in item.note and "not verified" in item.note
+
+
+@pytest.mark.asyncio
+async def test_guard_deny_is_told_to_model_and_never_reasked() -> None:
+    state = screen(el(6, "AXButton", "Next", (840.0, 520.0, 80.0, 40.0)),
+                   app="Google Chrome", bundle="com.google.Chrome",
+                   url="https://accounts.example.com/signin")
+    h = Harness(
+        [act("click", element_id=6), act("double_click", element_id=6), done()],
+        [state],
+        decisions=["deny"],
+    )
+    outcome = await h.run()
+
+    assert outcome.ok
+    assert h.actuator.payloads == []
+    assert len(h.prompt.asked) == 1  # the re-proposal is refused without asking again
+    first, second = h.history(2)
+    assert not first.ok and "denied by the user" in first.note
+    assert not second.ok and "still denied" in second.note
+    # The red outline came before the prompt; the decision is audited.
+    assert any(fields.get("color") == "red" for fields in h.ui.of("outline"))
+    guard_audits = [a for a in h.audits if a["type"] == "computer_guard"]
+    assert [a["decision"] for a in guard_audits] == ["deny", "refused_previously_denied"]
+
+
+@pytest.mark.asyncio
+async def test_guard_once_acts_and_task_scope_skips_the_next_prompt() -> None:
+    state = screen(el(1, "AXWindow", "Mail", (0.0, 0.0, 1440.0, 900.0)), el(6, "AXButton", "Send", (840.0, 520.0, 80.0, 40.0)),
+                   app="Mail", bundle="com.apple.mail")
+    sent = screen(el(1, "AXWindow", "Mail", (0.0, 0.0, 1440.0, 900.0)), el(6, "AXButton", "Send", (840.0, 520.0, 80.0, 40.0)),
+                  app="Mail", bundle="com.apple.mail", title="Sent")
+    h = Harness(
+        [act("click", element_id=6), act("click", element_id=6), done()],
+        [state, state, sent, sent, sent],
+        decisions=["task"],
+    )
+    await h.run()
+    assert len(h.prompt.asked) == 1
+    assert len(h.actuator.payloads) == 2
+
+
+@pytest.mark.asyncio
+async def test_audit_happens_before_act() -> None:
+    state = notes("a")
+    typed = el(7, "AXTextArea", "Text", TEXT, value="ab", focused=True)
+    h = Harness(
+        [act("type_text", element_id=7, text="b"), act("key", combo="cmd+s"), done()],
+        # start, pre-check, post | key pre-check, post | final
+        [state, state, notes("ab"), notes("ab"), notes("ab"),
+         screen(el(7, "AXTextArea", "Text", TEXT, value="ab"), title="Saved")],
+        results=[ok_result(after=typed), ok_result()],
+        decisions=["once"],
+    )
+    await h.run()
+    events = [kind for kind, _ in h.log.events if kind in ("audit", "act")]
+    acts = [i for i, kind in enumerate(events) if kind == "act"]
+    assert len(acts) == 2
+    for index in acts:
+        assert events[index - 1] == "audit"
+    key_step = h.history(2)[1]
+    assert key_step.ok and "No visible change" in key_step.note
+    action_audits = [a for a in h.audits if a["type"] == "computer_action"]
+    assert [a["action"] for a in action_audits] == ["type_text", "key"]
+    # Free text sits under "text" (the audit adapter hashes it); never a screenshot.
+    assert action_audits[0]["text"]["text"] == "b"
+    assert "text" not in action_audits[0]["payload"]
+    # Screen-derived labels are free text as well (mail subjects, document names).
+    assert action_audits[0]["text"]["expect_label"] == "Text"
+    assert "expect_label" not in action_audits[0]["payload"]
+    assert action_audits[0]["payload"]["expect_role"] == "AXTextArea"
+    assert all("screenshot" not in str(a) for a in h.audits)
+
+
+@pytest.mark.asyncio
+async def test_invalid_model_turns_never_count_as_done() -> None:
+    bad_done = PlannedAction(name="done", args={"summary": "Did it", "evidence": ""},
+                             intent="finish")
+    h = Harness(
+        [
+            InvalidTurn(reason="No action was taken: reply with one call.", raw_text="Done!"),
+            bad_done,  # hand-built: re-validation rejects the missing evidence
+            InvalidTurn(reason="Unknown action 'click_at'.", raw_text=""),
+        ],
+        [notes("x")],
+    )
+    outcome = await h.run()
+    assert not outcome.ok
+    assert outcome.summary == ""
+    assert "3" in outcome.error and "valid action" in outcome.error
+    told = h.history(2)
+    assert [item.ok for item in told] == [False, False]
+    assert "No action was taken" in told[0].note and "evidence" in told[1].note
+    assert h.ui.of("done") == []
+    assert h.ui.of("error")
+
+
+@pytest.mark.asyncio
+async def test_invalid_turn_counter_resets_after_a_valid_action() -> None:
+    bad = InvalidTurn(reason="No action.", raw_text="")
+    h = Harness(
+        [bad, bad, act("wait", ms=0), bad, bad, done()],
+        [notes("x")],
+    )
+    outcome = await h.run()
+    assert outcome.ok
+
+
+@pytest.mark.asyncio
+async def test_perceive_timeout_reports_and_retries_once() -> None:
+    state = notes("x")
+    h = Harness([done()], ["hang", state],
+                policy=SessionPolicy(perceive_timeout_s=0.05))
+    outcome = await h.run()
+    assert outcome.ok
+    assert any("trying again" in str(fields.get("text", "")) for _, fields in h.ui.events)
+
+    failing = Harness([done()], ["hang", "hang"], policy=SessionPolicy(perceive_timeout_s=0.05))
+    outcome = await failing.run()
+    assert not outcome.ok
+    assert outcome.error == "Could not read the screen after 2 attempts"
+    assert failing.reasoner.calls == []
+    assert failing.ui.of("error")[-1]["text"] == "Could not read the screen after 2 attempts"
+
+    app_error = Harness([done()], [PerceptionError("Screen Recording permission is not granted"),
+                                   state])
+    assert (await app_error.run()).ok
+
+
+@pytest.mark.asyncio
+async def test_done_needs_a_final_perceive() -> None:
+    h = Harness([done()], [notes("x"), PerceptionError("app hung"),
+                           PerceptionError("app hung")])
+    outcome = await h.run()
+    assert not outcome.ok
+    assert h.ui.of("done") == []
+
+
+@pytest.mark.asyncio
+async def test_canvas_tier_reports_visual_verification() -> None:
+    canvas = screen(app="Figma", bundle="com.figma.Desktop", tier="canvas")
+    h = Harness(
+        [act("click", x=600, y=400, why_coordinates="canvas app"), done("The shape is blue")],
+        [canvas],
+    )
+    outcome = await h.run()
+    assert outcome.ok and outcome.verified == "visual"
+    assert len(h.actuator.payloads) == 1  # no "no visible effect" retry on a canvas
+    assert h.history(1)[0].ok
+
+
+# --- more of the loop -------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_click_with_no_visible_effect_is_retried_once() -> None:
+    state = screen(el(3, "AXButton", "Refresh", (500.0, 160.0, 48.0, 24.0)))
+    h = Harness([act("click", element_id=3), done()], [state])
+    await h.run()
+    assert len(h.actuator.payloads) == 2
+    item = h.history(1)[0]
+    assert not item.ok and "no visible effect" in item.note
+
+
+@pytest.mark.asyncio
+async def test_guarded_action_is_never_retried() -> None:
+    state = screen(el(3, "AXButton", "Send", (500.0, 160.0, 48.0, 24.0)),
+                   app="Mail", bundle="com.apple.mail")
+    h = Harness([act("click", element_id=3), done()], [state], decisions=["once"])
+    await h.run()
+    assert len(h.actuator.payloads) == 1  # "Allow once" covers exactly one action
+    assert "no visible effect" in h.history(1)[0].note
+
+
+@pytest.mark.asyncio
+async def test_failed_act_is_reported_to_the_model() -> None:
+    state = screen(el(3, "AXButton", "Bold", (500.0, 160.0, 48.0, 24.0)))
+    failed = ActResult(ok=False, error="AXPress failed", used="ax",
+                       precheck={"found": True, "frame": [500.0, 160.0, 48.0, 24.0],
+                                 "enabled": True}, after=None)
+    h = Harness([act("click", element_id=3), done()], [state], results=[failed])
+    await h.run()
+    item = h.history(1)[0]
+    assert not item.ok and "AXPress failed" in item.note
+
+
+@pytest.mark.asyncio
+async def test_ask_user_waits_for_the_answer_as_steering() -> None:
+    state = notes("x")
+    h = Harness([act("ask_user", question="Which colour?"), done()], [state])
+
+    async def answer() -> None:
+        while not any(a.get("question") == "Which colour?" for a in h.ui.of("ask")):
+            await asyncio.sleep(0.005)
+        h.session.add_steering("blue")
+
+    outcome, _ = await asyncio.gather(h.run(), answer())
+    assert outcome.ok
+    assert h.reasoner.calls[1]["steering"] == ["blue"]
+    assert h.history(1)[0].action.name == "ask_user"
+
+
+@pytest.mark.asyncio
+async def test_ask_user_without_an_answer_fails() -> None:
+    h = Harness([act("ask_user", question="Which?")], [notes("x")],
+                policy=SessionPolicy(perceive_timeout_s=0.5, ask_timeout_s=0.05))
+    outcome = await h.run()
+    assert not outcome.ok and "answer" in outcome.error
+
+
+@pytest.mark.asyncio
+async def test_governor_limits_steps() -> None:
+    h = Harness([act("wait", ms=0)] * 5, [notes("a"), notes("b"), notes("c"), notes("d")],
+                policy=SessionPolicy(max_steps=2, perceive_timeout_s=0.5))
+    outcome = await h.run()
+    assert not outcome.ok and "step" in outcome.error.lower()
+    assert len(h.reasoner.calls) == 2
+
+
+@pytest.mark.asyncio
+async def test_session_starts_a_new_guard_task() -> None:
+    guard = Guard()
+    state = screen(el(1, "AXWindow", "Mail", (0.0, 0.0, 1440.0, 900.0)), el(6, "AXButton", "Send", (840.0, 520.0, 80.0, 40.0)),
+                   app="Mail", bundle="com.apple.mail")
+    verdict = guard.check(validate_action("click", {"intent": "x", "element_id": 6}, state),
+                          state)
+    assert verdict is not None
+    guard.record(verdict, "task")
+    h = Harness([act("click", element_id=6), done()], [state], decisions=["deny"], guard=guard)
+    await h.run()
+    assert len(h.prompt.asked) == 1  # the previous task's allowance did not carry over
+
+
+@pytest.mark.asyncio
+async def test_model_error_fails_the_session_cleanly() -> None:
+    class Boom:
+        async def next_action(self, *args: Any, **kwargs: Any) -> Any:
+            raise RuntimeError("The model 'gemini-x' returned an error")
+
+    h = Harness([], [notes("x")])
+    h.session._reasoner = Boom()  # type: ignore[attr-defined]
+    outcome = await h.run()
+    assert not outcome.ok and "gemini-x" in outcome.error
+    assert h.ui.of("error")
+
+
+@pytest.mark.asyncio
+async def test_guard_timeout_and_unoffered_task_scope_are_denials() -> None:
+    state = screen(el(6, "AXButton", "Send", (840.0, 520.0, 80.0, 40.0)),
+                   app="Mail", bundle="com.apple.mail")
+    h = Harness([act("click", element_id=6), done()], [state], decisions=["timeout"])
+    await h.run()
+    assert h.actuator.payloads == []
+    assert "did not answer" in h.history(1)[0].note
+
+    # "Allow for this task" is not offered for a delete: treated as a denial.
+    trash = screen(el(6, "AXButton", "Delete", (840.0, 520.0, 80.0, 40.0)))
+    h = Harness([act("click", element_id=6), done()], [trash], decisions=["task"])
+    await h.run()
+    assert h.actuator.payloads == []
+    assert [a["decision"] for a in h.audits if a["type"] == "computer_guard"] == ["deny"]
+
+    # An unknown answer from the prompt is a denial too.
+    h = Harness([act("click", element_id=6), done()], [trash], decisions=["yes please"])
+    await h.run()
+    assert h.actuator.payloads == []
+
+
+@pytest.mark.asyncio
+async def test_malformed_screen_state_is_retried_and_non_action_replies_are_invalid() -> None:
+    state = notes("x")
+    h = Harness([object(), done()], [ValueError("bad payload"), state])
+    outcome = await h.run()
+    assert outcome.ok
+    assert any("unreadable" in str(f.get("text", "")) for _, f in h.ui.events)
+    assert h.history(1)[0].action.name == "invalid_reply"
+
+
+@pytest.mark.asyncio
+async def test_time_limit_stops_the_session() -> None:
+    h = Harness([act("wait", ms=0)] * 3, [notes("a"), notes("b")],
+                policy=SessionPolicy(max_agent_seconds=0.0, perceive_timeout_s=0.5))
+    outcome = await h.run()
+    assert not outcome.ok and "without finishing" in outcome.error
+
+
+@pytest.mark.asyncio
+async def test_typed_text_read_back_from_the_fresh_screen_when_after_is_missing() -> None:
+    before = notes("Meeting")
+    renumbered = screen(el(2, "AXButton", "Bold", (10.0, 10.0, 40.0, 20.0)),
+                        el(9, "AXTextArea", "Text", TEXT, value="Meeting Dentist"))
+    h = Harness([act("type_text", element_id=7, text="Dentist"), done()],
+                [before, before, renumbered], results=[ok_result(after=None)])
+    await h.run()
+    assert h.history(1)[0].ok
+    # A long field (value capped at 200 chars) can't disprove the text.
+    long_value = "x" * 200
+    long_field = el(7, "AXTextArea", "Text", TEXT, value=long_value, focused=True)
+    h = Harness([act("type_text", element_id=7, text="tail"), done()],
+                [notes(long_value)], results=[ok_result(after=long_field)])
+    await h.run()
+    assert not h.history(1)[0].ok and "too long" in h.history(1)[0].note
+    # No way to read the field back: reported, not failed.
+    h = Harness([act("type_text", element_id=7, text="hi"), done()],
+                [notes(""), notes(""), screen()], results=[ok_result(after=None)])
+    await h.run()
+    assert not h.history(1)[0].ok and "could not read back" in h.history(1)[0].note
+
+
+@pytest.mark.asyncio
+async def test_retried_click_failure_is_reported() -> None:
+    state = screen(el(3, "AXButton", "Refresh", (500.0, 160.0, 48.0, 24.0)))
+    failed = ActResult(ok=False, error="AXPress failed", used="ax", precheck={"found": True},
+                       after=None)
+    h = Harness([act("click", element_id=3), done()], [state], results=[ok_result(), failed])
+    await h.run()
+    assert len(h.actuator.payloads) == 2
+    assert "retried click failed" in h.history(1)[0].note
+    assert len(h.session.history) == 1
+    assert h.session.steering == ()
+
+
+@pytest.mark.asyncio
+async def test_acting_without_progress_stops_the_session() -> None:
+    # The same screen after four executed actions in a row: stuck, not progressing.
+    h = Harness([act("wait", ms=0)] * 8, [notes("same")])
+    outcome = await h.run()
+    assert not outcome.ok and "stopped changing" in outcome.error
+    # Model or owner waits that execute nothing never count as no progress.
+    bad = InvalidTurn(reason="No action.", raw_text="")
+    h = Harness([bad, bad, act("wait", ms=0), bad, bad, act("wait", ms=0), done()],
+                [notes("same")])
+    assert (await h.run()).ok
+
+
+@pytest.mark.asyncio
+async def test_precheck_rejects_match_in_another_app() -> None:
+    planned = screen(el(6, "AXButton", "Send", (840.0, 520.0, 80.0, 40.0)),
+                     app="Mail", bundle="com.apple.mail")
+    other_app = screen(el(6, "AXButton", "Send", (840.0, 520.0, 80.0, 40.0)),
+                       app="Messages", bundle="com.apple.MobileSMS")
+    h = Harness([act("click", element_id=6), done()], [planned, other_app],
+                decisions=["once"])
+    await h.run()
+    assert h.actuator.payloads == []
+    assert "changed" in h.history(1)[0].note
+    # Same app, another web host: also stale.
+    page_a = screen(el(6, "AXLink", "Next", (10.0, 10.0, 60.0, 20.0)),
+                    app="Safari", bundle="com.apple.Safari", url="https://a.example/1")
+    page_b = screen(el(6, "AXLink", "Next", (10.0, 10.0, 60.0, 20.0)),
+                    app="Safari", bundle="com.apple.Safari", url="https://b.example/1")
+    h = Harness([act("click", element_id=6), done()], [page_a, page_b], decisions=["task"])
+    await h.run()
+    assert h.actuator.payloads == []
+    # An unparsable URL on both screens is the same (empty) host.
+    odd = screen(el(6, "AXButton", "Bold", (10.0, 10.0, 60.0, 20.0)), url="http://[::1")
+    odd_after = screen(el(6, "AXButton", "Bold", (10.0, 10.0, 60.0, 20.0)), url="http://[::1",
+                       title="Changed")
+    h = Harness([act("click", element_id=6), done()], [odd, odd, odd_after])
+    await h.run()
+    assert len(h.actuator.payloads) == 1
+
+
+@pytest.mark.asyncio
+async def test_guard_rechecked_on_the_fresh_screen() -> None:
+    # Planned as a harmless "Proceed"; by the time it is pressed it confirms a delete.
+    planned = screen(el(3, "AXButton", "Proceed", (800.0, 450.0, 80.0, 30.0)), app="Finder",
+                     bundle="com.apple.finder")
+    dialog = screen(
+        el(1, "AXSheet", "", (500.0, 300.0, 400.0, 200.0)),
+        el(2, "AXStaticText", "This item will be deleted immediately.",
+           (520.0, 320.0, 360.0, 40.0)),
+        el(3, "AXButton", "Proceed", (800.0, 450.0, 80.0, 30.0)),
+        app="Finder",
+        bundle="com.apple.finder",
+    )
+    h = Harness([act("click", element_id=3), done()], [planned, dialog])
+    await h.run()
+    assert h.actuator.payloads == []
+    assert h.prompt.asked == []  # never acted, re-planned instead
+    assert "changed" in h.history(1)[0].note
+
+
+@pytest.mark.asyncio
+async def test_guarded_key_after_owner_wait_rechecks_focus() -> None:
+    search = el(1, "AXSearchField", "Search", (400.0, 100.0, 300.0, 30.0), focused=True)
+    to_field = el(2, "AXTextField", "To", (400.0, 200.0, 300.0, 30.0), focused=True)
+    planned = screen(search, app="Mail", bundle="com.apple.mail")
+    moved_focus = screen(
+        el(1, "AXSearchField", "Search", (400.0, 100.0, 300.0, 30.0)), to_field,
+        app="Mail", bundle="com.apple.mail",
+    )
+    h = Harness([act("key", combo="return"), done()], [planned, moved_focus],
+                decisions=["once"])
+    await h.run()
+    assert len(h.prompt.asked) == 1
+    assert h.actuator.payloads == []  # Return would now go to another field
+    # Same focus after the wait: it runs.
+    sent = screen(search, app="Mail", bundle="com.apple.mail", title="Results")
+    h = Harness([act("key", combo="return"), done()], [planned, planned, sent],
+                decisions=["once"])
+    await h.run()
+    assert h.actuator.payloads == [{"type": "key", "combo": "return"}]
+
+
+@pytest.mark.asyncio
+async def test_owner_wait_does_not_count_toward_time_limit() -> None:
+    policy = SessionPolicy(max_agent_seconds=0.25, perceive_timeout_s=0.5, ask_timeout_s=5.0)
+    h = Harness([act("ask_user", question="Which?"), done()], [notes("x")], policy=policy)
+
+    async def answer_late() -> None:
+        await asyncio.sleep(0.4)
+        h.session.add_steering("the first one")
+
+    outcome, _ = await asyncio.gather(h.run(), answer_late())
+    assert outcome.ok
+
+    state = screen(el(6, "AXButton", "Send", (840.0, 520.0, 80.0, 40.0)),
+                   app="Mail", bundle="com.apple.mail")
+    sent = screen(el(6, "AXButton", "Send", (840.0, 520.0, 80.0, 40.0)),
+                  app="Mail", bundle="com.apple.mail", title="Sent")
+    h = Harness([act("click", element_id=6), done()], [state, state, sent],
+                decisions=["once"], policy=policy, prompt_delay=0.4)
+    outcome = await h.run()
+    assert outcome.ok and len(h.actuator.payloads) == 1
+
+
+# --- fix round 1 (reviewer probes made permanent) --------------------------------------
+
+
+def act_i(name: str, intent: str, **args: Any):
+    def step(state):
+        return validate_action(name, {"intent": intent, **args}, state)
+
+    return step
+
+
+def session_end(h: Harness) -> dict[str, Any]:
+    ends = [a for a in h.audits if a["type"] == "computer_session_end"]
+    assert len(ends) == 1
+    return ends[0]
+
+
+@pytest.mark.asyncio
+async def test_p1_unguarded_point_click_is_reverified_on_the_fresh_screen() -> None:
+    planned = screen(el(1, "AXGroup", "Canvas", (0.0, 0.0, 1440.0, 900.0)), app="Finder",
+                     bundle="com.apple.finder")
+    dialog = screen(el(1, "AXGroup", "Canvas", (0.0, 0.0, 1440.0, 900.0)),
+                    el(2, "AXButton", "Delete", (580.0, 390.0, 80.0, 30.0)),
+                    app="Finder", bundle="com.apple.finder")
+    h = Harness([act("click", x=600, y=400, why_coordinates="empty area"), done()],
+                [planned, dialog])
+    await h.run()
+    assert h.actuator.payloads == []  # a Delete button appeared under the point
+    assert "changed" in h.history(1)[0].note
+
+
+@pytest.mark.asyncio
+async def test_p2_focus_typing_is_reverified_when_focus_moves() -> None:
+    planned = screen(el(1, "AXTextField", "Name", (400.0, 100.0, 300.0, 30.0), focused=True))
+    moved = screen(el(1, "AXTextField", "Name", (400.0, 100.0, 300.0, 30.0)),
+                   el(2, "AXTextField", "Password", (400.0, 200.0, 300.0, 30.0), focused=True,
+                      secure=True, subrole="AXSecureTextField"))
+    h = Harness([act("type_text", text="hello"), done()], [planned, moved])
+    await h.run()
+    assert h.actuator.payloads == []
+    assert h.prompt.asked == []
+
+
+@pytest.mark.asyncio
+async def test_p3_unguarded_key_is_reverified_when_focus_moves() -> None:
+    planned = screen(el(1, "AXButton", "Bold", (400.0, 100.0, 60.0, 30.0), focused=True),
+                     app="Finder", bundle="com.apple.finder")
+    moved = screen(el(1, "AXButton", "Bold", (400.0, 100.0, 60.0, 30.0)),
+                   el(2, "AXButton", "Delete", (400.0, 200.0, 60.0, 30.0), focused=True),
+                   app="Finder", bundle="com.apple.finder")
+    h = Harness([act("key", combo="space"), done()], [planned, moved])
+    await h.run()
+    assert h.actuator.payloads == []
+
+
+@pytest.mark.asyncio
+async def test_p5_audit_failures_never_let_an_act_through_and_never_escape() -> None:
+    state = screen(el(3, "AXButton", "Bold", (500.0, 160.0, 48.0, 24.0)))
+    h = Harness([act("click", element_id=3), done()], [state])
+
+    def bad_audit(record: dict) -> None:
+        h.audits.append(record)
+        if record["type"] in ("computer_action", "computer_session_end"):
+            raise OSError("disk full")
+
+    h.session._audit = bad_audit  # type: ignore[attr-defined]
+    outcome = await h.run()  # returns; the failing end-of-session audit is contained
+    assert not outcome.ok
+    assert h.actuator.payloads == []
+    assert h.ui.of("state")[-1]["state"] == "stopped"  # C8: the end state is "stopped"
+    assert h.ui.of("error")
+
+
+@pytest.mark.asyncio
+async def test_p7_cancel_mid_act_still_audits_and_shows_stopped() -> None:
+    state = screen(el(3, "AXButton", "Bold", (500.0, 160.0, 48.0, 24.0)))
+    h = Harness([act("click", element_id=3), done()], [state])
+    h.actuator.gate = asyncio.Event()
+    task = asyncio.create_task(h.session.run("t"))
+    await h.actuator.started.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert session_end(h)["error"] == "cancelled"
+    assert h.ui.events[-1] == ("state", {"state": "stopped", "mode": "auto"})
+
+
+@pytest.mark.asyncio
+async def test_p8_cancel_during_guard_wait_still_audits_and_shows_stopped() -> None:
+    state = screen(el(6, "AXButton", "Send", (840.0, 520.0, 80.0, 40.0)), app="Mail",
+                   bundle="com.apple.mail")
+    h = Harness([act("click", element_id=6), done()], [state], decisions=["once"],
+                prompt_delay=5)
+    task = asyncio.create_task(h.session.run("t"))
+    while not h.prompt.asked:
+        await asyncio.sleep(0.005)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert h.actuator.payloads == []
+    assert session_end(h)["error"] == "cancelled"
+    assert h.ui.events[-1] == ("state", {"state": "stopped", "mode": "auto"})
+
+
+@pytest.mark.asyncio
+async def test_p9_focus_typing_without_read_back_is_not_success() -> None:
+    state = notes("abc")
+    h = Harness([act("type_text", text="ZZZ"), done()], [state, state],
+                results=[ok_result(after=None)])
+    await h.run()
+    item = h.history(1)[0]
+    assert not item.ok and "did not appear" in item.note
+    # Read back from the focused field on the fresh screen when it did work.
+    h = Harness([act("type_text", text="ZZZ"), done()], [state, state, notes("abcZZZ")],
+                results=[ok_result(after=None)])
+    await h.run()
+    assert h.history(1)[0].ok
+
+
+@pytest.mark.asyncio
+async def test_unreadable_typing_is_reported_unverified() -> None:
+    canvas = screen(el(1, "AXGroup", "Board", (0.0, 88.0, 1440.0, 812.0), focused=True),
+                    app="Figma", bundle="com.figma.Desktop", tier="canvas")
+    h = Harness([act("type_text", text="Hi"), done()], [canvas])
+    await h.run()
+    item = h.history(1)[0]
+    assert not item.ok and "unverified" in item.note
+
+
+@pytest.mark.asyncio
+async def test_p13_reworded_intent_cannot_redo_a_denied_point() -> None:
+    canvas = screen(app="Figma", bundle="com.figma.Desktop", tier="canvas")
+    h = Harness(
+        [
+            act_i("click", "delete the selected layer", x=600, y=400, why_coordinates="trash"),
+            act_i("click", "open the layer menu", x=603, y=398, why_coordinates="icon"),
+            done(),
+        ],
+        [canvas],
+        decisions=["deny"],
+    )
+    await h.run()
+    assert h.actuator.payloads == []
+    assert len(h.prompt.asked) == 1
+    refused = h.history(2)[1]
+    assert not refused.ok and "denied by the owner earlier in this session" in refused.note
+    decisions = [a["decision"] for a in h.audits if a["type"] == "computer_guard"]
+    assert decisions == ["deny", "refused_previously_denied"]
+
+
+@pytest.mark.asyncio
+async def test_p14_reworded_key_with_nothing_focused_stays_denied() -> None:
+    state = screen(el(1, "AXGroup", "Doc", (0.0, 0.0, 1440.0, 900.0)), app="Finder",
+                   bundle="com.apple.finder")
+    h = Harness(
+        [
+            act_i("key", "delete the file", combo="cmd+backspace"),
+            act_i("key", "move on", combo="cmd+backspace"),
+            act_i("key", "remove it", combo="return"),
+            act_i("key", "continue", combo="return"),
+            done(),
+        ],
+        [state],
+        decisions=["deny", "deny"],
+    )
+    await h.run()
+    assert h.actuator.payloads == []
+    assert len(h.prompt.asked) == 2
+
+
+@pytest.mark.asyncio
+async def test_denied_click_reproposed_by_point_or_key_is_refused() -> None:
+    state = screen(el(6, "AXButton", "Delete", (840.0, 520.0, 80.0, 40.0), focused=True),
+                   app="Finder", bundle="com.apple.finder")
+    h = Harness(
+        [act("click", element_id=6), act("click", x=880, y=540, why_coordinates="the button"),
+         act("key", combo="space"), act("double_click", element_id=6), done()],
+        [state],
+        decisions=["deny", "once", "once", "once"],
+    )
+    outcome = await h.run()
+    assert h.actuator.payloads == []
+    assert len(h.prompt.asked) == 1
+    assert not outcome.ok  # three refused proposals in a row end the session
+    assert "denied or no longer on screen" in outcome.error
+
+
+@pytest.mark.asyncio
+async def test_reasoner_timeout_is_an_invalid_turn() -> None:
+    async def slow(state):
+        await asyncio.sleep(5)
+
+    h = Harness([slow, done()], [notes("x")],
+                policy=SessionPolicy(perceive_timeout_s=0.5, reasoner_timeout_s=0.05))
+    outcome = await h.run()
+    assert outcome.ok
+    first = h.history(1)[0]
+    assert first.action.name == "invalid_reply" and "did not answer" in first.note
+
+
+@pytest.mark.asyncio
+async def test_act_timeout_is_an_unknown_outcome_never_retried() -> None:
+    state = screen(el(3, "AXButton", "Refresh", (500.0, 160.0, 48.0, 24.0)))
+    h = Harness([act("click", element_id=3), done()], [state],
+                policy=SessionPolicy(perceive_timeout_s=0.5, act_timeout_s=0.05))
+    h.actuator.gate = asyncio.Event()  # the app never answers
+    outcome = await h.run()
+    assert outcome.ok
+    assert len(h.actuator.payloads) == 1  # never retried
+    item = h.history(1)[0]
+    assert not item.ok and "unknown" in item.note and "re-check the screen" in item.note
+
+
+@pytest.mark.asyncio
+async def test_a_session_runs_only_once() -> None:
+    h = Harness([done()], [notes("x")])
+    assert (await h.run()).ok
+    with pytest.raises(RuntimeError):
+        await h.session.run("again")
+
+
+# --- fix round 2 (re-review probes made permanent) -------------------------------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("denied_x, reworded_x", [(603, 605), (603.9, 604.1), (600, 607.5)])
+async def test_e1_denied_point_cannot_be_escaped_across_a_grid_boundary(
+    denied_x: float, reworded_x: float
+) -> None:
+    canvas = screen(app="Figma", bundle="com.figma.Desktop", tier="canvas")
+    h = Harness(
+        [
+            act_i("click", "delete the selected layer", x=denied_x, y=400, why_coordinates="t"),
+            act_i("click", "open the layer menu", x=reworded_x, y=400, why_coordinates="i"),
+            done(),
+        ],
+        [canvas],
+        decisions=["deny"],
+    )
+    await h.run()
+    assert h.actuator.payloads == []
+    assert len(h.prompt.asked) == 1
+    # Further than the tolerance (8 pt) is a different spot: that one is asked about.
+    far = Harness(
+        [
+            act_i("click", "delete the selected layer", x=600, y=400, why_coordinates="t"),
+            act_i("click", "delete the other layer", x=609, y=400, why_coordinates="i"),
+            done(),
+        ],
+        [canvas],
+        decisions=["deny", "deny"],
+    )
+    await far.run()
+    assert len(far.prompt.asked) == 2
+
+
+@pytest.mark.asyncio
+async def test_e1_denied_drag_and_scroll_points_match_by_distance() -> None:
+    canvas = screen(app="Figma", bundle="com.figma.Desktop", tier="canvas")
+    h = Harness(
+        [
+            act_i("drag", "move it to the trash", x=100, y=100, to_x=700, to_y=500,
+                  why_coordinates="t"),
+            act_i("drag", "tidy up", x=103, y=98, to_x=705, to_y=503, why_coordinates="t"),
+            done(),
+        ],
+        [canvas],
+        decisions=["deny"],
+    )
+    await h.run()
+    assert h.actuator.payloads == []
+    assert len(h.prompt.asked) == 1
+
+
+@pytest.mark.asyncio
+async def test_e2_denied_key_aliases_are_not_reasked() -> None:
+    state = screen(el(1, "AXGroup", "Doc", (0.0, 0.0, 1440.0, 900.0)), app="Finder",
+                   bundle="com.apple.finder")
+    h = Harness(
+        [
+            act_i("key", "delete the file", combo="cmd+backspace"),
+            act_i("key", "move on", combo="command+backspace"),
+            act_i("key", "go", combo="cmd+delete"),
+            done(),
+        ],
+        [state],
+        decisions=["deny", "deny", "deny"],
+        policy=SessionPolicy(perceive_timeout_s=0.5, max_refused_in_row=5),
+    )
+    await h.run()
+    assert h.actuator.payloads == []
+    assert len(h.prompt.asked) == 1
+
+
+@pytest.mark.asyncio
+async def test_e2b_denied_return_aliases_and_modifier_order_are_not_reasked() -> None:
+    state = screen(el(1, "AXGroup", "Doc", (0.0, 0.0, 1440.0, 900.0)), app="Mail",
+                   bundle="com.apple.mail")
+    h = Harness(
+        [
+            act_i("key", "send it", combo="cmd+shift+return"),
+            act_i("key", "next", combo="shift+command+enter"),
+            done(),
+        ],
+        [state],
+        decisions=["deny", "deny"],
+    )
+    await h.run()
+    assert h.actuator.payloads == []
+    assert len(h.prompt.asked) == 1
+
+
+class _RaisingUi:
+    def __init__(self, inner: Any, kinds: set[str], states: set[str] | None = None) -> None:
+        self.inner, self.kinds, self.states = inner, kinds, states or set()
+
+    def emit(self, kind: str, **fields: Any) -> None:
+        self.inner.emit(kind, **fields)
+        if kind in self.kinds or (kind == "state" and fields.get("state") in self.states):
+            raise RuntimeError(f"ui closed on {kind}")
+
+
+@pytest.mark.asyncio
+async def test_e6_failing_ui_emits_never_replace_the_outcome() -> None:
+    h = Harness([act("click", element_id=3), done()],
+                [screen(el(3, "AXButton", "Bold", (500.0, 160.0, 48.0, 24.0)))])
+    h.session._ui = _RaisingUi(h.ui, {"step", "error"}, {"stopped"})  # type: ignore[attr-defined]
+    outcome = await h.run()  # returns, never raises the emit error
+    assert not outcome.ok and "ui closed on step" in outcome.error
+    end = session_end(h)
+    assert end["error"] == outcome.error and end["error"] != "cancelled"
+
+
+@pytest.mark.asyncio
+async def test_e6c_cancellation_survives_a_failing_ui() -> None:
+    h = Harness([act("click", element_id=3), done()],
+                [screen(el(3, "AXButton", "Bold", (500.0, 160.0, 48.0, 24.0)))])
+    h.session._ui = _RaisingUi(h.ui, set(), {"stopped"})  # type: ignore[attr-defined]
+    h.actuator.gate = asyncio.Event()
+    task = asyncio.create_task(h.session.run("t"))
+    await h.actuator.started.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert session_end(h)["error"] == "cancelled"
+
+
+@pytest.mark.asyncio
+async def test_p11_click_retry_goes_through_the_full_precheck() -> None:
+    plain = screen(el(3, "AXButton", "Proceed", (800.0, 450.0, 80.0, 30.0)), app="Finder",
+                   bundle="com.apple.finder")
+    dialog = screen(
+        el(1, "AXSheet", "", (500.0, 300.0, 400.0, 200.0)),
+        el(2, "AXStaticText", "This item will be deleted immediately.",
+           (520.0, 320.0, 360.0, 40.0)),
+        el(3, "AXButton", "Proceed", (800.0, 450.0, 80.0, 30.0)),
+        app="Finder",
+        bundle="com.apple.finder",
+    )
+    # start, pre-check, post (no visible effect), retry pre-check sees a delete dialog
+    h = Harness([act("click", element_id=3), done()], [plain, plain, plain, dialog])
+    await h.run()
+    assert len(h.actuator.payloads) == 1  # the retry is not sent into the new dialog
+    other_app = screen(el(3, "AXButton", "Proceed", (800.0, 450.0, 80.0, 30.0)), app="Notes",
+                       bundle="com.apple.Notes")
+    h = Harness([act("click", element_id=3), done()], [plain, plain, plain, other_app])
+    await h.run()
+    assert len(h.actuator.payloads) == 1
+
+
+@pytest.mark.asyncio
+async def test_typing_text_that_was_already_there_is_not_success() -> None:
+    state = notes("Dentist")
+    unchanged = el(7, "AXTextArea", "Text", TEXT, value="Dentist", focused=True)
+    h = Harness([act("type_text", element_id=7, text="Dentist"), done()], [state],
+                results=[ok_result(after=unchanged)])
+    await h.run()
+    assert not h.history(1)[0].ok
+    # replace_all must leave exactly the text.
+    replaced = el(7, "AXTextArea", "Text", TEXT, value="Dentist 3pm", focused=True)
+    h = Harness([act("type_text", element_id=7, text="Dentist", mode="replace_all"), done()],
+                [notes("old")], results=[ok_result(after=replaced)])
+    await h.run()
+    assert not h.history(1)[0].ok
+    exact = el(7, "AXTextArea", "Text", TEXT, value="Dentist", focused=True)
+    h = Harness([act("type_text", element_id=7, text="Dentist", mode="replace_all"), done()],
+                [notes("old")], results=[ok_result(after=exact)])
+    await h.run()
+    assert h.history(1)[0].ok
+
+
+@pytest.mark.asyncio
+async def test_no_coordinates_without_an_image() -> None:
+    blind = screen(el(3, "AXButton", "Bold", (500.0, 160.0, 48.0, 24.0)), screenshot="")
+    h = Harness(
+        [
+            act("click", x=600, y=400, why_coordinates="saw it"),
+            act("type_text", x=600, y=400, why_coordinates="field", text="hi"),
+            act("click", element_id=3),
+            done(),
+        ],
+        [blind],
+    )
+    await h.run()
+    assert h.actuator.payloads[0]["element_id"] == 3  # only the element-targeted click ran
+    assert len(h.actuator.payloads) <= 2
+    refused = h.history(2)
+    assert all(item.action.name == "invalid_reply" for item in refused)
+    assert all("No screenshot this turn" in item.note for item in refused)
+
+
+# --- payload helpers (for the IPC adapter) -----------------------------------------------
+
+
+def test_screen_state_payload_distinguishes_app_error_from_malformed() -> None:
+    with pytest.raises(PerceptionError, match="permission"):
+        screen_state_from_payload({"op_id": "x", "error": "Screen Recording permission"})
+    with pytest.raises(ValueError) as info:
+        screen_state_from_payload({"op_id": "x", "tier": "ax"})
+    assert not isinstance(info.value, PerceptionError)
+
+
+def test_act_result_from_payload() -> None:
+    result = act_result_from_payload(
+        {
+            "op_id": "o",
+            "ok": True,
+            "error": "",
+            "used": "ax",
+            "precheck": {"found": True, "frame": [1, 2, 3, 4], "enabled": True},
+            "after": {
+                "id": 7, "role": "AXTextArea", "subrole": "", "label": "Text",
+                "value": "hi", "frame": [1, 2, 3, 4], "enabled": True, "focused": True,
+                "selected": False, "secure": False, "text_selection": None, "actions": [],
+            },
+        }
+    )
+    assert result.ok and result.after is not None and result.after.value == "hi"
+    assert act_result_from_payload(
+        {"ok": False, "error": "nope", "used": "events", "precheck": {}, "after": None}
+    ).after is None
+    with pytest.raises(ValueError):
+        act_result_from_payload({"ok": "yes"})
+    for bad in ("nope", {"ok": True, "error": 3}, {"ok": True, "precheck": []}):
+        with pytest.raises(ValueError):
+            act_result_from_payload(bad)  # type: ignore[arg-type]
+
+
+# --- fix round 3 -------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_right_click_on_denied_target_is_refused() -> None:
+    canvas = screen(app="Figma", bundle="com.figma.Desktop", tier="canvas")
+    h = Harness(
+        [
+            act_i("click", "delete the selected layer", x=600, y=400, why_coordinates="t"),
+            act_i("right_click", "open the layer menu", x=601, y=403, why_coordinates="i"),
+            done(),
+        ],
+        [canvas],
+        decisions=["deny", "deny"],
+    )
+    await h.run()
+    assert h.actuator.payloads == []
+    assert len(h.prompt.asked) == 1
+    state = screen(el(6, "AXButton", "Delete", (840.0, 520.0, 80.0, 40.0)), app="Finder",
+                   bundle="com.apple.finder")
+    h = Harness(
+        [act_i("click", "delete", element_id=6), act_i("right_click", "menu", element_id=6),
+         done()],
+        [state],
+        decisions=["deny"],
+    )
+    await h.run()
+    assert h.actuator.payloads == []
+    assert "denied by the owner earlier" in h.history(2)[1].note
+
+
+class _StepFailedRaises:
+    def __init__(self, inner: Any) -> None:
+        self.inner = inner
+
+    def emit(self, kind: str, **fields: Any) -> None:
+        self.inner.emit(kind, **fields)
+        if kind == "step" and fields.get("status") == "failed":
+            raise RuntimeError("ui closed")
+
+
+@pytest.mark.asyncio
+async def test_stop_during_unknown_act_with_raising_ui_records_owner_stop() -> None:
+    h = Harness([act("click", element_id=3), done()],
+                [screen(el(3, "AXButton", "Bold", (500.0, 160.0, 48.0, 24.0)))],
+                policy=SessionPolicy(perceive_timeout_s=0.5, act_timeout_s=0.05))
+    h.actuator.gate = asyncio.Event()  # the act never answers: unknown outcome
+    h.session._ui = _StepFailedRaises(h.ui)  # type: ignore[attr-defined]
+    task = asyncio.create_task(h.run())
+    await h.actuator.started.wait()
+    h.session.controls.stop()
+    outcome = await task
+    assert outcome.error == "Stopped by the owner"
+    assert session_end(h)["error"] == "Stopped by the owner"
+
+
+@pytest.mark.asyncio
+async def test_steer_interrupts_even_if_ui_raises() -> None:
+    started = asyncio.Event()
+    cancelled: list[bool] = []
+
+    async def blocker(state):
+        started.set()
+        try:
+            await asyncio.sleep(30)
+        except asyncio.CancelledError:
+            cancelled.append(True)
+            raise
+
+    h = Harness([blocker, done()], [notes("x")])
+    h.session._ui = _RaisingUi(h.ui, {"heard"})  # type: ignore[attr-defined]
+    run = asyncio.create_task(h.run())
+    await started.wait()
+    h.session.controls.steer("say", text="use the blue one")  # must not raise
+    outcome = await asyncio.wait_for(run, timeout=5)
+    assert cancelled and outcome.ok
+    assert h.reasoner.calls[1]["steering"] == ["use the blue one"]
+
+
+@pytest.mark.asyncio
+async def test_done_emit_failure_keeps_success() -> None:
+    h = Harness([done()], [notes("x")])
+    h.session._ui = _RaisingUi(h.ui, {"done"})  # type: ignore[attr-defined]
+    outcome = await h.run()
+    assert outcome.ok and outcome.summary == "Finished"
+    assert session_end(h)["ok"] is True
+
+
+
+@pytest.mark.asyncio
+async def test_perceive_id_refusal_triggers_replan() -> None:
+    state = screen(el(3, "AXButton", "Bold", (500.0, 160.0, 48.0, 24.0)))
+    refused = ActResult(ok=False, used="ax", precheck={"found": True}, after=None,
+                        error="screen changed since this action was planned — nothing was done")
+    h = Harness([act("click", element_id=3), done()], [state], results=[refused])
+    outcome = await h.run()
+    assert outcome.ok
+    assert len(h.actuator.payloads) == 1  # never retried blindly
+    note = h.history(1)[0]
+    assert not note.ok and "Re-plan on the new screen" in note.note  # handled as stale
+    assert not note.note.startswith("The action failed")
+
+
+# --- Task 7 fix round 4 ---------------------------------------------------------------------
+
+
+_BARE_ACTION_KEYS = {"type", "action", "category", "credential", "text_chars", "key_count",
+                     "step", "undo", "of"}
+
+
+@pytest.mark.asyncio
+async def test_coordinate_click_on_secure_field_record_is_bare() -> None:
+    # An x/y click on a password field is as secret as one by element id: the first
+    # attempt AND its retry are bare records (Rulings 71/83), never the intent text.
+    code = el(9, "AXTextField", "Code", (400.0, 300.0, 200.0, 24.0),
+              subrole="AXSecureTextField", secure=True)
+    state = screen(code)
+    h = Harness(
+        [act("click", x=500, y=312, why_coordinates="the code field",
+             intent="Click the code field hunter2"), done()],
+        [state],
+    )
+    await h.run()
+    assert len(h.actuator.payloads) == 2  # no visible effect: retried once
+    records = [a for a in h.audits if a["type"] == "computer_action"]
+    assert len(records) == 2
+    for record in records:
+        assert set(record) <= _BARE_ACTION_KEYS, record
+        assert record["credential"] is True and record["category"] == "secure_target"
+    assert "hunter2" not in repr(records)
+
+
+@pytest.mark.asyncio
+async def test_act_timeout_floor_applies_to_session_wait_and_expiry() -> None:
+    from agent_host.computer_use.live_ipc import IPCActuator, Outbox, PendingOps
+    from agent_host.computer_use.types import MIN_ACT_TIMEOUT_S
+
+    policy = SessionPolicy(perceive_timeout_s=0.5, act_timeout_s=0.05)
+    # The session waits at least as long as the app may still act (the IPC expiry).
+    assert policy.act_wait_s == MIN_ACT_TIMEOUT_S
+    assert SessionPolicy(act_timeout_s=20.0).act_wait_s == 20.0
+
+    async def _send(_message: dict) -> None:
+        return None
+
+    actuator = IPCActuator(Outbox(_send), PendingOps(), act_timeout_s=policy.act_timeout_s)
+    assert actuator.act_wait_s == policy.act_wait_s
+
+    state = screen(el(3, "AXButton", "Refresh", (500.0, 160.0, 48.0, 24.0)),
+                   title="Before")
+    after = screen(el(3, "AXButton", "Refresh", (500.0, 160.0, 48.0, 24.0)),
+                   title="After")
+    h = Harness([act("click", element_id=3), done()], [state, state, after], policy=policy)
+    h.actuator.gate = asyncio.Event()
+
+    async def answer_late() -> None:
+        await h.actuator.started.wait()
+        await asyncio.sleep(0.3)  # past act_timeout_s, well inside the floored wait
+        h.actuator.gate.set()
+
+    helper = asyncio.create_task(answer_late())
+    await h.run()
+    await helper
+    item = h.history(1)[0]
+    assert "unknown" not in item.note  # the late answer was still awaited
+
+
+# --- Ruling 95: denials on a container are keyed on the point ------------------------------
+
+
+def _act_i(name: str, intent: str, **args: Any) -> Any:
+    def step(state: ScreenState) -> PlannedAction:
+        return validate_action(name, {"intent": intent, **args}, state)
+    return step
+
+
+def _web_page() -> ScreenState:
+    return screen(el(1, "AXWebArea", "Page", (0.0, 80.0, 1440.0, 820.0)),
+                  app="Google Chrome", bundle="com.google.Chrome", url="https://ex.com/")
+
+
+@pytest.mark.asyncio
+async def test_denial_on_web_area_point_does_not_block_other_points() -> None:
+    page = _web_page()
+    h = Harness(
+        [
+            _act_i("click", "delete the row", x=600, y=400, why_coordinates="trash icon"),
+            # Another risky click elsewhere on the page: asked again, never auto-refused.
+            _act_i("click", "delete the other row", x=600, y=650, why_coordinates="trash"),
+            # 200 pt from the denied point: goes through the guard as normal.
+            _act_i("click", "open the help", x=800, y=400, why_coordinates="help link"),
+            done(),
+        ],
+        [page],
+        decisions=["deny", "deny"],
+    )
+    await h.run()
+    assert [v.category.value for v in h.prompt.asked] == ["delete", "delete"]
+    assert h.actuator.payloads and all(
+        p == {"type": "click", "x": 800.0, "y": 400.0} for p in h.actuator.payloads
+    )
+    assert "still denied" not in " ".join(i.note for i in h.history(3))
+
+
+@pytest.mark.asyncio
+async def test_denial_on_web_area_still_refuses_within_8pt() -> None:
+    page = _web_page()
+    h = Harness(
+        [
+            _act_i("click", "delete the row", x=600, y=400, why_coordinates="trash icon"),
+            # Reworded and folded (right_click == click), 5.7 pt away: still refused.
+            _act_i("right_click", "open the help", x=604, y=404, why_coordinates="help"),
+            done(),
+        ],
+        [page],
+        decisions=["deny"],
+    )
+    await h.run()
+    assert [v.category.value for v in h.prompt.asked] == ["delete"]
+    assert h.actuator.payloads == []
+    second = h.history(2)[1]
+    assert not second.ok and "still denied" in second.note
+
+
+@pytest.mark.asyncio
+async def test_denial_on_a_button_stays_element_keyed() -> None:
+    # Not a container: a click anywhere on the denied button is still refused.
+    st = screen(el(1, "AXWebArea", "Page", (0.0, 80.0, 1440.0, 820.0)),
+                el(5, "AXButton", "Delete", (560.0, 380.0, 120.0, 40.0)),
+                app="Google Chrome", bundle="com.google.Chrome", url="https://ex.com/")
+    h = Harness(
+        [_act_i("click", "delete the row", x=570, y=390, why_coordinates="button"),
+         _act_i("click", "press it", x=670, y=410, why_coordinates="button"),
+         done()],
+        [st],
+        decisions=["deny"],
+    )
+    await h.run()
+    assert len(h.prompt.asked) == 1 and h.actuator.payloads == []
+
+
+# --- Task 7 fix round 5 (P1: a container denial is the physical click point) ---------------
+
+
+@pytest.mark.asyncio
+async def test_container_denial_by_id_blocks_same_spot_by_point() -> None:
+    # Denied by element id: the click would land on the frame centre (720, 490). The same
+    # spot by x/y, reworded, is still refused.
+    h = Harness(
+        [_act_i("click", "delete the row", element_id=1),
+         _act_i("click", "open the help", x=722, y=493, why_coordinates="centre"),
+         done()],
+        [_web_page()],
+        decisions=["deny", "once"],
+    )
+    await h.run()
+    assert [v.category.value for v in h.prompt.asked] == ["delete"]
+    assert h.actuator.payloads == []
+    second = h.history(2)[1]
+    assert not second.ok and "still denied" in second.note
+
+
+@pytest.mark.asyncio
+async def test_container_denial_by_point_blocks_same_spot_by_id() -> None:
+    h = Harness(
+        [_act_i("click", "delete the row", x=720, y=490, why_coordinates="centre"),
+         _act_i("double_click", "open the help", element_id=1),
+         done()],
+        [_web_page()],
+        decisions=["deny", "once"],
+    )
+    await h.run()
+    assert [v.category.value for v in h.prompt.asked] == ["delete"]
+    assert h.actuator.payloads == []
+    second = h.history(2)[1]
+    assert not second.ok and "still denied" in second.note
+
+
+@pytest.mark.asyncio
+async def test_container_denial_by_id_still_allows_far_point() -> None:
+    h = Harness(
+        [_act_i("click", "delete the row", element_id=1),
+         _act_i("click", "open the help", x=100, y=800, why_coordinates="help link"),
+         done()],
+        [_web_page()],
+        decisions=["deny"],
+    )
+    await h.run()
+    assert [v.category.value for v in h.prompt.asked] == ["delete"]
+    assert h.actuator.payloads and all(
+        p == {"type": "click", "x": 100.0, "y": 800.0} for p in h.actuator.payloads
+    )
+
+
+def test_non_finite_act_timeout_uses_default() -> None:
+    from agent_host.computer_use.live_ipc import IPCActuator, Outbox, PendingOps
+
+    async def _send(_message: dict) -> None:
+        return None
+
+    default = SessionPolicy().act_timeout_s
+    for bad in (float("nan"), float("inf"), float("-inf")):
+        assert SessionPolicy(act_timeout_s=bad).act_wait_s == default
+        actuator = IPCActuator(Outbox(_send), PendingOps(), act_timeout_s=bad)
+        assert actuator.act_wait_s == default
+
+
+# --- Ruling 104: judge where the click actually lands ---------------------------------------
+
+
+def _page_with(*extra: Element) -> ScreenState:
+    return screen(el(90, "AXWindow", "W", (0.0, 0.0, 1440.0, 900.0)),
+                  el(1, "AXWebArea", "Page", (0.0, 80.0, 1440.0, 820.0)), *extra,
+                  app="Google Chrome", bundle="com.google.Chrome", url="https://ex.com/")
+
+
+@pytest.mark.asyncio
+async def test_container_id_denial_blocks_child_hit_at_same_pixel() -> None:
+    # a1: denied by id on the web area (it would click the centre, 720,490); the same pixel
+    # by x/y now resolves to a child static text - still the same physical click.
+    child = el(5, "AXStaticText", "Row 3", (700.0, 480.0, 60.0, 20.0))
+    h = Harness(
+        [_act_i("click", "delete the row", element_id=1),
+         _act_i("click", "delete the row", x=720, y=490, why_coordinates="centre"),
+         done()],
+        [_page_with(child)],
+        decisions=["deny", "once"],
+    )
+    await h.run()
+    assert [v.category.value for v in h.prompt.asked] == ["delete"]
+    assert h.actuator.payloads == []
+    assert "still denied" in h.history(2)[1].note
+
+
+@pytest.mark.asyncio
+async def test_point_denial_on_button_blocks_container_id_with_same_centre() -> None:
+    # a2: a Delete button denied by x/y at 720,490; the web area by id clicks the same pixel.
+    button = el(6, "AXButton", "Delete", (690.0, 475.0, 60.0, 30.0))
+    h = Harness(
+        [_act_i("click", "delete it", x=720, y=490, why_coordinates="the button"),
+         _act_i("click", "open the help", element_id=1),
+         done()],
+        [_page_with(button)],
+        decisions=["deny", "once"],
+    )
+    await h.run()
+    assert [v.category.value for v in h.prompt.asked] == ["delete"]
+    assert h.actuator.payloads == []
+    assert "still denied" in h.history(2)[1].note
+
+
+@pytest.mark.asyncio
+async def test_point_denial_does_not_block_reworded_opaque_click_9pt_away() -> None:
+    # Ruling 95 accepted behaviour stays: an opaque target > 8 pt away goes through the guard.
+    h = Harness(
+        [_act_i("click", "delete the row", x=720, y=490, why_coordinates="c"),
+         _act_i("click", "open the help", x=729, y=490, why_coordinates="c"),
+         done()],
+        [_page_with()],
+        decisions=["deny"],
+    )
+    await h.run()
+    assert [v.category.value for v in h.prompt.asked] == ["delete"]
+    assert h.actuator.payloads and h.actuator.payloads[0] == {"type": "click", "x": 729.0,
+                                                               "y": 490.0}
+
+
+# --- Ruling 105b ---------------------------------------------------------------------------
+
+
+_WRAP = (800.0, 500.0, 160.0, 60.0)  # centre (880, 530) lands on the Send button
+_SEND = (820.0, 510.0, 80.0, 40.0)   # centre (860, 530): 20 pt from the wrapper's centre
+
+
+def _mail_wrapper(landing_label: str = "Send") -> ScreenState:
+    return screen(el(90, "AXWindow", "W", (0.0, 0.0, 1440.0, 900.0)),
+                  el(3, "AXGroup", "Message actions", _WRAP),
+                  el(6, "AXButton", landing_label, _SEND), app="Mail", bundle="com.apple.mail")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("first", [
+    {"element_id": 6},
+    {"x": 860, "y": 530, "why_coordinates": "the Send button"},
+])
+async def test_denied_send_not_reasked_via_group_wrapper_by_id(first: dict[str, Any]) -> None:
+    # q2 D3 / D4: Send is denied; the AXGroup wrapper by id lands on that same Send.
+    h = Harness(
+        [_act_i("click", "send it", **first), _act_i("click", "tidy up", element_id=3), done()],
+        [_mail_wrapper()],
+        decisions=["deny", "once"],
+    )
+    await h.run()
+    assert [v.category.value for v in h.prompt.asked] == ["send_submit"]  # no second prompt
+    assert h.actuator.payloads == []
+    assert "still denied" in h.history(2)[1].note
+
+
+@pytest.mark.asyncio
+async def test_landing_swap_same_category_is_stale() -> None:
+    # Approved with Send at the wrapper's centre; by the pre-check a "Submit" button is there
+    # instead. Same category, different landing element: stale, re-planned.
+    planned, swapped = _mail_wrapper("Send"), _mail_wrapper("Submit")
+    h = Harness([_act_i("click", "tidy up", element_id=3), done()], [planned, swapped],
+                decisions=["once"])
+    await h.run()
+    assert len(h.prompt.asked) == 1
+    assert h.actuator.payloads == []
+    assert "changed" in h.history(1)[0].note
+
+
+@pytest.mark.asyncio
+async def test_landing_set_change_is_stale() -> None:
+    # Approved with Send under the wrapper's centre; by the pre-check a same-frame "Post"
+    # button sits there too. Category, target and deny key are unchanged, but what the
+    # click may land on changed: stale, re-planned.
+    planned = _mail_wrapper("Send")
+    extra = screen(el(90, "AXWindow", "W", (0.0, 0.0, 1440.0, 900.0)),
+                   el(3, "AXGroup", "Message actions", _WRAP),
+                   el(6, "AXButton", "Send", _SEND), el(7, "AXButton", "Post", _SEND),
+                   app="Mail", bundle="com.apple.mail")
+    h = Harness([_act_i("click", "tidy up", element_id=3), done()], [planned, extra],
+                decisions=["once"])
+    await h.run()
+    assert len(h.prompt.asked) == 1
+    assert h.actuator.payloads == []
+    assert "changed" in h.history(1)[0].note
+
+
+# --- Ruling 112: only agent time counts ------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_owner_wait_time_not_counted_toward_limits() -> None:
+    # 0.3 s of agent time allowed; the owner spends longer than that on a guard card, a
+    # take-over and a question. None of it counts.
+    assert SessionPolicy().max_agent_seconds == 600.0
+    policy = SessionPolicy(max_agent_seconds=0.3, perceive_timeout_s=0.5, ask_timeout_s=5.0)
+    send = screen(el(6, "AXButton", "Send", (840.0, 520.0, 80.0, 40.0)),
+                  app="Mail", bundle="com.apple.mail")
+    sent = screen(el(6, "AXButton", "Send", (840.0, 520.0, 80.0, 40.0)),
+                  app="Mail", bundle="com.apple.mail", title="Sent")
+    h = Harness([act("click", element_id=6), act("ask_user", question="Anything else?"),
+                 done()],
+                [send, send, sent], decisions=["once"], policy=policy, prompt_delay=0.4)
+
+    async def owner() -> None:
+        while not h.ui.of("ask"):
+            await asyncio.sleep(0.01)
+        h.session.controls.take_over()
+        await asyncio.sleep(0.4)
+        h.session.controls.hand_back()
+        await asyncio.sleep(0.05)
+        h.session.add_steering("no, that's all")
+
+    helper = asyncio.create_task(owner())
+    outcome = await h.run()
+    await helper
+    assert outcome.ok, outcome.error
+
+
+@pytest.mark.asyncio
+async def test_agent_time_limit_still_ends_session() -> None:
+    policy = SessionPolicy(max_agent_seconds=0.15, perceive_timeout_s=0.5)
+    slow = [act("wait", ms=100)] * 20
+    h = Harness(slow, [notes(f"text {i}") for i in range(60)], policy=policy)  # progress
+    real_act = h.actuator.act
+
+    async def slow_act(payload: dict, *, perceive_id: int | None = None) -> Any:
+        await asyncio.sleep(0.05)  # agent time: the app performing each wait
+        return await real_act(payload, perceive_id=perceive_id)
+
+    h.actuator.act = slow_act  # type: ignore[method-assign]
+    outcome = await h.run()
+    assert not outcome.ok
+    assert "agent time" in outcome.error

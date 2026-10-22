@@ -40,6 +40,7 @@ On this path tools always run locally through ``ToolExecutor``.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 from dataclasses import dataclass
@@ -55,6 +56,7 @@ from agent_host.contracts.types.ipc_messages import (
     ToolCallStatus,
 )
 from agent_host.contracts.types.result import Failure
+from agent_host.core.reliability import exempt_from_prompt_timeout
 
 logger = logging.getLogger(__name__)
 
@@ -149,7 +151,14 @@ async def await_tool_confirmation(
             ).to_bytes(),
         )
         try:
-            approved = await asyncio.wait_for(future, timeout=timeout_seconds)
+            # Ruling 112: waiting for the owner to approve a computer-use task is not
+            # prompt time.
+            with (
+                exempt_from_prompt_timeout()
+                if tool_name == COMPUTER_USE_TOOL
+                else contextlib.nullcontext()
+            ):
+                approved = await asyncio.wait_for(future, timeout=timeout_seconds)
         except asyncio.TimeoutError:
             return "timeout"
         return "approved" if approved is True else "denied"
