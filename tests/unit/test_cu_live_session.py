@@ -39,7 +39,7 @@ async def test_happy_path_type_then_done_with_evidence() -> None:
     before, after_typing = notes("Meeting notes"), notes("Meeting notes\nDentist 3pm")
     typed = el(7, "AXTextArea", "Text", TEXT, value="Meeting notes\nDentist 3pm", focused=True)
     h = Harness(
-        [act("type_text", element_id=7, text="\nDentist 3pm"), done("#7 ends with Dentist 3pm")],
+        [act("type_text", element_id=7, text="\nDentist 3pm"), done("Dentist 3pm")],
         [before, before, after_typing],
         results=[ok_result(after=typed)],
     )
@@ -48,7 +48,7 @@ async def test_happy_path_type_then_done_with_evidence() -> None:
     assert outcome == SessionOutcome(
         ok=True,
         summary="Finished",
-        evidence="#7 ends with Dentist 3pm",
+        evidence="Dentist 3pm",
         steps=1,
         error="",
         verified="exact",
@@ -305,7 +305,7 @@ async def test_canvas_tier_reports_visual_verification() -> None:
     canvas = screen(app="Figma", bundle="com.figma.Desktop", tier="canvas")
     h = Harness(
         [act("click", x=600, y=400, why_coordinates="canvas app"), done("The shape is blue")],
-        [canvas],
+        [canvas], decisions=["once"],
     )
     outcome = await h.run()
     assert outcome.ok and outcome.verified == "visual"
@@ -317,11 +317,11 @@ async def test_canvas_tier_reports_visual_verification() -> None:
 
 
 @pytest.mark.asyncio
-async def test_click_with_no_visible_effect_is_retried_once() -> None:
+async def test_ordinary_click_without_effect_is_not_blindly_retried() -> None:
     state = screen(el(3, "AXButton", "Refresh", (500.0, 160.0, 48.0, 24.0)))
     h = Harness([act("click", element_id=3), done()], [state])
     await h.run()
-    assert len(h.actuator.payloads) == 2
+    assert len(h.actuator.payloads) == 1
     item = h.history(1)[0]
     assert not item.ok and "no visible effect" in item.note
 
@@ -379,6 +379,20 @@ async def test_governor_limits_steps() -> None:
     outcome = await h.run()
     assert not outcome.ok and "step" in outcome.error.lower()
     assert len(h.reasoner.calls) == 2
+
+
+@pytest.mark.asyncio
+async def test_default_session_completes_past_the_old_40_step_limit() -> None:
+    steps = 45
+    h = Harness(
+        [act("wait", ms=0)] * steps + [done()],
+        [notes(str(index)) for index in range(steps * 3)],
+    )
+    outcome = await h.run()
+    assert outcome.ok, outcome.error
+    assert outcome.steps == steps
+    assert len(h.actuator.payloads) == steps
+    assert len(h.reasoner.calls) == steps + 1
 
 
 @pytest.mark.asyncio
@@ -473,7 +487,8 @@ async def test_typed_text_read_back_from_the_fresh_screen_when_after_is_missing(
 
 @pytest.mark.asyncio
 async def test_retried_click_failure_is_reported() -> None:
-    state = screen(el(3, "AXButton", "Refresh", (500.0, 160.0, 48.0, 24.0)))
+    from dataclasses import replace
+    state = screen(replace(el(3, "AXRadioButton", "Refresh", (500.0, 160.0, 48.0, 24.0)), ancestry=("AXWindow", "AXTabGroup")))
     failed = ActResult(ok=False, error="AXPress failed", used="ax", precheck={"found": True},
                        after=None)
     h = Harness([act("click", element_id=3), done()], [state], results=[ok_result(), failed])
@@ -613,7 +628,7 @@ async def test_p1_unguarded_point_click_is_reverified_on_the_fresh_screen() -> N
                     el(2, "AXButton", "Delete", (580.0, 390.0, 80.0, 30.0)),
                     app="Finder", bundle="com.apple.finder")
     h = Harness([act("click", x=600, y=400, why_coordinates="empty area"), done()],
-                [planned, dialog])
+                [planned, dialog], decisions=["once"])
     await h.run()
     assert h.actuator.payloads == []  # a Delete button appeared under the point
     assert "changed" in h.history(1)[0].note
@@ -795,7 +810,7 @@ async def test_act_timeout_is_an_unknown_outcome_never_retried() -> None:
                 policy=SessionPolicy(perceive_timeout_s=0.5, act_timeout_s=0.05))
     h.actuator.gate = asyncio.Event()  # the app never answers
     outcome = await h.run()
-    assert outcome.ok
+    assert not outcome.ok and "uncertain" in outcome.error
     assert len(h.actuator.payloads) == 1  # never retried
     item = h.history(1)[0]
     assert not item.ok and "unknown" in item.note and "re-check the screen" in item.note
@@ -1159,9 +1174,9 @@ async def test_coordinate_click_on_secure_field_record_is_bare() -> None:
         [state],
     )
     await h.run()
-    assert len(h.actuator.payloads) == 2  # no visible effect: retried once
+    assert len(h.actuator.payloads) == 1  # no blind retry of an uncertain effect
     records = [a for a in h.audits if a["type"] == "computer_action"]
-    assert len(records) == 2
+    assert len(records) == 1
     for record in records:
         assert set(record) <= _BARE_ACTION_KEYS, record
         assert record["credential"] is True and record["category"] == "secure_target"
@@ -1230,10 +1245,10 @@ async def test_denial_on_web_area_point_does_not_block_other_points() -> None:
             done(),
         ],
         [page],
-        decisions=["deny", "deny"],
+        decisions=["deny", "deny", "once"],
     )
     await h.run()
-    assert [v.category.value for v in h.prompt.asked] == ["delete", "delete"]
+    assert [v.category.value for v in h.prompt.asked] == ["delete", "delete", "unknown"]
     assert h.actuator.payloads and all(
         p == {"type": "click", "x": 800.0, "y": 400.0} for p in h.actuator.payloads
     )
@@ -1321,10 +1336,10 @@ async def test_container_denial_by_id_still_allows_far_point() -> None:
          _act_i("click", "open the help", x=100, y=800, why_coordinates="help link"),
          done()],
         [_web_page()],
-        decisions=["deny"],
+        decisions=["deny", "once"],
     )
     await h.run()
-    assert [v.category.value for v in h.prompt.asked] == ["delete"]
+    assert [v.category.value for v in h.prompt.asked] == ["delete", "unknown"]
     assert h.actuator.payloads and all(
         p == {"type": "click", "x": 100.0, "y": 800.0} for p in h.actuator.payloads
     )
@@ -1395,10 +1410,10 @@ async def test_point_denial_does_not_block_reworded_opaque_click_9pt_away() -> N
          _act_i("click", "open the help", x=729, y=490, why_coordinates="c"),
          done()],
         [_page_with()],
-        decisions=["deny"],
+        decisions=["deny", "once"],
     )
     await h.run()
-    assert [v.category.value for v in h.prompt.asked] == ["delete"]
+    assert [v.category.value for v in h.prompt.asked] == ["delete", "unknown"]
     assert h.actuator.payloads and h.actuator.payloads[0] == {"type": "click", "x": 729.0,
                                                                "y": 490.0}
 

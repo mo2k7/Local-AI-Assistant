@@ -9,6 +9,7 @@ from agent_host.computer_use.screen_state import (
     parse_element,
     parse_screen_state,
 )
+from agent_host.computer_use.document_actions import DocumentRead
 
 if TYPE_CHECKING:
     from agent_host.computer_use.actions import PlannedAction
@@ -55,6 +56,7 @@ class ActResult:
     #: Ruling 92: UTF-16 units of a type_text's text actually entered (Return/Tab
     #: included) when typing stopped part-way; ``None`` when the app did not say.
     typed_chars: int | None = None
+    document: DocumentRead | None = None
 
 
 def act_result_from_payload(payload: Mapping[str, Any]) -> ActResult:
@@ -84,7 +86,8 @@ def act_result_from_payload(payload: Mapping[str, Any]) -> ActResult:
             raise ValueError("act_result: 'typed_chars' must be a non-negative integer")
         typed_chars = int(typed_chars)
     return ActResult(ok=ok, error=error, used=used, precheck=dict(precheck), after=after,
-                     typed_chars=typed_chars)
+                     typed_chars=typed_chars,
+                     document=DocumentRead.parse(payload["document"]) if "document" in payload else None)
 
 
 class ScreenSource(Protocol):

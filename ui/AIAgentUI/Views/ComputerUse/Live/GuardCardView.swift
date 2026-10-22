@@ -4,14 +4,14 @@ import SwiftUI
 /// Guard stop card, shown on the exact target (spec §2 / §8a, protocol C9).
 ///
 /// Safety rules (the model enforces them; this view only renders them):
-/// - Buttons in canonical order deny · show_first · once · task; Deny always.
+/// - Decisions in canonical order deny · once · task; Deny always.
 /// - No default button: Return does nothing. Esc is Deny (`GuardCard.keyBinding`).
 ///   No key ever allows. Buttons are not focusable (`GuardCard.buttonsFocusable`).
 /// - `what` is shown in full, verbatim (never Markdown), with blank / whitespace
 ///   runs made visible, a line count, a visible scroller and a banner when the
-///   backend truncated it. Allow stays disabled until the end has been seen.
-/// - Allow arms only after a real pointer entry from outside and a 600 ms
-///   dwell, and only a real mouse click that started on the armed card counts.
+///   backend truncated it. Complete requests can be approved without scrolling.
+/// - Only a real mouse click that starts on this live card can approve it;
+///   high-risk requests also require device-owner authentication.
 /// - The countdown is display only; the backend owns default-deny.
 struct GuardCardView: View {
     @ObservedObject var model: LiveOverlayModel
@@ -21,13 +21,9 @@ struct GuardCardView: View {
 
     static let width: CGFloat = 420
     static let whatMaxHeight: CGFloat = 180
-    /// B4: no overscroll bounce on the what-box (a bounce would move the end
-    /// sentinel without a trusted scroll and close the read-to-end gate).
+    /// Keep the detail viewport stable while the owner reads it.
     static let whatBoxVerticalElasticity: NSScrollView.Elasticity = .none
     private static let scrollSpace = "guardWhat"
-
-    @State private var viewportHeight: CGFloat = 0
-    @State private var content = GuardWhatContent(height: 0, endMaxY: 0)
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -47,7 +43,7 @@ struct GuardCardView: View {
                 banner(LiveOverlayModel.truncatedNote)
             }
             HStack {
-                Text("The agent wants to:").font(.system(size: 11))
+                Text("Proposed action — waiting for your approval:").font(.system(size: 11))
                 Spacer()
                 if let more = model.guardWhatMoreBelow {
                     Text(verbatim: more)
@@ -75,7 +71,7 @@ struct GuardCardView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             HStack(spacing: 6) {
-                ForEach(card.buttons, id: \.self) { id in
+                ForEach(card.decisionButtons, id: \.self) { id in
                     guardButton(id)
                 }
             }
@@ -95,6 +91,8 @@ struct GuardCardView: View {
         .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(LiveOverlayPalette.red, lineWidth: 2))
         .shadow(color: .black.opacity(0.45), radius: 15, y: 12)
         .environment(\.colorScheme, .light)
+        // A new request needs fresh geometry even when its text has the same size.
+        .id(card.guardId)
     }
 
     private func banner(_ text: String) -> some View {
@@ -116,8 +114,7 @@ struct GuardCardView: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(7)
-                // Ruling 78: inside the scrolled content, so the read-to-end
-                // gate covers it.
+                // Non-ASCII details remain readable in the same scroll box.
                 if !card.nonAsciiScalars.isEmpty {
                     VStack(alignment: .leading, spacing: 1) {
                         Text(verbatim: GuardCard.nonAsciiHeading)
@@ -134,15 +131,14 @@ struct GuardCardView: View {
                     .padding(.horizontal, 7)
                     .padding(.bottom, 7)
                 }
-                // End sentinel: its position against the viewport is the live
-                // read-to-end gate (fits, or scrolled to the end).
+                // End sentinel for the overflow indicator.
                 Color.clear.frame(height: 1)
                     .background(ScrollElasticityFixer(elasticity: Self.whatBoxVerticalElasticity))
             }
             .background(GeometryReader { g in
                 let frame = g.frame(in: .named(Self.scrollSpace))
-                Color.clear.preference(key: GuardWhatContentKey.self,
-                                       value: GuardWhatContent(height: frame.height, endMaxY: frame.maxY))
+                Color.clear.preference(key: GuardWhatMeasurementKey.self,
+                                       value: .init(content: .init(height: frame.height, endMaxY: frame.maxY)))
             })
         }
         .environment(\.layoutDirection, model.guardWhatLayoutDirection)
@@ -151,34 +147,25 @@ struct GuardCardView: View {
         .frame(maxHeight: whatMaxHeight)
         .fixedSize(horizontal: false, vertical: true)
         .background(GeometryReader { g in
-            Color.clear
-                .preference(key: GuardWhatViewportKey.self, value: g.size.height)
-                .preference(key: GuardWhatViewportFrameKey.self,
-                            value: g.frame(in: .named(LiveOverlayRootView.space)))
+            Color.clear.preference(key: GuardWhatMeasurementKey.self, value: .init(
+                viewport: g.size.height,
+                viewportFrame: g.frame(in: .named(LiveOverlayRootView.space))))
         })
-        .onPreferenceChange(GuardWhatViewportFrameKey.self) { frame in
-            // V1: only real scrolls inside this box can move the read-to-end gate.
-            MainActor.assumeIsolated { model.guardWhatViewportFrame = frame }
-        }
-        // Both handlers re-evaluate with the latest of both values (B2).
-        .onPreferenceChange(GuardWhatViewportKey.self) { height in
+        // Report one layout snapshot directly. Relaying separate preferences
+        // through @State can read the previous render's zero values and never
+        // receive another callback when the actual geometry stays unchanged.
+        .onPreferenceChange(GuardWhatMeasurementKey.self) { measured in
             MainActor.assumeIsolated {
-                viewportHeight = height
-                reportGeometry()
-            }
-        }
-        .onPreferenceChange(GuardWhatContentKey.self) { measured in
-            MainActor.assumeIsolated {
-                content = measured
-                reportGeometry()
+                guard model.guardCard?.guardId == card.guardId else { return }
+                // Preserve the viewport for real-scroll tracking.
+                model.guardWhatViewportFrame = measured.viewportFrame
+                model.guardWhatGeometry(viewport: measured.viewport ?? 0,
+                                        content: measured.content?.height ?? 0,
+                                        endMaxY: measured.content?.endMaxY ?? 0)
             }
         }
         .background(RoundedRectangle(cornerRadius: 6)
             .fill(Color(red: 1, green: 0xF1 / 255.0, blue: 0xF2 / 255.0)))
-    }
-
-    private func reportGeometry() {
-        model.guardWhatGeometry(viewport: viewportHeight, content: content.height, endMaxY: content.endMaxY)
     }
 
     private var footer: String {
@@ -273,23 +260,24 @@ private struct ScrollElasticityFixer: NSViewRepresentable {
     }
 }
 
-private struct GuardWhatViewportFrameKey: PreferenceKey {
-    static let defaultValue: CGRect = .zero
-    static func reduce(value: inout CGRect, nextValue: () -> CGRect) { value = nextValue() }
-}
-
 struct GuardWhatContent: Equatable {
     let height: CGFloat
     let endMaxY: CGFloat
 }
 
-private struct GuardWhatContentKey: PreferenceKey {
-    static let defaultValue = GuardWhatContent(height: 0, endMaxY: 0)
-    static func reduce(value: inout GuardWhatContent, nextValue: () -> GuardWhatContent) { value = nextValue() }
+private struct GuardWhatMeasurement: Equatable {
+    var viewport: CGFloat?
+    var viewportFrame: CGRect?
+    var content: GuardWhatContent?
 }
 
-private struct GuardWhatViewportKey: PreferenceKey {
-    static let defaultValue: CGFloat = 0
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = nextValue() }
+private struct GuardWhatMeasurementKey: PreferenceKey {
+    static let defaultValue = GuardWhatMeasurement()
+    static func reduce(value: inout GuardWhatMeasurement, nextValue: () -> GuardWhatMeasurement) {
+        let next = nextValue()
+        if let viewport = next.viewport { value.viewport = viewport }
+        if let frame = next.viewportFrame { value.viewportFrame = frame }
+        if let content = next.content { value.content = content }
+    }
 }
 #endif

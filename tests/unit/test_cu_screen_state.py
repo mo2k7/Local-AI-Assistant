@@ -432,6 +432,7 @@ def test_value_objects_are_frozen_and_have_the_contract_fields() -> None:
         "secure",
         "text_selection",
         "actions",
+        "ancestry",
     ]
     assert [f.name for f in dataclasses.fields(ScreenState)] == [
         "screenshot_png_b64",
@@ -446,6 +447,7 @@ def test_value_objects_are_frozen_and_have_the_contract_fields() -> None:
         "truncated",
         "tier",
         "perceive_id",  # Ruling 86
+        "window_fullscreen",  # Optional native window state; missing means unknown.
     ]
 
 

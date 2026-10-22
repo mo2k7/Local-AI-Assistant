@@ -18,6 +18,7 @@ from typing import Any, Callable, Optional
 from google.genai import types
 
 from agent_host.contracts.types.domain import ExecutionMode
+from agent_host.contracts.types.computer_scope import ComputerTaskRequest
 from agent_host.core.reliability import exempt_from_prompt_timeout
 from agent_host.contracts.types.tool_context import (
     ImageToolContext,
@@ -1561,8 +1562,18 @@ class PromptOrchestrator:
                     )
                     await _send_mode_status(_phase)
 
+                _is_computer_use = tool_call.name == "computer_use"
+                _cu_request = None
                 try:
                     self._validator.validate_tool_call(tool_call.name, tool_call.arguments)
+                    if _is_computer_use and computer_use_refusal is None:
+                        try:
+                            _cu_request = ComputerTaskRequest.from_mapping(tool_call.arguments or {})
+                        except ValueError as exc:
+                            # A malformed scope is repairable input, not owner denial.
+                            # Use the validation feedback path so a corrected request
+                            # can reach approval. Actual denials remain sticky below.
+                            raise ValidationFailedError(str(exc)) from exc
                 except (SchemaNotFoundError, ValidationFailedError) as e:
                     validation_error_text = f"Tool call validation failed: {e}"
                     logger.warning(
@@ -1638,7 +1649,6 @@ class PromptOrchestrator:
                         last_non_terminal_result = (str(_permission.get("note", "")), {})
                     continue
 
-                _is_computer_use = tool_call.name == "computer_use"
                 if _is_computer_use and computer_use_refusal is None:
                     # Refuse up front, before asking the owner to approve a task the
                     # selected model can't run (never substitute another model).
@@ -1655,6 +1665,8 @@ class PromptOrchestrator:
                     or tool_call.name in ALWAYS_CONFIRM_TOOL_NAMES
                 ):
                     _cu_task_text = str((tool_call.arguments or {}).get("task", ""))
+                    if _cu_request is not None:
+                        _cu_task_text = _cu_request.approval_text()
                     approved: bool | None
                     if _is_computer_use and computer_use_refusal is not None:
                         # Already declined in this request: never re-prompt.
@@ -2014,7 +2026,7 @@ class PromptOrchestrator:
                 # outcome. The model must never see an unexecuted delegation
                 # marker — that is the §7 fabrication bug (computer-use-ambition.md).
                 if tool_call.name == "computer_use":
-                    _cu_task = str((tool_call.arguments or {}).get("task", "")).strip()
+                    _cu_task = _cu_request.task if _cu_request is not None else ""
                     _cu_execution: dict[str, object]
                     if not _cu_task:
                         _cu_execution = {
@@ -2054,12 +2066,15 @@ class PromptOrchestrator:
                                 envelope_request_id=request_id,
                                 # The user's selected model drives the computer too.
                                 model=effective_model,
+                                **(_cu_request.launch_options() if _cu_request is not None else {}),
                             )
                             _cu_execution = {
                                 "ok": bool(_cu_outcome.get("ok")),
                                 "output": str(_cu_outcome.get("output", "")),
                                 "actions_executed": int(_cu_outcome.get("steps", 0)),
                             }
+                            if _cu_outcome.get("checkpoint_id"):
+                                _cu_execution["checkpoint_id"] = str(_cu_outcome["checkpoint_id"])
                         except Exception as exc:
                             logger.error(
                                 "computer_use session failed (request %s): %s",

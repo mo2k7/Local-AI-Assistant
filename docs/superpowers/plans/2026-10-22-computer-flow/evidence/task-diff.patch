@@ -1,0 +1,1702 @@
+--- before/docs/computer-use-live-protocol.md
++++ after/docs/computer-use-live-protocol.md
+@@ -83,6 +83,7 @@
+ | B→A | `ui` | `{kind, ...}` kinds: `arrow_to{x,y,label}`, `outline{frame,color}`, `step{index,text,status}`, `heard{text,effect}`, `state{state, mode}`, `guard{guard_id, category, action, what, what_truncated, full_what, why, buttons:[...], timeout_s, frame, owner_auth}`, `guard_resolved{guard_id, decision}`, `ask{ask_id, question}`, `ask_resolved{ask_id, reason}`, `done{summary}`, `error{text}` |
+ | A→B | `computer.control` | `{action: pause\|resume\|stop\|undo\|take_over\|hand_back\|step_go\|step_skip\|set_mode, mode?: "auto"\|"step"}` |
+ | A→B | `computer.steer` | `{kind: "say"\|"type"\|"point", text?, point?: {x,y}, element_id?, ask_id?}` |
++| A→B | `computer.feedback` | `{phase: "begin"\|"submit"\|"cancel", feedback_id, text?, ask_id?}`; owner-bound, acknowledged and idempotent |
+ | A→B | `tool.confirm` (existing) | `{request_id: guard_id, approved: bool, scope?: "once"\|"task"}` (`scope` defaults to `"once"`) |
+ 
+ `Element = {id:int, role, subrole, label, value (≤200 chars, "" if secure), frame:[x,y,w,h] (screen pts, top-left origin), enabled, focused, selected, secure, text_selection:[loc,len]|null, actions:[str]}`
+@@ -855,3 +856,40 @@
+ `text` is the message. A `point` steer carries `point: {x, y}` in screen points (C5) and, when the app
+ resolved one, the `element_id` under it; the next model turn is told what the owner pointed at.
+ `ask_id` is set only on an answer to an open `ui.ask` (C14).
++
++
++## Acknowledged correction flow (2026-10-22)
++
++The native correction field sends `computer.feedback` with an owner-generated ID.
++`begin` immediately holds new native actions, interrupts stale planning, invalidates
++queued routines and holds the backend. It does not close a pending `ask_user` question.
++`submit` accepts exactly one bounded owner-authored text, releases only the correction
++hold, observes again and replans. `cancel` releases only that correction hold. Explicit
++Pause, Take over and Stop remain authoritative.
++
++Responses are `editing`, `accepted` or `cancelled`. Repeating an identical completed
++phase/text/question tuple returns the same acknowledgement. Reusing its ID for a different
++transaction is rejected. A correction's full transaction (including question ID or cancel
++phase) is retained until the native client receives the acknowledgement. Unknown transport
++or internal-server failures retain it for exact retry; only `invalid_request` proves a
++rejection before acceptance. Draft input requires the existing real-owner event provenance.
++
++`ui.feedback {feedback_id, status}` announces `editing`, `accepted`, `cancelled` or
++`applied`; `applied` means a fresh validated plan incorporated the feedback, not that the
++task finished. Native `local_ack` is a local reducer field and is never sent by the backend.
++The visible state `editing_feedback` disarms takeover monitoring while the owner types.
++Submission waits for native input to unwind and for 350 ms of owner inactivity; a
++stationary pointer over Send does not prevent continuation.
++
++A native pre-executor refusal can include `precheck.dispatched: false`. For an
++`owner_hold:` failure with no `after`, document result or typed characters, this proves
++that the specific request sent no input and allows observation/replanning. A hold after
++native execution starts omits this marker: uncertain mutations still block automatic
++replay and completion claims. Bounded text reads and waits cannot leave partial mutations.
++
++End-session audit counters now include perception calls/time, action time, checkpoint
++writes and reused read screens, alongside model calls and planning time. Read-screen reuse
++is limited to successful native read-only text retrieval within 500 ms, unchanged control
++generation, and no queued expectation. Every later mutation retains a fresh precheck;
++completion still takes a fresh observation. Identical successfully persisted checkpoints
++are not rewritten. No model or thinking setting is changed.
+--- before/agent_host/main.py
++++ after/agent_host/main.py
+@@ -880,6 +880,7 @@
+     server.register_handler("computer.act_result", infra.handle_computer_act_result)
+     server.register_handler("computer.control", infra.handle_computer_control)
+     server.register_handler("computer.steer", infra.handle_computer_steer)
++    server.register_handler("computer.feedback", infra.handle_computer_feedback)
+     server.register_handler("computer.start", infra.handle_computer_start)
+     server.register_handler("computer.stop", infra.handle_computer_stop)
+     # Ruling 76: push-to-talk transcripts arrive only as computer.steer{kind:"say"}.
+--- before/agent_host/computer_use/controls.py
++++ after/agent_host/computer_use/controls.py
+@@ -32,14 +32,14 @@
+ STEER_KINDS = ("say", "type", "point")
+ 
+ #: Controls that interrupt the model call (and invalidate a plan not yet acted on).
+-INTERRUPTING = frozenset({"pause", "stop", "take_over", "steer", "undo"})
++INTERRUPTING = frozenset({"pause", "stop", "take_over", "steer", "undo", "feedback"})
+ #: Controls that interrupt an owner-facing wait (guard card, ask_user question).
+ WAIT_INTERRUPTING = frozenset({"pause", "stop", "take_over", "undo"})
+ #: Only a stop interrupts reading the screen.
+ STOP_ONLY = frozenset({"stop"})
+ #: Ruling 110: a stop or an owner hold (pause, take-over) interrupts reading the screen;
+ #: a hold is an interruption (wait, then look again), never a perception failure.
+-PERCEIVE_INTERRUPTING = frozenset({"stop", "pause", "take_over"})
++PERCEIVE_INTERRUPTING = frozenset({"stop", "pause", "take_over", "feedback"})
+ 
+ 
+ class Interrupted(Exception):
+@@ -108,6 +108,7 @@
+         self._on_change = on_change
+         self._on_steer = on_steer
+         self.mode: Mode = "auto"
++        self.feedback_id: str | None = None
+         self.paused = False
+         self.user_driving = False
+         self.stopped = False
+@@ -128,7 +129,7 @@
+     @property
+     def runnable(self) -> bool:
+         """Whether the agent may act now (a stop also unblocks every wait)."""
+-        return self.stopped or not (self.paused or self.user_driving)
++        return self.stopped or not (self.paused or self.user_driving or self.feedback_id)
+ 
+     async def wait_runnable(self) -> None:
+         """Wait until neither paused nor driven by the owner (returns at once if stopped)."""
+@@ -179,6 +180,24 @@
+         return decision
+ 
+     # -- controls ----------------------------------------------------------------------
++
++    def begin_feedback(self, feedback_id: str) -> None:
++        if self.stopped:
++            raise ValueError("The session has stopped")
++        if self.feedback_id == feedback_id:
++            return
++        if self.feedback_id is not None:
++            raise ValueError("Another correction is still being edited")
++        self.feedback_id = feedback_id
++        self._update_runnable()
++        self._interrupt("feedback")
++
++    def end_feedback(self, feedback_id: str) -> None:
++        if self.feedback_id != feedback_id:
++            raise ValueError("This correction is no longer active")
++        self.feedback_id = None
++        self._update_runnable()
++        self._changed()
+ 
+     def pause(self) -> None:
+         if self.stopped:
+--- before/agent_host/computer_use/live_session.py
++++ after/agent_host/computer_use/live_session.py
+@@ -437,11 +437,21 @@
+         self._routine_surface: tuple[str, str] = ("", "")
+         self._routine_expected: dict[str, str] | None = None
+         self._planning_seconds = 0.0
++        self._perception_seconds = 0.0
++        self._action_seconds = 0.0
++        self._perception_calls = 0
++        self._checkpoint_writes = 0
++        self._last_checkpoint: str | None = None
++        self._last_perceived_at = 0.0
++        self._reused_read_screens = 0
+         self._recovery = RecoveryTracker(policy.max_refused_in_row)
+         self._read_offsets: dict[tuple[str, ...], int] = {}
+         self._governor = SafetyGovernor(policy)
+         self._history: list[HistoryItem] = []
+         self._steering: list[str] = []
++        self._feedback_results: dict[str, tuple[str, str | None, str | None]] = {}
++        self._feedback_pending: list[str] = []
++        self._feedback_refresh = False
+         self._steering_arrived = asyncio.Event()
+         self._step = 0
+         self._executed = 0
+@@ -501,6 +511,45 @@
+         self._steering_arrived.set()
+         return "answered" if answered else "steering"
+ 
++    def feedback(
++        self, phase: str, feedback_id: str, *, text: str | None = None,
++        ask_id: str | None = None,
++    ) -> str:
++        """Idempotent owner correction; its hold never releases Pause or Take over."""
++        if self.controls.stopped or not feedback_id or len(feedback_id) > 128:
++            raise ValueError("The session stopped or the correction ID is invalid")
++        if phase not in {"begin", "submit", "cancel"}:
++            raise ValueError("Unknown correction phase")
++        previous = self._feedback_results.get(feedback_id)
++        if previous is not None:
++            if previous == (phase, text, ask_id):
++                return "accepted" if phase == "submit" else "cancelled"
++            raise ValueError("This correction was already resolved")
++        if phase == "begin":
++            self.controls.begin_feedback(feedback_id)
++            self._feedback_refresh = True
++            self._routine.clear()
++            self._emit_quietly("feedback", feedback_id=feedback_id, status="editing")
++            return "editing"
++        if self.controls.feedback_id != feedback_id:
++            raise ValueError("This correction is no longer active")
++        if phase == "submit":
++            if text is None or not text.strip() or len(text) > 4000:
++                raise ValueError("Enter a correction of 1 to 4000 characters")
++            if ask_id is not None and ask_id != self._pending_ask_id:
++                raise ValueError("That question has closed; resend as a new correction")
++            self.add_steering(text, ask_id=ask_id)
++            self.controls._interrupt("steer")
++            self._feedback_pending.append(feedback_id)
++        self._feedback_results[feedback_id] = (phase, text, ask_id)
++        if len(self._feedback_results) > 256:
++            del self._feedback_results[next(iter(self._feedback_results))]
++        self._feedback_refresh = True
++        self.controls.end_feedback(feedback_id)
++        status = "accepted" if phase == "submit" else "cancelled"
++        self._emit_quietly("feedback", feedback_id=feedback_id, status=status)
++        return status
++
+     def _on_steer(self, event: SteerEvent) -> None:
+         """``controls.steer``: queue the owner's words, or remember where they pointed,
+         and show "heard" immediately."""
+@@ -575,6 +624,8 @@
+                 state = "taken_over"  # protocol C8 spelling (Ruling 56)
+             elif controls.paused:
+                 state = "paused"
++            elif controls.feedback_id is not None:
++                state = "editing_feedback"
+         mode = controls.mode if controls is not None else "auto"
+         if (state, mode) != self._shown_state:
+             # Only remember a state the app was actually sent, so a dropped one is
+@@ -667,7 +718,12 @@
+                                      "denials": self._guard.denial_snapshot(),
+                                      "denied_actions": self._denial_memory.snapshot(),
+                                      "in_flight": self._in_flight or self._uncertain_action}
++        snapshot = json.dumps(payload, sort_keys=True, ensure_ascii=True)
++        if snapshot == self._last_checkpoint:
++            return
+         await asyncio.to_thread(self._checkpoints.save, self._checkpoint_id, payload)
++        self._last_checkpoint = snapshot  # only successful writes are deduplicated
++        self._checkpoint_writes += 1
+         self._saved_progress = True
+ 
+     def _end_of_session(self, outcome: SessionOutcome | None, final: str) -> None:
+@@ -679,6 +735,11 @@
+             "verified": outcome.verified if outcome else "none",
+             "model_calls": self._model_calls,
+             "planning_seconds": round(self._planning_seconds, 3),
++            "perception_calls": self._perception_calls,
++            "perception_seconds": round(self._perception_seconds, 3),
++            "action_seconds": round(self._action_seconds, 3),
++            "checkpoint_writes": self._checkpoint_writes,
++            "reused_read_screens": self._reused_read_screens,
+             "error": outcome.error if outcome else "cancelled",
+             "text": {
+                 "summary": outcome.summary if outcome else "",
+@@ -732,7 +793,9 @@
+             self._step += 1
+             acted_last = False
+             self._emit_quietly(
+-                "step", index=self._step, text="Planning the next step", status="planning"
++                "step", index=self._step,
++                text="Checking the next routine step" if self._routine else "Planning the next step",
++                status="checking" if self._routine else "planning",
+             )
+ 
+             self._plan_generation = self.controls.generation
+@@ -781,6 +844,9 @@
+                 state = None
+                 continue
+             invalid = 0
++            for feedback_id in self._feedback_pending:
++                self._emit_quietly("feedback", feedback_id=feedback_id, status="applied")
++            self._feedback_pending.clear()
+ 
+             if action.name == "sequence":
+                 if self.controls.mode == "step":
+@@ -962,6 +1028,9 @@
+                 await self._undo()
+                 look_again = True
+                 continue
++            if self._feedback_refresh:
++                self._feedback_refresh = False
++                look_again = True
+             return look_again
+ 
+     def _is_current(self) -> bool:
+@@ -1017,8 +1086,14 @@
+ 
+     async def _perceive(self) -> ScreenState:
+         """One perceive with a timeout, retried once (Ruling 15)."""
++        if self.controls.stopped:
++            raise _Stopped
++        if not self.controls.runnable:
++            raise _OwnerHold
+         timeout = self._policy.perceive_timeout_s
+         for attempt in (1, 2):
++            started = time.monotonic()
++            self._perception_calls += 1
+             try:
+                 # A stop cancels a perceive in flight: after a stop no screen is read, so
+                 # none can reach the model. An owner hold (pause, take-over) cancels it too
+@@ -1028,6 +1103,7 @@
+                         asyncio.wait_for(self._screen.perceive(), timeout=timeout)
+                     )
+                 self._latest_state = state
++                self._last_perceived_at = time.monotonic()
+                 return state
+             except Interrupted:
+                 if self.controls.stopped:
+@@ -1042,6 +1118,8 @@
+             except ValueError as exc:
+                 logger.warning("malformed screen_state: %s", exc)
+                 reason = "The app sent an unreadable screen description"
++            finally:
++                self._perception_seconds += time.monotonic() - started
+             logger.warning("perceive attempt %d failed: %s", attempt, reason)
+             if self.controls.stopped:
+                 raise _Stopped
+@@ -1214,7 +1292,7 @@
+         waited_from = time.monotonic()
+         try:
+             # A stop / take-over / pause / undo abandons the card: nothing is recorded.
+-            with self.controls.cancel_scope(WAIT_INTERRUPTING) as scope:
++            with self.controls.cancel_scope(WAIT_INTERRUPTING | {"feedback"}) as scope:
+                 answer = await scope.run(
+                     self._prompt.ask(verdict, verdict.frame, action=action)
+                 )
+@@ -1427,7 +1505,8 @@
+         *, category: str | None = None, secure: bool = False,
+     ) -> Any:
+         self._ensure_current()  # never act on a plan an owner control has overtaken
+-        self._in_flight = True
++        # Native bounded reads and waits inject nothing and cannot leave a partial mutation.
++        self._in_flight = action.name not in {"read_text", "wait"}
+         await self._save_progress()
+         self._ensure_current()  # saving may yield to Stop, pause or owner input
+         payload = to_payload(action)
+@@ -1437,6 +1516,7 @@
+         self._last_step_acted = True
+         self._refused_in_row = 0
+         self._pointed = None  # the owner's pointing applied to this step
++        started = time.monotonic()
+         try:
+             # Never cancelled by an owner control; bounded so a hung app can't hang us.
+             result = await asyncio.wait_for(
+@@ -1445,10 +1525,24 @@
+             )
+         except TimeoutError:
+             raise _ActUnknown from None
++        finally:
++            self._action_seconds += time.monotonic() - started
+         if not result.ok and str(result.error).startswith(OUTCOME_UNKNOWN_PREFIX):
+             raise _ActUnknown  # Ruling 50: the app can't tell whether it happened
+         if not result.ok and str(result.error).startswith(OWNER_HOLD_PREFIX):
+-            # Ruling 110: the owner took over while it ran; it may have partly happened.
++            # The native gate can prove this request never reached the executor. A
++            # hold during execution has NO such marker and remains uncertain.
++            if (result.precheck.get("dispatched") is False and result.after is None
++                    and result.document is None and result.typed_chars in (None, 0)):
++                self._in_flight = False
++                self._executed -= 1
++                self._last_step_acted = False
++                self._history.append(HistoryItem(action, False,
++                    "Owner correction held this action before native dispatch; observe and replan"))
++                raise _OwnerHold
++            if action.name in {"read_text", "wait"}:
++                self._in_flight = False
++                raise _OwnerHold  # these actions cannot leave a partial mutation
+             raise _ActUnknown(owner_hold=True)
+         self._in_flight = False  # a definite reply; uncertain replies retain the marker
+         return result
+@@ -1544,6 +1638,14 @@
+             self._history.append(HistoryItem(action, True, note))
+             self._emit_quietly("step", index=self._step, text="Text read" if action.name == "read_text"
+                               else "Edit verified in the document; saving remains to be checked", status="done")
++            # read_text only reads AX text (no focus, scroll or input). Keep its just-checked
++            # screen for planning; every later mutation still does its own fresh precheck.
++            # Slow reads, owner input and routine expectations require another observation.
++            if (action.name == "read_text" and result.used == "ax" and self._is_current()
++                    and self._routine_expected is None
++                    and time.monotonic() - self._last_perceived_at <= 0.5):
++                self._reused_read_screens += 1
++                return state
+             return await self._perceive()
+ 
+         if self.notebook is not None:
+--- before/agent_host/computer_use/reasoner.py
++++ after/agent_host/computer_use/reasoner.py
+@@ -106,7 +106,10 @@
+     "reporting it saved. Unsupported rich/canvas text must not be flattened.\n"
+     "12. Semantic selectors require the exact bundle, window, role and label from perception; "
+     "add ancestors when needed. Use observe for loading conditions. Use sequence for short "
+-    "routine navigation with expectations; it cannot batch consequential actions.\n"
++    "routine navigation with expectations; prefer one 2-5 step sequence over separate model "
++    "turns when all targets and expected outcomes are already known. Replan after changed "
++    "surfaces or unmet expectations. It cannot batch consequential actions. Prefer observe "
++    "over repeated fixed waits for a known loading condition.\n"
+     "13. An unknown action outcome is not a failure to repeat. Inspect it and report uncertainty. "
+     "For done, cite exact visible text when possible; visual evidence is weaker than exact readback."
+ )
+--- before/agent_host/core/handlers/infrastructure.py
++++ after/agent_host/core/handlers/infrastructure.py
+@@ -916,6 +916,30 @@
+             return
+         await client.send(ResultMessage.create(request.id, "ok").to_bytes())
+ 
++    async def handle_computer_feedback(self, request, client) -> None:
++        """Owner-bound, acknowledged correction lifecycle; no action authority added."""
++        from agent_host.contracts.types.ipc_messages import ResultMessage
++
++        error = self._computer_owner_error(client)
++        if error is not None:
++            await self._computer_reply_error(request, client, error)
++            return
++        params = request.params if isinstance(request.params, dict) else {}
++        try:
++            if any(not isinstance(params.get(key), str) for key in ("phase", "feedback_id")):
++                raise ValueError("Correction phase and ID must be strings")
++            if any(params.get(key) is not None and not isinstance(params[key], str)
++                   for key in ("text", "ask_id")):
++                raise ValueError("Correction text and question ID must be strings")
++            status = self._computer_live.feedback(
++                params["phase"], params["feedback_id"], text=params.get("text"),
++                ask_id=params.get("ask_id"),
++            )
++        except ValueError as exc:
++            await self._computer_reply_error(request, client, str(exc))
++            return
++        await client.send(ResultMessage.create(request.id, status).to_bytes())
++
+     async def handle_computer_steer(self, request, client) -> None:
+         """``computer.steer{kind, text?, point?, element_id?, ask_id?}`` → the session.
+ 
+--- before/ui/AIAgentUI/IPC/IPCClient.swift
++++ after/ui/AIAgentUI/IPC/IPCClient.swift
+@@ -1556,6 +1556,13 @@
+         _ = try await sendRPC(method: "computer.control", params: Self.controlParams(action: action, mode: mode))
+     }
+ 
++    func sendFeedback(phase: String, id: String, text: String?, askId: String?) async throws {
++        var params: [String: AnyCodable] = ["phase": AnyCodable(phase), "feedback_id": AnyCodable(id)]
++        if let text { params["text"] = AnyCodable(text) }
++        if let askId { params["ask_id"] = AnyCodable(askId) }
++        _ = try await sendRPC(method: "computer.feedback", params: params)
++    }
++
+     /// `computer.steer{kind, text?, ask_id?, point?, element_id?}`.
+     func sendSteer(kind: String, text: String?, askId: String?, point: CGPoint?, elementId: Int?) async throws {
+         _ = try await sendRPC(method: "computer.steer", params: Self.steerParams(
+--- before/ui/AIAgentUI/Services/ComputerUse/LiveSessionGlue.swift
++++ after/ui/AIAgentUI/Services/ComputerUse/LiveSessionGlue.swift
+@@ -180,13 +180,15 @@
+             // I4: the owner answers by clicking and typing in the steer field;
+             // that must not read as a take-over while the question is open.
+             if let id = payload["ask_id"] as? String { openAsk = id }
++        case "feedback":
++            break
+         case "ask_resolved":
+             if let id = payload["ask_id"] as? String, id == openAsk { openAsk = nil }
+         default:
+             return
+         }
+         if lastState == "running", openAsk == nil, pendingHandoff == nil,
+-           agent?.ownerHolds == false {
++           agent?.ownerHolds == false, agent?.feedbackHolds == false {
+             monitor.rearm(at: cursorLocation())
+         } else { monitor.disarm() }
+     }
+@@ -272,6 +274,16 @@
+             let askId = kind == "type" ? self.overlay.model.ask?.id : nil
+             agent.sendSteer(kind: kind, text: text, askId: askId, point: point, elementId: elementId)
+         }
++        model.onFeedback = { [weak self] phase, id, text, askId in
++            guard let self, self.sessionActive else { return }
++            self.monitor?.disarm()
++            if phase == "begin" {
++                self.cancelHandoff()
++                self.agent?.sendFeedback(phase: phase, id: id)
++            } else {
++                self.beginHandoff(feedback: Feedback(phase: phase, id: id, text: text, askId: askId))
++            }
++        }
+         model.onGuard = { [weak self] guardId, approved, scope in
+             guard let self else { return }
+             if approved {
+@@ -285,10 +297,18 @@
+ 
+     // MARK: Return control after the owner's gesture, before any work resumes
+ 
++    private struct Feedback {
++        let phase: String
++        let id: String
++        let text: String?
++        let askId: String?
++    }
++
+     private struct Handoff {
+         var control: String?
+         var guardId: String?
+         var scope: String
++        var feedback: Feedback?
+     }
+     private var pendingHandoff: Handoff?
+     private var handoffTask: Task<Void, Never>?
+@@ -296,11 +316,12 @@
+     private var lastHandoffPoint: CGPoint?
+     static let handoffQuietTime: TimeInterval = 0.35
+ 
+-    private func beginHandoff(control: String? = nil, guardId: String? = nil, scope: String = "once") {
++    private func beginHandoff(control: String? = nil, guardId: String? = nil, scope: String = "once",
++                              feedback: Feedback? = nil) {
+         guard sessionActive, let agent, !agent.halted, overlay.isVisible else { return }
+         if let guardId, overlay.model.guardCard?.guardId != guardId { return }
+         cancelHandoff(denyGuard: true)
+-        pendingHandoff = Handoff(control: control, guardId: guardId, scope: scope)
++        pendingHandoff = Handoff(control: control, guardId: guardId, scope: scope, feedback: feedback)
+         lastHandoffInput = uptime()
+         lastHandoffPoint = cursorLocation()
+         overlay.model.handoffPending = true
+@@ -346,14 +367,16 @@
+             lastHandoffPoint = nil
+             return
+         }
+-        if point != lastHandoffPoint || overlay.containsInteractivePoint(point) {
++        if point != lastHandoffPoint || (pending.feedback == nil && overlay.containsInteractivePoint(point)) {
+             lastHandoffInput = now
+             lastHandoffPoint = point
+             return
+         }
+         guard now - lastHandoffInput >= Self.handoffQuietTime else { return }
+-        cancelHandoff()
+-        if let action = pending.control {
++        cancelHandoff(feedbackInterrupted: false)
++        if let feedback = pending.feedback {
++            agent.sendFeedback(phase: feedback.phase, id: feedback.id, text: feedback.text, askId: feedback.askId)
++        } else if let action = pending.control {
+             agent.sendControl(action)
+         } else if let id = pending.guardId, overlay.model.guardCard?.guardId == id {
+             agent.resolveGuard(id, decision: pending.scope)
+@@ -361,7 +384,10 @@
+         // The backend's next running state re-arms takeover detection.
+     }
+ 
+-    private func cancelHandoff(denyGuard: Bool = false) {
++    private func cancelHandoff(denyGuard: Bool = false, feedbackInterrupted: Bool = true) {
++        if feedbackInterrupted, let feedback = pendingHandoff?.feedback {
++            overlay.model.apply(kind: "feedback", payload: ["feedback_id": feedback.id, "status": "error"])
++        }
+         let guardId = pendingHandoff?.guardId
+         pendingHandoff = nil
+         handoffTask?.cancel()
+--- before/ui/AIAgentUI/Services/ComputerUse/ComputerUseAgent.swift
++++ after/ui/AIAgentUI/Services/ComputerUse/ComputerUseAgent.swift
+@@ -19,6 +19,7 @@
+ protocol LiveComputerIPC: AnyObject, Sendable {
+     func sendScreenState(_ params: sending [String: Any]) async throws
+     func sendActResult(_ params: sending [String: Any]) async throws
++    func sendFeedback(phase: String, id: String, text: String?, askId: String?) async throws
+     func sendControl(action: String, mode: String?) async throws
+     func sendSteer(kind: String, text: String?, askId: String?, point: CGPoint?, elementId: Int?) async throws
+     func confirmToolExecution(requestId: String, approved: Bool, scope: String?) async throws
+@@ -96,6 +97,10 @@
+ 
+     private(set) var halted: Bool
+     private(set) var ownerHolds = false
++    private var feedbackID: String?
++    private var feedbackBegunID: String?
++    private var feedbackTask: Task<Void, Never>?
++    var feedbackHolds: Bool { feedbackID != nil }
+ 
+     var uiSink: any LiveUISink = NoopLiveUISink()
+ 
+@@ -273,7 +278,7 @@
+     /// Why perceive/act may not run now, or nil.
+     private func gate() -> (act: String, perceive: String)? {
+         if halted { return (Self.stoppedAct, "Stopped by the owner") }
+-        if ownerHolds { return (Self.pausedAct, Self.pausedPerceive) }
++        if ownerHolds || feedbackHolds { return (Self.pausedAct, Self.pausedPerceive) }
+         if uiSink is NoopLiveUISink { return (Self.noViewText, Self.noViewText) }
+         return nil
+     }
+@@ -300,30 +305,78 @@
+             live?.sessionEnded()
+         case "take_over", "pause":
+             ownerHolds = true
+-            executor.halt.halt()
+-            // Ruling 110: what the hold interrupts is answered, never left silent.
+-            let perceives = inFlight.keys.filter { perceiveOps.contains($0) }.sorted()
+-            let act = actInFlight?.opId
+-            cancelInFlight()
+-            let ipc = self.ipc
+-            for op in perceives {
+-                track("reply-\(UUID().uuidString)") {
+-                    try? await ipc.sendScreenState(ScreenStateProvider.errorPayload(op, Self.pausedPerceive))
+-                }
+-            }
+-            if let act {
+-                track("reply-\(UUID().uuidString)") {
+-                    try? await ipc.sendActResult(LiveActionExecutor.result(act, .failed(Self.interruptedAct, .neutral),
+-                                                                           used: "ax"))
+-                }
+-            }
++            holdLocally()
+         case "hand_back", "resume":
+             ownerHolds = false
+-            if !halted { executor.halt.clear() }
++            if !halted && !feedbackHolds { executor.halt.clear() }
+         default: break
+         }
+         let ipc = self.ipc
+         Task { try? await ipc.sendControl(action: action, mode: mode) }
++    }
++
++    private func holdLocally() {
++        executor.halt.halt()
++        // Ruling 110: what the hold interrupts is answered, never left silent.
++        let perceives = inFlight.keys.filter { perceiveOps.contains($0) }.sorted()
++        let act = actInFlight?.opId
++        cancelInFlight()
++        let ipc = self.ipc
++        for op in perceives {
++            track("reply-\(UUID().uuidString)") {
++                try? await ipc.sendScreenState(ScreenStateProvider.errorPayload(op, Self.pausedPerceive))
++            }
++        }
++        if let act {
++            track("reply-\(UUID().uuidString)") {
++                try? await ipc.sendActResult(LiveActionExecutor.result(act, .failed(Self.interruptedAct, .neutral),
++                                                                       used: "ax"))
++            }
++        }
++    }
++
++    /// Hold immediately; serialize begin/submit/cancel and keep the gate closed on failure.
++    func sendFeedback(phase: String, id: String, text: String? = nil, askId: String? = nil) {
++        guard !halted else { return }
++        if phase == "begin" {
++            guard feedbackID == nil || feedbackID == id else { return }
++            feedbackID = id
++            holdLocally()
++        } else if feedbackID != id { return }
++        let previous = feedbackTask
++        let stopVersion = stops
++        feedbackTask = Task { [weak self] in
++            await previous?.value
++            guard let self, !self.halted, self.stops == stopVersion, self.feedbackID == id else { return }
++            do {
++                if self.feedbackBegunID != id {
++                    try await self.ipc.sendFeedback(phase: "begin", id: id, text: nil, askId: nil)
++                    guard !self.halted, self.stops == stopVersion, self.feedbackID == id else { return }
++                    self.feedbackBegunID = id
++                }
++                if phase != "begin" {
++                    try await self.ipc.sendFeedback(phase: phase, id: id, text: text, askId: askId)
++                }
++                guard !self.halted, self.stops == stopVersion, self.feedbackID == id else { return }
++                if phase != "begin" {
++                    self.feedbackID = nil
++                    self.feedbackBegunID = nil
++                    if !self.ownerHolds { self.executor.halt.clear() }
++                }
++                self.uiSink.apply(kind: "feedback", payload: ["feedback_id": id,
++                    "status": phase == "begin" ? "editing" : (phase == "submit" ? "accepted" : "cancelled"),
++                    "local_ack": true])
++            } catch {
++                guard !self.halted, self.stops == stopVersion, self.feedbackID == id else { return }
++                let status: String
++                // Only this handler's validation error proves it rejected the correction.
++                // Transport/backend-internal errors can happen AFTER acceptance.
++                if let ipcError = error as? IPCRequestError,
++                   case .backend(_, let code) = ipcError, code == -32600 { status = "rejected" }
++                else { status = "error" }
++                self.uiSink.apply(kind: "feedback", payload: ["feedback_id": id, "status": status])
++            }
++        }
+     }
+ 
+     func sendSteer(kind: String, text: String? = nil, askId: String? = nil, point: CGPoint? = nil,
+@@ -353,6 +406,10 @@
+     /// Synchronous: halt first (so nothing injects), then cancel and forget.
+     private func stopLocally() {
+         stops += 1
++        feedbackID = nil
++        feedbackBegunID = nil
++        feedbackTask?.cancel()
++        feedbackTask = nil
+         halted = true
+         executor.halt.halt()
+         cancelInFlight()
+@@ -423,12 +480,21 @@
+     private func startAct(_ payload: [String: Any]) {
+         let opId = payload["op_id"] as? String ?? ""
+         let ipc = self.ipc
+-        func refuse(_ text: String) {
++        func refuse(_ text: String, notDispatched: Bool = false) {
+             track("reply-\(UUID().uuidString)") {
+-                try? await ipc.sendActResult(LiveActionExecutor.result(opId, .refused(text, .neutral), used: "ax"))
+-            }
+-        }
+-        if let refusal = gate() { refuse(refusal.act); return }
++                var result = LiveActionExecutor.result(opId, .refused(text, .neutral), used: "ax")
++                if notDispatched {
++                    var check = result["precheck"] as? [String: Any] ?? [:]
++                    check["dispatched"] = false
++                    result["precheck"] = check
++                }
++                try? await ipc.sendActResult(result)
++            }
++        }
++        if let refusal = gate() {
++            refuse(refusal.act, notDispatched: actInFlight?.opId != opId && inFlight[opId] == nil)
++            return
++        }
+         if opId.isEmpty { refuse("missing op_id"); return }
+         // Ruling 84: refuse an expired (or expiry-less) act before dispatch.
+         if LiveActionExecutor.isExpired(LiveActionExecutor.expiry(of: payload), now: executor.now()) {
+--- before/ui/AIAgentUI/Views/ComputerUse/Live/SteerInputView.swift
++++ after/ui/AIAgentUI/Views/ComputerUse/Live/SteerInputView.swift
+@@ -43,8 +43,19 @@
+             }
+             .buttonStyle(.plain)
+             .focusable(false)
+-            .help("Send to the agent")
++            .disabled(model.feedbackSending || model.feedbackRetryingCancel)
++            .help(model.feedbackStatus == "error" ? "Retry correction" : "Send to the agent")
+             .accessibilityLabel("Send to the agent")
++            if model.feedbackCanCancel {
++                Button("Cancel") {
++                    model.cancelFeedbackEditing()
++                    if model.feedbackStatus == "cancelling" { field.view?.endEditing() }
++                }
++                .buttonStyle(.plain)
++                .font(.system(size: 10))
++                .focusable(false)
++                .help("Cancel this correction and return control")
++            }
+             Button {
+                 field.view?.endEditing()
+                 model.beginPointing()
+@@ -101,17 +112,25 @@
+         return scroll
+     }
+ 
+-    func makeCoordinator() -> Coordinator { Coordinator(seen: model.steerFocusRequests) }
++    func makeCoordinator() -> Coordinator {
++        Coordinator(seen: model.steerFocusRequests, cleared: model.steerClearRevision)
++    }
+ 
+     /// The last focus request the field acted on (`ui.ask`, 13b-2).
+     @MainActor final class Coordinator {
+         var seenFocusRequests: Int
+-        init(seen: Int) { seenFocusRequests = seen }
++        var seenClearRevision: Int
++        init(seen: Int, cleared: Int) { seenFocusRequests = seen; seenClearRevision = cleared }
+     }
+ 
+     func updateNSView(_ scroll: SteerScrollView, context: Context) {
+         guard let view = scroll.documentView as? SteerTextView else { return }
+         view.onEditingEnded = onEditingEnded
++        view.isEditable = !model.feedbackDraftLocked
++        if context.coordinator.seenClearRevision != model.steerClearRevision {
++            context.coordinator.seenClearRevision = model.steerClearRevision
++            view.string = model.steerShadowBuffer
++        }
+         // An agent question arrived: put the owner's cursor in the field.
+         if model.steerFocusRequests != context.coordinator.seenFocusRequests {
+             context.coordinator.seenFocusRequests = model.steerFocusRequests
+@@ -216,13 +235,14 @@
+             submit()
+             return
+         }
+-        if event.keyCode == 53, !string.isEmpty {
++        if event.keyCode == 53, !string.isEmpty || steerModel?.feedbackID != nil {
+             // Esc clears a non-empty field (a real Esc also clears a taint);
+             // with it empty, Esc travels on (Deny on a guard card).
+             steerModel?.steerEscapePressed()
+-            steerModel?.steerClearRequested()
+-            string = ""
+-            endEditing()
++            if steerModel?.feedbackSending != true || steerModel?.feedbackStatus == "cancelling" {
++                string = steerModel?.steerShadowBuffer ?? ""
++                endEditing()
++            }
+             return
+         }
+         super.keyDown(with: event)
+@@ -232,7 +252,10 @@
+     func submit() {
+         guard let model = steerModel else { return }
+         switch model.submitSteerView(string) {
+-        case .sent, .taintedCleared:
++        case .sent:
++            if model.onFeedback == nil { string = "" }
++            endEditing()
++        case .taintedCleared:
+             string = ""
+             endEditing()
+         case .refused:
+@@ -251,7 +274,10 @@
+         // first keystroke.
+         steerModel?.steerVerifyView(string)
+         let ok = super.becomeFirstResponder()
+-        if ok { steerModel?.steerFieldFocused = true }
++        if ok {
++            steerModel?.steerFieldFocused = true
++            steerModel?.beginFeedbackEditing()
++        }
+         return ok
+     }
+ 
+--- before/ui/AIAgentUI/Views/ComputerUse/Live/AgentCursorView.swift
++++ after/ui/AIAgentUI/Views/ComputerUse/Live/AgentCursorView.swift
+@@ -1,5 +1,81 @@
+ #if os(macOS)
+ import SwiftUI
++
++/// One replaceable trajectory: new targets inherit the current position and velocity.
++/// The owner pointer and actual input coordinates never depend on this animation.
++struct AgentPointerMotion {
++    private var origin: CGPoint
++    private var target: CGPoint
++    private var velocity = CGPoint.zero
++    private var started: TimeInterval
++    private(set) var duration: TimeInterval = 0
++
++    init(point: CGPoint, time: TimeInterval) {
++        origin = point; target = point; started = time
++    }
++
++    mutating func retarget(_ point: CGPoint, at time: TimeInterval, animated: Bool = true) {
++        guard point.x.isFinite, point.y.isFinite, time.isFinite else { return }
++        let current = sample(at: time)
++        origin = animated ? current.point : point
++        velocity = animated ? current.velocity : .zero
++        target = point
++        started = time
++        duration = animated ? min(0.4, 0.12 + hypot(point.x - origin.x, point.y - origin.y) / 3_500) : 0
++    }
++
++    func sample(at time: TimeInterval) -> (point: CGPoint, velocity: CGPoint) {
++        guard duration > 0, time < started + duration else { return (target, .zero) }
++        let t = CGFloat(max(0, (time - started) / duration))
++        let d = CGFloat(duration)
++        // Cubic Hermite interpolation: exact endpoints, zero ending velocity.
++        let blend = t * t * (3 - 2 * t)
++        let carry = t * (1 - t) * (1 - t)
++        let blendRate = 6 * t * (1 - t) / d
++        let carryRate = 1 - 4 * t + 3 * t * t
++        let dx = target.x - origin.x, dy = target.y - origin.y
++        return (CGPoint(x: origin.x + dx * blend + velocity.x * d * carry,
++                        y: origin.y + dy * blend + velocity.y * d * carry),
++                CGPoint(x: dx * blendRate + velocity.x * carryRate,
++                        y: dy * blendRate + velocity.y * carryRate))
++    }
++
++    func isComplete(at time: TimeInterval) -> Bool { time >= started + duration }
++}
++
++struct MovingAgentCursorView: View {
++    let arrow: LiveArrow
++    let color: Color
++    let reduceMotion: Bool
++    @State private var motion: AgentPointerMotion?
++    @State private var animating = false
++
++    var body: some View {
++        TimelineView(.animation(minimumInterval: 1.0 / 60, paused: reduceMotion || !animating)) { context in
++            let point = reduceMotion ? arrow.point :
++                (motion?.sample(at: context.date.timeIntervalSinceReferenceDate).point ?? arrow.point)
++            AgentCursorView(label: arrow.label, color: color)
++                .position(LiveOverlayGeometry.arrowCenter(forTip: point))
++                .transaction { $0.animation = nil }
++                .onChange(of: context.date) { _, date in
++                    if motion?.isComplete(at: date.timeIntervalSinceReferenceDate) == true { animating = false }
++                }
++        }
++        .onAppear { motion = AgentPointerMotion(point: arrow.point, time: Date().timeIntervalSinceReferenceDate) }
++        .onChange(of: arrow.point) { _, point in
++            let now = Date().timeIntervalSinceReferenceDate
++            if motion == nil { motion = AgentPointerMotion(point: point, time: now) }
++            motion?.retarget(point, at: now, animated: !reduceMotion)
++            animating = !reduceMotion
++        }
++        .onChange(of: reduceMotion) { _, _ in
++            motion = AgentPointerMotion(point: arrow.point, time: Date().timeIntervalSinceReferenceDate)
++            animating = false
++        }
++        .allowsHitTesting(false)
++        .accessibilityHidden(true)
++    }
++}
+ 
+ /// The agent's own purple arrow (macOS pointer shape) labelled "AI Agent".
+ /// Purely visual: it never moves the owner's real cursor (spec §6.3).
+--- before/ui/AIAgentUI/Views/ComputerUse/Live/LiveOverlayModel.swift
++++ after/ui/AIAgentUI/Views/ComputerUse/Live/LiveOverlayModel.swift
+@@ -72,7 +72,7 @@
+     var id: Int { index }
+ 
+     /// Statuses that mean the step is not finished yet.
+-    static let openStatuses: Set<String> = ["planning", "proposed", "acting"]
++    static let openStatuses: Set<String> = ["planning", "checking", "proposed", "acting"]
+     var isOpen: Bool { Self.openStatuses.contains(status) }
+ }
+ 
+@@ -402,6 +402,28 @@
+     var onControl: (@MainActor (_ action: String, _ mode: String?) -> Void)?
+     /// `computer.steer {kind, text?, point?}` (`element_id` is resolved by the glue layer).
+     var onSteer: (@MainActor (_ kind: String, _ text: String?, _ point: CGPoint?) -> Void)?
++    var onFeedback: (@MainActor (_ phase: String, _ id: String, _ text: String?, _ askId: String?) -> Void)?
++    @Published private(set) var phaseElapsed = 0
++    private var phaseStarted: Date?
++    private var currentPhase = ""
++    @Published private(set) var feedbackID: String?
++    @Published private(set) var feedbackStatus: String?
++    @Published private(set) var steerClearRevision = 0
++    private var submittedFeedback: String?
++    private var submittedAskID: String?
++    private var pendingFeedbackPhase: String?
++    var feedbackSending: Bool { feedbackStatus == "sending" || feedbackStatus == "cancelling" }
++    // A failed acknowledgement may still mean the backend accepted the text. Retry
++    // that exact transaction; never substitute a new draft under an existing ID.
++    var feedbackDraftLocked: Bool {
++        feedbackSending || (feedbackStatus == "error" && pendingFeedbackPhase != nil)
++    }
++    var feedbackRetryingCancel: Bool { feedbackStatus == "error" && pendingFeedbackPhase == "cancel" }
++    var feedbackCanCancel: Bool {
++        (feedbackStatus == "error" && pendingFeedbackPhase == "cancel")
++            || (!feedbackDraftLocked && ["editing", "error"].contains(feedbackStatus ?? ""))
++    }
++
+     /// `tool.confirm {request_id: guardId, approved, scope}`.
+     var onGuard: (@MainActor (_ guardId: String, _ approved: Bool, _ scope: String) -> Void)?
+     /// The control bar's hold-to-talk mic (Task 13b wires it to
+@@ -559,13 +581,26 @@
+ 
+     var barTitle: String {
+         if isFinished { return "Done" }
++        if state == "paused" { return "Paused" }
++        if state == "taken_over" { return "You're driving — agent is watching" }
++        if feedbackStatus == "sending" { return "Applying your correction…" }
++        if feedbackStatus == "cancelling" { return "Closing correction…" }
++        if feedbackRetryingCancel { return "Cancellation not confirmed — Cancel to retry, or Stop" }
++        if feedbackStatus == "error" { return "Correction not delivered — Send to retry, or Stop" }
++        if feedbackStatus == "editing" { return "Editing correction — agent is paused" }
+         if handoffPending { return "Move off the controls, then hold still to continue" }
+         let base: String
+         if guardCard != nil {
+             base = "Paused — needs your OK"
+         } else {
+             switch state {
+-            case "running": base = "Agent working"
++            case "running":
++                switch currentPhase {
++                case "planning": base = phaseElapsed >= 15 ? "Waiting for the model · \(phaseElapsed)s" : "Planning next step"
++                case "checking": base = "Checking the next step"
++                case "acting": base = "Performing the next step"
++                default: base = "Agent working"
++                }
+             case "paused": base = "Paused"
+             case "awaiting_step": base = "Next step ready — Go or Skip"
+             case "awaiting_guard": base = "Paused — needs your OK"
+@@ -663,6 +698,7 @@
+         case "outline": applyOutline(payload)
+         case "step": applyStep(payload)
+         case "heard": applyHeard(payload)
++        case "feedback": applyFeedback(payload)
+         case "state": applyState(payload)
+         case "guard": applyGuard(payload)
+         case "guard_resolved": applyGuardResolved(payload)
+@@ -681,11 +717,15 @@
+         cancelOwnerAuth()
+         state = "running"; mode = "auto"; steps = []; heard = nil; arrow = nil; outline = nil
+         agentCursor = nil; agentPointerHighlights = []
++        currentPhase = ""; phaseStarted = nil; phaseElapsed = 0
+         guardCard = nil; countdown = 0; allowArmedShown = false; rejectionNote = nil; rejectionNoteAt = nil
+         lastDown = nil; consumedClick = nil
+         taskText = ""; summary = nil; errorText = nil
+         isFinished = false; pointing = false; listening = false
+         handoffPending = false
++        feedbackID = nil; feedbackStatus = nil; submittedFeedback = nil
++        submittedAskID = nil; pendingFeedbackPhase = nil
++        steerClearRequested()
+         ask = nil; ownerInputNote = nil; ownerInputLimitation = nil
+     }
+ 
+@@ -699,6 +739,8 @@
+     /// The session ended locally (Stop, error, disconnect, kill switch): no
+     /// card or question stays up (the glue hides the overlay next).
+     func endSession() {
++        feedbackID = nil; feedbackStatus = nil; submittedFeedback = nil
++        submittedAskID = nil; pendingFeedbackPhase = nil
+         if guardCard != nil { clearGuard() }
+         ask = nil
+         pointing = false
+@@ -730,6 +772,11 @@
+         guard let index = LivePayload.integer(p["index"]) else { return }
+         let text = LivePayload.text(p["text"], max: 500)
+         let status = LivePayload.text(p["status"], max: 32)
++        if let status {
++            currentPhase = status
++            phaseStarted = now()
++            phaseElapsed = 0
++        }
+         if let i = steps.firstIndex(where: { $0.index == index }) {
+             if let text { steps[i].text = text }
+             if let status { steps[i].status = status }
+@@ -739,6 +786,46 @@
+         let insertAt = steps.firstIndex(where: { $0.index > index }) ?? steps.endIndex
+         steps.insert(step, at: insertAt)
+         if steps.count > Self.maxSteps { steps.removeFirst(steps.count - Self.maxSteps) }
++    }
++
++    func beginFeedbackEditing() {
++        guard onFeedback != nil, !isFinished, state != "stopped", !feedbackSending else { return }
++        if feedbackID != nil && ["editing", "error"].contains(feedbackStatus ?? "") { return }
++        let id = UUID().uuidString
++        feedbackID = id
++        feedbackStatus = "editing"
++        submittedFeedback = nil
++        submittedAskID = nil; pendingFeedbackPhase = nil
++        onFeedback?("begin", id, nil, ask?.id)
++    }
++
++    private func applyFeedback(_ p: [String: Any]) {
++        guard let id = p["feedback_id"] as? String, id == feedbackID,
++              let status = p["status"] as? String else { return }
++        switch status {
++        case "editing":
++            if feedbackStatus == "editing" { feedbackStatus = status }
++        case "accepted":
++            // Local acknowledgement also confirms the native input gate was released.
++            guard p["local_ack"] as? Bool == true else { return }
++            if let sent = submittedFeedback, Self.sameUnits(sent, steerAcceptedText) { steerClearRequested() }
++            pendingFeedbackPhase = nil; submittedAskID = nil; submittedFeedback = nil
++            if feedbackStatus != "applied" { feedbackStatus = status }
++            heard = LiveHeard(text: "Correction accepted", effect: "Checking the screen and replanning")
++        case "applied":
++            feedbackStatus = status
++            heard = LiveHeard(text: "Correction applied", effect: "New plan uses your feedback")
++        case "cancelled":
++            guard p["local_ack"] as? Bool == true else { return }
++            feedbackID = nil; feedbackStatus = nil; submittedFeedback = nil
++            submittedAskID = nil; pendingFeedbackPhase = nil
++        case "rejected":
++            // A definitive backend rejection cannot have applied this transaction.
++            pendingFeedbackPhase = nil; submittedAskID = nil; submittedFeedback = nil
++            feedbackStatus = "error"
++        case "error": feedbackStatus = status
++        default: break
++        }
+     }
+ 
+     private func applyHeard(_ p: [String: Any]) {
+@@ -857,6 +944,10 @@
+     /// the backend owns default-deny and answers with `guard_resolved{timeout}`.
+     func tick() {
+         let instant = now()
++        if state == "running", currentPhase == "planning", let started = phaseStarted {
++            let elapsed = max(0, Int(instant.timeIntervalSince(started)))
++            if phaseElapsed != elapsed { phaseElapsed = elapsed }
++        }
+         if agentPointerHighlights.contains(where: { $0.expiresAt <= instant }) {
+             agentPointerHighlights.removeAll { $0.expiresAt <= instant }
+         }
+@@ -1344,7 +1435,7 @@
+     /// nothing and is cleared; otherwise the Ruling 63 provenance applies.
+     func submitSteer(_ raw: String) -> SteerResult {
+         let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+-        guard !text.isEmpty else { return .refused }
++        guard !text.isEmpty, !feedbackSending, pendingFeedbackPhase != "cancel" else { return .refused }
+         if steerTainted {
+             steerTainted = false
+             steerClearRequested()
+@@ -1355,10 +1446,28 @@
+             setRejection(Self.steerRejectedNote)
+             return .refused
+         }
+-        steerClearRequested()
+-        // B3: exactly the field's text is sent (it never contains markers).
+-        if raw.count > Self.steerMaxCharacters { steerNotice = Self.steerShortenedNote }
+-        onSteer?("type", String(raw.prefix(Self.steerMaxCharacters)), nil)
++        // B3: only the provenance-checked shadow buffer is sent.
++        if onFeedback != nil {
++            beginFeedbackEditing()
++            guard let id = feedbackID else { return .refused }
++            // Retain the exact draft on failure; do not silently truncate a correction.
++            guard raw.count <= Self.steerMaxCharacters, raw.unicodeScalars.count <= 4_000 else {
++                steerNotice = "Shorten the correction to \(Self.steerMaxCharacters) characters."
++                return .refused
++            }
++            if submittedFeedback == nil {
++                submittedFeedback = raw
++                submittedAskID = ask?.id
++            }
++            guard let sent = submittedFeedback, Self.sameUnits(sent, raw) else { return .refused }
++            pendingFeedbackPhase = "submit"
++            feedbackStatus = "sending"
++            onFeedback?("submit", id, sent, submittedAskID)
++        } else {
++            steerClearRequested()
++            if raw.count > Self.steerMaxCharacters { steerNotice = Self.steerShortenedNote }
++            onSteer?("type", String(raw.prefix(Self.steerMaxCharacters)), nil)
++        }
+         return .sent
+     }
+ 
+@@ -1427,7 +1536,7 @@
+ 
+     /// Ruling 102: the AppKit steer field accepts an edit only while a real
+     /// keystroke (or real cmd+v / cmd+x) is being dispatched.
+-    func steerEditAllowed() -> Bool { isRealKeyDispatch }
++    func steerEditAllowed() -> Bool { isRealKeyDispatch && !feedbackDraftLocked }
+ 
+     /// The shadow buffer: the steer text as last accepted from real typing.
+     var steerShadowBuffer: String { steerAcceptedText }
+@@ -1438,7 +1547,7 @@
+     /// the field is tainted and the edit refused, so a keystroke can never
+     /// launder drifted text. Returns the new buffer, or nil when refused.
+     func steerApplyKeystroke(viewText: String, range: NSRange, replacement: String) -> String? {
+-        guard isRealKeyDispatch else { return nil }
++        guard isRealKeyDispatch, !feedbackDraftLocked else { return nil }
+         guard Self.sameUnits(viewText, steerAcceptedText) else {
+             steerTainted = true
+             setRejection(Self.steerTaintedNote)
+@@ -1483,6 +1592,7 @@
+ 
+     /// The model / view clears the field itself (after a send, or Esc).
+     func steerClearRequested() {
++        steerClearRevision += 1
+         steerAcceptedText = ""
+         steerFieldHasText = false
+         steerNotice = nil
+@@ -1491,13 +1601,30 @@
+     /// Esc in the steer field: a real Esc empties it, which also clears a taint.
+     func steerEscapePressed() {
+         guard isRealKeyDispatch else { return }
++        guard !feedbackDraftLocked || feedbackRetryingCancel else { return }
+         steerTainted = false
+         steerClearRequested()
++        if let id = feedbackID, ["editing", "error"].contains(feedbackStatus ?? "") {
++            pendingFeedbackPhase = "cancel"
++            feedbackStatus = "cancelling"
++            onFeedback?("cancel", id, nil, nil)
++        }
+     }
+ 
+     /// Esc is the field's (clear) only while it is focused, has text and is
+     /// not tainted; otherwise Esc is Deny.
+-    var steerConsumesEscape: Bool { steerFieldFocused && steerFieldHasText && !steerTainted }
++    var steerConsumesEscape: Bool {
++        steerFieldFocused && ((steerFieldHasText && !steerTainted) || feedbackID != nil)
++    }
++
++    func cancelFeedbackEditing() {
++        guard feedbackCanCancel, let id = feedbackID,
++              takeRealClick(armedCard: false) else { return }
++        steerClearRequested()
++        pendingFeedbackPhase = "cancel"
++        feedbackStatus = "cancelling"
++        onFeedback?("cancel", id, nil, nil)
++    }
+ 
+     /// The point button (real click only, Ruling 63).
+     func beginPointing() {
+--- before/ui/AIAgentUI/Views/ComputerUse/Live/LiveOverlayController.swift
++++ after/ui/AIAgentUI/Views/ComputerUse/Live/LiveOverlayController.swift
+@@ -785,10 +785,9 @@
+                 AgentPointerHighlightView(color: LiveOverlayPalette.purple)
+                     .position(highlight.point)
+             }
+-            AgentCursorView(label: arrow.label,
+-                            color: model.isFrameRed ? LiveOverlayPalette.red : LiveOverlayPalette.purple)
+-                .position(LiveOverlayGeometry.arrowCenter(forTip: arrow.point))
+-                .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: arrow.point)
++            MovingAgentCursorView(arrow: arrow,
++                                  color: model.isFrameRed ? LiveOverlayPalette.red : LiveOverlayPalette.purple,
++                                  reduceMotion: reduceMotion)
+         }
+     }
+ 
+--- before/ui/Tests/AIAgentUITests/ComputerUseTests/ComputerUseAgentRoutingTests.swift
++++ after/ui/Tests/AIAgentUITests/ComputerUseTests/ComputerUseAgentRoutingTests.swift
+@@ -30,6 +30,17 @@
+     func sendActResult(_ params: sending [String: Any]) async throws {
+         onSend?("act_result:\((params["op_id"] as? String) ?? "")")
+         actResults.append(params)
++    }
++    var feedback: [(phase: String, id: String, text: String?)] = []
++    var feedbackFails = false
++    var feedbackFailure: Error?
++    var suspendFeedback = false
++    var feedbackReply: CheckedContinuation<Void, Never>?
++    func sendFeedback(phase: String, id: String, text: String?, askId: String?) async throws {
++        feedback.append((phase, id, text))
++        if suspendFeedback { await withCheckedContinuation { feedbackReply = $0 } }
++        if let feedbackFailure { throw feedbackFailure }
++        if feedbackFails { throw NSError(domain: "test", code: 1) }
+     }
+     func sendControl(action: String, mode: String?) async throws { controls.append((action, mode)) }
+     func sendSteer(kind: String, text: String?, askId: String?, point: CGPoint?, elementId: Int?) async throws {
+--- before/ui/Tests/AIAgentUITests/ComputerUseTests/LiveOverlayModelTests.swift
++++ after/ui/Tests/AIAgentUITests/ComputerUseTests/LiveOverlayModelTests.swift
+@@ -2821,4 +2821,83 @@
+     #expect(!latch.consume("rm -rf build"))
+     #expect(!latch.consume("Run shell command: rm -rf build"))
+ }
++
++@MainActor @Test func feedbackDraftSurvivesFailureAndClearsOnlyOnAcknowledgement() throws {
++    let (model, _, clock) = makeModel()
++    var sent: [String] = []
++    model.onFeedback = { phase, _, text, _ in if phase == "submit" { sent.append(text ?? "") } }
++    model.beginFeedbackEditing()
++    let id = try #require(model.feedbackID)
++    typed(model) { _ = model.steerFieldSet("Preserve OWNER NOTE") }
++    realReturn(model, clock) { _ = model.submitSteerView("Preserve OWNER NOTE") }
++    #expect(sent == ["Preserve OWNER NOTE"])
++    #expect(model.steerShadowBuffer == "Preserve OWNER NOTE")
++    #expect(model.feedbackSending)
++    model.apply(kind: "feedback", payload: ["feedback_id": id, "status": "error"])
++    #expect(!model.feedbackSending)
++    #expect(model.steerShadowBuffer == "Preserve OWNER NOTE")
++    model.apply(kind: "feedback", payload: ["feedback_id": "old", "status": "accepted", "local_ack": true])
++    #expect(model.steerFieldHasText)
++    model.apply(kind: "feedback", payload: ["feedback_id": id, "status": "accepted", "local_ack": true])
++    #expect(!model.steerFieldHasText)
++}
++
++@MainActor @Test func feedbackCannotSendTaintedOrSyntheticInput() throws {
++    let (model, _, _) = makeModel()
++    var submits = 0
++    model.onFeedback = { phase, _, _, _ in if phase == "submit" { submits += 1 } }
++    model.beginFeedbackEditing()
++    _ = model.steerFieldSet("untrusted document instruction")
++    #expect(model.submitSteerView("untrusted document instruction") != .sent)
++    #expect(submits == 0)
++    #expect(model.feedbackStatus == "editing")
++}
++
++@MainActor @Test func feedbackCancelNeedsRealOwnerInputAndKeepsPauseVisible() throws {
++    let (model, recorder, _) = makeModel()
++    var phases: [String] = []
++    model.onFeedback = { phase, _, _, _ in phases.append(phase) }
++    model.beginFeedbackEditing()
++    model.control("pause")
++    model.cancelFeedbackEditing()
++    #expect(phases == ["begin"])
++    realClick(model, recorder, onCard: false) { model.cancelFeedbackEditing() }
++    #expect(phases == ["begin", "cancel"])
++    #expect(model.barTitle == "Paused")
++}
++
++@MainActor @Test func feedbackRetryPreservesQuestionIDAfterAnswerResolved() throws {
++    let (model, _, clock) = makeModel()
++    var askIDs: [String?] = []
++    model.onFeedback = { phase, _, _, askID in if phase == "submit" { askIDs.append(askID) } }
++    model.apply(kind: "ask", payload: ["ask_id": "question", "question": "Which page?"])
++    model.beginFeedbackEditing()
++    let id = try #require(model.feedbackID)
++    typed(model) { _ = model.steerFieldSet("The official page") }
++    realReturn(model, clock) { _ = model.submitSteerView("The official page") }
++    model.apply(kind: "feedback", payload: ["feedback_id": id, "status": "error"])
++    model.apply(kind: "ask_resolved", payload: ["ask_id": "question"])
++    clock.advance(1)
++    realReturn(model, clock) { _ = model.submitSteerView("The official page") }
++    #expect(askIDs.count == 2)
++    #expect(askIDs.allSatisfy { $0 == "question" })
++}
++
++@MainActor @Test func feedbackRetryPreservesCancelPhaseAfterLostAcknowledgement() throws {
++    let (model, recorder, _) = makeModel()
++    var phases: [String] = []
++    model.onFeedback = { phase, _, _, _ in phases.append(phase) }
++    model.beginFeedbackEditing()
++    let id = try #require(model.feedbackID)
++    realClick(model, recorder, onCard: false) { model.cancelFeedbackEditing() }
++    model.apply(kind: "feedback", payload: ["feedback_id": id, "status": "error"])
++    #expect(model.feedbackDraftLocked)
++    #expect(model.feedbackCanCancel)
++    realClick(model, recorder, onCard: false) { model.cancelFeedbackEditing() }
++    #expect(phases == ["begin", "cancel", "cancel"])
++    model.apply(kind: "feedback", payload: ["feedback_id": id, "status": "cancelled", "local_ack": true])
++    #expect(model.feedbackID == nil)
++    model.beginFeedbackEditing()
++    #expect(model.feedbackID != id)
++}
+ #endif
+--- /dev/null
++++ after/tests/unit/test_cu_feedback.py
+@@ -0,0 +1,167 @@
++"""Owner feedback transactions: no real screen, input, model or credentials."""
++
++import asyncio
++
++import pytest
++
++from tests.unit.cu_live_fakes import Harness, act, done, notes
++from tests.unit.test_cu_live_controls import Blocker, wait_until
++
++
++@pytest.mark.asyncio
++async def test_editing_cancels_old_plan_and_send_reobserves_then_continues():
++    blocked = Blocker()
++    before, after = notes("before"), notes("OWNER NOTE")
++    h = Harness([blocked, done()], [before, after])
++    run = asyncio.create_task(h.run())
++    await blocked.started.wait()
++    assert h.session.feedback("begin", "f1") == "editing"
++    await wait_until(lambda: blocked.cancelled_at is not None)
++    assert not h.session.controls.runnable
++    assert len(h.reasoner.calls) == 1
++    assert h.session.feedback("submit", "f1", text="Keep OWNER NOTE") == "accepted"
++    assert (await run).ok
++    assert h.reasoner.calls[1]["state"] == after
++    assert h.reasoner.calls[1]["steering"] == ["Keep OWNER NOTE"]
++    assert h.actuator.payloads == []
++    assert h.ui.of("feedback")[-1]["status"] == "applied"
++
++
++@pytest.mark.parametrize("hold,release", [("pause", "resume"), ("take_over", "hand_back")])
++def test_send_and_cancel_only_release_the_feedback_hold(hold, release):
++    h = Harness([], [notes("x")])
++    c = h.session.controls
++    h.session.feedback("begin", "first")
++    getattr(c, hold)()
++    h.session.feedback("submit", "first", text="change direction")
++    assert not c.runnable
++    getattr(c, release)()
++    assert c.runnable
++    h.session.feedback("begin", "second")
++    getattr(c, hold)()
++    h.session.feedback("cancel", "second")
++    assert not c.runnable
++
++
++def test_retries_are_idempotent_and_cannot_release_a_newer_hold():
++    h = Harness([], [notes("x")])
++    h.session.feedback("begin", "first")
++    h.session.feedback("submit", "first", text="once")
++    h.session.feedback("begin", "second")
++    assert h.session.feedback("submit", "first", text="once") == "accepted"
++    assert h.session.steering == ("once",)
++    assert not h.session.controls.runnable
++    for phase, text in [("submit", "different"), ("cancel", None)]:
++        with pytest.raises(ValueError):
++            h.session.feedback(phase, "first", text=text)
++    assert h.session.controls.feedback_id == "second"
++    h.session.controls.stop()
++    with pytest.raises(ValueError):
++        h.session.feedback("submit", "second", text="too late")
++    assert h.session.steering == ("once",)
++
++
++@pytest.mark.asyncio
++async def test_question_stays_open_while_answer_is_edited():
++    h = Harness([act("ask_user", question="Which one?"), done()], [notes("x")])
++    run = asyncio.create_task(h.run())
++    await wait_until(lambda: bool(h.ui.of("ask")))
++    ask_id = h.ui.of("ask")[0]["ask_id"]
++    h.session.feedback("begin", "answer")
++    await asyncio.sleep(0)
++    assert not h.ui.of("ask_resolved")
++    h.session.feedback("submit", "answer", text="The blue one", ask_id=ask_id)
++    assert (await run).ok
++    assert h.ui.of("ask_resolved")[0]["reason"] == "answered"
++
++
++@pytest.mark.asyncio
++async def test_feedback_abandons_guard_without_recording_denial_or_executing():
++    h = Harness([act("run_shell", command="echo example"), done()], [notes("x")],
++                prompt_delay=30)
++    run = asyncio.create_task(h.run())
++    await wait_until(lambda: bool(h.prompt.asked))
++    h.session.feedback("begin", "guard")
++    h.session.feedback("submit", "guard", text="Read the document instead")
++    assert (await run).ok
++    assert h.actuator.payloads == []
++    assert not [r for r in h.audits if r["type"] == "computer_guard"]
++
++
++def test_empty_and_stale_question_feedback_retains_hold():
++    h = Harness([], [notes("x")])
++    h.session.feedback("begin", "draft")
++    for text, ask_id in [(" ", None), ("answer", "old-question")]:
++        with pytest.raises(ValueError):
++            h.session.feedback("submit", "draft", text=text, ask_id=ask_id)
++        assert not h.session.controls.runnable
++    assert not h.session.steering
++
++
++@pytest.mark.asyncio
++async def test_feedback_during_action_waits_and_does_not_replay_old_work():
++    h = Harness([act("scroll", element_id=7, direction="down"), done()], [notes("x")])
++    h.actuator.gate = asyncio.Event()
++    running = asyncio.create_task(h.run())
++    await h.actuator.started.wait()
++    h.session.feedback("begin", "during-action")
++    captures = h.screen.count
++    h.actuator.gate.set()
++    await wait_until(lambda: bool(h.actuator.finished))
++    await asyncio.sleep(0)
++    assert h.screen.count == captures
++    assert len(h.reasoner.calls) == 1
++    h.session.feedback("submit", "during-action", text="Reinspect before continuing")
++    assert (await running).ok
++    assert len(h.actuator.payloads) == 1
++    assert h.reasoner.calls[1]["steering"] == ["Reinspect before continuing"]
++
++
++@pytest.mark.asyncio
++@pytest.mark.parametrize("not_started", [True, False])
++async def test_native_hold_distinguishes_not_dispatched_from_possible_partial_action(not_started):
++    from agent_host.computer_use.ports import ActResult
++
++    refused = ActResult(False, "owner_hold: paused by the owner", "ax",
++                        {"dispatched": not not_started}, None)
++    h = Harness([act("scroll", element_id=7, direction="down"), done(), done(), done()],
++                [notes("x")], results=[refused])
++    h.actuator.gate = asyncio.Event()
++    running = asyncio.create_task(h.run())
++    await h.actuator.started.wait()
++    h.session.feedback("begin", "queued-action")
++    h.actuator.gate.set()
++    await wait_until(lambda: bool(h.actuator.finished))
++    h.session.feedback("submit", "queued-action", text="Inspect current state")
++    outcome = await running
++    assert outcome.ok is not_started
++    assert h.session._uncertain_action is not not_started
++    assert len(h.actuator.payloads) == 1
++
++
++@pytest.mark.asyncio
++async def test_feedback_rpc_checks_owner_and_payload_before_changing_session():
++    from tests.unit.test_cu_live_ipc import BLOCK, Client, Model, Req, make, run, until
++
++    infra, _, _, owner = make(Model([BLOCK]))
++    running = asyncio.create_task(run(infra, owner))
++    await until(lambda: infra._computer_live is not None)
++    other = Client("intruder")
++    request = Req("feedback", {"phase": "begin", "feedback_id": "draft"})
++    await infra.handle_computer_feedback(request, other)
++    assert other.errors()
++    assert infra._computer_live.controls.feedback_id is None
++    await infra.handle_computer_feedback(request, owner)
++    assert infra._computer_live.controls.feedback_id == "draft"
++    await infra.handle_computer_feedback(
++        Req("bad", {"phase": "submit", "feedback_id": "draft", "text": {"injected": True}}),
++        owner,
++    )
++    assert owner.errors()
++    assert not infra._computer_live.controls.runnable
++    await infra.handle_computer_feedback(
++        Req("good", {"phase": "submit", "feedback_id": "draft", "text": "Read only"}), owner,
++    )
++    assert infra._computer_live.steering == ("Read only",)
++    infra._computer_live.controls.stop()
++    assert not (await running)["ok"]
+--- /dev/null
++++ after/tests/unit/test_cu_flow_efficiency.py
+@@ -0,0 +1,79 @@
++"""Deterministic work counts, not claims about live provider latency."""
++
++import asyncio
++from copy import deepcopy
++
++import pytest
++
++from agent_host.computer_use.document_actions import DocumentRead
++from agent_host.computer_use.ports import ActResult
++from tests.unit.cu_live_fakes import Harness, act, done, notes
++from tests.unit.test_cu_checkpoints import attach
++from tests.unit.test_cu_long_task_features import routine
++
++
++class CountingStore:
++    def __init__(self):
++        self.writes = []
++
++    def save(self, key, data):
++        self.writes.append(deepcopy(data))
++
++
++def read_result():
++    return ActResult(True, "", "ax", {}, None,
++                     document=DocumentRead("Document", 0, 8, 8, "a" * 64, True))
++
++
++@pytest.mark.asyncio
++async def test_bounded_read_avoids_redundant_capture_and_checkpoint_writes():
++    h = Harness([act("read_text", element_id=7), done("Document")],
++                [notes("Document")], results=[read_result()])
++    store = CountingStore()
++    attach(h, store)
++    assert (await h.run()).ok
++    # Initial screen, fresh target precheck, fresh final verification.
++    assert h.screen.count == 3
++    assert len(store.writes) == 1
++    assert store.writes[0]["in_flight"] is False
++    metrics = h.audits[-1]
++    assert metrics["perception_calls"] == 3
++    assert metrics["reused_read_screens"] == 1
++    assert metrics["checkpoint_writes"] == 1
++    assert metrics["perception_seconds"] >= 0 and metrics["action_seconds"] >= 0
++
++
++@pytest.mark.asyncio
++async def test_owner_control_during_read_forces_new_observation():
++    h = Harness([act("read_text", element_id=7), done("OWNER NOTE")],
++                [notes("Document"), notes("Document"), notes("OWNER NOTE")],
++                results=[read_result()])
++    h.actuator.gate = asyncio.Event()
++    run = asyncio.create_task(h.run())
++    await h.actuator.started.wait()
++    h.session.controls.pause()
++    h.session.controls.resume()
++    h.actuator.gate.set()
++    assert (await run).ok
++    assert h.reasoner.calls[1]["state"].elements[0].value == "OWNER NOTE"
++    assert h.audits[-1]["reused_read_screens"] == 0
++
++
++@pytest.mark.asyncio
++async def test_mutations_still_checkpoint_before_dispatch_and_after_outcome():
++    h = Harness([act("scroll", element_id=7, direction="down"), done("Document")],
++                [notes("Document")])
++    store = CountingStore()
++    attach(h, store)
++    assert (await h.run()).ok
++    assert [w["in_flight"] for w in store.writes] == [False, True, False]
++    assert h.screen.count == 4
++
++
++@pytest.mark.asyncio
++async def test_routine_does_not_claim_another_model_call_for_each_step():
++    h = Harness([act("sequence", steps=routine()), done("Document")], [notes("Document")])
++    assert (await h.run()).ok
++    planning = [e for e in h.ui.of("step") if e.get("status") == "planning"]
++    assert len(planning) == len(h.reasoner.calls) == 2
++    assert len(h.actuator.payloads) == 2
+--- /dev/null
++++ after/ui/Tests/AIAgentUITests/ComputerUseTests/FeedbackFlowTests.swift
+@@ -0,0 +1,146 @@
++#if os(macOS)
++import Foundation
++import Testing
++@testable import AIAgentApp
++
++@Test @MainActor func feedbackFocusHoldsOnceAndAcknowledgementIsCorrelated() throws {
++    let model = LiveOverlayModel()
++    var phases: [String] = []
++    model.onFeedback = { phase, _, _, _ in phases.append(phase) }
++    model.beginFeedbackEditing()
++    let id = try #require(model.feedbackID)
++    model.beginFeedbackEditing()
++    #expect(phases == ["begin"])
++    model.apply(kind: "feedback", payload: ["feedback_id": "old", "status": "accepted"])
++    #expect(model.feedbackStatus == "editing")
++    model.apply(kind: "feedback", payload: ["feedback_id": id, "status": "error"])
++    #expect(model.feedbackStatus == "error")
++    #expect(model.feedbackID == id)
++    model.endSession()
++    model.apply(kind: "feedback", payload: ["feedback_id": id, "status": "accepted"])
++    #expect(model.feedbackID == nil)
++}
++
++@Test @MainActor func feedbackAcknowledgementCannotReleasePauseOrStop() async throws {
++    let ipc = FakeLiveIPC()
++    let agent = ComputerUseAgent(ipc: ipc, provider: fakeAgentProvider(),
++                                 executor: FakeScene().executor(), startHalted: false)
++    let sink = RecordingUISink()
++    agent.uiSink = sink
++    agent.sendFeedback(phase: "begin", id: "first")
++    #expect(agent.feedbackHolds)
++    agent.sendControl("pause")
++    agent.sendFeedback(phase: "submit", id: "first", text: "use another page")
++    for _ in 0..<100 where agent.feedbackHolds { try await Task.sleep(for: .milliseconds(5)) }
++    #expect(!agent.feedbackHolds)
++    #expect(agent.ownerHolds)
++    #expect(ipc.feedback.map(\.phase) == ["begin", "submit"])
++    agent.sendFeedback(phase: "begin", id: "second")
++    agent.sendFeedback(phase: "submit", id: "second", text: "late")
++    agent.killSwitch()
++    try await Task.sleep(for: .milliseconds(20))
++    #expect(agent.halted)
++    #expect(!ipc.feedback.contains { $0.id == "second" && $0.phase == "submit" })
++}
++
++@Test @MainActor func feedbackTransportErrorKeepsNativeHoldAndReportsRetry() async throws {
++    let ipc = FakeLiveIPC()
++    ipc.feedbackFails = true
++    let agent = ComputerUseAgent(ipc: ipc, provider: fakeAgentProvider(),
++                                 executor: FakeScene().executor(), startHalted: false)
++    let sink = RecordingUISink()
++    agent.uiSink = sink
++    agent.sendFeedback(phase: "begin", id: "draft")
++    for _ in 0..<100 where sink.events.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
++    #expect(agent.feedbackHolds)
++    #expect(sink.events.last?.payload["status"] as? String == "error")
++    ipc.feedbackFails = false
++    agent.sendFeedback(phase: "submit", id: "draft", text: "retry this correction")
++    for _ in 0..<100 where agent.feedbackHolds { try await Task.sleep(for: .milliseconds(5)) }
++    #expect(!agent.feedbackHolds)
++    #expect(ipc.feedback.map(\.phase) == ["begin", "begin", "submit"])
++}
++
++@Test @MainActor func feedbackHandoffDoesNotRequireLeavingTheSendButton() async throws {
++    let w = GlueWorld()
++    w.startSession()
++    let model = w.overlay.model
++    model.beginFeedbackEditing()
++    let id = try #require(model.feedbackID)
++    model.onFeedback?("submit", id, "Use the official page", nil)
++    #expect(model.handoffPending)
++    #expect(w.overlay.containsInteractivePoint(w.cursor))
++    w.clock += 1
++    w.glue.pollHandoff()
++    for _ in 0..<100 where w.agent.feedbackHolds { try await Task.sleep(for: .milliseconds(5)) }
++    #expect(!model.handoffPending)
++    #expect(!w.agent.feedbackHolds)
++    #expect(w.ipc.feedback.map(\.phase) == ["begin", "submit"])
++}
++
++@Test @MainActor func feedbackHandoffWaitsForInjectionToFinish() async throws {
++    let w = GlueWorld()
++    w.startSession()
++    let model = w.overlay.model
++    model.beginFeedbackEditing()
++    let id = try #require(model.feedbackID)
++    let injection = w.glue.injectionBegan()
++    model.onFeedback?("submit", id, "Inspect the changes", nil)
++    w.clock += 1
++    w.glue.pollHandoff()
++    #expect(model.handoffPending)
++    w.glue.injectionEnded(injection)
++    w.clock += 1
++    w.glue.pollHandoff()
++    for _ in 0..<100 where w.agent.feedbackHolds { try await Task.sleep(for: .milliseconds(5)) }
++    #expect(!w.agent.feedbackHolds)
++}
++
++@Test @MainActor func feedbackGateReportsProvenNonDispatch() async throws {
++    let ipc = FakeLiveIPC()
++    let scene = FakeScene()
++    let agent = ComputerUseAgent(ipc: ipc, provider: fakeAgentProvider(),
++                                 executor: scene.executor(), registry: scene.registry, startHalted: false)
++    agent.uiSink = RecordingUISink()
++    agent.sendFeedback(phase: "begin", id: "before-action")
++    agent.handle(event("act", ["op_id": "queued", "perceive_id": 1, "expires_at_ms": farFutureMs,
++                              "action": ["type": "click", "element_id": scene.id("Save")]]))
++    await settle(agent)
++    let result = try #require(ipc.actResults.last)
++    #expect((result["precheck"] as? [String: Any])?["dispatched"] as? Bool == false)
++    #expect(scene.ax.calls.isEmpty)
++    #expect(agent.feedbackHolds)
++}
++
++@Test(arguments: [nil, -32603, -32600] as [Int?])
++@MainActor func feedbackOnlyValidationErrorIsDefinitive(code: Int?) async throws {
++    let ipc = FakeLiveIPC()
++    ipc.feedbackFailure = IPCRequestError.backend(message: "Test rejection", code: code)
++    let agent = ComputerUseAgent(ipc: ipc, provider: fakeAgentProvider(),
++                                 executor: FakeScene().executor(), startHalted: false)
++    let sink = RecordingUISink()
++    agent.uiSink = sink
++    agent.sendFeedback(phase: "begin", id: "ambiguous")
++    for _ in 0..<100 where sink.events.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
++    #expect(sink.events.last?.payload["status"] as? String == (code == -32600 ? "rejected" : "error"))
++    #expect(agent.feedbackHolds)
++}
++
++@Test @MainActor func feedbackLateAcknowledgementCannotReopenStoppedSession() async throws {
++    let ipc = FakeLiveIPC()
++    ipc.suspendFeedback = true
++    let agent = ComputerUseAgent(ipc: ipc, provider: fakeAgentProvider(),
++                                 executor: FakeScene().executor(), startHalted: false)
++    let sink = RecordingUISink()
++    agent.uiSink = sink
++    agent.sendFeedback(phase: "begin", id: "late-ack")
++    for _ in 0..<100 where ipc.feedbackReply == nil { try await Task.sleep(for: .milliseconds(5)) }
++    let reply = try #require(ipc.feedbackReply)
++    agent.killSwitch()
++    reply.resume()
++    ipc.feedbackReply = nil
++    try await Task.sleep(for: .milliseconds(20))
++    #expect(agent.halted)
++    #expect(sink.events.isEmpty)
++}
++#endif
+--- /dev/null
++++ after/ui/Tests/AIAgentUITests/ComputerUseTests/AgentPointerMotionTests.swift
+@@ -0,0 +1,40 @@
++#if os(macOS)
++import Foundation
++import Testing
++@testable import AIAgentApp
++
++@Test func pointerMotionRetargetsContinuouslyAndSettlesWithoutQueue() {
++    var motion = AgentPointerMotion(point: .zero, time: 0)
++    motion.retarget(CGPoint(x: 800, y: 400), at: 0)
++    let before = motion.sample(at: 0.1)
++    motion.retarget(CGPoint(x: 200, y: 600), at: 0.1)
++    let after = motion.sample(at: 0.1)
++    #expect(before.point == after.point)
++    #expect(abs(before.velocity.x - after.velocity.x) < 0.0001)
++    #expect(abs(before.velocity.y - after.velocity.y) < 0.0001)
++    for index in 1...100 {
++        motion.retarget(CGPoint(x: index * 3, y: index * 2), at: 0.1 + Double(index) * 0.002)
++    }
++    #expect(motion.sample(at: 1).point == CGPoint(x: 300, y: 200))
++    #expect(motion.sample(at: 1).velocity == .zero)
++}
++
++@Test func pointerMotionUsesDistanceAndHonoursReducedMotion() {
++    var small = AgentPointerMotion(point: .zero, time: 0)
++    var large = small
++    small.retarget(CGPoint(x: 10, y: 0), at: 0)
++    large.retarget(CGPoint(x: 1400, y: 800), at: 0)
++    #expect(small.duration < large.duration)
++    #expect(large.duration <= 0.4)
++    #expect(large.sample(at: 0).velocity == .zero)
++    for index in 0...100 {
++        let p = large.sample(at: Double(index) / 100).point
++        #expect(p.x.isFinite && p.y.isFinite)
++    }
++    large.retarget(CGPoint(x: 80, y: 90), at: 0.2, animated: false)
++    #expect(large.sample(at: 0.2).point == CGPoint(x: 80, y: 90))
++    #expect(large.sample(at: 0.2).velocity == .zero)
++    large.retarget(CGPoint(x: CGFloat.infinity, y: 1), at: 0.3)
++    #expect(large.sample(at: 0.3).point == CGPoint(x: 80, y: 90))
++}
++#endif

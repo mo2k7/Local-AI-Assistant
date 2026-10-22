@@ -103,7 +103,7 @@ private func json(_ map: ElementMap) throws -> String {
     let window = tree.add(role: "AXWindow", title: "Fake", frame: (100, 100, 400, 300), children: [secure, plain])
 
     let registry = ElementRegistry()
-    let map = AXElementMapBuilder.build(window: window, menuBar: nil, registry: registry, reader: tree)
+    let map = AXElementMapBuilder.build(window: window, menuBar: nil, registry: registry, reader: tree, screen: CGRect(x: 0, y: 0, width: 1440, height: 900))
 
     let el = try #require(map.elements.first { $0.secure })
     #expect(el.value == "")
@@ -121,7 +121,7 @@ private func json(_ map: ElementMap) throws -> String {
                          errors: [kAXSubroleAttribute: .cannotComplete])
     let window = tree.add(role: "AXWindow", title: "Fake", frame: (100, 100, 400, 300), children: [field])
 
-    let map = AXElementMapBuilder.build(window: window, menuBar: nil, registry: ElementRegistry(), reader: tree)
+    let map = AXElementMapBuilder.build(window: window, menuBar: nil, registry: ElementRegistry(), reader: tree, screen: CGRect(x: 0, y: 0, width: 1440, height: 900))
     let el = try #require(map.elements.first { $0.role == "AXTextField" })
     #expect(el.secure)
     #expect(el.value == "")
@@ -136,7 +136,7 @@ private func json(_ map: ElementMap) throws -> String {
                           children: [child])
     let window = tree.add(role: "AXWindow", title: "Fake", frame: (100, 100, 400, 300), children: [secure])
 
-    let map = AXElementMapBuilder.build(window: window, menuBar: nil, registry: ElementRegistry(), reader: tree)
+    let map = AXElementMapBuilder.build(window: window, menuBar: nil, registry: ElementRegistry(), reader: tree, screen: CGRect(x: 0, y: 0, width: 1440, height: 900))
     #expect(map.elements.contains { $0.secure })
     // The secure node's children were read (the graft is really there) ...
     #expect(tree.attributesRequested(for: secure).contains("AXChildren"))
@@ -160,7 +160,7 @@ private func json(_ map: ElementMap) throws -> String {
     let field = tree.add(role: "AXTextField", value: "null-subrole-secret", frame: (120, 150, 200, 24),
                          errors: [kAXSubroleAttribute: errors[kAXSubroleAttribute] ?? .failure])
     let window = tree.add(role: "AXWindow", title: "Fake", frame: (100, 100, 400, 300), children: [field])
-    let map = AXElementMapBuilder.build(window: window, menuBar: nil, registry: ElementRegistry(), reader: tree)
+    let map = AXElementMapBuilder.build(window: window, menuBar: nil, registry: ElementRegistry(), reader: tree, screen: CGRect(x: 0, y: 0, width: 1440, height: 900))
     let el = try #require(map.elements.first { $0.role == "AXTextField" })
     #expect(el.secure)
     #expect(!tree.attributesRequested(for: field).contains("AXValue"))
@@ -184,7 +184,7 @@ private func json(_ map: ElementMap) throws -> String {
 
     let budget = 0.55
     let started = Date()
-    let map = AXElementMapBuilder.build(window: window, menuBar: nil, budget: budget, registry: ElementRegistry(), reader: tree)
+    let map = AXElementMapBuilder.build(window: window, menuBar: nil, budget: budget, registry: ElementRegistry(), reader: tree, screen: CGRect(x: 0, y: 0, width: 1440, height: 900))
     let elapsed = Date().timeIntervalSince(started)
     let limit = budget + 0.25 + 0.1
     #expect(elapsed <= limit, "window build took \(elapsed)s")
@@ -196,7 +196,7 @@ private func json(_ map: ElementMap) throws -> String {
     let tree = FakeAXTree()
     let app = AXUIElementCreateApplication(965_000)
     let appTree = AppTokenTree(base: tree, app: app, attrs: [:])
-    let map = AXElementMapBuilder.build(pid: 965_000, budget: 0, registry: ElementRegistry(), reader: appTree)
+    let map = AXElementMapBuilder.build(pid: 965_000, budget: 0, registry: ElementRegistry(), reader: appTree, screen: CGRect(x: 0, y: 0, width: 1440, height: 900))
     #expect(appTree.appReads == 0)
     #expect(map.truncated)
     #expect(map.elements.isEmpty)
@@ -239,7 +239,7 @@ private func json(_ map: ElementMap) throws -> String {
     tree.delay = 0.25
 
     let started = Date()
-    let map = AXElementMapBuilder.build(pid: pid, budget: 0.3, registry: ElementRegistry(), reader: appTree)
+    let map = AXElementMapBuilder.build(pid: pid, budget: 0.3, registry: ElementRegistry(), reader: appTree, screen: CGRect(x: 0, y: 0, width: 1440, height: 900))
     let elapsed = Date().timeIntervalSince(started)
     let limit = 0.3 + 0.25 + 0.1
     #expect(elapsed <= limit, "pid build took \(elapsed)s")

@@ -1,0 +1,8 @@
+Independent read-only review: computer_flow_review (gpt-6-astra, xhigh), using approved PLAN.md and baseline-relative delta.
+Initial review: two P2 findings.
+1. Lost acknowledgement retries recomputed question ID and forgot cancellation phase, causing permanent holds.
+2. Native pre-dispatch holds were treated as uncertain partial mutations, preventing continuation.
+Both fixed with native and Python regressions.
+Focused recheck: original two findings addressed; backend transport/internal errors also share IPCRequestError.backend, so only explicit invalid_request may unlock editing as rejected.
+Final adjustment: rejected is restricted to backend code -32600; nil and -32603 remain unknown exact-retry states. Added parameterized native regression for these three cases.
+No reviewer builds, tests or app launches. Parent verification evidence is recorded separately.

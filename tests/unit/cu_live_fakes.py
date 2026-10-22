@@ -99,8 +99,12 @@ def act(name: str, **args: Any) -> Step:
     return step
 
 
-def done(evidence: str = "The text area shows it") -> Step:
-    return act("done", summary="Finished", evidence=evidence)
+def done(evidence: str | None = None) -> Step:
+    def step(state: ScreenState) -> PlannedAction:
+        proof = evidence if evidence is not None else next(
+            (e.label for e in state.elements if e.label and not e.secure), state.window_title)
+        return validate_action("done", {"intent": "finish", "summary": "Finished", "evidence": proof}, state)
+    return step
 
 
 class Log:

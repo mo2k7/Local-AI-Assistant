@@ -65,7 +65,7 @@ async def test_computer_session_is_exempt_from_the_prompt_timeout() -> None:
 
     model = Model([
         call("click", intent="Send", element_id=6),
-        call("done", intent="Finish", summary="Sent", evidence="title"),
+        call("done", intent="Finish", summary="Sent", evidence="Sent"),
     ])
     infra, app, audit, client = make(model)
     titles = {"t": "New Message"}

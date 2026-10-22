@@ -32,14 +32,14 @@ MODES = ("auto", "step")
 STEER_KINDS = ("say", "type", "point")
 
 #: Controls that interrupt the model call (and invalidate a plan not yet acted on).
-INTERRUPTING = frozenset({"pause", "stop", "take_over", "steer", "undo"})
+INTERRUPTING = frozenset({"pause", "stop", "take_over", "steer", "undo", "feedback"})
 #: Controls that interrupt an owner-facing wait (guard card, ask_user question).
 WAIT_INTERRUPTING = frozenset({"pause", "stop", "take_over", "undo"})
 #: Only a stop interrupts reading the screen.
 STOP_ONLY = frozenset({"stop"})
 #: Ruling 110: a stop or an owner hold (pause, take-over) interrupts reading the screen;
 #: a hold is an interruption (wait, then look again), never a perception failure.
-PERCEIVE_INTERRUPTING = frozenset({"stop", "pause", "take_over"})
+PERCEIVE_INTERRUPTING = frozenset({"stop", "pause", "take_over", "feedback"})
 
 
 class Interrupted(Exception):
@@ -108,6 +108,7 @@ class SessionControls:
         self._on_change = on_change
         self._on_steer = on_steer
         self.mode: Mode = "auto"
+        self.feedback_id: str | None = None
         self.paused = False
         self.user_driving = False
         self.stopped = False
@@ -128,7 +129,7 @@ class SessionControls:
     @property
     def runnable(self) -> bool:
         """Whether the agent may act now (a stop also unblocks every wait)."""
-        return self.stopped or not (self.paused or self.user_driving)
+        return self.stopped or not (self.paused or self.user_driving or self.feedback_id)
 
     async def wait_runnable(self) -> None:
         """Wait until neither paused nor driven by the owner (returns at once if stopped)."""
@@ -180,6 +181,24 @@ class SessionControls:
 
     # -- controls ----------------------------------------------------------------------
 
+    def begin_feedback(self, feedback_id: str) -> None:
+        if self.stopped:
+            raise ValueError("The session has stopped")
+        if self.feedback_id == feedback_id:
+            return
+        if self.feedback_id is not None:
+            raise ValueError("Another correction is still being edited")
+        self.feedback_id = feedback_id
+        self._update_runnable()
+        self._interrupt("feedback")
+
+    def end_feedback(self, feedback_id: str) -> None:
+        if self.feedback_id != feedback_id:
+            raise ValueError("This correction is no longer active")
+        self.feedback_id = None
+        self._update_runnable()
+        self._changed()
+
     def pause(self) -> None:
         if self.stopped:
             return
@@ -212,6 +231,9 @@ class SessionControls:
         if self.stopped or not self.user_driving:
             return
         self.user_driving = False
+        # A pause may predate the take-over. The owner's explicit hand-back
+        # releases both holds, matching the app's single ownerHolds gate.
+        self.paused = False
         self._handed_back = True
         self._update_runnable()
         self._changed()

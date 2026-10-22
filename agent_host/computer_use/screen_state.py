@@ -22,6 +22,7 @@ defensive in two directions:
 import hashlib
 import json
 import math
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
@@ -57,6 +58,9 @@ class Element:
     secure: bool
     text_selection: tuple[int, int] | None
     actions: tuple[str, ...]
+    # Native AX traversal path, root first. Missing on older clients: no provenance.
+    # Never supplied by the model, and never inferred from on-screen words or geometry.
+    ancestry: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -77,6 +81,9 @@ class ScreenState:
     tier: str
     #: The app's number for this perceive (Ruling 86); -1 when the payload had none.
     perceive_id: int = -1
+    # Native AXFullScreen on the perceived window. Missing/unsupported is unknown,
+    # never inferred from page text, menu labels or a display-sized frame.
+    window_fullscreen: bool | None = None
 
     def element(self, id: int) -> Element | None:
         """The element with this id, or ``None``."""
@@ -85,15 +92,17 @@ class ScreenState:
                 return el
         return None
 
-    def fingerprint(self) -> str:
+    def fingerprint(self, *, include_ids: bool = True) -> str:
         """Hash of what is visible, for change detection (progress / post-checks).
 
         Covers app, window title, url and each element's (id, role, label, value, frame).
         The screenshot is excluded (it changes with the cursor, clock, animations), and so
-        are focus/selection flags. Order of ``elements`` does not matter.
+        are focus/selection flags. Order of ``elements`` does not matter. Recovery can
+        omit per-perception IDs to recognise the same cycle after renumbering.
         """
         rows = sorted(
-            (el.id, el.role, el.label, el.value, tuple(float(c) for c in el.frame))
+            (el.id if include_ids else 0, el.role, el.label, el.value,
+             tuple(float(c) for c in el.frame))
             for el in self.elements
         )
         canonical = json.dumps(
@@ -101,6 +110,7 @@ class ScreenState:
                 self.app_name,
                 self.window_title,
                 self.url,
+                self.window_fullscreen,
                 [
                     [r_id, role, label, value, list(frame)]
                     for r_id, role, label, value, frame in rows
@@ -168,6 +178,8 @@ def _element_line(el: Element) -> str:
         flags.append(f"sel={el.text_selection[0]},{el.text_selection[1]}")
     if flags:
         parts.append(f"[{' '.join(flags)}]")
+    if el.ancestry:
+        parts.append("ancestors=" + json.dumps(list(el.ancestry), ensure_ascii=True))
     return " ".join(parts)
 
 
@@ -210,6 +222,9 @@ def parse_screen_state(payload: Mapping[str, Any]) -> ScreenState:
     scale = _get_number(payload, "scale", "screen_state")
     if scale <= 0:
         raise ValueError("screen_state: 'scale' must be positive")
+    fullscreen = payload.get("window_fullscreen")
+    if fullscreen is not None and type(fullscreen) is not bool:
+        raise ValueError("screen_state: 'window_fullscreen' must be a boolean or null")
 
     return ScreenState(
         screenshot_png_b64=_get_str(payload, "screenshot_png_b64", "screen_state"),
@@ -224,6 +239,7 @@ def parse_screen_state(payload: Mapping[str, Any]) -> ScreenState:
         truncated=_get_bool(payload, "truncated", "screen_state"),
         tier=tier,
         perceive_id=_get_perceive_id(payload),
+        window_fullscreen=fullscreen,
     )
 
 
@@ -265,7 +281,17 @@ def parse_element(payload: Mapping[str, Any], *, where: str = "element") -> Elem
         secure=secure,
         text_selection=_parse_selection(_get(payload, "text_selection", where), where),
         actions=_parse_actions(_get(payload, "actions", where), where),
+        ancestry=_parse_ancestry(payload.get("ancestry", []), where),
     )
+
+
+def _parse_ancestry(value: Any, where: str) -> tuple[str, ...]:
+    if not isinstance(value, list) or len(value) > 64 or any(
+        not isinstance(role, str) or not re.fullmatch(r"AX[A-Za-z0-9]{1,60}", role)
+        for role in value
+    ):
+        raise ValueError(f"{where}: 'ancestry' must be a bounded list of AX roles")
+    return tuple(value)
 
 
 def _get(payload: Mapping[str, Any], key: str, where: str) -> Any:

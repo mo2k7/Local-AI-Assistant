@@ -601,6 +601,12 @@ async def run_server(
 
     from agent_host.core.handlers.infrastructure import InfrastructureHandlers
     from agent_host.adapters.tools._path_security import normalize_user_path
+    from agent_host.adapters.computer_checkpoints import EncryptedComputerCheckpoints
+
+    checkpoint_cipher = getattr(memory_manager.store, "computer_checkpoint_cipher", None)
+    computer_checkpoints = (EncryptedComputerCheckpoints(
+        config.memory_root / "computer-checkpoints", checkpoint_cipher()
+    ) if callable(checkpoint_cipher) else None)
 
     infra = InfrastructureHandlers(
         runtime=runtime,
@@ -633,6 +639,7 @@ async def run_server(
         prompt_timeout_max_seconds=prompt_timeout_max_seconds,
         plan_mode_nlp_state=plan_mode_nlp_state,
         normalize_path_fn=normalize_user_path,
+        computer_checkpoints=computer_checkpoints,
     )
 
     # ------------------------------------------------------------------
@@ -873,6 +880,7 @@ async def run_server(
     server.register_handler("computer.act_result", infra.handle_computer_act_result)
     server.register_handler("computer.control", infra.handle_computer_control)
     server.register_handler("computer.steer", infra.handle_computer_steer)
+    server.register_handler("computer.feedback", infra.handle_computer_feedback)
     server.register_handler("computer.start", infra.handle_computer_start)
     server.register_handler("computer.stop", infra.handle_computer_stop)
     # Ruling 76: push-to-talk transcripts arrive only as computer.steer{kind:"say"}.

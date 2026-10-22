@@ -263,7 +263,7 @@ async def test_task_approved_launches_exactly_one_session(server_harness) -> Non
         await _wait_until(lambda: _approval_prompt(client, rid) is not None, what="approval prompt")
         prompt = _approval_prompt(client, rid)
         assert prompt["approval_id"] == rid and prompt["kind"] == "task"
-        assert prompt["summary"] == TASK
+        assert prompt["summary"].startswith(TASK + "\n\nRequested permissions:")
         assert server_harness.launches == []  # nothing runs before the user answers
         assert any(m.get("status") == "awaiting_approval" for m in client.sent)
 
@@ -446,5 +446,102 @@ async def test_unsupported_model_is_refused_before_any_approval_prompt(
         responses = _computer_use_function_responses()
         assert responses and responses[0]["ok"] is False
         assert reason in responses[0]["output"] and "NOT operated" in responses[0]["output"]
+    finally:
+        await _stop(run_task)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("approved", [True, False], ids=["allow", "deny"])
+async def test_corrected_scope_reaches_owner_approval_without_clearing_a_real_denial(
+    server_harness, monkeypatch, approved
+) -> None:
+    """A malformed scope is repairable input, not an owner's sticky refusal."""
+    corrected = {
+        "task": TASK,
+        "scope": {"mode": "research", "hosts": ["en.wikipedia.org"]},
+        "save_progress": True,
+    }
+    attempts = iter([
+        {**corrected, "scope": {**corrected["scope"], "apps": ["Safari"]}},
+        {**corrected, "scope": {**corrected["scope"], "apps": ["com.apple.Safari"]}},
+        corrected,
+        *([] if approved else [corrected]),
+    ])
+
+    def next_response():
+        arguments = next(attempts, None)
+        if arguments is None:
+            return {"text": "Final answer from the model."}
+        return {"function_call": {"name": "computer_use", "args": arguments}}
+
+    def continuation(self, **kwargs):
+        type(self).continuation_contents.append(list(kwargs.get("contents") or []))
+        return next_response()
+
+    monkeypatch.setattr(
+        _ComputerUseCallingClient, "send_prompt_with_tools", lambda self, **kwargs: next_response()
+    )
+    monkeypatch.setattr(_ComputerUseCallingClient, "send_continuation", continuation)
+
+    async def scoped_session(
+        self, *, task, client, envelope_request_id, require_in_flight=True, model=None,
+        scope=None, save_progress=False, resume_id=None,
+    ):
+        server_harness.launches.append({
+            "task": task, "scope": scope, "save_progress": save_progress,
+            "resume_id": resume_id,
+        })
+        return {"ok": True, "output": "Read it on screen.", "steps": 1}
+
+    monkeypatch.setattr(InfrastructureHandlers, "run_computer_session", scoped_session)
+    run_task, server, client, session_id = await _start(server_harness)
+    try:
+        rid = "req-cu-correct-scope"
+        await _prompt(server, client, session_id, rid)
+        await _wait_until(
+            lambda: _approval_prompt(client, rid) is not None or _status_complete(client, rid),
+            what="corrected scope approval",
+        )
+        prompt = _approval_prompt(client, rid)
+        assert prompt is not None, "invalid scope permanently suppressed the corrected approval"
+        assert "en.wikipedia.org" in prompt["summary"]
+        assert "Save encrypted task progress" in prompt["summary"]
+        assert server_harness.launches == []
+
+        validation_failures = [
+            m["tool"] for m in client.sent
+            if m.get("type") == "tool_call" and m.get("tool", {}).get("status") == "failed"
+        ]
+        assert len(validation_failures) == 2
+        assert "bundle identifiers" in validation_failures[0]["error"]
+        assert "document editing resources" in validation_failures[1]["error"]
+        assert all("Not approved" not in failure["error"] for failure in validation_failures)
+
+        await server.handlers["tool.confirm"](
+            IncomingRequest(
+                id="confirm-corrected-scope", method="tool.confirm",
+                params={"request_id": rid, "approved": approved},
+            ),
+            client,
+        )
+        await _wait_until(lambda: _status_complete(client, rid), what="request complete")
+        prompts = [
+            m for m in client.sent
+            if (m.get("system") or {}).get("action") == "approval_request"
+        ]
+        assert len(prompts) == 1
+        if approved:
+            assert server_harness.launches == [{
+                "task": TASK,
+                "scope": {
+                    "mode": "research", "hosts": ["en.wikipedia.org"],
+                    "apps": [], "windows": [],
+                },
+                "save_progress": True, "resume_id": None,
+            }]
+        else:
+            assert server_harness.launches == []
+            responses = _computer_use_function_responses()
+            assert "DENIED" in responses[-1]["output"]
     finally:
         await _stop(run_task)

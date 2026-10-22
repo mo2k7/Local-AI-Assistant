@@ -72,7 +72,7 @@ struct LiveStep: Identifiable, Equatable {
     var id: Int { index }
 
     /// Statuses that mean the step is not finished yet.
-    static let openStatuses: Set<String> = ["planning", "proposed", "acting"]
+    static let openStatuses: Set<String> = ["planning", "checking", "proposed", "acting"]
     var isOpen: Bool { Self.openStatuses.contains(status) }
 }
 
@@ -89,6 +89,12 @@ struct LiveAsk: Equatable {
 struct LiveArrow: Equatable {
     let point: CGPoint
     let label: String
+}
+
+struct AgentPointerHighlight: Equatable, Identifiable {
+    let id = UUID()
+    let point: CGPoint
+    let expiresAt: Date
 }
 
 struct LiveOutline: Equatable {
@@ -121,6 +127,8 @@ struct GuardCard: Equatable {
     /// Known button ids, always including `deny`, in canonical order
     /// deny · show_first · once · task (never payload order).
     let buttons: [String]
+    /// The owner makes a direct decision; the old preview step is not shown.
+    var decisionButtons: [String] { buttons.filter { $0 == "deny" || Self.allowButtons.contains($0) } }
     /// run_shell cards (Ruling 109): the payload's `command`, exactly — what the
     /// latch approves after owner authentication. nil when it is missing / not
     /// a usable string (Allow is then disabled).
@@ -131,20 +139,19 @@ struct GuardCard: Equatable {
     var isRunShell = false
     let timeoutSeconds: Int
     let frame: CGRect?
-    /// When the card appeared; Allow is armed only after `allowDwell` (Ruling 32).
+    /// When the card appeared, for its expiry countdown.
     let shownAt: Date
     let deadline: Date
     /// A real pointer move was seen OUTSIDE the card after it was shown (fix C2).
     var pointerSeenOutside = false
     /// Real pointer movement then entered the card from outside (Ruling 32 / C2).
     var pointerEntered = false
-    /// Real pointer entry time (A1: the approving click must come ≥ 300 ms later).
+    /// Real pointer entry time, retained as pointer-tracking metadata.
     var pointerEnteredAt: Date?
     /// Where the last real move ended (inside the card?), to spot warps (Ruling 80).
     var lastRealInside: Bool?
-    /// Live read-to-end gate (C3′): true only while the end of `what` is in view
-    /// (or it all fits) AND every scroll since it came into view was the
-    /// owner's real scrolling. Re-evaluated on every geometry change; no latch.
+    /// Whether the owner scrolled the end of `what` into view (or it all fits).
+    /// Layout metadata only; this never gates the decision buttons.
     var whatEndInView = false
     /// Last measured what-box geometry (nil until measured).
     var whatGeometry: WhatGeometry?
@@ -175,7 +182,7 @@ struct GuardCard: Equatable {
     /// detection when `command` is absent).
     static let runShellWhatPrefix = "Run shell command:"
 
-    static let highRiskCategories: Set<String> = ["shell", "credential", "purchase", "delete", "permission", "settings"]
+    static let highRiskCategories: Set<String> = ["shell", "credential", "purchase", "delete", "permission", "settings", "unknown"]
     /// T12 review: fail closed — every category except these needs owner auth.
     static let lowRiskCategories: Set<String> = ["send_submit", "discard_unsaved"]
 
@@ -194,7 +201,8 @@ struct GuardCard: Equatable {
         switch category {
         case "shell": verb = "run shell command"
         case "credential": verb = "enter credentials"
-        case "purchase": verb = "make a purchase"
+        case "purchase": return "Approve this proposed action that may spend money. It has not run yet."
+        case "unknown": return "Approve a proposed action whose effect could not be determined."
         case "delete": verb = "delete"
         case "permission": verb = "grant a permission"
         case "settings": verb = "change a system setting"
@@ -256,12 +264,8 @@ struct GuardCard: Equatable {
         id == "deny" && !steerConsumesEscape ? .cancelAction : nil
     }
 
-    /// Minimum time between the real pointer entry and the approving mouse-down (A1).
-    static let entryToClick: TimeInterval = 0.3
-    /// The approving buttons; they need arming, Deny / Show me first never do.
+    /// The approving buttons; they require a valid request and a real click.
     static let allowButtons: Set<String> = ["once", "task"]
-    /// How long a card must be on screen before Allow can be clicked.
-    static let allowDwell: TimeInterval = 0.6
 
     static func buttonTitle(for id: String) -> String {
         switch id {
@@ -277,7 +281,8 @@ struct GuardCard: Equatable {
         switch category {
         case "delete": return "Delete this?"
         case "send_submit": return "Send or submit?"
-        case "purchase": return "Make a purchase?"
+        case "purchase": return "Allow an action that may spend money?"
+        case "unknown": return "Allow this uncertain action?"
         case "shell": return "Run a shell command?"
         case "settings": return "Change a system setting?"
         case "discard_unsaved": return "Discard unsaved work?"
@@ -354,6 +359,10 @@ final class LiveOverlayModel: ObservableObject {
     @Published private(set) var steps: [LiveStep] = []
     @Published private(set) var heard: LiveHeard?
     @Published private(set) var arrow: LiveArrow?
+    /// Latest target or tagged movement, retained between fast actions.
+    @Published private(set) var agentCursor: LiveArrow?
+    @Published private(set) var agentPointerHighlights: [AgentPointerHighlight] = []
+    var agentPointer: CGPoint? { agentCursor?.point }
     @Published private(set) var outline: LiveOutline?
     @Published private(set) var guardCard: GuardCard?
     /// Whole seconds left on the guard card; 0 when there is none.
@@ -381,6 +390,8 @@ final class LiveOverlayModel: ObservableObject {
     @Published var ownerInputNote: String?
     /// A temporary limitation, e.g. a password field holds secure input (T11 `onLimited`).
     @Published var ownerInputLimitation: String?
+    /// Work stays paused until the owner has left the controls and stopped moving.
+    @Published var handoffPending = false
     /// The open question from the agent (`ui.ask`, R44/R59), answered in the steer field.
     @Published private(set) var ask: LiveAsk?
     /// Bumped to ask the steer field to take keyboard focus (an `ask` arrived).
@@ -391,6 +402,28 @@ final class LiveOverlayModel: ObservableObject {
     var onControl: (@MainActor (_ action: String, _ mode: String?) -> Void)?
     /// `computer.steer {kind, text?, point?}` (`element_id` is resolved by the glue layer).
     var onSteer: (@MainActor (_ kind: String, _ text: String?, _ point: CGPoint?) -> Void)?
+    var onFeedback: (@MainActor (_ phase: String, _ id: String, _ text: String?, _ askId: String?) -> Void)?
+    @Published private(set) var phaseElapsed = 0
+    private var phaseStarted: Date?
+    private var currentPhase = ""
+    @Published private(set) var feedbackID: String?
+    @Published private(set) var feedbackStatus: String?
+    @Published private(set) var steerClearRevision = 0
+    private var submittedFeedback: String?
+    private var submittedAskID: String?
+    private var pendingFeedbackPhase: String?
+    var feedbackSending: Bool { feedbackStatus == "sending" || feedbackStatus == "cancelling" }
+    // A failed acknowledgement may still mean the backend accepted the text. Retry
+    // that exact transaction; never substitute a new draft under an existing ID.
+    var feedbackDraftLocked: Bool {
+        feedbackSending || (feedbackStatus == "error" && pendingFeedbackPhase != nil)
+    }
+    var feedbackRetryingCancel: Bool { feedbackStatus == "error" && pendingFeedbackPhase == "cancel" }
+    var feedbackCanCancel: Bool {
+        (feedbackStatus == "error" && pendingFeedbackPhase == "cancel")
+            || (!feedbackDraftLocked && ["editing", "error"].contains(feedbackStatus ?? ""))
+    }
+
     /// `tool.confirm {request_id: guardId, approved, scope}`.
     var onGuard: (@MainActor (_ guardId: String, _ approved: Bool, _ scope: String) -> Void)?
     /// The control bar's hold-to-talk mic (Task 13b wires it to
@@ -489,7 +522,7 @@ final class LiveOverlayModel: ObservableObject {
     private var consumedClick: Int?
 
     static let clickRejectedNote = "Click not accepted — click the button with your mouse or trackpad."
-        static let clickBeforeArmedNote = "Move onto the card, then click Allow."
+    static let clickBeforeArmedNote = "The request changed during the click. Click Allow again."
     static let pointerMovedNote = "Pointer moved unexpectedly — move onto the card and click again"
     static let pointerMovedControlNote = "Pointer moved unexpectedly — move onto the control and click again"
     static let invisibleRemovedNote = "Invisible characters removed"
@@ -522,17 +555,15 @@ final class LiveOverlayModel: ObservableObject {
 
     var currentStep: LiveStep? { steps.last(where: \.isOpen) }
 
-    /// "Allow once" / "Allow for this task" can be clicked only once the card
-    /// has been visible for `GuardCard.allowDwell` AND real pointer movement
-    /// has entered it (Ruling 32). This also defeats an accessibility "press"
-    /// on the Allow button, which bypasses the event filter: arming needs a
-    /// real hardware pointer move onto the card.
+    /// Complete, live requests are immediately available for an owner decision.
+    /// Pointer choreography and scrolling are not approval prerequisites.
+    /// `takeRealClick` still refuses synthetic, AX, stale and unmatched clicks.
     var isAllowArmed: Bool {
-        guard let card = guardCard, card.isLive, card.pointerEntered, card.whatEndInView,
+        guard let card = guardCard, card.isLive,
               !card.whatIsEmpty, !card.whatTruncated, !targetOffPrimary,
               !(card.isRunShell && card.rawShellCommand == nil)      // Ruling 109
         else { return false }
-        return now().timeIntervalSince(card.shownAt) >= GuardCard.allowDwell
+        return true
     }
 
     /// The guard's target is not on the primary display (only it is covered).
@@ -550,12 +581,26 @@ final class LiveOverlayModel: ObservableObject {
 
     var barTitle: String {
         if isFinished { return "Done" }
+        if state == "paused" { return "Paused" }
+        if state == "taken_over" { return "You're driving — agent is watching" }
+        if feedbackStatus == "sending" { return "Applying your correction…" }
+        if feedbackStatus == "cancelling" { return "Closing correction…" }
+        if feedbackRetryingCancel { return "Cancellation not confirmed — Cancel to retry, or Stop" }
+        if feedbackStatus == "error" { return "Correction not delivered — Send to retry, or Stop" }
+        if feedbackStatus == "editing" { return "Editing correction — agent is paused" }
+        if handoffPending { return "Move off the controls, then hold still to continue" }
         let base: String
         if guardCard != nil {
             base = "Paused — needs your OK"
         } else {
             switch state {
-            case "running": base = "Agent working"
+            case "running":
+                switch currentPhase {
+                case "planning": base = phaseElapsed >= 15 ? "Waiting for the model · \(phaseElapsed)s" : "Planning next step"
+                case "checking": base = "Checking the next step"
+                case "acting": base = "Performing the next step"
+                default: base = "Agent working"
+                }
             case "paused": base = "Paused"
             case "awaiting_step": base = "Next step ready — Go or Skip"
             case "awaiting_guard": base = "Paused — needs your OK"
@@ -572,6 +617,7 @@ final class LiveOverlayModel: ObservableObject {
         let undo = LiveControlButton(action: "undo", title: "↶ Undo")
         let takeOver = LiveControlButton(action: "take_over", title: "✋ Take over")
         let stop = LiveControlButton(action: "stop", title: "■ Stop")
+        if handoffPending { return [takeOver, stop] }
         if guardCard != nil { return [undo, takeOver, stop] }
         switch state {
         case "running":
@@ -604,6 +650,40 @@ final class LiveOverlayModel: ObservableObject {
         return chips
     }
 
+    var canRepositionControlBar: Bool {
+        state == "running" && guardCard == nil && !handoffPending && !isFinished
+            && !pointing && !listening && !steerFieldFocused
+            && dispatchingMouseDown == nil && dispatchingMouseUp == nil
+            && !controlRegions.contains { $0.insetBy(dx: -8, dy: -8).contains(lastRealEnd ?? .init(x: -1_000, y: -1_000)) }
+    }
+
+    var ownerPointerLocation: CGPoint? { lastRealEnd }
+
+    var showsAgentCursor: Bool {
+        !isFinished && ["running", "awaiting_step", "awaiting_guard"].contains(state)
+    }
+
+    func agentPointerMoved(to point: CGPoint) {
+        guard point.x.isFinite, point.y.isFinite else { return }
+        if let last = agentPointer, hypot(last.x - point.x, last.y - point.y) < 4 { return }
+        agentCursor = LiveArrow(point: point, label: "")
+    }
+
+    func agentPointerClicked(at point: CGPoint) {
+        guard point.x.isFinite, point.y.isFinite else { return }
+        agentCursor = LiveArrow(point: point, label: "")
+        highlightAgentPoint(point)
+    }
+
+    private func highlightAgentPoint(_ point: CGPoint) {
+        let instant = now()
+        var recent = agentPointerHighlights.filter {
+            $0.expiresAt > instant && hypot($0.point.x - point.x, $0.point.y - point.y) >= 4
+        }
+        recent.append(AgentPointerHighlight(point: point, expiresAt: instant.addingTimeInterval(1.4)))
+        agentPointerHighlights = Array(recent.suffix(4))
+    }
+
     var countdownText: String {
         if guardCard?.expired == true { return "denying…" }
         return String(format: "auto-deny in %d:%02d", countdown / 60, countdown % 60)
@@ -618,6 +698,7 @@ final class LiveOverlayModel: ObservableObject {
         case "outline": applyOutline(payload)
         case "step": applyStep(payload)
         case "heard": applyHeard(payload)
+        case "feedback": applyFeedback(payload)
         case "state": applyState(payload)
         case "guard": applyGuard(payload)
         case "guard_resolved": applyGuardResolved(payload)
@@ -635,10 +716,16 @@ final class LiveOverlayModel: ObservableObject {
     func reset() {
         cancelOwnerAuth()
         state = "running"; mode = "auto"; steps = []; heard = nil; arrow = nil; outline = nil
+        agentCursor = nil; agentPointerHighlights = []
+        currentPhase = ""; phaseStarted = nil; phaseElapsed = 0
         guardCard = nil; countdown = 0; allowArmedShown = false; rejectionNote = nil; rejectionNoteAt = nil
         lastDown = nil; consumedClick = nil
         taskText = ""; summary = nil; errorText = nil
         isFinished = false; pointing = false; listening = false
+        handoffPending = false
+        feedbackID = nil; feedbackStatus = nil; submittedFeedback = nil
+        submittedAskID = nil; pendingFeedbackPhase = nil
+        steerClearRequested()
         ask = nil; ownerInputNote = nil; ownerInputLimitation = nil
     }
 
@@ -652,9 +739,13 @@ final class LiveOverlayModel: ObservableObject {
     /// The session ended locally (Stop, error, disconnect, kill switch): no
     /// card or question stays up (the glue hides the overlay next).
     func endSession() {
+        feedbackID = nil; feedbackStatus = nil; submittedFeedback = nil
+        submittedAskID = nil; pendingFeedbackPhase = nil
         if guardCard != nil { clearGuard() }
         ask = nil
         pointing = false
+        agentCursor = nil
+        agentPointerHighlights = []
     }
 
     /// What push-to-talk has heard so far (the heard line, before the backend's own `heard`).
@@ -666,6 +757,8 @@ final class LiveOverlayModel: ObservableObject {
         guard let x = LivePayload.number(p["x"]), let y = LivePayload.number(p["y"]) else { return }
         let label = LivePayload.text(p["label"], max: 80) ?? ""
         arrow = LiveArrow(point: CGPoint(x: x, y: y), label: label)
+        agentCursor = arrow
+        highlightAgentPoint(CGPoint(x: x, y: y))
     }
 
     private func applyOutline(_ p: [String: Any]) {
@@ -679,6 +772,11 @@ final class LiveOverlayModel: ObservableObject {
         guard let index = LivePayload.integer(p["index"]) else { return }
         let text = LivePayload.text(p["text"], max: 500)
         let status = LivePayload.text(p["status"], max: 32)
+        if let status {
+            currentPhase = status
+            phaseStarted = now()
+            phaseElapsed = 0
+        }
         if let i = steps.firstIndex(where: { $0.index == index }) {
             if let text { steps[i].text = text }
             if let status { steps[i].status = status }
@@ -690,13 +788,54 @@ final class LiveOverlayModel: ObservableObject {
         if steps.count > Self.maxSteps { steps.removeFirst(steps.count - Self.maxSteps) }
     }
 
+    func beginFeedbackEditing() {
+        guard onFeedback != nil, !isFinished, state != "stopped", !feedbackSending else { return }
+        if feedbackID != nil && ["editing", "error"].contains(feedbackStatus ?? "") { return }
+        let id = UUID().uuidString
+        feedbackID = id
+        feedbackStatus = "editing"
+        submittedFeedback = nil
+        submittedAskID = nil; pendingFeedbackPhase = nil
+        onFeedback?("begin", id, nil, ask?.id)
+    }
+
+    private func applyFeedback(_ p: [String: Any]) {
+        guard let id = p["feedback_id"] as? String, id == feedbackID,
+              let status = p["status"] as? String else { return }
+        switch status {
+        case "editing":
+            if feedbackStatus == "editing" { feedbackStatus = status }
+        case "accepted":
+            // Local acknowledgement also confirms the native input gate was released.
+            guard p["local_ack"] as? Bool == true else { return }
+            if let sent = submittedFeedback, Self.sameUnits(sent, steerAcceptedText) { steerClearRequested() }
+            pendingFeedbackPhase = nil; submittedAskID = nil; submittedFeedback = nil
+            if feedbackStatus != "applied" { feedbackStatus = status }
+            heard = LiveHeard(text: "Correction accepted", effect: "Checking the screen and replanning")
+        case "applied":
+            feedbackStatus = status
+            heard = LiveHeard(text: "Correction applied", effect: "New plan uses your feedback")
+        case "cancelled":
+            guard p["local_ack"] as? Bool == true else { return }
+            feedbackID = nil; feedbackStatus = nil; submittedFeedback = nil
+            submittedAskID = nil; pendingFeedbackPhase = nil
+        case "rejected":
+            // A definitive backend rejection cannot have applied this transaction.
+            pendingFeedbackPhase = nil; submittedAskID = nil; submittedFeedback = nil
+            feedbackStatus = "error"
+        case "error": feedbackStatus = status
+        default: break
+        }
+    }
+
     private func applyHeard(_ p: [String: Any]) {
         guard let text = LivePayload.text(p["text"], max: 500) else { return }
         heard = LiveHeard(text: text, effect: LivePayload.text(p["effect"], max: 120) ?? "")
     }
 
     private func applyState(_ p: [String: Any]) {
-        if let s = LivePayload.text(p["state"], max: 32), !s.isEmpty { state = s }
+        if let s = LivePayload.text(p["state"], max: 32), !s.isEmpty,
+           !(handoffPending && s == "running") { state = s }
         if let m = LivePayload.text(p["mode"], max: 32), !m.isEmpty { mode = m }
         if state == "stopped" { pointing = false }
     }
@@ -757,7 +896,7 @@ final class LiveOverlayModel: ObservableObject {
             card.nonAsciiMore = summary.more
         }
         guardCard = card
-        allowArmedShown = false
+        refreshArming()
         rejectionNote = nil
         lastDown = nil
         countdown = timeout
@@ -790,6 +929,8 @@ final class LiveOverlayModel: ObservableObject {
         summary = LivePayload.text(p["summary"], max: 2_000) ?? ""
         isFinished = true
         arrow = nil
+        agentCursor = nil
+        agentPointerHighlights = []
         outline = nil
         guardCard = nil
         countdown = 0
@@ -802,6 +943,14 @@ final class LiveOverlayModel: ObservableObject {
     /// Advance the guard countdown from the clock. Reaching zero sends nothing:
     /// the backend owns default-deny and answers with `guard_resolved{timeout}`.
     func tick() {
+        let instant = now()
+        if state == "running", currentPhase == "planning", let started = phaseStarted {
+            let elapsed = max(0, Int(instant.timeIntervalSince(started)))
+            if phaseElapsed != elapsed { phaseElapsed = elapsed }
+        }
+        if agentPointerHighlights.contains(where: { $0.expiresAt <= instant }) {
+            agentPointerHighlights.removeAll { $0.expiresAt <= instant }
+        }
         guard var card = guardCard else { countdown = 0; return }
         let remaining = card.deadline.timeIntervalSince(now())
         let seconds = max(0, Int(remaining.rounded(.up)))
@@ -816,9 +965,7 @@ final class LiveOverlayModel: ObservableObject {
 
     /// One real pointer observation against the card's final frame (the
     /// controller calls this only for provably real moves, and only once the
-    /// card's frame is known). Allow arms only when the pointer ENTERS the card
-    /// from outside after the card appeared — a cursor parked where the card
-    /// shows up never arms it (fix C2).
+    /// card's frame is known). Tracks owner motion without gating Allow.
     ///
     /// Ruling 80: `from` is where this move started by its OWN delta
     /// (`location − delta`), `to` where it ended. Only a move that starts outside
@@ -908,8 +1055,9 @@ final class LiveOverlayModel: ObservableObject {
     }
 
     /// A synthetic / tagged pointer move while a card is up: whatever the real
-    /// pointer did before no longer counts — arming starts over (A1).
+    /// pointer did before no longer counts. Invalidate any in-flight click.
     func guardSyntheticPointerMove() {
+        lastDown = nil
         guard var card = guardCard, card.isLive,
               card.pointerSeenOutside || card.pointerEntered || card.lastRealInside != nil else { return }
         card.lastRealInside = nil
@@ -921,7 +1069,7 @@ final class LiveOverlayModel: ObservableObject {
         refreshArming()
     }
 
-    /// The card moved under the pointer: start arming over (C2).
+    /// The card moved under the pointer: invalidate any in-flight click.
     func guardCardMoved() {
         guard var card = guardCard, card.isLive else { return }
         card.pointerSeenOutside = false
@@ -951,13 +1099,8 @@ final class LiveOverlayModel: ObservableObject {
         return (delta > 0) == (lastScrollDeltaY > 0)
     }
 
-    /// The what-box was laid out or scrolled (C3′ / B2). The gate is live:
-    /// - not measured yet (zero viewport) ⇒ closed, never "fits";
-    /// - everything fits ⇒ open;
-    /// - the scroll offset moved with no real scroll just delivered (AX scroll
-    ///   bar, AXScrollToVisible, a programmatic scroll) ⇒ closed until the
-    ///   owner really scrolls the end back into view;
-    /// - otherwise open exactly while the end is visible (scrolling back up closes it).
+    /// Track detail geometry and owner scrolling for the overflow indicator.
+    /// Measurement and scrolling do not enable or disable valid decisions.
     func guardWhatGeometry(viewport: CGFloat, content: CGFloat, endMaxY: CGFloat) {
         guard var card = guardCard else { return }
         let geometry = WhatGeometry(viewport: viewport, content: content, endMaxY: endMaxY)
@@ -996,20 +1139,16 @@ final class LiveOverlayModel: ObservableObject {
         }
         // Ruling 88b: a down away from where the last real move ended means the
         // cursor was moved without an event — refuse this click, reset arming.
-        if let location, let last = lastRealEnd,
+        if !onGuardCard, let location, let last = lastRealEnd,
            hypot(location.x - last.x, location.y - last.y) > Self.warpTolerance {
             guardSyntheticPointerMove()
             warpLockout = true
             lastDown = (event.eventNumber, onGuardCard, false, true)
             return
         }
-        // A down off the card replaces any card down (Ruling 53), so only a
-        // control on the bar / panel can use it, never Allow. The down must
-        // come ≥ 300 ms after the real entry (A1).
-        let enteredLongEnough = guardCard?.pointerEnteredAt.map {
-            now().timeIntervalSince($0) >= GuardCard.entryToClick
-        } ?? false
-        lastDown = (event.eventNumber, onGuardCard, onGuardCard && isAllowArmed && enteredLongEnough, false)
+        // A complete real click must start on this live card. No preceding
+        // hover, outside-to-inside motion or scroll gesture is required.
+        lastDown = (event.eventNumber, onGuardCard, onGuardCard && isAllowArmed, false)
     }
 
     /// Called after EVERY delivered left-mouse-up, whether or not a button used
@@ -1031,7 +1170,7 @@ final class LiveOverlayModel: ObservableObject {
             setRejection(Self.clickRejectedNote)
             return false
         }
-        if down.warped || warpLockout {
+        if !armedCard && (down.warped || warpLockout) {
             // R5: name the region the click was on.
             setRejection(armedCard || down.onGuardCard ? Self.pointerMovedNote : Self.pointerMovedControlNote)
             return false
@@ -1093,7 +1232,9 @@ final class LiveOverlayModel: ObservableObject {
         }
         switch action {
         case "pause": state = "paused"
-        case "resume", "hand_back", "step_go", "step_skip": state = "running"
+        case "step_go", "step_skip": state = "running"
+        // Resume / hand-back remain visibly paused until the backend confirms.
+        case "resume", "hand_back": break
         case "take_over": state = "taken_over"
         case "stop":
             state = "stopped"
@@ -1256,7 +1397,7 @@ final class LiveOverlayModel: ObservableObject {
 
     static let shellNotApprovedNote = "Not approved — this command can't be allowed. Deny it, or ask for a different one."
 
-    static let authNotAppliedNote = "Approval not applied: the pointer moved; try again"
+    static let authNotAppliedNote = "Approval not applied: this request is no longer valid."
 
     /// T12 review: the in-flight owner authentication, by attempt nonce.
     private var authAttempt: UUID?
@@ -1281,8 +1422,7 @@ final class LiveOverlayModel: ObservableObject {
             return "Nothing to approve: the agent gave no details."
         }
         if card.whatTruncated { return truncatedNote }
-        if !card.whatEndInView { return "Scroll to the end of the details to enable Allow." }
-        return "Move the pointer onto this card to enable Allow."
+        return "This request cannot be approved."
     }
 
     /// Send a typed steer. Ruling 63: only from the owner's real Return in the
@@ -1295,7 +1435,7 @@ final class LiveOverlayModel: ObservableObject {
     /// nothing and is cleared; otherwise the Ruling 63 provenance applies.
     func submitSteer(_ raw: String) -> SteerResult {
         let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return .refused }
+        guard !text.isEmpty, !feedbackSending, pendingFeedbackPhase != "cancel" else { return .refused }
         if steerTainted {
             steerTainted = false
             steerClearRequested()
@@ -1306,10 +1446,28 @@ final class LiveOverlayModel: ObservableObject {
             setRejection(Self.steerRejectedNote)
             return .refused
         }
-        steerClearRequested()
-        // B3: exactly the field's text is sent (it never contains markers).
-        if raw.count > Self.steerMaxCharacters { steerNotice = Self.steerShortenedNote }
-        onSteer?("type", String(raw.prefix(Self.steerMaxCharacters)), nil)
+        // B3: only the provenance-checked shadow buffer is sent.
+        if onFeedback != nil {
+            beginFeedbackEditing()
+            guard let id = feedbackID else { return .refused }
+            // Retain the exact draft on failure; do not silently truncate a correction.
+            guard raw.count <= Self.steerMaxCharacters, raw.unicodeScalars.count <= 4_000 else {
+                steerNotice = "Shorten the correction to \(Self.steerMaxCharacters) characters."
+                return .refused
+            }
+            if submittedFeedback == nil {
+                submittedFeedback = raw
+                submittedAskID = ask?.id
+            }
+            guard let sent = submittedFeedback, Self.sameUnits(sent, raw) else { return .refused }
+            pendingFeedbackPhase = "submit"
+            feedbackStatus = "sending"
+            onFeedback?("submit", id, sent, submittedAskID)
+        } else {
+            steerClearRequested()
+            if raw.count > Self.steerMaxCharacters { steerNotice = Self.steerShortenedNote }
+            onSteer?("type", String(raw.prefix(Self.steerMaxCharacters)), nil)
+        }
         return .sent
     }
 
@@ -1378,7 +1536,7 @@ final class LiveOverlayModel: ObservableObject {
 
     /// Ruling 102: the AppKit steer field accepts an edit only while a real
     /// keystroke (or real cmd+v / cmd+x) is being dispatched.
-    func steerEditAllowed() -> Bool { isRealKeyDispatch }
+    func steerEditAllowed() -> Bool { isRealKeyDispatch && !feedbackDraftLocked }
 
     /// The shadow buffer: the steer text as last accepted from real typing.
     var steerShadowBuffer: String { steerAcceptedText }
@@ -1389,7 +1547,7 @@ final class LiveOverlayModel: ObservableObject {
     /// the field is tainted and the edit refused, so a keystroke can never
     /// launder drifted text. Returns the new buffer, or nil when refused.
     func steerApplyKeystroke(viewText: String, range: NSRange, replacement: String) -> String? {
-        guard isRealKeyDispatch else { return nil }
+        guard isRealKeyDispatch, !feedbackDraftLocked else { return nil }
         guard Self.sameUnits(viewText, steerAcceptedText) else {
             steerTainted = true
             setRejection(Self.steerTaintedNote)
@@ -1434,6 +1592,7 @@ final class LiveOverlayModel: ObservableObject {
 
     /// The model / view clears the field itself (after a send, or Esc).
     func steerClearRequested() {
+        steerClearRevision += 1
         steerAcceptedText = ""
         steerFieldHasText = false
         steerNotice = nil
@@ -1442,13 +1601,30 @@ final class LiveOverlayModel: ObservableObject {
     /// Esc in the steer field: a real Esc empties it, which also clears a taint.
     func steerEscapePressed() {
         guard isRealKeyDispatch else { return }
+        guard !feedbackDraftLocked || feedbackRetryingCancel else { return }
         steerTainted = false
         steerClearRequested()
+        if let id = feedbackID, ["editing", "error"].contains(feedbackStatus ?? "") {
+            pendingFeedbackPhase = "cancel"
+            feedbackStatus = "cancelling"
+            onFeedback?("cancel", id, nil, nil)
+        }
     }
 
     /// Esc is the field's (clear) only while it is focused, has text and is
     /// not tainted; otherwise Esc is Deny.
-    var steerConsumesEscape: Bool { steerFieldFocused && steerFieldHasText && !steerTainted }
+    var steerConsumesEscape: Bool {
+        steerFieldFocused && ((steerFieldHasText && !steerTainted) || feedbackID != nil)
+    }
+
+    func cancelFeedbackEditing() {
+        guard feedbackCanCancel, let id = feedbackID,
+              takeRealClick(armedCard: false) else { return }
+        steerClearRequested()
+        pendingFeedbackPhase = "cancel"
+        feedbackStatus = "cancelling"
+        onFeedback?("cancel", id, nil, nil)
+    }
 
     /// The point button (real click only, Ruling 63).
     func beginPointing() {
@@ -1703,9 +1879,9 @@ enum GuardText {
 
 enum LiveOverlayGeometry {
     /// The agent arrow is drawn at this size; the path is the macOS pointer.
-    static let arrowSize = CGSize(width: 20, height: 26)
+    static let arrowSize = CGSize(width: 28, height: 36)
     /// Where the arrow's tip sits inside its `arrowSize` box.
-    static let arrowTip = CGPoint(x: 1.4, y: 1.4)
+    static let arrowTip = CGPoint(x: 1.5 * arrowSize.width / 22, y: 1.5 * arrowSize.height / 28)
 
     /// Cocoa screen point (bottom-left origin) → protocol point (top-left of the primary display).
     static func protocolPoint(fromCocoa p: CGPoint, primaryHeight: CGFloat) -> CGPoint {
@@ -1716,6 +1892,45 @@ enum LiveOverlayGeometry {
     static func arrowCenter(forTip tip: CGPoint) -> CGPoint {
         CGPoint(x: tip.x - arrowTip.x + arrowSize.width / 2,
                 y: tip.y - arrowTip.y + arrowSize.height / 2)
+    }
+
+    /// Stay put until the agent would be obscured. Prefer a clear screen edge,
+    /// avoiding other controls and the owner's parked pointer; never hide Stop.
+    static func controlBarOrigin(
+        current: CGRect, screen: CGSize, topInset: CGFloat, agentPoints: [CGPoint],
+        target: CGRect?, avoiding: [CGRect], ownerPointer: CGPoint?
+    ) -> CGPoint {
+        let pointZones = agentPoints.map { CGRect(x: $0.x - 40, y: $0.y - 40, width: 80, height: 80) }
+        let work = pointZones + (target.map { [$0.insetBy(dx: -12, dy: -12)] } ?? [])
+        guard work.contains(where: { $0.intersects(current) }) else { return current.origin }
+        let bounds = CGRect(x: 16, y: topInset + 6, width: screen.width - 32,
+                            height: screen.height - topInset - 22)
+        guard bounds.width >= current.width, bounds.height >= current.height else { return current.origin }
+        let ownerZone = ownerPointer.map { CGRect(x: $0.x - 24, y: $0.y - 24, width: 48, height: 48) }
+        let blocked = avoiding.map { $0.insetBy(dx: -8, dy: -8) }
+            + pointZones + (ownerZone.map { [$0] } ?? [])
+        let candidates = [
+            CGPoint(x: bounds.minX, y: bounds.minY),
+            CGPoint(x: bounds.maxX - current.width, y: bounds.minY),
+            CGPoint(x: bounds.midX - current.width / 2, y: bounds.maxY - current.height),
+            CGPoint(x: bounds.minX, y: bounds.maxY - current.height),
+            CGPoint(x: bounds.maxX - current.width, y: bounds.maxY - current.height),
+        ]
+        func overlap(_ frame: CGRect) -> CGFloat {
+            work.reduce(0) { sum, area in
+                let hit = frame.intersection(area)
+                return sum + (hit.isNull ? 0 : hit.width * hit.height)
+            }
+        }
+        var best = current.origin
+        var score = overlap(current)
+        for origin in candidates {
+            let frame = CGRect(origin: origin, size: current.size)
+            guard !blocked.contains(where: { $0.intersects(frame) }) else { continue }
+            let next = overlap(frame)
+            if next < score { best = origin; score = next }
+        }
+        return best
     }
 
     /// Top-left origin for the guard card: next to the target (below, then

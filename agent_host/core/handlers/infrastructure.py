@@ -30,6 +30,8 @@ from agent_host.core.services.prompt_service import (
     _VERBOSITY_LEVEL_BY_NAME,
 )
 from agent_host.contracts.types.domain import ExecutionMode, MemoryMode
+from agent_host.contracts.types.computer_scope import TaskScope
+from agent_host.contracts.ports.computer_checkpoints import ComputerCheckpoints
 from agent_host.core.reliability import (
     TimeoutBudget,
     exempt_from_prompt_timeout,
@@ -134,6 +136,7 @@ class InfrastructureHandlers:
         plan_mode_nlp_state: dict,  # {"ready": bool, "error": str|None}
         # Injected path normalizer (avoids core→adapter import)
         normalize_path_fn: Any = None,
+        computer_checkpoints: ComputerCheckpoints | None = None,
         # The background preload task — set after construction
     ):
         self._runtime = runtime
@@ -145,6 +148,7 @@ class InfrastructureHandlers:
         self._server = server
         self._ipc_bridge = ipc_bridge
         self._memory_manager = memory_manager
+        self._computer_checkpoints = computer_checkpoints
         self._tools = tools
         self._base_system_instruction = base_system_instruction
 
@@ -912,6 +916,30 @@ class InfrastructureHandlers:
             return
         await client.send(ResultMessage.create(request.id, "ok").to_bytes())
 
+    async def handle_computer_feedback(self, request, client) -> None:
+        """Owner-bound, acknowledged correction lifecycle; no action authority added."""
+        from agent_host.contracts.types.ipc_messages import ResultMessage
+
+        error = self._computer_owner_error(client)
+        if error is not None:
+            await self._computer_reply_error(request, client, error)
+            return
+        params = request.params if isinstance(request.params, dict) else {}
+        try:
+            if any(not isinstance(params.get(key), str) for key in ("phase", "feedback_id")):
+                raise ValueError("Correction phase and ID must be strings")
+            if any(params.get(key) is not None and not isinstance(params[key], str)
+                   for key in ("text", "ask_id")):
+                raise ValueError("Correction text and question ID must be strings")
+            status = self._computer_live.feedback(
+                params["phase"], params["feedback_id"], text=params.get("text"),
+                ask_id=params.get("ask_id"),
+            )
+        except ValueError as exc:
+            await self._computer_reply_error(request, client, str(exc))
+            return
+        await client.send(ResultMessage.create(request.id, status).to_bytes())
+
     async def handle_computer_steer(self, request, client) -> None:
         """``computer.steer{kind, text?, point?, element_id?, ask_id?}`` → the session.
 
@@ -968,6 +996,9 @@ class InfrastructureHandlers:
         envelope_request_id: str,
         require_in_flight: bool = True,
         model: str | None = None,
+        scope: dict[str, Any] | None = None,
+        save_progress: bool = False,
+        resume_id: str | None = None,
     ) -> dict[str, Any]:
         """Run one live computer-use session to completion; return the REAL outcome.
 
@@ -988,6 +1019,7 @@ class InfrastructureHandlers:
             return await self._run_computer_session(
                 task=task, client=client, envelope_request_id=envelope_request_id,
                 require_in_flight=require_in_flight, model=model,
+                scope=scope, save_progress=save_progress, resume_id=resume_id,
             )
 
     async def _run_computer_session(
@@ -998,6 +1030,9 @@ class InfrastructureHandlers:
         envelope_request_id: str,
         require_in_flight: bool = True,
         model: str | None = None,
+        scope: dict[str, Any] | None = None,
+        save_progress: bool = False,
+        resume_id: str | None = None,
     ) -> dict[str, Any]:
         from agent_host.computer_use.guard import Guard
         from agent_host.computer_use.live_ipc import (
@@ -1012,7 +1047,13 @@ class InfrastructureHandlers:
         from agent_host.computer_use.live_session import LiveSession
         from agent_host.computer_use.reasoner import Reasoner, UnsupportedModelError
         from agent_host.computer_use.types import SessionPolicy
+        from agent_host.contracts.types.ipc_messages import SystemMessage
 
+        approved_scope = TaskScope.from_mapping(scope)
+        if (save_progress and self._computer_checkpoints is None) or (resume_id and not save_progress):
+            return await self._computer_refused(client, envelope_request_id, require_in_flight,
+                                               "Encrypted progress storage is unavailable or unapproved")
+        policy = self._computer_live_policy or SessionPolicy.from_environment()
         if self._computer_session_active:
             busy = (
                 # Ruling 85: a stopped session still holds the slot while its last act
@@ -1077,17 +1118,26 @@ class InfrastructureHandlers:
             stopped = live is not None and live.controls.stopped
             return not (self._computer_stop_requested or stopped)
 
+        # The outbox drains in its own task. Bind its sender here, while this is
+        # still the owning prompt task; direct sends from the worker fail the
+        # bridge's current-task check even when the app is connected.
+        send_message = self._ipc_bridge.bind_request_sender(
+            client=client, request_id=envelope_request_id,
+            require_in_flight=require_in_flight,
+        )
+
+        async def send_event(action: str, payload: dict[str, Any]) -> bool:
+            return await send_message(SystemMessage.lifecycle_event(
+                envelope_request_id, domain="computer", action=action, payload=payload,
+            ).to_bytes())
+
         outbox = Outbox(
-            lambda action, payload: self._computer_send(
-                client, action, envelope_request_id, payload,
-                require_in_flight=require_in_flight,
-            ),
+            send_event,
             # After a stop nothing queued for the app (perceive/act/card) is delivered.
             is_live=session_is_live,
             on_overflow=ui_not_keeping_up,
         )
         pending = PendingOps()
-        policy = self._computer_live_policy or SessionPolicy()
         ui_sink = IPCUiSink(outbox)
         session = LiveSession(
             reasoner,
@@ -1107,6 +1157,9 @@ class InfrastructureHandlers:
             ),
             self._computer_audit,
             policy,
+            scope=approved_scope,
+            checkpoints=self._computer_checkpoints if save_progress else None,
+            resume_id=resume_id,
         )
         self._computer_live = session
         self._computer_pending = pending
@@ -1122,6 +1175,7 @@ class InfrastructureHandlers:
                 "steps": result.steps,
                 "verified": result.verified,
                 "evidence": result.evidence,
+                "checkpoint_id": result.checkpoint_id,
             }
         except Exception as exc:  # session bugs must not kill the prompt turn
             logger.error("computer-use session crashed: %s", exc)

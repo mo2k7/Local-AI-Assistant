@@ -9,6 +9,7 @@ and a scripted reasoner. No network, no real model, no real screen or input.
 from __future__ import annotations
 
 import asyncio
+import json
 import socket
 import time
 from typing import Any
@@ -16,8 +17,10 @@ from typing import Any
 import pytest
 
 from agent_host.computer_use.live_session import SCREEN_CHANGED_PREFIX
+from agent_host.core.services.ipc_bridge import IPCBridge
 from tests.unit.test_cu_live_ipc import (
     App,
+    Client,
     Model,
     Req,
     call,
@@ -105,12 +108,56 @@ def last_state(app: App) -> str:
 
 
 @pytest.mark.asyncio
+async def test_prompt_session_delivers_through_real_request_scoped_bridge() -> None:
+    """The queue worker must retain its owning prompt's right to send to the app."""
+    model = Model([
+        call("type_text", intent="Type the subject", element_id=4, text="Dentist 3pm"),
+        call("done", intent="Finish", summary="Subject entered",
+             evidence="Dentist 3pm"),
+    ])
+    infra, app, audit, _ = make(model)
+    compose = Compose()
+    wire(app, compose)
+
+    class Transport(Client):
+        async def send(self, data: bytes) -> None:
+            await super().send(data)
+            message = json.loads(data)
+            if message.get("system", {}).get("domain") == "computer":
+                await app.send_request_message(
+                    client=self, request_id="req-1", payload=data, require_in_flight=True
+                )
+
+    client = Transport()
+    app.client = client
+    owner = asyncio.current_task()
+    assert owner is not None
+    infra._ipc_bridge = IPCBridge(
+        server=None, active_tasks={"req-1": owner}, cancelled_requests=set(),
+    )
+    # Unlike wait_for, timeout keeps this coroutine in the tracked prompt task.
+    async with asyncio.timeout(10):
+        outcome = await infra.run_computer_session(
+            task="Enter the subject", client=client, envelope_request_id="req-1",
+            model="gemini-3.8-flash",
+        )
+
+    assert outcome["ok"] is True, outcome
+    assert compose.subject == "Dentist 3pm"
+    assert len(app.acts()) == 1
+    assert app.perceives >= 3  # initial, pre-check and verification
+    assert app.ui("done")[0]["summary"] == "Subject entered"
+    assert last_state(app) == "stopped"
+    assert len(audit.named("computer_action")) == 1
+
+
+@pytest.mark.asyncio
 async def test_type_submit_allow_once_done_with_evidence() -> None:
     model = Model([
         call("type_text", intent="Type the subject", element_id=4, text="Dentist 3pm"),
         call("click", intent="Send the message", element_id=6),
         call("done", intent="Finish", summary="Sent the message",
-             evidence="The window title is now Sent"),
+             evidence="Sent"),
     ])
     infra, app, audit, client = make(model)
     compose = Compose()
@@ -142,7 +189,7 @@ async def test_denied_send_is_refused_when_proposed_again() -> None:
     model = Model([
         call("click", intent="Send the message", element_id=6),
         call("click", intent="Just send it now", element_id=6),  # reworded re-proposal
-        call("done", intent="Finish", summary="Not sent", evidence="The owner said no"),
+        call("done", intent="Finish", summary="Not sent", evidence="New Message"),
     ])
     infra, app, audit, client = make(model)
     wire(app, Compose())
@@ -200,7 +247,7 @@ async def test_kill_switch_mid_act_stops_everything() -> None:
 async def test_stale_perceive_id_is_refused_and_replanned() -> None:
     model = Model([
         call("click", intent="Make it bold", element_id=5),
-        call("done", intent="Finish", summary="Re-planned", evidence="Bold is shown"),
+        call("done", intent="Finish", summary="Re-planned", evidence="Bold"),
     ])
     infra, app, audit, client = make(model)
     compose = Compose()
@@ -229,7 +276,7 @@ async def test_stale_perceive_id_is_refused_and_replanned() -> None:
 async def test_expired_act_does_nothing_and_is_not_retried() -> None:
     model = Model([
         call("click", intent="Make it bold", element_id=5),
-        call("done", intent="Finish", summary="Gave up", evidence="Nothing changed"),
+        call("done", intent="Finish", summary="Gave up", evidence="New Message"),
     ])
     infra, app, audit, client = make(model)
     compose = Compose()

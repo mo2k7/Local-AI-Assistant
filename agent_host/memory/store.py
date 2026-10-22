@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any, Callable, TypeVar, TYPE_CHECKING, cast
 
 from cryptography.exceptions import InvalidTag
+from agent_host.contracts.types.errors import MemoryStoreError  # noqa: F401
 
 from .crypto import CryptoBox, compute_hmac, verify_hmac
 from .retriever import encode_text_semantic
@@ -40,10 +41,6 @@ def _safe_float(raw: str, default: float) -> float:
         return float(raw)
     except (ValueError, TypeError):
         return default
-
-
-# Canonical definition in contracts/types/errors.py; re-exported for backward compat.
-from agent_host.contracts.types.errors import MemoryStoreError  # noqa: F401
 
 
 T = TypeVar("T")
@@ -482,6 +479,14 @@ class MemoryStore:
         self._ensure_directories()
         self._init_db()
         self._validate_session_deks()
+
+    def computer_checkpoint_cipher(self) -> CryptoBox:
+        """Separate purpose key for owner-approved progress, never expose the master key."""
+        import hashlib
+        import hmac
+
+        key = hmac.new(self._master_key, b"computer-checkpoint-key:v1", hashlib.sha256).digest()
+        return CryptoBox(key)
 
     # ------------------------------------------------------------------
     # setup

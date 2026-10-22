@@ -688,9 +688,10 @@ def test_untrusted_strings_are_capped_at_500_chars() -> None:
     ]
     _run(Reasoner(client, MODEL), state, history=history, task=long)
     joined = "\n".join(_texts(client.calls[0]["contents"]))
-    assert "A" * 501 not in joined
-    # task, title, url, app, bundle id, history arg, intent, note: each capped with a marker.
-    assert joined.count("…(+700 chars)") == 8
+    assert json.loads(_texts(client.calls[0]["contents"])[0].removeprefix("Task: ")) == long
+    assert "A" * 501 not in "\n".join(_texts(client.calls[0]["contents"])[1:])
+    # The full task is retained; screen strings and history values stay bounded.
+    assert joined.count("…(+700 chars)") == 7
 
 
 def test_steering_is_not_capped() -> None:

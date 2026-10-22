@@ -243,11 +243,15 @@ async def test_pause_resume() -> None:
 
 
 @pytest.mark.asyncio
-async def test_take_over_then_hand_back_reperceives() -> None:
+@pytest.mark.parametrize("pause_first", [False, True])
+async def test_take_over_then_hand_back_reperceives(pause_first: bool) -> None:
     blocker = Blocker()
     h = Harness([blocker, done()], [notes("x"), notes("x"), notes("changed by owner")])
     run = asyncio.create_task(h.run())
     await blocker.started.wait()
+    if pause_first:
+        h.session.controls.pause()
+        await wait_until(lambda: "paused" in states(h))
     h.session.controls.take_over()
     await wait_until(lambda: "taken_over" in states(h))
     await asyncio.sleep(0.03)
@@ -264,7 +268,7 @@ async def test_take_over_then_hand_back_reperceives() -> None:
 @pytest.mark.asyncio
 async def test_take_over_mid_act_waits_after_the_act() -> None:
     state = screen(el(3, "AXButton", "Bold", (500.0, 160.0, 48.0, 24.0)))
-    pressed = screen(el(3, "AXButton", "Bold", (500.0, 160.0, 48.0, 24.0)), title="Edited")
+    pressed = screen(el(3, "AXButton", "Bold", (500.0, 160.0, 48.0, 24.0)), title="Untitled")
     h = Harness([act("click", element_id=3), done()], [state, state, pressed])
     h.actuator.gate = asyncio.Event()
     run = asyncio.create_task(h.run())
@@ -389,7 +393,7 @@ async def test_undo_unsupported_is_reported_not_faked() -> None:
 @pytest.mark.asyncio
 async def test_undo_other_actions_is_best_effort_cmd_z() -> None:
     state = screen(el(3, "AXButton", "Bold", (500.0, 160.0, 48.0, 24.0)))
-    pressed = screen(el(3, "AXButton", "Bold", (500.0, 160.0, 48.0, 24.0)), title="Edited")
+    pressed = screen(el(3, "AXButton", "Bold", (500.0, 160.0, 48.0, 24.0)), title="Untitled")
     blocker = Blocker()
     h = Harness([act("click", element_id=3), blocker, done()], [state, state, pressed])
     run = asyncio.create_task(h.run())
@@ -578,7 +582,7 @@ async def test_undo_cmd_z_in_terminal_goes_through_guard() -> None:
     term = screen(el(3, "AXButton", "Clear", (500.0, 160.0, 48.0, 24.0)), app="Terminal",
                   bundle="com.apple.Terminal")
     cleared = screen(el(3, "AXButton", "Clear", (500.0, 160.0, 48.0, 24.0)), app="Terminal",
-                     bundle="com.apple.Terminal", title="cleared")
+                     bundle="com.apple.Terminal", title="Untitled")
     blocker = Blocker()
     h = Harness([act("click", element_id=3), blocker, done()], [term, term, cleared],
                 decisions=["deny"])
@@ -594,7 +598,7 @@ async def test_undo_cmd_z_in_terminal_goes_through_guard() -> None:
     other = screen(el(3, "AXButton", "Clear", (500.0, 160.0, 48.0, 24.0)), app="Notes",
                    bundle="com.apple.Notes")
     state = screen(el(3, "AXButton", "Bold", (500.0, 160.0, 48.0, 24.0)))
-    pressed = screen(el(3, "AXButton", "Bold", (500.0, 160.0, 48.0, 24.0)), title="Edited")
+    pressed = screen(el(3, "AXButton", "Bold", (500.0, 160.0, 48.0, 24.0)), title="Untitled")
     blocker = Blocker()
     h = Harness([act("click", element_id=3), blocker, done()], [state, state, pressed, other])
     run = asyncio.create_task(h.run())
@@ -650,6 +654,18 @@ async def test_ask_user_emits_ui_ask_and_answer_arrives_as_steering() -> None:
 
 
 # --- the controls object ----------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_hand_back_resumes_after_pause_then_take_over() -> None:
+    controls = SessionControls()
+    controls.pause()
+    controls.take_over()
+    controls.hand_back()
+    assert controls.runnable
+    assert not controls.paused and not controls.user_driving
+    assert controls.take_handed_back()
+    await asyncio.wait_for(controls.wait_runnable(), timeout=0.1)
 
 
 @pytest.mark.asyncio
@@ -806,7 +822,7 @@ async def test_guarded_undo_rechecks_after_the_card() -> None:
     term = screen(el(3, "AXButton", "Clear", (500.0, 160.0, 48.0, 24.0)), app="Terminal",
                   bundle="com.apple.Terminal")
     cleared = screen(el(3, "AXButton", "Clear", (500.0, 160.0, 48.0, 24.0)), app="Terminal",
-                     bundle="com.apple.Terminal", title="cleared")
+                     bundle="com.apple.Terminal", title="Untitled")
     blocker = Blocker()
     h = Harness([act("click", element_id=3), blocker, done()], [term, term, cleared],
                 decisions=["once"])
@@ -840,7 +856,7 @@ async def test_guarded_undo_is_cancelled_when_the_screen_changed_during_the_card
     term = screen(el(3, "AXButton", "Clear", (500.0, 160.0, 48.0, 24.0)), app="Terminal",
                   bundle="com.apple.Terminal")
     cleared = screen(el(3, "AXButton", "Clear", (500.0, 160.0, 48.0, 24.0)), app="Terminal",
-                     bundle="com.apple.Terminal", title="cleared")
+                     bundle="com.apple.Terminal", title="Untitled")
     other = screen(el(3, "AXButton", "Clear", (500.0, 160.0, 48.0, 24.0)), app="Notes",
                    bundle="com.apple.Notes")
     blocker = Blocker()
@@ -917,7 +933,7 @@ async def test_task_allowance_is_cleared_at_session_end() -> None:
 @pytest.mark.asyncio
 async def test_undo_is_audited_shown_and_uses_up_pointing() -> None:
     state = screen(el(3, "AXButton", "Bold", (500.0, 160.0, 48.0, 24.0)))
-    pressed = screen(el(3, "AXButton", "Bold", (500.0, 160.0, 48.0, 24.0)), title="Edited")
+    pressed = screen(el(3, "AXButton", "Bold", (500.0, 160.0, 48.0, 24.0)), title="Untitled")
     blocker = Blocker()
     h = Harness([act("click", element_id=3), blocker, done()], [state, state, pressed])
     run = asyncio.create_task(h.run())
@@ -965,7 +981,8 @@ async def test_select_text_is_not_undoable() -> None:
 
 @pytest.mark.asyncio
 async def test_retried_click_is_on_the_undo_stack() -> None:
-    state = screen(el(3, "AXButton", "Refresh", (500.0, 160.0, 48.0, 24.0)))
+    from dataclasses import replace
+    state = screen(replace(el(3, "AXRadioButton", "Refresh", (500.0, 160.0, 48.0, 24.0)), ancestry=("AXWindow", "AXTabGroup")))
     h = Harness([act("click", element_id=3), done()], [state])
     await h.run()
     assert len(h.actuator.payloads) == 2
@@ -1116,7 +1133,7 @@ async def test_abort_ends_the_session_with_its_reason() -> None:
 @pytest.mark.asyncio
 async def test_undo_with_unknown_outcome_is_reported_as_unknown() -> None:
     state = screen(el(3, "AXButton", "Bold", (500.0, 160.0, 48.0, 24.0)))
-    pressed = screen(el(3, "AXButton", "Bold", (500.0, 160.0, 48.0, 24.0)), title="Edited")
+    pressed = screen(el(3, "AXButton", "Bold", (500.0, 160.0, 48.0, 24.0)), title="Untitled")
     unknown = ActResult(ok=False, error="outcome_unknown: AX timed out", used="ax",
                         precheck={"found": True}, after=None)
     blocker = Blocker()
@@ -1126,7 +1143,8 @@ async def test_undo_with_unknown_outcome_is_reported_as_unknown() -> None:
     await blocker.started.wait()
     h.session.controls.undo()
     await asyncio.wait_for(run, timeout=5)
-    assert h.ui.of("error")[-1]["text"] == "Undo result unknown — check the screen"
+    assert any(e["text"] == "Undo result unknown — check the screen" for e in h.ui.of("error"))
+    assert h.session._uncertain_action
 
 
 # --- Task 6 fix round 3: controls arriving together with a flip to step mode -----------
@@ -1149,7 +1167,7 @@ async def _two_clicks_with(fn: Callable[[SessionControls], None]) -> Harness:
     btn = (500.0, 160.0, 48.0, 24.0)
 
     def bs(title: str = "Untitled") -> ScreenState:
-        return screen(el(3, "AXButton", "Bold", btn), title=title)
+        return screen(el(3, "AXButton", "Bold", btn, value=title))
 
     # start, pre-check, post | click #2: pre-check (owner acts here), ... | then done
     states = [bs(), bs(), bs("a"), bs("a"), bs("b"), bs("b"), bs("c")]
@@ -1219,12 +1237,12 @@ async def test_steer_during_card_then_flip_replans() -> None:
 @pytest.mark.asyncio
 async def test_undo_record_into_secure_focus_is_bare() -> None:
     state = screen(el(3, "AXButton", "Bold", (500.0, 160.0, 48.0, 24.0)))
-    pressed = screen(el(3, "AXButton", "Bold", (500.0, 160.0, 48.0, 24.0)), title="Edited")
+    pressed = screen(el(3, "AXButton", "Bold", (500.0, 160.0, 48.0, 24.0)), title="Untitled")
     secure_focus = screen(
         el(3, "AXButton", "Bold", (500.0, 160.0, 48.0, 24.0)),
         el(9, "AXTextField", "Code", (400.0, 300.0, 200.0, 24.0), subrole="AXSecureTextField",
            secure=True, focused=True),
-        title="Edited",
+        title="Untitled",
     )
     blocker = Blocker()
     # A key into a secure focus is the guard's CREDENTIAL (T3), so the owner is asked.
@@ -1351,7 +1369,7 @@ async def test_take_over_during_perceive_does_not_fail_session() -> None:
 @pytest.mark.asyncio
 async def test_take_over_during_precheck_resumes_after_hand_back() -> None:
     state = screen(el(3, "AXButton", "Bold", (500.0, 160.0, 48.0, 24.0)))
-    pressed = screen(el(3, "AXButton", "Bold", (500.0, 160.0, 48.0, 24.0)), title="Edited")
+    pressed = screen(el(3, "AXButton", "Bold", (500.0, 160.0, 48.0, 24.0)), title="Untitled")
     h = Harness(
         [act("click", element_id=3), act("click", element_id=3), done()],
         [state, "hang", state, state, pressed],
@@ -1389,7 +1407,7 @@ async def test_owner_hold_act_reply_is_unknown_not_retried() -> None:
     helper = asyncio.create_task(owner())
     outcome = await h.run()
     await helper
-    assert outcome.ok
+    assert not outcome.ok and "uncertain" in outcome.error
     assert len(h.actuator.payloads) == 1  # never retried
     note = h.history(1)[0].note
     assert not h.history(1)[0].ok and "unknown" in note and "owner" in note
@@ -1398,7 +1416,7 @@ async def test_owner_hold_act_reply_is_unknown_not_retried() -> None:
 @pytest.mark.asyncio
 async def test_take_over_during_post_act_perceive_records_done_unverified() -> None:
     state = screen(el(3, "AXButton", "Bold", (500.0, 160.0, 48.0, 24.0)))
-    pressed = screen(el(3, "AXButton", "Bold", (500.0, 160.0, 48.0, 24.0)), title="Edited")
+    pressed = screen(el(3, "AXButton", "Bold", (500.0, 160.0, 48.0, 24.0)), title="Untitled")
     h = Harness([act("click", element_id=3), done()], [state, state, "hang", pressed],
                 policy=SessionPolicy(perceive_timeout_s=0.5))
 

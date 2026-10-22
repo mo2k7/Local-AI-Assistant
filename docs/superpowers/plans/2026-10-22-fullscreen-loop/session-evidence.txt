@@ -1,0 +1,24 @@
+19:28:00 feedback accepted 
+19:28:13 feedback applied 
+19:28:13 step acting Toggle full screen for the Safari window
+19:28:13 act {"combo": "cmd+ctrl+f", "type": "key"}
+19:28:13 step done Toggle full screen for the Safari window
+19:28:18 step acting Open the View menu to enter full screen
+19:28:18 act {"element_id": 99, "expect_label": "View", "expect_role": "AXMenuBarItem", "type": "click"}
+19:28:18 step done Open the View menu to enter full screen
+19:28:31 step acting Dismiss the View menu to return to the full screen Safari window
+19:28:31 act {"combo": "escape", "type": "key"}
+19:28:31 step done Dismiss the View menu to return to the full screen Safari window
+19:28:35 step acting Click the View menu to select Enter Full Screen
+19:28:35 act {"element_id": 99, "expect_label": "View", "expect_role": "AXMenuBarItem", "type": "click"}
+19:28:35 step done Click the View menu to select Enter Full Screen
+19:28:53 step acting Close the View menu to show the full screen Safari window
+19:28:53 act {"combo": "escape", "type": "key"}
+19:28:53 step done Close the View menu to show the full screen Safari window
+19:29:02 step acting Open the View menu to select Enter Full Screen
+19:29:02 act {"element_id": 99, "expect_label": "View", "expect_role": "AXMenuBarItem", "type": "click"}
+19:29:02 step done Open the View menu to select Enter Full Screen
+19:29:09 step acting Dismiss the View menu to inspect the window state
+19:29:09 act {"combo": "escape", "type": "key"}
+19:29:09 step done Dismiss the View menu to inspect the window state
+19:29:09 error  Stopped: the same navigation cycle repeated without new recorded progress

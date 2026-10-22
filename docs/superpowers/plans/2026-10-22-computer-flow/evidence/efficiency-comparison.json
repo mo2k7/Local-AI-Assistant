@@ -1,0 +1,17 @@
+{
+  "scenario": "Four bounded native document reads plus final verification; deterministic fake ports",
+  "before": {
+    "ok": true,
+    "captures": 10,
+    "checkpoint_writes": 9,
+    "model_calls": 5,
+    "actions": 4
+  },
+  "after": {
+    "ok": true,
+    "captures": 6,
+    "checkpoint_writes": 1,
+    "model_calls": 5,
+    "actions": 4
+  }
+}

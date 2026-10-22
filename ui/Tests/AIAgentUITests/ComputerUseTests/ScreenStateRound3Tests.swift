@@ -343,7 +343,8 @@ final class LaunchDates: @unchecked Sendable {
         // reports an error for it (only the error marks it unbuilt).
         let reader: any AXAttributeReading = variant == "failedWithChildren"
             ? ChildrenErrorReader(base: tree, target: web) : tree
-        let map = AXElementMapBuilder.build(window: win, menuBar: nil, registry: ElementRegistry(), reader: reader)
+        let map = AXElementMapBuilder.build(window: win, menuBar: nil, registry: ElementRegistry(), reader: reader,
+                                           screen: CGRect(x: 0, y: 0, width: 1440, height: 900))
         let flagged = map.webAreaUnbuilt
         // (R36: no Bool == Bool inside #expect.)
         if variant == "built" { #expect(!flagged, "\(variant)") } else { #expect(flagged, "\(variant)") }
@@ -364,7 +365,7 @@ final class LaunchDates: @unchecked Sendable {
     let web = tree.add(role: "AXWebArea", title: "Page", frame: (110, 560, 700, 100), children: [])
     let win = tree.add(role: "AXWindow", title: "W", frame: (100, 100, 800, 600), children: kids + [web])
     let map = AXElementMapBuilder.build(window: win, menuBar: nil, maxElements: 400, registry: ElementRegistry(),
-                                        reader: tree)
+                                        reader: tree, screen: CGRect(x: 0, y: 0, width: 1440, height: 900))
     let mapFlag = map.webAreaUnbuilt
     #expect(!mapFlag)                                   // the map never reached it
     #expect(map.truncated)
