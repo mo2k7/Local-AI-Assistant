@@ -166,12 +166,14 @@ for _key in ${_usage_keys}; do
   fi
 done
 
-# SwiftPM's resource bundles ship as FLAT bundles with no Info.plist, which
-# codesign rejects ("bundle format unrecognized"). Give each one a minimal
-# Info.plist so it becomes a signable bundle.
+# Older SwiftPM ships resource bundles FLAT with no Info.plist, which codesign
+# rejects ("bundle format unrecognized"). Give each one a minimal Info.plist so
+# it becomes a signable bundle. Newer SwiftPM already emits Contents/Info.plist;
+# a root Info.plist there is "unsealed contents in the bundle root" and breaks
+# the signature, so leave those alone.
 for _nb in "${APP_BUNDLE}"/Contents/MacOS/*.bundle; do
   [[ -d "${_nb}" ]] || continue
-  if [[ ! -f "${_nb}/Info.plist" ]]; then
+  if [[ ! -f "${_nb}/Info.plist" ]] && [[ ! -f "${_nb}/Contents/Info.plist" ]]; then
     _bn="$(basename "${_nb}" .bundle)"
     cat > "${_nb}/Info.plist" <<NBPLIST
 <?xml version="1.0" encoding="UTF-8"?>
