@@ -33,9 +33,11 @@ struct LiveElement: Codable, Sendable, Equatable {
     /// `[location, length]` in UTF-16 code units of `value`, or nil.
     var textSelection: [Int]?
     var actions: [String]
+    /// Actual traversal ancestry, root first; never reconstructed from labels/frames.
+    var ancestry: [String]
 
     enum CodingKeys: String, CodingKey {
-        case id, role, subrole, label, value, frame, enabled, focused, selected, secure, actions
+        case id, role, subrole, label, value, frame, enabled, focused, selected, secure, actions, ancestry
         case textSelection = "text_selection"
     }
 
@@ -44,7 +46,7 @@ struct LiveElement: Codable, Sendable, Equatable {
     init(
         id: Int, role: String, subrole: String, label: String, value: String, frame: [Double],
         enabled: Bool, focused: Bool, selected: Bool, secure: Bool, textSelection: [Int]?,
-        actions: [String]
+        actions: [String], ancestry: [String] = []
     ) {
         self.id = id
         self.role = role
@@ -58,6 +60,7 @@ struct LiveElement: Codable, Sendable, Equatable {
         self.secure = secure
         self.textSelection = secure ? nil : textSelection
         self.actions = actions
+        self.ancestry = ancestry
     }
 
     init(from decoder: Decoder) throws {
@@ -74,7 +77,8 @@ struct LiveElement: Codable, Sendable, Equatable {
             selected: try c.decode(Bool.self, forKey: .selected),
             secure: try c.decode(Bool.self, forKey: .secure),
             textSelection: try c.decodeIfPresent([Int].self, forKey: .textSelection),
-            actions: try c.decode([String].self, forKey: .actions)
+            actions: try c.decode([String].self, forKey: .actions),
+            ancestry: try c.decodeIfPresent([String].self, forKey: .ancestry) ?? []
         )
     }
 
@@ -95,6 +99,7 @@ struct LiveElement: Codable, Sendable, Equatable {
         if let textSelection, !secure { try c.encode(textSelection, forKey: .textSelection) }
         else { try c.encodeNil(forKey: .textSelection) }
         try c.encode(actions, forKey: .actions)
+        if !ancestry.isEmpty { try c.encode(ancestry, forKey: .ancestry) }
     }
 
     var frameRect: CGRect {
@@ -105,13 +110,15 @@ struct LiveElement: Codable, Sendable, Equatable {
     /// The same element as a JSON-ready dictionary (`NSNull` for no selection),
     /// for payloads assembled as `[String: Any]`.
     var wirePayload: [String: Any] {
-        [
+        var payload: [String: Any] = [
             "id": id, "role": role, "subrole": subrole, "label": label, "value": secure ? "" : value,
             "frame": frame, "enabled": enabled, "focused": focused, "selected": selected,
             "secure": secure,
             "text_selection": secure ? NSNull() : (textSelection.map { $0 as Any } ?? NSNull()),
             "actions": actions,
         ]
+        if !ancestry.isEmpty { payload["ancestry"] = ancestry }
+        return payload
     }
 }
 
@@ -143,6 +150,8 @@ struct ElementMap: Sendable, Equatable {
     var windowTitle: String = ""
     /// The page URL when the window shows a web page (http/https only, else "").
     var url: String = ""
+    /// Native AXFullScreen for this window. Unsupported/unreadable is unknown.
+    var windowFullscreen: Bool? = nil
 }
 
 /// Maps the ids of the most recent element map back to AX elements. Reset by
@@ -337,7 +346,8 @@ enum AXElementMapBuilder {
         perCallTimeout: Float = 0.25,
         budget: TimeInterval = defaultBudget,
         registry: ElementRegistry = .shared,
-        reader: (any AXAttributeReading)? = nil
+        reader: (any AXAttributeReading)? = nil,
+        screen: CGRect? = nil
     ) -> ElementMap {
         let deadline = Date().addingTimeInterval(budget)
         AXEnablement.prepare(pid: pid, deadline: deadline)
@@ -355,7 +365,7 @@ enum AXElementMapBuilder {
         let window = frontmostWindow(appAttrs, reader: reader, deadline: deadline, cut: &cut)
         let menuBar = appAttrs[kAXMenuBarAttribute].flatMap(asElement)
         var map = walk(window: window, menuBar: menuBar, maxElements: maxElements, maxDepth: maxDepth,
-                       deadline: deadline, registry: registry, reader: reader)
+                       deadline: deadline, registry: registry, reader: reader, screen: screen)
         map.truncated = map.truncated || cut
         registry.perceivedPid = pid
         if let window, Date() < deadline {
@@ -381,15 +391,16 @@ enum AXElementMapBuilder {
         maxDepth: Int = 25,
         budget: TimeInterval = defaultBudget,
         registry: ElementRegistry = .shared,
-        reader: any AXAttributeReading = LiveAXReader(perCallTimeout: 0.25)
+        reader: any AXAttributeReading = LiveAXReader(perCallTimeout: 0.25),
+        screen: CGRect? = nil
     ) -> ElementMap {
         walk(window: window, menuBar: menuBar, maxElements: maxElements, maxDepth: maxDepth,
-             deadline: Date().addingTimeInterval(budget), registry: registry, reader: reader)
+             deadline: Date().addingTimeInterval(budget), registry: registry, reader: reader, screen: screen)
     }
 
     private static func walk(
         window: AXUIElement?, menuBar: AXUIElement?, maxElements: Int, maxDepth: Int,
-        deadline: Date, registry: ElementRegistry, reader: any AXAttributeReading
+        deadline: Date, registry: ElementRegistry, reader: any AXAttributeReading, screen: CGRect? = nil
     ) -> ElementMap {
         registry.reset()
         if let window {
@@ -398,7 +409,7 @@ enum AXElementMapBuilder {
         }
         var walk = Walk(
             reader: reader, registry: registry, maxElements: maxElements, maxDepth: maxDepth,
-            deadline: deadline, screen: screenBounds()
+            deadline: deadline, screen: screen ?? screenBounds()
         )
         if let window {
             walk.visitWindow(window)
@@ -411,7 +422,7 @@ enum AXElementMapBuilder {
         // window itself), the model has to work from the screenshot.
         let tier = window == nil || (fromWindow <= 1 && !walk.truncated) ? "canvas" : "ax"
         return ElementMap(elements: walk.elements, truncated: walk.truncated, tier: tier,
-                          webAreaUnbuilt: walk.webAreaUnbuilt)
+                          webAreaUnbuilt: walk.webAreaUnbuilt, windowFullscreen: walk.windowFullscreen)
     }
 
     /// The page URL of the first listed web area (Safari and Chromium expose
@@ -587,7 +598,7 @@ enum AXElementMapBuilder {
     /// `maxWindows` entries; any window's position or size can't be read; or
     /// the deadline trips. Minimised and off-screen windows are skipped.
     static func listWindows(app: AXUIElement, reader: any AXAttributeReading, maxWindows: Int = 32,
-                            budget: TimeInterval = windowListBudget) -> AXWindowListing {
+                            budget: TimeInterval = windowListBudget, screen: CGRect? = nil) -> AXWindowListing {
         let deadline = Date().addingTimeInterval(budget)
         let incomplete = AXWindowListing(windows: [], complete: false)
         guard case let .values(v, errors) = reader.read(app, [kAXWindowsAttribute]),
@@ -596,7 +607,7 @@ enum AXElementMapBuilder {
         }
         let all = asElements(raw)
         guard all.count <= maxWindows else { return incomplete }
-        let screen = screenBounds()
+        let screen = screen ?? screenBounds()
         var entries: [AXWindowListing.Entry] = []
         for window in all {
             guard Date() < deadline else { return incomplete }
@@ -617,11 +628,11 @@ enum AXElementMapBuilder {
     /// an unreadable window list makes the scan incomplete. `app` is a test seam.
     static func secureFieldScan(
         pid: pid_t, budget: TimeInterval = 0.5, perCallTimeout: Float = 0.25,
-        reader: (any AXAttributeReading)? = nil, app: AXUIElement? = nil
+        reader: (any AXAttributeReading)? = nil, app: AXUIElement? = nil, screen: CGRect? = nil
     ) -> SecureFieldScan {
         let deadline = Date().addingTimeInterval(budget)
         let reader = reader ?? LiveAXReader(perCallTimeout: perCallTimeout)
-        let listing = listWindows(app: app ?? AXUIElementCreateApplication(pid), reader: reader)
+        let listing = listWindows(app: app ?? AXUIElementCreateApplication(pid), reader: reader, screen: screen)
         return secureFieldScan(listing: listing, deadline: deadline, reader: reader)
     }
 
@@ -964,6 +975,7 @@ private struct Walk {
     var stopped = false
     /// Ruling 103: a web area with no (readable) children was met.
     var webAreaUnbuilt = false
+    var windowFullscreen: Bool?
 
     init(reader: any AXAttributeReading, registry: ElementRegistry, maxElements: Int, maxDepth: Int,
          deadline: Date, screen: CGRect) {
@@ -1003,6 +1015,13 @@ private struct Walk {
     }
 
     mutating func visitWindow(_ window: AXUIElement) {
+        // Only a native window attribute is evidence. Page text, menu labels and
+        // full-display geometry cannot claim fullscreen. Read even without pixels.
+        if inTime(), case let .values(attrs, errors) = reader.read(window, [kAXRoleAttribute, "AXFullScreen"]),
+           errors["AXFullScreen"] == nil, attrs[kAXRoleAttribute] as? String == "AXWindow",
+           let raw = attrs["AXFullScreen"], CFGetTypeID(raw) == CFBooleanGetTypeID() {
+            windowFullscreen = (raw as? NSNumber)?.boolValue
+        }
         visit(window, depth: 0, clip: screen)
     }
 
@@ -1026,9 +1045,9 @@ private struct Walk {
         }
     }
 
-    private mutating func visit(_ element: AXUIElement, depth: Int, clip: CGRect) {
+    private mutating func visit(_ element: AXUIElement, depth: Int, clip: CGRect, ancestry: [String] = []) {
         guard !stopped, let node = read(element, clip: clip) else { return }
-        _ = emit(node, clip: clip)
+        _ = emit(node, clip: clip, ancestry: ancestry)
         if node.role == "AXWebArea", node.children.isEmpty || node.childrenFailed { webAreaUnbuilt = true }
         // A secure element's subtree is never walked: a web password input
         // can carry text children whose own AXValue would expose the secret.
@@ -1039,7 +1058,7 @@ private struct Walk {
             childClip = clip.intersection(frame)
         }
         for child in node.children {
-            visit(child, depth: depth + 1, clip: childClip)
+            visit(child, depth: depth + 1, clip: childClip, ancestry: ancestry + [node.role])
             if stopped { return }
         }
     }
@@ -1061,13 +1080,14 @@ private struct Walk {
     }
 
     /// Lists `node` if it is a visible target. Returns the listed element.
-    private mutating func emit(_ node: NodeInfo, clip: CGRect) -> LiveElement? {
+    private mutating func emit(_ node: NodeInfo, clip: CGRect, ancestry: [String] = []) -> LiveElement? {
         guard let frame = node.frame, frame.width > 0, frame.height > 0, frame.intersects(clip) else { return nil }
         guard isTarget(node) else { return nil }
         guard elements.count < maxElements else {
             truncated = true; stopped = true; return nil
         }
-        let el = node.liveElement(id: registry.register(node.element))
+        var el = node.liveElement(id: registry.register(node.element))
+        el.ancestry = ancestry.count <= 64 ? ancestry : []
         registry.remember(el)
         elements.append(el)
         return el

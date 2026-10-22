@@ -185,7 +185,7 @@ struct ScreenStateProvider: Sendable {
         let geometry = shot.map { DisplayGeometry(widthPt: $0.widthPt, heightPt: $0.heightPt, scale: $0.scale) }
             ?? display()
 
-        return [
+        var payload: [String: Any] = [
             "op_id": opId,
             "screenshot_png_b64": encoded,
             "width_pt": geometry.widthPt,
@@ -199,6 +199,8 @@ struct ScreenStateProvider: Sendable {
             "truncated": map.truncated,
             "tier": map.tier,
         ]
+        if let fullscreen = map.windowFullscreen { payload["window_fullscreen"] = fullscreen }
+        return payload
     }
     /// Ruling 70: every captured window is either (a) a frame the scan walked
     /// (each edge within 2 pt), or (b) a small menu/popover/tooltip window at

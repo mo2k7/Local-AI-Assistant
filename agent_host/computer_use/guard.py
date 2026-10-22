@@ -39,7 +39,7 @@ import hashlib
 import re
 import unicodedata
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import StrEnum
 from typing import Literal
 from urllib.parse import unquote, urlsplit, urlunsplit
@@ -67,11 +67,12 @@ class GuardCategory(StrEnum):
     DISCARD_UNSAVED = "discard_unsaved"
     PERMISSION = "permission"
     CREDENTIAL = "credential"
+    UNKNOWN = "unknown"
 
 
 #: Categories for which "Allow for this task" is never offered (spec §8a).
 NO_TASK_SCOPE = frozenset(
-    {GuardCategory.SHELL, GuardCategory.PURCHASE, GuardCategory.CREDENTIAL, GuardCategory.DELETE}
+    {GuardCategory.SHELL, GuardCategory.PURCHASE, GuardCategory.CREDENTIAL, GuardCategory.DELETE, GuardCategory.UNKNOWN}
 )
 
 #: Ruling 104: actions that land at a physical point (an element id is its frame centre).
@@ -84,6 +85,7 @@ OWNER_AUTH_CATEGORIES = frozenset(
     {
         GuardCategory.SHELL, GuardCategory.CREDENTIAL, GuardCategory.PURCHASE,
         GuardCategory.DELETE, GuardCategory.PERMISSION, GuardCategory.SETTINGS,
+        GuardCategory.UNKNOWN,
     }
 )
 
@@ -98,6 +100,7 @@ _SEVERITY = (
     GuardCategory.PERMISSION,
     GuardCategory.SETTINGS,
     GuardCategory.SEND_SUBMIT,
+    GuardCategory.UNKNOWN,
 )
 
 Decision = Literal["deny", "timeout", "once", "task"]
@@ -458,6 +461,7 @@ _WHY = {
     GuardCategory.DISCARD_UNSAVED: "Unsaved work would be lost",
     GuardCategory.PERMISSION: "This grants an app or site access it doesn't have yet",
     GuardCategory.CREDENTIAL: "This enters a password, card number or other credential",
+    GuardCategory.UNKNOWN: "The effect cannot be determined from a trustworthy control; inspect the target before allowing it",
 }
 _WHY_UNKNOWN_FIELD = (
     "The field that would receive the text could not be identified, so it is treated as "
@@ -667,6 +671,7 @@ class Guard:
 
     def __init__(self) -> None:
         self._denied: set[str] = set()
+        self._restored_denials: set[str] = set()
         self._task_allowed: set[str] = set()
 
     def check(self, action: PlannedAction, state: ScreenState) -> GuardVerdict | None:
@@ -676,7 +681,29 @@ class Guard:
         ids are only meaningful within one perceive (for Task 5: never re-perceive
         between ``validate_action`` and ``check``).
         """
-        return _Classifier(action, state).verdict()
+        if action.name == "edit_text":
+            # The exact-edit primitive cannot bypass the existing credential,
+            # terminal or submission classification used for ordinary typing.
+            action = replace(action, name="type_text",
+                             args={**action.args, "mode": "replace_selection"})
+        if action.name == "read_text":
+            return None  # validator + native executor refuse secure controls outright
+        classifier = _Classifier(action, state)
+        result = classifier.verdict()
+        target = classifier.target
+        opaque_click = (action.name in {"click", "double_click", "right_click", "drag"}
+                        and (state.tier == "canvas" or target is None or target.role in CONTAINER_ROLES))
+        opaque_activation = (action.name == "key" and target is None
+                             and action.args.get("combo") in {"return", "space", "cmd+return"})
+        if result is None and (opaque_click or opaque_activation):
+            return GuardVerdict(
+                category=GuardCategory.UNKNOWN, what=classifier._what(GuardCategory.UNKNOWN),
+                why=_WHY[GuardCategory.UNKNOWN],
+                target_key=classifier._target_key(GuardCategory.UNKNOWN)[0],
+                allow_for_task_permitted=False, frame=classifier._frame(GuardCategory.UNKNOWN),
+                full_what=classifier._what(GuardCategory.UNKNOWN, full=True),
+            )
+        return result
 
     def record(self, verdict: GuardVerdict, decision: Decision) -> None:
         """Remember the owner's decision for this target.
@@ -712,15 +739,27 @@ class Guard:
     def is_denied(self, verdict: GuardVerdict) -> bool:
         """Whether this category on this target was denied (or timed out) this session."""
         return (
-            verdict.target_key in self._denied
-            or verdict.deny_key in self._denied
+            self._was_denied(verdict.target_key)
+            or self._was_denied(verdict.deny_key)
             or self.is_landing_denied(verdict)
         )
 
     def is_landing_denied(self, verdict: GuardVerdict) -> bool:
         """Ruling 105b: whether an element this click may land on was denied (checked even
         for point-keyed proposals, where the named element's own key is not)."""
-        return any(key in self._denied for key in verdict.landing_keys)
+        return any(self._was_denied(key) for key in verdict.landing_keys)
+
+    def _was_denied(self, key: str) -> bool:
+        return key in self._denied or hashlib.sha256(key.encode()).hexdigest() in self._restored_denials
+
+    def denial_snapshot(self) -> list[str]:
+        return sorted(self._restored_denials | {hashlib.sha256(k.encode()).hexdigest() for k in self._denied})
+
+    def restore_denials(self, values: object) -> None:
+        if (not isinstance(values, list) or len(values) > 10000
+                or any(not isinstance(v, str) or not re.fullmatch(r"[a-f0-9]{64}", v) for v in values)):
+            raise ValueError("Invalid checkpoint denials")
+        self._restored_denials.update(values)
 
     def is_preallowed(self, verdict: GuardVerdict) -> bool:
         """Whether the owner allowed this category on this target for the task."""
@@ -1252,6 +1291,10 @@ class _Classifier:
         outline or list never counts by its own label. Elsewhere it keeps the delete,
         purchase, discard and permission words, but not the submit words.
         """
+        # A browser tab title is page-authored data, not the effect of selecting it.
+        # Require actual native ancestry; an ARIA tab inside AXWebArea is not exempt.
+        if self._is_native_browser_tab(el):
+            return set()
         label = _match(el.label)
         if _is_selection(el) or el.role in _STATIC_ROLES:
             if self._in_list_container(el):
@@ -1279,6 +1322,16 @@ class _Classifier:
             if _OPEN_WORDS.search(label) and self._in_gatekeeper(el):
                 found.add(GuardCategory.SHELL)  # G8: "Open" on the Gatekeeper prompt runs it
         return found
+
+    def _is_native_browser_tab(self, el: Element) -> bool:
+        return (
+            self.bundle in _BROWSER_BUNDLES
+            and el.role == "AXRadioButton"
+            and bool(el.ancestry)
+            and el.ancestry[0] == "AXWindow"
+            and "AXTabGroup" in el.ancestry
+            and not {"AXWebArea", "AXSheet", "AXDialog"}.intersection(el.ancestry)
+        )
 
     @staticmethod
     def _is_back_out(button: Element) -> bool:
@@ -1596,7 +1649,17 @@ class _Classifier:
             found.add(GuardCategory.SHELL)  # H5: a launcher opens or runs the result
         if self.bundle in _LAUNCHER_BUNDLES and modifiers == {"cmd"} and key in "123456789":
             found.add(GuardCategory.SHELL)  # cmd+1..9 opens the n-th launcher result
-        if focused is None:
+        # Exact tab-selection shortcuts in a known browser do not activate the
+        # retailer named in the model's intent. All real-target/environment rules
+        # above still apply (including credentials and dialogs).
+        browser_tab_key = (
+            self.bundle in _BROWSER_BUNDLES
+            and combo in {"cmd+shift+[", "cmd+shift+]"}
+            and self.state.tier == "ax"
+            and any(el.role == "AXWindow" for el in self.state.elements)
+            and not self._dialogs()
+        )
+        if focused is None and not browser_tab_key:
             found |= self._intent_categories()
         return found
 

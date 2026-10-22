@@ -19,6 +19,7 @@ extension Notification.Name {
 protocol LiveComputerIPC: AnyObject, Sendable {
     func sendScreenState(_ params: sending [String: Any]) async throws
     func sendActResult(_ params: sending [String: Any]) async throws
+    func sendFeedback(phase: String, id: String, text: String?, askId: String?) async throws
     func sendControl(action: String, mode: String?) async throws
     func sendSteer(kind: String, text: String?, askId: String?, point: CGPoint?, elementId: Int?) async throws
     func confirmToolExecution(requestId: String, approved: Bool, scope: String?) async throws
@@ -96,6 +97,10 @@ final class ComputerUseAgent {
 
     private(set) var halted: Bool
     private(set) var ownerHolds = false
+    private var feedbackID: String?
+    private var feedbackBegunID: String?
+    private var feedbackTask: Task<Void, Never>?
+    var feedbackHolds: Bool { feedbackID != nil }
 
     var uiSink: any LiveUISink = NoopLiveUISink()
 
@@ -273,7 +278,7 @@ final class ComputerUseAgent {
     /// Why perceive/act may not run now, or nil.
     private func gate() -> (act: String, perceive: String)? {
         if halted { return (Self.stoppedAct, "Stopped by the owner") }
-        if ownerHolds { return (Self.pausedAct, Self.pausedPerceive) }
+        if ownerHolds || feedbackHolds { return (Self.pausedAct, Self.pausedPerceive) }
         if uiSink is NoopLiveUISink { return (Self.noViewText, Self.noViewText) }
         return nil
     }
@@ -300,30 +305,78 @@ final class ComputerUseAgent {
             live?.sessionEnded()
         case "take_over", "pause":
             ownerHolds = true
-            executor.halt.halt()
-            // Ruling 110: what the hold interrupts is answered, never left silent.
-            let perceives = inFlight.keys.filter { perceiveOps.contains($0) }.sorted()
-            let act = actInFlight?.opId
-            cancelInFlight()
-            let ipc = self.ipc
-            for op in perceives {
-                track("reply-\(UUID().uuidString)") {
-                    try? await ipc.sendScreenState(ScreenStateProvider.errorPayload(op, Self.pausedPerceive))
-                }
-            }
-            if let act {
-                track("reply-\(UUID().uuidString)") {
-                    try? await ipc.sendActResult(LiveActionExecutor.result(act, .failed(Self.interruptedAct, .neutral),
-                                                                           used: "ax"))
-                }
-            }
+            holdLocally()
         case "hand_back", "resume":
             ownerHolds = false
-            if !halted { executor.halt.clear() }
+            if !halted && !feedbackHolds { executor.halt.clear() }
         default: break
         }
         let ipc = self.ipc
         Task { try? await ipc.sendControl(action: action, mode: mode) }
+    }
+
+    private func holdLocally() {
+        executor.halt.halt()
+        // Ruling 110: what the hold interrupts is answered, never left silent.
+        let perceives = inFlight.keys.filter { perceiveOps.contains($0) }.sorted()
+        let act = actInFlight?.opId
+        cancelInFlight()
+        let ipc = self.ipc
+        for op in perceives {
+            track("reply-\(UUID().uuidString)") {
+                try? await ipc.sendScreenState(ScreenStateProvider.errorPayload(op, Self.pausedPerceive))
+            }
+        }
+        if let act {
+            track("reply-\(UUID().uuidString)") {
+                try? await ipc.sendActResult(LiveActionExecutor.result(act, .failed(Self.interruptedAct, .neutral),
+                                                                       used: "ax"))
+            }
+        }
+    }
+
+    /// Hold immediately; serialize begin/submit/cancel and keep the gate closed on failure.
+    func sendFeedback(phase: String, id: String, text: String? = nil, askId: String? = nil) {
+        guard !halted else { return }
+        if phase == "begin" {
+            guard feedbackID == nil || feedbackID == id else { return }
+            feedbackID = id
+            holdLocally()
+        } else if feedbackID != id { return }
+        let previous = feedbackTask
+        let stopVersion = stops
+        feedbackTask = Task { [weak self] in
+            await previous?.value
+            guard let self, !self.halted, self.stops == stopVersion, self.feedbackID == id else { return }
+            do {
+                if self.feedbackBegunID != id {
+                    try await self.ipc.sendFeedback(phase: "begin", id: id, text: nil, askId: nil)
+                    guard !self.halted, self.stops == stopVersion, self.feedbackID == id else { return }
+                    self.feedbackBegunID = id
+                }
+                if phase != "begin" {
+                    try await self.ipc.sendFeedback(phase: phase, id: id, text: text, askId: askId)
+                }
+                guard !self.halted, self.stops == stopVersion, self.feedbackID == id else { return }
+                if phase != "begin" {
+                    self.feedbackID = nil
+                    self.feedbackBegunID = nil
+                    if !self.ownerHolds { self.executor.halt.clear() }
+                }
+                self.uiSink.apply(kind: "feedback", payload: ["feedback_id": id,
+                    "status": phase == "begin" ? "editing" : (phase == "submit" ? "accepted" : "cancelled"),
+                    "local_ack": true])
+            } catch {
+                guard !self.halted, self.stops == stopVersion, self.feedbackID == id else { return }
+                let status: String
+                // Only this handler's validation error proves it rejected the correction.
+                // Transport/backend-internal errors can happen AFTER acceptance.
+                if let ipcError = error as? IPCRequestError,
+                   case .backend(_, let code) = ipcError, code == -32600 { status = "rejected" }
+                else { status = "error" }
+                self.uiSink.apply(kind: "feedback", payload: ["feedback_id": id, "status": status])
+            }
+        }
     }
 
     func sendSteer(kind: String, text: String? = nil, askId: String? = nil, point: CGPoint? = nil,
@@ -353,6 +406,10 @@ final class ComputerUseAgent {
     /// Synchronous: halt first (so nothing injects), then cancel and forget.
     private func stopLocally() {
         stops += 1
+        feedbackID = nil
+        feedbackBegunID = nil
+        feedbackTask?.cancel()
+        feedbackTask = nil
         halted = true
         executor.halt.halt()
         cancelInFlight()
@@ -423,12 +480,21 @@ final class ComputerUseAgent {
     private func startAct(_ payload: [String: Any]) {
         let opId = payload["op_id"] as? String ?? ""
         let ipc = self.ipc
-        func refuse(_ text: String) {
+        func refuse(_ text: String, notDispatched: Bool = false) {
             track("reply-\(UUID().uuidString)") {
-                try? await ipc.sendActResult(LiveActionExecutor.result(opId, .refused(text, .neutral), used: "ax"))
+                var result = LiveActionExecutor.result(opId, .refused(text, .neutral), used: "ax")
+                if notDispatched {
+                    var check = result["precheck"] as? [String: Any] ?? [:]
+                    check["dispatched"] = false
+                    result["precheck"] = check
+                }
+                try? await ipc.sendActResult(result)
             }
         }
-        if let refusal = gate() { refuse(refusal.act); return }
+        if let refusal = gate() {
+            refuse(refusal.act, notDispatched: actInFlight?.opId != opId && inFlight[opId] == nil)
+            return
+        }
         if opId.isEmpty { refuse("missing op_id"); return }
         // Ruling 84: refuse an expired (or expiry-less) act before dispatch.
         if LiveActionExecutor.isExpired(LiveActionExecutor.expiry(of: payload), now: executor.now()) {

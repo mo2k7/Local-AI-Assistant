@@ -432,4 +432,17 @@ final class PassThroughView: NSView {
     #expect(resolve("Deep") == nil)           // two levels down
     #expect(resolve("Evil") == nil)           // symlinked app / symlinked folder escape the root
 }
+
+@Test(.enabled(if: FileManager.default.fileExists(atPath: "/System/Cryptexes/App/System/Applications/Safari.app")))
+func openAppResolvesSystemSafariWithoutLaunching() throws {
+    // Filesystem lookup only: no LaunchServices request and no app is opened.
+    // Modern macOS exposes /Applications/Safari.app as a symlink to this bundle.
+    let expected = URL(fileURLWithPath: "/System/Cryptexes/App/System/Applications/Safari.app")
+        .resolvingSymlinksInPath()
+    let resolved = LiveActionExecutor.resolveApp(
+        named: "Safari", in: LiveActionExecutor.appDirectories,
+        nestedIn: LiveActionExecutor.nestedAppRoots, bundleLookup: { _ in nil })
+    #expect(resolved == expected)
+    #expect(resolved.flatMap { Bundle(url: $0)?.bundleIdentifier } == "com.apple.Safari")
+}
 #endif

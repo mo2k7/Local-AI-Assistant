@@ -5,16 +5,77 @@
   "description": "Drive the Mac like a human to accomplish a high-level task: open and operate apps, click, type, scroll, browse inside apps (Safari, Mail, etc.), and run terminal commands. Use this for any request to 'use my computer', 'control my Mac', or 'open an app and do X'. Captures the screen and replays real cursor/keyboard actions until the task is done.",
   "type": "object",
   "properties": {
+    "scope": {
+      "type": "object",
+      "description": "Optional explicit permissions shown for owner approval. For research, provide only mode and hosts (no apps or windows). For document_edit, provide mode, apps and windows (no hosts). Standard accepts mode only. Omit for general control with normal per-action safety approvals. This request does not grant permission by itself.",
+      "properties": {
+        "mode": {
+          "type": "string",
+          "enum": [
+            "standard",
+            "research",
+            "document_edit"
+          ]
+        },
+        "hosts": {
+          "type": "array",
+          "description": "Research only: exact ASCII DNS names such as science.nasa.gov. No URLs or wildcards. Each allowed subdomain must be listed explicitly.",
+          "maxItems": 32,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 253
+          }
+        },
+        "apps": {
+          "type": "array",
+          "description": "Document editing only: exact app bundle identifiers such as com.apple.TextEdit, never display names. Omit for research, including when using Safari.",
+          "maxItems": 32,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 500
+          }
+        },
+        "windows": {
+          "type": "array",
+          "description": "Document editing only: exact authorized window titles. Omit for research.",
+          "maxItems": 32,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 500
+          }
+        }
+      },
+      "required": [
+        "mode"
+      ],
+      "additionalProperties": false
+    },
     "task": {
       "type": "string",
       "minLength": 1,
-      "description": "Natural-language description of the goal to accomplish on the computer, e.g. 'Open Safari, go to en.wikipedia.org, and read me the first sentence about the computer mouse'."
+      "description": "Natural-language description of the goal to accomplish on the computer, e.g. 'Open Safari, go to en.wikipedia.org, and read me the first sentence about the computer mouse'.",
+      "maxLength": 200000
+    },
+    "save_progress": {
+      "type": "boolean",
+      "default": false,
+      "description": "Request owner approval to save encrypted task progress locally. Resume expires after seven days; expired files are removed on the next storage access. Omit for memory-only work."
+    },
+    "resume_id": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{32}$",
+      "description": "Resume a saved checkpoint after fresh approval. Repeat the original task and scope exactly and set save_progress=true. An uncertain prior action cannot be replayed."
     }
   },
   "additionalProperties": false,
-  "required": ["task"],
+  "required": [
+    "task"
+  ],
   "security": {
     "tier": "T2",
-    "note": "Launching computer_use hands mouse/keyboard/app control to an autonomous loop. The orchestrator ALWAYS requires the user's explicit approval of the task (tool.confirm) before any session starts; denial or timeout launches nothing. Inside the session every run_shell (exact command shown), every action from a turn carrying a Gemini safety_decision, and high-stakes typed text need a per-action approval and fail closed; navigate only opens http(s) URLs. Running brakes: SafetyGovernor limits, the presence overlay, the audit log, and the ⌘⌥Esc kill switch (which also denies any pending approval)."
+    "note": "Launching computer_use hands mouse/keyboard/app control to an autonomous loop. The orchestrator ALWAYS requires the user's explicit approval of the task (tool.confirm) before any session starts; denial or timeout launches nothing. Inside the session every run_shell (exact command shown), every action from a turn carrying a Gemini safety_decision, and high-stakes typed text need a per-action approval and fail closed; navigate only opens http(s) URLs. Running brakes: SafetyGovernor limits, the presence overlay, the audit log, and the \u2318\u2325Esc kill switch (which also denies any pending approval)."
   }
 }

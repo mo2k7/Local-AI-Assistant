@@ -49,6 +49,8 @@ across the matrix.
 | Control | What to do | Expected |
 |---|---|---|
 | Pause / resume | Click Pause mid-task, wait, then Resume | Nothing happens while paused; it continues from a fresh look |
+| Combined holds | Pause, Take over, then Hand back; move off the bar and stop moving | The bar waits for the exit gesture, then continues from a fresh look without needing a second Resume |
+| Approval handoff | Approve a guard with a real click, then move off the controls and stop moving | The approved action continues once; the exit gesture does not cause another takeover or approval loop |
 | Undo | After a typed change, click Undo | The field's exact previous text is restored. A non-undoable step (shell, navigate, send) says "Can't undo that one" |
 | Take over by moving the mouse | Move the real mouse during a step | The agent pauses (`taken_over`) at once; Hand back resumes from a fresh look |
 | Step mode | Switch to step mode | Each step waits for Go / Skip; Skip skips without acting |
@@ -65,16 +67,24 @@ Record the matrix as 4 rows (A–D) × 10 columns. Not every control fits every 
 
 ## 2. Guard cards, approval and owner authentication
 
-- A guard card arms only after it has been visible for at least 600 ms **and** a real pointer has entered it. A fast real move onto the card during the countdown arms it on the first entry.
-- **Warps never arm a card.** A cursor warp onto the card (no event), including the executor's `CursorRestorer` warp, never arms it. On two displays, a real move across the shared edge arms it; a warp across that edge doesn't (R80/R88b/R98).
+- Valid cards offer Allow once, Allow for this task where supported, and Deny immediately.
+  Test a direct click without hovering, moving out and back in, waiting or scrolling first.
+  Test short, long and replacement requests; no gesture should be required to unlock Allow.
+- When the agent's pointer or target meets the command bar, the bar moves clear to a screen edge.
+  Stop remains visible; the bar stays still while the owner uses the controls or answers a card.
+- The labelled agent pointer remains visible between fast actions, with a halo and brief
+  rings at recent targets/clicks. Test both AX actions and event-based clicks; neither marker
+  should intercept input. Take over hides the marker, Hand back restores it, and a finished
+  task clears it. Check Reduce Motion as well.
+- **Only a real click approves.** Pointer movement, scrolls, AX presses, synthetic input and
+  stale or unmatched mouse-ups must send nothing. A card that moves mid-click invalidates it.
 - **Approval must come from the mouse-up being dispatched.** The `.plain` SwiftUI Button action runs synchronously inside the panel's mouse-up `sendEvent`. If it doesn't, every Allow says "Click not accepted" (fails closed, easy to spot).
 - **Real input is stamped as hardware.** Real input reports pid 0 and `.hidSystemState` for every pointing device (L2).
   - Also check whether the WindowServer restamps a posted `eventSourceUnixProcessID = 0`. A test tool can post one and read it back in an event tap. If it is not restamped, note that the pid check adds nothing.
 - **Clocks.** `systemUptime` and `NSEvent.timestamp` stay on the same clock after sleep and wake. Approve a card after a sleep and wake.
-- **Shortened cards.** A shortened card ("Command shortened … Allow is disabled") allows only Deny or Show first. Check that the read-to-end gate:
-  - opens on a real trackpad scroll of the what-box, including momentum events, within 0.5 s;
-  - stays closed for a scroller drag, keyboard scrolling or an overscroll bounce;
-  - and that `ScrollElasticityFixer` removes the bounce at the ends.
+- **Incomplete cards.** A shortened payload ("Command shortened … Allow is disabled") allows
+  only Deny. Scrolling cannot make missing data complete. Complete long details remain readable
+  in the scroll box and do not disable Allow.
 - **Card layout and focus:**
   - The panel's `locationInWindow` and the overlay coordinate space agree: the arrows and outlines land on their targets.
   - Esc reaches a card only when the panel is key; normally Deny is a click.
@@ -174,6 +184,18 @@ Each of these **taints** the field (refused; accepted behaviour, fails closed):
 - **Expiry:** an act delayed past its expiry (e.g. while the Mac is under heavy load) is refused by the app with "expired — nothing was done" and is not retried.
 
 ## 8. Before shipping
+
+The 2026-10-21 first-nine implementation was verified offline only; no product launch or real
+input was performed for that change. Add these disposable-data checks to a later authorized run:
+
+- Native browser tab labelled Buy/Best Buy switches without a purchase prompt; an actual Buy button still asks.
+- Research scope stays on approved hosts; a document scope refuses an unapproved window.
+- Read beyond the preview, replace one unique text match, then independently Save/reopen and verify formatting.
+- Modify the document between read and edit: stale revision must refuse without overwriting the owner.
+- Opt into progress, interrupt at a safe boundary, resume with fresh approval; no previous Allow carries over.
+- Deny a canvas click, resume and propose a nearby click: it must remain denied without another card.
+- Interrupt during a write: further writes/Undo/completion must report uncertainty instead of replaying.
+- Pause/handback during a short routine: discard its remaining steps and replan from the current screen.
 
 - `ComputerUseSafetyTests.swift` lines 60/75/87: audit the `#expect(req?.isX == true)` patterns (R36 risk).
 - The three `StreamingRenderCoordinatorTests` failures claimed as pre-existing: confirm on `main`, or fix them.

@@ -128,7 +128,8 @@ struct FakeScene {
                           frame: (200, 340, 200, 24))
         let window = tree.add(role: "AXWindow", title: "Fake", frame: (100, 100, 600, 400),
                               children: [button, plain, field, secure])
-        map = AXElementMapBuilder.build(window: window, menuBar: nil, registry: registry, reader: tree)
+        map = AXElementMapBuilder.build(window: window, menuBar: nil, registry: registry, reader: tree,
+                                          screen: CGRect(x: 0, y: 0, width: 1440, height: 900))
         registry.perceivedPid = 4242           // the perceive was of the fake target app
         ax.focused = field
     }

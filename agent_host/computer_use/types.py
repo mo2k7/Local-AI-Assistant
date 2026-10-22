@@ -2,6 +2,7 @@
 """Shared value types for live computer use."""
 
 import math
+import os
 from dataclasses import dataclass
 
 #: No act is waited on (or given an expiry) shorter than this (Ruling 84 floor). The
@@ -23,10 +24,12 @@ def floored_act_timeout(seconds: float, default: float = DEFAULT_ACT_TIMEOUT_S) 
 
 @dataclass
 class SessionPolicy:
-    max_steps: int = 40
+    # No default step cap; trusted callers can still request a finite budget.
+    max_steps: int | None = None
     # Ruling 112: active agent time only; owner waits (cards, questions, step-mode Go,
     # pause, take-over) are not counted.
     max_agent_seconds: float = 600.0
+    max_model_calls: int | None = None
     loop_repeat_limit: int = 4
     # Live session (live_session.py) only:
     perceive_timeout_s: float = 5.0      # per perceive; one retry (Ruling 15)
@@ -39,6 +42,15 @@ class SessionPolicy:
     # One run_shell act (Ruling 111); the app kills the command at the act's expiry.
     shell_act_timeout_s: float = DEFAULT_SHELL_ACT_TIMEOUT_S
     max_refused_in_row: int = 3          # stale / previously-denied proposals in a row
+
+    @classmethod
+    def from_environment(cls) -> "SessionPolicy":
+        """Only the host sets budgets; function-call arguments cannot raise them."""
+        seconds = float(os.environ.get("AI_AGENT_COMPUTER_ACTIVE_SECONDS", "3600"))
+        calls = int(os.environ.get("AI_AGENT_COMPUTER_MODEL_CALLS", "2000"))
+        if not math.isfinite(seconds) or not 60 <= seconds <= 86400 or not 1 <= calls <= 10000:
+            raise ValueError("Computer budgets require 60–86400 seconds and 1–10000 model calls")
+        return cls(max_agent_seconds=seconds, max_model_calls=calls)
 
     @property
     def act_wait_s(self) -> float:

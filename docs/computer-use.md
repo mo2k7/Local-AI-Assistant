@@ -11,6 +11,10 @@ This file describes the **live design** built in the 2026-10-17 redesign:
 - the wire contract: `docs/computer-use-live-protocol.md`;
 - the owner's on-device checklist: `docs/computer-use-live-checklist.md`.
 
+The [2026-10-21 improvement ledger](superpowers/plans/2026-10-21-computer-use/TASKS.md)
+records the first nine improvements and the remaining fourteen designs. Offline results
+and live verification limits are recorded alongside it.
+
 The old loop (Gemini's computer-use tool, a whole-screen screenshot, coordinate replay,
 `ActionApprovalClient`, server-side voice) is **retired**. `docs/computer-use-updated.md` and
 `docs/computer-use-ambition.md` describe that loop and are kept only as history.
@@ -45,9 +49,9 @@ The old loop (Gemini's computer-use tool, a whole-screen screenshot, coordinate 
 2. **Plan.** The reasoner sends the state, the history and your steering to **the model you selected**. It never substitutes another model. The model replies with exactly one action, whose `intent` is shown to you.
 3. **Re-validate.** `actions.validate_action` checks the action against the vocabulary and the same screen. This covers ids, coordinates, key names, text limits and shell characters.
 4. **Guard.** `Guard.check` classifies the action. If it is risky, a guard card waits for you.
-5. **Pre-check.** A fresh perceive must show the same app and web host, the same targets (by role and label, within 8 pt) and the same guard verdict. Otherwise the session re-plans instead of acting.
+5. **Pre-check.** A fresh perceive must show the same app, window title and web host, the same targets (role, label and ancestry within 8 pt, or a unique semantic selector), approved scope and the same guard verdict. Equal-distance duplicate targets are refused. Otherwise the session re-plans instead of acting.
 6. **Audit**, then **act.** The app performs the action, preferring AX actions over synthetic events.
-7. **Post-check.** The backend confirms the screen changed as the action intended. An unguarded single click with no visible effect is retried once, through the full pre-check. Nothing else is ever retried.
+7. **Post-check.** Check the observed result and any explicit expectation. A screen change alone is not proof that a document was saved. Only selection of a trusted native browser radio tab can receive one no-effect retry through the full pre-check; arbitrary buttons and uncertain writes are never replayed.
 
 **Python lane.** The backend modules are:
 
@@ -60,6 +64,11 @@ The old loop (Gemini's computer-use tool, a whole-screen screenshot, coordinate 
 | `controls.py` | pause, step, take-over, steer and undo |
 | `live_ipc.py` | outbox, pending ops, IPC adapters, guard prompt |
 | `ports.py` / `screen_state.py` | parsers |
+| `permissions.py` / `contracts/types/computer_scope.py` | immutable owner-approved task scope |
+| `task_memory.py` | full task, plan and source-labelled notebook |
+| `document_actions.py` / `targets.py` | bounded document results and semantic targeting |
+| `action_plan.py` / `recovery.py` | checked short routines, retries and durable denials |
+| `adapters/computer_checkpoints.py` | opt-in encrypted resumable progress |
 | `agent_host/core/handlers/infrastructure.py` | the RPC handlers |
 
 **Swift lane.** The app modules are:
@@ -91,6 +100,9 @@ The old loop (Gemini's computer-use tool, a whole-screen screenshot, coordinate 
   - Steering interrupts the current wait. Your words reach the model as owner messages; pointing reaches it as a structured element and coordinates, never as free text.
 - **Questions.** When the agent asks you something (`ask_user`), the question shows in the panel. Your next steer answers it, and a late answer to a closed question is dropped.
 - **Kill switch: ⌘⌥Esc.** It works from any state; see [Kill switch](#kill-switch).
+- **Controls stay clear.** While the agent runs, the command bar moves to a clear screen edge
+  if it covers the agent's pointer or target. It stays still during approvals, pause, takeover,
+  hand-back, and owner interaction with the controls.
 
 ---
 
@@ -109,7 +121,7 @@ are denied.
   - no control characters except tab, newline and return, and no U+0085, U+2028, U+2029, U+000B or U+000C (R92).
   - If the app stops typing at a Return/Tab, the backend records only the prefix actually typed (`typed_chars`) and re-plans. It **never retypes** (R92).
 - **`run_shell`:** NUL, C0/C1 controls, line separators, every Cf/Default_Ignorable code point, unassigned, private-use and surrogate scalars, and variation selectors are rejected (R68/R77/R78). Non-English letters stay allowed.
-- **`open_app`:** never builds a filesystem path from model text. The app resolves the name by bundle id or by display name, only directly inside `/Applications`, `/System/Applications(/Utilities)` or `~/Applications` (one subfolder level, symlinks resolved) (R48/R55c).
+- **`open_app`:** never builds a filesystem path from model text. The app resolves the name by bundle id or by display name, only directly inside `/Applications`, `/System/Applications(/Utilities)`, Apple's `/System/Cryptexes/App/System/Applications` (Safari), or `~/Applications`. User Applications folders allow one subfolder level; symlink destinations must remain inside these allowed roots (R48/R55c).
 - **`navigate`:** opens `http(s)` URLs only.
 
 ### 2.2 Guard categories (guard.py)
@@ -124,10 +136,11 @@ are denied.
 | `discard_unsaved` | Don't Save, Discard, Revert | yes | no |
 | `permission` | Allow, Grant access | yes | yes |
 | `credential` | typing into a secure, secret-labelled or unknown field; keys into a secure focus | never | yes |
+| `unknown` | activation on a canvas, unresolved target or opaque container with no stronger classification | never | yes |
 
 **How actions are classified:**
 
-- Word rules run on the target's label, and on each enclosing element when the target itself says nothing. A coordinate click on nothing known falls back to the model's `intent` words.
+- Word rules run on the target's label and enclosing context. Actual native ancestry distinguishes browser tabs from web purchase buttons. Intent cannot downgrade an unresolved click: without a stronger finding it is `unknown` and requires approval.
 - The most severe category wins.
 - Over-long content (more than 20 000 scalars) is guarded as `send_submit` "Content too long to check", allow once only (R82).
 
@@ -161,14 +174,20 @@ are denied.
 **Approving a card needs a real click:**
 
 - Only a **real** click on the card approves. The click must be provably real HID input: not tagged as the agent's own synthetic events, `.hidSystemState`, and pid 0.
-- It must be the mouse-up being dispatched right now, after at least 600 ms of visibility and a real pointer entry.
+- It must be the mouse-up being dispatched right now, matching a real mouse-down on the same live card. Valid requests offer **Allow once**, **Allow for this task** where supported, and **Deny** immediately. There is no hover, dwell or scroll-to-unlock requirement (owner-directed simplification, 2026-10-21).
 - The keyboard never approves, and voice never approves.
-- A warp of the pointer (no event) resets arming, including across displays (R80/R88b/R98).
+- Moving the pointer, scrolling, or calling an Accessibility action never approves anything. If the card moves or changes during a click, that click is invalidated.
 
 **What the card shows:**
 
-- The card text may be shortened for display. If so, `what_truncated` disables Allow until you read the full text.
+- Long details remain scrollable without locking the decision buttons. If the payload is incomplete (`what_truncated`), Allow stays disabled: the backend must supply a complete request.
 - Shell and credential cards are never shortened.
+
+**Following the agent:** the overlay keeps a larger labelled pointer at the latest
+target or tagged input position, including between actions while it plans. A halo and
+1.4-second target/click rings make fast actions visible without delaying execution.
+The marker yields while paused or taken over, clears at session end, and never receives
+clicks. Pointer animation respects Reduce Motion.
 
 **Owner authentication (R100):** for `shell`, `credential`, `purchase`, `delete`, `permission` and `settings`, Allow also requires **Touch ID**, or your login password on Macs without it.
 
@@ -231,6 +250,10 @@ The two directions use different tests:
 - **Your input pauses the agent.** Any real mouse or keyboard input of yours outside the overlay takes over: the agent pauses (`taken_over`) until you hand back.
 - **Password fields.** When secure keyboard input turns on (you focus a password field), the agent pauses and shows why.
 - **The app enforces it too.** While you hold control, the app refuses every perceive and act (`ownerHolds`), independently of the backend.
+- **Returning control.** Resume, Hand back and an approved guard wait until the pointer leaves the
+  controls and stays still for 350 ms. The bar explains the wait; work remains paused throughout.
+  Further clicks, typing or scrolling cancel the handoff and keep you in control. Stop and ⌘⌥Esc
+  still stop immediately. Hand back also clears a pause that preceded your takeover.
 
 ### 2.8 Kill switch
 
@@ -249,14 +272,15 @@ While the app's `halted` latch is set it refuses every perceive and act. Only an
 
 **Limits.** `SessionPolicy` (`types.py`) sets:
 
-- 40 steps;
-- 600 s of **agent time** (`max_agent_seconds`, R112). Time spent waiting for you is not counted: guard cards, questions, step-mode Go, pause and take-over. The session is also exempt from the chat's prompt timeout;
+- Unlimited steps by default (`max_steps=None`); a trusted caller can still set an explicit finite step budget;
+- Live launchers use 3600 s of **agent time** and 2000 model calls by default. The host can set `AI_AGENT_COMPUTER_ACTIVE_SECONDS` (60–86400) and `AI_AGENT_COMPUTER_MODEL_CALLS` (1–10000); model actions cannot raise them. Direct construction of `SessionPolicy` retains the conservative 600 s default. Time spent waiting for guard cards, questions, step-mode Go, pause and take-over is excluded. The session is also exempt from the chat's prompt timeout;
 - 4 identical screens in a row ends the session as *no progress*;
+- repeated cycles of 2–8 states and three failures of the same semantic action stop retries; reading successive document chunks counts as progress;
 - 5 s per perceive (one retry);
 - 90 s per model call;
 - an act wait of `max(act_timeout_s, 3 s)` (15 s), or 60 s for a `run_shell` act (`shell_act_timeout_s`, R111). The app kills the command when its act expires.
 
-**Timeouts.** A timed-out act or an `outcome_unknown:` reply is never retried; the model is told to re-check the screen (R47/R50). Late replies for expired ops are dropped and audited.
+**Timeouts.** A timed-out act or an `outcome_unknown:` reply blocks further mutations, Undo and successful completion, including after a saved resume. Read-only inspection can continue, but a new owner-approved task is needed to act again after manual inspection. Late replies for expired ops are dropped and audited.
 
 **Owner holds (R110).** A pause or take-over during a perceive (including the pre-check) is an interruption, not a failure: the session waits for the hand-back and looks again. The app's `owner_hold:` replies get the same treatment.
 
@@ -269,9 +293,52 @@ While the app's `halted` latch is set it refuses every perceive and act. Only an
   - `computer_session`, `computer_action`, `computer_guard`, `computer_ask`, `computer_done`, `computer_session_end`;
   - `computer_late_reply`, `computer_ask_late_answer`.
 - **Free text is stored only as a hash and a length.** That covers the task, intents, card text and typed text. Plain text is added only with `AI_AGENT_AUDIT_INCLUDE_PROMPT` on.
-- **Typed text is never stored.**
+- **Typed text is never stored in the audit log.** Opt-in notebook checkpoints can contain owner-approved task text and findings, subject to the exclusions below.
 - **Credential and secure-target records are bare** (R71/R83): action, category, `credential: true` and a length or key count only. They carry no hash.
 - **Path.** The log lives at `~/.local/share/ai-agent/audit.log`; `AI_AGENT_AUDIT_LOG_PATH` overrides it.
+
+---
+
+## Long tasks, scopes and document work
+
+The tool still requires initial owner approval. Optional `scope` narrows authority:
+`research` names exact DNS hosts and permits known-destination navigation, search and reading;
+`document_edit` names exact bundle IDs and window titles. Unknown link destinations, other
+hosts/windows and high-risk actions are refused inside these narrow scopes. General control
+uses `standard` and retains per-action guards. A window title is not a persistent document ID;
+identically titled windows require caution until the separate focus-protection design is built.
+
+The full task is retained up to 200000 characters. `set_plan`, `remember`, `recall` and
+`complete_step` maintain at most 100 requirements and 200 findings of 4000 characters each.
+Existing requirements/findings are never silently evicted. Notes remain untrusted evidence;
+completion of a plan step requires currently visible text.
+
+`read_text` reads native nonsecure text in chunks of at most 8000 UTF-16 units, with total
+length, `next_offset`, `complete` and a SHA-256 revision. Follow offsets and restart when the
+revision changes. `edit_text` needs that revision and one unique exact match; native selection
+editing and full-text readback preserve text outside the match. Unsupported editing is refused
+without replacing the whole field. A verified edit is **not proof of saving to disk**; verify
+Save and reopening through the app. Rich layout, canvas content and arbitrary applications
+do not gain universal read/write support from these primitives.
+
+Semantic selectors contain exact bundle, window title, role, label and optional ancestor roles.
+They must resolve uniquely on fresh state. `observe` waits up to ten seconds for an explicit
+condition without another model call. `sequence` queues 2–5 navigation/read steps, each with a
+fresh selector and expectation; owner input, a guard boundary, mismatch or uncertainty discards
+the remainder. Neither feature changes the selected model or its thinking level.
+
+`save_progress: true` explicitly requests local encrypted checkpoints in initial approval.
+They contain the task notebook, scope and denial identities, but no screenshots, native handles,
+raw commands or approval grants. Known credential patterns are refused; this is not universal
+secret detection. Resume expires after seven days; expired files are removed on the next store
+access (bounded cleanup). `resume_id` requires fresh approval of the same task and scope. An
+in-flight/uncertain action prevents automatic resume. Checkpoint IDs are returned with outcomes;
+without opt-in, progress remains in memory only. Files use a separate derived encryption key
+and atomic writes, and do not modify audit history.
+
+Approval copy describes a **proposed** effect, never a completed purchase. The controls remain
+Deny, Allow once and, when permitted, Allow for this task. Touch ID authenticates that approval;
+it is not evidence that a purchase happened.
 
 ---
 
@@ -282,7 +349,7 @@ These are known limits. Several are on the on-device checklist.
 - **Escaping the process-group kill.** A shell child that calls `setsid`, double-forks, or starts through `open` / `launchctl` leaves the process group and survives Stop and the kill switch.
   - A disclaimed child that itself asks for Accessibility or Apple Events can trigger a macOS permission prompt *in its own name*. Clicking Allow there grants it.
 - **Word lists are English.** Guard word rules (Send, Delete, Buy, …) do not recognise other languages. A Send button labelled in another language is unguarded unless another rule catches it, such as Return in a form, a submit role or the intent fallback.
-- **Canvas apps.** Apps with no useful AX tree (`tier: "canvas"`: games, Figma-style canvases, some Electron views) give the guard nothing to read. It falls back to the model's stated intent and to the screen-level rules, which a misleading intent can evade.
+- **Canvas apps.** Apps with no useful AX tree (`tier: "canvas"`) provide insufficient effect information. Activating an unknown target requires an explicit authenticated approval; the system cannot explain or verify every canvas operation.
 - **VM and remote-desktop windows.** Inside a VM, Screen Sharing or a remote-desktop window, the whole guest is one opaque element. The guard cannot see what a click inside it does.
 - **A password revealed in a plain field.** A password shown in a non-secure field ("show password", or pasted into a note) is an ordinary value. It can appear in the screenshot and the element map sent to the model.
 - **Other apps' synthetic input.** Approval needs real hardware input. Take-over, however, counts *any* untagged input as yours, so another process posting events pauses the agent (safe, but noisy).

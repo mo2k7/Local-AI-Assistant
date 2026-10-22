@@ -1556,6 +1556,13 @@ extension IPCClient: LiveComputerIPC {
         _ = try await sendRPC(method: "computer.control", params: Self.controlParams(action: action, mode: mode))
     }
 
+    func sendFeedback(phase: String, id: String, text: String?, askId: String?) async throws {
+        var params: [String: AnyCodable] = ["phase": AnyCodable(phase), "feedback_id": AnyCodable(id)]
+        if let text { params["text"] = AnyCodable(text) }
+        if let askId { params["ask_id"] = AnyCodable(askId) }
+        _ = try await sendRPC(method: "computer.feedback", params: params)
+    }
+
     /// `computer.steer{kind, text?, ask_id?, point?, element_id?}`.
     func sendSteer(kind: String, text: String?, askId: String?, point: CGPoint?, elementId: Int?) async throws {
         _ = try await sendRPC(method: "computer.steer", params: Self.steerParams(

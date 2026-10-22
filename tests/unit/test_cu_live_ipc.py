@@ -127,6 +127,15 @@ class App:
     def is_request_in_flight(self, request_id: str) -> bool:
         return True
 
+    def bind_request_sender(self, *, client, request_id, require_in_flight):
+        async def send(payload):
+            return await self.send_request_message(
+                client=client, request_id=request_id, payload=payload,
+                require_in_flight=require_in_flight,
+            )
+
+        return send
+
     async def send_request_message(self, *, client, request_id, payload, require_in_flight):
         data = json.loads(payload.decode("utf-8"))
         system = data.get("system") or {}
@@ -273,7 +282,7 @@ async def until(condition: Callable[[], bool], timeout: float = 3.0) -> None:
 
 TYPE_THEN_DONE = [
     call("type_text", intent="Add the reminder", element_id=7, text="\nDentist 3pm"),
-    call("done", intent="Finish", summary="Added the reminder", evidence="#7 ends with it"),
+    call("done", intent="Finish", summary="Added the reminder", evidence="Dentist 3pm"),
 ]
 
 
@@ -360,7 +369,7 @@ async def test_guard_prompt_scope_task_over_tool_confirm() -> None:
     model = Model([
         call("click", intent="Send it", element_id=6),
         call("click", intent="Send again", element_id=6),
-        call("done", intent="Finish", summary="Sent", evidence="Sent folder"),
+        call("done", intent="Finish", summary="Sent", evidence="Sent"),
     ])
     infra, app, audit, client = make(model)
     acted = {"n": 0}
@@ -480,7 +489,7 @@ async def test_late_replies_are_dropped_and_audited() -> None:
 async def test_outcome_unknown_act_result_is_never_retried() -> None:
     model = Model([
         call("click", intent="Bold", element_id=8),
-        call("done", intent="Finish", summary="ok", evidence="screen"),
+        call("done", intent="Finish", summary="ok", evidence="Text"),
     ])
     infra, app, audit, client = make(model)
 
@@ -496,7 +505,7 @@ async def test_outcome_unknown_act_result_is_never_retried() -> None:
     app.on_act = lambda action: {"ok": False, "error": "outcome_unknown: AX timed out",
                                  "used": "ax", "precheck": {"found": True}, "after": None}
     outcome = await run(infra, client)
-    assert outcome["ok"] is True
+    assert outcome["ok"] is False
     assert len(app.acts()) == 1  # an unknown outcome is never retried (Ruling 50)
 
 
@@ -504,7 +513,7 @@ async def test_outcome_unknown_act_result_is_never_retried() -> None:
 async def test_steer_routes_to_the_session_and_answers_only_the_open_question() -> None:
     model = Model([
         call("ask_user", intent="Ask", question="Which colour?"),
-        call("done", intent="Finish", summary="ok", evidence="screen"),
+        call("done", intent="Finish", summary="ok", evidence="Text"),
     ])
     infra, app, audit, client = make(model)
     task = asyncio.create_task(run(infra, client))
@@ -543,7 +552,7 @@ async def test_controls_and_steer_require_the_session_owner() -> None:
 
 @pytest.mark.asyncio
 async def test_push_to_talk_transcript_is_steering() -> None:
-    model = Model([BLOCK, call("done", intent="Finish", summary="ok", evidence="screen")])
+    model = Model([BLOCK, call("done", intent="Finish", summary="ok", evidence="Text")])
     infra, app, audit, client = make(model)
     task = asyncio.create_task(run(infra, client))
     await until(lambda: model.calls == 1)
@@ -1165,7 +1174,7 @@ async def test_click_retry_on_secure_field_record_is_bare(include_prompt: bool) 
     await infra.handle_computer_stop(Req("stop", {}), client)
     await asyncio.wait_for(task, timeout=9)
     records = audit.named("computer_action")
-    assert len(records) == 2  # the click and its retry
+    assert len(records) == 1  # uncertain effects are not blindly repeated
     for record in records:
         assert set(record) <= _BARE_KEYS, record
         assert record["credential"] is True and record["category"] == "secure_target"
@@ -1199,7 +1208,7 @@ async def test_guard_record_for_key_into_secure_focus_is_bare(
 @pytest.mark.parametrize(
     "category, owner_auth",
     [("shell", True), ("credential", True), ("purchase", True), ("delete", True),
-     ("permission", True), ("settings", True), ("send_submit", False)],
+     ("permission", True), ("settings", True), ("unknown", True), ("send_submit", False)],
 )
 async def test_guard_payload_owner_auth_for_high_risk_categories(
     category: str, owner_auth: bool
@@ -1208,7 +1217,7 @@ async def test_guard_payload_owner_auth_for_high_risk_categories(
     from agent_host.computer_use.live_ipc import IPCGuardPrompt, Outbox
 
     assert {c.value for c in OWNER_AUTH_CATEGORIES} == {
-        "shell", "credential", "purchase", "delete", "permission", "settings"}
+        "shell", "credential", "purchase", "delete", "permission", "settings", "unknown"}
     cards: list[dict] = []
 
     async def send(action: str, payload: dict) -> bool:

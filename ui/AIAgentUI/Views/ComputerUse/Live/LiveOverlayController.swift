@@ -72,8 +72,10 @@ final class LiveOverlayController {
         // `@Published` emits on willSet, so use the emitted values.
         model.$guardCard
             .map { $0 != nil }
+            .combineLatest(model.$agentPointerHighlights.map { !$0.isEmpty })
+            .map { $0 || $1 }
             .removeDuplicates()
-            .sink { [weak self] hasCard in self?.setCountdownRunning(hasCard) }
+            .sink { [weak self] needsTick in self?.setCountdownRunning(needsTick) }
             .store(in: &cancellables)
         model.$rejectionNote
             .compactMap { $0 }
@@ -225,14 +227,15 @@ final class LiveOverlayController {
 
     private func installMonitors() {
         guard monitors.isEmpty else { return }
-        let mask: NSEvent.EventTypeMask = [.mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged]
+        let mask: NSEvent.EventTypeMask = [.mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged,
+                                          .leftMouseDown, .rightMouseDown, .otherMouseDown]
         if let global = NSEvent.addGlobalMonitorForEvents(matching: mask, handler: { [weak self] event in
-            MainActor.assumeIsolated { self?.mouseMoved(event) }
+            MainActor.assumeIsolated { self?.observedPointerEvent(event) }
         }) {
             monitors.append(global)
         }
         if let local = NSEvent.addLocalMonitorForEvents(matching: mask, handler: { [weak self] event in
-            MainActor.assumeIsolated { self?.mouseMoved(event) }
+            MainActor.assumeIsolated { self?.observedPointerEvent(event) }
             return event
         }) {
             monitors.append(local)
@@ -244,7 +247,17 @@ final class LiveOverlayController {
         monitors.removeAll()
     }
 
-    private func mouseMoved(_ event: NSEvent) { mouseMovedEvent(event) }
+    func observedPointerEvent(_ event: NSEvent) {
+        switch event.type {
+        case .leftMouseDown, .rightMouseDown, .otherMouseDown:
+            // Visual feedback only: never feed agent clicks into owner consent.
+            guard let cg = event.cgEvent, LiveInput.isAgentTagged(cg) else { return }
+            model.agentPointerClicked(at: cg.location)
+            model.guardSyntheticPointerMove()
+        default:
+            mouseMovedEvent(event)
+        }
+    }
 
     /// F5: each (possibly queued) move is judged at its OWN location (global,
     /// top-left), never at wherever the pointer happens to be now.
@@ -284,6 +297,9 @@ final class LiveOverlayController {
         let real = LiveOverlayInputFilter.isProvablyRealInput(event)
         updatePassThrough(synthetic: !real)
         if !real {
+            if let cg = event.cgEvent, LiveInput.isAgentTagged(cg) {
+                model.agentPointerMoved(to: point)
+            }
             // The agent moved the pointer: earlier real movement no longer counts (A1).
             model.guardSyntheticPointerMove()
             return
@@ -588,6 +604,7 @@ struct LiveOverlayRootView: View {
     static let space = "liveOverlay"
 
     @ObservedObject var model: LiveOverlayModel
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// Menu bar height on the primary display (0 when it auto-hides).
     let topInset: CGFloat
     let onRegions: @MainActor ([String: CGRect]) -> Void
@@ -595,6 +612,7 @@ struct LiveOverlayRootView: View {
 
     /// Bar and panel frames, which the guard card must not cover (I2).
     @State private var avoidRects: [String: CGRect] = [:]
+    @State private var barOffset: CGSize = .zero
     /// The card's frozen placement, per guard id: measured once, then never
     /// moved under the pointer (C2). Until placed the card is invisible and
     /// reports no region.
@@ -610,6 +628,7 @@ struct LiveOverlayRootView: View {
 
                 ControlBarView(model: model)
                     .liveInteractiveRegion(LiveOverlayRegion.bar)
+                    .offset(barOffset)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                     .padding(.top, topInset + 6)
 
@@ -629,6 +648,7 @@ struct LiveOverlayRootView: View {
             .onChange(of: geo.size) { _, new in
                 // Screen changed: place the card again.
                 screenSize = new
+                barOffset = .zero
                 placement = nil
                 placeCardIfNeeded()
             }
@@ -648,14 +668,36 @@ struct LiveOverlayRootView: View {
                     }
                 }
                 onRegions(named)
+                moveBarIfNeeded()
             }
         }
+        .onChange(of: model.arrow?.point) { _, _ in moveBarIfNeeded() }
+        .onChange(of: model.agentPointer) { _, _ in moveBarIfNeeded() }
+        .onChange(of: model.outline?.frame) { _, _ in moveBarIfNeeded() }
+        .onChange(of: model.state) { _, _ in moveBarIfNeeded() }
         .onPreferenceChange(LiveGuardCardSizeKey.self) { size in
             MainActor.assumeIsolated {
                 measured = size
                 placeCardIfNeeded()
             }
         }
+    }
+
+    private func moveBarIfNeeded() {
+        guard model.canRepositionControlBar, screenSize != .zero,
+              let current = avoidRects[LiveOverlayRegion.bar] else { return }
+        let origin = LiveOverlayGeometry.controlBarOrigin(
+            current: current, screen: screenSize, topInset: topInset,
+            agentPoints: [model.arrow?.point, model.agentPointer].compactMap { $0 },
+            target: model.outline?.frame,
+            avoiding: avoidRects.filter { $0.key != LiveOverlayRegion.bar }.map(\.value),
+            ownerPointer: model.ownerPointerLocation)
+        guard hypot(origin.x - current.minX, origin.y - current.minY) > 1 else { return }
+        // Several pointer/target updates can arrive before the next layout.
+        // Derive the offset from the bar's unshifted anchor, not the last
+        // measured frame, so repeated updates cannot accumulate off-screen.
+        barOffset = CGSize(width: origin.x - (screenSize.width - current.width) / 2,
+                           height: origin.y - (topInset + 6))
     }
 
     private struct CardPlacement: Equatable {
@@ -738,12 +780,14 @@ struct LiveOverlayRootView: View {
 
     @ViewBuilder
     private var arrowLayer: some View {
-        if let arrow = model.arrow {
-            AgentCursorView(label: arrow.label,
-                            color: model.isFrameRed ? LiveOverlayPalette.red : LiveOverlayPalette.purple)
-                .position(LiveOverlayGeometry.arrowCenter(forTip: arrow.point))
-                // Glide 200 ms ease-out (spec: 150–250 ms), tip on the target centre.
-                .animation(.easeOut(duration: 0.2), value: arrow.point)
+        if model.showsAgentCursor, let arrow = model.agentCursor {
+            ForEach(model.agentPointerHighlights) { highlight in
+                AgentPointerHighlightView(color: LiveOverlayPalette.purple)
+                    .position(highlight.point)
+            }
+            MovingAgentCursorView(arrow: arrow,
+                                  color: model.isFrameRed ? LiveOverlayPalette.red : LiveOverlayPalette.purple,
+                                  reduceMotion: reduceMotion)
         }
     }
 

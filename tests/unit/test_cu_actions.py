@@ -120,6 +120,14 @@ def test_every_declaration_requires_intent() -> None:
         "wait",
         "ask_user",
         "done",
+        "set_plan",
+        "remember",
+        "recall",
+        "complete_step",
+        "read_text",
+        "edit_text",
+        "observe",
+        "sequence",
     )
     for decl in decls:
         assert isinstance(decl["description"], str) and decl["description"], decl["name"]
@@ -465,7 +473,8 @@ def test_actions_module_imports_only_stdlib_and_screen_state() -> None:
         elif isinstance(node, ast.ImportFrom) and node.module:
             imported.add(node.module)
     local = {name for name in imported if name.startswith("agent_host")}
-    assert local == {"agent_host.computer_use.screen_state"}
+    assert local == {"agent_host.computer_use.screen_state", "agent_host.computer_use.targets",
+                     "agent_host.computer_use.action_plan", "agent_host.computer_use.privacy"}
     roots = {name.split(".")[0] for name in imported - local}
     assert roots <= set(sys.stdlib_module_names), roots - set(sys.stdlib_module_names)
 

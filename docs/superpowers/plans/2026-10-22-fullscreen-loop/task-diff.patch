@@ -1,0 +1,701 @@
+--- before/agent_host/computer_use/actions.py
++++ after/agent_host/computer_use/actions.py
+@@ -397,7 +397,7 @@
+            "match": {"type": "string"}, "text": {"type": "string"}},
+           ("element_id", "revision", "match", "text")),
+     _decl("observe", "Wait for an exact visible state, without another planning call or any input.",
+-          {"expect": {"type": "object", "properties": {k: {"type": "string"} for k in ("bundle", "window", "url", "text", "role", "label")}},
++          {"expect": {"type": "object", "properties": {k: {"type": "string"} for k in ("bundle", "window", "url", "text", "role", "label", "fullscreen")}},
+            "timeout_ms": {"type": "integer"}}, ("expect",)),
+     _decl("sequence", "Plan 2–5 navigation/read steps with semantic selectors and an exact expectation after each. No writes, submit keys or approvals can be batched. The queue is discarded at any uncertainty.",
+           {"steps": {"type": "array", "items": {"type": "object", "properties": {
+@@ -428,7 +428,7 @@
+         }
+         _steps["items"]["properties"]["expect"] = {
+             "type": "object", "properties": {
+-                k: {"type": "string"} for k in ("bundle", "window", "url", "text", "role", "label")
++                k: {"type": "string"} for k in ("bundle", "window", "url", "text", "role", "label", "fullscreen")
+             }, "additionalProperties": False,
+         }
+ 
+--- before/agent_host/computer_use/governor.py
++++ after/agent_host/computer_use/governor.py
+@@ -10,16 +10,28 @@
+         self._last_hash: str | None = None
+         self._repeat = 0
+         self._states: deque[str] = deque(maxlen=24)
++        self.cycle_period = 0
++        self._cycle_recovered = False
+ 
+     def mark_progress(self) -> None:
+         self._states.clear()
+         self._last_hash = None
+         self._repeat = 0
++        self.cycle_period = 0
++
++    def recover_cycle(self) -> bool:
++        """One re-observation/replan window, without resetting time, steps or Stop."""
++        if self.stopped or self._cycle_recovered or not self.cycle_period:
++            return False
++        self._cycle_recovered = True
++        self.mark_progress()  # observation reset, not a claim of verified task progress
++        return True
+ 
+     def stop(self) -> None:
+         self.stopped = True
+ 
+     def should_continue(self, step: int, elapsed: float, screenshot_hash: str) -> tuple[bool, str]:
++        self.cycle_period = 0
+         if self.stopped:
+             return (False, "killed")
+         if self._p.max_steps is not None and step >= self._p.max_steps:
+@@ -31,6 +43,7 @@
+             states = list(self._states)
+             for period in range(2, 9):
+                 if len(states) >= period * 3 and states[-period:] == states[-period*2:-period] == states[-period*3:-period*2]:
++                    self.cycle_period = period
+                     return (False, "cycle")
+         if screenshot_hash == self._last_hash:
+             self._repeat += 1
+--- before/agent_host/computer_use/live_session.py
++++ after/agent_host/computer_use/live_session.py
+@@ -789,6 +789,28 @@
+             working = time.monotonic() - self._started - self._owner_wait
+             go_on, why = self._governor.should_continue(self._step, working, progress_key)
+             if not go_on:
++                period = self._governor.cycle_period
++                if (why == "cycle" and not self._uncertain_action
++                        and self._governor.recover_cycle()):
++                    self._recovery.block_cycle(period)
++                    self._routine.clear()
++                    note = (
++                        "Repeated navigation cycle detected; replan from a fresh observation. "
++                        "No action was retried. Recognise already fulfilled owner requests and "
++                        "continue the unfinished task using a different path. Re-entering the "
++                        "same cycle from the same screen is blocked; Escape remains available."
++                    )
++                    self._history.append(HistoryItem(
++                        PlannedAction("observe", {}, "Recover from repeated navigation"),
++                        False, note,
++                    ))
++                    self._emit_quietly("step", index=self._step, status="checking",
++                                       text="Repeated cycle detected; inspecting and replanning")
++                    self._audit({"type": "computer_cycle_recovery", "step": self._step,
++                                 "period": period})
++                    await self._save_progress()
++                    state, acted_last = None, False
++                    continue
+                 raise _SessionFailed(self._governor_message(why))
+             self._step += 1
+             acted_last = False
+@@ -918,6 +940,10 @@
+             except _Superseded:
+                 next_state = None
+             acted_last = next_state is not None and self._last_step_acted
++            if acted_last:
++                # Keep transition history aligned with the exact observations counted
++                # by the governor, including reads and waits but excluding real progress.
++                self._recovery.record_transition(action, state)
+             state = next_state
+             if self._routine_expected is not None:
+                 if (state is None or not self._is_current() or not self._history or not self._history[-1].ok
+@@ -1164,6 +1190,19 @@
+         """Guard, pre-check, act and post-check one action. Returns the latest perceived
+         state to plan the next step on (``None`` to perceive afresh)."""
+         self._last_step_acted = False
++        if self._recovery.cycle_blocked(action, state):
++            self._refused_in_row += 1
++            note = (
++                "No input sent: this action would repeat the detected navigation cycle. "
++                "Use the current screen to recognise fulfilled requests and choose a different "
++                "path through the remaining task."
++            )
++            self._history.append(HistoryItem(action, False, note))
++            self._routine.clear()
++            self._emit_quietly("step", index=self._step, text=note, status="skipped")
++            if self._refused_in_row >= self._policy.max_refused_in_row:
++                raise _SessionFailed(note)
++            return None
+         if (self._recovery.blocked(action, state)
+                 or (self._uncertain_action and action.name not in {"read_text", "wait"})):
+             self._refused_in_row += 1
+@@ -1735,6 +1774,23 @@
+     ) -> tuple[bool, str]:
+         if action.name == "type_text":
+             return self._typed_check(action, before, after_state, target, after)
++        if action.name == "key" and action.args.get("combo") == "cmd+ctrl+f":
++            fullscreen = after_state.window_fullscreen
++            if fullscreen is None:
++                return True, (
++                    "Fullscreen shortcut sent; native fullscreen state is unknown. "
++                    "Inspect the window before any further toggle."
++                )
++            if fullscreen == before.window_fullscreen:
++                return True, (
++                    "Fullscreen shortcut sent; native fullscreen state has not changed yet. "
++                    "Observe the requested state while the transition settles; do not toggle again."
++                )
++            return True, (
++                f"Native window fullscreen is now {str(fullscreen).lower()}. "
++                "If this satisfies the owner request, continue the remaining task; "
++                "do not repeat the toggle."
++            )
+         if before.tier == "canvas" or after_state.tier == "canvas":
+             return True, "Done; this app is checked from the screenshot only."
+         if action.name in _EFFECT_CHECKED:
+--- before/agent_host/computer_use/reasoner.py
++++ after/agent_host/computer_use/reasoner.py
+@@ -111,7 +111,17 @@
+     "surfaces or unmet expectations. It cannot batch consequential actions. Prefer observe "
+     "over repeated fixed waits for a known loading condition.\n"
+     "13. An unknown action outcome is not a failure to repeat. Inspect it and report uncertainty. "
+-    "For done, cite exact visible text when possible; visual evidence is weaker than exact readback."
++    "For done, cite exact visible text when possible; visual evidence is weaker than exact readback.\n"
++    "14. Owner directions are persistent context, not newly issued commands on every turn. "
++    "Keep ongoing constraints, but perform a one-time request only until its requested state "
++    "is observed, then continue the unfinished task. For fullscreen, use Window fullscreen "
++    "from native perception: true means already fullscreen. cmd+ctrl+f is a toggle and can "
++    "undo success. After toggling, observe with expect={\"fullscreen\":\"true\"} (or false "
++    "when asked to exit) rather than toggling again or repeatedly opening and closing menus. "
++    "Unknown is not false; inspect or ask if native state is unavailable.\n"
++    "15. After a cycle-recovery notice, use the fresh screen and completed requirements to "
++    "choose a different path. Do not repeat the same menu/open/close cycle. A changed menu "
++    "or window alone is not evidence of progress on the original task."
+ )
+ 
+ 
+@@ -278,7 +288,8 @@
+         f"{STEERING_PREFIX} {_q(line, limit=None)}" for line in steering if str(line).strip()
+     ]
+     if said:
+-        parts.append({"text": "\n".join(said)})
++        parts.append({"text": "Persistent owner directions (oldest first; already fulfilled "
++                      "one-time requests do not need repeating):\n" + "\n".join(said)})
+     return [{"role": "user", "parts": parts}]
+ 
+ 
+@@ -398,6 +409,8 @@
+         + (f", url {_q(state.url)}" if state.url else ""),
+         f"Screen is {state.width_pt} x {state.height_pt} points; the screenshot is "
+         f"{state.scale:g}x (pixels = points x {state.scale:g}). Give x/y in points.",
++        "Window fullscreen: " + ("unknown" if state.window_fullscreen is None
++                                 else str(state.window_fullscreen).lower()) + " (native AX state).",
+         f"Perception tier: {state.tier}"
+         + (
+             " (this app exposes no accessibility elements: work from the screenshot and use "
+--- before/agent_host/computer_use/recovery.py
++++ after/agent_host/computer_use/recovery.py
+@@ -4,7 +4,7 @@
+ import json
+ import math
+ import re
+-from collections import Counter
++from collections import Counter, deque
+ from typing import Any
+ 
+ from agent_host.computer_use.actions import PlannedAction
+@@ -16,6 +16,28 @@
+         self.limit = limit
+         self.failures: Counter[str] = Counter()
+         self.unknown: set[str] = set()
++        self._transitions: deque[tuple[str, str] | None] = deque(maxlen=24)
++        self._cycle_blocks: set[tuple[str, str]] = set()
++
++    def record_transition(self, action: PlannedAction, state: ScreenState) -> None:
++        # Escape must remain usable to dismiss an open menu while leaving the cycle.
++        # Reads/waits never re-enter a mutating transition. They still count toward
++        # the governor's finite observation window and host budgets.
++        can_block = action.name not in {"read_text", "wait"} and not (
++            action.name == "key" and action.args.get("combo") == "escape"
++        )
++        self._transitions.append(self._cycle_key(action, state) if can_block else None)
++
++    def block_cycle(self, period: int) -> None:
++        if not 2 <= period <= 8:
++            raise ValueError("Invalid cycle period")
++        self._cycle_blocks.update(k for k in list(self._transitions)[-period:] if k is not None)
++
++    def cycle_blocked(self, action: PlannedAction, state: ScreenState) -> bool:
++        return self._cycle_key(action, state) in self._cycle_blocks
++
++    def _cycle_key(self, action: PlannedAction, state: ScreenState) -> tuple[str, str]:
++        return state.fingerprint(include_ids=False), self.key(action, state)
+ 
+     @staticmethod
+     def key(action: PlannedAction, state: ScreenState) -> str:
+--- before/agent_host/computer_use/screen_state.py
++++ after/agent_host/computer_use/screen_state.py
+@@ -81,6 +81,9 @@
+     tier: str
+     #: The app's number for this perceive (Ruling 86); -1 when the payload had none.
+     perceive_id: int = -1
++    # Native AXFullScreen on the perceived window. Missing/unsupported is unknown,
++    # never inferred from page text, menu labels or a display-sized frame.
++    window_fullscreen: bool | None = None
+ 
+     def element(self, id: int) -> Element | None:
+         """The element with this id, or ``None``."""
+@@ -89,15 +92,17 @@
+                 return el
+         return None
+ 
+-    def fingerprint(self) -> str:
++    def fingerprint(self, *, include_ids: bool = True) -> str:
+         """Hash of what is visible, for change detection (progress / post-checks).
+ 
+         Covers app, window title, url and each element's (id, role, label, value, frame).
+         The screenshot is excluded (it changes with the cursor, clock, animations), and so
+-        are focus/selection flags. Order of ``elements`` does not matter.
++        are focus/selection flags. Order of ``elements`` does not matter. Recovery can
++        omit per-perception IDs to recognise the same cycle after renumbering.
+         """
+         rows = sorted(
+-            (el.id, el.role, el.label, el.value, tuple(float(c) for c in el.frame))
++            (el.id if include_ids else 0, el.role, el.label, el.value,
++             tuple(float(c) for c in el.frame))
+             for el in self.elements
+         )
+         canonical = json.dumps(
+@@ -105,6 +110,7 @@
+                 self.app_name,
+                 self.window_title,
+                 self.url,
++                self.window_fullscreen,
+                 [
+                     [r_id, role, label, value, list(frame)]
+                     for r_id, role, label, value, frame in rows
+@@ -216,6 +222,9 @@
+     scale = _get_number(payload, "scale", "screen_state")
+     if scale <= 0:
+         raise ValueError("screen_state: 'scale' must be positive")
++    fullscreen = payload.get("window_fullscreen")
++    if fullscreen is not None and type(fullscreen) is not bool:
++        raise ValueError("screen_state: 'window_fullscreen' must be a boolean or null")
+ 
+     return ScreenState(
+         screenshot_png_b64=_get_str(payload, "screenshot_png_b64", "screen_state"),
+@@ -230,6 +239,7 @@
+         truncated=_get_bool(payload, "truncated", "screen_state"),
+         tier=tier,
+         perceive_id=_get_perceive_id(payload),
++        window_fullscreen=fullscreen,
+     )
+ 
+ 
+--- before/agent_host/computer_use/targets.py
++++ after/agent_host/computer_use/targets.py
+@@ -59,11 +59,13 @@
+     if (
+         not isinstance(raw, Mapping)
+         or not raw
+-        or set(raw) - {"bundle", "window", "url", "text", "role", "label"}
++        or set(raw) - {"bundle", "window", "url", "text", "role", "label", "fullscreen"}
+     ):
+         raise ValueError("Expectation must name an app, window, URL, text or element")
+     if any(not isinstance(v, str) or not v or len(v) > 2000 for v in raw.values()):
+         raise ValueError("Invalid expectation value")
++    if "fullscreen" in raw and raw["fullscreen"] not in {"true", "false"}:
++        raise ValueError("Fullscreen expectation must be 'true' or 'false'")
+     return dict(raw)
+ 
+ 
+@@ -71,6 +73,10 @@
+     expected = validate_expectation(raw)
+     values = {"bundle": state.bundle_id, "window": state.window_title, "url": state.url}
+     if any(expected[k] != values[k] for k in values if k in expected):
++        return False
++    if "fullscreen" in expected and state.window_fullscreen is not (
++        expected["fullscreen"] == "true"
++    ):
+         return False
+     elements = [e for e in state.elements if not e.secure and e.enabled]
+     if "role" in expected or "label" in expected:
+--- before/docs/computer-use-live-protocol.md
++++ after/docs/computer-use-live-protocol.md
+@@ -77,7 +77,7 @@
+ | Direction | action / method | payload |
+ |---|---|---|
+ | B→A | `perceive` | `{op_id, max_elements: 400}` |
+-| A→B | `computer.screen_state` | `{op_id, perceive_id, error?, screenshot_png_b64 ("" allowed), width_pt, height_pt, scale, app_name, bundle_id, window_title, url, elements: [Element], truncated, tier: "ax"\|"canvas"}` |
++| A→B | `computer.screen_state` | `{op_id, perceive_id, error?, screenshot_png_b64 ("" allowed), width_pt, height_pt, scale, app_name, bundle_id, window_title, window_fullscreen?, url, elements: [Element], truncated, tier: "ax"\|"canvas"}` |
+ | B→A | `act` | `{op_id, action: ActionPayload, expires_at_ms, perceive_id}` |
+ | A→B | `computer.act_result` | `{op_id, ok, error, used: "ax"\|"events", precheck: {found, frame, enabled}, after: Element\|null, typed_chars?}` |
+ | B→A | `ui` | `{kind, ...}` kinds: `arrow_to{x,y,label}`, `outline{frame,color}`, `step{index,text,status}`, `heard{text,effect}`, `state{state, mode}`, `guard{guard_id, category, action, what, what_truncated, full_what, why, buttons:[...], timeout_s, frame, owner_auth}`, `guard_resolved{guard_id, decision}`, `ask{ask_id, question}`, `ask_resolved{ask_id, reason}`, `done{summary}`, `error{text}` |
+@@ -893,3 +893,27 @@
+ generation, and no queued expectation. Every later mutation retains a fresh precheck;
+ completion still takes a fresh observation. Identical successfully persisted checkpoints
+ are not rewritten. No model or thinking setting is changed.
++
++### Fullscreen evidence and bounded cycle recovery (2026-10-22)
++
++`screen_state.window_fullscreen` is an optional boolean from the perceived native
++window's `AXFullScreen` attribute. Missing or null means unknown, never false. Strings,
++numbers and other types are rejected. The native reader only accepts a CFBoolean from
++an AXWindow; page text, menu labels and window geometry cannot supply this evidence.
++It remains available when screenshots are withheld. The field participates in change
++detection and is shown explicitly in the planner's screen header.
++
++`observe.expect.fullscreen` (also supported in routine expectations) accepts the strings
++`"true"` or `"false"`. Unknown state satisfies neither. After a fullscreen shortcut the
++planner observes the desired state instead of repeatedly toggling it. Persistent owner
++directions remain present, with explicit instruction to continue the original task once
++a one-time requested state is reached.
++
++The first detected navigation cycle gets one fresh-observation/replan opportunity per
++session, with a visible recovery status and a `computer_cycle_recovery` audit event.
++Transitions from that cycle are blocked on the same semantic screen, ignoring element
++ID renumbering. Escape remains available to dismiss a menu. All new input still crosses
++the ordinary guard, permission and precheck path; this is never an automatic retry.
++Unknown action outcomes cannot enter cycle recovery. A further cycle or repeated blocked
++proposals still stops. Stop, denials, task completion checks, model/step/time budgets and
++checkpoint uncertainty are unchanged; recovery does not count as completed task progress.
+--- before/tests/unit/test_cu_screen_state.py
++++ after/tests/unit/test_cu_screen_state.py
+@@ -447,6 +447,7 @@
+         "truncated",
+         "tier",
+         "perceive_id",  # Ruling 86
++        "window_fullscreen",  # Optional native window state; missing means unknown.
+     ]
+ 
+ 
+--- before/ui/AIAgentUI/Services/ComputerUse/Live/AXElementMap.swift
++++ after/ui/AIAgentUI/Services/ComputerUse/Live/AXElementMap.swift
+@@ -150,6 +150,8 @@
+     var windowTitle: String = ""
+     /// The page URL when the window shows a web page (http/https only, else "").
+     var url: String = ""
++    /// Native AXFullScreen for this window. Unsupported/unreadable is unknown.
++    var windowFullscreen: Bool? = nil
+ }
+ 
+ /// Maps the ids of the most recent element map back to AX elements. Reset by
+@@ -420,7 +422,7 @@
+         // window itself), the model has to work from the screenshot.
+         let tier = window == nil || (fromWindow <= 1 && !walk.truncated) ? "canvas" : "ax"
+         return ElementMap(elements: walk.elements, truncated: walk.truncated, tier: tier,
+-                          webAreaUnbuilt: walk.webAreaUnbuilt)
++                          webAreaUnbuilt: walk.webAreaUnbuilt, windowFullscreen: walk.windowFullscreen)
+     }
+ 
+     /// The page URL of the first listed web area (Safari and Chromium expose
+@@ -973,6 +975,7 @@
+     var stopped = false
+     /// Ruling 103: a web area with no (readable) children was met.
+     var webAreaUnbuilt = false
++    var windowFullscreen: Bool?
+ 
+     init(reader: any AXAttributeReading, registry: ElementRegistry, maxElements: Int, maxDepth: Int,
+          deadline: Date, screen: CGRect) {
+@@ -1012,6 +1015,13 @@
+     }
+ 
+     mutating func visitWindow(_ window: AXUIElement) {
++        // Only a native window attribute is evidence. Page text, menu labels and
++        // full-display geometry cannot claim fullscreen. Read even without pixels.
++        if inTime(), case let .values(attrs, errors) = reader.read(window, [kAXRoleAttribute, "AXFullScreen"]),
++           errors["AXFullScreen"] == nil, attrs[kAXRoleAttribute] as? String == "AXWindow",
++           let raw = attrs["AXFullScreen"], CFGetTypeID(raw) == CFBooleanGetTypeID() {
++            windowFullscreen = (raw as? NSNumber)?.boolValue
++        }
+         visit(window, depth: 0, clip: screen)
+     }
+ 
+--- before/ui/AIAgentUI/Services/ComputerUse/Live/ScreenStateProvider.swift
++++ after/ui/AIAgentUI/Services/ComputerUse/Live/ScreenStateProvider.swift
+@@ -185,7 +185,7 @@
+         let geometry = shot.map { DisplayGeometry(widthPt: $0.widthPt, heightPt: $0.heightPt, scale: $0.scale) }
+             ?? display()
+ 
+-        return [
++        var payload: [String: Any] = [
+             "op_id": opId,
+             "screenshot_png_b64": encoded,
+             "width_pt": geometry.widthPt,
+@@ -199,6 +199,8 @@
+             "truncated": map.truncated,
+             "tier": map.tier,
+         ]
++        if let fullscreen = map.windowFullscreen { payload["window_fullscreen"] = fullscreen }
++        return payload
+     }
+     /// Ruling 70: every captured window is either (a) a frame the scan walked
+     /// (each edge within 2 pt), or (b) a small menu/popover/tooltip window at
+--- /dev/null
++++ tests/unit/test_cu_fullscreen_recovery.py
+@@ -0,0 +1,216 @@
++"""Replay the reported fullscreen/View/Escape loop without any desktop or model IO."""
++
++from dataclasses import asdict, replace
++import json
++
++import pytest
++
++from agent_host.computer_use.actions import validate_action
++from agent_host.computer_use.governor import SafetyGovernor
++from agent_host.computer_use.reasoner import build_contents
++from agent_host.computer_use.recovery import RecoveryTracker
++from agent_host.computer_use.screen_state import parse_screen_state
++from agent_host.computer_use.targets import expectation_met
++from agent_host.computer_use.types import SessionPolicy
++from tests.unit.cu_live_fakes import Harness, act, done, el, ok_result, screen
++
++
++def window_state(fullscreen=None, *, menu=False, url=""):
++    elements = [
++        replace(el(1, "AXMenuBarItem", "View"), ancestry=("AXMenuBar",)),
++        el(2, "AXStaticText", "Hubble research"),
++    ]
++    if menu:
++        elements.append(el(3, "AXMenuItem", "Exit Full Screen"))
++    payload = asdict(screen(*elements, app="Safari", bundle="com.apple.Safari", url=url))
++    payload.pop("perceive_id")
++    payload["window_fullscreen"] = fullscreen
++    return parse_screen_state(json.loads(json.dumps(payload)))
++
++
++@pytest.mark.parametrize("value", [True, False, None])
++def test_native_fullscreen_state_reaches_planner(value):
++    state = window_state(value)
++    parts = build_contents("Research Hubble", state, [], ["Make Safari full screen"])
++    text = "\n".join(p.get("text", "") for p in parts[0]["parts"])
++    expected = "unknown" if value is None else str(value).lower()
++    assert f"Window fullscreen: {expected}" in text
++
++
++@pytest.mark.parametrize("value", ["true", 1, [], {}])
++def test_fullscreen_state_rejects_coerced_or_untrusted_values(value):
++    with pytest.raises(ValueError, match="window_fullscreen"):
++        window_state(value)
++
++
++def test_fullscreen_is_observable_even_when_geometry_and_elements_do_not_change():
++    assert window_state(True).fingerprint() != window_state(False).fingerprint()
++    assert expectation_met({"fullscreen": "true"}, window_state(True))
++    assert not expectation_met({"fullscreen": "false"}, window_state(True))
++    assert not expectation_met({"fullscreen": "false"}, window_state(None))
++    action = validate_action("observe", {"intent": "Wait for fullscreen",
++                                       "expect": {"fullscreen": "true"}}, window_state(False))
++    assert action.args["expect"] == {"fullscreen": "true"}
++    with pytest.raises(ValueError):
++        expectation_met({"fullscreen": "yes"}, window_state(True))
++
++
++def test_cycle_block_survives_renumbering_but_leaves_escape_and_other_pages_available():
++    tracker = RecoveryTracker()
++    closed, opened = window_state(True), window_state(True, menu=True)
++    click = validate_action("click", {"intent": "Open View", "element_id": 1}, closed)
++    escape = validate_action("key", {"intent": "Close menu", "combo": "escape"}, opened)
++    tracker.record_transition(click, closed)
++    tracker.record_transition(escape, opened)
++    tracker.block_cycle(2)
++    renumbered = replace(closed, elements=tuple(replace(e, id=e.id + 10)
++                                              for e in closed.elements))
++    again = validate_action("click", {"intent": "Other phrasing", "element_id": 11}, renumbered)
++    assert tracker.cycle_blocked(again, renumbered)
++    assert not tracker.cycle_blocked(escape, opened)
++    assert not tracker.cycle_blocked(click, replace(closed, url="https://science.nasa.gov"))
++
++
++def test_cycle_recovery_is_once_only_and_preserves_stop_and_budgets():
++    governor = SafetyGovernor(SessionPolicy(max_steps=50, max_agent_seconds=60))
++    assert not governor.recover_cycle()
++    for key in ["a", "b"] * 3:
++        last = governor.should_continue(1, 1, key)
++    assert last == (False, "cycle")
++    assert governor.recover_cycle()
++    assert governor.should_continue(50, 1, "new") == (False, "max_steps")
++    assert governor.should_continue(2, 60, "new") == (False, "max_agent_seconds")
++    for key in ["c", "d"] * 3:
++        last = governor.should_continue(2, 2, key)
++    assert last == (False, "cycle")
++    assert not governor.recover_cycle()
++    governor.stop()
++    assert not governor.recover_cycle()
++    assert governor.should_continue(2, 2, "new") == (False, "killed")
++
++
++@pytest.mark.asyncio
++async def test_fullscreen_observation_waits_for_native_state_without_toggling():
++    h = Harness([act("observe", expect={"fullscreen": "true"}), done("Hubble research")],
++                [window_state(False), window_state(False), window_state(True)])
++    outcome = await h.run()
++    assert outcome.ok, outcome.error
++    assert not h.actuator.payloads
++    assert h.screen.count >= 3
++
++
++def test_older_perception_is_unknown_and_owner_directions_remain_persistent():
++    raw = asdict(window_state())
++    raw.pop("window_fullscreen", None)
++    raw.pop("perceive_id")
++    old = parse_screen_state(json.loads(json.dumps(raw)))
++    assert old.window_fullscreen is None
++    prompt = build_contents("Research", old, [], ["Keep OWNER NOTE", "Make Safari full screen"])
++    text = "\n".join(part.get("text", "") for part in prompt[0]["parts"])
++    assert "Persistent owner directions" in text
++    assert 'User said: "Keep OWNER NOTE"' in text
++    assert 'User said: "Make Safari full screen"' in text
++
++
++def cycle_harness(steps, *, policy=None):
++    h = Harness(steps, [window_state()], decisions=["once"], policy=policy)
++    world = {"fullscreen": False, "menu": False, "url": ""}
++
++    async def perceive():
++        h.screen.count += 1
++        return window_state(**world)
++
++    async def execute(payload, *, perceive_id=None):
++        h.actuator.payloads.append(payload)
++        if payload["type"] == "key" and payload["combo"] == "cmd+ctrl+f":
++            world["fullscreen"] = not world["fullscreen"]
++        elif payload["type"] == "click":
++            world["menu"] = True
++        elif payload["type"] == "key" and payload["combo"] == "escape":
++            world["menu"] = False
++        elif payload["type"] == "navigate":
++            world["url"] = payload["url"]
++        return ok_result()
++
++    h.screen.perceive = perceive
++    h.actuator.act = execute
++    h.session.add_steering("Make Safari full screen, then continue the research")
++    return h
++
++
++@pytest.mark.asyncio
++async def test_fullscreen_menu_cycle_replans_and_continues_without_replaying_loop():
++    h = cycle_harness([
++        act("key", combo="cmd+ctrl+f"),
++        *[step for _ in range(3) for step in (act("click", element_id=1),
++                                            act("key", combo="escape"))],
++        act("click", element_id=1),  # Reopening the same loop must send no input.
++        act("navigate", url="https://science.nasa.gov/mission/hubble/"),
++        done("Hubble research"),
++    ])
++    outcome = await h.run("Research Hubble")
++    assert outcome.ok, outcome.error
++    assert sum(p["type"] == "click" for p in h.actuator.payloads) == 3
++    assert sum(p.get("combo") == "cmd+ctrl+f" for p in h.actuator.payloads) == 1
++    assert h.actuator.payloads[-1]["type"] == "navigate"
++    notes = [item.note for call in h.reasoner.calls for item in call["history"]]
++    assert any("cycle" in note and "replan" in note for note in notes)
++    assert any("No input sent" in note and "cycle" in note for note in notes)
++    assert h.prompt.asked  # Recovery must not bypass the navigation approval.
++
++
++@pytest.mark.asyncio
++async def test_recovery_still_stops_a_model_that_insists_on_the_same_cycle():
++    h = cycle_harness([
++        act("key", combo="cmd+ctrl+f"),
++        *[step for _ in range(8) for step in (act("click", element_id=1),
++                                            act("key", combo="escape"))],
++    ])
++    outcome = await h.run()
++    assert not outcome.ok
++    assert sum(p["type"] == "click" for p in h.actuator.payloads) == 3
++    assert "cycle" in outcome.error
++
++
++@pytest.mark.asyncio
++async def test_fullscreen_recovery_cannot_extend_host_step_budget():
++    h = cycle_harness([act("key", combo="cmd+ctrl+f"), act("click", element_id=1)],
++                      policy=SessionPolicy(max_steps=1))
++    outcome = await h.run()
++    assert not outcome.ok
++    assert len(h.actuator.payloads) == 1
++
++
++@pytest.mark.asyncio
++async def test_stop_during_cycle_recovery_prevents_any_further_planning_or_input():
++    h = cycle_harness([
++        act("key", combo="cmd+ctrl+f"),
++        *[step for _ in range(5) for step in (act("click", element_id=1),
++                                            act("key", combo="escape"))],
++    ])
++    original_emit = h.ui.emit
++
++    def stop_on_recovery(kind, **fields):
++        original_emit(kind, **fields)
++        if fields.get("text", "").startswith("Repeated cycle detected"):
++            h.session.controls.stop()
++
++    h.ui.emit = stop_on_recovery
++    outcome = await h.run()
++    assert not outcome.ok
++    assert "owner" in outcome.error.lower()
++    assert len(h.actuator.payloads) == len(h.reasoner.calls) == 6
++
++
++@pytest.mark.asyncio
++async def test_cycle_recovery_cannot_reset_model_call_budget():
++    h = cycle_harness([
++        act("key", combo="cmd+ctrl+f"),
++        *[step for _ in range(4) for step in (act("click", element_id=1),
++                                            act("key", combo="escape"))],
++    ], policy=SessionPolicy(max_model_calls=6))
++    outcome = await h.run()
++    assert not outcome.ok
++    assert "model-call budget" in outcome.error
++    assert len(h.reasoner.calls) == len(h.actuator.payloads) == 6
++
+--- /dev/null
++++ ui/Tests/AIAgentUITests/ComputerUseTests/FullscreenStateTests.swift
+@@ -0,0 +1,56 @@
++#if os(macOS)
++import ApplicationServices
++import Foundation
++import Testing
++@testable import AIAgentApp
++
++private enum FullscreenTestFailure: Error { case incorrectNativeState, unexpectedScreenshot }
++
++private func fullscreenPayload(_ extra: [String: AnyObject],
++                               errors: [String: AXError] = [:]) async throws -> [String: Any] {
++    let tree = FakeAXTree()
++    let content = tree.add(role: "AXStaticText", title: "Research")
++    let window = tree.add(role: "AXWindow", title: "Safari", frame: (0, 0, 1440, 900),
++                          children: [content], errors: errors, extra: extra)
++    let map = AXElementMapBuilder.build(window: window, menuBar: nil,
++        registry: ElementRegistry(), reader: tree, screen: CGRect(x: 0, y: 0, width: 1440, height: 900))
++    let provider = ScreenStateProvider(
++        screenshot: { _ in throw CancellationError() },
++        targetApp: { TargetApp(pid: 970_000, name: "Safari", bundleID: "com.apple.Safari") },
++        enableTree: { _ in false },
++        windowList: { _ in AXWindowListing(windows: [], complete: false) },
++        elementMap: { _, _, _ in map },
++        secureScan: { _ in SecureFieldScan(frames: [], complete: false) },
++        display: { DisplayGeometry(widthPt: 1440, heightPt: 900, scale: 2) },
++        accessibilityTrusted: { true }
++    )
++    return try await provider.capture(opId: "fullscreen-test", registry: ElementRegistry())
++}
++
++@Test(arguments: [true, false])
++func fullscreenNativeStateSurvivesPerceptionWithoutScreenshot(value: Bool) async throws {
++    let payload = try await fullscreenPayload(["AXFullScreen": NSNumber(value: value)])
++    guard payload["window_fullscreen"] as? Bool == value else {
++        throw FullscreenTestFailure.incorrectNativeState
++    }
++    guard payload["screenshot_png_b64"] as? String == "" else {
++        throw FullscreenTestFailure.unexpectedScreenshot
++    }
++}
++
++@Test func fullscreenUnavailableNeverGuessesFromWindowSizeOrText() async throws {
++    let samples: [[String: AnyObject]] = [[:], ["AXFullScreen": "true" as NSString],
++                                         ["AXFullScreen": NSNumber(value: 1)]]
++    for extra in samples {
++        let payload = try await fullscreenPayload(extra)
++        guard payload["window_fullscreen"] == nil else {
++            throw FullscreenTestFailure.incorrectNativeState
++        }
++    }
++    let errored = try await fullscreenPayload(["AXFullScreen": NSNumber(value: true)],
++                                              errors: ["AXFullScreen": .cannotComplete])
++    guard errored["window_fullscreen"] == nil else {
++        throw FullscreenTestFailure.incorrectNativeState
++    }
++}
++#endif

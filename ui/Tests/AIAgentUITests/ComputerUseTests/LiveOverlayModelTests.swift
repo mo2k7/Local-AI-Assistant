@@ -42,6 +42,7 @@ private final class FakeClock {
 
 @MainActor
 private func makeModel() -> (LiveOverlayModel, Recorder, FakeClock) {
+    _ = NSApplication.shared  // NSEvent bridging needs AppKit initialised; no window is shown.
     let clock = FakeClock()
     let model = LiveOverlayModel(now: { clock.now }, uptime: { clock.uptime })
     model.currentAppEvent = { [weak model] in model?.dispatchingKeyDown }
@@ -82,10 +83,13 @@ private func mouseEvent(
     pid: Int64? = 0,
     at uptime: TimeInterval? = 1_000
 ) -> NSEvent? {
-    let src = source.flatMap { CGEventSource(stateID: $0) }
+    // Isolated fixtures: constructing mouse events against live HID state can
+    // block in sandboxed tests. No event is posted; stamp the intended source.
+    let src = CGEventSource(stateID: .privateState)
     guard let cg = CGEvent(mouseEventSource: src, mouseType: type,
                            mouseCursorPosition: CGPoint(x: 10, y: 10), mouseButton: .left)
     else { return nil }
+    cg.setIntegerValueField(.eventSourceStateID, value: Int64((source ?? .privateState).rawValue))
     if tagged { cg.setIntegerValueField(.eventSourceUserData, value: LiveInput.syntheticTag) }
     if let number { cg.setIntegerValueField(.mouseEventNumber, value: number) }
     // Hardware events carry no source pid; constructed ones carry ours unless reset.
@@ -96,8 +100,9 @@ private func mouseEvent(
 
 /// A real (or tagged) mouse move whose own delta says where it started (Ruling 80).
 private func move(from start: CGPoint, to end: CGPoint, tagged: Bool = false) -> NSEvent? {
-    guard let cg = CGEvent(mouseEventSource: CGEventSource(stateID: .hidSystemState), mouseType: .mouseMoved,
+    guard let cg = CGEvent(mouseEventSource: CGEventSource(stateID: .privateState), mouseType: .mouseMoved,
                            mouseCursorPosition: end, mouseButton: .left) else { return nil }
+    cg.setIntegerValueField(.eventSourceStateID, value: Int64(CGEventSourceStateID.hidSystemState.rawValue))
     if tagged { cg.setIntegerValueField(.eventSourceUserData, value: LiveInput.syntheticTag) }
     cg.setIntegerValueField(.mouseEventDeltaX, value: Int64(end.x - start.x))
     cg.setIntegerValueField(.mouseEventDeltaY, value: Int64(end.y - start.y))
@@ -108,8 +113,9 @@ private func move(from start: CGPoint, to end: CGPoint, tagged: Bool = false) ->
 private func keyEvent(
     _ keyCode: CGKeyCode, source: CGEventSourceStateID?, tagged: Bool = false, at uptime: TimeInterval = 1_000
 ) -> NSEvent? {
-    let src = source.flatMap { CGEventSource(stateID: $0) }
+    let src = CGEventSource(stateID: .privateState)
     guard let cg = CGEvent(keyboardEventSource: src, virtualKey: keyCode, keyDown: true) else { return nil }
+    cg.setIntegerValueField(.eventSourceStateID, value: Int64((source ?? .privateState).rawValue))
     if tagged { cg.setIntegerValueField(.eventSourceUserData, value: LiveInput.syntheticTag) }
     cg.setIntegerValueField(.eventSourceUnixProcessID, value: 0)
     cg.timestamp = CGEventTimestamp(uptime * 1_000_000_000)
@@ -143,8 +149,9 @@ private func realUp(_ model: LiveOverlayModel, _ recorder: Recorder, _ n: Int64,
 /// A real Return keyDown being dispatched into the steer field.
 private func returnKey(source: CGEventSourceStateID? = .hidSystemState, tagged: Bool = false,
                        keyCode: CGKeyCode = 36, at uptime: TimeInterval) -> NSEvent? {
-    let src = source.flatMap { CGEventSource(stateID: $0) }
+    let src = CGEventSource(stateID: .privateState)
     guard let cg = CGEvent(keyboardEventSource: src, virtualKey: keyCode, keyDown: true) else { return nil }
+    cg.setIntegerValueField(.eventSourceStateID, value: Int64((source ?? .privateState).rawValue))
     if tagged { cg.setIntegerValueField(.eventSourceUserData, value: LiveInput.syntheticTag) }
     cg.setIntegerValueField(.eventSourceUnixProcessID, value: 0)
     cg.timestamp = CGEventTimestamp(uptime * 1_000_000_000)
@@ -187,8 +194,8 @@ private func realClick(_ model: LiveOverlayModel, _ recorder: Recorder, onCard: 
     realUp(model, recorder, n, action)
 }
 
-/// Arm the card the way a real owner does: the pointer is seen outside it,
-/// then enters it; the details have been seen to the end; 600 ms dwell.
+/// Legacy pointer/layout setup for tests that exercise those observations.
+/// Direct approval no longer requires any of this setup.
 @MainActor
 private func arm(_ model: LiveOverlayModel, _ clock: FakeClock) {
     model.guardPointerMoved(from: false, to: false)
@@ -197,7 +204,7 @@ private func arm(_ model: LiveOverlayModel, _ clock: FakeClock) {
     clock.advance(0.7)
 }
 
-/// The what-box was laid out and everything fits (the live read-to-end gate is open).
+/// The what-box was laid out and everything fits.
 @MainActor
 private func fits(_ model: LiveOverlayModel) {
     model.guardWhatGeometry(viewport: 180, content: 60, endMaxY: 61)
@@ -252,6 +259,7 @@ private func makeInvisibleTestPanel() -> LiveOverlayPanel {
     #expect(card.buttons == ["deny", "show_first", "once"])
     #expect(!card.buttons.contains("task"))
     #expect(card.buttonTitles == ["Deny", "Show me first", "Allow once"])
+    #expect(card.decisionButtons == ["deny", "once"])
     let value1 = model.isFrameRed
     #expect(value1)
     let value2 = model.state
@@ -272,6 +280,93 @@ private func makeInvisibleTestPanel() -> LiveOverlayPanel {
     model.apply(kind: "guard", payload: guardPayload(buttons: [], id: "g3"))
     let value5 = model.guardCard?.buttons
     #expect(value5 == ["deny"])
+}
+
+@MainActor @Test func directApprovalNeedsNoHoverScrollOrDwell() throws {
+    for button in ["once", "task"] {
+        let (model, recorder, _) = makeModel()
+        model.apply(kind: "guard", payload: guardPayload(what: String(repeating: "Detail\n", count: 60)))
+        // No pointer motion, measurement callback, scroll or clock advance.
+        #expect(model.isAllowArmed)
+        #expect(model.allowArmedShown)
+        realClick(model, recorder) { model.guardChoice(button) }
+        let decision = try #require(recorder.guards.first)
+        #expect(decision.approved)
+        #expect(decision.scope == button)
+        #expect(recorder.guards.count == 1)
+    }
+}
+
+@MainActor @Test func directHighRiskApprovalStillRequiresAuthentication() throws {
+    let (model, recorder, _) = makeModel()
+    let auth = ManualAuth()
+    model.ownerAuth = auth
+    model.apply(kind: "guard", payload: guardPayload(category: "delete", buttons: ["deny", "once"]))
+    #expect(model.isAllowArmed)
+    realClick(model, recorder) { model.guardChoice("once") }
+    #expect(auth.reasons.count == 1)
+    #expect(recorder.guards.isEmpty)
+}
+
+@MainActor @Test func agentMarkerFollowsOnlyTaggedInputWithoutAnArrowMessage() throws {
+    let (model, recorder, _) = makeModel()
+    let controller = LiveOverlayController(model: model)
+    let point = CGPoint(x: 400, y: 300)
+    controller.observedPointerEvent(try #require(move(from: .zero, to: point, tagged: true)))
+    #expect(model.agentCursor?.point == point)
+    #expect(model.arrow == nil)
+    controller.observedPointerEvent(try #require(move(from: point, to: CGPoint(x: 410, y: 310))))
+    #expect(model.agentCursor?.point == point) // Owner motion is a separate cursor.
+    controller.observedPointerEvent(try #require(mouseEvent(tagged: true)))
+    #expect(model.agentPointerHighlights.count == 1)
+    #expect(model.agentCursor?.point == CGPoint(x: 10, y: 10))
+    #expect(recorder.guards.isEmpty)
+    #expect(recorder.controls.isEmpty)
+}
+
+@MainActor @Test func agentMarkerKeepsBriefTargetHistoryWithoutDelayingNextAction() {
+    let (model, _, clock) = makeModel()
+    for x in [100, 200, 300, 400, 500] {
+        model.apply(kind: "arrow_to", payload: ["x": x, "y": 300, "label": "Target"])
+    }
+    #expect(model.agentCursor?.point == CGPoint(x: 500, y: 300))
+    #expect(model.agentCursor?.label == "Target")
+    #expect(model.agentPointerHighlights.map(\.point.x) == [200, 300, 400, 500])
+    model.agentPointerMoved(to: CGPoint(x: CGFloat.nan, y: 0))
+    #expect(model.agentCursor?.point == CGPoint(x: 500, y: 300))
+    clock.advance(1.5)
+    model.tick()
+    #expect(model.agentPointerHighlights.isEmpty)
+    #expect(model.agentCursor?.point == CGPoint(x: 500, y: 300)) // Marker persists while planning.
+}
+
+@MainActor @Test func agentMarkerYieldsToOwnerAndClearsWhenSessionEnds() {
+    let (model, _, _) = makeModel()
+    model.apply(kind: "arrow_to", payload: ["x": 200, "y": 300])
+    for state in ["paused", "taken_over", "stopped"] {
+        model.apply(kind: "state", payload: ["state": state])
+        #expect(!model.showsAgentCursor)
+    }
+    model.apply(kind: "state", payload: ["state": "running"])
+    #expect(model.showsAgentCursor)
+    model.endSession()
+    #expect(model.agentCursor == nil)
+    #expect(model.agentPointerHighlights.isEmpty)
+    model.reset()
+    #expect(model.agentCursor == nil)
+}
+
+@MainActor @Test func agentMovementBetweenMouseDownAndUpCannotApprove() throws {
+    let (model, recorder, _) = makeModel()
+    model.apply(kind: "guard", payload: guardPayload())
+    let down = realDown(model, recorder)
+    let controller = LiveOverlayController(model: model)
+    controller.observedPointerEvent(try #require(move(from: .zero, to: CGPoint(x: 300, y: 200), tagged: true)))
+    realUp(model, recorder, down) { model.guardChoice("once") }
+    #expect(recorder.guards.isEmpty)
+    #expect(model.allowArmedShown)
+    realClick(model, recorder) { model.guardChoice("once") }
+    #expect(recorder.guards.count == 1)
 }
 
 @MainActor @Test func guardResolvedClearsCardAndRedFrame() {
@@ -507,16 +602,16 @@ private func makeInvisibleTestPanel() -> LiveOverlayPanel {
     #expect(value41 == ["hand_back", "stop"])
     #expect(recorder.controls.map(\.action) == ["pause", "take_over"])
 
-    // Handing back needs a real click; then it reacts locally at once.
+    // Handing back needs a real click; it stays paused until the backend resumes.
     realClick(model, recorder, onCard: false) { model.control("hand_back") }
     let value42 = model.state
-    #expect(value42 == "running")
+    #expect(value42 == "taken_over")
     #expect(recorder.controls.map(\.action) == ["pause", "take_over", "hand_back"])
 
     // The backend's state event is the source of truth.
-    model.apply(kind: "state", payload: ["state": "paused", "mode": "auto"])
+    model.apply(kind: "state", payload: ["state": "running", "mode": "auto"])
     let value43 = model.state
-    #expect(value43 == "paused")
+    #expect(value43 == "running")
 }
 
 @MainActor @Test func guardStateHidesPauseInBar() {
@@ -671,7 +766,7 @@ private func makeInvisibleTestPanel() -> LiveOverlayPanel {
     panel.inputSuspended = true
     #expect(!panel.shouldDeliver(real))
 
-    // Synthetic pointer moves never arm the guard card.
+    // Synthetic pointer moves never count as owner motion or consent.
     let (model, recorder, clock) = makeModel()
     model.apply(kind: "guard", payload: guardPayload())
     fits(model)
@@ -683,8 +778,8 @@ private func makeInvisibleTestPanel() -> LiveOverlayPanel {
     controller.pointerMoved(try #require(move(from: CGPoint(x: 10, y: 10), to: CGPoint(x: 700, y: 700), tagged: true)),
                             at: CGPoint(x: 700, y: 700))
     clock.advance(1)
-    let armed1 = model.isAllowArmed
-    #expect(!armed1)
+    #expect(model.guardCard?.pointerEntered == false)
+    #expect(recorder.guards.isEmpty)
     // A synthetic (tagged) mouse-down is never recorded, so its mouse-up can't approve.
     model.noteMouseDown(try #require(mouseEvent(.leftMouseDown, tagged: true, number: 77, at: clock.uptime)),
                         onGuardCard: true)
@@ -703,50 +798,22 @@ private func makeInvisibleTestPanel() -> LiveOverlayPanel {
     #expect(recorder.guards.count == 1)
 }
 
-@MainActor @Test func allowNotArmedBeforeDwell() {
+@MainActor @Test func availableChoicesNeverApproveWithoutOwnerDecision() {
     let (model, recorder, clock) = makeModel()
     model.apply(kind: "guard", payload: guardPayload())
-
-    // Pointer entered from outside, details seen, but the card has only been up 300 ms.
-    model.guardPointerMoved(from: false, to: false)
-    model.guardPointerMoved(from: false, to: true)
-    fits(model)
-    clock.advance(0.3)
-    let armed3 = model.isAllowArmed
-    #expect(!armed3)
-    realClick(model, recorder) { model.guardChoice("once") }
-    realClick(model, recorder) { model.guardChoice("task") }
-    #expect(recorder.guards.isEmpty)
-
-    // Dwell passed but the pointer never entered: still not armed.
-    let (model2, recorder2, clock2) = makeModel()
-    model2.apply(kind: "guard", payload: guardPayload())
-    fits(model2)
-    clock2.advance(5)
-    model2.tick()
-    let armed4 = model2.isAllowArmed
-    #expect(!armed4)
-    realClick(model2, recorder2) { model2.guardChoice("once") }
-    #expect(recorder2.guards.isEmpty)
-
-    // Deny never needs arming.
-    model2.guardChoice("deny")
-    #expect(recorder2.guards.count == 1)
-    let denied = recorder2.guards.first?.approved ?? true
-    #expect(!denied)
-
-    // A new guard re-arms from scratch: even well past the dwell, it is not
-    // armed until the pointer enters it again.
-    clock.advance(1)
-    let armed5 = model.isAllowArmed
-    #expect(armed5)
-    model.apply(kind: "guard", payload: guardPayload(id: "second"))
-    let armed6 = model.isAllowArmed
-    #expect(!armed6)
-    clock.advance(2)
+    #expect(model.isAllowArmed)
+    #expect(model.allowArmedShown)
+    clock.advance(5)
     model.tick()
-    let armed7 = model.isAllowArmed
-    #expect(!armed7)
+    #expect(model.allowArmedShown)
+    #expect(recorder.guards.isEmpty)
+    model.guardChoice("deny")
+    #expect(recorder.guards.count == 1)
+    #expect(recorder.guards.first?.approved == false)
+    model.apply(kind: "guard", payload: guardPayload(id: "second"))
+    #expect(model.allowArmedShown)
+    #expect(model.guardCard?.decisionButtons == ["deny", "once", "task"])
+    #expect(recorder.guards.count == 1)
 }
 
 @MainActor @Test func keyboardCannotApproveGuard() throws {
@@ -838,11 +905,11 @@ private func makeInvisibleTestPanel() -> LiveOverlayPanel {
     }
     #expect(recorder.guards.isEmpty)
 
-    // A mouse-down made before the card armed doesn't count either.
-    let (m2, r2, c2) = makeModel()
+    // A mouse-down made on a replaced card cannot approve its replacement.
+    let (m2, r2, _) = makeModel()
     m2.apply(kind: "guard", payload: guardPayload())
-    let early = realDown(m2, r2)  // down while not armed
-    arm(m2, c2)
+    let early = realDown(m2, r2)
+    m2.apply(kind: "guard", payload: guardPayload(id: "replacement"))
     realUp(m2, r2, early) { m2.guardChoice("once") }
     #expect(r2.guards.isEmpty)
 
@@ -866,91 +933,47 @@ private func makeInvisibleTestPanel() -> LiveOverlayPanel {
     #expect(r3.controls.map(\.action) == ["stop"])
 }
 
-@MainActor @Test func cursorParkedOnCardDoesNotArm() throws {
-    // Model: moves only ever inside the card (cursor parked where it appeared) never arm.
-    let (model, recorder, clock) = makeModel()
+@MainActor @Test func cardMovementInvalidatesInFlightClickButNeedsNoNewHover() throws {
+    let (model, recorder, _) = makeModel()
     model.apply(kind: "guard", payload: guardPayload())
-    fits(model)
-    for _ in 0..<5 { model.guardPointerMoved(from: true, to: true) }
-    clock.advance(2)
-    let armed11 = model.isAllowArmed
-    #expect(!armed11)
-    model.guardPointerMoved(from: false, to: false)
-    model.guardPointerMoved(from: false, to: true)
-    let armed12 = model.isAllowArmed
-    #expect(armed12)
-
-    // If the card moves under the pointer, arming starts over.
-    model.guardCardMoved()
-    let armed13 = model.isAllowArmed
-    #expect(!armed13)
-    realClick(model, recorder) { model.guardChoice("once") }
-    #expect(recorder.guards.isEmpty)
-
-    // Controller: moves while the card's frame is unknown never count as "outside".
-    let (m2, _, c2) = makeModel()
-    m2.apply(kind: "guard", payload: guardPayload(id: "parked"))
-    fits(m2)
-    let controller = LiveOverlayController(model: m2)
-    controller.pointerMoved(try #require(move(from: CGPoint(x: 10, y: 10), to: CGPoint(x: 700, y: 700))),
-                            at: CGPoint(x: 700, y: 700))  // frame not known yet
+    let controller = LiveOverlayController(model: model)
     let frame = CGRect(x: 600, y: 600, width: 420, height: 240)
     controller.guardCardFrameChanged(frame)
-    controller.pointerMoved(try #require(move(from: CGPoint(x: 700, y: 700), to: CGPoint(x: 705, y: 702))),
-                            at: CGPoint(x: 705, y: 702))  // inside, no outside seen since
-    c2.advance(2)
-    let armed14 = m2.isAllowArmed
-    #expect(!armed14)
-    // A frame change for the same card resets arming.
-    controller.pointerMoved(try #require(move(from: CGPoint(x: 705, y: 702), to: CGPoint(x: 10, y: 10))),
-                            at: CGPoint(x: 10, y: 10))
-    controller.pointerMoved(try #require(move(from: CGPoint(x: 10, y: 10), to: CGPoint(x: 700, y: 700))),
-                            at: CGPoint(x: 700, y: 700))
-    let armed15 = m2.isAllowArmed
-    #expect(armed15)
+    #expect(model.allowArmedShown)
+    let down = realDown(model, recorder)
     controller.guardCardFrameChanged(frame.offsetBy(dx: 0, dy: 40))
-    let armed16 = m2.isAllowArmed
-    #expect(!armed16)
+    realUp(model, recorder, down) { model.guardChoice("once") }
+    #expect(recorder.guards.isEmpty)
+    #expect(model.allowArmedShown)
+    // The next complete real click works, even with a stationary pointer.
+    realClick(model, recorder) { model.guardChoice("once") }
+    #expect(recorder.guards.count == 1)
 }
 
-@MainActor @Test func hiddenTailKeepsAllowDisabledUntilScrolled() throws {
-    let (model, recorder, clock) = makeModel()
+@MainActor @Test func completeLongDetailsAreAvailableWithoutScrollButStillRequireAuth() throws {
+    let (model, recorder, _) = makeModel()
+    let auth = ManualAuth()
+    model.ownerAuth = auth
     let what = "echo ok" + String(repeating: "\n", count: 21) + "rm -rf ~"
     model.apply(kind: "guard", payload: guardPayload(category: "shell", buttons: ["deny", "once"], what: what))
-    let inBox = whatBox(model)
     let card = try #require(model.guardCard)
     #expect(card.what == "echo ok\n⏎ ×20 blank lines\nrm -rf ~")
     #expect(card.whatLineCount == 3)
-
-    // Pointer in, dwell passed, but the end of the details was never seen.
-    model.guardPointerMoved(from: false, to: false)
-    model.guardPointerMoved(from: false, to: true)
-    clock.advance(1)
-    let armed17 = model.isAllowArmed
-    #expect(!armed17)
+    #expect(model.allowArmedShown)
     realClick(model, recorder) { model.guardChoice("once") }
+    #expect(auth.reasons.count == 1)
     #expect(recorder.guards.isEmpty)
-    #expect(LiveOverlayModel.notArmedNote(card) == "Scroll to the end of the details to enable Allow.")
-
-    // Once the owner really scrolls the end into view, a fresh real click approves.
-    model.guardWhatGeometry(viewport: 180, content: 400, endMaxY: 400)
-    model.noteRealScroll(timestamp: clock.uptime, location: inBox, deltaY: -40)
-    model.guardWhatGeometry(viewport: 180, content: 400, endMaxY: 180)
-    let armed18 = model.isAllowArmed
-    #expect(armed18)
-    realClick(model, recorder) { model.guardChoice("once") }
+    auth.finish(true)
     #expect(recorder.guards.count == 1)
 
-    // A long command keeps its line count; a backend-truncated one is flagged.
     let long = (1...50).map { "line \($0)" }.joined(separator: "\n")
     model.apply(kind: "guard", payload: guardPayload(what: long, id: "long"))
-    let value63 = model.guardCard?.whatLineCount
-    #expect(value63 == 50)
-    let longTruncated = model.guardCard?.whatTruncated ?? true
-    #expect(!longTruncated)
+    #expect(model.guardCard?.whatLineCount == 50)
+    #expect(model.guardCard?.whatTruncated == false)
+    #expect(model.allowArmedShown)
     model.apply(kind: "guard", payload: guardPayload(what: "rm a b c … [truncated]", id: "cut"))
-    let cut = model.guardCard?.whatTruncated ?? false
-    #expect(cut)
+    #expect(model.guardCard?.whatTruncated == true)
+    #expect(!model.allowArmedShown)
 }
 
 @Test func blankLineRunsAreCollapsedVisibly() {
@@ -1158,9 +1181,10 @@ private func makeInvisibleTestPanel() -> LiveOverlayPanel {
 // MARK: - Task 12 fix round 2
 
 private func scrollEvent(source: CGEventSourceStateID? = .hidSystemState, tagged: Bool = false) -> NSEvent? {
-    let src = source.flatMap { CGEventSource(stateID: $0) }
+    let src = CGEventSource(stateID: .privateState)
     guard let cg = CGEvent(scrollWheelEvent2Source: src, units: .line, wheelCount: 1, wheel1: -3, wheel2: 0, wheel3: 0)
     else { return nil }
+    cg.setIntegerValueField(.eventSourceStateID, value: Int64((source ?? .privateState).rawValue))
     if tagged { cg.setIntegerValueField(.eventSourceUserData, value: LiveInput.syntheticTag) }
     return NSEvent(cgEvent: cg)
 }
@@ -1199,29 +1223,30 @@ private func armPointerOnly(_ model: LiveOverlayModel, _ clock: FakeClock) {
     }
 }
 
-@MainActor @Test func scrollBackUpDisablesAllow() {
+@MainActor @Test func scrollingDetailsNeverDisablesValidChoices() {
     let (model, recorder, clock) = makeModel()
     let inBox = whatBox(model)
     model.apply(kind: "guard", payload: guardPayload(what: (1...40).map { "line \($0)" }.joined(separator: "\n")))
     armPointerOnly(model, clock)
     model.guardWhatGeometry(viewport: 180, content: 560, endMaxY: 560)
-    let armedTop = model.isAllowArmed
+    let armedTop = model.guardCard?.whatEndInView == true
     #expect(!armedTop)
-    // The owner scrolls to the end: armed.
+    // The visible-end indicator follows real scrolling.
     model.noteRealScroll(timestamp: clock.uptime, location: inBox, deltaY: -40)
     model.guardWhatGeometry(viewport: 180, content: 560, endMaxY: 180)
-    let armedEnd = model.isAllowArmed
+    let armedEnd = model.guardCard?.whatEndInView == true
     #expect(armedEnd)
-    // ...and back up: disarmed again (no latch); a click now is refused.
+    // Scrolling back up changes that indicator without disabling decisions.
     model.noteRealScroll(timestamp: clock.uptime, location: inBox, deltaY: 40)
     model.guardWhatGeometry(viewport: 180, content: 560, endMaxY: 400)
-    let armedBackUp = model.isAllowArmed
+    let armedBackUp = model.guardCard?.whatEndInView == true
     #expect(!armedBackUp)
+    #expect(model.allowArmedShown)
     realClick(model, recorder) { model.guardChoice("once") }
-    #expect(recorder.guards.isEmpty)
+    #expect(recorder.guards.count == 1)
 }
 
-@MainActor @Test func offsetChangeWithoutRealScrollResetsGate() {
+@MainActor @Test func programmaticScrollCannotRecordConsent() {
     let (model, recorder, clock) = makeModel()
     let inBox = whatBox(model)
     model.apply(kind: "guard", payload: guardPayload(what: (1...40).map { "line \($0)" }.joined(separator: "\n")))
@@ -1230,32 +1255,32 @@ private func armPointerOnly(_ model: LiveOverlayModel, _ clock: FakeClock) {
     // An AX scroll-bar value set / AXScrollToVisible jumps to the end: no real scroll.
     clock.advance(1)
     model.guardWhatGeometry(viewport: 180, content: 560, endMaxY: 180)
-    let armedByAX = model.isAllowArmed
+    let armedByAX = model.guardCard?.whatEndInView == true
     #expect(!armedByAX)
-    realClick(model, recorder) { model.guardChoice("once") }
+    model.guardChoice("once")  // AX invocation has no real click.
     #expect(recorder.guards.isEmpty)
     // A real scroll opens it; a later programmatic nudge (end still visible) closes it again.
     model.noteRealScroll(timestamp: clock.uptime, location: inBox, deltaY: -40)
     model.guardWhatGeometry(viewport: 180, content: 560, endMaxY: 179)
-    let armedReal = model.isAllowArmed
+    let armedReal = model.guardCard?.whatEndInView == true
     #expect(armedReal)
     clock.advance(1)
     model.guardWhatGeometry(viewport: 180, content: 560, endMaxY: 170)
-    let armedAfterNudge = model.isAllowArmed
+    let armedAfterNudge = model.guardCard?.whatEndInView == true
     #expect(!armedAfterNudge)
 }
 
-@MainActor @Test func fittingWhatEnablesAllowWithoutScroll() {
+@MainActor @Test func layoutMeasurementDoesNotGateValidChoices() {
     let (model, recorder, clock) = makeModel()
     model.apply(kind: "guard", payload: guardPayload())
     armPointerOnly(model, clock)
     // Not measured yet (zero viewport / zero content) is never "fits".
     model.guardWhatGeometry(viewport: 0, content: 0, endMaxY: 0)
     let armedZero = model.isAllowArmed
-    #expect(!armedZero)
+    #expect(armedZero)
     model.guardWhatGeometry(viewport: 0, content: 60, endMaxY: 61)
     let armedUnmeasured = model.isAllowArmed
-    #expect(!armedUnmeasured)
+    #expect(armedUnmeasured)
     // Measured and it fits: armed with no scrolling at all.
     model.guardWhatGeometry(viewport: 60, content: 60, endMaxY: 61)
     let armedFits = model.isAllowArmed
@@ -1326,32 +1351,17 @@ private func armPointerOnly(_ model: LiveOverlayModel, _ clock: FakeClock) {
     #expect(cleared == nil)
 }
 
-@MainActor @Test func syntheticMoveBetweenOutsideAndInsideResetsArming() throws {
-    let (model, recorder, clock) = makeModel()
+@MainActor @Test func syntheticMotionCannotApproveButDoesNotLockOutNextOwnerClick() throws {
+    let (model, recorder, _) = makeModel()
     model.apply(kind: "guard", payload: guardPayload())
-    fits(model)
     let controller = LiveOverlayController(model: model)
     controller.guardCardFrameChanged(CGRect(x: 600, y: 600, width: 420, height: 240))
-    clock.advance(1)
-    controller.pointerMoved(try #require(move(from: CGPoint(x: 5, y: 5), to: CGPoint(x: 10, y: 10))),
-                            at: CGPoint(x: 10, y: 10))       // real, outside
     controller.pointerMoved(try #require(move(from: CGPoint(x: 10, y: 10), to: CGPoint(x: 700, y: 700), tagged: true)),
-                            at: CGPoint(x: 700, y: 700))     // the agent moves the pointer
-    controller.pointerMoved(try #require(move(from: CGPoint(x: 700, y: 700), to: CGPoint(x: 705, y: 705))),
-                            at: CGPoint(x: 705, y: 705))     // real, inside
-    let armedAfterSynthetic = model.isAllowArmed
-    #expect(!armedAfterSynthetic)
-    // A clean real sequence arms; a click within 300 ms of the entry is refused…
-    controller.pointerMoved(try #require(move(from: CGPoint(x: 705, y: 705), to: CGPoint(x: 10, y: 10))),
-                            at: CGPoint(x: 10, y: 10))
-    controller.pointerMoved(try #require(move(from: CGPoint(x: 10, y: 10), to: CGPoint(x: 705, y: 705))),
-                            at: CGPoint(x: 705, y: 705))
-    let armedClean = model.isAllowArmed
-    #expect(armedClean)
-    realClick(model, recorder) { model.guardChoice("once") }
+                            at: CGPoint(x: 700, y: 700))
+    #expect(model.guardCard?.pointerEntered == false)
+    #expect(model.allowArmedShown)
+    model.guardChoice("once")
     #expect(recorder.guards.isEmpty)
-    // …one 300 ms or more after it is accepted.
-    clock.advance(0.35)
     realClick(model, recorder) { model.guardChoice("once") }
     #expect(recorder.guards.count == 1)
 }
@@ -1499,17 +1509,12 @@ private func armPointerOnly(_ model: LiveOverlayModel, _ clock: FakeClock) {
     #expect(recorder.guards.isEmpty)
 }
 
-@MainActor @Test func clickBeforeArmingSaysMoveOntoCard() {
-    let (model, recorder, clock) = makeModel()
+@MainActor @Test func directClickNeedsNoPointerInstruction() {
+    let (model, recorder, _) = makeModel()
     model.apply(kind: "guard", payload: guardPayload())
-    fits(model)
-    let n = realDown(model, recorder)  // down on the card before it armed
-    model.guardPointerMoved(from: false, to: false)
-    model.guardPointerMoved(from: false, to: true)
-    clock.advance(0.7)
-    realUp(model, recorder, n) { model.guardChoice("once") }
-    let note = model.rejectionNote
-    #expect(note == LiveOverlayModel.clickBeforeArmedNote)
+    realClick(model, recorder) { model.guardChoice("once") }
+    #expect(recorder.guards.count == 1)
+    #expect(model.rejectionNote == nil)
 }
 
 // MARK: - Ruling 78: shell cards list non-ASCII scalars
@@ -1551,7 +1556,7 @@ private func armPointerOnly(_ model: LiveOverlayModel, _ clock: FakeClock) {
 
 // MARK: - Task 12 fix round 3
 
-@MainActor @Test func axJumpAfterPanelScrollElsewhereClosesGate() {
+@MainActor @Test func scrollElsewhereCannotMarkDetailsRead() {
     let (model, recorder, clock) = makeModel()
     model.apply(kind: "guard", payload: guardPayload(what: (1...40).map { "line \($0)" }.joined(separator: "\n")))
     _ = whatBox(model)
@@ -1560,13 +1565,13 @@ private func armPointerOnly(_ model: LiveOverlayModel, _ clock: FakeClock) {
     // A real scroll in the task panel (outside the what-box), then an AX jump to the end.
     model.noteRealScroll(timestamp: clock.uptime, location: CGPoint(x: 1200, y: 300), deltaY: -40)
     model.guardWhatGeometry(viewport: 180, content: 560, endMaxY: 180)
-    let armed = model.isAllowArmed
+    let armed = model.guardCard?.whatEndInView == true
     #expect(!armed)
-    realClick(model, recorder) { model.guardChoice("once") }
+    model.guardChoice("once")  // No hardware click accompanied the AX jump.
     #expect(recorder.guards.isEmpty)
 }
 
-@MainActor @Test func scrollInBoxOppositeDirectionDoesNotTrust() {
+@MainActor @Test func scrollInBoxOppositeDirectionDoesNotMarkDetailsRead() {
     let (model, _, clock) = makeModel()
     model.apply(kind: "guard", payload: guardPayload(what: (1...40).map { "line \($0)" }.joined(separator: "\n")))
     let inBox = whatBox(model)
@@ -1575,12 +1580,12 @@ private func armPointerOnly(_ model: LiveOverlayModel, _ clock: FakeClock) {
     // A real scroll UP inside the box, but the content jumps DOWN to the end.
     model.noteRealScroll(timestamp: clock.uptime, location: inBox, deltaY: 40)
     model.guardWhatGeometry(viewport: 180, content: 560, endMaxY: 180)
-    let armedOpposite = model.isAllowArmed
+    let armedOpposite = model.guardCard?.whatEndInView == true
     #expect(!armedOpposite)
     // The same scroll in the matching direction is trusted.
     model.noteRealScroll(timestamp: clock.uptime, location: inBox, deltaY: -40)
     model.guardWhatGeometry(viewport: 180, content: 560, endMaxY: 179)
-    let armedMatching = model.isAllowArmed
+    let armedMatching = model.guardCard?.whatEndInView == true
     #expect(armedMatching)
 }
 
@@ -1631,7 +1636,7 @@ private func armPointerOnly(_ model: LiveOverlayModel, _ clock: FakeClock) {
     #expect(LiveOverlayModel.steerFieldMaxLines == 4)
 }
 
-@MainActor @Test func warpOntoCardThenJiggleDoesNotArm() throws {
+@MainActor @Test func warpOntoCardThenJiggleDoesNotRecordOwnerEntry() throws {
     let (model, _, clock) = makeModel()
     model.apply(kind: "guard", payload: guardPayload())
     fits(model)
@@ -1647,17 +1652,17 @@ private func armPointerOnly(_ model: LiveOverlayModel, _ clock: FakeClock) {
                             at: CGPoint(x: 703, y: 701))
     controller.pointerMoved(try #require(move(from: CGPoint(x: 703, y: 701), to: CGPoint(x: 706, y: 702))),
                             at: CGPoint(x: 706, y: 702))
-    let armed = model.isAllowArmed
+    let armed = model.guardCard?.pointerEntered == true
     #expect(!armed)
     // Warped again to just outside the edge, then a real jiggle crosses in: the
     // earlier real "outside" was voided by the warp, so this is not an entry.
     controller.pointerMoved(try #require(move(from: CGPoint(x: 595, y: 700), to: CGPoint(x: 605, y: 700))),
                             at: CGPoint(x: 605, y: 700))
-    let armedAfterCrossing = model.isAllowArmed
+    let armedAfterCrossing = model.guardCard?.pointerEntered == true
     #expect(!armedAfterCrossing)
 }
 
-@MainActor @Test func realEntryWithDeltaFromOutsideArms() throws {
+@MainActor @Test func realEntryWithDeltaFromOutsideIsRecorded() throws {
     let (model, _, clock) = makeModel()
     model.apply(kind: "guard", payload: guardPayload())
     fits(model)
@@ -1669,7 +1674,7 @@ private func armPointerOnly(_ model: LiveOverlayModel, _ clock: FakeClock) {
     // One move whose own delta starts outside and ends inside: a real entry.
     controller.pointerMoved(try #require(move(from: CGPoint(x: 590, y: 590), to: CGPoint(x: 610, y: 610))),
                             at: CGPoint(x: 610, y: 610))
-    let armed = model.isAllowArmed
+    let armed = model.guardCard?.pointerEntered == true
     #expect(armed)
 }
 
@@ -1751,8 +1756,9 @@ private func armPointerOnly(_ model: LiveOverlayModel, _ clock: FakeClock) {
 
 private func cmdKey(_ keyCode: CGKeyCode, tagged: Bool = false,
                     source: CGEventSourceStateID = .hidSystemState) -> NSEvent? {
-    guard let cg = CGEvent(keyboardEventSource: CGEventSource(stateID: source), virtualKey: keyCode, keyDown: true)
+    guard let cg = CGEvent(keyboardEventSource: CGEventSource(stateID: .privateState), virtualKey: keyCode, keyDown: true)
     else { return nil }
+    cg.setIntegerValueField(.eventSourceStateID, value: Int64(source.rawValue))
     cg.flags = .maskCommand
     if tagged { cg.setIntegerValueField(.eventSourceUserData, value: LiveInput.syntheticTag) }
     cg.setIntegerValueField(.eventSourceUnixProcessID, value: 0)
@@ -1823,7 +1829,7 @@ private func cmdKey(_ keyCode: CGKeyCode, tagged: Bool = false,
     #expect(afterFakeEsc)
 }
 
-@MainActor @Test func warpJustOutsideCardThenRealEntryDoesNotArm() {
+@MainActor @Test func warpJustOutsideCardDoesNotRecordOwnerEntry() {
     let (model, _, clock) = makeModel()
     model.apply(kind: "guard", payload: guardPayload())
     fits(model)
@@ -1832,48 +1838,28 @@ private func cmdKey(_ keyCode: CGKeyCode, tagged: Bool = false,
     model.realPointerMoved(start: CGPoint(x: 5, y: 5), end: CGPoint(x: 10, y: 10), card: card)
     // Warped to just outside the card (no event), then a real move crosses in.
     model.realPointerMoved(start: CGPoint(x: 595, y: 700), end: CGPoint(x: 605, y: 700), card: card)
-    let armed = model.isAllowArmed
+    let armed = model.guardCard?.pointerEntered == true
     #expect(!armed)
     // A continuous real path in does arm.
     model.realPointerMoved(start: CGPoint(x: 605, y: 700), end: CGPoint(x: 590, y: 700), card: card)
     model.realPointerMoved(start: CGPoint(x: 590, y: 700), end: CGPoint(x: 610, y: 700), card: card)
-    let armedContinuous = model.isAllowArmed
+    let armedContinuous = model.guardCard?.pointerEntered == true
     #expect(armedContinuous)
 }
 
-@MainActor @Test func warpInsideCardBeforeClickRefusesApproval() throws {
+@MainActor @Test func directOwnerClickDoesNotDependOnPriorPointerLocation() throws {
     let (model, recorder, clock) = makeModel()
     model.apply(kind: "guard", payload: guardPayload())
-    fits(model)
     let card = CGRect(x: 600, y: 600, width: 420, height: 240)
     model.realPointerMoved(start: CGPoint(x: 500, y: 500), end: CGPoint(x: 590, y: 700), card: card)
-    model.realPointerMoved(start: CGPoint(x: 590, y: 700), end: CGPoint(x: 700, y: 700), card: card)
-    clock.advance(1)
-    let armed = model.isAllowArmed
-    #expect(armed)
-    // The cursor is warped onto Allow (no event); the owner's click lands there.
+    model.realPointerMoved(start: CGPoint(x: 700, y: 700), end: CGPoint(x: 705, y: 700), card: card)
     recorder.nextEventNumber += 1
     let n = recorder.nextEventNumber
     model.noteMouseDown(try #require(mouseEvent(.leftMouseDown, number: n, at: clock.uptime)),
                         onGuardCard: true, at: CGPoint(x: 850, y: 800))
     realUp(model, recorder, n) { model.guardChoice("once") }
-    #expect(recorder.guards.isEmpty)
-    let note = model.rejectionNote
-    #expect(note == LiveOverlayModel.pointerMovedNote)
-    let armedAfter = model.isAllowArmed
-    #expect(!armedAfter)
-    // After the warp, a fresh real entry onto the bar re-enables release
-    // controls, and a down where the last real move ended is fine.
-    model.apply(kind: "state", payload: ["state": "paused", "mode": "auto"])
-    model.controlRegions = [CGRect(x: 50, y: 20, width: 350, height: 30)]
-    model.realPointerMoved(start: CGPoint(x: 850, y: 800), end: CGPoint(x: 100, y: 80), card: card)
-    model.realPointerMoved(start: CGPoint(x: 100, y: 80), end: CGPoint(x: 100, y: 30), card: card)
-    recorder.nextEventNumber += 1
-    let m = recorder.nextEventNumber
-    model.noteMouseDown(try #require(mouseEvent(.leftMouseDown, number: m, at: clock.uptime)),
-                        onGuardCard: false, at: CGPoint(x: 101, y: 30))
-    realUp(model, recorder, m) { model.control("resume") }
-    #expect(recorder.controls.map(\.action) == ["resume"])
+    #expect(recorder.guards.count == 1)
+    #expect(model.rejectionNote == nil)
 }
 
 @MainActor @Test func edgeClampedMoveIsNotTreatedAsWarp() {
@@ -1889,7 +1875,7 @@ private func cmdKey(_ keyCode: CGKeyCode, tagged: Bool = false,
     // Pushing against the left edge while moving down onto the card: the x
     // delta is eaten by the edge (start x 5, location x 0) — still a real entry.
     model.realPointerMoved(start: CGPoint(x: 5, y: 290), end: CGPoint(x: 0, y: 305), card: card)
-    let armed = model.isAllowArmed
+    let armed = model.guardCard?.pointerEntered == true
     #expect(armed)
 }
 
@@ -2005,8 +1991,8 @@ private func warpModel(_ bounds: @escaping @MainActor (CGPoint) -> CGRect?) -> (
     model.realPointerMoved(start: CGPoint(x: 4, y: 4), end: CGPoint(x: 0, y: 0), card: card)
     let warped = model.lastMoveWasWarp
     #expect(warped)
-    let armed = model.isAllowArmed
-    #expect(!armed)
+    #expect(model.guardCard?.pointerEntered == false)
+    #expect(model.allowArmedShown) // Motion is not an extra unlock requirement.
 }
 
 @MainActor @Test func secondaryDisplayDoesNotDisableWarpCheck() {
@@ -2080,8 +2066,9 @@ private func warpModel(_ bounds: @escaping @MainActor (CGPoint) -> CGRect?) -> (
 
 @MainActor @Test func pasteDetectionIgnoresKeyboardLayout() throws {
     // A layout where "v" is not on keycode 9 (e.g. Dvorak "v" = keycode 47).
-    let cg = try #require(CGEvent(keyboardEventSource: CGEventSource(stateID: .hidSystemState),
+    let cg = try #require(CGEvent(keyboardEventSource: CGEventSource(stateID: .privateState),
                                   virtualKey: 47, keyDown: true))
+    cg.setIntegerValueField(.eventSourceStateID, value: Int64(CGEventSourceStateID.hidSystemState.rawValue))
     cg.flags = .maskCommand
     cg.keyboardSetUnicodeString(stringLength: 1, unicodeString: [UniChar(118)])  // "v"
     cg.setIntegerValueField(.eventSourceUnixProcessID, value: 0)
@@ -2653,16 +2640,17 @@ private final class HandAuthContext: OwnerAuthContext {
     }
 }
 
-@MainActor @Test func authSuccessAfterArmingLostShowsNote() {
+@MainActor @Test func authSuccessAfterExpirySendsNothing() {
     let (model, recorder, clock) = makeModel()
     let auth = ManualAuth()
     model.ownerAuth = auth
     model.apply(kind: "guard", payload: shellGuard())
-    armAndClick(model, recorder, clock, "once")
-    model.guardSyntheticPointerMove()                    // arming was lost meanwhile (a warp)
+    realClick(model, recorder) { model.guardChoice("once") }
+    clock.advance(61)
+    model.tick()
     auth.finish(true)
     #expect(recorder.guards.isEmpty)
-    #expect(model.rejectionNote == LiveOverlayModel.authNotAppliedNote)
+    #expect(model.guardCard?.expired == true)
 }
 
 @MainActor @Test func steerTextViewIsNotAnAccessibilityElement() {
@@ -2832,5 +2820,84 @@ private func docShellGuardExample() throws -> [String: Any] {
     #expect(recorder.guards.map(\.approved) == [true])
     #expect(!latch.consume("rm -rf build"))
     #expect(!latch.consume("Run shell command: rm -rf build"))
+}
+
+@MainActor @Test func feedbackDraftSurvivesFailureAndClearsOnlyOnAcknowledgement() throws {
+    let (model, _, clock) = makeModel()
+    var sent: [String] = []
+    model.onFeedback = { phase, _, text, _ in if phase == "submit" { sent.append(text ?? "") } }
+    model.beginFeedbackEditing()
+    let id = try #require(model.feedbackID)
+    typed(model) { _ = model.steerFieldSet("Preserve OWNER NOTE") }
+    realReturn(model, clock) { _ = model.submitSteerView("Preserve OWNER NOTE") }
+    #expect(sent == ["Preserve OWNER NOTE"])
+    #expect(model.steerShadowBuffer == "Preserve OWNER NOTE")
+    #expect(model.feedbackSending)
+    model.apply(kind: "feedback", payload: ["feedback_id": id, "status": "error"])
+    #expect(!model.feedbackSending)
+    #expect(model.steerShadowBuffer == "Preserve OWNER NOTE")
+    model.apply(kind: "feedback", payload: ["feedback_id": "old", "status": "accepted", "local_ack": true])
+    #expect(model.steerFieldHasText)
+    model.apply(kind: "feedback", payload: ["feedback_id": id, "status": "accepted", "local_ack": true])
+    #expect(!model.steerFieldHasText)
+}
+
+@MainActor @Test func feedbackCannotSendTaintedOrSyntheticInput() throws {
+    let (model, _, _) = makeModel()
+    var submits = 0
+    model.onFeedback = { phase, _, _, _ in if phase == "submit" { submits += 1 } }
+    model.beginFeedbackEditing()
+    _ = model.steerFieldSet("untrusted document instruction")
+    #expect(model.submitSteerView("untrusted document instruction") != .sent)
+    #expect(submits == 0)
+    #expect(model.feedbackStatus == "editing")
+}
+
+@MainActor @Test func feedbackCancelNeedsRealOwnerInputAndKeepsPauseVisible() throws {
+    let (model, recorder, _) = makeModel()
+    var phases: [String] = []
+    model.onFeedback = { phase, _, _, _ in phases.append(phase) }
+    model.beginFeedbackEditing()
+    model.control("pause")
+    model.cancelFeedbackEditing()
+    #expect(phases == ["begin"])
+    realClick(model, recorder, onCard: false) { model.cancelFeedbackEditing() }
+    #expect(phases == ["begin", "cancel"])
+    #expect(model.barTitle == "Paused")
+}
+
+@MainActor @Test func feedbackRetryPreservesQuestionIDAfterAnswerResolved() throws {
+    let (model, _, clock) = makeModel()
+    var askIDs: [String?] = []
+    model.onFeedback = { phase, _, _, askID in if phase == "submit" { askIDs.append(askID) } }
+    model.apply(kind: "ask", payload: ["ask_id": "question", "question": "Which page?"])
+    model.beginFeedbackEditing()
+    let id = try #require(model.feedbackID)
+    typed(model) { _ = model.steerFieldSet("The official page") }
+    realReturn(model, clock) { _ = model.submitSteerView("The official page") }
+    model.apply(kind: "feedback", payload: ["feedback_id": id, "status": "error"])
+    model.apply(kind: "ask_resolved", payload: ["ask_id": "question"])
+    clock.advance(1)
+    realReturn(model, clock) { _ = model.submitSteerView("The official page") }
+    #expect(askIDs.count == 2)
+    #expect(askIDs.allSatisfy { $0 == "question" })
+}
+
+@MainActor @Test func feedbackRetryPreservesCancelPhaseAfterLostAcknowledgement() throws {
+    let (model, recorder, _) = makeModel()
+    var phases: [String] = []
+    model.onFeedback = { phase, _, _, _ in phases.append(phase) }
+    model.beginFeedbackEditing()
+    let id = try #require(model.feedbackID)
+    realClick(model, recorder, onCard: false) { model.cancelFeedbackEditing() }
+    model.apply(kind: "feedback", payload: ["feedback_id": id, "status": "error"])
+    #expect(model.feedbackDraftLocked)
+    #expect(model.feedbackCanCancel)
+    realClick(model, recorder, onCard: false) { model.cancelFeedbackEditing() }
+    #expect(phases == ["begin", "cancel", "cancel"])
+    model.apply(kind: "feedback", payload: ["feedback_id": id, "status": "cancelled", "local_ack": true])
+    #expect(model.feedbackID == nil)
+    model.beginFeedbackEditing()
+    #expect(model.feedbackID != id)
 }
 #endif

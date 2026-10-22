@@ -26,6 +26,9 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from agent_host.computer_use.screen_state import Element, ScreenState
+from agent_host.computer_use.targets import resolve_selector, validate_expectation
+from agent_host.computer_use.action_plan import validate_plan
+from agent_host.computer_use.privacy import sensitive_label
 
 ACTION_NAMES = (
     "click",
@@ -43,10 +46,18 @@ ACTION_NAMES = (
     "wait",
     "ask_user",
     "done",
+    "set_plan",
+    "remember",
+    "recall",
+    "complete_step",
+    "read_text",
+    "edit_text",
+    "observe",
+    "sequence",
 )
 
 #: Handled inside the backend; never sent to the app (protocol C3).
-BACKEND_ONLY_ACTIONS = frozenset({"ask_user", "done"})
+BACKEND_ONLY_ACTIONS = frozenset({"ask_user", "done", "set_plan", "remember", "recall", "complete_step", "observe", "sequence"})
 
 TYPE_MODES = ("insert", "replace_selection", "replace_all")
 SCROLL_DIRECTIONS = ("up", "down", "left", "right")
@@ -370,7 +381,56 @@ _DECLARATIONS: tuple[dict[str, Any], ...] = (
         },
         ("summary", "evidence"),
     ),
+    _decl("set_plan", "Add requirements/subgoals for a complex task. Existing steps are preserved.",
+          {"steps": {"type": "array", "items": {"type": "string"}, "maxItems": 100}}, ("steps",)),
+    _decl("remember", "Record a finding with its source before leaving the page. Notes never grant permission.",
+          {"key": {"type": "string"}, "text": {"type": "string"}}, ("key", "text")),
+    _decl("recall", "Read a previous finding in full using its notebook key.",
+          {"key": {"type": "string"}}, ("key",)),
+    _decl("complete_step", "Mark a plan step complete with an exact quote visible on the current screen.",
+          {"step_id": {"type": "string"}, "evidence": {"type": "string"}}, ("step_id", "evidence")),
+    _decl("read_text", "Read a bounded part of a native text control. Follow next_offset until complete; a changed revision invalidates earlier chunks.",
+          {"element_id": _ELEMENT_ID, "offset": {"type": "integer"},
+           "length": {"type": "integer"}}, ("element_id",)),
+    _decl("edit_text", "Replace one unique exact match in a native text area, only at its last read revision. Readback verifies the edit, not disk saving. No canvas or rich-document flattening fallback.",
+          {"element_id": _ELEMENT_ID, "revision": {"type": "string"},
+           "match": {"type": "string"}, "text": {"type": "string"}},
+          ("element_id", "revision", "match", "text")),
+    _decl("observe", "Wait for an exact visible state, without another planning call or any input.",
+          {"expect": {"type": "object", "properties": {k: {"type": "string"} for k in ("bundle", "window", "url", "text", "role", "label", "fullscreen")}},
+           "timeout_ms": {"type": "integer"}}, ("expect",)),
+    _decl("sequence", "Plan 2–5 navigation/read steps with semantic selectors and an exact expectation after each. No writes, submit keys or approvals can be batched. The queue is discarded at any uncertainty.",
+          {"steps": {"type": "array", "items": {"type": "object", "properties": {
+              "action": {"type": "string", "enum": ["click", "scroll", "read_text", "key"]},
+              "args": {"type": "object"}, "expect": {"type": "object"}}}}}, ("steps",)),
 )
+
+_SELECTOR_SCHEMA = {"type": "object", "properties": {
+    **{k: {"type": "string"} for k in ("bundle", "window", "role", "label")},
+    "ancestors": {"type": "array", "items": {"type": "string"}}},
+    "required": ["bundle", "window", "role", "label"], "additionalProperties": False}
+for _declaration in _DECLARATIONS:
+    if _declaration["name"] in {"click", "double_click", "right_click", "type_text", "select_text", "scroll", "read_text", "edit_text"}:
+        _declaration["parameters"]["properties"]["selector"] = _SELECTOR_SCHEMA
+        _declaration["parameters"]["required"] = [k for k in _declaration["parameters"]["required"] if k != "element_id"]
+    if _declaration["name"] == "sequence":
+        _steps = _declaration["parameters"]["properties"]["steps"]
+        _steps.update(minItems=2, maxItems=5)
+        _steps["items"]["required"] = ["action", "args", "expect"]
+        _steps["items"]["properties"]["args"] = {
+            "type": "object", "properties": {
+                "selector": _SELECTOR_SCHEMA,
+                "combo": {"type": "string"},
+                "direction": {"type": "string", "enum": ["up", "down", "left", "right"]},
+                "amount": {"type": "integer"},
+                "offset": {"type": "integer"}, "length": {"type": "integer"},
+            }, "additionalProperties": False,
+        }
+        _steps["items"]["properties"]["expect"] = {
+            "type": "object", "properties": {
+                k: {"type": "string"} for k in ("bundle", "window", "url", "text", "role", "label", "fullscreen")
+            }, "additionalProperties": False,
+        }
 
 
 def function_declarations() -> list[dict]:
@@ -398,6 +458,8 @@ _PAYLOAD_FIELDS: dict[str, tuple[str, ...]] = {
     "navigate": ("url",),
     "run_shell": ("command",),
     "wait": ("ms",),
+    "read_text": ("element_id", "offset", "length"),
+    "edit_text": ("element_id", "revision", "match", "text"),
 }
 
 
@@ -430,8 +492,18 @@ def validate_action(name: str, args: dict, state: ScreenState) -> PlannedAction:
         )
 
     intent = _text(given, "intent", name)
+    selector = given.pop("selector", None)
+    if selector is not None:
+        if any(k in given for k in ("element_id", "x", "y")):
+            raise _fail(name, "give either a selector or a direct target")
+        try:
+            given["element_id"] = resolve_selector(selector, state).id
+        except ValueError as exc:
+            raise _fail(name, str(exc)) from exc
     checker = _CHECKERS[name]
     out, target = checker(name, given, state)
+    if selector is not None:
+        out["selector"] = copy.deepcopy(selector)
     destination = state.element(out["to_element_id"]) if "to_element_id" in out else None
     return PlannedAction(
         name=name,
@@ -611,6 +683,31 @@ def _check_select_text(name: str, args: Mapping[str, Any], state: ScreenState) -
         if loc < 0 or length < 0:
             raise _fail(name, "'range' values must not be negative")
         out["range"] = [loc, length]
+    return out, target
+
+
+def _check_document(name: str, args: Mapping[str, Any], state: ScreenState) -> _Result:
+    target = _element(args, "element_id", name, state)
+    if target.secure or sensitive_label(target.label) or target.role not in {"AXTextArea", "AXTextField", "AXStaticText"}:
+        raise _fail(name, "requires a readable, nonsecure native text control")
+    out: dict[str, Any] = {"element_id": target.id}
+    if name == "read_text":
+        offset = _integer(args.get("offset", 0), "offset", name)
+        length = _integer(args.get("length", 4000), "length", name)
+        if not 0 <= offset <= 2_000_000 or not 1 <= length <= 8000:
+            raise _fail(name, "offset or chunk size outside bounds")
+        out.update(offset=offset, length=length)
+    else:
+        if target.role != "AXTextArea":
+            raise _fail(name, "exact document editing requires an AXTextArea")
+        revision = _text(args, "revision", name)
+        match, text = _text(args, "match", name, allow_empty=True), _text(args, "text", name, allow_empty=True)
+        if (not re.fullmatch(r"[a-f0-9]{64}", revision) or not match
+                or any(len(v.encode("utf-16-le")) // 2 > 8000 for v in (match, text))):
+            raise _fail(name, "invalid revision or replacement bounds")
+        if any(unicodedata.category(c) == "Cc" and c not in "\n\r\t" for c in text):
+            raise _fail(name, "replacement contains control characters")
+        out.update(revision=revision, match=match, text=text)
     return out, target
 
 
@@ -824,7 +921,46 @@ def _check_done(name: str, args: Mapping[str, Any], state: ScreenState) -> _Resu
     return {"summary": _text(args, "summary", name), "evidence": _text(args, "evidence", name)}, None
 
 
+def _check_notebook(name: str, args: Mapping[str, Any], state: ScreenState) -> _Result:
+    if name == "set_plan":
+        steps = args.get("steps")
+        if not isinstance(steps, list) or not 1 <= len(steps) <= 100 or any(
+            not isinstance(s, str) or not s.strip() or len(s) > 1000 for s in steps
+        ):
+            raise _fail(name, "steps must be 1–100 nonempty strings, at most 1000 chars each")
+        return {"steps": list(steps)}, None
+    fields = {"remember": ("key", "text"), "recall": ("key",),
+              "complete_step": ("step_id", "evidence")}[name]
+    values = {key: _text(args, key, name) for key in fields}
+    for key, value in values.items():
+        if len(value) > (80 if key in {"key", "step_id"} else 4000):
+            raise _fail(name, f"{key} is too long")
+    return values, None
+
+
+def _check_observe(name: str, args: Mapping[str, Any]) -> _Result:
+    try:
+        expected = validate_expectation(args.get("expect"))
+    except ValueError as exc:
+        raise _fail(name, str(exc)) from exc
+    timeout = _integer(args.get("timeout_ms", 5000), "timeout_ms", name)
+    if not 0 <= timeout <= 10000:
+        raise _fail(name, "timeout must be between 0 and 10000 ms")
+    return {"expect": expected, "timeout_ms": timeout}, None
+
+
+def _check_sequence(name: str, args: Mapping[str, Any]) -> _Result:
+    try:
+        return {"steps": validate_plan(args.get("steps"))}, None
+    except ValueError as exc:
+        raise _fail(name, str(exc)) from exc
+
+
 _CHECKERS = {
+    "observe": lambda n, a, s: _check_observe(n, a),
+    "sequence": lambda n, a, s: _check_sequence(n, a),
+    "read_text": _check_document,
+    "edit_text": _check_document,
     "click": _check_pointer,
     "double_click": _check_pointer,
     "right_click": _check_pointer,
@@ -840,6 +976,10 @@ _CHECKERS = {
     "wait": _check_wait,
     "ask_user": _check_ask_user,
     "done": _check_done,
+    "set_plan": _check_notebook,
+    "remember": _check_notebook,
+    "recall": _check_notebook,
+    "complete_step": _check_notebook,
 }
 
 

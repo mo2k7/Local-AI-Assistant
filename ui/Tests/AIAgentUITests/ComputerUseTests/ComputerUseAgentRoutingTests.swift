@@ -31,6 +31,17 @@ final class FakeLiveIPC: LiveComputerIPC {
         onSend?("act_result:\((params["op_id"] as? String) ?? "")")
         actResults.append(params)
     }
+    var feedback: [(phase: String, id: String, text: String?)] = []
+    var feedbackFails = false
+    var feedbackFailure: Error?
+    var suspendFeedback = false
+    var feedbackReply: CheckedContinuation<Void, Never>?
+    func sendFeedback(phase: String, id: String, text: String?, askId: String?) async throws {
+        feedback.append((phase, id, text))
+        if suspendFeedback { await withCheckedContinuation { feedbackReply = $0 } }
+        if let feedbackFailure { throw feedbackFailure }
+        if feedbackFails { throw NSError(domain: "test", code: 1) }
+    }
     func sendControl(action: String, mode: String?) async throws { controls.append((action, mode)) }
     func sendSteer(kind: String, text: String?, askId: String?, point: CGPoint?, elementId: Int?) async throws {
         steers.append((kind, text, askId))

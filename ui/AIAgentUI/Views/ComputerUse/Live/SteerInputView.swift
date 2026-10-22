@@ -43,8 +43,19 @@ struct SteerInputView: View {
             }
             .buttonStyle(.plain)
             .focusable(false)
-            .help("Send to the agent")
+            .disabled(model.feedbackSending || model.feedbackRetryingCancel)
+            .help(model.feedbackStatus == "error" ? "Retry correction" : "Send to the agent")
             .accessibilityLabel("Send to the agent")
+            if model.feedbackCanCancel {
+                Button("Cancel") {
+                    model.cancelFeedbackEditing()
+                    if model.feedbackStatus == "cancelling" { field.view?.endEditing() }
+                }
+                .buttonStyle(.plain)
+                .font(.system(size: 10))
+                .focusable(false)
+                .help("Cancel this correction and return control")
+            }
             Button {
                 field.view?.endEditing()
                 model.beginPointing()
@@ -101,17 +112,25 @@ private struct SteerTextField: NSViewRepresentable {
         return scroll
     }
 
-    func makeCoordinator() -> Coordinator { Coordinator(seen: model.steerFocusRequests) }
+    func makeCoordinator() -> Coordinator {
+        Coordinator(seen: model.steerFocusRequests, cleared: model.steerClearRevision)
+    }
 
     /// The last focus request the field acted on (`ui.ask`, 13b-2).
     @MainActor final class Coordinator {
         var seenFocusRequests: Int
-        init(seen: Int) { seenFocusRequests = seen }
+        var seenClearRevision: Int
+        init(seen: Int, cleared: Int) { seenFocusRequests = seen; seenClearRevision = cleared }
     }
 
     func updateNSView(_ scroll: SteerScrollView, context: Context) {
         guard let view = scroll.documentView as? SteerTextView else { return }
         view.onEditingEnded = onEditingEnded
+        view.isEditable = !model.feedbackDraftLocked
+        if context.coordinator.seenClearRevision != model.steerClearRevision {
+            context.coordinator.seenClearRevision = model.steerClearRevision
+            view.string = model.steerShadowBuffer
+        }
         // An agent question arrived: put the owner's cursor in the field.
         if model.steerFocusRequests != context.coordinator.seenFocusRequests {
             context.coordinator.seenFocusRequests = model.steerFocusRequests
@@ -216,13 +235,14 @@ final class SteerTextView: NSTextView {
             submit()
             return
         }
-        if event.keyCode == 53, !string.isEmpty {
+        if event.keyCode == 53, !string.isEmpty || steerModel?.feedbackID != nil {
             // Esc clears a non-empty field (a real Esc also clears a taint);
             // with it empty, Esc travels on (Deny on a guard card).
             steerModel?.steerEscapePressed()
-            steerModel?.steerClearRequested()
-            string = ""
-            endEditing()
+            if steerModel?.feedbackSending != true || steerModel?.feedbackStatus == "cancelling" {
+                string = steerModel?.steerShadowBuffer ?? ""
+                endEditing()
+            }
             return
         }
         super.keyDown(with: event)
@@ -232,7 +252,10 @@ final class SteerTextView: NSTextView {
     func submit() {
         guard let model = steerModel else { return }
         switch model.submitSteerView(string) {
-        case .sent, .taintedCleared:
+        case .sent:
+            if model.onFeedback == nil { string = "" }
+            endEditing()
+        case .taintedCleared:
             string = ""
             endEditing()
         case .refused:
@@ -251,7 +274,10 @@ final class SteerTextView: NSTextView {
         // first keystroke.
         steerModel?.steerVerifyView(string)
         let ok = super.becomeFirstResponder()
-        if ok { steerModel?.steerFieldFocused = true }
+        if ok {
+            steerModel?.steerFieldFocused = true
+            steerModel?.beginFeedbackEditing()
+        }
         return ok
     }
 

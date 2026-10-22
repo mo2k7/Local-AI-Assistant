@@ -33,19 +33,13 @@ class ComputerUsePlugin:
 
     @property
     def input_schema(self) -> dict[str, Any]:
-        return {
-            "type": "object",
-            "properties": {
-                "task": {
-                    "type": "string",
-                    "description": (
-                        "Natural-language description of the task to perform on "
-                        "the computer."
-                    ),
-                },
-            },
-            "required": ["task"],
-        }
+        # Share the executor's schema so both model tool catalogs expose the same contract.
+        import json
+        from pathlib import Path
+
+        path = Path(__file__).resolve().parents[4] / "schemas" / "computer_use.json"
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        return {k: raw[k] for k in ("type", "properties", "required", "additionalProperties")}
 
     def execute(self, arguments: Mapping[str, Any]) -> Result[dict[str, Any]]:
         task_raw = str(arguments.get("task", "")).strip()

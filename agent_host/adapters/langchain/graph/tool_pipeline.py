@@ -188,7 +188,12 @@ async def _run_computer_use(
             "the computer was NOT operated."
         )
     try:
-        outcome = await launcher(task=task, client=client, envelope_request_id=request_id)
+        outcome = await launcher(
+            task=task, client=client, envelope_request_id=request_id,
+            **({"scope": args["scope"]} if args.get("scope") is not None else {}),
+            **({"save_progress": True} if args.get("save_progress") is True else {}),
+            **({"resume_id": args["resume_id"]} if args.get("resume_id") is not None else {}),
+        )
     except asyncio.CancelledError:
         raise
     except Exception as exc:
@@ -317,6 +322,9 @@ async def execute_guarded_tool_call(
     cfg: dict[str, Any],
 ) -> ToolOutcome:
     """Run one model-requested tool call through every safeguard (see module docstring)."""
+    # The validated and approved request must not change across an approval await.
+    import copy
+    args = copy.deepcopy(args)
     ipc_bridge = cfg["ipc_bridge"]
     client = cfg["client"]
     request_id = state["request_id"]

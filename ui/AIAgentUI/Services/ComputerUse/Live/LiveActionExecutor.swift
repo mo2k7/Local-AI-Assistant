@@ -2,6 +2,7 @@
 import AppKit
 import ApplicationServices
 import CoreGraphics
+import CryptoKit
 import Foundation
 
 // MARK: - AX action seam
@@ -333,7 +334,8 @@ struct LiveActionExecutor: Sendable {
                 await run(request, registry: registry)
             }
         }
-        return Self.result(opId, outcome.outcome, used: outcome.used, after: outcome.after, typedChars: outcome.typedChars)
+        return Self.result(opId, outcome.outcome, used: outcome.used, after: outcome.after,
+                           typedChars: outcome.typedChars, document: outcome.document)
     }
 
     // MARK: Outcome
@@ -358,10 +360,11 @@ struct LiveActionExecutor: Sendable {
         var used: String
         var after: LiveElement?
         var typedChars: Int?
+        var document: [String: Any]?
     }
 
     static func result(_ opId: String, _ outcome: Outcome, used: String, after: LiveElement? = nil,
-                       typedChars: Int? = nil) -> [String: Any] {
+                       typedChars: Int? = nil, document: [String: Any]? = nil) -> [String: Any] {
         let ok: Bool, error: String, pre: Precheck
         switch outcome {
         case let .done(p): ok = true; error = ""; pre = p
@@ -379,6 +382,7 @@ struct LiveActionExecutor: Sendable {
         // Rulings 92/T3: how much of `text` was entered, in UTF-16 units
         // (Return/Tab included), on every partial type_text reply.
         if let typedChars { payload["typed_chars"] = typedChars }
+        if ok, let document { payload["document"] = document }
         return payload
     }
 
@@ -525,6 +529,7 @@ struct LiveActionExecutor: Sendable {
         case "click", "double_click", "right_click": return await click(r, registry: registry)
         case "type_text": return await typeText(r, registry: registry)
         case "select_text": return await selectText(r, registry: registry)
+        case "read_text", "edit_text": return await documentText(r, registry: registry)
         case "set_value": return await setValue(r, registry: registry)
         case "key": return await key(r)
         case "scroll": return await scroll(r, registry: registry)
@@ -1065,6 +1070,108 @@ struct LiveActionExecutor: Sendable {
                          after: AXElementMapBuilder.describe(target.element, id: id, reader: reader))
     }
 
+    static func documentRevision(_ text: String) -> String {
+        SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+
+    private func documentValue(_ element: AXUIElement) -> String? {
+        let raw = ax.copy(kAXValueAttribute, of: element)
+        let value = (raw as? String) ?? (raw as? NSAttributedString)?.string
+        guard let value, value.utf16.count <= 2_000_000 else { return nil }
+        return value
+    }
+
+    private func documentText(_ r: ActRequest, registry: ElementRegistry) async -> RunResult {
+        guard let id = r.elementId else {
+            return RunResult(outcome: .refused("Document action needs a text element", .neutral), used: "ax")
+        }
+        let target: Target
+        switch await resolve(id, expectRole: r.expectRole, expectLabel: r.expectLabel, registry: registry) {
+        case let .success(t): target = t
+        case let .failure(e): return refused(e, used: "ax")
+        }
+        let sensitiveLabel = target.now.label.range(
+            of: #"\b(password|passcode|cvv|cvc|card number|api key|secret key|recovery phrase|verification code)\b"#,
+            options: [.regularExpression, .caseInsensitive]) != nil
+        guard !target.now.secure, !sensitiveLabel, ["AXTextArea", "AXTextField", "AXStaticText"].contains(target.now.role) else {
+            return RunResult(outcome: .refused("This is not a readable nonsecure text control", target.precheck), used: "ax")
+        }
+        guard !stopped, let full = documentValue(target.element) else {
+            return RunResult(outcome: .refused("Text unavailable or too large; nothing was changed", target.precheck), used: "ax")
+        }
+        if r.type == "read_text" {
+            let start = r.offset, total = full.utf16.count
+            guard start <= total else {
+                return RunResult(outcome: .refused("Offset is outside the document", target.precheck), used: "ax")
+            }
+            let units = full.utf16
+            let startUTF16 = units.index(units.startIndex, offsetBy: start)
+            guard let startIndex = String.Index(startUTF16, within: full) else {
+                return RunResult(outcome: .refused("Offset splits a Unicode character; use the previous next_offset", target.precheck), used: "ax")
+            }
+            var end = min(total, start + r.length)
+            // Never cut a surrogate pair or extended grapheme at the chunk boundary.
+            var endIndex = String.Index(units.index(units.startIndex, offsetBy: end), within: full)
+            while end > start && endIndex == nil {
+                end -= 1
+                endIndex = String.Index(units.index(units.startIndex, offsetBy: end), within: full)
+            }
+            guard let endIndex,
+                  end > start || start == total else {
+                return RunResult(outcome: .refused("Offset splits a Unicode character; use the previous next_offset", target.precheck), used: "ax")
+            }
+            return RunResult(outcome: .done(target.precheck), used: "ax", document: [
+                "text": String(full[startIndex..<endIndex]), "offset": start, "next_offset": end, "total_utf16": total,
+                "revision": Self.documentRevision(full), "complete": end == total
+            ])
+        }
+        guard target.now.role == "AXTextArea", let match = r.match, let replacement = r.text,
+              r.revision == Self.documentRevision(full),
+              ax.isSettable(kAXSelectedTextRangeAttribute, on: target.element),
+              ax.isSettable(kAXSelectedTextAttribute, on: target.element) else {
+            return RunResult(outcome: .refused("Revision changed or exact editing is unsupported; nothing was changed", target.precheck), used: "ax")
+        }
+        let ns = full as NSString
+        let found = ns.range(of: match, options: .literal)
+        guard found.location != NSNotFound else {
+            return RunResult(outcome: .refused("Exact text was not found; nothing was changed", target.precheck), used: "ax")
+        }
+        let tailStart = found.location + 1
+        guard ns.range(of: match, options: .literal, range: NSRange(location: tailStart, length: ns.length - tailStart)).location == NSNotFound,
+              Range(found, in: full) != nil else {
+            return RunResult(outcome: .refused("Text match is ambiguous; nothing was changed", target.precheck), used: "ax")
+        }
+        let expected = ns.replacingCharacters(in: found, with: replacement)
+        guard expected.utf16.count <= 2_000_000, !stopped,
+              documentValue(target.element) == full else {
+            return RunResult(outcome: .refused("Document changed before selection; nothing was changed", target.precheck), used: "ax")
+        }
+        var cfRange = CFRange(location: found.location, length: found.length)
+        guard let selection = AXValueCreate(.cfRange, &cfRange),
+              axSet(kAXSelectedTextRangeAttribute, to: selection, on: target.element) == .success else {
+            return RunResult(outcome: .refused("Exact selection was refused; no text was changed", target.precheck), used: "ax")
+        }
+        var selected = CFRange()
+        let rawSelection = ax.copy(kAXSelectedTextRangeAttribute, of: target.element)
+        guard let rawSelection, CFGetTypeID(rawSelection) == AXValueGetTypeID(),
+              AXValueGetValue(unsafeDowncast(rawSelection, to: AXValue.self), .cfRange, &selected),
+              selected.location == found.location, selected.length == found.length,
+              !stopped, documentValue(target.element) == full else {
+            return RunResult(outcome: .refused("Selection or revision changed; no text was changed", target.precheck), used: "ax")
+        }
+        // Use only the app's native selection edit. Never flatten AXValue or post keys.
+        let write = axSet(kAXSelectedTextAttribute, to: replacement as NSString, on: target.element)
+        guard write == .success, documentValue(target.element) == expected else {
+            return RunResult(outcome: .failed("outcome_unknown: replacement could not be verified; do not replay it", target.precheck), used: "ax")
+        }
+        let end = found.location + replacement.utf16.count
+        return RunResult(outcome: .done(target.precheck), used: "ax", document: [
+            "text": replacement, "offset": found.location, "next_offset": end,
+            "total_utf16": expected.utf16.count, "revision": Self.documentRevision(expected),
+            "complete": end == expected.utf16.count
+        ])
+    }
+
     /// `[location, length]` of the first `needle` in `haystack`, in UTF-16 units (C6).
     static func utf16Range(of needle: String, in haystack: String) -> [Int]? {
         guard !needle.isEmpty else { return nil }
@@ -1283,6 +1390,10 @@ struct LiveActionExecutor: Sendable {
     /// inside one of them (after resolving symlinks).
     static var appDirectories: [URL] {
         ["/Applications", "/System/Applications", "/System/Applications/Utilities",
+         // Safari's /Applications entry links here on current macOS. Keep the
+         // resolved-parent check: this adds only Apple's system app directory,
+         // never arbitrary destinations of symlinks in /Applications.
+         "/System/Cryptexes/App/System/Applications",
          FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications").path]
             .map { URL(fileURLWithPath: $0, isDirectory: true) }
     }
@@ -1499,6 +1610,9 @@ struct ActRequest {
     var url: String?
     var command: String?
     var ms: Int?
+    var offset = 0
+    var length = 4000
+    var revision: String?
 
     struct Invalid: Error { let text: String }
 
@@ -1509,6 +1623,7 @@ struct ActRequest {
     static let types: Set<String> = [
         "click", "double_click", "right_click", "type_text", "select_text", "key", "scroll", "drag",
         "open_app", "focus_window", "navigate", "run_shell", "wait", "set_value",
+        "read_text", "edit_text",
     ]
 
     static func parse(_ a: [String: Any]) -> Result<ActRequest, Invalid> {
@@ -1587,6 +1702,7 @@ struct ActRequest {
         r.url = try string(a, "url")
         r.command = try string(a, "command")
         r.ms = try int(a, "ms")
+        r.revision = try string(a, "revision")
         if let raw = a["range"], !(raw is NSNull) {
             guard let list = raw as? [Any], list.count == 2,
                   let loc = try int(["v": list[0]], "v"), let len = try int(["v": list[1]], "v"),
@@ -1614,6 +1730,16 @@ struct ActRequest {
         case "select_text":
             guard r.elementId != nil else { throw fail("select_text needs an element") }
             guard (r.match != nil) != (r.range != nil) else { throw fail("select_text needs either 'match' or 'range'") }
+        case "read_text":
+            guard r.elementId != nil else { throw fail("read_text needs an element") }
+            r.offset = try int(a, "offset") ?? 0
+            r.length = try int(a, "length") ?? 4000
+            guard (0...2_000_000).contains(r.offset), (1...8000).contains(r.length) else { throw fail("Invalid read bounds") }
+        case "edit_text":
+            guard r.elementId != nil, let revision = r.revision,
+                  revision.count == 64, revision.allSatisfy({ "0123456789abcdef".contains($0) }),
+                  let match = r.match, !match.isEmpty, match.utf16.count <= 8000,
+                  let text = r.text, text.utf16.count <= 8000, isTypeableText(text) else { throw fail("Invalid exact edit") }
         case "set_value":
             guard r.elementId != nil, r.text != nil else { throw fail("set_value needs an element and 'text'") }
         case "key":

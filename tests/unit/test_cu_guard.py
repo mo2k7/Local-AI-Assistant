@@ -115,6 +115,7 @@ def test_categories_match_the_protocol_vocabulary() -> None:
         "discard_unsaved",
         "permission",
         "credential",
+        "unknown",
     }
     doc = PROTOCOL_DOC.read_text(encoding="utf-8")
     row = next(line for line in doc.splitlines() if line.startswith("| `guard.category`"))
@@ -422,7 +423,7 @@ def test_plain_navigation_click_is_not_guarded() -> None:
     # Clicking into a search field focuses it; it does not submit.
     search = screen(el(9, "AXSearchField", "Search"))
     assert category_of("click", {"element_id": 9}, search) is None
-    assert category_of("click", {"x": 10, "y": 10, **WHY}, search) is None
+    assert category_of("click", {"x": 10, "y": 10, **WHY}, search) is GuardCategory.UNKNOWN
     # Long non-command labels that merely mention a submit word ("post", "next") are
     # reading material, not a submit button.
     finder = screen(
@@ -432,7 +433,7 @@ def test_plain_navigation_click_is_not_guarded() -> None:
         app="Finder",
         bundle="com.apple.finder",
     )
-    for element_id in (2, 3, 4):
+    for element_id in (2, 3):
         assert category_of("click", {"element_id": element_id}, finder) is None, element_id
         assert category_of("double_click", {"element_id": element_id}, finder) is None
     # Short labels on links and generic clickable elements count for submit too.
@@ -445,6 +446,8 @@ def test_plain_navigation_click_is_not_guarded() -> None:
     assert category_of("click", {"element_id": 1}, web) is GuardCategory.PURCHASE
     assert category_of("click", {"element_id": 2}, web) is GuardCategory.DELETE
     assert category_of("click", {"element_id": 3}, web) is GuardCategory.SEND_SUBMIT
+
+    assert category_of("click", {"element_id": 4}, finder) is GuardCategory.UNKNOWN
 
 
 def test_edge_rules() -> None:
@@ -865,7 +868,7 @@ def test_unresolved_coordinate_click_uses_intent_words() -> None:
         verdict = Guard().check(validate_action("click", args, canvas), canvas)
         assert verdict is not None and verdict.category is expected, intent
     plain = {"intent": "Click the blue square", "x": 600, "y": 400, **WHY}
-    assert Guard().check(validate_action("click", plain, canvas), canvas) is None
+    assert Guard().check(validate_action("click", plain, canvas), canvas).category is GuardCategory.UNKNOWN
     # Keys with nothing focused and drags with an unresolved source use the intent too.
     key = validate_action("key", {"intent": "Delete the selected file", "combo": "cmd+d"},
                           canvas)
@@ -1419,7 +1422,7 @@ def test_unlabelled_group_is_classified_by_descendants_and_intent() -> None:
             el(3, "AXStaticText", child, (10.0, 10.0, 100.0, 20.0)),
         )
 
-    assert _cat("click", {"element_id": 2}, group("Weather"), intent="open the panel") is None
+    assert _cat("click", {"element_id": 2}, group("Weather"), intent="open the panel") is GuardCategory.UNKNOWN
     assert _cat("click", {"element_id": 2}, group("Weather"), intent="delete the file") is (
         GuardCategory.DELETE
     )
@@ -2069,7 +2072,7 @@ def test_unlabelled_group_reads_static_text_values_up_to_depth_three() -> None:
         return screen(*elements)
 
     assert _cat("click", {"element_id": 2}, nested(3), intent="open it") is GuardCategory.DELETE
-    assert _cat("click", {"element_id": 2}, nested(4), intent="open it") is None
+    assert _cat("click", {"element_id": 2}, nested(4), intent="open it") is GuardCategory.UNKNOWN
 
 
 @pytest.mark.parametrize("element_id", [2, 3])
@@ -2987,7 +2990,7 @@ def test_click_by_id_unions_hit_element_verdict() -> None:
     plain = screen(_W104, el(3, "AXGroup", "Toolbar", (800.0, 500.0, 120.0, 60.0)),
                    el(6, "AXButton", "Bold", (820.0, 510.0, 80.0, 40.0)))
     assert Guard().check(validate_action("click", {"intent": "x", "element_id": 3}, plain),
-                         plain) is None
+                         plain).category is GuardCategory.UNKNOWN
     # A drag's source and destination are judged where they land too.
     drag = screen(_W104, el(1, "AXCell", "Report.pdf", (100.0, 100.0, 60.0, 60.0)),
                   el(3, "AXGroup", "Dock area", (1250.0, 800.0, 150.0, 100.0)),

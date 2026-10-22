@@ -142,6 +142,9 @@ struct FallbackMonitorHooks {
 @MainActor
 final class UserInputMonitor {
     private let onRealInput: @MainActor () -> Void
+    /// Reports untagged activity even while disarmed, so an owner-approved
+    /// handoff can wait for the exit gesture to finish before releasing work.
+    var onOwnerActivity: (@MainActor (OwnerInputDetector.Kind) -> Void)?
     private let isOverlayInput: @MainActor (CGEvent) -> Bool
     private let onDegraded: (@MainActor (String) -> Void)?
     private let onLimited: (@MainActor (String?) -> Void)?
@@ -254,6 +257,7 @@ final class UserInputMonitor {
         let kind = OwnerInputDetector.kind(of: event.type)
         guard kind != .ignore else { return }
         let synthetic = Self.isSynthetic(event)
+        if !synthetic { onOwnerActivity?(kind) }
         // The overlay / kill-switch exemptions apply only to provably real
         // hardware input; anything else untagged still takes over (Ruling 41).
         let owned = !synthetic && detector.isArmed && LiveInput.isProvablyRealHardware(event)

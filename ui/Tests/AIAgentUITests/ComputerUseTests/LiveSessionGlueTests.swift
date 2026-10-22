@@ -35,6 +35,9 @@ final class FakeOverlayDriver: LiveOverlayDriving {
     }
     var visible = true
     var isVisible: Bool { visible && !began.isEmpty }
+    func containsInteractivePoint(_ point: CGPoint) -> Bool {
+        CGRect(x: 0, y: 0, width: 100, height: 80).contains(point)
+    }
     private(set) var scheduledHides: [TimeInterval] = []
     func scheduleHide(after seconds: TimeInterval) { scheduledHides.append(seconds) }
 }
@@ -69,6 +72,8 @@ final class GlueWorld {
     private(set) var pttCallbacks: [LivePTTCallbacks] = []
     var tapInstalls = true
     var secureInput = false
+    var cursor = CGPoint(x: 40, y: 40)
+    var clock: TimeInterval = 0
 
     init(executor: ((FakeScene) -> LiveActionExecutor)? = nil) {
         let scene = FakeScene()
@@ -101,7 +106,9 @@ final class GlueWorld {
                 pttCallbacks.append(cb)
                 return session
             },
-            startsKeyMonitors: false)
+            startsKeyMonitors: false,
+            cursorLocation: { [unowned self] in self.cursor },
+            uptime: { [unowned self] in self.clock })
     }
 
     /// The owner approves a task: the live session starts.
@@ -114,6 +121,14 @@ final class GlueWorld {
     func click(_ op: String) -> IPCSystemEvent {
         event("act", ["expires_at_ms": farFutureMs, "perceive_id": 1, "op_id": op,
                       "action": ["type": "click", "element_id": scene.id("Save")]])
+    }
+
+    func finishHandoff() {
+        cursor = CGPoint(x: 500, y: 400)
+        clock += 1
+        glue.pollHandoff()
+        clock += 1
+        glue.pollHandoff()
     }
 }
 
@@ -195,15 +210,21 @@ final class GlueWorld {
     model.onControl?("take_over", nil)
     #expect(w.agent.ownerHolds)
     model.onControl?("hand_back", nil)
+    w.finishHandoff()
     #expect(!w.agent.ownerHolds)
     model.onControl?("pause", nil)
     #expect(w.agent.ownerHolds)
     model.onControl?("resume", nil)
+    w.finishHandoff()
     model.onControl?("undo", nil)
     model.onControl?("set_mode", "step")
     model.onSteer?("type", "use the blue one", nil)
     model.onSteer?("point", nil, CGPoint(x: 240, y: 215))               // inside "Save"
+    model.apply(kind: "guard", payload: ["guard_id": "g1", "category": "send_submit",
+                                        "what": "Send", "why": "Submit", "buttons": ["once", "deny"],
+                                        "timeout_s": 60])
     model.onGuard?("g1", true, "once")
+    w.finishHandoff()
     model.onGuard?("g2", false, "once")
     await waitFor { w.ipc.controls.count >= 6 && w.ipc.steers.count >= 2 && w.ipc.confirms.count >= 3 }
     #expect(w.ipc.controls.map(\.action) == ["take_over", "hand_back", "pause", "resume", "undo", "set_mode"])
@@ -277,6 +298,38 @@ extension GlueWorld {
 
 // MARK: Ruling 108 — the monitor's arming follows the session state
 
+@Test @MainActor func handBackKeepsAgentPausedWhileOwnerLeavesControls() async throws {
+    let w = GlueWorld()
+    w.startSession()
+    w.agent.sendControl("take_over")
+    w.state("taken_over")
+    w.overlay.model.onControl?("hand_back", nil)
+    // Releasing the local gate immediately lets the exit gesture take over again.
+    #expect(w.agent.ownerHolds)
+    #expect(w.overlay.model.handoffPending)
+    // Movement and time spent over the bar never release the paused agent.
+    w.clock = 1
+    w.glue.pollHandoff()
+    #expect(w.agent.ownerHolds)
+    w.cursor = CGPoint(x: 150, y: 90)
+    w.clock = 2
+    w.glue.pollHandoff()
+    w.cursor = CGPoint(x: 300, y: 150)
+    w.clock = 3
+    w.glue.pollHandoff()
+    #expect(w.agent.ownerHolds)
+    w.clock = 3.2
+    w.glue.pollHandoff()
+    #expect(w.agent.ownerHolds)
+    w.clock = 3.5
+    w.glue.pollHandoff()
+    #expect(!w.agent.ownerHolds)
+    #expect(!w.overlay.model.handoffPending)
+    await waitFor { w.ipc.controls.contains { $0.action == "hand_back" } }
+    #expect(w.ipc.controls.filter { $0.action == "hand_back" }.count == 1)
+    w.agent.sendControl("stop")
+}
+
 @Test @MainActor func monitorRearmsAfterHandBack() async throws {
     let w = GlueWorld()
     w.startSession()
@@ -286,6 +339,7 @@ extension GlueWorld {
     #expect(w.agent.ownerHolds)
     w.state("taken_over")
     w.overlay.model.onControl?("hand_back", nil)
+    w.finishHandoff()
     #expect(!w.agent.ownerHolds)
     w.state("running")
     let armed = monitor.isArmed
@@ -294,6 +348,149 @@ extension GlueWorld {
     #expect(w.agent.ownerHolds)
     await waitFor { w.takeOvers >= 2 }
     #expect(w.takeOvers == 2)
+}
+
+@Test @MainActor func resumeWaitsForQuietExitAndStaleRunningCannotArmMonitor() async throws {
+    let w = GlueWorld()
+    w.startSession()
+    w.agent.sendControl("pause")
+    w.state("paused")
+    w.overlay.model.onControl?("resume", nil)
+    #expect(w.agent.ownerHolds)
+    #expect(w.overlay.model.handoffPending)
+    w.state("running")  // a queued state cannot release the local owner hold
+    #expect(w.glue.monitor?.isArmed == false)
+    #expect(w.overlay.model.state == "paused")
+    w.finishHandoff()
+    #expect(!w.agent.ownerHolds)
+    w.state("running")
+    #expect(w.glue.monitor?.isArmed == true)
+    w.agent.sendControl("stop")
+}
+
+@Test @MainActor func ownerClickCancelsPendingHandBack() async throws {
+    let w = GlueWorld()
+    w.startSession()
+    w.agent.sendControl("take_over")
+    w.state("taken_over")
+    w.overlay.model.onControl?("hand_back", nil)
+    w.glue.monitor?.process(try #require(ownerClick()))
+    #expect(!w.overlay.model.handoffPending)
+    w.finishHandoff()
+    #expect(w.agent.ownerHolds)
+    await settle(w.agent)
+    #expect(!w.ipc.controls.contains { $0.action == "hand_back" })
+    w.agent.sendControl("stop")
+}
+
+@Test @MainActor func stoppedOrHiddenSessionNeverCompletesPendingHandBack() async throws {
+    for end in ["stop", "kill", "disconnect", "hide"] {
+        let w = GlueWorld()
+        w.startSession()
+        w.agent.sendControl("take_over")
+        w.state("taken_over")
+        w.overlay.model.onControl?("hand_back", nil)
+        switch end {
+        case "stop": w.agent.sendControl("stop")
+        case "kill": w.agent.killSwitch()
+        case "disconnect": w.agent.backendDisconnected()
+        default: w.overlay.hide()
+        }
+        w.finishHandoff()
+        #expect(!w.overlay.model.handoffPending)
+        #expect(w.agent.halted || w.agent.ownerHolds)
+        await settle(w.agent)
+        #expect(!w.ipc.controls.contains { $0.action == "hand_back" }, "\(end)")
+        w.agent.sendControl("stop")
+    }
+}
+
+@MainActor private func showHandoffGuard(_ w: GlueWorld, id: String = "guard-1") {
+    w.state("awaiting_guard")
+    w.agent.handle(event("ui", ["kind": "guard", "guard_id": id, "category": "send_submit",
+                               "what": "Submit", "why": "Sends data", "buttons": ["once", "task", "deny"],
+                               "timeout_s": 60]))
+}
+
+@Test @MainActor func approvedGuardWaitsForQuietExitAndSendsExactlyOnce() async throws {
+    let w = GlueWorld()
+    w.startSession()
+    showHandoffGuard(w)
+    // This callback follows the model's real-click / authentication checks.
+    w.overlay.model.onGuard?("guard-1", true, "task")
+    #expect(w.overlay.model.handoffPending)
+    #expect(w.glue.monitor?.isArmed == false)
+    await waitFor { !w.ipc.confirms.isEmpty }
+    #expect(!w.ipc.confirms.contains { $0.requestId == "guard-1" })
+    w.finishHandoff()
+    await waitFor { w.ipc.confirms.contains { $0.requestId == "guard-1" } }
+    w.finishHandoff()  // repeated timer ticks never re-send an approval
+    let replies = w.ipc.confirms.filter { $0.requestId == "guard-1" }
+    #expect(replies.count == 1)
+    #expect(replies.first?.approved == true)
+    #expect(replies.first?.scope == "task")
+    w.state("running")
+    #expect(w.glue.monitor?.isArmed == true)
+    w.agent.sendControl("stop")
+}
+
+@Test @MainActor func expiredGuardCannotBeApprovedByPendingHandoff() async throws {
+    let w = GlueWorld()
+    w.startSession()
+    showHandoffGuard(w)
+    w.overlay.model.onGuard?("guard-1", true, "once")
+    w.agent.handle(event("ui", ["kind": "guard_resolved", "guard_id": "guard-1", "decision": "timeout"]))
+    w.finishHandoff()
+    #expect(!w.overlay.model.handoffPending)
+    await settle(w.agent)
+    #expect(!w.ipc.confirms.contains { $0.requestId == "guard-1" && $0.approved })
+    w.agent.sendControl("stop")
+}
+
+@Test @MainActor func takingOverCancelsPendingGuardApproval() async throws {
+    let w = GlueWorld()
+    w.startSession()
+    showHandoffGuard(w)
+    w.overlay.model.onGuard?("guard-1", true, "once")
+    w.overlay.model.onControl?("take_over", nil)
+    w.finishHandoff()
+    await waitFor { w.ipc.controls.contains { $0.action == "take_over" } }
+    #expect(w.agent.ownerHolds)
+    let replies = w.ipc.confirms.filter { $0.requestId == "guard-1" }
+    // A hold cancels the guard wait; it is not the owner's sticky Deny decision.
+    #expect(replies.isEmpty)
+    w.agent.sendControl("stop")
+}
+
+@Test @MainActor func pendingHandBackWaitsForInterruptedInjectionToFinish() async throws {
+    let w = GlueWorld()
+    w.startSession()
+    let injection = w.glue.injectionBegan()
+    w.agent.sendControl("take_over")
+    w.state("taken_over")
+    w.overlay.model.onControl?("hand_back", nil)
+    w.finishHandoff()
+    #expect(w.overlay.model.handoffPending)
+    #expect(w.agent.ownerHolds)
+    w.glue.injectionEnded(injection)
+    w.finishHandoff()
+    #expect(!w.overlay.model.handoffPending)
+    #expect(!w.agent.ownerHolds)
+    w.agent.sendControl("stop")
+}
+
+@Test @MainActor func ownerInputCancelsPendingApprovalWithoutDenyingTheAction() async throws {
+    let w = GlueWorld()
+    w.startSession()
+    showHandoffGuard(w)
+    w.overlay.model.onGuard?("guard-1", true, "once")
+    w.glue.monitor?.process(try #require(ownerClick()))
+    #expect(w.agent.ownerHolds)
+    #expect(!w.overlay.model.handoffPending)
+    w.finishHandoff()
+    await waitFor { w.ipc.controls.contains { $0.action == "take_over" } }
+    #expect(!w.ipc.confirms.contains { $0.requestId == "guard-1" })
+    w.agent.sendControl("stop")
 }
 
 @Test @MainActor func monitorDisarmedWhileAwaitingGuard() async throws {

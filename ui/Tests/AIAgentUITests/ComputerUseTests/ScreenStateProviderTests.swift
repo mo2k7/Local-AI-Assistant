@@ -512,9 +512,11 @@ private func decodedPNG(_ payload: [String: Any]) throws -> CGImage {
         default: app = tree.add(role: "AXApplication")                        // no AXWindows value at all
         }
         _ = win
-        let scan = AXElementMapBuilder.secureFieldScan(pid: 967_000, budget: 1.0, reader: tree, app: app)
+        let scan = AXElementMapBuilder.secureFieldScan(pid: 967_000, budget: 1.0, reader: tree, app: app,
+                                                      screen: CGRect(x: 0, y: 0, width: 1440, height: 900))
         #expect(!scan.complete, "\(setup)")
-        let list = AXElementMapBuilder.listWindows(app: app, reader: tree)
+        let list = AXElementMapBuilder.listWindows(app: app, reader: tree,
+                                                   screen: CGRect(x: 0, y: 0, width: 1440, height: 900))
         #expect(!list.complete, "\(setup)")
     }
     // With a readable window list the same tree scans fine.
@@ -522,7 +524,8 @@ private func decodedPNG(_ payload: [String: Any]) throws -> CGImage {
     let pw = tree.add(role: "AXTextField", subrole: "AXSecureTextField", frame: (120, 150, 200, 24))
     let win = tree.add(role: "AXWindow", frame: (100, 100, 400, 400), children: [pw])
     let app = tree.add(role: "AXApplication", extra: [kAXWindowsAttribute: [win] as CFArray])
-    let scan = AXElementMapBuilder.secureFieldScan(pid: 967_000, budget: 1.0, reader: tree, app: app)
+    let scan = AXElementMapBuilder.secureFieldScan(pid: 967_000, budget: 1.0, reader: tree, app: app,
+                                                      screen: CGRect(x: 0, y: 0, width: 1440, height: 900))
     #expect(scan.complete)
     #expect(scan.frames.count == 1)
 }
@@ -534,7 +537,8 @@ private func decodedPNG(_ payload: [String: Any]) throws -> CGImage {
     let off = tree.add(role: "AXWindow", frame: (-9000, -9000, 400, 300))
     let back = tree.add(role: "AXWindow", frame: (600, 200, 300, 300))
     let app = tree.add(role: "AXApplication", extra: [kAXWindowsAttribute: [front, mini, off, back] as CFArray])
-    let list = AXElementMapBuilder.listWindows(app: app, reader: tree)
+    let list = AXElementMapBuilder.listWindows(app: app, reader: tree,
+                                                   screen: CGRect(x: 0, y: 0, width: 1440, height: 900))
     #expect(list.complete)
     #expect(list.windows.map(\.frame) == [CGRect(x: 100, y: 100, width: 400, height: 300),
                                            CGRect(x: 600, y: 200, width: 300, height: 300)])
@@ -668,7 +672,8 @@ private func decodedPNG(_ payload: [String: Any]) throws -> CGImage {
     let win = tree.add(role: "AXWindow", title: "https://bank.example/acct?code=9#x", frame: (100, 100, 400, 300),
                        children: [bar, link, prose, path])
     let app = tree.add(role: "AXApplication", extra: [kAXFocusedWindowAttribute: win])
-    let map = AXElementMapBuilder.build(pid: 966_000, registry: ElementRegistry(), reader: AppAs(tree, app: app))
+    let map = AXElementMapBuilder.build(pid: 966_000, registry: ElementRegistry(), reader: AppAs(tree, app: app),
+                                       screen: CGRect(x: 0, y: 0, width: 1440, height: 900))
     let values = map.elements.map(\.value), labels = map.elements.map(\.label)
     // Whitespace around the URL is kept; the URL itself is scrubbed.
     #expect(values.contains { $0.trimmingCharacters(in: .whitespaces) == "https://bank.example/acct?session=REDACTED&tab=2" })

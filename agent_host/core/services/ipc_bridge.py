@@ -10,6 +10,7 @@ import asyncio
 import itertools
 import logging
 import uuid
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from agent_host.core.reliability import (
@@ -60,21 +61,48 @@ class IPCBridge:
             return False
 
     def is_request_in_flight(self, request_id: str) -> bool:
-        current_task = asyncio.current_task()
-        tracked_task = self._active_tasks.get(request_id)
-        if current_task is None or tracked_task is None:
-            return False
-        if tracked_task is not current_task:
-            return False
-        if tracked_task.done():
-            return False
-        if request_id in self._cancelled:
-            return False
-        return True
+        return self._request_owned_by(request_id, asyncio.current_task())
+
+    def _request_owned_by(self, request_id: str, owner: asyncio.Task | None) -> bool:
+        return (
+            owner is not None
+            and self._active_tasks.get(request_id) is owner
+            and not owner.done()
+            and not owner.cancelling()
+            and request_id not in self._cancelled
+        )
 
     # ------------------------------------------------------------------
     # Sending messages to a single client
     # ------------------------------------------------------------------
+
+    def bind_request_sender(
+        self,
+        *,
+        client: Any,
+        request_id: str,
+        require_in_flight: bool,
+    ) -> Callable[[bytes], Awaitable[bool]]:
+        """Let this request's owner delegate delivery to its queue worker.
+
+        Bind in the owning task, before starting the worker. The returned sender
+        is tied to this client and this exact task, not just a reusable request id.
+        Every delivery rechecks ownership, cancellation and the connection. An
+        unrelated task cannot mint a sender for an in-flight request.
+        """
+        owner = asyncio.current_task()
+        authorized = not require_in_flight or self._request_owned_by(request_id, owner)
+
+        async def send(payload: bytes) -> bool:
+            if not authorized:
+                return False
+            if require_in_flight and not self._request_owned_by(request_id, owner):
+                return False
+            return await self._deliver_request_message(
+                client=client, request_id=request_id, payload=payload,
+            )
+
+        return send
 
     async def send_request_message(
         self,
@@ -86,6 +114,13 @@ class IPCBridge:
     ) -> bool:
         if require_in_flight and not self.is_request_in_flight(request_id):
             return False
+        return await self._deliver_request_message(
+            client=client, request_id=request_id, payload=payload,
+        )
+
+    async def _deliver_request_message(
+        self, *, client: Any, request_id: str, payload: bytes,
+    ) -> bool:
         if not self.client_is_connected(client):
             return False
         prepared_payload = payload

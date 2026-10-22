@@ -77,16 +77,53 @@ App → backend: JSON-RPC methods. All carry `op_id` (uuid hex) where a reply is
 | Direction | action / method | payload |
 |---|---|---|
 | B→A | `perceive` | `{op_id, max_elements: 400}` |
-| A→B | `computer.screen_state` | `{op_id, perceive_id, error?, screenshot_png_b64 ("" allowed), width_pt, height_pt, scale, app_name, bundle_id, window_title, url, elements: [Element], truncated, tier: "ax"\|"canvas"}` |
+| A→B | `computer.screen_state` | `{op_id, perceive_id, error?, screenshot_png_b64 ("" allowed), width_pt, height_pt, scale, app_name, bundle_id, window_title, window_fullscreen?, url, elements: [Element], truncated, tier: "ax"\|"canvas"}` |
 | B→A | `act` | `{op_id, action: ActionPayload, expires_at_ms, perceive_id}` |
 | A→B | `computer.act_result` | `{op_id, ok, error, used: "ax"\|"events", precheck: {found, frame, enabled}, after: Element\|null, typed_chars?}` |
 | B→A | `ui` | `{kind, ...}` kinds: `arrow_to{x,y,label}`, `outline{frame,color}`, `step{index,text,status}`, `heard{text,effect}`, `state{state, mode}`, `guard{guard_id, category, action, what, what_truncated, full_what, why, buttons:[...], timeout_s, frame, owner_auth}`, `guard_resolved{guard_id, decision}`, `ask{ask_id, question}`, `ask_resolved{ask_id, reason}`, `done{summary}`, `error{text}` |
 | A→B | `computer.control` | `{action: pause\|resume\|stop\|undo\|take_over\|hand_back\|step_go\|step_skip\|set_mode, mode?: "auto"\|"step"}` |
 | A→B | `computer.steer` | `{kind: "say"\|"type"\|"point", text?, point?: {x,y}, element_id?, ask_id?}` |
+| A→B | `computer.feedback` | `{phase: "begin"\|"submit"\|"cancel", feedback_id, text?, ask_id?}`; owner-bound, acknowledged and idempotent |
 | A→B | `tool.confirm` (existing) | `{request_id: guard_id, approved: bool, scope?: "once"\|"task"}` (`scope` defaults to `"once"`) |
 
 `Element = {id:int, role, subrole, label, value (≤200 chars, "" if secure), frame:[x,y,w,h] (screen pts, top-left origin), enabled, focused, selected, secure, text_selection:[loc,len]|null, actions:[str]}`
-`ActionPayload = {type, element_id?, x?, y?, text?, mode?, match?, range?, combo?, direction?, amount?, to_element_id?, to_x?, to_y?, name?, title?, url?, command?, ms?, expect_role?, expect_label?, expect_to_role?, expect_to_label?}`
+
+Optional `ancestry:[str]` contains at most 64 actual AX ancestor roles, root first,
+provided by the native traversal. Older clients omit it and are treated as having unknown
+provenance. Labels and geometry never establish native provenance. A browser radio tab
+under a native `AXWindow`/`AXTabGroup`, outside every `AXWebArea`, can be selected without
+treating its page-authored title as a purchase command. Overlapping landing controls,
+dialogs, credentials and real purchase activation still receive normal guards.
+
+Backend-only planning actions (`set_plan{steps}`, `remember{key,text}`, `recall{key}`,
+`complete_step{step_id,evidence}`) never become an `act` IPC request. Notes are untrusted
+data, cannot grant permissions, and completion evidence must be visible now. The task
+is retained in full (up to 200000 characters, rejected explicitly above that limit).
+
+The optional `computer_use.scope` request is shown in initial owner approval. Its immutable
+host-parsed value bounds research by exact hosts or editing by exact bundle/window title.
+A scope never overrides a prior denial, grants high-risk capabilities, or survives a task.
+Optional `save_progress: bool` defaults to false. `resume_id` is a 32-character lowercase hex
+checkpoint ID and requires `save_progress: true`. Both appear in initial approval. Resume
+requires the original task and scope; it restores denials (including nearby point identity),
+never grants. An uncertain prior action is not replayed. Outcome `checkpoint_id` is optional.
+
+`ActionPayload = {type, element_id?, x?, y?, text?, mode?, match?, range?, combo?, direction?, amount?, to_element_id?, to_x?, to_y?, name?, title?, url?, command?, ms?, offset?, length?, revision?, expect_role?, expect_label?, expect_to_role?, expect_to_label?}`
+
+Native `read_text` takes `element_id`, UTF-16 `offset` (default 0) and `length` (default 4000,
+maximum 8000). `edit_text` takes `element_id`, SHA-256 `revision`, unique exact `match` and
+replacement `text`. Nonsecure supported text only; edits use native selected-text replacement.
+Optional `act_result.document` is `{text, offset, next_offset, total_utf16, revision, complete}`.
+Lengths/revision/completeness are strictly validated. A write readback mismatch is
+`outcome_unknown:`, never success. Document text is a bounded untrusted model observation;
+it is not automatically written to checkpoints.
+
+Backend-only `observe{expect,timeout_ms}` and `sequence{steps}` are not native IPC actions.
+An expectation is a nonempty subset of exact `bundle/window/url/text/role/label` conditions.
+Sequence steps contain `action`, `args`, `expect`; 2–5 read/navigation steps only. A semantic
+`selector{bundle,window,role,label,ancestors?}` resolves on fresh perception to `element_id`;
+the selector never becomes a native command. The ordinary guard, scope, audit and cancellation
+path still applies to every step.
 
 ## 3. Examples
 
@@ -749,9 +786,9 @@ it receives for a secure element and shows the model `••••`.
 | `state.state` | `running`, `paused`, `awaiting_step`, `awaiting_guard`, `taken_over`, `stopped` |
 | `state.mode` | `auto`, `step` |
 | `outline.color` | `purple` (agent target), `red` (guard) |
-| `guard.category` | `delete`, `send_submit`, `purchase`, `shell`, `settings`, `discard_unsaved`, `permission`, `credential` |
+| `guard.category` | `delete`, `send_submit`, `purchase`, `shell`, `settings`, `discard_unsaved`, `permission`, `credential`, `unknown` |
 | `guard.buttons` | any of `deny`, `show_first`, `once`, `task`, in display order; `task` is absent when "Allow for this task" is not permitted (`shell`, `purchase`, `credential`, `delete`; any target that is a container (R97); and any card where the click lands on another element than the one named (R105/R105b)) |
-| `guard.owner_auth` | `true` for `shell`, `credential`, `purchase`, `delete`, `permission`, `settings` (R100); `false` otherwise |
+| `guard.owner_auth` | `true` for `shell`, `credential`, `purchase`, `delete`, `permission`, `settings`, `unknown` (R100); `false` otherwise |
 | `guard_resolved.decision` | `once`, `task`, `deny`, `timeout`, `cancelled` (R61) |
 | `ask_resolved.reason` | `answered`, `timeout`, `cancelled` (R59) |
 
@@ -819,3 +856,64 @@ or redaction failed closed). The model then works from the element list only, an
 `text` is the message. A `point` steer carries `point: {x, y}` in screen points (C5) and, when the app
 resolved one, the `element_id` under it; the next model turn is told what the owner pointed at.
 `ask_id` is set only on an answer to an open `ui.ask` (C14).
+
+
+## Acknowledged correction flow (2026-10-22)
+
+The native correction field sends `computer.feedback` with an owner-generated ID.
+`begin` immediately holds new native actions, interrupts stale planning, invalidates
+queued routines and holds the backend. It does not close a pending `ask_user` question.
+`submit` accepts exactly one bounded owner-authored text, releases only the correction
+hold, observes again and replans. `cancel` releases only that correction hold. Explicit
+Pause, Take over and Stop remain authoritative.
+
+Responses are `editing`, `accepted` or `cancelled`. Repeating an identical completed
+phase/text/question tuple returns the same acknowledgement. Reusing its ID for a different
+transaction is rejected. A correction's full transaction (including question ID or cancel
+phase) is retained until the native client receives the acknowledgement. Unknown transport
+or internal-server failures retain it for exact retry; only `invalid_request` proves a
+rejection before acceptance. Draft input requires the existing real-owner event provenance.
+
+`ui.feedback {feedback_id, status}` announces `editing`, `accepted`, `cancelled` or
+`applied`; `applied` means a fresh validated plan incorporated the feedback, not that the
+task finished. Native `local_ack` is a local reducer field and is never sent by the backend.
+The visible state `editing_feedback` disarms takeover monitoring while the owner types.
+Submission waits for native input to unwind and for 350 ms of owner inactivity; a
+stationary pointer over Send does not prevent continuation.
+
+A native pre-executor refusal can include `precheck.dispatched: false`. For an
+`owner_hold:` failure with no `after`, document result or typed characters, this proves
+that the specific request sent no input and allows observation/replanning. A hold after
+native execution starts omits this marker: uncertain mutations still block automatic
+replay and completion claims. Bounded text reads and waits cannot leave partial mutations.
+
+End-session audit counters now include perception calls/time, action time, checkpoint
+writes and reused read screens, alongside model calls and planning time. Read-screen reuse
+is limited to successful native read-only text retrieval within 500 ms, unchanged control
+generation, and no queued expectation. Every later mutation retains a fresh precheck;
+completion still takes a fresh observation. Identical successfully persisted checkpoints
+are not rewritten. No model or thinking setting is changed.
+
+### Fullscreen evidence and bounded cycle recovery (2026-10-22)
+
+`screen_state.window_fullscreen` is an optional boolean from the perceived native
+window's `AXFullScreen` attribute. Missing or null means unknown, never false. Strings,
+numbers and other types are rejected. The native reader only accepts a CFBoolean from
+an AXWindow; page text, menu labels and window geometry cannot supply this evidence.
+It remains available when screenshots are withheld. The field participates in change
+detection and is shown explicitly in the planner's screen header.
+
+`observe.expect.fullscreen` (also supported in routine expectations) accepts the strings
+`"true"` or `"false"`. Unknown state satisfies neither. After a fullscreen shortcut the
+planner observes the desired state instead of repeatedly toggling it. Persistent owner
+directions remain present, with explicit instruction to continue the original task once
+a one-time requested state is reached.
+
+The first detected navigation cycle gets one fresh-observation/replan opportunity per
+session, with a visible recovery status and a `computer_cycle_recovery` audit event.
+Transitions from that cycle are blocked on the same semantic screen, ignoring element
+ID renumbering. Escape remains available to dismiss a menu. All new input still crosses
+the ordinary guard, permission and precheck path; this is never an automatic retry.
+Unknown action outcomes cannot enter cycle recovery. A further cycle or repeated blocked
+proposals still stops. Stop, denials, task completion checks, model/step/time budgets and
+checkpoint uncertainty are unchanged; recovery does not count as completed task progress.
