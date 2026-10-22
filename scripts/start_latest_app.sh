@@ -1,8 +1,14 @@
 #!/usr/bin/env bash
-# start_latest_app.sh — Complete clean-build startup for the AI Agent.
+# start_latest_app.sh — Fresh-build startup for the AI Agent.
 #
 # Guarantees every launch runs against freshly compiled code with no
-# stale threads, listeners, caches, or derived data from previous runs.
+# stale threads, listeners or Python caches from previous runs. The Swift
+# build is incremental (SwiftPM recompiles what changed); --clean wipes it.
+#
+# iCloud:  The checkout lives in iCloud Drive, which offloads files and makes
+#          reads of them block. Swift build output and toolchain caches go to
+#          ~/Library/Caches, the Python env to .venv.nosync (iCloud skips
+#          *.nosync), and Python env checks run under a timeout.
 #
 # Safety:  SIGTERM first, SIGKILL only after grace period.
 #          Process-group kill so child trees die too.
@@ -25,6 +31,7 @@ SKIP_BACKEND=0
 # this script launches the backend and the app only connects to it.
 APP_MANAGED=1
 KEEP_ARTIFACTS=0
+CLEAN_BUILD=0
 RUN_HEALTHCHECK=1
 # Per-check upper bound (each phase polls until healthy or this elapses).
 HEALTHCHECK_TIMEOUT_MS="${AI_AGENT_HEALTHCHECK_TIMEOUT_MS:-30000}"
@@ -42,6 +49,10 @@ while [[ $# -gt 0 ]]; do
       KEEP_ARTIFACTS=1
       shift
       ;;
+    --clean)
+      CLEAN_BUILD=1
+      shift
+      ;;
     --external-backend)
       APP_MANAGED=0
       shift
@@ -56,7 +67,7 @@ while [[ $# -gt 0 ]]; do
       ;;
     *)
       echo "Unknown argument: $1" >&2
-      echo "Usage: bash scripts/start_latest_app.sh [--run-id <id>] [--external-backend] [--skip-backend] [--keep-artifacts] [--no-healthcheck] [--healthcheck-timeout <ms>]" >&2
+      echo "Usage: bash scripts/start_latest_app.sh [--run-id <id>] [--clean] [--external-backend] [--skip-backend] [--keep-artifacts] [--no-healthcheck] [--healthcheck-timeout <ms>]" >&2
       exit 1
       ;;
   esac
@@ -86,6 +97,15 @@ _resolve_poetry_bin() {
     return 0
   fi
   return 1
+}
+
+# Run "$@" with a hard time limit (macOS ships no `timeout`). The alarm
+# survives exec, so the command itself is killed by SIGALRM when time is up.
+TIMED_OUT_RC=142  # 128 + SIGALRM
+_run_with_timeout() {
+  local secs="$1"
+  shift
+  perl -e 'alarm shift; exec @ARGV or exit 127' "${secs}" "$@"
 }
 
 _resolve_runtime_python() {
@@ -370,11 +390,13 @@ _assert_backend_port_released() {
 # Python bytecache flush
 # ──────────────────────────────────────────────────────────────
 _clean_python_cache() {
+  # Prune the venv (and its .nosync home), git and build output: walking them
+  # under iCloud is slow and they hold no project bytecode.
   find "${PROJECT_ROOT}" \
-    -path "${PROJECT_ROOT}/.venv" -prune -o \
+    \( -name ".venv*" -o -name ".git" -o -name ".build" -o -name "artifacts" \) -prune -o \
     -type d -name "__pycache__" -exec rm -rf {} + 2>/dev/null || true
   find "${PROJECT_ROOT}" \
-    -path "${PROJECT_ROOT}/.venv" -prune -o \
+    \( -name ".venv*" -o -name ".git" -o -name ".build" -o -name "artifacts" \) -prune -o \
     -name "*.pyc" -delete 2>/dev/null || true
   rm -rf "${PROJECT_ROOT}/.pytest_cache" "${PROJECT_ROOT}/.mypy_cache" "${PROJECT_ROOT}/.ruff_cache" 2>/dev/null || true
   echo "[clean] Purged Python caches"
@@ -446,7 +468,7 @@ _fresh_start_cleanup() {
 }
 
 echo "================================================================"
-echo "  AI Agent — Clean Build Startup"
+echo "  AI Agent — Fresh Build Startup"
 echo "================================================================"
 echo ""
 
@@ -561,7 +583,7 @@ _compute_poetry_deps_fingerprint() {
   python_version="$(
     cd "${PROJECT_ROOT}" \
       && [[ -n "${RUNTIME_PYTHON}" ]] \
-      && "${RUNTIME_PYTHON}" -c "import sys; print('.'.join(map(str, sys.version_info[:3])))" 2>/dev/null \
+      && _run_with_timeout 20 "${RUNTIME_PYTHON}" -c "import sys; print('.'.join(map(str, sys.version_info[:3])))" 2>/dev/null \
       || printf "unknown"
   )"
   lock_hash="$(_compute_file_sha256 "${PROJECT_ROOT}/poetry.lock")"
@@ -570,50 +592,124 @@ _compute_poetry_deps_fingerprint() {
     "${poetry_version}" "${python_version}" "${lock_hash}" "${pyproject_hash}"
 }
 
-_poetry_env_ready() {
+PY_ENV_CHECK_TIMEOUT_S="${AI_AGENT_PY_ENV_CHECK_TIMEOUT_S:-60}"
+
+# 0 = ready, 1 = deps missing (a Poetry sync fixes it), 2 = timed out (an
+# import blocked, almost always on a file iCloud offloaded).
+_poetry_env_check() {
+  [[ -n "${RUNTIME_PYTHON}" ]] || return 1
+  local rc=0
   (
     cd "${PROJECT_ROOT}" \
-      && [[ -n "${RUNTIME_PYTHON}" ]] \
-      && "${RUNTIME_PYTHON}" -c "import importlib; [importlib.import_module(name) for name in ('agent_host','google.genai','jsonschema','dotenv','cryptography','unified_planning','bs4','websockets','pypdf')]"
-  ) >/dev/null 2>&1
+      && _run_with_timeout "${PY_ENV_CHECK_TIMEOUT_S}" "${RUNTIME_PYTHON}" -c "import importlib; [importlib.import_module(name) for name in ('agent_host','google.genai','jsonschema','dotenv','cryptography','unified_planning','bs4','websockets','pypdf')]"
+  ) >/dev/null 2>&1 || rc=$?
+  [[ "${rc}" -eq 0 ]] && return 0
+  [[ "${rc}" -eq "${TIMED_OUT_RC}" ]] && return 2
+  return 1
 }
 
-# Toolchain cache dirs pinned to run artifacts for deterministic permissions.
-CACHE_ROOT="${AI_AGENT_RUN_DIR}/toolchain-cache"
+# iCloud offloads files in a synced .venv, and an import of an offloaded file
+# blocks until it downloads. Keep the env in .venv.nosync (iCloud never syncs a
+# *.nosync name) behind a .venv symlink, so .venv/bin/python, Poetry's
+# in-project env and the app's BackendLauncher all keep working unchanged.
+_ensure_venv_outside_icloud() {
+  [[ "${PROJECT_ROOT}" == "${HOME}/Library/Mobile Documents/"* ]] || return 0
+  local venv="${PROJECT_ROOT}/.venv"
+  local real="${PROJECT_ROOT}/.venv.nosync"
+  local stale
+
+  # Old envs moved aside by an earlier launch whose background delete didn't finish.
+  shopt -s nullglob
+  for stale in "${PROJECT_ROOT}"/.venv.icloud-old-*; do
+    nohup rm -rf "${stale}" >/dev/null 2>&1 &
+  done
+  shopt -u nullglob
+
+  [[ -L "${venv}" ]] && return 0
+
+  local base_python
+  base_python="$(command -v python3.13 || true)"
+  if [[ -z "${base_python}" ]]; then
+    echo "[env] WARNING: python3.13 not found; leaving the Python env inside iCloud sync." >&2
+    return 0
+  fi
+
+  if [[ -e "${venv}" ]]; then
+    echo "[env] One-time move: rebuilding the Python env outside iCloud sync (.venv.nosync)…"
+    # A rename is instant even when iCloud has offloaded the files; deleting the
+    # synced copy is slow, so it runs in the background.
+    stale="${PROJECT_ROOT}/.venv.icloud-old-$(date +%s)"
+    mv "${venv}" "${stale}"
+    nohup rm -rf "${stale}" >/dev/null 2>&1 &
+  fi
+  if [[ ! -x "${real}/bin/python" ]]; then
+    rm -rf "${real}"
+    "${base_python}" -m venv "${real}"
+  fi
+  ln -s ".venv.nosync" "${venv}"
+}
+
+if [[ "${SKIP_BACKEND}" -eq 0 ]]; then
+  _ensure_venv_outside_icloud
+  RUNTIME_PYTHON="$(_resolve_runtime_python || true)"
+fi
+
+# Toolchain caches sit next to the Swift build output, outside iCloud, and
+# persist across runs like the build itself (--clean wipes both).
+CACHE_ROOT="${AI_AGENT_LOCAL_CACHE_ROOT}/toolchain-cache"
 CLANG_CACHE_DIR="${CACHE_ROOT}/clang-module-cache"
 SWIFT_CACHE_DIR="${CACHE_ROOT}/swift-module-cache"
-mkdir -p "${CLANG_CACHE_DIR}" "${SWIFT_CACHE_DIR}"
 export CLANG_MODULE_CACHE_PATH="${CLANG_CACHE_DIR}"
 export SWIFT_MODULE_CACHE_PATH="${SWIFT_CACHE_DIR}"
+SWIFT_BUILD_DIR="${AI_AGENT_SWIFT_BUILD_DIR}"
+
+_wipe_swift_build() {
+  _clean_swift_build_dir "${SWIFT_BUILD_DIR}" && _clean_swift_build_dir "${CACHE_ROOT}"
+}
+
+_swift_build() {
+  mkdir -p "${CLANG_CACHE_DIR}" "${SWIFT_CACHE_DIR}"
+  (
+    cd "${PROJECT_ROOT}"
+    swift build --package-path ui -c debug --scratch-path "${SWIFT_BUILD_DIR}" 2>&1
+  ) | tee -a "${BUILD_LOG}"
+}
 
 # ──────────────────────────────────────────────────────────────
-# Phase 1: Clean build (parallel where possible)
+# Phase 1: Build (parallel where possible)
 # ──────────────────────────────────────────────────────────────
 echo ""
-echo "[build] Starting clean build…"
+echo "[build] Starting build…"
+echo "[build] Swift build dir = ${SWIFT_BUILD_DIR}"
 BUILD_FAILED=0
 
-# Clean Swift build artifacts for a truly fresh compile
-SWIFT_BUILD_DIR="${PROJECT_ROOT}/ui/.build"
-if [[ -d "${SWIFT_BUILD_DIR}" ]]; then
-  echo "[build] Cleaning Swift derived data…"
-  if ! _clean_swift_build_dir "${SWIFT_BUILD_DIR}"; then
+if [[ "${CLEAN_BUILD}" -eq 1 ]]; then
+  echo "[build] --clean: removing Swift build output and toolchain caches…"
+  if ! _wipe_swift_build; then
     BUILD_FAILED=1
   fi
 fi
 
-# Sync poetry deps in background while Swift clean-builds
+# Sync poetry deps in background while Swift builds
 POETRY_INSTALL_REQUIRED=0
 POETRY_DEPS_FINGERPRINT=""
 if [[ "${SKIP_BACKEND}" -eq 0 ]]; then
   POETRY_DEPS_FINGERPRINT="$(_compute_poetry_deps_fingerprint)"
-  if [[ -f "${POETRY_DEPS_STAMP}" ]] \
-    && [[ "$(cat "${POETRY_DEPS_STAMP}")" == "${POETRY_DEPS_FINGERPRINT}" ]] \
-    && _poetry_env_ready; then
-    echo "[build] Python dependencies unchanged; using cached Poetry environment."
-  elif _poetry_env_ready; then
-    printf "%s" "${POETRY_DEPS_FINGERPRINT}" > "${POETRY_DEPS_STAMP}"
-    echo "[build] Python environment validated; reusing installed Poetry environment."
+  PY_ENV_STATUS=0
+  _poetry_env_check || PY_ENV_STATUS=$?
+  if [[ "${PY_ENV_STATUS}" -eq 2 ]]; then
+    echo "[build] FATAL: the Python env check didn't finish within ${PY_ENV_CHECK_TIMEOUT_S}s." >&2
+    echo "[build] Its files are most likely offloaded by iCloud. Recreate the env, then relaunch:" >&2
+    echo "[build]   rm -rf .venv .venv.nosync && ./scripts/start_latest_app.sh" >&2
+    exit 1
+  elif [[ "${PY_ENV_STATUS}" -eq 0 ]]; then
+    if [[ -f "${POETRY_DEPS_STAMP}" ]] \
+      && [[ "$(cat "${POETRY_DEPS_STAMP}")" == "${POETRY_DEPS_FINGERPRINT}" ]]; then
+      echo "[build] Python dependencies unchanged; using cached Poetry environment."
+    else
+      printf "%s" "${POETRY_DEPS_FINGERPRINT}" > "${POETRY_DEPS_STAMP}"
+      echo "[build] Python environment validated; reusing installed Poetry environment."
+    fi
   else
     POETRY_INSTALL_REQUIRED=1
     echo "[build] Syncing Python dependencies (background)…"
@@ -625,14 +721,19 @@ if [[ "${SKIP_BACKEND}" -eq 0 ]]; then
   fi
 fi
 
-# Swift clean build (foreground — this is the long pole)
-echo "[build] Compiling Swift frontend (clean)…"
+# Swift build (foreground — this is the long pole). An incremental build that
+# fails is retried once from clean, so stale build state can't wedge a launch.
+echo "[build] Compiling Swift frontend…"
 BUILD_START_TS=$(date +%s)
-if ! (
-  cd "${PROJECT_ROOT}"
-  swift build --package-path ui -c debug 2>&1
-) | tee "${BUILD_LOG}"; then
-  BUILD_FAILED=1
+if [[ "${BUILD_FAILED}" -eq 0 ]] && ! _swift_build; then
+  if [[ "${CLEAN_BUILD}" -eq 0 ]]; then
+    echo "[build] Incremental build failed; retrying from clean…"
+    if ! { _wipe_swift_build && _swift_build; }; then
+      BUILD_FAILED=1
+    fi
+  else
+    BUILD_FAILED=1
+  fi
 fi
 BUILD_END_TS=$(date +%s)
 BUILD_ELAPSED=$(( BUILD_END_TS - BUILD_START_TS ))
@@ -652,7 +753,7 @@ fi
 
 if [[ "${BUILD_FAILED}" -eq 1 ]]; then
   echo ""
-  echo "[build] FATAL: clean build/bootstrap failed." >&2
+  echo "[build] FATAL: build/bootstrap failed." >&2
   echo "[build] See Swift log: ${BUILD_LOG}" >&2
   if [[ "${SKIP_BACKEND}" -eq 0 ]]; then
     echo "[build] See Poetry log: ${AI_AGENT_RUN_DIR}/poetry_install.log" >&2
