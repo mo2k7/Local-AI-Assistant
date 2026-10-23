@@ -172,7 +172,6 @@ def patch_memory_keychain(monkeypatch):
 def build_tool_executor(
     tmp_path: Path,
     *,
-    enable_open_item: bool = False,
     search_scan_limit: int = 5000,
     event_bus=None,
 ):

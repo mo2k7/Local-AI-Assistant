@@ -52,16 +52,13 @@ class FileOperationEngine:
         *,
         plan_store: Any,
         allowed_roots: Sequence[Path],
-        enable_open_item: bool = False,
         operation_journal: Any | None = None,
     ) -> None:
         self._plan_store = plan_store
         self._allowed_roots: list[Path] = [
             r.expanduser().resolve(strict=False) for r in allowed_roots
         ]
-        self._planner_lock_reason: str = ""
         self._idempotency_cache: dict[str, dict] = {}
-        self._enable_open_item = enable_open_item
         self._operation_journal = operation_journal
         self._trash_override: Callable[[], Path] | None = None
         self._check_active: Callable[[], None] | None = None
@@ -88,7 +85,7 @@ class FileOperationEngine:
             "properties": {
                 "plan_id": {
                     "type": "string",
-                    "description": "The plan ID returned by plan_ops",
+                    "description": "The plan ID returned by files action=propose",
                 },
                 "dry_run": {
                     "type": "boolean",
@@ -143,8 +140,6 @@ class FileOperationEngine:
             return
         self._operation_journal.record({"tool": "files", **dict(event)})
 
-    # ------------------------------------------------------------------
-    # Internal — lock check
     # ------------------------------------------------------------------
 
     def _raise_if_locked(self) -> Result[None] | None:
@@ -328,10 +323,6 @@ class FileOperationEngine:
         self,
         arguments: Mapping[str, Any],
     ) -> Result[dict[str, Any]]:
-        locked = self._raise_if_locked()
-        if locked is not None:
-            return locked  # type: ignore[return-value]
-
         plan_id = str(arguments.get("plan_id", "")).strip()
         if not plan_id:
             return Failure(

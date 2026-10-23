@@ -10,12 +10,8 @@ from agent_host.tools.executor import ToolExecutionError, ToolExecutor
 from tests.conftest import build_tool_executor
 
 
-def _make_executor(
-    tmp_path: Path, *, enable_open_item: bool = False, search_scan_limit: int = 200
-) -> ToolExecutor:
-    return build_tool_executor(
-        tmp_path, enable_open_item=enable_open_item, search_scan_limit=search_scan_limit
-    )
+def _make_executor(tmp_path: Path, *, search_scan_limit: int = 200) -> ToolExecutor:
+    return build_tool_executor(tmp_path, search_scan_limit=search_scan_limit)
 
 
 def test_execute_returns_latency_envelope(tmp_path: Path) -> None:

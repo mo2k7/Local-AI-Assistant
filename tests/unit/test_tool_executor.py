@@ -10,8 +10,8 @@ from agent_host.tools.executor import ToolExecutionError, ToolExecutor
 from tests.conftest import build_tool_executor
 
 
-def _make_executor(tmp_path: Path, *, enable_open_item: bool = False) -> ToolExecutor:
-    return build_tool_executor(tmp_path, enable_open_item=enable_open_item)
+def _make_executor(tmp_path: Path) -> ToolExecutor:
+    return build_tool_executor(tmp_path)
 
 
 def test_search_files_finds_matches(tmp_path: Path) -> None:
@@ -223,8 +223,8 @@ def test_apply_ops_idempotency_key_replays_without_reexecution(tmp_path: Path) -
     assert not src.exists()
 
 
-def test_open_item_rejected_when_disabled(tmp_path: Path) -> None:
-    executor = _make_executor(tmp_path, enable_open_item=False)
+def test_open_item_is_not_a_tool(tmp_path: Path) -> None:
+    executor = _make_executor(tmp_path)
     item = tmp_path / "file.txt"
     item.write_text("x")
     with pytest.raises(ToolExecutionError, match="Unsupported tool"):

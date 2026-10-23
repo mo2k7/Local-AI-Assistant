@@ -10,13 +10,12 @@ from agent_host.config import Config
 def test_from_env_uses_secure_defaults(monkeypatch) -> None:
     monkeypatch.setenv("GOOGLE_API_KEY", "test-key")
     monkeypatch.delenv("AI_AGENT_ALLOWED_ROOTS", raising=False)
-    monkeypatch.delenv("AI_AGENT_ENABLE_OPEN_ITEM", raising=False)
     monkeypatch.delenv("AI_AGENT_AUDIT_INCLUDE_PROMPT", raising=False)
 
     config = Config.from_env()
 
     assert config.allowed_roots == [Path.home()]
-    assert config.enable_open_item is False
+    assert not hasattr(config, "enable_open_item")  # open_item was retired with no alias
     assert config.audit_include_prompt is False
 
 

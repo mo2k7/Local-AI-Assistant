@@ -15,7 +15,6 @@ from agent_host.contracts.types.result import Failure, Success
 def _make_config(tmp_path: Path) -> SimpleNamespace:
     return SimpleNamespace(
         allowed_roots=[tmp_path],
-        enable_open_item=False,
         search_scan_limit=500,
     )
 

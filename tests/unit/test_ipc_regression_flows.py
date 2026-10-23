@@ -155,7 +155,6 @@ async def _running_server(
         memory_root=tmp_path / "memory",
         allowed_roots=[workspace],
         automations_dir=tmp_path / "automations",
-        enable_open_item=False,
         search_scan_limit=2000,
     )
 

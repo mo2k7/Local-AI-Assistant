@@ -93,9 +93,8 @@ class Config:
         memory_root: Root directory for encrypted session memory.
         allowed_roots: Filesystem roots where tools are allowed to operate.
         automations_dir: Directory containing allowlisted automation scripts.
-        enable_open_item: Whether the open_item tool can launch macOS apps.
         audit_include_prompt: Whether raw prompts are persisted in audit logs.
-        search_scan_limit: Maximum filesystem entries scanned by search_files.
+        search_scan_limit: Maximum filesystem entries the files tool scans per find.
         require_no_training: Fail closed unless backend mode can enforce no-training policy.
         use_vertexai: Use Vertex AI backend instead of API-key Gemini Developer API.
         vertex_project: GCP project id for Vertex AI requests.
@@ -111,7 +110,6 @@ class Config:
     memory_root: Path = field(default_factory=_default_memory_root)
     allowed_roots: list[Path] = field(default_factory=_default_allowed_roots)
     automations_dir: Path = field(default_factory=_default_automations_dir)
-    enable_open_item: bool = False
     audit_include_prompt: bool = False
     search_scan_limit: int = 20000
     require_no_training: bool = False
@@ -226,11 +224,6 @@ class Config:
             else _default_automations_dir()
         )
 
-        enable_open_item = _parse_bool_env(
-            os.environ.get(f"{env_prefix}AI_AGENT_ENABLE_OPEN_ITEM"),
-            default=False,
-        )
-
         audit_include_prompt = _parse_bool_env(
             os.environ.get(f"{env_prefix}AI_AGENT_AUDIT_INCLUDE_PROMPT"),
             default=False,
@@ -297,7 +290,6 @@ class Config:
             memory_root=memory_root,
             allowed_roots=allowed_roots,
             automations_dir=automations_dir,
-            enable_open_item=enable_open_item,
             audit_include_prompt=audit_include_prompt,
             search_scan_limit=search_scan_limit,
             require_no_training=require_no_training,

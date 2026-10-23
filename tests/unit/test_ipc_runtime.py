@@ -1030,7 +1030,6 @@ async def test_run_server_executes_tool_call_and_returns_result(
         memory_root=tmp_path / "memory",
         allowed_roots=[workspace],
         automations_dir=tmp_path / "automations",
-        enable_open_item=False,
         search_scan_limit=2000,
     )
 
@@ -1361,7 +1360,6 @@ async def test_plan_ops_chains_to_apply_ops_via_send_continuation(
         memory_root=tmp_path / "memory",
         allowed_roots=[workspace],
         automations_dir=tmp_path / "automations",
-        enable_open_item=False,
         search_scan_limit=2000,
     )
 
@@ -1562,7 +1560,6 @@ async def test_plan_mode_rejects_apply_ops_without_prior_plan(
         memory_root=tmp_path / "memory",
         allowed_roots=[workspace],
         automations_dir=tmp_path / "automations",
-        enable_open_item=False,
         search_scan_limit=2000,
     )
 
@@ -1830,7 +1827,6 @@ async def test_tool_chain_depth_limit_returns_last_non_terminal_result(
         memory_root=tmp_path / "memory",
         allowed_roots=[workspace],
         automations_dir=tmp_path / "automations",
-        enable_open_item=False,
         search_scan_limit=2000,
     )
 
