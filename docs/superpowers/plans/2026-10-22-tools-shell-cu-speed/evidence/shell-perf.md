@@ -140,3 +140,26 @@ Medians of three runs at load average 6 to 7.
 The budgets are unchanged and still pass with and without coverage.
 Coverage tracing makes the repo walk about 2x slower now (118 ms), because
 the line-by-line `.pem` check is traced.
+
+## Follow-up: Ruling 53 (`3839f5c`)
+
+**The rule.** Auto-approved git reads that can print file contents
+(`diff` and `show` always; `log` unless every option is name, stat or
+message-only) now end their `hardened_command` with exclusion pathspecs.
+Each is anchored at the repo root, `:(top,exclude,glob,icase)`, and together
+they cover every name the classifier treats as sensitive, plus `*.pem`.
+
+**Guards found during verification:**
+- `git show` revisions are peeled to commits (`REV^{commit}`), because
+  pathspecs don't filter blob objects.
+- `--literal-pathspecs` makes a content read not read-only.
+- `env_overrides` pins `GIT_LITERAL_PATHSPECS=0` for every hardened read.
+
+**Verification.** Checked with real git 2.54 on a repo whose history holds
+`.env`, `certs/server.pem` and `deploy/id_rsa`. Nothing leaked through
+`log -p`, `show`, `diff A B`, directory pathspecs, a subdirectory, `-C`, a
+blob id or a tag pointing at a blob, and ordinary files still showed.
+
+**Effect on the corpus and timing.** No classification's read-only result
+changed. 40 corpus hardened commands changed shape. Performance is
+unchanged: the change only builds strings.
