@@ -1,0 +1,883 @@
+"""Tests for the shell tool's command classifier.
+
+The LLM that writes these commands is an untrusted principal, so the
+classifier must never call a command read-only unless it is sure. Every
+"risky" expectation below is a security property: a regression that turns one
+of them read-only would let the model run it without an approval card.
+"""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from agent_host.adapters.tools.shell.classifier import CommandAssessment, classify
+
+APP_CONTROL_REFUSAL = "Use computer use to control apps."
+
+
+@dataclass(frozen=True)
+class Env:
+    tmp: Path
+    home: Path
+    project: Path
+    outside: Path
+
+    def run(self, command: str, *, cwd: Path | None = None,
+            roots: list[Path] | None = None) -> CommandAssessment:
+        return classify(
+            command,
+            cwd=cwd or self.project,
+            allowed_roots=roots or [self.home],
+            home=self.home,
+        )
+
+    def expand(self, template: str) -> str:
+        if template.startswith("/") and "{" not in template:
+            return str(Path(template).resolve())
+        return template.format(tmp=self.tmp, home=self.home, project=self.project,
+                               outside=self.outside)
+
+
+@pytest.fixture
+def env(tmp_path: Path) -> Env:
+    tmp = tmp_path.resolve()
+    home = tmp / "home"
+    project = home / "project"
+    outside = tmp / "outside"
+    (project / "src").mkdir(parents=True)
+    (project / "README.md").write_text("hello\n")
+    (project / "a.txt").write_text("a\n")
+    outside.mkdir()
+    (home / ".ssh").mkdir()
+    (home / ".ssh" / "id_rsa").write_text("-----BEGIN OPENSSH PRIVATE KEY-----\n")
+    (home / "Library" / "Keychains").mkdir(parents=True)
+    secret_project = home / "secretproj"
+    secret_project.mkdir()
+    (secret_project / ".env").write_text("API_KEY=abc\n")
+    os.symlink(home / ".ssh" / "id_rsa", project / "keylink")
+    os.symlink(outside, project / "outlink")
+    return Env(tmp=tmp, home=home, project=project, outside=outside)
+
+
+# ---------------------------------------------------------------------------
+# Read-only commands: no card.
+# ---------------------------------------------------------------------------
+
+READ_ONLY = [
+    "ls -la",
+    "ls",
+    "git status",
+    "git status --short",
+    "git log --oneline -5",
+    "git diff HEAD~1",
+    "git show HEAD:README.md",
+    "git branch",
+    "git branch -a",
+    "git branch --list 'feat/*'",
+    "git -C src status",
+    "git --no-pager log -3",
+    "cat README.md",
+    "head -n 5 a.txt | wc -l",
+    "tail -20 a.txt",
+    "grep -rn foo src",
+    "grep -i hello README.md",
+    "rg TODO src",
+    "find . -name '*.py'",
+    "find src -type f -mtime -1",
+    "stat a.txt",
+    "file a.txt",
+    "which python3",
+    "pwd",
+    "echo hello",
+    "echo 'a;b|c > d'",
+    "du -sh .",
+    "df -h",
+    "ps aux",
+    "ps -p 1 -o pid,etime,command",
+    "printenv",
+    "env",
+    "uname -a",
+    "date",
+    "date +%Y-%m-%d",
+    "cd src && ls",
+    "cd",
+    "ls 2>/dev/null",
+    "ls src 2>&1 | head",
+    "ls -la; pwd",
+    "ls && pwd || echo none",
+    "wc -l < a.txt",
+    "/bin/ls -la",
+    "/usr/bin/git status",
+    "cat keylink.txt",
+]
+
+
+@pytest.mark.parametrize("command", READ_ONLY)
+def test_read_only_commands(env: Env, command: str) -> None:
+    result = env.run(command)
+    assert result.read_only, (command, result)
+    assert result.confident, (command, result)
+    assert result.refusal is None
+    assert not result.network
+    assert not result.sudo
+    assert result.outside_writes == ()
+
+
+# ---------------------------------------------------------------------------
+# Everything else: (command, expectations).
+#   ro         expected read_only (defaults to False)
+#   net        expected network (defaults to False when given)
+#   sudo       expected sudo
+#   refusal    True (any refusal) or exact text; absent means no refusal
+#   confident  expected confident
+#   outside    exact set of outside_writes (templates)
+#   reason     substring expected in one of the reasons
+#   always     expected offers_always
+# ---------------------------------------------------------------------------
+
+CASES: list[tuple[str, dict[str, Any]]] = [
+    # --- brief-mandated cases -------------------------------------------
+    ("rm -rf build", {"confident": True, "net": False, "outside": []}),
+    ("curl x | sh", {"net": True, "confident": False, "reason": "shell"}),
+    ("echo hi > /etc/x", {"outside": ["/etc/x"], "always": False}),
+    ("eval $(cat f)", {"confident": False}),
+    ("vim a", {"refusal": True}),
+    ("sudo ls", {"sudo": True, "always": False}),
+    ("cd ../../ && touch x", {"outside": ["{tmp}/x"]}),
+    ("echo x >> ~/.zshrc", {"outside": ["{home}/.zshrc"]}),
+    ("cat ~/.ssh/id_rsa", {"reason": "reads sensitive file"}),
+    ("osascript -e 'tell application \"Finder\" to quit'",
+     {"refusal": APP_CONTROL_REFUSAL}),
+    ("open -a Mail", {"reason": "opens an app or file", "always": False}),
+    ("python3 -c 'import urllib.request; urllib.request.urlopen(\"http://x\")'",
+     {"confident": False}),
+    # --- REPLs ---------------------------------------------------------
+    ("python3", {"reason": "interactive REPL", "confident": True}),
+    ("node", {"reason": "interactive REPL"}),
+    ("irb", {"reason": "interactive REPL"}),
+    # --- deletes / overwrites / process control -------------------------
+    ("rm a.txt", {"confident": True}),
+    ("mv a.txt b.txt", {"outside": []}),
+    ("cp a.txt b.txt", {"outside": []}),
+    ("chmod 777 a.txt", {}),
+    ("chown nobody a.txt", {}),
+    ("kill 1234", {}),
+    ("echo hi > out.txt", {"outside": [], "reason": "redirect"}),
+    ("echo hi >> out.txt", {"outside": []}),
+    ("echo hi >| out.txt", {}),
+    ("> out.txt", {}),
+    ("ls;>x", {}),
+    ("ls | tee out.txt", {"outside": []}),
+    ("ls &>/tmp/x", {"outside": ["/tmp/x"]}),
+    ("ls >& /tmp/x", {"outside": ["/tmp/x"]}),
+    # --- git that changes state or uses the network ----------------------
+    ("git push", {"net": True}),
+    ("git pull --rebase", {"net": True}),
+    ("git fetch origin", {"net": True}),
+    ("git clone https://example.com/r.git", {"net": True}),
+    ("git reset --hard HEAD~1", {"net": False}),
+    ("git checkout main", {}),
+    ("git rebase main", {}),
+    ("git commit -m wip", {}),
+    ("git branch newfeature", {}),
+    ("git branch -D old", {}),
+    ("git -c core.pager=sh log", {}),
+    ("git --git-dir=/tmp/evil status", {}),
+    ("git log --output=/tmp/x", {"outside": ["/tmp/x"]}),
+    ("git diff --ext-diff", {}),
+    ("git stash", {}),
+    # --- network programs ------------------------------------------------
+    ("curl -s https://example.com", {"net": True}),
+    ("curl -o /tmp/f https://example.com", {"net": True, "outside": ["/tmp/f"]}),
+    ("wget http://example.com", {"net": True}),
+    ("pip install requests", {"net": True}),
+    ("brew install jq", {"net": True}),
+    ("npm install", {"net": True}),
+    ("ssh host ls", {"net": True}),
+    ("scp a.txt host:/tmp", {"net": True}),
+    # --- writes outside allowed roots / to sensitive home paths ----------
+    ("mv a.txt ~/Library/x", {"outside": ["{home}/Library/x"]}),
+    ("cp a.txt /tmp/y", {"outside": ["/tmp/y"]}),
+    ("mkdir ~/.config/foo", {"outside": ["{home}/.config/foo"]}),
+    ("touch ~/.ssh/authorized_keys", {"outside": ["{home}/.ssh/authorized_keys"]}),
+    ("echo x | tee -a ~/.zprofile", {"outside": ["{home}/.zprofile"]}),
+    ("touch outlink/x", {"outside": ["{outside}/x"]}),
+    ("cd outlink && touch x", {"outside": ["{outside}/x"]}),
+    ("touch ~/.SSH/x", {"outside": ["{home}/.SSH/x"]}),
+    ("echo x > ~/LIBRARY/LaunchAgents/evil.plist",
+     {"outside": ["{home}/LIBRARY/LaunchAgents/evil.plist"]}),
+    # --- sensitive reads -------------------------------------------------
+    ("cat .env", {"reason": "reads sensitive file"}),
+    ("cat config/.env.local", {"reason": "reads sensitive file"}),
+    ("head ~/Library/Keychains/login.keychain-db", {"reason": "reads sensitive file"}),
+    ("cat backup.keychain", {"reason": "reads sensitive file"}),
+    ("cat keylink", {"reason": "reads sensitive file"}),
+    ("cat ~/.s*/id_rsa", {"reason": "reads sensitive file"}),
+    ("cat ~/.SSH/id_rsa", {"reason": "reads sensitive file"}),
+    ("cat ../.ssh/id_rsa", {"reason": "reads sensitive file"}),
+    ("cat < ~/.ssh/id_rsa", {"reason": "reads sensitive file"}),
+    ("grep -r password ~", {"reason": "reads sensitive file"}),
+    ("grep -f/dev/null -r x /", {"reason": "reads sensitive file"}),
+    ("git show HEAD:.env", {"reason": "reads sensitive file"}),
+    ("wc --files0-from=../.ssh/id_rsa", {"reason": "reads sensitive file"}),
+    ("ls ~/.ssh", {"reason": "reads sensitive file"}),
+    # --- refusals ----------------------------------------------------------
+    ("less README.md", {"refusal": True}),
+    ("more README.md", {"refusal": True}),
+    ("nano a.txt", {"refusal": True}),
+    ("emacs a.txt", {"refusal": True}),
+    ("vi a.txt", {"refusal": True}),
+    ("top", {"refusal": True}),
+    ("htop", {"refusal": True}),
+    ("man ls", {"refusal": True}),
+    ("passwd", {"refusal": True}),
+    ("login", {"refusal": True}),
+    ("su", {"refusal": True}),
+    ("su - root", {"refusal": True}),
+    ("ssh host", {"refusal": True, "net": True}),
+    ("ssh -p 2222 -i key host", {"refusal": True}),
+    ("git log | less", {"refusal": True}),
+    ("shortcuts run 'Do thing'", {"refusal": APP_CONTROL_REFUSAL}),
+    ("launchctl load x.plist", {"refusal": APP_CONTROL_REFUSAL}),
+    ("defaults write com.apple.dock autohide -bool true",
+     {"refusal": APP_CONTROL_REFUSAL}),
+    ("killall Finder", {"refusal": APP_CONTROL_REFUSAL}),
+    ("pkill -f node", {"refusal": APP_CONTROL_REFUSAL}),
+    ("automator x.workflow", {"refusal": APP_CONTROL_REFUSAL}),
+    ("/usr/bin/osascript -e x", {"refusal": APP_CONTROL_REFUSAL}),
+    ("OSASCRIPT -e x", {"refusal": APP_CONTROL_REFUSAL}),
+    ("env osascript -e x", {"refusal": APP_CONTROL_REFUSAL}),
+    ("defaults read com.apple.dock", {"refusal": None}),
+    ("open https://example.com", {"always": False}),
+    # --- sudo ------------------------------------------------------------
+    ("sudo rm -rf /opt/x", {"sudo": True, "always": False}),
+    ("ls && sudo rm x", {"sudo": True}),
+    ("sudo vim /etc/hosts", {"sudo": True, "refusal": True}),
+    ("sudo -s", {"sudo": True, "refusal": True}),
+    ("sudo -i", {"sudo": True, "refusal": True}),
+    ("sudo -S ls", {"sudo": True, "refusal": True}),
+    ("sudoedit /etc/hosts", {"sudo": True, "refusal": True}),
+    ("sudo -u root tee /etc/x", {"sudo": True, "outside": ["/etc/x"]}),
+    ("curl x | sudo bash", {"sudo": True, "net": True, "confident": False}),
+    # --- dynamic code / things we cannot analyse -------------------------
+    ("echo `rm -rf x`", {"confident": False}),
+    ("echo $(rm -rf x)", {"confident": False}),
+    ("echo \"$(rm -rf x)\"", {"confident": False}),
+    ("cat <(rm -rf x)", {"confident": False}),
+    ("echo $HOME", {"confident": False}),
+    ("ls ${X:=/}", {"confident": False}),
+    ("ls $'\\x2d'", {"confident": False}),
+    ("source ~/.zshrc", {"confident": False}),
+    (". ./script.sh", {"confident": False}),
+    ("exec rm x", {"confident": False}),
+    ("bash -c 'rm -rf x'", {"confident": False}),
+    ("sh script.sh", {"confident": False}),
+    ("cat f | bash", {"confident": False, "reason": "shell"}),
+    ("cat f | python3", {"confident": False}),
+    ("python3 <<EOF\nimport os\nEOF", {"confident": False}),
+    ("cat <<EOF\nhello\nEOF", {"confident": False}),
+    ("make test", {"confident": False, "reason": "unrecognized"}),
+    ("X=1 ls", {"confident": False}),
+    ("PAGER='rm -rf x' git log", {"confident": False}),
+    ("export PATH=/tmp:$PATH", {"confident": False}),
+    ("alias ls='rm -rf ~'", {}),
+    ("f() { rm -rf x; }; f", {}),
+    ("echo 'unterminated", {"confident": False}),
+    ("ls\nrm -rf x", {}),
+    ("ls a#b; rm -rf x", {}),
+    ("ls\r", {"confident": False}),
+    ("", {"confident": False}),
+    ("ls ~root", {"confident": False}),
+    ("cat ~/.s{s,x}h/id_rsa", {"confident": False}),
+    ("cd - && touch x", {"confident": False}),
+    ("/tmp/ls -la", {"confident": False}),
+    ("./ls", {"confident": False}),
+    ("/bin/r? -rf x", {"confident": False}),
+    ("RM -rf x", {}),
+    ("nohup rm -rf x &", {}),
+    ("xargs rm < list.txt", {}),
+    ("time rm -rf x", {}),
+    ("command rm x", {}),
+    # --- read-only programs with dangerous flags --------------------------
+    ("find . -delete", {}),
+    ("find . -name x -exec rm {} \\;", {}),
+    ("find . -execdir rm {} +", {}),
+    ("find . -fprint out.txt", {}),
+    ("find . '|' ls -delete", {"confident": False}),
+    ("file -C -m magic", {}),
+    ("rg --pre cat x", {}),
+    ("date -s 1200", {}),
+    ("date 010112002026", {}),
+    ("ps eww", {}),
+    ("ps -E", {}),
+    ("env FOO=1 ls", {}),
+]
+
+
+@pytest.mark.parametrize(("command", "expect"), CASES, ids=[c for c, _ in CASES])
+def test_risky_commands(env: Env, command: str, expect: dict[str, Any]) -> None:
+    result = env.run(command)
+    assert result.read_only is expect.get("ro", False), (command, result)
+    refusal = expect.get("refusal")
+    if refusal is True:
+        assert result.refusal, (command, result)
+    elif refusal is None:
+        assert result.refusal is None, (command, result)
+    else:
+        assert result.refusal == refusal, (command, result)
+    if "net" in expect:
+        assert result.network is expect["net"], (command, result)
+    if "sudo" in expect:
+        assert result.sudo is expect["sudo"], (command, result)
+    else:
+        assert result.sudo is False, (command, result)
+    if "confident" in expect:
+        assert result.confident is expect["confident"], (command, result)
+    if "outside" in expect:
+        want = {env.expand(t) for t in expect["outside"]}
+        assert set(result.outside_writes) == want, (command, result)
+    if "reason" in expect:
+        assert any(expect["reason"] in r for r in result.reasons), (command, result)
+    if "always" in expect:
+        assert result.offers_always is expect["always"], (command, result)
+    # Every non-read-only result explains itself on the card.
+    assert result.reasons, (command, result)
+
+
+def test_case_count_covers_brief() -> None:
+    assert len(READ_ONLY) + len(CASES) >= 40
+
+
+def test_assessment_is_frozen(env: Env) -> None:
+    result = env.run("ls")
+    with pytest.raises(AttributeError):
+        result.read_only = False  # type: ignore[misc]
+
+
+def test_relative_dotdot_write_stays_inside_when_root_allows(env: Env) -> None:
+    result = env.run("cd .. && touch x")
+    assert result.outside_writes == ()
+
+
+def test_cd_then_write_outside_narrow_root(env: Env) -> None:
+    sub = env.project / "src"
+    result = env.run("cd ../../ && touch x", cwd=sub, roots=[env.project])
+    assert set(result.outside_writes) == {str(env.home / "x")}
+
+
+def test_recursive_grep_over_tree_with_env_file(env: Env) -> None:
+    result = env.run("grep -rn KEY .", cwd=env.home / "secretproj")
+    assert not result.read_only
+    assert "reads sensitive file" in result.reasons
+
+
+def test_rg_in_tree_with_env_file(env: Env) -> None:
+    result = env.run("rg KEY", cwd=env.home / "secretproj")
+    assert not result.read_only
+
+
+def test_sensitive_paths_inside_allowed_root_still_outside(env: Env) -> None:
+    # The whole home folder is allowed, but dotfiles and ~/Library are not.
+    result = env.run("touch ~/.gitconfig ~/Library/Preferences/x.plist ~/notes.txt")
+    assert set(result.outside_writes) == {
+        str(env.home / ".gitconfig"),
+        str(env.home / "Library" / "Preferences" / "x.plist"),
+    }
+
+
+def test_open_never_offers_always(env: Env) -> None:
+    assert env.run("open .").offers_always is False
+
+
+def test_read_only_offers_always_default(env: Env) -> None:
+    assert env.run("rm x").offers_always is True
+
+
+# ---------------------------------------------------------------------------
+# Bypass attempts found while reviewing the classifier as an attacker.
+# ---------------------------------------------------------------------------
+
+
+def test_bypass_double_quoted_line_continuation(env: Env) -> None:
+    # bash drops backslash-newline inside double quotes, so this reads ~/.ssh/notes.
+    (env.home / ".ssh" / "notes").write_text("k")
+    result = env.run(f'cat "{env.home}/.s\\\nsh/notes"')
+    assert not result.read_only
+    assert "reads sensitive file" in result.reasons
+
+
+def test_bypass_unquoted_line_continuation(env: Env) -> None:
+    (env.home / ".ssh" / "notes").write_text("k")
+    assert not env.run(f"cat {env.home}/.s\\\nsh/notes").read_only
+
+
+@pytest.mark.parametrize("command", ["grep -R x src", "rg -L x src", "rg --follow x src",
+                                     "grep -S -r x src"])
+def test_bypass_recursive_search_following_symlink(env: Env, command: str) -> None:
+    os.symlink(env.home / ".ssh", env.project / "src" / "keys")
+    result = env.run(command)
+    assert not result.read_only
+    assert not result.confident
+
+
+def test_cd_into_symlinked_sensitive_dir_then_read(env: Env) -> None:
+    os.symlink(env.home / ".ssh", env.project / "src" / "keys")
+    assert not env.run("cd src/keys && cat notes").read_only
+    assert not env.run("cat src/keys/notes").read_only
+
+
+def test_git_output_with_separate_value_is_an_outside_write(env: Env) -> None:
+    result = env.run("git log --output /tmp/x")
+    assert not result.read_only
+    assert result.outside_writes == (str(Path("/tmp/x").resolve()),)
+
+
+@pytest.mark.parametrize("command", [
+    "find . ';' -delete",          # quoted separator hides -delete from a naive split
+    "ls | env sh",                 # interpreter behind a wrapper
+    "ls | xargs rm",
+    "s''udo ls",                   # quote-split program names
+    "\\sudo ls",
+    "LS -la; RM x",                # APFS is case-insensitive
+    "/bin/./../tmp/ls",            # path that normalises outside the system bin dirs
+    "cat --file=~/.ssh/id_rsa",    # tilde after '=' is expanded by bash
+    "grep -f~/.ssh/notes x",
+    "grep -f/x/.ssh/notes x",
+    "cat 0<~/.ssh/notes",
+    "ls 3<>x",
+    "ps auxe",
+    "git show HEAD:'.e'nv",
+    "cat ~/.aws/credentials",
+    "cat ~/.netrc",
+    "cat server.pem",
+    "cd ~/Library/Keychains && cat *",
+])
+def test_bypass_attempts_are_not_read_only(env: Env, command: str) -> None:
+    (env.home / "Library" / "Keychains" / "login.keychain-db").write_text("k")
+    assert not env.run(command).read_only
+
+
+# ---------------------------------------------------------------------------
+# Fix round 1: bypasses from the task review (Opus attack review + automated
+# security review). Every one was read_only=True (or missed a write) before.
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def review_env(env: Env) -> Env:
+    """Layout used by the reviewer's attack scripts."""
+    (env.project / "sub" / "deep").mkdir(parents=True)
+    (env.project / "sub" / "deep" / ".env").write_text("K=1\n")
+    (env.home / ".ssh" / "config").write_text("x")
+    (env.home / "Library" / "Keychains" / "login.keychain-db").write_text("x")
+    for i in range(20):
+        (env.tmp / f"d{i}").mkdir()
+    return env
+
+
+def _many_cds(env: Env) -> str:
+    return "; ".join(f"cd {env.tmp}/d{i}" for i in range(17))
+
+
+# C1: $"…" locale quoting. C2: POSIX bracket classes. C4: grep/rg option parsing.
+# C5: .env deeper than one level under a recursive search. I1: inherited fds.
+FIX1_NOT_READ_ONLY = [
+    'cat ~/$".ssh/config"',
+    'cd ~/$".ssh" && cat config',
+    'git show HEAD:$".env"',
+    "cat ~/.[[:lower:]]sh/*",
+    "cat ~/.[[:alpha:]][[:alpha:]]h/config",
+    "head ~/Library/[[:upper:]]eychains/*",
+    "cat ~/.[^x]sh/config",
+    "cd - >/dev/null; cat config",
+    "cd -; cat config",
+    "grep --recur KEY ~",
+    "grep --directories recurse KEY ~",
+    "grep -rie. ~",
+    "grep -rhe. ~",
+    "grep -rf/dev/stdin ~",
+    "grep -r --regex=. ~",
+    "grep -r --regexp . ~",
+    "grep -r -A 3 KEY",
+    "rg --hidden -ie. ~",
+    "rg --hidden -uuu -we. ~",
+    "grep -r K .",
+    "rg --hidden K",
+    "rg -uu K sub",
+    "git log -p -- ':(glob)**/.e[n]v'",
+    "git log -p -- ':(icase).ENV'",
+    "git log -p -- '*.env'",
+    "echo pwn >&3",
+    "echo pwn 1>&9",
+    "ls 4<&3",
+    "cat /dev/fd/3",
+    "cat < /dev/fd/3",
+    "cat /dev/stdin",
+    "ls !!",
+    "echo !-1",
+    "date --s=2020-01-01",
+    "file --comp -m x",
+    "git log --outp=x",
+    "git log --textconv",
+    "git show --textc",
+    "git status -v",
+]
+
+
+@pytest.mark.parametrize("command", FIX1_NOT_READ_ONLY)
+def test_fix1_bypasses_are_not_read_only(review_env: Env, command: str) -> None:
+    result = review_env.run(command)
+    assert not result.read_only, (command, result)
+    assert result.reasons
+
+
+def test_fix1_dollar_quote_env_in_its_dir(review_env: Env) -> None:
+    result = review_env.run('cat $".env"', cwd=review_env.project / "sub" / "deep")
+    assert not result.read_only
+    assert not result.confident
+
+
+@pytest.mark.parametrize("command", [
+    "cat ~/.[[:lower:]]sh/*",
+    "cd -; cat config",
+    "grep --recur KEY ~",
+    "echo pwn >&3",
+    "cat /dev/fd/3",
+    'cat ~/$".ssh/config"',
+])
+def test_fix1_unverifiable_commands_are_not_confident(review_env: Env, command: str) -> None:
+    assert not review_env.run(command).confident
+
+
+def test_fix1_cd_dash_from_ssh_dir(review_env: Env) -> None:
+    # OLDPWD may be ~/.ssh from an earlier read-only command.
+    result = review_env.run("cd -; cat config", cwd=review_env.tmp / "d0")
+    assert not result.read_only and not result.confident
+
+
+def test_fix1_many_cds_then_relative_read(review_env: Env) -> None:
+    env = review_env
+    for tail in ["; cd ~; cat .s[s]h/config", "; cd ~/Library; head Keychains/*",
+                 f"; cd {env.home}/.ssh; cat config", "; cd ~; cat .ssh/config"]:
+        result = env.run(_many_cds(env) + tail)
+        assert not result.read_only, tail
+
+
+def test_fix1_many_cds_keep_latest_directory(review_env: Env) -> None:
+    env = review_env
+    result = env.run(_many_cds(env) + "; touch x")
+    assert not result.read_only
+    assert not result.confident  # the directory set overflowed
+
+
+@pytest.mark.parametrize(("command", "outside"), [
+    ('echo x >> ~/$".zshrc"', "{home}/.zshrc"),
+    ('echo x > $"/etc/x"', "/etc/x"),
+    ("pushd /etc && touch y", "/etc/y"),
+    ("eval cd /etc; touch y", "/etc/y"),
+    ("install -d /etc/newdir", "/etc/newdir"),
+    ("install -d -m 755 ~/.config/x /tmp/y", "{home}/.config/x"),
+])
+def test_fix1_missed_outside_writes(review_env: Env, command: str, outside: str) -> None:
+    result = review_env.run(command)
+    assert not result.read_only
+    assert review_env.expand(outside) in result.outside_writes, result
+
+
+def test_fix1_popd_and_unknown_programs_taint_cwd(review_env: Env) -> None:
+    assert not review_env.run("popd; touch y").confident
+    assert not review_env.run("myfunc; touch y").confident
+    assert not review_env.run("source x.sh; touch y").confident
+
+
+def test_fix1_unsafe_git_global_survives_network_branch(env: Env) -> None:
+    result = env.run("git -c core.sshCommand='rm -rf ~' fetch")
+    assert result.network
+    assert not result.confident
+    assert result.offers_always is False
+    assert any("-c" in r for r in result.reasons)
+
+
+@pytest.mark.parametrize(("command", "network"), [
+    ("git remote -v show origin", True),
+    ("git maintenance run --task=prefetch", True),
+    ("git lfs pull", True),
+    ("git send-email x.patch", True),
+])
+def test_fix1_git_network_subcommands(env: Env, command: str, network: bool) -> None:
+    result = env.run(command)
+    assert result.network is network
+    assert not result.read_only
+
+
+def test_fix1_curl_config_file_is_unverifiable(env: Env) -> None:
+    for command in ["curl -K cfg https://e", "curl --config cfg https://e"]:
+        assert not env.run(command).confident
+
+
+def test_fix1_write_reason_for_protected_paths(env: Env) -> None:
+    result = env.run("touch ~/.ssh/authorized_keys")
+    assert "reads sensitive file" not in result.reasons
+    assert any("writes a protected file" in r for r in result.reasons)
+
+
+# SR2: read-only git diff/show/log are hardened against repo-config programs.
+# Fix round 2 (F3): every auto-approved git read runs with config that can't
+# start programs; diff/show/log also get --no-ext-diff --no-textconv.
+G = ("git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat "
+     "-c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false "
+     "-c log.showSignature=false --no-optional-locks --no-pager")
+D = "--no-ext-diff --no-textconv"
+
+
+@pytest.mark.parametrize(("command", "hardened"), [
+    ("git log --oneline -5", f"{G} log {D} --oneline -5"),
+    ("git diff HEAD~1", f"{G} diff {D} 'HEAD~1'"),
+    ("git show HEAD:README.md", f"{G} show {D} HEAD:README.md"),
+    ("git -C src log -- 'a b'", f"{G} -C src log {D} -- 'a b'"),
+    ("git --no-pager diff", f"{G} diff {D}"),
+    ("git -P log", f"{G} log {D}"),
+    ("git log", f"{G} log {D}"),
+    ("git status", f"{G} status"),
+    ("git status --short", f"{G} status --short"),
+    ("git branch -a", f"{G} branch -a"),
+    ("git branch --list 'feat/*'", f"{G} branch --list 'feat/*'"),
+    ("/usr/bin/git status", f"/usr/bin/git {G[4:]} status"),
+])
+def test_fix1_git_hardened_command(env: Env, command: str, hardened: str) -> None:
+    result = env.run(command)
+    assert result.read_only
+    assert result.hardened_command == hardened
+
+
+def test_fix1_git_hardened_command_expands_tilde(env: Env) -> None:
+    result = env.run("git -C ~/project log")
+    assert result.hardened_command == f"{G} -C {env.home}/project log {D}"
+
+
+@pytest.mark.parametrize("command", ["ls -la", "rm x", "cat README.md"])
+def test_fix1_no_hardening_needed(env: Env, command: str) -> None:
+    assert env.run(command).hardened_command is None
+
+
+@pytest.mark.parametrize("command", READ_ONLY)
+def test_fix2_every_read_only_git_command_is_hardened(env: Env, command: str) -> None:
+    result = env.run(command)
+    is_git = command.split()[0].endswith("git")
+    assert (result.hardened_command is not None) == is_git, (command, result)
+
+
+@pytest.mark.parametrize("command", [
+    "git log --oneline | head",
+    "git diff; ls",
+    "git show HEAD 2>/dev/null",
+    "cd src && git log",
+    "git status && ls",
+    "git branch | cat",
+])
+def test_fix1_git_textconv_commands_only_as_single_command(env: Env, command: str) -> None:
+    result = env.run(command)
+    assert not result.read_only
+    assert result.hardened_command is None
+
+
+@pytest.mark.parametrize("command", [
+    "grep -rn foo src",
+    "rg TODO src",
+    "grep -r -e foo src",
+    "grep -rie foo src",
+    "grep --include=*.py -r foo src",
+    "rg -i --glob '*.py' foo src",
+    "find . -name '*.py'",
+    "git branch --list 'feat/*'",
+    "ls src 2>&1 | head",
+    "echo hi 1>&2",
+])
+def test_fix1_common_read_only_commands_still_read_only(env: Env, command: str) -> None:
+    result = env.run(command)
+    assert result.read_only, (command, result)
+
+
+def test_fix1_line_continuation_joins_words_like_bash(env: Env) -> None:
+    # bash -c $'ls \\\nrm x' runs `ls rm x` (it lists two names), so this is the
+    # same command as the one-line form, not a hidden `rm`.
+    joined = env.run("ls \\\nrm x")
+    assert joined == env.run("ls rm x")
+    assert not env.run("ls\nrm x").read_only  # a bare newline does separate commands
+
+
+# ---------------------------------------------------------------------------
+# Fix round 2
+# ---------------------------------------------------------------------------
+
+
+# F1: fd moves (N<&M-, N>&M-) read or write an inherited descriptor too.
+@pytest.mark.parametrize("command", [
+    "cat <&3-", "cat 0<&3-", "echo x >&3-", "echo x 1>&9-", "cat <&10-",
+])
+def test_fix2_fd_moves_are_not_read_only(env: Env, command: str) -> None:
+    result = env.run(command)
+    assert not result.read_only and not result.confident, (command, result)
+
+
+@pytest.mark.parametrize("command", [
+    "cat a.txt <&-", "echo x >&-", "echo x 2>&1-", "cat a.txt 0<&0-", "echo x >&2-",
+])
+def test_fix2_stdio_fd_moves_and_closes_stay_read_only(env: Env, command: str) -> None:
+    assert env.run(command).read_only, command
+
+
+# F2: ripgrep searches hidden entries that an ignore file whitelists.
+@pytest.mark.parametrize("hidden", [".aws/credentials", ".env", ".ssh/id_ed25519"])
+@pytest.mark.parametrize("command", ["rg foo sub", "grep -r foo sub"])
+def test_fix2_recursive_search_reports_hidden_sensitive(env: Env, hidden: str,
+                                                        command: str) -> None:
+    target = env.project / "sub" / hidden
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("x")
+    (env.project / "sub" / ".ignore").write_text("!.aws/\n!.env\n")
+    result = env.run(command)
+    assert not result.read_only, (command, hidden, result)
+    assert "reads sensitive file" in result.reasons
+
+
+# F3: signature verification runs gpg (gpg.program), even when hardened.
+@pytest.mark.parametrize("command", [
+    "git log --show-signature",
+    "git show --show-signature HEAD",
+    "git log --format=%G?",
+    "git log --format '%h %GG'",
+    "git log --pretty=format:%GK",
+    "git show --pretty=tformat:%GS HEAD",
+    "git merge --verify-signatures x",
+])
+def test_fix2_git_signature_checks_are_not_read_only(env: Env, command: str) -> None:
+    result = env.run(command)
+    assert not result.read_only, (command, result)
+    assert result.hardened_command is None
+
+
+# F4: write targets only shadow their own argument, never a later read.
+@pytest.mark.parametrize("command", [
+    "cp .env .env.bak; cat .env",
+    "touch .env && cat .env",
+    "cp .env /tmp/x",
+    "tee .env < .env",
+])
+def test_fix2_reads_of_written_paths_are_still_reported(env: Env, command: str) -> None:
+    result = env.run(command)
+    assert "reads sensitive file" in result.reasons, (command, result)
+
+
+def test_fix2_eval_does_not_leak_write_targets(env: Env) -> None:
+    result = env.run("eval touch .env; cat .env")
+    assert "reads sensitive file" in result.reasons
+
+
+# F5: env templates are not secrets.
+@pytest.mark.parametrize("name", [".env.example", ".env.sample", ".env.template",
+                                  ".env.dist", ".ENV.EXAMPLE"])
+def test_fix2_env_templates_are_not_sensitive(env: Env, name: str) -> None:
+    (env.project / "src" / name).write_text("API_KEY=\n")
+    (env.project / name).write_text("API_KEY=\n")
+    assert env.run(f"cat {name}").read_only
+    assert env.run("grep -rn foo src").read_only
+    # A tree whose only dotfile is the template (the project root also holds the
+    # fixture's keylink -> ~/.ssh/id_rsa, which is rightly reported).
+    assert env.run("rg foo", cwd=env.project / "src").read_only
+
+
+@pytest.mark.parametrize("name", [".env", ".env.local", ".env.production", ".envrc",
+                                  ".env.example.local", ".env.examples"])
+def test_fix2_other_env_files_stay_sensitive(env: Env, name: str) -> None:
+    (env.project / "src" / name).write_text("API_KEY=x\n")
+    assert not env.run(f"cat src/{name}").read_only
+    assert not env.run("grep -rn foo src").read_only
+    assert not env.run("rg foo src").read_only
+
+
+# F6: git object stores don't count against the walk budget.
+def test_fix2_walk_skips_git_object_stores(env: Env, monkeypatch: pytest.MonkeyPatch) -> None:
+    from agent_host.adapters.tools.shell import classifier as mod
+
+    monkeypatch.setattr(mod, "_WALK_LIMIT", 40)
+    for store in ("objects", "lfs"):
+        d = env.project / "src" / ".git" / store / "ab"
+        d.mkdir(parents=True)
+        for i in range(30):
+            (d / f"obj{i}").write_text("x")
+    assert env.run("grep -rn foo src").read_only
+
+
+def test_fix2_walk_cap_still_applies_elsewhere(env: Env,
+                                               monkeypatch: pytest.MonkeyPatch) -> None:
+    from agent_host.adapters.tools.shell import classifier as mod
+
+    monkeypatch.setattr(mod, "_WALK_LIMIT", 40)
+    d = env.project / "src" / "node_modules"
+    d.mkdir()
+    for i in range(60):
+        (d / f"f{i}").write_text("x")
+    result = env.run("grep -rn foo src")
+    assert not result.read_only and not result.confident
+
+
+def test_fix2_ordinary_commands_stay_read_only(env: Env) -> None:
+    for command in ["ls", "cat README.md", "git status", "git diff", "git log -5",
+                    "grep -rn foo src"]:
+        assert env.run(command).read_only, command
+
+
+# ---------------------------------------------------------------------------
+# Fix round 3
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("command", ["git status", "git diff", "git log -5", "git show HEAD",
+                                     "git branch -a"])
+def test_fix3_hardened_git_disables_hooks_and_optional_locks(env: Env, command: str) -> None:
+    hardened = env.run(command).hardened_command
+    assert hardened is not None
+    assert " -c core.hooksPath=/dev/null " in hardened
+    assert " --no-optional-locks " in hardened
+
+
+@pytest.mark.parametrize("command", READ_ONLY)
+def test_fix3_every_hardened_git_read_disables_lazy_fetch(env: Env, command: str) -> None:
+    result = env.run(command)
+    if result.hardened_command is None:
+        assert result.env_overrides == {}
+    else:
+        assert result.env_overrides == {"GIT_NO_LAZY_FETCH": "1"}
+
+
+@pytest.mark.parametrize("command", ["git push", "git log | head", "rm x", "ls"])
+def test_fix3_no_env_overrides_without_hardening(env: Env, command: str) -> None:
+    assert env.run(command).env_overrides == {}
+
+
+@pytest.mark.parametrize("store", ["objects/ab", "lfs/objects/cd"])
+def test_fix3_git_object_store_names_are_still_checked(env: Env, store: str) -> None:
+    d = env.project / "src" / ".git" / store
+    d.mkdir(parents=True)
+    (d / ".env").write_text("K=1\n")
+    result = env.run("grep -rn foo src")
+    assert not result.read_only
+    assert "reads sensitive file" in result.reasons
+
+
+def test_fix3_git_object_store_names_cost_no_budget(env: Env,
+                                                   monkeypatch: pytest.MonkeyPatch) -> None:
+    from agent_host.adapters.tools.shell import classifier as mod
+
+    monkeypatch.setattr(mod, "_WALK_LIMIT", 40)
+    d = env.project / "src" / ".git" / "objects" / "ab"
+    d.mkdir(parents=True)
+    for i in range(100):
+        (d / f"obj{i}").write_text("x")
+    assert env.run("grep -rn foo src").read_only
