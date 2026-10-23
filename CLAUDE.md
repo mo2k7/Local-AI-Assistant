@@ -47,12 +47,21 @@ The LLM is treated as an **untrusted principal**. Do not weaken these without ex
   `scripts/webkit_globals_allowlist.py --write`). `sandbox-exec` does NOT cover WebKit's XPC networking process.
 - Audit log is append-only, AES-256-GCM encrypted, HMAC-chained — do not rewrite history.
 - `files apply` (any change on disk) runs only after the owner approves that exact reviewed plan (T0 `ApprovalPort`);
-  a read grant never authorizes apply.
+  a read grant never authorizes apply. `files` never writes the shell's protected paths without Touch ID (Ruling
+  81a): direct (card-less) changes refuse `.git` internals outside the 77j allowlist, hooks, `.envrc`/`.direnv`,
+  home dotfiles/dot-folders and `~/Library`; an apply touching one is high risk with owner_auth and covers exactly
+  the protected paths its card showed. The change engine re-checks every op at run time, fd-relative and without
+  following links; `files` never creates symlinks or a live git hook. `files read` of a sensitive path (the shell's
+  sensitive-read table, archive members included) asks on a card first (Ruling 81b).
 - `shell`: every command is a fresh `bash -c` under `sandbox-exec` (writes only inside allowed roots; `.git`
   config/hooks, `.envrc`, home dotfiles and `~/Library` denied; network off; signals confined). Risky commands get an
-  approval card, outside-root writes/network/`.git` config writes need Touch ID, `sudo` runs as `privileged_argv`
-  after Touch ID. The model's text comes from one redaction pass over the RAW output (`shell.done.output`), never
+  approval card; outside-root writes, protected `.git` paths and `sudo` need Touch ID (`sudo` runs as
+  `privileged_argv`); network needs an approval card (Touch ID only for computer use's elevated `run_shell`, Ruling
+  75; Ruling 76a). The model's text comes from one redaction pass over the RAW output (`shell.done.output`), never
   from the drawer stream. Contract: `docs/shell-protocol.md`.
+- IPC rate limits are per connection (Rulings 76h/76i): run replies (`shell.*` run messages,
+  `computer.screen_state`/`act_result`) share a 2,000-per-10 s bucket, the owner's `tool.confirm`/`computer.control`/
+  `computer.stop` have their own, every other RPC keeps 30 per 10 s.
 - Secure defaults: `audit_include_prompt=false`, TLS verify on; opening apps/files is a carded shell `open`.
   Flipping these requires explicit env opt-in.
 

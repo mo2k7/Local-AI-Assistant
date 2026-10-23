@@ -133,10 +133,10 @@ Hexagonal architecture was chosen because:
 │  ║  │ Direct │ Plan (State Machine) │ Teacher │                  ║     │
 │  ║  └────────────────────────────────────┘                       ║     │
 │  ║                                                                ║     │
-│  ║  ┌─────────── Tool Plugins (12) ──────────────────────────┐   ║     │
-│  ║  │ search_files │ read_document │ browse_web │ read_screen│   ║     │
-│  ║  │ plan_ops     │ apply_ops     │ planner    │ open_item  │   ║     │
-│  ║  │ create_dir   │ gen_image     │ notes      │ computer_use│  ║     │
+│  ║  ┌─────────── Tool Plugins ───────────────────────────────┐   ║     │
+│  ║  │ files (find/read/info/propose/apply) │ shell           │   ║     │
+│  ║  │ browse_web │ read_screen │ manage_notes                │   ║     │
+│  ║  │ computer_use │ grant_folder_access │ request_perm.     │   ║     │
 │  ║  └────────────────────────────────────────────────────────┘   ║     │
 │  ╚════════════════════════════════════════════════════════════════╝     │
 │                                                                         │
@@ -159,10 +159,10 @@ Executes tool calls immediately as the LLM returns them. Suited for read-only qu
 ### Plan Mode
 Implements a structured workflow for operations that modify the filesystem:
 1. **Clarification** — NLP classifier detects whether the user's prompt has ambiguous requirements; if so, asks clarifying questions before planning.
-2. **Discovery** — Configurable number of read-only tool calls (default: 2) to scan the filesystem before generating a plan.
-3. **Plan Generation** — The `planner` tool produces a structured operation plan with conflict resolution strategies.
-4. **User Approval** — Plan is presented to the user in the UI; execution is blocked until explicit confirmation.
-5. **Execution** — `apply_ops` executes the approved plan with trash-based deletion, idempotency keys, dry-run support, and post-operation verification.
+2. **Discovery** — Read-only `files` find/read/info calls before the first propose (`AI_AGENT_PLAN_MODE_DISCOVERY_BEFORE_PLANNER`, default 20, clamped 0..20).
+3. **Plan Generation** — `files` action=propose builds a reviewed operation plan with a conflict policy per op.
+4. **User Approval** — `files` action=apply shows the exact plan on an approval card; nothing runs until the owner approves it (with Touch ID when it touches a protected path).
+5. **Execution** — the change engine applies the approved plan with trash-based deletion, idempotency keys, run-time protected-path checks per op, and post-operation verification.
 
 ### Teacher Mode
 Educational variant that captures explanatory notes about operations and decisions, designed for learning filesystem management patterns rather than just executing them.
@@ -185,8 +185,9 @@ Security is treated as a first-class architectural concern, not a bolt-on layer.
 | **Encrypted Audit Trail** | Append-only JSONL logs with AES-256-GCM encryption, SHA-256 hash-chain integrity, automatic PII redaction | `audit_logger.py`, `redaction.py` |
 | **Memory Guardrails** | Injection pattern detection, credential blocking, risk-tier classification for tool calls | `memory/guardrails.py` |
 | **Key Management** | Master keys stored in macOS Keychain; session keys derived per-database | `memory/keychain.py`, `memory/crypto.py` |
-| **Planning Isolation** | Thread-scoped network guard, type-safe constraint validation, policy hash attestation | `planning/unified_planner.py` |
-| **Secure Defaults** | Dangerous features disabled by default (`open_item=false`, `audit_include_prompt=false`, TLS verification enforced) | `config.py` |
+| **Shell Sandbox** | Every command under `sandbox-exec` (writes only in allowed roots; `.git` internals, `.envrc`, home dotfiles and `~/Library` denied), approval cards, Touch ID for outside-root writes and sudo | `adapters/tools/shell/`, `ui/AIAgentUI/Services/Shell/` |
+| **Files Protection** | Protected paths need Touch ID and are re-checked per op at run time; sensitive reads ask first; no symlink creation | `adapters/tools/files/` |
+| **Secure Defaults** | Dangerous features disabled by default (`audit_include_prompt=false`, TLS verification enforced; opening apps/files is a carded shell `open`) | `config.py` |
 
 ---
 
@@ -221,7 +222,7 @@ The SwiftUI frontend communicates with the Python backend over WebSocket using a
 | **Audit Integrity** | Hash-chain verification, encryption round-trips, tamper detection | `test_audit_logger_integrity.py`, `test_audit_encryption.py` |
 | **Config Security** | Secure-by-default validation, opt-in control enforcement | `test_config_security_defaults.py` |
 | **IPC Protocol** | Framing validation, auth enforcement, buffer limits | `test_ipc_framing_hardening.py`, `test_ipc_rate_limiting.py` |
-| **Planning Policy** | Type-safe constraints, network isolation, policy attestation | `test_unified_planner_policy.py` |
+| **Files Protection** | Protected destinations, sensitive reads, card sanitizer | `test_files_protected_destinations.py`, `test_files_sensitive_read.py`, `test_files_card_sanitizer.py` |
 | **Golden/Snapshot** | Regression detection for tool output formats | `tests/golden/` |
 
 ---
@@ -230,7 +231,7 @@ The SwiftUI frontend communicates with the Python backend over WebSocket using a
 
 1. **WebSocket over Unix sockets for IPC** — Chose WebSocket over XPC or direct FFI because it enables the Python backend to run as an independent process with its own dependency tree (google-genai, cryptography) without embedding Python in the Swift process. Also enables remote pairing via Tailscale.
 
-2. **Trash-based deletion over hard delete** — `apply_ops` moves files to system trash rather than permanent deletion, providing a safety net for AI-initiated operations that can't be undone at the protocol level.
+2. **Trash-based deletion over hard delete** — `files apply` moves files to system trash rather than permanent deletion, providing a safety net for AI-initiated operations that can't be undone at the protocol level.
 
 3. **Plan Mode clarification-first** — Rather than generating plans from ambiguous prompts and hoping the user catches mistakes during review, the agent uses NLP classification to detect incomplete requirements and asks clarifying questions *before* planning. This reduces plan rejection rates and wasted LLM calls.
 
