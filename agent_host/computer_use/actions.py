@@ -59,6 +59,10 @@ ACTION_NAMES = (
 #: Handled inside the backend; never sent to the app (protocol C3).
 BACKEND_ONLY_ACTIONS = frozenset({"ask_user", "done", "set_plan", "remember", "recall", "complete_step", "observe", "sequence"})
 
+#: The task-notebook calls. A reply may hold several of them ahead of its one real action
+#: (A4); the session applies them first, in order, through one code path.
+NOTEBOOK_ACTIONS = frozenset({"set_plan", "remember", "recall", "complete_step"})
+
 TYPE_MODES = ("insert", "replace_selection", "replace_all")
 SCROLL_DIRECTIONS = ("up", "down", "left", "right")
 DEFAULT_SCROLL_AMOUNT = 3

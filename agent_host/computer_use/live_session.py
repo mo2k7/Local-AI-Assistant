@@ -33,6 +33,7 @@ from urllib.parse import urlsplit
 
 from agent_host.computer_use.action_plan import type_step_problem
 from agent_host.computer_use.actions import (
+    NOTEBOOK_ACTIONS,
     InvalidAction,
     PlannedAction,
     canonical_combo,
@@ -57,7 +58,13 @@ from agent_host.computer_use.ports import (
     ScreenSource,
     UiSink,
 )
-from agent_host.computer_use.reasoner import INVALID_REPLY, HistoryItem, InvalidTurn
+from agent_host.computer_use.reasoner import (
+    IGNORED_CALLS,
+    INVALID_REPLY,
+    HistoryItem,
+    InvalidTurn,
+    TurnPlan,
+)
 from agent_host.computer_use.screen_state import Element, ScreenState, is_container
 from agent_host.computer_use.types import SessionPolicy
 from agent_host.computer_use.permissions import assess_permission
@@ -79,6 +86,8 @@ _DECISIONS = frozenset({"deny", "timeout", "once", "task"})
 #: Actions whose effect is checked by a change on screen (retry: single clicks only).
 _EFFECT_CHECKED = frozenset({"click", "double_click", "right_click", "key"})
 _MAX_NOTE_CHARS = 300
+#: Ignored-call names listed in the history note; the rest are only counted.
+_MAX_IGNORED_NAMES = 8
 
 
 class _History(list[HistoryItem]):
@@ -118,7 +127,7 @@ class Planner(Protocol):
         history: Sequence[HistoryItem],
         steering: Sequence[str],
         pointed_at: tuple[int | None, float, float] | None = None,
-    ) -> PlannedAction | InvalidTurn: ...
+    ) -> TurnPlan | InvalidTurn: ...
 
 
 class _SessionFailed(Exception):
@@ -447,6 +456,7 @@ class LiveSession:
         self._uncertain_action = False
         self._saved_progress = False
         self._model_calls = 0
+        self._multi_call_replies = 0
         self._routine: list[dict[str, Any]] = []
         self._routine_generation = -1
         self._routine_surface: tuple[str, str] = ("", "")
@@ -749,6 +759,7 @@ class LiveSession:
             "steps": self._executed,
             "verified": outcome.verified if outcome else "none",
             "model_calls": self._model_calls,
+            "multi_call_replies": self._multi_call_replies,
             "planning_seconds": round(self._planning_seconds, 3),
             "perception_calls": self._perception_calls,
             "perception_seconds": round(self._perception_seconds, 3),
@@ -853,7 +864,7 @@ class LiveSession:
                 reply = InvalidTurn(
                     reason=(
                         f"The model did not answer within {self._policy.reasoner_timeout_s:g} "
-                        "s. Reply with exactly one function call."
+                        "s. Reply with a function call."
                     ),
                     raw_text="",
                 )
@@ -863,8 +874,13 @@ class LiveSession:
             if not self._is_current():
                 state = None
                 continue
-            action, problem = self._validated(reply, state)
-            if action is None:
+            if isinstance(reply, TurnPlan):
+                self._note_reply(reply)  # counted and told as the model gave it
+            plan, problem = self._validated(reply, state)
+            if plan is None or problem:
+                if plan is not None:
+                    # The real action did not hold up, but the notes beside it are valid.
+                    state = await self._apply_notes(plan.notes, state, acting=False)
                 invalid += 1
                 self._history.append(
                     HistoryItem(
@@ -883,10 +899,23 @@ class LiveSession:
                 # it. A screen that has moved on is caught by the pre-check before any act.
                 continue
             invalid = 0
-            self._history.withhold_typed_text = self._types_a_secret(action, state)
+            action = plan.action
+            if action is not None:
+                self._history.withhold_typed_text = self._types_a_secret(action, state)
             for feedback_id in self._feedback_pending:
                 self._emit_quietly("feedback", feedback_id=feedback_id, status="applied")
             self._feedback_pending.clear()
+
+            if plan.notes:
+                # Notes first, in the model's order, through the one notebook code path.
+                state = await self._apply_notes(plan.notes, state, acting=action is not None)
+                if state is None or not self._is_current():
+                    # An owner hold, or owner input arrived: the plan (and any action beside
+                    # its notes) is superseded; look again.
+                    state = None
+                    continue
+            if action is None:
+                continue  # notes only: plan again on the screen they left
 
             if action.name == "sequence":
                 if self.controls.mode == "step":
@@ -920,15 +949,6 @@ class LiveSession:
                     await self._hold_backoff()
                     state = None  # look again after the hold; the model confirms done
                     continue
-            if action.name in {"set_plan", "remember", "recall", "complete_step"}:
-                try:
-                    if action.name == "complete_step":
-                        state = await self._perceive()
-                    self._notebook_action(action, state)
-                    await self._save_progress()
-                except _OwnerHold:
-                    state = None
-                continue
             if action.name == "ask_user":
                 try:
                     await self._ask_owner(action)
@@ -980,7 +1000,7 @@ class LiveSession:
         category = verdict.category.value if verdict is not None else None
         return _bare_category(category, _is_secure(_receiving_element(action, state))) is not None
 
-    async def _next_reply(self, task: str, state: ScreenState) -> PlannedAction | InvalidTurn:
+    async def _next_reply(self, task: str, state: ScreenState) -> TurnPlan | InvalidTurn:
         self._routine_expected = None
         if self._routine:
             item = self._routine.pop(0)
@@ -1004,7 +1024,7 @@ class LiveSession:
                 self._routine.clear()
                 return InvalidTurn(reason=exc.reason, raw_text="")
             self._routine_expected = item["expect"]
-            return action
+            return TurnPlan((), action, ())
         if self._policy.max_model_calls is not None and self._model_calls >= self._policy.max_model_calls:
             raise _SessionFailed("The host model-call budget was reached; progress was retained")
         self._model_calls += 1
@@ -1221,19 +1241,42 @@ class LiveSession:
     # -- validation, guard, pre-check --------------------------------------------------
 
     @staticmethod
-    def _validated(
-        reply: object, state: ScreenState
-    ) -> tuple[PlannedAction | None, str]:
-        """Re-validate the reply against ``state``; never trust the planner's object."""
+    def _validated(reply: object, state: ScreenState) -> tuple[TurnPlan | None, str]:
+        """Re-validate the reply's real action against ``state``; never trust the planner's object.
+
+        Returns ``(plan, "")`` for a usable reply. ``(None, why)`` means nothing in it is
+        usable, and ``(plan, why)`` that the real action was refused while the plan's notes
+        stand (``plan.action`` is then ``None``). A bare ``PlannedAction`` (a routine step,
+        or a planner that predates multi-call replies) is a one-action plan; a notebook
+        call in the action slot is a note, so every notebook call takes one path. Each note
+        is re-validated as it is applied (``_apply_notes``).
+        """
         if isinstance(reply, InvalidTurn):
             return None, reply.reason
-        if not isinstance(reply, PlannedAction):
+        if isinstance(reply, PlannedAction):
+            reply = TurnPlan((), reply, ())
+        if not isinstance(reply, TurnPlan):
             return None, "The reply was not an action. Nothing was done."
+        if reply.action is not None and reply.action.name in NOTEBOOK_ACTIONS:
+            reply = TurnPlan((*reply.notes, reply.action), None, reply.dropped)
+        if reply.action is None:
+            if not reply.notes:
+                return None, "The reply held no action. Nothing was done."
+            return reply, ""
+        action, problem = LiveSession._revalidated(reply.action, state)
+        if action is None:
+            plan = TurnPlan(reply.notes, None, reply.dropped) if reply.notes else None
+            return plan, problem
+        return TurnPlan(reply.notes, action, reply.dropped), ""
+
+    @staticmethod
+    def _revalidated(item: PlannedAction, state: ScreenState) -> tuple[PlannedAction | None, str]:
+        """One planned call, validated again on ``state``: ``(action, "")`` or ``(None, why)``."""
         try:
-            args = {**reply.args, "intent": reply.intent}
+            args = {**item.args, "intent": item.intent}
             if "selector" in args:
                 args.pop("element_id", None)  # re-resolve, never trust the planner's cached id
-            action = validate_action(reply.name, args, state)
+            action = validate_action(item.name, args, state)
         except InvalidAction as exc:
             return None, exc.reason
         if not state.screenshot_png_b64 and ("x" in action.args or "to_x" in action.args):
@@ -1243,6 +1286,52 @@ class LiveSession:
                 "id from the list, or wait and look again. Nothing was done."
             )
         return action, ""
+
+    def _note_reply(self, plan: TurnPlan) -> None:
+        """Count a multi-call reply and tell the model which of its calls were ignored."""
+        if plan.calls > 1:
+            self._multi_call_replies += 1
+        if not plan.dropped:
+            return
+        names = [_one_line(name, 80) for name in plan.dropped[:_MAX_IGNORED_NAMES]]
+        listed = ", ".join(names)
+        if len(plan.dropped) > _MAX_IGNORED_NAMES:
+            listed += f" (+{len(plan.dropped) - _MAX_IGNORED_NAMES} more)"
+        note = (
+            f"Only the first action ran; ignored: {listed}"
+            if plan.action is not None else f"Ignored: {listed}"
+        )
+        self._history.append(HistoryItem(
+            PlannedAction(name=IGNORED_CALLS, args={}, intent=""), True, note, notice=True,
+        ))
+
+    async def _apply_notes(
+        self, notes: tuple[PlannedAction, ...], state: ScreenState, *, acting: bool
+    ) -> ScreenState | None:
+        """Apply the notebook ``notes`` in order. Returns the screen to go on with, or
+        ``None`` when an owner hold interrupted (the caller looks again).
+
+        A note that fails (re-validation or the notebook's own refusal) is a failed history
+        entry and the rest still run; none of that ends the session. ``complete_step``
+        checks its evidence on a freshly perceived screen, exactly as it always did. When a
+        real action follows, that perceive carries no screenshot (nothing reads it) and the
+        action keeps the screen it was planned on, so its pre-check compares against what
+        the model saw; otherwise the fresh screen is the one to plan on.
+        """
+        view = state
+        for note in notes:
+            try:
+                checked, problem = self._revalidated(note, view)
+                if checked is None:
+                    self._history.append(HistoryItem(note, False, problem))
+                    continue
+                if checked.name == "complete_step":
+                    view = await self._perceive(want_image=not acting)
+                self._notebook_action(checked, view)
+                await self._save_progress()
+            except _OwnerHold:
+                return None
+        return state if acting else view
 
     async def _attempt(
         self, action: PlannedAction, state: ScreenState, *, proposed: bool = False

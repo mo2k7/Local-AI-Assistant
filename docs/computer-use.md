@@ -46,7 +46,7 @@ The old loop (Gemini's computer-use tool, a whole-screen screenshot, coordinate 
 **One step** goes through these stages:
 
 1. **Perceive.** The backend asks the app for a `screen_state`. That is an annotated screenshot of the target app only, plus an accessibility (AX) element map with ids, roles, labels, values and frames. Each perceive is numbered (`perceive_id`).
-2. **Plan.** The reasoner sends the state, the history and your steering to **the model you selected**. It never substitutes another model. The model replies with exactly one action, whose `intent` is shown to you.
+2. **Plan.** The reasoner sends the state, the history and your steering to **the model you selected**. It never substitutes another model. The model replies with one action, whose `intent` is shown to you. It may put notebook calls (`set_plan`, `remember`, `recall`, `complete_step`) ahead of it in the same reply: they are applied first, in order, then the one action goes through the normal path below. Any further action in the reply is ignored (never queued) and the model is told so in its history.
    Thinking follows the chat's deep-think toggle: off (the default) keeps each step quick (Gemini 3+: `thinking_level` from `AI_AGENT_CU_THINKING_LEVEL`, default `low`; Gemini 2.5: a token budget from `AI_AGENT_CU_THINKING_BUDGET`, default 1024); on uses the same high-thinking setting as a deep-think chat. Other models get no thinking setting. It never changes which model runs.
 3. **Re-validate.** `actions.validate_action` checks the action against the vocabulary and the same screen. This covers ids, coordinates, key names, text limits and shell characters.
 4. **Guard.** `Guard.check` classifies the action. If it is risky, a guard card waits for you.
@@ -315,7 +315,7 @@ identically titled windows require caution until the separate focus-protection d
 The full task is retained up to 200000 characters. `set_plan`, `remember`, `recall` and
 `complete_step` maintain at most 100 requirements and 200 findings of 4000 characters each.
 Existing requirements/findings are never silently evicted. Notes remain untrusted evidence;
-completion of a plan step requires currently visible text.
+completion of a plan step requires currently visible text. In a multi-call reply `complete_step` still checks its evidence on a freshly read screen, and a note the notebook refuses becomes a failed history entry while the other notes and the action proceed. `computer_session_end` reports how many replies held more than one call as `multi_call_replies`.
 
 `read_text` reads native nonsecure text in chunks of at most 8000 UTF-16 units, with total
 length, `next_offset`, `complete` and a SHA-256 revision. Follow offsets and restart when the
