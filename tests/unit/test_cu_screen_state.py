@@ -125,6 +125,12 @@ def test_image_omitted_is_backend_set_and_never_read_from_the_wire() -> None:
     assert "image_omitted" not in payload
 
 
+def test_image_unreadable_is_backend_set_and_never_read_from_the_wire() -> None:
+    payload = load("screen_state_textedit.json")
+    assert parse_screen_state({**payload, "image_unreadable": True}).image_unreadable is False
+    assert "image_unreadable" not in payload
+
+
 def test_screenshot_mime_defaults_to_png_and_parses_jpeg() -> None:
     payload = load("screen_state_textedit.json")
     assert "screenshot_mime" not in payload  # a client that predates A3: missing means png
@@ -730,6 +736,7 @@ def test_value_objects_are_frozen_and_have_the_contract_fields() -> None:
         "window_fullscreen",  # Optional native window state; missing means unknown.
         "image_omitted",  # Backend-set (want_image=False), never parsed from the wire.
         "screenshot_mime",  # A3: "image/png" (the default) or "image/jpeg".
+        "image_unreadable",  # Backend-set (an image it could not parse), never from the wire.
     ]
 
 

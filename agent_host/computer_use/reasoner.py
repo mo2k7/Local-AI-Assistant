@@ -36,9 +36,10 @@ the SDK lives in ``gemini_client``).
 import base64
 import binascii
 import json
+import logging
 import math
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Protocol
 
 from agent_host.computer_use.actions import (
@@ -50,6 +51,8 @@ from agent_host.computer_use.actions import (
     validate_action,
 )
 from agent_host.computer_use.screen_state import IMAGE_MIMES, ScreenState
+
+logger = logging.getLogger(__name__)
 
 #: Prior steps shown to the model; older ones are summarised as a count.
 MAX_HISTORY = 25
@@ -80,6 +83,12 @@ NO_NEW_SCREENSHOT_LINE = (
     "No new screenshot this turn: the screen was re-read as text only (no image requested). "
     "Use the element list; ask for a fresh look with `observe` if you need to see it."
 )
+#: A turn whose screenshot arrived but could not be read (``ScreenState.image_unreadable``):
+#: it was dropped, neither withheld for privacy nor left out on purpose.
+UNREADABLE_IMAGE_LINE = (
+    "No screenshot this turn: the image the app sent could not be read, so it was dropped. "
+    "Work from the element list; never click or type by x/y coordinates without an image."
+)
 #: Added when there is no image AND fewer than ``THIN_TREE_ACTIONABLE`` actionable elements.
 THIN_TREE_LINE = (
     "The element list is thin: prefer wait (500-1500 ms) and look again before acting."
@@ -88,8 +97,9 @@ THIN_TREE_ACTIONABLE = 5
 _TEXT_ENTRY_ROLES = frozenset({"AXTextField", "AXTextArea", "AXSearchField", "AXComboBox"})
 _PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 _JPEG_SOI = b"\xff\xd8\xff"
-#: JPEG frame headers that carry the size: baseline (SOF0) and progressive (SOF2).
-_JPEG_SOF_MARKERS = frozenset({0xC0, 0xC2})
+#: JPEG frame headers (SOF0-SOF15), which all carry the size the same way. C4 (DHT),
+#: C8 (JPG, reserved) and CC (DAC) share the range but are not frame headers.
+_JPEG_SOF_MARKERS = frozenset(range(0xC0, 0xD0)) - {0xC4, 0xC8, 0xCC}
 #: Markers with no length or payload: TEM, RST0-7, SOI, EOI.
 _JPEG_STANDALONE_MARKERS = frozenset({0x01, *range(0xD0, 0xDA)})
 _JPEG_SOS, _JPEG_EOI = 0xDA, 0xD9
@@ -308,9 +318,10 @@ class Reasoner:
         typed while watching AND answers to ``ask_user``. It carries only owner-authored
         text. ``pointed_at`` is where the owner last pointed, as structured data
         ``(element_id | None, x, y)`` on the current screen (Ruling 49): it is rendered
-        outside the steering block and never carries screen text. Raises ``ValueError``
-        when the screenshot is present but not a base64 PNG (an empty one is allowed).
+        outside the steering block and never carries screen text. A screenshot that can't
+        be read (see ``drop_unreadable_image``) is dropped for the turn, never an error.
         """
+        state = drop_unreadable_image(state)
         response = await self._client.agent_step_generate(
             build_contents(task, state, history, steering, pointed_at, self._task_context),
             tools=function_declarations(),
@@ -366,6 +377,7 @@ def build_contents(
     """The single user turn (plain dicts the Gemini SDK accepts as ``Content``)."""
     if len(task) > 200_000:
         raise ValueError("Task exceeds 200000 characters; shorten it explicitly rather than truncating")
+    state = drop_unreadable_image(state)
     image = _image_bytes(state)
     texts = (
         f"Task: {_q(task, limit=None)}",
@@ -625,7 +637,12 @@ def _header_text(state: ScreenState, image: _Image | None = None) -> str:
 
 def _no_image_text(state: ScreenState) -> str:
     """What the model is told on a turn without a screenshot."""
-    lead = NO_NEW_SCREENSHOT_LINE if state.image_omitted else NO_SCREENSHOT_LINE
+    if state.image_unreadable:
+        lead = UNREADABLE_IMAGE_LINE
+    elif state.image_omitted:
+        lead = NO_NEW_SCREENSHOT_LINE
+    else:
+        lead = NO_SCREENSHOT_LINE
     actionable = sum(
         1 for el in state.elements
         if el.enabled and (el.actions or el.role in _TEXT_ENTRY_ROLES)
@@ -636,7 +653,7 @@ def _no_image_text(state: ScreenState) -> str:
 
 
 def image_size(data: bytes, mime: str) -> tuple[int, int]:
-    """The (width, height) in pixels of a PNG (IHDR) or JPEG (SOF0 / SOF2) image.
+    """The (width, height) in pixels of a PNG (IHDR) or JPEG (any SOFn frame header) image.
 
     Reads headers only, no decoding. Raises ``ValueError`` for any other mime type, bytes
     that do not match the mime type, a truncated or malformed header, or a size under
@@ -667,7 +684,7 @@ def _png_size(data: bytes) -> tuple[int, int]:
 
 
 def _jpeg_size(data: bytes) -> tuple[int, int]:
-    """Walk the marker segments after SOI to the first SOF0/SOF2 and read its size."""
+    """Walk the marker segments after SOI to the first frame header (SOFn) and read its size."""
     if not data.startswith(_JPEG_SOI):
         raise ValueError("not a JPEG image")
     end = len(data)
@@ -701,6 +718,25 @@ def _jpeg_size(data: bytes) -> tuple[int, int]:
                 raise ValueError("not a valid JPEG image (empty size)")
             return width, height
         pos += length
+
+
+def drop_unreadable_image(state: ScreenState) -> ScreenState:
+    """``state`` itself, or a copy without its screenshot when that can't be read.
+
+    A screenshot that is not base64, not the declared format, or has no readable size is
+    dropped for this turn (``screenshot_png_b64=""``, ``image_unreadable=True``): the model
+    plans from the element list and is told so honestly, and coordinates are refused as on
+    any image-less turn. It never fails the turn or the session. An empty screenshot (the
+    app withheld it, or none was requested) is left as it is.
+    """
+    if not state.screenshot_png_b64:
+        return state
+    try:
+        _image_bytes(state)
+    except ValueError as exc:
+        logger.warning("dropping an unreadable screenshot for this turn: %s", exc)
+        return replace(state, screenshot_png_b64="", image_unreadable=True)
+    return state
 
 
 def _image_bytes(state: ScreenState) -> _Image | None:

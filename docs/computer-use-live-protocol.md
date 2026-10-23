@@ -962,10 +962,15 @@ encoded image. The live capture is rendered at most 1440 px on its long edge (ne
 display's backing scale), so the image is generally NOT `scale` x the screen in points: a 1440 px
 image of a 1470 pt screen is x 0.98. The backend therefore checks the bytes against the mime type
 before the model sees them (PNG signature, or JPEG `ff d8 ff`), reads the image's real pixel size
-from the PNG IHDR or the JPEG SOF0/SOF2 header, and tells the model `Screenshot is {w_px} x {h_px}
+from the PNG IHDR or the JPEG frame header (SOF0, SOF2 or any other SOFn; C4, C8 and CC are not
+frame headers), and tells the model `Screenshot is {w_px} x {h_px}
 pixels for {w_pt} x {h_pt} points (pixels = points x {w_px / w_pt:.3g}). Give x/y in points.` It sends
-the image with the matching `mime_type`. A mime type that does not match its bytes, or a header with
-no real size, fails the turn. With no image the header says only `Screen is {w_pt} x {h_pt} points.`
+the image with the matching `mime_type`. An image that is not base64, does not match its mime type,
+or has no readable size is dropped for that turn when it is perceived (never a failed turn or
+session): the backend marks the state `image_unreadable` locally (not a wire field), the model plans
+from the element list and is told the image could not be read (not the C15 privacy wording), and
+x/y replies and `done`'s visual fallback are refused as on any turn without an image. With no image
+the header says only `Screen is {w_pt} x {h_pt} points.`
 
 
 ## Acknowledged correction flow (2026-10-22)

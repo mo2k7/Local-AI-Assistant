@@ -107,6 +107,11 @@ class ScreenState:
     #: The format of ``screenshot_png_b64``: one of ``IMAGE_MIMES`` (A3). A client that
     #: predates the field sent PNG, so missing on the wire means ``"image/png"``.
     screenshot_mime: str = "image/png"
+    #: True when the app sent a screenshot the backend could not parse (bad base64, bytes
+    #: that are not the declared format, or no readable size): it was dropped for this
+    #: turn (``screenshot_png_b64`` is then ``""``) so the model plans without it. Set by
+    #: the backend (``reasoner.drop_unreadable_image``), never parsed from the wire.
+    image_unreadable: bool = False
 
     def element(self, id: int) -> Element | None:
         """The element with this id, or ``None``."""

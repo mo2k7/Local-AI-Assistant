@@ -64,6 +64,7 @@ from agent_host.computer_use.reasoner import (
     HistoryItem,
     InvalidTurn,
     TurnPlan,
+    drop_unreadable_image,
     _q,  # the one quoting helper for model-written text (cap, JSON-quote, one line)
 )
 from agent_host.computer_use.screen_state import Element, ScreenState, is_container
@@ -1384,6 +1385,9 @@ class LiveSession:
                     # The adapter normally says so; this keeps the model's wording right
                     # ("text only, no image requested", not a privacy failure) for any source.
                     state = replace(state, image_omitted=True)
+                # An image that can't be read is dropped here, once, so the model, the x/y
+                # check and done's visual fallback all agree there was no screenshot.
+                state = drop_unreadable_image(state)
                 self._latest_state = state
                 self._last_perceived_at = time.monotonic()
                 self._last_perceive_id = state.perceive_id

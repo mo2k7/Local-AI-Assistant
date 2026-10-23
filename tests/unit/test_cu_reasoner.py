@@ -21,7 +21,9 @@ from agent_host.computer_use.reasoner import (
     Reasoner,
     TurnPlan,
     UnsupportedModelError,
+    UNREADABLE_IMAGE_LINE,
     build_contents,
+    drop_unreadable_image,
     image_size,
 )
 from agent_host.computer_use.screen_state import Element, ScreenState
@@ -900,12 +902,35 @@ def test_present_screenshot_has_no_unavailable_line() -> None:
 @pytest.mark.parametrize(
     "b64", [base64.b64encode(b"GIF89a not a png").decode(), "!!!not-base64!!!"]
 )
-def test_non_png_screenshot_raises(b64: str) -> None:
+def test_unreadable_screenshot_is_dropped_for_the_turn(b64: str) -> None:
+    # Final review M3: an image the backend can't parse never fails the turn (or the
+    # session); the model plans without it and is told why, honestly.
     client = FakeClient([_call_response("wait", {"intent": "x", "ms": 100})])
     state = ScreenState(**{**_state().__dict__, "screenshot_png_b64": b64})
-    with pytest.raises(ValueError):
-        _run(Reasoner(client, MODEL), state)
-    assert client.calls == []
+    _assert_planned_without_the_image(client, state)
+
+
+def _assert_planned_without_the_image(client: FakeClient, state: ScreenState) -> None:
+    plan = _run(Reasoner(client, MODEL), state)
+    assert isinstance(plan, TurnPlan) and plan.action is not None
+    assert len(client.calls) == 1
+    parts = client.calls[0]["contents"][0]["parts"]
+    assert not [p for p in parts if "inline_data" in p]
+    text = "\n".join(_texts(client.calls[0]["contents"]))
+    assert UNREADABLE_IMAGE_LINE in text
+    assert "privacy" not in text.lower() and "No new screenshot" not in text
+    assert "Screenshot is" not in text  # no pixel size claimed for a dropped image
+
+
+def test_drop_unreadable_image_marks_the_state() -> None:
+    bad = ScreenState(**{**_state().__dict__, "screenshot_png_b64": "!!!not-base64!!!"})
+    dropped = drop_unreadable_image(bad)
+    assert dropped.screenshot_png_b64 == "" and dropped.image_unreadable
+    assert dropped.fingerprint() == bad.fingerprint()
+    good = _state()
+    assert drop_unreadable_image(good) is good
+    blank = ScreenState(**{**_state().__dict__, "screenshot_png_b64": ""})
+    assert drop_unreadable_image(blank) is blank  # withheld (C15) is not "unreadable"
 
 
 def test_untrusted_strings_are_capped_at_500_chars() -> None:
@@ -994,9 +1019,7 @@ def test_png_without_a_valid_ihdr_is_not_an_image(png: bytes) -> None:
     client = FakeClient([_call_response("wait", {"intent": "x", "ms": 100})])
     state = ScreenState(**{**_state().__dict__,
                            "screenshot_png_b64": base64.b64encode(png).decode()})
-    with pytest.raises(ValueError):
-        _run(Reasoner(client, MODEL), state)
-    assert client.calls == []
+    _assert_planned_without_the_image(client, state)
 
 
 # --- A3: JPEG screenshots and the true image scale -------------------------------------------
@@ -1039,6 +1062,14 @@ def test_image_size_png_and_jpeg() -> None:
     assert image_size(padded, "image/jpeg") == (640, 480)
 
 
+@pytest.mark.parametrize("sof", [0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB,
+                                 0xCD, 0xCE, 0xCF])
+def test_image_size_reads_every_jpeg_frame_header(sof: int) -> None:
+    # Final review M3: every SOF variant (baseline, extended, progressive, lossless,
+    # hierarchical, arithmetic) carries the size the same way.
+    assert image_size(_jpeg_of_size(1280, 720, sof=sof), "image/jpeg") == (1280, 720)
+
+
 @pytest.mark.parametrize(
     ("data", "mime"),
     [
@@ -1059,7 +1090,11 @@ def test_image_size_png_and_jpeg() -> None:
         pytest.param(b"\xff\xd8\xff\xd9", "image/jpeg", id="jpeg-eoi-before-frame"),
         pytest.param(_jpeg_of_size(0, 0), "image/jpeg", id="jpeg-0x0"),
         pytest.param(_jpeg_of_size(10, 0), "image/jpeg", id="jpeg-zero-height"),
-        pytest.param(_jpeg_of_size(1440, 900, sof=0xC1), "image/jpeg", id="jpeg-sof1-unsupported"),
+        # DHT (C4), JPG (C8) and DAC (CC) sit in the SOF range but are not frame headers:
+        # skipped, so these streams reach SOS without one.
+        pytest.param(_jpeg_of_size(1440, 900, sof=0xC4), "image/jpeg", id="jpeg-dht-not-a-frame"),
+        pytest.param(_jpeg_of_size(1440, 900, sof=0xC8), "image/jpeg", id="jpeg-jpg-not-a-frame"),
+        pytest.param(_jpeg_of_size(1440, 900, sof=0xCC), "image/jpeg", id="jpeg-dac-not-a-frame"),
         pytest.param(_jpeg_of_size(1440, 900)[:30], "image/jpeg", id="jpeg-truncated-segment"),
         pytest.param(_jpeg_of_size(1, 1, sof=None), "image/jpeg", id="jpeg-sos-before-any-frame"),
         pytest.param(b"\xff\xd8\xff\xe0\x00\x01", "image/jpeg", id="jpeg-segment-length-1"),
@@ -1137,9 +1172,7 @@ def test_jpeg_sent_with_jpeg_mime() -> None:
 )
 def test_image_bytes_must_match_the_declared_mime(data: bytes, mime: str) -> None:
     client = FakeClient([_call_response("wait", {"intent": "x", "ms": 100})])
-    with pytest.raises(ValueError):
-        _run(Reasoner(client, MODEL), _image_state(data, mime))
-    assert client.calls == []
+    _assert_planned_without_the_image(client, _image_state(data, mime))
 
 
 def test_image_omitted_keeps_the_thin_tree_hint() -> None:

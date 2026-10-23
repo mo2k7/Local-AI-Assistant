@@ -4,6 +4,7 @@ pre-check → audit → act → post-check, with every port faked."""
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 from typing import Any
 
@@ -1016,6 +1017,46 @@ async def test_no_coordinates_without_an_image() -> None:
     refused = h.history(2)
     assert all(item.action.name == "invalid_reply" for item in refused)
     assert all("No screenshot this turn" in item.note for item in refused)
+
+
+#: A screenshot the backend can't parse (GIF bytes declared as PNG).
+_GARBLED = base64.b64encode(b"GIF89a" + bytes(40)).decode()
+
+
+@pytest.mark.asyncio
+async def test_unreadable_screenshot_is_dropped_and_coordinates_refused() -> None:
+    # Final review M3: the image is dropped for the turn at the perceive, so the model
+    # planned without it AND an x/y reply is refused exactly as on a withheld image.
+    garbled = screen(el(3, "AXButton", "Bold", (500.0, 160.0, 48.0, 24.0)), screenshot=_GARBLED)
+    h = Harness(
+        [act("click", x=600, y=400, why_coordinates="saw it"), act("click", element_id=3),
+         done()],
+        [garbled],
+    )
+    outcome = await h.run()
+    assert outcome.ok, outcome.error
+    planned_on = h.reasoner.calls[0]["state"]
+    assert planned_on.screenshot_png_b64 == "" and planned_on.image_unreadable
+    refused = h.history(1)[0]
+    assert refused.action.name == "invalid_reply" and "No screenshot this turn" in refused.note
+    assert [p.get("element_id") for p in h.actuator.payloads] == [3]
+
+
+@pytest.mark.asyncio
+async def test_unreadable_screenshot_never_fails_the_session() -> None:
+    from agent_host.computer_use.reasoner import UNREADABLE_IMAGE_LINE, Reasoner
+    from tests.unit.test_cu_reasoner import FakeClient, _call_response
+
+    garbled = screen(el(3, "AXButton", "Bold", (500.0, 160.0, 48.0, 24.0)), screenshot=_GARBLED)
+    client = FakeClient([_call_response(
+        "done", {"intent": "finish", "summary": "Finished", "evidence": "Bold"})])
+    h = Harness([], [garbled])
+    h.session._reasoner = Reasoner(client, "gemini-3.8-flash")
+    outcome = await h.run()
+    assert outcome.ok, outcome.error
+    parts = client.calls[0]["contents"][0]["parts"]
+    assert not [p for p in parts if "inline_data" in p]
+    assert any(UNREADABLE_IMAGE_LINE in p.get("text", "") for p in parts)
 
 
 # --- payload helpers (for the IPC adapter) -----------------------------------------------
