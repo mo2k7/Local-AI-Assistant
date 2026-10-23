@@ -1,6 +1,7 @@
 """Bounded, concurrent file discovery without weakening the path sandbox."""
 
 import asyncio
+import os
 import time
 
 import pytest
@@ -118,7 +119,8 @@ async def test_scan_is_bounded_and_does_not_follow_directory_links(tmp_path):
     ) == []
 
 
-# --- Ruling 83h: iCloud Drive and file-provider folders are searched; ~/Library is not ------
+# --- Rulings 83h and 84c addendum: iCloud Drive and the inside of each CloudStorage ---------
+# --- provider folder are searched; the rest of Mobile Documents and ~/Library are not ------
 
 
 def _library_home(tmp_path):
@@ -140,6 +142,64 @@ async def test_the_scan_finds_icloud_and_cloud_storage_files_but_not_the_rest_of
     found = {row["path"] for row in result["results"]}
     assert {str(icloud), str(drive), str(desk)} <= found
     assert str(prefs) not in found and str(caches) not in found
+
+
+def _other_icloud_and_loose_cloud_files(home):
+    pages = make_file(home, "Library/Mobile Documents/com~apple~Pages/budget-draft.txt")
+    notes = make_file(home, "Library/Mobile Documents/iCloud~md~obsidian/Documents/budget.md")
+    loose = make_file(home, "Library/CloudStorage/budget-loose.txt")
+    return pages, notes, loose
+
+
+@pytest.mark.asyncio
+async def test_the_scan_skips_other_icloud_containers_and_the_bare_cloud_storage_level(
+    tmp_path,
+):
+    home, icloud, drive, *_rest = _library_home(tmp_path)
+    pages, notes, loose = _other_icloud_and_loose_cloud_files(home)
+    result = await FileFinder([home], spotlight=Spotlight(), home=home).find({"query": "budget"})
+    found = {row["path"] for row in result["results"]}
+    assert {str(icloud), str(drive)} <= found
+    assert not {str(pages), str(notes), str(loose)} & found
+
+
+def test_the_walk_targets_are_only_icloud_drive_and_each_provider_folder(tmp_path):
+    home, *_rest = _library_home(tmp_path)
+    make_file(home, "Library/CloudStorage/Dropbox/budget-dropbox.txt")
+    _other_icloud_and_loose_cloud_files(home)
+    targets = [t for t, _skip in FileScanner([home], home=home)._ordered_walk_targets(home)]
+    cloud = [t for t in targets if "Library" in t.parts]
+    assert cloud == [
+        home / "Library/Mobile Documents/com~apple~CloudDocs",
+        home / "Library/CloudStorage/Dropbox",
+        home / "Library/CloudStorage/GoogleDrive-x",
+    ]
+    for target in cloud:  # exactly realpath(home)/Library/...
+        assert os.path.realpath(target) == str(target)
+
+
+@pytest.mark.asyncio
+async def test_spotlight_hits_outside_the_narrowed_places_are_dropped(tmp_path):
+    home, icloud, drive, *_rest = _library_home(tmp_path)
+    pages, notes, loose = _other_icloud_and_loose_cloud_files(home)
+    spotlight = Spotlight([icloud, drive, pages, notes, loose])
+    result = await FileFinder([home], spotlight=spotlight, home=home).find({"query": "budget"})
+    found = {row["path"] for row in result["results"]}
+    assert {str(icloud), str(drive)} <= found
+    assert not {str(pages), str(notes), str(loose)} & found
+
+
+def test_a_symlinked_provider_folder_adds_no_target(tmp_path):
+    home = (tmp_path / "home").resolve()
+    other = (tmp_path / "elsewhere").resolve()
+    make_file(other, "budget-moved.txt")
+    (home / "Library/CloudStorage").mkdir(parents=True)
+    (home / "Library/CloudStorage/Linked").symlink_to(other)
+    make_file(home, "Library/CloudStorage/Real/budget-real.txt")
+    scanner = FileScanner([home], home=home)
+    targets = [target for target, _skip in scanner._ordered_walk_targets(home)]
+    assert home / "Library/CloudStorage/Real" in targets
+    assert not any("Linked" in str(target) or target == other for target in targets)
 
 
 @pytest.mark.asyncio

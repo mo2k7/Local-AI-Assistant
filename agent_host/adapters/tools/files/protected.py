@@ -11,9 +11,11 @@ later, so a write there plants code that runs outside any sandbox.
 - ``.envrc`` and ``.direnv`` anywhere (direnv runs them on ``cd``);
 - top-level home dotfiles and dot-folders (shell rc files, ``~/.ssh``, ``~/.config``)
   and everything in ``~/Library`` (LaunchAgents, LaunchDaemons, preferences), except
-  what is inside iCloud Drive and file-provider storage (``~/Library/Mobile Documents``
-  and ``~/Library/CloudStorage``, Ruling 83e): the owner's own documents, where nothing
-  runs by itself. The other rules still apply inside them.
+  iCloud Drive (``~/Library/Mobile Documents/com~apple~CloudDocs``) and the inside of
+  each CloudStorage provider folder (``~/Library/CloudStorage/<provider>/...``, Rulings
+  83e and 84c addendum): the owner's own documents, where nothing runs by itself. The
+  rest of Mobile Documents (other apps' iCloud containers) and the bare CloudStorage
+  level stay ``~/Library``. The other rules still apply inside the two places.
 
 Ruling 83c: a git folder that a plan copies, moves or removes whole, inside a larger
 folder (a repo travelling with its work tree), is ordinary, except a live hook in it
@@ -63,15 +65,26 @@ def _is_git_dir_name(name: str) -> bool:
     return name == ".git" or (name.endswith(".git") and len(name) > len(".git"))
 
 
-#: Ruling 83e: iCloud Drive and file-provider storage, as folded ``~/Library`` children.
-CLOUD_FOLDERS = frozenset({"mobile documents", "cloudstorage"})
+#: Rulings 83e and 84c addendum: the two places in ``~/Library`` that are ordinary user
+#: files, as folded names. Other apps' iCloud containers (the rest of Mobile Documents)
+#: and the bare CloudStorage level are ``~/Library``.
+MOBILE_DOCUMENTS = "mobile documents"
+ICLOUD_DRIVE = "com~apple~clouddocs"
+CLOUD_STORAGE = "cloudstorage"
 
 
 def cloud_relative(relative_to_home: Sequence[str]) -> bool:
-    """``~/<relative_to_home>`` (folded components) is inside iCloud Drive or a
-    file-provider folder (Ruling 83e). The two folders themselves are not."""
-    return (len(relative_to_home) >= 3 and relative_to_home[0] == "library"
-            and relative_to_home[1] in CLOUD_FOLDERS)
+    """``~/<relative_to_home>`` (folded components; any slice that starts at ``library``
+    works) is in one of the two cloud places (Ruling 84c addendum): the iCloud Drive
+    folder ``~/Library/Mobile Documents/com~apple~CloudDocs`` (itself and all inside it),
+    or the inside of a provider folder, ``~/Library/CloudStorage/<provider>/...``. A
+    provider folder itself, the bare ``CloudStorage`` folder, ``Mobile Documents`` and
+    every other container in it are not."""
+    if len(relative_to_home) < 3 or relative_to_home[0] != "library":
+        return False
+    if relative_to_home[1] == MOBILE_DOCUMENTS:
+        return relative_to_home[2] == ICLOUD_DRIVE
+    return relative_to_home[1] == CLOUD_STORAGE and len(relative_to_home) >= 4
 
 
 def protected_destination(path: Path | str, home: Path | str, *,
