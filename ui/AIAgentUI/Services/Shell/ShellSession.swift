@@ -762,7 +762,7 @@ actor ShellSession {
             return .failure("approved path is a protected folder; name the specific files instead")
         }
         // Ruling 77j: inside a `.git` only git itself writes (the argv runs, Rulings 77f/77g).
-        if !gitArgvRun, SandboxProfile.isGitDirectory(resolved) || resolvedPath.lowercased().contains("/.git/") {
+        if !gitArgvRun, SandboxProfile.isGitDirectory(resolved) || SandboxProfile.isInsideGitDir(resolvedPath) {
             return .failure("approved path is inside a repository's .git folder, which only git itself writes")
         }
         return .success(resolved)

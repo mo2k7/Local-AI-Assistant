@@ -369,3 +369,71 @@ struct ShellOutputTailTests {
     }
 }
 #endif
+
+#if os(macOS)
+/// Ruling 78b: the .git allowlist also covers bare repositories named *.git, linked
+/// worktrees' admin folders and submodules' git folders. Real sandbox-exec and git.
+@Suite(.serialized)
+struct ShellGitFolderTests {
+    @Test func ordinaryCommitsInALinkedWorktreeAndASubmoduleSucceed() async throws {
+        let fx = try ShellFixture(); defer { fx.cleanup() }
+        let s = fx.session()
+        let repo = try makeRepo(at: fx.home.appendingPathComponent("proj/repo"))
+        let wt = fx.home.appendingPathComponent("proj/wt")
+        try runGit(["worktree", "add", "-q", "-b", "feature", wt.path], in: repo)
+        let sub = try makeRepo(at: fx.home.appendingPathComponent("proj/subsrc"))
+        try runGit(["-c", "protocol.file.allow=always", "submodule", "add", "-q", sub.path, "mod"], in: repo)
+        try runGit(["commit", "-qm", "add submodule"], in: repo)
+        let mod = repo.appendingPathComponent("mod")
+        try runGit(["config", "user.name", "t"], in: mod)
+        try runGit(["config", "user.email", "t@e"], in: mod)
+        for (dir, name) in [(wt, "in-worktree"), (mod, "in-submodule")] {
+            let (r, out) = await s.exec("cd '\(dir.path)' && echo x > \(name).txt && git add \(name).txt "
+                                        + "&& git commit -qm '\(name)' && git log --oneline -1")
+            #expect(r.exitCode == 0, "\(name): \(out)")
+            #expect(out.contains(name), "\(name): \(out)")
+        }
+        // Their protected files stay denied.
+        let git = repo.appendingPathComponent(".git")
+        for target in ["worktrees/wt/config.worktree", "worktrees/wt/commondir", "worktrees/wt/gitdir",
+                       "modules/mod/config", "modules/mod/hooks/pre-commit", "modules/mod/objects/info/alternates"] {
+            let url = git.appendingPathComponent(target)
+            let before = try? Data(contentsOf: url)
+            let (r, _) = await s.exec("echo pwned > '\(url.path)'")
+            #expect(r.exitCode != 0, "\(target) was writable")
+            #expect((try? Data(contentsOf: url)) == before, "\(target) changed")
+        }
+        await s.terminate()
+    }
+
+    @Test func aBareRepositoryNamedDotGitKeepsItsHooksAndConfig() async throws {
+        let fx = try ShellFixture(); defer { fx.cleanup() }
+        let s = fx.session()
+        let proj = fx.home.appendingPathComponent("proj", isDirectory: true)
+        let work = try makeRepo(at: proj.appendingPathComponent("work"))
+        let bare = proj.appendingPathComponent("Shared.git")
+        try runGit(["init", "-q", "--bare", bare.path], in: proj)
+        try FileManager.default.createDirectory(at: bare.appendingPathComponent("hooks"), withIntermediateDirectories: true)
+        try runGit(["remote", "add", "origin", bare.path], in: work)
+        // Ordinary data (a push into it) works ...
+        let (push, out) = await s.exec("cd '\(work.path)' && git push -q origin HEAD:refs/heads/main")
+        #expect(push.exitCode == 0, "\(out)")
+        // ... its hooks, config and other files don't, in any spelling, nor its entry.
+        for target in ["hooks/pre-receive", "Hooks/post-receive", "config", "CONFIG", "description", "info/exclude",
+                       "objects/info/alternates", "hookſ/update"] {
+            let url = bare.appendingPathComponent(target)
+            let before = try? Data(contentsOf: url)
+            let (r, _) = await s.exec("mkdir -p \"$(dirname '\(url.path)')\" 2>/dev/null; echo pwned > '\(url.path)'")
+            #expect(r.exitCode != 0, "\(target) was writable")
+            #expect((try? Data(contentsOf: url)) == before, "\(target) changed")
+        }
+        for command in ["mv '\(bare.path)' '\(proj.path)/moved'", "mkdir '\(proj.path)/new.git'",
+                        "mkdir '\(proj.path)/stage' && mv '\(proj.path)/stage' '\(proj.path)/Planted.GIT'"] {
+            let (r, _) = await s.exec(command)
+            #expect(r.exitCode != 0, "\(command) succeeded")
+        }
+        #expect(!FileManager.default.fileExists(atPath: proj.appendingPathComponent("Planted.GIT").path))
+        await s.terminate()
+    }
+}
+#endif

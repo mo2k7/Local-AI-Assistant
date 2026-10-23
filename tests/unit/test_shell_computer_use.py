@@ -558,14 +558,16 @@ def test_backend_applies_the_shared_git_internal_rules() -> None:
     from agent_host.adapters.tools.shell.classifier import git_dir_write_allowed
 
     cases = _rules()["git_internal_paths"]
-    for base in ("/Users/x/proj/.git/", "/Users/x/proj/.GIT/", "/tmp/r/sub/.Git/"):
+    for base in cases["bases"]:  # Ruling 78b: bare repositories named *.git too
         for rel in cases["writable"]:
             assert git_dir_write_allowed(base + rel), base + rel
         for rel in cases["protected"]:
             assert not git_dir_write_allowed(base + rel), base + rel
-    # Only paths inside a .git are judged; the .git entry itself is never writable.
-    assert git_dir_write_allowed("/Users/x/proj/src/objects/info/alternates")
-    assert not git_dir_write_allowed("/Users/x/proj/.git")
+    # Only paths inside a git folder are judged; its entry itself is never writable.
+    for path in cases["outside"]:
+        assert git_dir_write_allowed(path), path
+    for path in cases["entries"]:
+        assert not git_dir_write_allowed(path), path
 
 
 def test_backend_applies_the_shared_refused_grant_paths() -> None:

@@ -1051,25 +1051,47 @@ GIT_WRITABLE_FILES = (
     "REVERT_HEAD", "COMMIT_EDITMSG", "SQUASH_MSG", "TAG_EDITMSG", "packed-refs",
     "packed-refs.new", "shallow", "gc.log", "gc.pid",
 )
+#: Ruling 81f: how APFS folds names, for the characters that fold to ASCII letters (the
+#: app's ``SandboxProfile.apfsFold`` is identical). İ and ı don't fold to i on APFS.
+_APFS_FOLD = {"\u017f": "s", "\u212a": "k", "\u00df": "ss", "\u1e9e": "ss", "\ufb00": "ff",
+              "\ufb01": "fi", "\ufb02": "fl", "\ufb03": "ffi", "\ufb04": "ffl", "\ufb05": "st",
+              "\ufb06": "st"}
+
+
+def apfs_fold(text: str) -> str:
+    """``text`` with ASCII letters lowercased and the non-ASCII letters APFS folds to ASCII
+    replaced (Ruling 81f), so the ``.git`` patterns judge the name APFS would use."""
+    return "".join(_APFS_FOLD.get(c, c.lower() if c.isascii() else c) for c in text)
+
+
+#: Ruling 78b: a git folder is any component ending in ".git" (a working copy's .git or a
+#: bare repository named proj.git); inside it, a linked worktree's worktrees/<n>/ and a
+#: submodule's modules/**/ get the same allowlist.
+_GIT_SUB = r"(?:(?:worktrees/[^/]+|modules(?:/[^/]+)+)/)?"
 _GIT_ALLOW_RE = re.compile(
-    r"/\.git/(?:(?:" + "|".join(map(re.escape, GIT_WRITABLE_DIRS)) + r")(?:/|$)|(?:"
-    + "|".join(map(re.escape, GIT_WRITABLE_FILES))
-    + r"|BISECT_[A-Za-z_]+|index\.stash\.[0-9]+|next-index-[0-9]+)(?:\.lock)?$)",
-    re.IGNORECASE)
+    r"\.git/" + _GIT_SUB + r"(?:(?:" + "|".join(map(re.escape, (d.lower() for d in GIT_WRITABLE_DIRS)))
+    + r")(?:/|$)|(?:" + "|".join(map(re.escape, (f.lower() for f in GIT_WRITABLE_FILES)))
+    + r"|bisect_[a-z_]+|index\.stash\.[0-9]+|next-index-[0-9]+)(?:\.lock)?$)", re.ASCII)
 #: Inside ``objects``: alternates files, and the objects / objects/info entries themselves
 #: (so a prepared folder can't be renamed into place with an alternates file inside).
 _GIT_INNER_DENY_RE = re.compile(
-    r"/\.git/objects(?:/info(?:/(?:alternates|http-alternates))?)?$", re.IGNORECASE)
-_GIT_INSIDE_RE = re.compile(r"/\.git(?:/|$)", re.IGNORECASE)
+    r"\.git/" + _GIT_SUB + r"objects(?:/info(?:/(?:alternates|http-alternates))?)?$", re.ASCII)
+_GIT_INSIDE_FOLDED_RE = re.compile(r"\.git(?:/|$)", re.ASCII)
 
 
 def git_dir_write_allowed(path: Path | str) -> bool:
-    """Ruling 77j: False for a path inside any ``.git`` (or the entry itself) that ordinary
-    git work doesn't write; True for allowlisted ones and for paths outside any .git."""
-    text = str(path)
-    if not _GIT_INSIDE_RE.search(text):
+    """Rulings 77j, 78b, 81f: False for a path inside any git folder (a component ending in
+    ``.git``; or the entry itself) that ordinary git work doesn't write; True for
+    allowlisted ones and for paths outside any git folder. Compared APFS-folded."""
+    text = apfs_fold(str(path))
+    if not _GIT_INSIDE_FOLDED_RE.search(text):
         return True
     return bool(_GIT_ALLOW_RE.search(text)) and not _GIT_INNER_DENY_RE.search(text)
+
+
+def inside_git_dir(path: Path | str) -> bool:
+    """Ruling 78b: ``path`` is a git folder (a component ending in ``.git``) or inside one."""
+    return bool(_GIT_INSIDE_FOLDED_RE.search(apfs_fold(str(path))))
 
 
 def _short_under(path: Path | str, base: Path | str) -> bool:
@@ -1439,7 +1461,7 @@ class _Analysis:
             inside = any(_under(path, root, fold_case=False) for root in self.roots)
             # Ruling 77j: inside a .git only git's ordinary data, and only inside the
             # allowed folders; everything else there gets no grant (the sandbox denies it).
-            if _GIT_INSIDE_RE.search(str(path)) and not (inside and git_dir_write_allowed(path)):
+            if inside_git_dir(path) and not (inside and git_dir_write_allowed(path)):
                 self.git_protected_write = True
                 continue
             protected = self._is_protected_home(path)

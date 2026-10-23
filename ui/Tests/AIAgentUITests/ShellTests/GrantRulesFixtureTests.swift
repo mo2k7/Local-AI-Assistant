@@ -57,7 +57,7 @@ private func fixturePathDirs() throws -> [String] {
 /// Ruling 77j: the .git allowlist, judged by the profile's own patterns.
 @Test func appAppliesTheSharedGitInternalRules() throws {
     let cases = try #require(try rules()["git_internal_paths"] as? [String: Any])
-    for base in ["/Users/x/proj/.git/", "/Users/x/proj/.GIT/", "/tmp/r/sub/.Git/"] {
+    for base in try #require(cases["bases"] as? [String]) {        // Ruling 78b: *.git too
         for rel in try #require(cases["writable"] as? [String]) {
             #expect(SandboxProfile.gitDirWriteAllowed(base + rel), "\(base + rel)")
         }
@@ -65,8 +65,8 @@ private func fixturePathDirs() throws -> [String] {
             #expect(!SandboxProfile.gitDirWriteAllowed(base + rel), "\(base + rel)")
         }
     }
-    #expect(SandboxProfile.gitDirWriteAllowed("/Users/x/proj/src/objects/info/alternates"))
-    #expect(!SandboxProfile.gitDirWriteAllowed("/Users/x/proj/.git"))
+    for path in try #require(cases["outside"] as? [String]) { #expect(SandboxProfile.gitDirWriteAllowed(path), "\(path)") }
+    for path in try #require(cases["entries"] as? [String]) { #expect(!SandboxProfile.gitDirWriteAllowed(path), "\(path)") }
 }
 
 /// Rulings 77j (M1) and 78f (+ extension): recorded remotes are network URLs; a remote-name

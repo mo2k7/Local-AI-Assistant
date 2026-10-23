@@ -521,7 +521,7 @@
     ]
   },
   "git_internal_paths": {
-    "comment": "Ruling 77j: paths inside a .git folder. A run may write only 'writable' ones, and only inside a writable folder; every other path under any .git stays denied ('protected'; the config run alone writes exactly config and config.lock).",
+    "comment": "Rulings 77j, 78b and 81f: paths inside a git folder. A git folder is ANY path component ending in '.git' (a working copy's .git and bare repositories named proj.git), plus, inside it, a linked worktree's worktrees/<n>/ and a submodule's modules/**/ (the same allowlist again). A run may write only 'writable' ones, and only inside a writable folder; every other path under such a folder stays denied ('protected'; config, config.worktree, commondir, gitdir and hooks always). Paths are compared folded the way APFS folds names ('fold': ſ→s, K→k, ß/ẞ→ss, ﬀ/ﬁ/ﬂ/ﬃ/ﬄ/ﬅ/ﬆ; İ and ı don't fold to i). 'bases' are the git folders every relative case is checked under.",
     "writable": [
       "index",
       "index.lock",
@@ -581,7 +581,21 @@
       "sequencer/todo",
       "rr-cache/ab/preimage",
       "Objects/ab/cdef",
-      "head"
+      "head",
+      "worktrees/w/HEAD",
+      "worktrees/w/index",
+      "worktrees/w/logs/HEAD",
+      "worktrees/w/ORIG_HEAD.lock",
+      "modules/m/objects/x",
+      "modules/m/HEAD",
+      "modules/m/index.lock",
+      "modules/m/refs/heads/main",
+      "modules/a/b/HEAD",
+      "modules/a/modules/c/objects/ab/cd",
+      "objects/info/alternateſs",
+      "refſ/x",
+      "HEAD.locK",
+      "HEAD"
     ],
     "protected": [
       "config",
@@ -604,11 +618,9 @@
       "gitdir",
       "worktrees",
       "worktrees/w/config.worktree",
-      "worktrees/w/HEAD",
       "modules",
       "modules/m/config",
       "modules/m/hooks/post-checkout",
-      "modules/m/objects/x",
       "objects",
       "objects/info",
       "objects/info/alternates",
@@ -627,7 +639,46 @@
       "FETCH_HEAD/x",
       "BISECT_",
       "COMMIT_EDITMSG.bak",
-      "x/objects/y"
+      "x/objects/y",
+      "worktrees/w/config",
+      "worktrees/w/config.worktree",
+      "worktrees/w/commondir",
+      "worktrees/w/gitdir",
+      "worktrees/w/hooks/pre-commit",
+      "worktrees",
+      "worktrees/w",
+      "modules/m/config",
+      "modules/m/config.worktree",
+      "modules/m/hooks/pre-commit",
+      "modules/a/b/config",
+      "modules/m",
+      "modules/m/objects",
+      "modules/m/objects/info/alternates",
+      "objects/info/alternateſ",
+      "objects/info/http-alternateſ",
+      "Objects/Info/ALTERNATEſ",
+      "hookſ/pre-commit",
+      "conﬁg",
+      "worktrees/w/objects/info/alternates"
+    ],
+    "bases": [
+      "/Users/x/proj/.git/",
+      "/Users/x/proj/.GIT/",
+      "/tmp/r/sub/.Git/",
+      "/Users/x/srv/proj.git/",
+      "/Users/x/srv/Proj.GIT/"
+    ],
+    "outside": [
+      "/Users/x/proj/src/objects/info/alternates",
+      "/Users/x/proj/.gİt/config",
+      "/Users/x/proj/.gıt/config",
+      "/Users/x/proj/.github/workflows/x.yml",
+      "/Users/x/proj/digit/config"
+    ],
+    "entries": [
+      "/Users/x/proj/.git",
+      "/Users/x/srv/proj.git",
+      "/Users/x/srv/A.GIT"
     ]
   },
   "git_remote_argv": {

@@ -95,11 +95,52 @@ enum SandboxProfile {
     /// the owner's git only runs it if something points at it — which is denied
     /// — or the owner runs git inside it directly.
     static var otherAutorunRegexSources: [String] {
-        [#"/\."# + ci("git") + "$", #"/\."# + ci("envrc") + "$", #"/\."# + ci("direnv") + "(/|$)"]
+        [gitEntrySource, #"/\."# + ci("envrc") + "$", #"/\."# + ci("direnv") + "(/|$)"]
     }
 
-    /// Anything under any `.git` (denied first; the allowlist is re-allowed after it).
-    static var gitBlanketSource: String { #"/\."# + ci("git") + "/" }
+    /// Ruling 78b: a git folder is ANY path component ending in `.git` (a working copy's
+    /// `.git`, and bare repositories named `proj.git`, whose hooks run on the owner's push).
+    /// Its entry itself: never created, renamed, replaced or removed.
+    static var gitEntrySource: String { #"\."# + ci("git") + "$" }
+
+    /// Anything under any git folder (denied first; the allowlist is re-allowed after it).
+    static var gitBlanketSource: String { #"\."# + ci("git") + "/" }
+
+    /// Ruling 78b: inside a git folder, a linked worktree's admin folder `worktrees/<n>/`
+    /// and a submodule's git folder `modules/**/` get the same allowlist (their config,
+    /// config.worktree, commondir, gitdir and hooks stay denied: not on it).
+    static var gitSubfolderSource: String {
+        "((" + ci("worktrees") + "/[^/]+|" + ci("modules") + "(/[^/]+)+)/)?"
+    }
+
+    /// Ruling 81f: how APFS folds names, for the characters that fold to ASCII letters
+    /// (identical to the backend's `classifier.apfs_fold`). İ and ı don't fold to i.
+    static let apfsFoldTable: [Unicode.Scalar: String] = [
+        "\u{017F}": "s", "\u{212A}": "k", "\u{00DF}": "ss", "\u{1E9E}": "ss", "\u{FB00}": "ff",
+        "\u{FB01}": "fi", "\u{FB02}": "fl", "\u{FB03}": "ffi", "\u{FB04}": "ffl", "\u{FB05}": "st",
+        "\u{FB06}": "st",
+    ]
+
+    /// `text` with ASCII letters lowercased and the letters APFS folds to ASCII replaced.
+    static func apfsFold(_ text: String) -> String {
+        var out = ""
+        for scalar in text.unicodeScalars {
+            if let folded = apfsFoldTable[scalar] {
+                out += folded
+            } else if (0x41...0x5A).contains(scalar.value) {
+                out.unicodeScalars.append(Unicode.Scalar(scalar.value + 0x20)!)
+            } else {
+                out.unicodeScalars.append(scalar)
+            }
+        }
+        return out
+    }
+
+    /// Ruling 78b: `path` is a git folder (a component ending in `.git`) or inside one.
+    static func isInsideGitDir(_ path: String) -> Bool {
+        let folded = apfsFold(path)
+        return folded.hasSuffix(".git") || folded.contains(".git/")
+    }
 
     /// Ruling 77j: the folders (and everything in them) ordinary git work writes inside
     /// a `.git`, and the files (each also with a `.lock` suffix). Identical to the
@@ -117,7 +158,7 @@ enum SandboxProfile {
     /// Files numbered by git: `BISECT_*`, `index.stash.<pid>` (stash) and
     /// `next-index-<pid>.lock` (a partial commit).
     static var gitAllowSources: [String] {
-        let prefix = #"/\."# + ci("git") + "/"
+        let prefix = gitBlanketSource + gitSubfolderSource
         let lock = #"(\."# + ci("lock") + ")?$"
         let files = gitWritableFiles.map { ci(regexEscape($0)) }
             + [ci("BISECT_") + "[A-Za-z_]+", ci("index") + #"\."# + ci("stash") + #"\.[0-9]+"#,
@@ -129,7 +170,7 @@ enum SandboxProfile {
     /// `objects` and `objects/info` entries themselves (so a prepared folder holding an
     /// alternates file can't be renamed into place).
     static var gitInnerDenySources: [String] {
-        let objects = #"/\."# + ci("git") + "/" + ci("objects")
+        let objects = gitBlanketSource + gitSubfolderSource + ci("objects")
         return [objects + "/" + ci("info") + "/(" + ci("alternates") + "|" + ci("http-alternates") + ")$",
                 objects + "(/" + ci("info") + ")?$"]
     }
@@ -153,7 +194,8 @@ enum SandboxProfile {
     /// everything else there and for the `.git` entry itself. Pure path logic (the same
     /// patterns as the profile; the backend's `classifier.git_dir_write_allowed` twin is
     /// pinned by tests/fixtures/shell/grant_rules.json).
-    static func gitDirWriteAllowed(_ path: String) -> Bool {
+    static func gitDirWriteAllowed(_ rawPath: String) -> Bool {
+        let path = apfsFold(rawPath)                     // Ruling 81f
         let range = NSRange(path.startIndex..., in: path)
         func matches(_ regex: NSRegularExpression?) -> Bool { regex?.firstMatch(in: path, range: range) != nil }
         if matches(gitEntryPattern) { return false }
@@ -161,7 +203,7 @@ enum SandboxProfile {
         return gitAllowPatterns.contains(where: matches) && !gitInnerDenyPatterns.contains(where: matches)
     }
 
-    private static let gitEntryPattern = try? NSRegularExpression(pattern: #"/\."# + ci("git") + "$")
+    private static let gitEntryPattern = try? NSRegularExpression(pattern: gitEntrySource)
     private static let gitBlanketPattern = try? NSRegularExpression(pattern: gitBlanketSource)
     private static let gitAllowPatterns: [NSRegularExpression?] = gitAllowSources.map {
         try? NSRegularExpression(pattern: $0)
@@ -179,7 +221,7 @@ enum SandboxProfile {
     }
 
     /// Every `.git` entry itself (any case).
-    static var gitEntryDenyRegex: String { "(regex \(quote(#"/\."# + ci("git") + "$")))" }
+    static var gitEntryDenyRegex: String { "(regex \(quote(gitEntrySource)))" }
 
     /// The path's last component is `.git` (any case).
     static func isGitDirectory(_ url: URL) -> Bool {

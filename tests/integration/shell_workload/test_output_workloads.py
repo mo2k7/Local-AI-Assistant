@@ -64,8 +64,10 @@ def test_one_300_kb_line(world, outdir, chat) -> None:
     turn = run_one(world.app, chat, "cat bundle.min.js")
     output = turn.response["output"]
     assert turn.response["exit_code"] == 0
-    assert len(output) <= MODEL_LIMIT and "chars omitted]…" in output
-    assert output.startswith(line[:1000]) and output.rstrip("\n").endswith(line[-1000:])
+    # Ruling 82c (second addendum): one line longer than the model budget (64 KiB head +
+    # 192 KiB tail) is a partial line at both cut edges, so it is dropped whole and only
+    # the omitted-bytes marker reaches the model; nothing is cut inside a line.
+    assert output.strip() == "[… 300001 bytes omitted …]", output[:200]
     drawer = _drawer(world, turn)
     assert drawer["output_bytes"] <= 300_002
     world.record("large_output", "300KB_line_round_trip_ms",

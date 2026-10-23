@@ -305,3 +305,29 @@ async def test_job_status_carries_exit_codes(h: Harness) -> None:  # noqa: F811
                                    "jobs": [{"run_id": job_id, "running": False, "exit_code": 1}]})
     (job,) = (await h.call({"action": "jobs"}))["jobs"]
     assert job["running"] is False and job["exit_code"] == 1 and job["log_path"].endswith(".log")
+
+
+# --- Rulings 78b and 81f: every *.git folder, worktrees and modules; APFS folding --------
+
+
+def test_bare_repositories_named_dot_git_are_protected_like_dot_git(tmp_path) -> None:
+    from agent_host.adapters.tools.shell.classifier import GIT_PROTECTED_REASON, classify
+
+    home = tmp_path.resolve()
+    (home / "srv" / "Shared.git" / "hooks").mkdir(parents=True)
+    for command in ("echo x > srv/Shared.git/hooks/pre-receive", "cp a srv/Shared.git/config",
+                    "echo x > srv/Shared.git/hookſ/update", "mv srv/Shared.git srv/moved"):
+        result = classify(command, cwd=home, allowed_roots=[home], home=home)
+        assert GIT_PROTECTED_REASON in result.reasons, command
+    for command in ("touch srv/Shared.git/refs/heads/x", "touch .git/worktrees/w/index",
+                    "touch .git/modules/m/HEAD"):
+        result = classify(command, cwd=home, allowed_roots=[home], home=home)
+        assert GIT_PROTECTED_REASON not in result.reasons, command
+
+
+def test_apfs_fold_matches_the_names_apfs_treats_as_equal() -> None:
+    from agent_host.adapters.tools.shell.classifier import apfs_fold
+
+    assert apfs_fold("alternateſ") == "alternates" and apfs_fold("HEAD.locK") == "head.lock"
+    assert apfs_fold("ﬁle") == "file" and apfs_fold("Straße") == "strasse"
+    assert apfs_fold(".gİt") != ".git" and apfs_fold(".gıt") != ".git"

@@ -113,7 +113,7 @@ struct ShellGitAllowlistTests {
         let targets = ["config", "config.lock", "config.worktree", "config.worktree.lock", "config.foo",
                        "CONFIG.WORKTREE", "info/attributes", "info/exclude", "Info/Exclude", "info/sparse-checkout",
                        "hooks/pre-commit", "Hooks/post-checkout", "commondir", "gitdir", "worktrees/w/config.worktree",
-                       "worktrees/w/HEAD", "modules/m/config", "modules/m/hooks/post-checkout",
+                       "worktrees/w/commondir", "worktrees/w/gitdir", "modules/m/config", "modules/m/hooks/post-checkout",
                        "objects/info/alternates", "objects/info/http-alternates", "objects/info/ALTERNATES",
                        "Objects/Info/Alternates", "description", "foo", "branches"]
         for target in targets {
