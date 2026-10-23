@@ -247,6 +247,54 @@ struct ShellOutputTailTests {
         await s.terminate()
     }
 
+    /// Ruling 82c addendum: a 40-character token inside `KEY=…` and inside JSON, straddling
+    /// the head cut and the tail cut at every offset: no 8-character fragment of it reaches
+    /// the model text or the drawer.
+    @Test func aTokenStraddlingEitherCutNeverLeaksAFragment() {
+        let token = "Qx7Lm2Vp9Rt4Wz8Ky3Nb6Hc1Fd5Gs0Ja7Ue2Io4P"
+        func leaked(_ text: String) -> Bool {
+            (0...(token.count - 8)).contains { text.contains(String(token.dropFirst($0).prefix(8))) }
+        }
+        let cap = 4000, head = 1000, tail = 3000
+        for form in ["API_KEY=\(token)", "{\"token\": \"\(token)\"}", "export SECRET_TOKEN=\(token)"] {
+            for offset in stride(from: -form.count - 2, through: 2, by: 1) {
+                // A secret line straddling the head's end ...
+                var raw = Array(String(repeating: "h", count: head + offset - 1).utf8) + [0x0A]
+                raw += Array((form + "\n").utf8)
+                raw += Array(String(repeating: "middle line\n", count: 600).utf8)
+                // ... and one straddling the tail's start: the last `tail` bytes begin `p`
+                // bytes into it.
+                let straddle = Array((form + "\n").utf8)
+                let p = min(max(-offset, 1), straddle.count - 1)
+                let afterCount = tail - (straddle.count - p)
+                let after = Array(("after\n" + String(repeating: "t", count: afterCount - 7)).utf8) + [0x0A]
+                raw += straddle + after
+                let queue = DispatchQueue(label: "t82c")
+                let drawer = OutputSink()
+                let c = RunCollector(cap: cap, forward: drawer.handler, detectPrompts: false, queue: queue) { _ in }
+                queue.sync { c.ingest(raw[...]) }
+                queue.sync { c.finish(.exited) }
+                #expect(!leaked(c.modelOutput), "\(form) @\(offset): \(c.modelOutput.debugDescription)")
+                #expect(!leaked(drawer.text), "\(form) @\(offset) drawer")
+                #expect(c.modelOutput.contains(" bytes omitted …]"))
+            }
+        }
+        // A long line (> 16 KiB) with the token straddling the 64 KiB head's end.
+        for offset in [-45, -30, -20, -8, -1, 0, 5] {
+            let prefix = String(repeating: "word ", count: (65_536 + offset) / 5)
+            let raw = Array((prefix + "API_KEY=\(token) " + String(repeating: "more ", count: 60_000) + "\nend\n").utf8)
+            let queue = DispatchQueue(label: "t82c-long")
+            let drawer = OutputSink()
+            let c = RunCollector(cap: ShellSession.modelOutputBudget, forward: drawer.handler, detectPrompts: false,
+                                 queue: queue) { _ in }
+            queue.sync { c.ingest(raw[...]) }
+            queue.sync { c.finish(.exited) }
+            #expect(!leaked(c.modelOutput), "long @\(offset)")
+            #expect(!leaked(drawer.text), "long @\(offset) drawer")
+            _ = cap
+        }
+    }
+
     @Test func aSecretCutAtEitherEdgeNeverReachesTheModel() {
         let body = "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789abcd"
         for (headLen, tailLen) in [(100, 300), (64, 192)] {

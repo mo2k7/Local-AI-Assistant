@@ -531,48 +531,79 @@ struct ShellRedactor: @unchecked Sendable {      // NSRegularExpression is immut
         return (out, truncated)
     }
 
-    /// Ruling 82c: the model text of a head and a rolling tail with `omittedBytes` between
-    /// them. The head's incomplete last line and the tail's incomplete first line (either
-    /// could be a cut secret) are dropped and counted; each part is redacted on its own and
-    /// the marker `[… N bytes omitted …]` is added after redaction. With nothing omitted the
-    /// two parts are contiguous and this is `modelText(raw:truncatedBytes: 0)`.
+    /// Ruling 82c (+ addendum): the model text of a head and a rolling tail with
+    /// `omittedBytes` between them. Redaction always sees whole lines before anything is
+    /// trimmed, and the edges are trimmed only at line breaks or whitespace, never at
+    /// punctuation inside a line:
+    /// - the head's partial last line (≤16 KiB) and the tail's partial first line (≤16 KiB)
+    ///   are dropped whole before redaction;
+    /// - a longer partial line is redacted with its part of the stream, then trimmed back to
+    ///   whitespace, or by its whole 16 KiB edge window when there is none;
+    /// - a private-key block whose BEGIN fell into the omitted middle is dropped through its
+    ///   END line.
+    /// Every dropped byte is counted in `[… N bytes omitted …]`, added after redaction.
     func modelText(head: [UInt8], tail: [UInt8], omittedBytes: Int) -> (text: String, truncatedBytes: Int) {
         guard omittedBytes > 0 else { return modelText(raw: head + tail, truncatedBytes: 0) }
-        let headEnd = Self.byteCutEnd(head)
-        let tailStart = Self.byteCutStart(tail)
-        let omitted = omittedBytes + (head.count - headEnd) + tailStart
-        var out = modelText(raw: Array(head[..<headEnd]), truncatedBytes: 0).text
+        var omitted = omittedBytes
+        let window = Self.edgeWindow
+        // Head.
+        var headText: [UInt8]
+        let headLineEnd = (head.lastIndex(where: Self.isBreak) ?? -1) + 1
+        if head.count - headLineEnd <= window {
+            omitted += head.count - headLineEnd
+            headText = Array(modelText(raw: Array(head[..<headLineEnd]), truncatedBytes: 0).text.utf8)
+        } else {
+            headText = Array(modelText(raw: head, truncatedBytes: 0).text.utf8)
+            let lineStart = (headText.lastIndex(where: Self.isBreak) ?? -1) + 1
+            let floor = max(lineStart, headText.count - window)
+            let keep = headText[floor...].lastIndex(where: Self.isSpace).map { $0 + 1 } ?? floor
+            omitted += headText.count - keep
+            headText.removeSubrange(keep...)
+        }
+        // Tail.
+        var tailRaw = tail
+        var tailText: [UInt8]
+        let firstBreak = tailRaw.firstIndex(where: Self.isBreak)
+        if let firstBreak, firstBreak < window {
+            omitted += firstBreak + 1
+            tailRaw.removeSubrange(...firstBreak)
+            omitted += Self.dropOrphanKeyBlock(&tailRaw)
+            tailText = Array(modelText(raw: tailRaw, truncatedBytes: 0).text.utf8)
+        } else if firstBreak == nil, tailRaw.count <= window {
+            omitted += tailRaw.count
+            tailText = []
+        } else {
+            omitted += Self.dropOrphanKeyBlock(&tailRaw)
+            tailText = Array(modelText(raw: tailRaw, truncatedBytes: 0).text.utf8)
+            let lineEnd = tailText.firstIndex(where: Self.isBreak) ?? tailText.count
+            let ceiling = min(lineEnd, window)
+            let start = tailText[..<ceiling].firstIndex(where: Self.isSpace).map { $0 + 1 } ?? ceiling
+            omitted += start
+            tailText.removeSubrange(..<start)
+        }
+        var out = String(decoding: headText, as: UTF8.self)
         if !out.isEmpty, !out.hasSuffix("\n") { out += "\n" }
-        out += "[… \(omitted) bytes omitted …]\n"
-        out += modelText(raw: Array(tail[tailStart...]), truncatedBytes: 0).text
+        out += "[… \(omitted) bytes omitted …]\n" + String(decoding: tailText, as: UTF8.self)
         return (out, omitted)
     }
 
-    /// A byte that can be part of a secret token (`A-Z a-z 0-9 _ - + / = . ~ : @`, or any
-    /// non-ASCII byte); anything else ends a token.
-    private static func isTokenByte(_ b: UInt8) -> Bool {
-        b >= 0x80 || (0x30...0x39).contains(b) || (0x41...0x5A).contains(b) || (0x61...0x7A).contains(b)
-            || "_-+/=.~:@".utf8.contains(b)
-    }
+    /// The edge window of the head/tail cut (Ruling 82c addendum).
+    static let edgeWindow = 16_384
+    private static func isBreak(_ b: UInt8) -> Bool { b == 0x0A || b == 0x0D }
+    private static func isSpace(_ b: UInt8) -> Bool { b == 0x20 || b == 0x09 }
 
-    /// Where a head cut mid-line ends: after its last line break when that is within the
-    /// last 16 KiB; otherwise after the last token boundary there (a long minified line
-    /// loses only its cut token), or 16 KiB before the end when there is none.
-    static func byteCutEnd(_ bytes: [UInt8]) -> Int {
-        let floor = max(0, bytes.count - 16_384)
-        if let lastBreak = bytes[floor...].lastIndex(where: { $0 == 0x0A || $0 == 0x0D }) { return lastBreak + 1 }
-        if floor == 0, bytes.count <= 16_384, !bytes.contains(where: { !isTokenByte($0) }) { return 0 }
-        if let boundary = bytes[floor...].lastIndex(where: { !isTokenByte($0) }) { return boundary + 1 }
-        return floor
-    }
-
-    /// Where a tail cut mid-line starts: after its first line break when that is within the
-    /// first 16 KiB; otherwise after the first token boundary there, or 16 KiB in.
-    static func byteCutStart(_ bytes: [UInt8]) -> Int {
-        let ceiling = min(bytes.count, 16_384)
-        if let firstBreak = bytes[..<ceiling].firstIndex(where: { $0 == 0x0A || $0 == 0x0D }) { return firstBreak + 1 }
-        if let boundary = bytes[..<ceiling].firstIndex(where: { !isTokenByte($0) }) { return boundary + 1 }
-        return ceiling
+    /// A private-key block whose BEGIN is in the omitted middle: its body lines would carry
+    /// no anchor, so everything through its END line is dropped. Returns the bytes dropped.
+    static func dropOrphanKeyBlock(_ bytes: inout [UInt8]) -> Int {
+        let text = String(decoding: bytes, as: UTF8.self)
+        guard let end = text.range(of: #"-----END [A-Z0-9 ]*PRIVATE KEY-----"#, options: .regularExpression)
+        else { return 0 }
+        if let begin = text.range(of: "-----BEGIN"), begin.lowerBound < end.lowerBound { return 0 }
+        let lineEnd = text[end.upperBound...].firstIndex(where: { $0 == "\n" || $0 == "\r" }).map { text.index(after: $0) }
+            ?? text.endIndex
+        let dropped = text[..<lineEnd].utf8.count
+        bytes.removeFirst(min(dropped, bytes.count))
+        return dropped
     }
 
     /// Where the incomplete last line of a capped output starts (that line is
