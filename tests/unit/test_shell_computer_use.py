@@ -222,7 +222,7 @@ def test_programs_run_from_archive_and_sync_options_are_dynamic_code(roots) -> N
         "rsync -e 'sh -c id' a b": RSYNC_EXEC_REASON,
         "rsync --rsh=x a b": RSYNC_EXEC_REASON,
         "rsync --rsync-path='sh -c id' a b": RSYNC_EXEC_REASON,
-        "rsync -avze ssh a b": RSYNC_EXEC_REASON,
+        "rsync -avze 'ssh -o ProxyCommand=id' a b": RSYNC_EXEC_REASON,
         "zip -TT 'sh -c id' a.zip f": ZIP_EXEC_REASON,
         "zip --unzip-command=x a.zip f": ZIP_EXEC_REASON,
     }
@@ -273,7 +273,7 @@ def test_short_bundles_with_an_exec_letter_are_dynamic_code(roots) -> None:
 
     home, project, _ = roots
     for command in ("zip -qT a.zip f", "zip -rTT a.zip f", "tar -xIf a.tar", "tar -cFv a.tar s",
-                    "tar xIf a.tar", "rsync -avze ssh a b"):
+                    "tar xIf a.tar", "rsync -avze 'sh -c id' a b"):
         result = classify(command, cwd=project, allowed_roots=[home], home=home)
         assert OPTION_PROGRAM_REASONS & set(result.reasons) and not result.confident, command
     assert classify("zip -T a.zip f", cwd=project, allowed_roots=[home], home=home).confident
@@ -478,7 +478,7 @@ def test_ssh_option_keys_are_an_allowlist(roots) -> None:
                     "ssh -o 'KnownHostsCommand id' host true", "ssh -oLocalCommand=id host true",
                     "ssh -o	ProxyCommand=id host true", "ssh -I lib.dylib host true",
                     "scp -o ProxyCommand=id a h:b", "sftp -o ProxyCommand=id h",
-                    "rsync -e 'ssh -o Port=22' a h:b"):
+                    "rsync -e 'ssh -o IdentityAgent=x' a h:b"):
         result = classify(command, cwd=project, allowed_roots=[home], home=home)
         assert not result.confident, command
         assert narrow(command, home, project) == OPTION_PROGRAM_REFUSAL, command
@@ -486,3 +486,37 @@ def test_ssh_option_keys_are_an_allowlist(roots) -> None:
                     "ssh -o 'ConnectTimeout 5' -p 22 host true", "scp -o User=me a host:b"):
         result = classify(command, cwd=project, allowed_roots=[home], home=home)
         assert SSH_EXEC_REASON not in result.reasons, command
+
+
+def test_ssh_family_short_options_are_per_program_allowlists() -> None:
+    # Ruling 77i: every letter a-z / A-Z for each program; unknown letters are dynamic code.
+    import string
+
+    from agent_host.adapters.tools.shell.classifier import SSH_FAMILY_OPTIONS, _ssh_family_dynamic
+
+    expected = {"ssh": ("46aCgkKnNqsTtvVxy", "bBcDilLmopQRW"),
+                "scp": ("346BCOpqrRTv", "cilPo"), "sftp": ("46ACNpqrv", "BcilPRo")}
+    for program, (flags, valued) in expected.items():
+        assert SSH_FAMILY_OPTIONS[program] == (frozenset(flags), frozenset(valued)), program
+        for letter in string.ascii_letters + "0123456789":
+            value = "Port=22" if letter == "o" else "v"
+            dynamic = _ssh_family_dynamic(program, [f"-{letter}", value, "host:x"])
+            assert dynamic == (letter not in flags + valued), (program, letter)
+        assert _ssh_family_dynamic(program, ["--anything", "host"])
+        assert _ssh_family_dynamic(program, ["-o", "ProxyCommand id", "host"])
+
+
+def test_review_examples_for_scp_sftp_and_rsync_remote_shells(roots) -> None:
+    from agent_host.adapters.tools.shell.computer_use import OPTION_PROGRAM_REFUSAL
+
+    home, project, _ = roots
+    for command in ("scp -D /tmp/sftp-server a host:b", "sftp -D /tmp/x host", "sftp -b batch.txt host",
+                    "sftp -s /tmp/sub host", "ssh -E log host true", "ssh -O exit host",
+                    "rsync -e 'sh -c id' a host:b", "rsync -e '/tmp/ssh' a host:b",
+                    "rsync -e 'ssh -o ProxyCommand=id' a host:b", "rsync --rsh='ssh -F cfg' a host:b",
+                    "rsync -e 'ssh host id' a host:b"):
+        assert narrow(command, home, project) == OPTION_PROGRAM_REFUSAL, command
+    for command in ("rsync -e ssh -av src/ host:dst", "rsync -e 'ssh -p 2222' a host:b",
+                    "rsync --rsh='ssh -o Port=2222' a host:b", "scp -P 2222 -q a host:b",
+                    "sftp -P 2222 host"):
+        assert isinstance(narrow(command, home, project), ComputerShellRights), command

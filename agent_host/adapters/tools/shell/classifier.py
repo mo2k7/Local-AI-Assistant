@@ -1022,7 +1022,7 @@ RSYNC_EXEC_REASON = "runs a program from rsync options (-e/--rsh/--rsync-path)"
 ZIP_EXEC_REASON = "runs a program from zip options (-TT/--unzip-command)"
 RSYNC_UNKNOWN_REASON = (
     "uses rsync options the classifier doesn't analyse (they may run a program)")
-SSH_EXEC_REASON = "may run a program through ssh options (-o ProxyCommand/LocalCommand, -F, -S, -J)"
+SSH_EXEC_REASON = "uses ssh/scp/sftp options outside the safe set (they may run a program)"
 TAR_UNKNOWN_REASON = "uses tar options the classifier doesn't analyse (they may run a program)"
 ZIP_UNKNOWN_REASON = "uses zip options the classifier doesn't analyse (they may run a program)"
 #: Ruling 77d: reasons computer use refuses (a program run from archive/sync options).
@@ -1066,9 +1066,14 @@ _SSH_SAFE_KEYS = frozenset({
     "port", "user", "connecttimeout", "batchmode", "stricthostkeychecking", "compression",
     "serveraliveinterval", "serveralivecountmax", "loglevel", "connectionattempts",
 })
-#: ssh/scp/sftp short options that take a value; -F/-S/-I/-J are exec-capable.
-_SSH_VALUE_LETTERS = frozenset("bcDEeFiIJLlmOopPQRSWw")
-_SSH_EXEC_LETTERS = frozenset("FSIJ")
+#: Ruling 77i: per-program ALLOWLISTS of short options (boolean letters, value letters).
+#: Any other letter (scp/sftp -D, sftp -b/-s, -F, -S, -I, -J, -E, -O, ...), any long
+#: option, and an ``-o`` key outside ``_SSH_SAFE_KEYS`` is dynamic code.
+SSH_FAMILY_OPTIONS: dict[str, tuple[frozenset[str], frozenset[str]]] = {
+    "ssh": (frozenset("46aCgkKnNqsTtvVxy"), frozenset("bBcDilLmopQRW")),
+    "scp": (frozenset("346BCOpqrRTv"), frozenset("cilPo")),
+    "sftp": (frozenset("46ACNpqrv"), frozenset("BcilPRo")),
+}
 
 
 def _ssh_option_key(value: str) -> str:
@@ -1076,20 +1081,22 @@ def _ssh_option_key(value: str) -> str:
     return re.split(r"[\s=]", value.strip(), maxsplit=1)[0].lower()
 
 
-def _ssh_exec_options(args: Sequence[str]) -> bool:
-    """Ruling 77g/77h: an ssh/scp/sftp option that can run a program: ``-o`` with a key
-    outside the safe set (also glued, ``-oProxyCommand=…``), ``-F``, ``-S``, ``-I``, ``-J``."""
+def _ssh_family_dynamic(program: str, args: Sequence[str]) -> bool:
+    """Ruling 77i: ``args`` (up to the first positional) use an option outside
+    ``program``'s allowlist, or an ``-o`` key outside the safe set."""
+    flags, valued = SSH_FAMILY_OPTIONS[program]
     i = 0
     while i < len(args):
         arg = args[i]
-        if not arg.startswith("-") or arg.startswith("--") or arg == "-":
-            i += 1
-            continue
+        if arg == "--" or not arg.startswith("-") or arg == "-":
+            return False  # options end at the first positional
+        if arg.startswith("--"):
+            return True
         letters = arg[1:]
         for j, ch in enumerate(letters):
-            if ch in _SSH_EXEC_LETTERS:
-                return True
-            if ch in _SSH_VALUE_LETTERS:
+            if ch in flags:
+                continue
+            if ch in valued:
                 value = letters[j + 1:]
                 if not value:
                     i += 1
@@ -1097,8 +1104,57 @@ def _ssh_exec_options(args: Sequence[str]) -> bool:
                 if ch == "o" and _ssh_option_key(value) not in _SSH_SAFE_KEYS:
                     return True
                 break
+            return True
         i += 1
     return False
+
+
+def _rsync_remote_shell_dynamic(args: Sequence[str]) -> bool:
+    """Ruling 77i: rsync's ``-e``/``--rsh`` string must be plain ``ssh`` with options from
+    the ssh allowlist; ``-M``/``--remote-option``, ``--rsync-path``, ``--daemon`` and
+    ``--config`` always run something."""
+    shells: list[str] = []
+    for i, arg in enumerate(args):
+        if arg.startswith("--"):
+            name, eq, value = arg.partition("=")
+            if _long_option_names(arg, frozenset({"--rsync-path", "--daemon", "--config",
+                                                  "--remote-option"})):
+                return True
+            if _long_option_names(arg, frozenset({"--rsh"})):
+                shells.append(value if eq else (args[i + 1] if i + 1 < len(args) else ""))
+        elif arg.startswith("-") and arg != "-":
+            letters = arg[1:]
+            if "M" in letters:
+                return True
+            if "e" in letters:
+                rest = letters[letters.index("e") + 1:]
+                shells.append(rest or (args[i + 1] if i + 1 < len(args) else ""))
+    for shell in shells:
+        try:
+            words = shlex.split(shell)
+        except ValueError:
+            return True
+        if not words or os.path.basename(words[0]) != "ssh" or "/" in words[0]:
+            return True
+        if _ssh_family_dynamic("ssh", words[1:]):
+            return True
+        if any(not w.startswith("-") for w in words[1:]) and not _ssh_options_then_values(words[1:]):
+            return True
+    return False
+
+
+def _ssh_options_then_values(words: Sequence[str]) -> bool:
+    """The words are only options and their values (no host or command in ``-e``)."""
+    _, valued = SSH_FAMILY_OPTIONS["ssh"]
+    i = 0
+    while i < len(words):
+        word = words[i]
+        if not word.startswith("-"):
+            return False
+        if word[-1] in valued and len(word) == 2:
+            i += 1
+        i += 1
+    return True
 
 
 _ZIP_EXEC_LONG = frozenset({"--unzip-command"})
@@ -1886,8 +1942,8 @@ class _Analysis:
     def ssh(self, args: list[str]) -> None:
         self.network = True
         self.risky("uses the network (ssh)")
-        if _ssh_exec_options(args):
-            self.risky(SSH_EXEC_REASON, confident=False)  # Ruling 77g (M2)
+        if _ssh_family_dynamic("ssh", args):
+            self.risky(SSH_EXEC_REASON, confident=False)  # Rulings 77g/77i
             self.taint_cwd()
         positionals: list[str] = []
         flags: set[str] = set()
@@ -2072,7 +2128,7 @@ class _Analysis:
     def network_program(self, name: str, args: list[str]) -> None:
         self.network = True
         self.risky(f"uses the network ({name})")
-        if name == "sftp" and _ssh_exec_options(args):
+        if name == "sftp" and _ssh_family_dynamic("sftp", args):
             self.risky(SSH_EXEC_REASON, confident=False)  # Ruling 77g (M2)
             self.taint_cwd()
         if name == "curl":
@@ -2095,11 +2151,7 @@ class _Analysis:
             for target in targets or ["."]:
                 self.write(target)
         elif name in ("scp", "rsync"):
-            if name == "rsync" and any(
-                _long_option_names(a, _RSYNC_EXEC_LONG)
-                or (a.startswith("-") and not a.startswith("--") and set(a[1:]) & set("eM"))
-                for a in args
-            ):
+            if name == "rsync" and _rsync_remote_shell_dynamic(args):
                 self.risky(RSYNC_EXEC_REASON, confident=False)
                 self.taint_cwd()
             if name == "rsync" and any(
@@ -2111,7 +2163,7 @@ class _Analysis:
             ):
                 self.risky(RSYNC_UNKNOWN_REASON, confident=False)  # Ruling 77g (M2)
                 self.taint_cwd()
-            if name == "scp" and _ssh_exec_options(args):
+            if name == "scp" and _ssh_family_dynamic("scp", args):
                 self.risky(SSH_EXEC_REASON, confident=False)
                 self.taint_cwd()
             positionals, _ = _split_args(args, frozenset({"-i", "-P", "-o", "-F", "-e", "-S", "-J",
