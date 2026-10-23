@@ -17,6 +17,9 @@ struct ShellRunRequest: Sendable {
     /// argv[1] `-k` (Rulings 26, 47).
     var privilegedArgv: [String] = []
     var privileged: Bool { !privilegedArgv.isEmpty }
+    /// Wire `env_overrides` (S4b hook): set for this one run, winning over the
+    /// session environment. Not used by a privileged run.
+    var envOverrides: [String: String] = [:]
 }
 
 struct ShellRunResult: Sendable, Equatable {
@@ -233,7 +236,7 @@ actor ShellSession {
         // no longer exists, fall back to the session start dir then home and
         // tell the model.
         let (cwd, cwdNotice) = resolveWorkingDirectory()
-        let env = commandEnvironment(elevated: elevated)
+        let env = commandEnvironment(elevated: elevated).merging(r.envOverrides) { _, override in override }
         let script = framedScript(r)
         let notice = [pendingNotice, cwdNotice].compactMap { $0 }.first
         pendingNotice = nil
@@ -304,7 +307,7 @@ actor ShellSession {
         // (Ruling 62d) adopt only the cwd, never the env.
         if let state = report.read(), let adopted = adoptableCwd(state.cwd) {
             newCwd = adopted
-            if !elevated { updateCarried(from: state.env) }
+            if !elevated { updateCarried(from: withoutOverrides(state.env, r.envOverrides)) }
         }
         lastCwd = newCwd
 
@@ -317,6 +320,24 @@ actor ShellSession {
                               resolvedExtraWritePaths: resolvedExtra.map(\.path), backgroundPid: backgroundPid,
                               notice: notice, modelOutput: collector.modelOutput,
                               modelOutputTruncatedBytes: collector.modelOutputTruncatedBytes, signal: signal)
+    }
+
+    /// S4b hook: `env_overrides` are for their one run. A variable the report
+    /// still shows with its override value goes back to what the session
+    /// carried before (nothing, if it carried none), so it never sticks.
+    private func withoutOverrides(_ exported: [String: String], _ overrides: [String: String]) -> [String: String] {
+        var env = exported
+        for (key, value) in overrides where env[key] == value {
+            env[key] = key == "PATH" ? commandEnvironment(elevated: false)["PATH"] : carriedEnv[key]
+        }
+        return env
+    }
+
+    /// S4b hook: the PATH the next default-profile command will use
+    /// (`shell.done.path`): the carried PATH extras that still exist, then the
+    /// base PATH.
+    func nextCommandPath() -> String {
+        commandEnvironment(elevated: false)["PATH"] ?? basePath
     }
 
     // MARK: cwd resolution (F3 / Ruling 62c)
