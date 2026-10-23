@@ -401,16 +401,23 @@ actor ShellSession {
         lastCwd = newCwd
 
         var modelOutput = collector.modelOutput
+        // Ruling 78h: pending rebase/cherry-pick exec lines: a fixed warning for the model,
+        // the lines themselves in the drawer only.
+        var execWarning: String?
+        if let pending = Self.pendingExecLines(cwd: newCwd) {
+            execWarning = Self.rebaseExecWarning
+            onOutput("\n[" + Self.rebaseExecWarning + "]\n" + pending)
+        }
         if backgroundExited {
             modelOutput += jobLogs[r.runId]?.tail(limit: Self.logTailBytes) ?? JobLog.replacedText
             dropJobLog(r.runId)
         }
-        let hint = Self.commandHint(output: modelOutput, command: r.command, cwd: newCwd, home: home,
-                                    exitCode: exitCode)
+        let hint = [Self.commandHint(output: modelOutput, command: r.command, cwd: newCwd, home: home,
+                                     exitCode: exitCode), execWarning].compactMap { $0 }.joined(separator: "\n")
         var result = ShellRunResult(exitCode: exitCode, durationMs: Self.ms(since: started), cwd: newCwd,
                                     timedOut: end == .timeout, stopped: end == .stopped || stoppedAfterLaunch,
                                     refused: end == .prompt ? Self.promptRefusal : nil,
-                                    truncatedBytes: collector.truncated, hint: hint,
+                                    truncatedBytes: collector.truncated, hint: hint.isEmpty ? nil : hint,
                                     resolvedExtraWritePaths: resolvedExtra.map(\.path), backgroundPid: backgroundPid,
                                     notice: notice, modelOutput: modelOutput,
                                     modelOutputTruncatedBytes: collector.modelOutputTruncatedBytes, signal: signal)
@@ -419,6 +426,57 @@ actor ShellSession {
             result.logPath = logURL(for: r.runId).path
         }
         return result
+    }
+
+    /// Ruling 78h: the fixed, model-visible warning.
+    static let rebaseExecWarning = "A rebase or cherry-pick is in progress with commands that will run when you continue."
+
+    /// Ruling 78h: the exec lines (redacted, at most 20) of a rebase or cherry-pick in
+    /// progress in the repository `cwd` is in, for the drawer; nil when there are none. A
+    /// todo or opts file that can't be read safely (a symlink, a hard link) counts as one.
+    static func pendingExecLines(cwd: String) -> String? {
+        guard let gitDir = repositoryGitDir(from: cwd) else { return nil }
+        var lines: [String] = []
+        var unreadable = false
+        for name in ["rebase-merge/git-rebase-todo", "sequencer/todo", "rebase-merge/opts", "sequencer/opts"] {
+            let path = gitDir + "/" + name
+            guard lexists(path) else { continue }
+            guard let bytes = readUntouchedFile(path, limit: 262_144) else { unreadable = true; continue }
+            for raw in String(decoding: bytes, as: UTF8.self).split(whereSeparator: \.isNewline) {
+                let line = raw.trimmingCharacters(in: .whitespaces)
+                let isExec = line == "exec" || line == "x" || line.hasPrefix("exec ") || line.hasPrefix("x ")
+                    || line.hasPrefix("exec\t") || line.hasPrefix("x\t")
+                    || (name.hasSuffix("opts") && line.lowercased().contains("exec"))
+                if isExec { lines.append(line) }
+            }
+        }
+        guard !lines.isEmpty || unreadable else { return nil }
+        var shown = lines.prefix(20).joined(separator: "\n")
+        if lines.count > 20 { shown += "\n… \(lines.count - 20) more" }
+        if unreadable { shown += (shown.isEmpty ? "" : "\n") + "(a todo file couldn't be read safely; check it in Terminal)" }
+        return ShellRedactor.shared.modelText(raw: Array((shown + "\n").utf8), truncatedBytes: 0).text
+    }
+
+    /// The git folder of the repository `cwd` is in: the nearest `.git` folder, or the one
+    /// a gitfile names (read as an untouched file); nil when there is none.
+    static func repositoryGitDir(from cwd: String) -> String? {
+        var dir = URL(fileURLWithPath: cwd, isDirectory: true).standardizedFileURL
+        for _ in 0..<64 {
+            let dotGit = dir.appendingPathComponent(".git").path
+            var st = stat()
+            if lstat(dotGit, &st) == 0 {
+                if (st.st_mode & S_IFMT) == S_IFDIR { return dotGit }
+                guard (st.st_mode & S_IFMT) == S_IFREG, let bytes = readUntouchedFile(dotGit, limit: 4096) else { return nil }
+                let text = String(decoding: bytes, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+                guard text.hasPrefix("gitdir: ") else { return nil }
+                let target = String(text.dropFirst("gitdir: ".count))
+                return target.hasPrefix("/") ? target : dir.appendingPathComponent(target).standardizedFileURL.path
+            }
+            let parent = dir.deletingLastPathComponent()
+            if parent.path == dir.path { return nil }
+            dir = parent
+        }
+        return nil
     }
 
     /// Ruling 82f: 50 ms steps a just-started background job gets to show it failed at once.

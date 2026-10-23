@@ -520,3 +520,46 @@ struct ShellGitFolderTests {
     }
 }
 #endif
+
+#if os(macOS)
+/// Ruling 78h: when a run ends with rebase or cherry-pick state whose todo carries exec
+/// lines, the result shows the fixed warning (model-visible) and the drawer shows the
+/// exec lines; the model text never carries them.
+@Suite(.serialized)
+struct ShellRebaseExecWarningTests {
+    @Test func pendingExecLinesAreWarnedAboutAndShownOnlyInTheDrawer() async throws {
+        let fx = try ShellFixture(); defer { fx.cleanup() }
+        let s = fx.session()
+        let repo = try makeRepo(at: fx.home.appendingPathComponent("proj/repo"))
+        let sub = repo.appendingPathComponent("src/deep", isDirectory: true)
+        try FileManager.default.createDirectory(at: sub, withIntermediateDirectories: true)
+        let (plain, _) = await s.exec("cd '\(sub.path)' && true")
+        #expect(plain.hint == nil)
+        let merge = repo.appendingPathComponent(".git/rebase-merge", isDirectory: true)
+        try FileManager.default.createDirectory(at: merge, withIntermediateDirectories: true)
+        try "pick abc123 one\nexec touch /tmp/planted-78h\nx make deploy\n"
+            .write(to: merge.appendingPathComponent("git-rebase-todo"), atomically: true, encoding: .utf8)
+        let (r, drawer) = await s.exec("echo hello")
+        #expect(r.hint?.contains(ShellSession.rebaseExecWarning) == true, "\(String(describing: r.hint))")
+        #expect(drawer.contains(ShellSession.rebaseExecWarning))
+        #expect(drawer.contains("exec touch /tmp/planted-78h") && drawer.contains("x make deploy"), "\(drawer)")
+        #expect(!r.modelOutput.contains("planted-78h") && !(r.hint ?? "").contains("planted-78h"))
+        // A todo that is a hard link (it can't be read safely) still warns, without lines.
+        try FileManager.default.removeItem(at: merge.appendingPathComponent("git-rebase-todo"))
+        let other = repo.appendingPathComponent("todo-src")
+        try "exec id\n".write(to: other, atomically: true, encoding: .utf8)
+        try FileManager.default.linkItem(at: other, to: merge.appendingPathComponent("git-rebase-todo"))
+        let (h, hd) = await s.exec("echo again")
+        #expect(h.hint?.contains(ShellSession.rebaseExecWarning) == true)
+        #expect(!hd.contains("exec id"))
+        // Sequencer (cherry-pick) state too.
+        try FileManager.default.removeItem(at: merge)
+        let seq = repo.appendingPathComponent(".git/sequencer", isDirectory: true)
+        try FileManager.default.createDirectory(at: seq, withIntermediateDirectories: true)
+        try "pick abc one\nexec ./post.sh\n".write(to: seq.appendingPathComponent("todo"), atomically: true, encoding: .utf8)
+        let (c, cd) = await s.exec("echo cherry")
+        #expect(c.hint?.contains(ShellSession.rebaseExecWarning) == true && cd.contains("exec ./post.sh"))
+        await s.terminate()
+    }
+}
+#endif
