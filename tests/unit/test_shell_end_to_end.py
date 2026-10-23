@@ -379,3 +379,22 @@ async def test_disconnect_forgets_the_connections_shells(harness) -> None:
         assert client.sent[-1]["result"]["content"] == "ok"
     finally:
         await _stop(run_task)
+
+
+@pytest.mark.anyio
+async def test_request_permission_classifies_in_the_chats_cwd(harness) -> None:
+    """M6 end to end: the orchestrator passes the session to the shell rule."""
+    run_task, server, client, session_id = await _start(harness)
+    try:
+        orchestrator = server.handlers["prompt"].__self__._orchestrator
+        orchestrator._confirmation_timeout_seconds = 0.2  # a wrong "risky" fails fast
+        shell = orchestrator._async_plugins["shell"]
+        shell._client.session(session_id, client.address).cwd = str(harness.home / "proj")
+        args = {"tool": "shell", "action": "Search", "scope": "single",
+                "resource": {"kind": "composite", "value": "grep -r SECRET ."},
+                "purpose": "x" * 20, "consequence": "y" * 10}
+        answer = await orchestrator._handle_permission_request(
+            arguments=args, request_id="rp-1", session_id=session_id, client=client)
+        assert answer["granted"] is True and "needs no permission" in answer["note"]
+    finally:
+        await _stop(run_task)

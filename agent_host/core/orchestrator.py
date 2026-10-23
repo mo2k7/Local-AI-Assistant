@@ -353,7 +353,11 @@ class PromptOrchestrator:
             _audit("not_required")
             return {"granted": True, "note": f"`{target}` is read-only (T0); no permission needed."}
 
-        permission = self._permission_class(target, arguments)
+        # A rule may classify a command against the chat's state on disk (shell): off the
+        # event loop, with the session the model can't name (the schema forbids extra keys).
+        permission = await asyncio.to_thread(
+            self._permission_class, target, {**arguments, "session_id": session_id}
+        )
         if not permission.required:
             _audit("not_required")
             return {"granted": True, "note": f"This `{target}` action needs no permission."}

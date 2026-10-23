@@ -58,7 +58,7 @@ cancelled or finished.
 | `command` | string | What to run, exactly: the normalised command, or the classifier's hardened git form. For a privileged run it is `shlex.join(privileged_argv)` and is for display only. |
 | `timeout_s` | int 1–1800 | Stop the foreground command after this many seconds. For a background run it limits only the start, not the job. |
 | `background` | bool | Run as a background job (`command &`) and report `shell.done` as soon as it has started. |
-| `extra_write_paths` | [string] | Absolute, symlink-resolved paths the profile re-allows for this run only. These are owner-approved outside-folder writes, or `.git` paths. |
+| `extra_write_paths` | [string] | Absolute, symlink-resolved paths the profile re-allows for this run only. These are owner-approved outside-folder writes, `<dest>/.git` for a new repository (Rulings 48/57), or `<gitdir>/config` for a command that writes the repository's git config (Ruling 60). |
 | `allow_network` | bool | Network allowed for this run. True only when the approved assessment has `network=True`. |
 | `allow_open` | bool | LaunchServices allowed for this run (an approved `open`, Ruling 27). |
 | `privileged` | bool | A sudo run. True if and only if `privileged_argv` is non-empty. |
@@ -119,7 +119,7 @@ is dropped when:
 
 `{run_id, text, seq?}`
 - `text` is an already-redacted chunk, in order.
-- `seq`, when given, is a strictly increasing integer per run; duplicates are dropped.
+- `seq`, when given, is a strictly increasing integer per run. It may start at 0 or 1; a chunk whose `seq` is not greater than the last one is dropped.
 - The backend keeps the first and the last 200,000 characters per run, plus a total
   count. Everything in between is dropped as it arrives.
 
@@ -179,6 +179,14 @@ model.
 Owner-approved runs, and the time spent waiting for the owner's answer, don't count
 toward the prompt timeout. Card-less runs (at most 120 s) do.
 
+**Background runs always need a card.** A background job has no time limit, so a
+background run is:
+- never card-free, even for a read-only command;
+- never satisfied by the "Always allow" list (an "Always" given to a short foreground run
+  doesn't cover an unlimited background one);
+- never offered "Always allow";
+- refused in Plan Mode.
+
 When the app loses the backend connection it MUST end all its shell sessions. The backend
 forgets them on disconnect, and both sides restart from a fresh session (cwd = `home`,
 PATH = `base_path`).
@@ -193,9 +201,9 @@ answered with `tool.confirm`). Its `arguments` are:
 | `approval_id` | `approval-<uuid>`. |
 | `title` | `"Run command"`. |
 | `detail` | Exactly what runs: the normalised command, the hardened git form, or for sudo `sudo -k <argv…>` (`shlex.join`). |
-| `reasons` | The classifier's reasons, plus as applicable: `creates a git repository`, `allows writes to: <paths>`, `runs a program from your folders (<names>)`, `can't confirm which program runs (the shell's PATH is unknown)`, `runs up to N min`, `keeps running in the background until stopped or the chat ends`. |
-| `risk` | `high` (sudo, writes outside the allowed folders or to `.git`), `low` (a read-only command carded only for its timeout), otherwise `medium`. |
-| `offers_always` | False for sudo, outside writes, `.git` writes, `open`, programs from writable folders, an unknown PATH, or the classifier's `offers_always=False`. |
+| `reasons` | The classifier's reasons, plus as applicable: `creates a git repository`, `changes git configuration (.git/config)`, `allows writes to: <paths>` (at most 12 listed, then `and N more`; every path is still sent), `runs a program from your folders (<names>)`, `can't confirm which program runs (the shell's PATH is unknown)`, `opens apps or files (LaunchServices is allowed for this run)`, `runs up to N min`, `keeps running in the background until stopped or the chat ends`. |
+| `risk` | `high` (sudo, writes outside the allowed folders, to `.git` or to `.git/config`), `low` (a read-only command carded only for its timeout), otherwise `medium`. |
+| `offers_always` | False for sudo, outside writes, `.git` and `.git/config` writes, `open`, background runs, programs from writable folders, an unknown PATH, or the classifier's `offers_always=False`. |
 | `requires_owner_auth` | Touch ID or the login password, for sudo and outside writes. |
 
 Ruling 21: a model-authored tool call can never carry `approval_id`.
@@ -231,7 +239,10 @@ How `output` is built:
 2. Then `redact()`.
 3. Then `cap_output(30_000)`: head plus tail around an omitted-characters marker.
 
-Refusals, Plan Mode blocks, owner denials and missing capabilities return
+App-supplied text (`refused`, `hint`, `error`) is redacted and capped at 2,000 characters
+before it reaches the model or the card summary.
+
+Refusals, Plan Mode blocks, owner denials, missing capabilities and audit failures return
 `{"ok": false, "output": <message>}` and send nothing to the app.
 
 ## 7. Audit
@@ -242,9 +253,15 @@ Event `shell`, never the command text and never output:
   - `request_id`, `session_id`, `run_id`;
   - `command_sha256`, `command_chars`;
   - `decision`: `auto_read_only`, `allow_store`, `once`, `always`, `deny`,
-    `refused` or `plan_mode_blocked`;
+    `refused`, `plan_mode_blocked`, `no_engine` or `classifier_error`;
   - `read_only`, `confident`, `network`, `sudo`;
   - `outside_writes` and `extra_write_paths` (counts);
   - `background`, `timeout_s`.
+- The decision record fails closed: if it can't be written, the command is not run and
+  the model is told why. The `done` record is best effort.
 - `phase: "done"`. Fields: `run_id`, `command_sha256`, `exit_code`, `duration_ms`,
   `timed_out`, `stopped`, `refused` (bool), `error` (bool).
+
+Outside the tool, the audit logger's `log_tool_call`, `log_validation_fail` and
+`log_error` (the CLI one-shot path) replace a `shell` command argument with
+`command_sha256` and `command_chars`.

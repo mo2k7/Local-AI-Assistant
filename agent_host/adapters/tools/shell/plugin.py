@@ -12,10 +12,11 @@ The model is an untrusted principal. For every ``run`` this plugin:
 4. in Plan Mode allows only read-only, confident commands that need no card;
 5. decides the owner approval: none for read-only + confident; none for an exact
    allow-store hit unless the command uses sudo, ``open``, writes outside the allowed
-   folders (or a ``.git`` path), runs a program from the owner's folders or runs longer
-   than 120 s; otherwise an inline approval card (Touch ID for sudo and outside writes,
-   which are never "always allowed");
-6. audits the decision (command SHA-256, never the text), sends ``shell.run`` to the app,
+   folders (or a ``.git`` / ``.git/config`` path), runs a program from the owner's
+   folders, runs longer than 120 s or in the background; otherwise an inline approval
+   card (Touch ID for sudo and outside writes, which are never "always allowed");
+6. audits the decision (command SHA-256, never the text; no record, no run), sends
+   ``shell.run`` to the app,
    collects the streamed output, and audits the end (exit code, duration);
 7. returns ``{exit_code, duration_ms, cwd, output, timed_out, stopped}`` to the model,
    with the output filtered (Ruling 59), redacted and capped at 30,000 characters.
@@ -90,6 +91,14 @@ NO_ENGINE_TEXT = (
     "This app can't run shell commands (its shell engine isn't available). The owner "
     "may need to update the app."
 )
+AUDIT_FAILED_TEXT = (
+    "The command was not run: the audit log couldn't be written, and nothing runs "
+    "without its audit record. Tell the owner."
+)
+APP_TEXT_LIMIT = 2_000
+CARD_PATH_LIMIT = 12
+OPEN_REASON = "opens apps or files (LaunchServices is allowed for this run)"
+BACKGROUND_REASON = "keeps running in the background until stopped or the chat ends"
 OUTPUT_WITHHELD = (
     "[output withheld: the filter that hides sensitive files from this git command's "
     "output isn't available]"
@@ -103,6 +112,11 @@ def _sha256(text: str) -> str:
 
 def _minutes(seconds: int) -> str:
     return f"{seconds // 60}" if seconds % 60 == 0 else f"{seconds / 60:.1f}"
+
+
+def _app_text(text: str) -> str:
+    """App- or engine-supplied text on its way to the model: redacted and capped."""
+    return cap_output(redact(text), APP_TEXT_LIMIT)
 
 
 def _failure(message: str, **extra: Any) -> dict[str, Any]:
@@ -249,7 +263,15 @@ class ShellPlugin:
         value = resource.get("value") if isinstance(resource, Mapping) else None
         command = _normalize(value) if isinstance(value, str) else ""
         if command and self._home is not None and self._roots:
-            assessment = self._classify(command, cwd=self._home, allowed_roots=self._roots,
+            # Classify where the chat's shell is (the orchestrator adds session_id; the
+            # model can't, as request_permission's schema forbids extra keys).
+            cwd = self._home
+            session_id = request.get("session_id")
+            if self._client is not None and isinstance(session_id, str):
+                known = self._client.existing_session(session_id)
+                if known is not None:
+                    cwd = Path(known.cwd)
+            assessment = self._classify(command, cwd=cwd, allowed_roots=self._roots,
                                         home=self._home)
             if (assessment.read_only and assessment.confident and not assessment.sudo
                     and assessment.refusal is None):
@@ -291,6 +313,7 @@ class ShellPlugin:
             return _failure(f"timeout_s must be a whole number from 1 to {MAX_TIMEOUT_S}.")
         background = arguments.get("background", False) is True
         if CAP_SHELL not in ctx.client_capabilities:
+            self._audit_decision(ctx, command, None, "no_engine", None)
             return _failure(NO_ENGINE_TEXT)
 
         session = self._session(ctx)
@@ -302,9 +325,13 @@ class ShellPlugin:
                 )
             except Exception as exc:
                 logger.warning("shell classifier failed: %s", exc)
+                self._audit_decision(ctx, command, None, "classifier_error", None)
                 return _failure("The command couldn't be analysed, so it was not run.")
-            plan_or_refusal = self._plan(command, assessment, session, ctx,
-                                         timeout_s=timeout_s, background=background)
+            # Repo and PATH lookups touch the filesystem: off the event loop too.
+            plan_or_refusal = await asyncio.to_thread(
+                self._plan, command, assessment, session, ctx,
+                timeout_s=timeout_s, background=background,
+            )
             if isinstance(plan_or_refusal, str):
                 self._audit_decision(ctx, command, assessment, "refused", None)
                 return _failure(plan_or_refusal, refused=plan_or_refusal)
@@ -316,8 +343,12 @@ class ShellPlugin:
 
             decision, carded = await self._approve(plan, ctx, timeout_s=timeout_s)
             run_id = new_run_id()
-            self._audit_decision(ctx, command, assessment, decision, plan, run_id=run_id,
-                                 background=background, timeout_s=timeout_s)
+            audited = self._audit_decision(ctx, command, assessment, decision, plan,
+                                           run_id=run_id, background=background,
+                                           timeout_s=timeout_s)
+            if decision != "deny" and not audited:
+                # Audit before act fails closed: nothing runs without its record.
+                return _failure(AUDIT_FAILED_TEXT)
             if decision == "deny":
                 return _failure(
                     "The owner denied running this command, so nothing ran. Don't retry it; "
@@ -381,16 +412,21 @@ class ShellPlugin:
         repo = repo_creation_writes(commands, cwd=session.cwd, home=self._home)
         if repo.undetermined:
             return (
-                f"`{repo.undetermined}` creates a git repository, and the approval must name "
-                "the `.git` folder it writes, but its destination can't be worked out here. "
-                f"Run `{repo.undetermined}` as its own command with a literal destination "
-                "(no variables), after a plain `cd` if needed."
+                f"`{repo.undetermined}` writes protected git files (a new repository's "
+                "`.git` or the repository's git config), and the approval must name them, "
+                "but they can't be worked out here. Run it as its own command with literal "
+                "paths (no variables), after a plain `cd` if needed."
             )
-        if repo.paths:
+        if repo.creates:
             plan.reasons.append("creates a git repository")
+        if repo.configures:
+            plan.reasons.append("changes git configuration (.git/config)")
         plan.extra_write_paths = list(dict.fromkeys([*assessment.outside_writes, *repo.paths]))
         if plan.extra_write_paths:
-            plan.reasons.append("allows writes to: " + ", ".join(plan.extra_write_paths))
+            shown = plan.extra_write_paths[:CARD_PATH_LIMIT]
+            more = len(plan.extra_write_paths) - len(shown)
+            plan.reasons.append("allows writes to: " + ", ".join(shown)
+                                + (f" and {more} more" if more else ""))
 
         flagged, path_unknown = programs_from_writable_dirs(
             program_candidates(commands), path=session.path, cwd=session.cwd,
@@ -402,19 +438,23 @@ class ShellPlugin:
             plan.reasons.append(UNKNOWN_PATH_REASON)
 
         plan.allow_open = opens_app(commands)
+        if plan.allow_open:
+            plan.reasons.append(OPEN_REASON)
         if timeout_s > CARD_FREE_TIMEOUT_S:
             plan.reasons.append(f"runs up to {_minutes(timeout_s)} min")
         if background:
-            plan.reasons.append("keeps running in the background until stopped or the chat ends")
+            plan.reasons.append(BACKGROUND_REASON)
 
+        # A background job has no time limit: never card-free, never allow-listed (an
+        # "Always" given to a short foreground run doesn't cover an unlimited one).
         plan.card_free = (
             assessment.read_only and assessment.confident and not assessment.sudo
             and not plan.extra_write_paths and not flagged and not path_unknown
-            and timeout_s <= CARD_FREE_TIMEOUT_S
+            and timeout_s <= CARD_FREE_TIMEOUT_S and not background and not plan.allow_open
         )
         plan.never_always = (
             not assessment.offers_always or assessment.sudo or bool(plan.extra_write_paths)
-            or plan.allow_open or bool(flagged) or path_unknown
+            or plan.allow_open or bool(flagged) or path_unknown or background
         )
         return plan
 
@@ -515,13 +555,13 @@ class ShellPlugin:
             "summary": self._summary(outcome, background=background),
         }
         if outcome.refused is not None:
-            result["refused"] = outcome.refused
+            result["refused"] = _app_text(outcome.refused)
         if outcome.error is not None:
-            result["error"] = outcome.error
+            result["error"] = _app_text(outcome.error)
         if outcome.truncated_bytes:
             result["truncated_bytes"] = outcome.truncated_bytes
         if outcome.hint:
-            result["hint"] = outcome.hint
+            result["hint"] = _app_text(outcome.hint)
         if sections is not None:
             result["sensitive_sections_omitted"] = sections
         if background:
@@ -537,9 +577,9 @@ class ShellPlugin:
         model controls (it could otherwise spoof the app's sudo setup trigger)."""
         seconds = outcome.duration_ms / 1000
         if outcome.error is not None:
-            return outcome.error[:200]
+            return _app_text(outcome.error)[:200]
         if outcome.refused is not None:
-            return f"Refused: {outcome.refused}"[:200]
+            return f"Refused: {_app_text(outcome.refused)}"[:200]
         if background:
             return f"Started in the background (job {outcome.run_id})"
         if outcome.timed_out:
@@ -552,21 +592,25 @@ class ShellPlugin:
 
     # ------------------------------------------------------------------ audit
 
-    def _log(self, data: dict[str, Any]) -> None:
+    def _log(self, data: dict[str, Any]) -> bool:
+        """Write one audit record; False when it couldn't be written."""
         if self._audit is None:
-            return
+            return False
         try:
             self._audit("shell", data)
         except Exception as exc:  # the audit logger raises on disk errors
             logger.warning("shell audit failed: %s", exc)
+            return False
+        return True
 
     def _audit_decision(
-        self, ctx: Any, command: str, assessment: CommandAssessment, decision: str,
+        self, ctx: Any, command: str, assessment: CommandAssessment | None, decision: str,
         plan: _Plan | None, *, run_id: str | None = None, background: bool = False,
         timeout_s: int | None = None,
-    ) -> None:
-        """Before anything runs: the hash of the command, never its text."""
-        self._log({
+    ) -> bool:
+        """Before anything runs: the hash of the command, never its text. Returns whether
+        the record was written (a run must not start without it)."""
+        return self._log({
             "phase": "decision",
             "request_id": str(ctx.request_id),
             "session_id": str(ctx.session_id),
@@ -574,11 +618,11 @@ class ShellPlugin:
             "command_sha256": _sha256(command),
             "command_chars": len(command),
             "decision": decision,
-            "read_only": assessment.read_only,
-            "confident": assessment.confident,
-            "network": assessment.network,
-            "sudo": assessment.sudo,
-            "outside_writes": len(assessment.outside_writes),
+            "read_only": assessment.read_only if assessment else None,
+            "confident": assessment.confident if assessment else None,
+            "network": assessment.network if assessment else None,
+            "sudo": assessment.sudo if assessment else None,
+            "outside_writes": len(assessment.outside_writes) if assessment else 0,
             "extra_write_paths": len(plan.extra_write_paths) if plan else 0,
             "background": background,
             "timeout_s": timeout_s,

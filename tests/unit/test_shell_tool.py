@@ -614,3 +614,170 @@ def test_unconfigured_plugin_fails_closed():
     plugin = ShellPlugin()
     assert plugin.name == "shell"
     assert plugin.health_check().is_err
+
+
+# ---------------------------------------------------------------------------
+# Fix round 1
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_background_runs_always_card_and_are_never_allowlisted(h: Harness):
+    """I1: a background job has no time limit, so it never runs card-free."""
+    await h.run("cat /dev/zero", background=True)  # read-only, but unlimited
+    card = h.approver.requests[0]
+    assert card.offers_always is False
+    assert any("background" in r for r in card.reasons)
+    h.store.add("tail -f notes.txt")  # e.g. an "Always" from a short foreground run
+    await h.run("tail -f notes.txt", background=True)
+    assert len(h.approver.requests) == 2
+    h.approver.decisions = ["always"]
+    await h.run("sleep 1000", background=True)
+    assert "sleep 1000" not in h.store.list()
+
+
+@pytest.mark.asyncio
+async def test_plan_mode_blocks_background_runs(h: Harness):
+    h.mode = ExecutionMode.PLAN
+    result = await h.run("tail -f notes.txt", background=True)
+    assert result["ok"] is False and "Plan Mode" in result["output"]
+    assert h.app.runs == [] and h.approver.requests == []
+
+
+@pytest.mark.asyncio
+async def test_decision_audit_failure_refuses_to_run(h: Harness):
+    """I2: audit-before-act fails closed."""
+    def broken(event: str, data: dict[str, Any]) -> None:
+        raise OSError("disk full")
+
+    h.plugin.configure(audit=broken)
+    h.caps.add(CAP_SUDO_TOUCH_ID)
+    for command in ("ls", "sudo ls", f"touch {h.outside / 'z'}"):
+        result = await h.run(command)
+        assert result["ok"] is False and "audit" in result["output"].lower()
+    assert h.app.runs == []
+
+
+@pytest.mark.asyncio
+async def test_done_audit_failure_still_returns_the_result(h: Harness):
+    def done_fails(event: str, data: dict[str, Any]) -> None:
+        if data.get("phase") == "done":
+            raise OSError("disk full")
+        h.audit.append((event, data))
+
+    h.plugin.configure(audit=done_fails)
+    result = await h.run("ls")
+    assert result["ok"] is True and len(h.app.runs) == 1
+
+
+@pytest.mark.asyncio
+async def test_git_remote_add_cards_with_touch_id_and_config_path(h: Harness):
+    """I3 / Ruling 60."""
+    (h.proj / ".git").mkdir()
+    await h.run("git remote add origin https://example.com/x.git")
+    card = h.approver.requests[0]
+    assert card.requires_owner_auth is True and card.offers_always is False
+    assert any("git configuration" in r for r in card.reasons)
+    assert h.app.runs[0]["extra_write_paths"] == [str(h.proj / ".git" / "config")]
+    h.store.add("git config user.name Me")
+    await h.run("git config user.name Me")
+    assert len(h.approver.requests) == 2  # never allow-listed
+
+
+@pytest.mark.asyncio
+async def test_app_strings_are_redacted_before_the_model(h: Harness):
+    """M1."""
+    token = "ghp_" + "a" * 36
+    h.app.done = {"exit_code": None, "hint": "see " + token,
+                  "refused": "prompt: sk-ant-api03-" + "FaKe0123456789abcdefXYZ" * 4 + "-x"}
+    result = await h.run("ls")
+    assert token not in result["hint"] and "[REDACTED:" in result["hint"]
+    assert "FaKe0123456789" not in result["refused"]
+    assert "FaKe0123456789" not in result["summary"]
+
+
+@pytest.mark.asyncio
+async def test_open_reason_and_never_card_free(h: Harness):
+    """M4: `open` behind a wrapper still gets LaunchServices, a stated reason and a card."""
+    await h.run("nohup open notes.txt")
+    card = h.approver.requests[0]
+    assert h.app.runs[0]["allow_open"] is True
+    assert any("opens apps or files" in r for r in card.reasons)
+    h.plugin.configure(classify_fn=lambda *a, **k: _stub(read_only=True, reasons=()))
+    await h.run("open notes.txt")
+    assert len(h.approver.requests) == 2  # even a (wrongly) read-only open is carded
+
+
+@pytest.mark.asyncio
+async def test_env_u_open_is_not_an_open(h: Harness):
+    await h.run("env -u open ls")
+    assert h.app.runs[-1]["allow_open"] is False
+
+
+def test_permission_class_uses_the_sessions_cwd(h: Harness):
+    """M6: classification happens where the chat's shell actually is."""
+    request: dict[str, Any] = {
+        "tool": "shell", "resource": {"kind": "composite", "value": "grep -r SECRET ."}}
+    session = h.client.session("chat-1", ADDR)
+    session.cwd = str(h.proj)  # no secrets below proj
+    assert h.plugin.permission_class(request).required is True  # no session: home (~/.ssh…)
+    request["session_id"] = "chat-1"
+    assert h.plugin.permission_class(request).required is False  # searched in proj
+    (h.outside / ".env").write_text("SECRET=1")
+    session.cwd = str(h.outside)
+    assert h.plugin.permission_class(request).required is True  # searched next to a .env
+    assert h.client.existing_session("unknown") is None
+    request["session_id"] = "unknown"
+    assert h.plugin.permission_class(request).required is True
+    assert h.client.existing_session("unknown") is None  # a lookup never creates state
+
+
+@pytest.mark.asyncio
+async def test_planning_filesystem_lookups_run_off_the_event_loop(h: Harness, monkeypatch):
+    import threading
+
+    from agent_host.adapters.tools.shell import plugin as plugin_module
+
+    seen: list[str] = []
+    original = plugin_module.repo_creation_writes
+
+    def spy(*args: Any, **kwargs: Any):
+        seen.append(threading.current_thread().name)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(plugin_module, "repo_creation_writes", spy)
+    await h.run("ls")
+    assert seen and seen[0] != threading.main_thread().name
+
+
+@pytest.mark.asyncio
+async def test_no_engine_and_classifier_errors_are_audited_by_hash(h: Harness):
+    """M7."""
+    h.caps.clear()
+    await h.run("rm notes.txt")
+    h.caps.add(CAP_SHELL)
+
+    def boom(*a: Any, **k: Any) -> CommandAssessment:
+        raise RuntimeError("classifier exploded")
+
+    h.plugin.configure(classify_fn=boom)
+    result = await h.run("rm notes.txt")
+    assert result["ok"] is False
+    decisions = [d for e, d in h.audit if d.get("phase") == "decision"]
+    assert [d["decision"] for d in decisions] == ["no_engine", "classifier_error"]
+    digest = hashlib.sha256(b"rm notes.txt").hexdigest()
+    assert all(d["command_sha256"] == digest for d in decisions)
+    assert "notes.txt" not in json.dumps(h.audit)
+
+
+@pytest.mark.asyncio
+async def test_card_lists_at_most_a_dozen_paths(h: Harness):
+    """M9: a hostile .gitmodules can't flood the approval card."""
+    (h.proj / ".git").mkdir()
+    (h.proj / ".gitmodules").write_text("".join(
+        f'[submodule "m{i}"]\n\tpath = mods/m{i}\n' for i in range(50)))
+    await h.run("git submodule update --init")
+    card = h.approver.requests[0]
+    listing = next(r for r in card.reasons if r.startswith("allows writes to:"))
+    assert listing.count(str(h.proj)) <= 12 and "more" in listing
+    assert len(h.app.runs[0]["extra_write_paths"]) == 52  # all of them are still re-allowed
