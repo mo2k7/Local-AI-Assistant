@@ -203,6 +203,40 @@ def test_child_prefix_matches_os_path_join() -> None:
             assert classifier._child_prefix(directory) + name == os.path.join(directory, name)
 
 
+def test_resolve_memo_never_outlives_one_classify_call(tmp_path: Path) -> None:
+    home = tmp_path.resolve() / "home"
+    project = home / "project"
+    project.mkdir(parents=True)
+    (project / "notes.txt").write_text("x")
+    (home / ".ssh").mkdir()
+    (home / ".ssh" / "id_rsa").write_text("k")
+    link = project / "current"
+    link.symlink_to(project / "notes.txt")
+
+    def run() -> bool:
+        return classifier.classify("cat current", cwd=project, allowed_roots=[home],
+                                   home=home).read_only
+
+    assert run()
+    link.unlink()
+    link.symlink_to(home / ".ssh" / "id_rsa")  # retargeted between two commands
+    assert not run()
+
+
+def test_resolver_memoises_within_a_call(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[Path] = []
+    real = classifier._safe_resolve
+
+    def counting(path: Path) -> Path | None:
+        calls.append(path)
+        return real(path)
+
+    monkeypatch.setattr(classifier, "_safe_resolve", counting)
+    resolve = classifier._Resolver()
+    assert resolve(Path("/tmp")) == resolve(Path("/tmp")) == real(Path("/tmp"))
+    assert calls == [Path("/tmp")]
+
+
 def test_corpus_covers_the_workload(workload: Workload) -> None:
     corpus = load_corpus()
     sections = {e.section for e in corpus}

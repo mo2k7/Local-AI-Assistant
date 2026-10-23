@@ -644,6 +644,29 @@ def _safe_resolve(path: Path) -> Path | None:
         return None
 
 
+class _Resolver:
+    """``_safe_resolve`` memoised for the length of one ``classify()`` call.
+
+    The classifier never changes the filesystem, so within one call a path
+    resolves the same way every time it is asked (each candidate word used to
+    be resolved twice: once for the descriptor check, once for the sensitive
+    check). Nothing is kept between calls: a symlink may change between two
+    commands.
+    """
+
+    __slots__ = ("_memo",)
+
+    def __init__(self) -> None:
+        self._memo: dict[Path, Path | None] = {}
+
+    def __call__(self, path: Path) -> Path | None:
+        try:
+            return self._memo[path]
+        except KeyError:
+            resolved = self._memo[path] = _safe_resolve(path)
+            return resolved
+
+
 def _under(path: Path, base: Path, *, fold_case: bool) -> bool:
     p, b = str(path), str(base).rstrip("/")
     if fold_case:
@@ -657,7 +680,13 @@ def _under(path: Path, base: Path, *, fold_case: bool) -> bool:
 
 
 class _Analysis:
-    def __init__(self, cwd: Path | None, roots: list[Path], home: Path) -> None:
+    def __init__(
+        self, cwd: Path | None, roots: list[Path], home: Path, resolve: _Resolver
+    ) -> None:
+        self.resolve = resolve
+        # _resolve_all results by (word, directories it may run in).
+        self._resolved_words: dict[tuple[str, tuple[Path | None, ...]],
+                                   tuple[Path | None, ...]] = {}
         self.home = home
         self.roots = roots
         self.cwds: list[Path | None] = [cwd]
@@ -725,14 +754,18 @@ class _Analysis:
         return [token]
 
     def _resolve_all(self, token: str) -> list[Path | None]:
-        out: list[Path | None] = []
-        for variant in self._tilde_variants(token):
-            path = Path(variant)
-            if path.is_absolute():
-                out.append(_safe_resolve(path))
-            else:
-                out.extend(None if c is None else _safe_resolve(c / path) for c in self.cwds)
-        return out
+        key = (token, tuple(self.cwds))
+        cached = self._resolved_words.get(key)
+        if cached is None:
+            out: list[Path | None] = []
+            for variant in self._tilde_variants(token):
+                path = Path(variant)
+                if path.is_absolute():
+                    out.append(self.resolve(path))
+                else:
+                    out.extend(None if c is None else self.resolve(c / path) for c in self.cwds)
+            cached = self._resolved_words[key] = tuple(out)
+        return list(cached)
 
     def _is_protected_home(self, path: Path) -> bool:
         if not _under(path, self.home, fold_case=True) or len(str(path)) <= len(str(self.home)):
@@ -808,7 +841,7 @@ class _Analysis:
                     self.risky("matches too many files to check", confident=False)
                     return False
                 full = Path(match) if base is None else base / match
-                resolved = _safe_resolve(full)
+                resolved = self.resolve(full)
                 if self._sensitive_path(full) or (
                     resolved is not None and self._sensitive_path(resolved)
                 ):
@@ -860,7 +893,7 @@ class _Analysis:
                 if _sensitive_text(full):
                     return True
                 if name in links:
-                    target = _safe_resolve(Path(full))
+                    target = self.resolve(Path(full))
                     if target is None or self._sensitive_path(target) or any(
                         _under(p, target, fold_case=True) for p in protected
                     ):
@@ -1524,8 +1557,9 @@ def classify(
     the shell may write to, and ``home`` the owner's home folder (for ``~``
     and the protected home paths).
     """
-    home_resolved = _safe_resolve(Path(home)) or Path(home)
-    roots = [r for r in (_safe_resolve(Path(root)) for root in allowed_roots) if r is not None]
-    analysis = _Analysis(_safe_resolve(Path(cwd)), roots, home_resolved)
+    resolve = _Resolver()
+    home_resolved = resolve(Path(home)) or Path(home)
+    roots = [r for r in (resolve(Path(root)) for root in allowed_roots) if r is not None]
+    analysis = _Analysis(resolve(Path(cwd)), roots, home_resolved, resolve)
     analysis.run(command)
     return analysis.result()
