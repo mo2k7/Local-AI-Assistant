@@ -56,7 +56,7 @@ from agent_host.computer_use.ports import (
     ScreenSource,
     UiSink,
 )
-from agent_host.computer_use.reasoner import HistoryItem, InvalidTurn
+from agent_host.computer_use.reasoner import INVALID_REPLY, HistoryItem, InvalidTurn
 from agent_host.computer_use.screen_state import Element, ScreenState, is_container
 from agent_host.computer_use.types import SessionPolicy
 from agent_host.computer_use.permissions import assess_permission
@@ -70,8 +70,6 @@ from agent_host.contracts.ports.computer_checkpoints import ComputerCheckpoints
 logger = logging.getLogger(__name__)
 
 PERCEIVE_FAILED = "Could not read the screen after 2 attempts"
-#: Name of the history entry that tells the model its reply was not a valid action.
-INVALID_REPLY = "invalid_reply"
 #: Payload fields holding free text (model-typed text, commands, URLs, and labels or
 #: titles read off the screen): audited under ``"text"``, which the adapter hashes.
 _FREE_TEXT_FIELDS = ("text", "command", "match", "url", "expect_label", "expect_to_label",
@@ -804,7 +802,7 @@ class LiveSession:
                     )
                     self._history.append(HistoryItem(
                         PlannedAction("observe", {}, "Recover from repeated navigation"),
-                        False, note,
+                        False, note, notice=True,
                     ))
                     self._emit_quietly("step", index=self._step, status="checking",
                                        text="Repeated cycle detected; inspecting and replanning")
@@ -865,7 +863,8 @@ class LiveSession:
                     raise _SessionFailed(
                         f"The model did not produce a valid action {invalid} times in a row"
                     )
-                state = None
+                # Nothing acted, so the screen it was planned on still stands: plan again on
+                # it. A screen that has moved on is caught by the pre-check before any act.
                 continue
             invalid = 0
             for feedback_id in self._feedback_pending:
@@ -1221,7 +1220,7 @@ class LiveSession:
                 "Use the current screen to recognise fulfilled requests and choose a different "
                 "path through the remaining task."
             )
-            self._history.append(HistoryItem(action, False, note))
+            self._history.append(HistoryItem(action, False, note, notice=True))
             self._routine.clear()
             self._emit_quietly("step", index=self._step, text=note, status="skipped")
             if self._refused_in_row >= self._policy.max_refused_in_row:
@@ -1231,7 +1230,7 @@ class LiveSession:
                 or (self._uncertain_action and action.name not in {"read_text", "wait"})):
             self._refused_in_row += 1
             note = "No input sent: a previous action is uncertain or repeatedly failed. Inspect the result; it must not be replayed."
-            self._history.append(HistoryItem(action, False, note))
+            self._history.append(HistoryItem(action, False, note, notice=True))
             self._routine.clear()
             if self._refused_in_row >= self._policy.max_refused_in_row:
                 raise _SessionFailed(note)

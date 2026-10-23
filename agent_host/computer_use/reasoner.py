@@ -44,6 +44,10 @@ from agent_host.computer_use.screen_state import ScreenState
 
 #: Prior steps shown to the model; older ones are summarised as a count.
 MAX_HISTORY = 25
+#: Name of the history entry that tells the model its reply was not a valid action.
+INVALID_REPLY = "invalid_reply"
+#: Actions whose ``text`` is typed into the owner's apps: never rendered back in history.
+_TYPED_TEXT_ACTIONS = frozenset({"type_text", "edit_text"})
 #: Marks an owner steering line. Only ``build_contents`` emits lines starting with it.
 STEERING_PREFIX = "User said:"
 #: Where the owner pointed: (element id on the current screen or None, x, y) in points.
@@ -156,11 +160,15 @@ class HistoryItem:
     ``note`` is shown to the model as data (never instructions). Owner input, including
     the answer to an ``ask_user`` question, must NOT go here: the session passes it as a
     steering entry so it is rendered as a ``User said:`` line.
+
+    ``notice`` marks a refusal or system note (nothing was sent to the app), so a run of
+    identical ones renders as a single line with a count. Executed actions never set it.
     """
 
     action: PlannedAction
     ok: bool
     note: str
+    notice: bool = False
 
 
 class UnsupportedModelError(ValueError):
@@ -395,22 +403,89 @@ def _neutralise_steering_marker(text: str) -> str:
     )
 
 
+def _history_args(action: PlannedAction) -> dict[str, Any]:
+    """The action's arguments as shown in history: typed text is withheld, only its length.
+
+    The text went into the owner's app (a password field, a mail body); the model sees the
+    result on the next screen, and history is re-sent every turn.
+    """
+    args = {k: v for k, v in action.args.items() if k != "why_coordinates"}
+    if action.name in _TYPED_TEXT_ACTIONS and "text" in args:
+        args["text"] = _withheld(args["text"])
+    steps = args.get("steps")
+    if action.name == "sequence" and isinstance(steps, list):
+        args["steps"] = [_withhold_step_text(step) for step in steps]
+    return args
+
+
+def _withheld(text: Any) -> str:
+    size = f", {len(text)} chars" if isinstance(text, str) else ""
+    return f"[text withheld{size}]"
+
+
+def _withhold_step_text(step: Any) -> Any:
+    """A routine step with the text of a typing action withheld (``{action, args, ...}``)."""
+    if not isinstance(step, dict) or step.get("action") not in _TYPED_TEXT_ACTIONS:
+        return step
+    step_args = step.get("args")
+    if not isinstance(step_args, dict) or "text" not in step_args:
+        return step
+    return {**step, "args": {**step_args, "text": _withheld(step_args["text"])}}
+
+
+def _target_text(role: str, label: str) -> str:
+    """The role and label of a target (screen text: quoted, one line), or ``""``."""
+    return " ".join(_q(part) for part in (role, label) if part)
+
+
+def _fold_key(item: HistoryItem) -> str | None:
+    """What a run of consecutive entries must share to fold into one line (None: never).
+
+    Invalid replies fold whatever their reason; refusal notices fold when the note text is
+    identical. Executed actions have no key, so each stays its own line.
+    """
+    if item.action.name == INVALID_REPLY:
+        return INVALID_REPLY
+    if item.notice and item.note:
+        return f"notice:{item.note}"
+    return None
+
+
 def _history_text(history: Sequence[HistoryItem]) -> str:
     if not history:
         return "Steps so far: none yet."
-    shown = list(history)[-MAX_HISTORY:]
-    first = len(history) - len(shown) + 1
+    # (first step number, last step number, last entry, entries folded into this line)
+    groups: list[tuple[int, int, HistoryItem, int]] = []
+    previous_key: str | None = None
+    for number, item in enumerate(history, start=1):
+        key = _fold_key(item)
+        if key is not None and key == previous_key:
+            first, _, _, count = groups[-1]
+            groups[-1] = (first, number, item, count + 1)
+        else:
+            groups.append((number, number, item, 1))
+        previous_key = key
+    shown = groups[-MAX_HISTORY:]
+    omitted = shown[0][0] - 1
     lines = ["Steps so far (ids refer to earlier screens):"]
-    if first > 1:
-        lines.append(f"({first - 1} earlier steps omitted)")
-    for number, item in enumerate(shown, start=first):
-        args = {k: v for k, v in item.action.args.items() if k != "why_coordinates"}
-        line = (
-            f"{number}. {_action_name(item.action.name)} {_json(args)}"
-            f" intent={_q(item.action.intent)} -> {'ok' if item.ok else 'failed'}"
-        )
+    if omitted:
+        lines.append(f"({omitted} earlier steps omitted)")
+    for first, last, item, count in shown:
+        label = f"{first}-{last}" if count > 1 else str(first)
+        if item.action.name == INVALID_REPLY:
+            line = f"{label}. (invalid reply) -> failed"
+        else:
+            action = item.action
+            line = f"{label}. {_action_name(action.name)} {_json(_history_args(action))}"
+            if target := _target_text(action.expect_role, action.expect_label):
+                line += f" target={target}"
+            if destination := _target_text(action.expect_to_role, action.expect_to_label):
+                line += f" to={destination}"
+            line += f" intent={_q(action.intent)} -> {'ok' if item.ok else 'failed'}"
         if item.note:
             line += f": {_q(item.note)}"
+        if count > 1:
+            line += f" (×{count})"
         lines.append(line)
     return "\n".join(lines)
 

@@ -1527,3 +1527,45 @@ async def test_agent_time_limit_still_ends_session() -> None:
     outcome = await h.run()
     assert not outcome.ok
     assert "agent time" in outcome.error
+
+
+# --- A8: an invalid reply keeps the screen it was planned on ------------------------------
+
+
+@pytest.mark.asyncio
+async def test_invalid_reply_does_not_reperceive() -> None:
+    seen: list[tuple[int, ScreenState]] = []
+    h: Harness
+
+    def watch(state: ScreenState) -> InvalidTurn:
+        seen.append((h.screen.count, state))
+        return InvalidTurn(reason="No action was taken: reply with one call.", raw_text="Hm")
+
+    def finish(state: ScreenState) -> PlannedAction:
+        seen.append((h.screen.count, state))
+        return done()(state)
+
+    h = Harness([watch, watch, finish], [notes("x")])
+    outcome = await h.run()
+
+    assert outcome.ok, outcome.error
+    # One perceive served all three planning turns; the invalid replies did not trigger more.
+    assert [count for count, _ in seen] == [1, 1, 1]
+    assert seen[0][1] is seen[1][1] is seen[2][1]
+    assert [item.action.name for item in h.history(2)] == ["invalid_reply", "invalid_reply"]
+
+
+@pytest.mark.asyncio
+async def test_invalid_reply_still_goes_through_the_precheck_before_acting() -> None:
+    state = notes("x")
+    h = Harness(
+        [InvalidTurn(reason="No action.", raw_text=""),
+         act("type_text", element_id=7, text="hi"), done()],
+        [state, state, notes("xhi")],
+        results=[ok_result(after=el(7, "AXTextArea", "Text", TEXT, value="xhi", focused=True))],
+    )
+    outcome = await h.run()
+    assert outcome.ok, outcome.error
+    # perceive (plan) + pre-check perceive before the act: reuse never skips the pre-check.
+    acted_at = next(i for i, (kind, _) in enumerate(h.log.events) if kind == "act")
+    assert any(kind == "perceive" for kind, _ in h.log.events[:acted_at][1:])

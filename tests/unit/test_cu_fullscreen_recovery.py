@@ -156,6 +156,10 @@ async def test_fullscreen_menu_cycle_replans_and_continues_without_replaying_loo
     notes = [item.note for call in h.reasoner.calls for item in call["history"]]
     assert any("cycle" in note and "replan" in note for note in notes)
     assert any("No input sent" in note and "cycle" in note for note in notes)
+    # A8: both cycle notices are flagged, so repeats render folded in the model's history.
+    flagged = [item for call in h.reasoner.calls for item in call["history"]
+               if "cycle" in item.note and ("No input sent" in item.note or "replan" in item.note)]
+    assert flagged and all(item.notice for item in flagged)
     assert h.prompt.asked  # Recovery must not bypass the navigation approval.
 
 
