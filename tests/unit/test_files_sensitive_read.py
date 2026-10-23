@@ -241,3 +241,73 @@ def test_reading_a_sensitive_member_needs_the_card(files, home: Path, member: st
     direct = files[0].execute({"action": "read", "path": str(archive), "member": member})
     assert isinstance(direct, Failure) and direct.error.code == ErrorCode.PERMISSION
     assert "SECRET" not in direct.error.message
+
+
+# --- Ruling 81b, third addendum: classify the entry the reader actually reads ------------
+
+
+TRICKY_MEMBERS = [".\\ssh\\id_rsa", "./.env", " .env", "id_rsa ", ".aws\\credentials"]
+
+
+def _zip(path: Path, member: str) -> None:
+    import zipfile
+
+    with zipfile.ZipFile(path, "w") as zipped:
+        zipped.writestr(member, "SECRET=zebra\n")
+        zipped.writestr("readme.txt", "hello")
+
+
+def _tar(path: Path, member: str) -> None:
+    import io
+    import tarfile
+
+    with tarfile.open(path, "w") as archive:
+        for name, data in ((member, b"SECRET=zebra\n"), ("readme.txt", b"hello")):
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            archive.addfile(info, io.BytesIO(data))
+
+
+@pytest.mark.parametrize("member", TRICKY_MEMBERS)
+@pytest.mark.parametrize("build,suffix", [(_zip, "zip"), (_tar, "tar")])
+def test_tricky_member_spellings_still_need_the_card(files, home: Path, member: str, build,
+                                                      suffix: str):
+    archive = home / "proj" / f"bundle.{suffix}"
+    build(archive, member)
+    direct = files[0].execute({"action": "read", "path": str(archive), "member": member})
+    assert isinstance(direct, Failure), direct
+    assert direct.error.code == ErrorCode.PERMISSION
+    assert "zebra" not in repr(direct)
+    # With the owner's approval on the card, the same member is read.
+    result, seen = _scoped_member(files, archive, member, "once")
+    assert len(seen) == 1 and "zebra" in result["output"]["text"]
+    # An ordinary member of the same archive needs no card.
+    plain, seen = _scoped_member(files, archive, "readme.txt", "deny")
+    assert seen == [] and "hello" in plain["output"]["text"]
+
+
+def _scoped_member(files, archive: Path, member: str, decision: str):
+    seen = []
+
+    async def approve(request):
+        seen.append(request)
+        return decision
+
+    async def execute(arguments):
+        return await asyncio.to_thread(files[1].execute, "files", arguments)
+
+    ctx = SimpleNamespace(request_approval=approve, execute=execute)
+    result = asyncio.run(files[0].execute_scoped(
+        {"action": "read", "path": str(archive), "member": member}, ctx=ctx))
+    return result, seen
+
+
+@pytest.mark.parametrize("name,expected", [
+    (".\\ssh\\id_rsa", "ssh/id_rsa"), ("./.env", ".env"), ("/.ssh/config", ".ssh/config"),
+    ("././a/b.txt", "a/b.txt"), (" .env", None), ("id_rsa ", None), ("a/ b/c", None),
+    ("a\tb", None),
+])
+def test_member_names_are_normalized_like_the_reader(name: str, expected):
+    from agent_host.adapters.tools.files.sensitive import normalize_member_name
+
+    assert normalize_member_name(name) == expected

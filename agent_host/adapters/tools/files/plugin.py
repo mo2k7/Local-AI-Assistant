@@ -17,7 +17,8 @@ from agent_host.adapters.tools.files.changes import FileChanges
 from agent_host.adapters.tools._path_security import normalize_user_path
 from agent_host.adapters.tools.files.info import file_info
 from agent_host.adapters.tools.files.read import read_file
-from agent_host.adapters.tools.files.sensitive import sensitive_member_name, sensitive_read
+from agent_host.adapters.tools.files.read.archive import SENSITIVE_MEMBER_OK
+from agent_host.adapters.tools.files.sensitive import sensitive_read
 from agent_host.contracts.ports.spotlight import SpotlightPort
 from agent_host.contracts.types.approval import ApprovalRequest, PermissionClass
 from agent_host.contracts.types.errors import (
@@ -103,6 +104,12 @@ def _describe(exc: BaseException) -> str:
 SENSITIVE_READ_REFUSAL = (
     "{path} may hold secrets (keys, tokens or credentials), so reading it needs the "
     "owner's approval on a card, which was not given. Don't retry unless the owner asks."
+)
+
+
+SENSITIVE_MEMBER_REFUSAL = (
+    "The archive member {member} in {path} may hold secrets (keys, tokens or credentials), "
+    "so reading it needs the owner's approval on a card, which was not given."
 )
 
 
@@ -236,18 +243,52 @@ class FilesPlugin:
         revoked = threading.Event()
         lifetime_token = self._revoked.set(revoked)
         try:
-            return await ctx.execute(validated)
+            try:
+                return await ctx.execute(validated)
+            except ToolExecutionError as exc:
+                # Ruling 81b (third addendum): the reader found that the archive entry
+                # it resolved is sensitive. Ask on the card, then read it once more.
+                if (arguments.get("action") != "read" or read_permit is not None
+                        or not str(exc).startswith("The archive member ")):
+                    raise
+                approved = await self._approve_sensitive_member(arguments, ctx, str(exc))
+                self._read_permit.set(approved)
+                return await ctx.execute(validated)
         finally:
             revoked.set()
             self._revoked.reset(lifetime_token)
             self._read_permit.reset(read_token)
             self._permit.reset(token)
 
+    async def _approve_sensitive_member(
+        self, arguments: Mapping[str, Any], ctx: FileToolContext, refusal: str
+    ) -> Path:
+        checked = normalize_user_path(
+            str(arguments.get("path", "")), allowed_roots=self.allowed_roots, must_exist=True
+        )
+        if isinstance(checked, Failure):
+            raise ToolExecutionError(refusal, error_type="permission")
+        decision = None
+        if ctx.request_approval is not None:
+            decision = await ctx.request_approval(ApprovalRequest(
+                tool="files",
+                title="Read a sensitive file",
+                detail=refusal.split(" may hold secrets", 1)[0].removeprefix(
+                    "The archive member "),
+                reasons=("reads sensitive file (keys, tokens or credentials)",),
+                risk="medium",
+                offers_always=False,
+                requires_owner_auth=False,
+            ))
+        if decision != "once":
+            raise ToolExecutionError(refusal, error_type="permission")
+        return checked.value
+
     def _read_is_sensitive(self, path: Path, arguments: Mapping[str, Any]) -> bool:
-        """The file, or the archive member asked for, is in the sensitive-read table."""
-        member = arguments.get("member")
-        return sensitive_read(path, self.home) or (
-            member is not None and sensitive_member_name(member))
+        """The file itself is in the sensitive-read table. (An archive member is judged
+        by the reader, on the entry it actually resolves: Ruling 81b, third addendum.)"""
+        del arguments
+        return sensitive_read(path, self.home)
 
     async def _approve_sensitive_read(
         self, arguments: Mapping[str, Any], ctx: FileToolContext
@@ -268,8 +309,7 @@ class FilesPlugin:
             decision = await ctx.request_approval(ApprovalRequest(
                 tool="files",
                 title="Read a sensitive file",
-                detail=str(path) + (f" (member {arguments['member']})"
-                                    if arguments.get("member") is not None else ""),
+                detail=str(path),
                 reasons=("reads sensitive file (keys, tokens or credentials)",),
                 risk="medium",
                 offers_always=False,
@@ -347,8 +387,20 @@ class FilesPlugin:
                     if key
                     in {"page", "sheet", "byte_range", "max_chars", "member", "offset", "encoding"}
                 }
-                return Success({**read_file(checked.value, read_arguments),
-                                "path": str(checked.value)})
+                if arguments.get("member") is not None:
+                    read_arguments[SENSITIVE_MEMBER_OK] = self._read_permit.get() == checked.value
+                content = read_file(checked.value, read_arguments)
+                if isinstance(content.get("next"), dict):  # never echoed to the model
+                    content["next"].pop(SENSITIVE_MEMBER_OK, None)
+                if content.get("sensitive_member"):
+                    return Failure(AgentError(
+                        ErrorCode.PERMISSION,
+                        SENSITIVE_MEMBER_REFUSAL.format(
+                            member=json.dumps(str(content["sensitive_member"])),
+                            path=checked.value),
+                        source="files",
+                    ))
+                return Success({**content, "path": str(checked.value)})
             raise ValueError("Unsupported files action")
         except FileNotFoundError as exc:
             return Failure(AgentError(ErrorCode.NOT_FOUND, _describe(exc), source="files"))
