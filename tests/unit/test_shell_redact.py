@@ -144,3 +144,45 @@ def test_cap_output_respects_limit_and_counts_exactly(limit: int, size: int) -> 
 def test_cap_output_tiny_limit_never_exceeds() -> None:
     out = cap_output("x" * 500, limit=5)
     assert len(out) <= 5
+
+
+# ---------------------------------------------------------------------------
+# Fix round 1 (I3): redaction bypasses from the task review.
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(("text", "secret"), [
+    ("api_key=\x1b[01;31mabcdef123456\x1b[m", "abcdef123456"),
+    ("\x1b]0;title\x07password=hunter2hunter2", "hunter2hunter2"),
+    ("MY_PASS=hunter2hunter2", "hunter2hunter2"),
+    ("DB_PWD=hunter2hunter2", "hunter2hunter2"),
+    ("PRIVATE_KEY=abcdefghijk123", "abcdefghijk123"),
+    ("auth=abcdefghijk123", "abcdefghijk123"),
+    ("password => 'hunter2hunter2'", "hunter2hunter2"),
+    ('{"password":"hun ter2 hunter2"}', "hun ter2 hunter2"),
+    ("secret = `hunter2hunter2`", "hunter2hunter2"),
+    ("credentials: s3cr3tvalue", "s3cr3tvalue"),
+    ("Authorization: Token abcdef0123456789", "abcdef0123456789"),
+    ("sk-ant-api03-AAAAAAAAAA\nBBBBBBBBBBBBBBBBBBBB", "BBBBBBBBBBBBBBBBBBBB"),
+    ("b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZW",
+     "b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQ"),
+])
+def test_fix1_redaction_bypasses(text: str, secret: str) -> None:
+    out = redact(text)
+    assert secret not in out, out
+    assert "[REDACTED:" in out
+
+
+def test_fix1_ansi_sequences_are_stripped() -> None:
+    assert redact("\x1b[01;31mhello\x1b[m world") == "hello world"
+
+
+@pytest.mark.parametrize("text", [
+    "PWD=/Users/me/project\nOLDPWD=/Users/me\n",
+    "Author: Muhammad Abdullah <me@example.com>\n",
+    "tests passed: 12345678\n",
+    "bypass_mode=enabled\n",
+    "compass=northwest\n",
+])
+def test_fix1_generic_keys_no_false_positives(text: str) -> None:
+    assert redact(text) == text

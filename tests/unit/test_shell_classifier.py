@@ -460,3 +460,239 @@ def test_git_output_with_separate_value_is_an_outside_write(env: Env) -> None:
 def test_bypass_attempts_are_not_read_only(env: Env, command: str) -> None:
     (env.home / "Library" / "Keychains" / "login.keychain-db").write_text("k")
     assert not env.run(command).read_only
+
+
+# ---------------------------------------------------------------------------
+# Fix round 1: bypasses from the task review (Opus attack review + automated
+# security review). Every one was read_only=True (or missed a write) before.
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def review_env(env: Env) -> Env:
+    """Layout used by the reviewer's attack scripts."""
+    (env.project / "sub" / "deep").mkdir(parents=True)
+    (env.project / "sub" / "deep" / ".env").write_text("K=1\n")
+    (env.home / ".ssh" / "config").write_text("x")
+    (env.home / "Library" / "Keychains" / "login.keychain-db").write_text("x")
+    for i in range(20):
+        (env.tmp / f"d{i}").mkdir()
+    return env
+
+
+def _many_cds(env: Env) -> str:
+    return "; ".join(f"cd {env.tmp}/d{i}" for i in range(17))
+
+
+# C1: $"…" locale quoting. C2: POSIX bracket classes. C4: grep/rg option parsing.
+# C5: .env deeper than one level under a recursive search. I1: inherited fds.
+FIX1_NOT_READ_ONLY = [
+    'cat ~/$".ssh/config"',
+    'cd ~/$".ssh" && cat config',
+    'git show HEAD:$".env"',
+    "cat ~/.[[:lower:]]sh/*",
+    "cat ~/.[[:alpha:]][[:alpha:]]h/config",
+    "head ~/Library/[[:upper:]]eychains/*",
+    "cat ~/.[^x]sh/config",
+    "cd - >/dev/null; cat config",
+    "cd -; cat config",
+    "grep --recur KEY ~",
+    "grep --directories recurse KEY ~",
+    "grep -rie. ~",
+    "grep -rhe. ~",
+    "grep -rf/dev/stdin ~",
+    "grep -r --regex=. ~",
+    "grep -r --regexp . ~",
+    "grep -r -A 3 KEY",
+    "rg --hidden -ie. ~",
+    "rg --hidden -uuu -we. ~",
+    "grep -r K .",
+    "rg --hidden K",
+    "rg -uu K sub",
+    "git log -p -- ':(glob)**/.e[n]v'",
+    "git log -p -- ':(icase).ENV'",
+    "git log -p -- '*.env'",
+    "echo pwn >&3",
+    "echo pwn 1>&9",
+    "ls 4<&3",
+    "cat /dev/fd/3",
+    "cat < /dev/fd/3",
+    "cat /dev/stdin",
+    "ls !!",
+    "echo !-1",
+    "date --s=2020-01-01",
+    "file --comp -m x",
+    "git log --outp=x",
+    "git log --textconv",
+    "git show --textc",
+    "git status -v",
+]
+
+
+@pytest.mark.parametrize("command", FIX1_NOT_READ_ONLY)
+def test_fix1_bypasses_are_not_read_only(review_env: Env, command: str) -> None:
+    result = review_env.run(command)
+    assert not result.read_only, (command, result)
+    assert result.reasons
+
+
+def test_fix1_dollar_quote_env_in_its_dir(review_env: Env) -> None:
+    result = review_env.run('cat $".env"', cwd=review_env.project / "sub" / "deep")
+    assert not result.read_only
+    assert not result.confident
+
+
+@pytest.mark.parametrize("command", [
+    "cat ~/.[[:lower:]]sh/*",
+    "cd -; cat config",
+    "grep --recur KEY ~",
+    "echo pwn >&3",
+    "cat /dev/fd/3",
+    'cat ~/$".ssh/config"',
+])
+def test_fix1_unverifiable_commands_are_not_confident(review_env: Env, command: str) -> None:
+    assert not review_env.run(command).confident
+
+
+def test_fix1_cd_dash_from_ssh_dir(review_env: Env) -> None:
+    # OLDPWD may be ~/.ssh from an earlier read-only command.
+    result = review_env.run("cd -; cat config", cwd=review_env.tmp / "d0")
+    assert not result.read_only and not result.confident
+
+
+def test_fix1_many_cds_then_relative_read(review_env: Env) -> None:
+    env = review_env
+    for tail in ["; cd ~; cat .s[s]h/config", "; cd ~/Library; head Keychains/*",
+                 f"; cd {env.home}/.ssh; cat config", "; cd ~; cat .ssh/config"]:
+        result = env.run(_many_cds(env) + tail)
+        assert not result.read_only, tail
+
+
+def test_fix1_many_cds_keep_latest_directory(review_env: Env) -> None:
+    env = review_env
+    result = env.run(_many_cds(env) + "; touch x")
+    assert not result.read_only
+    assert not result.confident  # the directory set overflowed
+
+
+@pytest.mark.parametrize(("command", "outside"), [
+    ('echo x >> ~/$".zshrc"', "{home}/.zshrc"),
+    ('echo x > $"/etc/x"', "/etc/x"),
+    ("pushd /etc && touch y", "/etc/y"),
+    ("eval cd /etc; touch y", "/etc/y"),
+    ("install -d /etc/newdir", "/etc/newdir"),
+    ("install -d -m 755 ~/.config/x /tmp/y", "{home}/.config/x"),
+])
+def test_fix1_missed_outside_writes(review_env: Env, command: str, outside: str) -> None:
+    result = review_env.run(command)
+    assert not result.read_only
+    assert review_env.expand(outside) in result.outside_writes, result
+
+
+def test_fix1_popd_and_unknown_programs_taint_cwd(review_env: Env) -> None:
+    assert not review_env.run("popd; touch y").confident
+    assert not review_env.run("myfunc; touch y").confident
+    assert not review_env.run("source x.sh; touch y").confident
+
+
+def test_fix1_unsafe_git_global_survives_network_branch(env: Env) -> None:
+    result = env.run("git -c core.sshCommand='rm -rf ~' fetch")
+    assert result.network
+    assert not result.confident
+    assert result.offers_always is False
+    assert any("-c" in r for r in result.reasons)
+
+
+@pytest.mark.parametrize(("command", "network"), [
+    ("git remote -v show origin", True),
+    ("git maintenance run --task=prefetch", True),
+    ("git lfs pull", True),
+    ("git send-email x.patch", True),
+])
+def test_fix1_git_network_subcommands(env: Env, command: str, network: bool) -> None:
+    result = env.run(command)
+    assert result.network is network
+    assert not result.read_only
+
+
+def test_fix1_curl_config_file_is_unverifiable(env: Env) -> None:
+    for command in ["curl -K cfg https://e", "curl --config cfg https://e"]:
+        assert not env.run(command).confident
+
+
+def test_fix1_write_reason_for_protected_paths(env: Env) -> None:
+    result = env.run("touch ~/.ssh/authorized_keys")
+    assert "reads sensitive file" not in result.reasons
+    assert any("writes a protected file" in r for r in result.reasons)
+
+
+# SR2: read-only git diff/show/log are hardened against repo-config programs.
+@pytest.mark.parametrize(("command", "hardened"), [
+    ("git log --oneline -5", "git log --no-ext-diff --no-textconv --oneline -5"),
+    ("git diff HEAD~1", "git diff --no-ext-diff --no-textconv 'HEAD~1'"),
+    ("git show HEAD:README.md", "git show --no-ext-diff --no-textconv HEAD:README.md"),
+    ("git -C src log -- 'a b'", "git -C src log --no-ext-diff --no-textconv -- 'a b'"),
+    ("git --no-pager diff", "git --no-pager diff --no-ext-diff --no-textconv"),
+])
+def test_fix1_git_hardened_command(env: Env, command: str, hardened: str) -> None:
+    result = env.run(command)
+    assert result.read_only
+    assert result.hardened_command == hardened
+
+
+def test_fix1_git_hardened_command_expands_tilde(env: Env) -> None:
+    result = env.run("git -C ~/project log")
+    assert result.hardened_command == (
+        f"git -C {env.home}/project log --no-ext-diff --no-textconv"
+    )
+
+
+@pytest.mark.parametrize(("command", "hardened"), [
+    ("git log", "git log --no-ext-diff --no-textconv"),
+])
+def test_fix1_git_hardened_plain_log(env: Env, command: str, hardened: str) -> None:
+    result = env.run(command)
+    assert result.read_only
+    assert result.hardened_command == hardened
+
+
+@pytest.mark.parametrize("command", ["git status", "git branch -a", "ls -la", "rm x"])
+def test_fix1_no_hardening_needed(env: Env, command: str) -> None:
+    assert env.run(command).hardened_command is None
+
+
+@pytest.mark.parametrize("command", [
+    "git log --oneline | head",
+    "git diff; ls",
+    "git show HEAD 2>/dev/null",
+    "cd src && git log",
+])
+def test_fix1_git_textconv_commands_only_as_single_command(env: Env, command: str) -> None:
+    result = env.run(command)
+    assert not result.read_only
+    assert result.hardened_command is None
+
+
+@pytest.mark.parametrize("command", [
+    "grep -rn foo src",
+    "rg TODO src",
+    "grep -r -e foo src",
+    "grep -rie foo src",
+    "grep --include=*.py -r foo src",
+    "rg -i --glob '*.py' foo src",
+    "find . -name '*.py'",
+    "git branch --list 'feat/*'",
+    "ls src 2>&1 | head",
+    "echo hi 1>&2",
+])
+def test_fix1_common_read_only_commands_still_read_only(env: Env, command: str) -> None:
+    result = env.run(command)
+    assert result.read_only, (command, result)
+
+
+def test_fix1_line_continuation_joins_words_like_bash(env: Env) -> None:
+    # bash -c $'ls \\\nrm x' runs `ls rm x` (it lists two names), so this is the
+    # same command as the one-line form, not a hidden `rm`.
+    joined = env.run("ls \\\nrm x")
+    assert joined == env.run("ls rm x")
+    assert not env.run("ls\nrm x").read_only  # a bare newline does separate commands

@@ -62,7 +62,8 @@ _SUDO_EDIT_REFUSAL = (
 )
 
 SENSITIVE_READ_REASON = "reads sensitive file"
-_OUTSIDE_REASON = "writes outside the allowed folders or to protected home files"
+_OUTSIDE_REASON = "writes outside the allowed folders"
+_PROTECTED_REASON = "writes a protected file"
 
 
 @dataclass(frozen=True)
@@ -77,6 +78,9 @@ class CommandAssessment:
     refusal: str | None  # interactive/full-screen/password/app-control → message
     confident: bool  # False ⇒ treated as risky
     offers_always: bool = True  # False ⇒ the card must not offer "Always allow"
+    # For read-only git diff/show/log: the command to execute instead of the raw
+    # text, with --no-ext-diff --no-textconv so repo config can't run programs.
+    hardened_command: str | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -152,12 +156,66 @@ _WRITERS: dict[str, tuple[str, str, frozenset[str]]] = {
     "chflags": ("changes file flags", "after_first", frozenset()),
 }
 _GIT_READ_ONLY = frozenset({"status", "log", "diff", "show", "branch"})
-_GIT_NETWORK = frozenset({"push", "pull", "fetch", "clone", "ls-remote", "submodule"})
+_GIT_NETWORK = frozenset({
+    "push", "pull", "fetch", "clone", "ls-remote", "submodule", "maintenance", "lfs",
+    "send-email", "request-pull",
+})
 _GIT_MUTATING = frozenset({
     "reset", "checkout", "rebase", "commit", "merge", "cherry-pick", "revert", "stash",
     "restore", "switch", "clean", "rm", "mv", "add", "tag", "am", "apply", "gc", "prune",
     "filter-branch", "filter-repo", "reflog", "update-ref", "notes", "worktree", "init",
     "config", "branch",
+})
+_GIT_RUNS_PROGRAMS = ("--ext-diff", "--textconv", "--open-files-in-pager")
+# Exact options that are also prefixes of the dangerous ones above.
+_GIT_SAFE_PREFIX_OPTIONS = frozenset({"--text"})
+_DATE_LONG_OK = frozenset({
+    "--utc", "--universal", "--date", "--reference", "--iso-8601", "--rfc-3339",
+    "--rfc-email", "--rfc-2822", "--debug", "--help", "--version",
+})
+_GREP_LONG = frozenset({
+    "--extended-regexp", "--fixed-strings", "--basic-regexp", "--perl-regexp", "--regexp",
+    "--file", "--ignore-case", "--no-ignore-case", "--word-regexp", "--line-regexp",
+    "--null-data", "--no-messages", "--invert-match", "--version", "--help", "--max-count",
+    "--byte-offset", "--line-number", "--line-buffered", "--with-filename", "--no-filename",
+    "--label", "--only-matching", "--quiet", "--silent", "--binary-files", "--text",
+    "--directories", "--devices", "--recursive", "--dereference-recursive", "--include",
+    "--exclude", "--exclude-from", "--exclude-dir", "--include-dir",
+    "--files-without-match", "--files-with-matches", "--count", "--initial-tab", "--null",
+    "--before-context", "--after-context", "--context", "--color", "--colour", "--binary",
+    "--bz2decompress", "--decompress", "--mmap", "--no-group-separator",
+    "--group-separator",
+})
+_GREP_LONG_VALUES = frozenset({
+    "--regexp", "--file", "--max-count", "--label", "--binary-files", "--directories",
+    "--devices", "--include", "--exclude", "--exclude-from", "--exclude-dir", "--include-dir",
+    "--before-context", "--after-context", "--group-separator",
+})
+_RG_LONG_VALUES = frozenset({
+    "--regexp", "--file", "--after-context", "--before-context", "--context", "--colors",
+    "--color", "--context-separator", "--dfa-size-limit", "--encoding", "--engine",
+    "--field-context-separator", "--field-match-separator", "--glob", "--iglob",
+    "--ignore-file", "--max-columns", "--max-count", "--max-depth", "--maxdepth",
+    "--max-filesize", "--path-separator", "--pre", "--pre-glob", "--regex-size-limit",
+    "--replace", "--sort", "--sortr", "--threads", "--type", "--type-add", "--type-clear",
+    "--type-not", "--hostname-bin", "--hyperlink-format",
+})
+_RG_LONG = _RG_LONG_VALUES | frozenset({
+    "--binary", "--block-buffered", "--byte-offset", "--case-sensitive", "--column",
+    "--count", "--count-matches", "--crlf", "--debug", "--files", "--files-with-matches",
+    "--files-without-match", "--fixed-strings", "--follow", "--glob-case-insensitive",
+    "--heading", "--no-heading", "--help", "--hidden", "--no-hidden", "--ignore-case",
+    "--ignore-file-case-insensitive", "--include-zero", "--invert-match", "--json",
+    "--line-buffered", "--line-number", "--line-regexp", "--max-columns-preview", "--mmap",
+    "--multiline", "--multiline-dotall", "--no-config", "--no-ignore", "--no-ignore-dot",
+    "--no-ignore-exclude", "--no-ignore-files", "--no-ignore-global", "--no-ignore-messages",
+    "--no-ignore-parent", "--no-ignore-vcs", "--no-line-number", "--no-messages",
+    "--no-mmap", "--no-pcre2-unicode", "--no-require-git", "--no-unicode", "--null",
+    "--null-data", "--one-file-system", "--only-matching", "--passthru", "--pcre2",
+    "--pcre2-version", "--pretty", "--quiet", "--search-zip", "--smart-case", "--stats",
+    "--stop-on-nonmatch", "--text", "--trim", "--type-list", "--unrestricted", "--version",
+    "--vimgrep", "--with-filename", "--no-filename", "--word-regexp",
+    "--auto-hybrid-regex", "--no-auto-hybrid-regex", "--no-follow", "--ignore",
 })
 _GIT_SAFE_GLOBALS = frozenset({
     "--no-pager", "-P", "--no-optional-locks", "--no-replace-objects",
@@ -217,6 +275,9 @@ _SENSITIVE_TEXT_RE = re.compile(
     r"|\.(?:pem|key|p12|pfx)$"
 )
 _GLOB_LIMIT = 500
+_WALK_LIMIT = 20_000
+_STDIO_FDS = frozenset({"0", "1", "2", "-"})
+_DEV_FD_RE = re.compile(r"^/dev/(?:fd/|stdin$|stdout$|stderr$)")
 _CWD_LIMIT = 16
 
 
@@ -232,6 +293,9 @@ class _Scan:
     proc_subst: bool = False
     var_expansion: bool = False
     brace_expansion: bool = False
+    bracket_glob: bool = False
+    locale_quote: bool = False
+    history: bool = False
     unterminated: bool = False
 
 
@@ -257,6 +321,12 @@ def _scan(command: str) -> _Scan:
         elif nxt and not nxt.isspace() and nxt != '"':
             scan.var_expansion = True
 
+    def bang(at: int) -> None:
+        # History expansion (interactive bash; the runner also disables it).
+        nxt = command[at + 1] if at + 1 < n else ""
+        if nxt and nxt not in " \t\n=(\"":
+            scan.history = True
+
     while i < n:
         c = command[i]
         if state is None:
@@ -274,9 +344,19 @@ def _scan(command: str) -> _Scan:
             elif c == "`":
                 flush()
                 scan.cmd_subst = True
+            elif c == "$" and command[i + 1:i + 2] == '"':
+                # $"..." is locale quoting: bash drops the $ and (with no message
+                # catalog) keeps the text. Drop it here too so paths match bash.
+                flush()
+                scan.locale_quote = True
+                i += 1
+                continue
             elif c == "$":
                 flush()
                 dollar(i)
+            elif c == "!":
+                flush()
+                bang(i)
             elif c == "\n":
                 flush()
                 runs.append(";")
@@ -294,6 +374,10 @@ def _scan(command: str) -> _Scan:
                 brace_open = False
             else:
                 flush()
+                if c == "[":
+                    # Bracket expressions ([[:alpha:]], [^x], locale ranges) don't
+                    # match the same way in Python's glob as in bash.
+                    scan.bracket_glob = True
                 if c == "{":
                     brace_open, brace_sep = True, False
                 elif c == "," or (c == "." and command[i + 1:i + 2] == "."):
@@ -320,6 +404,8 @@ def _scan(command: str) -> _Scan:
                 scan.cmd_subst = True
             elif c == "$":
                 dollar(i)
+            elif c == "!":
+                bang(i)
             elif c == "," and brace_open:
                 brace_sep = True
         out.append(c)
@@ -467,6 +553,12 @@ class _Analysis:
         self.refusal: str | None = None
         self.reasons: list[str] = []
         self.outside: list[str] = []
+        self.protected_write = False
+        self.written: set[str] = set()  # tokens used as write targets (not reads)
+        # git diff/show/log invocations to harden: (words, index to insert at).
+        self.git_hardening: list[tuple[list[str], int]] = []
+        self.eval_depth = 0
+        self.hardened: str | None = None
 
     # -- recording ---------------------------------------------------------
 
@@ -483,13 +575,16 @@ class _Analysis:
             self.refusal = message
 
     def result(self) -> CommandAssessment:
-        if self.outside:
+        if self.protected_write:
+            self.risky(_PROTECTED_REASON)
+        if any(not self._is_protected_home(Path(p)) for p in self.outside):
             self.risky(_OUTSIDE_REASON)
+        read_only = self.read_only and self.refusal is None
         offers_always = (
             self.offers_always and not self.sudo and not self.outside and self.refusal is None
         )
         return CommandAssessment(
-            read_only=self.read_only and self.refusal is None,
+            read_only=read_only,
             reasons=tuple(self.reasons),
             network=self.network,
             sudo=self.sudo,
@@ -497,6 +592,7 @@ class _Analysis:
             refusal=self.refusal,
             confident=self.confident,
             offers_always=offers_always,
+            hardened_command=self.hardened if read_only else None,
         )
 
     # -- paths ---------------------------------------------------------------
@@ -525,13 +621,17 @@ class _Analysis:
         return first.startswith(".") or first.lower() == "library"
 
     def write(self, token: str) -> None:
+        self.written.add(token)
         for path in self._resolve_all(token):
             if path is None:
                 self.risky("writes to a path whose location can't be determined",
                            confident=False)
                 continue
             inside = any(_under(path, root, fold_case=False) for root in self.roots)
-            if not inside or self._is_protected_home(path):
+            protected = self._is_protected_home(path)
+            if protected:
+                self.protected_write = True
+            if not inside or protected:
                 text = str(path)
                 if text not in self.outside:
                     self.outside.append(text)
@@ -541,15 +641,29 @@ class _Analysis:
 
     def check_reads(self, tokens: Sequence[str]) -> None:
         for token in tokens:
+            if token in self.written:
+                continue  # reported as a write
             candidates = [token]
             if "=" in token:
                 candidates.append(token.split("=", 1)[1])
             if token.startswith("-") and not token.startswith("--") and len(token) > 2:
                 candidates.append(token[2:])
             for candidate in candidates:
-                if candidate and self._candidate_is_sensitive(candidate):
+                if not candidate:
+                    continue
+                if self._is_inherited_fd(candidate):
+                    self.risky("uses an inherited file descriptor", confident=False)
+                if self._candidate_is_sensitive(candidate):
                     self.risky(SENSITIVE_READ_REASON)
                     return
+
+    def _is_inherited_fd(self, candidate: str) -> bool:
+        # The persistent session may hold open descriptors (e.g. an approved
+        # ``exec 3>~/.zshrc``), so /dev/fd/N and /dev/std* are not plain files.
+        if _DEV_FD_RE.match(candidate):
+            return True
+        return any(p is not None and _DEV_FD_RE.match(str(p))
+                   for p in self._resolve_all(candidate))
 
     def _candidate_is_sensitive(self, candidate: str) -> bool:
         if _SENSITIVE_TEXT_RE.search(candidate):
@@ -579,27 +693,61 @@ class _Analysis:
                     return True
         return False
 
-    def check_recursive_reads(self, dirs: Sequence[str]) -> None:
-        """A recursive content search over a tree reads every file in it."""
+    def check_recursive_reads(self, dirs: Sequence[str], *, hidden: bool) -> None:
+        """A recursive content search over a tree reads every file in it.
+
+        Walks each tree (bounded, without following symlinks) for sensitive
+        names. ``hidden=False`` mirrors rg's default of skipping hidden files and
+        folders, but hidden ``.env*`` files are still reported in the folders
+        that are visited (an ignore file can whitelist them).
+        """
         protected = [self.home / ".ssh", self.home / "Library" / "Keychains"]
+        budget = [_WALK_LIMIT]
         for token in dirs:
             for path in self._resolve_all(token):
-                if path is None or not path.is_dir():
+                if path is None:
+                    self.risky("searches a folder that can't be determined", confident=False)
+                    continue
+                if not path.is_dir():
                     continue
                 if any(_under(p, path, fold_case=True) for p in protected):
                     self.risky(SENSITIVE_READ_REASON)
                     return
-                try:
-                    names = [entry.name for entry in os.scandir(path)]
-                except OSError:
-                    continue
-                if any(name.startswith(".env") or ".keychain" in name for name in names):
+                if self._tree_is_sensitive(path, hidden=hidden, budget=budget):
                     self.risky(SENSITIVE_READ_REASON)
                     return
+                if budget[0] <= 0:
+                    self.risky("searches a folder tree too large to check", confident=False)
+                    return
+
+    def _tree_is_sensitive(self, root: Path, *, hidden: bool, budget: list[int]) -> bool:
+        for current, dirnames, filenames in os.walk(root, followlinks=False):
+            if not hidden:
+                dirnames[:] = [d for d in dirnames if not d.startswith(".")]
+            for name in itertools.chain(dirnames, filenames):
+                budget[0] -= 1
+                if budget[0] <= 0:
+                    return False
+                lowered = name.lower()
+                if lowered.startswith(".env") or ".keychain" in lowered:
+                    return True
+                if not hidden and name.startswith("."):
+                    continue
+                full = os.path.join(current, name)
+                if _SENSITIVE_TEXT_RE.search(full):
+                    return True
+                if os.path.islink(full):
+                    target = _safe_resolve(Path(full))
+                    if target is None or self._sensitive_path(target) or any(
+                        _under(p, target, fold_case=True)
+                        for p in (self.home / ".ssh", self.home / "Library" / "Keychains")
+                    ):
+                        return True
+        return False
 
     # -- driver -------------------------------------------------------------
 
-    def run(self, command: str) -> None:
+    def run(self, command: str, *, top: bool = True) -> None:
         if not command.strip():
             self.risky("empty command", confident=False)
             return
@@ -619,6 +767,12 @@ class _Analysis:
                        confident=False)
         if scan.brace_expansion:
             self.risky("uses brace expansion", confident=False)
+        if scan.bracket_glob:
+            self.risky("uses a [...] glob pattern that can't be checked", confident=False)
+        if scan.locale_quote:
+            self.risky('uses $"..." locale quoting', confident=False)
+        if scan.history:
+            self.risky("uses ! history expansion", confident=False)
         try:
             tokens = _tokenize(scan.text)
         except ValueError:
@@ -640,6 +794,18 @@ class _Analysis:
             return
         for segment in segments:
             self.segment(segment)
+        if top and self.git_hardening:
+            simple = len(segments) == 1 and not segments[0].redirects
+            if not simple:
+                self.risky("git diff/show/log can run without a card only as a single "
+                           "command without redirection")
+            else:
+                words, at = self.git_hardening[0]
+                # shlex.join quotes every word; expand a leading ~ first, as bash did.
+                words = [self._tilde_variants(w)[0] for w in words]
+                self.hardened = shlex.join(
+                    words[:at] + ["--no-ext-diff", "--no-textconv"] + words[at:]
+                )
 
     def segment(self, seg: _Segment) -> None:
         for op, target in seg.redirects:
@@ -653,13 +819,18 @@ class _Analysis:
         words = words[assigns:]
         if not words:
             return
-        self.check_reads(words)
+        if None in self.cwds:
+            self.risky("runs in a directory that can't be determined", confident=False)
         self.program(words, seg, depth=0)
+        self.check_reads(words)
 
     def redirect(self, op: str, target: str, seg: _Segment) -> None:
         if op in (">", ">>", ">|", "&>", "&>>", ">&", "<>"):
-            if op == ">&" and (target.isdigit() or target == "-"):
+            if op == ">&" and target in _STDIO_FDS:
                 return  # fd duplication such as 2>&1
+            if op == ">&" and target.isdigit():
+                self.risky("writes to an inherited file descriptor", confident=False)
+                return
             if target == "/dev/null" and op != "<>":
                 return
             self.risky("redirects output to a file")
@@ -667,7 +838,10 @@ class _Analysis:
             if op == "<>":
                 self.check_reads([target])
         elif op in ("<", "<&"):
-            if op == "<&" and (target.isdigit() or target == "-"):
+            if op == "<&" and target in _STDIO_FDS:
+                return
+            if op == "<&" and target.isdigit():
+                self.risky("reads an inherited file descriptor", confident=False)
                 return
             seg.stdin_redirect = True
             self.check_reads([target])
@@ -710,10 +884,19 @@ class _Analysis:
             self.ssh(args)
         elif name in _DYNAMIC:
             self.risky(f"evaluates dynamic code ({name})", confident=False)
-            if name == "exec":
+            if name == "eval" and self.eval_depth < 3:
+                # eval runs its joined arguments as a command line: analyse that
+                # too, so a cd or write inside it is tracked.
+                self.eval_depth += 1
+                self.run(" ".join(args), top=False)
+                self.eval_depth -= 1
+            elif name == "exec":
                 inner = [a for a in args if not a.startswith("-")]
                 if inner:
                     self.program(inner, seg, depth + 1)
+                self.taint_cwd()
+            else:
+                self.taint_cwd()
         elif name == "env":
             self.env(args, seg, depth)
         elif name in _WRAPPERS:
@@ -725,11 +908,12 @@ class _Analysis:
         elif name in _SHELL_KEYWORDS:
             self.risky(f"uses shell syntax the classifier doesn't analyse ({name})",
                        confident=False)
+            self.taint_cwd()
         elif name == "open":
             self.risky("opens an app or file")
             self.offers_always = False
         elif name == "git":
-            self.git(args)
+            self.git(args, list(words), depth)
         elif name in _NETWORK:
             self.network_program(name, args)
         elif name in _WRITERS:
@@ -743,6 +927,13 @@ class _Analysis:
                     self.write(arg[3:])
         elif name == "cd":
             self.cd(args)
+        elif name in ("pushd", "popd"):
+            self.risky(f"changes the directory stack ({name})")
+            targets = [a for a in args if not a.startswith(("-", "+"))]
+            if name == "pushd" and targets and len(targets) == len(args):
+                self.cd(targets[:1])
+            else:
+                self.taint_cwd()  # popd, or pushd rotating the stack
         elif name in ("find", "file", "date", "ps"):
             self.read_only_with_flags(name, args)
         elif name in _READ_ONLY_PLAIN:
@@ -750,6 +941,12 @@ class _Analysis:
                 self.search(name, args)
         else:
             self.risky(f"unrecognized program '{name}'", confident=False)
+            self.taint_cwd()  # it may be a function or script that changes directory
+
+    def taint_cwd(self) -> None:
+        """Later segments may run in a directory the classifier can't know."""
+        if None not in self.cwds:
+            self.cwds.append(None)
 
     # -- program handlers ---------------------------------------------------
 
@@ -874,7 +1071,7 @@ class _Analysis:
         else:
             self.risky(f"runs arbitrary code ({name})", confident=False)
 
-    def git(self, args: list[str]) -> None:
+    def git(self, args: list[str], words: list[str], depth: int) -> None:
         unsafe_global: str | None = None
         i = 0
         while i < len(args):
@@ -890,12 +1087,18 @@ class _Analysis:
                 i += 2 if arg in _GIT_VALUE_GLOBALS else 1
                 continue
             break
+        if unsafe_global:
+            # Recorded before any early return, e.g. `git -c core.sshCommand=… fetch`.
+            self.risky(f"git option {unsafe_global} can change what git runs",
+                       confident=False)
+            self.offers_always = False
         if i >= len(args):
             self.risky("runs git")
             return
         sub, rest = args[i], args[i + 1:]
         low = sub.lower()
-        remote_sub = rest[0].lower() if rest else ""
+        rest_positionals = [r for r in rest if not r.startswith("-")]
+        remote_sub = rest_positionals[0].lower() if rest_positionals else ""
         if (
             low in _GIT_NETWORK
             or (low == "remote" and remote_sub in {"update", "prune", "show", "set-head"})
@@ -903,39 +1106,67 @@ class _Analysis:
         ):
             self.network = True
             self.risky(f"uses the network (git {low})")
-            if low == "clone":
-                positionals = [r for r in rest if not r.startswith("-")]
-                if len(positionals) >= 2:
-                    self.write(positionals[-1])
+            if low == "clone" and len(rest_positionals) >= 2:
+                self.write(rest_positionals[-1])
             return
         if unsafe_global:
-            self.risky(f"git option {unsafe_global} can change what git runs")
             return
         if sub in _GIT_READ_ONLY:
-            for k, r in enumerate(rest):
-                if r.startswith("--output"):
-                    self.risky(f"git {sub} --output writes a file")
-                    _, eq, target = r.partition("=")
-                    if not eq and k + 1 < len(rest):
-                        target = rest[k + 1]
-                    if target:
-                        self.write(target)
-                    return
-                if r == "--ext-diff" or r.startswith("--open-files-in-pager"):
-                    self.risky(f"git {sub} {r} runs another program")
-                    return
-            if sub == "branch" and not _git_branch_read_only(rest):
-                self.risky("changes branches (git branch)")
+            # words[0] is the program, so the subcommand sits at words[i + 1].
+            self.git_read_only(sub, rest, words, i + 2, depth)
             return
         if low in _GIT_MUTATING:
             self.risky(f"changes git history or working tree (git {low})")
         else:
             self.risky(f"runs git {low}")
 
+    def git_read_only(
+        self, sub: str, rest: list[str], words: list[str], insert_at: int, depth: int
+    ) -> None:
+        for k, r in enumerate(rest):
+            name = r.split("=", 1)[0]
+            if name in _GIT_SAFE_PREFIX_OPTIONS:
+                continue
+            if _long_prefix(name, ("--output",)):
+                self.risky(f"git {sub} --output writes a file")
+                _, eq, target = r.partition("=")
+                if not eq and k + 1 < len(rest):
+                    target = rest[k + 1]
+                if target:
+                    self.write(target)
+                return
+            if _long_prefix(name, _GIT_RUNS_PROGRAMS):
+                self.risky(f"git {sub} {r} can run another program")
+                return
+        if sub == "branch":
+            if not _git_branch_read_only(rest):
+                self.risky("changes branches (git branch)")
+            return
+        if sub == "status":
+            if any(r in ("--verbose", "-v", "-vv")
+                   or (r.startswith("-") and not r.startswith("--") and "v" in r)
+                   for r in rest):
+                self.risky("git status -v shows diffs, which repo config can filter")
+            return
+        # diff / show / log: git expands pathspec patterns itself, over history too.
+        unverifiable = [r for r in rest
+                        if not r.startswith("-") and (_GLOB_CHARS & set(r) or ":(" in r)]
+        if unverifiable:
+            self.risky(f"git pathspec pattern {unverifiable[0]} can't be checked",
+                       confident=False)
+            return
+        if depth == 0:
+            self.git_hardening.append((words, insert_at))
+
     def network_program(self, name: str, args: list[str]) -> None:
         self.network = True
         self.risky(f"uses the network ({name})")
         if name == "curl":
+            if any(a in ("-K", "--config") or a.startswith("--config=")
+                   or (a.startswith("-") and not a.startswith("--") and "K" in a)
+                   for a in args):
+                self.risky("reads curl options (such as output paths) from a config file",
+                           confident=False)
             _, values = _split_args(args, frozenset({"-o", "--output", "--output-dir"}))
             for opt, value in values:
                 if opt in ("-o", "--output", "--output-dir"):
@@ -956,6 +1187,11 @@ class _Analysis:
 
     def writer(self, name: str, args: list[str]) -> None:
         reason, mode, value_opts = _WRITERS[name]
+        if name == "install" and any(
+            a == "--directory" or (a.startswith("-") and not a.startswith("--") and "d" in a)
+            for a in args
+        ):
+            reason, mode = "creates directories", "all"  # install -d dir1 dir2 …
         self.risky(reason)
         positionals, values = _split_args(args, value_opts)
         targets = [v for opt, v in values if opt in ("-t", "--target-directory")]
@@ -976,7 +1212,7 @@ class _Analysis:
         if target is None:
             new = [self.home]
         elif target == "-":
-            new = [None]
+            new = [None]  # OLDPWD is never known
         else:
             new = self._resolve_all(target)
         # cd can fail, so later segments may still run in any earlier directory.
@@ -985,7 +1221,9 @@ class _Analysis:
             if c not in merged:
                 merged.append(c)
         if len(merged) > _CWD_LIMIT:
-            merged = merged[:_CWD_LIMIT] + [None]
+            # Keep the newest directories; the dropped ones make the cwd unknown.
+            known = [c for c in merged if c is not None]
+            merged = known[-(_CWD_LIMIT - 1):] + [None]
         self.cwds = merged
 
     def read_only_with_flags(self, name: str, args: list[str]) -> None:
@@ -994,12 +1232,15 @@ class _Analysis:
             if bad:
                 self.risky(f"find {bad} runs commands, deletes or writes files")
         elif name == "file":
-            if any(a == "--compile" or (a.startswith("-") and not a.startswith("--")
-                                        and "C" in a) for a in args):
+            if any(_long_prefix(a.split("=", 1)[0], ("--compile",))
+                   or (a.startswith("-") and not a.startswith("--") and "C" in a)
+                   for a in args):
                 self.risky("file -C writes a compiled magic file")
         elif name == "date":
-            if any(a in ("-s", "--set", "-f") or a.startswith("--set=") for a in args):
-                self.risky("sets the system date")
+            unknown = next((a for a in args if a.startswith("--")
+                            and a.split("=", 1)[0] not in _DATE_LONG_OK), None)
+            if unknown or any(a in ("-s", "-f") for a in args):
+                self.risky("may set the system date")
                 return
             positionals, _ = _split_args(args, frozenset({"-r", "-v", "-z", "-I"}))
             if any(not p.startswith("+") for p in positionals):
@@ -1018,33 +1259,100 @@ class _Analysis:
                 i += 1
 
     def search(self, name: str, args: list[str]) -> None:
-        if name == "rg" and any(a.startswith(("--pre", "--hostname-bin")) for a in args):
+        if name == "grep":
+            known, short_values, long_values = _GREP_LONG, "ABCDdefm", _GREP_LONG_VALUES
+        else:
+            known, short_values, long_values = _RG_LONG, "ABCEMTdefgjmrt", _RG_LONG_VALUES
+        shorts, longs, opt_values, positionals = _parse_opts(args, short_values, long_values)
+        long_names = [n for n, _ in longs]
+        unknown = next((n for n in long_names if n not in known), None)
+        if unknown:
+            # Includes abbreviations (getopt_long accepts --recur for --recursive).
+            self.risky(f"uses an unrecognized {name} option ({unknown})", confident=False)
+        # Option values can name files too: -f/dev/stdin, --file=~/.ssh/x.
+        self.check_reads([v for _, v in opt_values])
+        if name == "rg" and set(long_names) & {"--pre", "--pre-glob", "--hostname-bin"}:
             self.risky("rg --pre runs another program")
-        short = [a for a in args if a.startswith("-") and not a.startswith("--")]
         follows = (
-            any(a in ("--follow", "--dereference-recursive") for a in args)
-            or (name == "rg" and any("L" in a for a in short))
-            or (name == "grep" and any("R" in a or "S" in a for a in short))
+            bool(set(long_names) & {"--follow", "--dereference-recursive"})
+            or (name == "rg" and "L" in shorts)
+            or (name == "grep" and ("R" in shorts or "S" in shorts))
         )
         if follows:
             # A symlink deep in the tree could lead anywhere, e.g. into ~/.ssh.
             self.risky("searches recursively following symlinks", confident=False)
-        explicit_pattern = any(
-            a in ("-e", "-f", "--regexp", "--file") or a.startswith(("--regexp=", "--file="))
-            or (a.startswith("-") and not a.startswith("--") and a[1:2] in ("e", "f"))
-            for a in args
+        pattern_by_option = bool({"e", "f"} & set(shorts)) or bool(
+            {"--regexp", "--file"} & set(long_names)
         )
+        paths = positionals if pattern_by_option else positionals[1:]
         if name == "grep":
-            recursive = any(
-                a in ("--recursive", "--dereference-recursive", "--directories=recurse")
-                or (a.startswith("-") and not a.startswith("--") and ("r" in a or "R" in a))
-                for a in args
-            ) or any(a == "-d" and b == "recurse" for a, b in zip(args, args[1:], strict=False))
+            recursive = (
+                bool({"r", "R"} & set(shorts))
+                or bool({"--recursive", "--dereference-recursive"} & set(long_names))
+                or any(o in ("-d", "--directories") and v == "recurse" for o, v in opt_values)
+            )
             if not recursive:
                 return
-        positionals = [a for a in args if not a.startswith("-")]
-        dirs = positionals if explicit_pattern else positionals[1:]
-        self.check_recursive_reads(dirs or ["."])
+            hidden = True  # grep -r reads hidden files
+        else:
+            hidden = (
+                "." in shorts
+                or shorts.count("u") >= 2
+                or "--hidden" in long_names
+                or long_names.count("--unrestricted") >= 2
+            )
+        # Every non-option word is checked: guessing which one is the pattern
+        # is how a real folder slips through.
+        self.check_recursive_reads(positionals + ([] if paths else ["."]), hidden=hidden)
+
+
+def _long_prefix(name: str, options: Sequence[str]) -> bool:
+    """True if ``name`` is a long option that getopt_long could expand to one of ``options``."""
+    return name.startswith("--") and len(name) > 2 and any(o.startswith(name) for o in options)
+
+
+def _parse_opts(
+    args: Sequence[str], short_values: str, long_values: frozenset[str]
+) -> tuple[list[str], list[tuple[str, str | None]], list[tuple[str, str]], list[str]]:
+    """Parse getopt_long style arguments.
+
+    Returns (short option letters, [(long name, value)], [(option, value)] for
+    every option that took a value, positionals).
+    """
+    shorts: list[str] = []
+    longs: list[tuple[str, str | None]] = []
+    values: list[tuple[str, str]] = []
+    positionals: list[str] = []
+    i = 0
+    end_of_options = False
+    while i < len(args):
+        arg = args[i]
+        if end_of_options or arg == "-" or not arg.startswith("-"):
+            positionals.append(arg)
+        elif arg == "--":
+            end_of_options = True
+        elif arg.startswith("--"):
+            name, eq, value = arg.partition("=")
+            long_value: str | None = value if eq else None
+            if not eq and name in long_values and i + 1 < len(args):
+                long_value = args[i + 1]
+                i += 1
+            longs.append((name, long_value))
+            if long_value is not None:
+                values.append((name, long_value))
+        else:
+            for j, ch in enumerate(arg[1:], start=1):
+                shorts.append(ch)
+                if ch in short_values:
+                    rest = arg[j + 1:]
+                    if rest:
+                        values.append(("-" + ch, rest))
+                    elif i + 1 < len(args):
+                        values.append(("-" + ch, args[i + 1]))
+                        i += 1
+                    break
+        i += 1
+    return shorts, longs, values, positionals
 
 
 def _git_branch_read_only(rest: Sequence[str]) -> bool:

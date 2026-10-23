@@ -7,6 +7,16 @@ the match (or only capture ``group`` when given) is replaced with
 ones come first. The regexes avoid Python-only syntax (named groups,
 lookbehind) to stay portable to NSRegularExpression.
 
+Terminal escape sequences (ANSI CSI/OSC colour and title codes) are stripped
+before matching, because a colour code inside a value splits it into pieces no
+pattern matches; the returned text is the stripped, redacted text. The Swift
+side must strip the same sequences (``_ANSI_RE``) before applying the list.
+
+Known gaps (best effort only): a secret wrapped across lines is masked only
+when its first line was masked (``redacted_continuation``) or it is a key body
+(``openssh_key_body``/``pem_body_line``); a value split by a backslash-newline,
+or split by spaces (``AKIA… …``), is not recognised.
+
 The file is loaded at import. If it is missing or malformed the import fails:
 silently skipping redaction would leak secrets to the model and the UI.
 """
@@ -55,6 +65,13 @@ def _load_patterns(path: Path) -> tuple[SecretPattern, ...]:
 
 PATTERNS: tuple[SecretPattern, ...] = _load_patterns(SECRETS_PATH)
 
+# CSI (ESC [ … final), OSC (ESC ] … BEL or ESC \\) and two-character escapes.
+_ANSI_RE = re.compile(
+    r"\x1b\[[0-?]*[ -/]*[@-~]"  # CSI, e.g. colours
+    r"|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?"  # OSC, e.g. window title
+    r"|\x1b[@-Z\\^_]"  # other two-character escapes
+)
+
 
 def _mask(pattern: SecretPattern, match: re.Match[str]) -> str:
     whole = match.group(0)
@@ -69,7 +86,8 @@ def _mask(pattern: SecretPattern, match: re.Match[str]) -> str:
 
 
 def redact(text: str) -> str:
-    """Mask every known secret pattern in ``text``."""
+    """Strip terminal escape sequences, then mask every known secret pattern."""
+    text = _ANSI_RE.sub("", text)
     for pattern in PATTERNS:
         text = pattern.regex.sub(partial(_mask, pattern), text)
     return text
