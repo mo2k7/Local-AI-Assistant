@@ -195,3 +195,31 @@ Two intended changes:
 - `cat ~/code/leaky/certs/ca.pem` is now read-only.
 
 In addition, 39 hardened commands carry the longer exclusion list.
+
+## Review fix round 2 (`78e1e49`, `8e16ae7`)
+
+### Exclusion cost
+
+The benchmark is `git log -p` on the reviewer's repo (10,000 files, 31
+commits; median of 9 runs; load average about 6):
+
+| Exclusions | Time | Ratio | Coverage gaps (git-matcher fuzz, 60k paths) |
+|---|---|---|---|
+| none | 66 ms | 1.00x | n/a |
+| round 1: 106 glob pathspecs | 531 ms | 8.1x | 0 |
+| round 2: 23 default-magic pathspecs | 116 ms | 1.77x | 0 (seeds 1-3) |
+
+**Why round 2 is faster.** Git spends about 2 ms per pathspec here. In
+default pathspec matching `*` also matches `/`, so one pattern covers a name
+as a file or a folder at any depth, and table rows share character-class
+patterns.
+
+**What it also hides.** It keeps `webpack.config.js`, `web.config`,
+`.dockerignore` and `environment.ts` visible. It does hide a few ordinary
+names (pinned in a test): `en.keys.json`, `monkey.keyboard.js`,
+`valid_rss_feed.py`.
+
+### Output filter (Ruling 59)
+
+`filter_git_output` is applied by S4a to hardened git content reads. It
+filters 1 MB in about 37 ms, and a pathological 1 MB header in about 52 ms.
