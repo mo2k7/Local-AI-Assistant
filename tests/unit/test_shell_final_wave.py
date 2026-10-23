@@ -440,3 +440,22 @@ def test_shell_request_permission_is_deferred_to_the_card(h: Harness) -> None:  
     assert "own card" in permission.note
     read_only = h.plugin.permission_class({"resource": {"value": "ls"}})
     assert read_only.required is False
+
+
+# --- Rulings 76e and 76g: network card text; timeouts report the signal -------------------
+
+
+@pytest.mark.asyncio
+async def test_network_card_says_local_servers_too(h: Harness) -> None:  # noqa: F811
+    await h.run("curl https://example.com")
+    assert "uses the network (incl. local servers) (curl)" in h.approver.requests[0].reasons
+
+
+@pytest.mark.asyncio
+async def test_timeout_results_report_the_signal(h: Harness) -> None:  # noqa: F811
+    h.app.done = {"timed_out": True, "exit_code": None, "signal": 15}
+    result = await h.run("ls -la")
+    assert result["timed_out"] is True and result["signal"] == "SIGTERM"
+    assert "SIGTERM" in result["summary"]
+    h.app.done = {"timed_out": True, "exit_code": None, "signal": 9}
+    assert (await h.run("ls -la"))["signal"] == "SIGKILL"

@@ -139,6 +139,7 @@ class RunOutcome:
     # Ruling 82f: a background run whose job had already exited when the app looked for
     # it (``exit_code`` is then the job's own, ``output`` the end of its log).
     background_exited: bool = False
+    signal: int | None = None  # Ruling 76g: the signal that ended a timed-out/stopped run
 
 
 @dataclass
@@ -427,6 +428,7 @@ class ShellSessionClient:
             log_path=_text(params.get("log_path")),
             git_quarantined=max(0, _int(params.get("git_quarantined"), 0) or 0),
             background_exited=_flag(params.get("background_exited")),
+            signal=_int(params.get("signal")),
         )
 
     def _record(

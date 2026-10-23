@@ -224,6 +224,7 @@ starves them. The Settings RPCs (§3.5) and every other RPC stay at 30 per 10 s.
 | `duration_ms` | int ≥ 0 | |
 | `cwd` | string | The session cwd after the command. Absolute; anything else is ignored. The backend classifies the next command against it. |
 | `timed_out` / `stopped` | bool | `true` only when the JSON value is `true`. |
+| `signal` | int, optional | Ruling 76g: the signal that ended a timed-out or stopped run (15 SIGTERM, or 9 SIGKILL after the grace). The model's result carries it by name (`"signal": "SIGTERM"`) and the card summary shows it. |
 | `refused` | string or null | The app refused or ended the run, e.g. `"Interactive prompt detected"`. |
 | `truncated_bytes` | int ≥ 0 | Bytes the engine dropped past its own output cap. |
 | `output` | string | **Required (Ruling 62h).** The model's text: the app's one redaction pass over the run's **raw** captured output, made at the end of the run (below). Never built from the drawer stream. `""` when the command printed nothing. |

@@ -650,3 +650,74 @@ struct ShellSubmoduleResultTests {
     }
 }
 #endif
+
+#if os(macOS)
+/// Rulings 76e, 76g and M2 on the real engine.
+@Suite(.serialized)
+struct ShellRunEndTests {
+    private static let serve = """
+        python3 -c "
+        import socket
+        s = socket.socket(); s.bind(('HOST', 0)); s.listen(1)
+        c = socket.create_connection(('127.0.0.1', s.getsockname()[1])) if 'HOST' == '127.0.0.1' else None
+        a, _ = s.accept(); print('accepted')
+        "
+        """
+
+    /// 76e: an approved network run can serve on loopback (a run without network can't).
+    @Test func approvedNetworkRunsServeOnLoopbackOnly() async throws {
+        let fx = try ShellFixture(); defer { fx.cleanup() }
+        let s = fx.session()
+        let (loop, loopOut) = await s.exec(Self.serve.replacingOccurrences(of: "HOST", with: "127.0.0.1"),
+                                           timeout: 20, allowNetwork: true)
+        #expect(loop.exitCode == 0 && loopOut.contains("accepted"), "\(loopOut)")
+        let (none, noneOut) = await s.exec("python3 -c \"import socket; socket.socket().bind(('127.0.0.1', 0)); print('bound')\"",
+                                           timeout: 20)
+        #expect(none.exitCode != 0 && !noneOut.contains("bound"), "\(noneOut)")
+        await s.terminate()
+    }
+
+    /// 76g: a timed-out run reports the signal that ended it (TERM, or KILL after the grace).
+    @Test func timeoutsReportTheSignal() async throws {
+        let fx = try ShellFixture(); defer { fx.cleanup() }
+        let s = fx.session(graceSeconds: 0.5)
+        let (term, _) = await s.exec("sleep 30", timeout: 1)
+        #expect(term.timedOut && term.signal == SIGTERM, "\(term)")
+        #expect(ShellWire.doneParams(runId: "x", result: term, path: nil, background: false, logPath: nil)["signal"]
+                as? Int == Int(SIGTERM))
+        let (kill, _) = await s.exec("trap '' TERM; sleep 30", timeout: 1)
+        #expect(kill.timedOut && kill.signal == SIGKILL, "\(kill)")
+        await s.terminate()
+    }
+
+    /// M5: a sudo that falls back to a password prompt says why and names Touch ID setup
+    /// (never the exact text that opens the app's setup sheet).
+    @Test func aSudoPasswordPromptGetsTheTouchIDText() async throws {
+        let fx = try ShellFixture(); defer { fx.cleanup() }
+        let faux = fx.base.appendingPathComponent("faux-sudo-prompt").path
+        try "#!/bin/sh\nprintf 'Password:'\nsleep 30\n".write(toFile: faux, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: faux)
+        let s = ShellSession(sessionId: "m5-\(UUID().uuidString.prefix(8))", allowedRoots: [fx.home], home: fx.home,
+                             path: ShellFixture.path, tempRoot: fx.tempRoot, graceSeconds: 0.5, privilegedProgram: faux)
+        let (r, _) = await s.exec("", timeout: 20, privilegedArgv: ["sudo", "-k", "/bin/ls"])
+        #expect(r.refused == ShellSession.sudoPasswordRefusal, "\(r)")
+        #expect(r.refused?.contains("Touch ID for sudo") == true)
+        #expect(r.refused?.contains("Touch ID for sudo is not set up") == false)
+        await s.terminate()
+    }
+
+    /// M2: right after a Stop, the next command waits for the stopped one to be reaped.
+    @Test func theNextCommandWaitsForAStoppedRunToBeReaped() async throws {
+        let fx = try ShellFixture(); defer { fx.cleanup() }
+        let s = fx.session(graceSeconds: 1)
+        let runId = UUID().uuidString
+        async let first = s.exec("trap '' TERM; sleep 30", timeout: 60, runId: runId)
+        try await Task.sleep(nanoseconds: 500_000_000)
+        await s.stop(runId: runId)
+        let (next, out) = await s.exec("echo next")
+        #expect(next.refused == nil && out == "next\n", "\(next)")
+        #expect(await first.0.stopped)
+        await s.terminate()
+    }
+}
+#endif

@@ -37,6 +37,7 @@ import importlib
 import logging
 import os
 import shlex
+import signal as _signal
 from collections import OrderedDict
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
@@ -475,8 +476,11 @@ class ShellPlugin:
         if assessment.refusal is not None:
             return assessment.refusal
         commands = simple_commands(command) or []
+        # Ruling 76e: an approved network run may also serve on loopback (dev servers).
         plan = _Plan(command=command, executed=command, assessment=assessment,
-                     reasons=list(assessment.reasons))
+                     reasons=[r.replace("uses the network", "uses the network (incl. local servers)", 1)
+                              if r.startswith("uses the network") else r
+                              for r in assessment.reasons])
 
         if assessment.sudo:
             if CAP_SUDO_TOUCH_ID not in ctx.client_capabilities:
@@ -699,6 +703,9 @@ class ShellPlugin:
             result["refused"] = _app_text(outcome.refused)
         if outcome.error is not None:
             result["error"] = _app_text(outcome.error)
+        signal_name = self._signal_name(outcome)
+        if signal_name is not None:
+            result["signal"] = signal_name  # Ruling 76g
         if outcome.truncated_bytes:
             result["truncated_bytes"] = outcome.truncated_bytes
         if outcome.output_truncated_bytes:
@@ -716,6 +723,16 @@ class ShellPlugin:
         return result
 
     @staticmethod
+    def _signal_name(outcome: RunOutcome) -> str | None:
+        """Ruling 76g: the signal that ended a timed-out or stopped run, by name."""
+        if outcome.signal is None or not (outcome.timed_out or outcome.stopped):
+            return None
+        try:
+            return _signal.Signals(outcome.signal).name
+        except ValueError:
+            return f"signal {outcome.signal}"
+
+    @staticmethod
     def _summary(outcome: RunOutcome, *, background: bool) -> str:
         """Card preview. Backend/app text only: never the command's output, which the
         model controls (it could otherwise spoof the app's sudo setup trigger)."""
@@ -731,10 +748,12 @@ class ShellPlugin:
             return "No background job started"
         if background:
             return f"Started in the background (job {outcome.run_id})"
+        name = ShellPlugin._signal_name(outcome)
+        how = f" ({name})" if name else ""
         if outcome.timed_out:
-            return f"Timed out · {seconds:.1f} s"
+            return f"Timed out · {seconds:.1f} s{how}"
         if outcome.stopped:
-            return f"Stopped · {seconds:.1f} s"
+            return f"Stopped · {seconds:.1f} s{how}"
         if outcome.exit_code is None:
             return f"Finished · {seconds:.1f} s"
         return f"Exit {outcome.exit_code} · {seconds:.1f} s"

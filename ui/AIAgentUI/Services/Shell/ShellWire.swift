@@ -75,6 +75,8 @@ enum ShellWire {
             "output_truncated_bytes": max(result.modelOutputTruncatedBytes, 0),
         ]
         if let path, !path.isEmpty { params["path"] = path }
+        // Ruling 76g: the signal that ended a timed-out or stopped run (e.g. 15 or 9).
+        if let signal = result.signal, result.timedOut || result.stopped { params["signal"] = Int(signal) }
         let hint = [result.hint, result.notice].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n")
         if !hint.isEmpty { params["hint"] = hint }
         if result.gitQuarantined > 0 { params["git_quarantined"] = result.gitQuarantined }   // Ruling 77e

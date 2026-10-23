@@ -455,6 +455,10 @@ enum SandboxProfile {
         if allowOpen { machAllow.append("(global-name-regex \(quote(Self.launchServicesMachRegex)))") }
         lines.append("(allow mach-lookup " + machAllow.joined(separator: " ") + ")")
 
+        // Ruling 76e: an approved network run may serve on loopback (dev servers). SBPL can't
+        // narrow binding or accepting to loopback: its `(local ip "localhost:*")` filter also
+        // matches a bind to 0.0.0.0 and a connection arriving on a LAN address (probed with
+        // sandbox-exec), so a network run's profile leaves the network open, as before.
         if !allowNetwork { lines.append("(deny network*)") }
         return lines.joined(separator: "\n") + "\n"
     }

@@ -237,7 +237,15 @@ actor ShellSession {
             return ShellRunResult(exitCode: nil, durationMs: Self.ms(since: started), cwd: lastCwd, timedOut: false,
                                   stopped: true, refused: nil, truncatedBytes: 0)
         }
-        guard activeRunId == nil else { return refuse("Another command is still running in this shell.") }
+        // M2: a run that was just stopped may still be in its SIGTERM→SIGKILL grace; wait
+        // for it to be reaped (up to the grace plus a little) before refusing.
+        if activeRunId != nil {
+            let deadline = Date().addingTimeInterval(graceSeconds + 0.5)
+            while activeRunId != nil, Date() < deadline { try? await Task.sleep(nanoseconds: 50_000_000) }
+        }
+        guard activeRunId == nil else {
+            return refuse("Another command is still running in this shell; try again in a few seconds.")
+        }
         // Ruling 77f: a grant must not outlive its run (no background job holds one).
         if r.background, !r.extraWritePaths.isEmpty || !r.gitArgv.isEmpty {
             return refuse(Self.backgroundGrantRefusal)
@@ -390,8 +398,9 @@ actor ShellSession {
                                                  keepGroups: backgroundJobs.groupIds)
             if end == .exited {
                 exitCode = status.flatMap(ShellProcess.exitCode(fromWaitStatus:))
-                signal = status.flatMap(ShellProcess.signal(fromWaitStatus:))
             }
+            // Ruling 76g: a timed-out or stopped run reports the signal that ended it.
+            signal = status.flatMap(ShellProcess.signal(fromWaitStatus:))
         }
 
         // Adopt the post-command cwd + exports only from a well-formed report
@@ -1471,8 +1480,8 @@ actor ShellSession {
         let status = await process.terminate(grace: end == .exited ? 0 : graceSeconds, keepGroups: [])
         if end == .exited {
             exitCode = status.flatMap(ShellProcess.exitCode(fromWaitStatus:))
-            signal = status.flatMap(ShellProcess.signal(fromWaitStatus:))
         }
+        signal = status.flatMap(ShellProcess.signal(fromWaitStatus:))           // Ruling 76g
         var refusedAfter: String?
         for snapshot in snapshots where !snapshot.resultIsSafe() {
             refusedAfter = Self.submoduleURLRefusal
@@ -1692,6 +1701,10 @@ actor ShellSession {
     // MARK: Privileged (sudo) — Rulings 26, 47
 
     static let privilegedRefusal = "privileged run requires sudo -k"
+    /// M5: a sudo that fell back to a password prompt (Touch ID for sudo unavailable).
+    static let sudoPasswordRefusal = "sudo asked for a password: Touch ID for sudo wasn't available (set up "
+        + "Touch ID for sudo, or it can't be used right now, e.g. with the lid closed). The shell can't type "
+        + "passwords; try again with Touch ID available, or run this in Terminal."
     /// PATH for a privileged (sudo) child: fixed, never the session's PATH, so
     /// neither sudo nor its target is found through a model-planted directory.
     static let privilegedPath = "/usr/bin:/bin:/usr/sbin:/sbin"
@@ -1711,7 +1724,7 @@ actor ShellSession {
                     collector: RunCollector? = nil, signal: Int32? = nil) -> ShellRunResult {
             ShellRunResult(exitCode: exitCode, durationMs: Self.ms(since: started), cwd: cwd,
                            timedOut: end == .timeout, stopped: end == .stopped,
-                           refused: end == .prompt ? Self.promptRefusal : nil, truncatedBytes: truncated,
+                           refused: end == .prompt ? Self.sudoPasswordRefusal : nil, truncatedBytes: truncated,
                            modelOutput: collector?.modelOutput ?? "",
                            modelOutputTruncatedBytes: collector?.modelOutputTruncatedBytes ?? 0, signal: signal)
         }
@@ -1762,7 +1775,8 @@ actor ShellSession {
             exitCode = status.flatMap(ShellProcess.exitCode(fromWaitStatus:))
             signal = status.flatMap(ShellProcess.signal(fromWaitStatus:))
         } else {
-            await process.terminate(grace: graceSeconds, keepGroups: [])
+            let status = await process.terminate(grace: graceSeconds, keepGroups: [])
+            signal = status.flatMap(ShellProcess.signal(fromWaitStatus:))      // Ruling 76g
         }
         return result(exitCode: exitCode, end: end, cwd: cwd, truncated: collector.truncated,
                       collector: collector, signal: signal)
