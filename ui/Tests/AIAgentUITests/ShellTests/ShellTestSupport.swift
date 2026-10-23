@@ -26,7 +26,7 @@ struct ShellFixture {
         }
     }
 
-    func session(graceSeconds: TimeInterval = 2, outputCap: Int = 1_048_576,
+    func session(graceSeconds: TimeInterval = 2, outputCap: Int = ShellSession.modelOutputBudget,
                  privilegedProgram: String = "/usr/bin/sudo") -> ShellSession {
         ShellSession(sessionId: "test-\(UUID().uuidString.prefix(8))", allowedRoots: [home], home: home,
                      path: Self.path, tempRoot: tempRoot, graceSeconds: graceSeconds, outputCap: outputCap,

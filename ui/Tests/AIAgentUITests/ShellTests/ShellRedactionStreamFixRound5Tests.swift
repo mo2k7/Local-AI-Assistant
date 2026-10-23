@@ -318,9 +318,8 @@ import Testing
             let q = StreamProbe(cap: 1000).run(chunked(Array(t.utf8), size: 256))
             #expect(!leaks([body], in: q.drawer, minRun: 6), "pos \(pos): \(q.drawer.suffix(90).debugDescription)")
             #expect(!leaks([body], in: q.model, minRun: 6), "pos \(pos) model \(q.model.suffix(40))")
-            let allowed = String(decoding: Array(t.utf8).prefix(1000), as: UTF8.self)
-                .components(separatedBy: "after cap line\n").count
-            #expect(q.drawer.components(separatedBy: "after cap line\n").count <= allowed, "pos \(pos): text past the cap")
+            // Ruling 82c: the drawer keeps rolling past the model budget.
+            #expect(q.drawer.contains("after cap line\n"), "pos \(pos): the drawer froze")
         }
     }
 
@@ -350,17 +349,17 @@ import Testing
         #expect(dropped == 0)
     }
 
-    /// Past the cap, the model text ends with a marker added AFTER redaction,
-    /// and an incomplete trailing line (which could be a cut secret) is dropped
-    /// and counted.
-    @Test func modelOutputTruncationDropsTheCutLineAndAddsAMarker() {
-        let text = "first line\nsecond API_KEY=FaKeVal" + String(repeating: "z", count: 2000)
-        let p = StreamProbe(cap: 40).run([StreamStep(bytes: Array(text.utf8))])
-        #expect(p.model.hasPrefix("first line\n"), "\(p.model.debugDescription)")
+    /// Ruling 82c: past the budget the model text is the head and a rolling tail around an
+    /// omitted-bytes marker added AFTER redaction; the head's incomplete last line and the
+    /// tail's incomplete first line (either could be a cut secret) are dropped and counted.
+    @Test func modelOutputTruncationDropsTheCutLinesAndAddsAMarker() {
+        let text = "first line\nsecond API_KEY=FaKeVal" + String(repeating: "z", count: 2000) + "\nlast line\n"
+        let p = StreamProbe(cap: 400).run([StreamStep(bytes: Array(text.utf8))])
+        #expect(p.model.hasPrefix("first line\n[… "), "\(p.model.debugDescription)")
         #expect(!p.model.contains("FaKeVal"), "\(p.model.debugDescription)")
-        #expect(p.model.hasSuffix("…[\(p.collector.modelOutputTruncatedBytes) bytes not captured]…\n"),
-                "\(p.model.debugDescription)")
-        #expect(p.collector.modelOutputTruncatedBytes == text.utf8.count - "first line\n".utf8.count)
+        #expect(p.model.hasSuffix(" bytes omitted …]\nlast line\n"), "\(p.model.debugDescription)")
+        #expect(p.collector.modelOutputTruncatedBytes
+                == text.utf8.count - "first line\n".utf8.count - "last line\n".utf8.count)
     }
 
     // MARK: Rulings 62i / 62j — \r overwrites, string bounds, escapes touching a secret

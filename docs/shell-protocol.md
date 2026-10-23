@@ -225,8 +225,13 @@ default) neither counts nor refuses them. The Settings RPCs (§3.5) stay limited
 Only the first `shell.done` for a waiting run counts. Malformed fields are coerced
 safely: a wrong type becomes null, `0` or `false`.
 
-**How the app makes `output`** (Ruling 62h). It keeps the run's raw output, bounded by
-the engine's output cap, and at the end of the run:
+**How the app makes `output`** (Rulings 62h, 82c). It keeps the run's raw output: the
+first 64 KiB (head) and a rolling tail of the last 192 KiB across the whole stream, so the
+end of a long build or test run (its failure summary) always reaches the model. Past that
+budget the head's incomplete last line and the tail's incomplete first line are dropped,
+each part is redacted on its own, and `[… N bytes omitted …]` (N counts every raw byte
+left out) goes between them; `output_truncated_bytes` and `truncated_bytes` carry N. The
+drawer stream keeps rolling; it no longer freezes at a cap. At the end of the run:
 1. decodes it once as UTF-8 (invalid bytes become U+FFFD);
 2. strips terminal control sequences and runs the full redactor once over the whole
    text (`secrets.json`, no streaming state), in the order of §3.2.1: a lone `\r`

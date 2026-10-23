@@ -81,10 +81,14 @@ final class RunCollector: @unchecked Sendable {
     private let clock: ShellStreamClock
     private var completion: ((End) -> Void)?
 
-    // Raw output (the model text's only source).
-    private var raw: [UInt8] = []
-    private(set) var forwarded = 0                 // raw bytes accepted (<= cap)
-    private(set) var truncated = 0                 // raw bytes past the cap
+    // Raw output (the model text's only source). Ruling 82c: the first `headLimit`
+    // bytes and a rolling tail of the last `tailLimit` across the whole stream.
+    private var headRaw: [UInt8] = []
+    private var tailRaw: [UInt8] = []
+    private let headLimit: Int
+    private let tailLimit: Int
+    private(set) var forwarded = 0                 // raw bytes received
+    private(set) var truncated = 0                 // raw bytes in neither the head nor the tail
     private(set) var captured: [UInt8] = []
     private(set) var modelOutput = ""
     private(set) var modelOutputTruncatedBytes = 0
@@ -136,6 +140,9 @@ final class RunCollector: @unchecked Sendable {
          queue: DispatchQueue, redactor: ShellRedactor = .shared, clock: ShellStreamClock = DispatchStreamClock(),
          completion: @escaping (End) -> Void) {
         self.cap = cap
+        // Ruling 82c: production (cap 256 KiB) keeps 64 KiB of head and 192 KiB of tail.
+        headLimit = min(65_536, max(cap, 0) / 4)
+        tailLimit = max(cap, 0) - headLimit
         self.forward = forward
         self.capture = capture
         self.detectPrompts = detectPrompts
@@ -159,20 +166,10 @@ final class RunCollector: @unchecked Sendable {
         if capture, captured.count < Self.captureLimit {
             captured.append(contentsOf: bytes.prefix(Self.captureLimit - captured.count))
         }
-        if capReached { truncated += bytes.count; return }      // nothing more is ever kept or shown
-        let accept = max(0, min(cap - forwarded, bytes.count))
-        if accept > 0 {
-            let slice = bytes.prefix(accept)
-            raw.append(contentsOf: slice)
-            forwarded += accept
-            if forward != nil { feedDisplay(slice) }
-        }
-        truncated += bytes.count - accept
-        if accept < bytes.count {
-            capReached = true
-            flush(.cap)
-            return
-        }
+        keepForModel(bytes)
+        // Ruling 82c: the drawer keeps rolling (no freeze at the model budget). The PTY is
+        // read on this queue, so a flood is paced by how fast it is shown.
+        if forward != nil { feedDisplay(bytes) }
         if unflushed >= Self.flushBatchUnits { flush(.partial) } else { armTimer() }
         if detectPrompts { schedulePromptCheck() }
     }
@@ -181,8 +178,31 @@ final class RunCollector: @unchecked Sendable {
         guard let completion else { return }
         self.completion = nil
         flush(.end)
-        (modelOutput, modelOutputTruncatedBytes) = redactor.modelText(raw: raw, truncatedBytes: truncated)
+        if tailRaw.count > tailLimit {
+            truncated += tailRaw.count - tailLimit
+            tailRaw.removeFirst(tailRaw.count - tailLimit)
+        }
+        (modelOutput, modelOutputTruncatedBytes) = redactor.modelText(head: headRaw, tail: tailRaw,
+                                                                      omittedBytes: truncated)
         completion(end)
+    }
+
+    /// Ruling 82c: the head, then a rolling tail (trimmed in batches, amortised).
+    private func keepForModel(_ bytes: ArraySlice<UInt8>) {
+        forwarded += bytes.count
+        var rest = bytes
+        let room = headLimit - headRaw.count
+        if room > 0, tailRaw.isEmpty {
+            headRaw.append(contentsOf: rest.prefix(room))
+            rest = rest.dropFirst(room)
+        }
+        guard !rest.isEmpty else { return }
+        tailRaw.append(contentsOf: rest)
+        if tailRaw.count > 2 * max(tailLimit, 1) {
+            let drop = tailRaw.count - tailLimit
+            truncated += drop
+            tailRaw.removeFirst(drop)
+        }
     }
 
     // MARK: Decoding and stripping

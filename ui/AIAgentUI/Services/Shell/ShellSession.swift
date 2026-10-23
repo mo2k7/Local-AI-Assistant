@@ -142,6 +142,8 @@ actor ShellSession {
         + "Downloads or iCloud Drive. The shell runs without this app's permissions; allow access for bash "
         + "in System Settings > Privacy & Security, or work in another folder."
     static let maxTimeout: TimeInterval = 30 * 60
+    /// Ruling 82c: the model text keeps 64 KiB of head plus a 192 KiB rolling tail.
+    static let modelOutputBudget = 65_536 + 196_608
 
     private let allowedRoots: [URL]
     private let home: URL
@@ -190,7 +192,7 @@ actor ShellSession {
 
     init(sessionId: String, allowedRoots: [URL], home: URL, path: String,
          tempRoot: URL = FileManager.default.temporaryDirectory, graceSeconds: TimeInterval = 2,
-         outputCap: Int = 1_048_576, disclaim: @escaping DisclaimedSpawn.Disclaim = DisclaimedSpawn.systemDisclaim,
+         outputCap: Int = ShellSession.modelOutputBudget, disclaim: @escaping DisclaimedSpawn.Disclaim = DisclaimedSpawn.systemDisclaim,
          privilegedProgram: String = "/usr/bin/sudo") {
         self.privilegedProgram = privilegedProgram
         self.sessionId = sessionId

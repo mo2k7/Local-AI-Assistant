@@ -531,6 +531,43 @@ struct ShellRedactor: @unchecked Sendable {      // NSRegularExpression is immut
         return (out, truncated)
     }
 
+    /// Ruling 82c: the model text of a head and a rolling tail with `omittedBytes` between
+    /// them. The head's incomplete last line and the tail's incomplete first line (either
+    /// could be a cut secret) are dropped and counted; each part is redacted on its own and
+    /// the marker `[… N bytes omitted …]` is added after redaction. With nothing omitted the
+    /// two parts are contiguous and this is `modelText(raw:truncatedBytes: 0)`.
+    func modelText(head: [UInt8], tail: [UInt8], omittedBytes: Int) -> (text: String, truncatedBytes: Int) {
+        guard omittedBytes > 0 else { return modelText(raw: head + tail, truncatedBytes: 0) }
+        let headEnd = Self.byteCutEnd(head)
+        let tailStart = Self.byteCutStart(tail)
+        let omitted = omittedBytes + (head.count - headEnd) + tailStart
+        var out = modelText(raw: Array(head[..<headEnd]), truncatedBytes: 0).text
+        if !out.isEmpty, !out.hasSuffix("\n") { out += "\n" }
+        out += "[… \(omitted) bytes omitted …]\n"
+        out += modelText(raw: Array(tail[tailStart...]), truncatedBytes: 0).text
+        return (out, omitted)
+    }
+
+    /// Where a head cut mid-line ends: after its last line break; a >16 KiB last line keeps
+    /// all but its last token.
+    static func byteCutEnd(_ bytes: [UInt8]) -> Int {
+        if let lastBreak = bytes.lastIndex(where: { $0 == 0x0A || $0 == 0x0D }), bytes.count - lastBreak - 1 <= 16_384 {
+            return lastBreak + 1
+        }
+        if bytes.count <= 16_384 { return 0 }
+        return (bytes.lastIndex(where: { $0 == 0x20 || $0 == 0x09 || $0 == 0x0A || $0 == 0x0D }) ?? -1) + 1
+    }
+
+    /// Where a tail cut mid-line starts: after its first line break; a >16 KiB first line
+    /// loses only its first token.
+    static func byteCutStart(_ bytes: [UInt8]) -> Int {
+        if let firstBreak = bytes.firstIndex(where: { $0 == 0x0A || $0 == 0x0D }), firstBreak <= 16_384 {
+            return firstBreak + 1
+        }
+        if bytes.count <= 16_384 { return bytes.count }
+        return (bytes.firstIndex(where: { $0 == 0x20 || $0 == 0x09 || $0 == 0x0A || $0 == 0x0D }) ?? (bytes.count - 1)) + 1
+    }
+
     /// Where the incomplete last line of a capped output starts (that line is
     /// dropped); a pathological >16 K-unit line loses only its last token.
     static func trailingCutStart(_ units: [UInt16]) -> Int {

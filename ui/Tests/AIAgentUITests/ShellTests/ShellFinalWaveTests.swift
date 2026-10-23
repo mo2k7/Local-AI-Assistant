@@ -195,3 +195,42 @@ struct ShellBackgroundJobReportTests {
     }
 }
 #endif
+
+#if os(macOS)
+/// Ruling 82c: past the budget the model text keeps the head (first 64 KiB) and a rolling
+/// tail (last 192 KiB) with an "[… N bytes omitted …]" marker, so the failure summary at the
+/// end is never lost; the drawer keeps rolling.
+@Suite(.serialized)
+struct ShellOutputTailTests {
+    @Test func theEndOfALongOutputReachesTheModelAndTheDrawer() async throws {
+        let fx = try ShellFixture(); defer { fx.cleanup() }
+        let s = fx.session()
+        let (r, drawer) = await s.exec("seq 1 400000; echo FINAL-SUMMARY: 3 failed", timeout: 60)
+        #expect(r.exitCode == 0)
+        #expect(r.modelOutput.hasPrefix("1\n2\n3\n"), "\(r.modelOutput.prefix(40).debugDescription)")
+        #expect(r.modelOutput.hasSuffix("FINAL-SUMMARY: 3 failed\n"), "\(r.modelOutput.suffix(80).debugDescription)")
+        #expect(r.modelOutput.contains(" bytes omitted …]\n"))
+        #expect(r.modelOutput.utf8.count <= 65_536 + 196_608 + 64)
+        #expect(r.modelOutputTruncatedBytes > 2_000_000 && r.truncatedBytes > 0)
+        #expect(drawer.contains("FINAL-SUMMARY: 3 failed"), "the drawer froze")
+        await s.terminate()
+    }
+
+    @Test func aSecretCutAtEitherEdgeNeverReachesTheModel() {
+        let body = "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789abcd"
+        for (headLen, tailLen) in [(100, 300), (64, 192)] {
+            for pos in stride(from: headLen - 30, through: headLen + 5, by: 1) {
+                var raw = Array(String(repeating: "x", count: max(pos, 0)).utf8) + Array(("sk-proj-" + body + "\n").utf8)
+                raw += Array(String(repeating: "m", count: 5000).utf8)
+                raw += Array(("sk-proj-" + body + "\nend\n").utf8)
+                let collector = RunCollector(cap: headLen + tailLen, forward: nil, detectPrompts: false,
+                                             queue: DispatchQueue(label: "t")) { _ in }
+                collector.ingest(raw[...])
+                collector.finish(.exited)
+                #expect(!collector.modelOutput.contains("AbCdEfGh"), "pos \(pos): \(collector.modelOutput.debugDescription)")
+                #expect(collector.modelOutput.contains("bytes omitted"))
+            }
+        }
+    }
+}
+#endif
