@@ -23,16 +23,19 @@ import os
 import random
 import re
 import sys
+import time
 from pathlib import Path
 
 import pytest
 
 from agent_host.adapters.tools.shell import classifier
+from agent_host.adapters.tools.shell.output import cap_output
 from agent_host.adapters.tools.shell.redact import PATTERNS, SecretPattern, redact
 
 from .shell_perf_workload import (
     FIXTURES,
     SNAPSHOT_PATH,
+    CorpusEntry,
     Workload,
     build_workload,
     fuzz_samples,
@@ -43,6 +46,9 @@ from .shell_perf_workload import (
     reference_redact,
     run_entry,
     sha,
+    stats,
+    timed,
+    walking_entries,
 )
 
 
@@ -338,3 +344,82 @@ def test_required_regex_is_found_in_every_match(pattern: SecretPattern) -> None:
 def test_stale_pin_falls_back_to_plain_sub() -> None:
     assert redact_mod._accelerator("github_token", "\\bgh_[a-z]+") == {}
     assert redact_mod._accelerator("not_accelerated", "x") == {}
+
+
+# ---------------------------------------------------------------------------
+# Time budgets (skipped with AI_AGENT_SKIP_PERF=1)
+# ---------------------------------------------------------------------------
+
+# Milliseconds, about 3x the post-optimisation numbers measured on the
+# development Mac (Apple silicon, Python 3.13, under load from parallel jobs;
+# see the evidence file), on robust statistics: p95 over ~4k calls, medians of
+# several runs. The walk and redact budgets sit below the pre-optimisation
+# times (280-400 ms and 225-340 ms), so a revert fails them. cap_output takes
+# ~0.016 ms; its budget is 6x because 3x of that is within timer and GC noise,
+# and it still flags any O(n) copy of the 10 MB input (milliseconds).
+BUDGET_CLASSIFY_TYPICAL_P95 = 2.0  # measured 0.31-0.6
+BUDGET_WALK_REPO_COLD = 250.0  # measured 68-85
+BUDGET_WALK_REPO_WARM_MEDIAN = 200.0  # measured 58-70
+BUDGET_REDACT_1MB_MEDIAN = 220.0  # measured 72-73
+BUDGET_CAP_OUTPUT_10MB_MEDIAN = 0.1  # measured 0.015-0.016
+# Coverage tracing (the default `poetry run pytest`) slows these paths by
+# 1.0-1.8x (measured), so traced runs get twice the budget.
+TRACED_SLOWDOWN = 2.0
+
+perf = pytest.mark.skipif(os.environ.get("AI_AGENT_SKIP_PERF") == "1",
+                          reason="AI_AGENT_SKIP_PERF=1")
+
+
+def _budget(ms: float) -> float:
+    monitoring = getattr(sys, "monitoring", None)
+    traced = sys.gettrace() is not None or (
+        monitoring is not None and monitoring.get_tool(monitoring.COVERAGE_ID) is not None)
+    return ms * (TRACED_SLOWDOWN if traced else 1.0)
+
+
+def _report(name: str, value: float, budget: float) -> None:
+    print(f"\n[shell-perf] {name}: {value:.3f} ms (budget {budget:.3f} ms)")
+
+
+@perf
+def test_budget_classify_typical_command_p95(workload: Workload) -> None:
+    walking = walking_entries(workload)
+    typical = [e for i, e in enumerate(load_corpus()) if i not in walking]
+    samples: list[float] = []
+    for _ in range(5):
+        for entry in typical:
+            start = time.perf_counter()
+            run_entry(workload, entry)
+            samples.append(time.perf_counter() - start)
+    p95 = stats(samples).p95
+    budget = _budget(BUDGET_CLASSIFY_TYPICAL_P95)
+    _report("classify typical p95", p95, budget)
+    assert p95 < budget
+
+
+@perf
+def test_budget_recursive_walk_over_realistic_repo(workload: Workload) -> None:
+    entry = CorpusEntry("walk", "app", "rg TODO")
+    cold = stats(timed(lambda: run_entry(workload, entry), 1)).max
+    warm = stats(timed(lambda: run_entry(workload, entry), 7)).p50
+    assert run_entry(workload, entry).read_only  # the whole 15k-entry tree was walked
+    _report("walk repo cold", cold, _budget(BUDGET_WALK_REPO_COLD))
+    _report("walk repo warm median", warm, _budget(BUDGET_WALK_REPO_WARM_MEDIAN))
+    assert cold < _budget(BUDGET_WALK_REPO_COLD)
+    assert warm < _budget(BUDGET_WALK_REPO_WARM_MEDIAN)
+
+
+@perf
+def test_budget_redact_1mb_of_mixed_output() -> None:
+    big = mixed_output()
+    median = stats(timed(lambda: redact(big), 5)).p50
+    _report("redact 1 MB median", median, _budget(BUDGET_REDACT_1MB_MEDIAN))
+    assert median < _budget(BUDGET_REDACT_1MB_MEDIAN)
+
+
+@perf
+def test_budget_cap_output_10mb() -> None:
+    huge = mixed_output(10 * (1 << 20))
+    median = stats(timed(lambda: cap_output(huge), 51)).p50
+    _report("cap_output 10 MB median", median, _budget(BUDGET_CAP_OUTPUT_10MB_MEDIAN))
+    assert median < _budget(BUDGET_CAP_OUTPUT_10MB_MEDIAN)

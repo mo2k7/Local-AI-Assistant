@@ -726,6 +726,8 @@ def measure(workload: Workload, *, scale: int = 1) -> dict[str, Stats]:
         results[f"walk_{name}_warm"] = stats(warm)
     big = mixed_output()
     results["redact_1mb"] = stats(timed(lambda: redact(big), 10 * scale))
+    capped = big[:30_000]  # what a capped tool result holds
+    results["redact_30kb"] = stats(timed(lambda: redact(capped), 100 * scale))
     huge = mixed_output(10 * (1 << 20))
     results["cap_output_10mb"] = stats(timed(lambda: cap_output(huge), 200 * scale))
     return results
