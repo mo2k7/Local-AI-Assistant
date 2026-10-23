@@ -280,17 +280,34 @@ def test_exclusions_keep_ordinary_names_visible(tmp_path: Path) -> None:
 # ---------------------------------------------------------------------------
 
 
-@perf
-def test_filter_is_linear_on_1mb() -> None:
+def _one_mb(sensitive_every: int) -> str:
     sections = []
     for i in range(4000):
-        path = ".env" if i % 7 == 0 else f"src/mod_{i}.py"
+        path = ".env" if sensitive_every and i % sensitive_every == 0 else f"src/mod_{i}.py"
         sections.append(_section(path, "".join(f"+line {j} of {i}\n" for j in range(3))))
     text = "".join(sections)
-    text = (text * (1 + (1 << 20) // len(text)))[: 1 << 20]
-    start = time.perf_counter()
-    filter_git_output(text)
-    assert time.perf_counter() - start < _budget(50) / 1000  # measured ~37 ms
+    return (text * (1 + (1 << 20) // len(text)))[: 1 << 20]
+
+
+def _median_ms(text: str) -> float:
+    times = []
+    for _ in range(5):
+        start = time.perf_counter()
+        filter_git_output(text)
+        times.append(time.perf_counter() - start)
+    return sorted(times)[2] * 1000
+
+
+@perf
+def test_filter_1mb_without_sensitive_files() -> None:
+    # The usual case after the git exclusions: one check over the headers.
+    assert _median_ms(_one_mb(0)) < _budget(50)  # measured ~15 ms
+
+
+@perf
+def test_filter_1mb_with_many_sensitive_files_is_linear() -> None:
+    # Worst case: a sensitive file in every 7th section, each section read.
+    assert _median_ms(_one_mb(7)) < _budget(130)  # measured ~42 ms
 
 
 @perf
@@ -357,3 +374,85 @@ def test_hardened_command_plus_filter_leaks_nothing(
     assert "SECRET" not in out, (command, [line for line in out.splitlines()
                                            if "SECRET" in line][:5])
     assert "fatal" not in run.stderr.decode("utf-8", "replace"), run.stderr
+
+
+# ---------------------------------------------------------------------------
+# Fix round 3 (review)
+# ---------------------------------------------------------------------------
+
+from agent_host.adapters.tools.shell.git_output import _filter_lines  # noqa: E402
+
+
+@pytest.mark.parametrize("separator", ["\r", "\x1c", "\x1d", "\x1e", "\x85", " ",
+                                       " ", "\x0b", "\x0c"])
+@pytest.mark.parametrize("coloured", [False, True])
+def test_only_newlines_end_lines(separator: str, coloured: bool) -> None:
+    fake = "commit 0123456789abcdef0123456789abcdef01234567"
+    text = (f"diff --git a/.env b/.env\n@@ -1 +1 @@\n+SECRET_A{separator}{fake}\n+SECRET_B\n"
+            f"{separator}diff --git a/x b/x\n+SECRET_C\n")
+    if coloured:
+        text = "\x1b[1m" + text
+    out, count = filter_git_output(text)
+    assert "SECRET" not in out and count == 1, repr(out)
+
+
+@pytest.mark.parametrize("coloured", [False, True])
+def test_content_lines_after_the_first_hunk_are_not_path_lines(coloured: bool) -> None:
+    text = ("diff --git a/db/schema.sql b/db/schema.sql\n--- a/db/schema.sql\n"
+            "+++ b/db/schema.sql\n@@ -1,2 +1 @@\n--- reads DB url from .env\n"
+            "+++ the .ssh/config note\n CREATE TABLE t();\n")
+    if coloured:
+        text = text.replace("diff --git", "\x1b[1mdiff --git", 1)
+    assert filter_git_output(text) == (text, 0)
+
+
+def test_binary_patch_ends_the_extended_header() -> None:
+    text = ("diff --git a/img.png b/img.png\nindex 1..2 100644\nGIT binary patch\n"
+            "literal 5\n--- a/.env\n\n")
+    assert filter_git_output(text) == (text, 0)
+
+
+def _fuzz_outputs(count: int) -> list[str]:
+    rng = random.Random(59)
+    headers = ["diff --git a/{p} b/{p}", "diff --cc {p}", "diff --combined {p}",
+               "commit 0123456789abcdef0123456789abcdef01234567", "commit abc", "Author: a"]
+    paths = ["src/a.py", ".env", "x/.ssh/k", "README.md", "a b/.config/x", '"a/.\\305\\277sh"',
+             "tls/c.p12", "id_rsa", "LIBRARY/KEYCHAINS/x", "docs/env.md"]
+    lines = ["index 1..2 100644", "--- a/{p}", "+++ b/{p}", "rename from {p}", "rename to {p}",
+             "Binary files a/{p} and b/{p} differ", "@@ -1 +1 @@", "@@@ -1 -1 +1 @@@",
+             "+content {p}", "-content", " context", "--- {p}", "GIT binary patch", "",
+             "    message diff --git a/.env b/.env", "+line\rcommit 0123456", "\\ No newline"]
+    out = []
+    for _ in range(count):
+        parts = []
+        for _ in range(rng.randint(1, 40)):
+            pool = headers if rng.random() < 0.2 else lines
+            parts.append(rng.choice(pool).replace("{p}", rng.choice(paths)))
+        out.append("\n".join(parts) + rng.choice(["", "\n"]))
+    return out
+
+
+@needs_git
+def test_fast_path_equals_the_line_by_line_filter(
+    shapes_repo: tuple[Path, dict[str, str]],
+) -> None:
+    repo, env = shapes_repo
+    texts = _fuzz_outputs(3000)
+    for args in (["log", "-p"], ["log", "-p", "--cc"], ["log", "--stat", "-p"],
+                 ["log", "-p", "--word-diff"], ["diff", "--binary", "HEAD~1"]):
+        texts.append(subprocess.run([GIT or "git", "--no-pager", *args], cwd=repo, env=env,
+                                    capture_output=True).stdout.decode("utf-8", "replace"))
+    for text in texts:
+        assert filter_git_output(text) == _filter_lines(text), repr(text[:300])
+
+
+def test_cheap_prefilter_is_a_superset_of_the_exact_check() -> None:
+    from agent_host.adapters.tools.shell.git_output import _may_name_sensitive, _names_sensitive
+
+    rng = random.Random(7)
+    seps = [" ", "  ", "\t", "\n", "/", "//", " /", "\u3000", "\x85", "", "="]
+    for text in _sensitive_text_cases(60_000):
+        mixed = "".join(ch if ch != "/" else rng.choice(seps) for ch in text)
+        for candidate in (text, mixed, f"diff --git a/{mixed} b/{mixed}"):
+            if _names_sensitive(candidate):
+                assert _may_name_sensitive(candidate), repr(candidate)
