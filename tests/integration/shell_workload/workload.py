@@ -520,3 +520,23 @@ def percentiles(values: list[float]) -> dict[str, float]:
     return {"n": len(ordered), "p50": statistics.median(ordered) if ordered else float("nan"),
             "p95": pct(95), "min": ordered[0] if ordered else float("nan"),
             "max": ordered[-1] if ordered else float("nan")}
+
+
+# --------------------------------------------------------------------------- helpers
+
+
+def run_one(app: HarnessApp, chat: str, command: str, *, owner: list[tuple[str, bool]] | None = None,
+            timeout: float = 60.0, **args: Any) -> Turn:
+    """One model turn that runs one shell command."""
+    return app.turn(chat, [call(action="run", command=command, **args)], owner=owner,
+                    timeout=timeout)
+
+
+def leaked(texts: list[str], secrets: list[str], *, window: int = 12) -> list[str]:
+    """The secrets (or any ``window``-character slice of one) found in ``texts``."""
+    found = []
+    for secret in secrets:
+        slices = {secret[i:i + window] for i in range(0, max(1, len(secret) - window + 1))}
+        if any(s and s in text for text in texts for s in slices):
+            found.append(secret)
+    return found

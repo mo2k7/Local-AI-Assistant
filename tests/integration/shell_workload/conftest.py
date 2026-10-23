@@ -11,6 +11,7 @@ The app is never launched, and nothing needs the network.
 from __future__ import annotations
 
 import base64
+import json
 import os
 import shutil
 import time
@@ -53,6 +54,15 @@ class World:
     owner: Owner
     metrics: dict[str, Any] = field(default_factory=dict)
     capabilities: list[str] = field(default_factory=lambda: ["shell"])
+
+    def record(self, section: str, key: str, value: Any) -> None:
+        """A measured number or observation for the evidence report."""
+        self.metrics.setdefault(section, {})[key] = value
+
+    def model_texts(self) -> list[str]:
+        """Every shell response any model turn has received so far, as JSON text."""
+        with ScriptedModel.lock:
+            return [json.dumps(r.response) for r in ScriptedModel.records if r.response]
 
     def fresh_dir(self, name: str) -> Path:
         path = self.work / name
@@ -101,11 +111,17 @@ def world(harness_binary: Path, tmp_path_factory: pytest.TempPathFactory) -> Ite
     work = home / "work"
     for path in (work, root / "tmp", root / "state", root / "audit"):
         path.mkdir(parents=True, exist_ok=True)
+    (home / ".gitconfig").write_text("[user]\n\tname = Dev Person\n\temail = dev@example.com\n"
+                                     "[init]\n\tdefaultBranch = main\n")
 
     mp = pytest.MonkeyPatch()
     mp.setenv("HOME", str(home))
     mp.setenv("PATH", SYSTEM_PATH)
     mp.setenv("AI_AGENT_IPC_AUTH_TOKEN", TOKEN)
+    # The scripted owner sends prompts and card answers far faster than a person, which
+    # the connection's request limit (30 per 10 s) would refuse. The burst workload puts
+    # the production limit back to check the shell replies are exempt from it.
+    mp.setenv("AI_AGENT_IPC_RATE_LIMIT", "100000")
     mp.setenv("AI_AGENT_MEMORY_MASTER_KEY_B64", base64.b64encode(b"w" * 32).decode("ascii"))
     mp.setattr("agent_host.memory.keychain._load_from_keychain", lambda: b"w" * 32)
     mp.setattr("agent_host.memory.keychain._persist_to_keychain", _forbidden_keychain)
