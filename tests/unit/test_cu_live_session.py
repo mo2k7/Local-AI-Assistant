@@ -2449,16 +2449,16 @@ async def test_settle_once_per_action() -> None:
     # Nothing changes: exactly one settle read, not a poll.
     quiet = Harness([act("click", element_id=3), done()], [before], policy=_settle_policy())
     await quiet.run()
-    assert quiet.screen.want_image[:5].count(False) == 2  # the pre-check and the settle
-    assert quiet.screen.want_image[3] is False  # the settle ...
-    assert quiet.screen.want_image[4] is True  # ... then the plan's own screen, no second one
+    # Initial, pre-check, post, the one settle read, then done's final look (text only,
+    # C17): no second settle read.
+    assert quiet.screen.want_image == [True, False, True, False, False]
 
     # The screen keeps changing: still one settle read, then one full perceive.
     busy = Harness([act("click", element_id=3), done()],
                    [before, before, before, changed, third], policy=_settle_policy())
     await busy.run()
-    assert busy.screen.want_image[:6] == [True, False, True, False, True, True]
-    assert busy.screen.want_image[3:5] == [False, True]
+    # ... the settle read, the full late screen to plan on, then done's text-only final look.
+    assert busy.screen.want_image == [True, False, True, False, True, False]
 
 
 @pytest.mark.asyncio
@@ -2508,7 +2508,8 @@ async def test_no_settle_on_a_canvas_app_or_with_settle_off() -> None:
     off = Harness([act("click", element_id=3), done()], [before],
                   policy=_settle_policy(settle_ms=0))
     await off.run()
-    assert off.screen.want_image[3:4] == [True]
+    # Initial, pre-check, post-check, done's text-only final look: no settle read.
+    assert off.screen.want_image == [True, False, True, False]
     assert "no visible effect" in off.history(1)[0].note
 
 

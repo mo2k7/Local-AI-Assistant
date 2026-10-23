@@ -2648,6 +2648,8 @@ class LiveSession:
         final screen, and that final perceive succeeded. ``planned`` is the screen the model
         planned this ``done`` on (what the loop handed the reasoner); the "visual" fallback
         compares the final screen with that one, never with whatever was perceived last.
+        The final look asks for no screenshot (nothing reads its pixels); only a "visual"
+        acceptance takes one more, full, perceive (it requires a final screenshot to exist).
 
         With a plan and steps still open this returns ``ok=False`` / ``verified="partial"``
         and the error ``Not finished: <open step titles>`` (no final look is needed); the
@@ -2665,12 +2667,20 @@ class LiveSession:
             )
         if self._uncertain_action:
             raise _SessionFailed("Completion cannot be confirmed while an earlier action has an uncertain outcome")
-        final = await self._perceive()
+        # The exact check reads element labels and values, the window title and the URL,
+        # and fingerprints leave pixels out, so the final look is text only (C17). Only the
+        # "visual" fallback also requires the final screen to carry a screenshot: when the
+        # text look could pass it (the planned screen, unchanged), one full perceive is
+        # taken and decides, exactly as the single full look used to.
+        final = await self._perceive(want_image=False)
         if self.controls.stopped:
             raise _Stopped
-        visible = [v for e in final.elements if not e.secure for v in (e.label, e.value) if v]
-        visible.extend(v for v in (final.window_title, final.url) if v)
-        exact = any(evidence in value for value in visible)
+        exact = self._evidence_shown(evidence, final)
+        if not exact and final.fingerprint() == planned.fingerprint():
+            final = await self._perceive()
+            if self.controls.stopped:
+                raise _Stopped
+            exact = self._evidence_shown(evidence, final)
         if not exact and (not final.screenshot_png_b64 or final.fingerprint() != planned.fingerprint()):
             raise _SessionFailed("Completion evidence was not verified on the final screen; inspect remaining work")
         verified: Literal["exact", "visual"] = "exact" if exact else "visual"
@@ -2691,3 +2701,11 @@ class LiveSession:
         self._emit_quietly("step", index=self._step, text=action.intent, status="done")
         self._emit_quietly("done", summary=summary)
         return outcome
+
+    @staticmethod
+    def _evidence_shown(evidence: str, final: ScreenState) -> bool:
+        """Whether ``evidence`` is in the screen's text: a non-secure element's label or
+        value, the window title or the URL. Never the pixels."""
+        visible = [v for e in final.elements if not e.secure for v in (e.label, e.value) if v]
+        visible.extend(v for v in (final.window_title, final.url) if v)
+        return any(evidence in value for value in visible)

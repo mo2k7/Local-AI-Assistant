@@ -934,10 +934,14 @@ follows in the same reply (A4). An action with no screen target (`open_app`, `na
 `run_shell`, `focus_window`) that follows such a note looks once more, text only, so it is stamped
 with the app's latest `perceive_id` (C11), and is sent only if the app, window title and host are
 still the ones it was planned on and the guard verdict and scope decision on that look are the ones
-it was decided on. The model plans on, and completion is verified against, a full perceive, except a `read_text` continuation screen
+it was decided on. The model plans on a full perceive, except a `read_text` continuation screen
 (it reuses the pre-check's image-less one and continues the read from the element list): an `observe`
 ends on one, and a pre-check that refuses to act is followed by exactly one full perceive before the
-model re-plans. The pre-check still looks at the screen afresh before every act; only its capture is
+model re-plans. `done`'s final look is image-less too (A12): its evidence check reads element labels
+and values, the window title and the URL, and the screen fingerprint excludes pixels. Only when the
+evidence is not in that text and the screen is still the one `done` was planned on (the "visual"
+fallback, which also requires the final screen to carry a screenshot) does the backend take one full
+perceive, and that perceive decides, exactly as the single full look did before. The pre-check still looks at the screen afresh before every act; only its capture is
 cheaper. `image_omitted` is not a wire field: the backend marks such a state locally (it asked for
 no image), so the model is told "no new screenshot, the screen was re-read as text only" and not the
 privacy wording of C15, which stays for an image the app itself withheld. The app can never set it.
