@@ -141,23 +141,6 @@ class FileOperationEngine:
         self._operation_journal.record({"tool": "files", **dict(event)})
 
     # ------------------------------------------------------------------
-
-    def _raise_if_locked(self) -> Result[None] | None:
-        """Return ``Failure`` if the planner is security-locked."""
-        if self._planner_lock_reason:
-            return Failure(
-                AgentError(
-                    code=ErrorCode.PERMISSION,
-                    message=(
-                        "Planner is security-locked for this session due to a "
-                        f"prior policy violation: {self._planner_lock_reason}"
-                    ),
-                    source="files",
-                )
-            )
-        return None
-
-    # ------------------------------------------------------------------
     # Internal — trash helpers
     # ------------------------------------------------------------------
 

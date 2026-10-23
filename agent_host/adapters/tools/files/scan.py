@@ -54,7 +54,7 @@ class FileScanner:
         *,
         max_entries: int = 20000,
         deadline_seconds: float = 2.0,
-        lstat: Callable[[Path], Any] = os.lstat,
+        lstat: Callable[[str], Any] = os.lstat,
         read_head: Callable[[Path, int], bytes] = _read_head,
     ):
         self._allowed_roots = tuple(root.resolve() for root in roots)
