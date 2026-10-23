@@ -184,3 +184,124 @@ async def test_emoji_and_crlf_commands_reach_the_card_and_the_app(h: Harness) ->
     result = await h.run("echo 'dev \U0001F468\u200d\U0001F4BB'\r\necho done\r\n")
     assert result["ok"] is True
     assert h.app.runs[-1]["command"] == "echo 'dev \U0001F468\u200d\U0001F4BB'\necho done"
+
+
+# --- Ruling 82b: a foreground run can't leave background processes behind ---------------
+
+BACKGROUNDING = ["npm run dev &", "python3 -m http.server 8000 &", "sleep 31 & echo started",
+                 "nohup npm start > out.log 2>&1 &", "nohup ./serve", "setsid ./serve",
+                 "./serve & disown", "(sleep 5 &); echo x", "a=1 nohup x", "cd s && npm start &"]
+NOT_BACKGROUNDING = ["sleep 1 & sleep 2 & wait", "make a & make b; wait", "a && b", "cmd 2>&1",
+                     "cmd &> log", "cmd |& tee log", "echo 'a & b'", "echo nohup", "ls",
+                     "grep -n '&' f", "echo a\\&b"]
+
+
+def test_backgrounding_commands_are_detected() -> None:
+    from agent_host.adapters.tools.shell.command_parts import leaves_background_processes
+
+    for command in BACKGROUNDING:
+        assert leaves_background_processes(command), command
+    for command in NOT_BACKGROUNDING:
+        assert not leaves_background_processes(command), command
+
+
+@pytest.mark.asyncio
+async def test_foreground_background_idiom_is_refused_before_the_card(h: Harness) -> None:  # noqa: F811
+    from agent_host.adapters.tools.shell.plugin import BACKGROUND_IDIOM_TEXT
+
+    assert BACKGROUND_IDIOM_TEXT == ("Background processes are killed when the command ends; "
+                                     "use background: true.")
+    result = await h.run("npm run dev &")
+    assert result["ok"] is False and result["refused"] == BACKGROUND_IDIOM_TEXT
+    assert h.approver.requests == [] and h.app.runs == []
+    # With background: true the same command goes to its (always shown) card.
+    await h.run("npm run dev", background=True)
+    assert len(h.approver.requests) == 1 and h.app.runs[0]["background"] is True
+
+
+def test_computer_use_refuses_the_background_idiom(tmp_path) -> None:
+    from agent_host.adapters.tools.shell.plugin import BACKGROUND_IDIOM_TEXT
+
+    home = tmp_path.resolve()
+    result = _cu("python3 -m http.server 8000 &", home, home)
+    assert isinstance(result, str) and BACKGROUND_IDIOM_TEXT in result
+    assert isinstance(_cu("sleep 1 & sleep 1 & wait", home, home), ComputerShellRights)
+
+
+# --- Rulings 82d and 76c: an unanswered card is not a denial; a denial is sticky ---------
+
+
+def _decisions(harness: Harness) -> list[str]:
+    return [d["decision"] for _, d in harness.audit if d.get("phase") == "decision"]
+
+
+@pytest.mark.asyncio
+async def test_unanswered_card_tells_the_model_it_timed_out(h: Harness) -> None:  # noqa: F811
+    from agent_host.adapters.tools.shell.plugin import APPROVAL_TIMEOUT_TEXT
+
+    assert APPROVAL_TIMEOUT_TEXT == ("The owner didn't answer in time; the command didn't run. "
+                                     "Ask again only if it's still needed.")
+    h.approver.decisions = ["timeout"]
+    result = await h.run("rm notes.txt")
+    assert result["ok"] is False and result["output"] == APPROVAL_TIMEOUT_TEXT
+    assert h.app.runs == [] and _decisions(h) == ["timeout"]
+    # A timeout is never sticky: the same command in the same prompt gets a new card.
+    h.approver.decisions = ["once"]
+    await h.run("rm notes.txt")
+    assert len(h.approver.requests) == 2 and len(h.app.runs) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_denied_command_is_auto_denied_for_the_rest_of_the_prompt(h: Harness) -> None:  # noqa: F811
+    from agent_host.adapters.tools.shell.plugin import STICKY_DENY_TEXT
+
+    h.approver.decisions = ["deny"]
+    first = await h.run("rm notes.txt")
+    assert first["ok"] is False and "denied" in first["output"]
+    again = await h.run("rm notes.txt")
+    assert again["ok"] is False and again["output"] == STICKY_DENY_TEXT
+    assert len(h.approver.requests) == 1 and h.app.runs == []
+    assert _decisions(h) == ["deny", "sticky_deny"]
+    # Another command, or the same one in the owner's next prompt, gets a card again.
+    h.approver.decisions = ["once"]
+    await h.run("rm other.txt")
+    assert len(h.approver.requests) == 2
+    await h.call({"action": "run", "command": "rm notes.txt"}, request_id="req-2")
+    assert len(h.approver.requests) == 3
+
+
+# --- Ruling 82f (+ S4b): a background job that already exited is reported, never "running" -
+
+
+@pytest.mark.asyncio
+async def test_background_job_that_exited_at_once_is_reported_not_started(h: Harness) -> None:  # noqa: F811
+    h.app.output = "bash: nonexistent-program: command not found\n"
+    h.app.done = {"exit_code": 127, "background_exited": True, "log_path": "/s/tmp/job-1.log"}
+    result = await h.run("nonexistent-program --serve", background=True)
+    assert result["ok"] is False and result["exit_code"] == 127
+    assert "exited immediately with code 127" in result["output"]
+    assert "command not found" in result["output"]
+    assert result["log_path"] == "/s/tmp/job-1.log" and result["background"] is True
+    assert "exited immediately" in result["summary"]
+    jobs = await h.call({"action": "jobs"})
+    assert jobs["jobs"] == []  # S4b: never listed as running
+
+
+@pytest.mark.asyncio
+async def test_background_job_without_a_pid_is_never_recorded(h: Harness) -> None:  # noqa: F811
+    h.app.done = {"log_path": "/s/tmp/job-2.log"}  # an app that found no job and said nothing
+    result = await h.run("sleep 100", background=True)
+    assert result["ok"] is False and "no background job" in result["output"]
+    assert (await h.call({"action": "jobs"}))["jobs"] == []
+
+
+@pytest.mark.asyncio
+async def test_job_status_carries_exit_codes(h: Harness) -> None:  # noqa: F811
+    h.app.done = {"background_pid": 4242, "log_path": "/s/tmp/job-3.log"}
+    started = await h.run("npm run dev", background=True)
+    assert started["ok"] is True and started["log_path"] == "/s/tmp/job-3.log"
+    job_id = started["job_id"]
+    h.client.handle_jobs("app-1", {"session_id": "chat-1",
+                                   "jobs": [{"run_id": job_id, "running": False, "exit_code": 1}]})
+    (job,) = (await h.call({"action": "jobs"}))["jobs"]
+    assert job["running"] is False and job["exit_code"] == 1 and job["log_path"].endswith(".log")

@@ -30,6 +30,8 @@ from agent_host.adapters.tools.shell.classifier import (
     is_broad_folder,
     refused_grant_root,
     _ASSIGN_RE,
+    _OPS,
+    _SEPARATORS,
     _ParseError,
     _scan,
     _segments,
@@ -78,6 +80,115 @@ def simple_commands(command: str) -> list[list[str]] | None:
         if words:
             out.append(words)
     return out
+
+
+#: Ruling 82b: programs that detach a process from the command that started it.
+_DETACHERS = frozenset({"nohup", "setsid", "disown"})
+#: Wrappers that run the next word as the program (a detacher may follow them).
+_PREFIX_WRAPPERS = frozenset({"env", "time", "nice", "command", "builtin", "exec", "caffeinate",
+                              "stdbuf"})
+
+
+def _job_lex(command: str) -> list[tuple[bool, str]] | None:
+    """Words and unquoted operators of ``command`` (quotes and backslashes honoured, so a
+    quoted ``'&'`` is a word); None when a quote is left open."""
+    items: list[tuple[bool, str]] = []
+    word: list[str] = []
+    started = False
+    i, n = 0, len(command)
+
+    def flush() -> None:
+        nonlocal started
+        if word or started:
+            items.append((False, "".join(word)))
+        word.clear()
+        started = False
+
+    while i < n:
+        c = command[i]
+        if c == "\\":
+            if i + 1 < n and command[i + 1] != "\n":
+                word.append(command[i + 1])
+                started = True
+            i += 2
+        elif c == "'":
+            end = command.find("'", i + 1)
+            if end < 0:
+                return None
+            word.append(command[i + 1:end])
+            started = True
+            i = end + 1
+        elif c == '"':
+            j = i + 1
+            while j < n and command[j] != '"':
+                j += 2 if command[j] == "\\" else 1
+            if j >= n:
+                return None
+            word.append(command[i + 1:j])
+            started = True
+            i = j + 1
+        elif c in " \t":
+            flush()
+            i += 1
+        elif c == "\n":
+            flush()
+            items.append((True, ";"))
+            i += 1
+        elif c in ";&|<>()":
+            flush()
+            op = next(o for o in _OPS if command.startswith(o, i))
+            items.append((True, op))
+            i += len(op)
+        else:
+            word.append(c)
+            started = True
+            i += 1
+    flush()
+    return items
+
+
+def leaves_background_processes(command: str) -> bool:
+    """Ruling 82b: ``command`` ends a pipeline with ``&`` (job control, not ``&&``) or runs
+    nohup/setsid/disown, with no ``wait`` later in the list. A foreground run kills what
+    is left in its process group when it ends, so such a server or watcher would be
+    reported started and already be dead. False when the command can't be parsed (the
+    card and the sandbox still apply)."""
+    items = _job_lex(command)
+    if items is None:
+        return False
+    lists: list[tuple[list[str], str]] = []  # (words, the operator that ended them)
+    words: list[str] = []
+    skip = False
+    for is_op, text in items:
+        if is_op and text in _SEPARATORS:
+            lists.append((words, text))
+            words = []
+        elif is_op:
+            skip = True  # a redirection: its target is not a word of the command
+        elif skip:
+            skip = False
+        else:
+            words.append(text)
+    lists.append((words, ""))
+
+    def leading(words: list[str]) -> list[str]:
+        out: list[str] = []
+        for word in words:
+            if _ASSIGN_RE.match(word):
+                continue
+            name = _base(word)
+            out.append(name)
+            if name not in _PREFIX_WRAPPERS:
+                break
+        return out
+
+    backgrounded = -1
+    for index, (words, ended_by) in enumerate(lists):
+        if ended_by == "&" or _DETACHERS & set(leading(words)):
+            backgrounded = index
+    if backgrounded < 0:
+        return False
+    return not any(leading(words)[:1] == ["wait"] for words, _ in lists[backgrounded + 1:])
 
 
 def path_folder_grant(

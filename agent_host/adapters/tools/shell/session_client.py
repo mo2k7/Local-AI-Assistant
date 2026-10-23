@@ -132,6 +132,9 @@ class RunOutcome:
     log_path: str | None = None
     error: str | None = None  # the backend could not get a result from the app
     git_quarantined: int = 0  # Ruling 77e: unsafe new .git folders the app moved aside
+    # Ruling 82f: a background run whose job had already exited when the app looked for
+    # it (``exit_code`` is then the job's own, ``output`` the end of its log).
+    background_exited: bool = False
 
 
 @dataclass
@@ -419,6 +422,7 @@ class ShellSessionClient:
             background_pid=_int(params.get("background_pid")),
             log_path=_text(params.get("log_path")),
             git_quarantined=max(0, _int(params.get("git_quarantined"), 0) or 0),
+            background_exited=_flag(params.get("background_exited")),
         )
 
     def _record(
@@ -432,7 +436,9 @@ class ShellSessionClient:
             session.path = reported_path
         elif may_change_env:
             session.path = None
-        if background and outcome.refused is None:
+        # S4b / Ruling 82f: only a job the app actually found (it has a pid) is recorded;
+        # anything else would be listed as running forever.
+        if background and outcome.refused is None and outcome.background_pid is not None:
             session.jobs[outcome.run_id] = ShellJob(
                 command=command, started_at=time.time(), pid=outcome.background_pid,
                 log_path=outcome.log_path,

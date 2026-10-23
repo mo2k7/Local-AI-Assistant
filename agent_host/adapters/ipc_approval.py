@@ -11,7 +11,7 @@ import asyncio
 import logging
 import uuid
 from collections.abc import Callable, Mapping
-from typing import Any
+from typing import Any, cast
 
 from agent_host.contracts.types.approval import (
     DECISIONS,
@@ -23,6 +23,12 @@ from agent_host.contracts.types.approval import (
 from agent_host.contracts.types.ipc_messages import ToolCallNotification
 
 logger = logging.getLogger(__name__)
+
+#: Ruling 82d: the card was shown but the owner didn't answer within the timeout. It is
+#: distinct from "deny" (the owner said no): nothing runs either way, but the tool tells
+#: the model so, audits it as a timeout, and never makes it sticky. Every caller that
+#: accepts only "once"/"always" treats it as not approved.
+APPROVAL_TIMEOUT: ApprovalDecision = cast(ApprovalDecision, "timeout")
 
 
 class IPCApprovalPort:
@@ -72,7 +78,9 @@ class IPCApprovalPort:
             if not delivered:
                 return "deny"
             approved = await asyncio.wait_for(future, timeout=self._timeout_s)
-        except (asyncio.TimeoutError, ConnectionError):
+        except asyncio.TimeoutError:
+            return APPROVAL_TIMEOUT
+        except ConnectionError:
             return "deny"
         finally:
             self._pending.pop(approval_id, None)

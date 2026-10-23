@@ -218,8 +218,9 @@ default) neither counts nor refuses them. The Settings RPCs (§3.5) stay limited
 | `path` | string | **Required from S4b.** Every entry the session's next command's PATH is built from: the carried entries, in order, including ones that don't exist yet (the launch skips those, but one may appear later), then the base PATH. Never empty: the app leaves it out only when it knows no PATH at all (a refused run with no shell session and no usable `base_path`). If it is missing after a command that could change the environment, the backend treats the PATH as unknown, and every read-only command then needs a card (Ruling 58). |
 | `hint` | string | E.g. the TCC hint for `Operation not permitted` under Desktop, Documents or Downloads. |
 | `git_quarantined` | int, optional | Ruling 77e: new `.git` folders the run created that failed the post-run check (not a real directory inside its repository, a hook other than git's `*.sample` files, or a config key that runs a program) and that the app moved aside to `.git.quarantined-<timestamp>`; the notice is in `hint`. Audited as a count. |
-| `background_pid` | int | Background runs: the job's pid. |
-| `log_path` | string | Background runs: where the job's output goes. |
+| `background_pid` | int | Background runs: the job's pid. Absent when no job was found (below). |
+| `log_path` | string | Background runs: where the job's output goes. Ruling 82f: sent for EVERY background run, also when the job is already gone. |
+| `background_exited` | bool, optional | Ruling 82f: the background job had already exited when the app looked for it. `exit_code` is then the job's own (from its status file; null if it left none) and `output` ends with the redacted tail of its log. The backend reports `ok: false`, "The background command exited immediately with code N", and records no job (S4b: a background run without `background_pid` is never listed as running). |
 
 Only the first `shell.done` for a waiting run counts. Malformed fields are coerced
 safely: a wrong type becomes null, `0` or `false`.
@@ -385,9 +386,10 @@ reported as stopped. The app stops the engine itself.
 ### 3.4 `shell.jobs`
 
 `{session_id, jobs: [{run_id, running, exit_code?}]}`. The app's complete list of that
-session's background jobs, sent whenever it changes. Jobs the backend started that are
-no longer listed are recorded as ended. This is what `action: "jobs"` reports to the
-model.
+session's background jobs, sent whenever it changes. Ruling 82f: a job that ended since
+the last list is sent once more with `running: false` and its `exit_code` (from the job's
+status file; null when it was killed or left none). Jobs the backend started that are no
+longer listed are recorded as ended. This is what `action: "jobs"` reports to the model.
 
 ### 3.5 Settings: `shell.allow_list`, `shell.allow_remove` (Rulings 3/13)
 
@@ -482,7 +484,16 @@ App-supplied text (`refused`, `hint`, `error`) is redacted and capped at 2,000 c
 before it reaches the model or the card summary.
 
 Refusals, Plan Mode blocks, owner denials, missing capabilities and audit failures return
-`{"ok": false, "output": <message>}` and send nothing to the app.
+`{"ok": false, "output": <message>}` and send nothing to the app. Before any card the
+backend refuses (Ruling 82a) a command with a character outside the shared command-text
+rule (`grant_rules.json` "command_text": CRLF is normalised to LF; C0 but tab/LF, a bare CR,
+DEL, C1, bidi controls and U+2028/2029 are refused; emoji joiners and variation selectors
+are fine), and (Ruling 82b) a foreground command that ends a pipeline with `&` or runs
+`nohup`/`setsid`/`disown` without a later `wait` ("Background processes are killed when
+the command ends; use background: true."; computer use refuses it too). An unanswered card
+(Ruling 82d) gives "The owner didn't answer in time; the command didn't run. Ask again only
+if it's still needed." A command the owner denied is auto-denied, with no new card, for
+the rest of that prompt (Ruling 76c); a timeout never is.
 
 ## 7. Audit
 
@@ -492,7 +503,10 @@ Event `shell`, never the command text and never output:
   - `request_id`, `session_id`, `run_id`;
   - `command_sha256`, `command_chars`;
   - `decision`: `auto_read_only`, `allow_store`, `once`, `always`, `deny`,
-    `refused`, `plan_mode_blocked`, `no_engine` or `classifier_error`;
+    `timeout` (Ruling 82d: the card went unanswered; never sticky), `sticky_deny`
+    (Ruling 76c: the owner denied this exact command earlier in the same prompt, so it was
+    auto-denied with no new card), `refused`, `plan_mode_blocked`, `no_engine` or
+    `classifier_error`;
   - `read_only`, `confident`, `network`, `sudo`;
   - `outside_writes` and `extra_write_paths` (counts);
   - `background`, `timeout_s`.

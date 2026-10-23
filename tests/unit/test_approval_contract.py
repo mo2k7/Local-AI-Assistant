@@ -76,9 +76,10 @@ async def test_ipc_port_round_trip_once():
 
 
 @pytest.mark.asyncio
-async def test_timeout_denies():
+async def test_unanswered_card_is_a_timeout_not_a_denial():
+    # Ruling 82d: an unanswered card is reported as "timeout" (never run, never "deny").
     p, pending, _ = port(FakeBridge(), timeout_s=0.05)
-    assert await p.requester(client=Client(), request_id="r")(request()) == "deny"
+    assert await p.requester(client=Client(), request_id="r")(request()) == "timeout"
     assert pending == {}
 
 
@@ -134,5 +135,5 @@ async def test_plain_denial_and_legacy_bool_answer():
 @pytest.mark.asyncio
 async def test_late_response_after_timeout_ignored():
     p, pending, responses = port(FakeBridge(), timeout_s=0.05)
-    assert await p.requester(client=Client(), request_id="r")(request()) == "deny"
+    assert await p.requester(client=Client(), request_id="r")(request()) == "timeout"  # Ruling 82d
     assert pending == {} and responses == {}

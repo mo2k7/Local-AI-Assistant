@@ -48,16 +48,18 @@ def test_once_deny_and_retry(world, apprdir, chat) -> None:
         "medium", False, True)
     assert once.response["ok"] is True and not (apprdir / "notes.txt").exists()
 
-    # Denied: nothing runs, and the model is told not to retry. A retry in the same turn
-    # is asked again (the owner stays in control; the denial isn't remembered).
+    # Denied: nothing runs, and the model is told not to retry. Ruling 76c: a retry of the
+    # same command in the same prompt is auto-denied without a second card.
+    from agent_host.adapters.tools.shell.plugin import STICKY_DENY_TEXT
+
     denied = app.turn(chat, [call(action="run", command="rm keep.txt"),
                              call(action="run", command="rm keep.txt")],
-                      owner=[("deny", False), ("deny", False)])
-    assert [r["output"] for r in denied.responses] == [DENIED, DENIED]
-    assert len(denied.cards) == 2 and denied.runs == []
+                      owner=[("deny", False)])
+    assert [r["output"] for r in denied.responses] == [DENIED, STICKY_DENY_TEXT]
+    assert len(denied.cards) == 1 and denied.runs == []
     assert (apprdir / "keep.txt").exists()
-    assert _decisions(world, audit_start) == ["once", "deny", "deny"]
-    world.record("approvals", "deny_is_sticky_within_a_turn", False)
+    assert _decisions(world, audit_start) == ["once", "deny", "sticky_deny"]
+    world.record("approvals", "deny_is_sticky_within_a_turn", True)
 
 
 def test_always_allow_exact_command_only(world, apprdir, chat) -> None:

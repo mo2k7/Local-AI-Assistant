@@ -730,7 +730,7 @@ async def test_app_strings_are_redacted_before_the_model(h: Harness):
 @pytest.mark.asyncio
 async def test_open_reason_and_never_card_free(h: Harness):
     """M4: `open` behind a wrapper still gets LaunchServices, a stated reason and a card."""
-    await h.run("nohup open notes.txt")
+    await h.run("nice open notes.txt")  # (nohup is refused: Ruling 82b)
     card = h.approver.requests[0]
     assert h.app.runs[0]["allow_open"] is True
     assert any("opens apps or files" in r for r in card.reasons)
