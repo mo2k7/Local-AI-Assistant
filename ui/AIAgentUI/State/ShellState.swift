@@ -19,6 +19,8 @@
 //  Cost of a noisy command (this runs on the main actor, shared with the chat):
 //  - Each chunk is processed once into a bounded display tail
 //    (`ShellDisplayBuffer`); nothing rescans the window on a re-render.
+//  - The stored output is a rolling window: past the per-run cap the oldest lines are
+//    dropped and the newest are kept, so a command that keeps printing keeps showing.
 //  - Change notifications for streaming output are coalesced to about 10 a
 //    second. Starting or finishing a run, the Stop state, the job list and the
 //    drawer being opened still update at once.
@@ -59,12 +61,18 @@ struct ShellRun: Identifiable, Equatable, Sendable {
     /// Computed once.
     let displayCommand: String
 
-    /// Output as received, up to the per-run cap. Everything past the cap is only counted.
+    /// Output as received: the newest part, at most the per-run cap after the marker. When
+    /// more arrives the oldest lines are dropped (see `append(_:cap:)`) and `output`
+    /// starts with one `omittedMarker` line, never more than one.
     private(set) var output = ""
-    /// UTF-8 bytes held in `output`.
+    /// UTF-8 bytes of output received so far, including bytes the rolling window has since
+    /// dropped. It only grows, so it is also the "output changed" token the drawer scrolls on
+    /// (the bytes held are `output.utf8.count`).
     private(set) var outputBytes = 0
-    /// Bytes received but not kept because the run had reached the cap.
+    /// Bytes dropped from the start of `output` by the rolling window (the marker is not counted).
     private(set) var droppedBytes = 0
+    /// The one line `output` starts with once its oldest text has been dropped.
+    static let omittedMarker = "[… earlier output omitted …]\n"
     private(set) var phase: Phase = .running
     /// "Running…", "Exit 0 · 1.2 s", "Stopped · 3.0 s", "Timed out · 2 min", "Refused: …".
     /// Recomputed only when the run ends.
@@ -92,10 +100,11 @@ struct ShellRun: Identifiable, Equatable, Sendable {
     /// Display bytes before `displayTail` that are not drawn.
     var hiddenLeadingBytes: Int { display.hiddenBytes }
 
-    /// Output bytes the owner cannot see: dropped here plus dropped by the engine.
+    /// Output bytes after the end of what was shown: dropped by the engine past its own cap.
+    /// (Text the rolling window dropped is at the start, and is marked there.)
     var notShownBytes: Int {
-        if case .finished(let outcome) = phase { return droppedBytes + outcome.truncatedBytes }
-        return droppedBytes
+        if case .finished(let outcome) = phase { return outcome.truncatedBytes }
+        return 0
     }
 
     var earlierHiddenNotice: String? {
@@ -122,22 +131,54 @@ struct ShellRun: Identifiable, Equatable, Sendable {
     /// character in it (see `ShellCopyText`). Computed when asked; `output` is never changed.
     var copyText: String { ShellCopyText.sanitized(output) }
 
-    /// Adds output that fits under the cap, and counts what did not. True when anything
-    /// the drawer shows changed. (Only the count of dropped bytes growing is not a change
-    /// worth a re-render: the "not shown" line is already there.)
-    mutating func appendKept(_ kept: String, dropped: Int) -> Bool {
-        var changed = false
-        if !kept.isEmpty {
-            output.append(kept)
-            outputBytes += kept.utf8.count
-            display.append(kept)
-            changed = true
+    /// Adds output. Past `cap` bytes the oldest text is dropped, so the newest `cap` bytes are
+    /// kept: the cut is on a line boundary (a line longer than half the cap is cut inside the
+    /// line instead, so a run of one huge line is not lost whole), never inside a character,
+    /// and `output` then starts with a single `omittedMarker` line. True when anything the
+    /// drawer shows changed.
+    mutating func append(_ text: String, cap: Int) -> Bool {
+        guard !text.isEmpty else { return false }
+        output.append(text)
+        outputBytes += text.utf8.count
+        display.append(text)
+        trim(toNewest: cap)
+        return true
+    }
+
+    /// The marker is present exactly when something has been dropped.
+    private var markerBytes: Int { droppedBytes > 0 ? Self.omittedMarker.utf8.count : 0 }
+
+    private mutating func trim(toNewest cap: Int) {
+        let total = output.utf8.count
+        let marker = markerBytes
+        guard total - marker > cap else { return }
+        output.makeContiguousUTF8()
+        let held = output.utf8
+        let cut: Int
+        if let direct = held.withContiguousStorageIfAvailable({ Self.cutOffset(in: $0, keeping: cap) }) {
+            cut = direct
+        } else {
+            cut = Array(held).withUnsafeBufferPointer { Self.cutOffset(in: $0, keeping: cap) }
         }
-        if dropped > 0 {
-            if droppedBytes == 0 { changed = true }
-            droppedBytes += dropped
-        }
-        return changed
+        var kept = Self.omittedMarker
+        kept.reserveCapacity(Self.omittedMarker.utf8.count + total - cut)
+        kept.append(contentsOf: output[held.index(held.startIndex, offsetBy: cut)...])
+        droppedBytes += cut - marker
+        output = kept
+    }
+
+    /// Where the kept text starts: the first line start at or after `bytes.count - cap` (so at
+    /// most `cap` bytes are kept), as long as that drops no more than half a cap extra; else the
+    /// first character start at or after it. Always a character boundary, so what is kept is
+    /// valid UTF-8.
+    private static func cutOffset(in bytes: UnsafeBufferPointer<UInt8>, keeping cap: Int) -> Int {
+        let total = bytes.count
+        let keepFrom = total - cap
+        if keepFrom <= 0 || bytes[keepFrom - 1] == 0x0A { return max(keepFrom, 0) }
+        for i in keepFrom..<min(total, keepFrom + cap / 2) where bytes[i] == 0x0A { return i + 1 }
+        var start = keepFrom
+        while start < total, bytes[start] & 0xC0 == 0x80 { start += 1 }
+        return start
     }
 
     mutating func finish(_ outcome: ShellRunOutcome) {
@@ -195,7 +236,8 @@ struct ShellBackgroundJob: Identifiable, Equatable, Sendable {
 final class ShellState: ObservableObject {
     static let shared = ShellState()
 
-    /// Output kept per run. Anything past it is counted and shown as "[… N bytes not shown]".
+    /// Output kept per run: the newest this many bytes. Older lines are dropped as more
+    /// arrives, and the output then starts with one "[… earlier output omitted …]" line.
     static let defaultOutputCapBytes = 1_048_576
     /// Finished runs kept in History. Older ones are dropped so memory stays bounded.
     static let defaultMaxFinishedRuns = 20
@@ -302,26 +344,12 @@ final class ShellState: ObservableObject {
         flushNow()
     }
 
-    /// A chunk of (already redacted) output, in arrival order. Kept up to the per-run
-    /// cap, never splitting a character. Unknown runs are ignored.
+    /// A chunk of (already redacted) output, in arrival order. The newest `outputCapBytes` of
+    /// a run are kept (older lines are dropped, see `ShellRun.append`), so a run that keeps
+    /// printing keeps showing. Unknown runs are ignored.
     func appendOutput(runId: String, text: String) {
         guard !text.isEmpty, let index = runs.firstIndex(where: { $0.id == runId }) else { return }
-        let room = max(outputCapBytes - runs[index].outputBytes, 0)
-        let size = text.utf8.count
-        let changed: Bool
-        if size <= room {
-            changed = runs[index].appendKept(text, dropped: 0)
-        } else {
-            var keep = room
-            var kept = String(text.utf8.prefix(keep))
-            while kept == nil, keep > 0 {       // the cut fell inside a character: back up
-                keep -= 1
-                kept = String(text.utf8.prefix(keep))
-            }
-            let keptText = kept ?? ""
-            changed = runs[index].appendKept(keptText, dropped: size - keptText.utf8.count)
-        }
-        if changed { noteStreamingChange() }
+        if runs[index].append(text, cap: outputCapBytes) { noteStreamingChange() }
     }
 
     /// The run ended (the fields of `shell.done`).
