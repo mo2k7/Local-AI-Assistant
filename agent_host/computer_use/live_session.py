@@ -528,6 +528,9 @@ class LiveSession:
         #: The perceive_id of the most recent perceive (any kind): the app's current epoch.
         self._last_perceive_id = -1
         self._reused_read_screens = 0
+        #: The image-less screen a ``read_text`` continuation is planned on (C17): the one
+        #: image-less screen the model may plan on.
+        self._read_screen: ScreenState | None = None
         # Settle re-reads (A5): time spent waiting and looking again, how many were taken,
         # and how many found a late effect (each one a false "no visible effect" avoided).
         self._settle_seconds = 0.0
@@ -904,11 +907,15 @@ class LiveSession:
                 state = None  # paused, driven, handed back or undone: look again
             if self.controls.generation != self._routine_generation:
                 self._routine.clear()
-            if state is None:
+            if state is None or (not self._routine and not self._plannable(state)):
+                # The second case: a routine's middle post-check is text only (A12), and the
+                # queue has since ended or been dropped, so the model plans next: on a full
+                # perceive.
                 try:
                     state = await self._perceive()
                 except _OwnerHold:
                     await self._hold_backoff()
+                    state = None
                     continue  # _checkpoint waits for the hand-back, then a fresh look
             if self.controls.stopped:
                 raise _Stopped  # never plan on a screen read around a stop
@@ -1120,6 +1127,22 @@ class LiveSession:
                 self._routine_expected = None
             await self._save_progress()
 
+    def _plannable(self, state: ScreenState) -> bool:
+        """Whether the model may plan on ``state``: a full perceive (its screenshot, or the
+        app's own C15 withholding of one), or the ``read_text`` continuation screen. Every
+        other image-less screen (a routine's middle post-check) is re-read in full first."""
+        return not state.image_omitted or state is self._read_screen
+
+    def _routine_goes_on(self) -> bool:
+        """Whether the action being post-checked is a routine step with more steps queued
+        after it, and nothing (owner input, a mode flip) has discarded the queue."""
+        return (
+            self._routine_expected is not None
+            and bool(self._routine)
+            and self.controls.generation == self._routine_generation
+            and self._is_current()
+        )
+
     def _types_a_secret(self, action: PlannedAction, state: ScreenState) -> bool:
         """Whether ``action`` types into a secure field or is a credential step (the same
         test as the bare audit records), so its text is withheld from the model's history."""
@@ -1311,9 +1334,10 @@ class LiveSession:
         """One perceive with a timeout, retried once (Ruling 15).
 
         ``want_image=False`` is for a perceive whose screenshot nothing reads (the
-        pre-action check, ``observe`` polls): the app skips the capture and encode but still
-        scans for secure fields and maps the elements. The model never plans on one, except
-        a ``read_text`` continuation screen (the pre-check's, reused).
+        pre-action check, ``observe`` polls, settle re-reads, ``done``'s final look, a
+        routine's middle post-checks): the app skips the capture and encode but still scans
+        for secure fields and maps the elements. The model never plans on one, except a
+        ``read_text`` continuation screen (the pre-check's, reused); see ``_plannable``.
         """
         if self.controls.stopped:
             raise _Stopped
@@ -1973,6 +1997,10 @@ class LiveSession:
             self._emit_quietly("step", index=self._step, text=action.intent, status="failed")
             return None
 
+        # A routine step with more queued after it: its post-check screen is only checked
+        # against the step's expectation and the next step's own fresh pre-check, never
+        # planned on, so it needs no screenshot (A12, C17).
+        light = self._routine_goes_on()
         if action.name in {"read_text", "edit_text"}:
             if result.document is None:
                 self._uncertain_action = action.name == "edit_text" or self._uncertain_action
@@ -2016,14 +2044,15 @@ class LiveSession:
                     and self._routine_expected is None
                     and time.monotonic() - self._last_perceived_at <= 0.5):
                 self._reused_read_screens += 1
+                self._read_screen = state
                 return state
-            return await self._perceive()
+            return await self._perceive(want_image=not light)
 
         if self.notebook is not None:
             self.notebook.clear_document_observation()
 
         try:
-            post = await self._perceive()
+            post = await self._perceive(want_image=not light)
         except _OwnerHold:
             self._done_unverified(action, receiver, category, state, result.after)
             return None
@@ -2041,7 +2070,9 @@ class LiveSession:
             # observation, never an act, so the post-check above stands if it shows nothing
             # (or if the look itself fails).
             try:
-                changed, late = await self._settle_reread(state, receiver, result.after)
+                changed, late = await self._settle_reread(
+                    state, receiver, result.after, want_image=not light
+                )
             except (_OwnerHold, _Stopped):
                 self._done_unverified(
                     action, receiver, category, state, result.after, record_undo=False
@@ -2086,7 +2117,7 @@ class LiveSession:
                     ))
                     return None
                 try:
-                    again = await self._perceive()
+                    again = await self._perceive(want_image=not light)
                 except _OwnerHold:
                     if not result.ok:
                         self._history.append(HistoryItem(
@@ -2182,12 +2213,15 @@ class LiveSession:
         return not self._effect_changed(before, after_state, target, after)
 
     async def _settle_reread(
-        self, before: ScreenState, target: Element | None, after: Element | None
+        self, before: ScreenState, target: Element | None, after: Element | None,
+        *, want_image: bool = True,
     ) -> tuple[bool, ScreenState | None]:
         """Wait ``settle_ms``, then look once more, text only (no screenshot).
 
         Returns ``(changed, screen)``: whether that look differs from ``before`` and, if it
-        does, the full screen (one more perceive, with the image) to plan on. The look is
+        does, the full screen (one more perceive, with the image) to plan on. With
+        ``want_image=False`` (a routine's middle step, A12) nothing plans on it, so the
+        text-only look itself is returned and no full perceive is taken. The look is
         an extra observation, so a perceive that fails here is not session-fatal: a failed
         text look is ``(False, None)`` (the first post-check stands) and a failed full look
         after a change is ``(True, None)`` (the next turn perceives afresh, with the normal
@@ -2202,7 +2236,9 @@ class LiveSession:
         started = time.monotonic()
         self._settle_reads += 1
         try:
-            changed, late = await self._settle_wait_and_look(before, target, after)
+            changed, late = await self._settle_wait_and_look(
+                before, target, after, want_image=want_image
+            )
         finally:
             self._settle_seconds += time.monotonic() - started
         if changed:
@@ -2210,7 +2246,8 @@ class LiveSession:
         return changed, late
 
     async def _settle_wait_and_look(
-        self, before: ScreenState, target: Element | None, after: Element | None
+        self, before: ScreenState, target: Element | None, after: Element | None,
+        *, want_image: bool,
     ) -> tuple[bool, ScreenState | None]:
         with self.controls.cancel_scope(PERCEIVE_INTERRUPTING) as scope:
             try:
@@ -2227,7 +2264,7 @@ class LiveSession:
         late_after = (self._match(target, late) if target is not None else None) or after
         if not self._effect_changed(before, late, target, late_after):
             return False, None
-        return True, await self._settle_look(want_image=True)
+        return True, (await self._settle_look(want_image=True) if want_image else late)
 
     async def _settle_look(self, *, want_image: bool) -> ScreenState | None:
         """One settle perceive; ``None`` when the screen could not be read (both attempts)."""

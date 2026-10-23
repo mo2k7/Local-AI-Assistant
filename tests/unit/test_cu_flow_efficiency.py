@@ -317,3 +317,145 @@ async def test_partial_done_takes_no_final_look():
     outcome = await h.run()
     assert (outcome.ok, outcome.verified) == (False, "partial")
     assert h.screen.want_image == [True]  # refused before any final look, as before
+
+
+# A `sequence` routine runs its queued steps without a model call: a middle step's
+# post-check is read only against that step's expectation (and the next step's own fresh
+# pre-check), never planned on, so it needs no screenshot. Whenever the model plans next
+# (the queue ended, or something discarded it) it plans on a full perceive.
+
+
+def _scrolls(n: int, *, first_expect: dict | None = None) -> list[dict]:
+    steps = [
+        {
+            "action": "scroll",
+            "args": {"selector": {"bundle": "com.apple.TextEdit", "window": "Untitled",
+                                  "role": "AXTextArea", "label": "Text"},
+                     "direction": "down"},
+            "expect": {"bundle": "com.apple.TextEdit", "label": "Text"},
+        }
+        for _ in range(n)
+    ]
+    if first_expect is not None:
+        steps[0]["expect"] = first_expect
+    return steps
+
+
+def _numbered(states: list) -> list:
+    """Give each scripted screen its own perceive_id (1, 2, ...)."""
+    return [replace(s, perceive_id=i) for i, s in enumerate(states, start=1)]
+
+
+@pytest.mark.asyncio
+async def test_routine_middle_steps_take_no_screenshot():
+    h = Harness([act("sequence", steps=_scrolls(3)), done("Document")], [notes("Document")])
+    assert (await h.run()).ok
+    assert len(h.actuator.payloads) == 3 and len(h.reasoner.calls) == 2
+    assert h.screen.want_image == [
+        True,          # the screen the model planned the routine on
+        False, False,  # step 1: pre-check, post-check (two steps still queued)
+        False, False,  # step 2: pre-check, post-check (one step still queued)
+        False, True,   # step 3: pre-check, post-check (the queue ends: the model plans next)
+        False,         # done's final look (text only)
+    ]
+
+
+@pytest.mark.asyncio
+async def test_routine_end_planning_state_has_image():
+    h = Harness([act("sequence", steps=_scrolls(2)), done("Document")], [notes("Document")])
+    assert (await h.run()).ok
+    planned_on = h.reasoner.calls[1]["state"]
+    assert planned_on.screenshot_png_b64 and not planned_on.image_omitted
+    text, has_image = prompt_text(h, 1)
+    assert has_image and "No new screenshot" not in text
+    # No extra look: the last step's own post-check is the full perceive.
+    assert h.screen.want_image == [True, False, False, False, True, False]
+
+
+def _routine_click(label: str) -> dict:
+    return {"action": "click",
+            "args": {"selector": {"bundle": "com.apple.TextEdit", "window": "Untitled",
+                                  "role": "AXButton", "label": label}},
+            "expect": {"label": label}}
+
+
+_BOLD = el(4, "AXButton", "Bold", (500.0, 160.0, 48.0, 24.0))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("why", "build", "acts"), [
+    # step 1's expectation is not met: the queue is dropped after its post-check
+    ("unmet expectation",
+     lambda: Harness([act("sequence", steps=_scrolls(3, first_expect={"text": "absent"})),
+                      done("Document")], [notes("Document")]), 1),
+    # step 1 leaves another window in front: step 2 is refused before any act
+    ("window changed",
+     lambda: Harness([act("sequence", steps=_scrolls(3)), done("Document")],
+                     [notes("Document"), notes("Document"),
+                      screen(el(7, "AXTextArea", "Text", (320.0, 200.0, 800.0, 520.0),
+                                value="Document"), title="Other")]), 1),
+    # step 1's click shows no effect: a failed step drops the queue
+    ("no visible effect",
+     lambda: Harness([act("sequence", steps=[_routine_click("Bold")] * 3), done("Bold")],
+                     [screen(_BOLD)]), 1),
+])
+async def test_discarded_routine_replans_on_full_screen(why, build, acts):
+    h = build()
+    assert (await h.run()).ok, why
+    assert len(h.actuator.payloads) == acts
+    assert len(h.reasoner.calls) == 2
+    replanned_on = h.reasoner.calls[1]["state"]
+    assert replanned_on.screenshot_png_b64 and not replanned_on.image_omitted, why
+    assert prompt_text(h, 1)[1], why  # the model's prompt carries the image
+    # step 1's post-check was text only (more steps were queued), then ONE full look.
+    assert h.screen.want_image == [True, False, False, True, False], why
+
+
+@pytest.mark.asyncio
+async def test_routine_step_precheck_still_fresh_and_exact_title():
+    text = el(7, "AXTextArea", "Text", (320.0, 200.0, 800.0, 520.0), value="Document")
+    retitled = screen(text, title="Untitled ")  # one trailing space: another window title
+    states = _numbered([notes("Document"), notes("Document"), notes("Document"),
+                        retitled, retitled, retitled])
+    h = Harness([act("sequence", steps=_scrolls(3)), done("Document")], states)
+    assert (await h.run()).ok
+    # Step 1 acted on its own fresh pre-check (perceive 2). Step 2's surface check passed on
+    # step 1's post-check (perceive 3), but both of its fresh pre-check looks (4, 5) show
+    # another window title, so it never acted; the rest of the queue was dropped.
+    assert len(h.actuator.payloads) == 1
+    assert h.actuator.perceive_ids == [2]
+    assert h.screen.want_image == [
+        True,          # plan
+        False, False,  # step 1: pre-check, post-check (more queued)
+        False, False,  # step 2: pre-check and its confirming re-look, both text only
+        True,          # the refusal's one full perceive, which the model re-plans on
+        False,         # done's final look
+    ]
+    refused, stopped = h.history(1)[-2:]
+    assert not refused.ok and "changed" in refused.note and "nothing was done" in refused.note
+    assert stopped.note.startswith("Routine stopped")
+    assert h.reasoner.calls[1]["state"].window_title == "Untitled "
+    assert h.reasoner.calls[1]["state"].screenshot_png_b64
+
+
+@pytest.mark.asyncio
+async def test_routine_middle_step_settle_late_effect_stays_text_only():
+    from agent_host.computer_use.types import SessionPolicy
+
+    before = screen(_BOLD)
+    late = screen(_BOLD, el(5, "AXStaticText", "Bold is on", (500.0, 200.0, 80.0, 20.0)))
+    h = Harness(
+        [act("sequence", steps=[_routine_click("Bold")] * 2), done("Bold")],
+        [before, before, before, late],
+        policy=SessionPolicy(perceive_timeout_s=0.5, settle_ms=20),
+    )
+    assert (await h.run()).ok
+    assert len(h.actuator.payloads) == 2
+    assert h.screen.want_image == [
+        True,                # plan
+        False, False, False,  # step 1: pre-check, post-check, settle read (late effect seen):
+                              # more is queued, so no full look of the late screen
+        False, True, False,  # step 2 (last): pre-check, full post-check, settle read
+        False,               # done's final look
+    ]
+    assert h.history(1)[0].ok  # step 1's late effect counted (no false "no visible effect")

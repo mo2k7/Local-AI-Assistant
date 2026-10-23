@@ -336,6 +336,9 @@ fresh selector and expectation; owner input, a guard boundary, mismatch or uncer
 the remainder. A queued `type_text` fills one form field per step (mode `insert` or `replace_all`
 only, text with no newline, return or tab, and never a secure field); every step still goes
 through `Guard.check`, the permission check, the fresh pre-check and audit-before-act.
+A step with more steps queued after it is post-checked without a screenshot (only its expectation
+and the next step's pre-check read that screen; protocol C17); the last step's post-check is a full
+perceive, and a routine that stops early is followed by one full perceive before the model plans.
 Neither feature changes the selected model or its thinking level.
 
 `save_progress: true` explicitly requests local encrypted checkpoints in initial approval.

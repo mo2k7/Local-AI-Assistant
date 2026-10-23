@@ -929,15 +929,21 @@ flags as a full perceive would: only the pixels are missing. A missing `want_ima
 only a JSON `false` turns the image off (a full perceive is the default and the safe reading). The backend sends it
 only where nothing reads the image: the pre-action check (it compares app, exact window title, host,
 targets and the guard verdict, all from elements), `observe` polls (an expectation reads elements,
-never pixels), the settle re-read (A5) and a `complete_step` note's evidence check when an action
-follows in the same reply (A4). An action with no screen target (`open_app`, `navigate`, `wait`,
+never pixels), the settle re-read (A5), a `complete_step` note's evidence check when an action
+follows in the same reply (A4), and the post-check of a `sequence` routine step that has more steps
+queued after it (A12: that screen is checked only against the step's expectation and the next step's
+own fresh pre-check, and the next step runs without a model call; a late effect its settle re-read
+finds is not re-read in full either). The last step's post-check is a full perceive, and when a
+routine stops early (an unmet expectation, a failed or refused step, a changed app or window, an
+approval boundary, owner input) the backend takes one full perceive before the model plans. An action with no screen target (`open_app`, `navigate`, `wait`,
 `run_shell`, `focus_window`) that follows such a note looks once more, text only, so it is stamped
 with the app's latest `perceive_id` (C11), and is sent only if the app, window title and host are
 still the ones it was planned on and the guard verdict and scope decision on that look are the ones
 it was decided on. The model plans on a full perceive, except a `read_text` continuation screen
 (it reuses the pre-check's image-less one and continues the read from the element list): an `observe`
 ends on one, and a pre-check that refuses to act is followed by exactly one full perceive before the
-model re-plans. `done`'s final look is image-less too (A12): its evidence check reads element labels
+model re-plans. Each routine step's pre-check is still a fresh, image-less perceive with the exact
+window title. `done`'s final look is image-less too (A12): its evidence check reads element labels
 and values, the window title and the URL, and the screen fingerprint excludes pixels. Only when the
 evidence is not in that text and the screen is still the one `done` was planned on (the "visual"
 fallback, which also requires the final screen to carry a screenshot) does the backend take one full
