@@ -133,6 +133,11 @@ struct GuardCard: Equatable {
     /// latch approves after owner authentication. nil when it is missing / not
     /// a usable string (Allow is then disabled).
     var rawShellCommand: String?
+    /// run_shell cards (Ruling 75): the payload's `shell_rights`, exactly — the
+    /// latch approves the command together with these. Shown as `shellRightsLines`.
+    var shellRights: ShellRunRights = .none
+    /// What the run may do beyond the default sandbox, one line each (sanitized).
+    var shellRightsLines: [String] = []
     /// This SHELL card is for `run_shell` (`action == "run_shell"`; without an
     /// `action`, it carries `command` or its text says so). Only these ever touch the latch; other SHELL cards (typing into a
     /// terminal, launchers) are answered without latching.
@@ -889,7 +894,12 @@ final class LiveOverlayModel: ObservableObject {
             || (p["owner_auth"] as? NSNumber).map { LivePayload.isBool($0) && $0.boolValue } == true
         card.ownerAuthRequired = flaggedAuth || GuardCard.requiresOwnerAuth(category: card.category)
         card.isRunShell = isRunShell
-        card.rawShellCommand = isRunShell ? shellCommand : nil
+        // R75: the rights travel with the command; malformed rights leave the
+        // card without an approvable command (Allow disabled), never .none.
+        let rights = isRunShell ? ShellRunRights.parse(p["shell_rights"]) : ShellRunRights.none
+        card.rawShellCommand = isRunShell && rights != nil ? shellCommand : nil
+        card.shellRights = rights ?? .none
+        card.shellRightsLines = (rights ?? .none).cardLines.map { GuardText.sanitizeStrict($0, maxScalars: 2_000) }
         if card.category == "shell" {
             let summary = GuardCard.nonAsciiSummary(rawWhat)
             card.nonAsciiScalars = summary.entries
@@ -1383,7 +1393,8 @@ final class LiveOverlayModel: ObservableObject {
             // success branch ever creates a token or approves a command; if the
             // latch refuses (unacceptable characters), nothing is sent.
             guard let command = card.rawShellCommand,
-                  shellLatch.approve(command, scope: scope == "task" ? .task : .once, token: OverlayApprovalToken())
+                  shellLatch.approve(command, rights: card.shellRights, scope: scope == "task" ? .task : .once,
+                                     token: OverlayApprovalToken())
             else {
                 setRejection(Self.shellNotApprovedNote)
                 return

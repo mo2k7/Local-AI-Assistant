@@ -342,7 +342,8 @@ struct LiveActionExecutor: Sendable {
             }
         }
         return Self.result(opId, outcome.outcome, used: outcome.used, after: outcome.after,
-                           typedChars: outcome.typedChars, document: outcome.document, output: outcome.output)
+                           typedChars: outcome.typedChars, document: outcome.document, output: outcome.output,
+                           shellReport: outcome.shellReport)
     }
 
     // MARK: Outcome
@@ -370,11 +371,13 @@ struct LiveActionExecutor: Sendable {
         var document: [String: Any]?
         /// S7: a `run_shell`'s model text, whenever the command ran.
         var output: String?
+        /// S7: how a `run_shell` that reached the shell engine ended.
+        var shellReport: ShellRunReport?
     }
 
     static func result(_ opId: String, _ outcome: Outcome, used: String, after: LiveElement? = nil,
                        typedChars: Int? = nil, document: [String: Any]? = nil,
-                       output: String? = nil) -> [String: Any] {
+                       output: String? = nil, shellReport: ShellRunReport? = nil) -> [String: Any] {
         let ok: Bool, error: String, pre: Precheck
         switch outcome {
         case let .done(p): ok = true; error = ""; pre = p
@@ -396,6 +399,7 @@ struct LiveActionExecutor: Sendable {
         // S7 (C19): the run's model text (`ShellRunResult.modelOutput`, one
         // redaction pass), on success and failure alike once the command ran.
         if let output { payload["output"] = output }
+        if let shellReport { payload["shell"] = shellReport.wirePayload }
         return payload
     }
 
@@ -565,20 +569,22 @@ struct LiveActionExecutor: Sendable {
             let command = r.command ?? ""
             // K2: checked BEFORE the approval is used up.
             if stopped { return haltedResult(.neutral) }
-            guard shellLatch.consume(command) else {
+            // R75: the approval covers this command with exactly these rights.
+            guard shellLatch.consume(command, rights: r.shellRights) else {
                 return RunResult(outcome: .refused("This command was not approved by the owner on screen; nothing was run.",
                                                    .neutral), used: "ax")
             }
             // S7: the chat shell's engine, sandbox and checks; the latch and the
             // 60 s cap / act expiry (Ruling 111) are unchanged.
             let shell = await runShell(LiveShellRun(command: command, sandbox: Self.actShell,
-                                                    timeout: Self.shellTimeout()), haltCheck)
+                                                    rights: r.shellRights, timeout: Self.shellTimeout()), haltCheck)
             if let err = shell.error {
                 // Killed at the act's expiry (Ruling 111): say so, not "timed out".
                 return RunResult(outcome: .failed(expired ? Self.shellExpiredError : err, .neutral), used: "ax",
-                                 output: shell.output)
+                                 output: shell.output, shellReport: shell.report)
             }
-            return RunResult(outcome: .done(.neutral), used: "ax", output: shell.output ?? "")
+            return RunResult(outcome: .done(.neutral), used: "ax", output: shell.output ?? "",
+                             shellReport: shell.report)
         case "wait":
             do { try await sleep(r.ms ?? 0) } catch {
                 return RunResult(outcome: .failed("Stopped while waiting.", .neutral), used: "ax")
@@ -1627,6 +1633,8 @@ struct ActRequest {
     var title: String?
     var url: String?
     var command: String?
+    /// `run_shell`: the rights the backend's classifier gave this run (R75).
+    var shellRights: ShellRunRights = .none
     var ms: Int?
     var offset = 0
     var length = 4000
@@ -1719,6 +1727,10 @@ struct ActRequest {
         r.title = try string(a, "title")
         r.url = try string(a, "url")
         r.command = try string(a, "command")
+        if type == "run_shell" {
+            guard let rights = ShellRunRights.parse(a["rights"]) else { throw fail("'rights' is malformed") }
+            r.shellRights = rights
+        }
         r.ms = try int(a, "ms")
         r.revision = try string(a, "revision")
         if let raw = a["range"], !(raw is NSNull) {

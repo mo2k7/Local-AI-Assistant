@@ -7,6 +7,9 @@ struct LiveShellRun: Sendable, Equatable {
     let command: String
     /// The act's `shell` object: the chat shell's sandbox. nil: missing or invalid.
     let sandbox: ComputerUseShell.Sandbox?
+    /// The rights the owner approved with the command (R75); `.none` is the
+    /// default sandbox.
+    var rights: ShellRunRights = .none
     /// The 60 s cap, or the time left until the act's expiry (Ruling 111).
     let timeout: TimeInterval
 }
@@ -17,10 +20,42 @@ struct LiveShellRun: Sendable, Equatable {
 struct LiveShellOutcome: Sendable, Equatable {
     var error: String?
     var output: String?
+    /// How the run ended in the engine (`act_result.shell`); nil when it never
+    /// reached it.
+    var report: ShellRunReport?
 
     static let ok = LiveShellOutcome(error: nil, output: "")
-    static func failed(_ error: String, output: String? = nil) -> LiveShellOutcome {
-        LiveShellOutcome(error: error, output: output)
+    static func failed(_ error: String, output: String? = nil, report: ShellRunReport? = nil) -> LiveShellOutcome {
+        LiveShellOutcome(error: error, output: output, report: report)
+    }
+}
+
+/// `computer.act_result.shell` (protocol C19): how a run that reached the shell
+/// engine ended. Numbers only (and the shell's folder afterwards, which the
+/// backend classifies the next command from); never output or the command.
+struct ShellRunReport: Sendable, Equatable {
+    let cwd: String
+    let exitCode: Int32?
+    let signal: Int32?
+    let durationMs: Int
+    let truncatedBytes: Int
+    let timedOut: Bool
+    let stopped: Bool
+
+    init(_ result: ShellRunResult) {
+        cwd = result.cwd
+        exitCode = result.exitCode
+        signal = result.signal
+        durationMs = max(result.durationMs, 0)
+        truncatedBytes = max(result.truncatedBytes, 0) + max(result.modelOutputTruncatedBytes, 0)
+        timedOut = result.timedOut
+        stopped = result.stopped
+    }
+
+    var wirePayload: [String: Any] {
+        ["cwd": cwd, "exit_code": exitCode.map { Int($0) as Any } ?? NSNull(),
+         "signal": signal.map { Int($0) as Any } ?? NSNull(), "duration_ms": durationMs,
+         "truncated_bytes": truncatedBytes, "timed_out": timedOut, "stopped": stopped]
     }
 }
 
@@ -113,8 +148,13 @@ final class ComputerUseShell: @unchecked Sendable {
             }
         }
         defer { watcher.cancel() }
-        let request = ShellRunRequest(runId: runId, command: run.command, timeout: run.timeout,
-                                      extraWritePaths: [], allowNetwork: false, background: false)
+        // R75: the approved rights, for this one run. Any of them makes it an
+        // elevated run (R28: the fixed base env + the validated cwd, never the
+        // carried exports); the engine validates each path (I7) or refuses.
+        var request = ShellRunRequest(runId: runId, command: run.command, timeout: run.timeout,
+                                      extraWritePaths: run.rights.extraWritePaths.map { URL(fileURLWithPath: $0) },
+                                      allowNetwork: run.rights.network, background: false)
+        request.allowOpen = run.rights.allowOpen
         let result = await engine.run(request) { _ in }   // no drawer stream: the model text is the result
         return Self.outcome(result, timeout: run.timeout)
     }
@@ -150,22 +190,25 @@ final class ComputerUseShell: @unchecked Sendable {
     /// The executor's view of a finished run.
     static func outcome(_ result: ShellRunResult, timeout: TimeInterval) -> LiveShellOutcome {
         let output = result.modelOutput
+        let report = ShellRunReport(result)
         if let refused = result.refused {
             // A prompt is detected while the command runs; anything else was
             // refused before it ran (nothing to show).
-            return refused == ShellSession.promptRefusal ? .failed(promptError, output: output) : .failed(refused)
+            return refused == ShellSession.promptRefusal
+                ? .failed(promptError, output: output, report: report)
+                : .failed(refused, report: report)
         }
         if result.timedOut {
             return .failed("The command did not finish within \(Int(timeout.rounded())) seconds and was stopped.",
-                           output: output)
+                           output: output, report: report)
         }
-        if result.stopped { return .failed("The command was stopped.", output: output) }
+        if result.stopped { return .failed("The command was stopped.", output: output, report: report) }
         if let code = result.exitCode {
-            if code == 0 { return LiveShellOutcome(error: nil, output: output) }
+            if code == 0 { return LiveShellOutcome(error: nil, output: output, report: report) }
             let hint = result.hint.map { " " + $0 } ?? ""
-            return .failed("The command exited with status \(code).\(hint)", output: output)
+            return .failed("The command exited with status \(code).\(hint)", output: output, report: report)
         }
-        return .failed("The command was terminated by a signal.", output: output)
+        return .failed("The command was terminated by a signal.", output: output, report: report)
     }
 }
 #endif

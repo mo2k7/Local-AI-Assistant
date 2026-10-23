@@ -57,10 +57,12 @@ func computerShellRefuses(_ command: String) async throws -> Bool {
 private let fakeKey = "sk-proj-FaKe0123456789abcdefXYZFaKe0123456789abcdefXYZFa"
 
 /// A run_shell act with the backend's `shell` sandbox (protocol C19).
-private func shellAct(_ command: String, sandbox: [String: Any]?, expiresAtMs: Double = farFutureMs)
-    -> sending [String: Any] {
+private func shellAct(_ command: String, sandbox: [String: Any]?, expiresAtMs: Double = farFutureMs,
+                      rights: [String: Any]? = nil) -> sending [String: Any] {
+    var action: [String: Any] = ["type": "run_shell", "command": command]
+    if let rights { action["rights"] = rights }
     var payload: [String: Any] = ["op_id": "s7", "expires_at_ms": expiresAtMs, "perceive_id": 1,
-                                  "action": ["type": "run_shell", "command": command]]
+                                  "action": action]
     if let sandbox { payload["shell"] = sandbox }
     let data = try! JSONSerialization.data(withJSONObject: payload)
     return try! JSONSerialization.jsonObject(with: data) as! [String: Any]
@@ -100,6 +102,11 @@ struct ComputerUseShellTests {
         #expect(output(r) == "hello\n\(shells.fixture.home.path)\nOPENAI_API_KEY=[REDACTED:openai_api_key]\n")
         #expect(!(output(r) ?? "").contains(fakeKey))
         #expect(r["after"] is NSNull)
+        // How it ended, for the backend's post-act audit record (numbers only).
+        let report = try #require(r["shell"] as? [String: Any])
+        #expect(report["exit_code"] as? Int == 0 && report["cwd"] as? String == shells.fixture.home.path)
+        #expect(Set(report.keys) == ["cwd", "exit_code", "signal", "duration_ms", "truncated_bytes",
+                                     "timed_out", "stopped"])
         // It ran in the computer-use session's own shell, keyed by its id.
         #expect(shells.sessions.map(\.id) == [shell.currentSessionId])
         await shells.cleanup()
@@ -400,19 +407,17 @@ struct ComputerUseShellTests {
             ShellRunResult(exitCode: exit, durationMs: 1, cwd: "/", timedOut: timedOut, stopped: stopped,
                            refused: refused, truncatedBytes: 0, hint: hint, modelOutput: "out\n")
         }
-        #expect(ComputerUseShell.outcome(result(exit: 0), timeout: 60) == LiveShellOutcome(error: nil, output: "out\n"))
-        #expect(ComputerUseShell.outcome(result(exit: 2, hint: "Try pgrep."), timeout: 60)
-                == .failed("The command exited with status 2. Try pgrep.", output: "out\n"))
-        #expect(ComputerUseShell.outcome(result(timedOut: true), timeout: 60)
-                == .failed("The command did not finish within 60 seconds and was stopped.", output: "out\n"))
-        #expect(ComputerUseShell.outcome(result(stopped: true), timeout: 60)
-                == .failed("The command was stopped.", output: "out\n"))
-        #expect(ComputerUseShell.outcome(result(refused: ShellSession.promptRefusal), timeout: 60)
-                == .failed(ComputerUseShell.promptError, output: "out\n"))
-        #expect(ComputerUseShell.outcome(result(refused: "The shell session has ended."), timeout: 60)
-                == .failed("The shell session has ended."))
-        #expect(ComputerUseShell.outcome(result(), timeout: 60)
-                == .failed("The command was terminated by a signal.", output: "out\n"))
+        func check(_ r: ShellRunResult, _ error: String?, _ output: String?) {
+            let o = ComputerUseShell.outcome(r, timeout: 60)
+            #expect(o.error == error && o.output == output && o.report == ShellRunReport(r))
+        }
+        check(result(exit: 0), nil, "out\n")
+        check(result(exit: 2, hint: "Try pgrep."), "The command exited with status 2. Try pgrep.", "out\n")
+        check(result(timedOut: true), "The command did not finish within 60 seconds and was stopped.", "out\n")
+        check(result(stopped: true), "The command was stopped.", "out\n")
+        check(result(refused: ShellSession.promptRefusal), ComputerUseShell.promptError, "out\n")
+        check(result(refused: "The shell session has ended."), "The shell session has ended.", nil)
+        check(result(), "The command was terminated by a signal.", "out\n")
     }
 
     @Test func nonShellActsCarryNoOutput() throws {
@@ -420,8 +425,170 @@ struct ComputerUseShellTests {
         let r = LiveActionExecutor.result("op", .done(.neutral), used: "ax")
         #expect(r["output"] == nil && Set(r.keys).isSubset(of: okKeys))
         let shellKeys = Set(try cuFixture("act_result_run_shell.json").keys)
-        let s = LiveActionExecutor.result("op", .done(.neutral), used: "ax", output: "x")
+        let report = ShellRunReport(ShellRunResult(exitCode: 0, durationMs: 3, cwd: "/Users/me/proj", timedOut: false,
+                                                   stopped: false, refused: nil, truncatedBytes: 0))
+        let s = LiveActionExecutor.result("op", .done(.neutral), used: "ax", output: "x", shellReport: report)
         #expect(Set(s.keys) == shellKeys)
+    }
+
+    // MARK: Ruling 75 — rights the owner approves on the card, for that one run
+
+    @Test @MainActor func networkRightApprovedRunsWithNetwork() async throws {
+        let shells = try FixtureShells()
+        let listener = try LoopbackListener()
+        defer { listener.close() }
+        let scene = FakeScene()
+        let command = "/usr/bin/nc -z -G 2 127.0.0.1 \(listener.port) && echo reached"
+        let network: [String: Any] = ["network": true, "extra_write_paths": [String](), "allow_open": false]
+        var lines: [String] = []
+        approveThroughOverlay(scene.latch, command, scope: .once, rights: network) { lines = $0?.shellRightsLines ?? [] }
+        #expect(lines == ["Needs: network access"])            // shown on the SHELL card
+        let r = await executor(scene, shells.shell()).perform(
+            shellAct(command, sandbox: shells.sandboxPayload, rights: network), registry: scene.registry)
+        #expect(ok(r), "\(errorText(r)) \(output(r) ?? "")")
+        #expect((output(r) ?? "").hasSuffix("reached\n"))
+        await shells.cleanup()
+    }
+
+    @Test @MainActor func sameCommandWithoutTheNetworkRightIsDenied() async throws {
+        let shells = try FixtureShells()
+        let listener = try LoopbackListener()
+        defer { listener.close() }
+        let scene = FakeScene()
+        let command = "/usr/bin/nc -z -G 2 127.0.0.1 \(listener.port) && echo reached"
+        let none: [String: Any] = ["network": false, "extra_write_paths": [String](), "allow_open": false]
+        approveThroughOverlay(scene.latch, command, scope: .once, rights: none)
+        let r = await executor(scene, shells.shell()).perform(
+            shellAct(command, sandbox: shells.sandboxPayload, rights: none), registry: scene.registry)
+        #expect(!ok(r))                                          // the default sandbox: no network
+        #expect(!(output(r) ?? "").contains("reached"))
+        await shells.cleanup()
+    }
+
+    @Test @MainActor func outsideWritePathIsShownAndAllowedOnlyForThatRun() async throws {
+        let shells = try FixtureShells()
+        let scene = FakeScene()
+        let target = shells.fixture.outside.appendingPathComponent("report.txt")
+        let other = shells.fixture.outside.appendingPathComponent("other.txt")
+        let rights: [String: Any] = ["network": false, "extra_write_paths": [target.path], "allow_open": false]
+        let command = "echo done > '\(target.path)'"
+        var lines: [String] = []
+        approveThroughOverlay(scene.latch, command, scope: .once, rights: rights) { lines = $0?.shellRightsLines ?? [] }
+        #expect(lines == ["Writes outside allowed folders: \(target.path)"])
+        let ex = executor(scene, shells.shell())
+        let r = await ex.perform(shellAct(command, sandbox: shells.sandboxPayload, rights: rights),
+                                 registry: scene.registry)
+        #expect(ok(r), "\(errorText(r)) \(output(r) ?? "")")
+        #expect((try? String(contentsOf: target, encoding: .utf8)) == "done\n")
+        // The right covered that path only: another outside path stays denied …
+        let otherCommand = "echo x > '\(other.path)'"
+        approveThroughOverlay(scene.latch, otherCommand, scope: .once, rights: rights)
+        let r2 = await ex.perform(shellAct(otherCommand, sandbox: shells.sandboxPayload, rights: rights),
+                                  registry: scene.registry)
+        #expect(!ok(r2) && !FileManager.default.fileExists(atPath: other.path))
+        // … and the next run without the right can't write the approved path either.
+        let again = "echo again > '\(target.path)'"
+        approveThroughOverlay(scene.latch, again, scope: .once)
+        let r3 = await ex.perform(shellAct(again, sandbox: shells.sandboxPayload), registry: scene.registry)
+        #expect(!ok(r3))
+        #expect((try? String(contentsOf: target, encoding: .utf8)) == "done\n")
+        await shells.cleanup()
+    }
+
+    @Test @MainActor func latchMismatchOnRightsIsRefused() async throws {
+        let shells = try FixtureShells()
+        let shell = shells.shell()
+        let scene = FakeScene()
+        let marker = shells.fixture.home.appendingPathComponent("ran")
+        let command = "touch '\(marker.path)'"
+        let a = shells.fixture.outside.appendingPathComponent("a").path
+        let b = shells.fixture.outside.appendingPathComponent("b").path
+        func rights(network: Bool = false, paths: [String] = [], open: Bool = false) -> [String: Any] {
+            ["network": network, "extra_write_paths": paths, "allow_open": open]
+        }
+        let cases: [(approved: [String: Any]?, sent: [String: Any]?)] = [
+            (nil, rights(network: true)),                       // approved with none, act asks for network
+            (rights(network: true), nil),                       // approved with network, act has none
+            (rights(paths: [a]), rights(paths: [a, b])),        // an extra path
+            (rights(paths: [a, b]), rights(paths: [b, a])),     // the same paths in another order
+            (rights(), rights(open: true)),                     // open added
+        ]
+        for c in cases {
+            approveThroughOverlay(scene.latch, command, scope: .task, rights: c.approved)
+            let r = await executor(scene, shell).perform(shellAct(command, sandbox: shells.sandboxPayload,
+                                                                  rights: c.sent), registry: scene.registry)
+            #expect(!ok(r))
+            #expect(errorText(r).contains("not approved"), "\(errorText(r))")
+            scene.latch.clearAll()
+        }
+        #expect(!shell.hasSession && !FileManager.default.fileExists(atPath: marker.path))
+        await shells.cleanup()
+    }
+
+    @Test @MainActor func malformedRightsAreRefusedBeforeTheLatch() async throws {
+        let shells = try FixtureShells()
+        let scene = FakeScene()
+        let command = "true"
+        approveThroughOverlay(scene.latch, command, scope: .once)
+        for bad: [String: Any] in [["network": "yes"], ["network": 1], ["extra_write_paths": ["relative"]],
+                                   ["extra_write_paths": ["/a\nb"]], ["sudo": true]] {
+            let r = await executor(scene, shells.shell()).perform(
+                shellAct(command, sandbox: shells.sandboxPayload, rights: bad), registry: scene.registry)
+            #expect(!ok(r))
+            #expect(errorText(r).contains("'rights' is malformed"), "\(errorText(r))")
+        }
+        // The approval was not used up by the malformed acts.
+        #expect(scene.latch.consume(command))
+        // A card with malformed rights can't be approved at all.
+        let latch = ShellApprovalLatch()
+        #expect(!approveThroughOverlay(latch, command, scope: .once, rights: ["network": "yes"]))
+        await shells.cleanup()
+    }
+
+    @Test @MainActor func elevatedRunNeverCarriesTheModelsExports() async throws {
+        // Ruling 28: an elevated run starts from the fixed base environment.
+        let shells = try FixtureShells()
+        let shell = shells.shell()
+        _ = await shell.run(LiveShellRun(command: "export FOO=bar", sandbox: shells.sandbox, timeout: 20),
+                            isHalted: { false })
+        let normal = await shell.run(LiveShellRun(command: "echo \"[$FOO]\"", sandbox: shells.sandbox, timeout: 20),
+                                     isHalted: { false })
+        #expect(normal.output == "[bar]\n")
+        let elevated = await shell.run(LiveShellRun(command: "echo \"[$FOO]\"", sandbox: shells.sandbox,
+                                                    rights: ShellRunRights(network: true), timeout: 20),
+                                       isHalted: { false })
+        #expect(elevated.output == "[]\n")
+        await shells.cleanup()
+    }
+
+    @Test @MainActor func outsidePathThroughASymlinkIsRefused() async throws {
+        // I7: an approved path redirected by a symlink in a writable folder never runs.
+        let shells = try FixtureShells()
+        let link = shells.fixture.home.appendingPathComponent("link")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: shells.fixture.outside)
+        let target = link.appendingPathComponent("x.txt").path
+        let r = await shells.shell().run(LiveShellRun(command: "echo x > '\(target)'", sandbox: shells.sandbox,
+                                                      rights: ShellRunRights(extraWritePaths: [target]), timeout: 20),
+                                         isHalted: { false })
+        #expect(r.error == "approved path resolves elsewhere", "\(r.error ?? "")")
+        #expect(r.output == nil)
+        #expect(!FileManager.default.fileExists(atPath: shells.fixture.outside.appendingPathComponent("x.txt").path))
+        await shells.cleanup()
+    }
+
+    @Test func runShellActFixtureParses() throws {
+        // The protocol fixture (C19): the sandbox and the rights the app runs with.
+        let act = try cuFixture("act_run_shell.json")
+        let action = try #require(act["action"] as? [String: Any])
+        let request = try ActRequest.parse(action).get()
+        #expect(request.shellRights.network && !request.shellRights.allowOpen)
+        #expect(request.shellRights.extraWritePaths == ["/Volumes/Shared/status.html"])
+        #expect(ComputerUseShell.Sandbox.parse(act["shell"]) != nil)
+        let result = try cuFixture("act_result_run_shell.json")
+        let report = try #require(result["shell"] as? [String: Any])
+        let mine = ShellRunReport(ShellRunResult(exitCode: 0, durationMs: 1, cwd: "/", timedOut: false,
+                                                 stopped: false, refused: nil, truncatedBytes: 0)).wirePayload
+        #expect(Set(report.keys) == Set(mine.keys))
     }
 }
 #endif

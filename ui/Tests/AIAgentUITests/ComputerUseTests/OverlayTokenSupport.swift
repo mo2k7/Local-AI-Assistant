@@ -34,7 +34,8 @@ private func hardwareMouse(_ type: CGEventType, number: Int64, uptime: TimeInter
 /// whether the card's Allow went through (the latch then holds the command).
 @MainActor @discardableResult
 func approveThroughOverlay(_ latch: ShellApprovalLatch, _ command: String,
-                           scope: ShellApprovalLatch.Scope) -> Bool {
+                           scope: ShellApprovalLatch.Scope, rights: [String: Any]? = nil,
+                           card: ((GuardCard?) -> Void)? = nil) -> Bool {
     let clock = TokenClock()
     let model = LiveOverlayModel(now: { clock.now }, uptime: { clock.uptime })
     model.currentAppEvent = { [weak model] in model?.dispatchingKeyDown }
@@ -42,9 +43,12 @@ func approveThroughOverlay(_ latch: ShellApprovalLatch, _ command: String,
     model.shellLatch = latch
     var approved = false
     model.onGuard = { _, ok, _ in approved = ok }
-    model.apply(kind: "guard", payload: ["guard_id": "token-\(UUID().uuidString)", "category": "shell",
-                                         "what": "Run shell command: " + command, "command": command,
-                                         "buttons": ["deny", "once", "task"], "timeout_s": 60])
+    var payload: [String: Any] = ["guard_id": "token-\(UUID().uuidString)", "category": "shell",
+                                  "what": "Run shell command: " + command, "command": command,
+                                  "buttons": ["deny", "once", "task"], "timeout_s": 60]
+    if let rights { payload["shell_rights"] = rights }
+    model.apply(kind: "guard", payload: payload)
+    card?(model.guardCard)
     // Arm: pointer seen outside, then inside; details read to the end; dwell.
     model.guardPointerMoved(from: false, to: false)
     model.guardPointerMoved(from: false, to: true)
