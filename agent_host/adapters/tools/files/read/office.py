@@ -4,7 +4,12 @@ import zipfile
 from typing import Any, BinaryIO
 
 from agent_host.adapters.tools.files.read.archive import OFFICE_MAX_RATIO, validate_zip
-from agent_host.adapters.tools.files.read.common import markdown_table, paginate, unavailable
+from agent_host.adapters.tools.files.read.common import (
+    markdown_table,
+    paginate,
+    paginate_blocks,
+    unavailable,
+)
 
 
 def read_office(stream: BinaryIO, kind: str, arguments: dict[str, Any]) -> dict[str, Any]:
@@ -14,7 +19,6 @@ def read_office(stream: BinaryIO, kind: str, arguments: dict[str, Any]) -> dict[
             return unavailable(kind, problem)
     stream.seek(0)
     page = int(arguments.get("page", 1))
-    tables = []
     omissions: list[str] = []
     if kind == "docx":
         from docx import Document
@@ -24,17 +28,17 @@ def read_office(stream: BinaryIO, kind: str, arguments: dict[str, Any]) -> dict[
         count = max(1, (len(blocks) + 49) // 50)
         if page > count:
             return unavailable(kind, f"Page must be between 1 and {count}.")
-        text = []
+        parts: list[str | list[str]] = []
         for block in blocks[(page - 1) * 50:page * 50]:
             if hasattr(block, "rows"):
                 table = markdown_table([[cell.text for cell in row.cells[:51]]
                                         for row in block.rows[:201]], omissions=omissions)
-                tables.append(table)
-                text.append(f"[Table {len(tables)}]")  # The table itself is in `tables`.
+                parts.append(table.split("\n") if table else [])
             else:
-                text.append(block.text)
-        return paginate(kind, "\n\n".join(text), arguments, tables=tables, pages=count,
-                        next_page=page + 1 if page < count else None, omissions=omissions)
+                parts.append(block.text)
+        return paginate_blocks(kind, parts, arguments, pages=count,
+                               next_page=page + 1 if page < count else None,
+                               omissions=omissions)
     if kind == "xlsx":
         from openpyxl import load_workbook
         workbook = load_workbook(stream, read_only=True, data_only=True, keep_links=False)
@@ -61,14 +65,13 @@ def read_office(stream: BinaryIO, kind: str, arguments: dict[str, Any]) -> dict[
     count = len(presentation.slides)
     if page > count:
         return unavailable(kind, f"Page must be between 1 and {count}.")
-    texts = []
+    shapes: list[str | list[str]] = []
     for shape in presentation.slides[page - 1].shapes:
         if shape.has_text_frame:
-            texts.append(shape.text)
+            shapes.append(shape.text)
         if shape.has_table:
             table = markdown_table([[cell.text for cell in list(row.cells)[:51]]
                                     for row in list(shape.table.rows)[:201]], omissions=omissions)
-            tables.append(table)
-            texts.append(f"[Table {len(tables)}]")
-    return paginate(kind, "\n\n".join(texts), arguments, tables=tables, pages=count,
-                    next_page=page + 1 if page < count else None, omissions=omissions)
+            shapes.append(table.split("\n") if table else [])
+    return paginate_blocks(kind, shapes, arguments, pages=count,
+                           next_page=page + 1 if page < count else None, omissions=omissions)
