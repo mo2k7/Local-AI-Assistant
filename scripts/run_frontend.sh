@@ -108,7 +108,9 @@ SIGN_BUNDLE_ID="${AI_AGENT_SIGN_BUNDLE_ID:-com.aiagent.AIAgentApp}"
 # which makes `codesign` fail ("resource fork, Finder information … not allowed")
 # and leaves the bundle unsigned → TCC grant can't attach. A local cache dir is
 # clean and keeps the bundle id (what the grant keys on) identical regardless.
-APP_BUNDLE="${HOME}/Library/Caches/com.aiagent.AIAgentApp/AIAgent.app"
+# Each checkout owns its bundle; rebuilding one must not replace a running
+# app's executable or resources from another checkout.
+APP_BUNDLE="${AI_AGENT_CHECKOUT_CACHE_ROOT}/AIAgent.app"
 
 _resolve_sign_identity() {
   if [[ -n "${AI_AGENT_SIGN_IDENTITY:-}" ]]; then printf '%s' "${AI_AGENT_SIGN_IDENTITY}"; return 0; fi
@@ -250,13 +252,26 @@ while IFS='=' read -r _k _v; do
   esac
 done < <(env | grep '^AI_AGENT_' || true)
 
+_find_frontend_pid() {
+  local pid cmd
+  while read -r pid cmd; do
+    [[ "${pid}" =~ ^[1-9][0-9]*$ ]] || continue
+    if [[ "${cmd}" == "${APP_BUNDLE}/Contents/MacOS/AIAgentApp" \
+      || "${cmd}" == "${APP_BUNDLE}/Contents/MacOS/AIAgentApp "* ]]; then
+      printf '%s' "${pid}"
+      return 0
+    fi
+  done < <(ps -axo pid=,command= 2>/dev/null || true)
+  return 1
+}
+
 echo "[frontend] Launching ${APP_BUNDLE} via LaunchServices (open)…"
 if [[ "${BACKGROUND}" -eq 1 ]]; then
   open -n "${open_env[@]}" "${APP_BUNDLE}" >>"${LOG_FILE}" 2>&1
   # `open` returns immediately; resolve the launched PID for the caller.
   FRONTEND_PID=""
   for _ in $(seq 1 40); do
-    FRONTEND_PID="$(pgrep -n -f "AIAgent.app/Contents/MacOS/AIAgentApp" 2>/dev/null || true)"
+    FRONTEND_PID="$(_find_frontend_pid || true)"
     [[ -n "${FRONTEND_PID}" ]] && break
     sleep 0.25
   done

@@ -61,7 +61,7 @@ The passing controls do not override the full-baseline failures documented in `b
   segments; archive a wholly expired segment unchanged under the same lock as writes. Explicitly
   document that this archives history rather than reclaiming its bytes; do not silently rehash or
   erase old events to obtain a green verifier.
-- Fix commit: pending.
+- Fix commit: `8f03d05` (mixed-age segments preserved; expired segments archived unchanged).
 
 ### I3 — High: same-second rotations overwrite an earlier audit archive
 
@@ -86,6 +86,15 @@ The passing controls do not override the full-baseline failures documented in `b
 - Fix in Task 3: require evidence of checkout/run ownership before adding any process; remove broad
   global name matching and do not expand a proven process into an unproven shared process group.
   Validate with stubbed process inventories and kill recording, never a live app.
+- Follow-up reproductions found the same ownership error in the exit trap, active-lock replacement,
+  backend-port eviction and frontend PID lookup. Temporary checkout fixtures also confirmed shared
+  build, app-bundle and toolchain-cache paths; macOS-style leading PID padding prevented owned
+  process discovery. All probes execute setup/selection functions with simulated OS process data.
+- Implemented: checkout-derived identity, exact root-qualified command or matching identity before
+  cleanup, verified descendants without process-group signals, a clear busy-port/active-lock refusal,
+  exact checkout bundle PID lookup, and distinct default lock/build/bundle/toolchain paths. Explicit
+  build-directory overrides remain owner-controlled. A legacy app without ownership proof is left
+  running; live LaunchServices/TCC behavior is untested because app launch is forbidden.
 - Fix commit: pending.
 
 ### I5 — High: concurrent note appends acknowledge success while losing one addition
@@ -244,3 +253,5 @@ external site, real user document or other worktree was modified by these probes
 
 - I1 `4a6d465`: RED 9 failures/1 control; added tail RED 2 failures/11 passes; final focused 27 passed in 0.43 s. Full pytest: 4904 passed, 24 failed, 8 skipped, 484.81 s (wall487.465 s). XML comparison: no new failures; one missing-WebKit timing-related baseline failure passed on this run. Changed-file ruff clean; mypy exactly the original read_screen line49 error. Task 3 baseline gate remains unmet.
 - I3 `5f9116c`: RED6/6 failures; durability RED1/1; focused32 passed in0.46s. Full4911passed24baselinefailed8skipped470.95s (wall473.558s), XML confirms no new failures; changed-file ruff clean. No live crash/power-loss test; fault injection verifies ordering and preservation.
+- I2 `8f03d05`: RED9 failures/1 control; focused42 passed in0.52s. Full4921passed24baselinefailed8skipped476.13s (wall478.749s), XML confirms no new failures. Ruffclean, mypy exactly baseline1. Retention no longer reclaims disk space or repairs prior damaged chains; original archives are preserved.
+- I4 implementation: final added RED8 failures/16 controls after initial ownership and cache reproductions; focused28 passed in1.34s. Final full4944passed25failed8skipped389.94s (wall391.759s). All failures remain in WebKit/OCR suites; the 0.25s timeout case now reaches the missing-WebKit error before its deadline, accounting for the fluctuating failure count. Ruffclean, all three edited shell scripts pass bash syntax checks. No app or real OS process was launched/signalled by the startup regression probes. Commit id recorded in next commit.

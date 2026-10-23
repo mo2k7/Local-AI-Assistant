@@ -11,7 +11,7 @@
 #          *.nosync), and Python env checks run under a timeout.
 #
 # Safety:  SIGTERM first, SIGKILL only after grace period.
-#          Process-group kill so child trees die too.
+#          Checkout-owned process cleanup, including its descendants.
 #          Lock-file prevents concurrent startup races.
 # Perf:   Parallel poetry-install + swift-clean when both are needed.
 #          Artifact rotation keeps disk bounded.
@@ -146,7 +146,7 @@ fi
 # ──────────────────────────────────────────────────────────────
 # Lock file — prevent concurrent startup races
 # ──────────────────────────────────────────────────────────────
-LOCK_FILE="${AI_AGENT_LOCK_FILE:-/tmp/ai-agent-start-latest.lock}"
+LOCK_FILE="${AI_AGENT_LOCK_FILE:-/tmp/ai-agent-start-latest-${AI_AGENT_CHECKOUT_ID}.lock}"
 
 _read_lock_pid() {
   local raw
@@ -156,12 +156,9 @@ _read_lock_pid() {
 }
 
 # ──────────────────────────────────────────────────────────────
-# PID collection — finds ALL related processes (including children)
+# PID collection — checkout-owned processes and their descendants only
 # ──────────────────────────────────────────────────────────────
 TARGET_PIDS=()
-TARGET_PGIDS=()
-
-CURRENT_PGID="$(ps -o pgid= -p "$$" 2>/dev/null | tr -d '[:space:]' || true)"
 
 _pid_command() {
   local pid="${1:-}"
@@ -172,14 +169,29 @@ _pid_command() {
 _is_agent_process_command() {
   local cmd="${1:-}"
   [[ -z "${cmd}" ]] && return 1
-  [[ "${cmd}" == *"${PROJECT_ROOT}/scripts/start_latest_app.sh"* ]] && return 0
-  [[ "${cmd}" == *"${PROJECT_ROOT}/scripts/run_backend.sh"* ]] && return 0
-  [[ "${cmd}" == *"${PROJECT_ROOT}/scripts/run_frontend.sh"* ]] && return 0
-  [[ "${cmd}" == *"agent_host.main"* ]] && return 0
-  [[ "${cmd}" == *"swift run --package-path ui"* ]] && return 0
-  [[ "${cmd}" == *"AIAgentApp"* ]] && return 0
-  [[ "${cmd}" == *"${AI_AGENT_RUN_DIR}"* ]] && return 0
+  local script interpreter invocation
+  for script in start_latest_app.sh run_backend.sh run_frontend.sh; do
+    invocation="${PROJECT_ROOT}/scripts/${script}"
+    [[ "${cmd}" == "${invocation}" || "${cmd}" == "${invocation} "* ]] && return 0
+    for interpreter in /bin/bash /bin/zsh /bin/sh bash zsh sh '/usr/bin/env bash'; do
+      [[ "${cmd}" == "${interpreter} ${invocation}" || "${cmd}" == "${interpreter} ${invocation} "* ]] && return 0
+    done
+  done
+  if [[ "${cmd}" == "${PROJECT_ROOT}/.venv/bin/"* ]]; then
+    local relative="${cmd#"${PROJECT_ROOT}/.venv/bin/"}"
+    [[ "${relative}" =~ ^python[0-9.]*[[:space:]]+-m[[:space:]]+agent_host[.]main([[:space:]]|$) ]] && return 0
+  fi
   return 1
+}
+
+_pid_has_checkout_marker() {
+  [[ -n "${AI_AGENT_CHECKOUT_ID:-}" ]] || return 1
+  # Process environments can contain credentials. Reduce them directly to an
+  # exit status; never print, persist, or include them in a diagnostic.
+  ps eww -p "$1" -o command= 2>/dev/null | awk -v marker="AI_AGENT_CHECKOUT_ID=${AI_AGENT_CHECKOUT_ID}" '
+    { for (i = 1; i <= NF; i++) if ($i == marker) found = 1 }
+    END { exit !found }
+  '
 }
 
 _has_target_pid() {
@@ -208,28 +220,12 @@ _add_target_pid_if_agent() {
   kill -0 "${candidate}" 2>/dev/null || return 0
   local cmd
   cmd="$(_pid_command "${candidate}")"
-  _is_agent_process_command "${cmd}" || return 0
-  _add_target_pid "${candidate}"
-}
-
-_has_target_pgid() {
-  local needle="$1"
-  local pgid
-  for pgid in "${TARGET_PGIDS[@]:-}"; do
-    [[ "${pgid}" == "${needle}" ]] && return 0
-  done
-  return 1
-}
-
-_collect_target_pgids() {
-  local pid pgid
-  for pid in "${TARGET_PIDS[@]:-}"; do
-    pgid="$(ps -o pgid= -p "${pid}" 2>/dev/null | tr -d '[:space:]' || true)"
-    [[ -z "${pgid}" ]] && continue
-    [[ "${pgid}" == "${CURRENT_PGID}" ]] && continue
-    _has_target_pgid "${pgid}" && continue
-    TARGET_PGIDS+=("${pgid}")
-  done
+  if _is_agent_process_command "${cmd}"; then
+    _add_target_pid "${candidate}"
+  elif _pid_has_checkout_marker "${candidate}"; then
+    _add_target_pid "${candidate}"
+  fi
+  return 0
 }
 
 _collect_pids_from_pid_files() {
@@ -248,13 +244,12 @@ _collect_pids_from_pid_files() {
 
 _collect_pids_by_substring() {
   local needle="$1"
-  local line pid cmd
-  while IFS= read -r line; do
-    pid="${line%% *}"
-    cmd="${line#* }"
-    pid="${pid//[^0-9]/}"
-    [[ -z "${pid}" ]] && continue
-    [[ "${cmd}" == *"${needle}"* ]] && _add_target_pid "${pid}"
+  local pid cmd
+  # ps right-aligns PIDs with leading spaces. read separates the PID while
+  # retaining spaces inside the command/path.
+  while read -r pid cmd; do
+    [[ "${pid}" =~ ^[1-9][0-9]*$ ]] || continue
+    [[ "${cmd}" == *"${needle}"* ]] && _add_target_pid_if_agent "${pid}"
   done < <(ps -axo pid=,command= 2>/dev/null || true)
   return 0
 }
@@ -289,12 +284,14 @@ _collect_pids_from_backend_port() {
 
 _collect_related_pids() {
   TARGET_PIDS=()
-  TARGET_PGIDS=()
   _collect_pids_from_pid_files
   _collect_pids_from_backend_port
   _collect_pids_by_substring "${PROJECT_ROOT}/scripts/start_latest_app.sh"
   _collect_pids_by_substring "${PROJECT_ROOT}/scripts/run_backend.sh"
   _collect_pids_by_substring "${PROJECT_ROOT}/scripts/run_frontend.sh"
+  _collect_pids_by_substring "scripts/start_latest_app.sh"
+  _collect_pids_by_substring "scripts/run_backend.sh"
+  _collect_pids_by_substring "scripts/run_frontend.sh"
   _collect_pids_by_substring "-m agent_host.main"
   _collect_pids_by_substring "swift run --package-path ui AIAgentApp"
   _collect_pids_by_substring "swift run AIAgentApp"
@@ -303,7 +300,6 @@ _collect_related_pids() {
   _collect_pids_by_substring "agent_host.main --server"
   # Walk the process tree to catch nested children
   _collect_child_pids
-  _collect_target_pgids
   return 0
 }
 
@@ -312,55 +308,30 @@ _collect_related_pids() {
 # ──────────────────────────────────────────────────────────────
 _terminate_collected_pids() {
   local target_pids=()
-  local target_pgids=()
   local pid
-  local pgid
 
   if [[ "${TARGET_PIDS+x}" == "x" ]]; then
     for pid in "${TARGET_PIDS[@]-}"; do
       [[ -n "${pid:-}" ]] && target_pids+=("${pid}")
     done
   fi
-  if [[ "${TARGET_PGIDS+x}" == "x" ]]; then
-    for pgid in "${TARGET_PGIDS[@]-}"; do
-      [[ -n "${pgid:-}" ]] && target_pgids+=("${pgid}")
-    done
-  fi
-  [[ ${#target_pids[@]} -eq 0 && ${#target_pgids[@]} -eq 0 ]] && return
-
-  if [[ ${#target_pgids[@]} -gt 0 ]]; then
-    echo "[cleanup] Stopping process groups: ${target_pgids[*]}"
-    for pgid in "${target_pgids[@]}"; do
-      kill -TERM -- "-${pgid}" 2>/dev/null || true
-    done
-  fi
+  [[ ${#target_pids[@]} -eq 0 ]] && return
+  # One owned process does not authorize signalling a shared process group.
   if [[ ${#target_pids[@]} -gt 0 ]]; then
     echo "[cleanup] Stopping ${#target_pids[@]} AI Agent process(es): ${target_pids[*]}"
     kill "${target_pids[@]}" 2>/dev/null || true
   fi
 
   local alive=()
-  local alive_groups=()
   for _ in {1..30}; do
     alive=()
     for pid in ${target_pids[@]+"${target_pids[@]}"}; do
       kill -0 "${pid}" 2>/dev/null && alive+=("${pid}")
     done
-    alive_groups=()
-    for pgid in ${target_pgids[@]+"${target_pgids[@]}"}; do
-      pgrep -g "${pgid}" >/dev/null 2>&1 && alive_groups+=("${pgid}")
-    done
-    [[ ${#alive[@]} -eq 0 && ${#alive_groups[@]} -eq 0 ]] && break
+    [[ ${#alive[@]} -eq 0 ]] && break
     sleep 0.2
   done
 
-  if [[ ${#alive_groups[@]} -gt 0 ]]; then
-    echo "[cleanup] Force-killing stubborn process groups: ${alive_groups[*]}"
-    for pgid in "${alive_groups[@]}"; do
-      kill -9 -- "-${pgid}" 2>/dev/null || true
-    done
-    sleep 0.3
-  fi
   if [[ ${#alive[@]} -gt 0 ]]; then
     echo "[cleanup] Force-killing stubborn processes: ${alive[*]}"
     kill -9 "${alive[@]}" 2>/dev/null || true
@@ -376,14 +347,10 @@ _assert_backend_port_released() {
   local pid
   while IFS= read -r pid; do
     [[ -n "${pid}" ]] || continue
-    echo "[cleanup] Releasing stale backend listener on port ${AI_AGENT_BACKEND_PORT} (pid ${pid})"
-    kill -TERM "${pid}" 2>/dev/null || true
+    echo "[cleanup] Port ${AI_AGENT_BACKEND_PORT} is still in use (pid ${pid}); close its owner or choose another port." >&2
+    return 1
   done < <(lsof -tiTCP:"${AI_AGENT_BACKEND_PORT}" -sTCP:LISTEN 2>/dev/null || true)
-  sleep 0.2
-  while IFS= read -r pid; do
-    [[ -n "${pid}" ]] || continue
-    kill -9 "${pid}" 2>/dev/null || true
-  done < <(lsof -tiTCP:"${AI_AGENT_BACKEND_PORT}" -sTCP:LISTEN 2>/dev/null || true)
+  return 0
 }
 
 # ──────────────────────────────────────────────────────────────
@@ -453,8 +420,6 @@ _fresh_start_cleanup() {
   _collect_related_pids
   _terminate_collected_pids
 
-  rm -f "${LOCK_FILE}"
-
   local pid_file
   shopt -s nullglob
   for pid_file in "${PROJECT_ROOT}"/artifacts/*/*.pid; do
@@ -484,13 +449,8 @@ _acquire_startup_lock() {
 if ! _acquire_startup_lock; then
   existing_pid="$(_read_lock_pid)"
   if [[ -n "${existing_pid}" ]] && [[ "${existing_pid}" != "$$" ]] && kill -0 "${existing_pid}" 2>/dev/null; then
-    echo "[lock] Replacing active startup process (pid=${existing_pid})."
-    kill "${existing_pid}" 2>/dev/null || true
-    for _ in {1..25}; do
-      kill -0 "${existing_pid}" 2>/dev/null || break
-      sleep 0.2
-    done
-    kill -0 "${existing_pid}" 2>/dev/null && kill -9 "${existing_pid}" 2>/dev/null || true
+    echo "[lock] FATAL: startup lock is held by a live process (pid=${existing_pid}); retry after it exits." >&2
+    exit 1
   else
     echo "[lock] Removing stale lock file."
   fi
@@ -514,22 +474,18 @@ cleanup() {
   if [[ -f "${LOCK_FILE}" ]] && [[ "$(cat "${LOCK_FILE}" 2>/dev/null || true)" == "$$" ]]; then
     rm -f "${LOCK_FILE}"
   fi
-  # Frontend first (it depends on the backend), then backend.
+  # PID files can be stale. Apply the same ownership checks used at startup,
+  # including descendants, without signalling an unproven process group.
+  TARGET_PIDS=()
   if [[ -f "${FRONTEND_PID_FILE}" ]]; then
-    fpid="$(cat "${FRONTEND_PID_FILE}" 2>/dev/null || true)"
-    if [[ -n "${fpid}" ]] && kill -0 "${fpid}" 2>/dev/null; then
-      kill -TERM -- "-${fpid}" 2>/dev/null || true
-      kill "${fpid}" 2>/dev/null || true
-    fi
+    _add_target_pid_if_agent "$(cat "${FRONTEND_PID_FILE}" 2>/dev/null || true)"
   fi
   if [[ "${SKIP_BACKEND}" -eq 0 ]] && [[ -f "${BACKEND_PID_FILE}" ]]; then
-    pid="$(cat "${BACKEND_PID_FILE}" 2>/dev/null || true)"
-    if [[ -n "${pid}" ]] && kill -0 "${pid}" 2>/dev/null; then
-      kill -TERM -- "-${pid}" 2>/dev/null || true
-      kill "${pid}" 2>/dev/null || true
-      wait "${pid}" 2>/dev/null || true
-    fi
+    _add_target_pid_if_agent "$(cat "${BACKEND_PID_FILE}" 2>/dev/null || true)"
   fi
+  _collect_child_pids
+  _terminate_collected_pids
+  return 0
 }
 trap cleanup EXIT INT TERM
 
@@ -656,7 +612,7 @@ fi
 
 # Toolchain caches sit next to the Swift build output, outside iCloud, and
 # persist across runs like the build itself (--clean wipes both).
-CACHE_ROOT="${AI_AGENT_LOCAL_CACHE_ROOT}/toolchain-cache"
+CACHE_ROOT="${AI_AGENT_CHECKOUT_CACHE_ROOT}/toolchain-cache"
 CLANG_CACHE_DIR="${CACHE_ROOT}/clang-module-cache"
 SWIFT_CACHE_DIR="${CACHE_ROOT}/swift-module-cache"
 export CLANG_MODULE_CACHE_PATH="${CLANG_CACHE_DIR}"
