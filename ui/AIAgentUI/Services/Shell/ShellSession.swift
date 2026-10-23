@@ -62,6 +62,11 @@ struct ShellRunResult: Sendable, Equatable {
     /// Ruling 77e: new `.git` folders this run created that failed the post-run
     /// check and were moved aside (`.git.quarantined-<timestamp>`).
     var gitQuarantined: Int = 0
+    /// Ruling 82f: a background run whose job had already exited when the app looked
+    /// for it (`exitCode` is then the job's own; `modelOutput` ends with its log tail).
+    var backgroundExited: Bool = false
+    /// Ruling 82f: where a background run's output goes (set for every background run).
+    var logPath: String? = nil
 }
 
 /// One chat's shell. Rulings 56 / 62a: NOT a persistent bash — each command
@@ -316,6 +321,7 @@ actor ShellSession {
         var exitCode: Int32?
         var signal: Int32?
         var backgroundPid: Int32?
+        var backgroundExited = false
         var stoppedAfterLaunch = false
         var newCwd = cwd
         if r.background, end == .exited {
@@ -327,7 +333,20 @@ actor ShellSession {
             exitCode = status.flatMap(ShellProcess.exitCode(fromWaitStatus:))
             signal = status.flatMap(ShellProcess.signal(fromWaitStatus:))
             if let hook = backgroundExitHook { await hook(r.runId) }
-            let members = ProcessTree.liveGroupMembers(pgid: process.pid, excluding: process.pid)
+            var members = ProcessTree.liveGroupMembers(pgid: process.pid, excluding: process.pid)
+            // Ruling 82f: give a job that fails at once (a typo, a missing program) a
+            // moment to end, so it is reported as exited rather than as started.
+            var settle = 0
+            while !members.isEmpty, settle < Self.backgroundSettleSteps {
+                try? await Task.sleep(nanoseconds: 50_000_000)
+                settle += 1
+                members = ProcessTree.liveGroupMembers(pgid: process.pid, excluding: process.pid)
+            }
+            if members.isEmpty, !stopRequested {
+                backgroundExited = true
+                exitCode = jobExitCode(runId: r.runId)
+                signal = nil
+            }
             if let rep = members.first {
                 backgroundPid = rep.pid
                 // Ruling 62g: record the shell's identity (taken at launch,
@@ -365,15 +384,64 @@ actor ShellSession {
         }
         lastCwd = newCwd
 
-        let hint = Self.commandHint(output: collector.modelOutput, command: r.command, cwd: newCwd, home: home,
+        var modelOutput = collector.modelOutput
+        if backgroundExited { modelOutput += Self.logTail(logURL(for: r.runId)) }
+        let hint = Self.commandHint(output: modelOutput, command: r.command, cwd: newCwd, home: home,
                                     exitCode: exitCode)
-        return ShellRunResult(exitCode: exitCode, durationMs: Self.ms(since: started), cwd: newCwd,
-                              timedOut: end == .timeout, stopped: end == .stopped || stoppedAfterLaunch,
-                              refused: end == .prompt ? Self.promptRefusal : nil,
-                              truncatedBytes: collector.truncated, hint: hint,
-                              resolvedExtraWritePaths: resolvedExtra.map(\.path), backgroundPid: backgroundPid,
-                              notice: notice, modelOutput: collector.modelOutput,
-                              modelOutputTruncatedBytes: collector.modelOutputTruncatedBytes, signal: signal)
+        var result = ShellRunResult(exitCode: exitCode, durationMs: Self.ms(since: started), cwd: newCwd,
+                                    timedOut: end == .timeout, stopped: end == .stopped || stoppedAfterLaunch,
+                                    refused: end == .prompt ? Self.promptRefusal : nil,
+                                    truncatedBytes: collector.truncated, hint: hint,
+                                    resolvedExtraWritePaths: resolvedExtra.map(\.path), backgroundPid: backgroundPid,
+                                    notice: notice, modelOutput: modelOutput,
+                                    modelOutputTruncatedBytes: collector.modelOutputTruncatedBytes, signal: signal)
+        if r.background {
+            result.backgroundExited = backgroundExited
+            result.logPath = logURL(for: r.runId).path
+        }
+        return result
+    }
+
+    /// Ruling 82f: 50 ms steps a just-started background job gets to show it failed at once.
+    static let backgroundSettleSteps = 4
+    /// Ruling 82f: how much of a job's log end is shown when it exited at once.
+    static let logTailBytes = 16_384
+
+    /// Ruling 82f: the exit status a background job's subshell wrote when it ended (its
+    /// status file; a command can forge it, but it is informational only), or nil.
+    nonisolated func jobExitCode(runId: String) -> Int32? {
+        guard let data = Self.readRegularFile(statusURL(for: runId).path, limit: 16) else { return nil }
+        return Int32(String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
+    /// The redacted end of a job log (Ruling 82f): the last `logTailBytes`, its cut first
+    /// line dropped, one redaction pass (the model text's own pipeline).
+    static func logTail(_ log: URL) -> String {
+        guard let data = readRegularFile(log.path, limit: logTailBytes, tail: true), !data.bytes.isEmpty else { return "" }
+        var bytes = data.bytes
+        if data.cut, let newline = bytes.firstIndex(of: 0x0A) { bytes.removeSubrange(...newline) }
+        let (text, _) = ShellRedactor.shared.modelText(raw: bytes, truncatedBytes: 0)
+        return (data.cut ? "…\n" : "") + text
+    }
+
+    /// A regular file's first (or last) `limit` bytes, opened without following a symlink.
+    private static func readRegularFile(_ path: String, limit: Int, tail: Bool = false) -> (bytes: [UInt8], cut: Bool)? {
+        let fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
+        guard fd >= 0 else { return nil }
+        defer { close(fd) }
+        var st = stat()
+        guard fstat(fd, &st) == 0, (st.st_mode & S_IFMT) == S_IFREG else { return nil }
+        let size = Int(st.st_size)
+        let start = tail ? max(0, size - limit) : 0
+        guard lseek(fd, off_t(start), SEEK_SET) >= 0 else { return nil }
+        var buffer = [UInt8](repeating: 0, count: min(limit, max(size - start, 0)))
+        let n = buffer.withUnsafeMutableBytes { Darwin.read(fd, $0.baseAddress, $0.count) }
+        guard n >= 0 else { return nil }
+        return (Array(buffer.prefix(n)), start > 0)
+    }
+
+    private static func readRegularFile(_ path: String, limit: Int) -> Data? {
+        readRegularFile(path, limit: limit, tail: false).map { Data($0.bytes) }
     }
 
     /// S4b hook: `env_overrides` are for their one run. A variable the report
@@ -481,9 +549,12 @@ actor ShellSession {
         let report = "{ builtin printf '\(Self.reportMagic)\\0'; /usr/bin/env -0; } >&3 2>/dev/null"
         let trap = "trap \(Self.quoted(report)) EXIT\n"
         if r.background {
+            // Ruling 82f: the job's subshell writes its exit status to its status file
+            // when it ends (informational: the next `shell.jobs` carries it).
+            let status = Self.quoted(statusURL(for: r.runId).path)
             return Self.startupScript + "\n" + trap
                 + "__aia_c=\(Self.quoted(r.command))\n"
-                + "( trap - EXIT; trap '' HUP; eval \"$__aia_c\" ) </dev/null "
+                + "( trap \"builtin printf %d \\$? > \(status)\" EXIT; trap '' HUP; eval \"$__aia_c\" ) </dev/null "
                 + "> \(Self.quoted(logURL(for: r.runId).path)) 2>&1 3>&- &\n"
                 + "unset __aia_c\n"
         }
@@ -1519,10 +1590,17 @@ actor ShellSession {
 
     // MARK: Helpers
 
-    private func logURL(for runId: String) -> URL {
-        let safe = String(runId.unicodeScalars.map { CharacterSet.alphanumerics.contains($0) ? Character($0) : "-" }
-            .prefix(64))
-        return tempDir.appendingPathComponent("job-\(safe).log")
+    private nonisolated func logURL(for runId: String) -> URL {
+        tempDir.appendingPathComponent("job-\(Self.safeJobName(runId)).log")
+    }
+
+    /// Ruling 82f: where a background job's subshell writes its exit status.
+    private nonisolated func statusURL(for runId: String) -> URL {
+        tempDir.appendingPathComponent("job-\(Self.safeJobName(runId)).status")
+    }
+
+    private static func safeJobName(_ runId: String) -> String {
+        String(runId.unicodeScalars.map { CharacterSet.alphanumerics.contains($0) ? Character($0) : "-" }.prefix(64))
     }
 
     static func quoted(_ s: String) -> String { "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'" }

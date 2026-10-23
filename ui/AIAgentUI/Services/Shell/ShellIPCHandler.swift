@@ -15,6 +15,12 @@ protocol ShellEngineSession: AnyObject, Sendable {
     /// Start a fresh session in `directory` (an absolute, usable directory)
     /// instead of home. False when it isn't one.
     func adoptWorkingDirectory(_ directory: String) async -> Bool
+    /// Ruling 82f: the exit status a background job left when it ended, or nil.
+    func jobExitCode(runId: String) -> Int32?
+}
+
+extension ShellEngineSession {
+    func jobExitCode(runId: String) -> Int32? { nil }
 }
 
 extension ShellSession: ShellEngineSession {}
@@ -300,7 +306,7 @@ final class ShellIPCHandler {
             }
         }
         let path = await engine.nextCommandPath()
-        let logPath = request.background ? engine.backgroundJobs.job(runId: runId)?.logPath : nil
+        let logPath = request.background ? engine.backgroundJobs.job(runId: runId)?.logPath ?? result.logPath : nil
         let current = sessions[entry.config.sessionId] === entry
         if current {
             if result.cwd.hasPrefix("/") { entry.lastCwd = result.cwd }
@@ -455,6 +461,12 @@ final class ShellIPCHandler {
         guard sessions[entry.config.sessionId] === entry else { return }   // ended meanwhile
         entry.jobs = jobs
         let ids = jobs.map(\.runId)
+        // Ruling 82f: a job that ended since the last list goes out once more, with its
+        // exit code (ShellWire.jobsParams takes it from the ledger).
+        for gone in (entry.reportedJobIds ?? []) where !ids.contains(gone) {
+            ShellJobLedger.shared.record(sessionId: entry.config.sessionId, runId: gone,
+                                         exitCode: engine.jobExitCode(runId: gone))
+        }
         if entry.reportedJobIds != ids {
             entry.reportedJobIds = ids
             enqueue(.jobs(sessionId: entry.config.sessionId, runIds: ids))

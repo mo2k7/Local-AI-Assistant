@@ -145,3 +145,53 @@ struct ShellRemoteRuleTests {
     }
 }
 #endif
+
+#if os(macOS)
+/// Ruling 82f (+ S4b): a background job that has already exited is reported as such, with
+/// its exit code and the redacted end of its log; `log_path` is always set; a job that
+/// ends later reports its exit code.
+@Suite(.serialized)
+struct ShellBackgroundJobReportTests {
+    @Test func aJobThatExitsAtOnceIsReportedWithItsCodeAndLogTail() async throws {
+        let fx = try ShellFixture(); defer { fx.cleanup() }
+        let s = fx.session()
+        let (r, _) = await s.exec("nonexistent-program-82f --serve", background: true)
+        #expect(r.backgroundPid == nil && r.backgroundExited, "\(r)")
+        #expect(r.exitCode == 127, "\(String(describing: r.exitCode))")
+        #expect(r.modelOutput.contains("command not found"), "\(r.modelOutput)")
+        #expect(r.logPath?.hasSuffix(".log") == true)
+        let params = ShellWire.doneParams(runId: "x", result: r, path: "/usr/bin", background: true, logPath: nil)
+        #expect(params["exit_code"] as? Int == 127 && params["background_exited"] as? Bool == true)
+        #expect((params["log_path"] as? String)?.hasSuffix(".log") == true)
+        await s.terminate()
+    }
+
+    @Test func aRunningJobHasALogPathAndLaterReportsItsExitCode() async throws {
+        let fx = try ShellFixture(); defer { fx.cleanup() }
+        let s = fx.session()
+        let runId = UUID().uuidString
+        let (r, _) = await s.exec("sleep 0.6; exit 3", background: true, runId: runId)
+        #expect(r.backgroundPid != nil && !r.backgroundExited, "\(r)")
+        let params = ShellWire.doneParams(runId: runId, result: r, path: "/usr/bin", background: true, logPath: nil)
+        #expect(params["exit_code"] is NSNull && params["log_path"] is String)
+        let deadline = Date().addingTimeInterval(5)
+        while s.backgroundJobs.job(runId: runId) != nil || s.jobExitCode(runId: runId) == nil, Date() < deadline {
+            try await Task.sleep(nanoseconds: 100_000_000)
+            _ = s.backgroundJobs.list()
+        }
+        #expect(s.jobExitCode(runId: runId) == 3)
+        await s.terminate()
+    }
+
+    @Test func jobsListCarriesEndedJobsWithExitCodesOnce() {
+        ShellJobLedger.shared.record(sessionId: "chat-ledger", runId: "job-1", exitCode: 2)
+        let first = ShellWire.jobsParams(sessionId: "chat-ledger", runningRunIds: ["job-2"])
+        let jobs = first["jobs"] as? [[String: Any]] ?? []
+        #expect(jobs.count == 2)
+        #expect(jobs.contains { $0["run_id"] as? String == "job-1" && $0["running"] as? Bool == false
+            && $0["exit_code"] as? Int == 2 })
+        let second = ShellWire.jobsParams(sessionId: "chat-ledger", runningRunIds: [])
+        #expect((second["jobs"] as? [Any])?.isEmpty == true)
+    }
+}
+#endif
