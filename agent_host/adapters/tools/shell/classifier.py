@@ -175,6 +175,10 @@ _GIT_MUTATING = frozenset({
     "filter-branch", "filter-repo", "reflog", "update-ref", "notes", "worktree", "init",
     "config", "branch",
 })
+# The card-less git reads that take revisions (Ruling 64): diff, show and log
+# are parsed and rebuilt by _git_rev_args. status takes none; branch takes
+# commits only as filter values (--contains, --merged, --points-at) and prints
+# ref names, never paths or file contents, so it runs as written.
 _GIT_DIFF_READS = frozenset({"diff", "show", "log"})
 # Ruling 50: subcommands that read history judge path arguments by name only.
 _GIT_HISTORY_READS = frozenset({
@@ -1311,15 +1315,19 @@ class _Analysis:
                 words, at, sub = self.git_hardening[0]
                 self.hardened = self._harden_git(words, at, sub)
                 self.hardened_prints_content = _git_prints_content(sub, words[at + 1:])
+                if self.hardened is None:  # git_read_only parsed it, so never expected
+                    self.risky(f"git {sub} arguments can't be rebuilt safely")
 
-    def _harden_git(self, words: list[str], at: int, sub: str) -> str:
-        """The git command S4 executes instead of the raw text.
+    def _harden_git(self, words: list[str], at: int, sub: str) -> str | None:
+        """The git command S4 executes instead of the raw text (None: can't build it).
 
-        Shape: ``git <hardening -c options> --no-pager <original globals> <sub>
-        [--no-ext-diff --no-textconv for diff/show/log] <rest>
-        [[--] <Ruling 53 exclusions> when it can print file contents]``.
-        diff and show revisions are peeled (_peel_revisions) so a blob or
-        tree id can't print files the exclusions would have hidden.
+        status and branch: ``git <hardening -c options> --no-pager <original
+        globals> <sub> <rest>``. diff, show and log are rebuilt from their
+        parsed parts (Ruling 64): ``git <hardening> <globals> <sub>
+        --no-ext-diff --no-textconv <options> --end-of-options <revisions,
+        each peeled to ^{commit}> -- <pathspecs> [<Ruling 53 exclusions> when
+        it can print file contents]``. No user word reaches git before the
+        "--" unless it parsed as an option or as an allowlisted revision.
         """
         # shlex.join quotes every word; expand a leading ~ first, as bash did.
         words = [self._tilde_variants(w)[0] for w in words]
@@ -1333,22 +1341,20 @@ class _Analysis:
             if words[k] not in ("--no-pager", "-P", "--no-optional-locks"):  # already set
                 original_globals.append(words[k])
             k += 1
-        diff_opts = ["--no-ext-diff", "--no-textconv"] if sub in _GIT_DIFF_READS else []
         rest = words[at + 1:]
-        tail: list[str] = []
-        if sub in ("diff", "show") and "--no-index" not in rest:
-            rest = _peel_revisions(sub, rest, self._git_path_exists(words[1:at]))
-        if _git_prints_content(sub, rest):
-            # Without "--", the exclusions still parse as pathspecs (git
-            # recognises ":(" magic). A trailing option could take the next
-            # word as its value, so then "--" goes first: it is the only word
-            # such an option can swallow.
-            if "--" not in rest and (not rest or rest[-1].startswith("-")):
-                tail.append("--")
-            tail += _GIT_SENSITIVE_EXCLUDES
+        head = [words[0], *_GIT_HARDENING_GLOBALS, *original_globals, sub]
+        if sub not in _GIT_DIFF_READS:
+            return shlex.join([*head, *rest])
+        parsed = _git_rev_args(sub, rest, self._git_path_exists(words[1:at]))
+        if isinstance(parsed, str):
+            return None
+        tail = list(_GIT_SENSITIVE_EXCLUDES) if _git_prints_content(sub, rest) else []
+        # --end-of-options: an option that git reads as taking a value, but
+        # the parser doesn't, can take only this word, never a revision (git
+        # splits off the first "--" before it parses any option).
         return shlex.join(
-            [words[0], *_GIT_HARDENING_GLOBALS, *original_globals, sub, *diff_opts,
-             *rest, *tail]
+            [*head, "--no-ext-diff", "--no-textconv", *parsed.options, "--end-of-options",
+             *parsed.revisions, "--", *parsed.pathspecs, *tail]
         )
 
     def segment(self, seg: _Segment) -> None:
@@ -1662,13 +1668,12 @@ class _Analysis:
         if unsafe_global:
             return
         if sub in _GIT_READ_ONLY:
-            reason = _git_content_read_problem(sub, rest, args[:i],
-                                               self._git_path_exists(args[:i]))
+            reason = _git_content_read_problem(sub, rest, args[:i])
             if reason:
                 self.risky(reason)
                 return
             # words[0] is the program, so the subcommand sits at words[i + 1].
-            self.git_read_only(sub, rest, words, i + 1, depth)
+            self.git_read_only(sub, rest, words, i + 1, depth, self._git_path_exists(args[:i]))
             return
         if low in _GIT_MUTATING:
             self.risky(f"changes git history or working tree (git {low})")
@@ -1676,7 +1681,8 @@ class _Analysis:
             self.risky(f"runs git {low}")
 
     def git_read_only(
-        self, sub: str, rest: list[str], words: list[str], sub_at: int, depth: int
+        self, sub: str, rest: list[str], words: list[str], sub_at: int, depth: int,
+        exists: Callable[[str], bool],
     ) -> None:
         for k, r in enumerate(rest):
             name = r.split("=", 1)[0]
@@ -1714,6 +1720,11 @@ class _Analysis:
             self.risky(f"git pathspec pattern {unverifiable[0]} can't be checked",
                        confident=False)
             return
+        if sub in _GIT_DIFF_READS:
+            parsed = _git_rev_args(sub, rest, exists)
+            if isinstance(parsed, str):
+                self.risky(parsed)
+                return
         if depth == 0:
             self.git_hardening.append((words, sub_at, sub))
 
@@ -1860,13 +1871,12 @@ class _Analysis:
 _GIT_PATHSPEC_MODES = frozenset({"--literal-pathspecs", "--glob-pathspecs", "--noglob-pathspecs"})
 
 
-def _git_content_read_problem(
-    sub: str, rest: Sequence[str], globals_: Sequence[str], exists: Callable[[str], bool]
-) -> str:
+def _git_content_read_problem(sub: str, rest: Sequence[str], globals_: Sequence[str]) -> str:
     """Why a content-printing git read can't be auto-approved (empty if it can).
 
     Every word is scanned, not just those before "--": an option that takes a
-    value swallows a following "--" in git (Ruling 55).
+    value swallows a following "--" in git (Ruling 55). Revisions and
+    pathspecs are judged by _git_rev_args (Ruling 64).
     """
     if sub not in ("diff", "show", "log") or not _git_prints_content(sub, rest):
         return ""
@@ -1888,14 +1898,6 @@ def _git_content_read_problem(
         # can't run with the Ruling 53 exclusions.
         return ("git log -L or --follow with patches can't run with the exclusions that keep "
                 "sensitive files out of its output")
-    if sub == "diff" and "--no-index" not in names:
-        revisions = _git_revisions(words, exists)
-        if any(kind == "blob" for _, kind in revisions) and _rev_path_pair(
-            words, revisions
-        ) is None:
-            # A REV:folder diff prints paths relative to that folder, past the
-            # exclusions; only "A:p B:p" (rewritten to "A B -- p") is allowed.
-            return "git diff of REV:path words other than one path in two commits"
     if any(n in _GIT_LAYOUT_OPTIONS or n.startswith("--output-indicator-") for n in names) or any(
         w.startswith("-") and not w.startswith("--") and "z" in w[1:] for w in words
     ):
@@ -1910,63 +1912,197 @@ _GIT_LAYOUT_OPTIONS = frozenset({
     "--line-prefix", "--graph", "--src-prefix", "--dst-prefix", "--relative",
 })
 
+# Ruling 64, rule 1: the only revision syntax diff/show/log run without a
+# card. A base is "@" or a ref name under git check-ref-format's rules (HEAD,
+# FETCH_HEAD, branches, tags and hex object names all qualify) from a
+# conservative character set with no ":", "{", "~" or "^"; it may be followed
+# by ~N / ^N / ^ steps. Then "^A", "A^!", "A^@" and the ranges "A..B" and
+# "A...B" (one side may be empty). Nothing else: no ^{type}, @{...}, :/text,
+# :path, REV: or REV:path (rule 3 allows REV:path itself in two shapes).
+_REF_BASE_RE = re.compile(r"[A-Za-z0-9._/+#,=%@-]+", re.ASCII)
+_REV_STEPS_RE = re.compile(r"(?:~[0-9]*|\^[0-9]*)*", re.ASCII)
 
-def _git_revisions(words: Sequence[str], exists: Callable[[str], bool]) -> list[tuple[int, str]]:
-    """(index, kind) of each revision word before "--" in a diff/show argument list.
 
-    kind is "commit" (a commit-ish, ranges included), "blob" (REV:path or
-    :path) or "root" (REV:, a root tree whose paths aren't rebased). Option
-    values are skipped, and so are words naming an existing path: git treats
-    a word that is both a revision and a path as ambiguous and refuses it.
-    """
-    out: list[tuple[int, str]] = []
-    value_next = False
-    for index, word in enumerate(words):
-        if word == "--":
+def _ref_name_ok(name: str) -> bool:
+    if name == "@":
+        return True
+    if not _REF_BASE_RE.fullmatch(name) or name.startswith("-"):
+        return False
+    if name.startswith("/") or name.endswith(("/", ".")) or "//" in name or ".." in name:
+        return False
+    return all(part and not part.startswith(".") and not part.endswith(".lock")
+               for part in name.split("/"))
+
+
+def _single_revision_ok(word: str) -> bool:
+    """A base followed by ~N / ^N steps (HEAD, main~2, abc1234^2~1)."""
+    cut = len(word)
+    for k, ch in enumerate(word):
+        if ch in "~^":
+            cut = k
             break
-        if value_next:
-            value_next = False
-            continue
-        if word.startswith("-") and word != "-":
-            value_next = word in _GIT_VALUE_OPTIONS
-            continue
-        if not word or exists(word):
-            continue
-        if word.startswith(":/") or ":" not in word:
-            out.append((index, "commit"))  # :/message searches commit messages
-        elif word.endswith(":") and word.count(":") == 1:
-            out.append((index, "root"))
-        else:
-            out.append((index, "blob"))
-    return out
+    return _ref_name_ok(word[:cut]) and bool(_REV_STEPS_RE.fullmatch(word[cut:]))
 
 
-def _rev_path_pair(
-    words: Sequence[str], revisions: Sequence[tuple[int, str]]
-) -> tuple[int, int, str, str, str] | None:
-    """(index A, index B, A, B, path) for "git diff A:path B:path", else None."""
-    if "--" in words or len(revisions) != 2 or any(k != "blob" for _, k in revisions):
-        return None
-    (i, _), (j, _) = revisions
-    (left, _, path), (right, _, other) = words[i].partition(":"), words[j].partition(":")
-    if not left or not right or path != other or not path:
-        return None
-    return i, j, left, right, path
-
-
-def _peel(word: str, kind: str) -> str:
-    """REV -> REV^{commit}, each side of a range (other kinds are left alone)."""
-    if kind != "commit":
-        return word
+def _revision_ok(word: str) -> bool:
+    """Ruling 64 rule 1: is this word an auto-approvable revision?"""
     for sep in ("...", ".."):
         if sep in word:
             left, _, right = word.partition(sep)
-            return sep.join(f"{side}^{{commit}}" if side else side for side in (left, right))
+            return bool(left or right) and all(
+                _single_revision_ok(side) for side in (left, right) if side)
+    if word.startswith("^"):
+        return _single_revision_ok(word[1:])
+    if word.endswith(("^!", "^@")):
+        return _single_revision_ok(word[:-2])
+    return _single_revision_ok(word)
+
+
+def _peel_revision(word: str) -> str:
+    """REV -> REV^{commit} on each side (rule 2): a tree or blob id then fails."""
+    for sep in ("...", ".."):
+        if sep in word:
+            left, _, right = word.partition(sep)
+            return sep.join(f"{side}^{{commit}}" if side else "" for side in (left, right))
+    if word.startswith("^"):
+        return f"^{word[1:]}^{{commit}}"
+    if word.endswith(("^!", "^@")):
+        return f"{word[:-2]}^{{commit}}{word[-2:]}"
     return f"{word}^{{commit}}"
 
 
-def _before_separator(words: Sequence[str]) -> list[str]:
-    return list(words[:list(words).index("--")]) if "--" in words else list(words)
+# Short diff options that take a value (git parse-options also takes it from
+# the next word when the letter ends a bundle, as in "-pS needle"), and those
+# whose optional value can only be attached (the rest of a bundle is theirs).
+_GIT_SHORT_VALUE_LETTERS = frozenset("SGIOl")
+_GIT_SHORT_OPTARG_LETTERS = frozenset("UMCBX")
+
+
+def _bundle_takes_value(word: str) -> bool:
+    """True for a short bundle such as ``-pS`` that ends in a value letter."""
+    if word.startswith("--") or len(word) < 3:
+        return False
+    for k, ch in enumerate(word[1:], start=1):
+        if ch in _GIT_SHORT_VALUE_LETTERS:
+            return k == len(word) - 1
+        if ch in _GIT_SHORT_OPTARG_LETTERS or ch.isdigit():
+            return False
+    return False
+
+
+@dataclass(frozen=True)
+class _GitRevArgs:
+    """diff/show/log arguments as the canonical rebuild emits them (Ruling 64)."""
+
+    options: tuple[str, ...]  # option values attached (--grep=x, -Sx)
+    revisions: tuple[str, ...]  # peeled, in the user's order
+    pathspecs: tuple[str, ...]
+
+
+def _git_rev_args(
+    sub: str, rest: Sequence[str], exists: Callable[[str], bool]
+) -> _GitRevArgs | str:
+    """Split diff/show/log arguments into options, revisions and pathspecs.
+
+    Returns the parts (revisions already peeled and REV:path rewritten), or
+    the reason for a card. Rules (Ruling 64):
+
+    * Options keep their order; a value option from _GIT_VALUE_OPTIONS (or a
+      short bundle ending in a value letter) gets its separate value attached
+      (``--grep foo`` -> ``--grep=foo``, ``-pS x`` -> ``-pSx``), so no value
+      reaches git as a word of its own. If git takes a value the parser
+      didn't expect, it can only take the --end-of-options the rebuild puts
+      after the options.
+      ``--no-index``, ``--end-of-options`` and ``--stdin`` get a card.
+    * With the user's "--": every word before it must be a revision under
+      _revision_ok (or, for show, REV:path) and every word after it is a
+      pathspec.
+    * Without "--": a revision (or REV:path) that names an existing path is
+      ambiguous and gets a card; any other word naming an existing path is a pathspec (it
+      moves after the "--"); anything else gets a card.
+    * REV:path: show peels it to ``REV^{commit}:path`` (relative paths get a
+      card: the name check can't see where they point); diff allows only
+      ``A:p B:p``, rewritten to ``A^{commit} B^{commit} -- :(top)p`` (``./p``
+      and ``../p`` stay relative, as git reads them). ``REV:`` (a root tree)
+      and every other colon form get a card.
+    """
+    options: list[str] = []
+    positionals: list[str] = []
+    pathspecs: list[str] = []
+    dashdash = False
+    i = 0
+    while i < len(rest):
+        word = rest[i]
+        if word == "--":
+            dashdash = True
+            pathspecs = list(rest[i + 1:])
+            break
+        if word.startswith("-") and word != "-":
+            if word in ("--no-index", "--end-of-options", "--stdin"):
+                return f"git {sub} {word} can't run without a card"
+            if (word in _GIT_VALUE_OPTIONS or _bundle_takes_value(word)) and i + 1 < len(rest):
+                value = rest[i + 1]
+                if value == "--":
+                    return f"git {sub} has an option that takes \"--\" as its value"
+                if word.startswith("--"):
+                    options.append(f"{word}={value}")
+                elif value:
+                    options.append(word + value)
+                else:
+                    return f"git {sub} option {word} has an empty value"
+                i += 2
+                continue
+            options.append(word)
+            i += 1
+            continue
+        positionals.append(word)
+        i += 1
+
+    revisions: list[str] = []
+    rev_paths: list[tuple[str, str]] = []  # (REV, path) for diff
+    paths_first: list[str] = []
+    for word in positionals:
+        is_path = not dashdash and exists(word)
+        rev, colon, path = word.partition(":")
+        if is_path and (_revision_ok(word) or (colon and _single_revision_ok(rev))):
+            return (f"git word {word!r} is both a revision and an existing path; "
+                    "put paths after --")
+        if _revision_ok(word):
+            if paths_first:
+                return f"git {sub} revision {word!r} after a path; put paths after --"
+            revisions.append(_peel_revision(word))
+            continue
+        if colon and sub in ("diff", "show") and not is_path:
+            if not _single_revision_ok(rev) or not path:
+                return f"git {sub} {word!r} is not a revision form that can run without a card"
+            if paths_first:
+                return f"git {sub} revision {word!r} after a path; put paths after --"
+            if sub == "show":
+                if path in (".", "..") or path.startswith(("./", "../", "/")):
+                    return (f"git show {word!r} names a relative path the sensitive-file "
+                            "check can't place")
+                revisions.append(f"{rev}^{{commit}}:{path}")
+            else:
+                rev_paths.append((rev, path))
+            continue
+        if is_path:
+            paths_first.append(word)
+            continue
+        return f"git {sub} {word!r} is not a revision form that can run without a card"
+
+    if rev_paths:
+        if dashdash or len(rev_paths) != 2 or revisions or paths_first:
+            return "git diff of REV:path words other than one path in two commits"
+        (left, path), (right, other) = rev_paths
+        if path != other or path in (".", "..") or path.startswith("/"):
+            return "git diff of REV:path words other than one path in two commits"
+        # "A:p B:p" -> "A B -- p": a folder's files then print with full
+        # paths, which the exclusions and the output filter match. REV:p is
+        # root-relative unless p starts with ./ or ../.
+        relative = path.startswith(("./", "../"))
+        revisions = [_peel_revision(left), _peel_revision(right)]
+        paths_first = [path if relative else f":(top){path}"]
+    return _GitRevArgs(tuple(options), tuple(revisions), tuple(paths_first + pathspecs))
 
 
 def _git_prints_content(sub: str, rest: Sequence[str]) -> bool:
@@ -1984,29 +2120,6 @@ def _git_prints_content(sub: str, rest: Sequence[str]) -> bool:
             continue
         return True
     return False
-
-
-def _peel_revisions(
-    sub: str, rest: Sequence[str], exists: Callable[[str], bool]
-) -> list[str]:
-    """Peel diff/show revisions so a blob or tree id can't stand in for a commit.
-
-    A blob id (or a tag pointing at one) would print its content past the
-    pathspecs, and a tree id would print paths relative to that folder.
-    REV:path words are left alone: show prints one blob or a folder listing
-    (name-checked), and diff's only allowed form, "A:p B:p", is rewritten to
-    "A B -- p" so a folder's files print with their full paths.
-    """
-    revisions = _git_revisions(rest, exists)
-    pair = _rev_path_pair(rest, revisions) if sub == "diff" else None
-    if pair is not None:
-        i, j, left, right, path = pair
-        others = [w for k, w in enumerate(rest) if k not in (i, j)]
-        return [*others, _peel(left, "commit"), _peel(right, "commit"), "--", path]
-    out = list(rest)
-    for index, kind in revisions:
-        out[index] = _peel(rest[index], kind)
-    return out
 
 
 def _names_key_material(word: str) -> bool:
