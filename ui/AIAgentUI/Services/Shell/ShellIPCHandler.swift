@@ -366,6 +366,10 @@ final class ShellIPCHandler {
             DebugLogger.log("shell_session_reset", fields: ["session_id": request.sessionId])
             sessions[request.sessionId] = nil
             terminate(existing)
+            // Its jobs die with it: tell the backend they ended.
+            if existing.reportedJobIds?.isEmpty == false {
+                enqueue(.jobs(sessionId: request.sessionId, runIds: []))
+            }
             updateDrawerJobs()
         }
         let entry = SessionEntry(config: config, engine: makeSession(config))

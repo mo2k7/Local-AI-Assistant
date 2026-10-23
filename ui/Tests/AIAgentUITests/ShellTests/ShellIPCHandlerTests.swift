@@ -511,6 +511,9 @@ struct ShellIPCHandlerTests {
 
     @Test func changedRootsStartAFreshSession() async throws {
         try await withBridge { h in
+            h.run("c0", "sleep 30", background: true)
+            let pid = try #require(try await h.done("c0")["background_pid"] as? Int)
+            #expect(await eventually { h.lastJobs()?.count == 1 })
             h.run("c1", "cd sub")
             _ = try await h.done("c1")
             // The owner's allowed folders changed: the old sandbox must not live on.
@@ -519,6 +522,10 @@ struct ShellIPCHandlerTests {
             #expect(done["output"] as? String == "\(h.home)\n" + "touch: inside.txt: Operation not permitted\n")
             #expect(!FileManager.default.fileExists(atPath: "\(h.home)/inside.txt"))
             #expect(h.handler.sessionCount == 1)
+            // The old session's job died with it, and the backend is told.
+            #expect(await processGone(pid_t(pid)))
+            #expect(await eventually { h.lastJobs()?.isEmpty == true })
+            #expect(await eventually { h.shell.jobs.isEmpty })
         }
     }
 }
