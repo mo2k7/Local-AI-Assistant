@@ -566,7 +566,10 @@ final class LiveOverlayModel: ObservableObject {
     var isAllowArmed: Bool {
         guard let card = guardCard, card.isLive,
               !card.whatIsEmpty, !card.whatTruncated, !targetOffPrimary,
-              !(card.isRunShell && card.rawShellCommand == nil)      // Ruling 109
+              !(card.isRunShell && card.rawShellCommand == nil),     // Ruling 109
+              // Ruling 75b: extra rights arm Allow only once the whole what-box
+              // (command + every right) has been seen to its end.
+              !(card.isRunShell && card.shellRights.elevated && !card.whatEndInView)
         else { return false }
         return true
     }
@@ -871,8 +874,19 @@ final class LiveOverlayModel: ObservableObject {
             isRunShell = category == "shell"
                 && (commandValue != nil || (p["what"] as? String ?? "").hasPrefix(GuardCard.runShellWhatPrefix))
         }
-        let rawWhat = isRunShell ? (shellCommand ?? (p["what"] as? String ?? "")) : (p["what"] as? String ?? "")
+        // R75/R75b: a run_shell card's rights travel with the command and are
+        // shown IN FULL inside the what-box (one path per line), so the owner
+        // reads them in the same scrolled region as the command.
+        let rights = isRunShell ? ShellRunRights.parse(p["shell_rights"]) : ShellRunRights.none
+        let rightsLines = (rights ?? .none).cardLines
+        let commandText = isRunShell ? (shellCommand ?? (p["what"] as? String ?? "")) : (p["what"] as? String ?? "")
+        let rawWhat = rightsLines.isEmpty ? commandText
+            : commandText + "\n\n" + rightsLines.joined(separator: "\n")
         let safeWhat = GuardText.sanitizeStrict(rawWhat, maxScalars: 20_000)
+        // Every rights line must survive sanitizing unchanged: a shortened or
+        // altered line would show less than the latch authorises.
+        let safeLines = rightsLines.map { GuardText.sanitizeStrict($0, maxScalars: 2_000) }
+        let rightsShownExactly = safeLines == rightsLines && safeWhat.hasSuffix(rightsLines.joined(separator: "\n"))
         let display = GuardText.display(safeWhat)
         let flagged = (p["what_truncated"] as? Bool) == true
             || (p["what_truncated"] as? NSNumber).map { LivePayload.isBool($0) && $0.boolValue } == true
@@ -882,7 +896,7 @@ final class LiveOverlayModel: ObservableObject {
             what: display.text,
             whatLineCount: display.lineCount,
             whatIsEmpty: safeWhat.allSatisfy(\.isWhitespace),
-            whatTruncated: flagged || GuardText.looksTruncated(safeWhat),
+            whatTruncated: flagged || GuardText.looksTruncated(safeWhat) || !rightsShownExactly,
             why: GuardText.sanitizeStrict(p["why"] as? String ?? "", maxScalars: 300),
             buttons: buttons,
             timeoutSeconds: timeout,
@@ -894,14 +908,13 @@ final class LiveOverlayModel: ObservableObject {
             || (p["owner_auth"] as? NSNumber).map { LivePayload.isBool($0) && $0.boolValue } == true
         card.ownerAuthRequired = flaggedAuth || GuardCard.requiresOwnerAuth(category: card.category)
         card.isRunShell = isRunShell
-        // R75: the rights travel with the command; malformed rights leave the
-        // card without an approvable command (Allow disabled), never .none.
-        let rights = isRunShell ? ShellRunRights.parse(p["shell_rights"]) : ShellRunRights.none
+        // R75: malformed (or too large, R75b) rights leave the card without an
+        // approvable command (Allow disabled), never .none.
         card.rawShellCommand = isRunShell && rights != nil ? shellCommand : nil
         card.shellRights = rights ?? .none
-        card.shellRightsLines = (rights ?? .none).cardLines.map { GuardText.sanitizeStrict($0, maxScalars: 2_000) }
+        card.shellRightsLines = safeLines
         if card.category == "shell" {
-            let summary = GuardCard.nonAsciiSummary(rawWhat)
+            let summary = GuardCard.nonAsciiSummary(rawWhat)   // the command and every path
             card.nonAsciiScalars = summary.entries
             card.nonAsciiMore = summary.more
         }
@@ -1406,6 +1419,7 @@ final class LiveOverlayModel: ObservableObject {
     }
 
     static let commandMissingNote = "Command missing — can't approve"
+    static let rightsUnreadNote = "Scroll to the end of the details to read every right this command gets"
 
     static let shellNotApprovedNote = "Not approved — this command can't be allowed. Deny it, or ask for a different one."
 
@@ -1434,6 +1448,7 @@ final class LiveOverlayModel: ObservableObject {
             return "Nothing to approve: the agent gave no details."
         }
         if card.whatTruncated { return truncatedNote }
+        if card.isRunShell, card.shellRights.elevated, !card.whatEndInView { return rightsUnreadNote }
         return "This request cannot be approved."
     }
 

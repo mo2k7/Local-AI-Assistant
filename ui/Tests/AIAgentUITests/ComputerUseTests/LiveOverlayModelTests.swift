@@ -2913,3 +2913,73 @@ private func docShellGuardExample() throws -> [String: Any] {
     #expect(model.feedbackID != id)
 }
 #endif
+
+// MARK: - Ruling 75b: the card shows exactly the rights the latch authorises
+
+@MainActor
+private func shellRightsCard(_ model: LiveOverlayModel, command: String, rights: [String: Any]) {
+    var payload = guardPayload(category: "shell", buttons: ["deny", "once"], what: "Run shell command: " + command)
+    payload["action"] = "run_shell"
+    payload["command"] = command
+    payload["shell_rights"] = rights
+    model.apply(kind: "guard", payload: payload)
+}
+
+@MainActor @Test func shellCardShowsEachRightsPathOnItsOwnLine() throws {
+    let (model, _, _) = makeModel()
+    let paths = ["/Volumes/Out/a, b.txt", "/Volumes/Out/c.txt", "/Volumes/Shared/日本語.txt"]
+    shellRightsCard(model, command: "cp x '/Volumes/Out/a, b.txt'",
+                    rights: ["network": true, "extra_write_paths": paths, "allow_open": false])
+    let card = try #require(model.guardCard)
+    #expect(card.shellRightsLines == ["Needs: network access", ShellRunRights.writesHeading] + paths)
+    // In the scrolled details, after the command: N paths, N lines, equal to the latch's paths.
+    let lines = card.what.components(separatedBy: "\n")
+    let start = try #require(lines.firstIndex(of: ShellRunRights.writesHeading))
+    #expect(Array(lines[(start + 1)...]) == card.shellRights.extraWritePaths)
+    #expect(card.shellRights.extraWritePaths == paths)
+    #expect(!card.whatTruncated)
+}
+
+@MainActor @Test func shellRightsArmAllowOnlyAfterTheDetailsAreReadToTheEnd() throws {
+    let (model, recorder, clock) = makeModel()
+    let inBox = whatBox(model)
+    let latch = ShellApprovalLatch()
+    model.shellLatch = latch
+    let auth = ManualAuth()
+    model.ownerAuth = auth
+    let rights: [String: Any] = ["network": true, "extra_write_paths": ["/Volumes/Out/r.txt"], "allow_open": false]
+    let command = (1...40).map { "echo line \($0)" }.joined(separator: "\n")
+    shellRightsCard(model, command: command, rights: rights)
+    armPointerOnly(model, clock)
+    model.guardWhatGeometry(viewport: 180, content: 900, endMaxY: 900)
+    #expect(!model.isAllowArmed)                           // the rights are below the fold
+    #expect(LiveOverlayModel.notArmedNote(try #require(model.guardCard)) == LiveOverlayModel.rightsUnreadNote)
+    realClick(model, recorder) { model.guardChoice("once") }
+    #expect(auth.reasons.isEmpty && recorder.guards.isEmpty)
+    // The owner scrolls to the end: now Allow arms.
+    model.noteRealScroll(timestamp: clock.uptime, location: inBox, deltaY: -40)
+    model.guardWhatGeometry(viewport: 180, content: 900, endMaxY: 180)
+    #expect(model.isAllowArmed)
+    realClick(model, recorder) { model.guardChoice("once") }
+    auth.finish(true)
+    let granted = ShellRunRights(network: true, extraWritePaths: ["/Volumes/Out/r.txt"])
+    #expect(!latch.consume(command))                        // never without its rights
+    #expect(latch.consume(command, rights: granted))
+}
+
+@MainActor @Test func overlongOrUnsafeRightsMakeTheCardUnapprovable() throws {
+    let nine = (0..<9).map { "/Volumes/Out/f\($0).txt" }
+    let long = ["/Volumes/" + String(repeating: "x", count: 520)]
+    let total = (0..<6).map { "/Volumes/\($0)/" + String(repeating: "y", count: 400) }
+    for paths in [nine, long, total, ["/Volumes/Out/\u{202E}txt.exe"], ["/Volumes/Out/a\u{200B}b"],
+                  ["/Volumes/Out/a\u{2028}b"], ["/Volumes/Out/a\tb"], ["/Volumes/\u{0301}x"], ["relative/x"]] {
+        let latch = ShellApprovalLatch()
+        let rights: [String: Any] = ["network": false, "extra_write_paths": paths, "allow_open": false]
+        #expect(ShellRunRights.parse(rights) == nil, "\(paths)")
+        #expect(!approveThroughOverlay(latch, "true", scope: .once, rights: rights), "\(paths)")
+        #expect(!latch.consume("true"))
+    }
+    // Eight plain paths within the caps are fine.
+    let eight = (0..<8).map { "/Volumes/Out/f\($0).txt" }
+    #expect(ShellRunRights.parse(["extra_write_paths": eight])?.extraWritePaths == eight)
+}

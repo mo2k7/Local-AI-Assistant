@@ -474,7 +474,7 @@ struct ComputerUseShellTests {
         let command = "echo done > '\(target.path)'"
         var lines: [String] = []
         approveThroughOverlay(scene.latch, command, scope: .once, rights: rights) { lines = $0?.shellRightsLines ?? [] }
-        #expect(lines == ["Writes outside allowed folders: \(target.path)"])
+        #expect(lines == [ShellRunRights.writesHeading, target.path])
         let ex = executor(scene, shells.shell())
         let r = await ex.perform(shellAct(command, sandbox: shells.sandboxPayload, rights: rights),
                                  registry: scene.registry)
@@ -535,7 +535,8 @@ struct ComputerUseShellTests {
             let r = await executor(scene, shells.shell()).perform(
                 shellAct(command, sandbox: shells.sandboxPayload, rights: bad), registry: scene.registry)
             #expect(!ok(r))
-            #expect(errorText(r).contains("'rights' is malformed"), "\(errorText(r))")
+            #expect(errorText(r).contains("rights are malformed") || errorText(r).contains("combining character"),
+                    "\(errorText(r))")
         }
         // The approval was not used up by the malformed acts.
         #expect(scene.latch.consume(command))
@@ -589,6 +590,24 @@ struct ComputerUseShellTests {
         let mine = ShellRunReport(ShellRunResult(exitCode: 0, durationMs: 1, cwd: "/", timedOut: false,
                                                  stopped: false, refused: nil, truncatedBytes: 0)).wirePayload
         #expect(Set(report.keys) == Set(mine.keys))
+    }
+
+    @Test @MainActor func overlongOrUnsafeRightsActsAreRefusedWithAHint() async throws {
+        let shells = try FixtureShells()
+        let scene = FakeScene()
+        let command = "true"
+        approveThroughOverlay(scene.latch, command, scope: .task)
+        let nine: [String: Any] = ["extra_write_paths": (0..<9).map { "/Volumes/Out/f\($0).txt" }]
+        let r = await executor(scene, shells.shell()).perform(
+            shellAct(command, sandbox: shells.sandboxPayload, rights: nine), registry: scene.registry)
+        #expect(!ok(r) && errorText(r).contains("too large to show in full"), "\(errorText(r))")
+        for bad in ["/Volumes/Out/\u{202E}x", "/Volumes/Out/a\u{200B}b", "/Volumes/Out/a\u{2028}b"] {
+            let r2 = await executor(scene, shells.shell()).perform(
+                shellAct(command, sandbox: shells.sandboxPayload, rights: ["extra_write_paths": [bad]]),
+                registry: scene.registry)
+            #expect(!ok(r2) && errorText(r2).contains("combining character"), "\(errorText(r2))")
+        }
+        await shells.cleanup()
     }
 }
 #endif

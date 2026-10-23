@@ -13,39 +13,82 @@ struct ShellRunRights: Sendable, Equatable {
 
     static let none = ShellRunRights()
 
-    static let maxPaths = 64
-    static let maxPathBytes = 4096
+    /// Ruling 75b: a rights set is small enough to be shown IN FULL on one
+    /// card, one path per line (the backend refuses anything larger before any
+    /// card: `actions.MAX_SHELL_WRITE_PATHS` and friends).
+    static let maxPaths = 8
+    static let maxPathBytes = 512
+    static let maxTotalPathBytes = 2048
+
+    static let malformedRefusal = "the command's rights are malformed; nothing was run"
+    static let tooLargeRefusal = "the command's rights are too large to show in full on the approval card "
+        + "(at most 8 paths outside the allowed folders, 512 bytes each, 2 KB in all); nothing was run. "
+        + "Split the command into smaller steps"
+    static let unsafePathRefusal = "a path in the command's rights has a control, format, invisible or "
+        + "combining character; nothing was run"
 
     var elevated: Bool { network || !extraWritePaths.isEmpty || allowOpen }
 
-    /// A missing / null object is `.none`; anything malformed (another key, a
-    /// non-boolean flag, a path that is not absolute or carries a control
-    /// character, too many or too long paths) is nil, which refuses.
+    /// A missing / null object is `.none`.
     static func parse(_ raw: Any?) -> ShellRunRights? {
-        guard let raw, !(raw is NSNull) else { return ShellRunRights.none }
+        if case .success(let rights) = validated(raw) { return rights }
+        return nil
+    }
+
+    /// The rights, or why they are refused (each reason ends "nothing was run").
+    static func validated(_ raw: Any?) -> Result<ShellRunRights, Refusal> {
+        guard let raw, !(raw is NSNull) else { return .success(.none) }
         guard let object = raw as? [String: Any],
-              Set(object.keys).isSubset(of: ["network", "extra_write_paths", "allow_open"]) else { return nil }
+              Set(object.keys).isSubset(of: ["network", "extra_write_paths", "allow_open"])
+        else { return .failure(Refusal(malformedRefusal)) }
         func flag(_ key: String) -> Bool? {
             guard let value = object[key], !(value is NSNull) else { return false }
             guard let number = value as? NSNumber, CFGetTypeID(number) == CFBooleanGetTypeID() else { return nil }
             return number.boolValue
         }
-        guard let network = flag("network"), let allowOpen = flag("allow_open") else { return nil }
+        guard let network = flag("network"), let allowOpen = flag("allow_open") else {
+            return .failure(Refusal(malformedRefusal))
+        }
         var paths: [String] = []
         if let value = object["extra_write_paths"], !(value is NSNull) {
-            guard let list = value as? [String], list.count <= maxPaths,
-                  list.allSatisfy({ path in
-                      path.hasPrefix("/") && path.utf8.count <= maxPathBytes
-                          && !path.unicodeScalars.contains { $0.value < 0x20 || $0.value == 0x7F }
-                  })
-            else { return nil }
+            guard let list = value as? [String] else { return .failure(Refusal(malformedRefusal)) }
+            guard list.count <= maxPaths, list.allSatisfy({ $0.utf8.count <= maxPathBytes }),
+                  list.reduce(0, { $0 + $1.utf8.count }) <= maxTotalPathBytes
+            else { return .failure(Refusal(tooLargeRefusal)) }
+            guard list.allSatisfy({ $0.hasPrefix("/") }) else { return .failure(Refusal(malformedRefusal)) }
+            guard list.allSatisfy(isAcceptablePath) else { return .failure(Refusal(unsafePathRefusal)) }
             paths = list
         }
-        return ShellRunRights(network: network, extraWritePaths: paths, allowOpen: allowOpen)
+        return .success(ShellRunRights(network: network, extraWritePaths: paths, allowOpen: allowOpen))
+    }
+
+    struct Refusal: Error, Equatable {
+        let text: String
+        init(_ text: String) { self.text = text }
+    }
+
+    /// Ruling 75b: an approvable path is absolute, at most `maxPathBytes`, passes
+    /// every scalar rule of `ShellApprovalLatch.isAcceptableCommand` (no control,
+    /// format / bidi / invisible, separator, variation selector, unassigned …)
+    /// and ALSO has no tab or newline and no component that starts with a
+    /// combining mark: what the card shows is exactly the path latched.
+    static func isAcceptablePath(_ path: String) -> Bool {
+        guard path.hasPrefix("/"), path.utf8.count <= maxPathBytes,
+              ShellApprovalLatch.isAcceptableCommand(path),
+              !path.unicodeScalars.contains(where: { $0 == "\t" || $0 == "\n" }) else { return false }
+        for component in path.unicodeScalars.split(separator: "/") {
+            guard let first = component.first else { continue }
+            switch first.properties.generalCategory {
+            case .nonspacingMark, .spacingMark, .enclosingMark: return false
+            default: continue
+            }
+        }
+        return true
     }
 
     /// The bytes the latch binds to the command: the flags, then each path in
-    /// order, NUL-separated (paths can't contain NUL).
+    /// order, NUL-separated (paths can't contain NUL) — one entry per path,
+    /// exactly the card's path lines.
     var latchKey: [UInt8] {
         var key = Array("n\(network ? 1 : 0)o\(allowOpen ? 1 : 0)".utf8)
         for path in extraWritePaths {
@@ -55,12 +98,16 @@ struct ShellRunRights: Sendable, Equatable {
         return key
     }
 
-    /// The lines a SHELL card shows (the backend's wording, Ruling 75).
+    static let writesHeading = "Writes outside allowed folders (one path per line):"
+
+    /// The lines a SHELL card shows (the backend's wording, Ruling 75): each
+    /// path on its own line, verbatim, never joined.
     var cardLines: [String] {
         var lines: [String] = []
         if network { lines.append("Needs: network access") }
         if !extraWritePaths.isEmpty {
-            lines.append("Writes outside allowed folders: " + extraWritePaths.joined(separator: ", "))
+            lines.append(Self.writesHeading)
+            lines += extraWritePaths
         }
         if allowOpen { lines.append("Opens apps or files (open)") }
         return lines

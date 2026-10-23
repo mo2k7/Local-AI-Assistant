@@ -1728,8 +1728,10 @@ struct ActRequest {
         r.url = try string(a, "url")
         r.command = try string(a, "command")
         if type == "run_shell" {
-            guard let rights = ShellRunRights.parse(a["rights"]) else { throw fail("'rights' is malformed") }
-            r.shellRights = rights
+            switch ShellRunRights.validated(a["rights"]) {
+            case .success(let rights): r.shellRights = rights
+            case .failure(let refusal): throw Invalid(text: "The command was refused: " + refusal.text + ".")
+            }
         }
         r.ms = try int(a, "ms")
         r.revision = try string(a, "revision")

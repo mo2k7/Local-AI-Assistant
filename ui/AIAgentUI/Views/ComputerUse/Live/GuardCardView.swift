@@ -57,13 +57,6 @@ struct GuardCardView: View {
                     .font(.system(size: 10))
                     .foregroundStyle(Color(white: 0.45))
             }
-            ForEach(Array(card.shellRightsLines.enumerated()), id: \.offset) { _, line in
-                // Ruling 75: what this run may do beyond the default sandbox.
-                Text(verbatim: line)
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(LiveOverlayPalette.deepRed)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
             if !card.why.isEmpty {
                 Text(verbatim: "Why: “\(card.why)”")
                     .font(.system(size: 11))
