@@ -343,12 +343,15 @@ Unix self-pipe sockets (2 tests pass, 1 teardown error). AnyIO-only controls pas
 pytest-asyncio1.3 policy context calls `get_event_loop()` before installing its runner, creating
 an otherwise unused Python3.13 default loop; AnyIO later replaces it. Required fix: ensure the
 test session begins with no implicit ambient loop and verify real plugin transition/cleanup.
-Repair pending; no warning suppression or application event-loop changes are proposed.
+The session now explicitly starts without an ambient default loop, so each runner owns the
+loop it creates. The real child-pytest regression and120 focused integration/scenario/adapter/
+architecture checks pass under strict resource/unraisable handling. The strict full suite now
+has only missing-WebKit failures and no resource warnings/errors. No warning suppression or
+application event-loop changes are involved.
 
 The isolated WebKit2370 binary is missing. This is a dependency prerequisite, not a reproduced
-application bug. The last ordinary full run (R3) has22 WebKit-related failures. The latest stricter full run
-(R6) has23 WebKit-related failures plus the R7 event-loop finalizer; the architecture assertion
-itself did not fail. SQLite and harness pipe leaks are repaired. OCR, proxy lifecycle and the unchanged replay timing checks remain green. Missing-browser timeout cases vary with process startup timing;
+application bug. The latest strict full run (R7) has23 WebKit-related failures and no resource warnings/errors.
+SQLite, harness pipe and ambient event-loop leaks are repaired. OCR, proxy lifecycle and the unchanged replay timing checks remain green. Missing-browser timeout cases vary with process startup timing;
 a passing timeout case does not establish successful rendering.
 Read-only copying the installed dependency from the owner's Library was requested as a specific
 exception; no answer or permission is inferred, and no Library access/copy has occurred. The
@@ -450,8 +453,15 @@ external site, real user document or other worktree was modified by these probes
   architecture assertion failures. None of the36 prior SQLite warnings recurs. Those newly
   exposed owners are scheduled for separate fixes; the full-green gate remains unmet.
 
-- R6 (commit ID recorded in the next report update): RED3 failed in0.64s (wall1.342s); focused3
+- R6 `b46955c`: RED3 failed in0.64s (wall1.342s); focused3
   passed with strict resource/unraisable handling in0.53s (wall1.21s). Ruff clean. Full strict:
   5089passed24failed8skipped462.56s (wall464.378s). XML confirms23 browser-dependency failures and
   only the known R7 event-loop finalizer. The first computer-use integration test, previously
   interrupted by harness pipe finalizers, now passes. No SQLite or Popen stream warning recurs.
+
+- R7 (commit ID recorded in the next report update): the isolated real-plugin regression failed
+  with the abandoned loop and two sockets (repo RED1 failure in15.73s, wall22.601s). Focused120
+  passed in21.34s (wall22.118s), including real plugin transition, integration/scenario/adapter
+  and architecture checks with diagnostic GC and strict warnings. Ruff clean. Full strict:
+  5091passed23missing-WebKit-failed8skipped464.87s (wall466.644s), no warnings/errors. XML confirms
+  every non-browser check passes, including the unchanged replay timing check.

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import os
@@ -79,6 +80,10 @@ def guarded_file_digests(root: Path = REPO_ROOT) -> dict[str, str]:
 
 
 def pytest_sessionstart(session: pytest.Session) -> None:
+    # Python 3.13 otherwise lets pytest-asyncio's policy snapshot create an
+    # unused default loop, which AnyIO later replaces without owning its cleanup.
+    # Each test runner must create and close its own loop instead.
+    asyncio.set_event_loop(None)
     session.config.stash[_GUARDED_DIGESTS_KEY] = guarded_file_digests()
 
 
