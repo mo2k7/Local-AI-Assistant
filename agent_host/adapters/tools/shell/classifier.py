@@ -351,6 +351,22 @@ _OPS = (
 _SEPARATORS = frozenset({";", "&", "&&", "||", "|", "|&", ";;", ";&", ";;&", "(", ")"})
 _CONTROL_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
 _ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(\[[^\]]*\])?\+?=")
+#: Ruling 77e: environment variables a command may be given without losing confidence;
+#: anything else can feed a program options or another program (TAR_OPTIONS, RSYNC_RSH,
+#: GIT_SSH_COMMAND, LD_PRELOAD, ...).
+_SAFE_ENV_NAMES = frozenset({"LANG", "TZ", "NO_COLOR", "CLICOLOR", "COLUMNS", "LINES"})
+_SAFE_ENV_VALUES = {"TERM": "dumb", "PAGER": "cat", "GIT_PAGER": "cat"}
+ENV_INJECTION_REASON = (
+    "sets environment variables a program may read as options or as a program to run")
+
+
+def _env_assignment_safe(word: str) -> bool:
+    """``NAME=value`` (or a bare ``NAME`` for export) is in the small safe set."""
+    name, _, value = word.partition("=")
+    name = name.split("[", 1)[0].rstrip("+")
+    if name in _SAFE_ENV_NAMES or name.startswith("LC_"):
+        return True
+    return _SAFE_ENV_VALUES.get(name) == value
 _TILDE_OTHER_RE = re.compile(r"^~[^/]|=~[^/]")
 _GLOB_CHARS = frozenset("*?[")
 # Sensitive names: ONE table that generates the name regex the classifier uses
@@ -993,6 +1009,7 @@ ZIP_UNKNOWN_REASON = "uses zip options the classifier doesn't analyse (they may 
 #: Ruling 77d: reasons computer use refuses (a program run from archive/sync options).
 OPTION_PROGRAM_REASONS = frozenset({TAR_EXEC_REASON, RSYNC_EXEC_REASON, ZIP_EXEC_REASON,
                                     TAR_UNKNOWN_REASON, ZIP_UNKNOWN_REASON})
+# ENV_INJECTION_REASON (defined with the safe env set) is refused by computer use too.
 
 
 def _long_option_names(option: str, names: frozenset[str]) -> bool:
@@ -1018,13 +1035,9 @@ _ZIP_VALUE_OPTS = frozenset({"-x", "-i", "-b", "-n", "-t", "-tt", "-P", "-Z", "-
 
 
 def _tar_short_exec(letters: str) -> bool:
-    """A bundled short tar option names -I (compress program) or -F (volume script)."""
-    for ch in letters:
-        if ch in "IF":
-            return True
-        if ch in _TAR_VALUE_LETTERS:
-            return False
-    return False
+    """Ruling 77e: a short tar token naming -I (compress program) or -F (volume script),
+    anywhere in a bundle (even inside what may be a glued value: fail toward caution)."""
+    return "I" in letters or "F" in letters
 
 
 def _tar_short_known(letters: str) -> bool:
@@ -1596,8 +1609,8 @@ class _Analysis:
         assigns = 0
         while assigns < len(words) and _ASSIGN_RE.match(words[assigns]):
             assigns += 1
-        if assigns:
-            self.risky("sets environment variables", confident=False)
+        if any(not _env_assignment_safe(w) for w in words[:assigns]):
+            self.risky(ENV_INJECTION_REASON, confident=False)
         words = words[assigns:]
         if not words:
             return
@@ -1708,6 +1721,11 @@ class _Analysis:
             self.tar(args)
         elif name == "unzip":
             self.unzip(args)
+        elif name == "export":
+            self.risky("exports environment variables")
+            names = [a for a in args if not a.startswith("-")]
+            if any(not _env_assignment_safe(a) for a in names):
+                self.risky(ENV_INJECTION_REASON, confident=False)
         elif name == "zip":
             self.zip(args)
         elif name == "kill":
@@ -1827,7 +1845,8 @@ class _Analysis:
                 i += 1
                 continue
             if _ASSIGN_RE.match(arg):
-                self.risky("sets environment variables", confident=False)
+                if not _env_assignment_safe(arg):
+                    self.risky(ENV_INJECTION_REASON, confident=False)
                 i += 1
                 continue
             break
@@ -2109,7 +2128,9 @@ class _Analysis:
         """``zip archive files…`` writes the archive; ``-TT``/``--unzip-command`` run a
         program (Ruling 77b)."""
         self.risky("creates an archive")
-        if any(a.startswith("-TT") or _long_option_names(a, _ZIP_EXEC_LONG) for a in args):
+        if any(a.startswith("-TT") or _long_option_names(a, _ZIP_EXEC_LONG)
+               or (not a.startswith("--") and a.startswith("-") and len(a) > 2 and "T" in a)
+               for a in args):  # Ruling 77e: any bundle with T
             self.risky(ZIP_EXEC_REASON, confident=False)
             self.taint_cwd()
         # Ruling 77d: an allowlist; anything else may run a program and taints.

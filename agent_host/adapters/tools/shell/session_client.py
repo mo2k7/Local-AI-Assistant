@@ -131,6 +131,7 @@ class RunOutcome:
     background_pid: int | None = None
     log_path: str | None = None
     error: str | None = None  # the backend could not get a result from the app
+    git_quarantined: int = 0  # Ruling 77e: unsafe new .git folders the app moved aside
 
 
 @dataclass
@@ -415,6 +416,7 @@ class ShellSessionClient:
             hint=_text(params.get("hint")),
             background_pid=_int(params.get("background_pid")),
             log_path=_text(params.get("log_path")),
+            git_quarantined=max(0, _int(params.get("git_quarantined"), 0) or 0),
         )
 
     def _record(

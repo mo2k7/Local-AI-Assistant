@@ -249,3 +249,35 @@ def test_exec_options_are_recognised_by_unambiguous_prefix(roots) -> None:
                     "rsync -av a b"):
         result = classify(command, cwd=project, allowed_roots=[home], home=home)
         assert not OPTION_PROGRAM_REASONS & set(result.reasons), command
+
+
+# --- Ruling 77e: exec letters in bundles; environment option injection -------------------
+
+
+def test_short_bundles_with_an_exec_letter_are_dynamic_code(roots) -> None:
+    from agent_host.adapters.tools.shell.classifier import OPTION_PROGRAM_REASONS, classify
+
+    home, project, _ = roots
+    for command in ("zip -qT a.zip f", "zip -rTT a.zip f", "tar -xIf a.tar", "tar -cFv a.tar s",
+                    "tar xIf a.tar", "rsync -avze ssh a b"):
+        result = classify(command, cwd=project, allowed_roots=[home], home=home)
+        assert OPTION_PROGRAM_REASONS & set(result.reasons) and not result.confident, command
+    assert classify("zip -T a.zip f", cwd=project, allowed_roots=[home], home=home).confident
+
+
+def test_environment_assignments_outside_the_safe_set_are_refused_in_cu(roots) -> None:
+    from agent_host.adapters.tools.shell.classifier import ENV_INJECTION_REASON, classify
+    from agent_host.adapters.tools.shell.computer_use import ENV_REFUSAL
+
+    home, project, _ = roots
+    for command in ("TAR_OPTIONS=--to-command=id tar -xf a.tar", "env RSYNC_RSH=x rsync a b",
+                    "export GIT_SSH_COMMAND=x; git status", "ZIPOPT=-TTx zip a.zip f",
+                    "LD_PRELOAD=/x ls", "TERM=xterm ls", "PAGER=less git log", "export FOO"):
+        result = classify(command, cwd=project, allowed_roots=[home], home=home)
+        assert ENV_INJECTION_REASON in result.reasons and not result.confident, command
+        assert narrow(command, home, project) == ENV_REFUSAL, command
+    for command in ("LANG=C ls", "LC_ALL=C sort f", "TZ=UTC date", "NO_COLOR=1 ls",
+                    "TERM=dumb ls", "PAGER=cat git log", "env COLUMNS=80 ls", "export LANG=C"):
+        result = classify(command, cwd=project, allowed_roots=[home], home=home)
+        assert ENV_INJECTION_REASON not in result.reasons, command
+        assert isinstance(narrow(command, home, project), ComputerShellRights), command

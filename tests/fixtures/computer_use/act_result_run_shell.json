@@ -18,6 +18,7 @@
     "truncated_bytes": 0,
     "timed_out": false,
     "stopped": false,
-    "ran": true
+    "ran": true,
+    "git_quarantined": 0
   }
 }

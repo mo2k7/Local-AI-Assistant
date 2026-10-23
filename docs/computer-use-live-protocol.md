@@ -620,7 +620,8 @@ app's one redaction pass already masked the key):
     "truncated_bytes": 0,
     "timed_out": false,
     "stopped": false,
-    "ran": true
+    "ran": true,
+    "git_quarantined": 0
   }
 }
 ```
@@ -1079,9 +1080,12 @@ classifier doesn't know, R77b/R77d); and a command the classifier fails on is ne
 missing `rights` (an older backend) means none.
 
 *Result report.* `computer.act_result.shell` `{cwd, exit_code, signal, duration_ms,
-truncated_bytes, timed_out, stopped, ran}` says how a run that reached the shell engine ended
-(absent otherwise); `ran` is false when the engine refused it before spawning anything (a
-missing `ran` means true). After an act whose outcome is unknown the backend no longer knows
+truncated_bytes, timed_out, stopped, ran, git_quarantined}` says how a run that reached the shell
+engine ended (absent otherwise); `ran` is false when the engine refused it before spawning anything
+(a missing `ran` means true); `git_quarantined` counts new `.git` folders the app moved aside
+after the run (R77e: not a real directory inside its repository, a hook other than git's
+`*.sample` files, or a config key that runs a program), which also makes the act `ok: false`
+with that notice. After an act whose outcome is unknown the backend no longer knows
 the shell's folder: until a report arrives, a command whose rights depend on the folder
 (relative paths outside the allowed folders) is refused with a hint to use absolute paths. After every `run_shell` act the backend writes a `computer_shell_result` audit
 record: the outcome, exit status or signal, duration, output byte count and a truncated flag,

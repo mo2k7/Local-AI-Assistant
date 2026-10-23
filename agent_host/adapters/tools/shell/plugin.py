@@ -665,4 +665,5 @@ class ShellPlugin:
             "output_returned": outcome.output is not None,
             "output_chars": outcome.output.total_chars if outcome.output is not None else 0,
             "output_truncated_bytes": outcome.output_truncated_bytes,
+            "git_quarantined": outcome.git_quarantined,  # Ruling 77e
         })

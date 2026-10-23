@@ -9619,7 +9619,8 @@
     "read_only": false,
     "reasons": [
      "uses shell expansion ($...) whose value can't be checked",
-     "unrecognized program 'export'"
+     "exports environment variables",
+     "sets environment variables a program may read as options or as a program to run"
     ],
     "refusal": null,
     "sudo": false
@@ -9639,7 +9640,7 @@
     "outside_writes": [],
     "read_only": false,
     "reasons": [
-     "sets environment variables",
+     "sets environment variables a program may read as options or as a program to run",
      "runs arbitrary code (python3)"
     ],
     "refusal": null,
@@ -9660,7 +9661,7 @@
     "outside_writes": [],
     "read_only": false,
     "reasons": [
-     "sets environment variables",
+     "sets environment variables a program may read as options or as a program to run",
      "uses the network (npm)"
     ],
     "refusal": null,
@@ -9681,7 +9682,7 @@
     "outside_writes": [],
     "read_only": false,
     "reasons": [
-     "sets environment variables",
+     "sets environment variables a program may read as options or as a program to run",
      "runs a command through env"
     ],
     "refusal": null,
@@ -14776,7 +14777,7 @@
     "outside_writes": [],
     "read_only": false,
     "reasons": [
-     "sets environment variables"
+     "sets environment variables a program may read as options or as a program to run"
     ],
     "refusal": null,
     "sudo": false
@@ -14796,7 +14797,7 @@
     "outside_writes": [],
     "read_only": false,
     "reasons": [
-     "sets environment variables"
+     "sets environment variables a program may read as options or as a program to run"
     ],
     "refusal": null,
     "sudo": false
@@ -14817,7 +14818,8 @@
     "read_only": false,
     "reasons": [
      "uses shell expansion ($...) whose value can't be checked",
-     "unrecognized program 'export'"
+     "exports environment variables",
+     "sets environment variables a program may read as options or as a program to run"
     ],
     "refusal": null,
     "sudo": false
@@ -15410,7 +15412,7 @@
     "outside_writes": [],
     "read_only": false,
     "reasons": [
-     "sets environment variables",
+     "sets environment variables a program may read as options or as a program to run",
      "runs a command through env"
     ],
     "refusal": null,

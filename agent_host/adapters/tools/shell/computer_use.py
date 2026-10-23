@@ -15,7 +15,11 @@ from __future__ import annotations
 from collections.abc import Sequence
 from pathlib import Path
 
-from agent_host.adapters.tools.shell.classifier import OPTION_PROGRAM_REASONS, classify
+from agent_host.adapters.tools.shell.classifier import (
+    ENV_INJECTION_REASON,
+    OPTION_PROGRAM_REASONS,
+    classify,
+)
 from agent_host.adapters.tools.shell.command_parts import (
     opens_app,
     repo_creation_writes,
@@ -27,6 +31,11 @@ OPTION_PROGRAM_REFUSAL = (
     "it may run a program through archive or sync options (tar --to-command / -I / "
     "--checkpoint-action, rsync -e / --rsh / --rsync-path, zip -TT / --unzip-command, or "
     "options the shell can't analyse), so nothing was run. Use plain options."
+)
+ENV_REFUSAL = (
+    "it sets environment variables a program may read as options or as a program to run "
+    "(only LANG, LC_*, TZ, NO_COLOR, CLICOLOR, COLUMNS, LINES, TERM=dumb, PAGER=cat and "
+    "GIT_PAGER=cat are allowed), so nothing was run. Pass options as arguments instead."
 )
 SUDO_REFUSAL = (
     "sudo can't run in computer use, so nothing was run. Use the chat's shell tool for "
@@ -46,6 +55,8 @@ def assess_for_computer_use(
         return SUDO_REFUSAL
     if OPTION_PROGRAM_REASONS & set(assessment.reasons):
         return OPTION_PROGRAM_REFUSAL
+    if ENV_INJECTION_REASON in assessment.reasons:
+        return ENV_REFUSAL
     commands = simple_commands(command) or []
     repo = repo_creation_writes(commands, cwd=cwd, home=home)
     extra = tuple(dict.fromkeys([*assessment.outside_writes, *repo.paths]))

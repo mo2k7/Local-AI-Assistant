@@ -2284,6 +2284,7 @@ class LiveSession:
             "stopped": report.stopped if report else False,
             "output_bytes": len(result.output.encode("utf-8")) if result is not None else 0,
             "output_truncated": bool(report and report.truncated_bytes > 0),
+            "git_quarantined": report.git_quarantined if report else 0,  # Ruling 77e
             "text": {"command": str(action.args.get("command", ""))},
         }
         try:

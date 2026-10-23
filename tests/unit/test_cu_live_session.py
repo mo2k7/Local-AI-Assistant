@@ -3578,3 +3578,24 @@ async def test_after_an_unknown_outcome_cwd_dependent_rights_are_refused() -> No
     session._shell_cwd_uncertain = False
     _, refusal = await session._shell_rights(relative)
     assert refusal is None
+
+
+
+@pytest.mark.asyncio
+async def test_quarantined_new_repository_is_audited() -> None:
+    # Ruling 77e: the app moved an unsafe new .git aside; the audit records the count.
+    from agent_host.computer_use.ports import ShellRunReport
+    from agent_host.contracts.types.computer_shell import ComputerShellRights
+
+    report = ShellRunReport(cwd="/Users/me", exit_code=0, signal=None, duration_ms=3,
+                            truncated_bytes=0, timed_out=False, stopped=False, git_quarantined=1)
+    result = ActResult(ok=False, error="The command ran, but the new repository's .git was moved",
+                       used="ax", precheck={"found": True}, after=None, output="", shell=report)
+    h = _rights_harness(lambda c, w: ComputerShellRights(), results=[result])
+    await h.run()
+    [record] = [r for r in h.audits if r["type"] == "computer_shell_result"]
+    assert record["git_quarantined"] == 1
+    base = {"ok": True, "error": "", "used": "ax", "precheck": {"found": True}, "after": None}
+    shell = {"cwd": "/x", "exit_code": 0, "duration_ms": 1, "truncated_bytes": 0, "git_quarantined": 2}
+    parsed = act_result_from_payload({**base, "shell": shell}).shell
+    assert parsed is not None and parsed.git_quarantined == 2

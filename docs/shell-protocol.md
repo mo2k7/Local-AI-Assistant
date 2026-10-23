@@ -88,7 +88,8 @@ shell can't write (not inside `allowed_roots` or a shared temp folder, except sa
   never a subtree), except a new repository's `<dest>/.git` that does not exist when the
   run starts (an existing `.git` gets no grant at all, only an exact `.git/config`): its
   children are re-allowed, its entry may only be created (never unlinked, renamed or
-  replaced: Ruling 77d), and its auto-run children (`config`, `hooks`, `info`, `commondir`,
+  replaced: Ruling 77d; created only as a directory, never a symlink, file or gitfile:
+  Ruling 77e), and its auto-run children (`config`, `hooks`, `info`, `commondir`,
   `worktrees`, `modules`, nested modules) are then denied again, `config` writable only
   when `<dest>/.git/config` is named too (git init / clone name both). The shell's
   environment sets `GIT_TEMPLATE_DIR` to an empty folder the command can't write, so a
@@ -182,6 +183,7 @@ default) neither counts nor refuses them. The Settings RPCs (§3.5) stay limited
 | `output_truncated_bytes` | int ≥ 0 | Raw bytes the app left out of `output` (past the output cap). |
 | `path` | string | **Required from S4b.** Every entry the session's next command's PATH is built from: the carried entries, in order, including ones that don't exist yet (the launch skips those, but one may appear later), then the base PATH. Never empty: the app leaves it out only when it knows no PATH at all (a refused run with no shell session and no usable `base_path`). If it is missing after a command that could change the environment, the backend treats the PATH as unknown, and every read-only command then needs a card (Ruling 58). |
 | `hint` | string | E.g. the TCC hint for `Operation not permitted` under Desktop, Documents or Downloads. |
+| `git_quarantined` | int, optional | Ruling 77e: new `.git` folders the run created that failed the post-run check (not a real directory inside its repository, a hook other than git's `*.sample` files, or a config key that runs a program) and that the app moved aside to `.git.quarantined-<timestamp>`; the notice is in `hint`. Audited as a count. |
 | `background_pid` | int | Background runs: the job's pid. |
 | `log_path` | string | Background runs: where the job's output goes. |
 

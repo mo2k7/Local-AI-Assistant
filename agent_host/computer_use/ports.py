@@ -59,6 +59,8 @@ class ShellRunReport:
     stopped: bool
     #: False when the engine refused the run before spawning anything (M7).
     ran: bool = True
+    #: Ruling 77e: unsafe new ``.git`` folders the app moved aside after the run.
+    git_quarantined: int = 0
 
 
 def _report_int(raw: Mapping[str, Any], key: str, *, optional: bool) -> int | None:
@@ -93,6 +95,7 @@ def shell_report_from_payload(raw: Any) -> ShellRunReport:
         signal=_report_int(raw, "signal", optional=True), duration_ms=duration,
         truncated_bytes=truncated, timed_out=flags["timed_out"], stopped=flags["stopped"],
         ran=flags["ran"],
+        git_quarantined=max(0, _report_int(raw, "git_quarantined", optional=True) or 0),
     )
 
 
