@@ -42,6 +42,8 @@ async def origin(*, tls=None):
                     "/header-only": "<html><body>Header-only restrictive report</body></html>",
                     "/navigate": '<html><script>location.replace("/header-only")</script></html>',
                     "/bypass": '<html><body>Bypass fixture<script>fetch("/unrouted").catch(()=>{});</script></body></html>',
+                    "/history-replace": '<html><body><div id="root"></div><script>document.querySelector("#root").textContent="Hydrated history report";history.replaceState({}, "", "/dashboard?view=weekly#top");</script></body></html>',
+                    "/history-push": '<html><body><div id="root"></div><script>document.querySelector("#root").textContent="Hydrated history report";history.pushState({}, "", "/dashboard?view=weekly#top");</script></body></html>',
                 }.get(path, "<html><body>Local test response</body></html>").encode()
                 if path == "/compressed":
                     import gzip
@@ -52,7 +54,8 @@ async def origin(*, tls=None):
                     + kind
                     + b"\r\nContent-Length: "
                     + str(len(body)).encode()
-                    + (b"\r\nX-Robots-Tag: nosnippet, noarchive" if path == "/header-only" else b"")
+                    + (b"\r\nX-Robots-Tag: nosnippet, noarchive"
+                       if path in {"/header-only", "/history-replace", "/history-push"} else b"")
                     + (b"\r\nContent-Encoding: gzip" if path == "/compressed" else b"")
                     + b"\r\nConnection: close\r\n\r\n"
                     + body
@@ -532,3 +535,23 @@ async def test_renderer_subresource_policy_runs_before_retrieval():
                                    policy_check=policy)
     assert "/data.json" not in hits and "/app.js" in hits
     assert any("denied by policy" in reason for reason in result.blocked)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("method", ["replace", "push"])
+async def test_spa_history_change_preserves_hydrated_document_and_headers(method):
+    checked = []
+
+    async def policy(url):
+        checked.append(url)
+
+    async with origin() as (resolve, dial, hits, _):
+        result = await render_page(f"http://public.test/history-{method}", resolve=resolve,
+                                   connect=dial, policy_check=policy)
+    assert hits == [f"/history-{method}"]  # History changes must not refetch a document.
+    assert "Hydrated history report" in result.html
+    assert result.url == "http://public.test/dashboard?view=weekly#top"
+    assert checked[-1] == result.url
+    assert result.status_code == 200
+    assert "nosnippet" in result.response_headers["x-robots-tag"]
+    assert "noarchive" in result.response_headers["x-robots-tag"]

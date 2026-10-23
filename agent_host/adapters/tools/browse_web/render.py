@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import re
+import secrets
 import shlex
 import sys
 import tempfile
@@ -224,8 +226,15 @@ async def render_page(
 
                     await context.route("**/*", route_request)
                     await context.route_web_socket("**/*", deny_socket)
+                    document_key = "__agent_document_" + secrets.token_hex(16)
                     # Defense in depth; the OS sandbox also blocks non-proxy UDP/TCP.
-                    await context.add_init_script("""
+                    # Capture the source before page scripts run. History API URL
+                    # changes preserve this non-writable property; a real document
+                    # navigation gets its own value and must have a fetched response.
+                    await context.add_init_script(
+                        "Object.defineProperty(window, " + json.dumps(document_key)
+                        + ", {value: location.href, writable: false, configurable: false});"
+                        + """
                         for (const key of ['RTCPeerConnection', 'webkitRTCPeerConnection']) {
                             Object.defineProperty(globalThis, key, {value: undefined, configurable: false});
                         }
@@ -250,18 +259,22 @@ async def render_page(
                         pass  # Bounded settling: long polling must not stall extraction.
                     if fatal_errors:
                         raise RenderError(fatal_errors[0])
-                    html = await page.evaluate(
-                        "document.documentElement.outerHTML.slice(0, 2000001)"
+                    snapshot = await page.evaluate(
+                        "key => ({html: document.documentElement.outerHTML.slice(0, 2000001),"
+                        "url: location.href, source: window[key]})", document_key
                     )
+                    html = snapshot.get("html")
                     if not isinstance(html, str) or len(html) > 2_000_000:
                         raise RenderError("Rendered DOM exceeded the 2 MB character limit")
-                    final_url = page.url
+                    final_url = str(snapshot.get("url", ""))
                     await proxy.check_url(final_url)
-                    # Strip fragments only; never claim a response for an unfetched
-                    # document (including data: navigation or an aborted redirect).
-                    document = documents.get(final_url.split("#", 1)[0])
+                    source_url = str(snapshot.get("source", "")).split("#", 1)[0]
+                    document = documents.get(source_url)
                     if document is None or document[0] >= 400:
                         raise RenderError("Final rendered navigation was blocked or failed")
+                    if final_url.split("#", 1)[0] != source_url:
+                        redirects.append({"from": source_url, "to": final_url,
+                                          "type": "same_document_navigation"})
                     status_code, response_headers = document
                     response_headers = dict(response_headers)
                     if robot_headers:
