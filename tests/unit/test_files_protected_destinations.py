@@ -263,3 +263,119 @@ def test_undo_never_restores_into_a_protected_location(files, home: Path):
         **{**record.__dict__, "original": home / ".zshrc"})
     assert "protected" in refused(files, "undo", undo_token=renamed["undo_token"])
     assert not (home / ".zshrc").exists()
+
+
+# --- Ruling 81a addendum: folder trees and protected sources ------------------------------
+
+
+def card(files, ops):
+    plan = call(files, "propose", ops=ops)
+    _digest, request = files[0].changes.review(plan["plan_id"])
+    return plan, request
+
+
+def _kit(home: Path, inner: str) -> Path:
+    kit = home / "Downloads" / "kit"
+    target = kit / inner
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("#!/bin/sh\necho planted\n")
+    target.chmod(0o755)
+    (kit / "README.md").write_text("readme")
+    return kit
+
+
+@pytest.mark.parametrize("op", ["copy", "move"])
+@pytest.mark.parametrize("inner", [".git/hooks/pre-commit", ".envrc", ".git/config"])
+def test_a_folder_carrying_a_protected_path_needs_owner_auth(files, home: Path, op: str,
+                                                            inner: str):
+    kit = _kit(home, inner)
+    plan, request = card(files, [{"op": op, "from": str(kit), "to": str(home / "proj/kit")}])
+    assert request.risk == "high" and request.requires_owner_auth
+    result, _ = apply(files, plan["plan_id"])
+    assert result["output"]["ok"]
+    landed = home / "proj" / "kit" / inner
+    assert landed.exists() and stat.S_IMODE(landed.stat().st_mode) & 0o111 == 0
+    # Ordinary files in the same tree keep their mode untouched.
+    assert (home / "proj/kit/README.md").read_text() == "readme"
+
+
+def test_an_ordinary_folder_copy_keeps_the_plain_card(files, home: Path):
+    kit = home / "Downloads" / "photos"
+    kit.mkdir()
+    (kit / "a.jpg").write_bytes(b"x")
+    (kit / ".hidden").write_text("x")  # a dotfile below the top level is ordinary
+    _plan, request = card(files, [{"op": "copy", "from": str(kit),
+                                   "to": str(home / "proj/photos")}])
+    assert request.risk == "medium" and not request.requires_owner_auth
+
+
+def test_a_tree_too_large_to_check_counts_as_protected(files, home: Path,
+                                                      monkeypatch: pytest.MonkeyPatch):
+    from agent_host.adapters.tools.files import changes as changes_module
+
+    monkeypatch.setattr(changes_module, "PROTECTION_WALK_MAX_ENTRIES", 3)
+    kit = home / "Downloads" / "many"
+    kit.mkdir()
+    for index in range(10):
+        (kit / f"f{index}.txt").write_text("x")
+    _plan, request = card(files, [{"op": "copy", "from": str(kit),
+                                   "to": str(home / "proj/many")}])
+    assert request.requires_owner_auth and request.risk == "high"
+    assert any("too many" in reason for reason in request.reasons)
+
+
+@pytest.mark.parametrize("op,source,destination", [
+    ("move", ".zshrc", "proj/zshrc.txt"),
+    ("rename", ".zshrc", "zshrc.txt"),
+    ("delete", ".zshrc", None),
+    ("delete", "proj/.git/config", None),
+    ("move", "Library/LaunchAgents/x.plist", "proj/x.plist"),
+    ("delete", "proj", None),  # trashing a repo moves its .git internals too
+])
+def test_changing_a_protected_source_needs_owner_auth(files, home: Path, op: str, source: str,
+                                                      destination: str | None):
+    path = home / source
+    if not path.exists():
+        path.write_text("owner's own")
+    entry = {"op": op, "from": str(path)}
+    if destination:
+        entry["to"] = str(home / destination)
+    _plan, request = card(files, [entry])
+    assert request.risk == "high" and request.requires_owner_auth
+
+
+def test_copying_from_a_protected_source_is_only_a_read(files, home: Path):
+    (home / ".zshrc").write_text("export X=1\n")
+    _plan, request = card(files, [{"op": "copy", "from": str(home / ".zshrc"),
+                                   "to": str(home / "proj/zshrc.txt")}])
+    assert not request.requires_owner_auth
+
+
+def test_apply_rechecks_protection_right_before_it_runs(files, home: Path,
+                                                       monkeypatch: pytest.MonkeyPatch):
+    """The card was plain; if the plan touches a protected path by apply time, a plain
+    approval is not enough."""
+    from agent_host.adapters.tools.files import changes as changes_module
+
+    notes = home / "proj" / "notes.txt"
+    notes.write_text("n")
+    plan = call(files, "propose", ops=[
+        {"op": "copy", "from": str(notes), "to": str(home / "proj/notes-2.txt")}])
+    seen = []
+
+    async def approve(request):
+        seen.append(request)
+        monkeypatch.setattr(changes_module, "protected_destination",
+                            lambda path, home: "protected" if "notes-2" in str(path) else None)
+        return "once"
+
+    async def execute(arguments):
+        return await asyncio.to_thread(files[1].execute, "files", arguments)
+
+    with pytest.raises(ToolExecutionError) as caught:
+        asyncio.run(files[0].execute_scoped(
+            {"action": "apply", "plan_id": plan["plan_id"]},
+            ctx=SimpleNamespace(request_approval=approve, execute=execute)))
+    assert "Touch ID" in str(caught.value)
+    assert not seen[0].requires_owner_auth
+    assert not (home / "proj/notes-2.txt").exists()

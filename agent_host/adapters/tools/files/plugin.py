@@ -103,6 +103,7 @@ def _describe(exc: BaseException) -> str:
 class _ApprovalPermit:
     plan_id: str
     digest: str
+    owner_auth: bool = False  # the card required (and so got) the owner's Touch ID
 
 
 class FilesPlugin:
@@ -209,7 +210,7 @@ class FilesPlugin:
             if ctx.request_approval is not None:
                 decision = await ctx.request_approval(request)
                 if decision == "once":
-                    permit = _ApprovalPermit(plan_id, digest)
+                    permit = _ApprovalPermit(plan_id, digest, request.requires_owner_auth)
             if permit is None:
                 raise ToolExecutionError(
                     "File changes denied: owner approval required", error_type="permission"
@@ -235,12 +236,12 @@ class FilesPlugin:
                         return Success(self.changes.propose(arguments))
                     if action == "apply":
                         permit = self._permit.get()
-                        digest = (
-                            permit.digest
-                            if permit is not None and permit.plan_id == arguments["plan_id"]
-                            else None
-                        )
-                        return Success(self.changes.apply(arguments, approved_digest=digest))
+                        matches = permit is not None and permit.plan_id == arguments["plan_id"]
+                        return Success(self.changes.apply(
+                            arguments,
+                            approved_digest=permit.digest if permit and matches else None,
+                            approved_owner_auth=bool(permit and matches and permit.owner_auth),
+                        ))
                     return Success(self.changes.direct(arguments))
             if arguments.get("action") == "find":
                 if not str(arguments.get("query", "")).strip():

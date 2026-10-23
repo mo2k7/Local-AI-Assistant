@@ -3,6 +3,7 @@
 import copy
 import hashlib
 import json
+import os
 import threading
 import unicodedata
 from collections.abc import Mapping, Sequence
@@ -12,11 +13,8 @@ from typing import Any
 from agent_host.adapters.tools._path_security import normalize_user_path
 from agent_host.adapters.tools.files.operation_engine import FileOperationEngine
 from agent_host.adapters.tools.files.plan import FilePlanBuilder
-from agent_host.adapters.tools.files.protected import (
-    live_git_hook,
-    protected_destination,
-    strip_exec_bits,
-)
+from agent_host.adapters.tools.files import protected as _protected
+from agent_host.adapters.tools.files.protected import live_git_hook
 from agent_host.adapters.tools.files.undo import UndoStore, fingerprint
 from agent_host.contracts.types.approval import ApprovalRequest
 from agent_host.contracts.types.result import Failure
@@ -33,6 +31,31 @@ def _display(value: Any) -> str:
 
 # A direct (unapproved) copy is bounded so it cannot fill the disk without review.
 DIRECT_COPY_MAX_BYTES = 256 * 1024 * 1024
+
+# Ruling 81a addendum: a folder op's tree is walked (no symlinks followed) to find the
+# protected paths it would change or create; a larger tree counts as protected.
+PROTECTION_WALK_MAX_ENTRIES = 20_000
+_TOO_MANY = "too many items to check every path"
+
+
+def protected_destination(path: Path, home: Path) -> str | None:
+    """Module seam over the shared table (tests swap it)."""
+    return _protected.protected_destination(path, home)
+
+
+def _tree(root: Path) -> list[Path] | None:
+    """``root``'s relative entries (``.`` first), or None past the walk bound."""
+    entries = [Path(".")]
+    if not root.is_dir() or root.is_symlink():
+        return entries
+    for folder, directories, names in os.walk(root, followlinks=False):
+        base = Path(folder).relative_to(root)
+        for name in directories + names:
+            entries.append(base / name)
+            if len(entries) > PROTECTION_WALK_MAX_ENTRIES:
+                return None
+    return entries
+
 
 LIVE_HOOK_REFUSAL = (
     "{path} would be a git hook that runs on the owner's next git command, so files "
@@ -135,10 +158,11 @@ class FileChanges:
             if plan is None:
                 raise ValueError("Unknown or expired plan_id")
             digest = hashlib.sha256(json.dumps(plan, sort_keys=True).encode()).hexdigest()
-            protected = self.protected_destinations(plan["ops"])
+            protected = self.protected_paths(plan["ops"])
             reasons = ["Apply the exact reviewed file-operation plan"]
-            reasons += [f"Writes a protected location: {_display(str(path))}"
-                        for path in protected]
+            reasons += [f"Changes a protected location: {item}" for item in protected[:10]]
+            if len(protected) > 10:
+                reasons.append(f"…and {len(protected) - 10} more protected paths")
             request = ApprovalRequest(
                 tool="files",
                 title="Apply file changes",
@@ -156,17 +180,53 @@ class FileChanges:
             )
             return digest, request
 
-    def protected_destinations(self, ops: Sequence[Mapping[str, Any]]) -> list[Path]:
-        """Ruling 81a: the plan's destinations in the shell's protected-path table."""
-        found: list[Path] = []
+    def _is_protected(self, path: Path) -> bool:
+        return bool(live_git_hook(path) or protected_destination(path, self.home))
+
+    def protected_paths(self, ops: Sequence[Mapping[str, Any]]) -> list[str]:
+        """Ruling 81a (+ addendum): what in the plan touches the shell's protected-path
+        table, for display. Every path the op creates (``dest/<each entry of the source
+        tree>``) and, for move/rename/delete, every path it removes (the source tree).
+        A tree past the walk bound counts as protected."""
+        found: list[str] = []
+
+        def add(text: str) -> None:
+            if text not in found:
+                found.append(text)
+
         for op in ops:
+            source = self.path(str(op["src"]), exists=False)
+            entries = _tree(source)
+            if entries is None:
+                add(f"{_display(str(source))} ({_TOO_MANY})")
+                continue
+            roots: list[Path] = []
+            if op.get("op") in ("move", "rename", "delete"):
+                roots.append(source)
             if op.get("dest"):
-                destination = self.path(str(op["dest"]), exists=False)
-                if protected_destination(destination, self.home) and destination not in found:
-                    found.append(destination)
+                roots.append(self.path(str(op["dest"]), exists=False))
+            for root in roots:
+                for relative in entries:
+                    target = root / relative if relative != Path(".") else root
+                    if self._is_protected(target):
+                        add(_display(str(target)))
         return found
 
-    def apply(self, arguments: Mapping[str, Any], *, approved_digest: str | None) -> dict[str, Any]:
+    def _strip_protected_exec_bits(self, destination: Path) -> None:
+        """Ruling 81a: no exec bit on any protected path at or under ``destination``
+        (a copy or move keeps the source's mode); other files keep theirs."""
+        targets = [destination]
+        if destination.is_dir() and not destination.is_symlink():
+            for folder, _directories, names in os.walk(destination, followlinks=False):
+                targets.extend(Path(folder) / name for name in names)
+        for target in targets:
+            if not target.is_dir() and self._is_protected(target):
+                _protected.strip_exec_bits(target)
+
+    def apply(
+        self, arguments: Mapping[str, Any], *, approved_digest: str | None,
+        approved_owner_auth: bool = False,
+    ) -> dict[str, Any]:
         plan_id = str(arguments["plan_id"])
         if plan_id in self.completed:
             return {**copy.deepcopy(self.completed[plan_id]), "idempotent_replay": True}
@@ -178,10 +238,17 @@ class FileChanges:
             if fingerprint(path) != expected:
                 raise ValueError("Files changed after proposal; create and review a new plan")
         plan = self.store.get_plan(plan_id) or {}
-        for op in plan.get("ops", []):
+        ops = plan.get("ops", [])
+        for op in ops:
             if op.get("dest") and live_git_hook(self.path(str(op["dest"]), exists=False)):
                 raise ValueError(LIVE_HOOK_REFUSAL.format(path=op["dest"]))
-        protected = self.protected_destinations(plan.get("ops", []))
+        # Checked again right before running: the trees may have changed since the card.
+        if self.protected_paths(ops) and not approved_owner_auth:
+            raise ValueError(
+                "This plan now changes a protected location, which needs the owner's Touch "
+                "ID; propose it again so the owner sees the new card"
+            )
+        destinations = [self.path(str(op["dest"]), exists=False) for op in ops if op.get("dest")]
         result = self.engine.execute(
             {
                 "plan_id": plan_id,
@@ -192,8 +259,8 @@ class FileChanges:
         )
         # Ruling 81a: never an exec bit on a protected destination (a copy keeps the
         # source's mode), whatever the engine did with the rest of the plan.
-        for destination in protected:
-            strip_exec_bits(destination)
+        for destination in destinations:
+            self._strip_protected_exec_bits(destination)
         if isinstance(result, Failure):
             raise ValueError(result.error.message)
         self.completed[plan_id] = copy.deepcopy(result.value)
