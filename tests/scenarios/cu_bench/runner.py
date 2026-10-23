@@ -43,6 +43,22 @@ class Scenario:
     leak_secure: bool = False
 
 
+class RecordingReasoner(Reasoner):
+    """The real ``Reasoner``, noting which perceive's screenshot each model call was shown
+    (to count screenshots captured that no model ever read)."""
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self.images_read: list[int] = []
+
+    async def next_action(
+        self, task: str, state: Any, history: Any, steering: Any, pointed_at: Any = None
+    ) -> Any:
+        if state.screenshot_png_b64:
+            self.images_read.append(state.perceive_id)
+        return await super().next_action(task, state, history, steering, pointed_at)
+
+
 class OwnerPrompt:
     """``GuardPrompt``: the owner looks at the card, then answers (owner time)."""
 
@@ -118,6 +134,17 @@ class Run:
     history: tuple[HistoryItem, ...]
     session: LiveSession
 
+    def unread_image_captures(self) -> int:
+        """Screenshots captured (and encoded, and sent over IPC) that no model call read."""
+        reasoner = self.session._reasoner
+        read = set(reasoner.images_read) if isinstance(reasoner, RecordingReasoner) else set()
+        captured = [
+            i
+            for i, p in enumerate(self.app.stats.perceives, start=1)
+            if p.captured and not p.failed
+        ]
+        return sum(1 for perceive_id in captured if perceive_id not in read)
+
     @property
     def end(self) -> dict[str, Any]:
         return next(a for a in reversed(self.audits) if a.get("type") == "computer_session_end")
@@ -164,6 +191,7 @@ class Run:
             "image_captures": sum(1 for p in perceives if p.captured),
             "captured_image_bytes": sum(p.image_bytes for p in perceives if p.captured),
             "image_captures_per_act": round(sum(1 for p in perceives if p.captured) / acted, 3),
+            "unread_image_captures": self.unread_image_captures(),
             "prompt_text_bytes": sum(c.cost.text_bytes for c in calls),
             "prompt_image_bytes": sum(c.cost.image_bytes for c in calls),
             "prompt_bytes_per_call": round(
@@ -218,7 +246,7 @@ def make_session(
     model = ScriptedModel(
         scenario.goals(), mode, latency, seed=f"{scenario.name}{seed_suffix}", slips=scenario.slips
     )
-    reasoner = Reasoner(model, MODEL_NAME, deep_think=mode.deep_think)
+    reasoner = RecordingReasoner(model, MODEL_NAME, deep_think=mode.deep_think)
     prompt = OwnerPrompt(scenario.decide, latency)
     ui = Ui(scenario.answers, latency)
     audits: list[dict[str, Any]] = []

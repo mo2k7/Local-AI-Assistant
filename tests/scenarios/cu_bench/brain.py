@@ -30,6 +30,7 @@ from dataclasses import dataclass, field
 from types import SimpleNamespace
 from typing import Any
 
+from agent_host.computer_use.actions import NOTEBOOK_ACTIONS
 from tests.scenarios.cu_bench.model import CallCost, Latency, Mode, model_call_cost
 
 _ELEMENT = re.compile(
@@ -335,8 +336,7 @@ class ScriptedModel:
         self.rng = random.Random(seed)
         self.memory = Memory()
         self.records: list[ModelCallRecord] = []
-        self._queue: list[Call] = []
-        self._queue_goal: Goal | None = None
+        self._queue: list[list[Call]] = []  # replies decided, not yet sent
         #: Model-call index -> a deliberately bad reply sent instead (an invalid id, ...).
         self.slips = dict(slips or {})
         self.deep_think_seen: list[bool] = []
@@ -393,7 +393,7 @@ class ScriptedModel:
     def decide(self, view: View) -> list[Call]:
         m = self.memory
         if self._queue:
-            return [self._queue.pop(0)]
+            return self._queue.pop(0)
         for goal in self.goals:
             if goal.name in m.flags:
                 continue
@@ -426,7 +426,13 @@ class ScriptedModel:
         raise AssertionError("the scripted model ran out of goals without calling done")
 
     def _shape(self, goal: Goal, calls: list[Call]) -> list[Call]:
-        """Fit one goal's calls to the mode: all in one reply (A4), or one per turn."""
+        """Fit one goal's calls to the mode's replies.
+
+        With multi-call replies (A4) a reply carries the notebook calls and ONE real action
+        (a later real call would be ignored, never queued); without them, one call per
+        reply. A routine that types expands into one ``type_text`` per field when typing
+        cannot be queued (pre-A6). Whatever does not fit now is sent in the next turns.
+        """
         expanded: list[Call] = []
         for call in calls:
             if (
@@ -446,10 +452,24 @@ class ScriptedModel:
                 )
             else:
                 expanded.append(call)
-        if self.mode.multi_call or len(expanded) == 1:
-            return expanded
-        self._queue = expanded[1:]
-        return expanded[:1]
+        replies: list[list[Call]] = []
+        current: list[Call] = []
+        for call in expanded:
+            real = call.name not in NOTEBOOK_ACTIONS
+            if current and (
+                not self.mode.multi_call or any(c.name not in NOTEBOOK_ACTIONS for c in current)
+            ):
+                replies.append(current)
+                current = []
+            current.append(call)
+            if real and not self.mode.multi_call:
+                replies.append(current)
+                current = []
+        if current:
+            replies.append(current)
+        first, *rest = replies
+        self._queue = rest
+        return first
 
     def _render(self, call: Call, view: View) -> dict[str, Any]:
         """Resolve a target to an element id from THIS view, or a selector when unlisted."""

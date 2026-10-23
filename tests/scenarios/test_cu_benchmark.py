@@ -15,7 +15,13 @@ from typing import Any
 
 import pytest
 
-from tests.scenarios.cu_bench.benchmark import markdown_tables, run_all, strip_host
+from tests.scenarios.cu_bench.benchmark import (
+    ablate,
+    markdown_ablation,
+    markdown_tables,
+    run_all,
+    strip_host,
+)
 from tests.scenarios.cu_bench.model import BASELINE, LANE_A
 from tests.scenarios.cu_bench.runner import Run, run_scenario
 from tests.scenarios.cu_bench.scenarios import BENCHMARK, EDIT, SEND, SETTINGS
@@ -187,3 +193,35 @@ def test_each_mode_is_what_it_claims() -> None:
     run = run_scenario(SEND, BASELINE)
     assert all(len(c.calls) == 1 for c in run.model.records)  # one call per reply
     assert "sequence" not in [n for c in run.model.records for n in c.calls]
+
+
+def test_screenshots_no_model_reads_are_few(bench: Any) -> None:
+    """A capture is a screenshot, an encode and an IPC payload: Lane A rarely takes one that
+    no model call then reads. What is left is done's final verification (one a task), a
+    post-check screen superseded by a settle re-read that found the late change, and the
+    middle steps of a routine (see the evidence report)."""
+    report, _ = bench
+    lane_a, baseline = report["overall"]["lane_a"], report["overall"]["baseline"]
+    assert lane_a["unread_image_captures"] <= 0.25 * lane_a["image_captures"]
+    assert lane_a["unread_image_captures"] <= baseline["unread_image_captures"] / 3
+    assert lane_a["unread_image_captures"] <= len(BENCHMARK) + lane_a["settle_late_effects"] + 3
+
+
+def test_each_change_pays_for_itself_on_its_own_metric() -> None:
+    """Lane A with one change reverted at a time (send, settings and edit tasks)."""
+    result = ablate(scenarios=(SEND, SETTINGS, EDIT))
+    cost = {name: entry["cost_of_reverting"] for name, entry in result["reverted"].items()}
+    assert all(entry["totals"]["successes"] == 3 for entry in result["reverted"].values())
+    assert cost["A1 low thinking"]["agent_s"] > 0
+    assert cost["A2 image-less pre-checks and polls"]["image_captures"] > 0
+    assert (
+        cost["A3 JPEG at 1440 px"]["prompt_image_bytes"]
+        > 5 * result["lane_a"]["prompt_image_bytes"]
+    )
+    assert cost["A4 notes and action in one reply"]["model_calls"] >= 5
+    assert cost["A5 settle re-read"]["false_no_effect"] >= 2
+    assert cost["A5 settle re-read"]["blind_retries"] == 1
+    assert cost["A6 typing in routines"]["model_calls"] == 2  # three fields, one routine
+    for entry in cost.values():
+        assert entry["model_calls"] >= 0 and entry["image_captures"] >= 0
+    assert "| A5 settle re-read |" in markdown_ablation(result)

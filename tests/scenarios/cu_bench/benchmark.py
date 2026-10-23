@@ -24,6 +24,7 @@ SUMMED = (
     "model_calls",
     "perceives",
     "image_captures",
+    "unread_image_captures",
     "captured_image_bytes",
     "prompt_text_bytes",
     "prompt_image_bytes",
@@ -187,6 +188,7 @@ def markdown_tables(report: dict[str, Any]) -> str:
         ("Perceives", "perceives", _fmt),
         ("Screenshots captured", "image_captures", _fmt),
         ("Screenshots per act", "image_captures_per_act", _fmt),
+        ("Screenshots no model call read", "unread_image_captures", _fmt),
         ("Prompt bytes per model call (text + image)", "prompt_bytes_per_call", _kb),
         ("Prompt text bytes (all calls)", "prompt_text_bytes", _kb),
         ("Prompt image bytes (all calls)", "prompt_image_bytes", _kb),
@@ -244,5 +246,88 @@ def markdown_tables(report: dict[str, Any]) -> str:
             f"| {y['agent_s']:g} (was {x['agent_s']:g}) "
             f"| {y['agent_s_per_act']:g} (was {x['agent_s_per_act']:g}) "
             f"| {_fmt(y['success'])} / {y['verified']} (was {_fmt(x['success'])}) |"
+        )
+    return "\n".join(lines) + "\n"
+
+
+# --- attribution: Lane A with one change reverted at a time ----------------------------------
+
+#: Each Lane A change that has a switch, and the baseline value of that switch.
+ABLATIONS: dict[str, dict[str, Any]] = {
+    "A1 low thinking": {"deep_think": True},
+    "A2 image-less pre-checks and polls": {"capture_always": True},
+    "A3 JPEG at 1440 px": {"image_mime": "image/png", "image_width": 1920, "image_height": 1200},
+    "A4 notes and action in one reply": {"multi_call": False},
+    "A5 settle re-read": {"settle_ms": 0},
+    "A6 typing in routines": {"routine_typing": False},
+    "A7 200 prioritised elements": {"list_limit": 400, "prioritize": False},
+}
+ATTRIBUTED = (
+    "model_calls",
+    "acts",
+    "image_captures",
+    "prompt_text_bytes",
+    "prompt_image_bytes",
+    "false_no_effect",
+    "blind_retries",
+    "agent_s",
+)
+
+
+def ablate(
+    scenarios: Sequence[Scenario] = BENCHMARK,
+    latency: Latency | None = None,
+    base: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """For each change: totals over ``scenarios`` with only that change reverted, and how
+    much worse than Lane A that is (what the change alone is worth, given the others)."""
+    from dataclasses import replace
+
+    latency = latency or Latency()
+
+    def totals(mode: Mode) -> dict[str, Any]:
+        metrics = [run_scenario(s, mode, latency).metrics() for s in scenarios]
+        out = {k: round(sum(m[k] for m in metrics), 2) for k in ATTRIBUTED}
+        out["successes"] = sum(1 for m in metrics if m["success"])
+        return out
+
+    lane_a = base or totals(LANE_A)
+    result: dict[str, Any] = {"lane_a": lane_a, "reverted": {}}
+    for name, change in ABLATIONS.items():
+        reverted = totals(replace(LANE_A, name=f"lane_a without {name}", **change))
+        result["reverted"][name] = {
+            "totals": reverted,
+            "cost_of_reverting": {k: round(reverted[k] - lane_a[k], 2) for k in ATTRIBUTED},
+        }
+    return result
+
+
+def markdown_ablation(ablation: dict[str, Any]) -> str:
+    lines = [
+        "### What each change is worth (Lane A with that one change reverted, 7 tasks summed)",
+        "",
+        "| Reverted | Model calls | Acts | Screenshots | Prompt text KB | Prompt image KB "
+        "| False no-effect | Blind retries | Agent s | Tasks ok |",
+        "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
+    ]
+    base = ablation["lane_a"]
+    lines.append(
+        f"| (none: Lane A) | {base['model_calls']:g} | {base['acts']:g} "
+        f"| {base['image_captures']:g} "
+        f"| {base['prompt_text_bytes'] / 1024:,.0f} | {base['prompt_image_bytes'] / 1024:,.0f} "
+        f"| {base['false_no_effect']:g} | {base['blind_retries']:g} | {base['agent_s']:g} "
+        f"| {base['successes']} |"
+    )
+    for name, entry in ablation["reverted"].items():
+        t, d = entry["totals"], entry["cost_of_reverting"]
+        lines.append(
+            f"| {name} | {t['model_calls']:g} ({d['model_calls']:+g}) "
+            f"| {t['acts']:g} ({d['acts']:+g}) "
+            f"| {t['image_captures']:g} ({d['image_captures']:+g}) "
+            f"| {t['prompt_text_bytes'] / 1024:,.0f} ({d['prompt_text_bytes'] / 1024:+,.0f}) "
+            f"| {t['prompt_image_bytes'] / 1024:,.0f} ({d['prompt_image_bytes'] / 1024:+,.0f}) "
+            f"| {t['false_no_effect']:g} ({d['false_no_effect']:+g}) "
+            f"| {t['blind_retries']:g} ({d['blind_retries']:+g}) "
+            f"| {t['agent_s']:g} ({d['agent_s']:+g}) | {t['successes']} |"
         )
     return "\n".join(lines) + "\n"
