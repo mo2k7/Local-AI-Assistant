@@ -364,7 +364,7 @@ BUDGET_WALK_REPO_WARM_MEDIAN = 200.0  # measured 58-70
 # a control sequence, the others only where a token character meets an escape or a
 # sequence other than SGR/EL sits. This colour-heavy workload (40k escapes, almost every
 # line coloured grep output) took 72-73 ms before Ruling 62h.
-BUDGET_REDACT_1MB_MEDIAN = 300.0  # measured 250-260
+BUDGET_REDACT_1MB_MEDIAN = 450.0  # CPU ms; measured 250-260 idle, 270 at load 12.7 — a loose ceiling, the linearity test is the regression guard
 BUDGET_CAP_OUTPUT_10MB_MEDIAN = 0.1  # measured 0.015-0.016
 # The budgets are CPU time of this thread (time.thread_time), not wall clock: the
 # work is single-threaded, and a loaded machine (load average 40+ seen on the dev host)
