@@ -493,7 +493,10 @@ actor ShellSession {
                        "_LIBRARY", "LIBRARY", "INIT", "RUNTIME", "_WRAPPER", "WRAPPER", "_EXEC", "EXEC", "_EXE",
                        "_PROGRAM", "PROGRAM", "_COMMAND", "COMMAND", "_CMD", "CMD", "_BIN", "_BINARY",
                        "_INTERPRETER", "_TOOL", "LAUNCHER", "EDITOR", "EDIT", "INPUTS", "HOOKS", "HOOK",
-                       "PROFILE", "PROFILE_USER", "PROFILE_SITE"]
+                       "PROFILE", "PROFILE_USER", "PROFILE_SITE",
+                       // Final verification: names that pick a pager, browser, interpreter,
+                       // password helper, diff program or interpreter version.
+                       "PAGER", "BROWSER", "PYTHON", "ASKPASS", "DIFF", "_VERSION", "_ENVIRONMENT", "_PROCESS_START"]
         where u.hasSuffix(suffix) { return false }
         if u.contains("_CONFIG") || u.contains("CONFIG_") { return false }
         for prefix in ["LD_", "DYLD_", "BASH", "ENV", "GIT_", "PYTHON", "PERL", "RUBY", "GEM_", "BUNDLE_",

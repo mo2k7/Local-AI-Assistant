@@ -439,7 +439,9 @@ private func waitGone(_ pid: pid_t) async -> Bool {
         let result = await task.value
         let elapsed = Date().timeIntervalSince(started)
         #expect(result != nil, "\(variant)")
-        let limit = 3.0
+        // Generous: a leader that was never killed would never return at all. The bound only
+        // rules out "not escalated"; it must not measure scheduler speed (load 45 → 3.2 s).
+        let limit = 10.0
         #expect(elapsed < limit, "\(variant): run took \(elapsed)s")
         let text = (try? String(contentsOfFile: pidFile, encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines)
         let shell = try #require(text.flatMap { pid_t($0) }, "\(variant)")
