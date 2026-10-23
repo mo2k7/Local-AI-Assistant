@@ -360,7 +360,12 @@ def test_stale_pin_falls_back_to_plain_sub() -> None:
 BUDGET_CLASSIFY_TYPICAL_P95 = 2.0  # measured 0.31-0.6
 BUDGET_WALK_REPO_COLD = 250.0  # measured 68-85
 BUDGET_WALK_REPO_WARM_MEDIAN = 200.0  # measured 58-70
-BUDGET_REDACT_1MB_MEDIAN = 220.0  # measured 72-73
+# Ruling 62i: redact also matches the secret patterns on four lenient views of every
+# line holding a control sequence (40k escapes in this 1 MB workload), so a line whose
+# secret an escape broke is masked whole. That took the median from 72-73 ms to 290-500
+# ms (under parallel load). The budget stays about 2x of that; reverting the pattern
+# accelerators multiplies every view's cost and still fails it.
+BUDGET_REDACT_1MB_MEDIAN = 1_000.0  # measured 290-500
 BUDGET_CAP_OUTPUT_10MB_MEDIAN = 0.1  # measured 0.015-0.016
 # Coverage tracing (the default `poetry run pytest`) slows these paths by
 # 1.0-1.8x (measured), so traced runs get twice the budget.

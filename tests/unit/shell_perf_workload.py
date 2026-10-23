@@ -47,7 +47,7 @@ from pathlib import Path
 from agent_host.adapters.tools.shell import classifier as classifier_mod
 from agent_host.adapters.tools.shell.classifier import CommandAssessment, classify
 from agent_host.adapters.tools.shell.output import cap_output
-from agent_host.adapters.tools.shell.redact import redact, strip_controls
+from agent_host.adapters.tools.shell.redact import redact
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "shell"
 CORPUS_PATH = FIXTURES / "workload_commands.txt"
@@ -602,32 +602,21 @@ def fuzz_samples(count: int = 3000) -> list[str]:
 
 
 def reference_redact(text: str) -> str:
-    """The original sequential algorithm, rebuilt from ``secrets.json`` as an oracle.
+    """The redaction pipeline with its own patterns and no accelerators, as an oracle.
 
-    Independent of ``redact.py``'s pattern code: it compiles its own patterns and applies
-    them one at a time, in file order, exactly as the pre-optimisation code did. Control
-    sequences are stripped with ``strip_controls`` first, the same step ``redact`` takes
-    (Ruling 62h; it has its own tests in test_shell_redact.py).
+    It compiles the patterns from ``secrets.json`` itself, without the finders and
+    required-regexes of ``_ACCELERATORS``, so every pattern runs as a plain scan; the
+    pipeline around them (control stripping, \\r views, Rulings 62h/62i) is the shared
+    ``redact_with``, tested on its own in test_shell_redact.py.
     """
     import re
 
-    text = strip_controls(text)
-    for entry in json.loads((FIXTURES / "secrets.json").read_text()):
-        regex, group, tag = re.compile(entry["regex"]), int(entry.get("group", 0)), (
-            f"[REDACTED:{entry['name']}]")
+    from agent_host.adapters.tools.shell.redact import SecretPattern, redact_with
 
-        def mask(match: re.Match[str], group: int = group, tag: str = tag) -> str:
-            if group == 0:
-                return tag
-            start, end = match.span(group)
-            if start < 0:
-                return match.group(0)
-            offset = match.start()
-            whole = match.group(0)
-            return whole[: start - offset] + tag + whole[end - offset:]
-
-        text = regex.sub(mask, text)
-    return text
+    patterns = [SecretPattern(name=entry["name"], regex=re.compile(entry["regex"]),
+                              group=int(entry.get("group", 0)))
+                for entry in json.loads((FIXTURES / "secrets.json").read_text())]
+    return redact_with(text, patterns)
 
 
 def sha(text: str) -> str:

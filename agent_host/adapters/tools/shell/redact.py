@@ -8,14 +8,16 @@ ones come first. The regexes avoid Python-only syntax (named groups,
 lookbehind) to stay portable to NSRegularExpression.
 
 Terminal control sequences are stripped before matching (``strip_controls``,
-Ruling 62h): CSI, OSC and the other string sequences (also unterminated, up to
-a bound), charset designations (``ESC ( B``), every other two-character escape
-(``ESC 7``, ``ESC =``), and C0/C1 controls except ``\\n`` and ``\\t``; ``\\r\\n``
-becomes ``\\n`` and a ``\\r``-overwritten line keeps its final segment. A
-colour code or charset switch inside or right before a value would otherwise
-split it, or glue a letter to it, so no pattern matches. The returned text is
-the stripped, redacted text. The app strips the same classes before it
-redacts (docs/shell-protocol.md §3.2).
+Rulings 62h/62i): CSI, OSC and the other string sequences, charset
+designations (``ESC ( B``), every other two-character escape (``ESC 7``,
+``ESC =``), and C0/C1 controls except ``\\n``, ``\\t`` and ``\\r``. A colour code
+or charset switch inside or right before a value would otherwise split it, or
+glue a letter to it, so no pattern matches. A string sequence that may hide
+part of a token (unterminated, over-long, inside a word) replaces its line
+with a marker; a line whose secret a removed sequence touched is masked whole;
+patterns also match across a lone ``\\r``, and ``\\r`` overwrites collapse only
+after masking (``redact``). The returned text is the stripped, redacted text.
+The app follows the same order (docs/shell-protocol.md §3.2.1).
 
 Known gaps (best effort only): a secret wrapped across lines is masked only
 when its first line was masked (``redacted_continuation``) or it is a key body
@@ -30,7 +32,7 @@ or a case-insensitive word, so ``re`` tries them at every character. For
 those, ``_ACCELERATORS`` holds a *finder*: a regex that matches at every
 position where the pattern can start a match and that ``re`` can scan for in
 C. The pattern is then tried only at finder hits, which gives exactly the
-matches ``sub`` would find. ``url_credentials`` gets a *required* regex
+matches ``sub`` would find (``_matches``). ``url_credentials`` gets a *required* regex
 instead: every match contains a match of it, so when it is absent the
 pattern is skipped. Each entry is pinned to the SHA-256 of the regex text it
 was derived for; if ``secrets.json`` changes that pattern, the entry is
@@ -39,11 +41,12 @@ ignored and the pattern runs as a plain ``sub`` (slower, never weaker).
 
 from __future__ import annotations
 
+import bisect
 import hashlib
 import json
 import re
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from functools import partial
 from pathlib import Path
 
 SECRETS_PATH = (
@@ -134,40 +137,123 @@ def _load_patterns(path: Path) -> tuple[SecretPattern, ...]:
 
 PATTERNS: tuple[SecretPattern, ...] = _load_patterns(SECRETS_PATH)
 
-#: How much of an unterminated OSC/DCS/SOS/PM/APC string is dropped (Ruling 62h). A
-#: terminated one (BEL or ST) is dropped whole, however long.
-OSC_UNTERMINATED_MAX = 2_048
-# A string sequence ends at BEL or ST; it is cut at CAN, SUB, a line end or the start of
-# another sequence (ESC, 8-bit introducers), so every scan stops there (linear time).
+
+
+# ---------------------------------------------------------------------------
+# Terminal control sequences (Rulings 62h, 62i)
+# ---------------------------------------------------------------------------
+
+#: Replaces a line whose string sequence (OSC, DCS, SOS, PM, APC) may hide part of a
+#: token (fail closed, Ruling 62i): one that is unterminated, longer than
+#: STRING_SEQUENCE_MAX characters, or sits inside a word.
+CONTROL_REMOVED_MARKER = "[control sequence removed]"
+STRING_SEQUENCE_MAX = 2_048
+# Left where a terminated string sequence was removed, until _inside_word_lines looks at
+# its neighbours (a C0 control, so _CONTROL_RE removes it afterwards).
+_STRING_SENTINEL = "\x1f"
+# A removed string sequence with a token character on both sides.
+_INSIDE_WORD_RE = re.compile(r"(?<=[A-Za-z0-9_\-+/=.~])\x1f+(?=[A-Za-z0-9_\-+/=.~])")
+# A string sequence ends at BEL or ST. Without one it is cut at CAN, SUB, a line end or
+# the start of another sequence (ESC, an 8-bit introducer): every scan stops there, so
+# stripping is linear.
 _STRING_STOP = "\\x07\\x1b\\x18\\x1a\\n\\r\\x90\\x98\\x9b-\\x9f"
 
-# Terminal control sequences (ECMA-48), in the order they are tried at an ESC:
-# * CSI ``ESC [ params intermediates final``, and a partial CSI (no final byte);
-# * string sequences ``ESC ]`` (OSC), ``ESC P`` (DCS), ``ESC X`` (SOS), ``ESC ^`` (PM),
-#   ``ESC _`` (APC): up to BEL or ST, or, unterminated, up to a line end, the next ESC
-#   or ``OSC_UNTERMINATED_MAX`` characters;
+# Terminal control sequences (ECMA-48), tried at each ESC or 8-bit introducer:
+# * ``string``: OSC ``ESC ]``, DCS ``ESC P``, SOS ``ESC X``, PM ``ESC ^``, APC ``ESC _``
+#   (or 8-bit ``\x90 \x98 \x9d \x9e \x9f``) up to BEL or ST, any length. Without a
+#   terminator (``term`` is None) its whole line is replaced by CONTROL_REMOVED_MARKER;
+# * CSI ``ESC [`` / ``\x9b``: parameters, intermediates, final byte; also partial;
 # * nF escapes ``ESC <0x20-0x2f>+ <0x30-0x7e>`` (charset designations ``ESC ( B``,
-#   ``ESC ) 0``, ``ESC * X``, ``ESC + X``, ``ESC # 8``…), and partial ones;
+#   ``ESC ) 0``, ``ESC * X``, ``ESC + X``, ``ESC # 8``…); also partial;
 # * every other two-character escape ``ESC <0x30-0x7e>`` (``ESC 7``/``ESC 8``,
-#   ``ESC =``/``ESC >``, ``ESC c``, ``ESC M``…);
-# * the 8-bit forms: CSI ``\x9b…`` and the string introducers ``\x90 \x98 \x9d \x9e \x9f``.
+#   ``ESC =``/``ESC >``, ``ESC c``, ``ESC M``…).
 # A lone ESC and every other C0/C1 control are removed afterwards (``_CONTROL_RE``).
 _ANSI_RE = re.compile(
-    r"\x1b\[[0-?]*[ -/]*[@-~]?"
-    rf"|\x1b[\]PX^_][^{_STRING_STOP}]*(?:\x07|\x1b\\|\x9c)"
-    rf"|\x1b[\]PX^_][^{_STRING_STOP}]{{0,{OSC_UNTERMINATED_MAX}}}"
+    rf"(?P<string>\x1b[\]PX^_]|[\x90\x98\x9d\x9e\x9f])[^{_STRING_STOP}]*"
+    r"(?P<term>\x07|\x1b\\|\x9c)?"
+    r"|\x1b\[[0-?]*[ -/]*[@-~]?"
+    r"|\x9b[0-?]*[ -/]*[@-~]?"
     r"|\x1b[ -/]+[0-~]?"
     r"|\x1b[0-~]"
-    r"|\x9b[0-?]*[ -/]*[@-~]?"
-    rf"|[\x90\x98\x9d\x9e\x9f][^{_STRING_STOP}]*(?:\x07|\x1b\\|\x9c)"
-    rf"|[\x90\x98\x9d\x9e\x9f][^{_STRING_STOP}]{{0,{OSC_UNTERMINATED_MAX}}}"
 )
 _SEQUENCE_START_RE = re.compile(r"[\x1b\x90\x98\x9b\x9d-\x9f]")
-# C0 controls except \n and \t, DEL and C1 controls (after \r was normalised).
-_CONTROL_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
-# A line holding a lone \r (a progress overwrite), after \r\n became \n.
+# C0 controls except \n, \t and \r (handled on its own), DEL and C1 controls.
+_CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]")
+# A line holding a lone \r (a progress overwrite), once \r\n became \n.
 _CR_LINE_RE = re.compile(r"[^\n\r]*\r[^\n]*")
 _STRIP_PASSES = 8
+
+
+def _strip_escapes_once(text: str) -> str:
+    """One pass of ``_ANSI_RE``. An unterminated or overlong string sequence replaces its
+    whole line (line start to line end; the newline stays) with
+    ``CONTROL_REMOVED_MARKER``; a terminated one leaves ``_STRING_SENTINEL``."""
+    pieces: list[str] = []
+    pos = 0
+    match = _ANSI_RE.search(text)
+    while match is not None:
+        pieces.append(text[pos:match.start()])
+        pos = match.end()
+        if match.group("string") is not None and (
+            match.group("term") is None or match.end() - match.start() > STRING_SEQUENCE_MAX
+        ):
+            while pieces and "\n" not in pieces[-1]:  # back to the start of the line
+                pieces.pop()
+            if pieces:
+                pieces[-1] = pieces[-1][: pieces[-1].rfind("\n") + 1]
+            pieces.append(CONTROL_REMOVED_MARKER)
+            line_end = text.find("\n", pos)
+            pos = len(text) if line_end < 0 else line_end
+        elif match.group("string") is not None:
+            pieces.append(_STRING_SENTINEL)
+        match = _ANSI_RE.search(text, pos)
+    if not pieces:
+        return text
+    pieces.append(text[pos:])
+    return "".join(pieces)
+
+
+def strip_controls(text: str) -> str:
+    """Shell text without terminal control sequences (Rulings 62h, 62i).
+
+    1. Remove escape sequences. Removing one can join an ESC left in front of it with
+       the text after it into a new sequence (``ESC ESC[m (B``), so this repeats while
+       one is left and something changed (at most ``_STRIP_PASSES`` passes; what is left
+       goes as plain controls in step 3). An OSC/DCS/SOS/PM/APC that is unterminated,
+       longer than ``STRING_SEQUENCE_MAX`` or inside a word replaces its whole line
+       with ``CONTROL_REMOVED_MARKER``.
+    2. ``\\r\\n`` → ``\\n``.
+    3. Remove every C0 control but ``\\n``, ``\\t`` and ``\\r``, DEL and C1 controls.
+
+    A lone ``\\r`` stays: ``redact`` matches secrets across it and collapses the
+    overwrite only after masking (Ruling 62i). The number of lines never changes.
+    """
+    if _SEQUENCE_START_RE.search(text):
+        for _ in range(_STRIP_PASSES):
+            stripped = _strip_escapes_once(text)
+            if stripped == text:
+                break
+            text = stripped
+            if not _SEQUENCE_START_RE.search(text):
+                break
+    if _STRING_SENTINEL in text:
+        text = _mask_inside_word_strings(text)
+    if "\r\n" in text:
+        text = text.replace("\r\n", "\n")
+    return _CONTROL_RE.sub("", text)
+
+
+def _mask_inside_word_strings(text: str) -> str:
+    """A line where a removed string sequence sat inside a word becomes the marker: the
+    sequence's body may have been part of a token (``AKIA\\e]0;tIO\\aSFOD…``)."""
+    found = [m.start() for m in _INSIDE_WORD_RE.finditer(text)]
+    if not found:
+        return text
+    newlines = [m.start() for m in re.finditer("\n", text)]
+    rows = text.split("\n")
+    for position in found:
+        rows[bisect.bisect_left(newlines, position)] = CONTROL_REMOVED_MARKER
+    return "\n".join(rows)
 
 
 def _final_segment(match: re.Match[str]) -> str:
@@ -179,85 +265,322 @@ def _final_segment(match: re.Match[str]) -> str:
     return ""
 
 
-def strip_controls(text: str) -> str:
-    """Shell text without terminal control sequences (Ruling 62h).
-
-    1. Remove escape sequences (``_ANSI_RE``). Removing one can join an ESC left in
-       front of it with the text after it into a new sequence (``ESC ESC[m (B``), so
-       this repeats while one is left and something changed (at most
-       ``_STRIP_PASSES`` passes; what is left is removed as plain controls in step 3).
-    2. ``\\r\\n`` → ``\\n``; a line with a lone ``\\r`` keeps its final segment.
-    3. Remove every remaining C0 control but ``\\n`` and ``\\t``, DEL and C1 controls.
-
-    A secret with an escape right before or inside it is then contiguous again when
-    the patterns run. Each pass is linear in the text length.
-    """
-    if not _CONTROL_RE.search(text):
+def collapse_overwrites(text: str) -> str:
+    """``\\r\\n`` → ``\\n``; a line with a lone ``\\r`` keeps its final segment."""
+    if "\r" not in text:
         return text
-    for _ in range(_STRIP_PASSES):
-        if not _SEQUENCE_START_RE.search(text):
-            break
-        stripped = _ANSI_RE.sub("", text)
-        if stripped == text:
-            break
-        text = stripped
-    if "\r" in text:
-        text = _CR_LINE_RE.sub(_final_segment, text.replace("\r\n", "\n"))
-    return _CONTROL_RE.sub("", text)
+    return _CR_LINE_RE.sub(_final_segment, text.replace("\r\n", "\n"))
 
 
-def _mask(pattern: SecretPattern, match: re.Match[str]) -> str:
-    whole = match.group(0)
-    tag = f"[REDACTED:{pattern.name}]"
-    if pattern.group == 0:
-        return tag
-    start, end = match.span(pattern.group)
-    if start < 0:
-        return whole
-    offset = match.start()
-    return whole[: start - offset] + tag + whole[end - offset:]
+# ---------------------------------------------------------------------------
+# Masking
+# ---------------------------------------------------------------------------
 
 
-def _sub_at_finder_hits(pattern: SecretPattern, finder: re.Pattern[str], text: str) -> str:
-    """``pattern.regex.sub(mask, text)``, trying the pattern only where ``finder`` matches.
+def _matches(pattern: SecretPattern, view: str) -> list[re.Match[str]]:
+    """Every match ``pattern.regex.sub`` would replace in ``view``, in order.
 
-    ``sub`` takes the leftmost match, continues from its end, and repeats.
-    A match can only start at a finder hit, so trying hits in order finds the
-    same matches. ``match(text, pos)`` sees the text before ``pos``, so ``\\b``
-    behaves as in ``sub``.
+    With a finder the pattern is tried only where the finder matches: a match can only
+    start at a finder hit, so trying hits in order finds the same leftmost,
+    non-overlapping matches. ``match(view, pos)`` sees the text before ``pos``, so
+    ``\\b`` behaves as in ``sub``.
     """
     regex = pattern.regex
+    if pattern.finder is not None:
+        found: list[re.Match[str]] = []
+        hit = pattern.finder.search(view)
+        while hit is not None:
+            start = hit.start()
+            match = regex.match(view, start)
+            if match is None:
+                hit = pattern.finder.search(view, start + 1)
+                continue
+            if match.end() == start:  # pragma: no cover - no accelerated pattern is empty
+                return list(regex.finditer(view))  # sub's empty-match rules
+            found.append(match)
+            hit = pattern.finder.search(view, match.end())
+        return found
+    if pattern.required is not None and not pattern.required.search(view):
+        return []  # no match is possible
+    return list(regex.finditer(view))
+
+
+def _apply(
+    pattern: SecretPattern, source: str, view: str,
+    to_source: Callable[[int], int] | None = None,
+) -> str:
+    """Mask in ``source`` what ``pattern`` matches in ``view``. ``to_source`` maps a view
+    index to its source index (None: the same index)."""
+    found = _matches(pattern, view)
+    if not found:
+        return source
+
+    def span(start: int, end: int) -> tuple[int, int]:
+        if to_source is None:
+            return start, end
+        if end <= start:
+            return to_source(start), to_source(start)
+        return to_source(start), to_source(end - 1) + 1
+
+    tag = f"[REDACTED:{pattern.name}]"
     pieces: list[str] = []
     last = 0
-    hit = finder.search(text)
-    while hit is not None:
-        start = hit.start()
-        match = regex.match(text, start)
-        if match is None:
-            hit = finder.search(text, start + 1)
-            continue
-        end = match.end()
-        if end == start:  # pragma: no cover - no accelerated pattern matches empty text
-            return regex.sub(partial(_mask, pattern), text)  # sub's empty-match rules
-        pieces.append(text[last:start])
-        pieces.append(_mask(pattern, match))
+    for match in found:
+        start, end = span(*match.span())
+        pieces.append(source[last:start])
+        if pattern.group == 0:
+            pieces.append(tag)
+        else:
+            g_start, g_end = match.span(pattern.group)
+            if g_start < 0:
+                pieces.append(source[start:end])
+            else:
+                g_start, g_end = span(g_start, g_end)
+                pieces.append(source[start:g_start] + tag + source[g_end:end])
         last = end
-        hit = finder.search(text, end)
-    if not pieces:
-        return text
-    pieces.append(text[last:])
+    pieces.append(source[last:])
     return "".join(pieces)
 
 
-def redact(text: str) -> str:
-    """Strip terminal control sequences (``strip_controls``), then mask every known
-    secret pattern."""
-    text = strip_controls(text)
-    for pattern in PATTERNS:
-        if pattern.finder is not None:
-            text = _sub_at_finder_hits(pattern, pattern.finder, text)
-        elif pattern.required is not None and not pattern.required.search(text):
-            continue  # no match is possible
-        else:
-            text = pattern.regex.sub(partial(_mask, pattern), text)
+def _without_cr(text: str) -> tuple[str, Callable[[int], int]]:
+    """``text`` without its ``\\r``, and the view → source index map."""
+    # The view index in front of which each removed \r sat.
+    shifts = [m.start() - n for n, m in enumerate(re.finditer("\r", text))]
+    return text.replace("\r", ""), lambda index: index + bisect.bisect_right(shifts, index)
+
+
+def _mask_patterns(text: str, patterns: Sequence[SecretPattern]) -> str:
+    """Apply every pattern in file order. Across a lone ``\\r`` (Ruling 62i) each one
+    runs on two views of the text, and what matches is masked in the text itself:
+    first ``\\r`` removed (a token cut by ``\\r`` is whole again; were its prefix masked
+    first, the rest would stay visible), then ``\\r`` as a line break (an overwritten
+    header or key prefix still anchors the value after it)."""
+    for pattern in patterns:
+        if "\r" not in text:
+            text = _apply(pattern, text, text)
+            continue
+        view, to_source = _without_cr(text)
+        text = _apply(pattern, text, view, to_source)
+        if "\r" in text:
+            text = _apply(pattern, text, text.replace("\r", "\n"))
     return text
+
+
+# Every sequence or control ``strip_controls`` removes, in one pass (lenient view).
+_REMOVED_RE = re.compile(_ANSI_RE.pattern + r"|[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]")
+
+
+# The lenient views (``_lenient_view``), one regex and ``expand`` template per ``drop``.
+# Every alternative removes what _ANSI_RE or a control removes; the named groups are
+# what the view keeps. String sequences and controls always go whole.
+_STRING_ALT = (rf"(?:\x1b[\]PX^_]|[\x90\x98\x9d\x9e\x9f])[^{_STRING_STOP}]*"
+               r"(?:\x07|\x1b\\|\x9c)?")
+_FULL_ALTS = (r"\x1b\[[0-?]*[ -/]*[@-~]?|\x9b[0-?]*[ -/]*[@-~]?|\x1b[ -/]+[0-~]?|\x1b[0-~]"
+              r"|[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]")
+_AFTER = r"(?<=\S)"  # the sequence follows a visible character
+_AFTER_VISIBLE_RE = re.compile(r"\S[\x1b\x9b]")
+_LENIENT: dict[int, tuple[re.Pattern[str], str]] = {
+    # The final byte when it is a letter (CSI) or a letter or digit (other escapes).
+    0: (re.compile(
+        _STRING_ALT
+        + r"|\x1b\[[0-?]*[ -/]*(?:(?P<a>[A-Za-z])|[@-~])?"
+        + r"|\x9b[0-?]*[ -/]*(?:(?P<b>[A-Za-z])|[@-~])?"
+        + r"|\x1b[ -/]+(?:(?P<c>[0-9A-Za-z])|[0-~])?"
+        + r"|\x1b(?:(?P<d>[0-9A-Za-z])|[0-~])"
+        + r"|[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]"), r"\g<a>\g<b>\g<c>\g<d>"),
+    # After a visible character: all but the ESC (or the 8-bit CSI introducer).
+    1: (re.compile(
+        _STRING_ALT
+        + rf"|{_AFTER}\x1b(?P<a>\[[0-?]*[ -/]*[@-~]?|[ -/]+[0-~]?|[0-~])"
+        + rf"|{_AFTER}\x9b(?P<b>[0-?]*[ -/]*[@-~]?)"
+        + "|" + _FULL_ALTS), r"\g<a>\g<b>"),
+    # After a visible character: all but the first two characters (``ESC [`` or
+    # ``ESC (`` took the rest).
+    2: (re.compile(
+        _STRING_ALT
+        + rf"|{_AFTER}\x1b\[(?P<a>[0-?]*[ -/]*[@-~]?)"
+        + rf"|{_AFTER}\x9b(?:[0-?](?P<b>[0-?]*[ -/]*[@-~]?)|[ -/](?P<c>[ -/]*[@-~]?)|[@-~])?"
+        + rf"|{_AFTER}\x1b[ -/](?P<d>[ -/]*[0-~]?)"
+        + "|" + _FULL_ALTS), r"\g<a>\g<b>\g<c>\g<d>"),
+    # After a visible character: a CSI's intermediates and final byte (``ESC [1;`` took
+    # what follows its parameters).
+    3: (re.compile(
+        _STRING_ALT
+        + rf"|{_AFTER}\x1b\[[0-?]*(?P<a>[ -/]*[@-~]?)"
+        + rf"|{_AFTER}\x9b[0-?]*(?P<b>[ -/]*[@-~]?)"
+        + "|" + _FULL_ALTS), r"\g<a>\g<b>"),
+}
+
+
+def _lenient_view(text: str, drop: int) -> tuple[str, list[int], list[int]]:
+    """A view of ``text`` without what stripping removes, but keeping what a malformed
+    escape may have taken from a token, and the view indices where a sequence sat.
+
+    ``drop == 0``: a sequence goes, but its final byte stays when it is a letter (or,
+    after a non-CSI escape, a digit): ``ESC [`` took the token's first letter. For a
+    sequence right after a visible character, ``drop == 1`` keeps all but the ESC
+    (``sk ESC -ant``: it took ``-a``), ``drop == 2`` all but its first two characters
+    (``sk ESC ( -ant``, ``sk ESC [ 0123``) and ``drop == 3`` what follows a CSI's
+    parameters (``sk ESC [1; -ant``). String sequences and controls always go. Lines
+    are unchanged (no sequence holds a newline).
+
+    Returns the view, the view index where each removed sequence sat (ascending) and how
+    many of its characters the view kept there.
+    """
+    pieces: list[str] = []
+    points: list[int] = []
+    kept: list[int] = []
+    length = pos = 0
+    regex, template = _LENIENT[drop]
+    for match in regex.finditer(text):
+        chunk = text[pos:match.start()]
+        pieces.append(chunk)
+        length += len(chunk)
+        points.append(length)
+        keep = match.expand(template)
+        pieces.append(keep)
+        kept.append(len(keep))
+        length += len(keep)
+        pos = match.end()
+    pieces.append(text[pos:])
+    return "".join(pieces), points, kept
+
+
+def _hit_lines(text: str, patterns: Sequence[SecretPattern]) -> dict[int, str]:
+    """``{line index: pattern name}`` for each secret that touches a control sequence
+    stripping removes (Ruling 62i), found on the lenient views (``_lenient_view``) of
+    the lines that hold one.
+
+    Stripping can eat part of a token (``ESC [`` takes the next letter as its final
+    byte), so such a line is masked whole.
+    """
+    rows = text.split("\n")
+    chosen = [i for i, row in enumerate(rows) if _CONTROL_RE.search(row)]
+    if not chosen:
+        return {}
+    # Rows where a sequence follows a visible character: only there can it have taken a
+    # token's inner characters (views 1 to 3).
+    inside = [i for i in chosen if _AFTER_VISIBLE_RE.search(rows[i])]
+    lines: dict[int, str] = {}
+    for drop in (0, 1, 2, 3):
+        rows_used = chosen if drop == 0 else inside
+        if not rows_used:
+            continue
+        found = _hits_in_rows([rows[i] for i in rows_used], patterns, drop)
+        for index, name in found.items():
+            lines.setdefault(rows_used[index], name)
+    return lines
+
+
+def _hits_in_rows(rows: list[str], patterns: Sequence[SecretPattern],
+                  drop: int) -> dict[int, str]:
+    """``_hit_lines`` on one lenient view of the given rows: ``{index into rows: name}``.
+
+    The view is built in one ``sub``; where a sequence sat and what it kept
+    (``_lenient_view``) is worked out only for the rows a pattern matched in.
+    """
+    lines: dict[int, str] = {}
+    regex, template = _LENIENT[drop]
+    view = regex.sub(template, "\n".join(rows))
+    newlines = [m.start() for m in re.finditer("\n", view)]
+    # Like _mask_patterns: \r as a line break (an overwritten header still anchors its
+    # value) and, when there is one, \r removed (a token cut by \r is whole again).
+    views: list[tuple[str, Callable[[int], int] | None]] = [(view.replace("\r", "\n"), None)]
+    if "\r" in view:
+        views.append(_without_cr(view))
+    details: dict[tuple[int, int], tuple[str, list[int], list[int]]] = {}
+    for pattern in patterns:
+        for candidate, to_view in views:
+            for match in _matches(pattern, candidate):
+                _check_hit(lines, pattern, match, to_view, rows, newlines, drop, details)
+    return lines
+
+
+def _check_hit(lines: dict[int, str], pattern: SecretPattern, match: re.Match[str],
+               to_view: Callable[[int], int] | None, rows: list[str], newlines: list[int],
+               drop: int, details: dict[tuple[int, int], tuple[str, list[int], list[int]]],
+               ) -> None:
+    """Record the match's rows if a removed sequence touches what it masks."""
+    # The masked part: the value of a key=value pattern, not its key.
+    start, end = match.span(pattern.group)
+    if start < 0 or end <= start:
+        return
+    whole_start, whole_end = match.span()
+    if to_view is not None:
+        start, end = to_view(start), to_view(end - 1) + 1
+        whole_start, whole_end = to_view(whole_start), to_view(max(whole_start,
+                                                                   whole_end - 1)) + 1
+    first = bisect.bisect_left(newlines, whole_start)
+    last = bisect.bisect_left(newlines, max(whole_start, whole_end - 1))
+    base = newlines[first - 1] + 1 if first else 0  # where row ``first`` starts in the view
+    if (first, last) not in details:
+        details[first, last] = _lenient_view("\n".join(rows[first:last + 1]), drop)
+    view, points, kept = details[first, last]
+    start, end, whole_start, whole_end = (start - base, end - base, whole_start - base,
+                                          whole_end - base)
+    if (_touches(start, end, points, kept)
+            or _keeps_punctuation(whole_start, whole_end, view, points, kept)):
+        for row in range(first, last + 1):
+            lines.setdefault(row, pattern.name)
+
+
+def _touches(start: int, end: int, points: list[int], kept: list[int]) -> bool:
+    """A removed sequence sat strictly inside ``[start, end)``, or the view kept some of
+    its characters inside it (``ESC [`` took the token's first letter)."""
+    first = bisect.bisect_left(points, start)
+    if first > 0 and points[first - 1] + kept[first - 1] > start:
+        return True  # kept characters from just before ``start`` reach into it
+    index = first
+    while index < len(points) and points[index] < end:
+        if points[index] > start or kept[index]:
+            return True
+        index += 1
+    return False
+
+
+def _keeps_punctuation(start: int, end: int, view: str, points: list[int],
+                       kept: list[int]) -> bool:
+    """The view kept a non-alphanumeric character of a removed sequence inside the whole
+    match ``[start, end)``: the escape took a separator of the secret's structure
+    (``user:pass ESC @host``), so the line goes."""
+    index = bisect.bisect_left(points, start)
+    if index > 0:
+        index -= 1
+    while index < len(points) and points[index] < end:
+        point, count = points[index], kept[index]
+        for offset in range(max(point, start), min(point + count, end)):
+            if not view[offset].isalnum():
+                return True
+        index += 1
+    return False
+
+
+def _mask_lines(text: str, lines: Mapping[int, str]) -> str:
+    rows = text.split("\n")
+    for index, name in lines.items():
+        if index < len(rows):
+            rows[index] = f"[REDACTED:{name}]"
+    return "\n".join(rows)
+
+
+def redact_with(text: str, patterns: Sequence[SecretPattern]) -> str:
+    """``redact`` with the given patterns (the perf tests' reference passes its own)."""
+    hits = _hit_lines(text, patterns) if _CONTROL_RE.search(text) else {}
+    text = strip_controls(text)
+    if hits:
+        text = _mask_lines(text, hits)
+    return collapse_overwrites(_mask_patterns(text, patterns))
+
+
+def redact(text: str) -> str:
+    """Model-facing shell text with every known secret masked (Rulings 62h, 62i).
+
+    1. A secret that touches a control sequence stripping removes (matched on the
+       lenient view, ``_hit_lines``): its whole line is masked (after step 2).
+    2. ``strip_controls``: escape sequences and controls go; a lone ``\\r`` stays.
+    3. Every pattern, in file order; across a lone ``\\r`` also on the ``\\r``-as-newline
+       and ``\\r``-removed views (``_mask_patterns``).
+    4. ``collapse_overwrites``: an overwritten line keeps its final segment, only now
+       that everything in it is masked.
+    """
+    return redact_with(text, PATTERNS)

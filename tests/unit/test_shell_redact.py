@@ -230,17 +230,24 @@ def test_escape_directly_before_a_secret_never_stops_masking(escape: str) -> Non
         text = f"key list:\n{example[:start]}{escape}{example[start:]}\nafter"
         out = redact(text)
         assert secret_text not in out, (name, escape)
-        assert out == redact(f"key list:\n{example}\nafter"), (name, escape)
+        assert "[REDACTED:" in out or "[control sequence removed]" in out, (name, escape)
+        # A secret touching a stripped sequence may mask more (its whole lines, 62i).
+        assert out.startswith("key list:\n"), (name, escape)
 
 
 @pytest.mark.parametrize("escape", COMPLETE_ESCAPES.values(), ids=COMPLETE_ESCAPES.keys())
 def test_escape_at_every_offset_inside_a_secret_is_masked(escape: str) -> None:
     for name, regex, group, example in SINGLE_LINE:
         start, end = _secret(regex, group, example)
+        secret = example[start:end]
         plain = redact(f"x {example} y")
         for cut in range(start + 1, end):
             text = f"x {example[:cut]}{escape}{example[cut:]} y"
-            assert redact(text) == plain, (name, escape, cut)
+            out = redact(text)
+            # Rejoined and masked as without the escape, or (when the token as it came
+            # already matched next to the escape) its whole line masked (Ruling 62i).
+            assert out == plain or out.startswith("[REDACTED:"), (name, escape, cut, out)
+            assert not _leaks(secret, out), (name, escape, cut, out)
 
 
 @pytest.mark.parametrize("opener", [f"{ESC}]0;title", f"{ESC}]", f"{ESC}]2;", "\x9d0;t"])
@@ -249,28 +256,52 @@ def test_unterminated_osc_before_a_secret_hides_it(opener: str) -> None:
         start, end = _secret(regex, group, example)
         out = redact(f"before\n{opener}{example}\nafter\n")
         assert example[start:end] not in out, name
-        assert out == "before\n\nafter\n"
+        before, line, after = out.split("\n", 2)
+        assert (before, after) == ("before", "after\n"), out
+        assert line == "[control sequence removed]" or line.startswith("[REDACTED:"), out
 
 
 def test_osc_split_inside_a_secret_and_its_remainder_are_masked() -> None:
     secret = "sk-ant-api03-" + "FaKe0123456789abcdefXYZ" * 4 + "-FaKe012345"
     for cut in range(1, len(secret)):
         whole = f"run: {secret[:cut]}{ESC}]0;title\x07{secret[cut:]}\n"
-        assert redact(whole) == "run: [REDACTED:anthropic_api_key]\n", cut
+        out = redact(whole)
+        # Masked once rejoined; when the part before the OSC already matched as it came,
+        # the whole line is masked instead (Ruling 62i).
+        assert out in ("run: [REDACTED:anthropic_api_key]\n",
+                       "[REDACTED:anthropic_api_key]\n", "[REDACTED:openai_api_key]\n"), cut
+        assert not _leaks(secret, out), cut
     # The drawer stream once dropped a partial OSC and left its remainder in the token.
     leftover = f"run: {secret[:30]}tle\x07{secret[30:]}\n"
     assert "[REDACTED:anthropic_api_key]" in redact(leftover)
 
 
-def test_unterminated_osc_is_bounded() -> None:
-    from agent_host.adapters.tools.shell.redact import OSC_UNTERMINATED_MAX, strip_controls
+def test_unterminated_string_sequence_drops_its_whole_line() -> None:
+    """Ruling 62i: no bound can leave the rest of a token whose start was stripped, so an
+    unterminated OSC/DCS/APC replaces its whole line with a fixed marker."""
+    from agent_host.adapters.tools.shell.redact import CONTROL_REMOVED_MARKER, strip_controls
 
-    text = f"{ESC}]0;" + "A" * 5_000
-    assert strip_controls(text) == "A" * (5_000 + 2 - OSC_UNTERMINATED_MAX)
-    # A terminated one is dropped whole, however long (e.g. an OSC 8 link).
-    assert strip_controls(f"a{ESC}]8;;{'u' * 9_000}\x07b") == "ab"
-    # It never runs past the end of its line.
-    assert strip_controls(f"{ESC}]0;title\nnext line\n") == "\nnext line\n"
+    assert CONTROL_REMOVED_MARKER == "[control sequence removed]"
+    text = f"a\nkey {ESC}]0;" + "A" * 5_000 + "sk-ant-tail\nb\n"
+    assert strip_controls(text) == "a\n[control sequence removed]\nb\n"
+    for opener in (f"{ESC}]", f"{ESC}P", f"{ESC}_", f"{ESC}^", f"{ESC}X", "\x9d"):
+        assert strip_controls(f"x{opener}0;t") == "[control sequence removed]", opener
+        # cut by another sequence, CAN or SUB: still unterminated
+        assert strip_controls(f"x{opener}0;t{ESC}[m y\nz") == (
+            "[control sequence removed]\nz"), opener
+    # A terminated one is dropped (an OSC 8 link, a title)...
+    assert strip_controls(f"a {ESC}]8;;https://x.example/{'u' * 900}\x07b") == "a b"
+    assert strip_controls(f"a {ESC}]0;title{ESC}\\b") == "a b"
+    # ...unless it is longer than STRING_SEQUENCE_MAX or sits inside a word, where its
+    # body may be part of a token: then its line goes as well.
+    assert strip_controls(f"x\na {ESC}]8;;{'u' * 2_100}\x07b\ny") == (
+        f"x\n{CONTROL_REMOVED_MARKER}\ny")
+    assert strip_controls(f"AKIA{ESC}]0;tIO\x07SFODNN7EXAMPLE\n") == (
+        f"{CONTROL_REMOVED_MARKER}\n")
+    # ls --hyperlink with colours: a link right before a name is not inside a word.
+    ls = (f"{ESC}[01;34m{ESC}]8;;file:///x/docs{ESC}\\docs{ESC}]8;;{ESC}\\{ESC}[0m  "
+          f"{ESC}]8;;file:///x/a.txt\x07a.txt{ESC}]8;;\x07\n")
+    assert strip_controls(ls) == "docs  a.txt\n"
 
 
 def test_coloured_ls_output_reads_cleanly() -> None:
@@ -303,14 +334,17 @@ def test_carriage_returns_are_normalised() -> None:
     from agent_host.adapters.tools.shell.redact import strip_controls
 
     assert strip_controls("a\r\nb\r\n") == "a\nb\n"
+    # strip_controls keeps a lone \r; redact collapses it after masking (Ruling 62i).
+    assert strip_controls("10%\r100%\n") == "10%\r100%\n"
     progress = "Downloading  10%\rDownloading  55%\rDownloading 100%\ndone\n"
-    assert strip_controls(progress) == "Downloading 100%\ndone\n"
-    assert strip_controls(f"{ESC}[2K\r 3/10{ESC}[2K\r10/10\r\n") == "10/10\n"
-    assert strip_controls("50%\r") == "50%"  # nothing overwrote it yet
-    assert strip_controls("\r\r\n") == "\n"
-    # An overwrite can only hide text, never reveal more of a secret.
+    assert redact(progress) == "Downloading 100%\ndone\n"
+    assert redact(f"{ESC}[2K\r 3/10{ESC}[2K\r10/10\r\n") == "10/10\n"
+    assert redact("50%\r") == "50%"  # nothing overwrote it yet
+    assert redact("\r\r\n") == "\n"
+    # An overwrite never reveals a secret: it is masked before the line collapses.
     secret = "ghp_" + "a" * 36
-    assert redact(f"token {secret}\rok\n") == "ok\n"
+    assert secret not in redact(f"token {secret}\rok\n")
+    assert redact(f"token {secret}\r ok\n") == " ok\n"
 
 
 def test_other_controls_are_removed_but_newline_and_tab_kept() -> None:
@@ -338,9 +372,128 @@ def test_strip_is_idempotent_and_fast() -> None:
     line = f"{ESC}[01;34mdir{ESC}[0m {ESC}]0;t\x07{ESC}(Bfile 50%\rdir file 100%\r\n"
     big = line * 25_000  # ~1 MB
     started = time.perf_counter()
-    once = strip_controls(big)
+    once = redact(big)
     elapsed = time.perf_counter() - started
     expected = "dir file 100%\n" * 25_000
     assert once == expected, "wrong output"  # no 1 MB diff on failure
-    assert strip_controls(once) == once, "not idempotent"
+    assert strip_controls(once) == once and redact(once) == once, "not idempotent"
     assert elapsed < 2.0
+
+
+# ---------------------------------------------------------------------------
+# Ruling 62i: \r overwrites and unterminated strings can't hide a secret's anchor
+# ---------------------------------------------------------------------------
+
+_AWS_SECRET = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
+_KEY_BODY = ("MIIEpAIBAAKCAQEAuF4kQ2k6c9cX1mY0b7oQwZ8e3n2r5t1y9u8i7o6p5a4s3d2f\n"
+             "1g0h9j8k7l6z5x4c3v2b1n0mQWERTYUIOPASDFGHJKLZXCVBNM1234567890abcd\n")
+
+
+def _leaks(secret: str, out: str, width: int = 8) -> list[str]:
+    return [secret[i:i + width] for i in range(len(secret) - width + 1)
+            if secret[i:i + width] in out]
+
+
+@pytest.mark.parametrize("text, secret", [
+    ("-----BEGIN RSA PRIVATE KEY-----\r" + _KEY_BODY + "-----END RSA PRIVATE KEY-----\n",
+     _KEY_BODY.replace("\n", "")),
+    ("-----BEGIN OPENSSH PRIVATE KEY-----\r" + _KEY_BODY, _KEY_BODY.replace("\n", "")),
+    ("Authorization: Bearer \rabcdefghijklmnopqrstuvwxyz0123\n",
+     "abcdefghijklmnopqrstuvwxyz0123"),
+    ("Authorization: Basic \rdXNlcjpwYXNzd29yZA==\n", "dXNlcjpwYXNzd29yZA=="),
+    ("AWS_SECRET_ACCESS_KEY=\r" + _AWS_SECRET + "\n", _AWS_SECRET),
+    ("aws_secret_access_key = \r" + _AWS_SECRET + "\n", _AWS_SECRET),
+    ("DB_PASSWORD=\rhunter2hunter2\n", "hunter2hunter2"),
+])
+def test_header_overwritten_by_cr_still_anchors_the_secret(text: str, secret: str) -> None:
+    out = redact(text)
+    assert not _leaks(secret, out), out
+    assert "[REDACTED:" in out
+
+
+def test_cr_at_every_offset_never_leaves_a_secret_visible() -> None:
+    for name, regex, group, example in SINGLE_LINE:
+        start, end = _secret(regex, group, example)
+        secret = example[start:end]
+        if _leaks(secret, redact(f"pre {example} post\n")):
+            continue  # a framing this pattern doesn't cover without any \r either
+        for cut in range(start, end + 1):
+            for text in (f"pre {example[:cut]}\r{example[cut:]} post\n",
+                         f"pre {example[:cut]}\r\r{example[cut:]}\r post\n"):
+                out = redact(text)
+                assert not _leaks(secret, out), (name, cut, out)
+
+
+def test_unterminated_string_before_or_inside_a_secret_never_leaves_it_visible() -> None:
+    import random
+
+    from agent_host.adapters.tools.shell.redact import CONTROL_REMOVED_MARKER
+
+    rng = random.Random(62)
+    for name, regex, group, example in SINGLE_LINE:
+        start, end = _secret(regex, group, example)
+        secret = example[start:end]
+        for cut in sorted({start, end, *rng.sample(range(start, end + 1),
+                                                    min(6, end - start + 1))}):
+            for filler in ("", "0;title", "A" * 3_000):
+                opener = rng.choice([f"{ESC}]", f"{ESC}P", f"{ESC}_", "\x9d"])
+                text = f"pre\nx {example[:cut]}{opener}{filler}{example[cut:]} y\npost\n"
+                out = redact(text)
+                assert not _leaks(secret, out), (name, cut, len(filler), out)
+                before, line, after = out.split("\n", 2)
+                assert (before, after) == ("pre", "post\n"), out
+                assert line == CONTROL_REMOVED_MARKER or line.startswith("[REDACTED:"), out
+
+
+def test_secret_touching_a_stripped_sequence_masks_its_line() -> None:
+    body = "FaKe0123456789abcdefXYZ" * 4
+    # ESC [ takes the token's first letter as its final byte: the stripped text no
+    # longer starts with "sk-ant-", but the token matched as it came.
+    out = redact(f"one\nkey: {ESC}[sk-ant-api03-{body} end\ntwo\n")
+    assert out == "one\n[REDACTED:anthropic_api_key]\ntwo\n"
+    out = redact(f"key: {ESC}(sk-ant-api03-{body}\n")
+    assert out == "[REDACTED:anthropic_api_key]\n"
+    # A line without a stripped sequence next to the secret is masked as usual.
+    assert redact(f"{ESC}[1mtitle{ESC}[m\nkey sk-ant-api03-{body}\n") == (
+        "title\nkey [REDACTED:anthropic_api_key]\n")
+
+
+@pytest.mark.parametrize("partial", [f"{ESC}[", f"{ESC}(", ESC, f"{ESC}#", f"{ESC})"])
+def test_malformed_escape_taking_a_token_character_masks_the_line(partial: str) -> None:
+    """``ESC [`` / ``ESC (`` with no proper final byte takes the token's next character
+    as its final byte; the lenient views still find the token and mask its line."""
+    for name, regex, group, example in SINGLE_LINE:
+        start, end = _secret(regex, group, example)
+        secret = example[start:end]
+        if _leaks(secret, redact(f"a {example} b\n")):
+            continue
+        for cut in range(start, end + 1):
+            out = redact(f"a {example[:cut]}{partial}{example[cut:]} b\n")
+            assert not _leaks(secret, out), (name, cut, out)
+
+
+def test_random_escapes_and_overwrites_never_leave_a_secret_visible() -> None:
+    """Randomized (Ruling 62i): up to three of: complete escapes, \\r overwrites, and an
+    OSC that hits STRING_SEQUENCE_MAX, at random offsets in a token."""
+    import random
+
+    rng = random.Random(4096)
+    escapes = [*COMPLETE_ESCAPES.values(), "\r", "\r\r", f"{ESC}]{'A' * 2_100}",
+               f"{ESC}]0;{'B' * 2_100}\x07"]
+    cases = 0
+    for _ in range(3_000):
+        name, regex, group, example = rng.choice(SINGLE_LINE)
+        start, end = _secret(regex, group, example)
+        secret = example[start:end]
+        if _leaks(secret, redact(f"a {example} b\n")):
+            continue
+        cuts = sorted(rng.sample(range(start, end + 1), min(3, end - start + 1)))
+        text, last = "a ", 0
+        for cut in cuts:
+            text += example[last:cut] + rng.choice(escapes)
+            last = cut
+        text += example[last:] + " b\n"
+        out = redact(text)
+        assert not _leaks(secret, out), (name, repr(text), out)
+        cases += 1
+    assert cases > 2_000
