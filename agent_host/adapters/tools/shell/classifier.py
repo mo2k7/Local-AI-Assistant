@@ -31,8 +31,10 @@ import itertools
 import os
 import re
 import shlex
+import stat
+import time
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -84,6 +86,10 @@ class CommandAssessment:
     hardened_command: str | None = None
     # Environment S4 sets when executing hardened_command (empty otherwise).
     env_overrides: dict[str, str] = field(default_factory=dict)
+    # Filter S4a applies to the output before redaction and capping (Ruling
+    # 59): "git_sensitive" (git_output.filter_git_output) for hardened git
+    # reads that can print file contents, else None.
+    output_filter: str | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -169,7 +175,16 @@ _GIT_MUTATING = frozenset({
     "filter-branch", "filter-repo", "reflog", "update-ref", "notes", "worktree", "init",
     "config", "branch",
 })
+# The card-less git reads that take revisions (Ruling 64): diff, show and log
+# are parsed and rebuilt by _git_rev_args. status takes none; branch takes
+# commits only as filter values (--contains, --merged, --points-at) and prints
+# ref names, never paths or file contents, so it runs as written.
 _GIT_DIFF_READS = frozenset({"diff", "show", "log"})
+# Ruling 50: subcommands that read history judge path arguments by name only.
+_GIT_HISTORY_READS = frozenset({
+    "diff", "show", "log", "blame", "grep", "whatchanged", "cat-file", "format-patch",
+    "archive", "annotate", "difftool", "range-diff",
+})
 # First layer: prepended to every auto-approved git read (status, branch, diff,
 # show, log) so repo or user config can't start programs. It covers the
 # fsmonitor hook (core.fsmonitor=), every repo hook such as post-index-change
@@ -186,9 +201,63 @@ _GIT_DIFF_READS = frozenset({"diff", "show", "log"})
 _GIT_HARDENING_GLOBALS = (
     "-c", "core.fsmonitor=", "-c", "core.hooksPath=/dev/null", "-c", "core.pager=cat",
     "-c", "gpg.program=false", "-c", "gpg.ssh.program=false", "-c", "gpg.x509.program=false",
-    "-c", "log.showSignature=false", "--no-optional-locks", "--no-pager",
+    "-c", "log.showSignature=false",
+    # Repo config that would move or rewrite the file headers the Ruling 59
+    # output filter reads (the matching options are never auto-approved).
+    "-c", "diff.srcPrefix=a/", "-c", "diff.dstPrefix=b/", "-c", "diff.noprefix=false",
+    "-c", "diff.mnemonicPrefix=false", "-c", "diff.relative=false",
+    "--no-optional-locks", "--no-pager",
 )
-_GIT_HARDENING_ENV = {"GIT_NO_LAZY_FETCH": "1"}
+# GIT_LITERAL_PATHSPECS=1 or GIT_NOGLOB_PATHSPECS=1 (exported earlier in the
+# session) would turn the Ruling 53 exclusions into literal paths, and
+# GIT_GLOB_PATHSPECS=1 would stop their "*" from matching "/", so all three
+# are pinned off.
+_GIT_HARDENING_ENV = {"GIT_NO_LAZY_FETCH": "1", "GIT_LITERAL_PATHSPECS": "0",
+                      "GIT_GLOB_PATHSPECS": "0", "GIT_NOGLOB_PATHSPECS": "0"}
+# Ruling 53: name checks can't see what `git log -p`, `git show <commit>`,
+# `git diff A B` or a directory pathspec print from history, so every
+# auto-approved git read that can print file contents gets exclusion
+# pathspecs appended (_GIT_SENSITIVE_EXCLUDES, generated from the same table
+# as _SENSITIVE_TEXT_RE plus *.pem, below) and git itself never prints a
+# sensitive file. `top` anchors them at the repo root whatever the directory
+# (or -C), and exclusions are additive, so pathspecs the model supplies can't
+# cancel them. Templates (.env.example ...) are excluded too: simpler, safe.
+# `git log` options that print no file contents (names and stats only). Any
+# other option (-p, -u, -U, --patch, --cc, -m, --raw, -L, --word-diff ...)
+# makes a log content-printing.
+_GIT_LOG_NO_CONTENT = frozenset({
+    "--oneline", "--graph", "--decorate", "--no-decorate", "--all", "--branches", "--tags",
+    "--remotes", "--since", "--after", "--until", "--before", "--author", "--committer",
+    "--grep", "--invert-grep", "--all-match", "--format", "--pretty", "--abbrev-commit",
+    "--no-abbrev-commit", "--abbrev", "--date", "--relative-date", "--reverse", "--merges",
+    "--no-merges", "--first-parent", "--max-count", "--skip", "--name-only", "--name-status",
+    "--stat", "--shortstat", "--numstat", "--summary", "--follow", "--left-right",
+    "--topo-order", "--date-order", "--no-color", "--color", "--source",
+    "--regexp-ignore-case", "-i", "-n",
+})
+_GIT_LOG_COUNT_RE = re.compile(r"-\d+|-n\d+")
+# git show/diff options that select a set of refs: a ref (a tag, say) can
+# point at a blob, which pathspecs don't filter, or at a subtree, which
+# rebases its paths past the exclusions (fix round 5, N1), and ref targets are
+# never peeled, so these are never auto-approved on show or diff. git log
+# walks only commits, so there they stay card-less (tested with real git).
+_GIT_SHOW_REF_SETS = frozenset({
+    "--all", "--tags", "--branches", "--remotes", "--glob", "--exclude", "--exclude-hidden",
+    "--stdin", "--alternate-refs", "--reflog", "--bisect", "--indexed-objects",
+    "--walk-reflogs", "-g", "--single-worktree",
+})
+# git show/log/diff options that take the next word as their value, measured
+# with git 2.54 (the word after each was a blob id; none printed it). Their
+# values are not revisions, so they are not peeled; and one followed by "--"
+# takes the "--" as its value, so then "--" is no separator (Ruling 55).
+_GIT_VALUE_OPTIONS = frozenset({
+    "-n", "--max-count", "--skip", "--since", "--after", "--until", "--before", "--author",
+    "--committer", "--grep", "--grep-reflog", "--min-age", "--max-age", "-S", "-G", "-I", "-O",
+    "--date", "--encoding", "--decorate-refs", "--decorate-refs-exclude", "--diff-filter",
+    "--word-diff-regex", "--color-moved-ws", "--anchored", "--find-object", "--skip-to",
+    "--rotate-to", "--output-indicator-new", "--line-prefix", "--src-prefix", "--dst-prefix",
+    "--inter-hunk-context", "--diff-algorithm", "--diff-merges", "-l", "--since-as-filter",
+})
 _GIT_RUNS_PROGRAMS = ("--ext-diff", "--textconv", "--open-files-in-pager")
 # Exact options that are also prefixes of the dangerous ones above.
 _GIT_SAFE_PREFIX_OPTIONS = frozenset({"--text"})
@@ -284,23 +353,168 @@ _CONTROL_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
 _ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(\[[^\]]*\])?\+?=")
 _TILDE_OTHER_RE = re.compile(r"^~[^/]|=~[^/]")
 _GLOB_CHARS = frozenset("*?[")
-# Brief: ~/.ssh/**, **/.env*, ~/Library/Keychains/**, *.keychain*. Also the credential
-# stores from memory/guardrails.SENSITIVE_PATH_PATTERNS (read_document's raised tier),
-# minus its folder-wide /Library/, /System/ and /private/ markers, which would card
-# nearly every path (on macOS /tmp resolves under /private).
-_SENSITIVE_TEXT_RE = re.compile(
-    r"(?i)(?:^|[/:=])\.(?:ssh|aws|gcp|gnupg|docker|kube|config)(?:/|$)"
-    r"|(?:^|[/:=])\.env"
-    r"|library/keychains|\.keychain|library/cookies"
-    r"|(?:^|[/:=])\.(?:netrc|git-credentials|npmrc|pypirc)$"
-    r"|credentials\.json"
-    r"|(?:^|[/:=])id_(?:rsa|dsa|ecdsa|ed25519)"
-    r"|\.(?:pem|key|p12|pfx)$"
+# Sensitive names: ONE table that generates the name regex the classifier uses
+# (_SENSITIVE_TEXT_RE and its fast form) and the pathspecs that keep git from
+# printing such files from history (_GIT_SENSITIVE_EXCLUDES), so the two can't
+# drift. Brief: ~/.ssh/**, **/.env*, ~/Library/Keychains/**, *.keychain*. Also
+# the credential stores from memory/guardrails.SENSITIVE_PATH_PATTERNS
+# (read_document's raised tier), minus its folder-wide /Library/, /System/ and
+# /private/ markers, which would card nearly every path (on macOS /tmp
+# resolves under /private). Kinds, as regexes over a path (case-insensitive;
+# "start" is the text start or one of / : =):
+#   component  start + T + (/ or end)    a file or folder named T
+#   prefix     start + T                 a name starting with T
+#   last       start + T + end           the last name is T
+#   substring  T anywhere
+#   suffix     T + end
+#
+# Each row also lists the git pathspecs (Ruling 53) that exclude every path its
+# regex matches. They use git's default pathspec matching, where "*" and "?"
+# also match "/", so "*X*" covers X as a file or folder name at any depth;
+# rows may share a pattern (a character class standing for several names).
+# git spends about 2 ms per pattern per `git log -p` on a 10k-file repo, so
+# the forms are chosen for few patterns: test_shell_classifier.py checks with
+# git itself that no path the regex matches escapes them, and lists the few
+# ordinary names they also hide.
+_NAME_TABLE: tuple[tuple[str, str, tuple[str, ...]], ...] = (
+    ("component", ".ssh", ("*.ssh*",)),
+    ("component", ".aws", ("*.aws*",)),
+    ("component", ".gcp", ("*.gcp*",)),
+    ("component", ".gnupg", ("*.gnupg*",)),
+    ("component", ".docker", ("*.docker", "*.docker?", "*.docker/*")),  # not .dockerignore
+    ("component", ".kube", ("*.kube*",)),
+    # Exact, so webpack.config.js and web.config stay visible.
+    ("component", ".config", (".config", ".config?*", "*[/:=].config", "*[/:=].config?*")),
+    ("prefix", ".env", (".env*", "*[/:=].env*")),
+    ("substring", "library/keychains", ("*library/[kc][eo][yo]*",)),
+    ("substring", ".keychain", ("*.key*",)),
+    ("substring", "library/cookies", ("*library/[kc][eo][yo]*",)),
+    ("last", ".netrc", ("*.n[ep][tm]rc*",)),
+    ("last", ".git-credentials", ("*.git-credentials*",)),
+    ("last", ".npmrc", ("*.n[ep][tm]rc*",)),
+    ("last", ".pypirc", ("*.pypirc*",)),
+    ("substring", "credentials.json", ("*credentials.json*",)),
+    ("prefix", "id_rsa", ("*id_[rde][sdc]*",)),
+    ("prefix", "id_dsa", ("*id_[rde][sdc]*",)),
+    ("prefix", "id_ecdsa", ("*id_[rde][sdc]*",)),
+    ("prefix", "id_ed25519", ("*id_[rde][sdc]*",)),
+    ("suffix", ".key", ("*.key*",)),
+    ("suffix", ".p12", ("*.p[1f][2x]*",)),
+    ("suffix", ".pfx", ("*.p[1f][2x]*",)),
 )
+# Names that count by name only when reading git history (Ruling 50: in the
+# working tree a .pem is judged by its content).
+_HISTORY_ONLY_TABLE: tuple[tuple[str, str, tuple[str, ...]], ...] = (
+    ("suffix", ".pem", ("*.pem*",)),
+)
+_SENSITIVE_NAMES = tuple((kind, text) for kind, text, _ in _NAME_TABLE)
+_HISTORY_ONLY_NAMES = tuple((kind, text) for kind, text, _ in _HISTORY_ONLY_TABLE)
+_NAME_ANCHORED = frozenset({"component", "prefix", "last"})
+_NAME_TAILS = {"component": "(?:/|$)", "prefix": "", "last": "$", "substring": "", "suffix": "$",
+               "suffix_or_folder": "(?:/|$)"}
+
+
+def _name_regex(kind: str, text: str) -> str:
+    start = "(?:^|[/:=])" if kind in _NAME_ANCHORED else ""
+    return start + re.escape(text) + _NAME_TAILS[kind]
+
+
+def _fast_name_regexes(
+    names: Sequence[tuple[str, str]],
+) -> tuple[re.Pattern[str], re.Pattern[str]]:
+    """The same language as _SENSITIVE_TEXT_RE, split so re can scan in C.
+
+    re only skips ahead quickly when every alternative starts with an uncased
+    literal. So the "^" alternatives become a match at position 0, anchored
+    ones start with their "/", ":" or "=", and the others start at their
+    first non-letter character, with the letters before it moved into a
+    lookbehind. Python's case-insensitive matching is one character for one
+    character, so a lookbehind matches exactly the text the word did.
+    """
+    at_start: list[str] = []
+    by_lead: dict[str, list[str]] = {}
+    for kind, text in names:
+        tail = _NAME_TAILS[kind]
+        if kind in _NAME_ANCHORED:
+            at_start.append(re.escape(text) + tail)
+            for lead in "/:=":
+                by_lead.setdefault(lead, []).append(re.escape(text) + tail)
+            continue
+        j = next(i for i, ch in enumerate(text) if not ch.isalpha())  # an uncased lead
+        behind = f"(?<={re.escape(text[:j + 1])})" if j else ""
+        by_lead.setdefault(text[j], []).append(behind + re.escape(text[j + 1:]) + tail)
+    anywhere = "|".join(f"{re.escape(lead)}(?:{_factor(rest)})"
+                        for lead, rest in by_lead.items())
+    return re.compile(f"(?i)(?:{_factor(at_start)})"), re.compile(f"(?i){anywhere}")
+
+
+def _factor(alternatives: Sequence[str]) -> str:
+    """Join regex alternatives, sharing each leading token (escaped char,
+    lookbehind or char) once: ``\\.ssh|\\.aws`` becomes ``\\.(?:ssh|aws)``,
+    so re rejects a position after one comparison. Same language."""
+    groups: dict[str, list[str]] = {}
+    for alt in alternatives:
+        if alt.startswith("(?<="):
+            head = alt[:alt.index(")") + 1]
+        elif alt.startswith("\\"):
+            head = alt[:2]
+        else:
+            head = alt[:1]
+        groups.setdefault(head, []).append(alt[len(head):])
+    return "|".join(head + (f"(?:{'|'.join(rests)})" if len(rests) > 1 else rests[0])
+                    for head, rests in groups.items())
+
+
+_SENSITIVE_TEXT_RE = re.compile(
+    "(?i)" + "|".join(_name_regex(kind, text) for kind, text in _SENSITIVE_NAMES)
+)
+# Ruling 50 (corrected): .pem is not sensitive by name alone, because CA
+# bundles such as certifi's cacert.pem (271 KB) are in every virtualenv. A
+# .pem file is NOT sensitive only when the whole file (at most _PEM_SCAN_BYTES)
+# is UTF-8 text made solely of CERTIFICATE / TRUSTED CERTIFICATE / X509 CRL
+# armour blocks with base64 bodies, plus blank and '#' comment lines. Anything
+# else fails closed: other labels, stray text, NUL bytes, larger files, read
+# errors, symlinks (O_NOFOLLOW) and non-regular files. Git history reads judge
+# .pem names only (the working tree says nothing about history).
+_PEM_NAME_RE = re.compile(r"(?i)\.pem$")
+_PEM_SCAN_BYTES = 512 * 1024
+_PEM_PUBLIC_LABELS = frozenset({"CERTIFICATE", "TRUSTED CERTIFICATE", "X509 CRL"})
+_PEM_BEGIN_RE = re.compile(r"-----BEGIN ([A-Z0-9 ]+)-----")
+_PEM_BODY_RE = re.compile(r"[A-Za-z0-9+/=]+")
 # Ruling 32: env templates carry no secrets (exact basenames, any case).
 _ENV_TEMPLATE_RE = re.compile(r"(?i)(^|[/:=])\.env\.(?:example|sample|template|dist)(?=$|/)")
+
+# Hot-path form of the two regexes above (the walk checks every entry of a
+# tree); test_shell_perf.py checks it against _SENSITIVE_TEXT_RE. The template
+# substitution runs only when the text contains ".env." (every template match
+# does, so skipping it otherwise returns the same text).
+_SENSITIVE_AT_START_RE, _SENSITIVE_ANYWHERE_RE = _fast_name_regexes(_SENSITIVE_NAMES)
+# Ruling 59: names in git output (diff headers, ---/+++ lines), from the same
+# table plus .pem. git_output turns whitespace into "/" first (a path may end
+# at a space or tab, or start after one with --no-prefix), so a name may end
+# at "/" as well as at the end (the folder of a file). Python's case folding
+# catches .ſsh even where git's ASCII-only icase can't.
+_OUTPUT_NAMES = tuple(
+    ("component" if kind == "last" else "suffix_or_folder" if kind == "suffix" else kind, text)
+    for kind, text in _SENSITIVE_NAMES + _HISTORY_ONLY_NAMES
+)
+_OUTPUT_NAME_RE = re.compile("(?i)" + "|".join(_name_regex(k, t) for k, t in _OUTPUT_NAMES))
+_OUTPUT_AT_START_RE, _OUTPUT_ANYWHERE_RE = _fast_name_regexes(_OUTPUT_NAMES)
+# Ruling 53 exclusions (see _GIT_HARDENING_ENV), from the same table, in
+# table order without repeats.
+_GIT_SENSITIVE_EXCLUDES = tuple(dict.fromkeys(
+    f":(top,exclude,icase){pattern}"
+    for _, _, patterns in _NAME_TABLE + _HISTORY_ONLY_TABLE
+    for pattern in patterns
+))
+_ENV_TEMPLATE_HINT_RE = re.compile(r"(?i)\.env\.")
 _GLOB_LIMIT = 500
-_WALK_LIMIT = 20_000
+# Ruling 49: a recursive search walks at most this many entries and spends at
+# most this long per classify() call (clock checked per directory and every
+# _CLOCK_EVERY entries); past either limit the command is not read-only.
+_WALK_LIMIT = 60_000
+_WALK_SECONDS = 0.300
+_CLOCK_EVERY = 256
 _GIT_OBJECT_STORES = frozenset({"objects", "lfs"})
 _STDIO_FDS = frozenset({"0", "1", "2", "-", "0-", "1-", "2-"})
 _FD_RE = re.compile(r"^\d+-?$")  # N (duplicate) or N- (move) of a descriptor
@@ -309,16 +523,136 @@ _CWD_LIMIT = 16
 
 
 def _sensitive_text(text: str) -> bool:
-    return bool(_SENSITIVE_TEXT_RE.search(_ENV_TEMPLATE_RE.sub(r"\1", text)))
+    """``_SENSITIVE_TEXT_RE.search(_ENV_TEMPLATE_RE.sub(r"\\1", text))``, faster."""
+    if _ENV_TEMPLATE_HINT_RE.search(text):
+        text = _ENV_TEMPLATE_RE.sub(r"\1", text)
+    return bool(_SENSITIVE_AT_START_RE.match(text) or _SENSITIVE_ANYWHERE_RE.search(text))
 
 
-def _store_has_sensitive_name(root: str) -> bool:
-    """Name-only scan of a git object store (not charged to the walk budget)."""
-    for current, dirnames, filenames in os.walk(root, followlinks=False):
+_scandir = os.scandir  # test seam (slow-filesystem tests replace it)
+
+
+def _walk(
+    top: str, stop: Callable[[], bool] | None = None
+) -> Iterator[tuple[str, list[str], list[str], set[str]]]:
+    """``os.walk(top, followlinks=False)`` that also yields the symlink names.
+
+    Same order, same error handling (an unreadable directory, or one whose
+    listing fails midway, is skipped) and the caller may prune ``dirnames``
+    in place. The difference is cost: whether an entry is a symlink comes
+    from the directory listing (``DirEntry.is_symlink``) instead of one
+    ``lstat`` per entry, both in the caller and before each descent.
+    ``stop`` is polled every _CLOCK_EVERY entries while a directory is listed
+    (a single huge folder); when it returns True the walk just ends, and the
+    caller must check its clock again.
+    """
+    stack = [top]
+    while stack:
+        current = stack.pop()
+        dirnames: list[str] = []
+        filenames: list[str] = []
+        links: set[str] = set()
+        try:
+            listing = _scandir(current)
+        except OSError:
+            continue
+        with listing:
+            try:
+                for count, entry in enumerate(listing, start=1):
+                    if stop is not None and count % _CLOCK_EVERY == 0 and stop():
+                        return
+                    try:
+                        is_dir = entry.is_dir()
+                    except OSError:
+                        is_dir = False
+                    (dirnames if is_dir else filenames).append(entry.name)
+                    try:
+                        if entry.is_symlink():
+                            links.add(entry.name)
+                    except OSError:
+                        pass  # os.path.islink reports an unreadable entry as no link
+            except OSError:
+                continue
+        yield current, dirnames, filenames, links
+        for name in reversed(dirnames):
+            if name not in links:
+                stack.append(os.path.join(current, name))
+
+
+def _child_prefix(directory: str) -> str:
+    """``os.path.join(directory, name) == _child_prefix(directory) + name`` for any name."""
+    return directory if directory.endswith("/") else directory + "/"
+
+
+def _store_has_sensitive_name(root: str, out_of_time: Callable[[], bool]) -> bool | None:
+    """Name-only scan of a git object store (not charged to the entry budget).
+
+    Store entries are compressed blobs, so .pem names count by name here.
+    Returns None when the walk's time runs out.
+    """
+    for current, dirnames, filenames, _ in _walk(root, out_of_time):
+        if out_of_time():
+            return None
+        prefix = _child_prefix(current)
         for name in itertools.chain(dirnames, filenames):
-            if _sensitive_text(os.path.join(current, name)):
+            full = prefix + name
+            if _sensitive_text(full) or _PEM_NAME_RE.search(full):
                 return True
-    return False
+    return None if out_of_time() else False
+
+
+def _read_bounded(path: str) -> bytes | None:
+    """Up to _PEM_SCAN_BYTES + 1 bytes of a regular file, not following a final symlink.
+
+    None when the file can't be opened or read, is a symlink (O_NOFOLLOW), or
+    isn't a regular file (O_NONBLOCK keeps a FIFO from blocking the open).
+    """
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | getattr(os, "O_CLOEXEC", 0)
+    try:
+        fd = os.open(path, flags)
+    except (OSError, ValueError):
+        return None
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return None
+        chunks: list[bytes] = []
+        size = 0
+        while size <= _PEM_SCAN_BYTES:
+            chunk = os.read(fd, _PEM_SCAN_BYTES + 1 - size)
+            if not chunk:
+                break
+            chunks.append(chunk)
+            size += len(chunk)
+        return b"".join(chunks)
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+
+
+def _pem_is_public_only(data: bytes) -> bool:
+    """True only for certificate/CRL armour blocks plus blank and '#' lines."""
+    if len(data) > _PEM_SCAN_BYTES or b"\x00" in data:
+        return False
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        return False
+    label: str | None = None  # inside a block: its label
+    for raw in text.split("\n"):
+        line = raw.strip()
+        if label is None:
+            if not line or line.startswith("#"):
+                continue
+            begin = _PEM_BEGIN_RE.fullmatch(line)
+            if begin is None or begin.group(1) not in _PEM_PUBLIC_LABELS:
+                return False
+            label = begin.group(1)
+        elif line == f"-----END {label}-----":
+            label = None
+        elif not _PEM_BODY_RE.fullmatch(line):
+            return False
+    return label is None
 
 
 class _ParseError(Exception):
@@ -568,6 +902,29 @@ def _safe_resolve(path: Path) -> Path | None:
         return None
 
 
+class _Resolver:
+    """``_safe_resolve`` memoised for the length of one ``classify()`` call.
+
+    The classifier never changes the filesystem, so within one call a path
+    resolves the same way every time it is asked (each candidate word used to
+    be resolved twice: once for the descriptor check, once for the sensitive
+    check). Nothing is kept between calls: a symlink may change between two
+    commands.
+    """
+
+    __slots__ = ("_memo",)
+
+    def __init__(self) -> None:
+        self._memo: dict[Path, Path | None] = {}
+
+    def __call__(self, path: Path) -> Path | None:
+        try:
+            return self._memo[path]
+        except KeyError:
+            resolved = self._memo[path] = _safe_resolve(path)
+            return resolved
+
+
 def _under(path: Path, base: Path, *, fold_case: bool) -> bool:
     p, b = str(path), str(base).rstrip("/")
     if fold_case:
@@ -581,7 +938,13 @@ def _under(path: Path, base: Path, *, fold_case: bool) -> bool:
 
 
 class _Analysis:
-    def __init__(self, cwd: Path | None, roots: list[Path], home: Path) -> None:
+    def __init__(
+        self, cwd: Path | None, roots: list[Path], home: Path, resolve: _Resolver
+    ) -> None:
+        self.resolve = resolve
+        # _resolve_all results by (word, directories it may run in).
+        self._resolved_words: dict[tuple[str, tuple[Path | None, ...]],
+                                   tuple[Path | None, ...]] = {}
         self.home = home
         self.roots = roots
         self.cwds: list[Path | None] = [cwd]
@@ -601,6 +964,10 @@ class _Analysis:
         self.git_hardening: list[tuple[list[str], int, str]] = []
         self.eval_depth = 0
         self.hardened: str | None = None
+        self.hardened_prints_content = False
+        self._walk_started: float | None = None  # first walk or key read of this call
+        self._ref_lookups: dict[tuple[str, ...], Callable[[str], bool]] = {}
+        self._pem_files: dict[str, bool] = {}  # Ruling 50 verdicts by path
 
     # -- recording ---------------------------------------------------------
 
@@ -637,6 +1004,7 @@ class _Analysis:
             offers_always=offers_always,
             hardened_command=hardened,
             env_overrides=dict(_GIT_HARDENING_ENV) if hardened else {},
+            output_filter="git_sensitive" if hardened and self.hardened_prints_content else None,
         )
 
     # -- paths ---------------------------------------------------------------
@@ -649,14 +1017,21 @@ class _Analysis:
         return [token]
 
     def _resolve_all(self, token: str) -> list[Path | None]:
-        out: list[Path | None] = []
-        for variant in self._tilde_variants(token):
+        return [p for variant in self._tilde_variants(token)
+                for p in self._resolve_variant(variant)]
+
+    def _resolve_variant(self, variant: str) -> tuple[Path | None, ...]:
+        """Where one spelling of a word resolves, in every directory it may run in."""
+        key = (variant, tuple(self.cwds))
+        cached = self._resolved_words.get(key)
+        if cached is None:
             path = Path(variant)
             if path.is_absolute():
-                out.append(_safe_resolve(path))
+                cached = (self.resolve(path),)
             else:
-                out.extend(None if c is None else _safe_resolve(c / path) for c in self.cwds)
-        return out
+                cached = tuple(None if c is None else self.resolve(c / path) for c in self.cwds)
+            self._resolved_words[key] = cached
+        return cached
 
     def _is_protected_home(self, path: Path) -> bool:
         if not _under(path, self.home, fold_case=True) or len(str(path)) <= len(str(self.home)):
@@ -682,7 +1057,37 @@ class _Analysis:
                     self.outside.append(text)
 
     def _sensitive_path(self, path: Path) -> bool:
-        return _sensitive_text(str(path))
+        text = str(path)
+        return _sensitive_text(text) or (
+            bool(_PEM_NAME_RE.search(text)) and self._pem_is_sensitive(text)
+        )
+
+    def _pem_is_sensitive(self, path: str) -> bool:
+        """Ruling 50 for one .pem path; the read counts against the walk time."""
+        verdict = self._pem_files.get(path)
+        if verdict is not None:
+            return verdict
+        if self._out_of_time():
+            self.risky("took too long to check the files it reads", confident=False)
+            return True
+        data = _read_bounded(path)
+        verdict = self._pem_files[path] = data is None or not _pem_is_public_only(data)
+        return verdict
+
+    def _unresolved_pem_is_sensitive(self, candidate: str) -> bool:
+        """Ruling 50 on the word as written (a symlinked .pem is sensitive)."""
+        for index, variant in enumerate(self._tilde_variants(candidate)):
+            path = Path(variant)
+            bases: list[Path | None] = [None] if path.is_absolute() else list(self.cwds)
+            for base in bases:
+                if base is None and not path.is_absolute():
+                    return True  # unknown directory
+                full = path if base is None else base / path
+                if index and not os.path.lexists(full):
+                    continue  # the unexpanded "~/..." spelling names no file
+                if self._pem_is_sensitive(str(full)):
+                    return True
+        return False
 
     def check_reads(self, tokens: Sequence[str], *, skip_written: bool = False) -> None:
         for token in tokens:
@@ -714,11 +1119,31 @@ class _Analysis:
     def _candidate_is_sensitive(self, candidate: str) -> bool:
         if _sensitive_text(candidate):
             return True
-        for variant in self._tilde_variants(candidate):
+        # A glob word is never read as written: bash reads its matches, which
+        # _glob_is_sensitive checks one by one (a file literally named like the
+        # pattern is one of them). So the literal gets name checks only.
+        literal = not (_GLOB_CHARS & set(candidate))
+        if literal and _PEM_NAME_RE.search(candidate) and (
+            self._unresolved_pem_is_sensitive(candidate)
+        ):
+            return True
+        variants = self._tilde_variants(candidate)
+        for variant in variants:
             if _GLOB_CHARS & set(variant) and self._glob_is_sensitive(variant):
                 return True
-        return any(p is not None and self._sensitive_path(p)
-                   for p in self._resolve_all(candidate))
+        for index, variant in enumerate(variants):
+            # variants[1] is the unexpanded "~/..." spelling, kept in case the
+            # ~ was quoted: it only matters if such a path exists (M2).
+            for path in self._resolve_variant(variant):
+                if path is None:
+                    continue
+                content = literal and (index == 0 or os.path.lexists(path))
+                if (self._sensitive_path if content else self._sensitive_name)(path):
+                    return True
+        return False
+
+    def _sensitive_name(self, path: Path) -> bool:
+        return _sensitive_text(str(path))
 
     def _glob_is_sensitive(self, pattern: str) -> bool:
         bases = [None] if os.path.isabs(pattern) else self.cwds
@@ -732,7 +1157,7 @@ class _Analysis:
                     self.risky("matches too many files to check", confident=False)
                     return False
                 full = Path(match) if base is None else base / match
-                resolved = _safe_resolve(full)
+                resolved = self.resolve(full)
                 if self._sensitive_path(full) or (
                     resolved is not None and self._sensitive_path(resolved)
                 ):
@@ -766,28 +1191,122 @@ class _Analysis:
                     self.risky("searches a folder tree too large to check", confident=False)
                     return
 
+    def _git_path_exists(self, globals_: Sequence[str]) -> Callable[[str], bool]:
+        """Whether a word names an existing path where git runs (after any -C)."""
+        subdirs = [self._tilde_variants(globals_[k + 1])[0]
+                   for k in range(len(globals_) - 1) if globals_[k] == "-C"]
+        bases = []
+        for cwd in self.cwds:
+            if cwd is not None:
+                base = cwd
+                for sub in subdirs:
+                    base = base / sub
+                bases.append(base)
+
+        def exists(word: str) -> bool:
+            path = self._tilde_variants(word)[0]
+            return any(os.path.lexists(base / path) for base in bases)
+
+        return exists
+
+    def _git_bases(self, globals_: Sequence[str]) -> list[Path] | None:
+        """The folders git runs in (cwd plus any -C), or None if one is unknown."""
+        subdirs = [self._tilde_variants(globals_[k + 1])[0]
+                   for k in range(len(globals_) - 1) if globals_[k] == "-C"]
+        bases = []
+        for cwd in self.cwds:
+            if cwd is None:
+                return None
+            base = cwd
+            for sub in subdirs:
+                base = base / sub
+            bases.append(base)
+        return bases
+
+    def _git_ref_lookup(self, globals_: Sequence[str]) -> Callable[[str], bool]:
+        """Whether a word names a ref of the repo git runs in (Ruling 64b).
+
+        Checks what git's revision lookup tries: HEAD, @ and the special
+        heads; all-caps names held as a file in the git dir (pseudorefs);
+        and refs/<w>, refs/tags/<w>, refs/heads/<w>, refs/remotes/<w> and
+        refs/remotes/<w>/HEAD, loose (in the common dir of a linked worktree
+        too) or in packed-refs. Loose refs count only as regular files whose
+        every path part matches a directory entry exactly, so "." or a
+        folder (refs/tags) never counts and case-insensitive APFS can't turn
+        INDEX into .git/index. Nothing is read until a word needs it, and
+        one lookup serves both the check and the rebuild (fix round 5).
+        Fails closed: when the repo can't be found or read (or uses
+        reftable), every word counts as a ref.
+        """
+        key = tuple(globals_)
+        cached = self._ref_lookups.get(key)
+        if cached is not None:
+            return cached
+        stores: list[_GitRefStore | None] | None = None
+
+        def names_ref(word: str) -> bool:
+            nonlocal stores
+            if _SPECIAL_HEAD_RE.match(word):
+                return True
+            if stores is None:
+                bases = self._git_bases(globals_)
+                stores = [_GitRefStore.find(base) for base in bases] if bases else [None]
+            return any(store is None or store.names_ref(word) for store in stores)
+
+        self._ref_lookups[key] = names_ref
+        return names_ref
+
+    def _out_of_time(self) -> bool:
+        """True once this call's walks have used up _WALK_SECONDS."""
+        now = time.monotonic()
+        if self._walk_started is None:
+            self._walk_started = now
+        return now - self._walk_started > _WALK_SECONDS
+
     def _tree_is_sensitive(self, root: Path, *, budget: list[int]) -> bool:
+        """True on a sensitive entry; False otherwise, with budget[0] <= 0 if a limit tripped."""
         protected = (self.home / ".ssh", self.home / "Library" / "Keychains")
-        for current, dirnames, filenames in os.walk(root, followlinks=False):
+        for current, dirnames, filenames, links in _walk(str(root), self._out_of_time):
+            if self._out_of_time():
+                budget[0] = 0
+                return False
             if os.path.basename(current) == ".git":
                 stores = [d for d in dirnames if d in _GIT_OBJECT_STORES]
                 dirnames[:] = [d for d in dirnames if d not in _GIT_OBJECT_STORES]
                 # Object stores are binary blobs: check names only, free of budget.
-                if any(_store_has_sensitive_name(os.path.join(current, d)) for d in stores):
-                    return True
+                for store in stores:
+                    found = _store_has_sensitive_name(os.path.join(current, store),
+                                                      self._out_of_time)
+                    if found is None:
+                        budget[0] = 0
+                        return False
+                    if found:
+                        return True
+            prefix = _child_prefix(current)
             for name in itertools.chain(dirnames, filenames):
                 budget[0] -= 1
                 if budget[0] <= 0:
                     return False
-                full = os.path.join(current, name)
+                if budget[0] % _CLOCK_EVERY == 0 and self._out_of_time():
+                    budget[0] = 0
+                    return False
+                full = prefix + name
                 if _sensitive_text(full):
                     return True
-                if os.path.islink(full):
-                    target = _safe_resolve(Path(full))
+                if _PEM_NAME_RE.search(name):
+                    if self._out_of_time():
+                        budget[0] = 0
+                        return False
+                    if self._pem_is_sensitive(full):
+                        return True
+                if name in links:
+                    target = self.resolve(Path(full))
                     if target is None or self._sensitive_path(target) or any(
                         _under(p, target, fold_case=True) for p in protected
                     ):
                         return True
+        if self._out_of_time():  # the walk may have stopped inside a huge folder
+            budget[0] = 0
         return False
 
     # -- driver -------------------------------------------------------------
@@ -847,12 +1366,20 @@ class _Analysis:
             else:
                 words, at, sub = self.git_hardening[0]
                 self.hardened = self._harden_git(words, at, sub)
+                self.hardened_prints_content = _git_prints_content(sub, words[at + 1:])
+                if self.hardened is None:  # git_read_only parsed it, so never expected
+                    self.risky(f"git {sub} arguments can't be rebuilt safely")
 
-    def _harden_git(self, words: list[str], at: int, sub: str) -> str:
-        """The git command S4 executes instead of the raw text.
+    def _harden_git(self, words: list[str], at: int, sub: str) -> str | None:
+        """The git command S4 executes instead of the raw text (None: can't build it).
 
-        Shape: ``git <hardening -c options> --no-pager <original globals> <sub>
-        [--no-ext-diff --no-textconv for diff/show/log] <rest>``.
+        status and branch: ``git <hardening -c options> --no-pager <original
+        globals> <sub> <rest>``. diff, show and log are rebuilt from their
+        parsed parts (Ruling 64): ``git <hardening> <globals> <sub>
+        --no-ext-diff --no-textconv <options> --end-of-options <revisions,
+        each peeled to ^{commit}> -- <pathspecs> [<Ruling 53 exclusions> when
+        it can print file contents]``. No user word reaches git before the
+        "--" unless it parsed as an option or as an allowlisted revision.
         """
         # shlex.join quotes every word; expand a leading ~ first, as bash did.
         words = [self._tilde_variants(w)[0] for w in words]
@@ -866,10 +1393,21 @@ class _Analysis:
             if words[k] not in ("--no-pager", "-P", "--no-optional-locks"):  # already set
                 original_globals.append(words[k])
             k += 1
-        diff_opts = ["--no-ext-diff", "--no-textconv"] if sub in _GIT_DIFF_READS else []
+        rest = words[at + 1:]
+        head = [words[0], *_GIT_HARDENING_GLOBALS, *original_globals, sub]
+        if sub not in _GIT_DIFF_READS:
+            return shlex.join([*head, *rest])
+        parsed = _git_rev_args(sub, rest, self._git_path_exists(words[1:at]),
+                               self._git_ref_lookup(words[1:at]))
+        if isinstance(parsed, str):
+            return None
+        tail = list(_GIT_SENSITIVE_EXCLUDES) if _git_prints_content(sub, rest) else []
+        # --end-of-options: an option that git reads as taking a value, but
+        # the parser doesn't, can take only this word, never a revision (git
+        # splits off the first "--" before it parses any option).
         return shlex.join(
-            [words[0], *_GIT_HARDENING_GLOBALS, *original_globals, sub, *diff_opts,
-             *words[at + 1:]]
+            [*head, "--no-ext-diff", "--no-textconv", *parsed.options, "--end-of-options",
+             *parsed.revisions, "--", *parsed.pathspecs, *tail]
         )
 
     def segment(self, seg: _Segment) -> None:
@@ -1166,6 +1704,8 @@ class _Analysis:
             return
         sub, rest = args[i], args[i + 1:]
         low = sub.lower()
+        if low in _GIT_HISTORY_READS and any(_names_key_material(r) for r in rest):
+            self.risky(SENSITIVE_READ_REASON)
         rest_positionals = [r for r in rest if not r.startswith("-")]
         remote_sub = rest_positionals[0].lower() if rest_positionals else ""
         if (
@@ -1181,8 +1721,12 @@ class _Analysis:
         if unsafe_global:
             return
         if sub in _GIT_READ_ONLY:
+            reason = _git_content_read_problem(sub, rest, args[:i])
+            if reason:
+                self.risky(reason)
+                return
             # words[0] is the program, so the subcommand sits at words[i + 1].
-            self.git_read_only(sub, rest, words, i + 1, depth)
+            self.git_read_only(sub, rest, words, i + 1, depth, self._git_path_exists(args[:i]))
             return
         if low in _GIT_MUTATING:
             self.risky(f"changes git history or working tree (git {low})")
@@ -1190,7 +1734,8 @@ class _Analysis:
             self.risky(f"runs git {low}")
 
     def git_read_only(
-        self, sub: str, rest: list[str], words: list[str], sub_at: int, depth: int
+        self, sub: str, rest: list[str], words: list[str], sub_at: int, depth: int,
+        exists: Callable[[str], bool],
     ) -> None:
         for k, r in enumerate(rest):
             name = r.split("=", 1)[0]
@@ -1228,6 +1773,11 @@ class _Analysis:
             self.risky(f"git pathspec pattern {unverifiable[0]} can't be checked",
                        confident=False)
             return
+        if sub in _GIT_DIFF_READS:
+            parsed = _git_rev_args(sub, rest, exists, self._git_ref_lookup(words[1:sub_at]))
+            if isinstance(parsed, str):
+                self.risky(parsed)
+                return
         if depth == 0:
             self.git_hardening.append((words, sub_at, sub))
 
@@ -1371,6 +1921,365 @@ class _Analysis:
         self.check_recursive_reads(positionals + ([] if paths else ["."]))
 
 
+_GIT_PATHSPEC_MODES = frozenset({"--literal-pathspecs", "--glob-pathspecs", "--noglob-pathspecs"})
+
+
+def _git_content_read_problem(sub: str, rest: Sequence[str], globals_: Sequence[str]) -> str:
+    """Why a content-printing git read can't be auto-approved (empty if it can).
+
+    Every word is scanned, not just those before "--": an option that takes a
+    value swallows a following "--" in git (Ruling 55). Revisions and
+    pathspecs are judged by _git_rev_args (Ruling 64).
+    """
+    if sub not in ("diff", "show", "log") or not _git_prints_content(sub, rest):
+        return ""
+    words = list(rest)
+    names = [w.split("=", 1)[0] for w in words]
+    if any(g in _GIT_PATHSPEC_MODES for g in globals_):
+        return ("git pathspec modes (--literal/--glob/--noglob-pathspecs) would disable the "
+                "exclusions that keep sensitive files out of its output")
+    if any(w in _GIT_VALUE_OPTIONS and nxt == "--" for w, nxt in zip(words, words[1:])):
+        return f"git {sub} has an option that takes \"--\" as its value"
+    if "--full-diff" in names:
+        # Pathspecs then only choose commits: every file of them is printed.
+        return f"git {sub} --full-diff prints files the exclusions can't hide"
+    if sub in ("show", "diff") and any(n in _GIT_SHOW_REF_SETS for n in names):
+        # Pathspecs don't filter blob objects, a ref can point at one, and a
+        # ref at a subtree rebases its paths; ref targets aren't peeled.
+        return f"git {sub} over a set of refs can print files the exclusions can't hide"
+    if sub == "log" and any(w == "--follow" or w.startswith("-L") for w in words):
+        # git refuses -L, and --follow with more than one pathspec, so these
+        # can't run with the Ruling 53 exclusions.
+        return ("git log -L or --follow with patches can't run with the exclusions that keep "
+                "sensitive files out of its output")
+    if any(n in _GIT_LAYOUT_OPTIONS or n.startswith("--output-indicator-") for n in names) or any(
+        w.startswith("-") and not w.startswith("--") and "z" in w[1:] for w in words
+    ):
+        # These move or rewrite the file headers the output filter reads.
+        return f"git {sub} output layout options hide file headers from the output filter"
+    return ""
+
+
+# Options that move or rewrite file headers (the output filter needs them as
+# git prints them by default); -z (NUL-separated) is checked separately.
+_GIT_LAYOUT_OPTIONS = frozenset({
+    "--line-prefix", "--graph", "--src-prefix", "--dst-prefix", "--relative",
+})
+
+# Ruling 64, rule 1: the only revision syntax diff/show/log run without a
+# card. A base is "@" or a ref name under git check-ref-format's rules (HEAD,
+# FETCH_HEAD, branches, tags and hex object names all qualify) from a
+# conservative character set with no ":", "{", "~" or "^"; it may be followed
+# by ~N / ^N / ^ steps. Then "^A", "A^!", "A^@" and the ranges "A..B" and
+# "A...B" (one side may be empty). Nothing else: no ^{type}, @{...}, :/text,
+# :path, REV: or REV:path (rule 3 allows REV:path itself in two shapes).
+_REF_BASE_RE = re.compile(r"[A-Za-z0-9._/+#,=%@-]+", re.ASCII)
+_REV_STEPS_RE = re.compile(r"(?:~[0-9]*|\^[0-9]*)*", re.ASCII)
+
+
+def _ref_name_ok(name: str) -> bool:
+    if name == "@":
+        return True
+    if not _REF_BASE_RE.fullmatch(name) or name.startswith("-"):
+        return False
+    if name.startswith("/") or name.endswith(("/", ".")) or "//" in name or ".." in name:
+        return False
+    return all(part and not part.startswith(".") and not part.endswith(".lock")
+               for part in name.split("/"))
+
+
+def _single_revision_ok(word: str) -> bool:
+    """A base followed by ~N / ^N steps (HEAD, main~2, abc1234^2~1)."""
+    cut = len(word)
+    for k, ch in enumerate(word):
+        if ch in "~^":
+            cut = k
+            break
+    return _ref_name_ok(word[:cut]) and bool(_REV_STEPS_RE.fullmatch(word[cut:]))
+
+
+def _revision_ok(word: str) -> bool:
+    """Ruling 64 rule 1: is this word an auto-approvable revision?"""
+    for sep in ("...", ".."):
+        if sep in word:
+            left, _, right = word.partition(sep)
+            return bool(left or right) and all(
+                _single_revision_ok(side) for side in (left, right) if side)
+    if word.startswith("^"):
+        return _single_revision_ok(word[1:])
+    if word.endswith(("^!", "^@")):
+        return _single_revision_ok(word[:-2])
+    return _single_revision_ok(word)
+
+
+def _peel_revision(word: str) -> str:
+    """REV -> REV^{commit} on each side (rule 2): a tree or blob id then fails."""
+    for sep in ("...", ".."):
+        if sep in word:
+            left, _, right = word.partition(sep)
+            return sep.join(f"{side}^{{commit}}" if side else "" for side in (left, right))
+    if word.startswith("^"):
+        return f"^{word[1:]}^{{commit}}"
+    if word.endswith(("^!", "^@")):
+        return f"{word[:-2]}^{{commit}}{word[-2:]}"
+    return f"{word}^{{commit}}"
+
+
+# Short diff options that take a value (git parse-options also takes it from
+# the next word when the letter ends a bundle, as in "-pS needle"), and those
+# whose optional value can only be attached (the rest of a bundle is theirs).
+_GIT_SHORT_VALUE_LETTERS = frozenset("SGIOl")
+_GIT_SHORT_OPTARG_LETTERS = frozenset("UMCBX")
+
+
+def _bundle_takes_value(word: str) -> bool:
+    """True for a short bundle such as ``-pS`` that ends in a value letter."""
+    if word.startswith("--") or len(word) < 3:
+        return False
+    for k, ch in enumerate(word[1:], start=1):
+        if ch in _GIT_SHORT_VALUE_LETTERS:
+            return k == len(word) - 1
+        if ch in _GIT_SHORT_OPTARG_LETTERS or ch.isdigit():
+            return False
+    return False
+
+
+# Ruling 64b: an existing path given without "--" that could also be read as
+# a revision (an object id or revision syntax) gets a card; refs are checked
+# by _Analysis._git_ref_lookup.
+_AMBIGUOUS_PATH_RE = re.compile(r"^[0-9a-fA-F]{4,64}$|[~^:@{}]|\.\.")
+# HEAD, @ and the special heads (FETCH_HEAD, ORIG_HEAD ...) are always refs;
+# other all-caps names are refs when $GIT_DIR holds a file of that name.
+_SPECIAL_HEAD_RE = re.compile(r"^(?:@|[A-Z_]*HEAD|AUTO_MERGE)$")
+_PSEUDO_REF_RE = re.compile(r"^[A-Z_]+$")
+
+
+@dataclass(frozen=True)
+class _GitRevArgs:
+    """diff/show/log arguments as the canonical rebuild emits them (Ruling 64)."""
+
+    options: tuple[str, ...]  # option values attached (--grep=x, -Sx)
+    revisions: tuple[str, ...]  # peeled, in the user's order
+    pathspecs: tuple[str, ...]
+
+
+class _GitRefStore:
+    """The refs of one repo, read lazily for Ruling 64b's ambiguity check."""
+
+    def __init__(self, git_dir: Path, common: Path) -> None:
+        self.git_dir = git_dir
+        self.common = common
+        self._listings: dict[Path, frozenset[str] | None] = {}
+        self._packed: bytes | None = None
+
+    @classmethod
+    def find(cls, base: Path) -> _GitRefStore | None:
+        """The repo holding base; None when none is found or it can't be read."""
+        try:
+            current = base.resolve()
+            for folder in (current, *current.parents):
+                dot = folder / ".git"
+                if dot.is_dir():
+                    git_dir = dot
+                elif dot.is_file():
+                    text = dot.read_text(encoding="utf-8", errors="replace").strip()
+                    if not text.startswith("gitdir:"):
+                        return None
+                    git_dir = (folder / text[len("gitdir:"):].strip()).resolve()
+                else:
+                    continue
+                common = git_dir
+                if (git_dir / "commondir").is_file():
+                    pointer = (git_dir / "commondir").read_text(encoding="utf-8").strip()
+                    common = (git_dir / pointer).resolve()
+                if (common / "reftable").exists() or (git_dir / "reftable").exists():
+                    return None
+                return cls(git_dir, common)
+        except OSError:
+            return None
+        return None
+
+    def _entries(self, folder: Path) -> frozenset[str] | None:
+        if folder not in self._listings:
+            try:
+                self._listings[folder] = frozenset(os.listdir(folder))
+            except OSError:
+                self._listings[folder] = None
+        return self._listings[folder]
+
+    def _regular_file(self, root: Path, relative: str) -> bool:
+        """relative names a regular file under root, each part matched exactly."""
+        current = root
+        for part in relative.split("/"):
+            if part in ("", ".", ".."):
+                return False
+            entries = self._entries(current)
+            if entries is None or part not in entries:
+                return False
+            current = current / part
+        return current.is_file()
+
+    def _packed_has(self, names: Sequence[str]) -> bool:
+        if self._packed is None:
+            try:
+                data = (self.common / "packed-refs").read_bytes()
+            except FileNotFoundError:
+                data = b""
+            self._packed = data if data.endswith(b"\n") else data + b"\n"
+        # Lines are "<id> <name>"; a space can't occur in a ref name, so
+        # " <name>\n" matches only that exact name.
+        return any(b" " + name.encode("utf-8", "surrogateescape") + b"\n" in self._packed
+                   for name in names)
+
+    def names_ref(self, word: str) -> bool:
+        try:
+            if _PSEUDO_REF_RE.match(word) and (self._regular_file(self.git_dir, word)
+                                               or self._regular_file(self.common, word)):
+                return True
+            candidates = (f"refs/{word}", f"refs/tags/{word}", f"refs/heads/{word}",
+                          f"refs/remotes/{word}", f"refs/remotes/{word}/HEAD")
+            return (any(self._regular_file(self.common, c) for c in candidates)
+                    or self._packed_has(candidates))
+        except (OSError, UnicodeError):
+            return True
+
+
+def _git_rev_args(
+    sub: str, rest: Sequence[str], exists: Callable[[str], bool],
+    names_ref: Callable[[str], bool],
+) -> _GitRevArgs | str:
+    """Split diff/show/log arguments into options, revisions and pathspecs.
+
+    Returns the parts (revisions already peeled and REV:path rewritten), or
+    the reason for a card. Rules (Ruling 64):
+
+    * Options keep their order; a value option from _GIT_VALUE_OPTIONS (or a
+      short bundle ending in a value letter) gets its separate value attached
+      (``--grep foo`` -> ``--grep=foo``, ``-pS x`` -> ``-pSx``), so no value
+      reaches git as a word of its own. If git takes a value the parser
+      didn't expect, it can only take the --end-of-options the rebuild puts
+      after the options.
+      ``--no-index``, ``--end-of-options`` and ``--stdin`` get a card.
+    * With the user's "--": every word before it must be a revision under
+      _revision_ok (or, for show, REV:path) and every word after it is a
+      pathspec.
+    * Without "--" (Ruling 64b): a word naming an existing path is a
+      pathspec (it moves after the "--", as git itself reads a non-revision
+      path) unless it is ambiguous: hex-like, containing ``~^:@{}`` or
+      ``..``, or naming an existing ref (``names_ref``); then it gets a
+      card. Any other word must be a revision, else it gets a card.
+    * REV:path: show peels it to ``REV^{commit}:path`` (relative paths get a
+      card: the name check can't see where they point); diff allows only
+      ``A:p B:p``, rewritten to ``A^{commit} B^{commit} -- :(top)p`` (``./p``
+      and ``../p`` stay relative, as git reads them). ``REV:`` (a root tree)
+      and every other colon form get a card.
+    """
+    options: list[str] = []
+    positionals: list[str] = []
+    pathspecs: list[str] = []
+    dashdash = False
+    i = 0
+    while i < len(rest):
+        word = rest[i]
+        if word == "--":
+            dashdash = True
+            pathspecs = list(rest[i + 1:])
+            break
+        if word.startswith("-") and word != "-":
+            if word in ("--no-index", "--end-of-options", "--stdin"):
+                return f"git {sub} {word} can't run without a card"
+            if word == "--not" and positionals:
+                # The rebuild moves options before the revisions, and --not
+                # negates only what follows it (fix round 5, N4).
+                return f"git {sub} --not after a revision can't be rebuilt safely"
+            if (word in _GIT_VALUE_OPTIONS or _bundle_takes_value(word)) and i + 1 < len(rest):
+                value = rest[i + 1]
+                if value == "--":
+                    return f"git {sub} has an option that takes \"--\" as its value"
+                if word.startswith("--"):
+                    options.append(f"{word}={value}")
+                elif value:
+                    options.append(word + value)
+                else:
+                    return f"git {sub} option {word} has an empty value"
+                i += 2
+                continue
+            options.append(word)
+            i += 1
+            continue
+        positionals.append(word)
+        i += 1
+
+    revisions: list[str] = []
+    rev_paths: list[tuple[str, str]] = []  # (REV, path) for diff
+    paths_first: list[str] = []
+    for word in positionals:
+        is_path = not dashdash and exists(word)
+        rev, colon, path = word.partition(":")
+        if is_path:
+            if _AMBIGUOUS_PATH_RE.search(word) or names_ref(word):
+                return (f"git word {word!r} is both a revision and an existing path; "
+                        "put paths after --")
+            paths_first.append(word)
+            continue
+        if _revision_ok(word):
+            if paths_first:
+                return f"git {sub} revision {word!r} after a path; put paths after --"
+            revisions.append(_peel_revision(word))
+            continue
+        if colon and sub in ("diff", "show"):
+            if not _single_revision_ok(rev) or not path:
+                return f"git {sub} {word!r} is not a revision form that can run without a card"
+            if paths_first:
+                return f"git {sub} revision {word!r} after a path; put paths after --"
+            if sub == "show":
+                if path in (".", "..") or path.startswith(("./", "../", "/")):
+                    return (f"git show {word!r} names a relative path the sensitive-file "
+                            "check can't place")
+                revisions.append(f"{rev}^{{commit}}:{path}")
+            else:
+                rev_paths.append((rev, path))
+            continue
+        return f"git {sub} {word!r} is not a revision form that can run without a card"
+
+    if rev_paths:
+        if dashdash or len(rev_paths) != 2 or revisions or paths_first:
+            return "git diff of REV:path words other than one path in two commits"
+        (left, path), (right, other) = rev_paths
+        if path != other or path in (".", "..") or path.startswith("/"):
+            return "git diff of REV:path words other than one path in two commits"
+        # "A:p B:p" -> "A B -- p": a folder's files then print with full
+        # paths, which the exclusions and the output filter match. REV:p is
+        # root-relative unless p starts with ./ or ../.
+        relative = path.startswith(("./", "../"))
+        revisions = [_peel_revision(left), _peel_revision(right)]
+        paths_first = [path if relative else f":(top){path}"]
+    return _GitRevArgs(tuple(options), tuple(revisions), tuple(paths_first + pathspecs))
+
+
+def _git_prints_content(sub: str, rest: Sequence[str]) -> bool:
+    """True when a read-only git subcommand can print file contents (Ruling 53)."""
+    if sub in ("diff", "show"):
+        return True
+    if sub != "log":
+        return False
+    for arg in rest:
+        if arg == "--":
+            break
+        if not arg.startswith("-") or arg == "-":
+            continue
+        if arg.split("=", 1)[0] in _GIT_LOG_NO_CONTENT or _GIT_LOG_COUNT_RE.fullmatch(arg):
+            continue
+        return True
+    return False
+
+
+def _names_key_material(word: str) -> bool:
+    """Name-only check of a git argument (path, REV:path, --opt=path, pathspec)."""
+    return any(_sensitive_text(part) or _PEM_NAME_RE.search(part)
+               for part in (word, word.rpartition(":")[2], word.partition("=")[2]) if part)
+
+
 def _long_prefix(name: str, options: Sequence[str]) -> bool:
     """True if ``name`` is a long option that getopt_long could expand to one of ``options``."""
     return name.startswith("--") and len(name) > 2 and any(o.startswith(name) for o in options)
@@ -1447,8 +2356,9 @@ def classify(
     the shell may write to, and ``home`` the owner's home folder (for ``~``
     and the protected home paths).
     """
-    home_resolved = _safe_resolve(Path(home)) or Path(home)
-    roots = [r for r in (_safe_resolve(Path(root)) for root in allowed_roots) if r is not None]
-    analysis = _Analysis(_safe_resolve(Path(cwd)), roots, home_resolved)
+    resolve = _Resolver()
+    home_resolved = resolve(Path(home)) or Path(home)
+    roots = [r for r in (resolve(Path(root)) for root in allowed_roots) if r is not None]
+    analysis = _Analysis(resolve(Path(cwd)), roots, home_resolved, resolve)
     analysis.run(command)
     return analysis.result()

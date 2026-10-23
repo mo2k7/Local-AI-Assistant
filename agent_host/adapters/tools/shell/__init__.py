@@ -5,6 +5,7 @@ from agent_host.adapters.tools.shell.classifier import (
     CommandAssessment,
     classify,
 )
+from agent_host.adapters.tools.shell.git_output import filter_git_output
 from agent_host.adapters.tools.shell.output import DEFAULT_OUTPUT_LIMIT, cap_output
 from agent_host.adapters.tools.shell.redact import redact
 
@@ -14,5 +15,6 @@ __all__ = [
     "CommandAssessment",
     "cap_output",
     "classify",
+    "filter_git_output",
     "redact",
 ]

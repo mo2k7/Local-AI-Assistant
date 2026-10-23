@@ -9,12 +9,16 @@ of them read-only would let the model run it without an approval card.
 from __future__ import annotations
 
 import os
+import shlex
+import shutil
+import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from agent_host.adapters.tools.shell import classifier as classifier_mod
 from agent_host.adapters.tools.shell.classifier import CommandAssessment, classify
 
 APP_CONTROL_REFUSAL = "Use computer use to control apps."
@@ -631,18 +635,26 @@ def test_fix1_write_reason_for_protected_paths(env: Env) -> None:
 # start programs; diff/show/log also get --no-ext-diff --no-textconv.
 G = ("git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat "
      "-c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false "
-     "-c log.showSignature=false --no-optional-locks --no-pager")
+     "-c log.showSignature=false -c diff.srcPrefix=a/ -c diff.dstPrefix=b/ "
+     "-c diff.noprefix=false -c diff.mnemonicPrefix=false -c diff.relative=false "
+     "--no-optional-locks --no-pager")
 D = "--no-ext-diff --no-textconv"
+# Ruling 53: content-printing reads end with the exclusions generated from
+# the sensitive-name table (their content is checked against real git below).
+X = " ".join(shlex.quote(e) for e in classifier_mod._GIT_SENSITIVE_EXCLUDES)
+# Ruling 64: diff/show/log are rebuilt as <options> --end-of-options
+# <peeled revisions> -- <pathspecs> [<exclusions>].
+E = "--end-of-options"
 
 
 @pytest.mark.parametrize(("command", "hardened"), [
-    ("git log --oneline -5", f"{G} log {D} --oneline -5"),
-    ("git diff HEAD~1", f"{G} diff {D} 'HEAD~1'"),
-    ("git show HEAD:README.md", f"{G} show {D} HEAD:README.md"),
-    ("git -C src log -- 'a b'", f"{G} -C src log {D} -- 'a b'"),
-    ("git --no-pager diff", f"{G} diff {D}"),
-    ("git -P log", f"{G} log {D}"),
-    ("git log", f"{G} log {D}"),
+    ("git log --oneline -5", f"{G} log {D} --oneline -5 {E} --"),
+    ("git diff HEAD~1", f"{G} diff {D} {E} 'HEAD~1^{{commit}}' -- {X}"),
+    ("git show HEAD:README.md", f"{G} show {D} {E} 'HEAD^{{commit}}:README.md' -- {X}"),
+    ("git -C src log -- 'a b'", f"{G} -C src log {D} {E} -- 'a b'"),
+    ("git --no-pager diff", f"{G} diff {D} {E} -- {X}"),
+    ("git -P log", f"{G} log {D} {E} --"),
+    ("git log", f"{G} log {D} {E} --"),
     ("git status", f"{G} status"),
     ("git status --short", f"{G} status --short"),
     ("git branch -a", f"{G} branch -a"),
@@ -657,7 +669,7 @@ def test_fix1_git_hardened_command(env: Env, command: str, hardened: str) -> Non
 
 def test_fix1_git_hardened_command_expands_tilde(env: Env) -> None:
     result = env.run("git -C ~/project log")
-    assert result.hardened_command == f"{G} -C {env.home}/project log {D}"
+    assert result.hardened_command == f"{G} -C {env.home}/project log {D} {E} --"
 
 
 @pytest.mark.parametrize("command", ["ls -la", "rm x", "cat README.md"])
@@ -853,7 +865,8 @@ def test_fix3_every_hardened_git_read_disables_lazy_fetch(env: Env, command: str
     if result.hardened_command is None:
         assert result.env_overrides == {}
     else:
-        assert result.env_overrides == {"GIT_NO_LAZY_FETCH": "1"}
+        assert result.env_overrides == {"GIT_NO_LAZY_FETCH": "1", "GIT_LITERAL_PATHSPECS": "0",
+                                        "GIT_GLOB_PATHSPECS": "0", "GIT_NOGLOB_PATHSPECS": "0"}
 
 
 @pytest.mark.parametrize("command", ["git push", "git log | head", "rm x", "ls"])
@@ -881,3 +894,1323 @@ def test_fix3_git_object_store_names_cost_no_budget(env: Env,
     for i in range(100):
         (d / f"obj{i}").write_text("x")
     assert env.run("grep -rn foo src").read_only
+
+
+
+# ---------------------------------------------------------------------------
+# Ruling 50 (as corrected): a .pem file is not sensitive only when it holds
+# nothing but CERTIFICATE / TRUSTED CERTIFICATE / X509 CRL armour blocks plus
+# blank and '#' comment lines (scanned in full, up to 512 KB). .key, .p12,
+# .pfx and id_* are sensitive by name. Git history reads judge names only.
+# ---------------------------------------------------------------------------
+
+_B64 = "MIIFazCCA1OgAwIBAgIRAIIQz7DSQONZRGPgu2OCiwAwDQYJKoZIhvcNAQELBQAw\n"
+_CERT = "-----BEGIN CERTIFICATE-----\n" + _B64 * 20 + "-----END CERTIFICATE-----\n"
+
+
+def _ca_bundle(count: int = 60) -> str:
+    """certifi's cacert.pem shape: comment headers and many CA certificates."""
+    return "".join(f"\n# Issuer: CN=Root CA {i} O=Example Trust\n# Label: \"Root {i}\"\n{_CERT}"
+                   for i in range(count))
+
+
+def _armour(label: str) -> str:
+    return f"-----BEGIN {label}-----\n{_B64 * 3}-----END {label}-----\n"
+
+
+@pytest.fixture
+def certifi(env: Env) -> Path:
+    bundle = env.project / ".venv" / "lib" / "python3.13" / "site-packages" / "certifi"
+    bundle.mkdir(parents=True)
+    (bundle / "cacert.pem").write_text(_ca_bundle())
+    (bundle / "core.py").write_text("def where(): ...\n")
+    return bundle
+
+
+@pytest.mark.parametrize("command", ["rg foo .venv", "grep -rn foo .venv",
+                                     "cat .venv/lib/python3.13/site-packages/certifi/cacert.pem",
+                                     "head -5 .venv/lib/python3.13/site-packages/certifi/*.pem"])
+def test_r50_ca_bundle_pem_is_not_sensitive(env: Env, certifi: Path, command: str) -> None:
+    assert len(_ca_bundle()) > 64 * 1024 // 2
+    result = env.run(command)
+    assert result.read_only, (command, result)
+
+
+def test_r50_installed_certifi_bundle_is_not_sensitive(env: Env) -> None:
+    certifi = pytest.importorskip("certifi")
+    real = Path(certifi.where()).read_bytes()
+    (env.project / "src" / "cacert.pem").write_bytes(real)
+    assert env.run("cat src/cacert.pem").read_only
+    assert env.run("rg foo src").read_only
+
+
+@pytest.mark.parametrize("content", [
+    _armour("TRUSTED CERTIFICATE"),
+    _armour("X509 CRL"),
+    _CERT + "\n\n# trailing comment\n" + _armour("X509 CRL"),
+    _CERT.replace("\n", "\r\n"),
+    "",
+    "# only a comment\n\n",
+])
+def test_r50_public_only_pem_shapes_are_not_sensitive(env: Env, content: str) -> None:
+    (env.project / "src" / "trust.pem").write_text(content)
+    assert env.run("cat src/trust.pem").read_only
+    assert env.run("rg foo src").read_only
+
+
+_PRIVATE_HEADERS = [
+    "-----BEGIN PRIVATE KEY-----",
+    "-----BEGIN ENCRYPTED PRIVATE KEY-----",
+    "-----BEGIN RSA PRIVATE KEY-----",
+    "-----BEGIN EC PRIVATE KEY-----",
+    "-----BEGIN OPENSSH PRIVATE KEY-----",
+    "-----BEGIN PGP PRIVATE KEY BLOCK-----",
+]
+
+
+@pytest.mark.parametrize("header", _PRIVATE_HEADERS)
+@pytest.mark.parametrize("name", ["server.pem", "BUNDLE.PEM"])
+def test_r50_private_key_pem_is_sensitive(env: Env, header: str, name: str) -> None:
+    keys = env.project / "src" / "certs"
+    keys.mkdir()
+    (keys / name).write_text(f"# test fixture\n{_CERT}{header}\nMIIEvQIBADANBgkqh\n")
+    for command in [f"cat src/certs/{name}", "rg foo src", "grep -r foo .", "cat src/certs/*"]:
+        result = env.run(command)
+        assert not result.read_only, (command, result)
+        assert "reads sensitive file" in result.reasons, (command, result)
+
+
+@pytest.mark.parametrize("content", [
+    _armour("PUBLIC KEY"),
+    _armour("CERTIFICATE REQUEST"),
+    _armour("DH PARAMETERS"),
+    _armour("EC PARAMETERS"),
+    _B64 * 5,  # unlabelled base64
+    '{"key": "MIIEvQIBADANBgkqh"}\n',  # JSON
+    "plain text notes\n",
+    _CERT + "trailing junk\n",
+    _CERT[:-len("-----END CERTIFICATE-----\n")],  # unterminated block
+    _CERT.replace("END CERTIFICATE", "END X509 CRL"),  # mismatched END
+    "-----BEGIN CERTIFICATE-----\nnot base64!\n-----END CERTIFICATE-----\n",
+    "-----BEGIN CERTIFICATE-----\nProc-Type: 4,ENCRYPTED\n" + _B64 + "-----END CERTIFICATE-----\n",
+    _CERT + "-----BEGIN CERTIFICATE-----\n" + _CERT,  # nested BEGIN
+    "  -----BEGIN CERTIFICATE-----x\n" + _B64 + "-----END CERTIFICATE-----\n",
+])
+def test_r50_other_pem_content_is_sensitive(env: Env, content: str) -> None:
+    (env.project / "src" / "thing.pem").write_text(content)
+    assert not env.run("cat src/thing.pem").read_only
+    assert not env.run("rg foo src").read_only
+
+
+@pytest.mark.parametrize("content", [b"0\x82\x04\xa4\x02\x01\x00\x02\x82\x01\x01\x00",
+                                     b"\xff\xfe\xfdnot utf-8",
+                                     _CERT.encode() + b"\x00"])
+def test_r50_binary_pem_is_sensitive(env: Env, content: bytes) -> None:
+    (env.project / "src" / "server.pem").write_bytes(content)
+    assert not env.run("cat src/server.pem").read_only
+    assert not env.run("rg foo src").read_only
+
+
+def test_r50_pem_beyond_the_scan_bound_is_sensitive(env: Env) -> None:
+    from agent_host.adapters.tools.shell import classifier as mod
+
+    big = _ca_bundle(1 + mod._PEM_SCAN_BYTES // len(_CERT))
+    assert len(big.encode()) > mod._PEM_SCAN_BYTES
+    (env.project / "src" / "huge.pem").write_text(big)
+    assert not env.run("cat src/huge.pem").read_only
+    assert not env.run("rg foo src").read_only
+
+
+def test_r50_private_key_after_many_certificates_is_sensitive(env: Env) -> None:
+    late = _ca_bundle(60) + "-----BEGIN PRIVATE KEY-----\n" + _B64 + "-----END PRIVATE KEY-----\n"
+    assert len(late) > 64 * 1024
+    (env.project / "src" / "chain.pem").write_text(late)
+    assert not env.run("cat src/chain.pem").read_only
+    assert not env.run("rg foo src").read_only
+
+
+def test_r50_unreadable_pem_is_sensitive(env: Env) -> None:
+    pem = env.project / "src" / "locked.pem"
+    pem.write_text(_CERT)
+    pem.chmod(0)
+    try:
+        for command in ["cat src/locked.pem", "rg foo src"]:
+            assert not env.run(command).read_only, command
+    finally:
+        pem.chmod(0o644)
+
+
+def test_r50_missing_pem_fails_closed(env: Env) -> None:
+    for command in ["cat nowhere.pem", "cat ~/x.pem"]:
+        assert not env.run(command).read_only, command
+
+
+def test_r50_fifo_named_pem_fails_closed_without_blocking(env: Env) -> None:
+    os.mkfifo(env.project / "src" / "pipe.pem")
+    assert not env.run("cat src/pipe.pem").read_only
+    assert not env.run("rg foo src").read_only
+
+
+def test_r50_directory_named_pem_fails_closed(env: Env) -> None:
+    (env.project / "src" / "certs.pem").mkdir()
+    assert not env.run("rg foo src").read_only
+
+
+def test_r50_symlinked_pem_is_sensitive(env: Env) -> None:
+    (env.project / "src" / "ca.pem").write_text(_CERT)
+    os.symlink(env.project / "src" / "ca.pem", env.project / "src" / "link.pem")
+    assert not env.run("rg foo src").read_only
+    assert not env.run("cat src/link.pem").read_only
+
+
+def test_r50_symlink_to_private_key_pem_is_sensitive(env: Env) -> None:
+    keys = env.outside / "keys"
+    keys.mkdir()
+    (keys / "real.pem").write_text("-----BEGIN PRIVATE KEY-----\nx\n")
+    os.symlink(keys / "real.pem", env.project / "src" / "notes")
+    assert not env.run("rg foo src").read_only
+    assert not env.run("cat src/notes").read_only
+
+
+def test_r50_symlink_to_ca_bundle_is_read_only(env: Env) -> None:
+    (env.outside / "ca.pem").write_text(_CERT)
+    os.symlink(env.outside / "ca.pem", env.project / "src" / "trust")
+    assert env.run("cat src/trust").read_only
+    assert env.run("rg foo src").read_only
+
+
+@pytest.mark.parametrize("name", ["server.key", "TLS.KEY", "cert.p12", "cert.pfx", "id_rsa",
+                                  "id_ed25519.bak"])
+@pytest.mark.parametrize("content", ["", "plain text, no key here\n", _CERT])
+def test_r50_key_names_stay_sensitive_by_name(env: Env, name: str, content: str) -> None:
+    (env.project / "src" / name).write_text(content)
+    assert not env.run(f"cat src/{name}").read_only
+    assert not env.run("rg foo src").read_only
+
+
+@pytest.mark.parametrize("command", [
+    "git show HEAD:server.pem",
+    "git show HEAD:certs/ca.pem",
+    "git log -p -- certs/ca.pem",
+    "git log --follow -p certs/ca.pem",
+    "git diff -- tls.key",
+    "git diff HEAD~1 -- certs/ca.pem",
+    "git blame certs/ca.pem",
+    "git grep foo -- certs/ca.pem",
+    "git -C certs log -p -- ca.pem",
+])
+def test_r50_git_history_reads_judge_key_names_only(env: Env, command: str) -> None:
+    # The working-tree file is a harmless certificate; history may not be.
+    (env.project / "certs").mkdir()
+    (env.project / "certs" / "ca.pem").write_text(_CERT)
+    (env.project / "ca.pem").write_text(_CERT)
+    result = env.run(command)
+    assert not result.read_only, (command, result)
+    assert "reads sensitive file" in result.reasons, (command, result)
+
+
+def test_r50_git_history_reads_of_other_files_stay_read_only(env: Env) -> None:
+    for command in ["git log -p -- README.md", "git show HEAD:src/main.py", "git diff -- a.txt"]:
+        assert env.run(command).read_only, command
+
+
+def test_r50_pem_reads_count_against_the_walk_time(env: Env,
+                                                   monkeypatch: pytest.MonkeyPatch) -> None:
+    import time
+
+    from agent_host.adapters.tools.shell import classifier as mod
+
+    certs = env.project / "src" / "certs"
+    certs.mkdir()
+    for i in range(60):
+        (certs / f"ca{i}.pem").write_text(_CERT)
+    real = mod._read_bounded
+
+    def slow(path: str) -> bytes | None:
+        time.sleep(0.02)
+        return real(path)
+
+    monkeypatch.setattr(mod, "_read_bounded", slow)
+    start = time.monotonic()
+    result = env.run("rg foo src")
+    # 300 ms cap plus one slow read in flight, with headroom for a loaded machine
+    # (uncapped this takes 60 x 20 ms = 1.2 s).
+    assert time.monotonic() - start < 0.6
+    assert not result.read_only and not result.confident
+
+
+# ---------------------------------------------------------------------------
+# Ruling 53: content-printing git reads exclude sensitive files in git itself.
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(("command", "hardened"), [
+    ("git log -p", f"{G} log {D} -p {E} -- {X}"),
+    ("git log -p -2", f"{G} log {D} -p -2 {E} -- {X}"),
+    ("git log --stat -p -- certs/", f"{G} log {D} --stat -p {E} -- certs/ {X}"),
+    ("git log -p src/", f"{G} log {D} -p {E} -- src/ {X}"),
+    ("git log --raw", f"{G} log {D} --raw {E} -- {X}"),
+    ("git show", f"{G} show {D} {E} -- {X}"),
+    ("git show HEAD~1", f"{G} show {D} {E} 'HEAD~1^{{commit}}' -- {X}"),
+    ("git show --stat abc123", f"{G} show {D} --stat {E} 'abc123^{{commit}}' -- {X}"),
+    ("git show v1..v2", f"{G} show {D} {E} 'v1^{{commit}}..v2^{{commit}}' -- {X}"),
+    ("git show HEAD -- src", f"{G} show {D} {E} 'HEAD^{{commit}}' -- src {X}"),
+    ("git diff HEAD~2 HEAD",
+     f"{G} diff {D} {E} 'HEAD~2^{{commit}}' 'HEAD^{{commit}}' -- {X}"),
+    ("git diff --cached", f"{G} diff {D} --cached {E} -- {X}"),
+    ("git diff HEAD -I", f"{G} diff {D} -I {E} 'HEAD^{{commit}}' -- {X}"),
+    ("git diff -- a.txt", f"{G} diff {D} {E} -- a.txt {X}"),
+    # Name-only or message-only logs print no file contents: no exclusions.
+    ("git log --oneline --stat -5", f"{G} log {D} --oneline --stat -5 {E} --"),
+    ("git log --name-only --format=%h -n 3", f"{G} log {D} --name-only --format=%h -n3 {E} --"),
+])
+def test_r53_content_reads_get_exclusions(env: Env, command: str, hardened: str) -> None:
+    _git_init(env.project)
+    result = env.run(command)
+    assert result.read_only, (command, result)
+    assert result.hardened_command == hardened
+
+
+@pytest.mark.parametrize("command", ["git --literal-pathspecs log -p",
+                                     "git --literal-pathspecs diff",
+                                     "git --literal-pathspecs show HEAD"])
+def test_r53_literal_pathspecs_cannot_disable_exclusions(env: Env, command: str) -> None:
+    result = env.run(command)
+    assert not result.read_only and result.hardened_command is None
+
+
+def test_r53_name_only_log_keeps_literal_pathspecs(env: Env) -> None:
+    assert env.run("git --literal-pathspecs log --oneline").read_only
+
+
+@pytest.mark.parametrize("command", ["git log -p -- ':(top)certs'",
+                                     "git log -p -- ':(literal)certs/server.pem'"])
+def test_r53_model_pathspec_magic_is_not_auto_approved(env: Env, command: str) -> None:
+    assert not env.run(command).read_only
+
+
+_GIT = shutil.which("git")
+
+
+@pytest.fixture
+def history_repo(tmp_path: Path) -> tuple[Path, Path, dict[str, str]]:
+    """A repo whose history holds .env, certs/server.pem and deploy/id_rsa."""
+    home = tmp_path.resolve() / "home"
+    repo = home / "repo"
+    (repo / "certs").mkdir(parents=True)
+    (repo / "deploy").mkdir()
+    (repo / "src").mkdir()
+    gitenv = {"PATH": os.environ.get("PATH", ""), "HOME": str(home),
+              "GIT_CONFIG_NOSYSTEM": "1", "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t",
+              "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
+
+    def git(*args: str) -> None:
+        subprocess.run([_GIT or "git", *args], cwd=repo, env=gitenv, check=True,
+                       capture_output=True)
+
+    git("init", "-q")
+    for n, word in enumerate(("hello", "world", "again")):
+        (repo / ".env").write_text(f"API_KEY=LEAK-env-{n}\n")
+        (repo / "certs" / "server.pem").write_text(f"-----BEGIN PRIVATE KEY-----\nLEAK-pem-{n}\n")
+        (repo / "deploy" / "id_rsa").write_text(f"LEAK-idrsa-{n}\n")
+        (repo / "certs" / "README").write_text(f"certs {word}\n")
+        (repo / "src" / "app.py").write_text(f"print('{word}')\n")
+        (repo / "README.md").write_text(f"readme {word}\n")
+        git("add", "-A")
+        git("commit", "-qm", f"commit {n}")
+    return home, repo, gitenv
+
+
+def _run_hardened(command: str, home: Path, cwd: Path, gitenv: dict[str, str],
+                  extra_env: dict[str, str] | None = None) -> str:
+    result = classify(command, cwd=cwd, allowed_roots=[home], home=home)
+    assert result.read_only and result.hardened_command, (command, result)
+    env = {**gitenv, **(extra_env or {}), **result.env_overrides}
+    done = subprocess.run(["/bin/sh", "-c", result.hardened_command], cwd=cwd, env=env,
+                          capture_output=True, text=True)
+    return done.stdout + done.stderr
+
+
+@pytest.mark.skipif(_GIT is None, reason="git not installed")
+@pytest.mark.parametrize(("command", "subdir", "expect"), [
+    ("git log -p", "", "readme"),
+    ("git log -p -3", "", "print("),
+    ("git show HEAD~1", "", "readme world"),
+    ("git show", "", "readme again"),
+    ("git diff HEAD~2 HEAD", "", "readme again"),
+    ("git diff HEAD~2 HEAD --stat", "", "README.md"),
+    ("git log -p -- certs/", "", "certs world"),
+    ("git log -p certs/", "", "certs world"),
+    ("git log -p -- ':!README.md'", "", "print("),
+    ("git log --raw", "", "README.md"),
+    ("git log -p", "src", "readme"),
+    ("git -C src log -p", "", "readme"),
+    ("git diff HEAD~2 HEAD -I", "", ""),
+    ("git log -p --grep", "", ""),
+])
+def test_r53_real_git_never_prints_sensitive_history(
+    history_repo: tuple[Path, Path, dict[str, str]], command: str, subdir: str, expect: str,
+) -> None:
+    home, repo, gitenv = history_repo
+    out = _run_hardened(command, home, repo / subdir if subdir else repo, gitenv)
+    assert "LEAK" not in out, (command, out)
+    assert expect in out, (command, out)
+
+
+@pytest.mark.skipif(_GIT is None, reason="git not installed")
+def test_r53_exported_literal_pathspecs_is_overridden(
+    history_repo: tuple[Path, Path, dict[str, str]],
+) -> None:
+    home, repo, gitenv = history_repo
+    out = _run_hardened("git log -p -- certs/", home, repo, gitenv,
+                        extra_env={"GIT_LITERAL_PATHSPECS": "1"})
+    assert "LEAK" not in out and "certs world" in out, out
+
+
+@pytest.mark.skipif(_GIT is None, reason="git not installed")
+def test_r53_show_of_a_blob_id_or_blob_tag_prints_nothing(
+    history_repo: tuple[Path, Path, dict[str, str]],
+) -> None:
+    home, repo, gitenv = history_repo
+    blob = subprocess.run([_GIT or "git", "rev-parse", "HEAD~1:.env"], cwd=repo, env=gitenv,
+                          check=True, capture_output=True, text=True).stdout.strip()
+    subprocess.run([_GIT or "git", "tag", "envtag", blob], cwd=repo, env=gitenv, check=True)
+    for command in (f"git show {blob}", "git show envtag", f"git show {blob[:10]}"):
+        assert "LEAK" not in _run_hardened(command, home, repo, gitenv), command
+
+
+# ---------------------------------------------------------------------------
+# Fix round 1 (review of Ruling 53 and the follow-up).
+# ---------------------------------------------------------------------------
+
+
+def _sensitive_samples() -> list[tuple[str, bool]]:
+    """One path per shape of every sensitive-name table entry.
+
+    Returns (path, whether the name regex itself matches it). The folder forms
+    of the "last"/"suffix" kinds aren't matched by the regex (it is anchored at
+    the end) but the git exclusions cover them too.
+    """
+    samples: list[tuple[str, bool]] = []
+    table = classifier_mod._SENSITIVE_NAMES + classifier_mod._HISTORY_ONLY_NAMES
+    for n, (kind, text) in enumerate(table):
+        up = text.upper()
+        if kind == "component":
+            samples += [(f"c{n}/{text}", True), (f"c{n}d/{text}/s.txt", True),
+                        (f"c{n}e/a={text}", True), (f"c{n}f/b:{text}/s.txt", True),
+                        (f"c{n}u/{up}/s.txt", True), (f"c{n}n/{text}\n", True)]
+        elif kind == "prefix":
+            samples += [(f"p{n}/{text}xyz", True), (f"p{n}d/{text}abc/s.txt", True),
+                        (f"p{n}e/a={text}q", True), (f"p{n}u/{up}Z/s.txt", True)]
+        elif kind == "last":
+            samples += [(f"l{n}/{text}", True), (f"l{n}e/a:{text}", True), (f"l{n}u/{up}", True),
+                        (f"l{n}n/{text}\n", True), (f"l{n}d/{text}/s.txt", False)]
+        elif kind == "substring":
+            samples += [(f"s{n}/a{text}b", True), (f"s{n}d/a{text}b/s.txt", True),
+                        (f"s{n}u/A{up}B", True)]
+        else:  # suffix
+            samples += [(f"x{n}/a{text}", True), (f"x{n}u/A{up}", True), (f"x{n}n/a{text}\n", True),
+                        (f"x{n}d/a{text}/s.txt", False)]
+    return samples
+
+
+def test_fr1_samples_match_the_name_regex() -> None:
+    history_only = {t for _, t in classifier_mod._HISTORY_ONLY_NAMES}
+    for path, matched in _sensitive_samples():
+        if any(t.upper() in path.upper() for t in history_only):
+            assert classifier_mod._names_key_material(path) is matched, path
+            continue
+        assert classifier_mod._sensitive_text(path) is matched, path
+
+
+def test_fr1_exclusions_are_generated_from_the_table() -> None:
+    expected = list(dict.fromkeys(
+        f":(top,exclude,icase){pattern}"
+        for _, _, patterns in classifier_mod._NAME_TABLE + classifier_mod._HISTORY_ONLY_TABLE
+        for pattern in patterns))
+    assert list(classifier_mod._GIT_SENSITIVE_EXCLUDES) == expected
+    assert [(k, t) for k, t, _ in classifier_mod._NAME_TABLE] == list(
+        classifier_mod._SENSITIVE_NAMES)
+    # git spends ~2 ms per pattern per `git log -p` on a 10k-file repo; the
+    # Ruling 53 performance target (<= 2x the unexcluded time) allows ~25.
+    assert len(classifier_mod._GIT_SENSITIVE_EXCLUDES) <= 24
+
+
+@pytest.fixture
+def every_shape_repo(tmp_path: Path) -> tuple[Path, Path, dict[str, str], list[str]]:
+    """Two commits, a staged and an unstaged change to one file per sensitive shape."""
+    home = tmp_path.resolve() / "home"
+    repo = home / "repo"
+    repo.mkdir(parents=True)
+    gitenv = {"PATH": os.environ.get("PATH", ""), "HOME": str(home),
+              "GIT_CONFIG_NOSYSTEM": "1", "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t",
+              "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
+    paths = [p for p, _ in _sensitive_samples()]
+
+    def git(*args: str) -> None:
+        subprocess.run([_GIT or "git", *args], cwd=repo, env=gitenv, check=True,
+                       capture_output=True)
+
+    def write(version: str) -> None:
+        for i, path in enumerate(paths):
+            target = repo / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(f"SECRETMARK-{i}-{version}\n")
+        (repo / "README.md").write_text(f"ORDINARY readme {version}\n")
+        (repo / "c0d" / "ok.txt").write_text(f"ORDINARY c0d {version}\n")
+
+    git("init", "-q")
+    for version in ("one", "two"):
+        write(version)
+        git("add", "-A")
+        git("commit", "-qm", version)
+    write("staged")
+    git("add", "-A")
+    write("worktree")
+    return home, repo, gitenv, paths
+
+
+@pytest.mark.skipif(_GIT is None, reason="git not installed")
+@pytest.mark.parametrize(("command", "expect"), [
+    ("git log -p", "ORDINARY readme two"),
+    ("git log -p --cc -m", "ORDINARY readme two"),
+    ("git show", "ORDINARY readme two"),
+    ("git show HEAD~1", "ORDINARY readme one"),
+    ("git diff HEAD~1 HEAD", "ORDINARY readme two"),
+    ("git diff", "ORDINARY readme worktree"),
+    ("git diff --cached", "ORDINARY readme staged"),
+    ("git diff HEAD~1", "ORDINARY readme worktree"),
+    ("git log -p -- c0d/", "ORDINARY c0d two"),
+    ("git -C c0d log -p", "ORDINARY readme two"),
+    ("git show --grep two", "ORDINARY readme two"),
+])
+def test_fr1_real_git_prints_no_sensitive_shape(
+    every_shape_repo: tuple[Path, Path, dict[str, str], list[str]], command: str, expect: str,
+) -> None:
+    home, repo, gitenv, paths = every_shape_repo
+    out = _run_hardened(command, home, repo, gitenv)
+    assert "SECRETMARK" not in out, (command, [line for line in out.splitlines()
+                                               if "SECRETMARK" in line][:5])
+    assert expect in out, (command, out[-500:])
+
+
+@pytest.mark.parametrize("command", [
+    "git show --all", "git show --tags", "git show --branches", "git show --remotes",
+    "git show --glob=refs/tags/*", "git show --exclude=main --all", "git show --stdin",
+    "git show --alternate-refs", "git show -s --all", "git show --tags --stat",
+    "git show --reflog", "git show --branches=feat",
+])
+def test_fr1_show_over_ref_sets_is_not_read_only(env: Env, command: str) -> None:
+    result = env.run(command)
+    assert not result.read_only and result.hardened_command is None, (command, result)
+
+
+@pytest.mark.parametrize("command", [
+    "git log -p --follow -- a.txt", "git log --follow -p a.txt", "git log -L 1,1:a.txt",
+    "git log -L1,1:a.txt --oneline", "git log -L 1,1:a.txt -p",
+])
+def test_fr1_log_follow_and_line_ranges_get_a_card(env: Env, command: str) -> None:
+    result = env.run(command)
+    assert not result.read_only and result.hardened_command is None, (command, result)
+    assert any("-L or --follow" in r for r in result.reasons), result
+
+
+def test_fr1_log_follow_without_patches_stays_read_only(env: Env) -> None:
+    result = env.run("git log --follow --oneline -- a.txt")
+    assert result.read_only and result.hardened_command is not None
+    assert ":(top,exclude" not in result.hardened_command
+
+
+@pytest.mark.skipif(_GIT is None, reason="git not installed")
+def test_fr1_unexcluded_follow_still_works_with_real_git(
+    history_repo: tuple[Path, Path, dict[str, str]],
+) -> None:
+    home, repo, gitenv = history_repo
+    out = _run_hardened("git log --follow --oneline -- src/app.py", home, repo, gitenv)
+    assert "commit 2" in out and "fatal" not in out, out
+
+
+def test_fr1_tilde_pem_is_judged_after_expansion(env: Env) -> None:
+    proj = env.home / "proj"
+    proj.mkdir()
+    (proj / "cert.pem").write_text(_CERT)
+    (proj / "key.pem").write_text("-----BEGIN PRIVATE KEY-----\nx\n")
+    assert env.run("cat ~/proj/cert.pem").read_only
+    assert env.run("head -3 ~/proj/cert.pem").read_only
+    assert not env.run("cat ~/proj/key.pem").read_only
+    assert not env.run("cat ~/proj/missing.pem").read_only
+
+
+def test_fr1_literal_tilde_folder_is_still_checked(env: Env) -> None:
+    # A quoted '~' names a folder called "~" in the current directory.
+    proj = env.home / "proj"
+    proj.mkdir()
+    (proj / "cert.pem").write_text(_CERT)
+    literal = env.project / "~" / "proj"
+    literal.mkdir(parents=True)
+    (literal / "cert.pem").write_text("-----BEGIN PRIVATE KEY-----\nx\n")
+    assert not env.run("cat '~/proj/cert.pem'").read_only
+
+
+@pytest.mark.parametrize(("command", "hardened_tail"), [
+    ("git show --grep foo HEAD", "--grep=foo --end-of-options 'HEAD^{commit}'"),
+    ("git show -n 3", "-n3 --end-of-options"),
+    ("git show --author me -S needle HEAD~1",
+     "--author=me -Sneedle --end-of-options 'HEAD~1^{commit}'"),
+    ("git show --since yesterday", "--since=yesterday --end-of-options"),
+    ("git show --format=%B HEAD", "--format=%B --end-of-options 'HEAD^{commit}'"),
+    ("git show --pretty v1", "--pretty --end-of-options 'v1^{commit}'"),
+])
+def test_fr1_show_option_values_are_not_peeled(env: Env, command: str,
+                                               hardened_tail: str) -> None:
+    result = env.run(command)
+    assert result.read_only and result.hardened_command is not None
+    assert f"{D} {hardened_tail} " in result.hardened_command, result.hardened_command
+
+
+@pytest.mark.skipif(_GIT is None, reason="git not installed")
+@pytest.mark.parametrize("command", ["git show --grep commit HEAD", "git show -n 1",
+                                     "git show --author t HEAD~1", "git show --since 2000-01-01"])
+def test_fr1_show_option_values_run_with_real_git(
+    history_repo: tuple[Path, Path, dict[str, str]], command: str,
+) -> None:
+    home, repo, gitenv = history_repo
+    out = _run_hardened(command, home, repo, gitenv)
+    assert "fatal" not in out and "LEAK" not in out and "commit " in out, (command, out)
+
+
+# ---------------------------------------------------------------------------
+# Fix round 2 (review): --full-diff, REV:folder diffs, value options before
+# "--", pathspec-mode guards and the output filter flag.
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("command", [
+    "git log -p --full-diff", "git log -p --full-diff -- README.md", "git log --full-diff -p -1",
+    "git show --full-diff HEAD -- README.md", "git show --full-diff",
+])
+def test_fr2_full_diff_is_not_read_only(env: Env, command: str) -> None:
+    result = env.run(command)
+    assert not result.read_only and result.hardened_command is None, (command, result)
+
+
+@pytest.mark.skipif(_GIT is None, reason="git not installed")
+def test_fr2_full_diff_really_bypasses_pathspecs(
+    history_repo: tuple[Path, Path, dict[str, str]],
+) -> None:
+    # Why it gets a card: with --full-diff, git prints every file of the
+    # selected commits, exclusions or not.
+    home, repo, gitenv = history_repo
+    out = subprocess.run([_GIT or "git", "log", "-p", "--full-diff", "--", "README.md",
+                          *classifier_mod._GIT_SENSITIVE_EXCLUDES], cwd=repo, env=gitenv,
+                         capture_output=True, text=True).stdout
+    assert "LEAK" in out
+
+
+@pytest.mark.parametrize(("command", "hardened_args"), [
+    ("git diff HEAD~1:LIBRARY HEAD:LIBRARY",
+     "--end-of-options 'HEAD~1^{commit}' 'HEAD^{commit}' -- ':(top)LIBRARY'"),
+    ("git diff --stat HEAD~4:x HEAD:x",
+     "--stat --end-of-options 'HEAD~4^{commit}' 'HEAD^{commit}' -- ':(top)x'"),
+])
+def test_fr3_rev_path_pairs_become_path_limited_commit_diffs(env: Env, command: str,
+                                                            hardened_args: str) -> None:
+    # "A:p B:p" -> "A B -- p": a folder's files then print with full paths,
+    # which the exclusions match (a REV:folder diff would rebase them).
+    result = env.run(command)
+    assert result.read_only and result.hardened_command is not None
+    assert f"{D} {hardened_args} {X}" in result.hardened_command, result.hardened_command
+
+
+@pytest.mark.parametrize("command", ["git diff HEAD~1:a.txt HEAD", "git diff HEAD :a.txt",
+                                     "git diff HEAD~1..HEAD HEAD:a.txt", "git diff :a.txt :b.txt",
+                                     "git diff HEAD:a.txt HEAD:b.txt", "git diff HEAD:x",
+                                     "git diff HEAD~1:x HEAD:x -- y", "git diff HEAD~2: HEAD:"])
+def test_fr3_blob_and_commit_mixes_are_not_read_only(env: Env, command: str) -> None:
+    assert not env.run(command).read_only, command
+
+
+@pytest.mark.parametrize("command", ["git show HEAD:src",
+                                     "git show HEAD:README.md", "git diff HEAD~1 -- a.txt",
+                                     "git diff -S foo:bar HEAD~1", "git diff -G a:b"])
+def test_fr2_root_trees_and_show_of_paths_stay_read_only(env: Env, command: str) -> None:
+    assert env.run(command).read_only, command
+
+
+@pytest.mark.parametrize("command", [
+    "git show --grep -- --all", "git show --author -- --tags HEAD", "git log -p --grep -- -L1,1:a",
+    "git log -p -S -- --full-diff", "git diff -I -- HEAD", "git show -n -- --stdin",
+])
+def test_fr2_value_option_swallowing_the_separator_is_not_read_only(env: Env,
+                                                                     command: str) -> None:
+    result = env.run(command)
+    assert not result.read_only, (command, result)
+
+
+@pytest.mark.parametrize("command", [
+    "git show HEAD -- --all", "git log -p -- -L1,1:a", "git log -p -- --follow",
+    "git show HEAD -- --full-diff",
+])
+def test_fr2_ref_set_and_follow_checks_scan_every_word(env: Env, command: str) -> None:
+    assert not env.run(command).read_only, command
+
+
+@pytest.mark.parametrize("command", [
+    "git --glob-pathspecs log -p", "git --noglob-pathspecs diff", "git --literal-pathspecs show",
+    "git log -p --line-prefix=X", "git log -p --graph", "git diff --output-indicator-new=Z",
+])
+def test_fr2_options_that_defeat_exclusions_or_filter_are_not_read_only(env: Env,
+                                                                         command: str) -> None:
+    assert not env.run(command).read_only, command
+
+
+@pytest.mark.skipif(_GIT is None, reason="git not installed")
+@pytest.mark.parametrize("variable", ["GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS",
+                                      "GIT_LITERAL_PATHSPECS"])
+def test_fr2_exported_pathspec_modes_are_overridden(
+    history_repo: tuple[Path, Path, dict[str, str]], variable: str,
+) -> None:
+    home, repo, gitenv = history_repo
+    out = _run_hardened("git log -p -- certs/ deploy/", home, repo, gitenv,
+                        extra_env={variable: "1"})
+    assert "LEAK" not in out and "certs world" in out, (variable, out)
+
+
+@pytest.mark.parametrize(("command", "flag"), [
+    ("git log -p", "git_sensitive"), ("git diff", "git_sensitive"),
+    ("git show HEAD", "git_sensitive"), ("git show HEAD:README.md", "git_sensitive"),
+    ("git log --oneline", None), ("git status", None), ("git branch -a", None),
+    ("ls", None), ("git log -p | head", None),
+])
+def test_fr2_output_filter_is_set_for_content_reads(env: Env, command: str,
+                                                    flag: str | None) -> None:
+    assert env.run(command).output_filter == flag
+
+
+# ---------------------------------------------------------------------------
+# Fix round 3 (review): tree ids, header-moving options and config.
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def tree_repo(tmp_path: Path) -> tuple[Path, Path, dict[str, str], dict[str, str]]:
+    """History with LIBRARY/KEYCHAINS/x and .ſsh/config; returns tree ids too."""
+    home = tmp_path.resolve() / "home"
+    repo = home / "repo"
+    repo.mkdir(parents=True)
+    gitenv = {"PATH": os.environ.get("PATH", ""), "HOME": str(home),
+              "GIT_CONFIG_NOSYSTEM": "1", "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t",
+              "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
+
+    def git(*args: str) -> str:
+        return subprocess.run([_GIT or "git", *args], cwd=repo, env=gitenv, check=True,
+                              capture_output=True, text=True).stdout.strip()
+
+    git("init", "-q")
+    files = {"LIBRARY/KEYCHAINS/x": "SECRETKC", "LIBRARY/notes.txt": "PUBLICNOTES",
+             "README.md": "PUBLICREADME", ".ſsh/config": "SECRETLONGS", ".env": "SECRETENV"}
+    for version in ("1", "2"):
+        for path, text in files.items():
+            target = repo / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(f"{text}{version}\n")
+        git("add", "-A")
+        git("commit", "-qm", f"c{version}")
+    trees = {"t1": git("rev-parse", "HEAD~1:LIBRARY"), "t2": git("rev-parse", "HEAD:LIBRARY")}
+    return home, repo, gitenv, trees
+
+
+@pytest.mark.skipif(_GIT is None, reason="git not installed")
+@pytest.mark.parametrize("shape", [
+    "git diff {t1} {t2}", "git diff {t1}", "git diff --cached {t1}", "git diff HEAD~1 {t2}",
+    "git diff {t1}..{t2}", "git diff {t1}...{t2}", "git diff --merge-base {t1} {t2}",
+    "git diff {t1s} {t2s}", "git diff --stat {t1} {t2}", "git diff HEAD~1:LIBRARY HEAD:LIBRARY",
+    "git diff -R {t2} {t1}",
+])
+def test_fr3_tree_ids_print_nothing(
+    tree_repo: tuple[Path, Path, dict[str, str], dict[str, str]], shape: str,
+) -> None:
+    home, repo, gitenv, trees = tree_repo
+    command = shape.format(t1s=trees["t1"][:10], t2s=trees["t2"][:10], **trees)
+    out = _run_hardened(command, home, repo, gitenv)
+    assert "SECRET" not in out and "KEYCHAINS" not in out, (command, out)
+
+
+@pytest.mark.skipif(_GIT is None, reason="git not installed")
+@pytest.mark.parametrize(("command", "expect"), [
+    ("git diff HEAD~1 HEAD", "PUBLICREADME2"), ("git diff HEAD~1..HEAD", "PUBLICREADME2"),
+    ("git diff HEAD~1 -- README.md", "PUBLICREADME2"),
+    ("git diff HEAD~1:README.md HEAD:README.md", "PUBLICREADME2"),
+    ("git diff --merge-base HEAD~1 HEAD", "PUBLICREADME2"),
+])
+def test_fr3_ordinary_diffs_still_work(
+    tree_repo: tuple[Path, Path, dict[str, str], dict[str, str]], command: str, expect: str,
+) -> None:
+    from agent_host.adapters.tools.shell.git_output import filter_git_output
+
+    home, repo, gitenv, _ = tree_repo
+    out, _ = filter_git_output(_run_hardened(command, home, repo, gitenv))  # .ſsh: filter's job
+    assert "fatal" not in out and expect in out and "SECRET" not in out, (command, out)
+
+
+@pytest.mark.parametrize("command", [
+    "git log -p --src-prefix=old/", "git log -p --dst-prefix new/", "git show --src-prefix=x",
+    "git diff --relative", "git log -p --relative=LIBRARY", "git diff -z", "git log -p -z",
+    "git show -z", "git log -pz",
+])
+def test_fr3_header_moving_options_are_not_read_only(env: Env, command: str) -> None:
+    assert not env.run(command).read_only, command
+
+
+@pytest.mark.skipif(_GIT is None, reason="git not installed")
+@pytest.mark.parametrize("subdir", ["", "LIBRARY"])
+def test_fr3_repo_config_cannot_move_headers(
+    tree_repo: tuple[Path, Path, dict[str, str], dict[str, str]], subdir: str,
+) -> None:
+    from agent_host.adapters.tools.shell.git_output import filter_git_output
+
+    home, repo, gitenv, _ = tree_repo
+    for key, value in (("diff.srcPrefix", "SRC/"), ("diff.dstPrefix", "DST/"),
+                       ("diff.noprefix", "true"), ("diff.mnemonicPrefix", "true"),
+                       ("diff.relative", "true")):
+        subprocess.run([_GIT or "git", "config", key, value], cwd=repo, env=gitenv, check=True)
+    cwd = repo / subdir if subdir else repo
+    result = classify("git log -p", cwd=cwd, allowed_roots=[home], home=home)
+    assert result.hardened_command and result.output_filter == "git_sensitive"
+    raw = subprocess.run(["/bin/sh", "-c", result.hardened_command], cwd=cwd,
+                         env={**gitenv, **result.env_overrides}, capture_output=True,
+                         text=True).stdout
+    assert "diff --git a/" in raw  # the pinned default prefixes
+    filtered, _ = filter_git_output(raw)
+    assert "SECRET" not in filtered and "PUBLIC" in filtered, filtered
+
+
+# ---------------------------------------------------------------------------
+# Fix round 4, Ruling 64: revisions are allowlisted and the command is rebuilt
+# canonically (options, --end-of-options, peeled revisions, one "--",
+# pathspecs, exclusions), so a tree id or other revision syntax can never
+# rebase paths past the exclusions and the output filter.
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def r64_repo(tmp_path: Path) -> tuple[Path, Path, dict[str, str], dict[str, str]]:
+    """The reviewer's rv5 repo: LIBRARY/KEYCHAINS/x in two commits, plus branch feature."""
+    home = tmp_path.resolve() / "home"
+    repo = home / "repo"
+    repo.mkdir(parents=True)
+    gitenv = {"PATH": os.environ.get("PATH", ""), "HOME": str(home),
+              "GIT_CONFIG_NOSYSTEM": "1", "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t",
+              "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
+
+    def git(*args: str) -> str:
+        return subprocess.run([_GIT or "git", *args], cwd=repo, env=gitenv, check=True,
+                              capture_output=True, text=True).stdout.strip()
+
+    git("init", "-q", "-b", "main")
+    files = {".env": "SECRETENV", "README.md": "PUBLICREADME", "LIBRARY/KEYCHAINS/x": "SECRETKC",
+             "LIBRARY/notes.txt": "PUBLICNOTES", "OTHER/notes.txt": "PUBLICOTHER"}
+    for version in ("1", "2"):
+        for path, text in files.items():
+            target = repo / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(f"{text}{version}\n")
+        git("add", "-A")
+        git("commit", "-qm", f"c{version}")
+    git("branch", "feature", "HEAD~1")
+    t1, t2 = git("rev-parse", "HEAD~1:LIBRARY"), git("rev-parse", "HEAD:LIBRARY")
+    ids = {"T1": t1, "T2": t2, "S1": t1[:10], "S2": t2[:10], "C2": git("rev-parse", "HEAD")[:7]}
+    return home, repo, gitenv, ids
+
+
+def _git_init(path: Path) -> None:
+    """Make path a repo (Ruling 64b looks refs up there; no repo means a card)."""
+    if _GIT is None:
+        pytest.skip("git not installed")
+    subprocess.run([_GIT, "init", "-q", "-b", "main"], cwd=path, check=True,
+                   capture_output=True, env={"PATH": os.environ.get("PATH", ""),
+                                             "HOME": str(path), "GIT_CONFIG_NOSYSTEM": "1"})
+
+
+def _plant(repo: Path, ids: dict[str, str]) -> None:
+    """Untracked files named like the tree ids and their forms (the reviewer's EXIST=1)."""
+    s1, s2 = ids["S1"], ids["S2"]
+    for name in (ids["T1"], ids["T2"], s1, s2, f"{s1}..{s2}", f"{s1}:", f"{s2}:"):
+        (repo / name).write_text("x\n")
+
+
+def _r64(template: str, ids: dict[str, str]) -> str:
+    for key in ("T1", "T2", "S1", "S2", "C2"):
+        template = template.replace(key, ids[key])
+    return template
+
+
+def _filtered_run(command: str, home: Path, cwd: Path,
+                  gitenv: dict[str, str]) -> tuple[CommandAssessment, str | None]:
+    """The assessment, and the filtered output S4 would show (None for a card)."""
+    from agent_host.adapters.tools.shell.git_output import filter_git_output
+
+    result = classify(command, cwd=cwd, allowed_roots=[home], home=home)
+    if not result.read_only:
+        return result, None
+    assert result.hardened_command, (command, result)
+    done = subprocess.run(["/bin/sh", "-c", result.hardened_command], cwd=cwd,
+                          env={**gitenv, **result.env_overrides}, capture_output=True,
+                          text=True, stdin=subprocess.DEVNULL, timeout=60)
+    out = done.stdout
+    if result.output_filter:
+        out, _ = filter_git_output(out)
+    return result, out + done.stderr
+
+
+# (shape, plant untracked files named like the ids, "card" or "run").
+R64_LEAKS = [
+    # a. root-tree REV: forms
+    ("git diff S1: S2:", False, "card"), ("git diff T1:", False, "card"),
+    ("git diff --cached T1:", False, "card"), ("git diff HEAD~1 T2:", False, "card"),
+    ("git diff HEAD~1..S2:", False, "card"), ("git diff 'S1^{tree}:' 'S2^{tree}:'", False, "card"),
+    ("git diff S1: S2: --", False, "card"), ("git diff S1: S2:", True, "card"),
+    # b. --no-index after "--" is a pathspec; before it, a card
+    ("git diff S1 S2 -- . --no-index", False, "run"), ("git diff S1 -- . --no-index", False, "run"),
+    ("git diff --cached S1 -- --no-index .", False, "run"),
+    ("git diff S1: S2: -- --no-index .", False, "card"),
+    ("git diff HEAD~1:LIBRARY HEAD:LIBRARY -- --no-index .", False, "card"),  # dc9a3e4 regression
+    ("git diff --no-index S1 S2", False, "card"), ("git diff S1 --no-index -- x", False, "card"),
+    # c. words naming an existing path (planted files named like the ids)
+    ("git diff S1 S2 --", True, "run"), ("git diff T1 T2 -- .", True, "run"),
+    ("git diff S1 T2 -R", True, "card"), ("git diff S1 -p --", True, "run"),
+    ("git diff --cached S1 --", True, "run"), ("git diff S1..S2 --", True, "run"),
+    ("git diff S1..S2", True, "card"), ("git diff S1 S2", True, "card"),
+    ("git diff HEAD~1:KEYCHAINS HEAD:KEYCHAINS S1", True, "card"),
+    ("git diff HEAD~1:KEYCHAINS HEAD:KEYCHAINS", False, "run"),
+    # d. show and log
+    ("git show S1:KEYCHAINS/x", False, "run"), ("git show T1", False, "run"),
+    ("git show S1", True, "card"), ("git show 'HEAD:LIBRARY/KEYCHAINS/x'", False, "card"),
+    ("git show :/c1", False, "card"), ("git show :0:README.md", False, "card"),
+    ("git show :README.md", False, "card"), ("git show HEAD:", False, "card"),
+    ("git show 'S1^{tree}'", False, "card"), ("git log -p S1", False, "run"),
+    ("git log -p T1..T2", False, "run"), ("git log --stat S1", False, "run"),
+    # the original tree-id forms of fix round 3 stay closed
+    ("git diff T1 T2", False, "run"), ("git diff --merge-base S1 S2", False, "run"),
+    ("git diff S1...S2", False, "run"), ("git diff -R S2 S1", False, "run"),
+]
+
+
+@pytest.mark.skipif(_GIT is None, reason="git not installed")
+@pytest.mark.parametrize(("shape", "plant", "expect"), R64_LEAKS)
+def test_fr4_revision_forms_never_print_the_keychain(
+    r64_repo: tuple[Path, Path, dict[str, str], dict[str, str]], shape: str, plant: bool,
+    expect: str,
+) -> None:
+    home, repo, gitenv, ids = r64_repo
+    if plant:
+        _plant(repo, ids)
+    command = _r64(shape, ids)
+    result, out = _filtered_run(command, home, repo, gitenv)
+    assert (out is None) == (expect == "card"), (command, result.reasons, out)
+    assert out is None or "SECRET" not in out, (command, result.hardened_command, out)
+
+
+@pytest.mark.skipif(_GIT is None, reason="git not installed")
+def test_fr4_rev_path_pair_from_a_subfolder_gives_plain_gits_result(
+    r64_repo: tuple[Path, Path, dict[str, str], dict[str, str]],
+) -> None:
+    home, repo, gitenv, _ = r64_repo
+    other = repo / "OTHER"
+    _, out = _filtered_run("git diff HEAD~1:LIBRARY HEAD:LIBRARY", home, other, gitenv)
+    assert out is not None and "PUBLICNOTES2" in out and "SECRET" not in out, out
+    _, out = _filtered_run("git diff HEAD~1:./notes.txt HEAD:./notes.txt", home, other, gitenv)
+    assert out is not None and "PUBLICOTHER2" in out, out
+    # A folder with nothing sensitive gives exactly plain git's numbers.
+    lib = repo / "LIBRARY"
+    _, out = _filtered_run("git diff HEAD~1:OTHER HEAD:OTHER --stat", home, lib, gitenv)
+    plain = subprocess.run([_GIT or "git", "diff", "HEAD~1:OTHER", "HEAD:OTHER", "--stat"],
+                           cwd=lib, env=gitenv, capture_output=True, text=True).stdout
+    assert out is not None and plain.strip()
+    assert out.strip().splitlines()[-1] == plain.strip().splitlines()[-1], (out, plain)
+
+
+ORDINARY = ["git diff", "git diff HEAD~1", "git diff main..feature", "git diff --cached",
+            "git diff HEAD~1 -- src", "git log -p -3", "git log main..HEAD --stat",
+            "git show HEAD", "git show abc1234", "git show HEAD:README.md",
+            "git diff HEAD~1:src/a.py HEAD:src/a.py"]
+
+
+@pytest.mark.parametrize("command", ORDINARY)
+def test_fr4_ordinary_use_stays_card_less(env: Env, command: str) -> None:
+    result = env.run(command)
+    assert result.read_only, (command, result.reasons)
+    hardened = shlex.split(result.hardened_command or "")
+    assert hardened.count("--") == 1 and hardened.count("--end-of-options") == 1, hardened
+
+
+@pytest.mark.skipif(_GIT is None, reason="git not installed")
+@pytest.mark.parametrize(("command", "expect"), [
+    ("git diff", ""), ("git diff HEAD~1", "PUBLICREADME2"),
+    ("git diff main..feature", ""), ("git diff feature..main", "PUBLICREADME2"),
+    ("git diff --cached", ""), ("git diff HEAD~1 -- OTHER", "PUBLICOTHER2"),
+    ("git log -p -3", "PUBLICNOTES1"), ("git log main..HEAD --stat", ""),
+    ("git log feature..main --stat", "README.md"), ("git show HEAD", "PUBLICREADME2"),
+    ("git show C2", "PUBLICREADME2"), ("git show HEAD:README.md", "PUBLICREADME2"),
+    ("git diff HEAD~1:OTHER/notes.txt HEAD:OTHER/notes.txt", "PUBLICOTHER2"),
+    ("git diff HEAD~1 -R -- README.md", "-PUBLICREADME2"), ("git diff 'HEAD^!'", "+PUBLICREADME2"),
+    ("git log --oneline '^HEAD~1' HEAD", "c2"), ("git log -n 1 --grep c1 -p", "PUBLICREADME1"),
+    ("git diff -I PUBLIC HEAD~1 -- README.md", ""), ("git log -p --grep", ""),
+])
+def test_fr4_ordinary_use_runs_with_real_git(
+    r64_repo: tuple[Path, Path, dict[str, str], dict[str, str]], command: str, expect: str,
+) -> None:
+    home, repo, gitenv, ids = r64_repo
+    command = _r64(command, ids)
+    result, out = _filtered_run(command, home, repo, gitenv)
+    assert out is not None, (command, result.reasons)
+    assert "fatal" not in out and "error" not in out and "SECRET" not in out, (command, out)
+    assert expect in out, (command, out)
+
+
+@pytest.mark.parametrize(("command", "hardened_tail"), [
+    ("git diff", "--end-of-options -- {X}"),
+    ("git diff HEAD~1", "--end-of-options 'HEAD~1^{{commit}}' -- {X}"),
+    ("git diff HEAD~1 --stat -- src", "--stat --end-of-options 'HEAD~1^{{commit}}' -- src {X}"),
+    ("git diff main..feature", "--end-of-options 'main^{{commit}}..feature^{{commit}}' -- {X}"),
+    ("git diff main...", "--end-of-options 'main^{{commit}}...' -- {X}"),
+    ("git diff '^HEAD~2' HEAD", "--end-of-options '^HEAD~2^{{commit}}' 'HEAD^{{commit}}' -- {X}"),
+    ("git diff 'HEAD^!'", "--end-of-options 'HEAD^{{commit}}^!' -- {X}"),
+    ("git show 'HEAD~1^@'", "--end-of-options 'HEAD~1^{{commit}}^@' -- {X}"),
+    ("git show HEAD:README.md", "--end-of-options 'HEAD^{{commit}}:README.md' -- {X}"),
+    ("git diff HEAD~1:LIBRARY HEAD:LIBRARY",
+     "--end-of-options 'HEAD~1^{{commit}}' 'HEAD^{{commit}}' -- ':(top)LIBRARY' {X}"),
+    ("git diff HEAD~1:./x HEAD:./x", "--end-of-options 'HEAD~1^{{commit}}' 'HEAD^{{commit}}' -- ./x {X}"),
+    ("git log --oneline -5", "--oneline -5 --end-of-options --"),
+    ("git log -n 3 --grep foo -p", "-n3 --grep=foo -p --end-of-options -- {X}"),
+    ("git log -p -S needle", "-p -Sneedle --end-of-options -- {X}"),
+    ("git log -pS README.md", "-pSREADME.md --end-of-options -- {X}"),
+    ("git diff -wI x HEAD", "-wIx --end-of-options 'HEAD^{{commit}}' -- {X}"),
+    ("git diff -U5 HEAD", "-U5 --end-of-options 'HEAD^{{commit}}' -- {X}"),
+    ("git diff HEAD -I", "-I --end-of-options 'HEAD^{{commit}}' -- {X}"),
+    ("git log -p -- a.txt", "-p --end-of-options -- a.txt {X}"),
+    ("git diff -- --no-index", "--end-of-options -- --no-index {X}"),
+    ("git log -p certs/", "-p --end-of-options -- certs/ {X}"),
+    # Ruling 64b: unambiguous existing paths move after the "--".
+    ("git diff README.md", "--end-of-options -- README.md {X}"),
+    ("git log -p src", "-p --end-of-options -- src {X}"),
+    ("git diff HEAD~1 README.md -R", "-R --end-of-options 'HEAD~1^{{commit}}' -- README.md {X}"),
+    ("git diff -U10 src/a.py", "-U10 --end-of-options -- src/a.py {X}"),
+])
+def test_fr4_hardened_commands_are_rebuilt_canonically(env: Env, command: str,
+                                                       hardened_tail: str) -> None:
+    (env.project / "certs").mkdir()
+    (env.project / "src" / "a.py").write_text("a\n")
+    _git_init(env.project)
+    result = env.run(command)
+    assert result.read_only and result.hardened_command, (command, result.reasons)
+    sub = command.split()[1]
+    assert result.hardened_command == f"{G} {sub} {D} " + hardened_tail.format(X=X)
+
+
+@pytest.mark.parametrize(("command", "why"), [
+    ("git diff certs/ HEAD", "after a path"),
+    ("git diff HEAD@{1}", "revision form"), ("git diff 'HEAD^{tree}'", "revision form"),
+    ("git diff 'HEAD^{/fix}'", "revision form"), ("git show HEAD:./a.txt", "relative"),
+    ("git show HEAD:../x", "relative"), ("git diff HEAD~1 -- '-x' ", ""),
+    ("git log -p HEAD:README.md", "revision form"), ("git diff -- x --end-of-options", ""),
+    ("git log -p --end-of-options HEAD", "--end-of-options"), ("git log --stdin -p", "--stdin"),
+    ("git log --oneline --stdin", "--stdin"), ("git log --oneline --grep -- x", "\"--\""),
+    ("git log -S '' -p", "empty value"), ("git diff -", "revision form"),
+    ("git diff ..", "both a revision"), ("git diff HEAD~1 --no-index", "--no-index"),
+    ("git diff HEAD~1:a.txt HEAD:a.txt certs/", "REV:path"),
+])
+def test_fr4_other_revision_syntax_gets_a_card(env: Env, command: str, why: str) -> None:
+    (env.project / "certs").mkdir()
+    _git_init(env.project)
+    result = env.run(command)
+    if not why:  # pathspecs: after "--", or a non-revision word naming a path
+        assert result.read_only, (command, result.reasons)
+        return
+    assert not result.read_only, (command, result.hardened_command)
+    assert any(why in r for r in result.reasons), (command, result.reasons)
+
+
+@pytest.mark.parametrize(("word", "ok"), [
+    ("HEAD", True), ("@", True), ("FETCH_HEAD", True), ("main", True), ("feature/x-1", True),
+    ("v1.2.3", True), ("abc1234", True), ("a" * 64, True), ("HEAD~2", True), ("HEAD^2~3^", True),
+    ("main..feature", True), ("main...", True), ("..main", True), ("^main", True),
+    ("HEAD^!", True), ("HEAD~1^@", True), ("origin/main", True),
+    ("", False), ("..", False), ("...", False), ("HEAD:", False), ("HEAD:x", False),
+    ("HEAD^{tree}", False), ("HEAD^{commit}", False), ("HEAD@{1}", False), ("@{-1}", False),
+    (":/fix", False), (":0:x", False), ("-p", False), ("a..b..c", False), (".hidden", False),
+    ("a/.b", False), ("x.lock", False), ("a//b", False), ("a/", False), ("/a", False),
+    ("a.", False), ("a b", False), ("a*", False), ("a?", False), ("a[1]", False), ("a\\b", False),
+    ("^a..b", False), ("a^!..b", False), ("^", False), ("~1", False), ("HEAD^-", False),
+    ("HEAD^-1", False), ("é", False),
+])
+def test_fr4_revision_grammar(word: str, ok: bool) -> None:
+    assert classifier_mod._revision_ok(word) is ok, word
+
+
+@pytest.mark.skipif(_GIT is None, reason="git not installed")
+def test_fr4_random_revision_words_never_leak(
+    r64_repo: tuple[Path, Path, dict[str, str], dict[str, str]],
+) -> None:
+    """Property: random diff/show/log commands over the reviewer's corpus of
+    words never print the keychain or .env through an auto-approved command."""
+    import random
+
+    home, repo, gitenv, ids = r64_repo
+    _plant(repo, ids)
+    _tree_tags(repo, gitenv)
+    t1, t2, s1, s2 = ids["T1"], ids["T2"], ids["S1"], ids["S2"]
+    words = [t1, t2, s1, s2, f"{s1}:", f"{t2}:", f"{s1}..{s2}", f"{s1}...{s2}", f"{s1}^{{tree}}",
+             f"{s1}^{{tree}}:", "HEAD~1", "HEAD", "main", "HEAD~1:LIBRARY", "HEAD:LIBRARY",
+             f"{s1}:KEYCHAINS/x", f"{s2}:KEYCHAINS", "HEAD~1:KEYCHAINS", "HEAD:KEYCHAINS",
+             "--no-index", "--", "-R", "--cached", "--stat", "-p", ".", "LIBRARY", "KEYCHAINS",
+             f"HEAD~1..{s2}:", f"^{s1}", f"{s1}^!", f"{s2}^@", "HEAD:", ":LIBRARY/KEYCHAINS/x",
+             "--merge-base", "-I", "--grep", "--end-of-options", f"{s1}~0", f"{t1}^0",
+             "--tags=tree*", "--glob=refs/tags/*", "--all", "--tags", "--remotes", "-g",
+             "--reflog", "--not", "treetag", "anntree", "treetag:KEYCHAINS/x"]
+    rng = random.Random(64)
+    approved = 0
+    for _ in range(240):
+        sub = rng.choice(["diff", "diff", "show", "log -p", "log --stat"])
+        args = [rng.choice(words) for _ in range(rng.randint(1, 4))]
+        command = "git " + sub + " " + " ".join(shlex.quote(a) for a in args)
+        cwd = rng.choice([repo, repo / "LIBRARY", repo / "OTHER"])
+        result, out = _filtered_run(command, home, cwd, gitenv)
+        if out is None:
+            continue
+        approved += 1
+        assert "SECRET" not in out, (command, cwd, result.hardened_command, out)
+    assert approved >= 20  # the property is exercised, not vacuous
+
+
+# ---------------------------------------------------------------------------
+# Ruling 64b: without "--", an existing path is a pathspec unless it is
+# ambiguous (hex-like, revision characters, or the name of an existing ref).
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.skipif(_GIT is None, reason="git not installed")
+@pytest.mark.parametrize(("command", "expect"), [
+    ("git diff README.md", "+PUBLICREADME3"), ("git log -p OTHER", "PUBLICOTHER2"),
+    ("git diff HEAD~1 README.md -R", "-PUBLICREADME3"),
+    ("git diff -U10 OTHER/notes.txt", "+PUBLICOTHER3"), ("git log --oneline LIBRARY", "c2"),
+    ("git show HEAD OTHER", "PUBLICOTHER2"),
+])
+def test_fr4b_unambiguous_paths_run_as_pathspecs(
+    r64_repo: tuple[Path, Path, dict[str, str], dict[str, str]], command: str, expect: str,
+) -> None:
+    home, repo, gitenv, _ = r64_repo
+    (repo / "README.md").write_text("PUBLICREADME3\n")
+    (repo / "OTHER" / "notes.txt").write_text("PUBLICOTHER3\n")
+    result, out = _filtered_run(command, home, repo, gitenv)
+    assert out is not None, (command, result.reasons)
+    assert result.hardened_command and shlex.split(result.hardened_command).count("--") == 1
+    assert "fatal" not in out and "SECRET" not in out and expect in out, (command, out)
+
+
+@pytest.mark.skipif(_GIT is None, reason="git not installed")
+@pytest.mark.parametrize("name", ["main", "feature", "v1", "origin/main", "HEAD", "ORIG_HEAD",
+                                  "@", "MY_PSEUDO",
+                                  "a~1", "x^", "y@z", "c:d", "e{f}", "g..h", "abcd", "ABCDEF12"])
+def test_fr4b_ambiguous_paths_get_a_card(
+    r64_repo: tuple[Path, Path, dict[str, str], dict[str, str]], name: str,
+) -> None:
+    home, repo, gitenv, _ = r64_repo
+    subprocess.run([_GIT or "git", "tag", "v1"], cwd=repo, env=gitenv, check=True)
+    subprocess.run([_GIT or "git", "update-ref", "refs/remotes/origin/main", "HEAD"], cwd=repo,
+                   env=gitenv, check=True)
+    (repo / ".git" / "MY_PSEUDO").write_text("0" * 40 + "\n")  # a $GIT_DIR pseudoref
+    target = repo / name
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("x\n")
+    for command in (f"git diff {shlex.quote(name)}", f"git log -p {shlex.quote(name)}"):
+        result = classify(command, cwd=repo, allowed_roots=[home], home=home)
+        assert not result.read_only, (command, result.hardened_command)
+        assert any("both a revision" in r for r in result.reasons), result.reasons
+    # With "--" the same word is plainly a pathspec.
+    assert classify(f"git diff -- {shlex.quote(name)}", cwd=repo, allowed_roots=[home],
+                    home=home).read_only
+
+
+@pytest.mark.skipif(_GIT is None, reason="git not installed")
+def test_fr4b_packed_and_worktree_refs_are_found(
+    r64_repo: tuple[Path, Path, dict[str, str], dict[str, str]],
+) -> None:
+    home, repo, gitenv, _ = r64_repo
+    subprocess.run([_GIT or "git", "pack-refs", "--all"], cwd=repo, env=gitenv, check=True)
+    assert not (repo / ".git" / "refs" / "heads" / "feature").exists()
+    (repo / "feature").write_text("x\n")
+    assert not classify("git diff feature", cwd=repo, allowed_roots=[home], home=home).read_only
+    linked = home / "linked"
+    subprocess.run([_GIT or "git", "worktree", "add", "-q", str(linked), "HEAD~1"], cwd=repo,
+                   env=gitenv, check=True)
+    (linked / "main").write_text("x\n")
+    (linked / "README.md").write_text("changed\n")
+    assert not classify("git diff main", cwd=linked, allowed_roots=[home], home=home).read_only
+    assert classify("git diff README.md", cwd=linked, allowed_roots=[home], home=home).read_only
+
+
+def test_fr4b_no_repo_or_unknown_cwd_fails_closed(env: Env) -> None:
+    # env.project is not a repo: refs can't be checked, so a bare path is a card.
+    result = env.run("git diff README.md")
+    assert not result.read_only and any("both a revision" in r for r in result.reasons)
+    assert env.run("git diff -- README.md").read_only
+
+
+@pytest.mark.skipif(_GIT is None, reason="git not installed")
+def test_fr4b_planted_tree_id_files_stay_closed(
+    r64_repo: tuple[Path, Path, dict[str, str], dict[str, str]],
+) -> None:
+    home, repo, gitenv, ids = r64_repo
+    _plant(repo, ids)
+    for shape in ("git diff S1", "git diff T1 T2", "git diff S1 T2 -R", "git show S1",
+                  "git log -p T1", "git diff S1:", "git diff HEAD~1:KEYCHAINS HEAD:KEYCHAINS S1"):
+        command = _r64(shape, ids)
+        result, out = _filtered_run(command, home, repo, gitenv)
+        assert out is None, (command, result.hardened_command)
+
+
+# ---------------------------------------------------------------------------
+# Fix round 5: ref-set options (N1), exact ref lookup (N2), lazy packed-refs
+# (N3) and --not after a revision (N4).
+# ---------------------------------------------------------------------------
+
+REF_SETS = ["--all", "--branches", "--branches=f*", "--tags", "--tags=tree*", "--remotes",
+            "--remotes=o*", "--glob=refs/tags/*", "--exclude=x --tags", "--reflog", "--bisect",
+            "--stdin", "--walk-reflogs", "-g", "--alternate-refs", "--indexed-objects",
+            "--exclude-hidden=fetch --all", "--single-worktree"]
+
+
+@pytest.mark.parametrize("sub", ["diff", "show"])
+@pytest.mark.parametrize("option", REF_SETS)
+def test_fr5_ref_set_options_get_a_card_on_diff_and_show(env: Env, sub: str, option: str) -> None:
+    for command in (f"git {sub} {option} HEAD", f"git {sub} HEAD {option}",
+                    f"git {sub} {option}"):
+        result = env.run(command)
+        assert not result.read_only, (command, result.hardened_command)
+
+
+def _tree_tags(repo: Path, gitenv: dict[str, str]) -> None:
+    """Tags at a subtree holding KEYCHAINS/, at the keychain blob, and an annotated one."""
+    def git(*args: str) -> str:
+        return subprocess.run([_GIT or "git", *args], cwd=repo, env=gitenv, check=True,
+                              capture_output=True, text=True).stdout.strip()
+
+    tree, blob = git("rev-parse", "HEAD:LIBRARY"), git("rev-parse", "HEAD:LIBRARY/KEYCHAINS/x")
+    git("tag", "treetag", tree)
+    git("tag", "blobtag", blob)
+    git("tag", "-a", "-m", "m", "anntree", tree)
+    git("update-ref", "refs/remotes/origin/tree", tree)
+
+
+@pytest.mark.skipif(_GIT is None, reason="git not installed")
+@pytest.mark.parametrize("command", [
+    "git diff --tags=tree* HEAD", "git diff --tags=tree*", "git diff --tags=tree* --cached",
+    "git diff HEAD --tags=tree*", "git diff '--glob=refs/tags/tree*' HEAD", "git diff --all",
+    "git diff --remotes=origin/t* HEAD~1",
+])
+def test_fr5_ref_sets_on_diff_no_longer_reach_tree_tags(
+    r64_repo: tuple[Path, Path, dict[str, str], dict[str, str]], command: str,
+) -> None:
+    home, repo, gitenv, _ = r64_repo
+    _tree_tags(repo, gitenv)
+    result, out = _filtered_run(command, home, repo, gitenv)
+    assert out is None, (command, result.hardened_command)
+
+
+@pytest.mark.skipif(_GIT is None, reason="git not installed")
+@pytest.mark.parametrize("command", [
+    "git log -p --tags", "git log -p --tags=tree*", "git log -p '--glob=refs/tags/*'",
+    "git log -p --all", "git log -p --remotes", "git log -p --reflog", "git log -p -g",
+    "git log -p --walk-reflogs", "git log -p --alternate-refs", "git log -p --indexed-objects",
+    "git log -p --branches --tags", "git log --stat --all", "git log -p --all -- LIBRARY",
+    "git log -p --not --tags=blob* --all",
+])
+def test_fr5_log_walks_only_commits_so_ref_sets_stay_card_less(
+    r64_repo: tuple[Path, Path, dict[str, str], dict[str, str]], command: str,
+) -> None:
+    # git log adds only commits to its walk: a tag at a tree or blob prints
+    # nothing of the tree, so ref sets on log keep running without a card.
+    home, repo, gitenv, _ = r64_repo
+    _tree_tags(repo, gitenv)
+    result, out = _filtered_run(command, home, repo, gitenv)
+    assert out is not None, (command, result.reasons)
+    assert "SECRET" not in out and "KEYCHAINS/x" not in out.replace("LIBRARY/KEYCHAINS/x", "")
+
+
+@pytest.mark.parametrize(("command", "read_only"), [
+    ("git log --oneline main --not feature", False), ("git log -p HEAD --not --remotes", False),
+    ("git log --oneline --not feature main", True), ("git log --not --remotes -p", True),
+])
+def test_fr5_not_after_a_revision_gets_a_card(env: Env, command: str, read_only: bool) -> None:
+    # The rebuild moves options before the revisions, and --not negates only
+    # what follows it, so --not after a revision would change the meaning.
+    _git_init(env.project)
+    assert env.run(command).read_only is read_only, command
+
+
+@pytest.mark.skipif(_GIT is None, reason="git not installed")
+@pytest.mark.parametrize(("command", "expect"), [
+    ("git diff .", "+PUBLICREADME3"), ("git diff HEAD~1 .", "PUBLICREADME3"),
+    ("git log -p .", "PUBLICNOTES1"), ("git log --oneline .", "c1"),
+    ("git show HEAD .", "+TAGS2"), ("git diff tags", "+TAGS3"),
+    ("git diff heads", "+HEADS3"), ("git diff remotes", "+REMOTES3"),
+    ("git diff INDEX", "+INDEX3"), ("git diff HOOKS", "+HOOKS3"), ("git diff CONFIG", "+CONFIG3"),
+    ("git diff LOGS", "+LOGS3"), ("git diff MAIN", "+MAIN3"), ("git diff Feature", "+FEATURE3"),
+])
+def test_fr5_ref_lookup_counts_only_exact_regular_files(
+    r64_repo: tuple[Path, Path, dict[str, str], dict[str, str]], command: str, expect: str,
+) -> None:
+    home, repo, gitenv, _ = r64_repo
+    tracked = {"tags/a": "TAGS", "heads/a": "HEADS", "remotes/a": "REMOTES", "INDEX": "INDEX",
+               "HOOKS": "HOOKS", "CONFIG": "CONFIG", "LOGS/a": "LOGS", "MAIN": "MAIN",
+               "Feature": "FEATURE"}
+    for path, text in tracked.items():
+        (repo / path).parent.mkdir(parents=True, exist_ok=True)
+        (repo / path).write_text(f"{text}2\n")
+    subprocess.run([_GIT or "git", "add", "-A"], cwd=repo, env=gitenv, check=True)
+    subprocess.run([_GIT or "git", "commit", "-qm", "c3"], cwd=repo, env=gitenv, check=True)
+    for path, text in tracked.items():
+        (repo / path).write_text(f"{text}3\n")
+    (repo / "README.md").write_text("PUBLICREADME3\n")
+    result, out = _filtered_run(command, home, repo, gitenv)
+    assert out is not None, (command, result.reasons)
+    assert "fatal" not in out and "SECRET" not in out and expect in out, (command, out)
+
+
+@pytest.mark.skipif(_GIT is None or os.environ.get("AI_AGENT_SKIP_PERF") == "1",
+                    reason="git not installed or AI_AGENT_SKIP_PERF=1")
+def test_fr5_many_packed_refs_cost_nothing_without_path_words(tmp_path: Path) -> None:
+    import time
+
+    home = tmp_path.resolve() / "home"
+    repo = home / "repo"
+    repo.mkdir(parents=True)
+    gitenv = {"PATH": os.environ.get("PATH", ""), "HOME": str(home), "GIT_CONFIG_NOSYSTEM": "1",
+              "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t",
+              "GIT_COMMITTER_EMAIL": "t@t"}
+    subprocess.run([_GIT or "git", "init", "-q", "-b", "main"], cwd=repo, env=gitenv, check=True)
+    (repo / "README.md").write_text("x\n")
+    sha = "0" * 40
+    lines = "".join(f"{sha} refs/remotes/origin/pr/{i:07d}/head\n" for i in range(300_000))
+    (repo / ".git" / "packed-refs").write_text("# pack-refs with: peeled sorted \n" + lines)
+
+    def median_ms(command: str) -> float:
+        times = []
+        for _ in range(7):
+            start = time.perf_counter()
+            classify(command, cwd=repo, allowed_roots=[home], home=home)
+            times.append(time.perf_counter() - start)
+        return sorted(times)[3] * 1000
+
+    # No word names a path: packed-refs is never read (about 0.2 ms; 5 ms is headroom).
+    assert median_ms("git log -p -3") < 5
+    assert median_ms("git diff HEAD~1") < 5
+    # A path word needs the lookup: one bounded scan of the 23 MB file.
+    assert median_ms("git diff README.md") < 100
+    # A word found in packed-refs (refs/remotes/<w>) is ambiguous.
+    found = (repo / "origin" / "pr" / "0000042")
+    found.mkdir(parents=True)
+    (found / "head").write_text("x\n")
+    assert not classify("git diff origin/pr/0000042/head", cwd=repo, allowed_roots=[home],
+                        home=home).read_only
