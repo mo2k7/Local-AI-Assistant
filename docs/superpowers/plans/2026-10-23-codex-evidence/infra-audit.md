@@ -327,7 +327,12 @@ the real owner path despite a temporary `HOME`. The probe denies all owner-home 
 worktree reads and ancestor metadata, all network and native preference/security services; it
 only observes the returned path string. No real browser or owner Library access occurs. Required
 fix: preserve both explicit native-home/preference settings, keep secrets excluded, and extend the
-test-only native file sandbox to browser workers. Repair pending.
+test-only native file sandbox to browser workers. Implemented and passing28 focused checks,
+including actual Foundation home resolution and architecture controls. The older parser isolation
+test now retains the full shared owner-home boundary. An OS sandbox probe successfully loads the
+exact generated browser policy with a harmless Python worker; no WebKit/browser is substituted
+for rendering evidence. The strict full suite has only the missing-WebKit failures and no
+resource warnings/errors.
 
 **R6 — the shell workload harness leaves its subprocess pipes open.** The stricter R4 run
 exposes unclosed stdin/stdout when the shared harness fixture is released. Three focused real
@@ -349,8 +354,16 @@ architecture checks pass under strict resource/unraisable handling. The strict f
 has only missing-WebKit failures and no resource warnings/errors. No warning suppression or
 application event-loop changes are involved.
 
+**R8 — five remaining baseline Ruff import failures.** I1/I6 already removed two of the
+original seven failures. The remaining lint run identifies the implicit `BrowseWebPlugin`
+re-export, late `sys` imports in browse_web DNS/handler modules, the unused handler-level
+`drawbridge` import, and the logger statement preceding canonical error re-exports in
+`tool_parser.py`. Required fix: make the re-export explicit, move imports before executable
+statements, and remove the redundant import while preserving the imported client/policy types.
+No lint suppression or runtime fallback is needed. Cleanup and full validation pending.
+
 The isolated WebKit2370 binary is missing. This is a dependency prerequisite, not a reproduced
-application bug. The latest strict full run (R7) has23 WebKit-related failures and no resource warnings/errors.
+application bug. The latest strict full run (R5) has22 WebKit-related failures and no resource warnings/errors.
 SQLite, harness pipe and ambient event-loop leaks are repaired. OCR, proxy lifecycle and the unchanged replay timing checks remain green. Missing-browser timeout cases vary with process startup timing;
 a passing timeout case does not establish successful rendering.
 Read-only copying the installed dependency from the owner's Library was requested as a specific
@@ -459,9 +472,17 @@ external site, real user document or other worktree was modified by these probes
   only the known R7 event-loop finalizer. The first computer-use integration test, previously
   interrupted by harness pipe finalizers, now passes. No SQLite or Popen stream warning recurs.
 
-- R7 (commit ID recorded in the next report update): the isolated real-plugin regression failed
+- R7 `da91029`: the isolated real-plugin regression failed
   with the abandoned loop and two sockets (repo RED1 failure in15.73s, wall22.601s). Focused120
   passed in21.34s (wall22.118s), including real plugin transition, integration/scenario/adapter
   and architecture checks with diagnostic GC and strict warnings. Ruff clean. Full strict:
   5091passed23missing-WebKit-failed8skipped464.87s (wall466.644s), no warnings/errors. XML confirms
   every non-browser check passes, including the unchanged replay timing check.
+
+- R5 (commit ID recorded in the next report update): RED2 failures in0.61s (wall20.979s),
+  missing native override and actual Foundation home resolving outside the temporary directory.
+  The first fixed run exposed only Foundation's `/var` spelling for `/private/var`; the test now
+  allows those two exact temporary names and verifies they identify the same inode before
+  accepting the result. Focused28 passed in1.70s (wall8.469s); the generated browser sandbox loads
+  successfully in the OS with a harmless worker (1 passed,0.36s). Ruff clean, mypy zero. Full
+  strict5094passed22missing-WebKit-failed8skipped484.52s (wall486.341s), no warnings/errors.
