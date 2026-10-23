@@ -104,3 +104,14 @@ def test_explicit_unsupported_encoding_is_still_refused(reader, tmp_path: Path) 
     path.write_text("plain")
     result = reader.execute({"action": "read", "path": str(path), "encoding": "rot13"})
     assert not isinstance(result, Success)
+
+
+def test_iso2022_jp_mail_is_decoded(reader, tmp_path: Path) -> None:
+    """7-bit ISO-2022-JP (old Japanese mail) decodes as UTF-8 with escape codes;
+    a file that fits in one read is decoded properly."""
+    text = "件名: 会議の議事録\n明日の会議は十時からです。\n" * 10
+    path = tmp_path / "mail.txt"
+    path.write_bytes(text.encode("iso2022_jp"))
+    result = _read(reader, path)
+    assert result["text"] == text
+    assert result["encoding"] == "iso2022_jp" and not result["truncated"]

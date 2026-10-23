@@ -129,6 +129,17 @@ def read_text(stream: BinaryIO, arguments: dict[str, Any]) -> dict[str, Any]:
         encoding = _bomless_utf16(raw) if b"\0" in raw else None
         if encoding is None and b"\0" in raw:
             return unavailable("binary", "Can't read binary content; metadata is available.")
+    if (not encoding and start == 0 and start + len(raw) >= end
+            and (b"\x1b$B" in raw or b"\x1b$@" in raw)):
+        # ISO-2022-JP is stateful (no stable byte offsets), so it is decoded only
+        # when the whole file fits in this one read.
+        try:
+            whole = raw.decode("iso2022_jp")
+        except UnicodeDecodeError:
+            whole = None
+        if whole is not None and len(whole) <= maximum:
+            return {"kind": "text", "text": whole, "truncated": False,
+                    "encoding": "iso2022_jp"}
     if not encoding:
         try:
             codecs.getincrementaldecoder("utf-8")().decode(raw, final=False)
