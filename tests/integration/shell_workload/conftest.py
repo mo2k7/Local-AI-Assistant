@@ -97,8 +97,10 @@ def harness_binary() -> Path:
         pytest.skip(f"shell workload harness unavailable: {exc}")
 
 
-@pytest.fixture(scope="session")
+@pytest.fixture(scope="package")
 def world(harness_binary: Path, tmp_path_factory: pytest.TempPathFactory) -> Iterator[World]:
+    """The backend + harness for this package only: its patches (HOME, PATH, the scripted
+    model) are undone before any other test package runs."""
     from agent_host import main as main_module
     from agent_host.config import Config
     from agent_host.ipc import hot_reload as hot_reload_module
@@ -163,8 +165,8 @@ def world(harness_binary: Path, tmp_path_factory: pytest.TempPathFactory) -> Ite
         app.register(world.capabilities)
         yield world
     finally:
-        if app is not None:
-            app.close()
+        status = app.status() if app is not None and app.proc.poll() is None else {}
+        exit_code = app.close() if app is not None else None
         backend.stop()
         mp.undo()
         # Nothing the suite started may outlive it (jobs, servers, sandboxed shells).
@@ -173,4 +175,13 @@ def world(harness_binary: Path, tmp_path_factory: pytest.TempPathFactory) -> Ite
         while leftovers and time.monotonic() < deadline:
             time.sleep(0.2)
             leftovers = processes_under(str(root))
+        metrics = world.metrics if "world" in locals() else {}
+        metrics["teardown"] = {
+            "harness_exit_code": exit_code, "processes_left": len(leftovers),
+            "app_rpcs_sent": status.get("sent"), "app_rpcs_refused": status.get("failed"),
+        }
+        out = os.environ.get("SHELL_WORKLOAD_METRICS")
+        if out:
+            Path(out).write_text(json.dumps(metrics, indent=2, sort_keys=True))
         assert not leftovers, f"processes left behind: {[p[:300] for p in leftovers]}"
+        assert exit_code == 0, f"the harness did not end its sessions cleanly ({exit_code})"
