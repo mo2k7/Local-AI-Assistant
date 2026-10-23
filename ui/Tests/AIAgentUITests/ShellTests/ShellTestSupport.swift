@@ -50,12 +50,12 @@ final class OutputSink: @unchecked Sendable {
 extension ShellSession {
     /// Runs `command` and returns the result with its collected output.
     func exec(_ command: String, timeout: TimeInterval = 20, extraWritePaths: [URL] = [],
-              allowNetwork: Bool = false, background: Bool = false,
-              runId: String = UUID().uuidString) async -> (ShellRunResult, String) {
+              allowNetwork: Bool = false, background: Bool = false, allowOpen: Bool = false,
+              privileged: Bool = false, runId: String = UUID().uuidString) async -> (ShellRunResult, String) {
         let sink = OutputSink()
         let request = ShellRunRequest(runId: runId, command: command, timeout: timeout,
                                       extraWritePaths: extraWritePaths, allowNetwork: allowNetwork,
-                                      background: background)
+                                      background: background, allowOpen: allowOpen, privileged: privileged)
         let result = await run(request, onOutput: sink.handler)
         return (result, sink.text)
     }

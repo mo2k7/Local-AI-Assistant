@@ -35,9 +35,12 @@ struct ShellSessionTests {
         #expect(out == "cat|cat|0|dumb\n")
         // Nothing else from the app's environment leaks in.
         let (_, names) = await s.exec("env | cut -d= -f1 | grep -v '^_$' | sort | tr '\\n' ' '")
-        #expect(names == "CLICOLOR GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_KEY_1 GIT_CONFIG_KEY_2 GIT_CONFIG_KEY_3 "
-                + "GIT_CONFIG_NOSYSTEM GIT_CONFIG_VALUE_0 GIT_CONFIG_VALUE_1 GIT_CONFIG_VALUE_2 GIT_CONFIG_VALUE_3 "
-                + "GIT_PAGER GIT_TERMINAL_PROMPT GREP_COLORS HISTFILE HOME LANG NO_COLOR PAGER PATH PWD SHLVL TERM TMPDIR ")
+        let gitKeys = (0...8).map { "GIT_CONFIG_KEY_\($0)" }.joined(separator: " ")
+        let gitValues = (0...8).map { "GIT_CONFIG_VALUE_\($0)" }.joined(separator: " ")
+        let expected = "CLICOLOR GIT_ATTR_NOSYSTEM GIT_ATTR_SOURCE GIT_CONFIG_COUNT \(gitKeys) GIT_CONFIG_NOSYSTEM "
+            + "\(gitValues) GIT_NO_LAZY_FETCH GIT_PAGER GIT_TERMINAL_PROMPT GREP_COLORS HISTFILE HOME LANG "
+            + "NO_COLOR PAGER PATH PWD SHLVL TERM TMPDIR "
+        #expect(names == expected)
         await s.terminate()
     }
 
@@ -102,6 +105,12 @@ struct ShellSessionTests {
         let (_, listing) = await s.exec("ls -A \"$TMPDIR\"")
         for marker in ["pwned", "pwned2", "pwned3", "pwned4"] {
             #expect(!listing.split(separator: "\n").contains(Substring(marker)), "\(marker) was created")
+        }
+        let (_, gitEnv) = await s.exec("env | grep '^GIT_' | sort | tr '\\n' ' '")
+        for pair in ["GIT_ATTR_SOURCE=4b825dc642cb6eb9a060e54bf8d69288fbee4904", "GIT_ATTR_NOSYSTEM=1",
+                     "GIT_NO_LAZY_FETCH=1", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_KEY_8=core.attributesFile",
+                     "GIT_CONFIG_VALUE_8=/dev/null"] {
+            #expect(gitEnv.contains(pair), "missing \(pair)")
         }
         await s.terminate()
     }
@@ -309,13 +318,14 @@ struct ShellSessionTests {
         let s = fx.session()
         let connect = "(exec 3<>/dev/tcp/127.0.0.1/\(listener.port)) && echo CONNECTED"
         _ = await s.exec("export CARRIED=in; export PATH=\"/tmp/evil:$PATH\"")
-        let (r, out) = await s.exec("\(connect); echo \"carried=$CARRIED\"; echo \"path=$PATH\"; cd sub; export BACK=out",
-                                    allowNetwork: true)
+        let (r, out) = await s.exec("\(connect); echo \"carried=${CARRIED:-unset}\"; echo \"path=$PATH\"; "
+                                    + "cd sub; export BACK=out", allowNetwork: true)
         #expect(r.exitCode == 0)
         #expect(out.contains("CONNECTED"))
-        #expect(out.contains("carried=in"))
-        // An elevated shell starts from the session's own PATH, never one a
-        // default-sandbox command planted.
+        // Ruling 28: the elevated run starts from the session's FIXED clean
+        // environment — a variable the session exported is NOT carried in, and
+        // PATH is the session's own, never one a default-sandbox command planted.
+        #expect(out.contains("carried=unset"))
         #expect(out.contains("path=\(ShellFixture.path)\n"))
         #expect(r.cwd == fx.home.appendingPathComponent("sub").path)
         // Back on the default profile, with the elevated run's cwd and exports.

@@ -27,6 +27,34 @@ import Testing
     let root = URL(fileURLWithPath: "/tmp")
     let open = SandboxProfile.make(writeRoots: [root], deniedWrites: [], extraWritePaths: [], allowNetwork: true)
     #expect(!open.contains("network"))
+    #expect(open.contains("com.apple.dnssd.service"))                   // DNS re-allowed for network
+    #expect(open.contains("com.apple.trustd"))
+}
+
+@Test func sandboxProfileDeniesMachLookupByDefault() {
+    let root = URL(fileURLWithPath: "/tmp")
+    let profile = SandboxProfile.make(writeRoots: [root], deniedWrites: [], extraWritePaths: [], allowNetwork: false)
+    let lines = profile.split(separator: "\n").map(String.init)
+    let deny = try! #require(lines.firstIndex(of: "(deny mach-lookup)"))
+    let allow = try! #require(lines.firstIndex { $0.hasPrefix("(allow mach-lookup ") })
+    #expect(deny < allow)                                               // allowlist wins over the blanket deny
+    #expect(profile.contains("com.apple.system.opendirectoryd.libinfo"))
+    // Denied by default: not in the allowlist, so the blanket deny stands.
+    for service in ["com.apple.cfprefsd", "com.apple.coreservices.launchservicesd", "com.apple.lsd",
+                    "com.apple.securityd", "com.apple.SecurityServer", "com.apple.nsurlsessiond",
+                    "com.apple.pasteboard", "com.apple.dnssd"] {
+        #expect(!profile.contains(service), "\(service) should not be allowed by default")
+    }
+}
+
+@Test func sandboxProfileAllowsLaunchServicesOnlyWhenOpenApproved() {
+    let root = URL(fileURLWithPath: "/tmp")
+    let off = SandboxProfile.make(writeRoots: [root], deniedWrites: [], extraWritePaths: [], allowNetwork: false)
+    #expect(!off.contains("launchservicesd"))
+    let on = SandboxProfile.make(writeRoots: [root], deniedWrites: [], extraWritePaths: [], allowNetwork: false,
+                                 allowOpen: true)
+    #expect(on.contains("com.apple.coreservices.launchservicesd"))
+    #expect(on.contains(#"(global-name-regex "^com\\.apple\\.lsd\\.")"#))
 }
 
 @Test func sandboxProfileExtraPathsComeAfterDenies() {

@@ -9,6 +9,11 @@ struct ShellRunRequest: Sendable {
     let extraWritePaths: [URL]
     let allowNetwork: Bool
     let background: Bool
+    /// Wire `allow_open`: re-allows LaunchServices for this one run (`open`).
+    var allowOpen: Bool = false
+    /// Wire `privileged`: a one-shot `sudo -k …` run OUTSIDE the sandbox, so
+    /// pam_tid / sudo can authenticate (Ruling 26). Not the persistent session.
+    var privileged: Bool = false
 }
 
 struct ShellRunResult: Sendable, Equatable {
@@ -66,6 +71,10 @@ actor ShellSession {
     private let graceSeconds: TimeInterval
     private let outputCap: Int
     private let disclaim: DisclaimedSpawn.Disclaim
+    /// Test seam (Ruling 26): rewrites a privileged command just before it is
+    /// run, NOT before the `sudo -k ` gate. Tests strip the prefix so the child
+    /// runs a harmless stand-in instead of real sudo. Identity in production.
+    private let privilegedCommandTransform: @Sendable (String) -> String
     private let sessionDir: URL
     private let controlDir: URL
     private let tempDir: URL
@@ -80,7 +89,9 @@ actor ShellSession {
 
     init(sessionId: String, allowedRoots: [URL], home: URL, path: String,
          tempRoot: URL = FileManager.default.temporaryDirectory, graceSeconds: TimeInterval = 2,
-         outputCap: Int = 1_048_576, disclaim: @escaping DisclaimedSpawn.Disclaim = DisclaimedSpawn.systemDisclaim) {
+         outputCap: Int = 1_048_576, disclaim: @escaping DisclaimedSpawn.Disclaim = DisclaimedSpawn.systemDisclaim,
+         privilegedCommandTransform: @escaping @Sendable (String) -> String = { $0 }) {
+        self.privilegedCommandTransform = privilegedCommandTransform
         self.sessionId = sessionId
         self.allowedRoots = allowedRoots
         self.home = home
@@ -123,24 +134,30 @@ actor ShellSession {
         stopRequested = false
         defer { activeRunId = nil; active = nil }
 
+        if r.privileged { return await runPrivileged(r, started: started, onOutput: onOutput) }
+
         let base: ShellProcess
         switch await ensureShell() {
         case .success(let s): base = s
         case .failure(let message): return refuse(message)
         }
 
-        let elevated = r.allowNetwork || !r.extraWritePaths.isEmpty
+        // An elevated run (network, outside-write or `open`) gets its own shell
+        // for that one run. Ruling 28: it starts from the session's FIXED clean
+        // environment plus the cwd only — NO exported variables are carried in,
+        // so a variable the model set in an earlier unprompted command (a
+        // poisoned PATH, GIT_SSH_COMMAND, a proxy, …) can't steer it. The run's
+        // own changes are carried back into the persistent shell afterwards.
+        let elevated = r.allowNetwork || !r.extraWritePaths.isEmpty || r.allowOpen
+        let baseEnv = environment
         var target = base
-        var startEnv: [String: String] = [:]
         if elevated {
-            let snapshot = await exportedVariables(of: base) ?? [:]
             let cwd = ProcessTree.workingDirectory(of: base.pid) ?? lastCwd
-            switch await spawnShell(extraWritePaths: r.extraWritePaths, allowNetwork: r.allowNetwork, cwd: cwd) {
+            switch await spawnShell(extraWritePaths: r.extraWritePaths, allowNetwork: r.allowNetwork,
+                                    allowOpen: r.allowOpen, cwd: cwd) {
             case .success(let s): target = s
             case .failure(let message): return refuse(message)
             }
-            startEnv = Self.forElevation(snapshot, basePath: basePath)
-            await apply(to: target, set: startEnv, unset: [], cwd: nil)
         }
         if stopRequested || terminated {
             if elevated { await target.terminate(grace: 0, keepGroups: backgroundJobs.groupIds) }
@@ -164,10 +181,12 @@ actor ShellSession {
             }
             cwd = ProcessTree.workingDirectory(of: target.pid) ?? lastCwd
             if elevated {
-                let after = await exportedVariables(of: target) ?? startEnv
+                let after = await exportedVariables(of: target) ?? [:]
                 await target.terminate(grace: 0, keepGroups: backgroundJobs.groupIds)
-                let changed = after.filter { startEnv[$0.key] != $0.value && !Self.neverCarried.contains($0.key) }
-                let removed = startEnv.keys.filter { after[$0] == nil }
+                // Carry back only what this run changed relative to the clean
+                // base environment, plus the cwd.
+                let changed = after.filter { baseEnv[$0.key] != $0.value && !Self.neverCarried.contains($0.key) }
+                let removed = baseEnv.keys.filter { after[$0] == nil }
                 await apply(to: base, set: changed, unset: Array(removed), cwd: cwd)
             }
             lastCwd = cwd
@@ -270,6 +289,15 @@ actor ShellSession {
         export HISTFILE=/dev/null
         """
 
+    /// Ruling 33.2: run invisibly before EVERY command (not just at startup),
+    /// so a previous command can't leave state the classifier doesn't see
+    /// (CDPATH, a glob option, history expansion) to steer the next one. It
+    /// writes nothing and leaves cwd and `$?` from here (the command runs
+    /// after it on the same line) untouched.
+    static let perCommandReset =
+        "unset CDPATH GLOBIGNORE BASH_ENV ENV RIPGREP_CONFIG_PATH 2>/dev/null; "
+        + "shopt -u nocaseglob dotglob extglob globstar nullglob failglob 2>/dev/null; set +H; "
+
     /// Ruling 17: no pager or credential prompt can take over the terminal.
     /// Ruling 20a: a repository's own config can't make a "read-only" git
     /// command run code (GIT_CONFIG_COUNT entries take command-line precedence
@@ -281,12 +309,26 @@ actor ShellSession {
         "NO_COLOR": "1",              // no ANSI colour on the PTY (TERM=dumb too)
         "CLICOLOR": "0",
         "GREP_COLORS": "",
+        // Ruling 33.1: the empty tree, so a worktree .gitattributes can't bind
+        // filter.<name>.clean drivers git status/diff would run (git >= 2.40).
+        "GIT_ATTR_SOURCE": "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+        // Ruling 36: ignore the system gitattributes, never lazy-fetch from a
+        // promisor remote, and read no attributes file.
+        "GIT_ATTR_NOSYSTEM": "1",
+        "GIT_NO_LAZY_FETCH": "1",
         "GIT_CONFIG_NOSYSTEM": "1",
-        "GIT_CONFIG_COUNT": "4",
+        "GIT_CONFIG_COUNT": "9",
         "GIT_CONFIG_KEY_0": "core.fsmonitor", "GIT_CONFIG_VALUE_0": "false",
         "GIT_CONFIG_KEY_1": "core.pager", "GIT_CONFIG_VALUE_1": "cat",
         "GIT_CONFIG_KEY_2": "diff.external", "GIT_CONFIG_VALUE_2": quoted(externalDiff),
         "GIT_CONFIG_KEY_3": "core.hooksPath", "GIT_CONFIG_VALUE_3": "/dev/null",
+        // Ruling 31: signed-commit verification can't launch a repo-configured
+        // gpg/ssh/x509 program.
+        "GIT_CONFIG_KEY_4": "gpg.program", "GIT_CONFIG_VALUE_4": "false",
+        "GIT_CONFIG_KEY_5": "gpg.ssh.program", "GIT_CONFIG_VALUE_5": "false",
+        "GIT_CONFIG_KEY_6": "gpg.x509.program", "GIT_CONFIG_VALUE_6": "false",
+        "GIT_CONFIG_KEY_7": "log.showSignature", "GIT_CONFIG_VALUE_7": "false",
+        "GIT_CONFIG_KEY_8": "core.attributesFile", "GIT_CONFIG_VALUE_8": "/dev/null",
     ] }
 
     private func ensureShell() async -> Outcome<ShellProcess> {
@@ -294,16 +336,17 @@ actor ShellSession {
         if let shell, !shell.isExited { return .success(shell) }
         if let shell { await shell.terminate(grace: 0, keepGroups: backgroundJobs.groupIds) }
         shell = nil
-        let spawned = await spawnShell(extraWritePaths: [], allowNetwork: false, cwd: lastCwd)
+        let spawned = await spawnShell(extraWritePaths: [], allowNetwork: false, allowOpen: false, cwd: lastCwd)
         if case .success(let s) = spawned { shell = s }
         return spawned
     }
 
-    private func spawnShell(extraWritePaths: [URL], allowNetwork: Bool, cwd: String?) async -> Outcome<ShellProcess> {
+    private func spawnShell(extraWritePaths: [URL], allowNetwork: Bool, allowOpen: Bool,
+                            cwd: String?) async -> Outcome<ShellProcess> {
         let (roots, home, temp, control) = (allowedRoots, self.home, tempDir, controlDir)
         let profile: (String) -> String = { tty in
             SandboxProfile.make(writeRoots: roots, deniedWrites: SandboxProfile.defaultDeniedWrites(home: home),
-                                extraWritePaths: extraWritePaths, allowNetwork: allowNetwork,
+                                extraWritePaths: extraWritePaths, allowNetwork: allowNetwork, allowOpen: allowOpen,
                                 tempDirectory: temp, ttyPath: tty, hardDeniedWrites: [control])
         }
         var launched = ShellProcess.launch(environment: environment, workingDirectory: cwd, disclaim: disclaim,
@@ -343,12 +386,14 @@ actor ShellSession {
             // Read the command now (the control file is removed when this run
             // returns), then start it as its own process group (job control on
             // just for this), immune to the terminal's hangup, off the terminal.
-            line = "__aia_c=\"$(cat \(Self.quoted(file.path)))\"; set -m; "
+            line = Self.perCommandReset
+                + "__aia_c=\"$(cat \(Self.quoted(file.path)))\"; set -m; "
                 + "( trap '' HUP; eval \"$__aia_c\" ) </dev/null >\(Self.quoted(logURL(for: r.runId).path)) 2>&1 & "
                 + "__aia_p=$!; set +m; unset __aia_c; "
                 + "printf '\\n__AIA_END_%s_%d_%d__\\n' \(nonce) 0 \"$__aia_p\"\n"
         } else {
-            line = ". \(Self.quoted(file.path)); printf '\\n__AIA_END_%s_%d__\\n' \(nonce) \"$?\"\n"
+            line = Self.perCommandReset
+                + ". \(Self.quoted(file.path)); printf '\\n__AIA_END_%s_%d__\\n' \(nonce) \"$?\"\n"
         }
         let timeout = r.timeout.isFinite ? min(max(r.timeout, 0.1), Self.maxTimeout) : Self.maxTimeout
         let result = await perform(line, in: process, nonce: nonce, timeout: timeout, runId: r.runId,
@@ -369,7 +414,10 @@ actor ShellSession {
         return (end, collector.captured)
     }
 
-    private func perform(_ line: String, in process: ShellProcess, nonce: String, timeout: TimeInterval,
+    /// `line == nil` is a one-shot process that runs on its own and ends at
+    /// EOF (the privileged path); otherwise the framing line is sent to the
+    /// persistent bootstrap and the run ends at its marker.
+    private func perform(_ line: String?, in process: ShellProcess, nonce: String, timeout: TimeInterval,
                          runId: String?, cap: Int, forward: (@Sendable (String) -> Void)?, capture: Bool,
                          detectPrompts: Bool) async -> (RunCollector.End, RunCollector) {
         let box = CollectorBox()
@@ -382,7 +430,7 @@ actor ShellSession {
                 box.collector = collector
                 if let runId { active = (runId, process, collector) }
                 process.attach(collector)
-                if !process.send(line) { process.queue.async { collector.finish(.eof) } }
+                if let line, !process.send(line) { process.queue.async { collector.finish(.eof) } }
                 process.queue.asyncAfter(deadline: .now() + timeout) { collector.finish(.timeout) }
             }
         } onCancel: {
@@ -400,23 +448,59 @@ actor ShellSession {
     /// Variables never copied between shells (bash's own bookkeeping).
     static let neverCarried: Set<String> = ["PWD", "OLDPWD", "SHLVL", "_", "SHELLOPTS", "BASHOPTS", "BASHPID"]
 
-    /// Variables a default-sandbox command could use to make an elevated
-    /// (network / outside-write) run execute code the owner didn't approve.
-    static let notCarriedIntoElevated: Set<String> = [
-        "BASH_ENV", "ENV", "PROMPT_COMMAND", "PS4", "IFS", "CDPATH", "GLOBIGNORE", "BASH_XTRACEFD",
-        "PERL5OPT", "PERL5LIB", "PYTHONSTARTUP", "PYTHONPATH", "NODE_OPTIONS", "RUBYOPT",
-        "GIT_SSH", "GIT_SSH_COMMAND", "GIT_EXEC_PATH", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM",
-        "GIT_ASKPASS", "SSH_ASKPASS",
-    ]
+    // MARK: Privileged (sudo) — Ruling 26
 
-    static func forElevation(_ env: [String: String], basePath: String) -> [String: String] {
-        var out = env.filter { key, _ in
-            !neverCarried.contains(key) && !notCarriedIntoElevated.contains(key)
-                && !key.hasPrefix("LD_") && !key.hasPrefix("DYLD_") && !key.hasPrefix("BASH_FUNC_")
-                && !key.hasPrefix("GIT_CONFIG_")
+    static let privilegedPrefix = "sudo -k "
+    static let privilegedRefusal = "privileged run requires sudo -k"
+
+    /// A one-shot `sudo -k …` run OUTSIDE the sandbox (sudo can't run under
+    /// sandbox-exec, and pam_tid / sudo must reach the terminal to
+    /// authenticate). It uses a fresh disclaimed `/bin/bash -c <command>` in
+    /// its own process group on its OWN PTY, the session's clean environment
+    /// and current cwd, and the same timeout, kill, output cap, redaction and
+    /// prompt detection. The persistent sandboxed session is untouched.
+    private func runPrivileged(_ r: ShellRunRequest,
+                               started: Date,
+                               onOutput: @escaping @Sendable (String) -> Void) async -> ShellRunResult {
+        func result(exitCode: Int32?, end: RunCollector.End, cwd: String, truncated: Int) -> ShellRunResult {
+            ShellRunResult(exitCode: exitCode, durationMs: Self.ms(since: started), cwd: cwd,
+                           timedOut: end == .timeout, stopped: end == .stopped,
+                           refused: end == .prompt ? Self.promptRefusal : nil, truncatedBytes: truncated)
         }
-        out["PATH"] = basePath
-        return out
+        let cwd = (shell.flatMap { ProcessTree.workingDirectory(of: $0.pid) }) ?? lastCwd
+        guard r.command.hasPrefix(Self.privilegedPrefix) else {
+            return ShellRunResult(exitCode: nil, durationMs: Self.ms(since: started), cwd: cwd, timedOut: false,
+                                  stopped: false, refused: Self.privilegedRefusal, truncatedBytes: 0)
+        }
+        let effective = privilegedCommandTransform(r.command)
+        let launched = ShellProcess.launchRaw(arguments: ["/bin/bash", "--noprofile", "--norc", "-c", effective],
+                                              environment: environment, workingDirectory: cwd, disclaim: disclaim)
+        let process: ShellProcess
+        switch launched {
+        case .success(let p): process = p
+        case .failure(.disclaim):
+            return ShellRunResult(exitCode: nil, durationMs: Self.ms(since: started), cwd: cwd, timedOut: false,
+                                  stopped: false, refused: ShellRunner.disclaimUnavailableError, truncatedBytes: 0)
+        case .failure:
+            return ShellRunResult(exitCode: nil, durationMs: Self.ms(since: started), cwd: cwd, timedOut: false,
+                                  stopped: false, refused: "The privileged command could not start.",
+                                  truncatedBytes: 0)
+        }
+        if stopRequested || terminated {
+            await process.terminate(grace: 0, keepGroups: [])
+            return result(exitCode: nil, end: .stopped, cwd: cwd, truncated: 0)
+        }
+        let timeout = r.timeout.isFinite ? min(max(r.timeout, 0.1), Self.maxTimeout) : Self.maxTimeout
+        let (end, collector) = await perform(nil, in: process, nonce: Self.nonce(), timeout: timeout,
+                                             runId: r.runId, cap: outputCap, forward: onOutput, capture: false,
+                                             detectPrompts: true)
+        var exitCode: Int32?
+        if end == .eof {
+            exitCode = (await process.terminate(grace: 0, keepGroups: [])).flatMap(ShellProcess.exitCode(fromWaitStatus:))
+        } else {
+            await process.terminate(grace: graceSeconds, keepGroups: [])
+        }
+        return result(exitCode: exitCode, end: end, cwd: cwd, truncated: collector.truncated)
     }
 
     /// The shell's exported variables, read through the terminal (NUL-separated

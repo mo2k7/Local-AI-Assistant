@@ -49,36 +49,66 @@ final class ShellProcess: @unchecked Sendable {
 
     // MARK: Launch
 
+    /// The persistent sandboxed shell: `sandbox-exec -p <profile> /bin/bash … -c <bootstrap>`.
     static func launch(environment: [String: String], workingDirectory: String?,
                        disclaim: @escaping DisclaimedSpawn.Disclaim,
                        profile: (String) -> String) -> Result<ShellProcess, ShellLaunchError> {
+        guard let (master, slave, tty) = openTerminal() else { return .failure(.pty) }
+        let arguments = ["/usr/bin/sandbox-exec", "-p", profile(tty),
+                         "/bin/bash", "--noprofile", "--norc", "-c", bootstrap]
+        return finishLaunch(path: "/usr/bin/sandbox-exec", arguments: arguments, environment: environment,
+                            workingDirectory: workingDirectory, master: master, slave: slave, tty: tty,
+                            disclaim: disclaim)
+    }
+
+    /// A one-shot child on its own PTY, NOT under sandbox-exec and with no
+    /// bootstrap loop — it runs `arguments` and exits (the privileged sudo
+    /// path, Ruling 26).
+    static func launchRaw(arguments: [String], environment: [String: String], workingDirectory: String?,
+                          disclaim: @escaping DisclaimedSpawn.Disclaim) -> Result<ShellProcess, ShellLaunchError> {
+        guard let path = arguments.first else { return .failure(.spawn(EINVAL)) }
+        guard let (master, slave, tty) = openTerminal() else { return .failure(.pty) }
+        return finishLaunch(path: path, arguments: arguments, environment: environment,
+                            workingDirectory: workingDirectory, master: master, slave: slave, tty: tty,
+                            disclaim: disclaim)
+    }
+
+    /// Opens a PTY, with echo, flow control and CR/NL translation off on the
+    /// slave. Returns the non-blocking master fd, the OPEN slave fd (the caller
+    /// closes it only after the spawn, so the master never sees a spurious EOF
+    /// before the child has opened the terminal) and the slave device path.
+    private static func openTerminal() -> (master: Int32, slave: Int32, tty: String)? {
         let master = posix_openpt(O_RDWR | O_NOCTTY)
-        guard master >= 0 else { return .failure(.pty) }
+        guard master >= 0 else { return nil }
         var nameBuffer = [CChar](repeating: 0, count: 128)
         guard grantpt(master) == 0, unlockpt(master) == 0,
               ptsname_r(master, &nameBuffer, nameBuffer.count) == 0 else {
-            close(master); return .failure(.pty)
+            close(master); return nil
         }
         let tty = String(decoding: nameBuffer.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
         let slave = open(tty, O_RDWR | O_NOCTTY | O_CLOEXEC)
-        guard slave >= 0 else { close(master); return .failure(.pty) }
-        defer { close(slave) }          // after the spawn: the shell holds its own copy by then
+        guard slave >= 0 else { close(master); return nil }
         var t = termios()
-        guard tcgetattr(slave, &t) == 0 else { close(master); return .failure(.pty) }
+        guard tcgetattr(slave, &t) == 0 else { close(master); close(slave); return nil }
         // No echo (the frame line never shows up in the output), no output
         // post-processing (bytes arrive as written, "\n" not "\r\n"), no
         // flow control or CR translation on input.
         t.c_lflag &= ~tcflag_t(ECHO | ECHOE | ECHOK | ECHONL | ECHOCTL | ECHOKE)
         t.c_oflag &= ~tcflag_t(OPOST)
         t.c_iflag &= ~tcflag_t(IXON | IXOFF | ICRNL | INLCR)
-        guard tcsetattr(slave, TCSANOW, &t) == 0 else { close(master); return .failure(.pty) }
+        guard tcsetattr(slave, TCSANOW, &t) == 0 else { close(master); close(slave); return nil }
         _ = fcntl(master, F_SETFD, FD_CLOEXEC)
         _ = fcntl(master, F_SETFL, fcntl(master, F_GETFL) | O_NONBLOCK)
+        return (master, slave, tty)
+    }
 
-        let arguments = ["/usr/bin/sandbox-exec", "-p", profile(tty),
-                         "/bin/bash", "--noprofile", "--norc", "-c", bootstrap]
+    private static func finishLaunch(path: String, arguments: [String], environment: [String: String],
+                                     workingDirectory: String?, master: Int32, slave: Int32, tty: String,
+                                     disclaim: @escaping DisclaimedSpawn.Disclaim)
+        -> Result<ShellProcess, ShellLaunchError> {
+        defer { close(slave) }          // after the spawn: the child holds its own copy by then
         let env = environment.map { "\($0.key)=\($0.value)" }.sorted()
-        let spawned = DisclaimedSpawn.spawn(path: "/usr/bin/sandbox-exec", arguments: arguments, environment: env,
+        let spawned = DisclaimedSpawn.spawn(path: path, arguments: arguments, environment: env,
                                             stdio: .terminal(path: tty), workingDirectory: workingDirectory,
                                             disclaim: disclaim)
         switch spawned {
@@ -263,6 +293,11 @@ final class RunCollector: @unchecked Sendable {
     static let promptQuietSeconds: TimeInterval = 0.3
     static let captureLimit = 8 * 1_048_576
     private static let lineHoldLimit = 4096
+    /// Kept back when a chunk is force-flushed without a newline, or trimmed
+    /// before the output cap, so a secret straddling the boundary is never
+    /// split across what the viewer sees (Ruling 30). Larger than any single
+    /// token pattern; private-key bodies are handled as whole-line blocks.
+    static let secretOverlap = 256
     private static let displayTailLimit = 65_536
     private static let promptPattern = try! NSRegularExpression(
         pattern: #"(?i)password[^\n]*:\s*$|\[y/n\]|\(yes/no(/\[fingerprint\])?\)\?\s*$"#)
@@ -423,7 +458,17 @@ final class RunCollector: @unchecked Sendable {
             captured.append(contentsOf: bytes.prefix(Self.captureLimit - captured.count))
         }
         guard forward != nil else { return }
-        let take = max(0, min(cap - forwarded, bytes.count))
+        var take = max(0, min(cap - forwarded, bytes.count))
+        // At the cap, trim back to a whitespace boundary (within the overlap)
+        // so a secret straddling the cap isn't shown half-masked.
+        if take > 0, take < bytes.count {
+            let slice = Array(bytes.prefix(take))
+            var cut = take
+            let floor = max(0, take - Self.secretOverlap)
+            while cut > floor, !(slice[cut - 1] == 0x20 || slice[cut - 1] == 0x09
+                                 || slice[cut - 1] == 0x0A || slice[cut - 1] == 0x0D) { cut -= 1 }
+            if cut > floor { take = cut }
+        }
         if take > 0 {
             lineBuffer.append(contentsOf: bytes.prefix(take))
             forwarded += take
@@ -438,7 +483,14 @@ final class RunCollector: @unchecked Sendable {
         if !all {
             if let cut = lineBuffer.lastIndex(where: { $0 == 0x0A || $0 == 0x0D }) {
                 end = cut + 1
-            } else if lineBuffer.count < Self.lineHoldLimit {
+            } else if lineBuffer.count >= Self.lineHoldLimit {
+                // No newline in a very long run: flush most of it but keep a
+                // tail overlap (cut at whitespace), redacted with the next chunk.
+                guard lineBuffer.count > Self.secretOverlap else { return }
+                var cut = lineBuffer.count - Self.secretOverlap
+                while cut > 0, !(lineBuffer[cut - 1] == 0x20 || lineBuffer[cut - 1] == 0x09) { cut -= 1 }
+                end = cut > 0 ? cut : lineBuffer.count - Self.secretOverlap
+            } else {
                 return
             }
         }

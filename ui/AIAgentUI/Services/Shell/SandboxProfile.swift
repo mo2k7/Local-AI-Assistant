@@ -43,8 +43,28 @@ enum SandboxProfile {
          home.appendingPathComponent("Library", isDirectory: true)]
     }
 
+    /// Mach services bash and the standard CLI tools need. Derived empirically
+    /// (ShellMachLookupTests): with everything else denied, `ls -l`, `whoami`
+    /// and `id` need user/group name resolution; the rest work with none.
+    static let baseMachServices = [
+        "com.apple.system.opendirectoryd.libinfo",
+        "com.apple.system.opendirectoryd.membership",
+    ]
+    /// Added only for an approved network run: DNS and TLS trust evaluation.
+    static let networkMachServices = [
+        "com.apple.dnssd.service",
+        "com.apple.trustd",
+        "com.apple.trustd.agent",
+    ]
+    /// Added only for an approved `open` run (Ruling 27): LaunchServices.
+    static let launchServicesMachServices = [
+        "com.apple.coreservices.launchservicesd",
+        "com.apple.coreservices.quarantine-resolver",
+    ]
+    static let launchServicesMachRegex = #"^com\.apple\.lsd\."#
+
     static func make(writeRoots: [URL], deniedWrites: [URL], extraWritePaths: [URL], allowNetwork: Bool,
-                     tempDirectory: URL? = nil, ttyPath: String? = nil,
+                     allowOpen: Bool = false, tempDirectory: URL? = nil, ttyPath: String? = nil,
                      hardDeniedWrites: [URL] = []) -> String {
         var lines = ["(version 1)", "(allow default)", "(deny file-write*)"]
 
@@ -71,8 +91,20 @@ enum SandboxProfile {
         if !hard.isEmpty { lines.append("(deny file-write* " + hard.joined(separator: " ") + ")") }
 
         lines.append("(deny appleevent-send)")
-        lines.append("(deny mach-lookup (global-name \"com.apple.cfprefsd.agent\") "
-                     + "(global-name \"com.apple.cfprefsd.daemon\"))")
+
+        // Ruling 29: deny all mach-lookups, then allow only the services the
+        // tools need. This keeps LaunchServices/lsd (unless `open` is
+        // approved), cfprefsd (defaults), securityd / SecurityServer
+        // (Keychain), nsurlsessiond, the pasteboard and launchd job
+        // submission out of reach by default — later rules win in SBPL.
+        lines.append("(deny mach-lookup)")
+        var machGlobal = Self.baseMachServices
+        if allowNetwork { machGlobal += Self.networkMachServices }
+        if allowOpen { machGlobal += Self.launchServicesMachServices }
+        var machAllow = machGlobal.map { "(global-name \(quote($0)))" }
+        if allowOpen { machAllow.append("(global-name-regex \(quote(Self.launchServicesMachRegex)))") }
+        lines.append("(allow mach-lookup " + machAllow.joined(separator: " ") + ")")
+
         if !allowNetwork { lines.append("(deny network*)") }
         return lines.joined(separator: "\n") + "\n"
     }
