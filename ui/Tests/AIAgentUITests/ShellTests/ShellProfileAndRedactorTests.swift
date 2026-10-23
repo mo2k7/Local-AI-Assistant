@@ -69,8 +69,9 @@ import Testing
     let reallow = try! #require(lines.firstIndex { $0.contains("(subpath \"/Users/someone/.zshrc\")") })
     // … the protected denies are emitted again after it (step 5b) …
     let redeny = try! #require(lines.lastIndex { $0.hasPrefix("(deny file-write* ") && $0.contains("Library") })
-    // … and the exactly named protected path is re-allowed alone, after that.
-    let exact = try! #require(lines.lastIndex { $0.contains("(subpath \"/Users/someone/.zshrc\")") })
+    // … and the exactly named protected path is re-allowed alone and EXACTLY
+    // (a literal, never a subtree: Ruling 77b), after that.
+    let exact = try! #require(lines.lastIndex { $0.contains("(literal \"/Users/someone/.zshrc\")") })
     let hard = try! #require(lines.firstIndex { $0.contains("/private/tmp/ctrl") })
     #expect(deny < reallow && reallow < redeny && redeny < exact)
     #expect(exact < hard)                                            // the control folder can't be re-allowed

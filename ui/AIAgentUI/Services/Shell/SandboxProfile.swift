@@ -90,16 +90,26 @@ enum SandboxProfile {
     static var autorunDenyRegexes: [String] { autorunRegexSources.map { "(regex \(quote($0)))" } }
 
     static var autorunRegexSources: [String] {
+        [#"/\."# + ci("git") + "$"] + gitChildRegexSources
+            + [#"/\."# + ci("envrc") + "$", #"/\."# + ci("direnv") + "(/|$)"]
+    }
+
+    /// The auto-run children of any `.git` (top level and nested submodules).
+    static var gitChildRegexSources: [String] {
         let g = ci("git")
         let sub = ["config", "hooks", "info", "commondir", "worktrees", "modules"].map(ci).joined(separator: "|")
         let subNested = ["config", "hooks", "info", "commondir", "worktrees"].map(ci).joined(separator: "|")
         return [
-            #"/\."# + g + "$",
             #"/\."# + g + "/(" + sub + ")(/|$)",
             #"/\."# + g + "/" + ci("modules") + "/.*/(" + subNested + ")(/|$)",
-            #"/\."# + ci("envrc") + "$",
-            #"/\."# + ci("direnv") + "(/|$)",
         ]
+    }
+
+    static var gitChildDenyRegexes: [String] { gitChildRegexSources.map { "(regex \(quote($0)))" } }
+
+    /// The path's last component is `.git` (any case).
+    static func isGitDirectory(_ url: URL) -> Bool {
+        (canonicalPath(url.path) ?? url.path).split(separator: "/").last?.lowercased() == ".git"
     }
     /// Added only for an approved network run: DNS and TLS trust evaluation.
     static let networkMachServices = [
@@ -146,9 +156,19 @@ enum SandboxProfile {
             lines.append("(allow file-write* " + extra.joined(separator: " ") + ")")
             // Ruling 77: a grant never re-opens anything protected beneath it …
             lines.append("(deny file-write* " + denied.joined(separator: " ") + ")")
-            // … unless that exact protected path is the one the owner approved.
-            let exact = extraWritePaths.filter { isProtected($0, deniedWrites: deniedWrites) }
-                .flatMap { allowFilters($0, directory: isGrantFolder($0)) }
+            // … unless that exact protected path is the one the owner approved
+            // (Ruling 77b): re-allowed EXACTLY (literal), never as a subtree. The one
+            // exception is a new repository's `.git` (git init / clone, Rulings
+            // 48/57): its entry and children are re-allowed, then the auto-run
+            // children (config, hooks, info, commondir, worktrees, modules, nested
+            // modules) are denied again; `.git/config` itself only when named.
+            let protectedExtras = extraWritePaths.filter { isProtected($0, deniedWrites: deniedWrites) }
+            let gitDirs = protectedExtras.filter(isGitDirectory).flatMap { allowFilters($0, directory: true) }
+            if !gitDirs.isEmpty {
+                lines.append("(allow file-write* " + gitDirs.joined(separator: " ") + ")")
+                lines.append("(deny file-write* " + gitChildDenyRegexes.joined(separator: " ") + ")")
+            }
+            let exact = protectedExtras.filter { !isGitDirectory($0) }.flatMap { allowFilters($0, directory: false) }
             if !exact.isEmpty { lines.append("(allow file-write* " + exact.joined(separator: " ") + ")") }
         }
 
@@ -204,13 +224,26 @@ enum SandboxProfile {
         guard url.isFileURL else { return [] }
         if url.lastPathComponent == dotEntriesComponent {
             let parent = url.deletingLastPathComponent().path
-            return Set([canonicalPath(parent), lexical(parent)].compactMap { $0 }).sorted().map {
+            return spellings([canonicalPath(parent), lexical(parent)]).map {
                 "(regex \(quote("^" + regexEscape($0 == "/" ? "" : $0) + "/\\.")))"
             }
         }
-        return Set([canonicalPath(url.path), lexical(url.path)].compactMap { $0 }).sorted().map {
-            "(subpath \(quote($0)))"
+        return spellings([canonicalPath(url.path), lexical(url.path)]).map { "(subpath \(quote($0)))" }
+    }
+
+    /// Ruling 77b: every spelling of a path, with its `/System/Volumes/Data`
+    /// firmlink form too, so a deny can't be dodged by the other spelling.
+    static let dataVolume = "/System/Volumes/Data"
+
+    private static func spellings(_ paths: [String?]) -> [String] {
+        var out = Set<String>()
+        for case let path? in paths {
+            out.insert(path)
+            if path.hasPrefix("/"), !path.lowercased().hasPrefix(dataVolume.lowercased() + "/") {
+                out.insert(dataVolume + (path == "/" ? "" : path))
+            }
         }
+        return out.sorted()
     }
 
     private static func isDirectory(_ url: URL) -> Bool {

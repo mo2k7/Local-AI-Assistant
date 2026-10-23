@@ -141,6 +141,10 @@ actor ShellSession {
     private let controlDir: URL
     private let tempDir: URL
     private let externalDiffScript: URL
+    /// Ruling 77b: an EMPTY template folder (in the never-writable control
+    /// folder) for `git init` / `clone`, so they copy no hooks or info files —
+    /// those stay denied in a new repository.
+    private let gitTemplateDir: URL
 
     private var lastCwd: String
     /// The session's starting directory — the fallback when the carried cwd no
@@ -186,8 +190,9 @@ actor ShellSession {
         controlDir = sessionDir.appendingPathComponent("ctrl", isDirectory: true)
         tempDir = sessionDir.appendingPathComponent("tmp", isDirectory: true)
         externalDiffScript = controlDir.appendingPathComponent("git-external-diff.sh")
+        gitTemplateDir = controlDir.appendingPathComponent("git-template", isDirectory: true)
         let fm = FileManager.default
-        for dir in [sessionDir, controlDir, tempDir] {
+        for dir in [sessionDir, controlDir, tempDir, gitTemplateDir] {
             try? fm.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         }
         fm.createFile(atPath: externalDiffScript.path, contents: Data(Self.externalDiffSource.utf8),
@@ -629,7 +634,8 @@ actor ShellSession {
     /// Ruling 77: the refused root a folder grant at normalised path `r` would
     /// cover (equal to or containing it), or nil.
     private func broadGrantRoot(_ r: String, normalised: Bool = true) -> String? {
-        var roots = ["/", "/Users", "/Volumes", "/private", "/Library", "/System", "/Applications"]
+        var roots = ["/", "/Users", "/Volumes", "/private", "/Library", "/System", "/Applications",
+                     "/System/Volumes", SandboxProfile.dataVolume]
         roots += [home.path] + SandboxProfile.defaultDeniedWrites(home: home)
             .filter { $0.lastPathComponent != SandboxProfile.dotEntriesComponent }.map(\.path)
         for root in roots {
@@ -669,11 +675,15 @@ actor ShellSession {
     /// Case-folds and strips the `/private` prefix macOS adds to `/tmp`, `/var`,
     /// `/etc`, so two spellings of the same path compare equal (APFS).
     static func normalise(_ path: String) -> String {
-        var p = path
+        // Ruling 77b: case-fold first (APFS), then the `/System/Volumes/Data`
+        // firmlink and the `/private` forms of /tmp, /var and /etc.
+        var p = path.lowercased()
+        let data = SandboxProfile.dataVolume.lowercased()
+        if p == data { p = "/" } else if p.hasPrefix(data + "/") { p = String(p.dropFirst(data.count)) }
         for sys in ["/private/tmp", "/private/var", "/private/etc"] where p == sys || p.hasPrefix(sys + "/") {
             p = String(p.dropFirst("/private".count))
         }
-        return p.lowercased()
+        return p
     }
 
     /// Stops the foreground run with this id, or the background job it started.
@@ -756,6 +766,7 @@ actor ShellSession {
                    "LANG": ProcessInfo.processInfo.environment["LANG"].flatMap { $0.isEmpty ? nil : $0 } ?? "en_US.UTF-8",
                    "TERM": "dumb"]
         env.merge(Self.nonInteractiveEnvironment(externalDiff: externalDiffScript.path)) { _, new in new }
+        env["GIT_TEMPLATE_DIR"] = gitTemplateDir.path          // wins over init.templateDir config
         return env
     }
 

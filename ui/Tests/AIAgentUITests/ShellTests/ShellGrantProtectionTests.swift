@@ -88,10 +88,56 @@ struct ShellGrantProtectionTests {
         let p2 = l.profile(extra: [zshrc])
         #expect(try sandboxed(p2, "echo x > '\(zshrc.path)'") == 0)
         #expect(try sandboxed(p2, "echo x > '\(l.home.path)/.bashrc'") != 0)
-        // The new `.git` of a `git init` (named exactly) can be filled in.
-        let newGit = l.fx.outside.appendingPathComponent("new/.git")
-        let p3 = l.profile(extra: [newGit])
-        #expect(try sandboxed(p3, "mkdir -p '\(newGit.path)/hooks' && echo x > '\(newGit.path)/hooks/sample'") == 0)
+        // Ruling 77b: an exactly named protected FOLDER is re-allowed exactly
+        // (the entry), never as a subtree.
+        let omz = l.home.appendingPathComponent(".oh-my-zsh", isDirectory: true)
+        try FileManager.default.createDirectory(at: omz, withIntermediateDirectories: true)
+        #expect(try sandboxed(l.profile(extra: [omz]), "echo x > '\(omz.path)/evil.sh'") != 0)
+    }
+
+    /// Ruling 77b: `git init` approved in a new folder fills in objects/refs/HEAD,
+    /// but never hooks or info, and config only when `.git/config` was named.
+    @Test func gitInitFillsANewRepositoryButNeverItsAutoRunFiles() throws {
+        let l = try Layout(); defer { l.fx.cleanup() }
+        let repo = l.fx.outside.appendingPathComponent("newrepo")
+        let git = repo.appendingPathComponent(".git")
+        let profile = l.profile(extra: [repo, git, git.appendingPathComponent("config")])
+        let status = try sandboxed(profile, "cd '\(l.fx.outside.path)' && /usr/bin/git init -q --template= newrepo")
+        #expect(status == 0)
+        for written in ["HEAD", "objects", "refs/heads", "config"] {
+            #expect(exists(git.appendingPathComponent(written)), "\(written)")
+        }
+        #expect(try sandboxed(profile, "mkdir -p '\(git.path)/objects/ab' && echo x > '\(git.path)/objects/ab/cd'") == 0)
+        #expect(try sandboxed(profile, "echo ref > '\(git.path)/refs/heads/main'") == 0)
+        for target in ["hooks/pre-commit", "info/attributes", "commondir", "worktrees/x/gitdir",
+                       "modules/sub/hooks/post-checkout"] {
+            #expect(try sandboxed(profile, "mkdir -p \"$(dirname '\(git.path)/\(target)')\"; "
+                                  + "echo x > '\(git.path)/\(target)'") != 0, "\(target)")
+            #expect(!exists(git.appendingPathComponent(target)), "\(target)")
+        }
+        // Without `.git/config` named, config is not writable even in the new repo.
+        let repo2 = l.fx.outside.appendingPathComponent("repo2")
+        let git2 = repo2.appendingPathComponent(".git")
+        let p2 = l.profile(extra: [repo2, git2])
+        #expect(try sandboxed(p2, "mkdir -p '\(git2.path)' && echo x > '\(git2.path)/HEAD'") == 0)
+        #expect(try sandboxed(p2, "echo '[core]' > '\(git2.path)/config'") != 0)
+        #expect(!exists(git2.appendingPathComponent("config")))
+    }
+
+    /// Ruling 77b: every spelling of home (the /System/Volumes/Data firmlink,
+    /// /private forms, case variants) is refused as a grant.
+    @Test func firmlinkAndCaseSpellingsOfHomeAreRefused() async throws {
+        let fx = try ShellFixture(); defer { fx.cleanup() }
+        let s = fx.session()
+        let home = fx.home.path                                   // /private/var/folders/…/home
+        let short = String(home.dropFirst("/private".count))      // /var/folders/…/home
+        for spelling in ["/System/Volumes/Data" + home, "/system/volumes/DATA" + home,
+                         "/System/Volumes/Data" + short.uppercased(), home.uppercased(), short,
+                         "/System/Volumes/Data", "/System/Volumes"] {
+            let (r, _) = await s.exec("true", extraWritePaths: [URL(fileURLWithPath: spelling)])
+            #expect(r.refused != nil, "\(spelling) was accepted")
+        }
+        await s.terminate()
     }
 
     @Test func theEngineRefusesGrantsThatCoverHomeOrTheSystem() async throws {
@@ -144,6 +190,27 @@ struct ShellGrantProtectionTests {
                                    isHalted: { false })
         #expect((home.error ?? "").hasPrefix(ShellSession.broadGrantRefusal), "\(home.error ?? "ran")")
         await shell.endSession().value
+    }
+
+    /// Ruling 77b end to end: the engine's `git init` (no flags) with the rights the
+    /// classifier names for it (`repo`, `repo/.git`, `repo/.git/config`) succeeds,
+    /// copies no hooks or info (empty GIT_TEMPLATE_DIR), and can't add one.
+    @Test func engineGitInitCreatesARepoWithoutAutoRunFiles() async throws {
+        let fx = try ShellFixture(); defer { fx.cleanup() }
+        let s = fx.session()
+        let repo = fx.outside.appendingPathComponent("made")
+        let git = repo.appendingPathComponent(".git")
+        let rights = [repo, git, git.appendingPathComponent("config")]
+        let (r, out) = await s.exec("cd '\(fx.outside.path)' && git init -q made && git -C made status --short",
+                                    extraWritePaths: rights)
+        #expect(r.exitCode == 0, "\(out)")
+        #expect(exists(git.appendingPathComponent("HEAD")) && exists(git.appendingPathComponent("config")))
+        #expect(!exists(git.appendingPathComponent("hooks")) && !exists(git.appendingPathComponent("info")))
+        let (r2, _) = await s.exec("mkdir -p '\(git.path)/hooks' && echo x > '\(git.path)/hooks/pre-commit'",
+                                   extraWritePaths: rights)
+        #expect(r2.exitCode != 0)
+        #expect(!exists(git.appendingPathComponent("hooks/pre-commit")))
+        await s.terminate()
     }
 }
 #endif
