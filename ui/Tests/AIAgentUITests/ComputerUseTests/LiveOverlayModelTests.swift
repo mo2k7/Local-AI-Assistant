@@ -2065,12 +2065,18 @@ private func warpModel(_ bounds: @escaping @MainActor (CGPoint) -> CGRect?) -> (
     defer { window.orderOut(nil); window.close() }
     let host = NSHostingView(rootView: GuardCardView(model: model, card: card))
     window.contentView = host
-    host.layoutSubtreeIfNeeded()
-    RunLoop.current.run(until: Date().addingTimeInterval(0.2))
     func scrollViews(in view: NSView) -> [NSScrollView] {
         (view as? NSScrollView).map { [$0] } ?? [] + view.subviews.flatMap(scrollViews(in:))
     }
-    let found = scrollViews(in: host)
+    // Lay out and pump until SwiftUI has built the scroll view (bounded; never a timing
+    // assertion — under load the first pass can take longer than any fixed pause).
+    var found: [NSScrollView] = []
+    let deadline = Date().addingTimeInterval(5)
+    repeat {
+        host.layoutSubtreeIfNeeded()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.02))
+        found = scrollViews(in: host)
+    } while (found.isEmpty || found.contains { $0.verticalScrollElasticity != .none }) && Date() < deadline
     #expect(!found.isEmpty)
     let elastic = found.filter { $0.verticalScrollElasticity != .none }.count
     #expect(elastic == 0)

@@ -245,7 +245,16 @@ private struct ScrollElasticityFixer: NSViewRepresentable {
             super.viewDidMoveToSuperview()
             apply()
         }
-        func apply() { enclosingScrollView?.verticalScrollElasticity = elasticity }
+        /// SwiftUI may build or swap the enclosing NSScrollView after this view joined the
+        /// window; re-apply on every layout so a new scroll view never keeps its bounce.
+        override func layout() {
+            super.layout()
+            apply()
+        }
+        func apply() {
+            guard let scroll = enclosingScrollView, scroll.verticalScrollElasticity != elasticity else { return }
+            scroll.verticalScrollElasticity = elasticity
+        }
     }
 
     func makeNSView(context: Context) -> FixerView {
