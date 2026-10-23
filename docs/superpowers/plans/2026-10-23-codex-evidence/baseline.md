@@ -1,6 +1,6 @@
 # Task 0 baseline — 2026-10-23
 
-Status: **baseline collected; not green**. Every requested baseline command has run.
+Original Task0 status: **baseline collected; not green**. Current Task3 gate: **passed**; see the gate-closure evidence at the end. Every requested baseline command has run.
 Task 0 records the failures; it does not approve an exception to the full-green gate after Task 3.
 The full Python suite has unresolved environment failures, so no later gate is represented as passed.
 The Task 3 checkpoint at the end supersedes the original failure state below; Task 0 evidence
@@ -140,6 +140,9 @@ production behavior; Task 3's explicit full-green gate must not be crossed until
 
 ## Task 3 validation checkpoint
 
+Historical checkpoint `1e3cbb8`, before the authorized dependency copy. Superseded by the
+Task3 gate-closure result below; its measured results are retained.
+
 All 13 original infrastructure findings have separate fix commits and reproduced RED/GREEN
 checks in [the infrastructure report](infra-audit.md). The later owner instruction to fix all
 failures also covers the original mypy/Ruff failures, actual cold OCR, accepted-socket cleanup,
@@ -202,3 +205,24 @@ Raw logs/JSON: `task3-checkpoint-pytest`, `task3-final-mypy`, `task3-all-lint-gr
 `task3-final-swift-build`, `task3-final-swift-test`, `task3-final-e2e-shell`,
 `task3-final-workload` in `.superpowers/sdd/2026-10-23-codex-terminal-upgrade/`.
 The pytest checks additionally retain JUnit XML; the full run records 82% line coverage.
+
+## Task 3 gate closure after authorized dependency restoration
+
+The owner answered the explicit cache-copy request by authorizing completion with all necessary
+permissions. Only `~/Library/Caches/ms-playwright/webkit-2370` was read and copied into the
+worktree's isolated Playwright cache; its source was not modified. All symlinks resolve within
+the dependency. The copy contains6,983 files /299,531,327 bytes; the launcher SHA256 is
+`a85baad3d8c07173ac387a59b41500c382b21ed692afe0964d29aac247ccc63b`.
+No download, browser-engine substitution or application-source workaround was needed.
+
+The actual local-origin browser/containment suites pass **47/47** in38.70s (wall57.455s), with
+resource/unraisable warnings as errors. The subsequent full suite passes **5,120 tests,8 existing
+skips,zero failures/errors/warnings** in473.16s (wall475.274s). Its source is unchanged from the
+final Swift/build/type/lint/e2e/performance checks above. Those checks remain valid: mypy zero,
+repository Ruff clean, Swift build pass, only the8 expected AX issues,45/45 shell workloads,
+no measured performance regression and zero leftover shell processes. Task3's gate is passed.
+
+Logs/JSON/XML: `task3-webkit-restored` and `task3-gate-pytest`; copy manifest: `browser-copy.json`
+in the worktree scratch evidence directory. Earlier blocked runs and native-isolation limits
+remain historical evidence. The permission applies to this dependency copy; all other global
+constraints remain in force.

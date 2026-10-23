@@ -52,6 +52,13 @@ work are copied into Global Constraints below.
   revocable; background jobs tracked; owner Stop always wins.
 - Commit after every task (never amend), message ending with a `Co-Authored-By:` line naming you.
 
+**Owner follow-ups recorded during execution:** work alone; fix all observed failures without
+fallbacks; the Task 4 integration merge into this branch is authorized. After the explicit
+browser-cache request, the owner authorized checking/copying
+`~/Library/Caches/ms-playwright/webkit-2370` read-only into this worktree's isolated browser cache.
+That dependency copy is complete. The remaining real-home, Keychain, no-launch, offline and
+no-push constraints still apply.
+
 ## Review Focus
 
 1. A model running 20+ commands in one prompt (builds, tests, greps) — every result arrives, in order,
@@ -145,14 +152,13 @@ For each finding marked "fix in Task 3", in severity order:
 
 **Gate after Task 3:** full baseline (Task 0 Step 1) green, numbers not regressed.
 
-**Checkpoint:** the steps above are complete for all reproduced findings and the later
-owner-requested baseline repairs; fix commits and RED/GREEN evidence are in
-[infra-audit.md](2026-10-23-codex-evidence/infra-audit.md).
-The gate is **not passed**: 23 browser tests still need the missing isolated WebKit dependency.
-All other Python checks, mypy, repository-wide Ruff, Swift build and real shell workloads pass;
-Swift tests retain only the 8 explicitly expected headless AX issues. Shell timings do not regress.
-A read-only exception to inspect/copy the specific Library browser cache, if present, is pending.
-Tasks 4–14 remain unstarted; no integration merge, push or final handoff has occurred.
+**Task3 gate passed:** all reproduced infrastructure and later baseline repairs are committed
+with RED/GREEN evidence in [infra-audit.md](2026-10-23-codex-evidence/infra-audit.md). The authorized
+read-only WebKit cache copy restored the missing dependency:47 real browser checks and the full
+5,120-test Python suite pass (8 existing skips). Mypy and repository-wide Ruff are clean; Swift
+build and45 real shell workloads pass, with only the8 expected headless AX issues in Swift tests.
+Shell performance does not regress. Task4 can now start; no push or merge into another branch
+is authorized by this gate.
 
 ## Phase 3 — Sync with the finished terminal
 

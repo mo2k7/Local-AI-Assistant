@@ -4,13 +4,13 @@ Reviewed base: `7234a02ca41cf13cd9f6c0d138a5a10351c0c0b0` on `codex/infra-audit`
 This is a focused reliability review across the requested areas, not a claim that every line or
 every possible security failure has been audited. No production code changed in Task 2.
 
-Current Task 3 checkpoint: all 13 original findings and the additional failure repairs below are
-committed. Full strict pytest: 5,097 passed, 23 missing-WebKit failures, 8 existing skips; no
-resource warnings/errors. Mypy and repository-wide Ruff are clean. Swift build passes; its full
-test suite retains exactly the 8 expected headless AX issues. Both final 45-test shell workload
-runs pass, with no measured performance regression and zero leftover processes. The Task 3 gate
-remains unmet, so Tasks 4–14 and the integration merge have not started. See
-[the current baseline checkpoint](baseline.md#task-3-validation-checkpoint) for exact timings.
+Current Task3 checkpoint: all13 original findings and the additional failure repairs below
+are committed. After the owner-authorized read-only dependency copy, real WebKit checks pass47/47
+and full strict pytest passes5,120 tests with8 existing skips and no warnings/errors/failures.
+Mypy and repository-wide Ruff are clean. Swift build passes; its full test suite retains exactly
+the8 expected headless AX issues. Both final45-test shell workload runs pass, with no measured
+performance regression and zero leftover processes. The Task3 gate is passed. See
+[the baseline gate closure](baseline.md#task-3-gate-closure-after-authorized-dependency-restoration).
 
 ## Evidence and boundaries
 
@@ -405,15 +405,12 @@ retaining every chart call. Syntax compilation and normalized AST comparison con
 changes; none of the report or native-verification scripts was executed. Repository-wide Ruff
 now passes with no exclusions, ignores or runtime fallback added. The final strict full-suite result is recorded below.
 
-The isolated WebKit2370 binary is missing. This is a dependency prerequisite, not a reproduced
-application bug. The latest strict full run (R10) has23 WebKit-related failures and no resource warnings/errors.
-The child-pytest regression passes in0.451s with the unchanged30s limit.
-SQLite, harness pipe and ambient event-loop leaks are repaired. OCR, proxy lifecycle and the unchanged replay timing checks remain green. Missing-browser timeout cases vary with process startup timing;
-a passing timeout case does not establish successful rendering.
-Checking/copying the dependency from the owner's Library, if present, was requested as a specific
-read-only exception. No answer or permission is inferred, and that cache has not been inspected
-or copied; earlier native-worker isolation limits remain recorded in `baseline.md`. The
-Task3 green-baseline gate remains mandatory.
+The missing isolated WebKit2370 dependency is now restored by the owner's explicitly authorized
+read-only cache copy. All47 real local-origin renderer/containment tests and the full5,120-test
+suite pass (8 existing skips, no warnings/errors). No renderer workaround, test skip, substitute
+engine or external download was used. Earlier missing-browser runs remain in the verification
+log as history; they are not browser acceptance evidence. The original native-worker isolation
+limits remain recorded in `baseline.md`.
 
 ## Review coverage and negative results
 
@@ -563,3 +560,8 @@ external site, real user document or other worktree was modified by these probes
   460.32s (wall462.000s), no warnings/errors. Only R10 and these lint repairs were uncommitted
   during that run; they are committed separately by finding. No repeated full run is needed
   for the intervening report/commit bookkeeping.
+
+- Task3 gate closure: authorized WebKit cache copy; focused47 passed38.70s (wall57.455s).
+  Full strict5,120 passed,8 existing skips,zero failures/errors/warnings in473.16s
+  (wall475.274s). All final non-browser checks above use identical source; performance does
+  not regress. No code change or assertion/threshold relaxation accompanied the dependency copy.
