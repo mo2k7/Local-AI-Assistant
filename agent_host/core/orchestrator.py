@@ -25,6 +25,7 @@ from agent_host.contracts.types.tool_context import (
     ImageToolContext,
     NoteToolContext,
     ScreenToolContext,
+    ShellToolContext,
 )
 from agent_host.core.services.prompt_service import (
     _format_exception_message,
@@ -258,6 +259,42 @@ class PromptOrchestrator:
             client=client, request_id=request_id
         )
         return requester
+
+    def _shell_tool_context(
+        self, *, client: Any, request_id: str, session_id: str, execution_mode: Any
+    ) -> ShellToolContext:
+        """Request-scoped context for the ``shell`` plugin (S4a, docs/shell-protocol.md)."""
+        bridge = self._ipc_bridge
+
+        async def _send(action: str, payload: dict[str, Any], in_flight: bool) -> bool:
+            return bool(await bridge.send_request_message(
+                client=client,
+                request_id=request_id,
+                payload=SystemMessage.lifecycle_event(
+                    request_id, domain="shell", action=action, payload=payload,
+                ).to_bytes(),
+                require_in_flight=in_flight,
+            ))
+
+        async def send_event(action: str, payload: dict[str, Any]) -> bool:
+            return await _send(action, payload, True)
+
+        async def send_control(action: str, payload: dict[str, Any]) -> bool:
+            # shell.stop / shell.end must still reach the app after a cancel or timeout.
+            return await _send(action, payload, False)
+
+        return ShellToolContext(
+            request_id=request_id,
+            session_id=session_id,
+            client_address=str(client.address),
+            execution_mode=execution_mode,
+            request_approval=self.approval_requester(client=client, request_id=request_id),
+            send_event=send_event,
+            send_control=send_control,
+            client_connected=lambda: bridge.client_is_connected(client),
+            client_capabilities=frozenset(self._client_capabilities_for(client.address)),
+            timeout_exempt=exempt_from_prompt_timeout,
+        )
 
     def _permission_class(self, tool: str, arguments: dict[str, Any]) -> PermissionClass:
         if self._permission_classifier is None:
@@ -1584,6 +1621,7 @@ class PromptOrchestrator:
                         "manage_notes": "Managing your notes...",
                         "generate_image": "Generating an image...",
                         "browse_web": "Fetching live web sources...",
+                        "shell": "Running a shell command...",
                     }
                     _phase = _tool_phase_labels.get(
                         tool_call.name,
@@ -2047,6 +2085,81 @@ class PromptOrchestrator:
                             "arguments": tool_call.arguments,
                             "status": "success" if execution.get("ok") else "failed",
                             "result": str(execution.get("output", ""))[:200],
+                        },
+                    )
+                    continue
+
+                # ── shell: classify, approve and run in the app's sandboxed shell ──
+                if tool_call.name == "shell":
+                    if show_tool_call_card:
+                        await self._ipc_bridge.send_request_message(
+                            client=client,
+                            request_id=request_id,
+                            payload=ToolCallNotification.executing(
+                                request_id, tool_call.name, tool_call.arguments,
+                            ).to_bytes(),
+                            require_in_flight=True,
+                        )
+                    _shell_plugin = self._async_plugins.get("shell")
+                    _shell_execution: dict[str, Any]
+                    try:
+                        if _shell_plugin is None:
+                            raise RuntimeError("No async plugin for tool: shell")
+                        _shell_result = await _shell_plugin.execute(
+                            tool_call.arguments,
+                            ctx=self._shell_tool_context(
+                                client=client, request_id=request_id,
+                                session_id=session_id, execution_mode=execution_mode,
+                            ),
+                        )
+                        from agent_host.contracts.types.result import Failure as _ShF
+                        if isinstance(_shell_result, _ShF):
+                            _shell_execution = {"ok": False,
+                                                "output": str(_shell_result.error.message)}
+                        else:
+                            _shell_execution = dict(_shell_result.value)
+                    except Exception as exc:
+                        logger.error("shell failed (request %s): %s", request_id, exc)
+                        _shell_execution = {"ok": False, "output": f"shell failed: {exc}"}
+                    # The card preview is the backend's summary, never the command output.
+                    _shell_summary = str(
+                        _shell_execution.pop("summary", "") or _shell_execution.get("output", "")
+                    )[:200]
+                    conversation_history.append(model_content)
+                    conversation_history.append(
+                        types.Content(
+                            role="user",
+                            parts=[
+                                types.Part.from_function_response(
+                                    name=tool_call.name, response=_shell_execution,
+                                )
+                            ],
+                        )
+                    )
+                    if show_tool_call_card:
+                        await self._ipc_bridge.send_request_message(
+                            client=client,
+                            request_id=request_id,
+                            payload=ToolCallNotification.create(
+                                request_id,
+                                tool_call.name,
+                                tool_call.arguments,
+                                status=(
+                                    ToolCallStatus.SUCCESS
+                                    if _shell_execution.get("ok")
+                                    else ToolCallStatus.FAILED
+                                ),
+                                result=_shell_summary,
+                            ).to_bytes(),
+                            require_in_flight=True,
+                        )
+                    last_non_terminal_result = (
+                        str(_shell_execution.get("output", "")),
+                        {
+                            "name": tool_call.name,
+                            "arguments": tool_call.arguments,
+                            "status": "success" if _shell_execution.get("ok") else "failed",
+                            "result": _shell_summary,
                         },
                     )
                     continue

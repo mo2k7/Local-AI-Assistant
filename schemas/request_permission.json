@@ -30,7 +30,8 @@
         "metadata",
         "plan_ops",
         "planner",
-        "computer_use"
+        "computer_use",
+        "shell"
       ],
       "description": "Tool name that will be invoked after the user approves."
     },
