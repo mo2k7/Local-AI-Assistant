@@ -136,7 +136,7 @@ async def test_the_scan_finds_icloud_and_cloud_storage_files_but_not_the_rest_of
     tmp_path,
 ):
     home, icloud, drive, prefs, caches, desk = _library_home(tmp_path)
-    result = await FileFinder([home], spotlight=Spotlight()).find({"query": "budget"})
+    result = await FileFinder([home], spotlight=Spotlight(), home=home).find({"query": "budget"})
     found = {row["path"] for row in result["results"]}
     assert {str(icloud), str(drive), str(desk)} <= found
     assert str(prefs) not in found and str(caches) not in found
@@ -146,7 +146,7 @@ async def test_the_scan_finds_icloud_and_cloud_storage_files_but_not_the_rest_of
 async def test_spotlight_hits_in_cloud_folders_are_kept(tmp_path):
     home, icloud, drive, prefs, caches, _desk = _library_home(tmp_path)
     spotlight = Spotlight([icloud, drive, prefs, caches])
-    result = await FileFinder([home], spotlight=spotlight).find({"query": "budget"})
+    result = await FileFinder([home], spotlight=spotlight, home=home).find({"query": "budget"})
     found = {row["path"] for row in result["results"]}
     assert {str(icloud), str(drive)} <= found
     assert str(prefs) not in found and str(caches) not in found
@@ -156,5 +156,35 @@ async def test_spotlight_hits_in_cloud_folders_are_kept(tmp_path):
 async def test_a_root_inside_icloud_drive_is_searched(tmp_path):
     home, icloud, *_rest = _library_home(tmp_path)
     root = icloud.parent
-    result = await FileFinder([root], spotlight=Spotlight()).find({"query": "budget"})
+    result = await FileFinder([root], spotlight=Spotlight(), home=home).find({"query": "budget"})
     assert [row["path"] for row in result["results"]] == [str(icloud)]
+
+
+@pytest.mark.asyncio
+async def test_a_symlinked_library_adds_no_cloud_target(tmp_path):
+    """Ruling 83h (security review): only ~/Library/<cloud> that resolves to exactly that
+    place is walked; a Library that is a link to elsewhere adds nothing."""
+    home = (tmp_path / "home").resolve()
+    home.mkdir()
+    outside = (tmp_path / "outside").resolve()
+    secret = make_file(outside, "Mobile Documents/com~apple~CloudDocs/budget-secret.txt")
+    (home / "Library").symlink_to(outside)
+    make_file(home, "Desktop/budget.txt")
+    scanner = FileScanner([home], home=home)
+    targets = [target for target, _skip in scanner._ordered_walk_targets(home)]
+    assert all(target.is_relative_to(home) for target in targets), targets
+    assert not any("Mobile Documents" in str(target) for target in targets)
+    result = await FileFinder([home], spotlight=Spotlight(), home=home).find({"query": "budget"})
+    assert str(secret) not in {row["path"] for row in result["results"]}
+
+
+@pytest.mark.asyncio
+async def test_a_symlinked_cloud_folder_adds_no_target(tmp_path):
+    home = (tmp_path / "home").resolve()
+    (home / "Library").mkdir(parents=True)
+    other = (tmp_path / "home" / "elsewhere").resolve()
+    make_file(other, "budget-moved.txt")
+    (home / "Library" / "CloudStorage").symlink_to(other)
+    scanner = FileScanner([home], home=home)
+    targets = [target for target, _skip in scanner._ordered_walk_targets(home)]
+    assert not any("CloudStorage" in str(target) or target == other for target in targets)

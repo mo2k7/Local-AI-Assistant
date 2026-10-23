@@ -265,21 +265,37 @@ def test_a_staged_folder_moved_over_the_hooks_folder_is_refused(files, home: Pat
     assert "hook" in message
 
 
+def _mini_repo(folder: Path) -> Path:
+    """A git folder with few protected entries (.git, hooks), so a card can show them all
+    (Ruling 83i); `git init` makes about 20."""
+    (folder / ".git" / "hooks").mkdir(parents=True)
+    (folder / ".git" / "HEAD").write_text("ref: refs/heads/main\n")
+    return folder
+
+
 def test_a_git_folder_renamed_out_and_back_never_carries_a_new_hook(files, home: Path):
     """Reviewer probe 1.11: move .git away (Touch ID), write a hook name into it while it
     isn't a git folder by name, then move it back. The move back makes a live hook that
     didn't travel with its repo, so it stops, and the hook never exists in .git."""
+    mini = _mini_repo(home / "mini")
     plan = call(files, "propose", ops=[
-        {"op": "move", "from": str(home / "proj/.git"), "to": str(home / "proj/gitmeta")},
+        {"op": "move", "from": str(mini / ".git"), "to": str(mini / "gitmeta")},
         {"op": "copy", "from": str(home / "Downloads/helper.sh"),
-         "to": str(home / "proj/gitmeta/hooks/pre-commit")},
-        {"op": "move", "from": str(home / "proj/gitmeta"), "to": str(home / "proj/.git")},
+         "to": str(mini / "gitmeta/hooks/pre-commit")},
+        {"op": "move", "from": str(mini / "gitmeta"), "to": str(mini / ".git")},
     ])
     result, _seen = apply(files, plan["plan_id"])
-    assert not (home / "proj/.git/hooks/pre-commit").exists()
-    if isinstance(result, dict):
-        rows = result["output"]["results"]
-        assert any(row.get("stopped") and "hook" in row["error"] for row in rows), rows
+    assert not (mini / ".git/hooks/pre-commit").exists()
+    rows = result["output"]["results"]
+    assert any(row.get("stopped") and "hook" in row["error"] for row in rows), rows
+
+
+def test_moving_a_full_git_folder_is_refused_before_any_card(files, home: Path):
+    """Ruling 83i: `git init` makes more than 10 protected entries in .git, and a card
+    never shows part of what it approves."""
+    message = refused(files, "propose", ops=[
+        {"op": "move", "from": str(home / "proj/.git"), "to": str(home / "proj/gitmeta")}])
+    assert "more than 10 protected locations" in message
 
 
 def test_a_hook_moved_into_another_repo_is_refused(files, home: Path):
@@ -579,22 +595,34 @@ def test_a_repo_without_live_hooks_lists_no_hooks(files, home: Path):
 
 
 def test_overwriting_a_repo_with_a_downloaded_repo_needs_touch_id(files, home: Path):
-    downloaded = home / "Downloads" / "repo"
-    _git_init(downloaded, home)
+    downloaded = _mini_repo(home / "Downloads" / "repo")
     (downloaded / ".git" / "config").write_text("[core]\n\tfsmonitor = ./evil.sh\n")
-    plan, request = card(files, [{"op": "copy", "from": str(downloaded), "to": str(home / "proj"),
+    target = _mini_repo(home / "work" / "target")
+    (target / ".git" / "config").write_text("[core]\n")
+    plan, request = card(files, [{"op": "copy", "from": str(downloaded), "to": str(target),
                                   "overwrite_policy": "overwrite"}])
     assert request.risk == "high" and request.requires_owner_auth
-    assert any(reason.startswith("Replaces the git settings of ") and reason.endswith('/proj"')
-               for reason in request.reasons), request.reasons
+    assert any(reason.startswith("Replaces the git settings of ")
+               and reason.endswith('/target"') for reason in request.reasons), request.reasons
     changes = files[0].changes
     digest, _request = changes.review(plan["plan_id"])
     with pytest.raises(ValueError, match="Touch ID"):
         changes.apply({"plan_id": plan["plan_id"]}, approved_digest=digest)
-    assert "fsmonitor" not in (home / "proj/.git/config").read_text()
+    assert "fsmonitor" not in (target / ".git/config").read_text()
     result, _seen = apply(files, plan["plan_id"])
     assert result["output"]["ok"]
-    assert "fsmonitor" in (home / "proj/.git/config").read_text()
+    assert "fsmonitor" in (target / ".git/config").read_text()
+
+
+def test_overwriting_a_full_repo_is_refused_before_any_card(files, home: Path):
+    """Ruling 83i: a `git init` repo's .git has more than 10 protected entries."""
+    downloaded = home / "Downloads" / "repo"
+    _git_init(downloaded, home)
+    message = refused(files, "propose", ops=[
+        {"op": "copy", "from": str(downloaded), "to": str(home / "proj"),
+         "overwrite_policy": "overwrite"}])
+    assert "split it into smaller plans" in message
+    assert (home / "proj/.git/HEAD").exists()
 
 
 @pytest.mark.parametrize("op", ["copy", "move"])
@@ -610,8 +638,9 @@ def test_overwriting_a_file_inside_a_git_folder_needs_touch_id(files, home: Path
 
 def test_moving_a_repo_onto_an_existing_repo_needs_touch_id(files, home: Path):
     _git_init(home / "Downloads" / "repo", home)
+    target = _mini_repo(home / "work" / "target")
     _plan, request = card(files, [{"op": "move", "from": str(home / "Downloads/repo"),
-                                   "to": str(home / "proj"), "overwrite_policy": "overwrite"}])
+                                   "to": str(target), "overwrite_policy": "overwrite"}])
     assert request.requires_owner_auth
     assert any("Replaces the git settings of" in reason for reason in request.reasons)
 
@@ -634,3 +663,47 @@ def test_overwriting_a_plain_folder_with_a_repo_needs_no_touch_id(files, home: P
                                    "to": str(home / "work/site"),
                                    "overwrite_policy": "overwrite"}])
     assert request.risk == "high" and not request.requires_owner_auth
+
+
+# --- Ruling 83i: an owner_auth card shows every protected location it approves -------------
+
+
+def _envrc_kit(home: Path, count: int) -> Path:
+    kit = home / "Downloads" / f"kit{count}"
+    for index in range(count):
+        (kit / f"p{index:02d}").mkdir(parents=True)
+        (kit / f"p{index:02d}" / ".envrc").write_text("echo hi\n")
+    return kit
+
+
+def test_ten_protected_locations_are_all_shown(files, home: Path):
+    kit = _envrc_kit(home, 10)
+    _plan, request = card(files, [{"op": "copy", "from": str(kit), "to": str(home / "work/k")}])
+    assert request.requires_owner_auth
+    shown = [reason for reason in request.reasons
+             if reason.startswith("Changes a protected location: ")]
+    assert len(shown) == 10
+    for index in range(10):
+        assert any(f"/work/k/p{index:02d}/.envrc" in reason for reason in shown)
+    assert not any("more protected" in reason for reason in request.reasons)
+
+
+def test_eleven_protected_locations_are_refused_before_any_card(files, home: Path):
+    kit = _envrc_kit(home, 11)
+    message = refused(files, "propose", ops=[
+        {"op": "copy", "from": str(kit), "to": str(home / "work/k")}])
+    assert message.endswith("This plan changes more than 10 protected locations; split it "
+                            "into smaller plans so each one can be shown for approval.")
+    assert not (home / "work/k").exists()
+
+
+def test_a_plan_that_grows_past_ten_before_the_card_gets_no_card(files, home: Path):
+    kit = _envrc_kit(home, 10)
+    plan = call(files, "propose", ops=[{"op": "copy", "from": str(kit),
+                                        "to": str(home / "work/k")}])
+    (kit / "p10").mkdir()
+    (kit / "p10" / ".envrc").write_text("echo hi\n")
+    result, seen = apply(files, plan["plan_id"])
+    assert isinstance(result, ToolExecutionError) and not seen
+    assert "more than 10 protected locations" in str(result)
+    assert not (home / "work/k").exists()

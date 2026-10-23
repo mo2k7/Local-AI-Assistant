@@ -35,7 +35,8 @@ class FileFinder:
         self.home = (home if home is not None else Path.home()).expanduser().resolve()
         self.spotlight = spotlight if spotlight is not None else SpotlightAdapter()
         self.scanner = (
-            scanner if scanner is not None else FileScanner(self.roots, max_entries=scan_limit)
+            scanner if scanner is not None
+            else FileScanner(self.roots, max_entries=scan_limit, home=self.home)
         )
 
     async def find(self, arguments: Mapping[str, Any]) -> dict[str, Any]:

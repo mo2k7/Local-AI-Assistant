@@ -28,6 +28,16 @@ CARD_VALUE_TOO_LONG = "This path is too long to show for approval; rename or mov
 _ESCAPED_CATEGORIES = frozenset({"Cc", "Cf", "Zl", "Zp"})
 
 
+#: Ruling 83i: an owner_auth card shows every protected location it approves (the
+#: approval covers exactly that set), so a plan with more than this many is refused
+#: before any card.
+PROTECTED_CARD_MAX = 10
+TOO_MANY_PROTECTED = (
+    "This plan changes more than 10 protected locations; split it into smaller plans so "
+    "each one can be shown for approval."
+)
+
+
 class CardValueTooLong(ValueError):
     """A value too long to show in full on an approval card."""
 
@@ -199,9 +209,11 @@ class FileChanges:
                     if live_git_hook(destination, directory=_is_dir(source)):
                         raise ValueError(LIVE_HOOK_REFUSAL.format(path=destination))
                     snapshot[destination] = fingerprint(destination)
-            _protected_now, refusals, _paths, _notes = self.assess(proposed["ops"])
+            protected_now, refusals, _paths, _notes = self.assess(proposed["ops"])
             if refusals:
                 raise ValueError(refusals[0])
+            if len(protected_now) > PROTECTED_CARD_MAX:
+                raise ValueError(TOO_MANY_PROTECTED)
             active = set(self.store.list_plans())
             self.snapshots = {key: value for key, value in self.snapshots.items() if key in active}
             self.snapshots[plan_id] = snapshot
@@ -244,11 +256,11 @@ class FileChanges:
                 raise ValueError("Unknown or expired plan_id")
             digest = hashlib.sha256(json.dumps(plan, sort_keys=True).encode()).hexdigest()
             protected, _refusals, paths, notes = self.assess(plan["ops"])
+            if len(protected) > PROTECTED_CARD_MAX:
+                raise ValueError(TOO_MANY_PROTECTED)  # Ruling 83i: never a partial card
             reasons = ["Apply the exact reviewed file-operation plan", *notes]
             reasons += [f"Changes a protected location: {_card_value(item)}"
-                        for item in protected[:10]]
-            if len(protected) > 10:
-                reasons.append(f"…and {len(protected) - 10} more protected paths")
+                        for item in protected]
             secrets = self.sensitive_sources(plan["ops"])
             reasons += [f"Copies or moves a file that may hold secrets: {_card_value(item)}"
                         for item in secrets[:10]]

@@ -94,8 +94,10 @@ class FileScanner:
         deadline_seconds: float = 2.0,
         lstat: Callable[[str], Any] = os.lstat,
         read_head: Callable[[Path, int], bytes] = _read_head,
+        home: Path | None = None,
     ):
         self._allowed_roots = tuple(root.resolve() for root in roots)
+        self._home = (home if home is not None else Path.home()).expanduser().resolve()
         self._max_entries = max_entries
         self._deadline = deadline_seconds
         self._lstat = lstat
@@ -363,7 +365,7 @@ class FileScanner:
 
     def _ordered_walk_targets(self, root: Path) -> list[tuple[Path, set[str]]]:
         """Return prioritised walk targets for a root path."""
-        home = Path.home().expanduser().resolve(strict=False)
+        home = self._home
         root_resolved = root.resolve(strict=False)
 
         if root_resolved == Path("/"):
@@ -374,7 +376,7 @@ class FileScanner:
             return targets
 
         if root_resolved != home:
-            return [(root, set()), *self._cloud_targets(root)]
+            return [(root, set())]
 
         prioritized_targets: list[tuple[Path, set[str]]] = []
         skipped_names: set[str] = set()
@@ -390,19 +392,22 @@ class FileScanner:
             skipped_names.add(dir_name)
 
         prioritized_targets.append((root, skipped_names))
-        return prioritized_targets + self._cloud_targets(root)
+        return prioritized_targets + self._cloud_targets()
 
-    def _cloud_targets(self, root: Path) -> list[tuple[Path, set[str]]]:
-        """Ruling 83h: ``<root>/Library/Mobile Documents`` and ``CloudStorage``, walked on
-        their own, since the walk of ``root`` never enters ``Library``."""
+    def _cloud_targets(self) -> list[tuple[Path, set[str]]]:
+        """Ruling 83h: ``~/Library/Mobile Documents`` and ``~/Library/CloudStorage``,
+        walked on their own (the walk of home never enters ``Library``), and only when
+        each resolves to exactly that place inside the allowed folders: a ``Library`` or
+        cloud folder that is (or sits under) a symlink adds nothing."""
         targets: list[tuple[Path, set[str]]] = []
         for name in self._CLOUD_FOLDERS:
-            candidate = root / "Library" / name
-            if candidate.is_symlink() or not candidate.is_dir():
+            expected = self._home / "Library" / name
+            resolved = Path(os.path.realpath(expected))
+            if resolved != expected or not resolved.is_dir():
                 continue
-            if self._path_within_allowed_roots(candidate) and not self._path_is_excluded(
-                    candidate):
-                targets.append((candidate, set()))
+            if self._path_within_allowed_roots(resolved) and not self._path_is_excluded(
+                    resolved):
+                targets.append((resolved, set()))
         return targets
 
     @classmethod
