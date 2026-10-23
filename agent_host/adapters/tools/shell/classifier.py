@@ -299,6 +299,33 @@ _SENSITIVE_TEXT_RE = re.compile(
 )
 # Ruling 32: env templates carry no secrets (exact basenames, any case).
 _ENV_TEMPLATE_RE = re.compile(r"(?i)(^|[/:=])\.env\.(?:example|sample|template|dist)(?=$|/)")
+
+# Hot-path form of the two regexes above (the walk checks every entry of a
+# tree). They define the same language; _SENSITIVE_TEXT_RE stays the readable
+# definition and test_shell_perf.py checks the two agree. re can only skip
+# ahead quickly when a pattern starts with a literal or a set of uncased
+# characters, so:
+# * the "^" alternatives become a match at position 0 (_SENSITIVE_AT_START_RE),
+# * every other alternative starts with "/", ":", "=" or "." (the leading
+#   words of library/... and credentials.json move into lookbehinds),
+# * the template substitution runs only when the text contains ".env." (every
+#   template match does, so skipping it otherwise returns the same text).
+# Python's case-insensitive matching is one character for one character, so a
+# lookbehind matches exactly the text the original word did.
+_SENSITIVE_BODY = (
+    r"\.(?:ssh|aws|gcp|gnupg|docker|kube|config)(?:/|$)"
+    r"|\.env"
+    r"|\.(?:netrc|git-credentials|npmrc|pypirc)$"
+    r"|id_(?:rsa|dsa|ecdsa|ed25519)"
+)
+_SENSITIVE_AT_START_RE = re.compile(rf"(?i)(?:{_SENSITIVE_BODY})")
+_SENSITIVE_ANYWHERE_RE = re.compile(
+    rf"(?i)/(?:{_SENSITIVE_BODY}|(?<=library/)(?:keychains|cookies))"
+    rf"|:(?:{_SENSITIVE_BODY})"
+    rf"|=(?:{_SENSITIVE_BODY})"
+    r"|\.(?:keychain|(?:pem|key|p12|pfx)$|(?<=credentials\.)json)"
+)
+_ENV_TEMPLATE_HINT_RE = re.compile(r"(?i)\.env\.")
 _GLOB_LIMIT = 500
 _WALK_LIMIT = 20_000
 _GIT_OBJECT_STORES = frozenset({"objects", "lfs"})
@@ -309,7 +336,10 @@ _CWD_LIMIT = 16
 
 
 def _sensitive_text(text: str) -> bool:
-    return bool(_SENSITIVE_TEXT_RE.search(_ENV_TEMPLATE_RE.sub(r"\1", text)))
+    """``_SENSITIVE_TEXT_RE.search(_ENV_TEMPLATE_RE.sub(r"\\1", text))``, faster."""
+    if _ENV_TEMPLATE_HINT_RE.search(text):
+        text = _ENV_TEMPLATE_RE.sub(r"\1", text)
+    return bool(_SENSITIVE_AT_START_RE.match(text) or _SENSITIVE_ANYWHERE_RE.search(text))
 
 
 def _store_has_sensitive_name(root: str) -> bool:

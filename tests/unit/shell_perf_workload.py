@@ -744,18 +744,21 @@ def main(argv: list[str]) -> int:
             import pstats
 
             corpus = load_corpus()
+            walking = walking_entries(workload)
+            typical = [e for i, e in enumerate(corpus) if i not in walking]
+            big = mixed_output()
             target = argv[argv.index("--profile") + 1]
             profiler = cProfile.Profile()
             profiler.enable()
             if target == "typical":
                 for _ in range(5):
-                    for entry in corpus:
+                    for entry in typical:
                         run_entry(workload, entry)
             elif target == "walk":
                 for _ in range(5):
                     run_entry(workload, CorpusEntry("walk", "app", "rg TODO"))
             elif target == "redact":
-                redact(mixed_output())
+                redact(big)
             profiler.disable()
             pstats.Stats(profiler).sort_stats("cumulative").print_stats(35)
             return 0

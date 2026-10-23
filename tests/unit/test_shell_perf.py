@@ -18,10 +18,15 @@ to skip the budgets on slow or loaded machines.
 from __future__ import annotations
 
 import json
+import os
+import random
+import re
+import sys
 from pathlib import Path
 
 import pytest
 
+from agent_host.adapters.tools.shell import classifier
 from agent_host.adapters.tools.shell.redact import redact
 
 from .shell_perf_workload import (
@@ -84,6 +89,71 @@ def test_redact_matches_the_sequential_reference_on_fuzz() -> None:
     # Differential check against the original one-pattern-at-a-time algorithm.
     for text in fuzz_samples(1500):
         assert redact(text) == reference_redact(text), text
+
+
+def _reference_sensitive_text(text: str) -> bool:
+    return bool(classifier._SENSITIVE_TEXT_RE.search(
+        classifier._ENV_TEMPLATE_RE.sub(r"\1", text)))
+
+
+_PATH_WORDS = [
+    "ssh", "aws", "gcp", "gnupg", "docker", "kube", "config", "env", "envrc", "example",
+    "sample", "template", "dist", "local", "library", "Library", "keychains", "Keychains",
+    "cookies", "keychain", "keychain-db", "netrc", "git-credentials", "npmrc", "pypirc",
+    "credentials", "json", "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", "rsa", "pem", "key",
+    "p12", "pfx", "home", "src", "node_modules", "id", "_", "-", "x", "",
+]
+# Every character Python's case-insensitive matching treats as equal to an
+# ASCII letter, beyond its own two cases (checked exhaustively below).
+_FOLD_EXTRAS = {"i": "İı", "k": "K", "s": "ſ"}
+
+
+def _mangle_case(word: str, rng: random.Random) -> str:
+    out = []
+    for ch in word:
+        options = [ch.lower(), ch.upper(), *_FOLD_EXTRAS.get(ch.lower(), "")]
+        out.append(rng.choice(options) if rng.random() < 0.3 else ch)
+    return "".join(out)
+
+
+def _sensitive_text_cases(count: int) -> list[str]:
+    rng = random.Random(4321)
+    seps = ["/", ":", "=", ".", "\n", "", " ", "~", "/.", "=.", ":."]
+    cases = []
+    for _ in range(count):
+        parts = [rng.choice(["", "/", "~/", "./", "="])]
+        for _ in range(rng.randint(1, 7)):
+            parts.append(rng.choice(seps))
+            parts.append(_mangle_case(rng.choice(_PATH_WORDS), rng))
+        if rng.random() < 0.2:
+            parts.append(rng.choice(["\n", "/", "\n\n", "x"]))
+        cases.append("".join(parts))
+    return cases
+
+
+def test_ascii_letter_case_folding_extras_are_complete() -> None:
+    # _FOLD_EXTRAS (and the redaction finders) rely on this exact table.
+    found: dict[str, str] = {}
+    letters = re.compile(r"(?i)[a-z]")
+    for cp in range(sys.maxunicode + 1):
+        ch = chr(cp)
+        if letters.fullmatch(ch) and not ch.isascii():
+            for letter in "abcdefghijklmnopqrstuvwxyz":
+                if re.fullmatch(f"(?i){letter}", ch):
+                    found[letter] = found.get(letter, "") + ch
+    assert found == _FOLD_EXTRAS
+
+
+def test_fast_sensitive_text_matches_the_canonical_regex(workload: Workload) -> None:
+    cases = _sensitive_text_cases(150_000)
+    cases += [os.path.join(d, n) for d, ds, fs in os.walk(workload.base) for n in ds + fs]
+    cases += [token for entry in load_corpus() for token in entry.command.split()]
+    positives = 0
+    for text in cases:
+        want = _reference_sensitive_text(text)
+        assert classifier._sensitive_text(text) is want, repr(text)
+        positives += want
+    assert 0.2 < positives / len(cases) < 0.8  # both outcomes well covered
 
 
 def test_corpus_covers_the_workload(workload: Workload) -> None:
