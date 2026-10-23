@@ -1,6 +1,598 @@
-"""Placeholder for the ``shell`` tool plugin.
+"""The ``shell`` tool: run a terminal command in the Mac app's sandboxed shell (S4a).
 
-The plugin itself (schema, IPC to the app's shell session, approval flow)
-arrives in task S4 and replaces this file. It exists now only so the package
-satisfies the tool-folder layout rule in ``tests/unit/test_architecture_rules.py``.
+The model is an untrusted principal. For every ``run`` this plugin:
+
+1. normalises the command exactly like the allow store (ASCII whitespace stripped) and
+   from then on only ever shows and executes that text (Ruling 8);
+2. classifies it (S1, as-is) against the chat's current directory; a refusal ends here;
+3. adds what the classifier can't know: programs resolving into writable folders through
+   the session PATH (Ruling 58), the ``.git`` paths a repo-creating git command writes
+   (Rulings 48/57), ``open`` (LaunchServices, Ruling 27), sudo's exact argv (Ruling 47)
+   and long timeouts;
+4. in Plan Mode allows only read-only, confident commands that need no card;
+5. decides the owner approval: none for read-only + confident; none for an exact
+   allow-store hit unless the command uses sudo, ``open``, writes outside the allowed
+   folders (or a ``.git`` path), runs a program from the owner's folders or runs longer
+   than 120 s; otherwise an inline approval card (Touch ID for sudo and outside writes,
+   which are never "always allowed");
+6. audits the decision (command SHA-256, never the text), sends ``shell.run`` to the app,
+   collects the streamed output, and audits the end (exit code, duration);
+7. returns ``{exit_code, duration_ms, cwd, output, timed_out, stopped}`` to the model,
+   with the output filtered (Ruling 59), redacted and capped at 30,000 characters.
+
+Wire contract: docs/shell-protocol.md.
 """
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import hashlib
+import importlib
+import logging
+import shlex
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from agent_host.adapters.tools.shell.allow_store import _normalize
+from agent_host.adapters.tools.shell.classifier import CommandAssessment, classify
+from agent_host.adapters.tools.shell.command_parts import (
+    opens_app,
+    program_candidates,
+    repo_creation_writes,
+    simple_commands,
+    sudo_argv,
+)
+from agent_host.adapters.tools.shell.output import DEFAULT_OUTPUT_LIMIT, cap_output
+from agent_host.adapters.tools.shell.program_paths import programs_from_writable_dirs
+from agent_host.adapters.tools.shell.redact import redact
+from agent_host.adapters.tools.shell.session_client import (
+    CollectedOutput,
+    RunOutcome,
+    ShellSession,
+    ShellSessionClient,
+    new_run_id,
+)
+from agent_host.contracts.types.approval import ApprovalRequest, PermissionClass
+from agent_host.contracts.types.domain import ExecutionMode
+from agent_host.contracts.types.errors import AgentError, ErrorCode
+from agent_host.contracts.types.result import Failure, Result, Success
+
+logger = logging.getLogger(__name__)
+
+TOOL_NAME = "shell"
+# device.register capabilities the app reports (S4b).
+CAP_SHELL = "shell"
+CAP_SUDO_TOUCH_ID = "shell.sudo_touch_id"
+# The app's one-time setup sheet triggers on exactly this text (SudoTouchIDSetup.swift).
+SUDO_SETUP_REASON = "Touch ID for sudo is not set up"
+DEFAULT_TIMEOUT_S = 120
+MAX_TIMEOUT_S = 1800
+CARD_FREE_TIMEOUT_S = 120
+MODEL_OUTPUT_LIMIT = DEFAULT_OUTPUT_LIMIT  # 30,000 characters
+WRITABLE_PROGRAM_REASON = "runs a program from your folders"
+UNKNOWN_PATH_REASON = "can't confirm which program runs (the shell's PATH is unknown)"
+GIT_SENSITIVE_FILTER = "git_sensitive"
+
+SUDO_SETUP_TEXT = (
+    f"{SUDO_SETUP_REASON} on this Mac, so sudo commands can't run. The owner can enable it "
+    "once by adding the line `auth       sufficient     pam_tid.so` to "
+    "/etc/pam.d/sudo_local (the app shows how; it never edits /etc itself). Do not retry "
+    "sudo until then; tell the owner what you need root for."
+)
+PLAN_MODE_TEXT = (
+    "Plan Mode runs only read-only shell commands that need no approval. This command "
+    "can't run here ({why}). Switch to Direct mode to run it."
+)
+NO_ENGINE_TEXT = (
+    "This app can't run shell commands (its shell engine isn't available). The owner "
+    "may need to update the app."
+)
+OUTPUT_WITHHELD = (
+    "[output withheld: the filter that hides sensitive files from this git command's "
+    "output isn't available]"
+)
+_SOURCE = "shell"
+
+
+def _sha256(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _minutes(seconds: int) -> str:
+    return f"{seconds // 60}" if seconds % 60 == 0 else f"{seconds / 60:.1f}"
+
+
+def _failure(message: str, **extra: Any) -> dict[str, Any]:
+    return {"ok": False, "output": message, "summary": message[:200], **extra}
+
+
+def _load_git_output_filter() -> Callable[[str], tuple[str, int]] | None:
+    """``filter_git_output`` from the shell package (S1, Ruling 59), wherever it lands."""
+    for module_name in (
+        "agent_host.adapters.tools.shell",
+        "agent_host.adapters.tools.shell.git_output",
+        "agent_host.adapters.tools.shell.git_filter",
+        "agent_host.adapters.tools.shell.output_filter",
+        "agent_host.adapters.tools.shell.classifier",
+        "agent_host.adapters.tools.shell.output",
+    ):
+        try:
+            module = importlib.import_module(module_name)
+        except ImportError:
+            continue
+        candidate = getattr(module, "filter_git_output", None)
+        if callable(candidate):
+            return candidate  # type: ignore[no-any-return]
+    return None
+
+
+@dataclass
+class _Plan:
+    """Everything decided about one run before anything is sent."""
+
+    command: str  # normalised model command (allow-store key, audit hash)
+    executed: str  # what the app runs (hardened git form or the command; sudo: argv text)
+    assessment: CommandAssessment
+    reasons: list[str] = field(default_factory=list)
+    extra_write_paths: list[str] = field(default_factory=list)
+    privileged_argv: tuple[str, ...] = ()
+    allow_open: bool = False
+    card_free: bool = False  # read-only + confident with nothing else needing a card
+    never_always: bool = False  # never offer "Always allow", never skip via allow store
+
+
+class ShellPlugin:
+    """Async plugin for ``shell`` (registered by composition._build_async_plugins and
+    wired by composition.register_shell; until then it fails closed)."""
+
+    _UNSET: Any = object()
+
+    def __init__(self) -> None:
+        self._client: ShellSessionClient | None = None
+        self._allow_store: Any = None
+        self._roots: list[Path] = []
+        self._home: Path | None = None
+        self._audit: Callable[[str, dict[str, Any]], None] | None = None
+        self._classify: Callable[..., CommandAssessment] = classify
+        self._output_filters: Mapping[str, Callable[[str], tuple[str, int]]] | None = None
+
+    # ------------------------------------------------------------------ plugin protocol
+
+    @property
+    def name(self) -> str:
+        return TOOL_NAME
+
+    @property
+    def description(self) -> str:
+        return "Run a terminal command in the Mac app's sandboxed shell"
+
+    @property
+    def input_schema(self) -> dict[str, Any]:
+        return {
+            "type": "object",
+            "properties": {
+                "action": {"type": "string", "enum": ["run", "jobs", "stop"]},
+                "command": {"type": "string"},
+                "timeout_s": {"type": "integer"},
+                "background": {"type": "boolean"},
+                "job_id": {"type": "string"},
+            },
+            "required": ["action"],
+        }
+
+    def configure(
+        self,
+        *,
+        client: Any = _UNSET,
+        allow_store: Any = _UNSET,
+        allowed_roots: Any = _UNSET,
+        home: Any = _UNSET,
+        audit: Any = _UNSET,
+        classify_fn: Any = _UNSET,
+        output_filters: Any = _UNSET,
+    ) -> None:
+        """Wire the plugin (composition root); any subset may be given."""
+        if client is not self._UNSET:
+            self._client = client
+        if allow_store is not self._UNSET:
+            self._allow_store = allow_store
+        if allowed_roots is not self._UNSET:
+            self._roots = [Path(r) for r in allowed_roots]
+        if home is not self._UNSET:
+            self._home = Path(home)
+        if audit is not self._UNSET:
+            self._audit = audit
+        if classify_fn is not self._UNSET:
+            self._classify = classify_fn
+        if output_filters is not self._UNSET:
+            self._output_filters = output_filters
+
+    def _wired(self) -> bool:
+        return self._client is not None and self._home is not None and bool(self._roots)
+
+    def health_check(self) -> Result:
+        if not self._wired():
+            return Failure(AgentError(code=ErrorCode.CONFIGURATION,
+                                      message="shell tool is not wired", source=_SOURCE))
+        return Success(True)
+
+    async def execute(self, arguments: Mapping[str, Any], *, ctx: Any) -> Result:
+        """Run one ``shell`` call. ``Success({ok, output, summary, …})`` for anything the
+        model should hear about; ``Failure`` only for internal faults."""
+        if not self._wired():
+            return Success(_failure("The shell tool is not available in this backend."))
+        try:
+            action = arguments.get("action", "run")
+            if action == "run":
+                return Success(await self._run(arguments, ctx))
+            if action == "jobs":
+                return Success(self._jobs(ctx))
+            if action == "stop":
+                return Success(await self._stop(arguments, ctx))
+            return Success(_failure("action must be one of: run, jobs, stop."))
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.error("shell tool failed: %s", exc, exc_info=True)
+            return Failure(AgentError(code=ErrorCode.INTERNAL, message=f"shell failed: {exc}",
+                                      source=_SOURCE))
+
+    # ------------------------------------------------------------------ permissions
+
+    def permission_class(self, request: Mapping[str, Any]) -> PermissionClass:
+        """``request_permission`` class for ``shell`` (T0 PermissionClassifier rule):
+        read-only + confident commands need no permission; everything else is ``risky``."""
+        resource = request.get("resource")
+        value = resource.get("value") if isinstance(resource, Mapping) else None
+        command = _normalize(value) if isinstance(value, str) else ""
+        if command and self._home is not None and self._roots:
+            assessment = self._classify(command, cwd=self._home, allowed_roots=self._roots,
+                                        home=self._home)
+            if (assessment.read_only and assessment.confident and not assessment.sudo
+                    and assessment.refusal is None):
+                return PermissionClass(action_class="read_only", required=False)
+        return PermissionClass(action_class="risky", required=True)
+
+    # ------------------------------------------------------------------ actions
+
+    def _session(self, ctx: Any) -> ShellSession:
+        assert self._client is not None
+        return self._client.session(str(ctx.session_id), str(ctx.client_address))
+
+    def _jobs(self, ctx: Any) -> dict[str, Any]:
+        assert self._client is not None
+        jobs = self._client.jobs(self._session(ctx))
+        running = sum(1 for job in jobs if job["running"])
+        return {"ok": True, "jobs": jobs, "output": f"{running} running, {len(jobs)} listed",
+                "summary": f"{running} background job(s) running"}
+
+    async def _stop(self, arguments: Mapping[str, Any], ctx: Any) -> dict[str, Any]:
+        assert self._client is not None
+        job_id = arguments.get("job_id")
+        if not isinstance(job_id, str) or not job_id:
+            return _failure("stop needs the job_id of a background job (see action=jobs).")
+        session = self._session(ctx)
+        if not await self._client.stop_job(session, job_id, ctx.send_control):
+            return _failure(f"No background job {job_id!r} in this chat (see action=jobs).")
+        return {"ok": True, "output": f"Stop sent for job {job_id}.", "summary": "Stop sent"}
+
+    async def _run(self, arguments: Mapping[str, Any], ctx: Any) -> dict[str, Any]:
+        assert self._client is not None and self._home is not None
+        raw = arguments.get("command")
+        if not isinstance(raw, str) or not _normalize(raw):
+            return _failure("run needs a non-empty command.")
+        command = _normalize(raw)
+        timeout_s = arguments.get("timeout_s", DEFAULT_TIMEOUT_S)
+        if (isinstance(timeout_s, bool) or not isinstance(timeout_s, int)
+                or not 1 <= timeout_s <= MAX_TIMEOUT_S):
+            return _failure(f"timeout_s must be a whole number from 1 to {MAX_TIMEOUT_S}.")
+        background = arguments.get("background", False) is True
+        if CAP_SHELL not in ctx.client_capabilities:
+            return _failure(NO_ENGINE_TEXT)
+
+        session = self._session(ctx)
+        async with session.lock:
+            try:
+                assessment = await asyncio.to_thread(
+                    self._classify, command, cwd=Path(session.cwd),
+                    allowed_roots=self._roots, home=self._home,
+                )
+            except Exception as exc:
+                logger.warning("shell classifier failed: %s", exc)
+                return _failure("The command couldn't be analysed, so it was not run.")
+            plan_or_refusal = self._plan(command, assessment, session, ctx,
+                                         timeout_s=timeout_s, background=background)
+            if isinstance(plan_or_refusal, str):
+                self._audit_decision(ctx, command, assessment, "refused", None)
+                return _failure(plan_or_refusal, refused=plan_or_refusal)
+            plan = plan_or_refusal
+            if ctx.execution_mode == ExecutionMode.PLAN and not plan.card_free:
+                why = "; ".join(plan.reasons) or "it isn't read-only"
+                self._audit_decision(ctx, command, assessment, "plan_mode_blocked", plan)
+                return _failure(PLAN_MODE_TEXT.format(why=why))
+
+            decision, carded = await self._approve(plan, ctx, timeout_s=timeout_s)
+            run_id = new_run_id()
+            self._audit_decision(ctx, command, assessment, decision, plan, run_id=run_id,
+                                 background=background, timeout_s=timeout_s)
+            if decision == "deny":
+                return _failure(
+                    "The owner denied running this command, so nothing ran. Don't retry it; "
+                    "adapt your plan or tell the owner what you couldn't do.")
+            if decision == "always" and not plan.never_always and self._allow_store is not None:
+                try:
+                    self._allow_store.add(command)
+                except Exception as exc:  # the run was approved; only "always" is lost
+                    logger.warning("shell allow store not updated: %s", exc)
+
+            # An owner-approved run has its own limit (timeout_s, up to 30 min), so it
+            # doesn't count toward the prompt timeout; a card-less run does.
+            with (ctx.timeout_exempt() if carded else contextlib.nullcontext()):
+                outcome = await self._client.run(
+                    session,
+                    run_id=run_id,
+                    command=plan.executed,
+                    timeout_s=timeout_s,
+                    background=background,
+                    send_event=ctx.send_event,
+                    send_control=ctx.send_control,
+                    client_connected=ctx.client_connected,
+                    extra_write_paths=plan.extra_write_paths,
+                    allow_network=assessment.network,
+                    allow_open=plan.allow_open,
+                    privileged_argv=plan.privileged_argv,
+                    env_overrides=(dict(assessment.env_overrides)
+                                   if assessment.hardened_command and not plan.privileged_argv
+                                   else {}),
+                    may_change_env=not assessment.read_only,
+                )
+            self._audit_done(command, outcome)
+            return self._result(outcome, self._assessment_filter(assessment),
+                                background=background)
+
+    # ------------------------------------------------------------------ planning
+
+    def _plan(
+        self, command: str, assessment: CommandAssessment, session: ShellSession, ctx: Any,
+        *, timeout_s: int, background: bool,
+    ) -> _Plan | str:
+        """The run plan, or the refusal text for the model."""
+        assert self._home is not None
+        if assessment.refusal is not None:
+            return assessment.refusal
+        commands = simple_commands(command) or []
+        plan = _Plan(command=command, executed=command, assessment=assessment,
+                     reasons=list(assessment.reasons))
+
+        if assessment.sudo:
+            if CAP_SUDO_TOUCH_ID not in ctx.client_capabilities:
+                return SUDO_SETUP_TEXT
+            argv, refusal = sudo_argv(command)
+            if argv is None:
+                return refusal or "This sudo command can't run."
+            plan.privileged_argv = argv
+            plan.executed = shlex.join(argv)
+        elif assessment.hardened_command:
+            plan.executed = assessment.hardened_command
+
+        repo = repo_creation_writes(commands, cwd=session.cwd, home=self._home)
+        if repo.undetermined:
+            return (
+                f"`{repo.undetermined}` creates a git repository, and the approval must name "
+                "the `.git` folder it writes, but its destination can't be worked out here. "
+                f"Run `{repo.undetermined}` as its own command with a literal destination "
+                "(no variables), after a plain `cd` if needed."
+            )
+        if repo.paths:
+            plan.reasons.append("creates a git repository")
+        plan.extra_write_paths = list(dict.fromkeys([*assessment.outside_writes, *repo.paths]))
+        if plan.extra_write_paths:
+            plan.reasons.append("allows writes to: " + ", ".join(plan.extra_write_paths))
+
+        flagged, path_unknown = programs_from_writable_dirs(
+            program_candidates(commands), path=session.path, cwd=session.cwd,
+            roots=self._roots, home=self._home,
+        )
+        if flagged:
+            plan.reasons.append(f"{WRITABLE_PROGRAM_REASON} ({', '.join(flagged)})")
+        if path_unknown:
+            plan.reasons.append(UNKNOWN_PATH_REASON)
+
+        plan.allow_open = opens_app(commands)
+        if timeout_s > CARD_FREE_TIMEOUT_S:
+            plan.reasons.append(f"runs up to {_minutes(timeout_s)} min")
+        if background:
+            plan.reasons.append("keeps running in the background until stopped or the chat ends")
+
+        plan.card_free = (
+            assessment.read_only and assessment.confident and not assessment.sudo
+            and not plan.extra_write_paths and not flagged and not path_unknown
+            and timeout_s <= CARD_FREE_TIMEOUT_S
+        )
+        plan.never_always = (
+            not assessment.offers_always or assessment.sudo or bool(plan.extra_write_paths)
+            or plan.allow_open or bool(flagged) or path_unknown
+        )
+        return plan
+
+    async def _approve(self, plan: _Plan, ctx: Any, *, timeout_s: int) -> tuple[str, bool]:
+        """``(decision, carded)``; decision is ``auto_read_only``, ``allow_store``,
+        ``once``, ``always`` or ``deny``."""
+        if plan.card_free:
+            return "auto_read_only", False
+        if (not plan.never_always and timeout_s <= CARD_FREE_TIMEOUT_S
+                and self._allow_store is not None and self._allow_store.is_allowed(plan.command)):
+            return "allow_store", False
+        if ctx.request_approval is None:
+            return "deny", False
+        assessment = plan.assessment
+        high = assessment.sudo or bool(plan.extra_write_paths)
+        low = assessment.read_only and assessment.confident and not plan.never_always
+        request = ApprovalRequest(
+            tool=TOOL_NAME,
+            title="Run command",
+            detail=plan.executed,
+            reasons=tuple(dict.fromkeys(plan.reasons)),
+            risk="high" if high else "low" if low else "medium",
+            offers_always=not plan.never_always and self._allow_store is not None,
+            requires_owner_auth=high,
+        )
+        with ctx.timeout_exempt():
+            decision = await ctx.request_approval(request)
+        return (decision if decision in ("once", "always") else "deny"), True
+
+    # ------------------------------------------------------------------ results
+
+    @staticmethod
+    def _assessment_filter(assessment: Any) -> str | None:
+        value = getattr(assessment, "output_filter", None)
+        return value if isinstance(value, str) and value else None
+
+    def _filter_fn(self, name: str) -> Callable[[str], tuple[str, int]] | None:
+        if self._output_filters is not None:
+            return self._output_filters.get(name)
+        if name == GIT_SENSITIVE_FILTER:
+            return _load_git_output_filter()
+        return None
+
+    def _model_output(
+        self, output: CollectedOutput, filter_name: str | None
+    ) -> tuple[str, int | None]:
+        """Filter (Ruling 59) → redact → cap, keeping head and tail when it overflowed."""
+        limit = MODEL_OUTPUT_LIMIT
+        if filter_name is not None:
+            fn = self._filter_fn(filter_name)
+            if fn is None:
+                return OUTPUT_WITHHELD, None
+            # Section filtering needs the start of every section: after an overflow only
+            # the head (a true prefix of the output) is filtered and shown.
+            source = output.head if output.overflowed else output.text()
+            try:
+                filtered, omitted = fn(source)
+            except Exception as exc:
+                logger.warning("shell output filter %s failed: %s", filter_name, exc)
+                return OUTPUT_WITHHELD, None
+            if not isinstance(filtered, str):
+                return OUTPUT_WITHHELD, None
+            count = omitted if isinstance(omitted, int) and not isinstance(omitted, bool) else 0
+            if not output.overflowed:
+                return cap_output(redact(filtered), limit), count
+            note = (f"\n…[output cut here: {output.total_chars - len(output.head)} more "
+                    "characters not shown]…")
+            return cap_output(redact(filtered), limit - len(note)) + note, count
+        if not output.overflowed:
+            return cap_output(redact(output.text()), limit), None
+        # The middle was dropped as it arrived. Redact each kept end on its own; a secret
+        # cut at a buffer edge lies far outside the part shown (the buffers are larger).
+        marker_room = len(f"\n…[{output.total_chars} chars omitted]…\n")
+        keep = max(0, (limit - marker_room) // 2)
+        head = redact(output.head)[:keep]
+        tail_text = redact(output.tail)
+        tail = tail_text[len(tail_text) - keep:] if keep else ""
+        omitted_chars = max(0, output.total_chars - len(head) - len(tail))
+        return head + f"\n…[{omitted_chars} chars omitted]…\n" + tail, None
+
+    def _result(
+        self, outcome: RunOutcome, filter_name: str | None, *, background: bool
+    ) -> dict[str, Any]:
+        text, sections = self._model_output(outcome.output, filter_name)
+        if background:
+            ok = outcome.error is None and outcome.refused is None
+        else:
+            ok = (outcome.error is None and outcome.refused is None and not outcome.timed_out
+                  and not outcome.stopped and outcome.exit_code == 0)
+        result: dict[str, Any] = {
+            "ok": ok,
+            "exit_code": outcome.exit_code,
+            "duration_ms": outcome.duration_ms,
+            "cwd": outcome.cwd,
+            "output": text,
+            "timed_out": outcome.timed_out,
+            "stopped": outcome.stopped,
+            "summary": self._summary(outcome, background=background),
+        }
+        if outcome.refused is not None:
+            result["refused"] = outcome.refused
+        if outcome.error is not None:
+            result["error"] = outcome.error
+        if outcome.truncated_bytes:
+            result["truncated_bytes"] = outcome.truncated_bytes
+        if outcome.hint:
+            result["hint"] = outcome.hint
+        if sections is not None:
+            result["sensitive_sections_omitted"] = sections
+        if background:
+            result["background"] = True
+            result["job_id"] = outcome.run_id
+            if outcome.log_path:
+                result["log_path"] = outcome.log_path
+        return result
+
+    @staticmethod
+    def _summary(outcome: RunOutcome, *, background: bool) -> str:
+        """Card preview. Backend/app text only: never the command's output, which the
+        model controls (it could otherwise spoof the app's sudo setup trigger)."""
+        seconds = outcome.duration_ms / 1000
+        if outcome.error is not None:
+            return outcome.error[:200]
+        if outcome.refused is not None:
+            return f"Refused: {outcome.refused}"[:200]
+        if background:
+            return f"Started in the background (job {outcome.run_id})"
+        if outcome.timed_out:
+            return f"Timed out · {seconds:.1f} s"
+        if outcome.stopped:
+            return f"Stopped · {seconds:.1f} s"
+        if outcome.exit_code is None:
+            return f"Finished · {seconds:.1f} s"
+        return f"Exit {outcome.exit_code} · {seconds:.1f} s"
+
+    # ------------------------------------------------------------------ audit
+
+    def _log(self, data: dict[str, Any]) -> None:
+        if self._audit is None:
+            return
+        try:
+            self._audit("shell", data)
+        except Exception as exc:  # the audit logger raises on disk errors
+            logger.warning("shell audit failed: %s", exc)
+
+    def _audit_decision(
+        self, ctx: Any, command: str, assessment: CommandAssessment, decision: str,
+        plan: _Plan | None, *, run_id: str | None = None, background: bool = False,
+        timeout_s: int | None = None,
+    ) -> None:
+        """Before anything runs: the hash of the command, never its text."""
+        self._log({
+            "phase": "decision",
+            "request_id": str(ctx.request_id),
+            "session_id": str(ctx.session_id),
+            "run_id": run_id,
+            "command_sha256": _sha256(command),
+            "command_chars": len(command),
+            "decision": decision,
+            "read_only": assessment.read_only,
+            "confident": assessment.confident,
+            "network": assessment.network,
+            "sudo": assessment.sudo,
+            "outside_writes": len(assessment.outside_writes),
+            "extra_write_paths": len(plan.extra_write_paths) if plan else 0,
+            "background": background,
+            "timeout_s": timeout_s,
+        })
+
+    def _audit_done(self, command: str, outcome: RunOutcome) -> None:
+        self._log({
+            "phase": "done",
+            "run_id": outcome.run_id,
+            "command_sha256": _sha256(command),
+            "exit_code": outcome.exit_code,
+            "duration_ms": outcome.duration_ms,
+            "timed_out": outcome.timed_out,
+            "stopped": outcome.stopped,
+            "refused": outcome.refused is not None,
+            "error": outcome.error is not None,
+        })
