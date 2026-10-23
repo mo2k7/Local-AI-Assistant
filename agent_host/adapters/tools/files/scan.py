@@ -29,16 +29,34 @@ _HEAD_BYTES = 65536
 _CONTENT_BUDGET = 4 * 1024 * 1024
 
 
-# Scans still blocked in a read after their caller's deadline. Bounded so stuck
-# volumes cannot pile up threads: at the cap, scans skip content reads.
-MAX_ABANDONED_SCANS = 8
-_ABANDONED = [0]
-_ABANDONED_LOCK = threading.Lock()
+# Live scan threads (running, or abandoned after their caller's deadline while a
+# read or folder listing hangs). Bounded so a stuck mount cannot pile up threads
+# and descriptors: at the cap, no scan thread starts and find uses Spotlight only.
+MAX_SCAN_THREADS = 8
+_LIVE = [0]
+_LIVE_LOCK = threading.Lock()
+SCAN_SKIPPED_NOTE = (
+    "Folder scan skipped: earlier scans are still stuck on a slow or unreachable "
+    "folder; showing Spotlight results only."
+)
 
 
-def _abandoned_count() -> int:
-    with _ABANDONED_LOCK:
-        return _ABANDONED[0]
+def _live_scan_count() -> int:
+    with _LIVE_LOCK:
+        return _LIVE[0]
+
+
+def _reserve_scan_slot() -> bool:
+    with _LIVE_LOCK:
+        if _LIVE[0] >= MAX_SCAN_THREADS:
+            return False
+        _LIVE[0] += 1
+        return True
+
+
+def _release_scan_slot() -> None:
+    with _LIVE_LOCK:
+        _LIVE[0] -= 1
 
 
 @dataclass(frozen=True)
@@ -46,6 +64,14 @@ class ScanHit:
     path: Path
     snippet: str = ""
     content_match: bool = False
+
+
+class ScanResult(list[ScanHit]):
+    """The hits of one query, with that query's own note (never shared state)."""
+
+    def __init__(self, hits: list[ScanHit] | None = None, note: str = "") -> None:
+        super().__init__(hits or [])
+        self.note = note
 
 
 def _read_head(path: Path, size: int) -> bytes:
@@ -74,24 +100,21 @@ class FileScanner:
         self._deadline = deadline_seconds
         self._lstat = lstat
         self._read_head = read_head
-        self.content_paused = False
 
-    async def query(self, text: str, *, limit: int, include_hidden: bool) -> list[ScanHit]:
-        """Hits found within the deadline, however long a read blocks.
+    async def query(self, text: str, *, limit: int, include_hidden: bool) -> ScanResult:
+        """Hits found within the deadline, however long a read or listing blocks.
 
         The scan runs on its own daemon thread, never the loop's default executor
-        (asyncio.run joins that on shutdown, which made `find` wait for a stuck
-        read). A worker still running at the deadline is abandoned: it stops before
-        its next open and finishes in the background. While MAX_ABANDONED_SCANS are
-        outstanding, new scans match names and metadata only (no content reads).
+        (asyncio.run joins that on shutdown). A scan still running at the deadline is
+        abandoned: it stops before its next file and finishes in the background. At
+        most MAX_SCAN_THREADS scan threads exist; at the cap the scan is skipped.
         """
+        if not _reserve_scan_slot():
+            return ScanResult([], SCAN_SKIPPED_NOTE)
         hits: list[ScanHit] = []
         stop = threading.Event()
         loop = asyncio.get_running_loop()
         done = asyncio.Event()
-        read_content = _abandoned_count() < MAX_ABANDONED_SCANS
-        self.content_paused = not read_content
-        state = {"abandoned": False, "finished": False}
 
         def notify() -> None:
             try:
@@ -101,32 +124,29 @@ class FileScanner:
 
         def run() -> None:
             try:
-                self._scan(text, limit, include_hidden, hits, stop, read_content=read_content)
+                self._scan(text, limit, include_hidden, hits, stop)
             except Exception:
                 pass  # Partial hits are still returned; errors never escape a thread.
             finally:
-                with _ABANDONED_LOCK:
-                    state["finished"] = True
-                    if state["abandoned"]:
-                        _ABANDONED[0] -= 1
+                _release_scan_slot()
                 notify()
 
-        threading.Thread(target=run, name="files-scan", daemon=True).start()
+        try:
+            threading.Thread(target=run, name="files-scan", daemon=True).start()
+        except RuntimeError:
+            _release_scan_slot()
+            return ScanResult([], SCAN_SKIPPED_NOTE)
         try:
             await asyncio.wait_for(done.wait(), self._deadline + 0.2)
         except TimeoutError:
             pass
         finally:
             stop.set()
-            with _ABANDONED_LOCK:
-                if not state["finished"]:
-                    state["abandoned"] = True
-                    _ABANDONED[0] += 1
-        return list(hits)
+        return ScanResult(list(hits))
 
     def _scan(
         self, text: str, limit: int, include_hidden: bool, hits: list[ScanHit],
-        stop: threading.Event, *, read_content: bool = True,
+        stop: threading.Event,
     ) -> None:
         matcher = QueryMatcher(text)
         tokens = matcher.tokens
@@ -197,7 +217,6 @@ class FileScanner:
                         snippet = ""
                         if (
                             matched is NO_MATCH
-                            and read_content
                             and budget > 0
                             and match_name_text.rpartition(".")[2].lower() in CONTENT_TYPES
                             and "." in match_name_text

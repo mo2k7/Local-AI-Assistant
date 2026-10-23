@@ -182,30 +182,103 @@ def test_find_through_the_plugin_returns_within_the_deadline(tmp_path: Path) -> 
         release.set()
 
 
-def test_abandoned_workers_are_capped_and_content_reads_pause(
+def _scan_threads() -> int:
+    return sum(1 for thread in threading.enumerate() if thread.name == "files-scan")
+
+
+def test_stuck_scans_are_capped_and_later_finds_skip_the_scan(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """Hung reads: at the cap no new scan thread starts; finds say so honestly."""
     from agent_host.adapters.tools.files import scan as scan_module
 
-    monkeypatch.setattr(scan_module, "MAX_ABANDONED_SCANS", 2)
+    monkeypatch.setattr(scan_module, "MAX_SCAN_THREADS", 2)
     root = tmp_path / "Documents"
     _tree(root, 20)
     (root / "folder1" / "zebra notes.md").write_text("x")
     release, calls = threading.Event(), []
     plugin = _hung_plugin(root, release, calls, limit=0.3)
     try:
-        for _ in range(2):  # Two finds leave two workers stuck in reads.
+        for _ in range(2):  # Two finds leave two scans stuck in reads.
             plugin.execute({"action": "find", "query": "zebra"})
         reads_before = len(calls)
         started = time.monotonic()
         result = plugin.execute({"action": "find", "query": "zebra"}).unwrap()
         assert time.monotonic() - started < 0.3 + 0.3
-        assert len(calls) == reads_before, "no content read while the cap is reached"
-        assert [Path(row["path"]).name for row in result["results"]] == ["zebra notes.md"]
-        assert any("content" in note.lower() for note in result["notes"]), result["notes"]
+        assert len(calls) == reads_before and _scan_threads() <= 2
+        assert result["results"] == []  # Spotlight only (none here); no folder scan.
+        assert any("folder scan skipped" in note.lower() for note in result["notes"])
     finally:
         release.set()
     deadline = time.monotonic() + 5
-    while scan_module._abandoned_count() and time.monotonic() < deadline:
+    while scan_module._live_scan_count() and time.monotonic() < deadline:
         time.sleep(0.05)
-    assert scan_module._abandoned_count() == 0  # Finished workers are released.
+    assert scan_module._live_scan_count() == 0  # Finished scans release their slots.
+    after = plugin.execute({"action": "find", "query": "zebra"}).unwrap()
+    assert [Path(row["path"]).name for row in after["results"]] == ["zebra notes.md"]
+
+
+def test_forty_finds_on_a_hung_folder_listing_keep_at_most_eight_threads(
+    tmp_path: Path,
+) -> None:
+    """Re-review N1-b: a hung lstat/scandir (stale SMB/NFS mount) left one more
+    thread per find (40 finds -> 40 threads). Now at most MAX_SCAN_THREADS exist."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from agent_host.adapters.storage.in_memory_plan_store import InMemoryPlanStore
+    from agent_host.adapters.tools.files import FilesPlugin
+    from agent_host.adapters.tools.files import scan as scan_module
+
+    root = tmp_path / "Mount"
+    _tree(root, 10)
+    release = threading.Event()
+
+    def hung_lstat(path):
+        release.wait(10)
+        return os.lstat(path)
+
+    scanner = FileScanner([root], lstat=hung_lstat, deadline_seconds=0.3)
+    plugin = FilesPlugin(allowed_roots=[root], plan_store=InMemoryPlanStore(),
+                         spotlight=_NoSpotlight(), scanner=scanner)
+    peak = [0]
+    stop_sampling = threading.Event()
+
+    def sample() -> None:
+        while not stop_sampling.is_set():
+            peak[0] = max(peak[0], _scan_threads())
+            time.sleep(0.005)
+
+    sampler = threading.Thread(target=sample, daemon=True)
+    sampler.start()
+
+    def one_find(_index: int) -> tuple[float, list[str]]:
+        started = time.monotonic()
+        result = plugin.execute({"action": "find", "query": "file00001"}).unwrap()
+        return time.monotonic() - started, result["notes"]
+
+    try:
+        with ThreadPoolExecutor(max_workers=8) as callers:
+            outcomes = list(callers.map(one_find, range(40)))
+        assert max(elapsed for elapsed, _notes in outcomes) < 0.3 + 0.4
+        assert peak[0] <= scan_module.MAX_SCAN_THREADS == 8, peak[0]
+        skipped = [notes for _elapsed, notes in outcomes
+                   if any("folder scan skipped" in note.lower() for note in notes)]
+        assert len(skipped) >= 40 - 8
+    finally:
+        release.set()
+        stop_sampling.set()
+    deadline = time.monotonic() + 5
+    while (_scan_threads() or scan_module._live_scan_count()) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert _scan_threads() == 0 and scan_module._live_scan_count() == 0
+
+
+def test_scan_notes_are_per_call_not_shared(tmp_path: Path) -> None:
+    """Re-review n5: the skipped/paused state is returned with each result."""
+    from agent_host.adapters.tools.files import scan as scan_module
+
+    root = tmp_path / "Docs"
+    _tree(root, 5)
+    result = asyncio.run(FileScanner([root]).query("file00001", limit=5, include_hidden=False))
+    assert isinstance(result, scan_module.ScanResult) and result.note == ""
+    assert not hasattr(FileScanner([root]), "content_paused")
