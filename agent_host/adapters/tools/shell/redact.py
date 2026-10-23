@@ -441,14 +441,14 @@ _LENIENT: dict[int, tuple[re.Pattern[str], str]] = {
         + r"|\x1b(?P<a>[ -/]+[0-~]?|[0-~])"
         + "|" + _FULL_ALTS), r"\g<a>"),
     # What an escape may have taken from a token: a CSI's parameters (after the last
-    # ``;``: a token holds none, so what precedes it was the escape's own) with its
+    # ``;`` or ``:``, Ruling 62m: what precedes it was the escape's own) with its
     # intermediates and final byte (``ESC [`` took ``0123m``, ``ESC [1;`` took ``0123m``:
     # an SGR made of the token's tail), or an nF escape's all but ``ESC`` and its first
     # intermediate (``ESC (`` took ``-a``).
     2: (re.compile(
         _STRING_ALT
-        + r"|\x1b\[(?:[0-?]*;)?(?P<a>[0-?]*[ -/]*[@-~]?)"
-        + r"|\x9b(?:[0-?]*;)?(?P<b>[0-?]*[ -/]*[@-~]?)"
+        + r"|\x1b\[(?:[0-?]*[;:])?(?P<a>[0-?]*[ -/]*[@-~]?)"
+        + r"|\x9b(?:[0-?]*[;:])?(?P<b>[0-?]*[ -/]*[@-~]?)"
         + r"|\x1b[ -/](?P<d>[ -/]*[0-~]?)"
         + "|" + _FULL_ALTS), r"\g<a>\g<b>\g<d>"),
 }
@@ -497,7 +497,11 @@ _TOKEN_CHARS = frozenset(
 _CONTROLS = r"\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f"
 # Row-level scans (``^`` with MULTILINE: each tries only at line starts, so linear).
 _ROW_WITH_CONTROL_RE = re.compile(rf"(?m)^[^\n{_CONTROLS}]*[{_CONTROLS}]")
-_ROW_TOKEN_THEN_ESCAPE_RE = re.compile(rf"(?m)^[^\n]*?{_TOKEN_CLASS}[\x1b\x9b]")
+# A token character, then any controls stripped before matching (``\r`` included,
+# Ruling 62m), then an escape.
+_ROW_TOKEN_THEN_ESCAPE_RE = re.compile(
+    rf"(?m)^[^\n]*?{_TOKEN_CLASS}[\r\x00-\x08\x0b\x0c\x0e-\x1a\x1c-\x1f\x7f-\x9a\x9c-\x9f]*"
+    r"[\x1b\x9b]")
 
 
 def _lenient_rows(text: str) -> tuple[list[int], list[int], list[int]]:
@@ -559,30 +563,11 @@ def _hits_in_rows(rows: list[str], view_rows: list[str], patterns: Sequence[Secr
     if "\r" in view:
         views.append(_without_cr(view))
     details: dict[tuple[int, int], tuple[str, list[int], list[int]]] = {}
-    plains: dict[int, str] = {}
     for pattern in patterns:
         for candidate, to_view in views:
             for match in _matches(pattern, candidate):
-                if to_view is None and _survives_stripping(match, rows, view_rows, newlines,
-                                                           plains):
-                    continue
                 _check_hit(lines, pattern, match, to_view, rows, newlines, drop, details)
     return lines
-
-
-def _survives_stripping(match: re.Match[str], rows: list[str], view_rows: list[str],
-                        newlines: list[int], plains: dict[int, str]) -> bool:
-    """The match lies in one row and its text occurs as often in that row with every
-    sequence dropped as in the view: stripping left every occurrence whole, so the
-    strict pass masks it, and no line needs masking (a fast skip)."""
-    start, end = match.span()
-    row = bisect.bisect_left(newlines, start)
-    if row != bisect.bisect_left(newlines, max(start, end - 1)):
-        return False
-    if row not in plains:
-        plains[row] = _REMOVED_RE.sub("", rows[row])
-    text = match.group(0)
-    return bool(text) and view_rows[row].count(text) == plains[row].count(text)
 
 
 def _check_hit(lines: dict[int, str], pattern: SecretPattern, match: re.Match[str],

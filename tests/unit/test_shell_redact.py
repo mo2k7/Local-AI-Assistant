@@ -631,3 +631,37 @@ def test_sgr_or_el_made_from_a_tokens_tail_never_leaks(token: str, partial: str)
     for cut in range(1, len(token)):
         out = redact(f"x {token[:cut]}{partial}{token[cut:]} y\n")
         assert not _leaks(token, out), (cut, out)
+
+
+# ---------------------------------------------------------------------------
+# Ruling 62m: the three parser differentials from the review of f711271
+# ---------------------------------------------------------------------------
+
+
+def test_fast_skip_compares_positions_not_counts() -> None:
+    """The same secret twice: once broken in the view but whole once stripped
+    (``K ESC[m EY``), once whole in the view but broken once stripped (``_ ESC[K EY``,
+    the EL took the ``K``). Equal counts must not hide the second."""
+    value = "Zx9vQ2mK7pLrT4wB8nH3"
+    line = f"a API_K{ESC}[mEY={value} b API_{ESC}[KEY={value}\n"
+    out = redact(line)
+    assert not _leaks(value, out), out
+
+
+@pytest.mark.parametrize("partial", [f"{ESC}[1:", f"{ESC}[38:5:", f"{ESC}[1;2:", "\x9b4:"])
+@pytest.mark.parametrize("token", _DIGIT_TOKENS)
+def test_csi_parameters_ending_in_a_colon_never_leak(token: str, partial: str) -> None:
+    """Colon sub-parameters (``ESC [38:5:``) swallow a token's digits like ``;`` does."""
+    for cut in range(1, len(token)):
+        out = redact(f"x {token[:cut]}{partial}{token[cut:]} y\n")
+        assert not _leaks(token, out), (cut, out)
+
+
+@pytest.mark.parametrize("partial", [f"{ESC}[", f"{ESC}[1;", "\x9b"])
+@pytest.mark.parametrize("token", _DIGIT_TOKENS)
+def test_cr_between_a_token_and_an_escape_is_transparent(token: str, partial: str) -> None:
+    """A ``\\r`` (kept until after masking) between the token's head and the escape that
+    swallowed its tail still selects the line for the lenient views."""
+    for cut in range(1, len(token)):
+        out = redact(f"x {token[:cut]}\r{partial}{token[cut:]} y\n")
+        assert not _leaks(token, out), (cut, out)

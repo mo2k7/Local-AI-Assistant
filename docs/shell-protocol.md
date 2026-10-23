@@ -255,11 +255,12 @@ Both sides follow this exact order (backend: `redact.redact`, which also handles
      but its `ESC` (CSI dropped whole): lines holding a sequence other than a
      well-formed SGR/EL `[0-?]*[ -/]*[mK]`, or a control (elsewhere both equal the
      stripped text or view 0);
-   - (2) a CSI's parameters after its last `;` (all of them without one) with its
+   - (2) a CSI's parameters after its last `;` or `:` (all of them without one) with its
      intermediates and final byte (`ESC [` or `ESC [1;` took `0123m`: an SGR made of
      the token's tail), and an nF escape's all but `ESC` and its first intermediate:
      those lines, and every line where a token character (`A-Z a-z 0-9 _ - + / = . ~
-     : @`) is directly followed by an escape, SGR/EL included.
+     : @`) is followed by an escape, SGR/EL included, with only controls that are
+     stripped before matching (`\r` included) between them (Ruling 62m).
 
    Each view also with `\r` removed and with `\r` read as `\n`. A found secret masks
    its whole line as `[REDACTED:<pattern>]` (after step 2) when a removed sequence sits
@@ -267,8 +268,8 @@ Both sides follow this exact order (backend: `redact.redact`, which also handles
    separator (any non-alphanumeric) inside the whole match; when view 4 kept any
    character inside the whole match (`ESC [` before `API_KEY=` took the `A`); or when
    view 0 kept a letter with token characters on both sides of its run (`API_ ESC[K
-   EY=`). A match whose text occurs as often in its line with every sequence dropped
-   as in the view is skipped: stripping left it whole, so step 3 masks it.
+   EY=`). These tests are positional: a match with no removed sequence inside or right
+   next to its span is left to step 3 (Ruling 62m; no shortcut compares text).
 2. **Strip** (repeat while a sequence is left and something changed, at most 8 passes;
    a removal can join an ESC left before it with the text after it):
    - SGR/EL: removed without a trace (a word coloured in the middle rejoins);
@@ -301,6 +302,14 @@ with `://`, `user:pass@`, `KEY=`, `key = `, `password: ` and an AWS secret: none
 Residual: two different malformed escapes in one token, or a short unterminated OSC
 that a later BEL closes inside a token, leave one partly visible in 0-3 of 20,000
 random cases. Colour-heavy 1 MB redacts in about 255 ms (72 ms before Ruling 62h).
+
+**Residuals (Ruling 62k).** Output constructed so that escape sequences overlap a
+secret (malformed escapes inside a token, a string sequence closed by a later BEL,
+several escapes combined) can still defeat these stream and line heuristics. Redaction
+targets natural output: colour, progress bars, titles, hyperlinks and a terminal's own
+control codes around real secrets. Against an adversarial command the barrier is the
+sandbox and the owner's approval card, not the redactor. This design is frozen; such
+cases are documented here, not fixed.
 
 ### 3.3 `shell.stop` (from the app)
 
