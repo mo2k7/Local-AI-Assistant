@@ -12,9 +12,6 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from jsonschema import Draft7Validator, ValidationError, SchemaError
 
-logger = logging.getLogger(__name__)
-
-
 # Canonical definitions in contracts/types/errors.py; re-exported for backward compat.
 from agent_host.contracts.types.errors import (  # noqa: F401
     SchemaValidatorError,
@@ -22,6 +19,8 @@ from agent_host.contracts.types.errors import (  # noqa: F401
     SchemaNotFoundError,
     ValidationFailedError,
 )
+
+logger = logging.getLogger(__name__)
 
 
 class SchemaValidator:
@@ -268,7 +267,7 @@ class SchemaValidator:
         # Extract only the parameter-level schema for Gemini function declarations.
         # Top-level metadata (name, description, title) is already passed at the
         # FunctionDeclaration level and must not leak into parameters_json_schema.
-        parameters: Dict[str, Any] = deepcopy(schema)
+        parameters: Dict[str, Any] = _without_conditionals(deepcopy(schema))
         for key in ("$schema", "$id", "name", "title", "description"):
             parameters.pop(key, None)
         parameters.setdefault("type", "object")
@@ -285,3 +284,27 @@ class SchemaValidator:
         self._validators.clear()
         self._load_schemas()
         logger.info("Schemas reloaded")
+
+
+# Gemini function declarations accept a subset of JSON Schema. Conditional keywords
+# (first used by files.json) are dropped from the copy sent to the model; the full
+# schema, conditionals included, still validates every call before execution.
+_GEMINI_UNSUPPORTED = frozenset({
+    "allOf", "if", "then", "else", "not", "dependentRequired", "dependentSchemas",
+})
+
+
+def _without_conditionals(node: Any) -> Any:
+    if isinstance(node, dict):
+        return {
+            key: (
+                {name: _without_conditionals(child) for name, child in value.items()}
+                if key == "properties" and isinstance(value, dict)
+                else _without_conditionals(value)
+            )
+            for key, value in node.items()
+            if key == "properties" or key not in _GEMINI_UNSUPPORTED
+        }
+    if isinstance(node, list):
+        return [_without_conditionals(item) for item in node]
+    return node
