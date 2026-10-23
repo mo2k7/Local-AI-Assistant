@@ -367,7 +367,7 @@ It posts when the app isn't frontmost **or** there has been no owner input for 3
 
 #### Task A11: Lane A efficiency evidence
 
-- [ ] Extend `tests/unit/test_cu_flow_efficiency.py` with `test_step_cost_before_after`: the same fake 6-step task, asserting fewer image captures and fewer model calls than the recorded baseline numbers. Save its JSON output to `docs/superpowers/plans/2026-10-22-tools-shell-cu-speed/evidence/cu-efficiency.json`.
+- [ ] Add `test_step_cost_before_after` to `tests/scenarios/test_cu_benchmark.py` (it runs the real session on the benchmark's send task, so it lives with the benchmark, not in `tests/unit`): the same fake 6-step task, asserting fewer image captures and fewer model calls than the recorded baseline numbers. Save its JSON output to `docs/superpowers/plans/2026-10-22-tools-shell-cu-speed/evidence/cu-efficiency.json`.
 - [ ] Run the full set: `poetry run pytest tests/unit/test_cu*.py tests/unit/test_computer_use*.py tests/integration/test_cu_live_e2e.py tests/unit/test_architecture_rules.py -q`. Expected: all pass.
 - [ ] Commit.
 

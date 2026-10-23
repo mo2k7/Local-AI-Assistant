@@ -1,11 +1,11 @@
-# Computer-use replay benchmark (Task A11)
+# Computer-use replay benchmark (Tasks A11 and A12)
 
 The evidence that Lane A made live computer use faster without making it less accurate, gathered
 offline: the app was never launched and no model was called. Branch `lane-a/cu-speed`.
-Regenerate with `poetry run python scripts/cu_benchmark.py`: about 15 s of real time in all
-(the seven-task, two-mode comparison itself takes about 2 s; the per-change attribution, 56 more
-runs, and the accuracy scenarios take the rest). The regression budgets live in
-`tests/scenarios/` (about 11 s) and run with the computer-use suite.
+Regenerate with `poetry run python scripts/cu_benchmark.py`: about 15 s of real time in all on
+an M2 Pro (14.5 s for this report; the seven-task, two-mode comparison itself takes about 2 s;
+the per-change attribution, 56 more runs, and the accuracy scenarios take the rest). The
+regression budgets live in `tests/scenarios/` (about 11 s) and run with the computer-use suite.
 
 ## How it works
 
@@ -44,14 +44,22 @@ path is stubbed.
 **What is exact and what is modelled.**
 
 - *Exact* (the real session, reasoner, guard and parser produced them): model calls, acts,
-  perceives, screenshots captured and which of them a model read, which prompts carried a
-  screenshot and in which format and pixel size (as the reasoner validated it and stated it in
-  the prompt), prompt **text** bytes, elements listed, guard cards and history judgements.
+  perceives, screenshots captured and which of them a model read, which look a screenshot was
+  taken for (`done`'s final look; a routine step with more steps queued after it), which prompts
+  carried a screenshot and in which format and pixel size (as the reasoner validated it and
+  stated it in the prompt), prompt **text** bytes, elements listed, guard cards and history
+  judgements.
 - *Modelled*: screenshot **bytes**. The simulated app sends a real image header of the right
   format and pixel size followed by filler of the size `Latency.image_bytes` assumes (bytes per
   pixel, below); the capture and JPEG encode live in Swift (`ScreenStateProvider`), which this
-  benchmark never runs. Every image-byte figure, and the upload time derived from it, is
-  therefore an assumption, labelled "modelled" wherever it appears; no budget rests on it.
+  benchmark never runs. Every image-byte figure (`prompt_image_bytes_modelled`,
+  `captured_image_bytes_modelled`), and the upload time derived from it
+  (`image_upload_s_modelled`), is therefore an assumption, labelled "modelled" wherever it
+  appears. No budget is set on an image-byte figure. The agent-time budgets are modelled times,
+  and they do include that upload time (43.3 s of the baseline's 878 s, 3.6 s of Lane A's
+  298 s), so `test_agent_time_budget` also checks them with it taken out of both modes (the
+  ratios are then 0.353 and, at the same thinking level, 0.627, against budgets of 0.45 and
+  0.70).
 - *Modelled*: every time (the latency model below, priced on the virtual clock).
 
 Task success is judged from the simulated apps' own state (the email was sent once with these
@@ -111,9 +119,11 @@ better than it was, so the gains below are a lower bound:
 | Model calls | 105 | 65 | -38% |
 | Acts sent to the app | 65 | 58 | -11% |
 | Perceives | 154 | 161 | +5% |
-| Screenshots captured | 154 | 78 | -49% |
-| Screenshots per act | 2.37 | 1.34 | -43% |
-| Screenshots no model call read | 63 | 17 | -73% |
+| Screenshots captured | 154 | 68 | -56% |
+| Screenshots per act | 2.37 | 1.17 | -51% |
+| Screenshots no model call read | 63 | 7 | -89% |
+| ... of them, done's final look | 7 | 0 | -100% |
+| ... of them, routine steps with more queued | 0 | 0 | n/a |
 | Prompt text bytes, all calls (exact) | 1,755 KB | 1,034 KB | -41% |
 | Prompt text bytes per model call (exact) | 17 KB | 16 KB | -5% |
 | Prompts carrying a screenshot (exact) | 105 | 63 | -40% |
@@ -121,9 +131,9 @@ better than it was, so the gains below are a lower bound:
 | False "no visible effect" judgements | 6 | 0 | -100% |
 | Blind radio-tab retries | 1 | 0 | -100% |
 | Guard cards shown | 8 | 8 | +0% |
-| Agent time, s (excl. owner waits) | 878.31 | 301.59 | -66% |
-| Agent time, s, same thinking level both modes | 512.92 | 301.59 | -41% |
-| Agent time per act, s | 13.51 | 5.2 | -62% |
+| Agent time, s (excl. owner waits) | 878.31 | 298.09 | -66% |
+| Agent time, s, same thinking level both modes | 512.92 | 298.09 | -42% |
+| Agent time per act, s | 13.51 | 5.14 | -62% |
 
 Where the agent time goes (seconds, summed over the 7 tasks):
 
@@ -131,7 +141,8 @@ Where the agent time goes (seconds, summed over the 7 tasks):
 |---|---:|---:|
 | Model calls (upload + prefill + thinking) | 766.98 | 220.08 |
 | ... of which the default-thinking surcharge | 365.37 | 0 |
-| Perceives (AX walk, capture, encode) | 92.4 | 67.55 |
+| ... of which uploading the (modelled) image bytes | 43.29 | 3.56 |
+| Perceives (AX walk, capture, encode) | 92.4 | 64.05 |
 | Acts | 18.93 | 11.88 |
 | Settle waits | 0 | 2.1 |
 | Owner time at guard cards / questions (excluded above) | 16 | 16 |
@@ -140,26 +151,26 @@ Where the agent time goes (seconds, summed over the 7 tasks):
 
 | Task | Model calls | Screenshots / perceives | Prompt text KB / call | Listed / sent / tree elements | False no-effect | Agent s | Agent s per act | Success |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| Research an article, take notes (Safari to Notes) | 12 (was 20) | 13/28 (was 27/27) | 8.6 (was 8.4) | 57.5 / 57.5 / 296 (was 55) | 0 (was 0) | 50.2 (was 156.9) | 4.56 (was 14.26) | yes / exact (was yes) |
-| Fill in and send an email (web form, guard card) | 5 (was 11) | 9/17 (was 16/16) | 23.7 (was 23.6) | 191 / 191.4 / 1511 (was 192.3) | 0 (was 1) | 28.56 (was 98.07) | 4.76 (was 14.01) | yes / exact (was yes) |
-| Rename three files in a 160-file Finder list | 24 (was 31) | 28/57 (was 54/54) | 23.1 (was 28.1) | 200 / 242 / 1725 (was 241.4) | 0 (was 3) | 114.52 (was 271.24) | 4.98 (was 10.43) | yes / exact (was yes) |
-| Edit a sentence in a 20k-character TextEdit document and save | 5 (was 10) | 5/13 (was 12/12) | 5.8 (was 5.2) | 13 / 13 / 16 (was 13) | 0 (was 1) | 21.38 (was 79.03) | 5.34 (was 15.81) | yes / exact (was yes) |
-| Find one email in a long inbox and answer from it | 7 (was 12) | 7/14 (was 13/13) | 18.3 (was 17.8) | 152.9 / 152.9 / 1492 (was 147.7) | 0 (was 1) | 31.79 (was 98.84) | 7.95 (was 19.77) | yes / exact (was yes) |
-| Review and approve a pull request (2,000-node page) | 7 (was 13) | 9/18 (was 18/18) | 12.5 (was 12.7) | 106.3 / 106.3 / 2026 (was 108.1) | 0 (was 0) | 32.07 (was 107.13) | 5.35 (was 17.85) | yes / exact (was yes) |
-| Change a setting behind a native tab (late tab selection) | 5 (was 8) | 7/14 (was 14/14) | 2.9 (was 3.0) | 30.8 / 30.8 / 42 (was 30.5) | 0 (was 0) | 23.07 (was 67.1) | 5.77 (was 13.42) | yes / exact (was yes) |
+| Research an article, take notes (Safari to Notes) | 12 (was 20) | 12/28 (was 27/27) | 8.6 (was 8.4) | 57.5 / 57.5 / 296 (was 55) | 0 (was 0) | 49.85 (was 156.9) | 4.53 (was 14.26) | yes / exact (was yes) |
+| Fill in and send an email (web form, guard card) | 5 (was 11) | 6/17 (was 16/16) | 23.7 (was 23.6) | 191 / 191.4 / 1511 (was 192.3) | 0 (was 1) | 27.51 (was 98.07) | 4.59 (was 14.01) | yes / exact (was yes) |
+| Rename three files in a 160-file Finder list | 24 (was 31) | 27/57 (was 54/54) | 23.1 (was 28.1) | 200 / 242 / 1725 (was 241.4) | 0 (was 3) | 114.17 (was 271.24) | 4.96 (was 10.43) | yes / exact (was yes) |
+| Edit a sentence in a 20k-character TextEdit document and save | 5 (was 10) | 4/13 (was 12/12) | 5.8 (was 5.2) | 13 / 13 / 16 (was 13) | 0 (was 1) | 21.03 (was 79.03) | 5.26 (was 15.81) | yes / exact (was yes) |
+| Find one email in a long inbox and answer from it | 7 (was 12) | 6/14 (was 13/13) | 18.3 (was 17.8) | 152.9 / 152.9 / 1492 (was 147.7) | 0 (was 1) | 31.44 (was 98.84) | 7.86 (was 19.77) | yes / exact (was yes) |
+| Review and approve a pull request (2,000-node page) | 7 (was 13) | 7/18 (was 18/18) | 12.5 (was 12.7) | 106.3 / 106.3 / 2026 (was 108.1) | 0 (was 0) | 31.37 (was 107.13) | 5.23 (was 17.85) | yes / exact (was yes) |
+| Change a setting behind a native tab (late tab selection) | 5 (was 8) | 6/14 (was 14/14) | 2.9 (was 3.0) | 30.8 / 30.8 / 42 (was 30.5) | 0 (was 0) | 22.72 (was 67.1) | 5.68 (was 13.42) | yes / exact (was yes) |
 
 ### What each change is worth (Lane A with that one change reverted, 7 tasks summed)
 
 | Reverted | Model calls | Acts | Screenshots | Prompt text KB | Image KB (modelled) | False no-effect | Blind retries | Agent s | Tasks ok |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| (none: Lane A) | 65 | 58 | 78 | 1,034 | 6,536 | 0 | 0 | 301.59 | 7 |
-| A1 low thinking | 65 (+0) | 58 (+0) | 78 (+0) | 1,034 (+0) | 6,536 (+0) | 0 (+0) | 0 (+0) | 525.87 (+224.28) | 7 |
-| A2 image-less pre-checks and polls | 65 (+0) | 58 (+0) | 161 (+83) | 1,034 (-0) | 6,662 (+125) | 0 (+0) | 0 (+0) | 330.87 (+29.28) | 7 |
-| A3 JPEG at 1440 px | 65 (+0) | 58 (+0) | 78 (+0) | 1,035 (+0) | 47,537 (+41,001) | 0 (+0) | 0 (+0) | 326.61 (+25.02) | 7 |
-| A4 notes and action in one reply | 96 (+31) | 58 (+0) | 97 (+19) | 1,418 (+383) | 9,846 (+3,310) | 0 (+0) | 0 (+0) | 411.31 (+109.72) | 7 |
-| A5 settle re-read | 71 (+6) | 65 (+7) | 78 (+0) | 1,157 (+123) | 7,111 (+574) | 6 (+6) | 1 (+1) | 325.5 (+23.91) | 7 |
-| A6 typing in routines | 68 (+3) | 58 (+0) | 78 (+0) | 1,096 (+62) | 6,891 (+355) | 0 (+0) | 0 (+0) | 312.32 (+10.73) | 7 |
-| A7 200 prioritised elements | 65 (+0) | 58 (+0) | 78 (+0) | 1,154 (+120) | 6,536 (+0) | 0 (+0) | 0 (+0) | 304.09 (+2.5) | 7 |
+| (none: Lane A) | 65 | 58 | 68 | 1,034 | 6,536 | 0 | 0 | 298.09 | 7 |
+| A1 low thinking | 65 (+0) | 58 (+0) | 68 (+0) | 1,034 (+0) | 6,536 (+0) | 0 (+0) | 0 (+0) | 522.37 (+224.28) | 7 |
+| A2 image-less pre-checks and polls | 65 (+0) | 58 (+0) | 161 (+93) | 1,034 (-0) | 6,662 (+125) | 0 (+0) | 0 (+0) | 330.87 (+32.78) | 7 |
+| A3 JPEG at 1440 px | 65 (+0) | 58 (+0) | 68 (+0) | 1,035 (+0) | 47,537 (+41,001) | 0 (+0) | 0 (+0) | 323.11 (+25.02) | 7 |
+| A4 notes and action in one reply | 96 (+31) | 58 (+0) | 87 (+19) | 1,418 (+383) | 9,846 (+3,310) | 0 (+0) | 0 (+0) | 407.81 (+109.72) | 7 |
+| A5 settle re-read | 71 (+6) | 65 (+7) | 68 (+0) | 1,157 (+123) | 7,111 (+574) | 6 (+6) | 1 (+1) | 322 (+23.91) | 7 |
+| A6 typing in routines | 68 (+3) | 58 (+0) | 71 (+3) | 1,096 (+62) | 6,891 (+355) | 0 (+0) | 0 (+0) | 309.87 (+11.78) | 7 |
+| A7 200 prioritised elements | 65 (+0) | 58 (+0) | 68 (+0) | 1,154 (+120) | 6,536 (+0) | 0 (+0) | 0 (+0) | 300.59 (+2.5) | 7 |
 
 <!-- END GENERATED TABLES -->
 
@@ -169,8 +180,10 @@ Where the agent time goes (seconds, summed over the 7 tasks):
   action (A4) save 31 calls, the settle re-read (A5) 6 (each false "no visible effect" cost the
   model a turn to wait and look again), and typing in routines (A6) 3. The savings add up exactly
   to the total, so the changes do not overlap.
-- **Screenshots −49 %** (154 → 78, 2.37 → 1.34 per act), almost all from A2 (83 captures):
-  pre-checks, `observe` polls, settle reads and note checks before an action no longer capture.
+- **Screenshots −56 %** (154 → 68, 2.37 → 1.17 per act). Reverting A2 (the capture-always app)
+  adds 93: pre-checks, `observe` polls, settle reads and note checks before an action no longer
+  capture (A2), and since A12 neither do `done`'s final look and a routine's middle post-checks
+  (10 of the 93; see "A12" below).
 - **Prompt text −41 %** (exact: 1,755 KB → 1,034 KB over the seven tasks), almost all from
   sending fewer prompts; per call it is about the same (17 KB → 16 KB; A7 trims Finder's 242
   listed elements to 200). **Prompts carrying a screenshot −40 %** (exact: 105 → 63), and every
@@ -179,9 +192,10 @@ Where the agent time goes (seconds, summed over the 7 tasks):
   to the model fall from about 79 MB to 6.5 MB (−92 %), mostly A3 (PNG-1920 → JPEG-1440: about
   7× smaller per image under the assumption) times the 40 % fewer images. The real ratio depends
   on the Swift encoder's output, which this benchmark does not see.
-- **Agent time −66 %** (878 s → 302 s; per act 13.5 s → 5.2 s; modelled, including the upload
-  time of the modelled image bytes). The thinking surcharge is the biggest single assumption: without any of it the structural changes alone still give −41 %
-  (513 s → 302 s). A1 is worth 224 s of the 7 tasks *if* the surcharge is right.
+- **Agent time −66 %** (878 s → 298 s; per act 13.5 s → 5.1 s; modelled, including the upload
+  time of the modelled image bytes, 43.3 s and 3.6 s of those totals). The thinking surcharge
+  is the biggest single assumption: without any of it the structural changes alone still give
+  −42 % (513 s → 298 s). A1 is worth 224 s of the 7 tasks *if* the surcharge is right.
 - **Accuracy kept.** All 7 tasks succeed in both modes, verified exactly, with zero false
   completions; the guard stopped the same 8 actions in both modes (all send/submit). The
   settle re-read took false "no visible effect" judgements from 6 to 0 and the blind radio-tab
@@ -189,10 +203,46 @@ Where the agent time goes (seconds, summed over the 7 tasks):
 - **Elements.** The app lists only what is visible and caps at 400, so even the 2,000-node pull
   request page sends about 106 elements. A7's 200-element cap bites only where more are visible
   (Finder: 242 sent, 200 listed, the focused and actionable ones kept).
-- **What is left** (screenshots no model reads: 17 of 78): `done`'s final verification captures
-  one per task (7), a post-check screen is superseded when the settle re-read finds the late
-  change (7), and the middle steps of a routine are post-checked with a screenshot nobody reads
-  (3). See Findings.
+- **What is left** (screenshots no model reads: 7 of 68, was 17 of 78 before A12): only the
+  post-check screens superseded when the settle re-read found the late change (7, one per late
+  effect). See Findings.
+
+## A12: screenshots no one reads
+
+Two kinds of capture were taken and never read. `done`'s final look: its evidence check reads
+element labels and values, the window title and the URL, and the fingerprint the "visual"
+fallback compares excludes pixels, so the look is now text only and a full perceive follows
+only when the visual fallback could apply (it requires a final screenshot; no task here needs
+it). A routine's middle steps: a `sequence` step with more steps queued after it is post-checked
+only against its expectation and the next step's own fresh pre-check, and the next step runs
+without a model call, so that post-check is now text only; the last step's post-check, and one
+full perceive whenever the queue stops early, keep the model planning on a real screenshot.
+
+Measured by running this same harness on the session code from before A12 (`live_session.py`
+at 769b56c) and after it, Lane A configuration, 7 tasks summed. The baseline's numbers are
+identical in both runs.
+
+| Metric | Before A12 | After A12 | Change |
+|---|---:|---:|---:|
+| Screenshots captured | 78 | 68 | −13 % |
+| Screenshots per act | 1.34 | 1.17 | −13 % |
+| Screenshots no model call read | 17 | 7 | −59 % |
+| ... `done`'s final look | 7 | 0 | |
+| ... routine steps with more queued | 3 | 0 | |
+| Perceives | 161 | 161 | same |
+| Model calls / acts | 65 / 58 | 65 / 58 | same |
+| Prompt text bytes / prompts with a screenshot | 1,034 KB / 63 | 1,034 KB / 63 | same |
+| Perceive time, s (modelled) | 67.55 | 64.05 | −3.5 s |
+| Agent time, s (modelled) | 301.59 | 298.09 | −1.2 % |
+| Tasks succeeded, verified exactly | 7 | 7 | same |
+
+Per task, screenshots before → after: research 13 → 12, send 9 → 6 (the form routine's two
+middle steps), rename 28 → 27, edit 5 → 4, inbox 7 → 6, review 9 → 7 (one routine middle step),
+settings 7 → 6. Each task saves the 0.35 s difference between a full and a text-only look
+(0.6 s and 0.25 s in the latency model) per removed capture, and the app skips the capture,
+redaction and JPEG encode and sends no image over IPC. Nothing the model sees changes: the
+text of every prompt is byte-identical before and after (checked by hashing every prompt of
+every task in both runs), and the same prompts carry a screenshot.
 
 ## Accuracy scenarios
 
@@ -232,15 +282,15 @@ All run in Lane A's configuration (`tests/scenarios/test_cu_accuracy.py`):
    target, an unlabelled field), so the 30-file task needed 60 cards. Worth a deliberate guard
    rule (e.g. Return in Finder with a single selected row starts a rename) with its own security
    review.
-4. **Opportunity: `done`'s final screenshot.** Exact verification reads element text only; only
-   the visual fallback reads pixels. Perceiving text-only first and capturing only when the exact
-   check fails would save one capture (about 0.35 s) per task. Not changed: the protocol (C17)
-   states that completion is verified against a full perceive.
-5. **Opportunity: routine middle steps.** Each step of a `sequence` is post-checked on a full
-   perceive, but only the last one's screenshot is ever planned on (3 captures across these
-   tasks). A text-only post-check for steps with more queued, plus a full perceive whenever the
-   routine stops early, would remove them; it touches several stop paths, so it is reported, not
-   changed.
+4. **Done in A12: `done`'s final screenshot.** The final look is text only; a full perceive
+   follows only when the visual fallback could apply (evidence not in the text, screen unchanged
+   since `done` was planned), and it decides exactly as the single full look did. 7 captures
+   fewer here. Protocol C17 updated.
+5. **Done in A12: routine middle steps.** A step with more queued is post-checked text only; the
+   last step's post-check is full, and the loop takes one full perceive before the model plans
+   whenever the queue ended or was dropped on an image-less screen (an unmet expectation, a
+   failed or refused step, a changed window, an approval boundary, owner input). 3 captures
+   fewer here.
 6. **Superseded post-check screenshot.** When the settle re-read finds a late change, the
    post-check's full perceive is never read (7 captures here). Avoiding it would need a text-only
    post-check first on settle-eligible actions, which costs an extra 0.25 s perceive whenever
@@ -249,17 +299,23 @@ All run in Lane A's configuration (`tests/scenarios/test_cu_accuracy.py`):
 ## Budgets pinned in tests
 
 `tests/scenarios/test_cu_benchmark.py` (deterministic; the comparison runs in about 2 s, the
-whole file in about 7 s):
+whole file in about 5 s, 4.6 s measured):
 every task succeeds in both modes with zero false completions; Lane A uses at least 3 fewer
 model calls on every task and no more than its pinned per-task budget (overall ≤ 0.70 × the
-baseline); screenshots ≤ 0.60 × the baseline and ≤ 1.5 per act overall; prompt text bytes
-lower on every task and ≤ 0.75 × overall; fewer prompts carrying a screenshot on every task
+baseline); screenshots ≤ 0.47 × the baseline and ≤ 1.25 per act overall (A12 took them from
+0.506 and 1.345, so reverting either half of it fails these); `done`'s final look and every
+routine step with more queued take no screenshot on every task (and at least 4 such routine
+looks run, so the check is not vacuous); prompt text bytes lower on every task and ≤ 0.62 ×
+overall (0.589 now; reverting A7 alone gives 0.658, which a test checks, and reverting A5 or A6
+alone also exceeds it); fewer prompts carrying a screenshot on every task
 (≤ 0.70 × overall); every Lane A screenshot reaches the model as `image/jpeg` 1440×900 with the
 scale line "pixels = points x 1" (the baseline's as PNG 1920×1200, "x 1.33"); no budget on image
 bytes (they are modelled, so such a budget could not fail); zero false "no visible effect"
 and zero blind retries in Lane A; identical guard stops in both modes; agent time ≤ 0.45 × the
-baseline (≤ 0.70 at the same thinking level); screenshots no model reads ≤ 25 % of captures;
-each change, reverted alone, is worse on its own metric. `tests/scenarios/test_cu_bench_worlds.py`
+baseline (≤ 0.70 at the same thinking level), modelled times that include the modelled image
+upload, and also met with that upload taken out of both modes; screenshots no model reads
+≤ 12 % of captures, ≤ 1/8 of the baseline's, and no more than the settle re-reads that found a
+late change (the one kind left); each change, reverted alone, is worse on its own metric. `tests/scenarios/test_cu_bench_worlds.py`
 pins the backend's hot paths on screens this size: `to_model_text` on 2,000 elements < 15 ms,
 `fingerprint` < 25 ms, parsing 400 elements < 20 ms, `build_contents` with 400 elements and 40
 history entries < 20 ms, `Guard.check` on 2,000 elements < 15 ms, `image_size` < 0.5 ms (measured

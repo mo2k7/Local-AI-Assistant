@@ -12,13 +12,13 @@
   },
   "after": {
     "model_calls": 5,
-    "image_captures": 9,
+    "image_captures": 6,
     "perceives": 17,
     "acts": 6,
     "prompt_text_bytes_per_call": 24257,
     "prompt_images": 5,
     "prompt_image_bytes_per_call_modelled": 117612,
-    "agent_s": 28.56
+    "agent_s": 27.51
   },
   "note": "Counts and prompt text bytes are exact (the real session ran); image bytes are modelled from Latency.image_bytes (bytes per pixel), and seconds are the latency model's."
 }
