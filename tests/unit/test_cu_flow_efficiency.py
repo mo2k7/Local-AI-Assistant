@@ -7,7 +7,7 @@ import pytest
 
 from agent_host.computer_use.document_actions import DocumentRead
 from agent_host.computer_use.ports import ActResult
-from tests.unit.cu_live_fakes import Harness, act, done, notes
+from tests.unit.cu_live_fakes import Harness, act, done, el, notes, screen
 from tests.unit.test_cu_checkpoints import attach
 from tests.unit.test_cu_long_task_features import routine
 
@@ -77,3 +77,111 @@ async def test_routine_does_not_claim_another_model_call_for_each_step():
     planning = [e for e in h.ui.of("step") if e.get("status") == "planning"]
     assert len(planning) == len(h.reasoner.calls) == 2
     assert len(h.actuator.payloads) == 2
+
+
+# --- A2: only a perceive whose screenshot is read asks for one ----------------------------
+#
+# The pre-action check reads the fresh elements, app, window title, host and verdict, and
+# `observe` polls read an expectation over the elements: neither reads pixels. The model
+# plans on, and `done` verifies against, a full perceive.
+
+#: Image captures of the four-chunk read scenario below before A2, measured by running it
+#: on the unchanged session: the initial screen, one pre-check per chunk (4), and the final
+#: verification. Every perceive then captured and encoded a screenshot.
+FOUR_CHUNK_READ_IMAGE_CAPTURES_BEFORE = 6
+
+
+def four_chunk_read() -> Harness:
+    state = screen(el(1, "AXTextArea", "Text", value="Document"))
+    results = [
+        ActResult(
+            True, "", "ax", {}, None,
+            document=DocumentRead("x" * 4000, i * 4000, (i + 1) * 4000, 16000, "a" * 64, i == 3),
+        )
+        for i in range(4)
+    ]
+    return Harness(
+        [*(act("read_text", element_id=1, offset=i * 4000) for i in range(4)), done("Document")],
+        [state],
+        results=results,
+    )
+
+
+@pytest.mark.asyncio
+async def test_precheck_requests_no_image():
+    planned = screen(el(6, "AXButton", "Bold", (500.0, 160.0, 48.0, 24.0)))
+    changed = screen(el(6, "AXButton", "Bold", (500.0, 160.0, 48.0, 24.0)), title="Edited")
+    h = Harness([act("click", element_id=6), done()], [planned, planned, changed])
+    assert (await h.run()).ok
+    # initial plan screen, pre-check, post-act check, final verification
+    assert h.screen.want_image == [True, False, True, True]
+    assert len(h.actuator.payloads) == 1
+
+
+@pytest.mark.asyncio
+async def test_imageless_precheck_still_compares_window_title_exactly():
+    planned = screen(el(6, "AXButton", "Bold", (500.0, 160.0, 48.0, 24.0)), title="Untitled")
+    renamed = screen(el(6, "AXButton", "Bold", (500.0, 160.0, 48.0, 24.0)), title="Untitled 2")
+    h = Harness([act("click", element_id=6), done()], [planned, renamed])
+    assert (await h.run()).ok
+    assert h.actuator.payloads == []  # same app and element, but another window: never acted
+    assert "changed" in h.history(1)[0].note
+
+
+@pytest.mark.asyncio
+async def test_observe_polls_request_no_image_final_has_image():
+    loading = screen(el(1, "AXStaticText", "Loading"))
+    ready = screen(el(1, "AXStaticText", "Ready"))
+    h = Harness(
+        [act("observe", expect={"text": "Ready"}, timeout_ms=2000), done("Ready")],
+        [loading, loading, ready],
+    )
+    assert (await h.run()).ok
+    # plan screen, two polls (the second one meets the expectation), the screen the model
+    # plans on, then the final verification: only the polls skip the capture.
+    assert h.screen.want_image == [True, False, False, True, True]
+    planned_on = h.reasoner.calls[1]["state"]
+    assert planned_on.screenshot_png_b64  # a real screenshot, not the poll's empty one
+    assert planned_on.elements[0].label == "Ready"
+    assert h.history(1)[0].ok
+
+
+@pytest.mark.asyncio
+async def test_observe_timeout_also_ends_on_a_full_perceive():
+    loading = screen(el(1, "AXStaticText", "Loading"))
+    h = Harness(
+        [act("observe", expect={"text": "Ready"}, timeout_ms=300), done("Loading")], [loading]
+    )
+    assert (await h.run()).ok
+    assert not h.history(1)[0].ok
+    polls = h.screen.want_image[1:-2]
+    assert polls and not any(polls)
+    assert h.screen.want_image[-2:] == [True, True]  # model's screen, then the final check
+    assert h.reasoner.calls[1]["state"].screenshot_png_b64
+
+
+@pytest.mark.asyncio
+async def test_failed_precheck_takes_one_full_perceive_before_replan():
+    planned = screen(el(6, "AXButton", "Bold", (1060.0, 160.0, 48.0, 24.0)))
+    moved = screen(el(6, "AXButton", "Bold", (1060.0, 220.0, 48.0, 24.0)))  # 60 pt lower
+    h = Harness([act("click", element_id=6), done()], [planned, moved])
+    assert (await h.run()).ok
+    assert h.actuator.payloads == []
+    # plan screen; the pre-check and its confirming re-perceive (no image); then exactly
+    # one full perceive, which the model re-plans on; then the final verification.
+    assert h.screen.want_image == [True, False, False, True, True]
+    replanned_on = h.reasoner.calls[1]["state"]
+    assert replanned_on.screenshot_png_b64
+    assert replanned_on.elements[0].frame == (1060.0, 220.0, 48.0, 24.0)
+
+
+@pytest.mark.asyncio
+async def test_image_capture_count_drops():
+    h = four_chunk_read()
+    assert (await h.run()).ok
+    assert len(h.actuator.payloads) == 4
+    # The pre-check still looks again before every act ...
+    assert h.screen.count == FOUR_CHUNK_READ_IMAGE_CAPTURES_BEFORE
+    # ... but only the plan screen and the final verification capture a screenshot.
+    assert h.screen.image_captures <= FOUR_CHUNK_READ_IMAGE_CAPTURES_BEFORE - 2
+    assert h.audits[-1]["reused_read_screens"] == 4

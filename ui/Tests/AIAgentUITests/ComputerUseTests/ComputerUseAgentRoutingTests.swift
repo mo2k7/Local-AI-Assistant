@@ -114,6 +114,27 @@ func settle(_ agent: ComputerUseAgent) async {
 
 // MARK: - Routing
 
+@Test @MainActor func perceiveWantImageFalseSkipsTheScreenshotButReadsTheScreen() async throws {
+    let ipc = FakeLiveIPC()
+    let log = ThreadLog()
+    let (agent, _) = makeAgent(ipc: ipc, log: log)
+
+    agent.handle(event("perceive", ["op_id": "p1", "max_elements": 400, "want_image": false]))
+    await settle(agent)
+    let imageless = try #require(ipc.screenStates.first)
+    #expect(imageless["op_id"] as? String == "p1")
+    #expect(imageless["screenshot_png_b64"] as? String == "")
+    #expect(imageless["perceive_id"] is Int)        // still a numbered perceive (Ruling 86)
+    #expect(log.onMain("map") != nil)               // the AX map still ran
+    #expect(log.onMain("screenshot") == nil)        // nothing was captured
+
+    // A missing want_image means true: the message from before this field existed.
+    agent.handle(event("perceive", ["op_id": "p2", "max_elements": 400]))
+    await settle(agent)
+    #expect(log.onMain("screenshot") != nil)
+    #expect(ipc.screenStates.count == 2)
+}
+
 @Test @MainActor func routerMapsEventsToProtocolMethods() async throws {
     let ipc = FakeLiveIPC()
     let scene = FakeScene()

@@ -96,9 +96,16 @@ class ScreenSource(Protocol):
     Raises ``PerceptionError`` when the app reports it could not perceive and
     ``ValueError`` for a malformed reply; the session times each call out itself. When it
     does, the adapter must drop any late reply for that ``op_id``.
+
+    ``want_image=False`` asks the app to skip the screenshot capture, annotation and
+    encoding (the state then has ``screenshot_png_b64 == ""``). Everything else is
+    unchanged: the secure-field scan and the element map still run, so redaction state,
+    targets, app, window title and URL are exactly what a full perceive reports. The
+    session asks for no image only where nothing reads one (the pre-action check, the
+    ``observe`` polls); the model always plans on a full perceive.
     """
 
-    async def perceive(self) -> ScreenState: ...
+    async def perceive(self, *, want_image: bool = True) -> ScreenState: ...
 
 
 class Actuator(Protocol):

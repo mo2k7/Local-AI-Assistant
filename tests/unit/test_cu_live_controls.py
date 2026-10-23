@@ -533,11 +533,11 @@ class GatedScreen:
         self.gate = asyncio.Event()
         self.held = asyncio.Event()
 
-    async def perceive(self) -> ScreenState:
+    async def perceive(self, *, want_image: bool = True) -> ScreenState:
         if self.inner.count + 1 == self.hold_at:
             self.held.set()
             await self.gate.wait()
-        return await self.inner.perceive()
+        return await self.inner.perceive(want_image=want_image)
 
 
 @pytest.mark.asyncio
@@ -955,10 +955,10 @@ async def test_stop_during_the_final_perceive_is_stopped_not_done() -> None:
     real = h.screen.perceive
 
     class StoppingScreen:
-        async def perceive(self) -> ScreenState:
+        async def perceive(self, *, want_image: bool = True) -> ScreenState:
             if h.screen.count == 1:  # the final perceive for done
                 h.session.controls.stop()
-            return await real()
+            return await real(want_image=want_image)
 
     h.session._screen = StoppingScreen()  # type: ignore[attr-defined]
     outcome = await h.run()
@@ -1002,10 +1002,10 @@ class _FlippingScreen:
     def __init__(self, h: Harness, flip_at: int) -> None:
         self.h, self.flip_at = h, flip_at
 
-    async def perceive(self) -> ScreenState:
+    async def perceive(self, *, want_image: bool = True) -> ScreenState:
         if self.h.screen.count + 1 == self.flip_at:
             self.h.session.controls.set_mode("step")
-        return await self.h.screen.perceive()
+        return await self.h.screen.perceive(want_image=want_image)
 
 
 @pytest.mark.asyncio
@@ -1156,11 +1156,11 @@ class _ActAtPerceive:
     def __init__(self, h: Harness, at: int, fn: Callable[[SessionControls], None]) -> None:
         self.h, self.at, self.fn, self.fired = h, at, fn, False
 
-    async def perceive(self) -> ScreenState:
+    async def perceive(self, *, want_image: bool = True) -> ScreenState:
         if self.h.screen.count + 1 == self.at and not self.fired:
             self.fired = True
             self.fn(self.h.session.controls)
-        return await self.h.screen.perceive()
+        return await self.h.screen.perceive(want_image=want_image)
 
 
 async def _two_clicks_with(fn: Callable[[SessionControls], None]) -> Harness:

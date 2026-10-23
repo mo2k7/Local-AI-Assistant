@@ -264,6 +264,87 @@ private final class LockedBox<T>: @unchecked Sendable {
     func get() -> T { lock.lock(); defer { lock.unlock() }; return value }
 }
 
+// MARK: - A2: perceives whose screenshot nobody reads (pre-check, observe polls)
+
+/// Counts how often each seam ran, thread-safely (the seams run off the main actor).
+private final class SeamCounts: @unchecked Sendable {
+    private let lock = NSLock()
+    private var counts: [String: Int] = [:]
+    func hit(_ name: String) { lock.lock(); counts[name, default: 0] += 1; lock.unlock() }
+    func count(_ name: String) -> Int { lock.lock(); defer { lock.unlock() }; return counts[name] ?? 0 }
+}
+
+private func countingProvider(_ seams: SeamCounts) -> ScreenStateProvider {
+    var provider = ScreenStateProvider(
+        screenshot: { _ in
+            seams.hit("screenshot")
+            return LiveScreenshot(image: blankImage(width: 1440, height: 900), widthPt: 1440, heightPt: 900,
+                                  scale: 2.0, windows: [incidentalWindow])
+        },
+        targetApp: { TargetApp(pid: 4242, name: "TextEdit", bundleID: "com.apple.TextEdit") },
+        enableTree: { _ in false },
+        windowList: { _ in listing() },
+        elementMap: { _, _, _ in
+            seams.hit("map")
+            return ElementMap(
+                elements: [
+                    element(1, [320, 120, 800, 600], role: "AXWindow", label: "Untitled"),
+                    element(3, [520, 372, 400, 48], role: "AXTextField", secure: true, label: "Password",
+                            value: "leak"),
+                ],
+                truncated: false, tier: "ax", windowTitle: "Untitled", url: ""
+            )
+        },
+        secureScan: { _ in seams.hit("scan"); return SecureFieldScan(frames: [], complete: true) },
+        display: { DisplayGeometry(widthPt: 1440, heightPt: 900, scale: 2.0) },
+        accessibilityTrusted: { true }
+    )
+    provider.annotate = { image, _, _, _ in seams.hit("annotate"); return image }
+    return provider
+}
+
+@Test func capturesNoScreenshotWhenNotWanted() async throws {
+    let seams = SeamCounts()
+    let payload = try await countingProvider(seams).capture(opId: "op", maxElements: 400, wantImage: false)
+
+    // No capture, no annotation, no encode: an empty screenshot is a legal screen_state.
+    #expect(seams.count("screenshot") == 0)
+    #expect(seams.count("annotate") == 0)
+    #expect(payload["screenshot_png_b64"] as? String == "")
+    #expect(payload["error"] == nil)
+    // Everything else is the ordinary payload, with the same keys as a full one.
+    let full = try await countingProvider(SeamCounts()).capture(opId: "op", maxElements: 400)
+    #expect(Set(payload.keys) == Set(full.keys))
+    #expect(payload["app_name"] as? String == "TextEdit")
+    #expect(payload["window_title"] as? String == "Untitled")
+    #expect(payload["width_pt"] as? Int == 1440)
+    let elements = try #require(payload["elements"] as? [[String: Any]])
+    #expect(elements.count == 2)
+    #expect(JSONSerialization.isValidJSONObject(payload))
+}
+
+@Test func secureScanStillRunsWithoutImage() async throws {
+    let seams = SeamCounts()
+    let payload = try await countingProvider(seams).capture(opId: "op", maxElements: 400, wantImage: false)
+
+    // The redaction scan and the AX element map decide targets and secure state for the
+    // pre-action check, so they run whether or not anybody reads the pixels.
+    #expect(seams.count("scan") == 1)
+    #expect(seams.count("map") == 1)
+    let elements = try #require(payload["elements"] as? [[String: Any]])
+    let password = try #require(elements.first { ($0["id"] as? Int) == 3 })
+    #expect(password["secure"] as? Bool == true)
+    #expect(password["value"] as? String == "")
+
+    // The default is unchanged: an image is wanted unless the caller says otherwise.
+    let defaults = SeamCounts()
+    let image = try await countingProvider(defaults).capture(opId: "op", maxElements: 400)
+    #expect(defaults.count("screenshot") == 1)
+    #expect(defaults.count("annotate") == 1)
+    #expect(defaults.count("scan") == 1 && defaults.count("map") == 1)
+    #expect(!((image["screenshot_png_b64"] as? String) ?? "").isEmpty)
+}
+
 // MARK: - Target app + URL policy (pure)
 
 @Test func targetSkipsTheAgentsOwnApp() {

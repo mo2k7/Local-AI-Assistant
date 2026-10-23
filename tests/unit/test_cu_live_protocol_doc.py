@@ -3,12 +3,14 @@ has a doc example, and the new live fixtures are what the backend accepts."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 from pathlib import Path
 from typing import Any
 
 from agent_host.computer_use.actions import validate_action
 from agent_host.computer_use.guard import OWNER_AUTH_CATEGORIES, Guard, GuardCategory
+from agent_host.computer_use.live_ipc import IPCScreenSource, PendingOps
 from agent_host.computer_use.live_session import (
     OUTCOME_UNKNOWN_PREFIX,
     OWNER_HOLD_PREFIX,
@@ -34,6 +36,45 @@ def test_live_screen_state_fixture_is_the_doc_example_and_parses() -> None:
     secure = state.element(5)
     assert secure is not None and secure.secure and secure.value == ""
     assert "perceive_id" in table_row("computer.screen_state")
+
+
+def test_perceive_no_image_fixture_is_the_doc_example_and_what_the_backend_sends() -> None:
+    fixture = load("perceive_no_image.json")
+    examples = doc_examples()
+    assert examples["perceive.no_image"] == fixture
+    assert set(fixture) == {"op_id", "max_elements", "want_image"}
+    assert fixture["want_image"] is False and fixture["max_elements"] == 400
+    assert "want_image" in table_row("perceive")
+    text = doc_text()
+    for needle in ("C17", "want_image", "missing `want_image` means `true`", "secure-field scan"):
+        assert needle in text, needle
+    # The full perceive is unchanged: it never carries the field.
+    assert "want_image" not in examples["perceive"]
+
+    sent: list[dict[str, Any]] = []
+
+    class Outbox:
+        async def send(self, action: str, payload: dict[str, Any]) -> bool:
+            assert action == "perceive"
+            sent.append(payload)
+            return True
+
+    async def perceive(*, want_image: bool | None) -> None:
+        pending = PendingOps()
+        source = IPCScreenSource(Outbox(), pending)  # type: ignore[arg-type]
+        kwargs = {} if want_image is None else {"want_image": want_image}
+        task = asyncio.ensure_future(source.perceive(**kwargs))
+        while not sent or sent[-1].get("op_id") not in pending._open:
+            await asyncio.sleep(0)
+        reply = {**load("screen_state_live_mail.json"), "op_id": sent[-1]["op_id"]}
+        assert pending.resolve(sent[-1]["op_id"], "perceive", reply) is None
+        assert (await task).screenshot_png_b64 == ""
+
+    asyncio.run(perceive(want_image=False))
+    asyncio.run(perceive(want_image=True))
+    asyncio.run(perceive(want_image=None))
+    assert {**sent[0], "op_id": fixture["op_id"]} == fixture  # exactly the documented message
+    assert all(set(p) == {"op_id", "max_elements"} for p in sent[1:])
 
 
 def test_live_act_fixture_is_the_doc_example() -> None:

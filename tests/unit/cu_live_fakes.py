@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 from collections.abc import Callable
+from dataclasses import replace
 from typing import Any
 
 from agent_host.computer_use.actions import PlannedAction, validate_action
@@ -142,9 +143,18 @@ class FakeScreen:
         self.states = list(states)
         self.count = 0
         self.log = log
+        #: ``want_image`` of every perceive, in order (A2: only a capture that is read
+        #: asks for the screenshot).
+        self.want_image: list[bool] = []
 
-    async def perceive(self) -> ScreenState:
+    @property
+    def image_captures(self) -> int:
+        """How many perceives asked for a screenshot (each costs a capture + encode)."""
+        return sum(self.want_image)
+
+    async def perceive(self, *, want_image: bool = True) -> ScreenState:
         self.count += 1
+        self.want_image.append(want_image)
         item = self.states.pop(0) if len(self.states) > 1 else self.states[0]
         if self.log is not None:
             self.log.add("perceive", item)
@@ -152,6 +162,9 @@ class FakeScreen:
             await asyncio.sleep(30)
         if isinstance(item, BaseException):
             raise item
+        if not want_image and isinstance(item, ScreenState) and item.screenshot_png_b64:
+            # What the app does: no capture, no encode, still the elements and the scan.
+            return replace(item, screenshot_png_b64="")
         return item
 
 

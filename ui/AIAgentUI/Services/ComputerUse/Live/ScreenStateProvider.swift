@@ -126,7 +126,12 @@ struct ScreenStateProvider: Sendable {
 
     /// The exact `computer.screen_state` params for the perceive `opId`.
     /// Throws only `CancellationError`.
-    func capture(opId: String, maxElements: Int = 400,
+    ///
+    /// `wantImage: false` (protocol C17) skips the screenshot capture, the mark
+    /// annotation and the PNG encode, and replies `screenshot_png_b64: ""`. The
+    /// secure-field scan and the AX element map still run, so targets, secure
+    /// flags, window title and URL are exactly what a full perceive reports.
+    func capture(opId: String, maxElements: Int = 400, wantImage: Bool = true,
                  registry: ElementRegistry = .shared) async throws -> sending [String: Any] {
         guard accessibilityTrusted() else {
             return Self.errorPayload(opId, "Accessibility permission is not granted")
@@ -142,7 +147,7 @@ struct ScreenStateProvider: Sendable {
         let mapTask = Task.detached(priority: .userInitiated) { elementMap(app.pid, maxElements, registry) }
 
         var shot: LiveScreenshot?
-        if windows.complete, !windows.windows.isEmpty {
+        if wantImage, windows.complete, !windows.windows.isEmpty {
             do {
                 shot = try await screenshot(app.pid)
             } catch let error as ScreenCaptureError where error == .noTargetWindow {

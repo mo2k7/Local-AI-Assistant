@@ -12,6 +12,7 @@ this file and against the fixtures in `tests/fixtures/computer_use/`:
 | `act_result_ok.json` | `computer.act_result`, success, `after` present |
 | `act_result_stale.json` | `computer.act_result`, refused by the pre-check (element moved) |
 | `screen_state_live_mail.json` | `computer.screen_state` exactly as sent: `perceive_id`, no screenshot, a secure field |
+| `perceive_no_image.json` | `perceive` exactly as sent when no screenshot is wanted: `want_image: false` (C17) |
 | `act_live.json` | `act` exactly as sent: `expires_at_ms`, `perceive_id`, `expect_role` / `expect_label` |
 | `act_result_typed_partial.json` | `computer.act_result`, typing stopped at a Return/Tab, `typed_chars` |
 | `act_result_outcome_unknown.json` | `computer.act_result`, `outcome_unknown:` (the app cannot tell whether it happened) |
@@ -76,7 +77,7 @@ App → backend: JSON-RPC methods. All carry `op_id` (uuid hex) where a reply is
 
 | Direction | action / method | payload |
 |---|---|---|
-| B→A | `perceive` | `{op_id, max_elements: 400}` |
+| B→A | `perceive` | `{op_id, max_elements: 400, want_image?: false}` (`want_image` is sent only when `false`; missing means `true`, C17) |
 | A→B | `computer.screen_state` | `{op_id, perceive_id, error?, screenshot_png_b64 ("" allowed), width_pt, height_pt, scale, app_name, bundle_id, window_title, window_fullscreen?, url, elements: [Element], truncated, tier: "ax"\|"canvas"}` |
 | B→A | `act` | `{op_id, action: ActionPayload, expires_at_ms, perceive_id}` |
 | A→B | `computer.act_result` | `{op_id, ok, error, used: "ax"\|"events", precheck: {found, frame, enabled}, after: Element\|null, typed_chars?}` |
@@ -135,6 +136,14 @@ envelope from section 1. The same `op_id` ties a request to its reply.
 <!-- example: perceive -->
 ```json
 {"op_id": "c0a8e5d27b1f4a3e9d6c2b1a0f9e8d7c", "max_elements": 400}
+```
+
+The same request when no screenshot is wanted (C17; `perceive_no_image.json`). The reply is an
+ordinary `computer.screen_state` with `screenshot_png_b64: ""` and every other field as usual:
+
+<!-- example: perceive.no_image -->
+```json
+{"op_id": "9b1d3f5a7c2e4a6c8e0b2d4f6a8c0e2a", "max_elements": 400, "want_image": false}
 ```
 
 ### `computer.screen_state` (app to backend)
@@ -856,6 +865,19 @@ or redaction failed closed). The model then works from the element list only, an
 `text` is the message. A `point` steer carries `point: {x, y}` in screen points (C5) and, when the app
 resolved one, the `element_id` under it; the next model turn is told what the owner pointed at.
 `ask_id` is set only on an answer to an open `ui.ask` (C14).
+
+**C17. `want_image` (A2).** `perceive` may carry `want_image: false`. The app then skips the screenshot
+capture, the mark annotation and the PNG/base64 encoding, and replies with `screenshot_png_b64: ""`
+(a legal state, C15). It still runs the secure-field scan and builds the element map, takes the same
+`perceive_id` (C11) and reports the same app, window title, URL, fullscreen state, elements and secure
+flags as a full perceive would: only the pixels are missing. A missing `want_image` means `true`, and
+only a JSON `false` turns the image off (a full perceive is the default and the safe reading). The backend sends it
+only where nothing reads the image: the pre-action check (it compares app, exact window title, host,
+targets and the guard verdict, all from elements) and `observe` polls (an expectation reads elements,
+never pixels). It always plans on, and verifies completion against, a full perceive: an `observe`
+ends on one, and a pre-check that refuses to act is followed by exactly one full perceive before the
+model re-plans. The pre-check still looks at the screen afresh before every act; only its capture is
+cheaper.
 
 
 ## Acknowledged correction flow (2026-10-22)

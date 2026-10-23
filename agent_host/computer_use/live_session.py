@@ -6,9 +6,11 @@ Every step starts from a fresh ``ScreenState`` (element ids are only valid withi
 perceive). The model's reply is re-validated against that state, classified by the
 ``Guard`` (a stop for the owner on anything destructive), and checked again just before
 acting: the target must still be in a fresh perceive, within ``precheck_tolerance_pt`` of
-where it was and enabled, or nothing is done and the model re-plans on the new screen.
-The action is written to the audit log before it is sent, and its effect is checked
-afterwards (typed text must appear; a click or key must change something).
+where it was and enabled, or nothing is done and the model re-plans on the new screen
+(after one full perceive: the pre-check's own perceives carry no screenshot, since none of
+its comparisons read pixels). The action is written to the audit log before it is sent, and
+its effect is checked afterwards (typed text must appear; a click or key must change
+something).
 
 Nothing the model says is ever taken as success by itself: ``done`` needs evidence and a
 final successful perceive, and ``max_invalid_turns`` replies in a row without a valid
@@ -979,20 +981,31 @@ class LiveSession:
             self._planning_seconds += time.monotonic() - started
 
     async def _observe(self, expected: dict[str, str], timeout_ms: int) -> tuple[ScreenState, bool]:
+        """Poll until ``expected`` holds or the timeout passes, then return a full screen.
+
+        An expectation reads elements, app, window and URL, never pixels, so every poll is
+        image-less. The screen handed back (to plan on) is one full perceive taken after
+        the polling ends, whether or not the expectation was met.
+        """
         deadline = time.monotonic() + timeout_ms / 1000
+        matched = False
         while True:
             self._ensure_current()
-            state = await self._perceive()
+            state = await self._perceive(want_image=False)
             self._ensure_current()
             if expectation_met(expected, state):
-                return state, True
+                matched = True
+                break
             if time.monotonic() >= deadline:
-                return state, False
+                break
             with self.controls.cancel_scope() as hold:
                 try:
                     await hold.run(asyncio.sleep(min(0.25, max(0, deadline - time.monotonic()))))
                 except Interrupted:
                     raise _OwnerHold from None
+        screen = await self._perceive()
+        self._ensure_current()
+        return screen, matched
 
     def _notebook_action(self, action: PlannedAction, state: ScreenState) -> None:
         assert self.notebook is not None
@@ -1110,8 +1123,13 @@ class LiveSession:
 
     # -- perception --------------------------------------------------------------------
 
-    async def _perceive(self) -> ScreenState:
-        """One perceive with a timeout, retried once (Ruling 15)."""
+    async def _perceive(self, *, want_image: bool = True) -> ScreenState:
+        """One perceive with a timeout, retried once (Ruling 15).
+
+        ``want_image=False`` is for a perceive whose screenshot nothing reads (the
+        pre-action check, ``observe`` polls): the app skips the capture and encode but still
+        scans for secure fields and maps the elements. The model never plans on one.
+        """
         if self.controls.stopped:
             raise _Stopped
         if not self.controls.runnable:
@@ -1126,7 +1144,9 @@ class LiveSession:
                 # (Ruling 110): the session waits and looks again, it does not fail.
                 with self.controls.cancel_scope(PERCEIVE_INTERRUPTING) as scope:
                     state = await scope.run(
-                        asyncio.wait_for(self._screen.perceive(), timeout=timeout)
+                        asyncio.wait_for(
+                            self._screen.perceive(want_image=want_image), timeout=timeout
+                        )
                     )
                 self._latest_state = state
                 self._last_perceived_at = time.monotonic()
@@ -1279,7 +1299,9 @@ class LiveSession:
             self._history.append(HistoryItem(action, False, self._stale_note(action, state)))
             self._ui.emit("step", index=self._step, text=action.intent, status="failed")
             self._count_refused()
-            return fresh
+            # The pre-check's perceives carry no screenshot, and the model never plans on
+            # one without it: one full perceive, then it re-plans on a real image.
+            return await self._perceive()
         return await self._execute(
             targeted, fresh, guarded=verdict is not None, decision=decision,
             category=verdict.category.value if verdict is not None else None,
@@ -1400,6 +1422,11 @@ class LiveSession:
         screen identical to the one decided on. Otherwise nothing is done and the model
         re-plans on the fresh screen. One confirming re-perceive is allowed for a screen
         that is still settling.
+
+        None of those comparisons reads the screenshot, so the pre-check's perceives ask the
+        app for no image (``want_image=False``): the capture and encode are skipped, the
+        secure-field scan and the element map are not. The returned screen is therefore
+        image-less; the caller takes a full perceive before the model plans on it.
         """
         if action.name in _NOT_SCREEN_RESOLVED:
             return state, action
@@ -1407,7 +1434,7 @@ class LiveSession:
         planned_targets = _target_sigs(action, state)
         fresh = state
         for _ in range(2):
-            fresh = await self._perceive()
+            fresh = await self._perceive(want_image=False)
             if (fresh.bundle_id != state.bundle_id or _host(fresh.url) != _host(state.url)
                     or fresh.window_title != state.window_title):
                 continue
@@ -1686,7 +1713,10 @@ class LiveSession:
             self._emit_quietly("step", index=self._step, text="Text read" if action.name == "read_text"
                               else "Edit verified in the document; saving remains to be checked", status="done")
             # read_text only reads AX text (no focus, scroll or input). Keep its just-checked
-            # screen for planning; every later mutation still does its own fresh precheck.
+            # screen for planning (the pre-check's, which carries no screenshot: the model
+            # continues the read from the element list, and an x/y action is refused as
+            # invalid, which brings a full perceive); every later mutation still does its
+            # own fresh precheck.
             # Slow reads, owner input and routine expectations require another observation.
             if (action.name == "read_text" and result.used == "ax" and self._is_current()
                     and self._routine_expected is None

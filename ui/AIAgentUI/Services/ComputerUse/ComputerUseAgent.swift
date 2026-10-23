@@ -43,7 +43,7 @@ final class NoopLiveUISink: LiveUISink {
 
 /// Glue between the backend's live computer-use session and the Mac side.
 ///
-/// - `perceive{op_id, max_elements}` → `ScreenStateProvider` → `computer.screen_state`
+/// - `perceive{op_id, max_elements, want_image?}` → `ScreenStateProvider` → `computer.screen_state`
 /// - `act{op_id, action}` → `LiveActionExecutor` → `computer.act_result`
 /// - `ui{kind, …}` → `uiSink`, verbatim
 /// - task approval (`approval_request` / `approval_resolved`, before a session)
@@ -447,6 +447,9 @@ final class ComputerUseAgent {
             return
         }
         let maxElements = min(max((payload["max_elements"] as? Int) ?? 400, 1), 400)
+        // Protocol C17: only an explicit `want_image: false` skips the screenshot
+        // (the pre-check and observe polls never read it). Missing means true.
+        let wantImage = (payload["want_image"] as? Bool) ?? true
         let (provider, registry) = (self.provider, self.registry)
         let generation = self.generation
         perceiveOps.insert(opId)
@@ -454,7 +457,8 @@ final class ComputerUseAgent {
             let scratch = ElementRegistry()
             let state: [String: Any]
             do {
-                state = try await provider.capture(opId: opId, maxElements: maxElements, registry: scratch)
+                state = try await provider.capture(opId: opId, maxElements: maxElements, wantImage: wantImage,
+                                                   registry: scratch)
             } catch {
                 return  // cancelled (kill switch / stop): no reply
             }

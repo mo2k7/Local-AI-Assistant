@@ -331,6 +331,22 @@ async def test_perceive_round_trip_over_ipc() -> None:
 
 
 @pytest.mark.asyncio
+async def test_precheck_perceive_asks_the_app_for_no_image_over_ipc() -> None:
+    model = Model(list(TYPE_THEN_DONE))
+    infra, app, audit, client = make(model)
+    typed_app(app)
+    assert (await run(infra, client))["ok"] is True
+
+    perceives = [e["payload"] for e in app.sent if e["action"] == "perceive"]
+    # plan screen, pre-check, post-act check, final verification
+    assert [p.get("want_image", True) for p in perceives] == [True, False, True, True]
+    # Only an image-less perceive says so: a full one is the unchanged message.
+    assert "want_image" not in perceives[0] and perceives[1]["want_image"] is False
+    assert all(set(p) <= {"op_id", "max_elements", "want_image"} for p in perceives)
+    assert all(p["max_elements"] == 400 for p in perceives)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("deep_think", [True, False])
 async def test_run_computer_session_forwards_deep_think(deep_think: bool) -> None:
     model = Model(list(TYPE_THEN_DONE))

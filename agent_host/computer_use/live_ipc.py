@@ -217,12 +217,15 @@ class IPCScreenSource:
         self._outbox = outbox
         self._pending = pending
 
-    async def perceive(self) -> ScreenState:
+    async def perceive(self, *, want_image: bool = True) -> ScreenState:
         op_id, future = self._pending.open("perceive")
+        request: dict[str, Any] = {"op_id": op_id, "max_elements": MAX_ELEMENTS}
+        if not want_image:
+            # Sent only when false: a full perceive is the message as it always was, and an
+            # app that does not know the field treats a missing one as true.
+            request["want_image"] = False
         try:
-            delivered = await self._outbox.send(
-                "perceive", {"op_id": op_id, "max_elements": MAX_ELEMENTS}
-            )
+            delivered = await self._outbox.send("perceive", request)
             if not delivered:
                 raise PerceptionError("the app is not connected")
             try:

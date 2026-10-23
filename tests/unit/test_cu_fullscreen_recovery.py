@@ -116,7 +116,7 @@ def cycle_harness(steps, *, policy=None):
     h = Harness(steps, [window_state()], decisions=["once"], policy=policy)
     world = {"fullscreen": False, "menu": False, "url": ""}
 
-    async def perceive():
+    async def perceive(*, want_image=True):
         h.screen.count += 1
         return window_state(**world)
 
