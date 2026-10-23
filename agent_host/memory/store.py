@@ -2112,12 +2112,37 @@ class MemoryStore:
         touch_timestamp: float | None = None,
     ) -> dict[str, object] | None:
         """Update a note's content and/or pinned state. Returns updated note or None."""
+        return self._edit_note(
+            session_id, note_id, content=content, is_pinned=is_pinned,
+            title=title, touch_timestamp=touch_timestamp,
+        )
+
+    def append_note(
+        self, session_id: str, note_id: str, *, content: str,
+    ) -> dict[str, object] | None:
+        """Append Markdown atomically, preserving the encrypted predecessor version."""
+        return self._edit_note(session_id, note_id, append_content=content)
+
+    def _edit_note(
+        self,
+        session_id: str,
+        note_id: str,
+        *,
+        content: str | None = None,
+        append_content: str | None = None,
+        is_pinned: bool | None = None,
+        title: str | None = None,
+        touch_timestamp: float | None = None,
+    ) -> dict[str, object] | None:
         session_id = self._canonical_session_id(session_id)
-        now = touch_timestamp if touch_timestamp is not None else time.time()
         normalized_note_id = self._resolve_note_id_alias(session_id, note_id)
         box = self._session_box(session_id)
 
         with self._db_connection() as conn:
+            # The read and version snapshot must describe the state this write
+            # replaces, including when another store instance is editing it.
+            conn.execute("BEGIN IMMEDIATE")
+            now = touch_timestamp if touch_timestamp is not None else time.time()
             existing = conn.execute(
                 "SELECT note_id, content_enc, title, workspace_kind, is_default_tab, tab_order, "
                 "is_pinned, created_at, source "
@@ -2145,6 +2170,10 @@ class MemoryStore:
                     return None
                 # Caller provided new content — we can proceed despite decrypt failure.
                 final_content = ""
+            if append_content is not None:
+                content = "\n\n---\n\n".join(
+                    part for part in (final_content.strip(), append_content.strip()) if part
+                )
             if content is not None:
                 # Snapshot old content as a version before overwriting
                 version_id = str(uuid.uuid4())

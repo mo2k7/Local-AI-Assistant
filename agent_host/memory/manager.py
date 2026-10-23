@@ -443,6 +443,12 @@ class MemoryManager:
         self._require_session_exists(session_id)
         return self.store.delete_note(session_id, note_id)
 
+    def append_note(
+        self, session_id: str, note_id: str, *, content: str,
+    ) -> dict[str, object] | None:
+        self._require_session_exists(session_id)
+        return self.store.append_note(session_id, note_id, content=content)
+
     # Note images
     def create_note_image(
         self, session_id: str, note_id: str, *, image_bytes: bytes,

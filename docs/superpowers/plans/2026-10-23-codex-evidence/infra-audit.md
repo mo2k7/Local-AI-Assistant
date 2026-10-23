@@ -95,7 +95,7 @@ The passing controls do not override the full-baseline failures documented in `b
   exact checkout bundle PID lookup, and distinct default lock/build/bundle/toolchain paths. Explicit
   build-directory overrides remain owner-controlled. A legacy app without ownership proof is left
   running; live LaunchServices/TCC behavior is untested because app launch is forbidden.
-- Fix commit: pending.
+- Fix commit: `bbe9468`.
 
 ### I5 — High: concurrent note appends acknowledge success while losing one addition
 
@@ -109,6 +109,11 @@ The passing controls do not override the full-baseline failures documented in `b
 - Fix in Task 3: put append/read/version/write in one SQLite write transaction behind a memory
   operation; retain encrypted versions and deletion semantics. Do not use an event-loop-only lock
   that fails to protect other threads or store instances.
+- Implemented: store/manager append operation with a SQLite write transaction spanning the current
+  content read, encrypted history snapshot and replacement. The handler uses the fetched note only
+  for formatting metadata, then reports failure if the append target vanished or became unreadable.
+  Existing replacement/pin/title edits share the transaction to avoid overwriting an overlapping append.
+  Tests use independent stores and force one append to pause after reading, while another tries to write.
 - Fix commit: pending.
 
 ### I6 — High: Gemini timeout settings are interpreted 1,000 times too short
@@ -254,4 +259,5 @@ external site, real user document or other worktree was modified by these probes
 - I1 `4a6d465`: RED 9 failures/1 control; added tail RED 2 failures/11 passes; final focused 27 passed in 0.43 s. Full pytest: 4904 passed, 24 failed, 8 skipped, 484.81 s (wall487.465 s). XML comparison: no new failures; one missing-WebKit timing-related baseline failure passed on this run. Changed-file ruff clean; mypy exactly the original read_screen line49 error. Task 3 baseline gate remains unmet.
 - I3 `5f9116c`: RED6/6 failures; durability RED1/1; focused32 passed in0.46s. Full4911passed24baselinefailed8skipped470.95s (wall473.558s), XML confirms no new failures; changed-file ruff clean. No live crash/power-loss test; fault injection verifies ordering and preservation.
 - I2 `8f03d05`: RED9 failures/1 control; focused42 passed in0.52s. Full4921passed24baselinefailed8skipped476.13s (wall478.749s), XML confirms no new failures. Ruffclean, mypy exactly baseline1. Retention no longer reclaims disk space or repairs prior damaged chains; original archives are preserved.
-- I4 implementation: final added RED8 failures/16 controls after initial ownership and cache reproductions; focused28 passed in1.34s. Final full4944passed25failed8skipped389.94s (wall391.759s). All failures remain in WebKit/OCR suites; the 0.25s timeout case now reaches the missing-WebKit error before its deadline, accounting for the fluctuating failure count. Ruffclean, all three edited shell scripts pass bash syntax checks. No app or real OS process was launched/signalled by the startup regression probes. Commit id recorded in next commit.
+- I4 `bbe9468`: final added RED8 failures/16 controls after initial ownership and cache reproductions; focused28 passed in1.34s. Final full4944passed25failed8skipped389.94s (wall391.759s). All failures remain in WebKit/OCR suites; the 0.25s timeout case now reaches the missing-WebKit error before its deadline, accounting for the fluctuating failure count. Ruffclean, all three edited shell scripts pass bash syntax checks. No app or real OS process was launched/signalled by the startup regression probes.
+- I5 implementation: RED8 failures (lost append and deleted-target crash, plus missing atomic API); final focused65 passed in4.73s, including architecture checks. Full4953passed25WebKit/OCRfailed8skipped478.38s (wall505.807s); XML confirms no other failure categories. Ruffclean; mypy still has the original read_screen assignment error, now scheduled for repair under the owner all-failures instruction. One encryption assertion initially assumed bytes rather than the actual JSON string storage; corrected to test plaintext absence in the stored string.

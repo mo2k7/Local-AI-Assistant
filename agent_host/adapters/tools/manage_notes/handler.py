@@ -38,16 +38,6 @@ def _compose_tab_content(
     return result.strip()
 
 
-def _append_markdown(existing: str, addition: str) -> str:
-    existing_trimmed = existing.strip()
-    addition_trimmed = addition.strip()
-    if not existing_trimmed:
-        return addition_trimmed
-    if not addition_trimmed:
-        return existing_trimmed
-    return f"{existing_trimmed}\n\n---\n\n{addition_trimmed}"
-
-
 async def handle(ctx: NoteToolContext, arguments: dict[str, Any]) -> dict[str, object]:
     """Execute the unified manage_notes tool."""
     action = str(arguments.get("action", "")).strip().lower()
@@ -147,16 +137,17 @@ async def _handle_create(ctx: NoteToolContext, arguments: dict[str, Any]) -> dic
         note_tags=note_tags,
         include_metadata_comments=not bool(existing.get("is_default_tab")),
     )
-    updated_content = _append_markdown(str(existing.get("content", "")), appended_block)
     updated = await ctx.run_blocking(
         label="notes.append",
         timeout_seconds=ctx.db_timeout_seconds,
-        func=ctx.memory_manager.update_note,
+        func=ctx.memory_manager.append_note,
         args=(ctx.session_id, resolved_nid),
-        kwargs={"content": updated_content},
+        kwargs={"content": appended_block},
         request_id=ctx.request_id,
         method=ctx.method,
     )
+    if updated is None:
+        return {"ok": False, "output": f"Note target '{target_note_id}' is missing or unreadable."}
     return {
         "ok": True,
         "output": f"Updated '{updated['title']}' (id={updated['note_id'][:8]}). The notes panel now reflects the latest session notes.",
