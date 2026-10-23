@@ -14,7 +14,7 @@ from agent_host.computer_use.targets import resolve_selector
 from agent_host.computer_use.task_memory import TaskNotebook
 from agent_host.computer_use.types import SessionPolicy
 from agent_host.contracts.types.computer_scope import ComputerTaskRequest
-from tests.unit.cu_live_fakes import Harness, act, done, el, screen
+from tests.unit.cu_live_fakes import Harness, act, done, el, ok_result, screen
 
 
 def selector(label="Text", role="AXTextArea"):
@@ -195,6 +195,167 @@ def test_sequence_cannot_hide_shell_submission_or_stale_id(name, args):
     step = {"action": name, "args": args, "expect": {"window": "Untitled"}}
     with pytest.raises(InvalidAction):
         validate_action("sequence", {"intent": "fast", "steps": [step, step]}, screen())
+
+
+_ROUTINE_EXPECT = {"bundle": "com.apple.TextEdit", "window": "Untitled"}
+
+
+def type_step(label, text, role="AXTextField", **args):
+    return {
+        "action": "type_text",
+        "args": {"selector": selector(label, role), "text": text, **args},
+        "expect": dict(_ROUTINE_EXPECT),
+    }
+
+
+def form_state(*, password_secure=False):
+    return screen(
+        el(1, "AXTextField", "Name", (100.0, 100.0, 200.0, 24.0)),
+        el(2, "AXTextField", "City", (100.0, 140.0, 200.0, 24.0)),
+        el(3, "AXTextField", "Pin", (100.0, 180.0, 200.0, 24.0), secure=password_secure),
+    )
+
+
+@pytest.mark.asyncio
+async def test_routine_types_into_two_fields():
+    steps = [type_step("Name", "Ada"), type_step("City", "London", mode="replace_all")]
+    typed = [
+        ok_result(after=el(1, "AXTextField", "Name", (100.0, 100.0, 200.0, 24.0), value="Ada")),
+        ok_result(after=el(2, "AXTextField", "City", (100.0, 140.0, 200.0, 24.0), value="London")),
+    ]
+    h = Harness([act("sequence", steps=steps), done("Name")], [form_state()], results=typed)
+    assert (await h.run()).ok
+    assert [(p["type"], p["text"]) for p in h.actuator.payloads] == [
+        ("type_text", "Ada"),
+        ("type_text", "London"),
+    ]
+    assert h.actuator.payloads[1]["mode"] == "replace_all"
+    assert len(h.reasoner.calls) == 2  # one sequence + final done, no per-field model call
+
+
+def test_sequence_type_text_schema_allows_text_and_mode():
+    from agent_host.computer_use.actions import function_declarations
+
+    declaration = next(d for d in function_declarations() if d["name"] == "sequence")
+    item = declaration["parameters"]["properties"]["steps"]["items"]["properties"]
+    assert "type_text" in item["action"]["enum"]
+    args = item["args"]["properties"]
+    assert args["text"]["type"] == "string"
+    assert set(args["mode"]["enum"]) == {"insert", "replace_all"}
+
+
+def test_routine_rejects_secure_field():
+    steps = [type_step("Name", "Ada"), type_step("Pin", "1234")]
+    # The pin field is secure on the screen the routine is planned on: refused outright.
+    with pytest.raises(InvalidAction):
+        validate_action("sequence", {"intent": "fill", "steps": steps}, form_state(password_secure=True))
+    # The same plan is accepted when nothing secure is on screen at planning time ...
+    assert validate_action("sequence", {"intent": "fill", "steps": steps}, form_state())
+
+
+@pytest.mark.asyncio
+async def test_routine_stops_when_a_later_target_turns_secure():
+    steps = [type_step("Name", "Ada"), type_step("Pin", "1234")]
+    typed = [ok_result(after=el(1, "AXTextField", "Name", (100.0, 100.0, 200.0, 24.0), value="Ada"))]
+    # ... but the second step re-resolves on the live screen: a secure Pin is never typed.
+    h = Harness(
+        [act("sequence", steps=steps), done("Name")],
+        [form_state(), form_state(), form_state(password_secure=True)],
+        results=typed,
+    )
+    assert (await h.run()).ok
+    assert [p["text"] for p in h.actuator.payloads] == ["Ada"]
+    assert not h.prompt.asked
+    # Refused by the routine's own secure-field check, before any guard card could be raised.
+    assert any("secure field" in item.note for item in h.history(1))
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"text": "a\nb"},
+        {"text": "a\rb"},
+        {"text": "a\tb"},
+        {"text": "a\r\nb"},
+        {"text": "x\n"},
+        {"mode": "replace_selection"},
+        {"mode": "append"},
+        {"element_id": 1},
+        {"x": 5, "y": 5},
+        {"extra": "x"},
+    ],
+)
+def test_routine_rejects_newline_or_tab(extra):
+    clean = [type_step("Name", "Ada"), type_step("City", "ok")]
+    assert validate_action("sequence", {"intent": "fill", "steps": clean}, form_state())
+    bad = type_step("City", "ok")
+    bad["args"].update(extra)
+    steps = [type_step("Name", "Ada"), bad]
+    with pytest.raises(InvalidAction):
+        validate_action("sequence", {"intent": "fill", "steps": steps}, form_state())
+
+
+def test_routine_type_step_rejects_missing_or_non_string_text():
+    ok = type_step("Name", "Ada")
+    assert validate_action("sequence", {"intent": "f", "steps": [ok, ok]}, form_state())
+    for args in ({"selector": selector("Name", "AXTextField")},
+                 {"selector": selector("Name", "AXTextField"), "text": 5}):
+        step = {"action": "type_text", "args": args, "expect": dict(_ROUTINE_EXPECT)}
+        with pytest.raises(InvalidAction):
+            validate_action(
+                "sequence", {"intent": "fill", "steps": [step, type_step("City", "x")]}, form_state()
+            )
+
+
+class _RecordingGuard(Guard):
+    def __init__(self):
+        super().__init__()
+        self.checked = []
+
+    def check(self, action, state):
+        self.checked.append((action.name, action.args.get("text")))
+        return super().check(action, state)
+
+
+@pytest.mark.asyncio
+async def test_routine_type_step_still_guarded():
+    guard = _RecordingGuard()
+    steps = [type_step("Name", "Ada"), type_step("City", "London")]
+    typed = [
+        ok_result(after=el(1, "AXTextField", "Name", (100.0, 100.0, 200.0, 24.0), value="Ada")),
+        ok_result(after=el(2, "AXTextField", "City", (100.0, 140.0, 200.0, 24.0), value="London")),
+    ]
+    h = Harness(
+        [act("sequence", steps=steps), done("Name")], [form_state()], results=typed, guard=guard
+    )
+    assert (await h.run()).ok
+    # Guard.check ran for every typed step (queue pop and again at the act itself) ...
+    for text in ("Ada", "London"):
+        assert guard.checked.count(("type_text", text)) >= 2
+    # ... and each one went fresh-perceive (pre-check), audit, then act, never act first.
+    kinds = [kind for kind, _ in h.log.events]
+    acts = [i for i, kind in enumerate(kinds) if kind == "act"]
+    assert len(acts) == 2
+    for i in acts:
+        assert kinds[i - 1] == "audit" and kinds[i - 2] == "perceive"
+        assert h.log.events[i - 1][1]["action"] == "type_text"
+
+
+@pytest.mark.asyncio
+async def test_routine_type_step_into_guarded_field_stops_the_queue():
+    guard = _RecordingGuard()
+    steps = [type_step("Name", "Ada"), type_step("Password", "hunter2")]
+    state = screen(
+        el(1, "AXTextField", "Name", (100.0, 100.0, 200.0, 24.0)),
+        el(2, "AXTextField", "Password", (100.0, 140.0, 200.0, 24.0)),
+    )
+    typed = [ok_result(after=el(1, "AXTextField", "Name", (100.0, 100.0, 200.0, 24.0), value="Ada"))]
+    h = Harness([act("sequence", steps=steps), done("Name")], [state], results=typed, guard=guard)
+    assert (await h.run()).ok
+    # The guard flagged the credential field, so the routine stopped: nothing typed, no card.
+    assert [p["text"] for p in h.actuator.payloads] == ["Ada"]
+    assert ("type_text", "hunter2") in guard.checked
+    assert not h.prompt.asked
 
 
 @pytest.mark.asyncio
