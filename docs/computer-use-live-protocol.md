@@ -933,7 +933,8 @@ never pixels), the settle re-read (A5) and a `complete_step` note's evidence che
 follows in the same reply (A4). An action with no screen target (`open_app`, `navigate`, `wait`,
 `run_shell`, `focus_window`) that follows such a note looks once more, text only, so it is stamped
 with the app's latest `perceive_id` (C11), and is sent only if the app, window title and host are
-still the ones it was planned on. The model plans on, and completion is verified against, a full perceive, except a `read_text` continuation screen
+still the ones it was planned on and the guard verdict and scope decision on that look are the ones
+it was decided on. The model plans on, and completion is verified against, a full perceive, except a `read_text` continuation screen
 (it reuses the pre-check's image-less one and continues the read from the element list): an `observe`
 ends on one, and a pre-check that refuses to act is followed by exactly one full perceive before the
 model re-plans. The pre-check still looks at the screen afresh before every act; only its capture is

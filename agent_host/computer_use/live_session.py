@@ -1703,7 +1703,8 @@ class LiveSession:
         An action with no screen target is not re-verified, with one exception: when a note
         in the same reply (``complete_step``) perceived after planning, the app's epoch has
         moved on (Ruling 86), so it is checked on one more image-less perceive for the same
-        app, window and web host, and acts on that perceive.
+        app, window and web host and the same guard verdict and scope decision, and acts on
+        that perceive.
         """
         if action.name in _NOT_SCREEN_RESOLVED:
             if state.perceive_id < 0 or state.perceive_id == self._last_perceive_id:
@@ -1711,10 +1712,16 @@ class LiveSession:
             # A note in the same reply (complete_step) perceived after planning, and the app
             # refuses an act stamped with an older perceive (Ruling 86). Nothing here reads
             # the screen's targets, so look once more (text only) and act on that perceive,
-            # but only if it is still the app, window and web host it was planned on.
+            # but only if it is still the app, window and web host it was planned on, and
+            # the guard and the task scope say on it exactly what they said when it was decided.
             fresh = await self._perceive(want_image=False)
             if (fresh.bundle_id, fresh.window_title, _host(fresh.url)) != (
                     state.bundle_id, state.window_title, _host(state.url)):
+                return fresh, None
+            fresh_verdict = self._guard.check(action, fresh)
+            if _verdict_key(fresh_verdict) != _verdict_key(verdict):
+                return fresh, None
+            if not assess_permission(self._scope, action, fresh, fresh_verdict).allowed:
                 return fresh, None
             return fresh, action
         needs_element = "element_id" in action.args or "to_element_id" in action.args

@@ -2807,3 +2807,118 @@ async def test_idless_action_after_a_note_is_not_sent_when_the_window_changed() 
     assert h.actuator.payloads == []  # planned on one window, another is in front: not sent
     stale = [i for i in h.history(2) if i.action.name == "navigate"]
     assert len(stale) == 1 and not stale[0].ok and "changed" in stale[0].note
+
+
+def _note_then_act(action: tuple[str, dict[str, Any]], states: list[ScreenState],
+                   **kw: Any) -> tuple[Harness, list[int]]:
+    """A complete_step note and an id-less action in one reply, on numbered screens, with
+    an actuator that refuses any act not stamped with the latest perceive (Ruling 86)."""
+    h = Harness(
+        [turn([("set_plan", {"steps": ["Note the figures"]})], None),
+         turn([("complete_step", {"step_id": "step-1", "evidence": "Figures noted"})], action),
+         done("Figures noted")],
+        states, **kw,
+    )
+    seen: list[int] = []
+    original = h.screen.perceive
+
+    async def perceive(*, want_image: bool = True) -> ScreenState:
+        state = await original(want_image=want_image)
+        seen.append(state.perceive_id)
+        return state
+
+    h.screen.perceive = perceive  # type: ignore[method-assign]
+    h.actuator = _EpochActuator(lambda: seen[-1] if seen else None)
+    h.session._actuator = h.actuator
+    return h, seen
+
+
+def _figures(**kw: Any) -> ScreenState:
+    return screen(el(4, "AXStaticText", "Figures noted", (100.0, 100.0, 200.0, 20.0)),
+                  **{"app": "Terminal", "bundle": "com.apple.Terminal", **kw})
+
+
+@pytest.mark.asyncio
+async def test_run_shell_after_a_note_still_asks_the_owner_and_acts_on_the_fresh_perceive() -> None:
+    from dataclasses import replace
+
+    states = [replace(_figures(), perceive_id=i) for i in range(1, 12)]
+    h, seen = _note_then_act(("run_shell", {"command": "ls"}), states, decisions=["once"])
+    outcome = await h.run()
+
+    assert outcome.ok, outcome.error
+    assert [v.category.value for v in h.prompt.asked] == ["shell"]  # the card is still shown
+    # plan screen (1), the note's look (2), the re-look before acting (3): stamped with 3
+    assert h.actuator.perceive_ids == [3] and seen[:3] == [1, 2, 3]
+    assert [p["type"] for p in h.actuator.finished] == ["run_shell"]
+    assert h.screen.want_image[1:3] == [False, False]  # both extra looks are text only
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("changed", [
+    {"app": "Notes", "bundle": "com.apple.Notes"},
+    {"app": "Safari", "bundle": "com.apple.Safari", "url": "https://other.example.org/"},
+])
+async def test_idless_action_after_a_note_is_not_sent_when_the_app_or_host_changed(
+    changed: dict[str, str],
+) -> None:
+    from dataclasses import replace
+
+    planned = _figures(app="Safari", bundle="com.apple.Safari", url="https://example.com/")
+    moved = _figures(**changed)
+    states = [replace(s, perceive_id=i) for i, s in
+              enumerate([planned, planned, moved, planned, planned, planned], start=1)]
+    h, _ = _note_then_act(("wait", {"ms": 200}), states)
+    outcome = await h.run()
+    assert outcome.ok, outcome.error
+    assert h.actuator.payloads == []
+    stale = [i for i in h.history(2) if i.action.name == "wait"]
+    assert len(stale) == 1 and not stale[0].ok and "changed" in stale[0].note
+
+
+@pytest.mark.asyncio
+async def test_idless_action_after_a_note_is_not_sent_when_the_guard_verdict_changed() -> None:
+    """Same app, window and host, but the guard sees the action differently on the fresh
+    screen than when it was decided: it goes back to planning, never acts on the old OK."""
+    from dataclasses import replace
+
+    from agent_host.computer_use.guard import GuardCategory, GuardVerdict
+
+    class _ShiftingGuard(Guard):
+        def check(self, action: PlannedAction, state: ScreenState) -> GuardVerdict | None:
+            if action.name == "wait" and state.perceive_id == 3:
+                return GuardVerdict(GuardCategory.UNKNOWN, "Wait while a dialog is up",
+                                    "a dialog appeared", "unknown|wait", False)
+            return super().check(action, state)
+
+    states = [replace(_figures(), perceive_id=i) for i in range(1, 12)]
+    h, _ = _note_then_act(("wait", {"ms": 200}), states, guard=_ShiftingGuard())
+    outcome = await h.run()
+    assert outcome.ok, outcome.error
+    assert h.actuator.payloads == [] and h.prompt.asked == []
+    stale = [i for i in h.history(2) if i.action.name == "wait"]
+    assert len(stale) == 1 and not stale[0].ok
+
+
+@pytest.mark.asyncio
+async def test_idless_action_after_a_note_is_not_sent_when_the_scope_refuses_it_now(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from dataclasses import replace
+
+    from agent_host.computer_use import live_session
+    from agent_host.computer_use.permissions import PermissionDecision
+
+    real = live_session.assess_permission
+
+    def assess(scope: Any, action: PlannedAction, state: ScreenState, verdict: Any) -> Any:
+        if action.name == "wait" and state.perceive_id == 3:
+            return PermissionDecision(False, reason="outside the approved task scope")
+        return real(scope, action, state, verdict)
+
+    monkeypatch.setattr(live_session, "assess_permission", assess)
+    states = [replace(_figures(), perceive_id=i) for i in range(1, 12)]
+    h, _ = _note_then_act(("wait", {"ms": 200}), states)
+    outcome = await h.run()
+    assert outcome.ok, outcome.error
+    assert h.actuator.payloads == []
