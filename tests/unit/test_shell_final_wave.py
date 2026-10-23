@@ -484,3 +484,40 @@ def test_git_blame_of_a_path_is_a_card_less_hardened_read(tmp_path) -> None:
                     "git blame --ignore-revs-file f a.py", "git blame -L 'x' a.py"):
         r = classify(command, cwd=root, allowed_roots=[root], home=root)
         assert not (r.read_only and r.confident), command
+
+
+# --- M6: card wording; tr/seq/sort/uniq/sed -n read-only -----------------------------------
+
+
+def test_text_filters_are_card_less_reads_within_limits(tmp_path) -> None:
+    from agent_host.adapters.tools.shell.classifier import classify
+
+    root = tmp_path.resolve()
+    (root / "f.txt").write_text("b\na\n")
+
+    def card_free(command: str) -> bool:
+        r = classify(command, cwd=root, allowed_roots=[root], home=root)
+        return r.read_only and r.confident and r.refusal is None
+
+    for command in ("tr a-z A-Z", "tr -d '\\r'", "seq 1 10", "seq -w 1 2 9", "sort f.txt",
+                    "sort -rn -k2 -t, f.txt", "sort -u f.txt | uniq -c", "uniq f.txt",
+                    "uniq -c -f 1 f.txt", "sed -n 1,20p f.txt", "sed -n '$p' f.txt",
+                    "sed -n '/needle/p' f.txt", "sed -n 5p f.txt", "cat f.txt | sed -n 2p",
+                    "ls | sort | uniq -c"):
+        assert card_free(command), command
+    for command in ("sort -o out.txt f.txt", "sort --output=out.txt f.txt", "sort --out out f.txt",
+                    "sort -ro out f.txt", "sort -T /tmp f.txt", "sort --compress-program=gzip f.txt",
+                    "sort --files0-from=list", "uniq f.txt out.txt", "sed -n 'w out' f.txt",
+                    "sed -n '1p;w out' f.txt", "sed -i '' 1d f.txt", "sed 1,2p f.txt",
+                    "sed -n '/x/e date' f.txt", "sed -n 1,2p ~/.ssh/id_rsa"):
+        assert not card_free(command), command
+
+
+def test_unknown_program_card_text_and_interactive_advice(tmp_path) -> None:
+    from agent_host.adapters.tools.shell.classifier import classify
+
+    root = tmp_path.resolve()
+    r = classify("frobnicate --all", cwd=root, allowed_roots=[root], home=root)
+    assert "runs a program the app doesn't recognise (frobnicate)" in r.reasons
+    r = classify("less notes.txt", cwd=root, allowed_roots=[root], home=root)
+    assert r.refusal and "files read" in r.refusal and "line range" in r.refusal

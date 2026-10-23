@@ -43,8 +43,8 @@ APP_CONTROL_REFUSAL = "Use computer use to control apps."
 
 _INTERACTIVE_REFUSAL = (
     "'{name}' needs an interactive terminal (full-screen program, editor or pager), "
-    "which the shell tool doesn't support. Use a non-interactive command instead, "
-    "for example cat, head, grep or sed."
+    "which the shell tool doesn't support. To read a file, use `files read` with a line "
+    "range; otherwise use a non-interactive command such as cat, head, grep or sed -n."
 )
 _PASSWORD_REFUSAL = (
     "'{name}' asks for a password, and the shell tool never handles passwords. "
@@ -2065,8 +2065,14 @@ class _Analysis:
         elif name in _READ_ONLY_PLAIN:
             if name in ("grep", "rg"):
                 self.search(name, args)
+        elif name in ("tr", "seq"):
+            pass  # M6: they read only stdin or their arguments and write only stdout
+        elif name in ("sort", "uniq", "sed"):
+            problem = _text_filter_problem(name, args)  # M6: read-only within limits
+            if problem:
+                self.risky(problem)
         else:
-            self.risky(f"unrecognized program '{name}'", confident=False)
+            self.risky(f"runs a program the app doesn't recognise ({name})", confident=False)
             self.taint_cwd()  # it may be a function or script that changes directory
 
     def taint_cwd(self) -> None:
@@ -2957,6 +2963,60 @@ def _git_blame_args(rest: Sequence[str]) -> tuple[list[str], str] | str:
     if len(paths) != 1 or not paths[0] or _GLOB_CHARS & set(paths[0]) or ":(" in paths[0]:
         return "runs git blame"
     return options, paths[0]
+
+
+_SED_PRINT_SCRIPT = re.compile(r"(?:[0-9]{1,9}|\$)(?:,(?:[0-9]{1,9}|\$))?p|/[^/\\\n]*/p")
+
+
+def _text_filter_problem(name: str, args: Sequence[str]) -> str | None:
+    """M6: why ``sort``/``uniq``/``sed`` isn't a plain read here (None: it only reads its
+    file arguments, which check_reads judges, and writes stdout)."""
+    if name == "sort":
+        i = 0
+        while i < len(args):
+            arg = args[i]
+            if arg == "--":
+                break
+            if arg.startswith("--"):
+                option = arg.split("=", 1)[0]
+                if _long_prefix(option, ("--output", "--temporary-directory", "--compress-program",
+                                         "--files0-from", "--random-source")):
+                    return "sort writes or reads a file named by an option"
+                if "=" not in arg and _long_prefix(option, ("--key", "--field-separator",
+                                                            "--buffer-size", "--parallel")):
+                    i += 1
+            elif arg.startswith("-") and len(arg) > 1:
+                for j, ch in enumerate(arg[1:], start=1):
+                    if ch in "oT":
+                        return "sort writes or reads a file named by an option"
+                    if ch in "ktS":
+                        if j == len(arg) - 1:
+                            i += 1
+                        break
+            i += 1
+        return None
+    if name == "uniq":
+        positionals, i = 0, 0
+        while i < len(args):
+            arg = args[i]
+            if arg in ("-f", "-s", "-w"):
+                i += 1
+            elif not arg.startswith("-") or arg == "-":
+                positionals += 1
+            i += 1
+        return "uniq writes its output to a file" if positionals > 1 else None
+    # sed: only `sed -n [-E|-r] [-e] <N[,M]p | $p | /re/p> [files]`.
+    rest = list(args)
+    if not rest or rest[0] != "-n":
+        return "runs sed with a script that can change files"
+    rest = rest[1:]
+    while rest and rest[0] in ("-E", "-r"):
+        rest = rest[1:]
+    if rest and rest[0] == "-e":
+        rest = rest[1:]
+    if not rest or not _SED_PRINT_SCRIPT.fullmatch(rest[0]) or any(a.startswith("-") for a in rest[1:]):
+        return "runs sed with a script that can change files"
+    return None
 
 
 def _git_prints_content(sub: str, rest: Sequence[str]) -> bool:
