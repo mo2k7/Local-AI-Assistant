@@ -74,12 +74,12 @@ GIT_PROTECTED_REASON = (
     "writes a protected file inside a repository's .git folder (the sandbox allows only "
     "git's ordinary data there: objects, refs, logs, index, HEAD and merge/rebase state)"
 )
-#: Ruling 84a: a write whose last path component is HEAD (any case) outside every git folder.
-#: The sandbox denies it for every run (a planted HEAD, with objects/, refs/ and config next to
+#: Ruling 84a: a write whose last path component is HEAD (any case) anywhere but git's own HEAD
+#: locations in a git folder. The sandbox denies it for every run (a planted HEAD, with objects/, refs/ and config next to
 #: it, makes git read a working copy as a bare repository); no grant can re-open it.
 HEAD_NAME_REASON = (
-    "creates or changes a file named HEAD outside a .git folder (the sandbox denies it: with "
-    "it, git would read the folder as a repository and run its settings)"
+    "creates or changes a file named HEAD where git doesn't keep one (the sandbox denies it: "
+    "with it, git could read a folder as a repository and run its settings)"
 )
 #: Ruling 84b: the card text for an approved network run. SBPL can't limit a server to
 #: loopback, so the card says what the run may do.
@@ -1124,18 +1124,27 @@ def git_dir_write_allowed(path: Path | str) -> bool:
     return allowed
 
 
-#: Ruling 84a: the app's ``SandboxProfile.headNameSource`` / ``gitBlanketSource`` (ASCII case
-#: classes, matched on the path as written, as the sandbox matches it).
-_HEAD_NAME_RE = re.compile(r"/[hH][eE][aA][dD]$")
-_GIT_COMPONENT_RE = re.compile(r"\.[gG][iI][tT]/")
+#: Ruling 84a (final rule): the app's ``SandboxProfile.headNameSource`` / ``headHomeSource``
+#: (ASCII case classes, matched on the path as written, as the sandbox matches it). git's own
+#: HEAD locations in a git folder (and its worktrees/<n>, modules/**): <gitdir>/HEAD,
+#: logs/HEAD, refs/remotes/<r>/HEAD, logs/refs/remotes/<r>/HEAD.
+_HEAD = "[hH][eE][aA][dD]"
+_HEAD_NAME_RE = re.compile("/" + _HEAD + "$")
+_HEAD_HOME_RE = re.compile(
+    r"\.[gG][iI][tT]/(?:(?:[wW][oO][rR][kK][tT][rR][eE][eE][sS]/[^/]+"
+    r"|[mM][oO][dD][uU][lL][eE][sS](?:/[^/]+)+)/)?(?:" + _HEAD
+    + r"|[lL][oO][gG][sS]/" + _HEAD
+    + r"|(?:[lL][oO][gG][sS]/)?[rR][eE][fF][sS]/[rR][eE][mM][oO][tT][eE][sS]/[^/]+/" + _HEAD
+    + ")$")
 
 
 def head_write_denied(path: Path | str) -> bool:
-    """Ruling 84a: True when the sandbox denies writing ``path`` because its last component is
-    ``HEAD`` (ASCII, any case) and no component ends in ``.git``. Pure path logic (shared with
-    the app through ``tests/fixtures/shell/grant_rules.json`` ``head_name_paths``)."""
+    """Ruling 84a (final rule): True when the sandbox denies writing ``path`` because its last
+    component is ``HEAD`` (ASCII, any case) and it isn't one of git's own HEAD locations in a
+    git folder. Pure path logic (shared with the app through
+    ``tests/fixtures/shell/grant_rules.json`` ``head_name_paths``)."""
     text = str(path)
-    return bool(_HEAD_NAME_RE.search(text)) and not _GIT_COMPONENT_RE.search(text)
+    return bool(_HEAD_NAME_RE.search(text)) and not _HEAD_HOME_RE.search(text)
 
 
 def inside_git_dir(path: Path | str) -> bool:
@@ -2453,13 +2462,13 @@ class _Analysis:
             else:
                 dest, sources, is_dir = ".", positionals, True
             if name == "mv":
-                # Ruling 84a addendum: nothing moves out of a git folder (a git folder's own
-                # entry is the .git rule's: the sandbox never renames it).
+                # Ruling 84a (final rule): nothing strictly inside a git folder (an ancestor
+                # component ends in .git), whatever its own name, moves out of one (a git
+                # folder's own entry is the .git rule's: the sandbox never renames it).
                 dests = [p for p in self._resolve_all(dest) if p is not None]
                 for src in sources:
                     for path in self._resolve_all(src):
-                        if (path is not None and inside_git_dir(path)
-                                and not apfs_fold(str(path)).endswith(".git")
+                        if (path is not None and inside_git_dir(path.parent)
                                 and any(not inside_git_dir(d) for d in dests)):
                             self.refuse(GIT_MOVE_OUT_REFUSAL.format(path=path))
                             return

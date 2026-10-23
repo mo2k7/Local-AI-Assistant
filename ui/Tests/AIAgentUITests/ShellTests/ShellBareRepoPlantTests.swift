@@ -174,10 +174,13 @@ struct ShellBareRepoPlantTests {
         #expect(exists(repo.appendingPathComponent(".git/refs/remotes/origin/HEAD")))
         #expect(exists(repo.appendingPathComponent(".git/logs/refs/remotes/origin/main")))
         _ = await s.exec("cd '\(repo.path)'")
+        try runGit(["update-ref", "refs/remotes/o/main", "HEAD"], in: bare)
+        try runGit(["symbolic-ref", "refs/remotes/o/HEAD", "refs/remotes/o/main"], in: bare)
         let sources = [".git/logs", ".git/refs", ".git/logs/refs", ".git/refs/remotes", ".git/refs/remotes/origin",
                        ".git/logs/refs/remotes", ".git/logs/refs/remotes/origin", ".GIT/Logs", ".git/REFS",
                        ".git/worktrees/w/logs", ".git/modules/m/logs", ".git/modules/m/refs/remotes/o",
-                       "../srv/proj.git/refs"]
+                       ".git/worktrees/w", ".git/worktrees", ".git/modules/m", ".git/modules",
+                       "../srv/proj.git/refs", "../srv/proj.git/refs/remotes", "../srv/proj.git/refs/remotes/o"]
         for source in sources {
             for command in ["mv '\(source)' ../evil", "mv '\(source)' .git/moved", "rm -rf '\(source)'"] {
                 let (r, out) = await s.exec(command)
@@ -187,6 +190,32 @@ struct ShellBareRepoPlantTests {
             #expect(exists(repo.appendingPathComponent(source)), "\(source) is gone")
         }
         #expect(!exists(fx.home.appendingPathComponent("proj/evil")))
+
+        // Final rule (1): a HEAD inside a git folder only where git keeps one.
+        let misplaced = [".git/refs/heads/x/HEAD", ".git/objects/zz/HEAD", ".git/rebase-merge/HEAD",
+                         ".git/sequencer/head", ".git/refs/HEAD", ".git/logs/refs/heads/HEAD", ".git/rr-cache/x/Head",
+                         ".git/refs/remotes/o2/x/HEAD", "../srv/proj.git/objects/HEAD"]
+        for target in misplaced {
+            let (r, out) = await s.exec("mkdir -p \"$(dirname '\(target)')\" && echo 'ref: refs/heads/main' > '\(target)'")
+            #expect(r.exitCode != 0 && out.contains("Operation not permitted"), "\(target): \(out)")
+            #expect(!exists(repo.appendingPathComponent(target)), "\(target)")
+        }
+        // git's own locations are still written, and their folders still can't leave.
+        for target in [".git/refs/remotes/o2/HEAD", ".git/logs/refs/remotes/o2/HEAD", ".git/logs/HEAD", ".git/HEAD"] {
+            let (r, out) = await s.exec("mkdir -p \"$(dirname '\(target)')\" && echo 'ref: refs/heads/main' >> '\(target)'")
+            #expect(r.exitCode == 0, "\(target): \(out)")
+        }
+        for source in [".git/refs/remotes/o2", ".git/logs/refs/remotes/o2"] {
+            let (r, _) = await s.exec("mv '\(source)' ../evil")
+            #expect(r.exitCode != 0 && exists(repo.appendingPathComponent(source)), "\(source)")
+        }
+        // The probed routes: a HEAD the run writes, then its folder renamed out.
+        for folder in [".git/refs/heads/y", ".git/objects/zy", ".git/rebase-apply"] {
+            let (r, _) = await s.exec("mkdir -p '\(folder)' && echo 'ref: refs/heads/main' > '\(folder)/HEAD'; "
+                                      + "mv '\(folder)' ../evil2 && test -e ../evil2/HEAD")
+            #expect(r.exitCode != 0, "\(folder)")
+        }
+        #expect(!exists(fx.home.appendingPathComponent("proj/evil2/HEAD")))
 
         // Ordinary git still works (in a fresh repository: the `rm -rf` attempts above emptied
         // these folders of their allowlisted files before failing on the folders themselves).
@@ -199,6 +228,9 @@ struct ShellBareRepoPlantTests {
                      "git checkout -q side && git rebase -q - && git checkout -q -",
                      "git branch -qD side", "git branch -q nested/a/b && git branch -qd nested/a/b",
                      "git pack-refs --all --prune", "git gc -q --prune=now", "git stash list",
+                     "git checkout -qb pick && echo p > p && git add p && git commit -qm p && git checkout -q - "
+                        + "&& git cherry-pick pick >/dev/null && git branch -qD pick",
+                     "git checkout -q HEAD~1 && git checkout -q -",
                      "git symbolic-ref --delete refs/remotes/origin/HEAD && git update-ref -d refs/remotes/origin/main",
                      "git log --oneline | wc -l"]
         for step in steps {

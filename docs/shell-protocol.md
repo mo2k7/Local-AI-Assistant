@@ -106,34 +106,48 @@ shell can't write (not inside `allowed_roots` or a shared temp folder, except sa
   name denylist that missed `config.worktree`). `git sparse-checkout`, `git worktree add`
   and work inside a linked worktree or a submodule's git folder therefore fail with EPERM;
   the app's hint says why;
-- Ruling 84a: deny creating or writing any file, folder or symlink whose last path
-  component is `HEAD` (ASCII, any case: `HEAD`, `head`, `Head`, …) when no component of the
-  path ends in `.git`, for EVERY run (no rights, a grant, the network, `open`, a git config
-  or init/clone run). The deny comes after every allow, so no grant re-opens it (only the
-  control-folder deny follows it). Without it a run could break a `.git` with allowlisted
-  writes (`rm -rf .git/refs`, garbage in `.git/HEAD`) and plant `HEAD`, `objects/`, `refs/`
-  and `config` at the top of the working copy; git's discovery would then read the working
-  copy as a bare repository and run its planted config (an `!` alias, `core.pager`,
-  `core.sshCommand`, a credential helper) in the owner's own git. git init/clone write their
-  `HEAD` inside the new `.git`, so they are unaffected; a file merely named like it
-  (`head.txt`, `HEADER`) is too. In the profile it is `(require-all (regex "/HEAD$") (require-not
-  (regex "\.git/")))` with case classes, because the sandbox's regex engine mismatches a
-  negated class of more than one character after a loop. The backend never offers a grant for
-  such a path: its classifier gives the reason "creates or changes a file named HEAD outside
-  a .git folder …" and no grant, and computer use refuses it before running. Shared rule:
-  `grant_rules.json` `head_name_paths` (`classifier.head_write_denied` /
-  `SandboxProfile.headWriteDenied`). 84a addendum (the rename route): a folder renamed out
-  of a git folder can carry one of git's own HEADs without any path ending in `HEAD` being
-  written, so the profile also denies the unlink (a rename's source, or `rmdir`) of `logs`,
-  `refs`, `logs/refs`, `refs/remotes`, `logs/refs/remotes`, `refs/remotes/<r>` and
-  `logs/refs/remotes/<r>` in every git folder (and its `worktrees/<n>`/`modules/**`); writes
-  inside them stay allowed, and git tolerates the empty folder an `update-ref -d` can leave.
-  `<gitdir>/HEAD` itself is not on that list: replacing it (git's lockfile rename) is an
-  unlink of it, so the deny would break every checkout, and moved anywhere it needs a
-  destination named `HEAD`, which is denied. The backend refuses an `mv` whose source is
-  inside a git folder (not a git folder's own entry) and whose destination is outside one
-  ("it would move … out of a repository's .git folder …"). Owner recommendation: `git
-  config --global safe.bareRepository explicit`, git's own defence against this class;
+- Ruling 84a (final rule for this class; every run: no rights, a grant, the network,
+  `open`, a git config or init/clone run; after every allow, so no grant re-opens it, with
+  only the control-folder deny after it). Without it a run could break a `.git` with
+  allowlisted writes (`rm -rf .git/refs`, garbage in `.git/HEAD`) and plant `HEAD`,
+  `objects/`, `refs/` and `config` in a folder; git's discovery would then read that folder
+  as a bare repository and run its planted config (an `!` alias, `core.pager`,
+  `core.sshCommand`, a credential helper) in the owner's own git.
+  (1) A file, folder or symlink whose last path component is `HEAD` (ASCII, any case:
+  `HEAD`, `head`, `Head`, …) may be created or written ONLY at git's own HEAD locations in a
+  git folder (a component ending in `.git`, and inside it `worktrees/<n>` and `modules/**`):
+  `<gitdir>/HEAD`, `logs/HEAD`, `refs/remotes/<r>/HEAD` and `logs/refs/remotes/<r>/HEAD`.
+  Anywhere else it is denied: in a working copy, and inside a git folder too
+  (`refs/heads/x/HEAD`, `objects/zz/HEAD`, `rebase-merge/HEAD`, `sequencer/head`, …). In the
+  profile it is `(require-all (regex "/HEAD$") (require-not (regex <those locations>)))`
+  with case classes, because the sandbox's regex engine mismatches a negated class of more
+  than one character after a loop.
+  (2) No folder that can hold one of those locations may be unlinked (a rename's source and
+  `rmdir` are the same sandbox operation): a git folder itself (`*.git`, `worktrees/<n>`,
+  every folder under `modules/`, and the `worktrees`/`modules` folders), and in each
+  `logs`, `logs/refs`, `logs/refs/remotes`, `logs/refs/remotes/<r>`, `refs`,
+  `refs/remotes` and `refs/remotes/<r>`, nested `*.git` folders included. Folders only:
+  git's lockfile rename over a ref file (or over `<gitdir>/HEAD`) is an unlink of that file
+  and stays allowed; `<gitdir>/HEAD` can only be renamed to a name (1) allows. Writes
+  inside those folders stay allowed.
+  Costs: a tracked file named HEAD outside `.git` can't be created or changed (a clone of a
+  repository that tracks one fails at checkout); a range cherry-pick or revert (`git
+  cherry-pick A..B`, which writes `.git/sequencer/head`) fails ("failed to finalize
+  '.git/sequencer/head'") and leaves a `.git/sequencer` folder (`git cherry-pick --quit`
+  clears it), while a single-commit cherry-pick or revert works; `git remote remove` (which
+  also needs the config run) can't remove `refs/remotes/<r>`, and `update-ref -d` leaves an
+  empty `refs/remotes/<r>` that git ignores; inside a submodule's git folder (`.git/modules/…`)
+  no folder can be removed, so its rebase or gc can leave state behind; `rm -rf .git/logs`
+  and the like fail after emptying the folder. git init/clone (their `HEAD`, `logs/HEAD`
+  and `refs/remotes/origin/HEAD` are git's own locations), commit, checkout, branch -d,
+  pack-refs, gc, rebase, stash and single cherry-picks are unaffected.
+  The backend mirrors (1) (`classifier.head_write_denied`: the reason "creates or changes a
+  file named HEAD where git doesn't keep one …" and no grant; computer use refuses it), shared
+  through `grant_rules.json` `head_name_paths` (`SandboxProfile.headWriteDenied`), and refuses
+  an `mv` whose source is strictly inside a git folder (an ancestor component ends in
+  `.git`), whatever its own name, and whose destination is outside one ("it would move … out
+  of a repository's .git folder …"). Owner recommendation: `git config --global
+  safe.bareRepository explicit`, git's own defence against this class;
 - grant an `extra_write_paths` entry that is a folder, or doesn't exist yet, as a subtree
   and an existing file exactly, then emit the protected-path denies and the `.git`
   allowlist again (home dotfiles and dot-folders, `~/.ssh`, `~/.config`, `~/Library`,

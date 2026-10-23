@@ -83,11 +83,23 @@ def test_a_head_write_outside_the_roots_gets_no_grant(world) -> None:
     "touch head.txt HEADER HEAD.md ahead",
     "echo x > .git/HEAD",
     "mkdir -p HEADS && touch HEADS/x",
+    "echo x > .git/logs/HEAD",
+    "echo x > .git/refs/remotes/origin/HEAD",
 ])
 def test_ordinary_names_and_git_s_own_head_are_not_flagged(world, command) -> None:
     home, proj = world
     r = classify(command, cwd=proj, allowed_roots=[proj], home=home)
     assert HEAD_NAME_REASON not in r.reasons, r
+
+
+@pytest.mark.parametrize("target", [
+    ".git/refs/heads/x/HEAD", ".git/objects/zz/HEAD", ".git/rebase-merge/HEAD",
+    ".git/sequencer/head", ".git/refs/HEAD",
+])
+def test_a_head_inside_a_git_folder_but_not_where_git_keeps_one_is_flagged(world, target) -> None:
+    home, proj = world
+    r = classify(f"echo x > {target}", cwd=proj, allowed_roots=[proj], home=home)
+    assert HEAD_NAME_REASON in r.reasons, r
 
 
 def test_computer_use_refuses_a_head_write(world) -> None:
@@ -139,14 +151,16 @@ def test_a_write_into_cloud_storage_is_an_ordinary_grant(tmp_path, folder) -> No
 @pytest.mark.parametrize("command", [
     "mv .git/logs evil", "mv .git/refs evil", "mv .git/logs/refs evil",
     "mv .git/refs/remotes/origin evil", "mv .GIT/Logs evil", "mv .git/refs/heads/x ../other/x",
-    "mv -t evil .git/logs", "mv .git/HEAD notes",
+    "mv -t evil .git/logs", "mv .git/HEAD notes", "mv .git/modules/m.git ../evil",
+    "mv .git/rebase-merge evil/rm", "mv ../srv/proj.git/refs evil/r",
 ])
 def test_a_move_out_of_a_git_folder_is_refused(world, command) -> None:
     from agent_host.adapters.tools.shell.classifier import GIT_MOVE_OUT_REFUSAL
 
     home, proj = world
     (proj / "evil").mkdir()
-    r = classify(command, cwd=proj, allowed_roots=[proj], home=home)
+    (proj.parent / "srv" / "proj.git" / "refs").mkdir(parents=True)
+    r = classify(command, cwd=proj, allowed_roots=[proj.parent], home=home)
     assert r.refusal is not None and r.refusal.startswith(GIT_MOVE_OUT_REFUSAL.split("{")[0]), r
 
 

@@ -26,10 +26,10 @@ import Foundation
 ///     of a `git init`/`clone` (allowlist + its config) or an existing
 ///     repository's exact `config`/`config.lock` (Rulings 77f, 77g); an exactly
 ///     named protected home FILE is re-allowed alone, as a regular file;
-///  5c. Ruling 84a: a file, folder or symlink named `HEAD` (any case) outside every git
-///     folder is denied, after every allow, for every run (no rights, a grant, the
-///     network, a git config or init/clone run), so no run can plant a bare repository's
-///     `HEAD` in a working copy;
+///  5c. Ruling 84a: a file, folder or symlink named `HEAD` (any case) anywhere but git's own
+///     HEAD locations is denied, and no folder that can hold one is unlinked (renamed or
+///     removed), after every allow, for every run (no rights, a grant, the network, a git
+///     config or init/clone run), so no run can plant a bare repository's `HEAD`;
 ///  6. `hardDeniedWrites` (the session's control folder) are denied last, so
 ///     nothing can re-allow them;
 ///  7. no other terminal is read/write-able, only the shell's own pty (I5);
@@ -91,15 +91,26 @@ enum SandboxProfile {
         "(" + ci(regexEscape(iCloudDriveFolder)) + "|" + ci(cloudStorageFolder) + "/[^/]+)/"
     }
 
-    /// Ruling 84a: a path whose last component is `HEAD` (ASCII, any case) ...
+    /// Ruling 84a (final rule): a path whose last component is `HEAD` (ASCII, any case) ...
     static var headNameSource: String { "/" + ci("HEAD") + "$" }
 
-    /// ... with no component ending in `.git` (the same pattern as `gitBlanketSource`). One
-    /// regex can't say "no `.git` component": the sandbox's regex engine mismatches a
-    /// negated class of more than one character after a loop (probed), so the profile uses
-    /// `require-not` instead.
+    /// ... may only be one of git's own exact HEAD locations in a git folder (`.git`,
+    /// `*.git`, `worktrees/<n>`, `modules/**`): `<gitdir>/HEAD`, `logs/HEAD`,
+    /// `refs/remotes/<r>/HEAD` or `logs/refs/remotes/<r>/HEAD`. Anywhere else (outside every
+    /// git folder, or elsewhere inside one: `refs/heads/x/HEAD`, `objects/zz/HEAD`,
+    /// `sequencer/head`, …) it is denied, so a HEAD exists only where git puts it.
+    static var headHomeSource: String {
+        let head = ci("HEAD")
+        let remote = "/[^/]+/" + head
+        return gitBlanketSource + gitSubfolderSource + "(" + head + "|" + ci("logs/") + head + "|"
+            + ci("refs/remotes") + remote + "|" + ci("logs/refs/remotes") + remote + ")$"
+    }
+
+    /// One regex can't say "not one of these": the sandbox's regex engine mismatches a negated
+    /// class of more than one character after a loop (probed), so the profile uses
+    /// `require-not`.
     static var headDenyFilter: String {
-        "(require-all (regex \(quote(headNameSource))) (require-not (regex \(quote(gitBlanketSource)))))"
+        "(require-all (regex \(quote(headNameSource))) (require-not (regex \(quote(headHomeSource)))))"
     }
 
     /// Ruling 84a: the profile denies writing `path` (as written; the kernel-resolved path in
@@ -108,22 +119,32 @@ enum SandboxProfile {
     static func headWriteDenied(_ path: String) -> Bool {
         let range = NSRange(path.startIndex..., in: path)
         return headNamePattern?.firstMatch(in: path, range: range) != nil
-            && gitBlanketPattern?.firstMatch(in: path, range: range) == nil
+            && headHomePattern?.firstMatch(in: path, range: range) == nil
     }
 
     private static let headNamePattern = try? NSRegularExpression(pattern: headNameSource)
+    private static let headHomePattern = try? NSRegularExpression(pattern: headHomeSource)
 
-    /// Ruling 84a addendum: the git folder entries that hold git's own HEADs (`logs/HEAD`,
-    /// `refs/remotes/<r>/HEAD`, `logs/refs/remotes/<r>/HEAD`), in every git folder and its
-    /// `worktrees/<n>`/`modules/**`. Their unlink (a rename's source, or rmdir) is denied, so
-    /// none can carry a HEAD out to make another folder look like a repository; writes inside
-    /// them stay allowed. (`<gitdir>/HEAD` itself isn't listed: replacing it is an unlink of
-    /// it, so git's every HEAD update would fail, and moved anywhere it needs a destination
-    /// named HEAD, which `headDenyFilter` denies.)
-    static var gitHeadCarrierSource: String {
-        let names = ["logs", "refs", "logs/refs", "refs/remotes", "logs/refs/remotes"].map { ci(regexEscape($0)) }
-        let remotes = ["refs/remotes", "logs/refs/remotes"].map { ci(regexEscape($0)) + "/[^/]+" }
-        return gitBlanketSource + gitSubfolderSource + "(" + (names + remotes).joined(separator: "|") + ")$"
+    /// Ruling 84a (final rule): every folder that can hold one of those HEAD locations can't
+    /// be unlinked (a rename's source, or rmdir), so no HEAD git put there is carried out of a
+    /// git folder: a git folder itself (`*.git`, `worktrees/<n>`, any folder under
+    /// `modules/`, and the `worktrees`/`modules` folders), and in each `logs`, `logs/refs`,
+    /// `logs/refs/remotes`, `logs/refs/remotes/<r>`, `refs`, `refs/remotes`,
+    /// `refs/remotes/<r>`. Folders only (git's lockfile rename over a ref FILE is an unlink
+    /// of it); writes inside them stay allowed. Cost: a removed remote's empty folder stays.
+    /// (`<gitdir>/HEAD` itself isn't covered: replacing it is an unlink of it, so every HEAD
+    /// update would fail, and it can only be moved to a name `headDenyFilter` allows.)
+    static var gitHeadFolderSources: [String] {
+        let names = ["logs", "logs/refs", "logs/refs/remotes", "refs", "refs/remotes"].map { ci(regexEscape($0)) }
+        let remotes = ["logs/refs/remotes", "refs/remotes"].map { ci(regexEscape($0)) + "/[^/]+" }
+        return [gitEntrySource,
+                gitBlanketSource + "(" + ci("worktrees") + "(/[^/]+)?|" + ci("modules") + "(/[^/]+)*)$",
+                gitBlanketSource + gitSubfolderSource + "(" + (names + remotes).joined(separator: "|") + ")$"]
+    }
+
+    static var gitHeadFolderFilter: String {
+        "(require-all (require-any " + gitHeadFolderSources.map { "(regex \(quote($0)))" }.joined(separator: " ")
+            + ") (vnode-type DIRECTORY))"
     }
 
     /// Mach services bash and the standard CLI tools need. Derived empirically
@@ -160,7 +181,7 @@ enum SandboxProfile {
     ///   the earlier name DENYLIST, which missed config.worktree);
     /// - `.envrc` / `.direnv` (direnv).
     /// Ruling 84a closes the old residual (a bare repository NOT named `*.git`): it needs a
-    /// `HEAD`, and no run may create one outside a git folder (`headDenyFilter`).
+    /// `HEAD`, and no run may create one outside git's own HEAD locations (`headDenyFilter`).
     static var otherAutorunRegexSources: [String] {
         [gitEntrySource, #"/\."# + ci("envrc") + "$", #"/\."# + ci("direnv") + "(/|$)"]
     }
@@ -489,10 +510,11 @@ enum SandboxProfile {
             }
         }
 
-        // Ruling 84a: after every allow above, for every kind of run: no `HEAD` outside a git
-        // folder (git init/clone write theirs inside the new `.git`).
+        // Ruling 84a: after every allow above, for every kind of run: a `HEAD` only at git's own
+        // HEAD locations (git init/clone write theirs inside the new `.git`), and no folder
+        // that can hold one is renamed or removed.
         lines.append("(deny file-write* " + Self.headDenyFilter + ")")
-        lines.append("(deny file-write-unlink (regex \(quote(Self.gitHeadCarrierSource))))")
+        lines.append("(deny file-write-unlink " + Self.gitHeadFolderFilter + ")")
 
         let hard = hardDeniedWrites.flatMap { denyFilters($0) }
         if !hard.isEmpty { lines.append("(deny file-write* " + hard.joined(separator: " ") + ")") }

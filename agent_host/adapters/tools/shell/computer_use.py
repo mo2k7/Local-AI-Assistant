@@ -52,11 +52,11 @@ GIT_PROTECTED_REFUSAL = (
     "inside your allowed folders), so nothing was run. Use git commands for repository "
     "changes; the owner changes git settings, hooks and info files in their own terminal."
 )
-#: Ruling 84a: the sandbox denies a HEAD outside every git folder for every run.
+#: Ruling 84a: the sandbox denies a HEAD outside git's own HEAD locations for every run.
 HEAD_NAME_REFUSAL = (
-    "it creates or changes a file named HEAD outside a .git folder, which the sandbox never "
-    "allows (with it, git would read the folder as a repository), so nothing was run. Use "
-    "another name."
+    "it creates or changes a file named HEAD where git doesn't keep one, which the sandbox "
+    "never allows (with it, git could read a folder as a repository), so nothing was run. "
+    "Use another name."
 )
 #: Ruling 82b (the chat shell's text; computer use has no background runs, the model
 #: then starts long-running servers from the chat).
