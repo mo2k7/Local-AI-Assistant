@@ -172,6 +172,7 @@ class AgentModelClient(Protocol):
         tools: list[dict],
         system_instruction: str,
         model: str,
+        deep_think: bool = False,
     ) -> Any: ...
 
 
@@ -181,9 +182,12 @@ class Reasoner:
     Construction refuses up front, raising ``UnsupportedModelError`` naming the model,
     when ``model`` is empty or the client says it lacks image input / function calling.
     Client errors (API, rate limit, cancellation) propagate from ``next_action``.
+
+    ``deep_think`` is the chat's deep-think toggle: it only tells the client how long to
+    think on each step (off = quick), never which model runs.
     """
 
-    def __init__(self, client: AgentModelClient, model: str) -> None:
+    def __init__(self, client: AgentModelClient, model: str, *, deep_think: bool = False) -> None:
         name = (model or "").strip()
         if not name:
             raise UnsupportedModelError(
@@ -197,6 +201,7 @@ class Reasoner:
             raise UnsupportedModelError(message)
         self._client = client
         self.model = name
+        self.deep_think = deep_think
         self._task_context = ""
 
     def set_task_context(self, context: str) -> None:
@@ -225,6 +230,7 @@ class Reasoner:
             tools=function_declarations(),
             system_instruction=SYSTEM_INSTRUCTION,
             model=self.model,
+            deep_think=self.deep_think,
         )
         return parse_reply(response, state)
 

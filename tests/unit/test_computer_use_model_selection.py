@@ -37,7 +37,7 @@ async def test_session_runs_on_the_selected_model(server_harness, monkeypatch, s
     seen: list[str | None] = []
 
     async def session(self, *, task, client, envelope_request_id,
-                      require_in_flight=True, model=None):
+                      require_in_flight=True, model=None, deep_think=False):
         seen.append(model)
         return {"ok": True, "output": "done", "steps": 1}
 
@@ -59,6 +59,42 @@ async def test_session_runs_on_the_selected_model(server_harness, monkeypatch, s
         expected = selected or server_harness.config.model_name
         assert seen == [expected]
         assert "computer-use-preview" not in str(seen)
+    finally:
+        await _stop(run_task)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("deep_think", [True, False, None])
+async def test_session_follows_the_chat_deep_think_toggle(
+    server_harness, monkeypatch, deep_think  # noqa: F811
+) -> None:
+    seen: list[bool] = []
+
+    async def session(self, *, task, client, envelope_request_id,
+                      require_in_flight=True, model=None, deep_think=False):
+        seen.append(deep_think)
+        return {"ok": True, "output": "done", "steps": 1}
+
+    monkeypatch.setattr(InfrastructureHandlers, "run_computer_session", session)
+    run_task, server, client, session_id = await _start(server_harness)
+    try:
+        rid = f"req-cu-deep-think-{deep_think}"
+        params = {
+            "prompt": "use my computer",
+            "session_id": session_id,
+            "model": "gemini-3.8-flash",
+        }
+        if deep_think is not None:
+            params["deep_think"] = deep_think
+        await server.handlers["prompt"](IncomingRequest(id=rid, method="prompt", params=params), client)
+        await _wait_until(lambda: _approval_prompt(client, rid) is not None, what="approval")
+        await server.handlers["tool.confirm"](
+            IncomingRequest(id="c1", method="tool.confirm",
+                            params={"request_id": rid, "approved": True}),
+            client,
+        )
+        await _wait_until(lambda: _status_complete(client, rid), what="complete")
+        assert seen == [bool(deep_think)]
     finally:
         await _stop(run_task)
 

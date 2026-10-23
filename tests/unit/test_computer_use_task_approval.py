@@ -201,7 +201,10 @@ def server_harness(monkeypatch, tmp_path: Path):
 
     launches: list[dict] = []
 
-    async def fake_session(self, *, task, client, envelope_request_id, require_in_flight=True, model=None):
+    async def fake_session(
+        self, *, task, client, envelope_request_id, require_in_flight=True, model=None,
+        deep_think=False,
+    ):
         launches.append({"task": task, "envelope": envelope_request_id})
         return {"ok": True, "output": "Read it on screen: mice are small rodents.", "steps": 3}
 
@@ -485,7 +488,7 @@ async def test_corrected_scope_reaches_owner_approval_without_clearing_a_real_de
 
     async def scoped_session(
         self, *, task, client, envelope_request_id, require_in_flight=True, model=None,
-        scope=None, save_progress=False, resume_id=None,
+        scope=None, save_progress=False, resume_id=None, deep_think=False,
     ):
         server_harness.launches.append({
             "task": task, "scope": scope, "save_progress": save_progress,

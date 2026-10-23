@@ -29,7 +29,10 @@ from tests.unit.test_computer_use_task_approval import (  # shared harness
 async def test_approved_computer_use_is_shown_as_running(server_harness, monkeypatch) -> None:  # noqa: F811
     sent_before_launch: list[dict] = []
 
-    async def recording_session(self, *, task, client, envelope_request_id, require_in_flight=True, model=None):
+    async def recording_session(
+        self, *, task, client, envelope_request_id, require_in_flight=True, model=None,
+        deep_think=False,
+    ):
         sent_before_launch.extend(client.sent)  # snapshot of what the UI had seen
         return {"ok": True, "output": "done", "steps": 1}
 

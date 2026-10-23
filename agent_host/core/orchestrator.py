@@ -2095,6 +2095,8 @@ class PromptOrchestrator:
                                 envelope_request_id=request_id,
                                 # The user's selected model drives the computer too.
                                 model=effective_model,
+                                # Per-step thinking follows the chat's deep-think toggle.
+                                deep_think=deep_think,
                                 **(_cu_request.launch_options() if _cu_request is not None else {}),
                             )
                             _cu_execution = {

@@ -97,7 +97,13 @@ class FakeClient:
         return self._supported
 
     async def agent_step_generate(
-        self, contents: list, *, tools: list[dict], system_instruction: str, model: str
+        self,
+        contents: list,
+        *,
+        tools: list[dict],
+        system_instruction: str,
+        model: str,
+        deep_think: bool = False,
     ) -> Any:
         self.calls.append(
             {
@@ -105,6 +111,7 @@ class FakeClient:
                 "tools": tools,
                 "system_instruction": system_instruction,
                 "model": model,
+                "deep_think": deep_think,
             }
         )
         return self.responses.pop(0)
@@ -123,6 +130,22 @@ def _run(reasoner: Reasoner, state: ScreenState | None = None, **kw: Any) -> Any
             kw.get("steering", []),
         )
     )
+
+
+# --- deep-think ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("deep_think", [True, False])
+def test_reasoner_passes_deep_think_to_client(deep_think: bool) -> None:
+    client = FakeClient([_call_response("done", {"intent": "x", "summary": "s", "evidence": "e"})])
+    _run(Reasoner(client, MODEL, deep_think=deep_think))
+    assert client.calls[0]["deep_think"] is deep_think
+
+
+def test_reasoner_deep_think_defaults_off() -> None:
+    client = FakeClient([_call_response("done", {"intent": "x", "summary": "s", "evidence": "e"})])
+    _run(Reasoner(client, MODEL))
+    assert client.calls[0]["deep_think"] is False
 
 
 # --- contents ---------------------------------------------------------------------------

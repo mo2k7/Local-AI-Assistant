@@ -215,6 +215,7 @@ class Model:
         self.replies = list(replies)
         self.supported = supported
         self.models: list[str] = []
+        self.deep_think: list[bool] = []
         self.catalog_threads: list[str] = []
         self.calls = 0
         #: When set, the catalog refresh blocks (in its worker thread) until it is set.
@@ -229,9 +230,12 @@ class Model:
     def supports_computer_agent(self, model: str) -> tuple[bool, str]:
         return self.supported
 
-    async def agent_step_generate(self, contents, *, tools, system_instruction, model):
+    async def agent_step_generate(
+        self, contents, *, tools, system_instruction, model, deep_think=False
+    ):
         self.calls += 1
         self.models.append(model)
+        self.deep_think.append(deep_think)
         if not self.replies or self.replies[0] == BLOCK:
             await asyncio.sleep(3600)
         return self.replies.pop(0)
@@ -263,10 +267,10 @@ def make(model: Model, *, config: Any = None, policy: SessionPolicy = POLICY):
 
 
 async def run(infra: InfrastructureHandlers, client: Client, task: str = "Add the reminder",
-              model: str | None = "gemini-3.8-flash") -> dict:
+              model: str | None = "gemini-3.8-flash", **kwargs: Any) -> dict:
     return await asyncio.wait_for(
         infra.run_computer_session(task=task, client=client, envelope_request_id="req-1",
-                                   model=model),
+                                   model=model, **kwargs),
         timeout=10,
     )
 
@@ -324,6 +328,28 @@ async def test_perceive_round_trip_over_ipc() -> None:
     # Only the owner's selected model, after warming the catalog off the event loop.
     assert set(model.models) == {"gemini-3.8-flash"}
     assert model.catalog_threads and model.catalog_threads[0] != "MainThread"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("deep_think", [True, False])
+async def test_run_computer_session_forwards_deep_think(deep_think: bool) -> None:
+    model = Model(list(TYPE_THEN_DONE))
+    infra, app, audit, client = make(model)
+    typed_app(app)
+    outcome = await run(infra, client, deep_think=deep_think)
+
+    assert outcome["ok"] is True
+    assert model.deep_think and set(model.deep_think) == {deep_think}
+
+
+@pytest.mark.asyncio
+async def test_run_computer_session_deep_think_defaults_off() -> None:
+    model = Model(list(TYPE_THEN_DONE))
+    infra, app, audit, client = make(model)
+    typed_app(app)
+    await run(infra, client)
+
+    assert model.deep_think and set(model.deep_think) == {False}
 
 
 @pytest.mark.asyncio

@@ -29,6 +29,9 @@ from agent_host.contracts.types.errors import (  # noqa: F401
     GeminiServerError,
 )
 
+# Names ``GeminiClient._resolve_thinking_level`` understands (anything else maps to HIGH).
+_THINKING_LEVEL_NAMES = frozenset({"minimal", "low", "medium", "high"})
+
 
 class GeminiClient:
     """Client for interacting with the Gemini API.
@@ -550,6 +553,7 @@ class GeminiClient:
         tools: List[Dict[str, Any]],
         system_instruction: str,
         model: str,
+        deep_think: bool = False,
     ) -> Any:
         """Async single turn of the live computer-use agent on the SELECTED model.
 
@@ -558,6 +562,11 @@ class GeminiClient:
         declarations (``computer_use.actions.function_declarations()``);
         ``contents`` are plain dicts built by the computer-use reasoner. Function
         calling is forced (``mode=ANY``): every reply must be a function call.
+
+        Thinking follows the chat's deep-think toggle (``deep_think``): off (the
+        default) keeps each step quick with a small thinking budget, on uses the same
+        high-thinking config as a deep-think chat turn. Only how long the model thinks
+        changes; never which model runs. See ``_build_agent_thinking_config``.
 
         ``model`` is required and used verbatim: there is no fallback to the
         client default or an env override (the session runs only on the model the
@@ -582,6 +591,11 @@ class GeminiClient:
         }
         if system_instruction:
             config_kwargs["system_instruction"] = system_instruction
+        thinking_config = self._build_agent_thinking_config(
+            model_name=model_name, deep_think=deep_think
+        )
+        if thinking_config is not None:
+            config_kwargs["thinking_config"] = thinking_config
         config = types.GenerateContentConfig(**config_kwargs)
         return await self._aio_generate_with_retry(
             model_name=model_name, contents=contents, config=config, label="agent_step_generate",
@@ -719,6 +733,44 @@ class GeminiClient:
         raise GeminiClientError(
             "Deep-think mode requires a reasoning-enabled model with native thinking controls "
             f"(got '{model_name}'). Use Gemini 3 or Gemini 2.5."
+        )
+
+    def _build_agent_thinking_config(
+        self,
+        *,
+        model_name: str,
+        deep_think: bool,
+    ) -> Optional[types.ThinkingConfig]:
+        """Thinking controls for one computer-use step; ``None`` sends no thinking config.
+
+        On: the chat path's deep-think config (``_build_thinking_config``), for models
+        with native thinking controls. Off: a small, fast setting, a thinking level on
+        Gemini 3+ (``AI_AGENT_CU_THINKING_LEVEL``, default ``low``) or a token budget on
+        Gemini 2.5 (``AI_AGENT_CU_THINKING_BUDGET``, default 1024). Any other model has
+        no native controls, so it gets no config (and a step never fails over it).
+        """
+        if not self._supports_native_deep_think(model_name):
+            return None
+        if deep_think:
+            return self._build_thinking_config(model_name=model_name, deep_think=True)
+
+        major, _, _ = self._extract_model_version(model_name.strip().lower())
+        if major >= 3:
+            level_name = os.environ.get("AI_AGENT_CU_THINKING_LEVEL", "low").strip().lower()
+            if level_name not in _THINKING_LEVEL_NAMES:
+                level_name = "low"  # a typo must not fall back to the slow HIGH default
+            return types.ThinkingConfig(
+                include_thoughts=False,
+                thinking_level=self._resolve_thinking_level(level_name),
+            )
+        return types.ThinkingConfig(
+            include_thoughts=False,
+            thinking_budget=self._parse_int_env(
+                "AI_AGENT_CU_THINKING_BUDGET",
+                default=1024,
+                minimum=128,
+                maximum=32768,
+            ),
         )
 
     @staticmethod

@@ -1020,6 +1020,7 @@ class InfrastructureHandlers:
         scope: dict[str, Any] | None = None,
         save_progress: bool = False,
         resume_id: str | None = None,
+        deep_think: bool = False,
     ) -> dict[str, Any]:
         """Run one live computer-use session to completion; return the REAL outcome.
 
@@ -1027,7 +1028,8 @@ class InfrastructureHandlers:
         (launched only AFTER the owner approved the task) and the ``computer.start`` RPC.
         The session runs on exactly ``model``, the owner's selection (else the app's
         configured model), never a substitute: a model that can't do computer use is
-        refused here, before anything reaches the app.
+        refused here, before anything reaches the app. ``deep_think`` is the chat's
+        deep-think toggle; it sets how long the model thinks per step (off = quick).
 
         Messages to the app (``perceive``, ``act``, ``ui``) stream under
         ``envelope_request_id``; replies arrive through ``computer.screen_state`` /
@@ -1041,6 +1043,7 @@ class InfrastructureHandlers:
                 task=task, client=client, envelope_request_id=envelope_request_id,
                 require_in_flight=require_in_flight, model=model,
                 scope=scope, save_progress=save_progress, resume_id=resume_id,
+                deep_think=deep_think,
             )
 
     async def _run_computer_session(
@@ -1054,6 +1057,7 @@ class InfrastructureHandlers:
         scope: dict[str, Any] | None = None,
         save_progress: bool = False,
         resume_id: str | None = None,
+        deep_think: bool = False,
     ) -> dict[str, Any]:
         from agent_host.computer_use.guard import Guard
         from agent_host.computer_use.live_ipc import (
@@ -1107,7 +1111,7 @@ class InfrastructureHandlers:
                     client, envelope_request_id, require_in_flight, "Stopped by the owner"
                 )
             try:
-                reasoner = Reasoner(self._gemini_client, session_model)
+                reasoner = Reasoner(self._gemini_client, session_model, deep_think=deep_think)
             except UnsupportedModelError as exc:
                 return await self._computer_refused(
                     client, envelope_request_id, require_in_flight, str(exc)

@@ -47,6 +47,7 @@ The old loop (Gemini's computer-use tool, a whole-screen screenshot, coordinate 
 
 1. **Perceive.** The backend asks the app for a `screen_state`. That is an annotated screenshot of the target app only, plus an accessibility (AX) element map with ids, roles, labels, values and frames. Each perceive is numbered (`perceive_id`).
 2. **Plan.** The reasoner sends the state, the history and your steering to **the model you selected**. It never substitutes another model. The model replies with exactly one action, whose `intent` is shown to you.
+   Thinking follows the chat's deep-think toggle: off (the default) keeps each step quick (Gemini 3+: `thinking_level` from `AI_AGENT_CU_THINKING_LEVEL`, default `low`; Gemini 2.5: a token budget from `AI_AGENT_CU_THINKING_BUDGET`, default 1024); on uses the same high-thinking setting as a deep-think chat. Other models get no thinking setting. It never changes which model runs.
 3. **Re-validate.** `actions.validate_action` checks the action against the vocabulary and the same screen. This covers ids, coordinates, key names, text limits and shell characters.
 4. **Guard.** `Guard.check` classifies the action. If it is risky, a guard card waits for you.
 5. **Pre-check.** A fresh perceive must show the same app, window title and web host, the same targets (role, label and ancestry within 8 pt, or a unique semantic selector), approved scope and the same guard verdict. Equal-distance duplicate targets are refused. Otherwise the session re-plans instead of acting.
