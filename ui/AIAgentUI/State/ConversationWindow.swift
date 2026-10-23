@@ -84,6 +84,9 @@ actor StreamingRenderCoordinator {
     private var pendingByRowID: [UUID: PendingUpdate] = [:]
     private var flushTask: Task<Void, Never>?
     private var scheduledFlushIntervalNanoseconds: UInt64?
+    /// Waits out one frame. Tests inject a gate they release by hand, so coalescing is
+    /// checked without depending on how fast a loaded machine schedules actor hops.
+    private let sleep: @Sendable (UInt64) async -> Void
 
     private struct PendingUpdate {
         var delta: String = ""
@@ -97,8 +100,10 @@ actor StreamingRenderCoordinator {
         heavyFrameIntervalNanoseconds: UInt64 = 66_000_000,
         saturatedFrameIntervalNanoseconds: UInt64 = 100_000_000,
         heavyPendingCharacterThreshold: Int = 1_200,
-        saturatedPendingCharacterThreshold: Int = 4_000
+        saturatedPendingCharacterThreshold: Int = 4_000,
+        sleep: @escaping @Sendable (UInt64) async -> Void = { try? await Task.sleep(nanoseconds: $0) }
     ) {
+        self.sleep = sleep
         self.baseFrameIntervalNanoseconds = frameIntervalNanoseconds
         self.heavyFrameIntervalNanoseconds = max(frameIntervalNanoseconds, heavyFrameIntervalNanoseconds)
         self.saturatedFrameIntervalNanoseconds = max(heavyFrameIntervalNanoseconds, saturatedFrameIntervalNanoseconds)
@@ -146,8 +151,9 @@ actor StreamingRenderCoordinator {
         scheduledFlushIntervalNanoseconds = intervalNanoseconds
         flushTask = Task {
             if intervalNanoseconds > 0 {
-                try? await Task.sleep(nanoseconds: intervalNanoseconds)
+                await sleep(intervalNanoseconds)
             }
+            guard !Task.isCancelled else { return }
             await flushPending()
         }
     }

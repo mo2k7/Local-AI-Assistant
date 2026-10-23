@@ -2,29 +2,45 @@ import Foundation
 import Testing
 @testable import AIAgentApp
 
-/// Waits (bounded) until the coordinator has flushed at least once, then a further quiet
-/// period, so a second, unwanted flush would also be observed. Frame intervals here are
-/// far longer than the gap between two `enqueue` hops even on a loaded machine, so the
-/// assertions test coalescing rather than scheduler timing.
-@MainActor
-private func waitForFlushes(
-    _ count: () -> Int, deadline: Duration = .seconds(3), quiet: Duration = .milliseconds(300)
-) async {
-    let clock = ContinuousClock()
-    let end = clock.now + deadline
-    while count() == 0 && clock.now < end {
-        try? await Task.sleep(for: .milliseconds(10))
+/// A frame the test ends by hand: the coordinator's sleep parks here until `release()`.
+/// Coalescing is then checked by construction instead of by racing a wall clock (Swift
+/// Testing runs MainActor tests in parallel, so any fixed frame can be outrun).
+private actor FrameGate {
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+    private(set) var started = 0
+
+    func wait() async {
+        started += 1
+        await withCheckedContinuation { waiters.append($0) }
     }
-    try? await Task.sleep(for: quiet)
+
+    func release() {
+        let pending = waiters
+        waiters.removeAll()
+        pending.forEach { $0.resume() }
+    }
+
+    var parked: Int { waiters.count }
+}
+
+/// Polls (bounded, never asserting on time) until `condition` holds.
+@MainActor
+private func eventually(_ condition: () async -> Bool) async {
+    let end = ContinuousClock.now + .seconds(10)
+    while !(await condition()) && ContinuousClock.now < end {
+        try? await Task.sleep(for: .milliseconds(5))
+    }
 }
 
 @Test
 @MainActor
 func streamingRenderCoordinatorCoalescesRapidUpdatesIntoSingleFlush() async {
+    let gate = FrameGate()
     let coordinator = StreamingRenderCoordinator(
-        frameIntervalNanoseconds: 150_000_000,
-        heavyFrameIntervalNanoseconds: 200_000_000,
-        saturatedFrameIntervalNanoseconds: 250_000_000
+        frameIntervalNanoseconds: 5_000_000,
+        heavyFrameIntervalNanoseconds: 10_000_000,
+        saturatedFrameIntervalNanoseconds: 15_000_000,
+        sleep: { _ in await gate.wait() }
     )
     var applied: [(delta: String, finalText: String?, done: Bool)] = []
     let rowID = UUID()
@@ -46,7 +62,12 @@ func streamingRenderCoordinatorCoalescesRapidUpdatesIntoSingleFlush() async {
         applied.append((delta, finalText, done))
     }
 
-    await waitForFlushes { applied.count }
+    // Both updates are queued while the frame is still open; end it now.
+    await eventually { await gate.parked == 1 }
+    #expect(await gate.started == 1)
+    await gate.release()
+    await eventually { applied.count >= 1 }
+    await gate.release()  // nothing else may be waiting to flush
 
     #expect(applied.count == 1)
     #expect(applied.first?.delta == "Hello")
@@ -86,10 +107,12 @@ func streamingRenderCoordinatorPrefersLongestSnapshotUnderReordering() async {
     // hops between the socket queue and the MainActor. The coordinator must keep
     // the LONGEST snapshot (== newest, since the server's accumulated text grows
     // monotonically) so a stale, shorter snapshot can never clobber a newer one.
+    let gate = FrameGate()
     let coordinator = StreamingRenderCoordinator(
-        frameIntervalNanoseconds: 150_000_000,
-        heavyFrameIntervalNanoseconds: 200_000_000,
-        saturatedFrameIntervalNanoseconds: 250_000_000
+        frameIntervalNanoseconds: 5_000_000,
+        heavyFrameIntervalNanoseconds: 10_000_000,
+        saturatedFrameIntervalNanoseconds: 15_000_000,
+        sleep: { _ in await gate.wait() }
     )
     var applied: [(delta: String, finalText: String?, done: Bool)] = []
     let rowID = UUID()
@@ -102,7 +125,12 @@ func streamingRenderCoordinatorPrefersLongestSnapshotUnderReordering() async {
         rowID: rowID, delta: "", finalText: "Hello", isDone: false
     ) { delta, finalText, done in applied.append((delta, finalText, done)) }
 
-    await waitForFlushes { applied.count }
+    // Both updates are queued while the frame is still open; end it now.
+    await eventually { await gate.parked == 1 }
+    #expect(await gate.started == 1)
+    await gate.release()
+    await eventually { applied.count >= 1 }
+    await gate.release()  // nothing else may be waiting to flush
 
     #expect(applied.count == 1)
     #expect(applied.first?.finalText == "Hello, world")
