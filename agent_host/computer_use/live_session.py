@@ -1157,6 +1157,9 @@ class LiveSession:
                     self._history.append(HistoryItem(action, False, refusal, notice=True))
                     self._emit_quietly("step", index=self._step, text=action.intent,
                                        status="failed")
+                    # Final review A M1: counts like every other refusal, so the
+                    # session ends after max_refused_in_row of them in a row.
+                    self._count_refused()
                     continue
             proposed = self.controls.mode == "step"
             if proposed:
