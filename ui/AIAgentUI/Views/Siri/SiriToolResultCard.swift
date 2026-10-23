@@ -62,7 +62,6 @@ struct SiriToolResultCard: View {
         case "read_document":      return "Document Reader"
         case "browse_web":         return "Web Browser"
         case "manage_notes":       return "Notes"
-        case "generate_image":     return "Image Generator"
         case "open_item":          return "Open Item"
         case "read_screen":        return "Screen Reader"
         case "create_directory":   return "Create Folder"
@@ -78,7 +77,6 @@ struct SiriToolResultCard: View {
         case "read_document":      return "doc.richtext"
         case "browse_web":         return "globe"
         case "manage_notes":       return "note.text"
-        case "generate_image":     return "photo.artframe"
         case "open_item":          return "arrow.up.forward.app"
         case "read_screen":        return "camera.viewfinder"
         case "create_directory":   return "folder.badge.plus"
@@ -97,7 +95,6 @@ struct SiriToolResultCard: View {
         case "read_document":      return Color.warning
         case "browse_web":         return Color.secondaryBlue
         case "manage_notes":       return Color.info
-        case "generate_image":     return Color.statusToolCall
         case "open_item":          return Color.success
         case "read_screen":        return Color.info
         case "create_directory":   return Color.success

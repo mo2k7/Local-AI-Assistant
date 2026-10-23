@@ -48,9 +48,6 @@ def _default_memory_root() -> Path:
     return Path.home() / "Library" / "Application Support" / "AIAgent" / "memory"
 
 
-def _default_image_output_root() -> Path:
-    """Get the default root directory for generated images."""
-    return _default_memory_root() / "generated_images"
 
 
 def _default_allowed_roots() -> list[Path]:
@@ -94,14 +91,11 @@ class Config:
         max_retries: Maximum number of retry attempts for API calls.
         retry_delay: Initial delay in seconds between retries.
         memory_root: Root directory for encrypted session memory.
-        image_output_root: Root directory for generated image files.
         allowed_roots: Filesystem roots where tools are allowed to operate.
         automations_dir: Directory containing allowlisted automation scripts.
         enable_open_item: Whether the open_item tool can launch macOS apps.
         audit_include_prompt: Whether raw prompts are persisted in audit logs.
         search_scan_limit: Maximum filesystem entries scanned by search_files.
-        image_model_override: Optional explicit image model name override.
-        image_timeout_seconds: Timeout budget for image generation calls.
         require_no_training: Fail closed unless backend mode can enforce no-training policy.
         use_vertexai: Use Vertex AI backend instead of API-key Gemini Developer API.
         vertex_project: GCP project id for Vertex AI requests.
@@ -115,23 +109,17 @@ class Config:
     max_retries: int = 3
     retry_delay: float = 1.0
     memory_root: Path = field(default_factory=_default_memory_root)
-    image_output_root: Path = field(default_factory=_default_image_output_root)
     allowed_roots: list[Path] = field(default_factory=_default_allowed_roots)
     automations_dir: Path = field(default_factory=_default_automations_dir)
     enable_open_item: bool = False
     audit_include_prompt: bool = False
     search_scan_limit: int = 20000
-    image_model_override: Optional[str] = None
+    # Compatibility with Lane A's infrastructure timeout construction; no image tool uses it.
     image_timeout_seconds: float = 180.0
     require_no_training: bool = False
     use_vertexai: bool = False
     vertex_project: Optional[str] = None
     vertex_location: str = "us-central1"
-
-    # --- LangGraph migration (feature flag) ---
-    use_langgraph: bool = False
-    langgraph_checkpoint_enabled: bool = True
-    langgraph_max_concurrency: int = 1
 
     def __post_init__(self) -> None:
         """Validate configuration after initialization.
@@ -149,14 +137,10 @@ class Config:
             raise ConfigurationError("retry_delay must be non-negative")
         if self.search_scan_limit < 100:
             raise ConfigurationError("search_scan_limit must be >= 100")
-        if self.image_timeout_seconds <= 0:
-            raise ConfigurationError("image_timeout_seconds must be > 0")
         if self.use_vertexai and (not self.vertex_project or not self.vertex_project.strip()):
             raise ConfigurationError(
                 "vertex_project is required when use_vertexai is enabled"
             )
-        if self.langgraph_max_concurrency < 1:
-            raise ConfigurationError("langgraph_max_concurrency must be >= 1")
         
         # Ensure paths are Path objects
         if isinstance(self.schemas_dir, str):
@@ -165,8 +149,6 @@ class Config:
             self.audit_log_path = Path(self.audit_log_path)
         if isinstance(self.memory_root, str):
             self.memory_root = Path(self.memory_root)
-        if isinstance(self.image_output_root, str):
-            self.image_output_root = Path(self.image_output_root)
         if isinstance(self.automations_dir, str):
             self.automations_dir = Path(self.automations_dir)
         normalized_roots: list[Path] = []
@@ -232,13 +214,6 @@ class Config:
         memory_root_str = os.environ.get(f"{env_prefix}AI_AGENT_MEMORY_ROOT")
         memory_root = Path(memory_root_str) if memory_root_str else _default_memory_root()
 
-        image_output_root_str = os.environ.get(f"{env_prefix}AI_AGENT_IMAGE_OUTPUT_ROOT")
-        image_output_root = (
-            Path(image_output_root_str).expanduser()
-            if image_output_root_str
-            else _default_image_output_root()
-        )
-
         allowed_roots_str = os.environ.get(f"{env_prefix}AI_AGENT_ALLOWED_ROOTS")
         if allowed_roots_str:
             raw_parts = [part.strip() for part in allowed_roots_str.split(",") if part.strip()]
@@ -273,21 +248,6 @@ class Config:
                 ) from e
         else:
             search_scan_limit = 20000
-
-        image_model_override = os.environ.get(f"{env_prefix}AI_AGENT_IMAGE_MODEL")
-        if image_model_override is not None:
-            image_model_override = image_model_override.strip() or None
-
-        image_timeout_seconds_str = os.environ.get(f"{env_prefix}AI_AGENT_IMAGE_TIMEOUT_SECONDS")
-        if image_timeout_seconds_str:
-            try:
-                image_timeout_seconds = float(image_timeout_seconds_str)
-            except ValueError as e:
-                raise ConfigurationError(
-                    f"{env_prefix}AI_AGENT_IMAGE_TIMEOUT_SECONDS must be a number"
-                ) from e
-        else:
-            image_timeout_seconds = 180.0
 
         require_no_training = _parse_bool_env(
             os.environ.get(f"{env_prefix}AI_AGENT_REQUIRE_NO_TRAINING"),
@@ -329,31 +289,6 @@ class Config:
         else:
             retry_delay = 1.0
 
-        # --- LangGraph migration (feature flag) ---
-        use_langgraph = _parse_bool_env(
-            os.environ.get(f"{env_prefix}AI_AGENT_USE_LANGGRAPH"),
-            default=False,
-        )
-
-        langgraph_checkpoint_enabled = _parse_bool_env(
-            os.environ.get(f"{env_prefix}AI_AGENT_LANGGRAPH_CHECKPOINT"),
-            default=True,
-        )
-
-        langgraph_max_concurrency_str = os.environ.get(
-            f"{env_prefix}AI_AGENT_LANGGRAPH_MAX_CONCURRENCY"
-        )
-        if langgraph_max_concurrency_str:
-            try:
-                langgraph_max_concurrency = int(langgraph_max_concurrency_str)
-            except ValueError as e:
-                raise ConfigurationError(
-                    f"{env_prefix}AI_AGENT_LANGGRAPH_MAX_CONCURRENCY must be an integer"
-                ) from e
-            langgraph_max_concurrency = max(1, langgraph_max_concurrency)
-        else:
-            langgraph_max_concurrency = 1
-
         return cls(
             gemini_api_key=api_key or "",
             model_name=model_name,
@@ -362,21 +297,15 @@ class Config:
             max_retries=max_retries,
             retry_delay=retry_delay,
             memory_root=memory_root,
-            image_output_root=image_output_root,
             allowed_roots=allowed_roots,
             automations_dir=automations_dir,
             enable_open_item=enable_open_item,
             audit_include_prompt=audit_include_prompt,
             search_scan_limit=search_scan_limit,
-            image_model_override=image_model_override,
-            image_timeout_seconds=image_timeout_seconds,
             require_no_training=require_no_training,
             use_vertexai=use_vertexai,
             vertex_project=vertex_project,
             vertex_location=vertex_location,
-            use_langgraph=use_langgraph,
-            langgraph_checkpoint_enabled=langgraph_checkpoint_enabled,
-            langgraph_max_concurrency=langgraph_max_concurrency,
         )
     
     def validate_schemas_dir(self) -> bool:

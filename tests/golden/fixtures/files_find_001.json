@@ -1,0 +1,32 @@
+{
+  "test_id": "files_find_001",
+  "description": "Find files",
+  "mock_gemini_response": {
+    "candidates": [
+      {
+        "content": {
+          "parts": [
+            {
+              "functionCall": {
+                "name": "files",
+                "args": {
+                  "query": "Python files",
+                  "action": "find",
+                  "folder_hint": "Documents"
+                }
+              }
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "expected_tool_call": {
+    "name": "files",
+    "arguments": {
+      "query": "Python files",
+      "action": "find",
+      "folder_hint": "Documents"
+    }
+  }
+}

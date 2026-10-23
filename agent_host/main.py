@@ -425,15 +425,11 @@ async def run_server(
     # Runtime-only planner preference learning. Not persisted to memory DB.
     plan_mode_option_learning_by_session: dict[str, dict[str, dict[str, float]]] = {}
     plan_mode_option_learning_global: dict[str, dict[str, float]] = {}
-    destructive_tool_names = {"apply_ops", "computer_use"}
+    destructive_tool_names = {"computer_use"}
     plan_mode_allowed_tools = {
-        "planner",
-        "plan_ops",
-        "search_files",
-        "read_document",
+        "files",
         "read_screen",
         "manage_notes",
-        "generate_image",
         "browse_web",
         # Attestation only (asks the user; executes nothing) — needed so T1+
         # tools allowed in Plan Mode can follow the permission protocol.
@@ -442,12 +438,6 @@ async def run_server(
     confirmation_timeout_seconds = 60.0
     db_timeout_seconds = _safe_env_float("AI_AGENT_DB_TIMEOUT_SECONDS", 20.0)
     model_timeout_seconds = _safe_env_float("AI_AGENT_MODEL_TIMEOUT_SECONDS", 180.0)
-    image_timeout_seconds = max(
-        1.0,
-        _safe_env_float("AI_AGENT_IMAGE_TIMEOUT_SECONDS", config.image_timeout_seconds),
-    )
-    image_output_root = config.image_output_root.expanduser().resolve(strict=False)
-    image_model_override = config.image_model_override
     deep_think_model_timeout_multiplier = _safe_env_float(
         "AI_AGENT_DEEP_THINK_MODEL_TIMEOUT_MULTIPLIER",
         1.25,
@@ -526,6 +516,12 @@ async def run_server(
     approval_port, approval_responses, permission_classifier = build_approval_wiring(
         ipc_bridge, pending_tool_confirmations, timeout_s=confirmation_timeout_seconds
     )
+    from agent_host.adapters.tools.files import FilesPlugin
+    from agent_host.contracts.types.approval import PermissionClass
+
+    permission_classifier.register("files", lambda req: PermissionClass(
+        action_class=FilesPlugin.action_class(req), required=not FilesPlugin.skips_permission(req)
+    ))
 
     orchestrator = PromptOrchestrator(
         gemini_client=gemini_client,
@@ -557,9 +553,6 @@ async def run_server(
         confirmation_timeout_seconds=confirmation_timeout_seconds,
         db_timeout_seconds=db_timeout_seconds,
         model_timeout_seconds=model_timeout_seconds,
-        image_timeout_seconds=image_timeout_seconds,
-        image_output_root=image_output_root,
-        image_model_override=image_model_override,
         deep_think_model_timeout_multiplier=deep_think_model_timeout_multiplier,
         teacher_model_timeout_multiplier=teacher_model_timeout_multiplier,
         continuation_model_timeout_multiplier=continuation_model_timeout_multiplier,
@@ -580,23 +573,6 @@ async def run_server(
         approval_port=approval_port,
         permission_classifier=permission_classifier,
     )
-
-    # ------------------------------------------------------------------
-    # LangGraph agent (feature-flagged, default off; see
-    # adapters/langchain/prompt_handler.py)
-    # ------------------------------------------------------------------
-    langgraph_agent = None
-    if config.use_langgraph:
-        from agent_host.adapters.langchain.prompt_handler import build_langgraph_agent
-
-        langgraph_agent = build_langgraph_agent(
-            config=config,
-            tool_executor=tool_executor,
-            async_plugins=_async_plugins,
-            memory_manager=memory_manager,
-        )
-    else:
-        logger.info("LangGraph mode DISABLED — using legacy PromptOrchestrator")
 
     # ------------------------------------------------------------------
     # Infrastructure handlers
@@ -815,67 +791,8 @@ async def run_server(
             ).to_bytes()
         )
 
-    # ------------------------------------------------------------------
-    # LangGraph prompt handler (alternative to infra.handle_prompt). Lives in
-    # adapters/langchain/prompt_handler.py; tools run through the guarded
-    # pipeline (schema validation, ToolExecutor, tool.confirm, CU launcher).
-    # ------------------------------------------------------------------
-    handle_prompt_langgraph = None
-    if langgraph_agent is not None:
-        from agent_host.adapters.langchain.prompt_handler import (
-            create_langgraph_prompt_handler,
-        )
-
-        handle_prompt_langgraph = create_langgraph_prompt_handler(
-            agent=langgraph_agent,
-            config=config,
-            runtime=runtime,
-            ipc_bridge=ipc_bridge,
-            memory_manager=memory_manager,
-            gemini_client=gemini_client,
-            audit_logger=audit_logger,
-            event_bus=event_bus,
-            validator=validator,
-            tool_executor=tool_executor,
-            async_plugins=_async_plugins,
-            pending_tool_confirmations=pending_tool_confirmations,
-            pending_screen_captures=pending_screen_captures,
-            computer_use_launcher=infra.run_computer_session,
-            active_prompt_tasks=active_prompt_tasks,
-            create_mode_handler=_create_mode_handler,
-            normalize_path_fn=normalize_user_path,
-            plan_mode_nlp_state=plan_mode_nlp_state,
-            get_plan_mode_nlp_preload_task=lambda: plan_mode_nlp_preload_task,
-            base_system_instruction=base_system_instruction,
-            destructive_tool_names=destructive_tool_names,
-            plan_mode_allowed_tools=plan_mode_allowed_tools,
-            max_tool_chain_depth=max_tool_chain_depth,
-            db_timeout_seconds=db_timeout_seconds,
-            model_timeout_seconds=model_timeout_seconds,
-            tool_timeout_seconds=tool_timeout_seconds,
-            prompt_timeout_seconds=prompt_timeout_seconds,
-            prompt_timeout_max_seconds=prompt_timeout_max_seconds,
-            confirmation_timeout_seconds=confirmation_timeout_seconds,
-            image_timeout_seconds=image_timeout_seconds,
-            image_output_root=image_output_root,
-            image_model_override=image_model_override,
-            deep_think_model_timeout_multiplier=deep_think_model_timeout_multiplier,
-            teacher_model_timeout_multiplier=teacher_model_timeout_multiplier,
-            continuation_model_timeout_multiplier=continuation_model_timeout_multiplier,
-            model_timeout_max_seconds=model_timeout_max_seconds,
-            read_screen_ocr_max_chars=read_screen_ocr_max_chars,
-            read_screen_ocr_max_lines=read_screen_ocr_max_lines,
-        )
-
-    # ------------------------------------------------------------------
-    # Register all handlers
-    # ------------------------------------------------------------------
-    if handle_prompt_langgraph is not None:
-        server.register_handler("prompt", handle_prompt_langgraph)
-        logger.info("Registered LangGraph prompt handler")
-    else:
-        server.register_handler("prompt", infra.handle_prompt)
-        logger.info("Registered legacy prompt handler")
+    # Register all handlers.
+    server.register_handler("prompt", infra.handle_prompt)
     server.register_handler("cancel", infra.handle_cancel)
     server.register_handler("ipc.ack", handle_ipc_ack)
     server.register_handler("tool.confirm", infra.handle_tool_confirm)
@@ -1177,32 +1094,18 @@ def main(args: list[str] | None = None) -> int:
         return EXIT_CONFIG_ERROR
 
     try:
-        from agent_host.adapters.tools.create_directory import CreateDirectoryPlugin
-        from agent_host.adapters.tools.open_item import OpenItemPlugin
-        from agent_host.adapters.tools.read_document import ReadDocumentPlugin
-        from agent_host.adapters.tools.planner import PlannerPlugin
-        from agent_host.adapters.tools.plan_ops import PlanOpsPlugin
-        from agent_host.adapters.tools.apply_ops import ApplyOpsPlugin
         from agent_host.adapters.tools.browse_web import BrowseWebPlugin
-        from agent_host.adapters.tools.search_files import SearchFilesPlugin
+        from agent_host.adapters.tools.files import FilesPlugin
         from agent_host.adapters.storage.in_memory_plan_store import InMemoryPlanStore
-        from agent_host.planning import UnifiedPlanningEngine
 
-        cli_plan_store = InMemoryPlanStore()
-        cli_planner_engine = UnifiedPlanningEngine()
         cli_roots = [root.expanduser().resolve(strict=False) for root in config.allowed_roots]
         cli_roots = list(dict.fromkeys(cli_roots))
 
         cli_plugins = []
         cli_plugin_specs: list[tuple[Any, dict[str, Any]]] = [
-            (CreateDirectoryPlugin, {"allowed_roots": cli_roots}),
-            (OpenItemPlugin, {"allowed_roots": cli_roots, "enable": config.enable_open_item}),
-            (ReadDocumentPlugin, {"allowed_roots": cli_roots}),
-            (PlannerPlugin, {"planner_engine": cli_planner_engine, "plan_store": cli_plan_store, "allowed_roots": cli_roots}),
-            (PlanOpsPlugin, {"planner_engine": cli_planner_engine, "plan_store": cli_plan_store, "allowed_roots": cli_roots}),
-            (ApplyOpsPlugin, {"plan_store": cli_plan_store, "allowed_roots": cli_roots, "enable_open_item": config.enable_open_item}),
+            (FilesPlugin, {"allowed_roots": cli_roots, "plan_store": InMemoryPlanStore(),
+                           "search_scan_limit": max(200, int(config.search_scan_limit))}),
             (BrowseWebPlugin, {}),
-            (SearchFilesPlugin, {"allowed_roots": cli_roots, "search_scan_limit": max(200, int(config.search_scan_limit))}),
         ]
         for pcls, pkw in cli_plugin_specs:
             try:

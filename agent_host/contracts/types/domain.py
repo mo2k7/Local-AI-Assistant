@@ -159,7 +159,7 @@ class ClarificationIntentResult:
 # Tool name constants
 # ---------------------------------------------------------------------------
 
-NOTE_TOOL_NAMES: frozenset[str] = frozenset({"manage_notes", "generate_image"})
+NOTE_TOOL_NAMES: frozenset[str] = frozenset({"manage_notes"})
 
 
 @dataclass(frozen=True)

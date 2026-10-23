@@ -10,7 +10,6 @@ import logging
 import os
 import re
 from dataclasses import dataclass, field
-from typing import Any, Mapping
 
 from agent_host.nlp import PlanClarificationIntentClassifier
 
@@ -27,10 +26,9 @@ _PLAN_MODE_CLARIFICATION_SCORE_THRESHOLD_DEFAULT = 0.34
 _PLAN_MODE_CLARIFICATION_CONFIDENCE_TARGET_DEFAULT = 0.72
 _PLAN_MODE_OPTION_KEYS = ("A", "B", "C", "D")
 _PLAN_MODE_DISCOVERY_TOOLS = {
-    "search_files",
-    "read_document",
+    "files",
 }
-_PLAN_MODE_PLANNER_TOOLS = {"planner", "plan_ops"}
+_PLAN_MODE_PLANNER_TOOLS = {"files"}
 _PLAN_MODE_OP_VERB_PATTERN = re.compile(
     r"\b(move|copy|rename|delete|remove|organize|reorganize|sort|archive|relocate|transfer|arrange|clean(?:\s+up)?|create|make|apply|execute)\b"
 )
@@ -323,7 +321,7 @@ def _should_run_plan_mode_clarification(
     if _prompt_explicitly_requests_preplan_clarification(prompt):
         return True
     # File operations also benefit from clarification (goal + constraints).
-    # The unified planner bootstrap runs after clarification resolves.
+    # Discovery starts after clarification resolves.
     return True
 
 
@@ -1191,12 +1189,6 @@ def _normalize_plan_mode_banner(text: str) -> str:
     return "\n".join(lines)
 
 
-def _sanitize_planner_bootstrap_goal(prompt: str) -> str:
-    sanitized = _PLAN_MODE_CLARIFICATION_INTENT_CLASSIFIER.sanitize_text(prompt)
-    normalized = re.sub(r"\s+", " ", sanitized).strip()
-    if not normalized:
-        return "Planning request"
-    return normalized[:320]
 
 
 def _extract_user_confirmed_clarification_answers(clarification_context_block: str) -> list[str]:
@@ -1308,42 +1300,6 @@ def _dynamic_plan_mode_alignment_threshold(root_prompt: str) -> float:
     return max(0.28, min(0.55, threshold))
 
 
-def _build_unified_planning_bootstrap_context(
-    planner_execution: Mapping[str, Any],
-) -> str:
-    output = planner_execution.get("output", {})
-    if not isinstance(output, Mapping):
-        return ""
-
-    complexity = output.get("complexity", {})
-    privacy = output.get("privacy", {})
-    factors = complexity.get("factors", {}) if isinstance(complexity, Mapping) else {}
-    strategy = str(complexity.get("strategy", "unknown")) if isinstance(complexity, Mapping) else "unknown"
-    level = str(complexity.get("level", "unknown")) if isinstance(complexity, Mapping) else "unknown"
-    score = complexity.get("score", "unknown") if isinstance(complexity, Mapping) else "unknown"
-    op_count = factors.get("op_count", 0) if isinstance(factors, Mapping) else 0
-    destructive = factors.get("destructive_op_count", 0) if isinstance(factors, Mapping) else 0
-    dependencies = factors.get("dependency_count", 0) if isinstance(factors, Mapping) else 0
-    invalid = factors.get("invalid_op_count", 0) if isinstance(factors, Mapping) else 0
-    privacy_boundary = bool(privacy.get("boundary_payload_mode_numeric_boolean_only"))
-    path_flag = bool(privacy.get("path_data_sent_to_unified_planning"))
-    security_locked = bool(privacy.get("planner_security_locked"))
-
-    lines = [
-        "[UNIFIED_PLANNING_CONTEXT]",
-        "Unified planning is active for this plan-mode request.",
-        f"- Complexity: level={level}, score={score}, strategy={strategy}",
-        (
-            "- Factors: "
-            f"op_count={op_count}, destructive={destructive}, invalid={invalid}, dependencies={dependencies}"
-        ),
-        (
-            "- Privacy boundary: "
-            f"numeric_boolean_only={privacy_boundary}, path_data_sent={path_flag}, planner_locked={security_locked}"
-        ),
-        "Use this context as mandatory planning input and keep output query-aligned.",
-    ]
-    return "\n".join(lines)
 
 
 def _plan_mode_text_requests_structured_clarification(text: str) -> bool:

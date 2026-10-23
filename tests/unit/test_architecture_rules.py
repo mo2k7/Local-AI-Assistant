@@ -63,7 +63,15 @@ class TestContractsImportRules:
         assert violations == [], "Contracts import violations:\n" + "\n".join(violations)
 
     def test_no_external_framework_imports(self):
-        forbidden = {"google", "spacy", "bs4", "beautifulsoup4", "websockets", "cryptography", "httpx"}
+        forbidden = {
+            "google",
+            "spacy",
+            "bs4",
+            "beautifulsoup4",
+            "websockets",
+            "cryptography",
+            "httpx",
+        }
         violations = []
         for filepath in _get_python_files(AGENT_HOST / "contracts"):
             for mod in _extract_imports(filepath):
@@ -122,19 +130,21 @@ class TestCoreImportRules:
         )
 
     # Third-party frameworks that belong in adapters/, never in core/.
-    _FORBIDDEN_FRAMEWORKS = frozenset({
-        "google",
-        "langchain",
-        "langchain_core",
-        "langchain_google_genai",
-        "langgraph",
-        "websockets",
-        "httpx",
-        "bs4",
-        "spacy",
-        "cryptography",
-        "sqlite3",
-    })
+    _FORBIDDEN_FRAMEWORKS = frozenset(
+        {
+            "google",
+            "langchain",
+            "langchain_core",
+            "langchain_google_genai",
+            "langgraph",
+            "websockets",
+            "httpx",
+            "bs4",
+            "spacy",
+            "cryptography",
+            "sqlite3",
+        }
+    )
 
     # Documented framework-import exceptions: (path relative to core/, module).
     # - orchestrator.py builds google.genai ``types.Content``/``Part`` objects
@@ -144,9 +154,11 @@ class TestCoreImportRules:
     #   hardening lane. It is the single tolerated exception. The LangGraph
     #   graph that used to live in core/graph/ was moved to
     #   adapters/langchain/graph/.
-    _FRAMEWORK_EXCEPTIONS: frozenset[tuple[str, str]] = frozenset({
-        ("orchestrator.py", "google.genai"),
-    })
+    _FRAMEWORK_EXCEPTIONS: frozenset[tuple[str, str]] = frozenset(
+        {
+            ("orchestrator.py", "google.genai"),
+        }
+    )
 
     def _framework_imports(self) -> set[tuple[str, str]]:
         found: set[tuple[str, str]] = set()
@@ -206,8 +218,8 @@ class TestCoreImportRules:
                     if (rel, mod) not in ALLOWED:
                         full_rel = str(filepath.relative_to(AGENT_HOST / "core"))
                         violations.append(f"{full_rel} imports {mod}")
-        assert violations == [], (
-            "Core has forbidden infrastructure imports:\n" + "\n".join(violations)
+        assert violations == [], "Core has forbidden infrastructure imports:\n" + "\n".join(
+            violations
         )
 
 
@@ -220,13 +232,15 @@ class TestComputerUseImportRules:
     """``core`` may use the live computer-use package only through documented lazy
     imports in the IPC handlers; the package imports only stdlib, contracts and itself."""
 
-    _CORE_ALLOWED: frozenset[tuple[str, str]] = frozenset({
-        ("handlers/infrastructure.py", "agent_host.computer_use.guard"),
-        ("handlers/infrastructure.py", "agent_host.computer_use.live_ipc"),
-        ("handlers/infrastructure.py", "agent_host.computer_use.live_session"),
-        ("handlers/infrastructure.py", "agent_host.computer_use.reasoner"),
-        ("handlers/infrastructure.py", "agent_host.computer_use.types"),
-    })
+    _CORE_ALLOWED: frozenset[tuple[str, str]] = frozenset(
+        {
+            ("handlers/infrastructure.py", "agent_host.computer_use.guard"),
+            ("handlers/infrastructure.py", "agent_host.computer_use.live_ipc"),
+            ("handlers/infrastructure.py", "agent_host.computer_use.live_session"),
+            ("handlers/infrastructure.py", "agent_host.computer_use.reasoner"),
+            ("handlers/infrastructure.py", "agent_host.computer_use.types"),
+        }
+    )
 
     def _core_imports(self) -> list[tuple[str, str, bool]]:
         found: list[tuple[str, str, bool]] = []
@@ -235,8 +249,10 @@ class TestComputerUseImportRules:
             tree = ast.parse(filepath.read_text())
             module_level = {id(node) for node in tree.body}
             for node in ast.walk(tree):
-                if isinstance(node, ast.ImportFrom) and node.module and node.module.startswith(
-                    "agent_host.computer_use"
+                if (
+                    isinstance(node, ast.ImportFrom)
+                    and node.module
+                    and node.module.startswith("agent_host.computer_use")
                 ):
                     found.append((rel, node.module, id(node) in module_level))
         return found
@@ -247,9 +263,7 @@ class TestComputerUseImportRules:
             for rel, mod, top in self._core_imports()
             if top or (rel, mod) not in self._CORE_ALLOWED
         ]
-        assert violations == [], "Undocumented core→computer_use imports:\n" + "\n".join(
-            violations
-        )
+        assert violations == [], "Undocumented core→computer_use imports:\n" + "\n".join(violations)
 
     def test_computer_use_imports_nothing_outward(self):
         import sys
@@ -278,7 +292,8 @@ class TestAdaptersImportRules:
         """List top-level adapter package names (tools, modes, llm, etc.)."""
         adapters_dir = AGENT_HOST / "adapters"
         return [
-            d.name for d in adapters_dir.iterdir()
+            d.name
+            for d in adapters_dir.iterdir()
             if d.is_dir() and not d.name.startswith("_") and d.name != "__pycache__"
         ]
 
@@ -330,8 +345,8 @@ class TestPluginProtocolConformance:
         executor = build_tool_executor(tmp_path, search_scan_limit=200)
 
         plugin_names = executor.list_plugins()
-        assert len(plugin_names) >= 8, (
-            f"Expected at least 8 plugins, got {len(plugin_names)}"
+        assert set(plugin_names) == {"files", "browse_web"}, (
+            f"Expected consolidated files and browse_web plugins, got {len(plugin_names)}"
         )
         for name in plugin_names:
             plugin = executor.get(name)
@@ -350,9 +365,7 @@ class TestPluginProtocolConformance:
         for name in executor.list_plugins():
             plugin = executor.get(name)
             result = plugin.health_check()
-            assert result.is_ok, (
-                f"Plugin '{name}' health_check failed: {result}"
-            )
+            assert result.is_ok, f"Plugin '{name}' health_check failed: {result}"
 
 
 # =========================================================================
@@ -426,16 +439,13 @@ class TestStructuralInvariants:
         """Every adapter tool folder must have __init__.py and plugin.py."""
         tools_dir = AGENT_HOST / "adapters" / "tools"
         tool_dirs = [
-            d for d in tools_dir.iterdir()
-            if d.is_dir()
-            and not d.name.startswith("_")
-            and d.name != "__pycache__"
+            d
+            for d in tools_dir.iterdir()
+            if d.is_dir() and not d.name.startswith("_") and d.name != "__pycache__"
         ]
-        assert len(tool_dirs) >= 8, f"Expected at least 8 tool dirs, got {len(tool_dirs)}"
+        assert len(tool_dirs) >= 5, f"Expected at least 5 tool dirs, got {len(tool_dirs)}"
         for tool_dir in tool_dirs:
-            assert (tool_dir / "__init__.py").exists(), (
-                f"Missing __init__.py in {tool_dir.name}/"
-            )
+            assert (tool_dir / "__init__.py").exists(), f"Missing __init__.py in {tool_dir.name}/"
             assert (tool_dir / "plugin.py").exists() or (tool_dir / "handler.py").exists(), (
                 f"Missing plugin.py or handler.py in {tool_dir.name}/"
             )
@@ -444,28 +454,21 @@ class TestStructuralInvariants:
         """Every adapter mode folder must have __init__.py and handler.py."""
         modes_dir = AGENT_HOST / "adapters" / "modes"
         mode_dirs = [
-            d for d in modes_dir.iterdir()
-            if d.is_dir()
-            and not d.name.startswith("_")
-            and d.name != "__pycache__"
+            d
+            for d in modes_dir.iterdir()
+            if d.is_dir() and not d.name.startswith("_") and d.name != "__pycache__"
         ]
         assert len(mode_dirs) == 3, f"Expected 3 mode dirs, got {len(mode_dirs)}"
         for mode_dir in mode_dirs:
-            assert (mode_dir / "__init__.py").exists(), (
-                f"Missing __init__.py in {mode_dir.name}/"
-            )
-            assert (mode_dir / "handler.py").exists(), (
-                f"Missing handler.py in {mode_dir.name}/"
-            )
+            assert (mode_dir / "__init__.py").exists(), f"Missing __init__.py in {mode_dir.name}/"
+            assert (mode_dir / "handler.py").exists(), f"Missing handler.py in {mode_dir.name}/"
 
     def test_no_module_level_mutable_state_in_registry(self):
         """registry.py must not have module-level mutable dicts."""
         registry_path = AGENT_HOST / "tools" / "registry.py"
         source = registry_path.read_text()
         # Check for the old patterns
-        assert "_NOTE_HANDLERS:" not in source, (
-            "registry.py still has _NOTE_HANDLERS mutable state"
-        )
+        assert "_NOTE_HANDLERS:" not in source, "registry.py still has _NOTE_HANDLERS mutable state"
         assert "_SCREEN_HANDLER:" not in source, (
             "registry.py still has _SCREEN_HANDLER mutable state"
         )

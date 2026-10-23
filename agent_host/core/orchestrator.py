@@ -12,7 +12,6 @@ import contextlib
 import hashlib
 import logging
 import time
-from pathlib import Path
 from typing import Any, Callable, Optional
 
 from google.genai import types
@@ -22,7 +21,6 @@ from agent_host.contracts.types.computer_scope import ComputerTaskRequest
 from agent_host.contracts.types.approval import ApprovalRequester, PermissionClass, grant_key
 from agent_host.core.reliability import exempt_from_prompt_timeout
 from agent_host.contracts.types.tool_context import (
-    ImageToolContext,
     NoteToolContext,
     ScreenToolContext,
 )
@@ -89,8 +87,6 @@ _COMPUTER_USE_TIMEOUT_TEXT = (
 # (no double-asking), T0 tools need nothing, and anything else asks the user
 # once per session per tool.
 _PERMISSION_TOOL_ALIASES: dict[str, str] = {
-    "create_dir": "create_directory",
-    "gen_image": "generate_image",
 }
 _PERMISSION_GRANT_MAX_SESSIONS = 512
 
@@ -143,9 +139,6 @@ class PromptOrchestrator:
         confirmation_timeout_seconds: float,
         db_timeout_seconds: float,
         model_timeout_seconds: float,
-        image_timeout_seconds: float,
-        image_output_root: Path,
-        image_model_override: str | None,
         deep_think_model_timeout_multiplier: float,
         teacher_model_timeout_multiplier: float,
         continuation_model_timeout_multiplier: float,
@@ -210,9 +203,6 @@ class PromptOrchestrator:
         self._confirmation_timeout_seconds = confirmation_timeout_seconds
         self._db_timeout_seconds = db_timeout_seconds
         self._model_timeout_seconds = model_timeout_seconds
-        self._image_timeout_seconds = image_timeout_seconds
-        self._image_output_root = image_output_root
-        self._image_model_override = image_model_override
         self._deep_think_model_timeout_multiplier = deep_think_model_timeout_multiplier
         self._teacher_model_timeout_multiplier = teacher_model_timeout_multiplier
         self._continuation_model_timeout_multiplier = continuation_model_timeout_multiplier
@@ -296,7 +286,9 @@ class PromptOrchestrator:
             except Exception as exc:
                 logger.warning("permission audit failed (request %s): %s", request_id, exc)
 
-        if target in self._destructive_tool_names or target in ALWAYS_CONFIRM_TOOL_NAMES:
+        if (target in self._destructive_tool_names or target in ALWAYS_CONFIRM_TOOL_NAMES
+                or (target == "files" and arguments.get("action") == "apply"
+                    and getattr(self, "_approval_port", None) is not None)):
             _audit("deferred_to_execution_gate")
             return {
                 "granted": True,
@@ -312,7 +304,7 @@ class PromptOrchestrator:
             tier = str(security.get("tier", ""))
         except Exception:
             tier = ""
-        if tier == "T0":
+        if tier == "T0" and target != "files":
             _audit("not_required")
             return {"granted": True, "note": f"`{target}` is read-only (T0); no permission needed."}
 
@@ -580,7 +572,6 @@ class PromptOrchestrator:
             prompt_for_model = prepared.augmented_prompt
             resolved_user_prompt = prompt
             clarification_context_block = ""
-            unified_planning_context_block = ""
             plan_mode_discovery_budget = self._pm._parse_plan_mode_discovery_budget()
             plan_mode_clarification_required = self._pm._parse_plan_mode_clarification_required()
             latest_plan_clarification_state = None  # PlanClarificationState | None
@@ -863,87 +854,6 @@ class PromptOrchestrator:
                 )
                 prompt_for_model = f"{prompt_for_model}\n\n" + "\n".join(lines)
 
-            if execution_mode == ExecutionMode.PLAN and not plan_mode_is_followup:
-                await _send_mode_status("Preparing unified planner context...")
-                planner_bootstrap_goal = self._pm._sanitize_planner_bootstrap_goal(resolved_user_prompt)
-                planner_bootstrap_args = {"mode": "analyze", "goal": planner_bootstrap_goal}
-                planner_bootstrap_execution: dict[str, object]
-                try:
-                    planner_bootstrap_execution = await self._run_blocking(
-                        label="tool.execute.planner_bootstrap",
-                        timeout_seconds=self._tool_timeout_seconds,
-                        func=self._tool_executor.execute,
-                        args=("planner", planner_bootstrap_args),
-                        request_id=request_id,
-                        method=request.method,
-                    )
-                except ToolExecutionError as exc:
-                    bootstrap_error = (
-                        "Plan mode requires unified-planning initialization before drafting. "
-                        f"Planner bootstrap failed: {exc}"
-                    )
-                    await self._ipc_bridge.send_request_error(
-                        client=client,
-                        request_id=request_id,
-                        code=ErrorMessage.INVALID_REQUEST,
-                        message=bootstrap_error,
-                        require_in_flight=True,
-                    )
-                    if self._ipc_bridge.is_request_in_flight(request_id):
-                        await self._run_blocking(
-                            label="db.record_interaction",
-                            timeout_seconds=self._db_timeout_seconds,
-                            func=self._memory_manager.record_interaction,
-                            args=(),
-                            kwargs={
-                                "session_id": session_id,
-                                "memory_mode": memory_mode,
-                                "user_prompt": prompt,
-                                "assistant_response": bootstrap_error,
-                                "model_name": model or self._config.model_name,
-                            },
-                            request_id=request_id,
-                            method=request.method,
-                        )
-                    return
-
-                if not planner_bootstrap_execution.get("ok", False):
-                    bootstrap_error = (
-                        "Plan mode requires unified-planning initialization before drafting. "
-                        "Planner bootstrap returned non-success status."
-                    )
-                    await self._ipc_bridge.send_request_error(
-                        client=client,
-                        request_id=request_id,
-                        code=ErrorMessage.INVALID_REQUEST,
-                        message=bootstrap_error,
-                        require_in_flight=True,
-                    )
-                    if self._ipc_bridge.is_request_in_flight(request_id):
-                        await self._run_blocking(
-                            label="db.record_interaction",
-                            timeout_seconds=self._db_timeout_seconds,
-                            func=self._memory_manager.record_interaction,
-                            args=(),
-                            kwargs={
-                                "session_id": session_id,
-                                "memory_mode": memory_mode,
-                                "user_prompt": prompt,
-                                "assistant_response": bootstrap_error,
-                                "model_name": model or self._config.model_name,
-                            },
-                            request_id=request_id,
-                            method=request.method,
-                        )
-                    return
-
-                unified_planning_context_block = self._pm._build_unified_planning_bootstrap_context(
-                    planner_bootstrap_execution
-                )
-                if unified_planning_context_block:
-                    prompt_for_model = f"{prompt_for_model}\n\n{unified_planning_context_block}"
-                await _send_mode_status("Planner initialized, preparing model...")
-
             # Inject model identity into the cached base prompt for this request.
             effective_model = model or self._config.model_name
             system_instruction = inject_model_identity(
@@ -1017,15 +927,8 @@ class PromptOrchestrator:
             last_non_terminal_result: tuple[str, dict[str, object]] | None = None
             browse_web_called_this_turn = False
             live_web_audit_used = False
-            # The planner bootstrap at line ~2364 already called `planner`
-            # for Plan Mode requests, so mark it as used to avoid false
-            # discovery budget enforcement in the tool chain loop.
-            plan_mode_planner_used = execution_mode == ExecutionMode.PLAN
-            # Tracks whether the model has called `plan_ops` (or `planner`)
-            # to actually produce a plan.  Separate from planner_used because
-            # the bootstrap pre-satisfies budget but doesn't produce the plan.
+            # A reviewed file-operation plan is still required before applying changes.
             plan_mode_plan_produced = False
-            plan_mode_discovery_calls = 0
             plan_mode_alignment_retry_used = False
             plan_mode_post_clarification_retry_used = False
             plan_mode_nudge_used = False
@@ -1351,10 +1254,9 @@ class PromptOrchestrator:
                         )
                         final_assistant_response = text
                     else:
-                        # Plan Mode planner nudge: if the model returned no actionable
+                        # Plan Mode proposal nudge: if the model returned no actionable
                         # output without having produced a plan, re-prompt it to call
-                        # plan_ops.  Uses plan_mode_plan_produced (not planner_used)
-                        # because the bootstrap pre-satisfies planner_used for budget
+                        # files propose. Use plan_mode_plan_produced
                         # enforcement but doesn't produce the actual plan.
                         continuation_callable = getattr(self._gemini_client, "send_continuation", None)
                         can_retry_with_continuation = callable(continuation_callable)
@@ -1379,12 +1281,12 @@ class PromptOrchestrator:
                                 )
                             )
                             nudge_text = (
-                                "You MUST now call the `plan_ops` tool to produce a structured, "
-                                "phased execution plan. The planner context is already loaded. "
-                                "Do not return text — call `plan_ops` with your plan now."
+                                "You MUST now call the `files` with `action=propose` tool to produce a structured, "
+                                "phased execution plan. "
+                                "Do not return text — call `files` with `action=propose` with your plan now."
                             ) if last_non_terminal_result is None else (
                                 "You gathered discovery information but returned no plan. "
-                                "You MUST now call the `plan_ops` tool to produce a structured, "
+                                "You MUST now call the `files` with `action=propose` tool to produce a structured, "
                                 "phased execution plan based on the discovery results above. "
                                 "Do not call more discovery tools. Produce the plan now."
                             )
@@ -1452,7 +1354,11 @@ class PromptOrchestrator:
                         final_assistant_response = fallback_text
                     break
 
-                if execution_mode == ExecutionMode.PLAN and tool_call.name not in self._plan_mode_allowed_tools:
+                if execution_mode == ExecutionMode.PLAN and (
+                    tool_call.name not in self._plan_mode_allowed_tools
+                    or (tool_call.name == "files" and tool_call.arguments.get("action")
+                        not in {"find", "read", "info", "propose"})
+                ):
                     allowed_tool_list = ", ".join(sorted(self._plan_mode_allowed_tools))
                     rejection = (
                         "Plan mode is planning-only. This tool is disabled in plan mode: "
@@ -1499,70 +1405,6 @@ class PromptOrchestrator:
                 if tool_call.name == "browse_web":
                     browse_web_called_this_turn = True
 
-                if execution_mode == ExecutionMode.PLAN and tool_call.name in self._pm._PLAN_MODE_PLANNER_TOOLS:
-                    plan_mode_planner_used = True
-                    # Only mark plan as produced for plan_ops or planner
-                    # in create/replan mode (analyze mode is advisory only).
-                    if tool_call.name == "plan_ops" or (
-                        tool_call.name == "planner"
-                        and tool_call.arguments.get("mode") in ("create", "replan")
-                    ):
-                        plan_mode_plan_produced = True
-                        self._plan_mode_sessions_with_plan[session_id] = time.time()
-                    if len(self._plan_mode_sessions_with_plan) > 100:
-                        _evict_sp = list(self._plan_mode_sessions_with_plan)[:20]
-                        for _ek_sp in _evict_sp:
-                            self._plan_mode_sessions_with_plan.pop(_ek_sp, None)
-                elif (
-                    execution_mode == ExecutionMode.PLAN
-                    and plan_mode_requires_unified_planning
-                    and not plan_mode_planner_used
-                    and tool_call.name in self._pm._PLAN_MODE_DISCOVERY_TOOLS
-                ):
-                    plan_mode_discovery_calls += 1
-                    if plan_mode_discovery_calls > plan_mode_discovery_budget:
-                        rejection = (
-                            "Plan mode requires unified planning for actionable file operations. "
-                            "Call `planner` or `plan_ops` now before additional discovery tools. "
-                            f"Discovery budget before planning: {plan_mode_discovery_budget}."
-                        )
-                        if show_tool_call_card:
-                            await self._ipc_bridge.send_request_message(
-                                client=client,
-                                request_id=request_id,
-                                payload=ToolCallNotification.failed(
-                                    request_id,
-                                    tool_call.name,
-                                    tool_call.arguments,
-                                    rejection,
-                                ).to_bytes(),
-                                require_in_flight=True,
-                            )
-                        await self._ipc_bridge.send_request_error(
-                            client=client,
-                            request_id=request_id,
-                            code=ErrorMessage.INVALID_REQUEST,
-                            message=rejection,
-                            require_in_flight=True,
-                        )
-                        if self._ipc_bridge.is_request_in_flight(request_id):
-                            await self._run_blocking(
-                                label="db.record_interaction",
-                                timeout_seconds=self._db_timeout_seconds,
-                                func=self._memory_manager.record_interaction,
-                                args=(),
-                                kwargs={
-                                    "session_id": session_id,
-                                    "memory_mode": memory_mode,
-                                    "user_prompt": prompt,
-                                    "assistant_response": rejection,
-                                    "model_name": model or self._config.model_name,
-                                },
-                                request_id=request_id,
-                                method=request.method,
-                            )
-                        return
-
                 if show_tool_call_card:
                     await self._ipc_bridge.send_request_message(
                         client=client,
@@ -1571,18 +1413,12 @@ class PromptOrchestrator:
                         require_in_flight=True,
                     )
                 else:
-                    # Plan Mode: tool cards are hidden, so send a user-friendly
-                    # phase description so the status bar stays dynamic.
+                    # Plan Mode hides cards, but keeps the phase status visible.
                     _tool_phase_labels = {
-                        "search_files": "Scanning your files...",
-                        "read_document": "Reading document contents...",
-                        "planner": "Initializing the planner...",
-                        "plan_ops": "Building the execution plan...",
-                        "apply_ops": "Executing the plan...",
+                        "files": "Working with your files...",
                         "read_screen": "Reading screen contents...",
                         "computer_use": "Driving the computer...",
                         "manage_notes": "Managing your notes...",
-                        "generate_image": "Generating an image...",
                         "browse_web": "Fetching live web sources...",
                     }
                     _phase = _tool_phase_labels.get(
@@ -2181,35 +2017,17 @@ class PromptOrchestrator:
                 if tool_call.name in NOTE_TOOL_NAMES:
                     note_execution: dict[str, object]
                     try:
-                        if tool_call.name == "generate_image":
-                            _note_ctx: NoteToolContext = ImageToolContext(
-                                session_id=session_id,
-                                memory_manager=self._memory_manager,
-                                db_timeout_seconds=self._db_timeout_seconds,
-                                request_id=request_id,
-                                method=request.method,
-                                execution_mode=execution_mode,
-                                resolved_user_prompt=resolved_user_prompt,
-                                run_blocking=self._run_blocking,
-                                resolve_note_id=self._resolve_note_id,
-                                gemini_client=self._gemini_client,
-                                image_output_root=self._image_output_root,
-                                image_timeout_seconds=self._image_timeout_seconds,
-                                image_model_override=self._image_model_override,
-                                config_allowed_roots=list(self._config.allowed_roots),
-                            )
-                        else:
-                            _note_ctx = NoteToolContext(
-                                session_id=session_id,
-                                memory_manager=self._memory_manager,
-                                db_timeout_seconds=self._db_timeout_seconds,
-                                request_id=request_id,
-                                method=request.method,
-                                execution_mode=execution_mode,
-                                resolved_user_prompt=resolved_user_prompt,
-                                run_blocking=self._run_blocking,
-                                resolve_note_id=self._resolve_note_id,
-                            )
+                        _note_ctx = NoteToolContext(
+                            session_id=session_id,
+                            memory_manager=self._memory_manager,
+                            db_timeout_seconds=self._db_timeout_seconds,
+                            request_id=request_id,
+                            method=request.method,
+                            execution_mode=execution_mode,
+                            resolved_user_prompt=resolved_user_prompt,
+                            run_blocking=self._run_blocking,
+                            resolve_note_id=self._resolve_note_id,
+                        )
                         _note_plugin = self._async_plugins.get(tool_call.name)
                         if _note_plugin is None:
                             raise RuntimeError(f"No async plugin for tool: {tool_call.name}")
@@ -2300,18 +2118,7 @@ class PromptOrchestrator:
                     )
                     continue
 
-                if tool_call.name == "apply_ops":
-                    await self._ipc_bridge.send_request_message(
-                        client=client,
-                        request_id=request_id,
-                        payload=StatusUpdate.executing_plan(
-                            request_id,
-                            f"Executing plan: {tool_call.arguments.get('plan_id', '')}",
-                        ).to_bytes(),
-                        require_in_flight=True,
-                    )
-
-                if show_tool_call_card:
+                if show_tool_call_card and tool_call.name != "files":
                     await self._ipc_bridge.send_request_message(
                         client=client,
                         request_id=request_id,
@@ -2377,14 +2184,42 @@ class PromptOrchestrator:
                         local_tool_arguments["_tool_call_id"] = (
                             f"{request_id}:{chain_depth}:{tool_call.name}"
                         )
-                        execution = await self._run_blocking(
-                            label="tool.execute",
-                            timeout_seconds=self._tool_timeout_seconds,
-                            func=self._tool_executor.execute,
-                            args=(tool_call.name, local_tool_arguments),
-                            request_id=request_id,
-                            method=request.method,
-                        )
+                        if tool_call.name == "files":
+                            from agent_host.contracts.types.tool_context import FileToolContext
+
+                            async def execute_files(args: dict[str, Any]) -> dict[str, Any]:
+                                if show_tool_call_card:
+                                    await self._ipc_bridge.send_request_message(
+                                        client=client, request_id=request_id,
+                                        payload=ToolCallNotification.executing(
+                                            request_id, "files", tool_call.arguments
+                                        ).to_bytes(), require_in_flight=True,
+                                    )
+                                return await self._run_blocking(
+                                    label="tool.execute", timeout_seconds=self._tool_timeout_seconds,
+                                    func=self._tool_executor.execute, args=("files", args),
+                                    request_id=request_id, method=request.method,
+                                )
+
+                            files_plugin = self._tool_executor.get("files")
+                            execution = await files_plugin.execute_scoped(
+                                local_tool_arguments,
+                                ctx=FileToolContext(
+                                    request_approval=self.approval_requester(
+                                        client=client, request_id=request_id
+                                    ),
+                                    execute=execute_files,
+                                ),
+                            )
+                        else:
+                            execution = await self._run_blocking(
+                                label="tool.execute",
+                                timeout_seconds=self._tool_timeout_seconds,
+                                func=self._tool_executor.execute,
+                                args=(tool_call.name, local_tool_arguments),
+                                request_id=request_id,
+                                method=request.method,
+                            )
                     if not self._ipc_bridge.is_request_in_flight(request_id):
                         logger.info(
                             "Skipping late tool execution response for inactive request: %s",
@@ -2424,9 +2259,15 @@ class PromptOrchestrator:
                     )
                     if (
                         execution_mode == ExecutionMode.PLAN
-                        and tool_call.name == "plan_ops"
+                        and tool_call.name == "files"
+                        and tool_call.arguments.get("action") == "propose"
                         and execution.get("ok")
                     ):
+                        plan_mode_plan_produced = True
+                        self._plan_mode_sessions_with_plan[session_id] = time.time()
+                        if len(self._plan_mode_sessions_with_plan) > 100:
+                            for expired_session in list(self._plan_mode_sessions_with_plan)[:20]:
+                                self._plan_mode_sessions_with_plan.pop(expired_session, None)
                         planned_id = ""
                         output_payload = execution.get("output", {})
                         if isinstance(output_payload, dict):
@@ -2500,7 +2341,8 @@ class PromptOrchestrator:
                     )
                     final_assistant_response = plan_mode_result_override
                     break
-                if tool_call.name in self._destructive_tool_names:
+                if (tool_call.name in self._destructive_tool_names
+                        or (tool_call.name == "files" and tool_call.arguments.get("action") == "apply")):
                     await mode_handler.post_generation_hook(response_text=execution_content)
                     await self._ipc_bridge.send_request_message(
                         client=client,

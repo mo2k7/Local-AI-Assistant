@@ -861,17 +861,6 @@ final class IPCClient: ObservableObject {
         return parsed.deleted
     }
 
-    func getNoteImage(sessionId: String, imageId: String) async throws -> IPCNoteImage {
-        let content = try await sendRPC(
-            method: "notes.get_image",
-            params: [
-                "session_id": AnyCodable(sessionId),
-                "image_id": AnyCodable(imageId),
-            ]
-        )
-        return try decodeJSONPayload(content, as: IPCNoteImage.self)
-    }
-
     func listNoteVersions(sessionId: String, noteId: String) async throws -> [IPCNoteVersion] {
         let content = try await sendRPC(
             method: "notes.list_versions",

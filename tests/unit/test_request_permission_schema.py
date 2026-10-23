@@ -22,11 +22,7 @@ jsonschema = pytest.importorskip("jsonschema")
 from jsonschema import Draft7Validator  # noqa: E402
 
 
-SCHEMA_PATH = (
-    Path(__file__).resolve().parent.parent.parent
-    / "schemas"
-    / "request_permission.json"
-)
+SCHEMA_PATH = Path(__file__).resolve().parent.parent.parent / "schemas" / "request_permission.json"
 
 
 @pytest.fixture(scope="module")
@@ -45,7 +41,7 @@ def validator(schema: dict) -> Draft7Validator:
 @pytest.fixture
 def valid_reason() -> dict:
     return {
-        "tool": "apply_ops",
+        "tool": "files",
         "action": "Delete",
         "resource": {
             "kind": "filePath",
@@ -61,7 +57,6 @@ def valid_reason() -> dict:
 
 
 class TestSchemaLoads:
-
     def test_schema_file_exists(self) -> None:
         assert SCHEMA_PATH.exists()
 
@@ -76,7 +71,6 @@ class TestSchemaLoads:
 
 
 class TestValidReason:
-
     def test_fully_populated_reason_validates(
         self, validator: Draft7Validator, valid_reason: dict
     ) -> None:
@@ -86,18 +80,10 @@ class TestValidReason:
     @pytest.mark.parametrize(
         "tool",
         [
-            "search_files",
-            "read_document",
+            "files",
             "browse_web",
             "read_screen",
-            "apply_ops",
-            "open_item",
-            "create_dir",
-            "gen_image",
             "manage_notes",
-            "metadata",
-            "plan_ops",
-            "planner",
             "computer_use",
         ],
     )
@@ -109,9 +95,7 @@ class TestValidReason:
         errors = list(validator.iter_errors(reason))
         assert errors == [], f"Tool {tool} should validate, got: {errors}"
 
-    @pytest.mark.parametrize(
-        "scope", ["single", "session", "remember", "resource"]
-    )
+    @pytest.mark.parametrize("scope", ["single", "session", "remember", "resource"])
     def test_each_scope_is_accepted(
         self, validator: Draft7Validator, valid_reason: dict, scope: str
     ) -> None:
@@ -121,10 +105,7 @@ class TestValidReason:
 
 
 class TestInvalidReason:
-
-    def test_blank_purpose_rejected(
-        self, validator: Draft7Validator, valid_reason: dict
-    ) -> None:
+    def test_blank_purpose_rejected(self, validator: Draft7Validator, valid_reason: dict) -> None:
         reason = copy.deepcopy(valid_reason)
         reason["purpose"] = ""
         assert not validator.is_valid(reason)
@@ -157,9 +138,7 @@ class TestInvalidReason:
         reason["action"] = "Go"  # 2 chars, minimum is 3
         assert not validator.is_valid(reason)
 
-    def test_too_long_action_rejected(
-        self, validator: Draft7Validator, valid_reason: dict
-    ) -> None:
+    def test_too_long_action_rejected(self, validator: Draft7Validator, valid_reason: dict) -> None:
         reason = copy.deepcopy(valid_reason)
         reason["action"] = "A" * 50  # over 40 chars
         assert not validator.is_valid(reason)
@@ -171,9 +150,7 @@ class TestInvalidReason:
         reason["tool"] = "magic_eight_ball"
         assert not validator.is_valid(reason)
 
-    def test_invalid_scope_rejected(
-        self, validator: Draft7Validator, valid_reason: dict
-    ) -> None:
+    def test_invalid_scope_rejected(self, validator: Draft7Validator, valid_reason: dict) -> None:
         reason = copy.deepcopy(valid_reason)
         reason["scope"] = "forever_and_ever"
         assert not validator.is_valid(reason)
@@ -184,9 +161,7 @@ class TestInvalidReason:
         for missing in ("tool", "action", "resource", "purpose", "consequence", "scope"):
             reason = copy.deepcopy(valid_reason)
             reason.pop(missing)
-            assert not validator.is_valid(reason), (
-                f"Reason missing {missing} should be invalid"
-            )
+            assert not validator.is_valid(reason), f"Reason missing {missing} should be invalid"
 
     def test_resource_missing_kind_rejected(
         self, validator: Draft7Validator, valid_reason: dict

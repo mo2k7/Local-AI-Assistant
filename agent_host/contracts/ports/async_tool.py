@@ -1,6 +1,6 @@
 """Port interface for async tool plugins.
 
-Async tools (manage_notes, generate_image, read_screen) require
+Async tools (manage_notes, read_screen) require
 request-scoped context (session IDs, closures, IPC bridges) that
 cannot be injected at construction time.  They receive a context
 object per invocation alongside the arguments.
@@ -32,7 +32,7 @@ class AsyncNoteToolPlugin(Protocol):
     ) -> Result:
         """Execute the tool with arguments and request-scoped context.
 
-        ``ctx`` is a ``NoteToolContext`` or ``ImageToolContext``.
+        ``ctx`` is a ``NoteToolContext``.
         """
         ...
 

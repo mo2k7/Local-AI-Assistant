@@ -1,0 +1,43 @@
+"""Process isolation for untrusted document parsers (CPU, data-memory and wall limits)."""
+
+import json
+import os
+import resource
+import sys
+
+from agent_host.adapters.tools.files.read.common import unavailable
+
+
+def main() -> None:
+    # Applied before importing document libraries. No parser failure reaches the host.
+    resource.setrlimit(resource.RLIMIT_CPU, (10, 12))
+    resource.setrlimit(resource.RLIMIT_FSIZE, (4 * 1024**2, 4 * 1024**2))
+    kind = sys.argv[2]
+    arguments = json.loads(sys.stdin.read(65536))
+    try:
+        with os.fdopen(int(sys.argv[1]), "rb") as stream:
+            if kind == "pdf":
+                from agent_host.adapters.tools.files.read.pdf import read_pdf
+                result = read_pdf(stream, arguments)
+            elif kind in {"docx", "xlsx", "pptx"}:
+                from agent_host.adapters.tools.files.read.office import read_office
+                result = read_office(stream, kind, arguments)
+            elif kind in {"pages", "numbers", "key"}:
+                from agent_host.adapters.tools.files.read.iwork import read_iwork
+                result = read_iwork(stream, arguments)
+            elif kind in {"png", "jpg", "jpeg", "heic", "tiff", "tif", "bmp", "webp", "gif"}:
+                from agent_host.adapters.tools.files.read.image_ocr import read_image
+                result = read_image(stream, arguments)
+            elif kind in {"zip", "tar", "gz", "tgz", "bz2", "xz"}:
+                from agent_host.adapters.tools.files.read.archive import read_archive
+                result = read_archive(stream, arguments)
+            else:
+                from agent_host.adapters.tools.files.read.fallback import read_fallback
+                result = read_fallback(stream, kind, arguments)
+    except Exception:
+        result = unavailable(kind, "Can't read this document: invalid, unsupported or over parser limits.")
+    print(json.dumps(result, ensure_ascii=True))
+
+
+if __name__ == "__main__":
+    main()

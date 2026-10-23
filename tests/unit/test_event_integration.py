@@ -34,6 +34,7 @@ def _make_executor_with_bus(
     event_bus: InMemoryEventBus | None = None,
 ) -> ToolExecutor:
     from tests.conftest import build_tool_executor
+
     return build_tool_executor(tmp_path, event_bus=event_bus)
 
 
@@ -62,7 +63,9 @@ def _make_ipc_bridge() -> Any:
     return bridge
 
 
-async def _run_blocking_passthrough(*, label, timeout_seconds, func, args=(), kwargs=None, request_id=None, method=None):
+async def _run_blocking_passthrough(
+    *, label, timeout_seconds, func, args=(), kwargs=None, request_id=None, method=None
+):
     """Minimal run_blocking that just calls the function directly."""
     kw = kwargs or {}
     return func(*args, **kw)
@@ -86,7 +89,7 @@ class TestToolExecutorEvents:
         target = tmp_path / "hello.txt"
         target.write_text("hello world")
 
-        result = executor.execute("search_files", {"query": "hello", "limit": 5})
+        result = executor.execute("files", {"action": "find", **{"query": "hello", "limit": 5}})
 
         assert result["ok"] is True
         assert len(received) == 2
@@ -94,12 +97,12 @@ class TestToolExecutorEvents:
         started = received[0]
         assert isinstance(started, ToolExecutionStarted)
         assert started.event_type == "tool.execution.started"
-        assert started.payload["tool"] == "search_files"
+        assert started.payload["tool"] == "files"
 
         completed = received[1]
         assert isinstance(completed, ToolExecutionCompleted)
         assert completed.event_type == "tool.execution.completed"
-        assert completed.payload["tool"] == "search_files"
+        assert completed.payload["tool"] == "files"
         assert completed.payload["ok"] is True
         assert completed.payload["latency_ms"] >= 0
 
@@ -131,7 +134,7 @@ class TestToolExecutorEvents:
         executor = _make_executor_with_bus(tmp_path, event_bus=bus)
 
         with pytest.raises(ToolExecutionError):
-            executor.execute("search_files", "not_a_mapping")  # type: ignore[arg-type]
+            executor.execute("files", "not_a_mapping")  # type: ignore[arg-type]
 
         # validation error happens before events (before started_at)
         assert len(completed_events) == 0
@@ -142,7 +145,7 @@ class TestToolExecutorEvents:
         target = tmp_path / "test.txt"
         target.write_text("content")
 
-        result = executor.execute("search_files", {"query": "test", "limit": 5})
+        result = executor.execute("files", {"action": "find", **{"query": "test", "limit": 5}})
         assert result["ok"] is True  # No crash, no events
 
     def test_constructor_accepts_event_bus(self, tmp_path: Path) -> None:
@@ -174,14 +177,14 @@ class TestAuditEventSubscriber:
         event = ToolExecutionCompleted(
             event_type="tool.execution.completed",
             source="tool_executor",
-            payload={"tool": "search_files", "ok": True, "latency_ms": 42.5},
+            payload={"tool": "files", "ok": True, "latency_ms": 42.5},
         )
         sub.on_tool_execution_completed(event)
 
         audit.log_event.assert_called_once()
         call_args = audit.log_event.call_args
         assert call_args[0][0] == "TOOL_EVENT"
-        assert call_args[0][1]["tool"] == "search_files"
+        assert call_args[0][1]["tool"] == "files"
         assert call_args[0][1]["ok"] is True
         assert call_args[0][1]["latency_ms"] == 42.5
 
@@ -279,11 +282,13 @@ class TestAuditEventSubscriber:
         sub = AuditEventSubscriber(audit)
         sub.register(bus)
 
-        bus.publish(SessionCreated(
-            event_type="session.created",
-            source="session_use_case",
-            payload={"session_id": "test-session"},
-        ))
+        bus.publish(
+            SessionCreated(
+                event_type="session.created",
+                source="session_use_case",
+                payload={"session_id": "test-session"},
+            )
+        )
 
         audit.log_event.assert_called_once()
         assert audit.log_event.call_args[0][0] == "SESSION_EVENT"

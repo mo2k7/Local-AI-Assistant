@@ -21,6 +21,7 @@ Security principles embedded in the design:
 
 from __future__ import annotations
 
+import asyncio
 import concurrent.futures
 import copy
 import hashlib
@@ -41,6 +42,8 @@ from pathlib import Path
 from typing import Any, Callable, Mapping
 from urllib.parse import quote_plus, unquote, urljoin, urlparse
 
+from agent_host.adapters.tools.browse_web.search_merge import merge_rankings, query_engines
+from agent_host.adapters.tools.browse_web.render import RenderError, render_page, should_render
 from agent_host.tools.executor import ToolExecutionError
 from agent_host.observability import get_request_context
 
@@ -2509,16 +2512,19 @@ def _execute_search_query(
     engines_tried: list[str] = []
     engine_errors: list[dict[str, str]] = []
     discovery_sources_used: set[str] = set()
-    all_candidates: list[dict[str, Any]] = []
     search_started = time.perf_counter()
 
-    for engine in engines:
+    def query_engine(engine: str) -> dict[str, Any]:
+        engine_errors: list[dict[str, str]] = []
+        discovery_sources_used: set[str] = set()
+        all_candidates: list[dict[str, Any]] = []
+        outcome = {"errors": engine_errors, "sources": discovery_sources_used,
+                   "candidates": all_candidates}
         template = _SEARCH_ENGINES.get(engine)
         if not template:
             logger.warning("Unknown search engine '%s', skipping.", engine)
-            continue
+            return outcome
 
-        engines_tried.append(engine)
         search_url = template.format(query=quote_plus(query))
         hostname = (urlparse(search_url).hostname or "").lower()
 
@@ -2531,7 +2537,7 @@ def _execute_search_query(
                 "engine": engine, "error": rate_msg,
                 "error_class": "self_rate_limited",
             })
-            continue
+            return outcome
 
         # Circuit breaker.
         cb_ok, cb_msg = circuit_breaker.allow_request(hostname)
@@ -2540,34 +2546,16 @@ def _execute_search_query(
                 "engine": engine, "error": cb_msg,
                 "error_class": "circuit_breaker_open",
             })
-            continue
+            return outcome
 
         # Cache check — return cached structured results if available.
         if use_cache:
             cached = response_cache.get(search_url)
             if cached is not None and cached.get("_search_results"):
                 cached_results = cached["_search_results"]
-                return {
-                    "ok": True,
-                    "retrieval_mode": "unified_web_search",
-                    "search_query": query,
-                    "search_engine_used": engine,
-                    "engines_tried": engines_tried,
-                    "discovery_sources_used": ["search_engine_cache"],
-                    "search_results": cached_results,
-                    "candidate_count": len(cached_results),
-                    "result_count": len(cached_results),
-                    "from_cache": True,
-                    "effective_browse_profile": browse_profile,
-                    "compliance_policy_version": policy_version,
-                    "failure_chain": [],
-                    "search_quality": {
-                        "results_parsed": len(cached_results),
-                        "fallback_to_raw": False,
-                        "engine_cascade_used": len(engines_tried) > 1,
-                        "query_as_sent": query,
-                    },
-                }
+                outcome["candidates"] = cached_results
+                outcome["sources"] = ["search_engine_cache"]
+                return outcome
 
         # Robots.txt.
         if respect_robots_txt:
@@ -2582,12 +2570,12 @@ def _execute_search_query(
                     "error": f"robots.txt disallows: {robots_info}",
                     "error_class": "robots_txt_blocked",
                 })
-                continue
+                return outcome
 
         # --- Fetch the search page ---
         fetch_kwargs: dict[str, Any] = {
             "url": search_url,
-            "timeout_seconds": timeout_seconds,
+            "timeout_seconds": min(6, timeout_seconds),
             "max_redirects": max_redirects,
             "follow_redirects": follow_redirects,
             "custom_headers": custom_headers,
@@ -2603,7 +2591,7 @@ def _execute_search_query(
                 "error_class": "fetch_exception",
             })
             circuit_breaker.record_failure(hostname)
-            continue
+            return outcome
 
         if not fetch_result.get("ok"):
             engine_errors.append({
@@ -2612,7 +2600,7 @@ def _execute_search_query(
                 "error_class": fetch_result.get("error_class", "fetch_failed"),
             })
             circuit_breaker.record_failure(hostname)
-            continue
+            return outcome
 
         # Successful fetch — record rate limit and circuit breaker.
         rate_limiter.record(hostname)
@@ -2637,7 +2625,18 @@ def _execute_search_query(
                 "error_class": "parse_empty",
             })
 
-    ranked_candidates = _merge_ranked_candidates(query, all_candidates)
+        if use_cache and all_candidates:
+            response_cache.put(search_url, {"_search_results": all_candidates})
+        return outcome
+
+    engines_tried = list(dict.fromkeys(engine for engine in engines if engine in _SEARCH_ENGINES))
+    outcomes = asyncio.run(query_engines(engines_tried, query_engine))
+    rankings = []
+    for outcome in outcomes:
+        rankings.append(outcome["candidates"])
+        engine_errors.extend(outcome["errors"])
+        discovery_sources_used.update(outcome["sources"])
+    ranked_candidates = merge_rankings(rankings)
     if ranked_candidates and use_cache:
         response_cache.put(
             f"search:{query.lower()}:{','.join(engines_tried)}",
@@ -2663,7 +2662,7 @@ def _execute_search_query(
         )
         if supplemental:
             discovery_sources_used.update({"feed_discovery", "sitemap_discovery"})
-            ranked_candidates = _merge_ranked_candidates(query, ranked_candidates + supplemental)
+            ranked_candidates = merge_rankings([*rankings, supplemental])
 
     if not ranked_candidates:
         search_time_ms = round((time.perf_counter() - search_started) * 1000, 1)
@@ -2734,7 +2733,8 @@ def _execute_search_query(
         "ok": True,
         "retrieval_mode": "unified_web_search",
         "search_query": query,
-        "search_engine_used": engines_tried[0] if engines_tried else "",
+        "search_engine_used": next((engine for engine, outcome in zip(engines_tried, outcomes)
+                                    if outcome["candidates"]), ""),
         "engines_tried": engines_tried,
         "discovery_sources_used": sorted(discovery_sources_used),
         "search_results": search_results,
@@ -2743,7 +2743,9 @@ def _execute_search_query(
         "search_time_ms": search_time_ms,
         "effective_browse_profile": browse_profile,
         "compliance_policy_version": policy_version,
-        "from_cache": False,
+        "from_cache": bool(outcomes) and all(
+            "search_engine_cache" in outcome["sources"] for outcome in outcomes
+        ),
         "engine_errors": engine_errors,
         "failure_chain": engine_errors,
         "followed_results": followed_results,
@@ -2755,6 +2757,35 @@ def _execute_search_query(
             "query_as_sent": query,
         },
     }
+
+
+def _render_for_extraction(
+    url: str,
+    *,
+    check_policy: Callable[[str], None],
+    headers: dict[str, str],
+    follow_redirects: bool,
+    max_redirects: int,
+) -> Any:
+    # Policy may read robots.txt; keep it off the proxy/browser event loop.
+    pool = concurrent.futures.ThreadPoolExecutor(max_workers=4, thread_name_prefix="render-policy")
+
+    async def run() -> Any:
+        async def policy(target: str) -> None:
+            await asyncio.get_running_loop().run_in_executor(pool, check_policy, target)
+
+        return await render_page(
+            url,
+            policy_check=policy,
+            headers=headers,
+            follow_redirects=follow_redirects,
+            max_redirects=max_redirects,
+        )
+
+    try:
+        return asyncio.run(run())
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
 
 
 def _process_urls_parallel(
@@ -3758,17 +3789,123 @@ def _process_single_url(
         extracted=extracted,
     )
 
+    render_info: dict[str, Any] = {"used": False}
+    # Refuse known hostile HTML before executing scripts. Keep the original raw
+    # body for the later scan even if the rendered DOM removes those instructions.
+    original_raw_body = raw_body
+    original_directives = crawler_directives
+    initial_variants = _build_prompt_injection_variants(
+        content_text=str(extracted.get("content", "")),
+        raw_body=raw_body,
+        content_type=content_type,
+    )
+    initial_risk = _score_prompt_injection_variants(initial_variants)
+    if (
+        content_type in {"text/html", "application/xhtml+xml"}
+        and not initial_risk["detected"]
+        and original_directives.get("allow_excerpt", True)
+        and should_render(raw_body, str(extracted.get("content", "")))
+    ):
+        policy_urls: set[str] = set()
+        policy_lock = threading.Lock()
+
+        def render_policy(target: str) -> None:
+            with policy_lock:
+                if target in policy_urls:
+                    return
+                failure = _check_redirect_policy(target)
+                if failure:
+                    raise RenderError(failure["error"])
+                target_host = urlparse(target).hostname or ""
+                allowed, message = circuit_breaker.allow_request(target_host)
+                if not allowed:
+                    raise RenderError(message)
+                if incident_monitor is not None:
+                    allowed, message = incident_monitor.check_domain(target_host)
+                    if not allowed:
+                        raise RenderError(message)
+                allowed, message = rate_limiter.check_and_record(target_host)
+                if not allowed:
+                    raise RenderError(message)
+                policy_urls.add(target)
+
+        try:
+            rendered = _render_for_extraction(
+                str(fetch_result.get("final_url", url)),
+                check_policy=render_policy,
+                headers={
+                    key: value
+                    for key, value in _build_request_headers(custom_headers).items()
+                    if key.lower() not in {"connection", "accept-encoding"}
+                },
+                follow_redirects=follow_redirects,
+                max_redirects=max_redirects,
+            )
+            rendered_wall, rendered_wall_reason = _detect_auth_or_paywall(
+                rendered.url,
+                rendered.status_code,
+                rendered.html,
+                compliance_policy,
+            )
+            if rendered_wall and browse_profile != "flexible":
+                return {
+                    "ok": False,
+                    "url": url,
+                    "final_url": rendered.url,
+                    "error": rendered_wall_reason,
+                    "error_class": "access_restricted",
+                    "compliance_policy_version": policy_version,
+                    "security_attestation": attestation_info,
+                }
+            if rendered_wall:
+                policy_warnings.append(f"Access restriction warning: {rendered_wall_reason}")
+            extracted = _extract_content_from_html(rendered.html, rendered.url)
+            raw_body = rendered.html
+            fetch_result["final_url"] = rendered.url
+            fetch_result["status_code"] = rendered.status_code
+            fetch_result["response_headers"] = rendered.response_headers
+            fetch_result["redirect_chain"] = [
+                *fetch_result.get("redirect_chain", []),
+                *rendered.redirects,
+            ]
+            fetch_result["redirect_count"] = len(fetch_result["redirect_chain"])
+            render_info = {
+                "used": True,
+                "requests": rendered.requests,
+                "blocked": list(rendered.blocked),
+            }
+            crawler_directives = _parse_crawler_directives(
+                response_headers=fetch_result.get("response_headers"),
+                extracted=extracted,
+            )
+            # A rendered DOM may tighten but never remove the origin's directives.
+            for directive in ("allow_excerpt", "allow_archive"):
+                if not original_directives.get(directive, True):
+                    crawler_directives[directive] = False
+            if rendered.blocked:
+                policy_warnings.append(
+                    "Some rendered page requests were blocked by browsing safety rules."
+                )
+        except RenderError as exc:
+            render_info = {"used": False, "error": str(exc)}
+            policy_warnings.append(
+                "JavaScript rendering unavailable; returning the static page text."
+            )
+
     # Step 8: Content safety analysis.
     content_text = extracted.get("content", "")
     content_warnings = _detect_content_warnings(content_text, url)
     if content_policy_warnings:
         content_warnings = content_policy_warnings + content_warnings
-    variants = _build_prompt_injection_variants(
-        content_text=content_text,
-        raw_body=raw_body,
-        content_type=content_type,
-    )
-    prompt_risk = _score_prompt_injection_variants(variants)
+    if render_info["used"]:
+        variants = _build_prompt_injection_variants(
+            content_text=content_text,
+            raw_body=raw_body,
+            content_type=content_type,
+        )
+        prompt_risk = _score_prompt_injection_variants(variants + initial_variants)
+    else:
+        prompt_risk = initial_risk
     if prompt_risk["risk_score"] >= _PROMPT_INJECTION_WARN_SCORE:
         content_warnings.append(
             "CAUTION: Prompt-injection risk detected in untrusted content "
@@ -3838,7 +3975,7 @@ def _process_single_url(
         if field_counters:
             pii_locations.add(field_name)
 
-    _raw_body_redacted, raw_body_pii = _redact_pii_text(raw_body, compliance_policy)
+    _raw_body_redacted, raw_body_pii = _redact_pii_text(original_raw_body + "\n" + raw_body, compliance_policy)
     for key, count in raw_body_pii.items():
         pii_counters[key] = pii_counters.get(key, 0) + count
     if raw_body_pii:
@@ -3921,6 +4058,7 @@ def _process_single_url(
         "content_length_chars": extracted.get("content_length_chars", 0),
         "content_truncated": extracted.get("content_truncated", False),
         "extraction_method": extracted.get("extraction_method", "unknown"),
+        "render": render_info,
 
         # Metadata.
         "meta_description": extracted.get("meta_description", ""),
@@ -3979,15 +4117,22 @@ def _process_single_url(
         "request_id": request_id,
     }
 
+    if extracted.get("published_at"):
+        output["published"] = extracted["published_at"]
+
     # Optionally include raw HTML for the agent to re-parse.
-    if include_raw_html and content_type in _EXTRACTABLE_CONTENT_TYPES:
+    if (
+        include_raw_html
+        and content_type in _EXTRACTABLE_CONTENT_TYPES
+        and crawler_directives.get("allow_excerpt", True)
+    ):
         raw_for_agent = _sanitize_raw_html_for_agent(raw_body)
         raw_for_agent, _raw_pii = _redact_pii_text(raw_for_agent, compliance_policy)
         output["raw_html"] = raw_for_agent
         output["raw_html_sanitized"] = True
 
     # Step 10: Cache the result, update circuit breaker, and record rate limit.
-    if use_cache and output["ok"]:
+    if use_cache and output["ok"] and crawler_directives.get("allow_archive", True):
         response_cache.put(url, output)
     circuit_breaker.record_success(hostname)
     rate_limiter.record(hostname)

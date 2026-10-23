@@ -564,66 +564,6 @@ def _format_create_directory(
     return content, content
 
 
-def _format_generate_image(
-    output: dict[str, object],
-    execution: dict[str, object],
-) -> tuple[str, str]:
-    model = str(output.get("model", "")).strip() or "unknown"
-    summary = str(output.get("summary", "")).strip()
-    raw_images = output.get("images")
-    images = raw_images if isinstance(raw_images, list) else []
-
-    lines: list[str] = [f"**Image Generation** — model `{model}`"]
-    if summary:
-        lines.append(summary)
-
-    if not images:
-        lines.append("No saved images were returned.")
-        content = "\n".join(lines)
-        return content, content
-
-    lines.append("")
-    lines.append(f"Generated {len(images)} image(s):")
-    for index, image in enumerate(images[:12], start=1):
-        if not isinstance(image, dict):
-            lines.append(f"- {index}. (invalid image record)")
-            continue
-        path = str(image.get("path", "")).strip()
-        mime = str(image.get("mime_type", "")).strip() or "unknown"
-        width = int(image.get("width", 0) or 0)
-        height = int(image.get("height", 0) or 0)
-        dims = f"{width}x{height}" if width > 0 and height > 0 else "unknown size"
-
-        path_display = path or "unknown-path"
-        try:
-            path_obj = Path(path_display).expanduser()
-            if not path_obj.is_absolute():
-                path_obj = (Path.cwd() / path_obj).resolve(strict=False)
-            else:
-                path_obj = path_obj.resolve(strict=False)
-            file_uri = path_obj.as_uri()
-            path_display = str(path_obj)
-            path_link = f"[{path_obj.name or path_display}]({file_uri})"
-        except Exception:
-            path_link = f"`{path_display}`"
-
-        embedded = bool(image.get("note_embedded"))
-        embed_text = "embedded in note" if embedded else "saved to file"
-        lines.append(f"- {index}. {path_link} — {dims}, {mime}, {embed_text}")
-
-    if len(images) > 12:
-        lines.append(f"- ... {len(images) - 12} additional image(s) omitted")
-
-    warnings = output.get("warnings")
-    if isinstance(warnings, list) and warnings:
-        lines.append("")
-        lines.append("Warnings:")
-        for warning in warnings:
-            lines.append(f"- {warning}")
-
-    content = "\n".join(lines)
-    summary_text = "\n".join(lines[:8])
-    return content, summary_text
 
 
 def _format_browse_web(
@@ -633,7 +573,7 @@ def _format_browse_web(
     final_url = str(output.get("final_url", output.get("url", ""))).strip()
     title = str(output.get("title", "")).strip()
     profile = str(output.get("effective_browse_profile", "")).strip().lower()
-    content = str(output.get("content", "")).strip()
+    content = str(output.get("text", output.get("content", ""))).strip()
     content_type = str(output.get("content_type", "")).strip() or "unknown"
     warning_line = _compact_warning_line(output.get("policy_warnings"), limit=1)
 
@@ -721,19 +661,38 @@ def _format_planner(
 # Dispatcher table
 # ---------------------------------------------------------------------------
 
+def _format_files(output: dict[str, Any], execution: dict[str, object]) -> tuple[str, str]:
+    if "diff_lines" in output:
+        lines = [str(output.get("summary", "File changes")), ""]
+        lines.extend(f"- {line}" for line in output.get("diff_lines", []))
+        lines.append(f"\nPlan: `{output.get('plan_id', '')}`. Approval is required before applying.")
+        content = "\n".join(lines)
+    elif "text" in output:
+        content = str(output.get("text") or output.get("message") or "No readable text found.")
+        if output.get("truncated"):
+            content += "\n\nMore content is available on the next page."
+    elif "results" in output and "applied" not in output:
+        content, _ = _format_search_files({"matches": output["results"]}, execution)
+        notes = output.get("notes", [])
+        if isinstance(notes, list) and notes:
+            content += "\n\n" + "\n".join(str(note) for note in notes)
+    elif "applied" in output:
+        return _format_apply_ops(output, execution)
+    elif "undo_token" in output:
+        content = f"Done: `{output.get('path', '')}`\n\nUndo token: `{output['undo_token']}` (1 hour)."
+    elif "undone" in output:
+        content = f"Undid the {output['undone']} change."
+    elif "size" in output:
+        content = f"{output.get('kind', 'File')} · {output['size']} bytes"
+    else:
+        return _format_unknown_tool("files", execution)
+    return content, content[:1200]
+
+
 _FORMATTERS: dict[
     str,
     Any,
 ] = {
-    "search_files": _format_search_files,
-    "get_metadata": _format_get_metadata,
-    "read_text": _format_read_text,
-    "extract_content": _format_extract_content,
-    "planner": _format_planner,
-    "plan_ops": _format_plan_ops,
-    "apply_ops": _format_apply_ops,
-    "open_item": _format_open_item,
-    "create_directory": _format_create_directory,
-    "generate_image": _format_generate_image,
+    "files": _format_files,
     "browse_web": _format_browse_web,
 }

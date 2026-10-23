@@ -53,18 +53,10 @@ public struct ToolAllowlist: Codable, Sendable, Equatable {
     /// collapse into a single `manage_notes` toggle for the UI; the
     /// broker's tier resolver continues to split them by sub-action).
     public static let knownTools: [String] = [
-        "search_files",
-        "read_document",
+        "files",
         "browse_web",
         "read_screen",
-        "apply_ops",
-        "open_item",
-        "create_dir",
-        "gen_image",
         "manage_notes",
-        "metadata",
-        "plan_ops",
-        "planner"
     ]
 
     /// Default allowlist — every known tool enabled.

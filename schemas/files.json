@@ -1,0 +1,331 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "files",
+  "title": "files",
+  "description": "Find, read and organize files in allowed folders. Use propose then apply for bulk changes, moves and deletion.",
+  "type": "object",
+  "properties": {
+    "action": {
+      "type": "string",
+      "enum": [
+        "find",
+        "read",
+        "info",
+        "create_folder",
+        "rename",
+        "copy",
+        "propose",
+        "apply",
+        "undo"
+      ]
+    },
+    "query": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1000
+    },
+    "extensions": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "maxItems": 50
+    },
+    "folder_hint": {
+      "type": "string"
+    },
+    "modified_after": {
+      "type": "string",
+      "description": "ISO 8601 timestamp or date"
+    },
+    "limit": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 100,
+      "default": 20
+    },
+    "include_hidden": {
+      "type": "boolean",
+      "default": false
+    },
+    "path": {
+      "type": "string",
+      "minLength": 1
+    },
+    "page": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 100000
+    },
+    "sheet": {
+      "type": "string"
+    },
+    "byte_range": {
+      "type": "array",
+      "items": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "minItems": 2,
+      "maxItems": 2
+    },
+    "max_chars": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 200000,
+      "default": 40000
+    },
+    "member": {
+      "type": "string",
+      "maxLength": 4096
+    },
+    "offset": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 10000000
+    },
+    "encoding": {
+      "type": "string",
+      "maxLength": 40
+    },
+    "new_name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255,
+      "pattern": "^[^/\\\\\\x00]+$"
+    },
+    "to": {
+      "type": "string",
+      "minLength": 1
+    },
+    "plan_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 100
+    },
+    "undo_token": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 100
+    },
+    "stop_on_error": {
+      "type": "boolean",
+      "default": false
+    },
+    "verify_after": {
+      "type": "boolean",
+      "default": true
+    },
+    "ops": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 100,
+      "items": {
+        "type": "object",
+        "properties": {
+          "op": {
+            "type": "string",
+            "enum": [
+              "move",
+              "rename",
+              "copy",
+              "delete"
+            ]
+          },
+          "from": {
+            "type": "string",
+            "minLength": 1
+          },
+          "to": {
+            "type": "string",
+            "minLength": 1
+          },
+          "overwrite_policy": {
+            "type": "string",
+            "enum": [
+              "fail",
+              "rename",
+              "overwrite"
+            ],
+            "default": "fail"
+          }
+        },
+        "required": [
+          "op",
+          "from"
+        ],
+        "additionalProperties": false,
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "op": {
+                  "enum": [
+                    "move",
+                    "rename",
+                    "copy"
+                  ]
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "to"
+              ]
+            }
+          }
+        ]
+      }
+    }
+  },
+  "required": [
+    "action"
+  ],
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "action": {
+            "const": "find"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "query"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "action": {
+            "enum": [
+              "read",
+              "info"
+            ]
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "path"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "action": {
+            "const": "create_folder"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "path"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "action": {
+            "const": "rename"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "path",
+          "new_name"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "action": {
+            "const": "copy"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "path",
+          "to"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "action": {
+            "const": "propose"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "ops"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "action": {
+            "const": "apply"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "plan_id"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "action": {
+            "const": "undo"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "undo_token"
+        ]
+      }
+    }
+  ],
+  "additionalProperties": false,
+  "security": {
+    "tier": "T0",
+    "needs_folder_access": true,
+    "action_tiers": {
+      "find": "T0",
+      "read": "T0",
+      "info": "T0",
+      "create_folder": "T1",
+      "rename": "T1",
+      "copy": "T1",
+      "propose": "T0",
+      "apply": "T3",
+      "undo": "T1"
+    },
+    "upgrade_when": {
+      "path_patterns": {
+        "sensitive": [
+          "^~/Library/",
+          "\\.env$",
+          "id_rsa",
+          "^/System/",
+          "^~/\\.ssh",
+          "\\.keychain$"
+        ]
+      }
+    }
+  }
+}

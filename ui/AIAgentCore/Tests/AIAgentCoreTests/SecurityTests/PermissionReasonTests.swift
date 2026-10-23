@@ -190,8 +190,8 @@ final class PermissionReasonTests: XCTestCase {
 
     func test_init_preservesScopeForT1() throws {
         let reason = try PermissionReason(
-            tool: "gen_image",
-            action: "Generate",
+            tool: "manage_notes",
+            action: "Create",
             resource: .domain("openai.com"),
             purpose: validPurpose(),
             consequence: validConsequence(),

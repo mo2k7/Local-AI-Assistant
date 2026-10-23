@@ -49,7 +49,7 @@ async def test_budget_remaining_ignores_exempt_time() -> None:
         budget = TimeoutBudget(
             request_id="r", prompt_timeout_seconds=0.3, model_timeout_seconds=10.0,
             tool_timeout_seconds=10.0, db_timeout_seconds=10.0,
-            confirmation_timeout_seconds=10.0, image_timeout_seconds=10.0,
+            confirmation_timeout_seconds=10.0,
         )
         with exempt_from_prompt_timeout():
             await asyncio.sleep(0.4)

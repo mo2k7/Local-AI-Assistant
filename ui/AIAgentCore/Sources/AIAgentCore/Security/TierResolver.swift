@@ -67,52 +67,26 @@ public final class DefaultSchemaLoader: SchemaLoader, @unchecked Sendable {
     /// Canonical tier mapping per spec §7.2 — used as the fallback when the
     /// schema files aren't bundled in the extension target.
     static let fallbackTierMap: [String: SecurityTier] = [
-        "search_files": .t0,
-        "read_document": .t0,
+        "files": .t0,
         "browse_web": .t0,
         "read_screen": .t3,
-        "plan_ops": .t0,
-        "planner": .t0,
-        "apply_ops": .t3,
-        "open_item": .t2,
-        "create_dir": .t2,
-        "create_directory": .t2,
-        "gen_image": .t1,
-        "generate_image": .t1,
         "manage_notes": .t1,       // create baseline; actions upgrade dynamically
         "manage_notes.read": .t0,
         "manage_notes.create": .t1,
         "manage_notes.update": .t2,
         "manage_notes.delete": .t3,
-        "metadata": .t0,
     ]
 
     /// Fallback upgrade rules — mirrors the JSON schema contents for tools
     /// that declare bulk/irreversible/path-sensitivity upgrades.
     static let fallbackUpgradeRules: [String: SchemaUpgradeRules] = [
-        "apply_ops": SchemaUpgradeRules(
-            bulkThreshold: 10,
-            irreversibleActions: ["hard_delete", "overwrite"],
-            sensitivePatterns: [
-                "^~/Library/", "\\.env$", "id_rsa", "^/System/",
-                "^~/\\.ssh", "\\.keychain$",
-            ]
-        ),
-        "search_files": SchemaUpgradeRules(
-            sensitivePatterns: [
-                "^~/Library/", "\\.env$", "id_rsa", "^/System/",
-                "^~/\\.ssh", "\\.keychain$",
-            ]
-        ),
-        "read_document": SchemaUpgradeRules(
+        "files": SchemaUpgradeRules(
             sensitivePatterns: [
                 "^~/Library/", "\\.env$", "id_rsa", "^/System/",
                 "^~/\\.ssh", "\\.keychain$",
             ]
         ),
         "browse_web": SchemaUpgradeRules(),
-        "create_dir": SchemaUpgradeRules(),
-        "create_directory": SchemaUpgradeRules(),
     ]
 
     private let schemasDirectory: URL?
@@ -259,6 +233,21 @@ public struct TierResolver: Sendable {
         sessionID: UUID,
         recordFirstUse: Bool = true
     ) async -> SecurityTier {
+        // Files grants never transfer from read actions to mutations or plan approval.
+        if tool == "files" {
+            let action = args["action"] as? String ?? ""
+            var tier: SecurityTier
+            switch action {
+            case "find", "read", "info", "propose": tier = .t0
+            case "create_folder", "rename", "copy", "undo": tier = .t1
+            default: tier = .t3
+            }
+            if let rules = schemaLoader.upgradeRules(for: "files"),
+               sensitivePathPresent(args: args, patterns: rules.sensitivePatterns) {
+                tier = Self.step(tier, by: 1)
+            }
+            return min(tier, Self.ceiling)
+        }
         // 0. Base tier from schema.
         let base = schemaLoader.defaultTier(for: tool) ?? Self.defaultFallbackTier
         var current = base

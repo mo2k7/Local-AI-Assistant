@@ -1,0 +1,104 @@
+"""Concurrent discovery with a single security and ranking boundary."""
+
+import asyncio
+import stat
+from collections.abc import Mapping, Sequence
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Protocol
+
+from agent_host.adapters.tools._path_security import normalize_user_path
+from agent_host.adapters.tools.files.rank import rank_key
+from agent_host.adapters.tools.files.scan import FileScanner, ScanHit
+from agent_host.adapters.tools.files.spotlight import SpotlightAdapter
+from agent_host.contracts.ports.spotlight import SpotlightPort
+from agent_host.contracts.types.result import Success
+
+
+class Scanner(Protocol):
+    async def query(self, text: str, *, limit: int, include_hidden: bool) -> list[ScanHit]: ...
+
+
+class FileFinder:
+    def __init__(
+        self,
+        roots: Sequence[Path],
+        *,
+        spotlight: SpotlightPort | None = None,
+        scanner: Scanner | None = None,
+        scan_limit: int = 20000,
+    ):
+        self.roots = tuple(root.expanduser().resolve() for root in roots)
+        self.spotlight = spotlight if spotlight is not None else SpotlightAdapter()
+        self.scanner = (
+            scanner if scanner is not None else FileScanner(self.roots, max_entries=scan_limit)
+        )
+
+    async def find(self, arguments: Mapping[str, Any]) -> dict[str, Any]:
+        query = str(arguments["query"]).strip()
+        limit = max(1, min(100, int(arguments.get("limit", 20))))
+        hidden = bool(arguments.get("include_hidden", False))
+        sources = await asyncio.gather(
+            self.spotlight.query(query, self.roots, max(200, limit * 5)),
+            self.scanner.query(query, limit=max(500, limit * 5), include_hidden=hidden),
+            return_exceptions=True,
+        )
+        notes: list[str] = []
+        hits: list[ScanHit] = []
+        spotlight, scanned = sources
+        if isinstance(spotlight, BaseException):
+            notes.append("Spotlight unavailable; showing local scanner results.")
+        else:
+            hits.extend(ScanHit(path, content_match=True) for path in spotlight)
+        if isinstance(scanned, BaseException):
+            notes.append("Local scanner unavailable; showing Spotlight results.")
+        else:
+            hits.extend(scanned)
+        extensions = {str(ext).lower().lstrip(".") for ext in arguments.get("extensions", [])}
+        after = arguments.get("modified_after")
+        minimum = 0.0
+        if after:
+            parsed = datetime.fromisoformat(str(after).replace("Z", "+00:00"))
+            minimum = parsed.replace(tzinfo=parsed.tzinfo or timezone.utc).timestamp()
+        merged: dict[Path, tuple[dict[str, Any], bool]] = {}
+        for hit in hits:
+            checked = normalize_user_path(str(hit.path), allowed_roots=self.roots, must_exist=True)
+            if not isinstance(checked, Success):
+                continue
+            path = checked.value
+            if FileScanner._path_has_noisy_components(path):
+                continue
+            relative = next(path.relative_to(r) for r in self.roots if path.is_relative_to(r))
+            if not hidden and any(part.startswith(".") for part in relative.parts):
+                continue
+            if extensions and path.suffix.lower().lstrip(".") not in extensions:
+                continue
+            try:
+                metadata = path.stat()
+            except OSError:
+                continue
+            if not stat.S_ISREG(metadata.st_mode) or metadata.st_mtime < minimum:
+                continue
+            row: dict[str, Any] = {
+                "path": str(path),
+                "kind": path.suffix.lower().lstrip(".") or "file",
+                "size": metadata.st_size,
+                "modified": metadata.st_mtime,
+            }
+            old = merged.get(path)
+            if hit.snippet:
+                row["snippet"] = hit.snippet[:240]
+            elif old and old[0].get("snippet"):
+                row["snippet"] = old[0]["snippet"]
+            merged[path] = row, hit.content_match or bool(old and old[1])
+        ordered = sorted(
+            merged,
+            key=lambda p: rank_key(
+                p,
+                query,
+                content_hit=merged[p][1],
+                modified=merged[p][0]["modified"],
+                folder_hint=str(arguments.get("folder_hint", "")),
+            ),
+        )
+        return {"results": [merged[p][0] for p in ordered[:limit]], "notes": notes}

@@ -117,47 +117,7 @@ class GeminiAdapter:
                 cause=exc,
             ) from exc
 
-    def resolve_image_model(self, *, quality_tier: str = "standard") -> str:
-        try:
-            return self._client.resolve_image_model(quality_tier=quality_tier)
-        except _PASSTHROUGH:
-            raise
-        except Exception as exc:
-            logger.error("GeminiAdapter.resolve_image_model failed: %s", exc)
-            raise AdapterError(
-                f"gemini.resolve_image_model failed: {exc}",
-                source="gemini",
-                cause=exc,
-            ) from exc
 
-    def generate_image(
-        self,
-        *,
-        prompt: str,
-        model: str | None = None,
-        aspect_ratio: str | None = None,
-        num_images: int = 1,
-        person_generation: str | None = None,
-        negative_prompt: str | None = None,
-    ) -> list[dict[str, Any]]:
-        try:
-            return self._client.generate_image(
-                prompt=prompt,
-                model=model,
-                aspect_ratio=aspect_ratio,
-                num_images=num_images,
-                person_generation=person_generation,
-                negative_prompt=negative_prompt,
-            )
-        except _PASSTHROUGH:
-            raise
-        except Exception as exc:
-            logger.error("GeminiAdapter.generate_image failed: %s", exc)
-            raise AdapterError(
-                f"gemini.generate_image failed: {exc}",
-                source="gemini",
-                cause=exc,
-            ) from exc
 
     # Expose underlying client attributes needed by callers.
     @property

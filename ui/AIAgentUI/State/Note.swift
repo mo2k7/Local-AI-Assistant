@@ -125,27 +125,6 @@ struct IPCNote: Decodable {
     }
 }
 
-/// Decodable representation of a note image from the backend.
-struct IPCNoteImage: Decodable {
-    let imageId: String
-    let noteId: String
-    let imageData: String   // base64-encoded
-    let mimeType: String
-    let width: Int
-    let height: Int
-    let altText: String
-
-    enum CodingKeys: String, CodingKey {
-        case imageId = "image_id"
-        case noteId = "note_id"
-        case imageData = "image_data"
-        case mimeType = "mime_type"
-        case width
-        case height
-        case altText = "alt_text"
-    }
-}
-
 /// Decodable representation of a note version from the backend.
 struct IPCNoteVersion: Decodable, Identifiable {
     let versionId: String

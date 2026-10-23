@@ -16,21 +16,11 @@
     "tool": {
       "type": "string",
       "enum": [
-        "search_files",
-        "read_document",
         "browse_web",
         "read_screen",
-        "apply_ops",
-        "open_item",
-        "create_dir",
-        "create_directory",
-        "gen_image",
-        "generate_image",
         "manage_notes",
-        "metadata",
-        "plan_ops",
-        "planner",
-        "computer_use"
+        "computer_use",
+        "files"
       ],
       "description": "Tool name that will be invoked after the user approves."
     },
@@ -42,7 +32,10 @@
     },
     "resource": {
       "type": "object",
-      "required": ["kind", "value"],
+      "required": [
+        "kind",
+        "value"
+      ],
       "properties": {
         "kind": {
           "type": "string",
@@ -77,7 +70,12 @@
     },
     "scope": {
       "type": "string",
-      "enum": ["single", "session", "remember", "resource"],
+      "enum": [
+        "single",
+        "session",
+        "remember",
+        "resource"
+      ],
       "description": "Requested grant scope. T3/T4 calls are silently downgraded to `single` regardless of what is requested."
     }
   },

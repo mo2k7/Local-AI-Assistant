@@ -60,8 +60,6 @@ class _ComputerUseCallingClient:
     def resolve_text_model(self, requested_model: str | None = None) -> str:
         return requested_model or self.model_name
 
-    def resolve_image_model(self, requested_model: str | None = None) -> str:
-        return requested_model or self.model_name
 
     @staticmethod
     def _supports_native_deep_think(model_name: str) -> bool:

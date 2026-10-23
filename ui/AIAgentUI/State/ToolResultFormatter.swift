@@ -21,24 +21,10 @@ enum ToolResultFormatter {
 
         // Dispatch to per-tool fallback renderers
         switch toolName {
-        case "search_files":
-            return renderSearchFiles(payload: payload) ?? content
-        case "get_metadata":
-            return renderGetMetadata(payload: payload) ?? content
-        case "read_text":
-            return renderReadText(payload: payload) ?? content
-        case "extract_content":
-            return renderExtractContent(payload: payload) ?? content
-        case "plan_ops":
-            return renderPlanOps(payload: payload) ?? content
-        case "apply_ops":
-            return renderApplyOps(payload: payload) ?? content
-        case "open_item":
-            return renderOpenItem(payload: payload) ?? content
+        case "files":
+            return renderFiles(payload: payload) ?? content
         case "run_automation":
             return renderRunAutomation(payload: payload) ?? content
-        case "generate_image":
-            return renderGenerateImage(payload: payload) ?? content
         case "browse_web":
             return renderBrowseWeb(payload: payload) ?? content
         default:
@@ -48,6 +34,35 @@ enum ToolResultFormatter {
             }
             return content
         }
+    }
+
+    private static func renderFiles(payload: [String: Any]) -> String? {
+        let output = payload["output"] as? [String: Any] ?? payload
+        if let lines = output["diff_lines"] as? [String] {
+            return lines.map { "- " + $0 }.joined(separator: "\n")
+        }
+        if let text = output["text"] as? String {
+            let body = text.isEmpty ? (output["message"] as? String ?? "No readable text found.") : text
+            return body + ((output["truncated"] as? Bool == true) ? "\n\nMore content is available." : "")
+        }
+        if output["applied"] != nil { return renderApplyOps(payload: payload) }
+        if let rows = output["results"] as? [[String: Any]] {
+            var compatible = output
+            compatible["matches"] = rows
+            let body = renderSearchFiles(payload: ["output": compatible]) ?? "No files found."
+            let notes = output["notes"] as? [String] ?? []
+            return ([body] + notes).joined(separator: "\n")
+        }
+        if let token = output["undo_token"] as? String {
+            return "File change complete. Undo token: `\(token)` (1 hour)."
+        }
+        if let undone = output["undone"] as? String {
+            return "Undid the file change: \(undone)."
+        }
+        if let kind = output["kind"] as? String {
+            return "Type: \(kind). Size: \(humanSize(output["size"]))."
+        }
+        return nil
     }
 
     // MARK: - search_files
@@ -321,60 +336,11 @@ enum ToolResultFormatter {
         return lines.joined(separator: "\n")
     }
 
-    // MARK: - generate_image
-
-    private static func renderGenerateImage(payload: [String: Any]) -> String? {
-        let output = extractOutput(from: payload)
-        guard output["images"] != nil || output["model"] != nil || output["summary"] != nil else {
-            return nil
-        }
-
-        let model = ((output["model"] as? String)?
-            .trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 } ?? "unknown"
-        let summary = ((output["summary"] as? String)?
-            .trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
-        let images = output["images"] as? [[String: Any]] ?? []
-
-        var lines: [String] = ["**Image Generation** — model `\(model)`"]
-        if let summary {
-            lines.append(summary)
-        }
-
-        if images.isEmpty {
-            lines.append("No saved images were returned.")
-            return lines.joined(separator: "\n")
-        }
-
-        lines.append("")
-        lines.append("Generated \(images.count) image(s):")
-
-        for (index, image) in images.prefix(12).enumerated() {
-            let path = ((image["path"] as? String)?
-                .trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 } ?? "unknown-path"
-            let mime = ((image["mime_type"] as? String)?
-                .trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 } ?? "unknown"
-            let width = image["width"] as? Int ?? 0
-            let height = image["height"] as? Int ?? 0
-            let dims = (width > 0 && height > 0) ? "\(width)x\(height)" : "unknown size"
-            let embedded = (image["note_embedded"] as? Bool) == true
-            let embedText = embedded ? "embedded in note" : "saved to file"
-
-            let url = URL(fileURLWithPath: path)
-            let name = url.lastPathComponent.isEmpty ? path : url.lastPathComponent
-            let link = "[\(name)](\(url.absoluteString))"
-            lines.append("- \(index + 1). \(link) — \(dims), \(mime), \(embedText)")
-        }
-        if images.count > 12 {
-            lines.append("- ... \(images.count - 12) additional image(s) omitted")
-        }
-        return lines.joined(separator: "\n")
-    }
-
     // MARK: - browse_web
 
     private static func renderBrowseWeb(payload: [String: Any]) -> String? {
         let output = extractOutput(from: payload)
-        guard output["final_url"] != nil || output["url"] != nil || output["content"] != nil else {
+        guard output["final_url"] != nil || output["url"] != nil || output["content"] != nil || output["text"] != nil else {
             return nil
         }
 
@@ -386,7 +352,7 @@ enum ToolResultFormatter {
             .trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
         let profile = ((output["effective_browse_profile"] as? String)?
             .trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
-        let content = ((output["content"] as? String)?
+        let content = ((output["text"] as? String ?? output["content"] as? String)?
             .trimmingCharacters(in: .whitespacesAndNewlines)) ?? ""
         let contentType = ((output["content_type"] as? String)?
             .trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 } ?? "unknown"

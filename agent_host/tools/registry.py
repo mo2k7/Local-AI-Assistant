@@ -34,7 +34,7 @@ from agent_host.adapters.modes.teacher.config import (  # noqa: E402,F401 — re
 )
 
 NOTE_TOOL_NAMES: frozenset[str] = frozenset(
-    {"manage_notes", "generate_image"}
+    {"manage_notes"}
 )
 
 
@@ -44,7 +44,6 @@ NOTE_TOOL_NAMES: frozenset[str] = frozenset(
 
 from agent_host.contracts.types.tool_context import (  # noqa: E402,F401
     NoteToolContext,
-    ImageToolContext,
     ScreenToolContext,
 )
 

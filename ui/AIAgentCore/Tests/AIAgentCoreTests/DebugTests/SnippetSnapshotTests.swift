@@ -63,7 +63,6 @@ final class SnippetSnapshotTests: XCTestCase {
         case "browse_web": return "Looking up the web…"
         case "manage_notes": return "Working with your notes…"
         case "apply_ops": return "Applying changes…"
-        case "gen_image": return "Generating an image…"
         case "create_dir": return "Creating a folder…"
         case "open_item": return "Opening…"
         case "read_screen": return "Reading the screen…"

@@ -288,7 +288,7 @@ enum NoteMarkdownParser {
     // MARK: - Image Parser
 
     private static func parseImageLine(_ line: String) -> (alt: String, ref: String)? {
-        // Matches: ![alt text](note-image://uuid) or ![alt text](any-url)
+        // Matches: ![alt text](any-url)
         guard line.hasPrefix("![") else { return nil }
         guard let closeBracket = line.firstIndex(of: "]"),
               closeBracket > line.index(line.startIndex, offsetBy: 2) else { return nil }
@@ -349,8 +349,6 @@ func noteInlineMarkdownStudy(_ source: String) -> AttributedString {
 /// Renders an array of MarkdownBlocks with note-appropriate compact styling.
 struct NoteMarkdownView: View {
     let blocks: [MarkdownBlock]
-    /// Optional async closure to fetch a note image by ID. When nil, image blocks show a placeholder.
-    var imageFetcher: ((String) async -> PlatformImage?)?
     /// Optional note type — study-type notes get key-term pill treatment on bold text.
     var noteType: String?
     /// Optional callback when a `[[note-id]]` cross-reference link is tapped.
@@ -469,7 +467,7 @@ struct NoteMarkdownView: View {
             tableView(headers: headers, rows: rows)
 
         case .image(let altText, let imageRef):
-            NoteImageView(altText: altText, imageRef: imageRef, fetcher: imageFetcher)
+            NoteImageView(altText: altText, imageRef: imageRef)
         }
     }
 
@@ -541,31 +539,18 @@ struct NoteMarkdownView: View {
 // MARK: - NoteImageView
 
 /// Async-loading image view for note-embedded images.
-/// Extracts the image_id from a `note-image://` URI, fetches via the provided closure,
 /// and renders the image with rounded corners and an alt-text caption.
 struct NoteImageView: View {
     let altText: String
     let imageRef: String
-    var fetcher: ((String) async -> PlatformImage?)?
 
     @State private var platformImage: PlatformImage?
     @State private var isLoading: Bool = false
     @State private var didFail: Bool = false
 
-    /// Extracts image ID from "note-image://uuid" URI.
-    private var imageId: String? {
-        guard imageRef.hasPrefix("note-image://") else { return nil }
-        let id = String(imageRef.dropFirst("note-image://".count))
-        return id.isEmpty ? nil : id
-    }
-
     private var resolvedURL: URL? {
         let trimmed = imageRef.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
-
-        if trimmed.hasPrefix("note-image://") {
-            return nil
-        }
 
         if trimmed.hasPrefix("/") {
             return URL(fileURLWithPath: trimmed)
@@ -632,7 +617,7 @@ struct NoteImageView: View {
                 .background(Color.textPrimary.opacity(0.03))
                 .clipShape(RoundedRectangle(cornerRadius: 6))
             } else {
-                // Placeholder for non-note-image refs or no fetcher
+                // Placeholder for unsupported image references
                 HStack(spacing: 6) {
                     Image(systemName: "photo")
                         .foregroundColor(.secondaryBlue)
@@ -656,15 +641,6 @@ struct NoteImageView: View {
         guard !isLoading else { return }
         isLoading = true
         defer { isLoading = false }
-
-        if let imageId, let fetcher {
-            if let image = await fetcher(imageId) {
-                platformImage = image
-                return
-            }
-            didFail = true
-            return
-        }
 
         guard let resolvedURL else { return }
         if let image = await loadPlatformImage(from: resolvedURL) {

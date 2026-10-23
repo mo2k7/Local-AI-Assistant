@@ -1,4 +1,5 @@
 """Pytest configuration and shared fixtures."""
+
 from __future__ import annotations
 
 import hashlib
@@ -83,9 +84,8 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
     )
     if not changed:
         return
-    message = (
-        "TEST ISOLATION BREACH: the suite modified tracked security files: "
-        + ", ".join(changed)
+    message = "TEST ISOLATION BREACH: the suite modified tracked security files: " + ", ".join(
+        changed
     )
     reporter = session.config.pluginmanager.get_plugin("terminalreporter")
     if reporter is not None:
@@ -93,7 +93,6 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
     else:  # pragma: no cover
         print(message, file=sys.stderr)
     session.exitstatus = pytest.ExitCode.TESTS_FAILED
-
 
 
 @pytest.fixture(autouse=True)
@@ -109,13 +108,12 @@ def isolate_writable_state(monkeypatch: pytest.MonkeyPatch, tmp_path_factory) ->
     monkeypatch.setenv("PYTHON_DOTENV_DISABLED", "1")
 
     state_dir = tmp_path_factory.mktemp("isolated-state")
-    monkeypatch.setenv(
-        "AI_AGENT_UNIFIED_PLANNING_HASH_PIN_STORE",
-        str(state_dir / "security" / "unified_planning_hash_store.json"),
+    monkeypatch.setattr(
+        "agent_host.adapters.tools.files.operation_engine.FileOperationEngine._trash_directory",
+        staticmethod(lambda: state_dir / "Trash"),
     )
     monkeypatch.setenv("AI_AGENT_MEMORY_ROOT", str(state_dir / "memory"))
     monkeypatch.setenv("AI_AGENT_AUDIT_LOG_PATH", str(state_dir / "audit" / "audit.log"))
-    monkeypatch.setenv("AI_AGENT_IMAGE_OUTPUT_ROOT", str(state_dir / "images"))
     monkeypatch.setenv("AI_AGENT_ARTIFACT_DIR", str(state_dir / "artifacts"))
 
     # Second guard: neuter the already-imported ``load_dotenv`` reference in
@@ -124,6 +122,19 @@ def isolate_writable_state(monkeypatch: pytest.MonkeyPatch, tmp_path_factory) ->
     if main_module is not None and hasattr(main_module, "load_dotenv"):
         monkeypatch.setattr(main_module, "load_dotenv", lambda *_a, **_k: False)
     return state_dir
+
+
+@pytest.fixture(autouse=True)
+def isolate_external_browser_rendering(monkeypatch):
+    # Real WebKit tests use the renderer with an injected local origin. Existing
+    # fake-fetch tests must never accidentally navigate a public website.
+    from agent_host.adapters.tools.browse_web import handler
+    from agent_host.adapters.tools.browse_web.render import RenderError
+
+    def unavailable(*_args, **_kwargs):
+        raise RenderError("External rendering disabled in isolated tests")
+
+    monkeypatch.setattr(handler, "_render_for_extraction", unavailable)
 
 
 @pytest.fixture
@@ -158,74 +169,6 @@ def patch_memory_keychain(monkeypatch):
     monkeypatch.setattr("agent_host.memory.keychain._load_from_keychain", lambda: b"k" * 32)
 
 
-class FakeUnifiedPlanner:
-    """Deterministic planner stub used in tests.
-
-    Replaces the real UnifiedPlanningEngine so tests don't need the
-    ``unified-planning`` package installed.
-    """
-
-    version = "test-stub"
-    policy_checksum = "test-policy-checksum"
-    policy_attestation_verified = True
-    package_hash = "test-package-hash"
-    package_hash_verified = True
-    package_hash_pinned = False
-    package_hash_auto_rotate_enabled = False
-
-    def analyze_complexity(self, *, steps, dependency_count):
-        op_count = len(steps) if isinstance(steps, list) else 0
-        score = op_count + int(dependency_count)
-        if score <= 3:
-            level = "low"
-            strategy = "linear"
-        elif score <= 8:
-            level = "medium"
-            strategy = "dependency_ordered"
-        else:
-            level = "high"
-            strategy = "risk_first_structured"
-        return {
-            "score": score,
-            "level": level,
-            "strategy": strategy,
-            "factors": {
-                "op_count": op_count,
-                "destructive_op_count": 0,
-                "invalid_op_count": 0,
-                "dependency_count": int(dependency_count),
-            },
-        }
-
-    def plan_order(self, *, step_count, dependencies):
-        _ = dependencies
-        return {
-            "engine": "unified-planning",
-            "engine_version": self.version,
-            "engine_name": "test-stub",
-            "status": "SOLVED_SATISFICING",
-            "ordered_indices": list(range(int(step_count))),
-        }
-
-
-@pytest.fixture(autouse=True)
-def patch_secure_planner(monkeypatch):
-    """Use a deterministic local planner stub in tests.
-
-    Production still requires unified-planning; this patch is test-only to avoid
-    external dependency installation in constrained CI/sandbox environments.
-
-    Since ToolExecutor now receives plugins via DI (no internal
-    ``_build_planner_engine``), this fixture patches the
-    ``UnifiedPlanningEngine`` class itself so any code that instantiates
-    it (including test helpers that build plugins) gets the fake.
-    """
-    monkeypatch.setattr(
-        "agent_host.planning.UnifiedPlanningEngine",
-        FakeUnifiedPlanner,
-    )
-
-
 def build_tool_executor(
     tmp_path: Path,
     *,
@@ -237,30 +180,36 @@ def build_tool_executor(
 
     Shared helper for all test files that need a working executor.
     """
-    from agent_host.adapters.tools.create_directory import CreateDirectoryPlugin
-    from agent_host.adapters.tools.open_item import OpenItemPlugin
-    from agent_host.adapters.tools.read_document import ReadDocumentPlugin
-    from agent_host.adapters.tools.planner import PlannerPlugin
-    from agent_host.adapters.tools.plan_ops import PlanOpsPlugin
-    from agent_host.adapters.tools.apply_ops import ApplyOpsPlugin
-    from agent_host.adapters.tools.browse_web import BrowseWebPlugin
-    from agent_host.adapters.tools.search_files import SearchFilesPlugin
     from agent_host.adapters.storage.in_memory_plan_store import InMemoryPlanStore
+    from agent_host.adapters.tools.files import FilesPlugin
+    from agent_host.adapters.tools.browse_web import BrowseWebPlugin
     from agent_host.tools.executor import ToolExecutor
 
-    planner_engine = FakeUnifiedPlanner()
-    plan_store = InMemoryPlanStore()
-    roots_list = [tmp_path.resolve()]
-
     plugins = [
-        CreateDirectoryPlugin(allowed_roots=roots_list),
-        OpenItemPlugin(allowed_roots=roots_list, enable=enable_open_item),
-        ReadDocumentPlugin(allowed_roots=roots_list),
-        PlannerPlugin(planner_engine=planner_engine, plan_store=plan_store, allowed_roots=roots_list),
-        PlanOpsPlugin(planner_engine=planner_engine, plan_store=plan_store, allowed_roots=roots_list),
-        ApplyOpsPlugin(plan_store=plan_store, allowed_roots=roots_list, enable_open_item=enable_open_item),
+        FilesPlugin(
+            plan_store=InMemoryPlanStore(),
+            allowed_roots=[tmp_path.resolve()],
+            search_scan_limit=max(200, search_scan_limit),
+        ),
         BrowseWebPlugin(),
-        SearchFilesPlugin(allowed_roots=roots_list, search_scan_limit=max(200, search_scan_limit)),
     ]
-
     return ToolExecutor(plugins=plugins, event_bus=event_bus)
+
+
+def apply_files_for_test(executor, arguments):
+    """Exercise the real files approval boundary with an explicit fake owner click."""
+    import asyncio
+    from agent_host.contracts.types.tool_context import FileToolContext
+
+    async def approve(_request):
+        return "once"
+
+    async def execute(args):
+        return await asyncio.to_thread(executor.execute, "files", args)
+
+    return asyncio.run(
+        executor.get("files").execute_scoped(
+            {"action": "apply", **arguments},
+            ctx=FileToolContext(request_approval=approve, execute=execute),
+        )
+    )

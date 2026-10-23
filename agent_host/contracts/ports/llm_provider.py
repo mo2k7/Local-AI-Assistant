@@ -48,20 +48,3 @@ class LLMProvider(Protocol):
     def list_models(self, *, filter_action: str | None = None) -> list[dict[str, Any]]:
         """List available models, optionally filtered by action."""
         ...
-
-    def resolve_image_model(self, *, quality_tier: str = "standard") -> str:
-        """Resolve the best available image generation model."""
-        ...
-
-    def generate_image(
-        self,
-        *,
-        prompt: str,
-        model: str | None = None,
-        aspect_ratio: str | None = None,
-        num_images: int = 1,
-        person_generation: str | None = None,
-        negative_prompt: str | None = None,
-    ) -> list[dict[str, Any]]:
-        """Generate images from a text prompt."""
-        ...

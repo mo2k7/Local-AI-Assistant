@@ -13,7 +13,9 @@ import json
 import re
 import unicodedata
 from typing import Any
-from urllib.parse import unquote
+from urllib.parse import unquote, urljoin, urlsplit
+
+import trafilatura
 
 from agent_host.tools.executor import ToolExecutionError
 
@@ -336,6 +338,56 @@ def _detect_content_warnings(text: str, url: str) -> list[str]:
 # HTML content extraction & markdown conversion
 # ---------------------------------------------------------------------------
 
+def compact_text(text: str, limit: int = 12000) -> str:
+    """Keep whole paragraphs whenever the first paragraph fits the budget."""
+    if len(text) <= limit:
+        return text
+    cut = text.rfind("\n\n", 0, limit + 1)
+    if cut < 1:
+        cut = text.rfind("\n", 0, limit + 1)
+    if cut < 1:
+        cut = text.rfind(" ", 0, limit + 1)
+    return text[:cut if cut > 0 else limit].rstrip()
+
+
+def _markdown_table(table: Any) -> str:
+    rows = []
+    for row in table.find_all("tr", limit=101):
+        cells = [re.sub(r"\s+", " ", cell.get_text(" ", strip=True)).replace("|", "\\|")[:500]
+                 for cell in row.find_all(["td", "th"], recursive=False)[:20]]
+        if cells:
+            rows.append(cells)
+    if not rows:
+        return ""
+    width = max(map(len, rows))
+    lines = ["| " + " | ".join(row + [""] * (width - len(row))) + " |" for row in rows]
+    lines.insert(1, "| " + " | ".join(["---"] * width) + " |")
+    return "\n".join(lines)
+
+
+def compact_fields(text: str, url: str) -> dict[str, Any]:
+    """Derive secondary fields from the same final, policy-filtered text."""
+    text = compact_text(text)
+    tables = [block for block in text.split("\n\n")
+              if re.search(r"(?m)^\|?\s*:?-{3,}", block)]
+    links = []
+    seen = set()
+    for label, target in re.findall(r"(?<!!)\[([^]\n]{1,200})\]\(([^)\s]{1,2048})\)", text):
+        target = urljoin(url, target)
+        try:
+            parsed = urlsplit(target)
+            if parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.username:
+                continue
+        except ValueError:
+            continue
+        if target not in seen:
+            links.append({"title": label, "url": target})
+            seen.add(target)
+        if len(links) == 10:
+            break
+    return {"text": text, "tables": tables[:10], "links_of_interest": links}
+
+
 def _extract_content_from_html(
     raw_html: str,
     url: str,
@@ -416,18 +468,32 @@ def _extract_content_from_html(
         for tag in soup.find_all(tag_name):
             tag.decompose()
 
-    # --- Extract main content and convert to markdown ---
+    # Keep structural HTML in the fallback so tables, code and links survive.
+    for tag in soup.find_all(["nav", "footer", "aside", "form"]):
+        tag.decompose()
     main_content = _extract_main_content_heuristic(soup)
-    content_soup = BeautifulSoup(main_content, "html.parser") if main_content and len(main_content) > 100 else soup
-    result["extraction_method"] = "markdown_conversion"
+    content_soup = BeautifulSoup(main_content, "html.parser") if main_content else soup
+    try:
+        primary = trafilatura.extract(
+            raw_html, url=url, output_format="markdown", include_tables=True,
+            include_links=True, include_formatting=True, include_comments=True,
+            favor_precision=True, fast=True,
+        ) or ""
+    except Exception:
+        # The fallback has no network access and sees the same capped HTML.
+        primary = ""
+    result["extraction_method"] = "trafilatura" if len(primary.strip()) >= 200 else "markdown_conversion"
     result["content_format"] = "markdown"
-    result["content"] = _html_to_markdown(content_soup)
-
-    # Enforce size cap.
-    if len(result["content"]) > _MAX_CONTENT_EXTRACT_CHARS:
-        result["content"] = result["content"][:_MAX_CONTENT_EXTRACT_CHARS]
-        result["content_truncated"] = True
-        result["content_truncated_at_chars"] = _MAX_CONTENT_EXTRACT_CHARS
+    extracted = primary if len(primary.strip()) >= 200 else _html_to_markdown(content_soup)
+    extracted = _sanitize_extracted_text(extracted)
+    result["content"] = compact_text(extracted)
+    result["content_truncated"] = len(result["content"]) < len(extracted)
+    if result["content_truncated"]:
+        result["content_truncated_at_chars"] = len(result["content"])
+    result["url"] = url
+    if result["published_at"]:
+        result["published"] = result["published_at"]
+    result.update(compact_fields(result["content"], url))
 
     result["content_length_chars"] = len(result["content"])
     return result
@@ -545,9 +611,15 @@ def _html_to_markdown(soup: Any) -> str:
             lines.append("\n---\n")
             return
 
-        # Paragraphs and divs
-        if tag in ("p", "div", "section", "article"):
-            text = el.get_text(strip=True)
+        if tag == "table":
+            lines.append("\n" + _markdown_table(el) + "\n")
+            return
+
+        if tag == "p":
+            # Preserve inline links/code while keeping one coherent paragraph.
+            for anchor in el.find_all("a", href=True):
+                anchor.replace_with(f"[{anchor.get_text(' ', strip=True)}]({anchor['href']})")
+            text = el.get_text(" ", strip=True)
             if text:
                 lines.append(f"\n{text}\n")
             return
@@ -577,7 +649,7 @@ def _extract_main_content_heuristic(soup: Any) -> str:
         best = max(semantic_elements, key=lambda el: len(el.get_text(strip=True)))
         text = best.get_text(strip=True)
         if len(text) > 200:
-            return _sanitize_extracted_text(best.get_text("\n"))
+            return str(best)
 
     # Fall back to scoring all block-level containers.
     candidates: list[tuple[float, Any]] = []
@@ -614,7 +686,7 @@ def _extract_main_content_heuristic(soup: Any) -> str:
 
     candidates.sort(key=lambda pair: pair[0], reverse=True)
     best_tag = candidates[0][1]
-    return _sanitize_extracted_text(best_tag.get_text("\n"))
+    return str(best_tag)
 
 
 # ---------------------------------------------------------------------------

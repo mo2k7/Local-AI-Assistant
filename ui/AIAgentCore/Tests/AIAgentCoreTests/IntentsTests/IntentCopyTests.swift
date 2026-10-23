@@ -35,15 +35,15 @@ final class IntentCopyTests: XCTestCase {
 
     func test_header_search_files_toolStart() {
         XCTAssertEqual(
-            IntentCopy.header(toolName: "search_files", eventKind: .toolStart),
+            IntentCopy.header(toolName: "files", eventKind: .toolStart, subAction: "find"),
             "Searching your files…"
         )
     }
 
     func test_header_read_document_toolStart() {
         XCTAssertEqual(
-            IntentCopy.header(toolName: "read_document", eventKind: .toolStart),
-            "Reading your document…"
+            IntentCopy.header(toolName: "files", eventKind: .toolStart, subAction: "read"),
+            "Reading your file…"
         )
     }
 
@@ -80,15 +80,12 @@ final class IntentCopyTests: XCTestCase {
         )
     }
 
-    func test_header_apply_ops_and_other_known_tools() {
-        XCTAssertEqual(IntentCopy.header(toolName: "apply_ops",   eventKind: .toolStart), "Applying changes…")
-        XCTAssertEqual(IntentCopy.header(toolName: "gen_image",   eventKind: .toolStart), "Generating an image…")
-        XCTAssertEqual(IntentCopy.header(toolName: "create_dir",  eventKind: .toolStart), "Creating a folder…")
-        XCTAssertEqual(IntentCopy.header(toolName: "open_item",   eventKind: .toolStart), "Opening…")
+    func test_header_files_actions() {
+        XCTAssertEqual(IntentCopy.header(toolName: "files", eventKind: .toolStart, subAction: "apply"), "Applying file changes…")
+        XCTAssertEqual(IntentCopy.header(toolName: "files", eventKind: .toolStart, subAction: "info"), "Checking file details…")
+        XCTAssertEqual(IntentCopy.header(toolName: "files", eventKind: .toolStart, subAction: "propose"), "Preparing file changes…")
+        XCTAssertEqual(IntentCopy.header(toolName: "files", eventKind: .toolStart), "Working with your files…")
         XCTAssertEqual(IntentCopy.header(toolName: "read_screen", eventKind: .toolStart), "Reading the screen…")
-        XCTAssertEqual(IntentCopy.header(toolName: "metadata",    eventKind: .toolStart), "Checking file details…")
-        XCTAssertEqual(IntentCopy.header(toolName: "plan_ops",    eventKind: .toolStart), "Planning…")
-        XCTAssertEqual(IntentCopy.header(toolName: "planner",     eventKind: .toolStart), "Planning…")
     }
 
     func test_header_unknownTool_fallsBackToWorking() {
@@ -120,12 +117,8 @@ final class IntentCopyTests: XCTestCase {
 
     // MARK: actionVerb (§10.2)
 
-    func test_actionVerb_forAll12Tools_returnsMeaningfulVerb() {
-        let tools = [
-            "search_files", "read_document", "browse_web", "manage_notes",
-            "apply_ops", "gen_image", "create_dir", "open_item",
-            "read_screen", "metadata", "plan_ops", "planner"
-        ]
+    func test_actionVerb_forSupportedTools_returnsMeaningfulVerb() {
+        let tools = ["files", "browse_web", "manage_notes", "read_screen"]
         for tool in tools {
             let verb = IntentCopy.actionVerb(tool: tool)
             XCTAssertFalse(verb.isEmpty, "\(tool) should have a verb")
@@ -134,18 +127,10 @@ final class IntentCopyTests: XCTestCase {
     }
 
     func test_actionVerb_specificMappings() {
-        XCTAssertEqual(IntentCopy.actionVerb(tool: "search_files"),  "searching your files")
-        XCTAssertEqual(IntentCopy.actionVerb(tool: "read_document"), "reading your document")
-        XCTAssertEqual(IntentCopy.actionVerb(tool: "browse_web"),    "browsing the web")
-        XCTAssertEqual(IntentCopy.actionVerb(tool: "manage_notes"),  "working with your notes")
-        XCTAssertEqual(IntentCopy.actionVerb(tool: "apply_ops"),     "applying changes")
-        XCTAssertEqual(IntentCopy.actionVerb(tool: "gen_image"),     "generating the image")
-        XCTAssertEqual(IntentCopy.actionVerb(tool: "create_dir"),    "creating the folder")
-        XCTAssertEqual(IntentCopy.actionVerb(tool: "open_item"),     "opening")
-        XCTAssertEqual(IntentCopy.actionVerb(tool: "read_screen"),   "reading the screen")
-        XCTAssertEqual(IntentCopy.actionVerb(tool: "metadata"),      "checking file details")
-        XCTAssertEqual(IntentCopy.actionVerb(tool: "plan_ops"),      "planning")
-        XCTAssertEqual(IntentCopy.actionVerb(tool: "planner"),       "planning")
+        XCTAssertEqual(IntentCopy.actionVerb(tool: "files"), "working with your files")
+        XCTAssertEqual(IntentCopy.actionVerb(tool: "browse_web"), "browsing the web")
+        XCTAssertEqual(IntentCopy.actionVerb(tool: "manage_notes"), "working with your notes")
+        XCTAssertEqual(IntentCopy.actionVerb(tool: "read_screen"), "reading the screen")
     }
 
     func test_actionVerb_unknownTool_returnsFallback() {
@@ -157,28 +142,22 @@ final class IntentCopyTests: XCTestCase {
 
     func test_actionButton_t0_returnsEmpty() {
         XCTAssertEqual(
-            IntentCopy.actionButton(tool: "apply_ops", action: "Delete", tier: "t0"),
+            IntentCopy.actionButton(tool: "files", action: "Delete", tier: "t0"),
             ""
         )
     }
 
     func test_actionButton_t1_returnsEmpty() {
         XCTAssertEqual(
-            IntentCopy.actionButton(tool: "apply_ops", action: "Move", tier: "t1"),
+            IntentCopy.actionButton(tool: "files", action: "Move", tier: "t1"),
             ""
         )
     }
 
-    func test_actionButton_gen_image_t1_returnsEmpty() {
-        XCTAssertEqual(
-            IntentCopy.actionButton(tool: "gen_image", action: "Generate", tier: "t1"),
-            ""
-        )
-    }
 
     func test_actionButton_apply_ops_t3_withCount() {
         XCTAssertEqual(
-            IntentCopy.actionButton(tool: "apply_ops", action: "Delete", tier: "t3", itemCount: 3),
+            IntentCopy.actionButton(tool: "files", action: "Delete", tier: "t3", itemCount: 3),
             "Delete 3 files"
         )
     }
@@ -186,41 +165,29 @@ final class IntentCopyTests: XCTestCase {
     func test_actionButton_apply_ops_t3_withCountOne_usesActionOnly() {
         // count == 1 should not pluralise / interpolate; spec says ">1".
         XCTAssertEqual(
-            IntentCopy.actionButton(tool: "apply_ops", action: "Delete", tier: "t3", itemCount: 1),
+            IntentCopy.actionButton(tool: "files", action: "Delete", tier: "t3", itemCount: 1),
             "Delete"
         )
     }
 
     func test_actionButton_apply_ops_t3_noCount_usesAction() {
         XCTAssertEqual(
-            IntentCopy.actionButton(tool: "apply_ops", action: "Move", tier: "t3"),
+            IntentCopy.actionButton(tool: "files", action: "Move", tier: "t3"),
             "Move"
         )
     }
 
     func test_actionButton_apply_ops_t3_emptyAction_fallsBackToApply() {
         XCTAssertEqual(
-            IntentCopy.actionButton(tool: "apply_ops", action: "", tier: "t3"),
+            IntentCopy.actionButton(tool: "files", action: "", tier: "t3"),
             "Apply"
         )
     }
 
     func test_actionButton_apply_ops_t4_emptyAction_withCount() {
         XCTAssertEqual(
-            IntentCopy.actionButton(tool: "apply_ops", action: "", tier: "t4", itemCount: 47),
+            IntentCopy.actionButton(tool: "files", action: "", tier: "t4", itemCount: 47),
             "Apply 47 files"
-        )
-    }
-
-    func test_actionButton_open_item_t2_alwaysOpen() {
-        XCTAssertEqual(
-            IntentCopy.actionButton(tool: "open_item", action: "Open", tier: "t2"),
-            "Open"
-        )
-        // Spec says "Open" regardless of what the LLM authored.
-        XCTAssertEqual(
-            IntentCopy.actionButton(tool: "open_item", action: "Call", tier: "t3"),
-            "Open"
         )
     }
 
@@ -293,8 +260,8 @@ final class IntentCopyTests: XCTestCase {
 
     func test_errorDialog_toolInternalError_interpolatesVerb() {
         XCTAssertEqual(
-            IntentCopy.errorDialog(variant: .toolInternalError, toolName: "search_files"),
-            "Something went wrong while searching your files. The app has the details."
+            IntentCopy.errorDialog(variant: .toolInternalError, toolName: "files"),
+            "Something went wrong while working with your files. The app has the details."
         )
     }
 
@@ -347,7 +314,7 @@ final class IntentCopyTests: XCTestCase {
     func test_errorDialog_everyVariantHasAMapping() {
         let allowedEmpty: Set<ErrorVariantKey> = [.permissionBypassAttempt]
         for variant in ErrorVariantKey.allCases {
-            let text = IntentCopy.errorDialog(variant: variant, toolName: "apply_ops")
+            let text = IntentCopy.errorDialog(variant: variant, toolName: "files")
             if allowedEmpty.contains(variant) {
                 XCTAssertEqual(text, "", "\(variant) should be empty")
             } else {

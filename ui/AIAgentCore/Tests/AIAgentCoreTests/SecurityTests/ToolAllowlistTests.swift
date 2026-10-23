@@ -18,21 +18,14 @@ final class ToolAllowlistTests: XCTestCase {
         }
     }
 
-    func test_knownTools_hasExactly12() {
-        XCTAssertEqual(ToolAllowlist.knownTools.count, 12)
+    func test_knownTools_hasExactly4() {
+        XCTAssertEqual(ToolAllowlist.knownTools.count, 4)
         // And no dupes.
-        XCTAssertEqual(Set(ToolAllowlist.knownTools).count, 12)
+        XCTAssertEqual(Set(ToolAllowlist.knownTools).count, 4)
     }
 
     func test_knownTools_matchesSpecEnum() {
-        // Spec §7.2 enum: search_files, read_document, browse_web,
-        // read_screen, apply_ops, open_item, create_dir, gen_image,
-        // manage_notes, metadata, plan_ops, planner.
-        let expected: Set<String> = [
-            "search_files", "read_document", "browse_web", "read_screen",
-            "apply_ops", "open_item", "create_dir", "gen_image",
-            "manage_notes", "metadata", "plan_ops", "planner"
-        ]
+        let expected: Set<String> = ["files", "browse_web", "read_screen", "manage_notes"]
         XCTAssertEqual(Set(ToolAllowlist.knownTools), expected)
     }
 
@@ -51,11 +44,11 @@ final class ToolAllowlistTests: XCTestCase {
 
     func test_setEnabled_preservesOthers() {
         let before = ToolAllowlist.default
-        let after = before.setEnabled("apply_ops", false)
+        let after = before.setEnabled("files", false)
 
-        XCTAssertFalse(after.isEnabled("apply_ops"))
+        XCTAssertFalse(after.isEnabled("files"))
         // Every other known tool should still be enabled.
-        for tool in ToolAllowlist.knownTools where tool != "apply_ops" {
+        for tool in ToolAllowlist.knownTools where tool != "files" {
             XCTAssertTrue(
                 after.isEnabled(tool),
                 "Disabling apply_ops should not affect \(tool)"
@@ -66,22 +59,22 @@ final class ToolAllowlistTests: XCTestCase {
     func test_setEnabled_updatesTimestamp() {
         let before = ToolAllowlist.default
         let now = Date(timeIntervalSince1970: 2_000_000_000)
-        let after = before.setEnabled("apply_ops", false, now: now)
+        let after = before.setEnabled("files", false, now: now)
         XCTAssertEqual(after.updatedAt, now)
         XCTAssertNotEqual(after.updatedAt, before.updatedAt)
     }
 
     func test_setEnabled_reEnable_roundTrips() {
-        let disabled = ToolAllowlist.default.setEnabled("apply_ops", false)
-        let reEnabled = disabled.setEnabled("apply_ops", true)
-        XCTAssertTrue(reEnabled.isEnabled("apply_ops"))
+        let disabled = ToolAllowlist.default.setEnabled("files", false)
+        let reEnabled = disabled.setEnabled("files", true)
+        XCTAssertTrue(reEnabled.isEnabled("files"))
     }
 
     func test_setEnabled_returnsNewInstance() {
         // Value type — original must be unchanged.
         let original = ToolAllowlist.default
-        _ = original.setEnabled("apply_ops", false)
-        XCTAssertTrue(original.isEnabled("apply_ops"))
+        _ = original.setEnabled("files", false)
+        XCTAssertTrue(original.isEnabled("files"))
     }
 
     // MARK: - Codable
@@ -91,7 +84,7 @@ final class ToolAllowlistTests: XCTestCase {
         // fractional seconds) round-trips exactly.
         let fixedDate = Date(timeIntervalSince1970: 1_700_000_000)
         let original = ToolAllowlist.default
-            .setEnabled("apply_ops", false, now: fixedDate)
+            .setEnabled("files", false, now: fixedDate)
             .setEnabled("read_screen", false, now: fixedDate)
 
         let encoder = JSONEncoder()
@@ -103,7 +96,7 @@ final class ToolAllowlistTests: XCTestCase {
         let decoded = try decoder.decode(ToolAllowlist.self, from: data)
 
         XCTAssertEqual(decoded, original)
-        XCTAssertFalse(decoded.isEnabled("apply_ops"))
+        XCTAssertFalse(decoded.isEnabled("files"))
         XCTAssertFalse(decoded.isEnabled("read_screen"))
         XCTAssertTrue(decoded.isEnabled("browse_web"))
     }
@@ -111,7 +104,7 @@ final class ToolAllowlistTests: XCTestCase {
     func test_codable_preservesVersion() throws {
         let custom = ToolAllowlist(
             version: 99,
-            perToolEnabled: ["apply_ops": false],
+            perToolEnabled: ["files": false],
             updatedAt: Date(timeIntervalSince1970: 1)
         )
         let encoder = JSONEncoder()
@@ -129,12 +122,12 @@ final class ToolAllowlistTests: XCTestCase {
     func test_equatable_sameContents_areEqual() {
         let a = ToolAllowlist(
             version: 1,
-            perToolEnabled: ["apply_ops": true],
+            perToolEnabled: ["files": true],
             updatedAt: Date(timeIntervalSince1970: 10)
         )
         let b = ToolAllowlist(
             version: 1,
-            perToolEnabled: ["apply_ops": true],
+            perToolEnabled: ["files": true],
             updatedAt: Date(timeIntervalSince1970: 10)
         )
         XCTAssertEqual(a, b)
@@ -142,7 +135,7 @@ final class ToolAllowlistTests: XCTestCase {
 
     func test_equatable_differentStates_areUnequal() {
         let a = ToolAllowlist.default
-        let b = a.setEnabled("apply_ops", false)
+        let b = a.setEnabled("files", false)
         XCTAssertNotEqual(a, b)
     }
 }

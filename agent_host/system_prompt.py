@@ -173,17 +173,15 @@ def format_tool_belt(tools: Sequence[dict[str, Any]]) -> str:
         ]
     )
 
-    if "search_files" in available_tool_names:
-        lines.extend(
-            [
-                "- Use `search_files` to discover candidate local paths when the user does not provide exact paths.",
-                "- Do not pass the full user sentence as `query`; extract only filename/content tokens plus structured filters.",
-            ]
-        )
-    if "read_document" in available_tool_names:
-        lines.append(
-            "- Use `read_document` to inspect files. Adjust the `mode` to switch between plain text, code analysis, PDF scraping, or bare metadata lookup."
-        )
+    if "files" in available_tool_names:
+        lines.extend([
+            "- Use `files` action=find to locate paths with query, extensions and folder_hint.",
+            "- Use action=read for document text, tables or on-device OCR; action=info for metadata.",
+            "- Follow a read result's `next` arguments when truncated; never assume it is complete.",
+            "- create_folder, rename and copy change one item and return an expiring undo_token.",
+            "- Moves, bulk changes and deletion require action=propose with ops, then action=apply.",
+            "- apply asks the owner to approve the exact plan. Deletion always goes to Trash.",
+        ])
     if "manage_notes" in available_tool_names:
         lines.append(
             "- Use `manage_notes` for ALL note-taking requests. If the user asks you to format, summarize, or generate a quiz, compose the content yourself and then use `action=\"update\"` or `action=\"create\"` to save it."
@@ -204,25 +202,12 @@ def format_tool_belt(tools: Sequence[dict[str, Any]]) -> str:
         lines.append(
             "- Use `read_screen` only when the user refers to visible screen content like 'this page', 'this site', or 'what's on screen'. Do not replace it with web search."
         )
-    if "planner" in available_tool_names:
-        lines.append(
-            "- Use `planner` to analyze or re-evaluate a complex operational goal before proposing execution steps."
-        )
-    if "plan_ops" in available_tool_names:
-        lines.append(
-            "- Use `plan_ops` to build explicit file operation sequences. Do not call it for pure explanation or information-only tasks."
-        )
-    if "apply_ops" in available_tool_names:
-        lines.append(
-            "- Use `apply_ops` only when a concrete plan already exists and the user wants execution, not merely advice or a preview."
-        )
     if "computer_use" in available_tool_names:
         lines.extend(
             [
                 "- Use `computer_use` whenever the user wants you to **operate the Mac like a human would**: open an app and interact with it, click/type/scroll, browse inside an app (Safari, Mail, etc.), or run terminal commands as part of a task. It works live and element-precise: it reads the screen's accessibility elements (with a screenshot), acts on exact controls, and checks each step's effect while the user watches and can pause, steer or take over.",
                 "- `computer_use` stops for the user's OK before anything destructive (deleting, sending or submitting, purchases, shell commands, settings changes, permissions, credentials). Describe the task plainly; never ask it to type passwords. If it reports a step as denied or unverified, tell the user rather than claiming success.",
                 "- Route requests like 'open Safari and …', 'use my computer to …', 'control my Mac', 'open <app> and do X', 'go to <site> and …', or any multi-step on-screen task to `computer_use`.",
-                "- Prefer `computer_use` over `open_item` for ANY request that involves *doing something* in an app, not merely revealing a file. `open_item` only surfaces a file/app in Finder; it cannot click, type, or navigate.",
             ]
         )
 
@@ -234,26 +219,21 @@ def format_tool_belt(tools: Sequence[dict[str, Any]]) -> str:
             "- Do not call read/write/execute tools when a conversational answer is sufficient.",
             "- Do not browse or search just because a tool exists; every call must unlock information you do not already have.",
             "- Do not treat every follow-up as a new research task.",
-            "- Do not call `search_files` after the user already gave an exact absolute path.",
-            "- Do not call `read_document` until you have a real file path.",
-            "- Do not call `apply_ops` just because the user mentioned organization or cleanup; inspect and plan first.",
+            "- Do not call `files` action=find after the user already gave an exact absolute path.",
+            "- Do not call `files` action=read until you have a real file path.",
+            "- Do not call `files` action=apply just because the user mentioned organization or cleanup; inspect and plan first.",
             "- Do not call `browse_web` for local-machine questions, repository inspection, or note editing.",
             "- Do not answer latest/current web questions from stale memory when `browse_web` is available.",
         ]
     )
-    if "computer_use" in available_tool_names:
-        lines.append(
-            "- Do not use `open_item` to satisfy 'open an app and do X', 'control my computer', or any interactive on-screen task — that is `computer_use`. `open_item` is only for statically revealing a known file/app."
-        )
     lines.extend(
         [
             "",
             "## SEARCH TOOL BEST PRACTICES",
             "",
-            "When calling `search_files`, always translate user intent into structured parameters:",
+            "When calling `files` action=find, always translate user intent into structured parameters:",
             "- Use `extensions` to specify file types: e.g., user says 'photos' → extensions: [\"jpg\", \"jpeg\", \"heic\", \"png\"]",
             "- Use `folder_hint` for known locations: e.g., user says 'in my downloads' → folder_hint: \"downloads\"",
-            "- Use `path_filter` for path substring matching",
             "- The `query` field should contain the specific filename or content search term, NOT the full natural language request",
             "- Strip filler words from the query — pass only meaningful search tokens",
             "- When the user mentions a file type category (documents, images, code, etc.), always provide the corresponding `extensions` array",

@@ -151,10 +151,16 @@ public enum IntentCopy {
     ///   falls back to the generic "Working with your notes…".
     private static func headerForToolStart(toolName: String?, subAction: String?) -> String {
         switch toolName {
-        case "search_files":
-            return "Searching your files…"
-        case "read_document":
-            return "Reading your document…"
+        case "files":
+            switch subAction {
+            case "find": return "Searching your files…"
+            case "read": return "Reading your file…"
+            case "info": return "Checking file details…"
+            case "propose": return "Preparing file changes…"
+            case "apply": return "Applying file changes…"
+            case "undo": return "Undoing the file change…"
+            default: return "Working with your files…"
+            }
         case "browse_web":
             return "Looking up the web…"
         case "manage_notes":
@@ -168,20 +174,8 @@ public enum IntentCopy {
             default:
                 return "Working with your notes…"
             }
-        case "apply_ops":
-            return "Applying changes…"
-        case "gen_image":
-            return "Generating an image…"
-        case "create_dir":
-            return "Creating a folder…"
-        case "open_item":
-            return "Opening…"
         case "read_screen":
             return "Reading the screen…"
-        case "metadata":
-            return "Checking file details…"
-        case "plan_ops", "planner":
-            return "Planning…"
         default:
             return "Working…"
         }
@@ -197,18 +191,10 @@ public enum IntentCopy {
     ///   Falls back to "working on that" for unknown tools.
     public static func actionVerb(tool: String) -> String {
         switch tool {
-        case "search_files":   return "searching your files"
-        case "read_document":  return "reading your document"
+        case "files":          return "working with your files"
         case "browse_web":     return "browsing the web"
         case "manage_notes":   return "working with your notes"
-        case "apply_ops":      return "applying changes"
-        case "gen_image":      return "generating the image"
-        case "create_dir":     return "creating the folder"
-        case "open_item":      return "opening"
         case "read_screen":    return "reading the screen"
-        case "metadata":       return "checking file details"
-        case "plan_ops",
-             "planner":        return "planning"
         default:               return "working on that"
         }
     }
@@ -226,7 +212,7 @@ public enum IntentCopy {
     ///   - itemCount: Optional count used by bulk-destructive tooling
     ///     (`apply_ops`). Only applied when `count > 1`.
     /// - Returns: The button label, or the empty string when no button should
-    ///   be rendered (T0 auto, T1 notice-only banner, `gen_image` T1).
+    ///   be rendered (T0 auto, T1 notice-only banner).
     public static func actionButton(
         tool: String,
         action: String,
@@ -237,7 +223,7 @@ public enum IntentCopy {
         guard tier != "t0" && tier != "t1" else { return "" }
 
         switch tool {
-        case "apply_ops":
+        case "files":
             if let count = itemCount, count > 1 {
                 let verb = action.isEmpty ? "Apply" : action
                 return "\(verb) \(count) files"
@@ -245,14 +231,10 @@ public enum IntentCopy {
             return action.isEmpty ? "Apply" : action
         case "manage_notes":
             return action.isEmpty ? "Continue" : action
-        case "open_item":
-            return "Open"
         case "read_screen":
             return "Capture screen"
         case "browse_web":
             return "Visit site"
-        case "gen_image":
-            return "" // T1 banner only, no button (spec §7.7)
         default:
             return action.isEmpty ? "Allow" : action
         }
