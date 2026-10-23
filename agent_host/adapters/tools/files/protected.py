@@ -120,6 +120,19 @@ def hook_in_unit(root: Path | str, relative: Path | str) -> bool:
             and any(_is_git_dir_name(name) for name in rel_parts))
 
 
+def git_repo_of(path: Path | str) -> Path | None:
+    """The repo that ``path`` is in the git folder of (Ruling 83f): the folder holding
+    its first ``.git`` component, or a bare ``*.git`` folder itself; None outside any."""
+    parts = Path(path).parts
+    for index, name in enumerate(parts):
+        folded = fold(name)
+        if folded == ".git":
+            return Path(*parts[:index]) if index else Path(parts[0])
+        if _is_git_dir_name(folded):
+            return Path(*parts[:index + 1])
+    return None
+
+
 #: Ruling 83c: the names git runs from a hooks folder (githooks(5)), folded.
 GIT_HOOK_NAMES = frozenset({
     "applypatch-msg", "pre-applypatch", "post-applypatch", "pre-commit",

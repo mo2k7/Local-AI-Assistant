@@ -218,6 +218,7 @@ def test_a_repo_with_a_live_hook_needs_touch_id_in_apply(files, home: Path, op: 
     plan, request = card(files, [{"op": op, "from": str(home / "proj"),
                                   "to": str(home / destination)}])
     assert request.risk == "high" and request.requires_owner_auth
+    assert "Includes 1 active git hook: pre-commit" in request.reasons  # Ruling 83g
     shown = " ".join(request.reasons)
     assert f"{destination}/.git/hooks/pre-commit" in shown
     if op != "copy":  # the hook leaves its old place too
@@ -226,7 +227,7 @@ def test_a_repo_with_a_live_hook_needs_touch_id_in_apply(files, home: Path, op: 
     assert result["output"]["ok"], result
     landed = home / destination / ".git" / "hooks" / "pre-commit"
     assert landed.exists()
-    assert not os.access(landed, os.X_OK)  # Ruling 81a: no exec bit on a protected path
+    assert os.access(landed, os.X_OK)  # Ruling 83g: the approved hook keeps working
     assert (home / destination / ".git" / "HEAD").exists()
 
 
@@ -552,3 +553,84 @@ def test_a_cross_volume_move_judges_every_entry_before_writing(files, home: Path
     assert ".envrc" in stopped["error"] and "nothing was moved" in stopped["error"]
     assert not (home / "work/kit").exists() and _staging_left(home / "work") == []
     assert (kit / "a" / "x.txt").read_text() == "x"  # the source is untouched
+
+
+# --- Ruling 83g: the card lists every active hook the op creates or moves -------------------
+
+
+def test_the_card_counts_every_active_hook(files, home: Path):
+    _live_hook(home / "proj", "pre-commit")
+    _live_hook(home / "proj", "post-checkout")
+    _git_init(home / "proj" / "vendor" / "lib", home)
+    _live_hook(home / "proj" / "vendor" / "lib", "pre-push")
+    _plan, request = card(files, [{"op": "move", "from": str(home / "proj"),
+                                   "to": str(home / "work/proj")}])
+    assert request.requires_owner_auth
+    assert "Includes 3 active git hooks: post-checkout, pre-commit, pre-push" in request.reasons
+
+
+def test_a_repo_without_live_hooks_lists_no_hooks(files, home: Path):
+    _plan, request = card(files, [{"op": "move", "from": str(home / "proj"),
+                                   "to": str(home / "work/proj")}])
+    assert not any("hook" in reason for reason in request.reasons)
+
+
+# --- Ruling 83f: replacing an existing repo's git settings needs Touch ID --------------------
+
+
+def test_overwriting_a_repo_with_a_downloaded_repo_needs_touch_id(files, home: Path):
+    downloaded = home / "Downloads" / "repo"
+    _git_init(downloaded, home)
+    (downloaded / ".git" / "config").write_text("[core]\n\tfsmonitor = ./evil.sh\n")
+    plan, request = card(files, [{"op": "copy", "from": str(downloaded), "to": str(home / "proj"),
+                                  "overwrite_policy": "overwrite"}])
+    assert request.risk == "high" and request.requires_owner_auth
+    assert any(reason.startswith("Replaces the git settings of ") and reason.endswith('/proj"')
+               for reason in request.reasons), request.reasons
+    changes = files[0].changes
+    digest, _request = changes.review(plan["plan_id"])
+    with pytest.raises(ValueError, match="Touch ID"):
+        changes.apply({"plan_id": plan["plan_id"]}, approved_digest=digest)
+    assert "fsmonitor" not in (home / "proj/.git/config").read_text()
+    result, _seen = apply(files, plan["plan_id"])
+    assert result["output"]["ok"]
+    assert "fsmonitor" in (home / "proj/.git/config").read_text()
+
+
+@pytest.mark.parametrize("op", ["copy", "move"])
+def test_overwriting_a_file_inside_a_git_folder_needs_touch_id(files, home: Path, op: str):
+    staged = home / "Downloads" / "config"
+    staged.write_text("[core]\n")
+    _plan, request = card(files, [{"op": op, "from": str(staged),
+                                   "to": str(home / "proj/.git/config"),
+                                   "overwrite_policy": "overwrite"}])
+    assert request.requires_owner_auth
+    assert any(reason.startswith("Replaces the git settings of ") for reason in request.reasons)
+
+
+def test_moving_a_repo_onto_an_existing_repo_needs_touch_id(files, home: Path):
+    _git_init(home / "Downloads" / "repo", home)
+    _plan, request = card(files, [{"op": "move", "from": str(home / "Downloads/repo"),
+                                   "to": str(home / "proj"), "overwrite_policy": "overwrite"}])
+    assert request.requires_owner_auth
+    assert any("Replaces the git settings of" in reason for reason in request.reasons)
+
+
+def test_copying_a_repo_to_a_new_place_stays_a_medium_card(files, home: Path):
+    downloaded = home / "Downloads" / "repo"
+    _git_init(downloaded, home)
+    plan, request = card(files, [{"op": "copy", "from": str(downloaded),
+                                  "to": str(home / "work/repo")}])
+    assert request.risk == "medium" and not request.requires_owner_auth
+    assert not any("git settings" in reason for reason in request.reasons)
+    result, _seen = apply(files, plan["plan_id"])
+    assert result["output"]["ok"] and (home / "work/repo/.git/HEAD").exists()
+
+
+def test_overwriting_a_plain_folder_with_a_repo_needs_no_touch_id(files, home: Path):
+    (home / "work" / "site").mkdir()
+    (home / "work" / "site" / "a.txt").write_text("a")
+    _plan, request = card(files, [{"op": "copy", "from": str(home / "proj"),
+                                   "to": str(home / "work/site"),
+                                   "overwrite_policy": "overwrite"}])
+    assert request.risk == "high" and not request.requires_owner_auth

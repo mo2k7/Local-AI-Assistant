@@ -157,7 +157,7 @@ def test_ordinary_direct_changes_still_run(files, home: Path):
                 to=str(home / "proj/.prettierrc"))["ok"]
 
 
-# --- files apply: a protected destination needs Touch ID, and never gets an exec bit ---
+# --- files apply: a protected destination needs Touch ID (Ruling 83g: it keeps its mode) ---
 
 
 def test_apply_to_a_protected_destination_is_high_risk_with_owner_auth(files, home: Path):
@@ -172,19 +172,20 @@ def test_apply_to_a_protected_destination_is_high_risk_with_owner_auth(files, ho
     assert result["output"]["ok"] and len(seen) == 1 and target.exists()
 
 
-def test_apply_never_leaves_an_exec_bit_on_a_protected_destination(files, home: Path):
+def test_an_owner_approved_protected_copy_keeps_its_mode(files, home: Path):
+    """Ruling 83g (supersedes 81a's exec-bit clause for Touch ID approved ops): the owner
+    saw the protected path on the card and approved it, so the copy keeps the mode."""
     target = home / ".local" / "helper.sh"
     target.parent.mkdir()
     plan = call(files, "propose", ops=[
         {"op": "copy", "from": str(home / "Downloads/helper.sh"), "to": str(target)}])
-    result, _ = apply(files, plan["plan_id"])
-    assert result["output"]["ok"]
-    assert stat.S_IMODE(target.stat().st_mode) & 0o111 == 0
-    # The source keeps its own mode.
-    assert stat.S_IMODE((home / "Downloads/helper.sh").stat().st_mode) & 0o100
+    result, seen = apply(files, plan["plan_id"])
+    assert result["output"]["ok"] and seen[0].requires_owner_auth
+    assert stat.S_IMODE(target.stat().st_mode) & 0o100
 
 
-def test_apply_folder_into_a_protected_destination_strips_every_exec_bit(files, home: Path):
+def test_an_owner_approved_folder_into_a_protected_destination_keeps_modes(files,
+                                                                           home: Path):
     tool = home / "Downloads" / "tool"
     (tool / "bin").mkdir(parents=True)
     script = tool / "bin" / "run"
@@ -194,9 +195,9 @@ def test_apply_folder_into_a_protected_destination_strips_every_exec_bit(files, 
     target.parent.mkdir()
     plan = call(files, "propose", ops=[
         {"op": "copy", "from": str(tool), "to": str(target)}])
-    result, _ = apply(files, plan["plan_id"])
-    assert result["output"]["ok"]
-    assert stat.S_IMODE((target / "bin" / "run").stat().st_mode) & 0o111 == 0
+    result, seen = apply(files, plan["plan_id"])
+    assert result["output"]["ok"] and seen[0].requires_owner_auth
+    assert os.access(target / "bin" / "run", os.X_OK)
     assert (target / "bin").is_dir() and os.access(target / "bin", os.X_OK)
 
 
@@ -294,7 +295,7 @@ def test_a_folder_carrying_a_protected_path_needs_owner_auth(files, home: Path, 
     result, _ = apply(files, plan["plan_id"])
     assert result["output"]["ok"]
     landed = home / "proj" / "kit" / inner
-    assert landed.exists() and stat.S_IMODE(landed.stat().st_mode) & 0o111 == 0
+    assert landed.exists() and os.access(landed, os.X_OK)  # Ruling 83g: mode kept
     # Ordinary files in the same tree keep their mode untouched.
     assert (home / "proj/kit/README.md").read_text() == "readme"
 

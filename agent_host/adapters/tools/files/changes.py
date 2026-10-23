@@ -199,7 +199,7 @@ class FileChanges:
                     if live_git_hook(destination, directory=_is_dir(source)):
                         raise ValueError(LIVE_HOOK_REFUSAL.format(path=destination))
                     snapshot[destination] = fingerprint(destination)
-            _protected_now, refusals, _paths = self.assess(proposed["ops"])
+            _protected_now, refusals, _paths, _notes = self.assess(proposed["ops"])
             if refusals:
                 raise ValueError(refusals[0])
             active = set(self.store.list_plans())
@@ -243,8 +243,8 @@ class FileChanges:
             if plan is None:
                 raise ValueError("Unknown or expired plan_id")
             digest = hashlib.sha256(json.dumps(plan, sort_keys=True).encode()).hexdigest()
-            protected, _refusals, paths = self.assess(plan["ops"])
-            reasons = ["Apply the exact reviewed file-operation plan"]
+            protected, _refusals, paths, notes = self.assess(plan["ops"])
+            reasons = ["Apply the exact reviewed file-operation plan", *notes]
             reasons += [f"Changes a protected location: {_card_value(item)}"
                         for item in protected[:10]]
             if len(protected) > 10:
@@ -272,16 +272,17 @@ class FileChanges:
             return digest, request, paths
 
     def _entry_protected(self, root: Path, relative: Path, *, directory: bool,
-                         target: Path | None = None) -> bool:
+                         target: Path | None = None, unit: bool = True) -> bool:
         """Ruling 83c: ``root/relative`` (``target``, when the caller has it), an entry
         of a tree an op writes or removes whole (``root`` its top), needs the card's
         Touch ID. A git folder inside the tree is a repo travelling with its work tree,
         so its internals are ordinary except a live hook; a git folder at or above
-        ``root`` keeps the full git rule."""
+        ``root`` keeps the full git rule. ``unit=False`` (Ruling 83f: an existing tree an
+        overwrite replaces) applies the full git rule everywhere."""
         target = _under(root, relative) if target is None else target
         if live_git_hook(target, directory=directory):
             return True
-        unit_from = len(_protected.fold_parts(root))
+        unit_from = len(_protected.fold_parts(root)) if unit else None
         return bool(protected_destination(target, self.home, unit_from=unit_from))
 
     @staticmethod
@@ -320,9 +321,11 @@ class FileChanges:
 
     def assess(
         self, ops: Sequence[Mapping[str, Any]]
-    ) -> tuple[list[str], list[str], frozenset[str]]:
-        """Ruling 81a (all addenda): ``(protected, refusals, paths)`` for a plan. This
-        only picks the card tier; the engine's run-time guard is the boundary.
+    ) -> tuple[list[str], list[str], frozenset[str], list[str]]:
+        """Ruling 81a (all addenda): ``(protected, refusals, paths, notes)`` for a plan.
+        This only picks the card tier; the engine's run-time guard is the boundary.
+        ``notes`` are extra card lines: the active git hooks the plan creates or moves
+        (Ruling 83g) and the repos whose git settings it replaces (Ruling 83f).
 
         Walked without following symlinks, bounded (past the bound = protected):
         - every path the op creates, ``<dest>/<each entry of the source tree>``, at the
@@ -339,6 +342,8 @@ class FileChanges:
         protected: list[str] = []
         refusals: list[str] = []
         paths: set[str] = set()
+        hooks: dict[str, str] = {}  # key -> hook name, every live hook written
+        replaced: list[str] = []  # repos whose git settings an overwrite replaces
 
         def add(text: str, path: Path | None = None) -> None:
             if text not in protected:
@@ -376,6 +381,8 @@ class FileChanges:
                             refusals.append(LIVE_HOOK_REFUSAL.format(path=_display(str(target))))
                         elif self._entry_protected(root, relative, directory=folders[relative]):
                             add(str(target), target)
+                            if live_git_hook(target, directory=folders[relative]):
+                                hooks[_key(target)] = _protected.fold(target.name)
                 if policy == "overwrite" and (requested.exists() or requested.is_symlink()):
                     existing = _tree(requested)
                     if existing is None:
@@ -383,14 +390,27 @@ class FileChanges:
                     else:
                         for relative, _link in existing:
                             target = _under(requested, relative)
-                            if self._entry_protected(requested, relative,
+                            # Ruling 83f: replacing an existing repo's git folder (or
+                            # anything in one) needs Touch ID: no unit exemption here.
+                            if self._entry_protected(requested, relative, unit=False,
                                                      directory=_is_dir(target)):
                                 add(str(target), target)
+                            repo = _protected.git_repo_of(target)
+                            if repo is not None and str(repo) not in replaced:
+                                replaced.append(str(repo))
                 if policy == "rename" and len(protected) > before:
                     refusals.append(RENAME_POLICY_REFUSAL)
-        return protected, list(dict.fromkeys(refusals)), frozenset(paths)
+        notes: list[str] = []
+        if hooks:
+            names = ", ".join(sorted(hooks.values()))
+            count = len(hooks)
+            notes.append(f"Includes {count} active git hook{'s' if count != 1 else ''}: "
+                         f"{names}")
+        notes += [f"Replaces the git settings of {_card_value(repo)}" for repo in replaced]
+        return protected, list(dict.fromkeys(refusals)), frozenset(paths), notes
 
-    def _judge(self, root: Path, relative: Path, *, created: bool, directory: bool) -> None:
+    def _judge(self, root: Path, relative: Path, *, created: bool, directory: bool,
+               unit: bool = True) -> None:
         """One entry at run time: ``root/relative`` as it resolves now (``root`` the top
         of the tree the op writes or removes). Raises ``_GuardStop`` for a path outside
         the allowed folders, a planted live hook, or a protected path the approved card
@@ -400,7 +420,8 @@ class FileChanges:
             raise _GuardStop(f"{_display(str(path))} resolves outside the allowed folders")
         if created and self._planted_hook(root, relative, directory=directory, target=path):
             raise _GuardStop(LIVE_HOOK_REFUSAL.format(path=_display(str(path))))
-        if (self._entry_protected(root, relative, directory=directory, target=path)
+        if (self._entry_protected(root, relative, directory=directory, target=path,
+                                  unit=unit)
                 and _key(path) not in self._approved_paths):
             raise _GuardStop(f"{_display(str(path))} is a protected location that the "
                              "approved card did not show")
@@ -442,7 +463,7 @@ class FileChanges:
                 self._judge(written, relative, created=True, directory=folders[relative])
             if overwrite and (written.exists() or written.is_symlink()):
                 for relative, _link in walk(written):
-                    self._judge(written, relative, created=False,
+                    self._judge(written, relative, created=False, unit=False,
                                 directory=_is_dir(_under(written, relative)))
         if op_kind in ("move", "rename", "delete"):
             source = real(src)
@@ -501,7 +522,7 @@ class FileChanges:
             ):
                 raise ValueError(LIVE_HOOK_REFUSAL.format(path=op["dest"]))
         # Checked again right before running: the trees may have changed since the card.
-        protected_now, refusals, paths_now = self.assess(ops)
+        protected_now, refusals, paths_now, _notes = self.assess(ops)
         if refusals:
             raise ValueError(refusals[0])
         if protected_now and (not approved_owner_auth or not paths_now <= approved_paths):
@@ -534,13 +555,16 @@ class FileChanges:
         finally:
             self._approved_paths = frozenset()
         # Ruling 81a: never an exec bit on a protected destination (a copy keeps the
-        # source's mode), whatever the engine did with the rest of the plan.
+        # source's mode), whatever the engine did with the rest of the plan. Ruling 83g:
+        # except on an op the owner approved with Touch ID, whose card listed every
+        # protected path and active hook (stripping broke a moved repo's hooks).
         if not isinstance(result, Failure):
             # The paths the engine reports it actually wrote.
             destinations += [Path(str(entry["dest"])) for entry in result.value.get("results", [])
                              if isinstance(entry, Mapping) and entry.get("dest")]
-        for destination in dict.fromkeys(destinations):
-            self._strip_protected_exec_bits(destination)
+        if not approved_owner_auth:
+            for destination in dict.fromkeys(destinations):
+                self._strip_protected_exec_bits(destination)
         if isinstance(result, Failure):
             raise ValueError(result.error.message)
         self.completed[plan_id] = copy.deepcopy(result.value)
