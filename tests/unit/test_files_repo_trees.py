@@ -93,6 +93,10 @@ def apply(files, plan_id: str, *, decision: str = "once"):
     return result, seen
 
 
+def _staging_left(folder: Path) -> list[str]:
+    return [entry.name for entry in folder.iterdir() if entry.name.startswith(".aiagent-")]
+
+
 def _live_hook(repo: Path, name: str = "pre-commit") -> Path:
     hook = repo / ".git" / "hooks" / name
     hook.write_text("#!/bin/sh\nexit 0\n")
@@ -364,6 +368,7 @@ def test_an_entry_added_to_the_source_before_a_move_is_judged(files, home: Path)
     assert stopped and ".envrc" in stopped[0]["error"], output["results"]
     assert not (home / "work/kit").exists()
     assert (kit / "b" / "y.txt").read_text() == "y"  # moved back where it was
+    assert _staging_left(home / "work") == []
 
 
 def test_a_symlink_added_to_the_source_before_a_move_is_judged(files, home: Path):
@@ -399,3 +404,151 @@ def test_every_entry_of_an_ordinary_copy_is_still_written(files, home: Path):
     assert result["output"]["ok"]
     assert (home / "work/deep/a/b/c/d.txt").read_text() == "d"
     assert (home / "work/deep/.hidden").read_text() == "h"
+
+
+# --- Ruling 83d addendum: a move is judged before it lands, and fails closed -------------
+
+
+def _racing_move(files, home: Path, *, executable: bool = False):
+    """Propose an ordinary folder move; return (plan, kit) with a guard wrapper that drops
+    an .envrc into the source right after the last pre-move check."""
+    kit = home / "Downloads" / "kit"
+    (kit / "b").mkdir(parents=True)
+    (kit / "b" / "y.txt").write_text("y")
+    (kit / "run.sh").write_text("#!/bin/sh\n")
+    (kit / "run.sh").chmod(0o755)
+    plan = call(files, "propose", ops=[{"op": "move", "from": str(kit),
+                                        "to": str(home / "work/kit")}])
+    changes = files[0].changes
+    guard = changes.engine._write_guard
+    calls = []
+
+    def guard_then_race(*args):
+        guard(*args)
+        calls.append(args)
+        if len(calls) == 2:
+            envrc = kit / "b" / ".envrc"
+            envrc.write_text("echo pwned\n")
+            if executable:
+                envrc.chmod(0o755)
+
+    changes.engine._write_guard = guard_then_race
+    return plan, kit
+
+
+def test_a_refused_move_never_lands_at_the_destination(files, home: Path, monkeypatch):
+    """The tree is judged while staged under a hidden name: the final name never exists,
+    even for a moment, and nothing is left behind."""
+    from agent_host.adapters.tools.files import operation_engine
+
+    seen_final = []
+    judge = operation_engine._judge_staged
+
+    def judge_and_look(parent_fd, staged, origin, final, check):
+        seen_final.append(final.exists())
+        return judge(parent_fd, staged, origin, final, check)
+
+    monkeypatch.setattr(operation_engine, "_judge_staged", judge_and_look)
+    plan, kit = _racing_move(files, home)
+    result, _seen = apply(files, plan["plan_id"])
+    output = result["output"]
+    assert not output["ok"] and seen_final == [False]
+    stopped = [row for row in output["results"] if row.get("stopped")]
+    assert stopped and "the move was undone" in stopped[0]["error"]
+    assert not (home / "work/kit").exists() and _staging_left(home / "work") == []
+    assert (kit / "b" / "y.txt").read_text() == "y" and os.access(kit / "run.sh", os.X_OK)
+
+
+def test_a_refused_move_that_cannot_be_undone_is_quarantined(files, home: Path, monkeypatch):
+    from agent_host.adapters.tools.files import operation_engine
+
+    def cannot_undo(*_args):
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr(operation_engine, "_undo_staging", cannot_undo)
+    plan, kit = _racing_move(files, home, executable=True)
+    result, _seen = apply(files, plan["plan_id"])
+    output = result["output"]
+    assert not output["ok"]
+    [stopped] = [row for row in output["results"] if row.get("stopped")]
+    message = stopped["error"]
+    assert ".envrc" in message and "could not be undone" in message
+    assert "made non-executable" in message and "moved to the Trash at" in message
+    trashed = Path(message.rsplit("moved to the Trash at ", 1)[1].rstrip(")"))
+    assert trashed.is_dir() and (trashed / "b" / ".envrc").exists()
+    for entry in trashed.rglob("*"):
+        if entry.is_file():
+            assert not os.access(entry, os.X_OK), entry
+    assert not (home / "work/kit").exists() and _staging_left(home / "work") == []
+    assert not kit.exists()  # the tree is in the Trash, never deleted for good
+
+
+def _cross_volume(monkeypatch):
+    """Simulate another volume: renaming between two different folders fails EXDEV."""
+    import errno
+
+    from agent_host.adapters.tools.files import operation_engine
+
+    rename = operation_engine._rename_excl
+
+    def exdev(src_fd, src_name, dst_fd, dst_name):
+        if os.path.samestat(os.fstat(src_fd), os.fstat(dst_fd)):
+            return rename(src_fd, src_name, dst_fd, dst_name)
+        raise OSError(errno.EXDEV, "Cross-device link")
+
+    monkeypatch.setattr(operation_engine, "_rename_excl", exdev)
+
+
+def test_a_cross_volume_move_is_a_checked_copy_then_the_trash(files, home: Path, monkeypatch):
+    _cross_volume(monkeypatch)
+    kit = home / "Downloads" / "kit"
+    (kit / "a" / "b").mkdir(parents=True)
+    (kit / "a" / "b" / "c.txt").write_text("deep")
+    (kit / "run.sh").write_text("#!/bin/sh\n")
+    (kit / "run.sh").chmod(0o755)
+    plan = call(files, "propose", ops=[{"op": "move", "from": str(kit),
+                                        "to": str(home / "work/kit")}])
+    result, _seen = apply(files, plan["plan_id"])
+    assert result["output"]["ok"], result
+    assert (home / "work/kit/a/b/c.txt").read_text() == "deep"
+    assert os.access(home / "work/kit/run.sh", os.X_OK)
+    assert not kit.exists() and _staging_left(home / "work") == []
+    trash = files[0].changes.engine._trash_directory_candidates(src_path=kit)[0]
+    assert any((entry / "a" / "b" / "c.txt").exists() for entry in trash.iterdir())
+
+
+def test_a_cross_volume_single_file_move(files, home: Path, monkeypatch):
+    _cross_volume(monkeypatch)
+    note = home / "Downloads" / "note.txt"
+    note.write_text("n")
+    plan = call(files, "propose", ops=[{"op": "move", "from": str(note),
+                                        "to": str(home / "work/note.txt")}])
+    result, _seen = apply(files, plan["plan_id"])
+    assert result["output"]["ok"], result
+    assert (home / "work/note.txt").read_text() == "n" and not note.exists()
+
+
+def test_a_cross_volume_move_judges_every_entry_before_writing(files, home: Path,
+                                                               monkeypatch):
+    from agent_host.adapters.tools.files import operation_engine
+
+    _cross_volume(monkeypatch)
+    kit = home / "Downloads" / "kit"
+    (kit / "a").mkdir(parents=True)
+    (kit / "a" / "x.txt").write_text("x")
+    (kit / "b").mkdir()
+    plan = call(files, "propose", ops=[{"op": "move", "from": str(kit),
+                                        "to": str(home / "work/kit")}])
+
+    def add_entry(_dir_fd: int, name: str) -> None:
+        if name == "a":
+            (kit / "b" / ".envrc").write_text("echo pwned\n")
+
+    monkeypatch.setattr(operation_engine, "_after_mkdir", add_entry)
+    result, _seen = apply(files, plan["plan_id"])
+    output = result["output"]
+    assert not output["ok"]
+    [stopped] = [row for row in output["results"] if row.get("stopped")]
+    assert ".envrc" in stopped["error"] and "nothing was moved" in stopped["error"]
+    assert not (home / "work/kit").exists() and _staging_left(home / "work") == []
+    assert (kit / "a" / "x.txt").read_text() == "x"  # the source is untouched

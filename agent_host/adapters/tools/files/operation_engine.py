@@ -10,11 +10,13 @@ filesystem mutations.
 
 from __future__ import annotations
 
+import ctypes
 import errno
 import json
 import logging
 import os
 import shutil
+import secrets
 import stat
 import uuid
 from pathlib import Path
@@ -779,7 +781,7 @@ class FileOperationEngine:
             if entry_guard is not None:
                 entry_guard(op_kind, written, removed, relative, directory)
 
-        _move_fd_relative(src_path, resolved_dest, verify, check_entry)
+        _move_fd_relative(src_path, resolved_dest, verify, check_entry, self._move_path_to_trash)
         self._journal(
             {
                 "phase": "after_mutation",
@@ -1116,7 +1118,12 @@ _MOVED_TREE_MAX_ENTRIES = 200_000
 
 
 def _copy_dir_at(src_fd: int, dst_fd: int, depth: int,
-                 check: EntryCheck | None = None, relative: Path = Path(".")) -> None:
+                 check: EntryCheck | None = None, relative: Path = Path("."),
+                 base: Path | None = None, origin: Path | None = None) -> None:
+    """Copy the folder ``src_fd`` into ``dst_fd`` fd-relative. ``check`` judges every
+    entry before it is written, at ``base/<relative>`` when the copy lands in a staging
+    folder that is renamed to ``base`` afterwards (else at the kernel path it is written
+    to), and with ``origin/<relative>`` as where it came from for a move."""
     if depth > _MAX_COPY_DEPTH:
         raise _OpError("Folder nesting is too deep to copy")
     with os.scandir(src_fd) as listing:
@@ -1130,7 +1137,9 @@ def _copy_dir_at(src_fd: int, dst_fd: int, depth: int,
         child = relative / name
         if check is not None:
             # Ruling 83d: judge the entry exactly where it is about to be written.
-            check(_fd_path(dst_fd) / name, None, child, stat.S_ISDIR(status.st_mode))
+            written = base / child if base is not None else _fd_path(dst_fd) / name
+            check(written, origin / child if origin is not None else None, child,
+                  stat.S_ISDIR(status.st_mode))
         if stat.S_ISDIR(status.st_mode):
             child_src = _open_dir(name, src_fd)
             try:
@@ -1139,7 +1148,7 @@ def _copy_dir_at(src_fd: int, dst_fd: int, depth: int,
                     _after_mkdir(dst_fd, name)
                 child_dst = _open_dir(name, dst_fd)
                 try:
-                    _copy_dir_at(child_src, child_dst, depth + 1, check, child)
+                    _copy_dir_at(child_src, child_dst, depth + 1, check, child, base, origin)
                     _copy_times(os.fstat(child_src), child_dst)
                 finally:
                     os.close(child_dst)
@@ -1153,10 +1162,13 @@ def _copy_dir_at(src_fd: int, dst_fd: int, depth: int,
                 os.close(source_fd)
 
 
-def _judge_moved_tree(parent_fd: int, name: str, origin: Path, check: EntryCheck) -> None:
-    """Ruling 83d: every entry under ``parent_fd/name`` (a tree just moved there from
-    ``origin``), walked fd-relative without following links. A symlink, an entry
-    ``check`` refuses or a tree too large to judge raises ``_GuardStop``."""
+def _judge_staged(parent_fd: int, staged: str, origin: Path, final: Path,
+                  check: EntryCheck) -> None:
+    """Ruling 83d (addendum): judge a tree staged at ``parent_fd/staged`` entry by entry,
+    each at the path it will have once renamed to ``final`` (and ``origin/<relative>``,
+    where it came from), walked fd-relative without following links. A symlink, an
+    entry ``check`` refuses, or a tree too deep or too large to judge raises
+    ``_GuardStop``."""
     count = 0
 
     def visit(dir_fd: int, relative: Path, depth: int) -> None:
@@ -1165,17 +1177,16 @@ def _judge_moved_tree(parent_fd: int, name: str, origin: Path, check: EntryCheck
             raise _GuardStop("Folder nesting is too deep to check every moved item")
         with os.scandir(dir_fd) as listing:
             names = [entry.name for entry in listing]
-        here = _fd_path(dir_fd)
         for child_name in names:
             count += 1
             if count > _MOVED_TREE_MAX_ENTRIES:
-                raise _GuardStop(f"{name}: too many items to check every moved path")
+                raise _GuardStop(f"{final}: too many items to check every moved path")
             status = os.stat(child_name, dir_fd=dir_fd, follow_symlinks=False)
             child = relative / child_name
             if stat.S_ISLNK(status.st_mode):
                 raise _GuardStop(f"{child} is a symbolic link; files never moves links")
             folder = stat.S_ISDIR(status.st_mode)
-            check(here / child_name, origin / child, child, folder)
+            check(final / child, origin / child, child, folder)
             if folder:
                 child_fd = _open_dir(child_name, dir_fd)
                 try:
@@ -1183,14 +1194,17 @@ def _judge_moved_tree(parent_fd: int, name: str, origin: Path, check: EntryCheck
                 finally:
                     os.close(child_fd)
 
-    status = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
-    if not stat.S_ISDIR(status.st_mode):
-        return  # a single file: judged by the write guard before the rename
-    top_fd = _open_dir(name, parent_fd)
-    try:
-        visit(top_fd, Path("."), 0)
-    finally:
-        os.close(top_fd)
+    status = os.stat(staged, dir_fd=parent_fd, follow_symlinks=False)
+    if stat.S_ISLNK(status.st_mode):
+        raise _GuardStop(f"{origin} is a symbolic link; files never moves links")
+    # The top itself again: it may have been swapped since the write guard judged it.
+    check(final, origin, Path("."), stat.S_ISDIR(status.st_mode))
+    if stat.S_ISDIR(status.st_mode):
+        top_fd = _open_dir(staged, parent_fd)
+        try:
+            visit(top_fd, Path("."), 0)
+        finally:
+            os.close(top_fd)
 
 
 def _open_parent(dest: Path, verify: Callable[[Path], None] | None) -> int:
@@ -1248,62 +1262,196 @@ def _copy_tree_nofollow(src: Path, dest: Path,
         os.close(src_fd)
 
 
+#: Ruling 83d (addendum): a move is staged under this hidden name in the destination's
+#: folder, judged there, and only then renamed to its final name.
+_STAGING_PREFIX = ".aiagent-staging-"
+_RENAME_EXCL = 0x00000004  # <sys/stdio.h>: renameatx_np fails if the target exists
+
+
+def _renameatx_np() -> Any:
+    try:
+        function = ctypes.CDLL(None, use_errno=True).renameatx_np
+    except (AttributeError, OSError):
+        return None
+    function.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p,
+                         ctypes.c_uint]
+    function.restype = ctypes.c_int
+    return function
+
+
+_RENAMEATX_NP = _renameatx_np()
+
+
+def _rename_excl(src_fd: int, src_name: str, dst_fd: int, dst_name: str) -> None:
+    """renameat that never replaces an existing ``dst_name`` (RENAME_EXCL on macOS;
+    elsewhere a check right before the rename)."""
+    if _RENAMEATX_NP is not None:
+        if _RENAMEATX_NP(src_fd, os.fsencode(src_name), dst_fd, os.fsencode(dst_name),
+                         _RENAME_EXCL) != 0:
+            code = ctypes.get_errno()
+            raise OSError(code, os.strerror(code), dst_name)
+        return
+    try:
+        os.stat(dst_name, dir_fd=dst_fd, follow_symlinks=False)
+    except FileNotFoundError:
+        os.rename(src_name, dst_name, src_dir_fd=src_fd, dst_dir_fd=dst_fd)
+        return
+    raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), dst_name)
+
+
+def _undo_staging(staged_parent: int, staged: str, src_parent: int, src_name: str) -> None:
+    """Put a staged tree back under its original name (test seam)."""
+    _rename_excl(staged_parent, staged, src_parent, src_name)
+
+
+def _strip_exec_at(parent_fd: int, name: str) -> list[str]:
+    """Clear the exec bits of every regular file at or under ``parent_fd/name``,
+    fd-relative and never through a link. Returns what could not be changed."""
+    failed: list[str] = []
+
+    def strip(dir_fd: int, entry: str, shown: str) -> None:
+        try:
+            status = os.stat(entry, dir_fd=dir_fd, follow_symlinks=False)
+            if stat.S_ISREG(status.st_mode) and status.st_mode & 0o111:
+                os.chmod(entry, stat.S_IMODE(status.st_mode) & ~0o111, dir_fd=dir_fd,
+                         follow_symlinks=False)
+            elif stat.S_ISDIR(status.st_mode):
+                child_fd = _open_dir(entry, dir_fd)
+                try:
+                    with os.scandir(child_fd) as listing:
+                        names = [item.name for item in listing]
+                    for child in names:
+                        strip(child_fd, child, f"{shown}/{child}")
+                finally:
+                    os.close(child_fd)
+        except (OSError, _OpError) as exc:
+            failed.append(f"{shown}: {exc}")
+
+    strip(parent_fd, name, name)
+    return failed
+
+
+def _quarantine(parent_fd: int, staged: str, trash: Callable[[Path], Path] | None) -> str:
+    """A refused tree that could not be put back: make it non-executable and move it to
+    the Trash (never deleted for good). Returns exactly what happened."""
+    where = _fd_path(parent_fd) / staged
+    failed = _strip_exec_at(parent_fd, staged)
+    stripped = ("its files were made non-executable" if not failed else
+                "its files were made non-executable except " + "; ".join(failed[:5]))
+    if trash is None:
+        return f"{stripped}; it is at {where}"
+    try:
+        trashed = trash(where)
+    except OSError as exc:
+        return f"{stripped}; it could not be moved to the Trash ({exc}) and is at {where}"
+    return f"{stripped} and it was moved to the Trash at {trashed}"
+
+
+def _with_note(stop: BaseException, note: str) -> BaseException:
+    """``stop`` with ``note`` appended, as an _OpError the plan reports."""
+    if isinstance(stop, _OpError):
+        stop.args = (f"{stop.args[0]} ({note})",)
+        return stop
+    return _OpError(f"{stop} ({note})")
+
+
 def _move_fd_relative(src: Path, dest: Path,
                       verify: Callable[[Path, Path], None] | None = None,
-                      check: EntryCheck | None = None) -> None:
-    """Move/rename with renameat on verified folder descriptors: both folders are opened
-    once, judged by their kernel paths, and the names are renamed relative to them (a
-    final symlink is moved or replaced, never followed). Ruling 83d: right after the
-    rename, ``check`` judges every entry of the moved tree; on a stop the rename is
-    undone (renamed back on the same descriptors). Across volumes it falls back to
-    shutil.move (the remaining window is documented in the final-wave report), and the
-    moved tree is still judged, but can't be undone."""
+                      check: EntryCheck | None = None,
+                      trash: Callable[[Path], Path] | None = None) -> None:
+    """Move/rename fail-closed (Ruling 83d addendum). Both folders are opened once
+    (O_NOFOLLOW) and judged by their kernel paths. The source is renamed, exclusively,
+    to a hidden staging name in the destination's folder; ``check`` judges every entry
+    there at its final path; only then is it renamed (exclusively) to the final name.
+    On a stop the staged tree is renamed back; if that fails it is quarantined
+    (non-executable, in the Trash). Across volumes the tree is copied fd-relative with
+    the same per-entry check into staging, renamed into place, and the source then goes
+    to the Trash."""
     src_parent = _open_dir(src.parent)
     try:
         dst_parent = _open_dir(dest.parent)
         try:
             kernel_src = _fd_path(src_parent) / src.name
+            kernel_dest = _fd_path(dst_parent) / dest.name
             if verify is not None:
-                verify(kernel_src, _fd_path(dst_parent) / dest.name)
+                verify(kernel_src, kernel_dest)
+            staged = _STAGING_PREFIX + secrets.token_hex(8)
             try:
-                os.rename(src.name, dest.name, src_dir_fd=src_parent, dst_dir_fd=dst_parent)
+                _rename_excl(src_parent, src.name, dst_parent, staged)
             except OSError as exc:
                 if exc.errno != errno.EXDEV:
                     raise
-            else:
-                if check is not None:
-                    try:
-                        _judge_moved_tree(dst_parent, dest.name, kernel_src, check)
-                    except BaseException as stop:
-                        _undo_move(dst_parent, dest.name, src_parent, src.name, stop)
-                        raise
+                _move_across_volumes(src_parent, src.name, dst_parent, dest.name,
+                                     kernel_src, kernel_dest, check, trash)
                 return
+            try:
+                if check is not None:
+                    _judge_staged(dst_parent, staged, kernel_src, kernel_dest, check)
+                _rename_excl(dst_parent, staged, dst_parent, dest.name)
+            except Exception as stop:
+                try:
+                    _undo_staging(dst_parent, staged, src_parent, src.name)
+                except OSError as exc:
+                    note = (f"the move could not be undone ({exc}); "
+                            + _quarantine(dst_parent, staged, trash))
+                else:
+                    note = "the move was undone"
+                raise _with_note(stop, note) from stop
         finally:
             os.close(dst_parent)
     finally:
         os.close(src_parent)
-    shutil.move(str(src), str(dest))
+
+
+def _move_across_volumes(src_parent: int, src_name: str, dst_parent: int, dest_name: str,
+                         kernel_src: Path, kernel_dest: Path, check: EntryCheck | None,
+                         trash: Callable[[Path], Path] | None) -> None:
+    """Ruling 83d (addendum): a move to another volume is a checked fd-relative copy into
+    staging, renamed into place once complete, then the source to the Trash."""
+    if trash is None:
+        raise _OpError("A move to another volume needs the Trash for the original")
+    status = os.stat(src_name, dir_fd=src_parent, follow_symlinks=False)
+    if stat.S_ISLNK(status.st_mode):
+        raise _GuardStop(f"{kernel_src} is a symbolic link; files never moves links")
+    if not stat.S_ISDIR(status.st_mode) and not stat.S_ISREG(status.st_mode):
+        raise _GuardStop(f"{kernel_src} is not a regular file or folder; files never moves it")
     if check is not None:
-        dst_parent = _open_dir(dest.parent)
-        try:
-            _judge_moved_tree(dst_parent, dest.name, src, check)
-        finally:
-            os.close(dst_parent)
-
-
-def _undo_move(dst_parent: int, dest_name: str, src_parent: int, src_name: str,
-               stop: BaseException) -> None:
-    """Put a moved tree back where it was (the same descriptors the move used); if that
-    fails, say where the tree is now in the stop message."""
+        check(kernel_dest, kernel_src, Path("."), stat.S_ISDIR(status.st_mode))
+    staged = _STAGING_PREFIX + secrets.token_hex(8)
     try:
-        os.rename(dest_name, src_name, src_dir_fd=dst_parent, dst_dir_fd=src_parent)
+        if stat.S_ISDIR(status.st_mode):
+            src_fd = _open_dir(src_name, src_parent)
+            try:
+                os.mkdir(staged, 0o700, dir_fd=dst_parent)
+                dst_fd = _open_dir(staged, dst_parent)
+                try:
+                    _copy_dir_at(src_fd, dst_fd, 0, check, Path("."), kernel_dest, kernel_src)
+                    _copy_times(os.fstat(src_fd), dst_fd)
+                finally:
+                    os.close(dst_fd)
+            finally:
+                os.close(src_fd)
+        else:
+            source_fd = os.open(src_name, os.O_RDONLY | os.O_NOFOLLOW | _CLOEXEC,
+                                dir_fd=src_parent)
+            try:
+                _copy_file_at(source_fd, staged, dst_parent)
+            finally:
+                os.close(source_fd)
+        _rename_excl(dst_parent, staged, dst_parent, dest_name)
+    except Exception as stop:
+        try:
+            os.stat(staged, dir_fd=dst_parent, follow_symlinks=False)
+        except FileNotFoundError:
+            note = "nothing was moved"
+        else:
+            note = "nothing was moved; the partial copy: " + _quarantine(dst_parent, staged, trash)
+        raise _with_note(stop, note) from stop
+    try:
+        trash(kernel_src)
     except OSError as exc:
-        if isinstance(stop, _OpError):
-            stop.args = (f"{stop.args[0]} (the move could not be undone: {exc}; the "
-                         f"items are at {_fd_path(dst_parent) / dest_name})",)
-        return
-    if isinstance(stop, _OpError):
-        stop.args = (f"{stop.args[0]} (the move was undone)",)
+        raise _OpError(f"Copied to {kernel_dest}, but the original could not be moved to "
+                       f"the Trash: {exc}") from exc
 
 
 class _OpError(Exception):

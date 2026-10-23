@@ -452,15 +452,16 @@ class FileChanges:
     def _runtime_entry_guard(self, op_kind: str, written: Path, removed: Path | None,
                              relative: Path, directory: bool) -> None:
         """Ruling 83d: the engine calls this for every entry inside a tree it copies
-        (before writing it) or moves (right after the rename, which is then undone on a
-        stop), with the entry's kernel path, where a move took it from, and its path
-        relative to the op's top folder. An entry added to the source after the run-time
+        (before writing it) or moves (staged under a hidden name, before the final rename;
+        a stop puts it back), with the entry's final path, where a move took it from, and
+        its path relative to the op's top folder (``.`` for the top itself). An entry added to the source after the run-time
         walk is judged here like every other."""
         depth = len(relative.parts)
-        self._judge(written.parents[depth - 1], relative, created=True, directory=directory)
+        root = written if depth == 0 else written.parents[depth - 1]
+        self._judge(root, relative, created=True, directory=directory)
         if removed is not None and op_kind in ("move", "rename"):
-            self._judge(removed.parents[depth - 1], relative, created=False,
-                        directory=directory)
+            origin = removed if depth == 0 else removed.parents[depth - 1]
+            self._judge(origin, relative, created=False, directory=directory)
 
     def _strip_protected_exec_bits(self, destination: Path) -> None:
         """Ruling 81a: no exec bit on any protected path at or under ``destination``

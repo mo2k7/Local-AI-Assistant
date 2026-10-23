@@ -53,8 +53,10 @@ The LLM is treated as an **untrusted principal**. Do not weaken these without ex
   the protected paths its card showed. A repo copied, moved or trashed whole is an ordinary folder; only its live
   hooks (a hook name, not `*.sample`) need Touch ID (Ruling 83c). iCloud Drive and `~/Library/CloudStorage` are
   ordinary files, not `~/Library` (Ruling 83e). The change engine re-checks every op at run time, and every entry
-  a tree copy or move writes (Ruling 83d), fd-relative and without following links; `files` never creates
-  symlinks or plants a live git hook. `files read` of a sensitive path (the shell's sensitive-read table, archive
+  a tree copy or move writes (Ruling 83d), fd-relative and without following links; a move is staged under a
+  hidden name and judged before it lands (put back, else quarantined to the Trash, on a stop), and a
+  cross-volume move is a checked copy, then the original to the Trash. `files` never creates symlinks or plants
+  a live git hook. `files read` of a sensitive path (the shell's sensitive-read table, archive
   members included) asks on a card first (Ruling 81b).
 - `shell`: every command is a fresh `bash -c` under `sandbox-exec` (writes only inside allowed roots; `.git`
   config/hooks, `.envrc`, home dotfiles and `~/Library` denied; network off; signals confined). Risky commands get an
