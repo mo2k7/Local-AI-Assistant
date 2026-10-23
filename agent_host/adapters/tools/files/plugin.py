@@ -244,7 +244,8 @@ class FilesPlugin:
                     if key
                     in {"page", "sheet", "byte_range", "max_chars", "member", "offset", "encoding"}
                 }
-                return Success(read_file(checked.value, read_arguments))
+                return Success({**read_file(checked.value, read_arguments),
+                                "path": str(checked.value)})
             raise ValueError("Unsupported files action")
         except FileNotFoundError as exc:
             return Failure(AgentError(ErrorCode.NOT_FOUND, _describe(exc), source="files"))

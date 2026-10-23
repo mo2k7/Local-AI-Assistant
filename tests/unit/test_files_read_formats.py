@@ -197,3 +197,11 @@ def test_zip_ratio_bomb_still_refused(reader) -> None:
     fixtures = Path(__file__).parents[1] / "fixtures/files"
     plugin = FilesPlugin(plan_store=InMemoryPlanStore(), allowed_roots=[fixtures])
     assert "limit" in _read(plugin, fixtures / "bomb.zip")["message"].lower()
+
+
+def test_read_result_names_its_file(reader, tmp_path: Path) -> None:
+    """The read result carries its path so multi-file turns (and Shortcuts entities)
+    know which file a text came from."""
+    path = tmp_path / "notes.md"
+    path.write_text("# Notes\n")
+    assert _read(reader, path)["path"] == str(path.resolve())
