@@ -78,6 +78,10 @@ final class GlueWorld {
     /// posted). "Away" follows `clock` and the owner's input only (Ruling 9).
     private(set) var notifications: [(identifier: String, title: String, body: String, sound: Bool)] = []
     private(set) var withdrawn: [String] = []
+    /// A10 (final review I2): how often the glue asked for notification permission
+    /// (nothing real is ever requested). `nil` answers model a system prompt the
+    /// owner has not answered yet: the request is fire-and-forget either way.
+    private(set) var notificationAuthorizationRequests = 0
 
     init(executor: ((FakeScene) -> LiveActionExecutor)? = nil) {
         let scene = FakeScene()
@@ -114,7 +118,8 @@ final class GlueWorld {
             cursorLocation: { [unowned self] in self.cursor },
             uptime: { [unowned self] in self.clock },
             guardPost: { [unowned self] id, title, body, sound in notifications.append((id, title, body, sound)) },
-            guardWithdraw: { [unowned self] id in withdrawn.append(id) })
+            guardWithdraw: { [unowned self] id in withdrawn.append(id) },
+            requestGuardNotifications: { [unowned self] in notificationAuthorizationRequests += 1 })
     }
 
     /// The owner approves a task: the live session starts.

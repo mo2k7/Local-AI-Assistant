@@ -95,6 +95,10 @@ final class LiveSessionGlue: LiveSessionHooks {
     private let uptime: @MainActor () -> TimeInterval
     private let guardPost: GuardNotifier.Post
     private let guardWithdraw: GuardNotifier.Withdraw
+    private let requestGuardNotifications: GuardNotifier.RequestAuthorization
+    /// Whether notification permission was already requested (once per app run;
+    /// the system itself prompts at most once).
+    private var guardNotificationsRequested = false
     /// A10: uptime of the owner's last real input (untagged events the monitor
     /// reports, even while disarmed); set to the task approval when a session starts.
     private var lastOwnerInput: TimeInterval = 0
@@ -125,7 +129,9 @@ final class LiveSessionGlue: LiveSessionHooks {
         cursorLocation: @escaping @MainActor () -> CGPoint? = { CGEvent(source: nil)?.location },
         uptime: @escaping @MainActor () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
         guardPost: @escaping GuardNotifier.Post = GuardNotifier.livePost,
-        guardWithdraw: @escaping GuardNotifier.Withdraw = GuardNotifier.liveWithdraw
+        guardWithdraw: @escaping GuardNotifier.Withdraw = GuardNotifier.liveWithdraw,
+        requestGuardNotifications: @escaping GuardNotifier.RequestAuthorization =
+            GuardNotifier.liveRequestAuthorization
     ) {
         self.agent = agent
         self.overlay = overlay
@@ -137,6 +143,7 @@ final class LiveSessionGlue: LiveSessionHooks {
         self.uptime = uptime
         self.guardPost = guardPost
         self.guardWithdraw = guardWithdraw
+        self.requestGuardNotifications = requestGuardNotifications
         sink = LiveOverlaySink(overlay: overlay)
         agent.live = self
         sink.onEvent = { [weak self] kind, payload in self?.uiEvent(kind: kind, payload: payload) }
@@ -164,6 +171,12 @@ final class LiveSessionGlue: LiveSessionHooks {
         cancelHandoff()
         sessionActive = true
         lastOwnerInput = uptime()      // the owner has just approved the task
+        if !guardNotificationsRequested {
+            // A10 / final review I2: without this, a fresh install never asks and
+            // every guard notification is dropped silently. Fire and forget.
+            guardNotificationsRequested = true
+            requestGuardNotifications()
+        }
         lastState = nil
         openAsk = nil
         overlay.beginSession(task: task)

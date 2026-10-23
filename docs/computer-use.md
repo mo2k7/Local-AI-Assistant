@@ -202,6 +202,15 @@ clicks. Pointer animation respects Reduce Motion.
 
 **The overlay is hidden from Accessibility (R101).** Another process cannot find or `AXPress` the Allow button.
 
+**Owner-away notification (A10).** When a guard card appears and the owner has given no real
+input for 30 s (only real input counts; the app is never frontmost while the agent drives
+another app), the app posts one macOS notification with a sound: the card's category title, or
+only "Approval needed" for credential, shell and secure cards, never the agent's own words. It
+has no buttons and never answers the card; clicking it only brings the overlay forward. It is
+withdrawn when the card resolves. Notification permission (`[.alert, .sound]`) is requested once,
+at the first task approval, fire and forget; if it is denied, the card simply waits without a
+banner (`GuardNotifier`, `LiveSessionGlue`).
+
 ### 2.4 Shell commands (R55b, R99)
 
 - **The latch.** `run_shell` runs only if `ShellApprovalLatch` holds the **exact** command.
@@ -389,6 +398,7 @@ Anything visible in that app is included. Do not run computer use over content y
 | Screen Recording | screenshots | the task is denied and the permissions onboarding opens |
 | Input Monitoring | take-over keyboard detection | the monitor falls back (key events need Accessibility); the panel shows "degraded" |
 | Microphone + Speech Recognition | push-to-talk | type instead |
+| Notifications | owner-away banner at a guard card (A10; asked at the first task approval) | the card waits on the overlay without a banner |
 
 Set **System Settings → Keyboard → "Press 🌐 key to: Do Nothing"** so fn/Globe reaches push-to-talk.
 TCC grants survive relaunches only with stable code signing; `scripts/start_latest_app.sh` handles

@@ -24,6 +24,9 @@ import UserNotifications
 final class GuardNotifier {
     typealias Post = (_ identifier: String, _ title: String, _ body: String, _ sound: Bool) -> Void
     typealias Withdraw = (_ identifier: String) -> Void
+    /// Asks the system for permission to show the guard notification. Fire and
+    /// forget: it never waits for the owner's answer.
+    typealias RequestAuthorization = () -> Void
 
     /// The owner counts as away after this long without any real input of theirs.
     static let awayAfter: TimeInterval = 30
@@ -101,9 +104,24 @@ extension GuardNotifier {
     /// Marks the guard notification so the delegate can recognise a click on it.
     nonisolated static let notificationCategory = "com.aiagent.computeruse.guard"
 
-    /// Posts through `UNUserNotificationCenter` (authorization is requested by
-    /// `PermissionsManager`). A no-op outside an app bundle (tests, the
-    /// SwiftPM test runner), where `UNUserNotificationCenter.current()` traps.
+    /// What the guard notification needs: a banner and a sound (no badge).
+    static let authorizationOptions: UNAuthorizationOptions = [.alert, .sound]
+
+    /// Requests `authorizationOptions` (final review I2). Nothing else asks on a
+    /// fresh install (`PermissionsManager` only does from its settings view), so
+    /// `LiveSessionGlue` calls this once, at the first task approval. The system
+    /// prompts at most once, and the completion is ignored: a denial only means
+    /// `add` is dropped, never that the session waits. A no-op outside an app
+    /// bundle, like `livePost`.
+    static let liveRequestAuthorization: RequestAuthorization = {
+        guard Bundle.main.bundleURL.pathExtension == "app" else { return }
+        UNUserNotificationCenter.current().requestAuthorization(options: authorizationOptions) { _, _ in }
+    }
+
+    /// Posts through `UNUserNotificationCenter` (authorization is requested at
+    /// the first task approval, `liveRequestAuthorization`). A no-op outside an
+    /// app bundle (tests, the SwiftPM test runner), where
+    /// `UNUserNotificationCenter.current()` traps.
     static let livePost: Post = { identifier, title, body, sound in
         guard Bundle.main.bundleURL.pathExtension == "app" else { return }
         GuardNotificationResponder.shared.install()

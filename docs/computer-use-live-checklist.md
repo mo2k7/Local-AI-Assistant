@@ -93,6 +93,17 @@ Record the matrix as 4 rows (A–D) × 10 columns. Not every control fits every 
 - **Multi-display:** a target on a non-primary display shows "Target is on another display" and keeps Allow disabled.
 - **The shell latch is filled only after authentication.** On the merged branch, a SHELL approval calls `ShellApprovalLatch.approve` only from the authenticated `onGuard` path. Check that a SHELL card approved with Touch ID runs exactly that command once.
 - **Card UI:** the card shows the `permissionNote` for SHELL, and warns that a disclaimed child may raise its own permission prompt.
+- **Owner-away notification (A10).** On a fresh install (notification permission never
+  granted), the first task approval shows macOS's notification permission prompt once; answering
+  it (either way) never holds up the session, and later tasks do not prompt again. Grant it, then:
+  - start a task that reaches a guard card and give no input for 30 s: a banner ("AI Agent is
+    waiting for you", the card's category title, or only "Approval needed" for credential,
+    shell and secure cards) appears with a sound, and carries no buttons;
+  - any real input of yours within the 30 s means no banner, even though the app is not frontmost;
+  - clicking the banner brings the overlay (and its card) forward without activating the app or
+    answering the card; the card still needs the real click;
+  - the banner is withdrawn from Notification Centre when the card resolves (allowed, denied,
+    expired, replaced, take-over, stop, kill switch or session end).
 
 ## 3. Real-input provenance: steer field and push-to-talk
 

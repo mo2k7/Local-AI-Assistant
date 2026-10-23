@@ -2,6 +2,7 @@
 import AppKit
 import Foundation
 import Testing
+import UserNotifications
 @testable import AIAgentApp
 
 // A10: owner-away notification at guard cards. Nothing real is posted: the
@@ -324,6 +325,35 @@ struct GuardNotifierGlueTests {
         w.state("taken_over")                              // the backend abandons the card
         resolveEvent(w, id: "g1", decision: "cancelled")
         #expect(w.withdrawn == [GuardNotifier.identifier(forGuardId: "g1")])
+    }
+
+    // Final review I2: on a fresh install nothing else asks for notification
+    // permission, so the first task approval does (once; the system prompts once).
+    @Test func notificationPermissionIsRequestedOnceAtTheFirstTaskApproval() {
+        let w = GlueWorld()
+        #expect(w.notificationAuthorizationRequests == 0)   // not at launch
+        w.startSession("task-1")
+        #expect(w.notificationAuthorizationRequests == 1)
+        w.glue.sessionEnded()
+        w.startSession("task-2")
+        #expect(w.notificationAuthorizationRequests == 1)   // idempotent
+    }
+
+    @Test func notificationPermissionRequestNeverBlocksTheSession() {
+        // The injected request never answers (a system prompt still open): the
+        // session starts and a card still notifies the away owner.
+        let w = GlueWorld()
+        w.startSession()
+        #expect(w.notificationAuthorizationRequests == 1)
+        #expect(w.glue.sessionActive)
+        #expect(w.overlay.began == ["Do it"])
+        w.clock = GuardNotifier.awayAfter
+        guardEvent(w, id: "g1")
+        #expect(w.notifications.count == 1)
+    }
+
+    @Test func guardNotificationsAskOnlyForAlertsAndSound() {
+        #expect(GuardNotifier.authorizationOptions == [.alert, .sound])
     }
 
     @Test func nothingToWithdrawWhenNothingWasPosted() {
