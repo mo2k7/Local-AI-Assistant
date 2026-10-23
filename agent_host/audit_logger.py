@@ -13,6 +13,8 @@ import json
 import logging
 import os
 import hashlib
+import shutil
+import tempfile
 import threading
 from datetime import datetime, timedelta, timezone
 from enum import Enum
@@ -121,7 +123,7 @@ class AuditLogger:
             master = get_or_create_master_key()
             self._crypto_box = CryptoBox(master.raw)
 
-        self._write_lock = threading.Lock()
+        self._write_lock = threading.RLock()
         self.rotate_log()
         self._last_entry_hash = self._load_last_entry_hash()
         retention_days = self._resolve_retention_days()
@@ -516,8 +518,9 @@ class AuditLogger:
     ) -> Optional[Path]:
         """Rotate the log file if it exceeds the maximum size.
         
-        Renames the current log file with a timestamp suffix and
-        creates a new empty log file.
+        Copies the complete segment to an exclusive, owner-only archive and
+        removes the active file only after the archive is flushed to disk.
+        Subsequent writes start an independent chain in a new active file.
         
         Args:
             max_size_bytes: Maximum file size before rotation.
@@ -525,19 +528,44 @@ class AuditLogger:
         Returns:
             Path to the rotated file if rotation occurred, None otherwise.
         """
-        if self.get_log_size() < max_size_bytes:
-            return None
-        
-        timestamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
-        rotated_path = self.log_path.with_suffix(f".{timestamp}.jsonl")
-        
-        try:
-            self.log_path.rename(rotated_path)
-            logger.info(f"Rotated audit log to: {rotated_path}")
-            return rotated_path
-        except OSError as e:
-            logger.error(f"Failed to rotate log: {e}")
-            return None
+        with self._write_lock:
+            rotated_path: Path | None = None
+            try:
+                if not self.log_path.exists() or self.get_log_size() < max_size_bytes:
+                    return None
+                timestamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+                # Exclusive creation avoids replacing an earlier archive even if
+                # several rotations happen in the same timestamp interval.
+                with tempfile.NamedTemporaryFile(
+                    mode="wb", prefix=f"{self.log_path.stem}.{timestamp}-",
+                    suffix=".jsonl", dir=self.log_path.parent, delete=False,
+                ) as archive:
+                    rotated_path = Path(archive.name)
+                    with open(self.log_path, "rb") as source:
+                        shutil.copyfileobj(source, archive)
+                    archive.flush()
+                    os.fsync(archive.fileno())
+                # Persist the new directory entry before removing the only old
+                # name. A crash may leave duplicate segments, never no segment.
+                directory_fd = os.open(self.log_path.parent, os.O_RDONLY)
+                try:
+                    os.fsync(directory_fd)
+                finally:
+                    os.close(directory_fd)
+                self.log_path.unlink()
+                self._last_entry_hash = ""
+                logger.info("Rotated audit log to: %s", rotated_path)
+                return rotated_path
+            except OSError:
+                # The active segment remains intact on any failed copy/flush/
+                # unlink. Remove only this attempt's newly allocated archive.
+                if rotated_path is not None:
+                    try:
+                        rotated_path.unlink(missing_ok=True)
+                    except OSError:
+                        logger.error("Failed to remove an incomplete audit archive")
+                logger.error("Failed to rotate audit log; active segment preserved")
+                return None
 
     def _load_last_entry_hash(self) -> str:
         if not self.log_path.exists():

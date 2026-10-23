@@ -46,7 +46,7 @@ The passing controls do not override the full-baseline failures documented in `b
   log. This revision uses `sha256-chain-v1` with optional AES-GCM encryption.
 - Fix in Task 3: separate strict streaming verification from best-effort display reads; validate
   record shape and contain decode/decrypt/I/O errors. Keep existing event bytes unchanged.
-- Fix commit: pending.
+- Fix commit: `4a6d465` (strict streaming verification, bounded diagnostics, known-tail checks).
 
 ### I2 — High: retention rewrites and breaks a valid audit chain
 
@@ -239,3 +239,7 @@ no answer or permission is inferred. The Task 3 green-baseline gate remains mand
 The StateReportPipe FD-reuse hypothesis from Task 1 remains unconfirmed and is not an infrastructure
 finding. No source was changed merely because it looked suspicious. No app, daemon, Keychain,
 external site, real user document or other worktree was modified by these probes.
+
+## Task 3 verification log
+
+- I1 `4a6d465`: RED 9 failures/1 control; added tail RED 2 failures/11 passes; final focused 27 passed in 0.43 s. Full pytest: 4904 passed, 24 failed, 8 skipped, 484.81 s (wall487.465 s). XML comparison: no new failures; one missing-WebKit timing-related baseline failure passed on this run. Changed-file ruff clean; mypy exactly the original read_screen line49 error. Task 3 baseline gate remains unmet.
