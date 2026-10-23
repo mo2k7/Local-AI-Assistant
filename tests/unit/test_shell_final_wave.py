@@ -380,12 +380,12 @@ def test_submodule_init_gets_a_grant_only_for_network_urls(repo) -> None:
 # --- Ruling 76f, M1, M3: disconnects, cancels, request_permission --------------------------
 
 
-def _silent(h: Harness) -> None:
+def _silent(harness: Harness) -> None:
     """The app takes the run and never answers."""
     async def send_event(action, payload):
-        h.app.runs.append(payload)
+        harness.app.runs.append(payload)
         return True
-    h.app.send_event = send_event  # type: ignore[method-assign]
+    harness.app.send_event = send_event  # type: ignore[method-assign]
 
 
 def _done_records(harness: Harness) -> list[dict]:
