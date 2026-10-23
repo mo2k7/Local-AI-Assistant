@@ -93,3 +93,61 @@ def test_image_timeout_compatibility_fields_removed() -> None:
 
     assert "image_timeout_seconds" not in {f.name for f in dataclasses.fields(Config)}
     assert "image_timeout_seconds" not in {f.name for f in dataclasses.fields(TimeoutBudget)}
+
+
+@pytest.mark.asyncio
+async def test_plan_mode_discovery_budget_is_enforced(
+    server_harness,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Lane B files M12: the budget was only prompt text after the planner removal.
+    Discovery beyond it is not executed; the model is told to propose instead (the
+    request continues rather than failing)."""
+    monkeypatch.setenv("AI_AGENT_PLAN_MODE_CLARIFICATION_REQUIRED", "0")
+    monkeypatch.setenv("AI_AGENT_PLAN_MODE_DISCOVERY_BEFORE_PLANNER", "2")
+    executed: list[str] = []
+    original_execute = ToolExecutor.execute
+
+    def record_execute(self, tool_name, arguments):
+        executed.append(f"{tool_name}:{arguments.get('action')}")
+        return original_execute(self, tool_name, arguments)
+
+    class GreedyDiscoveryClient(_ComputerUseCallingClient):
+        turns = 0
+        seen: list[str] = []
+
+        def send_prompt_with_tools(self, **_kwargs):
+            return {"function_call": {"name": "files",
+                                      "args": {"action": "find", "query": "probe"}}}
+
+        def send_continuation(self, **kwargs):
+            contents = kwargs.get("contents") or []
+            type(self).seen.append(repr(contents[-1]) if contents else "")
+            type(self).turns += 1
+            if type(self).turns < 5:
+                return {"function_call": {"name": "files",
+                                          "args": {"action": "find", "query": "probe"}}}
+            return {"text": "Here is what I found."}
+
+    monkeypatch.setattr(main_module, "GeminiClient", GreedyDiscoveryClient)
+    monkeypatch.setattr(ToolExecutor, "execute", record_execute)
+    run_task, server, client, session_id = await _start(server_harness)
+    try:
+        await server.handlers["prompt"](
+            IncomingRequest(
+                id="plan-discovery-budget",
+                method="prompt",
+                params={
+                    "prompt": "Move my probe files into an Archive folder",
+                    "session_id": session_id,
+                    "execution_mode": "plan",
+                },
+            ),
+            client,
+        )
+        await _wait_until(lambda: GreedyDiscoveryClient.turns >= 5, what="model turns")
+        assert executed.count("files:find") == 2
+        assert any("Discovery budget" in seen for seen in GreedyDiscoveryClient.seen)
+    finally:
+        await _stop(run_task)

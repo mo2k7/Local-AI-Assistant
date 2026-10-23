@@ -929,6 +929,7 @@ class PromptOrchestrator:
             live_web_audit_used = False
             # A reviewed file-operation plan is still required before applying changes.
             plan_mode_plan_produced = False
+            plan_mode_discovery_calls = 0
             plan_mode_alignment_retry_used = False
             plan_mode_post_clarification_retry_used = False
             plan_mode_nudge_used = False
@@ -1513,6 +1514,36 @@ class PromptOrchestrator:
                     if not _permission.get("granted"):
                         last_non_terminal_result = (str(_permission.get("note", "")), {})
                     continue
+
+                if (
+                    execution_mode == ExecutionMode.PLAN
+                    and plan_mode_requires_file_plan
+                    and not plan_mode_plan_produced
+                    and tool_call.name == "files"
+                    and tool_call.arguments.get("action") in {"find", "read", "info"}
+                ):
+                    plan_mode_discovery_calls += 1
+                    if plan_mode_discovery_calls > plan_mode_discovery_budget:
+                        # Not executed: steer the model to propose instead of ending
+                        # the request (the planner-era check failed the whole turn).
+                        conversation_history.append(model_content)
+                        conversation_history.append(
+                            types.Content(
+                                role="user",
+                                parts=[
+                                    types.Part.from_function_response(
+                                        name=tool_call.name,
+                                        response={"ok": False, "output": {"error": (
+                                            "Discovery budget before planning "
+                                            f"({plan_mode_discovery_budget} calls) is used. "
+                                            "Call `files` with action=propose now, using "
+                                            "what you have found."
+                                        )}},
+                                    )
+                                ],
+                            )
+                        )
+                        continue
 
                 if _is_computer_use and computer_use_refusal is None:
                     # Refuse up front, before asking the owner to approve a task the
