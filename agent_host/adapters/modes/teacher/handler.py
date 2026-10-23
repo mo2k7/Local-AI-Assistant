@@ -6,6 +6,7 @@ No inheritance from ``BaseModeHandler`` required.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 from typing import Any, Callable, Awaitable
@@ -103,24 +104,25 @@ class TeacherModeHandler:
                 f"{note_body}"
             )
 
-            # create_note is synchronous -- do not await.
-            created_note = self._memory_manager.create_note(
+            created_note = await asyncio.to_thread(
+                self._memory_manager.create_note,
                 session_id=self._session_id,
                 content=tagged_content,
                 source="agent",
             )
 
-            if created_note:
-                logger.info(
-                    "Auto-captured teacher note: %s", created_note["note_id"]
-                )
-                await self._send_status(
-                    f"Teacher note saved (id={created_note['note_id'][:8]})"
-                )
-            self._note_captured = True
+            if not created_note:
+                raise RuntimeError("Note storage did not return a saved note")
         except Exception as exc:
             logger.error("Teacher note auto-capture failed: %s", exc)
             await self._send_status(f"Teacher mode note capture failed: {exc}")
+            return
+
+        # Persisted state is independent of whether the status can be delivered.
+        # A notification failure must not cause a duplicate write on the next hook.
+        self._note_captured = True
+        logger.info("Auto-captured teacher note: %s", created_note["note_id"])
+        await self._send_status(f"Teacher note saved (id={created_note['note_id'][:8]})")
 
     def record_tool_call(self, tool_name: str) -> None:
         """Called by the main loop when a tool is executed to track manual note entry."""

@@ -210,7 +210,7 @@ The passing controls do not override the full-baseline failures documented in `b
   matching lifecycle correction is therefore applied narrowly to that branch as well, overriding
   its earlier report-only scope for this defect. No routing fallback or adapter import was added.
   Tests use a scripted model, loopback IPC and temporary encrypted stores, never the GUI app.
-- Fix commit: pending.
+- Fix commit: `0f407be`.
 
 ### I11 — Medium: Teacher Mode runs synchronous note storage on the asyncio loop
 
@@ -223,6 +223,10 @@ The passing controls do not override the full-baseline failures documented in `b
 - Expected: storage runs off the event loop; note-captured state is set only after success.
 - Fix in Task 3: offload the synchronous call, retain status/error reporting, verify cancellation and
   success/failure behavior with a gate-controlled storage double.
+- Implemented with `asyncio.to_thread`; a falsey persistence result remains a visible failure and
+  leaves capture retryable. Set the saved-state flag before sending the success status so a
+  disconnected status sink cannot duplicate the stored note. Cancellation still propagates; an
+  already-started synchronous write can finish, and the handler does not claim to roll it back.
 - Fix commit: pending.
 
 ### I12 — Medium: note reorder says it succeeded without changing display order
@@ -309,10 +313,15 @@ external site, real user document or other worktree was modified by these probes
   the prior proxy race still requires its reproduced fix even though this run passed that test.
   Ruffclean; mypy now succeeds with zero errors across187 source files.
 
-- I10 implementation: router RED5/3 controls; actual prompt-path RED5/1 control; final focused49
+- I10 `0f407be`: router RED5/3 controls; actual prompt-path RED5/1 control; final focused49
   passed in6.46s, including local IPC and architecture checks. Final full5046passed25failed8skipped
   446.52s (wall448.959s):24 known WebKit/OCR failures plus the replay timing failure. A temporary
   observer measured GC/CPU timings without changing assertions, budgets, coverage or GC settings;
   its evidence is diagnostic, and the final baseline must also pass without it. Earlier router-only
   full5040passed25failed499.00s is superseded. Ruffclean; mypy zero errors. The lifecycle repair covers
   both the standalone router and the actual inline mobile dispatch, with no local reexecution.
+
+- I11 pending commit: RED4 failures/1 control; focused30 passed in1.50s, including architecture
+  checks. Full5051passed25knownWebKit/OCRfailed8skipped401.47s (wall403.442s); XML confirms no new
+  failure category. The unchanged replay timing check passed on this run, but its earlier timing
+  failures remain recorded and must be checked in the final full baseline. Ruffclean; mypy zero.
