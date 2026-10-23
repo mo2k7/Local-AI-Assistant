@@ -1148,6 +1148,10 @@ class LiveSession:
                             self._screen.perceive(want_image=want_image), timeout=timeout
                         )
                     )
+                if not want_image and not state.image_omitted:
+                    # The adapter normally says so; this keeps the model's wording right
+                    # ("text only, no image requested", not a privacy failure) for any source.
+                    state = replace(state, image_omitted=True)
                 self._latest_state = state
                 self._last_perceived_at = time.monotonic()
                 return state

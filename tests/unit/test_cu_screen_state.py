@@ -115,6 +115,15 @@ def make_state(elements: tuple[Element, ...], **overrides: Any) -> ScreenState:
 # --- the five behaviours named in the task brief ---------------------------------------
 
 
+def test_image_omitted_is_backend_set_and_never_read_from_the_wire() -> None:
+    payload = load("screen_state_textedit.json")
+    assert parse_screen_state(payload).image_omitted is False
+    # A payload that claims it (a spoofing app, a stale fixture) is ignored: only the
+    # backend, which asked for no image, sets it.
+    assert parse_screen_state({**payload, "image_omitted": True}).image_omitted is False
+    assert "image_omitted" not in payload
+
+
 def test_parse_fixture_round_trip() -> None:
     payload = load("screen_state_textedit.json")
     state = parse_screen_state(payload)
@@ -448,6 +457,7 @@ def test_value_objects_are_frozen_and_have_the_contract_fields() -> None:
         "tier",
         "perceive_id",  # Ruling 86
         "window_fullscreen",  # Optional native window state; missing means unknown.
+        "image_omitted",  # Backend-set (want_image=False), never parsed from the wire.
     ]
 
 

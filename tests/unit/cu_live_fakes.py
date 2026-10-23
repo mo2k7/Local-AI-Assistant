@@ -162,9 +162,10 @@ class FakeScreen:
             await asyncio.sleep(30)
         if isinstance(item, BaseException):
             raise item
-        if not want_image and isinstance(item, ScreenState) and item.screenshot_png_b64:
+        if not want_image and isinstance(item, ScreenState):
             # What the app does: no capture, no encode, still the elements and the scan.
-            return replace(item, screenshot_png_b64="")
+            # image_omitted is what the backend's adapter adds (IPCScreenSource).
+            return replace(item, screenshot_png_b64="", image_omitted=True)
         return item
 
 

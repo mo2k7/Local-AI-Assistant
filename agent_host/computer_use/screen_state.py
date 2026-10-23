@@ -84,6 +84,11 @@ class ScreenState:
     # Native AXFullScreen on the perceived window. Missing/unsupported is unknown,
     # never inferred from page text, menu labels or a display-sized frame.
     window_fullscreen: bool | None = None
+    #: True when the backend asked for this perceive with ``want_image=False`` (a pre-check
+    #: or observe screen read as text only). Set by the backend's ``ScreenSource`` adapter,
+    #: never parsed from the wire, so the app cannot claim it. An image the app withheld
+    #: (redaction could not finish) leaves it False: that is a privacy outcome, not a choice.
+    image_omitted: bool = False
 
     def element(self, id: int) -> Element | None:
         """The element with this id, or ``None``."""

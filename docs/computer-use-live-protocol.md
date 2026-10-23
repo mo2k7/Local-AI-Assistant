@@ -877,7 +877,9 @@ targets and the guard verdict, all from elements) and `observe` polls (an expect
 never pixels). It always plans on, and verifies completion against, a full perceive: an `observe`
 ends on one, and a pre-check that refuses to act is followed by exactly one full perceive before the
 model re-plans. The pre-check still looks at the screen afresh before every act; only its capture is
-cheaper.
+cheaper. `image_omitted` is not a wire field: the backend marks such a state locally (it asked for
+no image), so the model is told "no new screenshot, the screen was re-read as text only" and not the
+privacy wording of C15, which stays for an image the app itself withheld. The app can never set it.
 
 
 ## Acknowledged correction flow (2026-10-22)

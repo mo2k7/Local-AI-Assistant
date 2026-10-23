@@ -685,6 +685,55 @@ def test_empty_screenshot_omits_image_and_says_so() -> None:
     assert EMPTY_SCREENSHOT_LINE in "\n".join(_texts(client.calls[0]["contents"]))
 
 
+NO_NEW_SCREENSHOT_LINE = (
+    "No new screenshot this turn: the screen was re-read as text only (no image requested). "
+    "Use the element list; ask for a fresh look with `observe` if you need to see it."
+)
+
+
+def test_omitted_image_prompt_is_not_privacy_wording() -> None:
+    # The backend asked for no image (a pre-check / read screen): the model is told that,
+    # never that a privacy check was incomplete.
+    client = FakeClient([_call_response("wait", {"intent": "x", "ms": 100})])
+    state = ScreenState(**{**_state().__dict__, "screenshot_png_b64": "", "image_omitted": True})
+    _run(Reasoner(client, MODEL), state)
+    parts = client.calls[0]["contents"][0]["parts"]
+    assert not [p for p in parts if "inline_data" in p]
+    text = "\n".join(_texts(client.calls[0]["contents"]))
+    assert NO_NEW_SCREENSHOT_LINE in text
+    assert "privacy" not in text.lower()
+    assert EMPTY_SCREENSHOT_LINE not in text
+    assert "No screenshot this turn" not in text
+
+
+def test_redaction_dropped_image_keeps_privacy_wording() -> None:
+    # The app withheld the image (redaction could not finish): the privacy wording stays.
+    client = FakeClient([_call_response("wait", {"intent": "x", "ms": 100})])
+    state = ScreenState(**{**_state().__dict__, "screenshot_png_b64": ""})
+    assert state.image_omitted is False
+    _run(Reasoner(client, MODEL), state)
+    text = "\n".join(_texts(client.calls[0]["contents"]))
+    assert EMPTY_SCREENSHOT_LINE in text
+    assert "never click or type by x/y coordinates" in text
+    assert "No new screenshot" not in text and "text only" not in text
+
+
+def test_an_omitted_flag_with_an_image_present_still_sends_the_image() -> None:
+    # The flag only explains a missing image; it never suppresses one that arrived.
+    client = FakeClient([_call_response("wait", {"intent": "x", "ms": 100})])
+    _run(Reasoner(client, MODEL), ScreenState(**{**_state().__dict__, "image_omitted": True}))
+    parts = client.calls[0]["contents"][0]["parts"]
+    assert [p for p in parts if "inline_data" in p]
+    assert "No new screenshot" not in "\n".join(_texts(client.calls[0]["contents"]))
+
+
+def test_system_instruction_does_not_claim_every_imageless_turn_is_a_privacy_failure() -> None:
+    rule = next(
+        line for line in SYSTEM_INSTRUCTION.split("\n") if line.startswith("8. ")
+    )
+    assert "text only" in rule and "privacy" in rule  # both causes, and the turn says which
+
+
 def test_present_screenshot_has_no_unavailable_line() -> None:
     client = FakeClient([_call_response("wait", {"intent": "x", "ms": 100})])
     _run(Reasoner(client, MODEL))

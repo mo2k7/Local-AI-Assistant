@@ -46,7 +46,8 @@ def test_perceive_no_image_fixture_is_the_doc_example_and_what_the_backend_sends
     assert fixture["want_image"] is False and fixture["max_elements"] == 400
     assert "want_image" in table_row("perceive")
     text = doc_text()
-    for needle in ("C17", "want_image", "missing `want_image` means `true`", "secure-field scan"):
+    for needle in ("C17", "want_image", "missing `want_image` means `true`", "secure-field scan",
+                   "`image_omitted` is not a wire field"):
         assert needle in text, needle
     # The full perceive is unchanged: it never carries the field.
     assert "want_image" not in examples["perceive"]
@@ -68,7 +69,11 @@ def test_perceive_no_image_fixture_is_the_doc_example_and_what_the_backend_sends
             await asyncio.sleep(0)
         reply = {**load("screen_state_live_mail.json"), "op_id": sent[-1]["op_id"]}
         assert pending.resolve(sent[-1]["op_id"], "perceive", reply) is None
-        assert (await task).screenshot_png_b64 == ""
+        state = await task
+        assert state.screenshot_png_b64 == ""
+        # Set by the backend because it asked for no image, not read from the reply (the
+        # reply is the same image-less fixture either way).
+        assert state.image_omitted is (want_image is False)
 
     asyncio.run(perceive(want_image=False))
     asyncio.run(perceive(want_image=True))

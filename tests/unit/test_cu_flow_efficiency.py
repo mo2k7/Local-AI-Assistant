@@ -7,6 +7,7 @@ import pytest
 
 from agent_host.computer_use.document_actions import DocumentRead
 from agent_host.computer_use.ports import ActResult
+from agent_host.computer_use.reasoner import build_contents
 from tests.unit.cu_live_fakes import Harness, act, done, el, notes, screen
 from tests.unit.test_cu_checkpoints import attach
 from tests.unit.test_cu_long_task_features import routine
@@ -185,3 +186,36 @@ async def test_image_capture_count_drops():
     # ... but only the plan screen and the final verification capture a screenshot.
     assert h.screen.image_captures <= FOUR_CHUNK_READ_IMAGE_CAPTURES_BEFORE - 2
     assert h.audits[-1]["reused_read_screens"] == 4
+
+
+def prompt_text(h: Harness, call: int) -> tuple[str, bool]:
+    """The text of the user turn the model got on planning call ``call``, and whether it
+    carried an image part."""
+    c = h.reasoner.calls[call]
+    parts = build_contents(c["task"], c["state"], c["history"], c["steering"])[0]["parts"]
+    return "\n".join(p.get("text", "") for p in parts), any("inline_data" in p for p in parts)
+
+
+@pytest.mark.asyncio
+async def test_read_scenario_later_turns_say_text_only_not_privacy():
+    h = four_chunk_read()
+    assert (await h.run()).ok
+    assert len(h.reasoner.calls) == 5  # four reads, then done
+    first, has_image = prompt_text(h, 0)
+    assert has_image and "No screenshot" not in first and "No new screenshot" not in first
+    for call in range(1, 5):
+        assert h.reasoner.calls[call]["state"].image_omitted
+        text, has_image = prompt_text(h, call)
+        assert not has_image
+        assert "No new screenshot this turn: the screen was re-read as text only" in text
+        assert "privacy" not in text.lower()
+
+
+@pytest.mark.asyncio
+async def test_screens_the_model_replans_on_after_a_refusal_or_observe_have_images():
+    planned = screen(el(6, "AXButton", "Bold", (1060.0, 160.0, 48.0, 24.0)))
+    moved = screen(el(6, "AXButton", "Bold", (1060.0, 220.0, 48.0, 24.0)))
+    h = Harness([act("click", element_id=6), done()], [planned, moved])
+    assert (await h.run()).ok
+    assert not h.reasoner.calls[1]["state"].image_omitted
+    assert prompt_text(h, 1)[1]  # an image part: the full perceive after the refusal

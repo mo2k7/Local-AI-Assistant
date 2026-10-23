@@ -22,6 +22,7 @@ import time
 import uuid
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable
+from dataclasses import replace
 from typing import Any
 
 from agent_host.computer_use.actions import PlannedAction
@@ -234,7 +235,10 @@ class IPCScreenSource:
                 raise PerceptionError(str(exc)) from None
         finally:
             self._pending.close(op_id)  # a reply after a timeout is now late
-        return screen_state_from_payload(payload)
+        state = screen_state_from_payload(payload)
+        # Set here, from what the backend asked for, never from the reply: the model is
+        # told "text only, no image requested" rather than a privacy failure.
+        return state if want_image else replace(state, image_omitted=True)
 
 
 class IPCActuator:
