@@ -223,6 +223,50 @@ async def test_screens_the_model_replans_on_after_a_refusal_or_observe_have_imag
     assert prompt_text(h, 1)[1]  # an image part: the full perceive after the refusal
 
 
+def _read_then(*steps, decisions: list[str] | None = None) -> Harness:
+    """A read_text whose continuation screen is reused (image-less), then ``steps``."""
+    state = screen(el(1, "AXTextArea", "Text", value="Document"))
+    return Harness(
+        [act("read_text", element_id=1), *steps],
+        [state],
+        results=[ActResult(True, "", "ax", {}, None,
+                           document=DocumentRead("Document", 0, 8, 8, "a" * 64, True))],
+        decisions=decisions,
+    )
+
+
+@pytest.mark.asyncio
+async def test_xy_reply_on_the_reused_read_screen_replans_on_a_full_perceive():
+    # Final review I1 (A2 x A8): an x/y reply planned on the image-less read screen is
+    # refused, and the model must then see an image, not the same text-only screen again
+    # (three such refusals in a row used to end the session).
+    click = act("click", x=600, y=400, why_coordinates="saw it")
+    # A bare point is an "unknown" guard card: the owner allows each click once.
+    h = _read_then(click, click, click, done("Document"), decisions=["once", "once"])
+    outcome = await h.run()
+    assert outcome.ok, outcome.error
+    assert h.reasoner.calls[1]["state"].image_omitted  # the reused read screen
+    assert "No screenshot this turn" in h.history(2)[-1].note
+    replanned_on = h.reasoner.calls[2]["state"]
+    assert replanned_on.screenshot_png_b64 and not replanned_on.image_omitted
+    assert prompt_text(h, 2)[1]
+    assert len(h.actuator.payloads) == 3  # the read, then both clicks planned on images
+
+
+@pytest.mark.asyncio
+async def test_reasoner_timeout_on_the_reused_read_screen_replans_on_a_full_perceive():
+    async def slow(state):
+        await asyncio.sleep(5)
+
+    h = _read_then(slow, done("Document"))
+    h.session._policy = replace(h.session._policy, reasoner_timeout_s=0.05)
+    outcome = await h.run()
+    assert outcome.ok, outcome.error
+    assert h.reasoner.calls[1]["state"].image_omitted
+    replanned_on = h.reasoner.calls[2]["state"]
+    assert replanned_on.screenshot_png_b64 and not replanned_on.image_omitted
+
+
 
 # --- A12: no screenshot that nothing reads ----------------------------------------------
 #

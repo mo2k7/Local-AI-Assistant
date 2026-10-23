@@ -1006,6 +1006,11 @@ class LiveSession:
                     )
                 # Nothing acted, so the screen it was planned on still stands: plan again on
                 # it. A screen that has moved on is caught by the pre-check before any act.
+                # Except an image-less one (the reused read_text screen): the refusal may be
+                # an x/y reply that needs an image, or a timeout after a long wait, so the
+                # next turn takes one full perceive instead of asking again on the same text.
+                if state is not None and state.image_omitted:
+                    state = None
                 continue
             invalid = 0
             action = plan.action
@@ -2036,9 +2041,10 @@ class LiveSession:
                               else "Edit verified in the document; saving remains to be checked", status="done")
             # read_text only reads AX text (no focus, scroll or input). Keep its just-checked
             # screen for planning (the pre-check's, which carries no screenshot: the model
-            # continues the read from the element list, and an x/y action is refused as
-            # invalid, which brings a full perceive); every later mutation still does its
-            # own fresh precheck.
+            # continues the read from the element list). An x/y reply on it is refused as
+            # invalid, and any invalid reply on an image-less screen (or a model timeout)
+            # drops it, so the next turn plans on a full perceive (the invalid-reply branch
+            # of _loop). Every later mutation still does its own fresh precheck.
             # Slow reads, owner input and routine expectations require another observation.
             if (action.name == "read_text" and result.used == "ax" and self._is_current()
                     and self._routine_expected is None
