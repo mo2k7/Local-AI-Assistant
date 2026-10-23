@@ -278,3 +278,16 @@ def test_inject_model_identity_includes_active_presentation_style_guidance() -> 
     assert "ACTIVE PRESENTATION STYLE" in rendered
     assert "Current style: **glass_editorial**" in rendered
     assert "visually distinct callouts" in rendered
+
+
+def test_ios_device_block_says_files_runs_on_the_mac() -> None:
+    """Final review D4: `files` has no iOS executor (the app never lists it in
+    supported_tools), so it runs on the Mac backend; the block must not tell the model it
+    searched the iPhone."""
+    from agent_host.system_prompt import build_device_context_block
+
+    block = build_device_context_block(
+        {"platform": "iOS", "device_name": "Phone", "capabilities": []})
+    assert "`files` runs on the **Mac**" in block
+    assert "files` finds and reads files on the **iPhone**" not in block
+    assert "never 'on your Mac'" not in block

@@ -463,14 +463,11 @@ def build_device_context_block(device_info: Optional[dict[str, Any]] = None) -> 
             "### CRITICAL: Mobile Device Tool Execution",
             "",
             "The user is on their **phone/tablet**.",
-            "Tools are **proxied to the user's device** — they execute natively on the iPhone/iPad, NOT on the Mac backend.",
-            "When tool results include `executed_on: iPhone`, it means the tool ran on the user's phone.",
+            "Tools the device supports are **proxied to it** and run natively on the iPhone/iPad; their results include `executed_on: iPhone`.",
             "",
             "Rules when user is on iOS/iPadOS:",
-            "- `files` finds and reads files on the **iPhone**, NOT the Mac filesystem.",
-            "- Results are from the user's **phone**. NEVER say 'searched your Mac' when results have `executed_on: iPhone`.",
-            "- When presenting results, say 'on your iPhone' or 'on your device', never 'on your Mac'.",
-            "- If a search returns no results, say the file was not found on the iPhone.",
+            "- `files` runs on the **Mac** backend, inside the Mac's allowed folders; it cannot see files on the iPhone. Say 'on your Mac' for its results.",
+            "- Only results that include `executed_on: iPhone` come from the user's **phone**; say 'on your iPhone' for those, never 'searched your Mac'.",
             "",
         ])
     else:
