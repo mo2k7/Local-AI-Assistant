@@ -14,6 +14,7 @@ import secrets
 import socket
 import time
 from collections.abc import Awaitable, Callable
+from functools import partial
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
@@ -76,27 +77,102 @@ class SSRFProxy:
         self.authorization = f"Basic {encoded}"
         self.url = ""
         self.blocked: list[str] = []
-        self._server: asyncio.Server | None = None
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._listener: socket.socket | None = None
+        self._listener_error: Exception | None = None
         self._tasks: set[asyncio.Task[Any]] = set()
 
     async def __aenter__(self) -> SSRFProxy:
-        self._server = await asyncio.start_server(self._handle, "127.0.0.1", 0, limit=16384)
-        port = self._server.sockets[0].getsockname()[1]
+        if self._listener is not None:
+            raise RuntimeError("Proxy is already running")
+        self._loop = asyncio.get_running_loop()
+        self._listener_error = None
+        listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            listener.setblocking(False)
+            listener.bind(("127.0.0.1", 0))
+            listener.listen(100)
+            port = listener.getsockname()[1]
+            self._listener = listener
+            self._loop.add_reader(listener.fileno(), self._accept_ready)
+        except BaseException:
+            if self._listener is listener:
+                self._close_listener()
+            else:
+                listener.close()
+            raise
         self.url = f"http://127.0.0.1:{port}"
         return self
 
+    def _close_listener(self) -> None:
+        listener, self._listener = self._listener, None
+        if listener is None:
+            return
+        try:
+            if self._loop is not None and listener.fileno() >= 0:
+                self._loop.remove_reader(listener.fileno())
+        finally:
+            listener.close()
+
+    def _accept_ready(self) -> None:
+        listener, loop = self._listener, self._loop
+        if listener is None or loop is None:
+            return
+        # Accept and register ownership in the same event-loop turn. asyncio's
+        # Server can otherwise close between accept and transport registration.
+        for _ in range(100):
+            try:
+                connection, _address = listener.accept()
+            except (BlockingIOError, InterruptedError):
+                return
+            except OSError as exc:
+                self._listener_error = exc
+                self._close_listener()
+                return
+            try:
+                connection.setblocking(False)
+                coroutine = self._serve_connection(connection)
+                try:
+                    task = loop.create_task(coroutine)
+                except BaseException:
+                    coroutine.close()
+                    raise
+            except Exception as exc:
+                connection.close()
+                self._listener_error = exc
+                self._close_listener()
+                return
+            except BaseException:
+                connection.close()
+                self._close_listener()
+                raise
+            self._tasks.add(task)
+            task.add_done_callback(partial(self._connection_finished, connection=connection))
+
+    def _connection_finished(self, task: asyncio.Task[Any], connection: socket.socket) -> None:
+        # A cancelled task might never start its coroutine, so its finally block
+        # alone cannot own cleanup of the accepted socket.
+        connection.close()
+        self._tasks.discard(task)
+        if not task.cancelled() and (error := task.exception()) is not None:
+            assert self._loop is not None
+            self._loop.call_exception_handler({
+                "message": "SSRF proxy client failed", "exception": error, "task": task,
+            })
+
+    async def _serve_connection(self, connection: socket.socket) -> None:
+        reader, writer = await asyncio.open_connection(sock=connection, limit=16384)
+        await self._handle(reader, writer)
+
     async def __aexit__(self, *_: object) -> None:
-        if self._server:
-            self._server.close()
-            # Python 3.13 wait_closed waits for active clients too. Close idle
-            # browser connections before waiting, or failure cleanup deadlocks.
-            self._server.close_clients()
+        self._close_listener()
         tasks = tuple(self._tasks)
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
-        if self._server:
-            await self._server.wait_closed()
+        error, self._listener_error = self._listener_error, None
+        if error is not None:
+            raise error
 
     def deny(self, reason: str) -> None:
         if len(self.blocked) < 60:
@@ -142,9 +218,6 @@ class SSRFProxy:
                 raise URLSecurityViolation("Rendered response exceeded byte budget")
 
     async def _handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
-        task = asyncio.current_task()
-        assert task is not None
-        self._tasks.add(task)
         upstream: asyncio.StreamWriter | None = None
         replied = False
         try:
@@ -272,4 +345,3 @@ class SSRFProxy:
                 await writer.wait_closed()
             except OSError:
                 pass
-            self._tasks.discard(task)

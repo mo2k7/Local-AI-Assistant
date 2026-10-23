@@ -285,8 +285,12 @@ read timeout. A deterministic loopback probe pauses CPython3.13.16 acceptance be
 registration, closes the proxy, then resumes: the peer never receives EOF and the server emits an
 unraisable detach error. `Server.close_clients()` cannot close a transport not registered yet.
 A scratch implementation with synchronously owned accepted sockets and cancel/await cleanup passed
-12 lifecycle/protocol controls. Required production repair and permanent regressions are pending;
-no HTTP authentication, SSRF policy, address pinning or byte/request budget change is proposed.
+12 lifecycle/protocol controls. The production implementation now owns accept/registration in
+one event-loop turn, closes sockets even for tasks cancelled before starting, and shuts down
+explicitly after listener/task-creation errors. Five permanent lifecycle regressions and existing
+protocol/security/architecture controls pass with resource/unraisable warnings treated as errors.
+Full verification found no proxy failures or new failure category; the commit ID is recorded
+below. HTTP authentication, SSRF policy, address pinning and byte/request budgets are unchanged.
 
 **R3 — coverage instrumentation inflates the replay benchmark's wall-time budget.** Full runs
 observed rename_files92.66–104.9ms/turn against80ms and send_form81.6ms/turn; later runs alternated
@@ -310,7 +314,9 @@ Required fixture cleanup is explicit close ownership around those transaction co
 by the same strict check; no warning suppression or production behavior change is planned.
 
 The isolated WebKit2370 binary is missing. This is a dependency prerequisite, not a reproduced
-application bug. The latest completed full run (R1) has24 failures:23 WebKit-related and1 replay timing; OCR is green.
+application bug. The latest completed full run (R2) has23 failures:22 WebKit-related and1 replay timing; OCR and
+proxy lifecycle checks are green. Missing-browser timeout cases vary with process startup timing;
+a passing timeout case does not establish successful rendering.
 Read-only copying the installed dependency from the owner's Library was requested as a specific
 exception; no answer or permission is inferred, and no Library access/copy has occurred. The
 Task3 green-baseline gate remains mandatory.
@@ -383,10 +389,16 @@ external site, real user document or other worktree was modified by these probes
   recurring replay timing failure (rename_files94.55ms/turn against80ms). No hot-reload failure. Ruffclean; mypy zero. No running app or
   module reload used; real temporary-file race and task-lifecycle checks only.
 
-- R1 pending commit: RED4 failures/2 non-image controls in17.47s; focused6 passed in49.64s,
+- R1 `66ad4d5`: RED4 failures/2 non-image controls in17.47s; focused6 passed in49.64s,
   with exact real fixture text from cold and warm workers. Full5079passed24failed8skipped657.81s
   (wall659.858s):23 missing-WebKit-related failures and1 known replay timing failure. Both original
   OCR failures and all new OCR checks pass. Ruffclean; mypy zero. Native home, output, CPU, memory
   and no-network controls remain explicit; the temporary test-only env override is removed now
   that production preserves the native-home settings. Cold compilation adds real work to the suite;
   no cache from the owner's Library or substitute OCR output was used.
+
+- R2 (commit ID recorded in the next report update): RED5 failures, including the idle peer EOF
+  timeout; focused39 passed in1.60s (wall23.35s), with resource/unraisable warnings elevated to
+  errors. Full5085passed23failed8skipped36warnings595.36s (wall597.049s):22 missing-WebKit cases and
+  the known replay timing failure (rename_files105.03ms/turn against80ms). No proxy regression or
+  new failure category; changed-file ruff clean and mypy zero. Loopback fixtures only.
