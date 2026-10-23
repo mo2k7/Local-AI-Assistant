@@ -2,7 +2,7 @@
     "$schema": "http://json-schema.org/draft-07/schema#",
     "$id": "grant_folder_access",
     "title": "grant_folder_access",
-    "description": "Grant the app access to search files in a folder on the user's iOS device. iOS apps cannot search arbitrary files — the user must explicitly grant access to specific folders. To give the app the widest scope, ask the user to select the root 'iCloud Drive' or 'On My iPhone' folder. Once granted, search_files will automatically include them. You MUST provide a clear 'reason' explaining what you are trying to search for.",
+    "description": "Grant the app access to search files in a folder on the user's iOS device. iOS apps cannot search arbitrary files — the user must explicitly grant access to specific folders. To give the app the widest scope, ask the user to select the root 'iCloud Drive' or 'On My iPhone' folder. Once granted, the files tool automatically includes them. You MUST provide a clear 'reason' explaining what you are trying to search for.",
     "type": "object",
     "properties": {
         "action": {
