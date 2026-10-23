@@ -15,6 +15,7 @@ from agent_host.adapters.tools.files.operation_engine import FileOperationEngine
 from agent_host.adapters.tools.files.plan import FilePlanBuilder
 from agent_host.adapters.tools.files import protected as _protected
 from agent_host.adapters.tools.files.protected import live_git_hook
+from agent_host.adapters.tools.files.sensitive import sensitive_read
 from agent_host.adapters.tools.files.undo import UndoStore, fingerprint
 from agent_host.contracts.types.approval import ApprovalRequest
 from agent_host.contracts.types.result import Failure
@@ -73,6 +74,11 @@ SYMLINK_INTO_PROTECTED_REFUSAL = (
 RENAME_POLICY_REFUSAL = (
     "the 'rename' conflict policy can't be used for a change that touches a protected "
     "location (it would write a name nobody reviewed); use 'fail' or 'overwrite'"
+)
+SENSITIVE_DIRECT_REFUSAL = (
+    "{path} may hold secrets (keys, tokens or credentials). A direct copy or rename "
+    "would let it be read without the owner's card; use action=propose, then "
+    "action=apply, so the owner approves it"
 )
 LIVE_HOOK_REFUSAL = (
     "{path} would be a git hook that runs on the owner's next git command, so files "
@@ -183,6 +189,11 @@ class FileChanges:
             reasons += [f"Changes a protected location: {item}" for item in protected[:10]]
             if len(protected) > 10:
                 reasons.append(f"…and {len(protected) - 10} more protected paths")
+            secrets = self.sensitive_sources(plan["ops"])
+            reasons += [f"Copies or moves a file that may hold secrets: {item}"
+                        for item in secrets[:10]]
+            if len(secrets) > 10:
+                reasons.append(f"…and {len(secrets) - 10} more files that may hold secrets")
             request = ApprovalRequest(
                 tool="files",
                 title="Apply file changes",
@@ -205,6 +216,27 @@ class FileChanges:
 
     def protected_paths(self, ops: Sequence[Mapping[str, Any]]) -> list[str]:
         return self.assess(ops)[0]
+
+    def sensitive_sources(self, ops: Sequence[Mapping[str, Any]]) -> list[str]:
+        """Ruling 81b addendum: the entries of copy/move/rename source trees that the
+        sensitive-read card covers (a tree past the walk bound counts), so the apply
+        card carries that tier and a copy can't launder a secret past it."""
+        found: list[str] = []
+        for op in ops:
+            if op.get("op") not in ("copy", "move", "rename"):
+                continue
+            source = self.path(str(op["src"]), exists=False)
+            entries = _tree(source)
+            if entries is None:
+                found.append(f"{_display(str(source))} ({_TOO_MANY})")
+                continue
+            for relative, _link in entries:
+                target = _under(source, relative)
+                if sensitive_read(target, self.home):
+                    text = _display(str(target))
+                    if text not in found:
+                        found.append(text)
+        return found
 
     def assess(self, ops: Sequence[Mapping[str, Any]]) -> tuple[list[str], list[str]]:
         """Ruling 81a (+ both addenda): ``(protected, refusals)`` for a plan.
@@ -394,6 +426,10 @@ class FileChanges:
         self._single_file(source, action)
         if _has_git_component(source):  # Ruling 81a, second addendum
             self._refuse_protected(source)
+        if action in ("copy", "rename") and (
+            sensitive_read(source, self.home) or sensitive_read(source.resolve(), self.home)
+        ):
+            raise ValueError(SENSITIVE_DIRECT_REFUSAL.format(path=_display(str(source))))
         if action == "copy":
             size = source.stat().st_size
             if size > DIRECT_COPY_MAX_BYTES:

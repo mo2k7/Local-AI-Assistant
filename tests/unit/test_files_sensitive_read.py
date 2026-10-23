@@ -126,3 +126,80 @@ def test_table_matches_the_shell(home: Path):
         assert sensitive_read(home / relative, home), relative
     for relative in ("proj/notes.txt", "proj/.env.sample", "proj/environment.md"):
         assert not sensitive_read(home / relative, home), relative
+
+
+# --- Ruling 81b addendum: no laundering a secret through a copy, and no other route ------
+
+
+def _call(files, action: str, **arguments):
+    return files[1].execute("files", {"action": action, **arguments})["output"]
+
+
+@pytest.mark.parametrize("action,source,extra", [
+    ("copy", ".ssh/id_ed25519", {"to": "notes-key.txt"}),
+    ("copy", "proj/.env", {"to": "proj/env.txt"}),
+    ("rename", "proj/.env", {"new_name": "env.txt"}),
+    ("rename", "proj/credentials.json", {"new_name": "creds.txt"}),
+    ("copy", "proj/server.pem", {"to": "proj/server.txt"}),
+])
+def test_direct_copy_or_rename_of_a_secret_is_refused(files, home: Path, action: str,
+                                                       source: str, extra: dict):
+    arguments = {key: (str(home / value) if key == "to" else value)
+                 for key, value in extra.items()}
+    with pytest.raises(ToolExecutionError) as caught:
+        _call(files, action, path=str(home / source), **arguments)
+    assert "secrets" in str(caught.value)
+    assert (home / source).exists()
+
+
+def test_direct_copy_through_a_symlink_to_a_secret_is_refused(files, home: Path):
+    link = home / "proj" / "plain.txt"
+    link.symlink_to(home / ".ssh" / "id_ed25519")
+    with pytest.raises(ToolExecutionError):
+        _call(files, "copy", path=str(link), to=str(home / "proj/copy.txt"))
+    with pytest.raises(ToolExecutionError):
+        _call(files, "rename", path=str(link), new_name="other.txt")
+
+
+@pytest.mark.parametrize("op,source", [("copy", ".ssh"), ("move", "proj/.env"),
+                                       ("copy", "proj"), ("rename", "proj/credentials.json")])
+def test_apply_of_a_secret_carries_the_sensitive_read_tier(files, home: Path, op: str,
+                                                           source: str):
+    destination = home / "notes" / Path(source).name.lstrip(".")
+    destination.parent.mkdir(exist_ok=True)
+    if op == "rename":
+        destination = home / "proj" / "creds.txt"
+    plan = _call(files, "propose", ops=[
+        {"op": op, "from": str(home / source), "to": str(destination)}])
+    _digest, request = files[0].changes.review(plan["plan_id"])
+    assert request.risk in ("medium", "high")
+    assert any("secrets" in reason for reason in request.reasons)
+
+
+def test_a_sensitive_archive_member_needs_the_card(files, home: Path):
+    import zipfile
+
+    archive = home / "proj" / "backup.zip"
+    with zipfile.ZipFile(archive, "w") as zipped:
+        zipped.writestr(".ssh/id_rsa", KEY)
+        zipped.writestr("readme.txt", "hello")
+    seen = []
+
+    async def approve(request):
+        seen.append(request)
+        return "deny"
+
+    async def execute(arguments):
+        return await asyncio.to_thread(files[1].execute, "files", arguments)
+
+    ctx = SimpleNamespace(request_approval=approve, execute=execute)
+    with pytest.raises(ToolExecutionError):
+        asyncio.run(files[0].execute_scoped(
+            {"action": "read", "path": str(archive), "member": ".ssh/id_rsa"}, ctx=ctx))
+    assert len(seen) == 1
+    direct = files[0].execute({"action": "read", "path": str(archive),
+                               "member": ".ssh/id_rsa"})
+    assert isinstance(direct, Failure)
+    ordinary = asyncio.run(files[0].execute_scoped(
+        {"action": "read", "path": str(archive), "member": "readme.txt"}, ctx=ctx))
+    assert "hello" in ordinary["output"]["text"] and len(seen) == 1

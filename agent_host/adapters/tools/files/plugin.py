@@ -17,7 +17,7 @@ from agent_host.adapters.tools.files.changes import FileChanges
 from agent_host.adapters.tools._path_security import normalize_user_path
 from agent_host.adapters.tools.files.info import file_info
 from agent_host.adapters.tools.files.read import read_file
-from agent_host.adapters.tools.files.sensitive import sensitive_read
+from agent_host.adapters.tools.files.sensitive import sensitive_name, sensitive_read
 from agent_host.contracts.ports.spotlight import SpotlightPort
 from agent_host.contracts.types.approval import ApprovalRequest, PermissionClass
 from agent_host.contracts.types.errors import (
@@ -241,6 +241,12 @@ class FilesPlugin:
             self._read_permit.reset(read_token)
             self._permit.reset(token)
 
+    def _read_is_sensitive(self, path: Path, arguments: Mapping[str, Any]) -> bool:
+        """The file, or the archive member asked for, is in the sensitive-read table."""
+        member = arguments.get("member")
+        return sensitive_read(path, self.home) or (
+            member is not None and sensitive_name(str(member)))
+
     async def _approve_sensitive_read(
         self, arguments: Mapping[str, Any], ctx: FileToolContext
     ) -> Path | None:
@@ -253,14 +259,15 @@ class FilesPlugin:
         if isinstance(checked, Failure):
             return None  # execute reports the path error itself
         path = checked.value
-        if not await asyncio.to_thread(sensitive_read, path, self.home):
+        if not await asyncio.to_thread(self._read_is_sensitive, path, arguments):
             return None
         decision = None
         if ctx.request_approval is not None:
             decision = await ctx.request_approval(ApprovalRequest(
                 tool="files",
                 title="Read a sensitive file",
-                detail=str(path),
+                detail=str(path) + (f" (member {arguments['member']})"
+                                    if arguments.get("member") is not None else ""),
                 reasons=("reads sensitive file (keys, tokens or credentials)",),
                 risk="medium",
                 offers_always=False,
@@ -305,7 +312,7 @@ class FilesPlugin:
                 if (
                     arguments["action"] == "read"
                     and self._read_permit.get() != checked.value
-                    and sensitive_read(checked.value, self.home)
+                    and self._read_is_sensitive(checked.value, arguments)
                 ):
                     # Ruling 81b: only a read the owner approved on its card returns content.
                     return Failure(AgentError(
