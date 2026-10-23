@@ -351,7 +351,7 @@ def test_stale_pin_falls_back_to_plain_sub() -> None:
 # ---------------------------------------------------------------------------
 
 # Milliseconds, about 3x the post-optimisation numbers measured on the
-# development Mac (Apple silicon, Python 3.13, under load from parallel jobs;
+# development Mac (Apple M2 Pro, Python 3.13, under load from parallel jobs;
 # see the evidence file), on robust statistics: p95 over ~4k calls, medians of
 # several runs. The walk and redact budgets sit below the pre-optimisation
 # times (280-400 ms and 225-340 ms), so a revert fails them. cap_output takes
