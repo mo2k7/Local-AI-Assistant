@@ -14,8 +14,10 @@
 //    `owner_authenticated: true` is sent only after it succeeds. A failed or
 //    cancelled prompt sends "deny".
 //  - The detail is shown exactly as the backend sent it: no trimming, no cap.
-//  - No key approves a card (no default button) and high-risk buttons can't
-//    take keyboard focus either, matching the computer-use guard card.
+//  - No key approves a card (no shortcut, no default button) and high-risk
+//    buttons can't take keyboard focus either, matching the computer-use guard card.
+//  - Title, detail and reasons are drawn with bidi/zero-width/control
+//    characters made visible (`ApprovalDisplayText`); the raw text is untouched.
 //
 
 import Combine
@@ -88,6 +90,38 @@ enum ApprovalRouting {
         if toolCall.isApprovalRequest { return .inlineCard }
         if toolCall.name == "apply_ops" || toolCall.name == "request_permission" { return .alert }
         return .none
+    }
+}
+
+// MARK: - Display text
+
+/// Makes LLM-authored text safe to show beside an Allow button. Bidi controls,
+/// zero-width and other format characters, line/paragraph separators and
+/// control characters (except newline and tab) are drawn as visible
+/// `⟨U+XXXX⟩` escapes, so what is shown cannot differ from what runs.
+/// Display only: the raw text, and what is sent back, never change.
+enum ApprovalDisplayText {
+    static func visible(_ text: String) -> String {
+        var out = String.UnicodeScalarView()
+        for scalar in text.unicodeScalars {
+            if needsEscape(scalar) {
+                out.append(contentsOf: String(format: "⟨U+%04X⟩", scalar.value).unicodeScalars)
+            } else {
+                out.append(scalar)
+            }
+        }
+        return String(out)
+    }
+
+    private static func needsEscape(_ scalar: Unicode.Scalar) -> Bool {
+        if scalar == "\n" || scalar == "\t" { return false }
+        switch scalar.properties.generalCategory {
+        case .control, .format, .lineSeparator, .paragraphSeparator:
+            // .format covers U+202A-202E, U+2066-2069, U+200B-200F, U+061C, U+2060, U+FEFF, tags.
+            return true
+        default:
+            return false
+        }
     }
 }
 
@@ -171,6 +205,10 @@ final class ApprovalCardModel: ObservableObject {
     /// Exactly what the backend sent.
     var detail: String { request.detail }
     var reasons: [String] { request.reasons }
+    /// What the card draws: the same text with invisible characters made visible.
+    var displayTitle: String { ApprovalDisplayText.visible(request.title) }
+    var displayDetail: String { ApprovalDisplayText.visible(request.detail) }
+    var displayReasons: [String] { request.reasons.map(ApprovalDisplayText.visible) }
     var risk: ApprovalRisk { request.risk }
 
     var showsAlways: Bool { request.offersAlways }
@@ -180,9 +218,8 @@ final class ApprovalCardModel: ObservableObject {
     }
 
     var buttonsEnabled: Bool { phase == .awaitingDecision }
-    /// Return never approves a card, at any risk.
-    var hasKeyboardDefault: Bool { false }
     /// High-risk buttons can't be focused, so Space can't press them either.
+    /// (No card button declares a keyboard shortcut at any risk; a source test pins that.)
     var buttonsFocusable: Bool { request.risk != .high }
 
     var statusText: String? {

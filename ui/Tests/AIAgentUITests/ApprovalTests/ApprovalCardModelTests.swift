@@ -239,17 +239,30 @@ private func makeModel(
 
 // MARK: - Keyboard policy
 
-@Test @MainActor func highRiskHasNoKeyboardDefault() {
-    let (high, _, _) = makeModel(risk: .high)
-    #expect(high.hasKeyboardDefault == false)
-    #expect(high.buttonsFocusable == false)   // Space can't press them either
+/// The view's source with comment lines dropped (the guarantee is "no shortcut is declared").
+private func approvalCardViewSource() throws -> String {
+    var url = URL(fileURLWithPath: #filePath)
+    for _ in 0..<4 { url.deleteLastPathComponent() }   // .../ui
+    url.appendPathComponent("AIAgentUI/Views/Approval/ApprovalCardView.swift")
+    let source = try String(contentsOf: url, encoding: .utf8)
+    return source.split(separator: "\n", omittingEmptySubsequences: false)
+        .filter { !$0.trimmingCharacters(in: .whitespaces).hasPrefix("//") }
+        .joined(separator: "\n")
 }
 
-@Test @MainActor func noRiskLevelLetsTheKeyboardApprove() {
-    for risk in [ApprovalRisk.low, .medium, .high] {
-        let (model, _, _) = makeModel(risk: risk)
-        #expect(model.hasKeyboardDefault == false)
-    }
+@Test @MainActor func highRiskHasNoKeyboardDefault() throws {
+    let (high, _, _) = makeModel(risk: .high)
+    #expect(high.buttonsFocusable == false)   // Space can't press them either
+    // No key approves or denies: the card declares no keyboard shortcut at all.
+    let source = try approvalCardViewSource()
+    #expect(!source.contains("keyboardShortcut"))
+    #expect(!source.contains("defaultAction"))
+    #expect(source.contains(".focusable(model.buttonsFocusable)"))
+}
+
+@Test @MainActor func noRiskLevelLetsTheKeyboardApprove() throws {
+    let source = try approvalCardViewSource()
+    #expect(!source.contains("keyboardShortcut"))
     // Medium and low still take a click (and may be focused for VoiceOver).
     let (medium, _, _) = makeModel(risk: .medium)
     let (low, _, _) = makeModel(risk: .low)

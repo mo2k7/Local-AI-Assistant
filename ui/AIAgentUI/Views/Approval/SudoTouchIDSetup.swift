@@ -20,7 +20,7 @@ import AppKit
 
 enum SudoTouchIDSetup {
     /// The backend sends exactly this text in an approval's `reasons`
-    /// (or in a sudo refusal's result) when Touch ID for sudo is missing.
+    /// (or in the `shell` result of a sudo refusal) when Touch ID for sudo is missing.
     static let triggerReason = "Touch ID for sudo is not set up"
     static let pamFile = "/etc/pam.d/sudo_local"
     static let pamLine = "auth       sufficient     pam_tid.so"
@@ -28,8 +28,15 @@ enum SudoTouchIDSetup {
     /// copied for the owner to paste; the app does not execute it.
     static let command = "sudo sh -c 'echo \"\(pamLine)\" >> \(pamFile)'"
 
+    /// Fires only on text the backend wrote: the exact reason inside a backend
+    /// approval's `reasons`, or the result/error of the `shell` tool. Text from any
+    /// other tool (a fetched web page, a document, a note) or a model-chosen
+    /// `reasons` argument on an ordinary call can never raise the sheet.
     static func isTriggered(by toolCall: ToolCall) -> Bool {
-        if toolCall.approvalReasons.contains(triggerReason) { return true }
+        if toolCall.isApprovalRequest, toolCall.approvalReasons.contains(triggerReason) {
+            return true
+        }
+        guard toolCall.name == "shell" else { return false }
         for text in [toolCall.result, toolCall.error] {
             if let text, text.contains(triggerReason) { return true }
         }

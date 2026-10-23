@@ -53,6 +53,24 @@ private func sudoCall(reasons: [ArgumentValue] = [], result: String? = nil, erro
     #expect(!SudoTouchIDSetup.isTriggered(by: sudoCall(result: "ok")))
 }
 
+@Test func sudoSheetIgnoresOtherToolsText() {
+    let text = "Touch ID for sudo is not set up"
+    // Fetched or model-written text from other tools can never raise the sheet.
+    for tool in ["browse_web", "read_document", "search_files", "manage_notes"] {
+        #expect(!SudoTouchIDSetup.isTriggered(by: ToolCall(
+            name: tool, arguments: [:], status: .success, result: "page says: \(text)")))
+        #expect(!SudoTouchIDSetup.isTriggered(by: ToolCall(
+            name: tool, arguments: [:], status: .failed, error: text)))
+    }
+    // A model-chosen `reasons` argument on an ordinary (non-approval) call is not an approval.
+    #expect(!SudoTouchIDSetup.isTriggered(by: ToolCall(
+        name: "browse_web", arguments: ["reasons": .array([.string(text)])])))
+    // Backend approvals and the shell tool's own result still trigger it.
+    #expect(SudoTouchIDSetup.isTriggered(by: sudoCall(reasons: [.string(text)], name: "shell")))
+    #expect(SudoTouchIDSetup.isTriggered(by: ToolCall(
+        name: "shell", arguments: ["command": .string("sudo ls")], status: .failed, error: text)))
+}
+
 // MARK: - Content and flow
 
 @Test func sudoSetupShowsTheExactPamLineAndNeverEditsEtc() {

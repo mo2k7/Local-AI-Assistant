@@ -42,7 +42,7 @@ struct ApprovalCardView: View {
             detailBox
             if !model.reasons.isEmpty {
                 VStack(alignment: .leading, spacing: 2) {
-                    ForEach(Array(model.reasons.enumerated()), id: \.offset) { _, reason in
+                    ForEach(Array(model.displayReasons.enumerated()), id: \.offset) { _, reason in
                         Text(verbatim: "• \(reason)")
                             .font(.caption)
                             .foregroundColor(.textSecondary)
@@ -80,7 +80,7 @@ struct ApprovalCardView: View {
                 .strokeBorder(riskColor.opacity(0.6), lineWidth: 1)
         )
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("Approval needed: \(model.title)")
+        .accessibilityLabel("Approval needed: \(model.displayTitle)")
         .accessibilityIdentifier("approval.card")
     }
 
@@ -90,7 +90,7 @@ struct ApprovalCardView: View {
         HStack(alignment: .firstTextBaseline, spacing: ThemeConstants.spacingS) {
             Image(systemName: "hand.raised.fill")
                 .foregroundColor(riskColor)
-            Text(verbatim: model.title)
+            Text(verbatim: model.displayTitle)
                 .font(.subheadline.weight(.semibold))
                 .foregroundColor(.textPrimary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -107,7 +107,7 @@ struct ApprovalCardView: View {
     /// The whole detail, scrollable and monospaced, never shortened.
     private var detailBox: some View {
         ScrollView {
-            Text(verbatim: model.detail.isEmpty ? "(no details given)" : model.detail)
+            Text(verbatim: model.detail.isEmpty ? "(no details given)" : model.displayDetail)
                 .font(.system(size: 12, design: .monospaced))
                 .textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
@@ -117,7 +117,9 @@ struct ApprovalCardView: View {
         .scrollIndicators(.visible)
         .frame(maxHeight: Self.detailMaxHeight)
         .fixedSize(horizontal: false, vertical: true)
-        // A right-to-left run can't reorder a command.
+        // Layout direction only fixes the box's own flow. It does NOT neutralise Unicode bidi
+        // controls inside the text: `displayDetail` draws those (and zero-width and other
+        // invisible characters) as visible ⟨U+XXXX⟩ escapes instead.
         .environment(\.layoutDirection, .leftToRight)
         .background(RoundedRectangle(cornerRadius: 6).fill(Color.primary.opacity(0.06)))
         .accessibilityIdentifier("approval.detail")
