@@ -1130,20 +1130,18 @@ def _rsync_remote_shell_dynamic(args: Sequence[str]) -> bool:
                 rest = letters[letters.index("e") + 1:]
                 shells.append(rest or (args[i + 1] if i + 1 < len(args) else ""))
     for shell in shells:
-        try:
-            words = shlex.split(shell)
-        except ValueError:
+        # rsync splits the string itself (not like a shell): only plain words separated by
+        # single spaces are accepted, then split on those spaces (never shlex).
+        if not _RSYNC_SHELL_RE.fullmatch(shell):  # fullmatch: `$` would allow a trailing newline
             return True
-        if not words or not _is_system_ssh(words[0]) or not _ssh_options_only(words[1:]):
+        words = shell.split(" ")
+        # Only the literal words, never a path resolved at classification time (TOCTOU).
+        if words[0] not in ("ssh", "/usr/bin/ssh") or not _ssh_options_only(words[1:]):
             return True
     return False
 
 
-def _is_system_ssh(word: str) -> bool:
-    """``ssh``, or an absolute path that resolves to the system ``/usr/bin/ssh``."""
-    if word == "ssh":
-        return True
-    return word.startswith("/") and os.path.realpath(word) == "/usr/bin/ssh"
+_RSYNC_SHELL_RE = re.compile(r"[A-Za-z0-9_./=:-]+( [A-Za-z0-9_./=:-]+)*")
 
 
 def _ssh_options_only(words: Sequence[str]) -> bool:

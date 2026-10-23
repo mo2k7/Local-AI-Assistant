@@ -527,11 +527,16 @@ def test_rsync_remote_shell_is_only_ssh_with_allowlisted_options(roots) -> None:
     # Ruling 77i addendum.
     from agent_host.adapters.tools.shell.classifier import _rsync_remote_shell_dynamic
 
+    link_dir = Path(roots[0]).parent / "links"
+    link_dir.mkdir()
+    (link_dir / "ssh").symlink_to("/usr/bin/ssh")              # a symlink is never followed
     for shell in ("ssh -- -oProxyCommand=x", "ssh -p 22 --", "ssh host", "ssh -p 22 host id",
                   "ssh -p", "/tmp/ssh -p 22", "./ssh", "ssh -o", "ssh -oProxyCommand=x",
-                  "ssh -o 'Include x'", "ssh -F cfg", "sh -c id", ""):
+                  "ssh -o 'Include x'", "ssh -F cfg", "sh -c id", "",
+                  "'ssh' -p 22", '"ssh" -p 22', "ssh -p\\ 22", "ssh\t-p 22", "ssh -p 22\n",
+                  "ssh  -p 22", " ssh", "ssh ", f"{link_dir}/ssh -p 22", "ssh -o Port=22\\"):
         assert _rsync_remote_shell_dynamic(["-e", shell, "a", "h:b"]), shell
         assert _rsync_remote_shell_dynamic([f"--rsh={shell}", "a", "h:b"]), shell
     for shell in ("ssh", "ssh -p 22", "ssh -p22 -q", "ssh -o Port=2222 -o BatchMode=yes",
-                  "/usr/bin/ssh -p 22"):
+                  "ssh -oPort=2222", "/usr/bin/ssh -p 22"):
         assert not _rsync_remote_shell_dynamic(["-e", shell, "a", "h:b"]), shell

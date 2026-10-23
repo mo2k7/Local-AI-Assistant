@@ -1099,7 +1099,9 @@ safe setting gets it, as `git_argv`, and computer use refuses any other command 
 Compression, ServerAlive*, LogLevel, ConnectionAttempts); any other key is treated as running a
 program and refused (R77h). Their short options are per-program allowlists too (R77i): any other
 letter (scp/sftp `-D`, sftp `-b`/`-s`, `-F`, `-S`, `-I`, `-J`, `-E`, `-O`, …) or any long option is
-refused, and rsync's `-e`/`--rsh` must be plain `ssh` with options from that allowlist.
+refused, and rsync's `-e`/`--rsh` must be exactly the word `ssh` or `/usr/bin/ssh` (never a path
+resolved at classification time) followed only by allowlisted ssh options and their values, as plain
+words separated by single spaces (no quotes, backslashes, tabs, newlines, `--` or positional words).
 
 *Result report.* `computer.act_result.shell` `{cwd, exit_code, signal, duration_ms,
 truncated_bytes, timed_out, stopped, ran, git_quarantined}` says how a run that reached the shell
