@@ -270,7 +270,8 @@ def test_osc_split_inside_a_secret_and_its_remainder_are_masked() -> None:
         # Masked once rejoined; when the part before the OSC already matched as it came,
         # the whole line is masked instead (Ruling 62i).
         assert out in ("run: [REDACTED:anthropic_api_key]\n",
-                       "[REDACTED:anthropic_api_key]\n", "[REDACTED:openai_api_key]\n"), cut
+                       "[REDACTED:anthropic_api_key]\n", "[REDACTED:openai_api_key]\n",
+                       "[control sequence removed]\n"), cut
         assert not _leaks(secret, out), cut
     # The drawer stream once dropped a partial OSC and left its remainder in the token.
     leftover = f"run: {secret[:30]}tle\x07{secret[30:]}\n"
@@ -579,3 +580,54 @@ def test_grep_colour_lines_are_unchanged_by_the_line_rules() -> None:
         changed += redact(line) != plain
         assert "[control sequence removed]" not in redact(line), line
     assert changed == 0
+
+
+# ---------------------------------------------------------------------------
+# Ruling 62l: no prefilter may skip a line whose secret an escape touched
+# ---------------------------------------------------------------------------
+
+_62L_ESCAPES = [f"{ESC}[m", f"{ESC}[K", f"{ESC}[1;31m", f"{ESC}[0K", f"{ESC}(B", f"{ESC}7",
+                f"{ESC}]0;t\x07", "\x07", f"{ESC}[", f"{ESC}(", ESC, f"{ESC}[1;", f"{ESC}[?25"]
+_62L_LINES = [  # (line, the secret value in it)
+    ("DATABASE_URL=postgres://admin:s3cr3tPassw0rd@db.example.com:5432/app",
+     "s3cr3tPassw0rd"),
+    ("url https://deploy:Zx9vQ2mK7pLr@git.example.com/repo.git", "Zx9vQ2mK7pLr"),
+    ("API_KEY=Zx9vQ2mK7pLrT4wB8nH3", "Zx9vQ2mK7pLrT4wB8nH3"),
+    ("client_secret = Zx9vQ2mK7pLrT4wB8nH3", "Zx9vQ2mK7pLrT4wB8nH3"),
+    ("password: hunter2hunter2", "hunter2hunter2"),
+    ("AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+     "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"),
+]
+
+
+@pytest.mark.parametrize(("line", "value"), _62L_LINES)
+@pytest.mark.parametrize("escape", _62L_ESCAPES)
+def test_escape_at_every_offset_of_an_anchored_line_never_leaks(
+    line: str, value: str, escape: str
+) -> None:
+    """Escapes inside ``://``, ``user:pass@`` or between ``KEY`` and ``=``: every offset
+    of the whole line, not only of the secret."""
+    assert not _leaks(value, redact(line + "\n"))
+    for cut in range(len(line) + 1):
+        out = redact(f"{line[:cut]}{escape}{line[cut:]}\n")
+        assert not _leaks(value, out), (escape, cut, out)
+
+
+_DIGIT_TOKENS = [
+    "ghp_FaKe0123m4567890123456789abcdefXYZab",
+    "ghp_FaKe01234567890K123456789abcdefXYZab",
+    "AKIA1234K5678ABCDEFG",
+    "AKIA12345678ABCDEFGH",
+    "sk-ant-api03-12m34FaKe0123456789abcdefXYZFaKe0123456789",
+]
+
+
+@pytest.mark.parametrize("token", _DIGIT_TOKENS)
+@pytest.mark.parametrize("partial", [f"{ESC}[", f"{ESC}[1;", f"{ESC}[0;", "\x9b"])
+def test_sgr_or_el_made_from_a_tokens_tail_never_leaks(token: str, partial: str) -> None:
+    """A partial CSI right after a token character whose parameters swallow the token's
+    digits and whose final byte is the token's ``m`` or ``K`` looks like SGR/EL."""
+    assert "[REDACTED:" in redact(f"x {token} y\n"), token
+    for cut in range(1, len(token)):
+        out = redact(f"x {token[:cut]}{partial}{token[cut:]} y\n")
+        assert not _leaks(token, out), (cut, out)

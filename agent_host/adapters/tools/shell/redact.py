@@ -139,7 +139,6 @@ def _load_patterns(path: Path) -> tuple[SecretPattern, ...]:
 PATTERNS: tuple[SecretPattern, ...] = _load_patterns(SECRETS_PATH)
 
 
-
 # ---------------------------------------------------------------------------
 # Terminal control sequences (Rulings 62h, 62i)
 # ---------------------------------------------------------------------------
@@ -155,12 +154,17 @@ STRING_SEQUENCE_MAX = 2_048
 _CSI_SENTINEL = "\x1e"
 _SENTINEL = "\x1f"
 _SENTINELS = _CSI_SENTINEL + _SENTINEL
-_TOKEN_CLASS = r"[A-Za-z0-9_\-+/=.~]"
+# Token characters, with the separators of a secret's structure (``://``, ``user:pass@``,
+# ``KEY=``) counted in (Ruling 62l).
+_TOKEN_CLASS = r"[A-Za-z0-9_\-+/=.~:@]"
 # Inside a word: a CSI right after a token character (its parameters may have taken the
 # token's digits and its final byte the next letter, ``AKIA ESC[1; 234…``), or any other
 # removed sequence with a token character on both sides.
 _INSIDE_WORD_RE = re.compile(
     rf"(?<={_TOKEN_CLASS})(?:[\x1e\x1f]*\x1e|[\x1e\x1f]+(?={_TOKEN_CLASS}))")
+# A CSI whose parameters are malformed: a private-marker byte (``< = > ?``) after the
+# first parameter byte (``ESC [?25`` took a token's ``=``). Its line goes (Ruling 62l).
+_MALFORMED_CSI_RE = re.compile(r"(?:\x1b\[|\x9b)(?:[<=>?][0-9:;]*|[0-9:;]+)[<=>?]")
 # Every CSI (also partial) other than SGR/EL, once those are gone.
 _CSI_RE = re.compile(r"(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]?")
 # C0/C1 controls but the sentinels (removed before the inside-word check).
@@ -205,7 +209,8 @@ def _strip_escapes_once(text: str) -> str:
     """One pass: SGR/EL go without a trace; every other sequence leaves ``_SENTINEL``,
     except an unterminated or over-long string sequence, which replaces its whole line
     (line start to line end; the newline stays) with ``CONTROL_REMOVED_MARKER``."""
-    if not any(_overlong_or_open(m) for m in _STRING_RE.finditer(text)):
+    if not _MALFORMED_CSI_RE.search(text) and not any(
+            _overlong_or_open(m) for m in _STRING_RE.finditer(text)):
         # The usual case, in C: no string sequence has to drop its line.
         return _ANSI_RE.sub(_SENTINEL, _CSI_RE.sub(_CSI_SENTINEL, _SILENT_RE.sub("", text)))
     pieces: list[str] = []
@@ -214,7 +219,8 @@ def _strip_escapes_once(text: str) -> str:
     while match is not None:
         pieces.append(text[pos:match.start()])
         pos = match.end()
-        if match.group("string") is not None and _overlong_or_open(match):
+        if (match.group("string") is not None and _overlong_or_open(match)) or (
+                _MALFORMED_CSI_RE.match(match.group(0))):
             while pieces and "\n" not in pieces[-1]:  # back to the start of the line
                 pieces.pop()
             if pieces:
@@ -408,8 +414,6 @@ _STRING_ALT = (rf"(?:\x1b[\]PX^_]|[\x90\x98\x9d\x9e\x9f])[^{_STRING_STOP}]*"
                r"(?:\x07|\x1b\\|\x9c)?")
 _FULL_ALTS = (r"\x1b\[[0-?]*[ -/]*[@-~]?|\x9b[0-?]*[ -/]*[@-~]?|\x1b[ -/]+[0-~]?|\x1b[0-~]"
               r"|[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]")
-_AFTER = r"(?<=\S)"  # the sequence follows a visible character
-_AFTER_VISIBLE_RE = re.compile(r"\S[\x1b\x9b]")
 _LENIENT: dict[int, tuple[re.Pattern[str], str]] = {
     # The final byte when it is a letter (CSI) or a letter or digit (other escapes).
     0: (re.compile(
@@ -429,27 +433,24 @@ _LENIENT: dict[int, tuple[re.Pattern[str], str]] = {
         + r"|\x1b[ -/]+(?:(?P<c>[0-9A-Za-z])|[0-~])?"
         + r"|\x1b(?:(?P<d>[0-9A-Za-z])|[0-~])"
         + r"|[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]"), r"\g<a>\g<b>\g<c>\g<d>"),
-    # After a visible character: all but the ESC (or the 8-bit CSI introducer).
+    # An escape other than CSI: all but the ESC (``sk ESC -ant``: it took ``-a``). A CSI
+    # goes whole here (what follows its ``[`` is in view 2).
     1: (re.compile(
         _STRING_ALT
-        + rf"|{_AFTER}\x1b(?P<a>\[[0-?]*[ -/]*[@-~]?|[ -/]+[0-~]?|[0-~])"
-        + rf"|{_AFTER}\x9b(?P<b>[0-?]*[ -/]*[@-~]?)"
-        + "|" + _FULL_ALTS), r"\g<a>\g<b>"),
-    # After a visible character: all but the first two characters (``ESC [`` or
-    # ``ESC (`` took the rest).
+        + r"|\x1b\[[0-?]*[ -/]*[@-~]?"
+        + r"|\x1b(?P<a>[ -/]+[0-~]?|[0-~])"
+        + "|" + _FULL_ALTS), r"\g<a>"),
+    # What an escape may have taken from a token: a CSI's parameters (after the last
+    # ``;``: a token holds none, so what precedes it was the escape's own) with its
+    # intermediates and final byte (``ESC [`` took ``0123m``, ``ESC [1;`` took ``0123m``:
+    # an SGR made of the token's tail), or an nF escape's all but ``ESC`` and its first
+    # intermediate (``ESC (`` took ``-a``).
     2: (re.compile(
         _STRING_ALT
-        + rf"|{_AFTER}\x1b\[(?P<a>[0-?]*[ -/]*[@-~]?)"
-        + rf"|{_AFTER}\x9b(?:[0-?](?P<b>[0-?]*[ -/]*[@-~]?)|[ -/](?P<c>[ -/]*[@-~]?)|[@-~])?"
-        + rf"|{_AFTER}\x1b[ -/](?P<d>[ -/]*[0-~]?)"
-        + "|" + _FULL_ALTS), r"\g<a>\g<b>\g<c>\g<d>"),
-    # After a visible character: a CSI's intermediates and final byte (``ESC [1;`` took
-    # what follows its parameters).
-    3: (re.compile(
-        _STRING_ALT
-        + rf"|{_AFTER}\x1b\[[0-?]*(?P<a>[ -/]*[@-~]?)"
-        + rf"|{_AFTER}\x9b[0-?]*(?P<b>[ -/]*[@-~]?)"
-        + "|" + _FULL_ALTS), r"\g<a>\g<b>"),
+        + r"|\x1b\[(?:[0-?]*;)?(?P<a>[0-?]*[ -/]*[@-~]?)"
+        + r"|\x9b(?:[0-?]*;)?(?P<b>[0-?]*[ -/]*[@-~]?)"
+        + r"|\x1b[ -/](?P<d>[ -/]*[0-~]?)"
+        + "|" + _FULL_ALTS), r"\g<a>\g<b>\g<d>"),
 }
 
 
@@ -487,79 +488,70 @@ def _lenient_view(text: str, drop: int) -> tuple[str, list[int], list[int]]:
     return "".join(pieces), points, kept
 
 
-# Ruling 62j: the lenient views run only on lines where they can matter.
+# Which lines get which lenient views (Rulings 62j, 62l).
 # A removed sequence other than a well-formed SGR/EL, or any other removed control.
 _ODD_RE = re.compile(r"\x1b(?!\[[0-?]*[ -/]*[mK])|\x9b(?![0-?]*[ -/]*[mK])"
                      r"|[\x00-\x08\x0b\x0c\x0e-\x1a\x1c-\x1f\x7f-\x9a\x9c-\x9f]")
-# SGR/EL inside a word (it may have taken the token's ``m`` or ``K``), checked once each
-# SGR/EL became \x01 (so a colour code's own final byte is no neighbour).
-_INSIDE_SGR_RE = re.compile(rf"{_TOKEN_CLASS}\x01+{_TOKEN_CLASS}")
-# A secret anchor candidate: any pattern's literal start or key word, or a run of 16
-# token characters (checked on the line with every removed sequence dropped).
-_ANCHOR_RE = re.compile(
-    r"(?i:sk[-_]|rk_|gh[pousr]_|github_pat|xox|eyj|aiza|ya29|bearer|basic|token|begin"
-    r"|mii|b3blbnnzac|pass|pwd|secret|key|auth|credential|://|hooks\.slack|redacted"
-    r"|a(?:kia|sia|bia|cca|gpa|ida|ipa|npa|nva|roa|pka|sca))"
-    r"|[A-Za-z0-9_\-+/=.]{16}")
+_TOKEN_CHARS = frozenset(
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-+/=.~:@")
+_CONTROLS = r"\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f"
+# Row-level scans (``^`` with MULTILINE: each tries only at line starts, so linear).
+_ROW_WITH_CONTROL_RE = re.compile(rf"(?m)^[^\n{_CONTROLS}]*[{_CONTROLS}]")
+_ROW_TOKEN_THEN_ESCAPE_RE = re.compile(rf"(?m)^[^\n]*?{_TOKEN_CLASS}[\x1b\x9b]")
 
 
-def _lenient_rows(text: str, rows: list[str]) -> list[int]:
-    """Rows (indices) worth the lenient views: a removed sequence that isn't plain colour
-    (or colour inside a word), and a secret anchor candidate. Found with whole-text
-    scans; only the candidate rows are looked at one by one."""
-    candidates = _rows_of(text, _ODD_RE)
-    if _SILENT_RE.search(text):
-        candidates |= _rows_of(_SILENT_RE.sub("\x01", text), _INSIDE_SGR_RE)
-    return [index for index in sorted(candidates)
-            if _ANCHOR_RE.search(_REMOVED_RE.sub("", rows[index]))
-            or _ANCHOR_RE.search(rows[index])]
+def _lenient_rows(text: str) -> tuple[list[int], list[int], list[int]]:
+    """``(rows for view 0, rows for views 4 and 1, rows for view 2)``, by index.
 
-
-def _rows_of(text: str, regex: re.Pattern[str]) -> set[int]:
-    """The rows (by ``\\n``) where ``regex`` matches."""
-    starts = [match.start() for match in regex.finditer(text)]
-    if not starts:
-        return set()
+    View 0 runs on every row holding a removed sequence or control (Ruling 62l). Views
+    4 and 1 differ from the stripped text, or from view 0, only where an escape other
+    than SGR/EL sits (view 4 drops SGR/EL whole; view 1 keeps CSI out), so they run on
+    those rows. View 2 runs there too, and wherever a token character is directly
+    followed by an escape, SGR/EL included (Ruling 62l)."""
     newlines = [match.start() for match in re.finditer("\n", text)]
-    return {bisect.bisect_left(newlines, start) for start in starts}
+
+    def rows_of(regex: re.Pattern[str]) -> set[int]:
+        return {bisect.bisect_left(newlines, m.start()) for m in regex.finditer(text)}
+
+    every = rows_of(_ROW_WITH_CONTROL_RE)
+    if not every:
+        return [], [], []
+    odd = rows_of(_ODD_RE)
+    costly = odd | rows_of(_ROW_TOKEN_THEN_ESCAPE_RE)
+    return sorted(every), sorted(odd), sorted(costly)
 
 
 def _hit_lines(text: str, patterns: Sequence[SecretPattern]) -> dict[int, str]:
     """``{line index: pattern name}`` for each secret that touches a control sequence
     stripping removes (Ruling 62i), found on the lenient views (``_lenient_view``) of
-    the lines where they can matter (``_lenient_rows``, Ruling 62j).
+    the lines where they can matter (``_lenient_rows``, Rulings 62j/62l).
 
     Stripping can eat part of a token (``ESC [`` takes the next letter as its final
     byte), so such a line is masked whole.
     """
-    rows = text.split("\n")
-    chosen = _lenient_rows(text, rows)
-    if not chosen:
+    every, odd, costly = _lenient_rows(text)
+    if not every:
         return {}
-    # Rows where a sequence follows a visible character: only there can it have taken a
-    # token's inner characters (views 1 to 3).
-    inside = [i for i in chosen if _AFTER_VISIBLE_RE.search(rows[i])]
+    rows = text.split("\n")
     lines: dict[int, str] = {}
-    for drop in (0, 4, 1, 2, 3):
-        rows_used = chosen if drop in (0, 4) else inside
-        if not rows_used:
+    for drop, chosen in ((0, every), (4, odd), (1, odd), (2, costly)):
+        if not chosen:
             continue
-        found = _hits_in_rows([rows[i] for i in rows_used], patterns, drop)
+        regex, template = _LENIENT[drop]
+        views = regex.sub(template, "\n".join(rows[i] for i in chosen)).split("\n")
+        found = _hits_in_rows([rows[i] for i in chosen], views, patterns, drop)
         for index, name in found.items():
-            lines.setdefault(rows_used[index], name)
+            lines.setdefault(chosen[index], name)
     return lines
 
 
-def _hits_in_rows(rows: list[str], patterns: Sequence[SecretPattern],
+def _hits_in_rows(rows: list[str], view_rows: list[str], patterns: Sequence[SecretPattern],
                   drop: int) -> dict[int, str]:
-    """``_hit_lines`` on one lenient view of the given rows: ``{index into rows: name}``.
-
-    The view is built in one ``sub``; where a sequence sat and what it kept
-    (``_lenient_view``) is worked out only for the rows a pattern matched in.
-    """
+    """``_hit_lines`` on one lenient view (``view_rows``, made from ``rows``):
+    ``{index into rows: name}``. Where a sequence sat and what it kept
+    (``_lenient_view``) is worked out only for the rows a pattern matched in."""
     lines: dict[int, str] = {}
-    regex, template = _LENIENT[drop]
-    view = regex.sub(template, "\n".join(rows))
+    view = "\n".join(view_rows)
     newlines = [m.start() for m in re.finditer("\n", view)]
     # Like _mask_patterns: \r as a line break (an overwritten header still anchors its
     # value) and, when there is one, \r removed (a token cut by \r is whole again).
@@ -567,11 +559,30 @@ def _hits_in_rows(rows: list[str], patterns: Sequence[SecretPattern],
     if "\r" in view:
         views.append(_without_cr(view))
     details: dict[tuple[int, int], tuple[str, list[int], list[int]]] = {}
+    plains: dict[int, str] = {}
     for pattern in patterns:
         for candidate, to_view in views:
             for match in _matches(pattern, candidate):
+                if to_view is None and _survives_stripping(match, rows, view_rows, newlines,
+                                                           plains):
+                    continue
                 _check_hit(lines, pattern, match, to_view, rows, newlines, drop, details)
     return lines
+
+
+def _survives_stripping(match: re.Match[str], rows: list[str], view_rows: list[str],
+                        newlines: list[int], plains: dict[int, str]) -> bool:
+    """The match lies in one row and its text occurs as often in that row with every
+    sequence dropped as in the view: stripping left every occurrence whole, so the
+    strict pass masks it, and no line needs masking (a fast skip)."""
+    start, end = match.span()
+    row = bisect.bisect_left(newlines, start)
+    if row != bisect.bisect_left(newlines, max(start, end - 1)):
+        return False
+    if row not in plains:
+        plains[row] = _REMOVED_RE.sub("", rows[row])
+    text = match.group(0)
+    return bool(text) and view_rows[row].count(text) == plains[row].count(text)
 
 
 def _check_hit(lines: dict[int, str], pattern: SecretPattern, match: re.Match[str],
@@ -597,7 +608,8 @@ def _check_hit(lines: dict[int, str], pattern: SecretPattern, match: re.Match[st
     start, end, whole_start, whole_end = (start - base, end - base, whole_start - base,
                                           whole_end - base)
     if (_touches(start, end, points, kept)
-            or _keeps_punctuation(whole_start, whole_end, view, points, kept)):
+            or _keeps_punctuation(whole_start, whole_end, view, points, kept,
+                                  any_kept=drop == 4, in_word=drop == 0)):
         for row in range(first, last + 1):
             lines.setdefault(row, pattern.name)
 
@@ -617,20 +629,44 @@ def _touches(start: int, end: int, points: list[int], kept: list[int]) -> bool:
 
 
 def _keeps_punctuation(start: int, end: int, view: str, points: list[int],
-                       kept: list[int]) -> bool:
+                       kept: list[int], *, any_kept: bool = False,
+                       in_word: bool = False) -> bool:
     """The view kept a non-alphanumeric character of a removed sequence inside the whole
     match ``[start, end)``: the escape took a separator of the secret's structure
-    (``user:pass ESC @host``), so the line goes."""
+    (``user:pass ESC @host``), so the line goes. With ``any_kept`` (view 4, where only
+    escapes other than SGR/EL keep their final byte) any kept character counts: the
+    escape took a letter of the key (``ESC [`` before ``API_KEY=``). With ``in_word``
+    (view 0) a kept letter counts when token characters surround it: an SGR/EL inside a
+    word took it (``API_ ESC[K EY=``)."""
     index = bisect.bisect_left(points, start)
     if index > 0:
         index -= 1
     while index < len(points) and points[index] < end:
         point, count = points[index], kept[index]
+        if in_word and count and start <= point < end and _kept_run_in_word(
+                view, points, kept, index):
+            return True
         for offset in range(max(point, start), min(point + count, end)):
-            if not view[offset].isalnum():
+            if any_kept or not view[offset].isalnum():
                 return True
         index += 1
     return False
+
+
+def _kept_run_in_word(view: str, points: list[int], kept: list[int], index: int) -> bool:
+    """The kept characters of sequence ``index``, together with those of the sequences
+    right next to it (one chain, ``ESC[m ESC[K``), have token characters on both sides."""
+    left, right = points[index], points[index] + kept[index]
+    before = index - 1
+    while before >= 0 and points[before] + kept[before] == left:
+        left = points[before]
+        before -= 1
+    after = index + 1
+    while after < len(points) and points[after] == right:
+        right += kept[after]
+        after += 1
+    return (0 < left and right < len(view) and view[left - 1] in _TOKEN_CHARS
+            and view[right] in _TOKEN_CHARS)
 
 
 def _mask_lines(text: str, lines: Mapping[int, str]) -> str:

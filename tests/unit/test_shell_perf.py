@@ -360,10 +360,11 @@ def test_stale_pin_falls_back_to_plain_sub() -> None:
 BUDGET_CLASSIFY_TYPICAL_P95 = 2.0  # measured 0.31-0.6
 BUDGET_WALK_REPO_COLD = 250.0  # measured 68-85
 BUDGET_WALK_REPO_WARM_MEDIAN = 200.0  # measured 58-70
-# Ruling 62j: redact also runs the 62i lenient views, but only on lines holding an
-# escape other than SGR/EL (or SGR/EL inside a word) and a secret anchor, so this
-# colour-heavy workload stays near the 72-73 ms it took before 62h/62i.
-BUDGET_REDACT_1MB_MEDIAN = 300.0  # measured 130-140 (72-73 before 62h)
+# Rulings 62j/62l: redact also runs the 62i lenient views: view 0 on every line holding
+# a control sequence, the others only where a token character meets an escape or a
+# sequence other than SGR/EL sits. This colour-heavy workload (40k escapes, almost every
+# line coloured grep output) took 72-73 ms before Ruling 62h.
+BUDGET_REDACT_1MB_MEDIAN = 300.0  # measured 250-260
 BUDGET_CAP_OUTPUT_10MB_MEDIAN = 0.1  # measured 0.015-0.016
 # Coverage tracing (the default `poetry run pytest`) slows these paths by
 # 1.0-1.8x (measured), so traced runs get twice the budget.
