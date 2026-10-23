@@ -156,6 +156,53 @@ def test_fast_sensitive_text_matches_the_canonical_regex(workload: Workload) -> 
     assert 0.2 < positives / len(cases) < 0.8  # both outcomes well covered
 
 
+def _walk_edge_tree(root: Path) -> Path:
+    (root / "a" / "b" / "c").mkdir(parents=True)
+    (root / "a" / "b" / "c" / "f.txt").write_text("x")
+    (root / "a" / ".git" / "objects" / "ab").mkdir(parents=True)
+    (root / "a" / ".git" / "objects" / "ab" / "obj").write_text("x")
+    (root / "a" / ".git" / "refs").mkdir()
+    (root / "files").mkdir()
+    for i in range(30):
+        (root / "files" / f"f{i}").write_text("x")
+    os.symlink(root / "a", root / "link_to_dir")
+    os.symlink(root / "files" / "f1", root / "link_to_file")
+    os.symlink(root / "missing", root / "dangling")
+    os.symlink("loop", root / "loop")
+    os.symlink("..", root / "a" / "b" / "up")
+    (root / "locked").mkdir()
+    (root / "locked" / "hidden").write_text("x")
+    (root / "locked").chmod(0)
+    return root
+
+
+def test_walk_matches_os_walk(tmp_path: Path) -> None:
+    root = _walk_edge_tree(tmp_path / "tree")
+    try:
+        for prune in (False, True):
+            ours, theirs = [], []
+            for top, dirs, files, links in classifier._walk(str(root)):
+                if prune and os.path.basename(top) == ".git":
+                    dirs[:] = [d for d in dirs if d != "objects"]
+                assert links == {n for n in dirs + files
+                                 if os.path.islink(os.path.join(top, n))}, top
+                ours.append((top, list(dirs), files))
+            for top, dirs, files in os.walk(root, followlinks=False):
+                if prune and os.path.basename(top) == ".git":
+                    dirs[:] = [d for d in dirs if d != "objects"]
+                theirs.append((top, list(dirs), files))
+            assert ours == theirs
+            assert len(ours) >= (6 if prune else 8)
+    finally:
+        (root / "locked").chmod(0o755)
+
+
+def test_child_prefix_matches_os_path_join() -> None:
+    for directory in ["/", "/a", "/a/", "a", "//a", "/a b/c"]:
+        for name in ["x", ".env", "a b", "-"]:
+            assert classifier._child_prefix(directory) + name == os.path.join(directory, name)
+
+
 def test_corpus_covers_the_workload(workload: Workload) -> None:
     corpus = load_corpus()
     sections = {e.section for e in corpus}

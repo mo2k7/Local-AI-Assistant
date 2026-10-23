@@ -32,7 +32,7 @@ import os
 import re
 import shlex
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -342,11 +342,57 @@ def _sensitive_text(text: str) -> bool:
     return bool(_SENSITIVE_AT_START_RE.match(text) or _SENSITIVE_ANYWHERE_RE.search(text))
 
 
+def _walk(top: str) -> Iterator[tuple[str, list[str], list[str], set[str]]]:
+    """``os.walk(top, followlinks=False)`` that also yields the symlink names.
+
+    Same order, same error handling (an unreadable directory, or one whose
+    listing fails midway, is skipped) and the caller may prune ``dirnames``
+    in place. The difference is cost: whether an entry is a symlink comes
+    from the directory listing (``DirEntry.is_symlink``) instead of one
+    ``lstat`` per entry, both in the caller and before each descent.
+    """
+    stack = [top]
+    while stack:
+        current = stack.pop()
+        dirnames: list[str] = []
+        filenames: list[str] = []
+        links: set[str] = set()
+        try:
+            listing = os.scandir(current)
+        except OSError:
+            continue
+        with listing:
+            try:
+                for entry in listing:
+                    try:
+                        is_dir = entry.is_dir()
+                    except OSError:
+                        is_dir = False
+                    (dirnames if is_dir else filenames).append(entry.name)
+                    try:
+                        if entry.is_symlink():
+                            links.add(entry.name)
+                    except OSError:
+                        pass  # os.path.islink reports an unreadable entry as no link
+            except OSError:
+                continue
+        yield current, dirnames, filenames, links
+        for name in reversed(dirnames):
+            if name not in links:
+                stack.append(os.path.join(current, name))
+
+
+def _child_prefix(directory: str) -> str:
+    """``os.path.join(directory, name) == _child_prefix(directory) + name`` for any name."""
+    return directory if directory.endswith("/") else directory + "/"
+
+
 def _store_has_sensitive_name(root: str) -> bool:
     """Name-only scan of a git object store (not charged to the walk budget)."""
-    for current, dirnames, filenames in os.walk(root, followlinks=False):
+    for current, dirnames, filenames, _ in _walk(root):
+        prefix = _child_prefix(current)
         for name in itertools.chain(dirnames, filenames):
-            if _sensitive_text(os.path.join(current, name)):
+            if _sensitive_text(prefix + name):
                 return True
     return False
 
@@ -798,21 +844,22 @@ class _Analysis:
 
     def _tree_is_sensitive(self, root: Path, *, budget: list[int]) -> bool:
         protected = (self.home / ".ssh", self.home / "Library" / "Keychains")
-        for current, dirnames, filenames in os.walk(root, followlinks=False):
+        for current, dirnames, filenames, links in _walk(str(root)):
             if os.path.basename(current) == ".git":
                 stores = [d for d in dirnames if d in _GIT_OBJECT_STORES]
                 dirnames[:] = [d for d in dirnames if d not in _GIT_OBJECT_STORES]
                 # Object stores are binary blobs: check names only, free of budget.
                 if any(_store_has_sensitive_name(os.path.join(current, d)) for d in stores):
                     return True
+            prefix = _child_prefix(current)
             for name in itertools.chain(dirnames, filenames):
                 budget[0] -= 1
                 if budget[0] <= 0:
                     return False
-                full = os.path.join(current, name)
+                full = prefix + name
                 if _sensitive_text(full):
                     return True
-                if os.path.islink(full):
+                if name in links:
                     target = _safe_resolve(Path(full))
                     if target is None or self._sensitive_path(target) or any(
                         _under(p, target, fold_case=True) for p in protected
