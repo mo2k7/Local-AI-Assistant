@@ -77,6 +77,7 @@ from agent_host.computer_use.recovery import DenialMemory, RecoveryTracker
 from agent_host.computer_use.privacy import contains_secret
 from agent_host.computer_use.shell_output import model_output
 from agent_host.contracts.types.computer_scope import TaskScope
+from agent_host.contracts.types.computer_shell import ComputerShellContext, ComputerShellRights
 from agent_host.contracts.ports.computer_checkpoints import ComputerCheckpoints
 
 logger = logging.getLogger(__name__)
@@ -515,6 +516,7 @@ class LiveSession:
         checkpoints: ComputerCheckpoints | None = None,
         resume_id: str | None = None,
         shell_output_redactor: Callable[[str], str] | None = None,
+        shell_context: ComputerShellContext | None = None,
     ) -> None:
         self._reasoner = reasoner
         self._screen = screen
@@ -530,7 +532,12 @@ class LiveSession:
         self._resume_id = resume_id
         #: S7: the shell tool's model-text pipeline (strip controls + redact), applied to a
         #: run_shell's output before it enters history. None: the output is withheld.
-        self._redact_shell_output = shell_output_redactor
+        self._redact_shell_output = shell_output_redactor or (
+            shell_context.redact if shell_context is not None else None)
+        #: Ruling 75: the chat shell's classifier works out each command's rights; the
+        #: shell's working directory (reported back by the app) is what it classifies from.
+        self._shell_assess = shell_context.assess if shell_context is not None else None
+        self._shell_cwd = shell_context.home if shell_context is not None else ""
         self._checkpoint_id = uuid.uuid4().hex if checkpoints is not None else ""
         self._in_flight = False
         self._uncertain_action = False
@@ -1137,6 +1144,13 @@ class LiveSession:
                     pass
                 state = None
                 continue
+            if action.name == "run_shell":
+                action, refusal = await self._shell_rights(action)
+                if refusal is not None:
+                    self._history.append(HistoryItem(action, False, refusal, notice=True))
+                    self._emit_quietly("step", index=self._step, text=action.intent,
+                                       status="failed")
+                    continue
             proposed = self.controls.mode == "step"
             if proposed:
                 decision = await self._propose(action, state)
@@ -1918,6 +1932,18 @@ class LiveSession:
         text["intent"] = action.intent
         if "why_coordinates" in action.args:
             text["why_coordinates"] = action.args["why_coordinates"]
+        if "rights" in payload:
+            # Ruling 75: the rights are audited as flags and a count; the paths, like the
+            # command, are free text (hashed unless the owner opted in).
+            rights = payload["rights"] if isinstance(payload["rights"], dict) else {}
+            paths = [str(p) for p in rights.get("extra_write_paths") or []]
+            payload = {**payload, "rights": {
+                "network": rights.get("network") is True,
+                "allow_open": rights.get("allow_open") is True,
+                "extra_write_paths": len(paths),
+            }}
+            if paths:
+                text["extra_write_paths"] = "\n".join(paths)
         bare = _bare_category(category, secure)
         if bare is not None:
             # Rulings 71 and 83: recorded by length only: no hash, label, intent or key
@@ -2001,6 +2027,8 @@ class LiveSession:
         try:
             result = await self._send(action, state, decision, category=category, secure=secure)
         except _ActUnknown as unknown:
+            if action.name == "run_shell":
+                self._audit_shell_result(action, None)
             self._uncertain_action = True
             self._recovery.record(action, state, ok=False, unknown=True)
             self._routine.clear()
@@ -2018,6 +2046,10 @@ class LiveSession:
             if self.controls.stopped:
                 raise _Stopped from None
             return None
+        if action.name == "run_shell":
+            self._audit_shell_result(action, result)
+            if result.shell is not None:
+                self._shell_cwd = result.shell.cwd  # the next command is classified from it
         if self.controls.stopped:  # the act returned; halt before anything else
             note = "Done just before the owner stopped the session." if result.ok else (
                 f"The action failed: {_one_line(result.error, 200)}"
@@ -2190,6 +2222,51 @@ class LiveSession:
         if exhausted:
             raise _SessionFailed("The same action failed repeatedly; progress was retained instead of repeating it")
         return None if look_again else post
+
+    async def _shell_rights(self, action: PlannedAction) -> tuple[PlannedAction, str | None]:
+        """Ruling 75: classify a ``run_shell`` with the chat shell's classifier, from the
+        shell's current folder. Returns the action with its ``rights`` (shown on the SHELL
+        card, latched by the app with the command, sent in the act) or a refusal for the
+        model. Without a classifier no rights are granted: the default sandbox only."""
+        if self._shell_assess is None:
+            return action, None
+        command = str(action.args.get("command", ""))
+        try:
+            verdict = await asyncio.to_thread(self._shell_assess, command, self._shell_cwd)
+        except Exception as exc:  # never run what could not be analysed
+            logger.warning("computer-use: shell classifier failed (%s)", type(exc).__name__)
+            return action, ("The command couldn't be analysed, so it was not run. Try a "
+                            "simpler command.")
+        if isinstance(verdict, str):
+            return action, f"Not run: {_one_line(verdict, 400)}"
+        if not isinstance(verdict, ComputerShellRights):
+            return action, "The command couldn't be analysed, so it was not run."
+        return replace(action, args={**action.args, "rights": verdict.to_payload()}), None
+
+    def _audit_shell_result(self, action: PlannedAction, result: ActResult | None) -> None:
+        """S7 / Ruling 75: after a ``run_shell`` act, how it ended: exit status or signal,
+        duration, output size and truncation. Never the output; the command only under
+        ``text`` (hashed unless the owner opted in). ``result`` is None when the outcome
+        is unknown. A failed write is logged: the act already happened."""
+        report = result.shell if result is not None else None
+        record: dict[str, Any] = {
+            "type": "computer_shell_result",
+            "step": self._step,
+            "outcome": "unknown" if result is None else ("ok" if result.ok else "failed"),
+            "ran": report is not None,
+            "exit_code": report.exit_code if report else None,
+            "signal": report.signal if report else None,
+            "duration_ms": report.duration_ms if report else None,
+            "timed_out": report.timed_out if report else False,
+            "stopped": report.stopped if report else False,
+            "output_bytes": len(result.output.encode("utf-8")) if result is not None else 0,
+            "output_truncated": bool(report and report.truncated_bytes > 0),
+            "text": {"command": str(action.args.get("command", ""))},
+        }
+        try:
+            self._audit(record)
+        except Exception:
+            logger.exception("computer-use: could not write the shell result audit record")
 
     def _shell_output(self, action: PlannedAction, result: ActResult) -> str:
         """S7: what the model sees of a ``run_shell``'s output (``""`` for any other

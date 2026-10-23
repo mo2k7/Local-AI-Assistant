@@ -36,12 +36,13 @@ Ring rule: standard library plus ``actions`` / ``screen_state`` only.
 """
 
 import hashlib
+import json
 import re
 import unicodedata
 from collections.abc import Iterable
 from dataclasses import dataclass, replace
 from enum import StrEnum
-from typing import Literal
+from typing import Any, Literal
 from urllib.parse import unquote, urlsplit, urlunsplit
 
 from agent_host.computer_use.actions import PlannedAction, canonical_combo
@@ -477,6 +478,22 @@ _WHY_UNKNOWN_DROP = (
 )
 _MAX_LABEL_IN_TEXT = 80
 _MAX_COMMAND_IN_TEXT = 500
+
+
+def shell_rights_lines(rights: Any) -> list[str]:
+    """Ruling 75: what a run_shell needs beyond the default sandbox, one card line each
+    (the app shows the same lines from the card's ``shell_rights``)."""
+    if not isinstance(rights, dict):
+        return []
+    lines = []
+    if rights.get("network") is True:
+        lines.append("Needs: network access")
+    paths = [str(p) for p in rights.get("extra_write_paths") or []]
+    if paths:
+        lines.append("Writes outside allowed folders: " + ", ".join(_visible(p) for p in paths))
+    if rights.get("allow_open") is True:
+        lines.append("Opens apps or files (open)")
+    return lines
 #: Typed or sent text shown on the card (R38); the full text is in ``full_what``.
 _MAX_SENT_TEXT = 200
 
@@ -1831,7 +1848,8 @@ class _Classifier:
             return f"Open web address {_visible(_ascii_host_url(url))} ({_visible(host)})"
         if name == "run_shell":
             command = _visible(args["command"], None if full else _MAX_COMMAND_IN_TEXT)
-            return f"Run shell command: {command}"
+            lines = shell_rights_lines(args.get("rights"))
+            return f"Run shell command: {command}" + "".join(f"\n{line}" for line in lines)
         if name == "open_app":
             return f"Open {_visible(str(args['name']), label_limit)}"
         if name in ("click", "double_click", "right_click"):
@@ -1901,7 +1919,9 @@ class _Classifier:
         this task" is not offered (I5)."""
         name, args = self.action.name, self.args
         if name == "run_shell":
-            return f"{category.value}||run_shell|{args['command']}", True
+            # Ruling 75: the approval covers the command plus its rights; other rights ask again.
+            rights = json.dumps(args.get("rights") or {}, sort_keys=True)
+            return f"{category.value}||run_shell|{args['command']}|{rights}", True
         if name == "navigate":
             # R52: scoped to scheme + exact host + port; G7: never for a lookalike host.
             origin = _origin(self._navigate_url())

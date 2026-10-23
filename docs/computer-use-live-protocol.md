@@ -85,7 +85,7 @@ App → backend: JSON-RPC methods. All carry `op_id` (uuid hex) where a reply is
 | B→A | `perceive` | `{op_id, max_elements: 400, want_image?: false}` (`want_image` is sent only when `false`; missing means `true`, C17) |
 | A→B | `computer.screen_state` | `{op_id, perceive_id, error?, screenshot_png_b64 (image b64, "" allowed), screenshot_mime?: "image/jpeg"\|"image/png" (missing means png, C18), width_pt, height_pt, scale, app_name, bundle_id, window_title, window_fullscreen?, url, elements: [Element], truncated, tier: "ax"\|"canvas"}` |
 | B→A | `act` | `{op_id, action: ActionPayload, expires_at_ms, perceive_id, shell?: {allowed_roots, home, base_path}}` (`shell` only on a `run_shell`, C19) |
-| A→B | `computer.act_result` | `{op_id, ok, error, used: "ax"\|"events", precheck: {found, frame, enabled}, after: Element\|null, typed_chars?, output?}` (`output` only for a `run_shell` that ran, C19) |
+| A→B | `computer.act_result` | `{op_id, ok, error, used: "ax"\|"events", precheck: {found, frame, enabled}, after: Element\|null, typed_chars?, output?, shell?}` (`output` and `shell` only for a `run_shell` that reached the shell engine, C19) |
 | B→A | `ui` | `{kind, ...}` kinds: `arrow_to{x,y,label}`, `outline{frame,color}`, `step{index,text,status}`, `heard{text,effect}`, `state{state, mode}`, `guard{guard_id, category, action, what, what_truncated, full_what, why, buttons:[...], timeout_s, frame, owner_auth}`, `guard_resolved{guard_id, decision}`, `ask{ask_id, question}`, `ask_resolved{ask_id, reason}`, `done{summary}`, `error{text}` |
 | A→B | `computer.control` | `{action: pause\|resume\|stop\|undo\|take_over\|hand_back\|step_go\|step_skip\|set_mode, mode?: "auto"\|"step"}` |
 | A→B | `computer.steer` | `{kind: "say"\|"type"\|"point", text?, point?: {x,y}, element_id?, ask_id?}` |
@@ -397,7 +397,15 @@ A `run_shell` act also carries the chat shell's sandbox in `shell` (C19; identic
 ```json
 {
   "op_id": "3c5e7a9b1d2f4a6c8e0b2d4f6a8c0e2b",
-  "action": {"type": "run_shell", "command": "tail -n 3 build.log"},
+  "action": {
+    "type": "run_shell",
+    "command": "curl -s https://example.com/status -o /Volumes/Shared/status.html",
+    "rights": {
+      "network": true,
+      "extra_write_paths": ["/Volumes/Shared/status.html"],
+      "allow_open": false
+    }
+  },
   "expires_at_ms": 1792600059000,
   "perceive_id": 4,
   "shell": {
@@ -603,7 +611,16 @@ app's one redaction pass already masked the key):
   "used": "ax",
   "precheck": {"found": true, "frame": null, "enabled": true},
   "after": null,
-  "output": "Compiling 42 files\nBUILD PASSED\nOPENAI_API_KEY=[REDACTED:openai_api_key]\n"
+  "output": "status: ok\nOPENAI_API_KEY=[REDACTED:openai_api_key]\n",
+  "shell": {
+    "cwd": "/Users/me/proj",
+    "exit_code": 0,
+    "signal": null,
+    "duration_ms": 412,
+    "truncated_bytes": 0,
+    "timed_out": false,
+    "stopped": false
+  }
 }
 ```
 
@@ -685,7 +702,8 @@ One example per `kind`. The spellings of the enumerated values are fixed by C8.
 A high-risk card (`owner_auth: true`, C9): the app asks for Touch ID or the login password before
 "Allow once" takes effect. A shell card is never shortened and its `full_what` is the exact command
 (R55b, R64). A `run_shell` card also carries `command` (R109, C9), the exact string the `act` will
-carry; it is the only thing the app's shell latch approves:
+carry, and `shell_rights` (R75, C19), the sandbox rights the act will carry; the app's shell latch
+approves exactly that command with exactly those rights:
 
 <!-- example: ui.guard.shell -->
 ```json
@@ -711,7 +729,8 @@ carry; it is the only thing the app's shell latch approves:
     30.0
   ],
   "owner_auth": true,
-  "command": "ls -la ~/Desktop"
+  "command": "ls -la ~/Desktop",
+  "shell_rights": {"network": false, "extra_write_paths": [], "allow_open": false}
 }
 ```
 
@@ -861,6 +880,7 @@ refuses the act (nothing is done) when the element it resolves no longer has tha
 | `name`, `title` | `open_app`: app name. `focus_window`: app name and window title |
 | `url` | `navigate`: http or https URL with a host |
 | `command` | `run_shell`: the exact command line |
+| `rights` | `run_shell`: `{network, extra_write_paths, allow_open}`, the sandbox rights this run gets beyond the default profile (C19, R75); missing means none |
 | `ms` | `wait`: milliseconds |
 | `expect_to_role`, `expect_to_label` | Pre-check: the role and label `to_element_id` must still have |
 
@@ -889,6 +909,7 @@ it receives for a secure element and shows the model `••••`.
 | `outline.color` | `purple` (agent target), `red` (guard) |
 | `guard.category` | `delete`, `send_submit`, `purchase`, `shell`, `settings`, `discard_unsaved`, `permission`, `credential`, `unknown` |
 | `guard.buttons` | any of `deny`, `show_first`, `once`, `task`, in display order; `task` is absent when "Allow for this task" is not permitted (`shell`, `purchase`, `credential`, `delete`; any target that is a container (R97); and any card where the click lands on another element than the one named (R105/R105b)) |
+| `guard.shell_rights` | `run_shell` cards only: the `rights` the act will carry (C19, R75); the app shows them and latches them with `command` |
 | `guard.owner_auth` | `true` for `shell`, `credential`, `purchase`, `delete`, `permission`, `settings`, `unknown` (R100); `false` otherwise |
 | `guard_resolved.decision` | `once`, `task`, `deny`, `timeout`, `cancelled` (R61) |
 | `ask_resolved.reason` | `answered`, `timeout`, `cancelled` (R59) |
@@ -1011,7 +1032,7 @@ the header says only `Screen is {w_pt} x {h_pt} points.` An invalid reply, or a 
 refuses, on such a state is followed by a fresh capture before the model plans again (Ruling 61), and
 the backend forgets its last decoded screenshot when the session ends.
 
-**C19. `run_shell` in the sandboxed shell, and its output (S7).** A `run_shell` act carries
+**C19. `run_shell` in the sandboxed shell, its rights and its output (S7, R75).** A `run_shell` act carries
 `shell: {allowed_roots, home, base_path}`: the chat shell's own sandbox configuration, the values a
 chat `shell.run` carries (docs/shell-protocol.md §2.1). The app runs the command in the
 computer-use session's own `ShellSession` (the chat shell's engine: a fresh `bash` under the same
@@ -1022,6 +1043,31 @@ groups and any job killed) when the session ends (done, error, Stop, the kill sw
 An act without a valid `shell` is refused and runs nothing. Nothing else changes: the SHELL guard
 card, Touch ID on every command (`owner_auth`), the exact-bytes approval latch and the 60 s cap (or
 the act's expiry, whichever is first, C12) all still apply, and the latch is checked first.
+
+*Rights (R75).* Computer use loses nothing the owner could approve in chat: before the card, the
+backend classifies the command with the chat shell's classifier, from the shell's current folder
+(`act_result.shell.cwd` of the previous run; home at first). Network access, writes to exact
+paths outside the allowed roots (its outside writes plus the protected `.git` paths a
+repository-creating or config-writing git command needs, Rulings 48/57/60/60c/67) and
+LaunchServices for `open` become the action's `rights` `{network, extra_write_paths,
+allow_open}`. The SHELL card shows them as `shell_rights` (one line each: "Needs: network
+access", "Writes outside allowed folders: <paths>", "Opens apps or files (open)"), and the
+owner's Touch ID approval latches the command bytes together with exactly that rights set: an
+act whose `rights` differ in any way (a flag, a path, their order) finds no approval and is
+refused. A run with any right is an elevated run for that one command (R28: the fixed base
+environment and the validated cwd, never the carried exports); the app validates each path as
+it does for a chat run (no symlink in a writable component, never into a protected folder) and
+refuses the run otherwise. A command that needs nothing extra sends `rights` with every flag
+off and runs in the default sandbox. What the chat shell refuses (interactive, full-screen,
+password or app-control commands) is refused before any card, with guidance for the model; so is
+`sudo`, which has no computer-use path; and a command the classifier fails on is never run. A
+missing `rights` (an older backend) means none.
+
+*Result report.* `computer.act_result.shell` `{cwd, exit_code, signal, duration_ms,
+truncated_bytes, timed_out, stopped}` says how a run that reached the shell engine ended (absent
+otherwise). After every `run_shell` act the backend writes a `computer_shell_result` audit
+record: the outcome, exit status or signal, duration, output byte count and a truncated flag,
+with the command only under `text` (hashed unless the owner opted in); never the output.
 
 `computer.act_result.output` is the run's model text, `ShellRunResult.modelOutput`: one redaction
 pass over the raw output (Ruling 62h), never the live drawer stream. It is present whenever the

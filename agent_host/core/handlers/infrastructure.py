@@ -1203,9 +1203,7 @@ class InfrastructureHandlers:
             scope=approved_scope,
             checkpoints=self._computer_checkpoints if save_progress else None,
             resume_id=resume_id,
-            shell_output_redactor=(
-                self._computer_shell.redact if self._computer_shell is not None else None
-            ),
+            shell_context=self._computer_shell,
         )
         self._computer_live = session
         self._computer_pending = pending

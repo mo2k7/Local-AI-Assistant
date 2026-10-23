@@ -393,7 +393,7 @@ class IPCGuardPrompt:
             return "deny"
         decision = "cancelled"
         what, what_truncated = self.card_what(verdict)
-        card = {
+        card: dict[str, Any] = {
             "kind": "guard",
             "guard_id": guard_id,
             "category": verdict.category.value,
@@ -414,6 +414,11 @@ class IPCGuardPrompt:
             # Ruling 109: the exact command the act will carry; the app latches only this
             # (never the display text, which is escaped and prefixed).
             card["command"] = str(action.args.get("command", ""))
+            rights = action.args.get("rights")
+            if isinstance(rights, dict):
+                # Ruling 75: the rights this run gets beyond the default sandbox; the app
+                # shows them and latches the command together with exactly these.
+                card["shell_rights"] = copy.deepcopy(rights)
 
         async def show_and_wait() -> bool | None:
             if not await self._outbox.send("ui", card):

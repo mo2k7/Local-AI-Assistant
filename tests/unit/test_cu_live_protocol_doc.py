@@ -168,7 +168,10 @@ def test_guard_card_example_matches_what_the_backend_sends() -> None:
     # Ruling 109: run_shell cards carry the exact command; other cards never do.
     assert shell["command"] == shell["full_what"] == "ls -la ~/Desktop"
     assert shell["action"] == "run_shell" and card["action"] == "click"
-    assert "command" not in card
+    assert "command" not in card and "shell_rights" not in card
+    # Ruling 75: the card carries the rights the act will carry (latched with the command).
+    assert set(shell["shell_rights"]) == {"network", "extra_write_paths", "allow_open"}
+    assert "`guard.shell_rights`" in doc_text()
     owner_auth_row = next(line for line in doc_text().splitlines()
                           if line.startswith("| `guard.owner_auth`"))
     for category in OWNER_AUTH_CATEGORIES:
@@ -229,15 +232,28 @@ def test_run_shell_act_and_result_fixtures_are_the_doc_examples() -> None:
     assert set(sent[0]) == set(act) and sent[0]["shell"] == act["shell"]
     assert sent[0]["action"] == act["action"]
 
+    # Ruling 75: the action carries its rights; the backend's payload has the same shape.
+    from agent_host.computer_use.actions import PlannedAction, to_payload
+
+    rights = act["action"]["rights"]
+    assert set(rights) == {"network", "extra_write_paths", "allow_open"}
+    planned = PlannedAction("run_shell", {"command": act["action"]["command"], "rights": rights},
+                            "fetch")
+    assert to_payload(planned) == act["action"]
+
     result = load("act_result_run_shell.json")
     assert examples["computer.act_result.run_shell"] == result
     parsed = act_result_from_payload(result)
     assert parsed.ok and parsed.output == result["output"]
-    assert "output?" in table_row("computer.act_result")
+    assert parsed.shell is not None and parsed.shell.cwd == result["shell"]["cwd"]
+    assert parsed.shell.duration_ms == result["shell"]["duration_ms"]
+    assert "output?" in table_row("computer.act_result") and "shell?" in table_row(
+        "computer.act_result")
     # Every other act_result fixture predates the field: it parses as "".
     for name in ("act_result_ok.json", "act_result_stale.json", "act_result_expired.json"):
         assert act_result_from_payload(load(name)).output == ""
     text = doc_text()
     for needle in ("C19", "modelOutput", "4000 characters", "…[N chars omitted]…",
-                   "never written to the audit log", "§3.2.1"):
+                   "never written to the audit log", "§3.2.1", "computer_shell_result",
+                   "Needs: network", "Writes outside allowed folders", "R28"):
         assert needle in text, needle

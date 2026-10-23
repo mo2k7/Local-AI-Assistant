@@ -149,10 +149,12 @@ def register_shell(
       ``shell.allow_list``/``allow_remove``;
     - ends a chat's shell when the chat is deleted, and forgets a connection's shells
       when it disconnects (then runs ``disconnect_handler``);
-    - hands computer use the same sandbox (allowed roots, home, base PATH) and the shell's
-      model-text redactor for its ``run_shell`` (S7), through ``computer_shell``.
+    - hands computer use the same sandbox (allowed roots, home, base PATH), the shell's
+      model-text redactor and its classifier for ``run_shell`` (S7, Ruling 75), through
+      ``computer_shell``.
     """
     from agent_host.adapters.tools.shell.allow_store import ExactCommandAllowStore
+    from agent_host.adapters.tools.shell.computer_use import assess_for_computer_use
     from agent_host.adapters.tools.shell.ipc_handlers import ShellIPCHandlers
     from agent_host.adapters.tools.shell.program_paths import build_base_path, developer_bin_dir
     from agent_host.adapters.tools.shell.redact import redact
@@ -200,8 +202,11 @@ def register_shell(
     event_bus.subscribe("session.deleted", handlers.on_session_deleted)
     server.set_disconnect_handler(handlers.wrap_disconnect(disconnect_handler))
     if computer_shell is not None:
+        def assess(command: str, cwd: str) -> Any:
+            return assess_for_computer_use(command, cwd=cwd, allowed_roots=roots, home=home)
+
         computer_shell(ComputerShellContext(
             allowed_roots=tuple(client.allowed_roots), home=client.home,
-            base_path=base_path, redact=redact,
+            base_path=base_path, redact=redact, assess=assess,
         ))
     return handlers

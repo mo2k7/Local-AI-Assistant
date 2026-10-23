@@ -3277,3 +3277,202 @@ async def test_act_carries_no_sandbox_for_other_actions_or_without_a_shell() -> 
     await without.act({"type": "run_shell", "command": "ls"})
     assert sent[0]["shell"] == sandbox
     assert "shell" not in sent[1] and "shell" not in sent[2]
+
+
+# --- Fix round 1 (Ruling 75): rights from the chat shell's classifier; post-act audit -------
+
+
+def _context_with(assess: Any) -> Any:
+    from agent_host.adapters.tools.shell.redact import redact
+    from agent_host.contracts.types.computer_shell import ComputerShellContext
+
+    return ComputerShellContext(allowed_roots=("/Users/me/proj",), home="/Users/me",
+                                base_path="/usr/bin:/bin", redact=redact, assess=assess)
+
+
+def _rights_harness(assess: Any, results: list[ActResult] | None = None,
+                    steps: list[Any] | None = None) -> Harness:
+    h = Harness(steps or [act("run_shell", command="curl -s https://example.com"),
+                          done("Build finished")],
+                [_terminal()], results=results or [_shell_result("ok\n")], decisions=["once"])
+    h.session = type(h.session)(
+        h.reasoner, h.screen, h.actuator, h.ui, h.guard, h.prompt, h.audit,
+        h.session._policy, shell_context=_context_with(assess),
+    )
+    return h
+
+
+@pytest.mark.asyncio
+async def test_run_shell_rights_reach_the_card_and_the_act() -> None:
+    from agent_host.contracts.types.computer_shell import ComputerShellRights
+
+    seen: list[tuple[str, str]] = []
+
+    def assess(command: str, cwd: str) -> Any:
+        seen.append((command, cwd))
+        return ComputerShellRights(network=True, extra_write_paths=("/Volumes/Out/r.txt",))
+
+    h = _rights_harness(assess)
+    assert (await h.run()).ok
+    assert seen == [("curl -s https://example.com", "/Users/me")]
+    rights = {"network": True, "extra_write_paths": ["/Volumes/Out/r.txt"], "allow_open": False}
+    assert h.actuator.payloads[0]["rights"] == rights
+    [verdict] = h.prompt.asked
+    assert "Needs: network access" in verdict.full_what
+    assert "Writes outside allowed folders: /Volumes/Out/r.txt" in verdict.full_what
+    assert h.prompt.actions[0].args["rights"] == rights
+
+
+@pytest.mark.asyncio
+async def test_run_shell_without_extra_rights_sends_an_empty_set() -> None:
+    from agent_host.contracts.types.computer_shell import ComputerShellRights
+
+    h = _rights_harness(lambda command, cwd: ComputerShellRights())
+    assert (await h.run()).ok
+    assert h.actuator.payloads[0]["rights"] == {"network": False, "extra_write_paths": [],
+                                               "allow_open": False}
+    assert "Needs:" not in h.prompt.asked[0].full_what
+
+
+@pytest.mark.asyncio
+async def test_refused_or_unclassifiable_commands_never_reach_the_app() -> None:
+    def broken(command: str, cwd: str) -> Any:
+        raise RuntimeError("parser crashed")
+
+    for assess, needle in ((lambda c, w: "sudo can't run in computer use", "sudo"),
+                           (broken, "couldn't be analysed")):
+        h = _rights_harness(assess)
+        await h.run()
+        assert h.actuator.payloads == [] and h.prompt.asked == []
+        entry = _shell_entry(h)
+        assert not entry.ok and needle in entry.note
+
+
+@pytest.mark.asyncio
+async def test_next_command_is_classified_from_the_shells_reported_folder() -> None:
+    from agent_host.computer_use.ports import ShellRunReport
+    from agent_host.contracts.types.computer_shell import ComputerShellRights
+
+    seen: list[str] = []
+
+    def assess(command: str, cwd: str) -> Any:
+        seen.append(cwd)
+        return ComputerShellRights()
+
+    report = ShellRunReport(cwd="/Users/me/proj/sub", exit_code=0, signal=None, duration_ms=5,
+                            truncated_bytes=0, timed_out=False, stopped=False)
+    first = ActResult(ok=True, error="", used="ax", precheck={"found": True}, after=None,
+                      output="", shell=report)
+    h = _rights_harness(assess, results=[first, _shell_result("")],
+                        steps=[act("run_shell", command="cd sub"), act("run_shell", command="ls"),
+                               done("Build finished")])
+    h.prompt.decisions = ["once", "once"]
+    assert (await h.run()).ok
+    assert seen == ["/Users/me", "/Users/me/proj/sub"]
+
+
+@pytest.mark.asyncio
+async def test_post_act_shell_audit_has_status_never_output_or_command() -> None:
+    from agent_host.computer_use.ports import ShellRunReport
+    from agent_host.contracts.types.computer_shell import ComputerShellRights
+    from agent_host.core.handlers.infrastructure import _live_audit_record
+
+    command = "echo ZEBRA-COMMAND-4471 > /Volumes/Out/zebra.txt"
+    report = ShellRunReport(cwd="/Users/me", exit_code=2, signal=None, duration_ms=37,
+                            truncated_bytes=10, timed_out=False, stopped=False)
+    result = ActResult(ok=False, error="The command exited with status 2.", used="ax",
+                       precheck={"found": True}, after=None,
+                       output="QUOKKA-OUTPUT-9183\n", shell=report)
+    h = _rights_harness(
+        lambda c, w: ComputerShellRights(extra_write_paths=("/Volumes/Out/zebra.txt",)),
+        results=[result], steps=[act("run_shell", command=command), done("Build finished")])
+    await h.run()
+    [record] = [r for r in h.audits if r["type"] == "computer_shell_result"]
+    assert record["exit_code"] == 2 and record["signal"] is None
+    assert record["duration_ms"] == 37 and record["output_bytes"] == len("QUOKKA-OUTPUT-9183\n")
+    assert record["output_truncated"] is True and record["ran"] is True
+    assert record["outcome"] == "failed"
+    # As the audit log stores them (audit_include_prompt off): no output, no command, no path.
+    stored = json.dumps([_live_audit_record(r, include_text=False) for r in h.audits])
+    for secret in ("QUOKKA", "ZEBRA", "/Volumes/Out"):
+        assert secret not in stored, secret
+    # Even with the owner's opt-in, the output is never stored.
+    opted = json.dumps([_live_audit_record(r, include_text=True) for r in h.audits])
+    assert "QUOKKA" not in opted
+    action_record = next(r for r in h.audits if r["type"] == "computer_action")
+    assert action_record["payload"]["rights"] == {"network": False, "allow_open": False,
+                                                  "extra_write_paths": 1}
+
+
+@pytest.mark.asyncio
+async def test_unknown_shell_outcome_is_audited_as_unknown() -> None:
+    from agent_host.contracts.types.computer_shell import ComputerShellRights
+
+    h = _rights_harness(lambda c, w: ComputerShellRights())
+    h.actuator.gate = asyncio.Event()  # the app never answers: the act times out
+    h.session._policy = SessionPolicy(perceive_timeout_s=0.5, settle_ms=0,
+                                      shell_act_timeout_s=3.0)
+    await h.run()
+    [record] = [r for r in h.audits if r["type"] == "computer_shell_result"]
+    assert record["outcome"] == "unknown" and record["ran"] is False
+
+
+def test_act_result_shell_report_is_validated() -> None:
+    base = {"ok": True, "error": "", "used": "ax", "precheck": {"found": True}, "after": None,
+            "output": ""}
+    good = {"cwd": "/Users/me", "exit_code": 0, "signal": None, "duration_ms": 4,
+            "truncated_bytes": 0, "timed_out": False, "stopped": False}
+    parsed = act_result_from_payload({**base, "shell": good}).shell
+    assert parsed is not None and parsed.cwd == "/Users/me" and parsed.exit_code == 0
+    assert act_result_from_payload(base).shell is None
+    for bad in ({**good, "cwd": "relative"}, {**good, "exit_code": "0"},
+                {**good, "duration_ms": -1}, {**good, "timed_out": 1}, "x"):
+        with pytest.raises(ValueError):
+            act_result_from_payload({**base, "shell": bad})
+
+
+@pytest.mark.asyncio
+async def test_scenario_network_command_shows_and_carries_its_rights(tmp_path: Any) -> None:
+    # The real wiring end to end: the chat shell's classifier, the SHELL card the app sees,
+    # the act it runs, and the post-act audit record.
+    from pathlib import Path
+
+    from agent_host.adapters.tools.shell.computer_use import assess_for_computer_use
+    from agent_host.adapters.tools.shell.redact import redact
+    from agent_host.contracts.types.computer_shell import ComputerShellContext
+    from tests.unit.test_cu_live_ipc import Model, call, make, run, textedit_state
+
+    home = Path(tmp_path).resolve()
+    outside = home.parent / "elsewhere"
+
+    def assess(command: str, cwd: str) -> Any:
+        return assess_for_computer_use(command, cwd=cwd, allowed_roots=[home], home=home)
+
+    command = f"curl -s https://example.com -o {outside}/page.html"
+    model = Model([call("run_shell", intent="Fetch the page", command=command),
+                   call("done", intent="Finish", summary="Fetched", evidence="Untitled")])
+    infra, app, audit, client = make(model)
+    infra.set_computer_shell(ComputerShellContext(
+        allowed_roots=(str(home),), home=str(home), base_path="/usr/bin:/bin", redact=redact,
+        assess=assess))
+    app.on_perceive = lambda op_id, n: textedit_state(op_id)
+    app.on_guard = lambda card: (True, "once")
+    app.on_act = lambda action: {
+        "ok": True, "error": "", "used": "ax", "precheck": {"found": True}, "after": None,
+        "output": "", "shell": {"cwd": str(home), "exit_code": 0, "signal": None,
+                                "duration_ms": 120, "truncated_bytes": 0, "timed_out": False,
+                                "stopped": False},
+    }
+    outcome = await run(infra, client, task="Fetch the page")
+
+    assert outcome["ok"], outcome
+    rights = {"network": True, "extra_write_paths": [str(outside / "page.html")],
+              "allow_open": False}
+    [card] = app.ui("guard")
+    assert card["shell_rights"] == rights and card["owner_auth"] is True
+    assert card["command"] == command
+    [shell_act] = app.acts()
+    assert shell_act["action"] == {"type": "run_shell", "command": command, "rights": rights}
+    [record] = audit.named("computer_shell_result")
+    assert record["exit_code"] == 0 and record["duration_ms"] == 120
+    assert command not in json.dumps(audit.events) and str(outside) not in json.dumps(audit.events)

@@ -45,6 +45,54 @@ def screen_state_from_payload(payload: Mapping[str, Any]) -> ScreenState:
 
 
 @dataclass(frozen=True)
+class ShellRunReport:
+    """How a computer-use ``run_shell`` ended in the app's shell engine (S7,
+    ``act_result.shell``): untrusted numbers for the post-act audit record, and the shell's
+    working directory afterwards (the backend classifies the next command against it)."""
+
+    cwd: str
+    exit_code: int | None
+    signal: int | None
+    duration_ms: int
+    truncated_bytes: int
+    timed_out: bool
+    stopped: bool
+
+
+def _report_int(raw: Mapping[str, Any], key: str, *, optional: bool) -> int | None:
+    value = raw.get(key)
+    if value is None and optional:
+        return None
+    if (isinstance(value, bool) or not isinstance(value, int | float)
+            or (isinstance(value, float) and not value.is_integer())
+            or not -(2**31) <= value < 2**53):
+        raise ValueError(f"act_result: 'shell.{key}' must be an integer")
+    return int(value)
+
+
+def shell_report_from_payload(raw: Any) -> ShellRunReport:
+    """Validate ``act_result.shell``. Raises ``ValueError`` if malformed."""
+    if not isinstance(raw, Mapping):
+        raise ValueError("act_result: 'shell' must be an object")
+    cwd = raw.get("cwd")
+    if not isinstance(cwd, str) or not cwd.startswith("/") or "\x00" in cwd or len(cwd) > 4096:
+        raise ValueError("act_result: 'shell.cwd' must be an absolute path")
+    flags = {key: raw.get(key, False) for key in ("timed_out", "stopped")}
+    if not all(isinstance(value, bool) for value in flags.values()):
+        raise ValueError("act_result: 'shell.timed_out' and 'shell.stopped' must be booleans")
+    duration = _report_int(raw, "duration_ms", optional=False)
+    truncated = _report_int(raw, "truncated_bytes", optional=False)
+    assert duration is not None and truncated is not None
+    if duration < 0 or truncated < 0:
+        raise ValueError("act_result: 'shell' counts must not be negative")
+    return ShellRunReport(
+        cwd=cwd, exit_code=_report_int(raw, "exit_code", optional=True),
+        signal=_report_int(raw, "signal", optional=True), duration_ms=duration,
+        truncated_bytes=truncated, timed_out=flags["timed_out"], stopped=flags["stopped"],
+    )
+
+
+@dataclass(frozen=True)
 class ActResult:
     """A ``computer.act_result``: did the action run, and the target re-read after it."""
 
@@ -62,6 +110,9 @@ class ActResult:
     #: the session redacts it again and caps it before the model sees it. ``""`` when the
     #: app did not send one (an older app, or any other action).
     output: str = ""
+    #: S7: how a ``run_shell`` that reached the app's shell engine ended (``None`` for any
+    #: other action, an older app, or a command refused before the engine).
+    shell: ShellRunReport | None = None
 
 
 def act_result_from_payload(payload: Mapping[str, Any]) -> ActResult:
@@ -98,7 +149,9 @@ def act_result_from_payload(payload: Mapping[str, Any]) -> ActResult:
     return ActResult(ok=ok, error=error, used=used, precheck=dict(precheck), after=after,
                      typed_chars=typed_chars,
                      document=DocumentRead.parse(payload["document"]) if "document" in payload else None,
-                     output=output)
+                     output=output,
+                     shell=shell_report_from_payload(payload["shell"])
+                     if payload.get("shell") is not None else None)
 
 
 class ScreenSource(Protocol):

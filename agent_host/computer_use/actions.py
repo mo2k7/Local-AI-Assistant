@@ -466,7 +466,7 @@ _PAYLOAD_FIELDS: dict[str, tuple[str, ...]] = {
     "open_app": ("name",),
     "focus_window": ("name", "title"),
     "navigate": ("url",),
-    "run_shell": ("command",),
+    "run_shell": ("command", "rights"),
     "wait": ("ms",),
     "read_text": ("element_id", "offset", "length"),
     "edit_text": ("element_id", "revision", "match", "text"),

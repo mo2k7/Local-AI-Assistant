@@ -3,7 +3,20 @@
   "ok": true,
   "error": "",
   "used": "ax",
-  "precheck": {"found": true, "frame": null, "enabled": true},
+  "precheck": {
+    "found": true,
+    "frame": null,
+    "enabled": true
+  },
   "after": null,
-  "output": "Compiling 42 files\nBUILD PASSED\nOPENAI_API_KEY=[REDACTED:openai_api_key]\n"
+  "output": "status: ok\nOPENAI_API_KEY=[REDACTED:openai_api_key]\n",
+  "shell": {
+    "cwd": "/Users/me/proj",
+    "exit_code": 0,
+    "signal": null,
+    "duration_ms": 412,
+    "truncated_bytes": 0,
+    "timed_out": false,
+    "stopped": false
+  }
 }
