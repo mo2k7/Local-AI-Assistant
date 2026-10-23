@@ -78,7 +78,13 @@ final class ShellProcess: @unchecked Sendable {
     /// closes it only after the spawn, so the master never sees a spurious EOF
     /// before the child has opened the terminal) and the slave device path.
     private static func openTerminal() -> (master: Int32, slave: Int32, tty: String)? {
-        let master = posix_openpt(O_RDWR | O_NOCTTY)
+        // O_CLOEXEC atomically (no window where a concurrent spawn on another
+        // thread could inherit the master); spawns also use CLOEXEC_DEFAULT.
+        var master = posix_openpt(O_RDWR | O_NOCTTY | O_CLOEXEC)
+        if master < 0 {
+            master = posix_openpt(O_RDWR | O_NOCTTY)
+            if master >= 0 { _ = fcntl(master, F_SETFD, FD_CLOEXEC) }
+        }
         guard master >= 0 else { return nil }
         var nameBuffer = [CChar](repeating: 0, count: 128)
         guard grantpt(master) == 0, unlockpt(master) == 0,
@@ -97,8 +103,7 @@ final class ShellProcess: @unchecked Sendable {
         t.c_oflag &= ~tcflag_t(OPOST)
         t.c_iflag &= ~tcflag_t(IXON | IXOFF | ICRNL | INLCR)
         guard tcsetattr(slave, TCSANOW, &t) == 0 else { close(master); close(slave); return nil }
-        _ = fcntl(master, F_SETFD, FD_CLOEXEC)
-        _ = fcntl(master, F_SETFL, fcntl(master, F_GETFL) | O_NONBLOCK)
+        _ = fcntl(master, F_SETFL, fcntl(master, F_GETFL) | O_NONBLOCK)      // CLOEXEC set atomically above
         return (master, slave, tty)
     }
 
@@ -198,21 +203,24 @@ final class ShellProcess: @unchecked Sendable {
     }
 
     /// Writes one frame line to the terminal. False when it can't be written.
+    /// The lock is released around the EAGAIN back-off (it only guards the fd,
+    /// and a non-blocking write must never stall the read side while sleeping).
     func send(_ text: String) -> Bool {
         let bytes = Array(text.utf8)
-        return lock.withLock {
-            var offset = 0
-            var spins = 0
-            while offset < bytes.count {
-                guard masterFd >= 0 else { return false }
-                let n = bytes[offset...].withUnsafeBytes { Darwin.write(masterFd, $0.baseAddress, $0.count) }
-                if n > 0 { offset += n; continue }
-                if n < 0 && errno == EINTR { continue }
-                if n < 0 && errno == EAGAIN && spins < 200 { spins += 1; usleep(5_000); continue }
-                return false
+        var offset = 0
+        var spins = 0
+        while offset < bytes.count {
+            let n: Int = lock.withLock {
+                guard masterFd >= 0 else { return -2 }
+                return bytes[offset...].withUnsafeBytes { Darwin.write(masterFd, $0.baseAddress, $0.count) }
             }
-            return true
+            if n == -2 { return false }
+            if n > 0 { offset += n; continue }
+            if n < 0 && errno == EINTR { continue }
+            if n < 0 && errno == EAGAIN && spins < 200 { spins += 1; usleep(5_000); continue }   // lock not held
+            return false
         }
+        return true
     }
 
     // MARK: Termination
@@ -227,17 +235,23 @@ final class ShellProcess: @unchecked Sendable {
             if let termination { return termination }
             let pid = self.pid
             let created = Task { () -> Int32? in
-                let strays = ProcessTree.descendants(of: pid) { keepGroups.contains($0.pgid) }
-                    .filter { $0.pgid != pid }
+                // Strays are the descendants that left the group (setsid, a new
+                // `set -m` job). Re-snapshot on every signal and keep the union,
+                // so a stray spawned between SIGTERM and the leader's exit is
+                // still killed (identities carry start time, so a dead pid is a
+                // no-op, never a reused pid).
+                let strays = ProcessTree.StraySet()
+                strays.refresh(under: pid, keepGroups: keepGroups)
                 let killer = DisclaimedSpawn.GroupKiller(pgid: pid, grace: grace) { sig in
-                    strays.forEach { ProcessTree.signal($0, sig) }
+                    strays.refresh(under: pid, keepGroups: keepGroups)
+                    strays.signalAll(sig)
                 }
                 killer.terminate(reason: .cancelled)
                 _ = await DisclaimedSpawn.waitForExitWithoutReaping(pid)
                 // SIGKILL whatever is still alive when the grace period ends;
                 // stop waiting early once the group and the strays are gone.
                 await killer.finish(pollingUntil: {
-                    !ProcessTree.groupHasLiveMembers(pid) && !strays.contains(where: ProcessTree.isAlive)
+                    !ProcessTree.groupHasLiveMembers(pid) && !strays.anyAlive()
                 })
                 killer.markReaped()
                 let status = await withCheckedContinuation { (c: CheckedContinuation<Int32?, Never>) in
@@ -292,12 +306,10 @@ final class RunCollector: @unchecked Sendable {
 
     static let promptQuietSeconds: TimeInterval = 0.3
     static let captureLimit = 8 * 1_048_576
-    private static let lineHoldLimit = 4096
-    /// Kept back when a chunk is force-flushed without a newline, or trimmed
-    /// before the output cap, so a secret straddling the boundary is never
-    /// split across what the viewer sees (Ruling 30). Larger than any single
-    /// token pattern; private-key bodies are handled as whole-line blocks.
-    static let secretOverlap = 256
+    /// Raw bytes kept back on every non-final flush (I3): at least the longest
+    /// possible secret (with its prefix), so a secret spanning two reads is
+    /// redacted as a whole and never split across what the viewer sees.
+    static let holdBytes = ShellRedactor.maxSecretLength
     private static let displayTailLimit = 65_536
     private static let promptPattern = try! NSRegularExpression(
         pattern: #"(?i)password[^\n]*:\s*$|\[y/n\]|\(yes/no(/\[fingerprint\])?\)\?\s*$"#)
@@ -308,14 +320,15 @@ final class RunCollector: @unchecked Sendable {
     private let capture: Bool
     private let detectPrompts: Bool
     private let queue: DispatchQueue
-    private let redactor: ShellRedactor.Stream
+    private let redactor: ShellRedactor
     private var completion: ((End) -> Void)?
 
     private var pending: [UInt8] = []
-    private var lineBuffer: [UInt8] = []
+    private var holdBuffer: [UInt8] = []          // raw display bytes not yet emitted (I3 overlap)
     private var lastLine: [UInt8] = []
     private var generation = 0
-    private(set) var forwarded = 0
+    private var capReached = false
+    private(set) var forwarded = 0                 // raw display bytes accepted (<= cap)
     private(set) var truncated = 0
     private(set) var captured: [UInt8] = []
     private(set) var displayTail = ""
@@ -328,7 +341,7 @@ final class RunCollector: @unchecked Sendable {
         self.capture = capture
         self.detectPrompts = detectPrompts
         self.queue = queue
-        self.redactor = ShellRedactor.Stream(redactor)
+        self.redactor = redactor
         self.completion = completion
     }
 
@@ -349,7 +362,7 @@ final class RunCollector: @unchecked Sendable {
             consume(pending[...])
             pending.removeAll()
         }
-        flushLines(all: true)
+        flush(.end)
         completion(end)
     }
 
@@ -458,50 +471,70 @@ final class RunCollector: @unchecked Sendable {
             captured.append(contentsOf: bytes.prefix(Self.captureLimit - captured.count))
         }
         guard forward != nil else { return }
-        var take = max(0, min(cap - forwarded, bytes.count))
-        // At the cap, trim back to a whitespace boundary (within the overlap)
-        // so a secret straddling the cap isn't shown half-masked.
-        if take > 0, take < bytes.count {
-            let slice = Array(bytes.prefix(take))
-            var cut = take
-            let floor = max(0, take - Self.secretOverlap)
-            while cut > floor, !(slice[cut - 1] == 0x20 || slice[cut - 1] == 0x09
-                                 || slice[cut - 1] == 0x0A || slice[cut - 1] == 0x0D) { cut -= 1 }
-            if cut > floor { take = cut }
+        if capReached { truncated += bytes.count; return }      // nothing more is ever shown after the cap
+        let accept = max(0, min(cap - forwarded, bytes.count))
+        if accept > 0 {
+            holdBuffer.append(contentsOf: bytes.prefix(accept))
+            forwarded += accept
         }
-        if take > 0 {
-            lineBuffer.append(contentsOf: bytes.prefix(take))
-            forwarded += take
-            flushLines(all: false)
-        }
-        truncated += bytes.count - take
+        truncated += bytes.count - accept
+        if accept < bytes.count { capReached = true }           // this read crossed the cap
+        flush(capReached ? .cap : .partial)
     }
 
-    private func flushLines(all: Bool) {
-        guard forward != nil, !lineBuffer.isEmpty else { return }
-        var end = lineBuffer.count
-        if !all {
-            if let cut = lineBuffer.lastIndex(where: { $0 == 0x0A || $0 == 0x0D }) {
-                end = cut + 1
-            } else if lineBuffer.count >= Self.lineHoldLimit {
-                // No newline in a very long run: flush most of it but keep a
-                // tail overlap (cut at whitespace), redacted with the next chunk.
-                guard lineBuffer.count > Self.secretOverlap else { return }
-                var cut = lineBuffer.count - Self.secretOverlap
-                while cut > 0, !(lineBuffer[cut - 1] == 0x20 || lineBuffer[cut - 1] == 0x09) { cut -= 1 }
-                end = cut > 0 ? cut : lineBuffer.count - Self.secretOverlap
-            } else {
+    private enum FlushReason { case partial, cap, end }
+
+    /// Emits redacted output, holding back the last `holdBytes` raw bytes so a
+    /// secret spanning this flush and the next read is redacted as a whole
+    /// (I3). The flush point is pulled back further if a secret match straddles
+    /// it, so no partial secret is ever emitted.
+    /// - `.partial`: emit up to the held tail, keep the tail for next time.
+    /// - `.end`: the run is over, emit everything (nothing more will arrive).
+    /// - `.cap`: emit only the safe prefix, then DROP the held tail and count
+    ///   it as truncated, because it may be the start of a secret whose rest
+    ///   was cut off by the cap.
+    private func flush(_ reason: FlushReason) {
+        guard forward != nil, !holdBuffer.isEmpty else { return }
+        let text = String(decoding: holdBuffer, as: UTF8.self)
+        let ns = text as NSString
+        var emitEnd = ns.length
+        if reason != .end {
+            emitEnd = safeCut(before: max(0, ns.length - Self.holdBytes), in: text, ns: ns)
+            if emitEnd <= 0 {
+                if reason == .cap { truncated += holdBuffer.count; holdBuffer.removeAll() }
                 return
             }
         }
-        let text = String(decoding: lineBuffer[..<end], as: UTF8.self)
-        lineBuffer.removeFirst(end)
-        let shown = redactor.redact(text)
+        let emitted = ns.substring(to: emitEnd)
+        let emittedBytes = emitted.utf8.count
+        if reason == .cap {
+            truncated += holdBuffer.count - emittedBytes          // drop the held tail
+            holdBuffer.removeAll()
+        } else {
+            holdBuffer.removeFirst(min(emittedBytes, holdBuffer.count))
+        }
+        let shown = redactor.redact(emitted)
+        guard !shown.isEmpty else { return }
         displayTail += shown
         if displayTail.utf8.count > Self.displayTailLimit {
             displayTail = String(displayTail.suffix(Self.displayTailLimit / 2))
         }
         forward?(shown)
+    }
+
+    /// Pulls `end` back so it does not fall inside any secret match (the whole
+    /// match stays held for the next flush); in UTF-16 units over `ns`.
+    private func safeCut(before end: Int, in text: String, ns: NSString) -> Int {
+        guard end > 0 else { return 0 }
+        var cut = end
+        for rule in redactor.rules {
+            let matches = rule.regex.matches(in: text, range: NSRange(location: 0, length: ns.length))
+            for m in matches {
+                let r = m.range          // the whole match: never split, even if only a group is masked
+                if r.location < cut, r.location + r.length > cut { cut = min(cut, r.location) }
+            }
+        }
+        return max(0, cut)
     }
 
     // MARK: Prompts

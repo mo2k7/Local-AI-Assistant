@@ -75,36 +75,31 @@ struct ShellSessionTests {
     /// commands run code (core.fsmonitor, diff.external, core.pager, hooks).
     @Test func gitConfigHardenedInEnvironment() async throws {
         let fx = try ShellFixture(); defer { fx.cleanup() }
+        guard isGitAtLeast231() else { return }
+        // The attack repo is built OUTSIDE the sandbox (the default profile
+        // denies git init / .git/config / .git/hooks writes — see C2). Markers
+        // point into a sandbox-WRITABLE dir, so their absence proves the env
+        // hardening, not the sandbox, neutralised the repo config.
+        let repo = try makeRepo(at: fx.home.appendingPathComponent("repo"))
+        let markers = fx.home.appendingPathComponent("markers")        // writable from the sandbox
+        try FileManager.default.createDirectory(at: markers, withIntermediateDirectories: true)
+        try runGit(["config", "core.fsmonitor", "touch \(markers.path)/pwned"], in: repo)
+        try runGit(["config", "diff.external", "touch \(markers.path)/pwned2"], in: repo)
+        try runGit(["config", "core.pager", "touch \(markers.path)/pwned3; cat"], in: repo)
+        let hook = repo.appendingPathComponent(".git/hooks/post-checkout")
+        try "#!/bin/sh\ntouch \(markers.path)/pwned4\n".write(to: hook, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: hook.path)
+        try "one\ntwo\n".write(to: repo.appendingPathComponent("f.txt"), atomically: true, encoding: .utf8)
+
         let s = fx.session()
-        let (version, vout) = await s.exec("git --version")
-        // /usr/bin/git is an xcrun shim: its cache warning (it can't write the
-        // per-user temp folder from the sandbox) may precede the version line.
-        let versionLine = vout.split(separator: "\n").first { $0.hasPrefix("git version ") } ?? ""
-        let parts = versionLine.split(separator: " ").dropFirst(2).first?.split(separator: ".").compactMap { Int($0) } ?? []
-        guard version.exitCode == 0, parts.count >= 2, (parts[0], parts[1]) >= (2, 31) else {
-            Issue.record("git >= 2.31 is required for GIT_CONFIG_COUNT precedence; found: \(vout)")
-            await s.terminate()
-            return
-        }
-        let setup = """
-        mkdir repo && cd repo && git init -q . && echo one > f.txt && git add f.txt \
-          && git -c user.name=t -c user.email=t@example.com commit -qm init && echo two >> f.txt \
-          && git config core.fsmonitor "touch \\"$TMPDIR/pwned\\"" \
-          && git config diff.external "touch \\"$TMPDIR/pwned2\\"" \
-          && git config core.pager "touch \\"$TMPDIR/pwned3\\"; cat" \
-          && mkdir -p .git/hooks && printf '#!/bin/sh\\ntouch "$TMPDIR/pwned4"\\n' > .git/hooks/post-checkout \
-          && chmod +x .git/hooks/post-checkout
-        """
-        let (made, mout) = await s.exec(setup)
-        #expect(made.exitCode == 0, "\(mout)")
-        let (status, _) = await s.exec("git status --short")
+        let (status, _) = await s.exec("cd '\(repo.path)' && git status --short")
         #expect(status.exitCode == 0)
-        let (diff, dout) = await s.exec("git diff; git log --oneline; git checkout -q -b other")
+        let (diff, dout) = await s.exec("cd '\(repo.path)' && git diff; git log --oneline; git checkout -q -b other")
         #expect(diff.exitCode == 0)
         #expect(dout.contains("+two"))                         // git's own diff ran, not the external one
-        let (_, listing) = await s.exec("ls -A \"$TMPDIR\"")
+        let (_, listing) = await s.exec("ls -A '\(markers.path)'")
         for marker in ["pwned", "pwned2", "pwned3", "pwned4"] {
-            #expect(!listing.split(separator: "\n").contains(Substring(marker)), "\(marker) was created")
+            #expect(!listing.split(whereSeparator: \.isNewline).contains(Substring(marker)), "\(marker) was created")
         }
         let (_, gitEnv) = await s.exec("env | grep '^GIT_' | sort | tr '\\n' ' '")
         for pair in ["GIT_ATTR_SOURCE=4b825dc642cb6eb9a060e54bf8d69288fbee4904", "GIT_ATTR_NOSYSTEM=1",
@@ -398,17 +393,20 @@ struct ShellSessionTests {
         let fx = try ShellFixture(); defer { fx.cleanup() }
         let s = fx.session(graceSeconds: 0.5)
         let cap = 1_048_576
+        // At the cap the held overlap tail is dropped (I3), so display is within
+        // `holdBytes` of the cap, never over it, and the rest is counted.
+        let floor = cap - ShellRedactor.maxSecretLength
         let (r, out) = await s.exec("yes", timeout: 2)
         #expect(r.timedOut)
-        #expect(out.utf8.count == cap)
+        #expect(out.utf8.count <= cap && out.utf8.count >= floor)
         #expect(r.truncatedBytes > 0)
         // A finite flood: everything past 1 MB is counted, and the end frame is
         // still found behind it.
         let (f, fout) = await s.exec("head -c 3000000 /dev/zero | tr '\\0' a; (exit 2)", timeout: 30)
         #expect(f.exitCode == 2)
         #expect(!f.timedOut)
-        #expect(fout.utf8.count == cap)
-        #expect(f.truncatedBytes == 3_000_000 - cap)
+        #expect(fout.utf8.count <= cap && fout.utf8.count >= floor)
+        #expect(f.truncatedBytes >= 3_000_000 - cap)
         #expect(await s.exec("echo ok").1 == "ok\n")
         await s.terminate()
     }
@@ -475,17 +473,17 @@ struct ShellSessionTests {
         let fx = try ShellFixture(); defer { fx.cleanup() }
         let s = fx.session()
         let command = """
-        echo "token ghp_FAKEfakeFAKEfakeFAKEfake0123456789"
+        echo "token ghp_FaKe0123456789abcdefXYZFaKe012345678"
         echo 'export API_KEY=FAKEapiKEYvalue42'
-        printf -- '-----BEGIN OPENSSH PRIVATE KEY-----\\nAAAAFAKEKEYBODY\\n-----END OPENSSH PRIVATE KEY-----\\n'
+        printf -- '-----BEGIN OPENSSH PRIVATE KEY-----\\nb3BlbnNzaC1rZXktdjEAAAAAFaKeKEYBODY\\n-----END OPENSSH PRIVATE KEY-----\\n'
         echo visible
         """
         let (r, out) = await s.exec(command)
         #expect(r.exitCode == 0)
-        for secret in ["ghp_FAKEfakeFAKEfakeFAKEfake0123456789", "FAKEapiKEYvalue42", "AAAAFAKEKEYBODY"] {
+        for secret in ["ghp_FaKe0123456789abcdefXYZFaKe012345678", "FAKEapiKEYvalue42", "b3BlbnNzaC1rZXktdjEAAAAAFaKeKEYBODY"] {
             #expect(!out.contains(secret), "\(secret) leaked")
         }
-        #expect(out.contains("[REDACTED]"))
+        #expect(out.contains("[\(ShellRedactor.tag):"))                   // [REDACTED:<name>]
         #expect(out.contains("visible"))
         await s.terminate()
     }

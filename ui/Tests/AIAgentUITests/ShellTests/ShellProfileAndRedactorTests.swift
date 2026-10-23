@@ -85,28 +85,48 @@ import Testing
 
 @Test func bundledSecretPatternsLoad() throws {
     let url = try #require(ShellRedactor.bundledPatternsURL)
-    let redactor = try #require(ShellRedactor.load(from: url))
+    let redactor = try ShellRedactor.load(from: url)
     #expect(redactor.rules.count >= 10)
     #expect(!redactor.samples.isEmpty)
     #expect(ShellRedactor.shared.rules.count == redactor.rules.count)   // the shared one is the bundled one
+    #expect(redactor.rules.map(\.name) == ShellRedactor.shared.rules.map(\.name))
 }
 
 @Test func everyFixtureSecretIsMasked() throws {
-    let redactor = try #require(ShellRedactor.load(from: ShellRedactor.bundledPatternsURL))
+    let redactor = try ShellRedactor.load(from: ShellRedactor.bundledPatternsURL)
     for sample in redactor.samples {
         let masked = redactor.redact(sample.text)
         #expect(!masked.contains(sample.secret), "\(sample.secret) survived: \(masked)")
-        #expect(masked.contains(redactor.mask))
+        #expect(masked.contains("[\(ShellRedactor.tag):"))                     // [REDACTED:<name>]
     }
     #expect(redactor.redact("nothing secret here") == "nothing secret here")
     #expect(redactor.redact("PWD=/Users/me") == "PWD=/Users/me")
-    #expect(redactor.redact("Password:\nnext line") == "Password:\nnext line")      // never across lines
-    #expect(redactor.redact("TOKEN=abc\nplain") == "TOKEN=[REDACTED]\nplain")
+    // The mask names the pattern (S1 format).
+    #expect(redactor.redact("export API_KEY=abc123def456").contains("[REDACTED:generic_secret_assignment]"))
+    #expect(redactor.redact("ghp_FaKe0123456789abcdefXYZFaKe012345678")
+        == "[REDACTED:github_token]")
 }
 
-@Test func builtInRedactorIsUsedWhenTheFileIsBad() {
-    #expect(ShellRedactor.parse(Data("{\"patterns\": [{\"name\": \"x\", \"regex\": \"(\"}]}".utf8)) == nil)
-    #expect(ShellRedactor.builtIn.redact("export API_KEY=abc123def") == "export API_KEY=[REDACTED]")
+/// Loading a malformed file is FATAL (I9): never a silent fallback that would
+/// let secrets through. Verified via the throwing parse (the `shared` fatalError
+/// path can't be exercised in-process).
+@Test func malformedPatternsThrow() {
+    #expect(throws: ShellRedactor.LoadError.self) {
+        _ = try ShellRedactor.parse(Data("[{\"name\": \"x\", \"regex\": \"(\"}]".utf8))
+    }
+    #expect(throws: ShellRedactor.LoadError.self) {
+        _ = try ShellRedactor.parse(Data("{}".utf8))               // not an array
+    }
+    #expect(throws: ShellRedactor.LoadError.self) {
+        _ = try ShellRedactor.parse(Data("[]".utf8))               // empty
+    }
+}
+
+/// ANSI colour inside a value must not hide a secret (S1 strips escapes first).
+@Test func ansiEscapesStrippedBeforeRedaction() throws {
+    let r = try ShellRedactor.load(from: ShellRedactor.bundledPatternsURL)
+    let coloured = "ghp_FaKe0123456789\u{1B}[0mabcdefXYZFaKe012345678"
+    #expect(!r.redact(coloured).contains("ghp_FaKe"))
 }
 
 /// The app bundles a copy of the backend's shared fixture; they must not drift.

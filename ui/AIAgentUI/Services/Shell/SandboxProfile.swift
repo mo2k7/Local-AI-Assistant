@@ -11,14 +11,18 @@ import Foundation
 ///  2. `(deny file-write*)`: no writes at all ...
 ///  3. ... except `writeRoots`, the temporary folder, `/dev/null`, `/dev/tty`,
 ///     the shell's own PTY and its already-open descriptors;
-///  4. `deniedWrites` are denied again (inside the roots too);
+///  4. `deniedWrites` (sensitive home paths) AND the repo/dir files the owner's
+///     own tools auto-execute (`.git/hooks`, `.git/config`, `.envrc`, …; C2)
+///     are denied again, inside the roots too;
 ///  5. `extraWritePaths` (approved by the owner) are re-allowed;
 ///  6. `hardDeniedWrites` (the session's control folder) are denied last, so
 ///     nothing can re-allow them;
-///  7. hardening: no Apple Events to other apps and no cfprefsd (whose daemon
-///     would otherwise write `defaults` on the shell's behalf, outside the
-///     sandbox);
-///  8. `(deny network*)` unless `allowNetwork`.
+///  7. no other terminal is read/write-able, only the shell's own pty (I5);
+///  8. no signalling outside this sandbox (I4) and no Apple Events;
+///  9. `(deny mach-lookup)` with an allowlist of only the services the tools
+///     need — so cfprefsd, LaunchServices, securityd, the pasteboard,
+///     nsurlsessiond and launchd stay out of reach (Ruling 29);
+/// 10. `(deny network*)` unless `allowNetwork`.
 ///
 /// Every path is resolved to its real path (the kernel matches resolved
 /// paths: `/var` is `/private/var`) and escaped for an SBPL string literal, so
@@ -49,7 +53,20 @@ enum SandboxProfile {
     static let baseMachServices = [
         "com.apple.system.opendirectoryd.libinfo",
         "com.apple.system.opendirectoryd.membership",
+        "com.apple.sysmond",                      // I8: pgrep/process listing
     ]
+
+    /// C2 (Ruling 48): files the OWNER's own tools auto-execute from a repo or
+    /// directory — git hooks/config/info (incl. submodules) and direnv. Denied
+    /// as writes anywhere under the roots; `extraWritePaths` may re-allow one.
+    static let autorunDenyRegexes: [String] = [
+        #"/\.git/hooks(/|$)"#,
+        #"/\.git/config$"#,
+        #"/\.git/info(/|$)"#,
+        #"/\.git/modules/[^/]+/(hooks(/|$)|config$|info(/|$))"#,
+        #"/\.envrc$"#,
+        #"/\.direnv(/|$)"#,
+    ].map { "(regex \(quote($0)))" }
     /// Added only for an approved network run: DNS and TLS trust evaluation.
     static let networkMachServices = [
         "com.apple.dnssd.service",
@@ -81,14 +98,35 @@ enum SandboxProfile {
         }
         lines.append("(allow file-write* " + allowed.joined(separator: " ") + ")")
 
-        let denied = deniedWrites.flatMap(denyFilters)
-        if !denied.isEmpty { lines.append("(deny file-write* " + denied.joined(separator: " ") + ")") }
+        // Sensitive home paths plus (C2, Ruling 48) the repo/dir files the
+        // OWNER's unsandboxed tools auto-execute — git hooks and config, and
+        // direnv — anywhere under the roots. The regex matches the path the
+        // kernel checks (already resolved), so a symlink can't dodge it.
+        let denied = deniedWrites.flatMap(denyFilters) + Self.autorunDenyRegexes
+        lines.append("(deny file-write* " + denied.joined(separator: " ") + ")")
 
+        // extraWritePaths (approved, per run) may re-allow a specific denied
+        // path — e.g. `<repo>/.git/config` for one `git remote add`.
         let extra = extraWritePaths.flatMap { allowFilters($0, directory: isDirectory($0)) }
         if !extra.isEmpty { lines.append("(allow file-write* " + extra.joined(separator: " ") + ")") }
 
         let hard = hardDeniedWrites.flatMap(denyFilters)
         if !hard.isEmpty { lines.append("(deny file-write* " + hard.joined(separator: " ") + ")") }
+
+        // I5: no other terminal is readable or writable (keystroke theft), only
+        // the shell's own pty.
+        let ownTty = ttyPath.flatMap { $0.hasPrefix("/dev/") ? (canonicalPath($0) ?? $0) : nil }
+        lines.append("(deny file-read* (regex #\"^/dev/ttys[0-9]+$\") (literal \"/dev/ptmx\"))")
+        lines.append("(deny file-write* (regex #\"^/dev/ttys[0-9]+$\") (literal \"/dev/ptmx\"))")
+        if let ownTty {
+            lines.append("(allow file-read* (literal \(quote(ownTty))))")
+            lines.append("(allow file-write* (literal \(quote(ownTty))))")
+        }
+
+        // I4: no signalling processes outside this sandbox (e.g. `kill -9 -1`);
+        // in-shell kills of the session's own jobs still work.
+        lines.append("(deny signal)")
+        lines.append("(allow signal (target same-sandbox))")
 
         lines.append("(deny appleevent-send)")
 

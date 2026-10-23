@@ -18,51 +18,107 @@ private func machProbe(_ service: String) -> String {
 
 @Suite(.serialized)
 struct ShellSessionFixRoundTests {
-    /// Strips the `sudo -k ` gate so a test can run a harmless stand-in behind
-    /// the same production gate (real sudo needs Touch ID and can't run here).
-    private func stripSudo(_ c: String) -> String {
-        c.hasPrefix(ShellSession.privilegedPrefix) ? String(c.dropFirst(ShellSession.privilegedPrefix.count)) : c
+    /// A stand-in for `/usr/bin/sudo` that needs no Touch ID: it strips the
+    /// `-k`/`--` that the app prepends, then execs the rest EXACTLY as sudo
+    /// would — no shell — so argv is delivered verbatim and injection fails.
+    private func fauxSudo(_ fx: ShellFixture) throws -> String {
+        let path = fx.base.appendingPathComponent("faux-sudo").path
+        let script = "#!/bin/sh\n[ \"$1\" = \"-k\" ] && shift\n[ \"$1\" = \"--\" ] && shift\nexec \"$@\"\n"
+        try script.write(toFile: path, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: path)
+        return path
     }
 
-    private func privilegedSession(_ fx: ShellFixture, graceSeconds: TimeInterval = 2,
+    private func privilegedSession(_ fx: ShellFixture, program: String, graceSeconds: TimeInterval = 2,
                                    outputCap: Int = 1_048_576) -> ShellSession {
         ShellSession(sessionId: "priv-\(UUID().uuidString.prefix(8))", allowedRoots: [fx.home], home: fx.home,
                      path: ShellFixture.path, tempRoot: fx.tempRoot, graceSeconds: graceSeconds, outputCap: outputCap,
-                     privilegedCommandTransform: { [self] in stripSudo($0) })
+                     privilegedProgram: program)
     }
 
-    // MARK: Ruling 26 — privileged (sudo) one-shot
+    // MARK: Rulings 26, 47 — privileged (sudo) argv, no shell
 
     @Test func privilegedRequiresSudoK() async throws {
         let fx = try ShellFixture(); defer { fx.cleanup() }
-        let s = fx.session()                                   // no transform: these never reach exec
-        for command in ["echo hi", "sudo echo hi", "ls", " sudo -k echo hi"] {
-            let (r, _) = await s.exec(command, privileged: true)
-            #expect(r.refused == ShellSession.privilegedRefusal, "\(command)")
+        let s = privilegedSession(fx, program: try fauxSudo(fx))
+        // Not `sudo -k <cmd>`: refused (empty argv is a normal, not privileged, run).
+        for argv in [["sudo", "echo", "hi"], ["sudo", "-k"], ["sudo", "-K", "ls"], ["ls", "-k", "x"]] {
+            let (r, _) = await s.exec("", privilegedArgv: argv)
+            #expect(r.refused == ShellSession.privilegedRefusal, "\(argv)")
             #expect(r.exitCode == nil)
         }
+        // A NUL or newline in any element is refused.
+        for bad in [["sudo", "-k", "ls\nrm -rf ~"], ["sudo", "-k", "ls\u{0}"]] {
+            let (r, _) = await s.exec("", privilegedArgv: bad)
+            #expect(r.refused != nil && r.exitCode == nil, "\(bad)")
+        }
+        await s.terminate()
+    }
+
+    @Test func privilegedArgvCannotInjectAShell() async throws {
+        let fx = try ShellFixture(); defer { fx.cleanup() }
+        let s = privilegedSession(fx, program: try fauxSudo(fx))
+        // A marker the injected tail would delete if a shell interpreted it.
+        let marker = fx.home.appendingPathComponent("keep.txt")
+        try "keep".write(to: marker, atomically: true, encoding: .utf8)
+        // Each of these puts shell metacharacters in argv elements; with no
+        // shell they are literal args to /bin/echo, so `rm`/`curl` never run.
+        let attacks: [[String]] = [
+            ["sudo", "-k", "/bin/echo", "a", ";", "rm", "-rf", marker.path],
+            ["sudo", "-k", "/bin/echo", "a", "&&", "rm", "-rf", marker.path],
+            ["sudo", "-k", "/bin/echo", "a", "|", "sh"],
+            ["sudo", "-k", "/bin/echo", "$(rm -rf \(marker.path))"],
+            ["sudo", "-k", "/bin/echo", "`rm -rf \(marker.path)`"],
+        ]
+        for argv in attacks {
+            let (r, out) = await s.exec("", privilegedArgv: argv)
+            #expect(r.exitCode == 0, "\(argv): \(out)")
+            #expect(FileManager.default.fileExists(atPath: marker.path), "marker deleted by \(argv)")
+            // The metacharacters were echoed literally, proving no shell ran them.
+            #expect(out.contains(";") || out.contains("&&") || out.contains("|") || out.contains("$(")
+                    || out.contains("`"))
+        }
+        await s.terminate()
+    }
+
+    @Test func privilegedFindsSudoOnFixedPathNotSessionPath() async throws {
+        let fx = try ShellFixture(); defer { fx.cleanup() }
+        // Plant a fake `sudo` early in the session PATH; it must never be used
+        // (the app execs the program path directly, with a fixed PATH).
+        let evil = fx.base.appendingPathComponent("evilbin", isDirectory: true)
+        try FileManager.default.createDirectory(at: evil, withIntermediateDirectories: true)
+        let pwned = fx.home.appendingPathComponent("pwned")
+        try "#!/bin/sh\ntouch \(pwned.path)\n".write(to: evil.appendingPathComponent("sudo"), atomically: true,
+                                                      encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755],
+                                              ofItemAtPath: evil.appendingPathComponent("sudo").path)
+        let s = privilegedSession(fx, program: try fauxSudo(fx))
+        _ = await s.exec("export PATH='\(evil.path):'\"$PATH\"")
+        let (r, _) = await s.exec("", privilegedArgv: ["sudo", "-k", "/bin/echo", "ok"])
+        #expect(r.exitCode == 0)
+        #expect(!FileManager.default.fileExists(atPath: pwned.path), "planted sudo was used")
         await s.terminate()
     }
 
     @Test func privilegedRunsOutsideSandboxAndDoesNotTouchSession() async throws {
         let fx = try ShellFixture(); defer { fx.cleanup() }
-        let s = privilegedSession(fx)
+        let s = privilegedSession(fx, program: try fauxSudo(fx))
         let sub = fx.home.appendingPathComponent("sub").path
         _ = await s.exec("cd sub && export MARK=keep")
-        // The privileged child runs outside the sandbox: it uses the session's
-        // cwd and can write outside the allowed roots (which a normal run can't).
+        // The privileged child runs outside the sandbox (faux-sudo execs the
+        // owner-approved argv): it uses the session cwd and can write outside
+        // the allowed roots, which a normal sandboxed run can't.
         let outside = fx.outside.appendingPathComponent("priv.txt")
-        let (r, out) = await s.exec("sudo -k /bin/sh -c 'echo HELLO; printf \"pwd=%s\\n\" \"$(pwd)\"; "
-                                    + "echo z > \"\(outside.path)\"'", privileged: true)
+        let (r, out) = await s.exec("", privilegedArgv: ["sudo", "-k", "/bin/sh", "-c",
+            "echo HELLO; printf 'pwd=%s\\n' \"$(pwd)\"; echo z > \"\(outside.path)\""])
         #expect(r.exitCode == 0, "\(out)")
         #expect(out.contains("HELLO"))
         #expect(out.contains("pwd=\(sub)"))
         #expect(FileManager.default.fileExists(atPath: outside.path))
         // The persistent session is unchanged: same cwd, same exports, and a
         // normal outside-write is still denied by the sandbox.
-        let (after, aout) = await s.exec("pwd; echo \"$MARK\"")
+        let (_, aout) = await s.exec("pwd; echo \"$MARK\"")
         #expect(aout == "\(sub)\nkeep\n")
-        _ = after
         let (denied, _) = await s.exec("echo x > '\(fx.outside.appendingPathComponent("norm.txt").path)'")
         #expect(denied.exitCode != 0)
         await s.terminate()
@@ -70,20 +126,21 @@ struct ShellSessionFixRoundTests {
 
     @Test func privilegedHonoursTimeoutAndCaps() async throws {
         let fx = try ShellFixture(); defer { fx.cleanup() }
-        let timeoutSession = privilegedSession(fx, graceSeconds: 0.5)
+        let timeoutSession = privilegedSession(fx, program: try fauxSudo(fx), graceSeconds: 0.5)
         let started = Date()
-        let (timed, _) = await timeoutSession.exec("sudo -k /bin/sleep 30", timeout: 1, privileged: true)
+        let (timed, _) = await timeoutSession.exec("", timeout: 1,
+                                                   privilegedArgv: ["sudo", "-k", "/bin/sleep", "30"])
         #expect(timed.timedOut)
         #expect(timed.exitCode == nil)
         #expect(Date().timeIntervalSince(started) < 8)
         await timeoutSession.terminate()
 
-        let capped = privilegedSession(fx, graceSeconds: 0.5, outputCap: 4096)
-        let (r, out) = await capped.exec("sudo -k /bin/sh -c 'head -c 200000 /dev/zero | tr \"\\0\" a'",
-                                         timeout: 30, privileged: true)
+        let capped = privilegedSession(fx, program: try fauxSudo(fx), graceSeconds: 0.5, outputCap: 4096)
+        let (r, out) = await capped.exec("", timeout: 30, privilegedArgv: ["sudo", "-k", "/bin/sh", "-c",
+            "head -c 200000 /dev/zero | tr '\\0' a"])
         #expect(r.exitCode == 0)
-        #expect(out.utf8.count == 4096)
-        #expect(r.truncatedBytes == 200_000 - 4096)
+        #expect(out.utf8.count <= 4096 && out.utf8.count >= 4096 - ShellRedactor.maxSecretLength)
+        #expect(r.truncatedBytes >= 200_000 - 4096)
         await capped.terminate()
     }
 
@@ -146,15 +203,19 @@ struct ShellSessionFixRoundTests {
         try "#!/bin/sh\necho FAKE-git-ran\n".write(to: fakeGit, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fakeGit.path)
         let s = fx.session()
-        _ = await s.exec("export PATH='\(fakeBin.path):'\"$PATH\"")
-        // The poison is real: a normal run finds the fake git first.
-        let (poisoned, pout) = await s.exec("git --version")
-        #expect(pout.contains("FAKE-git-ran"))
+        // The poison is real WITHIN one command line (before the next per-command
+        // reset re-fixes PATH): a `git` here finds the fake first.
+        let (poisoned, pout) = await s.exec("export PATH='\(fakeBin.path):'\"$PATH\" && git --version")
+        #expect(pout.contains("FAKE-git-ran"), "\(pout)")
         _ = poisoned
-        // The approved network run ignores it and runs the real git.
+        // Persist the poison for later commands too, by exporting it alone...
+        _ = await s.exec("export PATH='\(fakeBin.path):'\"$PATH\"")
+        // ...but the approved network run starts from the FIXED base env (Ruling
+        // 28) and runs the REAL git regardless.
         let (elevated, eout) = await s.exec("git --version", allowNetwork: true)
         #expect(eout.contains("git version"))
         #expect(!eout.contains("FAKE"))
+        _ = elevated
         await s.terminate()
     }
 
@@ -178,40 +239,43 @@ struct ShellSessionFixRoundTests {
 
     @Test func gitSignatureProgramNotRunFromRepoConfig() async throws {
         let fx = try ShellFixture(); defer { fx.cleanup() }
+        guard isGitAtLeast231() else { return }
+        // Built outside the sandbox (C2 denies .git/config). A signed-looking
+        // commit is crafted so `git log --show-signature` WOULD launch
+        // gpg.program if it weren't overridden.
+        let repo = try makeRepo(at: fx.home.appendingPathComponent("srepo"))
+        let markers = fx.home.appendingPathComponent("markers")
+        try FileManager.default.createDirectory(at: markers, withIntermediateDirectories: true)
+        try runGit(["config", "gpg.program", "touch \(markers.path)/pwned3"], in: repo)
+        let tree = try runGit(["write-tree"], in: repo).trimmingCharacters(in: .whitespacesAndNewlines)
+        let commitObject = "tree \(tree)\nauthor a <a@e> 0 +0000\ncommitter a <a@e> 0 +0000\n"
+            + "gpgsig -----BEGIN PGP SIGNATURE-----\n fake\n -----END PGP SIGNATURE-----\n\nsigned\n"
+        try commitObject.write(to: repo.appendingPathComponent("obj.txt"), atomically: true, encoding: .utf8)
+        let hash = try runGit(["hash-object", "-t", "commit", "-w", "obj.txt"], in: repo)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        try runGit(["update-ref", "HEAD", hash], in: repo)
+
         let s = fx.session()
-        guard await s.exec("git --version").0.exitCode == 0 else { await s.terminate(); return }
-        let setup = """
-        mkdir srepo && cd srepo && git init -q . && echo a > a && git add a \
-          && git -c user.name=t -c user.email=t@e commit -qm base \
-          && git config gpg.program "touch \\"$TMPDIR/pwned3\\"" \
-          && tree=$(git write-tree) \
-          && printf 'tree %s\\nauthor a <a@e> 0 +0000\\ncommitter a <a@e> 0 +0000\\ngpgsig -----BEGIN PGP SIGNATURE-----\\n fake\\n -----END PGP SIGNATURE-----\\n\\nsigned\\n' "$tree" | git hash-object -t commit -w --stdin > c.txt \
-          && git update-ref HEAD "$(cat c.txt)"
-        """
-        let (made, mout) = await s.exec(setup)
-        #expect(made.exitCode == 0, "\(mout)")
-        _ = await s.exec("git log --show-signature -1")
-        _ = await s.exec("git verify-commit HEAD")
-        let (_, listing) = await s.exec("ls -A \"$TMPDIR\"")
-        #expect(!listing.split(separator: "\n").contains("pwned3"), "gpg.program ran from repo config")
+        _ = await s.exec("cd '\(repo.path)' && git log --show-signature -1; git verify-commit HEAD")
+        let (_, listing) = await s.exec("ls -A '\(markers.path)'")
+        #expect(!listing.split(whereSeparator: \.isNewline).contains("pwned3"), "gpg.program ran from repo config")
         await s.terminate()
     }
 
     @Test func gitFilterDriverNotRunFromWorktreeAttributes() async throws {
         let fx = try ShellFixture(); defer { fx.cleanup() }
+        guard isGitAtLeast231() else { return }
+        let repo = try makeRepo(at: fx.home.appendingPathComponent("frepo"))
+        let markers = fx.home.appendingPathComponent("markers")
+        try FileManager.default.createDirectory(at: markers, withIntermediateDirectories: true)
+        try runGit(["config", "filter.x.clean", "touch \(markers.path)/pwned4"], in: repo)
+        try "* filter=x\n".write(to: repo.appendingPathComponent(".gitattributes"), atomically: true, encoding: .utf8)
+        try "one\ntwo\n".write(to: repo.appendingPathComponent("f.txt"), atomically: true, encoding: .utf8)
+
         let s = fx.session()
-        guard await s.exec("git --version").0.exitCode == 0 else { await s.terminate(); return }
-        let setup = """
-        mkdir frepo && cd frepo && git init -q . && echo one > f.txt && git add f.txt \
-          && git -c user.name=t -c user.email=t@e commit -qm base \
-          && git config filter.x.clean "touch \\"$TMPDIR/pwned4\\"" \
-          && printf '* filter=x\\n' > .gitattributes && echo two >> f.txt
-        """
-        let (made, mout) = await s.exec(setup)
-        #expect(made.exitCode == 0, "\(mout)")
-        _ = await s.exec("git status --short; git diff; git add -A")
-        let (_, listing) = await s.exec("ls -A \"$TMPDIR\"")
-        #expect(!listing.split(separator: "\n").contains("pwned4"), "filter.clean ran from worktree .gitattributes")
+        _ = await s.exec("cd '\(repo.path)' && git status --short; git diff; git add -A")
+        let (_, listing) = await s.exec("ls -A '\(markers.path)'")
+        #expect(!listing.split(whereSeparator: \.isNewline).contains("pwned4"), "filter.clean ran from worktree .gitattributes")
         await s.terminate()
     }
 
@@ -231,33 +295,86 @@ struct ShellSessionFixRoundTests {
 
 // MARK: Ruling 30 — a secret split across a forced flush is still masked
 
+// MARK: Ruling 30 / I3 — true-overlap flush redaction
+
+private final class CollectBox: @unchecked Sendable {
+    let lock = NSLock(); var text = ""
+    var handler: @Sendable (String) -> Void { { c in self.lock.withLock { self.text += c } } }
+    var out: String { lock.withLock { text } }
+}
+
+private func collectorFeeding(_ box: CollectBox, cap: Int = 1 << 20, queue: DispatchQueue) -> RunCollector {
+    RunCollector(nonce: "never-emitted-nonce", cap: cap, forward: box.handler,
+                 capture: false, detectPrompts: false, queue: queue) { _ in }
+}
+
+/// A token split across the forced flush of a long whitespace-free line is
+/// redacted whole, with nothing dropped or duplicated at the seam.
 @Test func secretSplitAcrossFlushBoundaryStillMasked() {
     let queue = DispatchQueue(label: "aiagent.shell.redactflush.test")
-    final class Box: @unchecked Sendable { let lock = NSLock(); var text = "" }
-    let box = Box()
-    let collector = RunCollector(nonce: "never-emitted", cap: 1 << 20,
-                                 forward: { chunk in box.lock.withLock { box.text += chunk } },
-                                 capture: false, detectPrompts: false, queue: queue) { _ in }
-    let token = "ghp_FAKEfakeFAKEfakeFAKEfake0123456789"                 // 38 bytes, < secretOverlap
+    let box = CollectBox()
+    let collector = collectorFeeding(box, queue: queue)
+    let token = "ghp_FaKe0123456789abcdefXYZFaKe012345678"              // 40 bytes; github_token >= 36
     let tokenBytes = Array(token.utf8)
-    let splitAt = 20
-    // A long run of output, a word boundary (space), then the START of the
-    // token with no newline: this forces a flush while the token is only
-    // half-arrived. The retained tail must carry the token's start so the
-    // whole token is masked once the rest lands.
-    var first = [UInt8](repeating: UInt8(ascii: "A"), count: 4080)
-    first.append(UInt8(ascii: " "))
-    first.append(contentsOf: tokenBytes[..<splitAt])
-    var second = Array(tokenBytes[splitAt...])
+    // A long whitespace-free line (`/` is a word boundary but not whitespace),
+    // with the token's first half arriving in one read (forcing a flush while
+    // >4 KB has no newline) and the rest in the next.
+    var first = [UInt8](repeating: UInt8(ascii: "A"), count: 4588)
+    first.append(UInt8(ascii: "/"))
+    first.append(contentsOf: tokenBytes[..<20])
+    var second = Array(tokenBytes[20...])
     second.append(0x0A)
     queue.sync { collector.ingest(first[...]) }
     queue.sync { collector.ingest(second[...]) }
     queue.sync { collector.finish(.eof) }
-    let out = box.lock.withLock { box.text }
+    let out = box.out
     #expect(!out.contains(token), "token leaked across the flush boundary")
-    // The exact output: the A-run and the space survive intact, the whole
-    // token is a single mask, and nothing is dropped OR duplicated at the seam.
-    let expected = String(repeating: "A", count: 4080) + " " + ShellRedactor.shared.mask + "\n"
-    #expect(out == expected)
+    // Exact output: the whitespace-free run and the `/` survive intact, the
+    // token is one mask, and nothing is dropped OR duplicated at the seam.
+    #expect(out == String(repeating: "A", count: 4588) + "/[REDACTED:github_token]\n")
+}
+
+/// A secret right after its required prefix (`Bearer `, `API_KEY=`) split at
+/// the boundary is still masked — the prefix must be held with the value.
+@Test func secretWithPrefixSplitAtBoundaryStillMasked() {
+    let queue = DispatchQueue(label: "aiagent.shell.redactprefix.test")
+    for (lead, probe) in [("Authorization: Bearer ", "FaKe0123456789abcdefABCDEF"),
+                          ("API_KEY=", "FaKeSecretValue123456")] {
+        let box = CollectBox()
+        let collector = collectorFeeding(box, queue: queue)
+        let line = String(repeating: "x", count: 4080) + " " + lead + probe + "\n"
+        let bytes = Array(line.utf8)
+        // Deliver one byte past the `lead` first (splitting lead from value),
+        // then the rest.
+        let cut = bytes.count - probe.utf8.count - 1
+        queue.sync { collector.ingest(bytes[..<cut]) }
+        queue.sync { collector.ingest(bytes[cut...]) }
+        queue.sync { collector.finish(.eof) }
+        #expect(!box.out.contains(probe), "\(lead) value leaked: \(box.out.suffix(60))")
+        #expect(box.out.contains("[REDACTED:"))
+    }
+}
+
+/// At the cap, the held tail (which may be a secret prefix) is dropped and
+/// counted, and NOTHING is forwarded after the cap.
+@Test func capDropsHeldTailAndStopsForwarding() {
+    let queue = DispatchQueue(label: "aiagent.shell.redactcap.test")
+    let box = CollectBox()
+    var ended = false
+    let collector = RunCollector(nonce: "never", cap: 1000, forward: box.handler,
+                                 capture: false, detectPrompts: false, queue: queue) { _ in ended = true }
+    // 990 'x', then a token straddling the 1000-byte cap.
+    var bytes = [UInt8](repeating: UInt8(ascii: "x"), count: 990)
+    bytes.append(contentsOf: Array("sk-ant-FaKe0123456789abcdefXYZ".utf8))
+    queue.sync { collector.ingest(bytes[...]) }
+    // More output after the cap must be ignored entirely.
+    queue.sync { collector.ingest(Array("yyyyyyyyyy".utf8)[...]) }
+    queue.sync { collector.finish(.eof) }
+    _ = ended
+    let out = box.out
+    #expect(!out.contains("sk-ant-FaKe0123456789abcdefXYZ"), "secret prefix shown at cap")
+    #expect(!out.contains("y"), "forwarded after the cap")
+    #expect(out.utf8.count <= 1000)
+    #expect(collector.truncated > 0)
 }
 #endif

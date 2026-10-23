@@ -261,12 +261,24 @@ enum ProcessTree {
     }
 
     static func children(of pid: pid_t) -> [pid_t] {
-        var buffer = [pid_t](repeating: 0, count: 512)
-        let bytes = buffer.withUnsafeMutableBytes { raw in
-            proc_listpids(UInt32(PROC_PPID_ONLY), UInt32(pid), raw.baseAddress, Int32(raw.count))
+        listPids(filter: UInt32(PROC_PPID_ONLY), arg: UInt32(pid))
+    }
+
+    /// `proc_listpids`, growing the buffer until it isn't full (so a large fan
+    /// of children/group members is never silently truncated).
+    private static func listPids(filter: UInt32, arg: UInt32) -> [pid_t] {
+        var capacity = 1024
+        while true {
+            var buffer = [pid_t](repeating: 0, count: capacity)
+            let bytes = buffer.withUnsafeMutableBytes { raw in
+                proc_listpids(filter, arg, raw.baseAddress, Int32(raw.count))
+            }
+            guard bytes > 0 else { return [] }
+            let count = Int(bytes) / MemoryLayout<pid_t>.stride
+            if count < capacity { return Array(buffer.prefix(count)).filter { $0 > 0 } }
+            capacity *= 2                                    // buffer was full: it may have truncated
+            if capacity > 262_144 { return Array(buffer.prefix(count)).filter { $0 > 0 } }
         }
-        guard bytes > 0 else { return [] }
-        return Array(buffer.prefix(Int(bytes) / MemoryLayout<pid_t>.stride)).filter { $0 > 0 }
     }
 
     /// Every live descendant of `pid` (breadth first), with identities. A
@@ -298,12 +310,7 @@ enum ProcessTree {
 
     /// True while some process other than a zombie is in process group `pgid`.
     static func groupHasLiveMembers(_ pgid: pid_t) -> Bool {
-        var buffer = [pid_t](repeating: 0, count: 512)
-        let bytes = buffer.withUnsafeMutableBytes { raw in
-            proc_listpids(UInt32(PROC_PGRP_ONLY), UInt32(pgid), raw.baseAddress, Int32(raw.count))
-        }
-        guard bytes > 0 else { return false }
-        for pid in buffer.prefix(Int(bytes) / MemoryLayout<pid_t>.stride) where pid > 0 {
+        for pid in listPids(filter: UInt32(PROC_PGRP_ONLY), arg: UInt32(pgid)) where pid > 0 {
             var info = proc_bsdinfo()
             let size = Int32(MemoryLayout<proc_bsdinfo>.stride)
             if proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size, info.pbi_status != UInt32(SZOMB) {
@@ -311,6 +318,32 @@ enum ProcessTree {
             }
         }
         return false
+    }
+
+    /// Accumulates the descendant process groups that left a tree, across the
+    /// kill escalation. `refresh` re-enumerates and unions in the new ones, so
+    /// a stray spawned after the first snapshot (but before the leader exits)
+    /// is still signalled. Identities carry the start time, so a signal never
+    /// reaches a reused pid.
+    final class StraySet: @unchecked Sendable {
+        private let lock = NSLock()
+        private var members: [pid_t: Identity] = [:]
+
+        func refresh(under pid: pid_t, keepGroups: Set<pid_t>) {
+            let fresh = ProcessTree.descendants(of: pid) { keepGroups.contains($0.pgid) }
+                .filter { $0.pgid != pid }
+            lock.withLock { for id in fresh where members[id.pid] == nil { members[id.pid] = id } }
+        }
+
+        func signalAll(_ sig: Int32) {
+            let all = lock.withLock { Array(members.values) }
+            all.forEach { ProcessTree.signal($0, sig) }
+        }
+
+        func anyAlive() -> Bool {
+            let all = lock.withLock { Array(members.values) }
+            return all.contains(where: ProcessTree.isAlive)
+        }
     }
 
     /// The current working directory of `pid` (the kernel's view; a shell

@@ -1,10 +1,13 @@
 import Foundation
 
-/// Masks known secret patterns (API keys, tokens, private keys, `.env`-style
-/// assignments) in shell output before it is displayed. The patterns are the
-/// shared `secrets.json` (the Python backend uses the same file), bundled as a
-/// resource. If the resource can't be loaded, a built-in copy of the core
-/// patterns is used: masking never silently turns off.
+/// Masks known secret patterns in shell output before it is displayed, using
+/// the shared `secrets.json` (the Python backend's `redact.py` uses the same
+/// file). The file is a top-level array of `{name, regex, examples, [group]}`;
+/// each match (or only capture `group` when given) is replaced with
+/// `[REDACTED:<name>]`, patterns applied in file order. Terminal escape
+/// sequences are stripped first (a colour code inside a value would otherwise
+/// split it). Loading is fail-loud: a missing or malformed file is a fatal
+/// error, because silently skipping redaction would leak secrets.
 struct ShellRedactor: @unchecked Sendable {      // NSRegularExpression is immutable and thread-safe
     struct Rule {
         let name: String
@@ -17,13 +20,32 @@ struct ShellRedactor: @unchecked Sendable {      // NSRegularExpression is immut
         let secret: String
     }
 
-    let mask: String
+    /// Longest a single secret (with its prefix, e.g. `Authorization: Bearer `)
+    /// can plausibly be; the flush overlap is kept at least this large so a
+    /// secret never splits across a display boundary.
+    static let maxSecretLength = 512
+
     let rules: [Rule]
-    let blockBegin: NSRegularExpression?
-    let blockEnd: NSRegularExpression?
+    /// The `examples` from the file, used by the redaction round-trip test.
     let samples: [Sample]
 
-    static let shared: ShellRedactor = load(from: bundledPatternsURL) ?? builtIn
+    enum LoadError: Error, CustomStringConvertible {
+        case missing
+        case malformed(String)
+        var description: String {
+            switch self {
+            case .missing: return "shell secret patterns resource (secrets.json) is missing"
+            case .malformed(let why): return "shell secret patterns are malformed: \(why)"
+            }
+        }
+    }
+
+    /// The process-wide redactor. Fail-loud: a bad resource traps at first use
+    /// rather than letting output through unredacted.
+    static let shared: ShellRedactor = {
+        do { return try load(from: bundledPatternsURL) }
+        catch { fatalError("ShellRedactor: \(error)") }
+    }()
 
     static var bundledPatternsURL: URL? {
         #if SWIFT_PACKAGE
@@ -33,120 +55,68 @@ struct ShellRedactor: @unchecked Sendable {      // NSRegularExpression is immut
         #endif
     }
 
-    static func load(from url: URL?) -> ShellRedactor? {
-        guard let url, let data = try? Data(contentsOf: url) else { return nil }
-        return parse(data)
+    static func load(from url: URL?) throws -> ShellRedactor {
+        guard let url, let data = try? Data(contentsOf: url) else { throw LoadError.missing }
+        return try parse(data)
     }
 
-    static func parse(_ data: Data) -> ShellRedactor? {
-        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let patterns = root["patterns"] as? [[String: Any]] else { return nil }
+    static func parse(_ data: Data) throws -> ShellRedactor {
+        guard let array = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]], !array.isEmpty else {
+            throw LoadError.malformed("not a non-empty array of objects")
+        }
         var rules: [Rule] = []
-        for p in patterns {
-            guard let name = p["name"] as? String, let source = p["regex"] as? String,
-                  let regex = try? NSRegularExpression(pattern: source) else { return nil }   // all or nothing
-            let group = (p["group"] as? Int) ?? 0
-            guard group >= 0, group <= regex.numberOfCaptureGroups else { return nil }
+        var samples: [Sample] = []
+        for entry in array {
+            guard let name = entry["name"] as? String, let source = entry["regex"] as? String else {
+                throw LoadError.malformed("entry missing name/regex: \(entry)")
+            }
+            guard let regex = try? NSRegularExpression(pattern: source) else {
+                throw LoadError.malformed("bad regex for \(name): \(source)")
+            }
+            let group = (entry["group"] as? Int) ?? 0
+            guard group >= 0, group <= regex.numberOfCaptureGroups else {
+                throw LoadError.malformed("group \(group) out of range for \(name)")
+            }
             rules.append(Rule(name: name, regex: regex, group: group))
-        }
-        guard !rules.isEmpty else { return nil }
-        let block = root["private_key_block"] as? [String: Any]
-        let begin = (block?["begin"] as? String).flatMap { try? NSRegularExpression(pattern: $0) }
-        let end = (block?["end"] as? String).flatMap { try? NSRegularExpression(pattern: $0) }
-        let samples = ((root["samples"] as? [[String: Any]]) ?? []).compactMap { s -> Sample? in
-            guard let t = s["text"] as? String, let secret = s["secret"] as? String else { return nil }
-            return Sample(text: t, secret: secret)
-        }
-        return ShellRedactor(mask: (root["mask"] as? String) ?? "[REDACTED]", rules: rules,
-                             blockBegin: begin, blockEnd: end, samples: samples)
-    }
-
-    /// The fallback when the bundled file is missing or malformed.
-    static let builtIn: ShellRedactor = {
-        let sources: [(String, String, Int)] = [
-            ("aws_access_key_id", #"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"#, 0),
-            ("github_token", #"\bgh[pousr]_[A-Za-z0-9]{20,}\b"#, 0),
-            ("github_fine_grained_token", #"\bgithub_pat_[A-Za-z0-9_]{20,}\b"#, 0),
-            ("sk_api_key", #"\bsk-[A-Za-z0-9_-]{20,}"#, 0),
-            ("google_api_key", #"\bAIza[0-9A-Za-z_-]{30,}"#, 0),
-            ("bearer_token", #"(?i)\bbearer[ \t]+([A-Za-z0-9._~+/=-]{16,})"#, 1),
-            ("env_assignment",
-             #"(?i)\b[A-Z0-9_]*(?:SECRET|TOKEN|PASSWORD|PASSWD|API_?KEY|ACCESS_?KEY|PRIVATE_?KEY|CREDENTIALS?)[A-Z0-9_]*[ \t]*[:=][ \t]*("[^"\n]*"|'[^'\n]*'|[^\s"'#]+)"#, 1),
-        ]
-        let rules = sources.compactMap { name, source, group in
-            (try? NSRegularExpression(pattern: source)).map { Rule(name: name, regex: $0, group: group) }
-        }
-        return ShellRedactor(mask: "[REDACTED]", rules: rules,
-                             blockBegin: try? NSRegularExpression(pattern: "-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----"),
-                             blockEnd: try? NSRegularExpression(pattern: "-----END [A-Z0-9 ]*PRIVATE KEY-----"),
-                             samples: [])
-    }()
-
-    /// Masks one piece of text (private-key blocks are handled within it).
-    func redact(_ text: String) -> String {
-        let stream = Stream(self)
-        return stream.redact(text)
-    }
-
-    /// Masks secrets on one line (no block handling).
-    func redactLine(_ line: String) -> String {
-        var ns = line as NSString
-        for rule in rules {
-            let matches = rule.regex.matches(in: ns as String, range: NSRange(location: 0, length: ns.length))
-            guard !matches.isEmpty else { continue }
-            let mutable = NSMutableString(string: ns)
-            for m in matches.reversed() {
-                let r = m.range(at: rule.group)
-                guard r.location != NSNotFound, r.length > 0 else { continue }
-                mutable.replaceCharacters(in: r, with: mask)
-            }
-            ns = mutable
-        }
-        return ns as String
-    }
-
-    /// Line-oriented masking for a stream of output: remembers whether it is
-    /// inside a `BEGIN … PRIVATE KEY` block across calls. Feed it complete
-    /// lines (a call may hold several).
-    final class Stream: @unchecked Sendable {
-        private let redactor: ShellRedactor
-        private var inBlock = false
-
-        init(_ redactor: ShellRedactor) { self.redactor = redactor }
-
-        func redact(_ text: String) -> String {
-            // Fast path (floods of ordinary output): no key block in sight, so
-            // the patterns run once over the whole chunk, not once per line.
-            if !inBlock, !text.contains("PRIVATE KEY") { return redactor.redactLine(text) }
-            var out = ""
-            out.reserveCapacity(text.utf8.count)
-            var lineStart = text.startIndex
-            var i = text.startIndex
-            while i < text.endIndex {
-                let c = text[i]
-                if c == "\n" || c == "\r" || c == "\r\n" {
-                    out += redactOne(String(text[lineStart..<i]))
-                    out.append(c)
-                    lineStart = text.index(after: i)
+            for example in (entry["examples"] as? [String]) ?? [] {
+                let ns = example as NSString
+                if let m = regex.firstMatch(in: example, range: NSRange(location: 0, length: ns.length)) {
+                    let r = m.range(at: min(group, m.numberOfRanges - 1))
+                    if r.location != NSNotFound, r.length > 0 {
+                        samples.append(Sample(text: example, secret: ns.substring(with: r)))
+                    }
                 }
-                i = text.index(after: i)
             }
-            if lineStart < text.endIndex { out += redactOne(String(text[lineStart...])) }
-            return out
         }
+        return ShellRedactor(rules: rules, samples: samples)
+    }
 
-        private func redactOne(_ line: String) -> String {
-            let range = NSRange(location: 0, length: (line as NSString).length)
-            if inBlock {
-                if redactor.blockEnd?.firstMatch(in: line, range: range) != nil { inBlock = false }
-                return redactor.mask
-            }
-            if let begin = redactor.blockBegin, begin.firstMatch(in: line, range: range) != nil {
-                let ends = redactor.blockEnd?.firstMatch(in: line, range: range) != nil
-                inBlock = !ends
-                return redactor.mask
-            }
-            return redactor.redactLine(line)
+    static let tag = "REDACTED"
+
+    func mask(for name: String) -> String { "[\(Self.tag):\(name)]" }
+
+    // CSI (ESC [ … final), OSC (ESC ] … BEL or ESC \) and two-character escapes.
+    private static let ansi = try! NSRegularExpression(
+        pattern: "\\x1b\\[[0-?]*[ -/]*[@-~]|\\x1b\\][^\\x07\\x1b]*(?:\\x07|\\x1b\\\\)?|\\x1b[@-Z\\\\^_]")
+
+    /// Strips terminal escape sequences, then masks every known secret.
+    func redact(_ text: String) -> String {
+        var out = Self.ansi.stringByReplacingMatches(
+            in: text, range: NSRange(location: 0, length: (text as NSString).length), withTemplate: "")
+        for rule in rules { out = apply(rule, to: out) }
+        return out
+    }
+
+    private func apply(_ rule: Rule, to text: String) -> String {
+        let ns = text as NSString
+        let matches = rule.regex.matches(in: text, range: NSRange(location: 0, length: ns.length))
+        guard !matches.isEmpty else { return text }
+        let result = NSMutableString(string: ns)
+        for m in matches.reversed() {
+            let r = m.range(at: rule.group)
+            guard r.location != NSNotFound, r.length > 0 else { continue }
+            result.replaceCharacters(in: r, with: mask(for: rule.name))
         }
+        return result as String
     }
 }

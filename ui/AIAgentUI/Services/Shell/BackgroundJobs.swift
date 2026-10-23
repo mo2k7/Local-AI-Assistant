@@ -83,15 +83,18 @@ final class BackgroundJobs: @unchecked Sendable {
     }
 
     private static func kill(_ job: Job, grace: TimeInterval) async {
-        let strays = ProcessTree.descendants(of: job.pid).filter { $0.pgid != job.pid }
+        let strays = ProcessTree.StraySet()
+        strays.refresh(under: job.pid, keepGroups: [])
         if safeToSignalGroup(job) { _ = Darwin.kill(-job.pid, SIGTERM) }
-        strays.forEach { ProcessTree.signal($0, SIGTERM) }
+        strays.signalAll(SIGTERM)
         let deadline = Date().addingTimeInterval(grace)
-        while Date() < deadline, groupAlive(job) || strays.contains(where: ProcessTree.isAlive) {
+        while Date() < deadline, groupAlive(job) || strays.anyAlive() {
+            strays.refresh(under: job.pid, keepGroups: [])       // catch strays spawned during the grace
             try? await Task.sleep(nanoseconds: 50_000_000)
         }
+        strays.refresh(under: job.pid, keepGroups: [])
         if safeToSignalGroup(job) { _ = Darwin.kill(-job.pid, SIGKILL) }
-        strays.forEach { ProcessTree.signal($0, SIGKILL) }
+        strays.signalAll(SIGKILL)
     }
 }
 #endif
