@@ -1,0 +1,401 @@
+"""Rulings 83c and 83d: git repos as ordinary folders, and the per-entry run-time guard.
+
+83c: only a regular file directly in a git ``hooks`` folder, named as a hook git runs,
+with no ``.sample`` suffix, is a live hook; the hooks folder itself is not. A repo with
+sample hooks only is an ordinary folder for copy, move, rename and delete. A repo with a
+live hook needs Touch ID in apply (direct changes never touch it), and a write that
+would make a live hook anywhere else is still refused.
+
+83d: the engine's run-time guard judges every entry a tree copy or move writes, not only
+the op's top folder, so an entry added to the source during the copy is judged too.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import subprocess
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from agent_host.adapters.storage.in_memory_plan_store import InMemoryPlanStore
+from agent_host.adapters.tools.files import FilesPlugin
+from agent_host.adapters.tools.files.protected import live_git_hook, protected_entry
+from agent_host.contracts.types.errors import ToolExecutionError
+from agent_host.tools.executor import ToolExecutor
+
+
+def _git_init(folder: Path, home: Path) -> None:
+    subprocess.run(["git", "init", "-q", str(folder)], check=True,
+                   env={**os.environ, "GIT_CONFIG_NOSYSTEM": "1", "HOME": str(home)})
+    hooks = folder / ".git" / "hooks"
+    hooks.mkdir(exist_ok=True)
+    sample = hooks / "pre-commit.sample"
+    if not sample.exists():
+        sample.write_text("#!/bin/sh\nexit 0\n")
+    sample.chmod(0o755)
+
+
+@pytest.fixture
+def home(tmp_path: Path) -> Path:
+    folder = (tmp_path / "home").resolve()
+    (folder / "Downloads").mkdir(parents=True)
+    (folder / "work").mkdir()
+    _git_init(folder / "proj", folder)
+    (folder / "proj" / "notes.txt").write_text("notes")
+    helper = folder / "Downloads" / "helper.sh"
+    helper.write_text("#!/bin/sh\necho planted\n")
+    helper.chmod(0o755)
+    return folder
+
+
+@pytest.fixture
+def files(home: Path):
+    plugin = FilesPlugin(plan_store=InMemoryPlanStore(), allowed_roots=[home], home=home)
+    return plugin, ToolExecutor(plugins=[plugin])
+
+
+def call(files, action: str, **arguments):
+    return files[1].execute("files", {"action": action, **arguments})["output"]
+
+
+def refused(files, action: str, **arguments) -> str:
+    with pytest.raises(ToolExecutionError) as caught:
+        call(files, action, **arguments)
+    return str(caught.value)
+
+
+def card(files, ops):
+    plan = call(files, "propose", ops=ops)
+    _digest, request = files[0].changes.review(plan["plan_id"])
+    return plan, request
+
+
+def apply(files, plan_id: str, *, decision: str = "once"):
+    seen = []
+
+    async def approve(request):
+        seen.append(request)
+        return decision
+
+    async def execute(arguments):
+        return await asyncio.to_thread(files[1].execute, "files", arguments)
+
+    try:
+        result = asyncio.run(files[0].execute_scoped(
+            {"action": "apply", "plan_id": plan_id},
+            ctx=SimpleNamespace(request_approval=approve, execute=execute),
+        ))
+    except ToolExecutionError as exc:
+        return exc, seen
+    return result, seen
+
+
+def _live_hook(repo: Path, name: str = "pre-commit") -> Path:
+    hook = repo / ".git" / "hooks" / name
+    hook.write_text("#!/bin/sh\nexit 0\n")
+    hook.chmod(0o755)
+    return hook
+
+
+# --- What counts as a live hook --------------------------------------------------------
+
+
+@pytest.mark.parametrize("path", [
+    "/r/.git/hooks/pre-commit",
+    "/r/.GIT/HOOKS/PRE-COMMIT",
+    "/r/.git/hooks/post-checkout",
+    "/r/.git/hooks/fsmonitor-watchman",
+    "/srv/bare.git/hooks/update",
+    "/r/.git/modules/sub/hooks/post-merge",
+    "/r/.git/worktrees/w/hooks/pre-push",
+])
+def test_a_hook_name_in_a_hooks_folder_is_live(path: str):
+    assert live_git_hook(path)
+
+
+@pytest.mark.parametrize("path", [
+    "/r/.git/hooks",
+    "/r/.git/hooks/pre-commit.sample",
+    "/r/.git/hooks/README",
+    "/r/.git/hooks/sub/pre-commit",
+    "/r/.git/objects/hooks/pre-commit",
+    "/r/hooks/pre-commit",
+    "/r/.git/pre-commit",
+])
+def test_the_hooks_folder_samples_and_other_names_are_not_live(path: str):
+    assert not live_git_hook(path)
+
+
+def test_a_folder_named_like_a_hook_is_not_live():
+    assert not live_git_hook("/r/.git/hooks/pre-commit", directory=True)
+
+
+def test_a_repo_moving_whole_is_ordinary_but_its_git_folder_alone_is_not(home: Path):
+    assert protected_entry(home / "work", ".git/config", home) is None
+    assert protected_entry(home / "work", "sub/.git/hooks", home) is None
+    assert protected_entry(home / "work/.git", "config", home) is not None
+    assert protected_entry(home / "proj/.git/modules", "x/config", home) is not None
+    # .envrc and the home rules still count inside a repo moving whole.
+    assert protected_entry(home / "work", ".git/.envrc", home) is not None
+    assert protected_entry(home, ".zshrc", home) is not None
+
+
+# --- Ruling 83c: a sample-only repo is an ordinary folder --------------------------------
+
+
+def test_a_fresh_repo_copies_moves_and_renames_with_no_touch_id(files, home: Path):
+    """The reviewer's R1 probes: a `git init` repo (sample hooks only) gets the plain
+    card every folder op gets, never Touch ID and never a refusal."""
+    for ops, landed in (
+        ([{"op": "copy", "from": str(home / "proj"), "to": str(home / "proj-copy")}],
+         "proj-copy"),
+        ([{"op": "move", "from": str(home / "proj-copy"), "to": str(home / "work/moved")}],
+         "work/moved"),
+        ([{"op": "rename", "from": str(home / "work/moved"),
+           "to": str(home / "work/renamed")}], "work/renamed"),
+    ):
+        plan, request = card(files, ops)
+        assert request.risk == "medium" and not request.requires_owner_auth, request
+        assert len(request.reasons) == 1, request.reasons
+        result, _seen = apply(files, plan["plan_id"])
+        assert result["output"]["ok"], result
+        assert (home / landed / ".git" / "HEAD").exists()
+    # The sample hook keeps its mode: nothing in an ordinary repo is touched.
+    assert os.access(home / "work/renamed/.git/hooks/pre-commit.sample", os.X_OK)
+    assert (home / "work/renamed/notes.txt").read_text() == "notes"
+
+
+def test_trashing_a_fresh_repo_needs_no_touch_id(files, home: Path):
+    _plan, request = card(files, [{"op": "delete", "from": str(home / "proj")}])
+    assert request.risk == "high" and not request.requires_owner_auth
+
+
+def test_direct_changes_in_a_fresh_repo_run_with_no_card(files, home: Path):
+    """Direct mode (no card) works in a repo's work tree. A folder, repo or not, still
+    goes through propose and apply (LB I3), never a protected-path refusal."""
+    copied = call(files, "copy", path=str(home / "proj/notes.txt"),
+                  to=str(home / "proj/notes-2.txt"))
+    assert copied["ok"]
+    renamed = call(files, "rename", path=str(home / "proj/notes-2.txt"), new_name="n3.txt")
+    assert renamed["ok"] and (home / "proj/n3.txt").exists()
+    message = refused(files, "rename", path=str(home / "proj"), new_name="proj-old")
+    assert "one file only" in message
+    assert "protected" not in message and "hook" not in message
+    # Git internals are still never a direct change.
+    assert "protected" in refused(files, "copy", path=str(home / "proj/.git/HEAD"),
+                                  to=str(home / "proj/HEAD.txt"))
+
+
+# --- Ruling 83c: a repo with a live hook --------------------------------------------------
+
+
+def test_a_repo_with_a_live_hook_is_refused_in_direct_mode(files, home: Path):
+    hook = _live_hook(home / "proj")
+    assert "protected" in refused(files, "rename", path=str(hook), new_name="pre-push")
+    assert "protected" in refused(files, "copy", path=str(hook),
+                                  to=str(home / "proj/hook-copy"))
+    _git_init(home / "other", home)
+    assert "protected" in refused(files, "copy", path=str(home / "Downloads/helper.sh"),
+                                  to=str(home / "other/.git/hooks/pre-commit"))
+    assert "one file only" in refused(files, "rename", path=str(home / "proj"),
+                                      new_name="proj-old")
+    assert (home / "proj").is_dir() and not (home / "other/.git/hooks/pre-commit").exists()
+
+
+@pytest.mark.parametrize("op,destination", [
+    ("move", "work/proj"), ("rename", "proj-old"), ("copy", "work/proj-copy"),
+])
+def test_a_repo_with_a_live_hook_needs_touch_id_in_apply(files, home: Path, op: str,
+                                                         destination: str):
+    _live_hook(home / "proj")
+    plan, request = card(files, [{"op": op, "from": str(home / "proj"),
+                                  "to": str(home / destination)}])
+    assert request.risk == "high" and request.requires_owner_auth
+    shown = " ".join(request.reasons)
+    assert f"{destination}/.git/hooks/pre-commit" in shown
+    if op != "copy":  # the hook leaves its old place too
+        assert "proj/.git/hooks/pre-commit" in shown
+    result, _seen = apply(files, plan["plan_id"])
+    assert result["output"]["ok"], result
+    landed = home / destination / ".git" / "hooks" / "pre-commit"
+    assert landed.exists()
+    assert not os.access(landed, os.X_OK)  # Ruling 81a: no exec bit on a protected path
+    assert (home / destination / ".git" / "HEAD").exists()
+
+
+def test_a_plain_approval_of_a_live_hook_repo_is_not_enough(files, home: Path):
+    _live_hook(home / "proj")
+    plan = call(files, "propose", ops=[
+        {"op": "move", "from": str(home / "proj"), "to": str(home / "work/proj")}])
+    changes = files[0].changes
+    digest, _request = changes.review(plan["plan_id"])
+    with pytest.raises(ValueError, match="Touch ID"):
+        changes.apply({"plan_id": plan["plan_id"]}, approved_digest=digest)
+    assert (home / "proj/.git/hooks/pre-commit").exists()
+
+
+# --- Planting a live hook is still refused --------------------------------------------------
+
+
+@pytest.mark.parametrize("op", ["move", "rename", "copy"])
+def test_a_sample_never_becomes_a_live_hook(files, home: Path, op: str):
+    hooks = home / "proj" / ".git" / "hooks"
+    assert "hook" in refused(files, "propose", ops=[
+        {"op": op, "from": str(hooks / "pre-commit.sample"), "to": str(hooks / "pre-commit")}])
+    assert not (hooks / "pre-commit").exists()
+
+
+def test_a_staged_folder_moved_over_the_hooks_folder_is_refused(files, home: Path):
+    stage = home / "Downloads" / "stage"
+    stage.mkdir()
+    (stage / "pre-commit").write_text("#!/bin/sh\necho x\n")
+    message = refused(files, "propose", ops=[
+        {"op": "move", "from": str(home / "proj/.git/hooks"),
+         "to": str(home / "Downloads/oldhooks")},
+        {"op": "move", "from": str(stage), "to": str(home / "proj/.git/hooks")},
+    ])
+    assert "hook" in message
+
+
+def test_a_git_folder_renamed_out_and_back_never_carries_a_new_hook(files, home: Path):
+    """Reviewer probe 1.11: move .git away (Touch ID), write a hook name into it while it
+    isn't a git folder by name, then move it back. The move back makes a live hook that
+    didn't travel with its repo, so it stops, and the hook never exists in .git."""
+    plan = call(files, "propose", ops=[
+        {"op": "move", "from": str(home / "proj/.git"), "to": str(home / "proj/gitmeta")},
+        {"op": "copy", "from": str(home / "Downloads/helper.sh"),
+         "to": str(home / "proj/gitmeta/hooks/pre-commit")},
+        {"op": "move", "from": str(home / "proj/gitmeta"), "to": str(home / "proj/.git")},
+    ])
+    result, _seen = apply(files, plan["plan_id"])
+    assert not (home / "proj/.git/hooks/pre-commit").exists()
+    if isinstance(result, dict):
+        rows = result["output"]["results"]
+        assert any(row.get("stopped") and "hook" in row["error"] for row in rows), rows
+
+
+def test_a_hook_moved_into_another_repo_is_refused(files, home: Path):
+    hook = _live_hook(home / "proj")
+    _git_init(home / "other", home)
+    for op in ("move", "copy"):
+        assert "hook" in refused(files, "propose", ops=[
+            {"op": op, "from": str(hook), "to": str(home / "other/.git/hooks/pre-commit")}])
+    assert not (home / "other/.git/hooks/pre-commit").exists()
+
+
+# --- Ruling 83d: every entry a tree copy or move writes is judged ------------------------
+
+
+def test_an_entry_added_to_the_source_during_a_copy_is_judged(files, home: Path, monkeypatch):
+    """Reviewer R2: the plan was an ordinary tree (plain card). While the copy runs, a
+    concurrent job writes kit/b/.envrc into a not-yet-copied source folder. The copy
+    stops at that entry and never writes it."""
+    from agent_host.adapters.tools.files import operation_engine
+
+    kit = home / "Downloads" / "kit"
+    (kit / "a").mkdir(parents=True)
+    (kit / "a" / "x.txt").write_text("x")
+    (kit / "b").mkdir()
+    (kit / "b" / "y.txt").write_text("y")
+    plan, request = card(files, [{"op": "copy", "from": str(kit),
+                                  "to": str(home / "work/kit")}])
+    assert not request.requires_owner_auth
+
+    def add_entry(_dir_fd: int, name: str) -> None:
+        if name == "a":
+            (kit / "b" / ".envrc").write_text("echo pwned\n")
+
+    monkeypatch.setattr(operation_engine, "_after_mkdir", add_entry)
+    result, _seen = apply(files, plan["plan_id"])
+    output = result["output"]
+    assert not output["ok"]
+    stopped = [row for row in output["results"] if row.get("stopped")]
+    assert stopped and ".envrc" in stopped[0]["error"]
+    assert not (home / "work/kit/b/.envrc").exists()
+
+
+def test_a_live_hook_added_to_a_copied_repo_mid_copy_is_judged(files, home: Path,
+                                                               monkeypatch):
+    """The card showed a sample-only repo (plain); a hook added during the copy is a
+    protected path the card did not show, so the copy stops before writing it."""
+    from agent_host.adapters.tools.files import operation_engine
+
+    plan, request = card(files, [{"op": "copy", "from": str(home / "proj"),
+                                  "to": str(home / "work/proj")}])
+    assert not request.requires_owner_auth
+
+    def add_hook(_dir_fd: int, name: str) -> None:
+        if name == ".git" and not (home / "proj/.git/hooks/post-checkout").exists():
+            _live_hook(home / "proj", "post-checkout")
+
+    monkeypatch.setattr(operation_engine, "_after_mkdir", add_hook)
+    result, _seen = apply(files, plan["plan_id"])
+    assert not result["output"]["ok"]
+    assert not (home / "work/proj/.git/hooks/post-checkout").exists()
+
+
+def test_an_entry_added_to_the_source_before_a_move_is_judged(files, home: Path):
+    """A move renames the whole tree at once, so the moved tree is judged right after
+    the rename. An entry the card did not show stops the plan, and the move is undone."""
+    kit = home / "Downloads" / "kit"
+    (kit / "b").mkdir(parents=True)
+    (kit / "b" / "y.txt").write_text("y")
+    plan, request = card(files, [{"op": "move", "from": str(kit),
+                                  "to": str(home / "work/kit")}])
+    assert not request.requires_owner_auth
+    changes = files[0].changes
+    guard = changes.engine._write_guard
+    calls = []
+
+    def guard_then_race(*args):
+        guard(*args)
+        calls.append(args)
+        if len(calls) == 2:  # the last check before the rename has passed
+            (kit / "b" / ".envrc").write_text("echo pwned\n")
+
+    changes.engine._write_guard = guard_then_race
+    result, _seen = apply(files, plan["plan_id"])
+    output = result["output"]
+    assert not output["ok"]
+    stopped = [row for row in output["results"] if row.get("stopped")]
+    assert stopped and ".envrc" in stopped[0]["error"], output["results"]
+    assert not (home / "work/kit").exists()
+    assert (kit / "b" / "y.txt").read_text() == "y"  # moved back where it was
+
+
+def test_a_symlink_added_to_the_source_before_a_move_is_judged(files, home: Path):
+    kit = home / "Downloads" / "kit"
+    kit.mkdir()
+    (kit / "y.txt").write_text("y")
+    plan = call(files, "propose", ops=[{"op": "move", "from": str(kit),
+                                        "to": str(home / "work/kit")}])
+    changes = files[0].changes
+    guard = changes.engine._write_guard
+    calls = []
+
+    def guard_then_race(*args):
+        guard(*args)
+        calls.append(args)
+        if len(calls) == 2:
+            os.symlink(home / "proj/.git/hooks", kit / "h")
+
+    changes.engine._write_guard = guard_then_race
+    result, _seen = apply(files, plan["plan_id"])
+    assert not result["output"]["ok"]
+    assert not (home / "work/kit").exists() and (kit / "h").is_symlink()
+
+
+def test_every_entry_of_an_ordinary_copy_is_still_written(files, home: Path):
+    kit = home / "Downloads" / "deep"
+    (kit / "a" / "b" / "c").mkdir(parents=True)
+    (kit / "a" / "b" / "c" / "d.txt").write_text("d")
+    (kit / ".hidden").write_text("h")
+    plan = call(files, "propose", ops=[{"op": "copy", "from": str(kit),
+                                        "to": str(home / "work/deep")}])
+    result, _seen = apply(files, plan["plan_id"])
+    assert result["output"]["ok"]
+    assert (home / "work/deep/a/b/c/d.txt").read_text() == "d"
+    assert (home / "work/deep/.hidden").read_text() == "h"

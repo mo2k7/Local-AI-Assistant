@@ -68,6 +68,11 @@ class FileOperationEngine:
         # (op kind, source, destination actually written, overwrite?); raises
         # _GuardStop to refuse the op and every later op.
         self._write_guard: Callable[[str, Path, Path | None, bool], None] | None = None
+        # Ruling 83d: called for every entry inside a tree a copy writes (before it is
+        # written) or a move renames (right after, then undone on a stop) with (op kind,
+        # the entry's kernel path, where a move took it from, its path relative to the
+        # op's top folder, is it a folder?); raises _GuardStop like _write_guard.
+        self._entry_guard: Callable[[str, Path, Path | None, Path, bool], None] | None = None
 
     # ------------------------------------------------------------------
     # ToolPlugin protocol
@@ -767,7 +772,14 @@ class FileOperationEngine:
         def verify(kernel_src: Path, kernel_dest: Path) -> None:
             self._guard(op_kind, kernel_src, kernel_dest, False)
 
-        _move_fd_relative(src_path, resolved_dest, verify)
+        entry_guard = self._entry_guard
+
+        def check_entry(written: Path, removed: Path | None, relative: Path,
+                        directory: bool) -> None:
+            if entry_guard is not None:
+                entry_guard(op_kind, written, removed, relative, directory)
+
+        _move_fd_relative(src_path, resolved_dest, verify, check_entry)
         self._journal(
             {
                 "phase": "after_mutation",
@@ -894,8 +906,15 @@ class FileOperationEngine:
         def verify(kernel_dest: Path) -> None:
             self._guard("copy", src_path, kernel_dest, False)
 
+        entry_guard = self._entry_guard
+
+        def check_entry(written: Path, removed: Path | None, relative: Path,
+                        directory: bool) -> None:
+            if entry_guard is not None:
+                entry_guard("copy", written, removed, relative, directory)
+
         if src_path.is_dir():
-            _copy_tree_nofollow(src_path, resolved_dest, verify)
+            _copy_tree_nofollow(src_path, resolved_dest, verify, check_entry)
         else:
             _copy_file_nofollow(src_path, resolved_dest, verify)
         self._journal(
@@ -1088,7 +1107,16 @@ def _copy_file_at(source_fd: int, dest_name: str, dest_dir_fd: int) -> None:
         os.close(fd)
 
 
-def _copy_dir_at(src_fd: int, dst_fd: int, depth: int) -> None:
+#: Ruling 83d: called with (the entry's kernel path, where it came from or None, its
+#: path relative to the op's top folder, is it a folder?) before a tree copy writes an
+#: entry, and for every entry of a moved tree right after the rename.
+EntryCheck = Callable[[Path, Path | None, Path, bool], None]
+#: A moved tree larger than this can't be judged entry by entry, so the move is undone.
+_MOVED_TREE_MAX_ENTRIES = 200_000
+
+
+def _copy_dir_at(src_fd: int, dst_fd: int, depth: int,
+                 check: EntryCheck | None = None, relative: Path = Path(".")) -> None:
     if depth > _MAX_COPY_DEPTH:
         raise _OpError("Folder nesting is too deep to copy")
     with os.scandir(src_fd) as listing:
@@ -1097,6 +1125,12 @@ def _copy_dir_at(src_fd: int, dst_fd: int, depth: int) -> None:
         status = os.stat(name, dir_fd=src_fd, follow_symlinks=False)
         if stat.S_ISLNK(status.st_mode):
             raise _GuardStop(f"{name} is a symbolic link; files never copies links")
+        if not stat.S_ISDIR(status.st_mode) and not stat.S_ISREG(status.st_mode):
+            raise _GuardStop(f"{name} is not a regular file or folder; files never copies it")
+        child = relative / name
+        if check is not None:
+            # Ruling 83d: judge the entry exactly where it is about to be written.
+            check(_fd_path(dst_fd) / name, None, child, stat.S_ISDIR(status.st_mode))
         if stat.S_ISDIR(status.st_mode):
             child_src = _open_dir(name, src_fd)
             try:
@@ -1105,20 +1139,58 @@ def _copy_dir_at(src_fd: int, dst_fd: int, depth: int) -> None:
                     _after_mkdir(dst_fd, name)
                 child_dst = _open_dir(name, dst_fd)
                 try:
-                    _copy_dir_at(child_src, child_dst, depth + 1)
+                    _copy_dir_at(child_src, child_dst, depth + 1, check, child)
                     _copy_times(os.fstat(child_src), child_dst)
                 finally:
                     os.close(child_dst)
             finally:
                 os.close(child_src)
-        elif stat.S_ISREG(status.st_mode):
+        else:
             source_fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | _CLOEXEC, dir_fd=src_fd)
             try:
                 _copy_file_at(source_fd, name, dst_fd)
             finally:
                 os.close(source_fd)
-        else:
-            raise _GuardStop(f"{name} is not a regular file or folder; files never copies it")
+
+
+def _judge_moved_tree(parent_fd: int, name: str, origin: Path, check: EntryCheck) -> None:
+    """Ruling 83d: every entry under ``parent_fd/name`` (a tree just moved there from
+    ``origin``), walked fd-relative without following links. A symlink, an entry
+    ``check`` refuses or a tree too large to judge raises ``_GuardStop``."""
+    count = 0
+
+    def visit(dir_fd: int, relative: Path, depth: int) -> None:
+        nonlocal count
+        if depth > _MAX_COPY_DEPTH:
+            raise _GuardStop("Folder nesting is too deep to check every moved item")
+        with os.scandir(dir_fd) as listing:
+            names = [entry.name for entry in listing]
+        here = _fd_path(dir_fd)
+        for child_name in names:
+            count += 1
+            if count > _MOVED_TREE_MAX_ENTRIES:
+                raise _GuardStop(f"{name}: too many items to check every moved path")
+            status = os.stat(child_name, dir_fd=dir_fd, follow_symlinks=False)
+            child = relative / child_name
+            if stat.S_ISLNK(status.st_mode):
+                raise _GuardStop(f"{child} is a symbolic link; files never moves links")
+            folder = stat.S_ISDIR(status.st_mode)
+            check(here / child_name, origin / child, child, folder)
+            if folder:
+                child_fd = _open_dir(child_name, dir_fd)
+                try:
+                    visit(child_fd, child, depth + 1)
+                finally:
+                    os.close(child_fd)
+
+    status = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
+    if not stat.S_ISDIR(status.st_mode):
+        return  # a single file: judged by the write guard before the rename
+    top_fd = _open_dir(name, parent_fd)
+    try:
+        visit(top_fd, Path("."), 0)
+    finally:
+        os.close(top_fd)
 
 
 def _open_parent(dest: Path, verify: Callable[[Path], None] | None) -> int:
@@ -1151,10 +1223,12 @@ def _copy_file_nofollow(src: Path, dest: Path,
 
 
 def _copy_tree_nofollow(src: Path, dest: Path,
-                        verify: Callable[[Path], None] | None = None) -> None:
+                        verify: Callable[[Path], None] | None = None,
+                        check: EntryCheck | None = None) -> None:
     """Copy a folder tree fd-relative on both sides (Ruling 81a, fifth addendum). No
     step re-resolves a path string after its first open; a symlink met anywhere stops
-    the copy; each folder's descriptors are closed as the walk leaves it."""
+    the copy; each folder's descriptors are closed as the walk leaves it. ``check``
+    judges every entry before it is written (Ruling 83d)."""
     src_fd = _open_dir(src)
     try:
         parent_fd = _open_parent(dest, verify)
@@ -1166,7 +1240,7 @@ def _copy_tree_nofollow(src: Path, dest: Path,
         finally:
             os.close(parent_fd)
         try:
-            _copy_dir_at(src_fd, dst_fd, 0)
+            _copy_dir_at(src_fd, dst_fd, 0, check)
             _copy_times(os.fstat(src_fd), dst_fd)
         finally:
             os.close(dst_fd)
@@ -1175,28 +1249,61 @@ def _copy_tree_nofollow(src: Path, dest: Path,
 
 
 def _move_fd_relative(src: Path, dest: Path,
-                      verify: Callable[[Path, Path], None] | None = None) -> None:
+                      verify: Callable[[Path, Path], None] | None = None,
+                      check: EntryCheck | None = None) -> None:
     """Move/rename with renameat on verified folder descriptors: both folders are opened
     once, judged by their kernel paths, and the names are renamed relative to them (a
-    final symlink is moved or replaced, never followed). Across volumes it falls back
-    to shutil.move (the remaining window is documented in the final-wave report)."""
+    final symlink is moved or replaced, never followed). Ruling 83d: right after the
+    rename, ``check`` judges every entry of the moved tree; on a stop the rename is
+    undone (renamed back on the same descriptors). Across volumes it falls back to
+    shutil.move (the remaining window is documented in the final-wave report), and the
+    moved tree is still judged, but can't be undone."""
     src_parent = _open_dir(src.parent)
     try:
         dst_parent = _open_dir(dest.parent)
         try:
+            kernel_src = _fd_path(src_parent) / src.name
             if verify is not None:
-                verify(_fd_path(src_parent) / src.name, _fd_path(dst_parent) / dest.name)
+                verify(kernel_src, _fd_path(dst_parent) / dest.name)
             try:
                 os.rename(src.name, dest.name, src_dir_fd=src_parent, dst_dir_fd=dst_parent)
-                return
             except OSError as exc:
                 if exc.errno != errno.EXDEV:
                     raise
+            else:
+                if check is not None:
+                    try:
+                        _judge_moved_tree(dst_parent, dest.name, kernel_src, check)
+                    except BaseException as stop:
+                        _undo_move(dst_parent, dest.name, src_parent, src.name, stop)
+                        raise
+                return
         finally:
             os.close(dst_parent)
     finally:
         os.close(src_parent)
     shutil.move(str(src), str(dest))
+    if check is not None:
+        dst_parent = _open_dir(dest.parent)
+        try:
+            _judge_moved_tree(dst_parent, dest.name, src, check)
+        finally:
+            os.close(dst_parent)
+
+
+def _undo_move(dst_parent: int, dest_name: str, src_parent: int, src_name: str,
+               stop: BaseException) -> None:
+    """Put a moved tree back where it was (the same descriptors the move used); if that
+    fails, say where the tree is now in the stop message."""
+    try:
+        os.rename(dest_name, src_name, src_dir_fd=dst_parent, dst_dir_fd=src_parent)
+    except OSError as exc:
+        if isinstance(stop, _OpError):
+            stop.args = (f"{stop.args[0]} (the move could not be undone: {exc}; the "
+                         f"items are at {_fd_path(dst_parent) / dest_name})",)
+        return
+    if isinstance(stop, _OpError):
+        stop.args = (f"{stop.args[0]} (the move was undone)",)
 
 
 class _OpError(Exception):

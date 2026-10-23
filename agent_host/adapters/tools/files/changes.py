@@ -79,9 +79,9 @@ SYMLINK_TREE_REFUSAL = (
 _TOO_MANY = "too many items to check every path"
 
 
-def protected_destination(path: Path, home: Path) -> str | None:
+def protected_destination(path: Path, home: Path, *, unit_from: int | None = None) -> str | None:
     """Module seam over the shared table (tests swap it)."""
-    return _protected.protected_destination(path, home)
+    return _protected.protected_destination(path, home, unit_from=unit_from)
 
 
 def _tree(root: Path, limit: int | None = None) -> list[tuple[Path, bool]] | None:
@@ -101,8 +101,10 @@ def _tree(root: Path, limit: int | None = None) -> list[tuple[Path, bool]] | Non
 
 
 def _key(path: Path) -> str:
-    """How a resolved protected path is compared with the ones the card showed."""
-    return _protected.fold(str(path))
+    """How a resolved protected path is compared with the ones the card showed: as APFS
+    compares names (case-folded, either Unicode normalization), so the kernel's spelling
+    of a path matches the one on the card."""
+    return _protected.fold(unicodedata.normalize("NFC", str(path)))
 
 
 def _has_git_component(path: Path) -> bool:
@@ -111,6 +113,11 @@ def _has_git_component(path: Path) -> bool:
 
 def _under(root: Path, relative: Path) -> Path:
     return root if relative == Path(".") else root / relative
+
+
+def _is_dir(path: Path) -> bool:
+    """A real folder (never through a symlink); False for anything missing."""
+    return path.is_dir() and not path.is_symlink()
 
 
 RENAME_POLICY_REFUSAL = (
@@ -149,6 +156,7 @@ class FileChanges:
         # Ruling 81a (third addendum): the engine asks before every single mutation.
         self._approved_paths: frozenset[str] = frozenset()
         self.engine._write_guard = self._runtime_guard
+        self.engine._entry_guard = self._runtime_entry_guard
         self.lock = threading.RLock()
         self.snapshots: dict[str, dict[Path, tuple | None]] = {}
         self.completed: dict[str, dict[str, Any]] = {}
@@ -188,7 +196,7 @@ class FileChanges:
                     destination = self.path(op["dest"], exists=False)
                     if destination == source or destination.is_relative_to(source):
                         raise ValueError("Destination cannot be the source or inside it")
-                    if live_git_hook(destination):
+                    if live_git_hook(destination, directory=_is_dir(source)):
                         raise ValueError(LIVE_HOOK_REFUSAL.format(path=destination))
                     snapshot[destination] = fingerprint(destination)
             _protected_now, refusals, _paths = self.assess(proposed["ops"])
@@ -263,8 +271,28 @@ class FileChanges:
             )
             return digest, request, paths
 
-    def _is_protected(self, path: Path) -> bool:
-        return bool(live_git_hook(path) or protected_destination(path, self.home))
+    def _entry_protected(self, root: Path, relative: Path, *, directory: bool,
+                         target: Path | None = None) -> bool:
+        """Ruling 83c: ``root/relative`` (``target``, when the caller has it), an entry
+        of a tree an op writes or removes whole (``root`` its top), needs the card's
+        Touch ID. A git folder inside the tree is a repo travelling with its work tree,
+        so its internals are ordinary except a live hook; a git folder at or above
+        ``root`` keeps the full git rule."""
+        target = _under(root, relative) if target is None else target
+        if live_git_hook(target, directory=directory):
+            return True
+        unit_from = len(_protected.fold_parts(root))
+        return bool(protected_destination(target, self.home, unit_from=unit_from))
+
+    @staticmethod
+    def _planted_hook(root: Path, relative: Path, *, directory: bool,
+                      target: Path | None = None) -> bool:
+        """Ruling 83c: writing ``root/relative`` would make a live hook that isn't
+        travelling with its own repo (a new hook, or one moved into another git folder):
+        always refused."""
+        target = _under(root, relative) if target is None else target
+        return (live_git_hook(target, directory=directory)
+                and not _protected.hook_in_unit(root, relative))
 
     def protected_paths(self, ops: Sequence[Mapping[str, Any]]) -> list[str]:
         return self.assess(ops)[0]
@@ -302,10 +330,11 @@ class FileChanges:
         - for move/rename/delete, every path it removes (the source tree);
         - for overwrite of an existing dest, every path in the tree it removes.
         ``paths`` holds the resolved protected paths themselves (what an approval of
-        this card covers). A source tree with a ``.git`` component is protected. A copy,
-        move or rename of a tree holding a symlink is refused (files never creates
-        links), as is a live git hook anywhere and the ``rename`` policy on a protected
-        op.
+        this card covers). Ruling 83c: a repo inside the tree moves whole, so only its
+        live hooks are protected (``_entry_protected``). A copy, move or rename of a tree
+        holding a symlink is refused (files never creates links), as is a write that
+        would plant a live git hook (``_planted_hook``) and the ``rename`` policy on a
+        protected op.
         """
         protected: list[str] = []
         refusals: list[str] = []
@@ -326,15 +355,12 @@ class FileChanges:
             if entries is None:
                 add(f"{source} ({_TOO_MANY})")
                 entries = [(Path("."), source.is_symlink())]
-            elif _has_git_component(source) or any(
-                _has_git_component(rel) for rel, _link in entries
-            ):
-                add(f"{source} (contains a .git folder)")
             if kind in ("copy", "move", "rename") and any(link for _rel, link in entries):
                 refusals.append(SYMLINK_TREE_REFUSAL)
+            folders = {relative: _is_dir(_under(source, relative)) for relative, _ in entries}
             if kind in ("move", "rename", "delete"):
                 for relative, _link in entries:
-                    if self._is_protected(_under(source, relative)):
+                    if self._entry_protected(source, relative, directory=folders[relative]):
                         add(str(_under(source, relative)), _under(source, relative))
             if op.get("dest"):
                 requested = self.path(str(op["dest"]), exists=False)
@@ -346,9 +372,9 @@ class FileChanges:
                 for root in dict.fromkeys((requested, written)):
                     for relative, _link in entries:
                         target = _under(root, relative)
-                        if live_git_hook(target):
+                        if self._planted_hook(root, relative, directory=folders[relative]):
                             refusals.append(LIVE_HOOK_REFUSAL.format(path=_display(str(target))))
-                        elif self._is_protected(target):
+                        elif self._entry_protected(root, relative, directory=folders[relative]):
                             add(str(target), target)
                 if policy == "overwrite" and (requested.exists() or requested.is_symlink()):
                     existing = _tree(requested)
@@ -356,11 +382,28 @@ class FileChanges:
                         add(f"{requested} ({_TOO_MANY})")
                     else:
                         for relative, _link in existing:
-                            if self._is_protected(_under(requested, relative)):
-                                add(str(_under(requested, relative)), _under(requested, relative))
+                            target = _under(requested, relative)
+                            if self._entry_protected(requested, relative,
+                                                     directory=_is_dir(target)):
+                                add(str(target), target)
                 if policy == "rename" and len(protected) > before:
                     refusals.append(RENAME_POLICY_REFUSAL)
         return protected, list(dict.fromkeys(refusals)), frozenset(paths)
+
+    def _judge(self, root: Path, relative: Path, *, created: bool, directory: bool) -> None:
+        """One entry at run time: ``root/relative`` as it resolves now (``root`` the top
+        of the tree the op writes or removes). Raises ``_GuardStop`` for a path outside
+        the allowed folders, a planted live hook, or a protected path the approved card
+        did not show (Ruling 81a, fourth addendum; Ruling 83c for repos)."""
+        path = _under(root, relative)
+        if not path_within_roots(path, self.roots):
+            raise _GuardStop(f"{_display(str(path))} resolves outside the allowed folders")
+        if created and self._planted_hook(root, relative, directory=directory, target=path):
+            raise _GuardStop(LIVE_HOOK_REFUSAL.format(path=_display(str(path))))
+        if (self._entry_protected(root, relative, directory=directory, target=path)
+                and _key(path) not in self._approved_paths):
+            raise _GuardStop(f"{_display(str(path))} is a protected location that the "
+                             "approved card did not show")
 
     def _runtime_guard(self, op_kind: str, src: Path, dest: Path | None,
                        overwrite: bool) -> None:
@@ -373,57 +416,65 @@ class FileChanges:
         copy/move/rename source (files never creates links), a symlink at the
         destination, a live git hook, a path outside the allowed folders, a tree too
         large to verify, or a protected path the approved card did not show (an
-        approval covers exactly the resolved protected paths on its card).
+        approval covers exactly the resolved protected paths on its card). Every entry
+        the op then writes is judged again as it is written (``_runtime_entry_guard``).
         """
-        approved = self._approved_paths
 
         def real(path: Path) -> Path:
             return Path(os.path.realpath(path.parent)) / path.name
 
-        def stop(message: str) -> None:
-            raise _GuardStop(message)
-
-        def judge(path: Path, *, created: bool) -> None:
-            if not path_within_roots(path, self.roots):
-                stop(f"{_display(str(path))} resolves outside the allowed folders")
-            if created and live_git_hook(path):
-                stop(LIVE_HOOK_REFUSAL.format(path=_display(str(path))))
-            if self._is_protected(path) and _key(path) not in approved:
-                stop(f"{_display(str(path))} is a protected location that the approved card "
-                     "did not show")
-
         def walk(root: Path) -> list[tuple[Path, bool]]:
             entries = _tree(root, RUNTIME_WALK_MAX_ENTRIES)
             if entries is None:
-                stop(f"{_display(str(root))}: {_TOO_MANY}")
+                raise _GuardStop(f"{_display(str(root))}: {_TOO_MANY}")
             return entries or []
 
         moved = walk(src)
         if op_kind in ("copy", "move", "rename") and any(link for _rel, link in moved):
-            stop(SYMLINK_TREE_REFUSAL)
+            raise _GuardStop(SYMLINK_TREE_REFUSAL)
+        folders = {relative: _is_dir(_under(src, relative)) for relative, _link in moved}
         if dest is not None:
             written = real(dest)
             if os.path.islink(written) and not overwrite:
-                stop(f"{_display(str(written))} is a symlink; files never writes through one")
+                raise _GuardStop(
+                    f"{_display(str(written))} is a symlink; files never writes through one")
             for relative, _link in moved:
-                judge(_under(written, relative), created=True)
+                self._judge(written, relative, created=True, directory=folders[relative])
             if overwrite and (written.exists() or written.is_symlink()):
                 for relative, _link in walk(written):
-                    judge(_under(written, relative), created=False)
+                    self._judge(written, relative, created=False,
+                                directory=_is_dir(_under(written, relative)))
         if op_kind in ("move", "rename", "delete"):
             source = real(src)
             for relative, _link in moved:
-                judge(_under(source, relative), created=False)
+                self._judge(source, relative, created=False, directory=folders[relative])
+
+    def _runtime_entry_guard(self, op_kind: str, written: Path, removed: Path | None,
+                             relative: Path, directory: bool) -> None:
+        """Ruling 83d: the engine calls this for every entry inside a tree it copies
+        (before writing it) or moves (right after the rename, which is then undone on a
+        stop), with the entry's kernel path, where a move took it from, and its path
+        relative to the op's top folder. An entry added to the source after the run-time
+        walk is judged here like every other."""
+        depth = len(relative.parts)
+        self._judge(written.parents[depth - 1], relative, created=True, directory=directory)
+        if removed is not None and op_kind in ("move", "rename"):
+            self._judge(removed.parents[depth - 1], relative, created=False,
+                        directory=directory)
 
     def _strip_protected_exec_bits(self, destination: Path) -> None:
         """Ruling 81a: no exec bit on any protected path at or under ``destination``
-        (a copy or move keeps the source's mode); other files keep theirs."""
+        (a copy or move keeps the source's mode); other files keep theirs. Inside the
+        tree, protected is judged as the card judged it (Ruling 83c: a repo's own
+        internals other than live hooks are ordinary)."""
         targets = [destination]
         if destination.is_dir() and not destination.is_symlink():
             for folder, _directories, names in os.walk(destination, followlinks=False):
                 targets.extend(Path(folder) / name for name in names)
         for target in targets:
-            if not target.is_dir() and self._is_protected(target):
+            relative = target.relative_to(destination)
+            if not _is_dir(target) and self._entry_protected(destination, relative,
+                                                             directory=False):
                 _protected.strip_exec_bits(target)
 
     def apply(
@@ -443,7 +494,10 @@ class FileChanges:
         plan = self.store.get_plan(plan_id) or {}
         ops = plan.get("ops", [])
         for op in ops:
-            if op.get("dest") and live_git_hook(self.path(str(op["dest"]), exists=False)):
+            if op.get("dest") and live_git_hook(
+                self.path(str(op["dest"]), exists=False),
+                directory=_is_dir(self.path(str(op["src"]), exists=False)),
+            ):
                 raise ValueError(LIVE_HOOK_REFUSAL.format(path=op["dest"]))
         # Checked again right before running: the trees may have changed since the card.
         protected_now, refusals, paths_now = self.assess(ops)

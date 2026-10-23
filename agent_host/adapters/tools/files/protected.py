@@ -12,6 +12,10 @@ later, so a write there plants code that runs outside any sandbox.
 - top-level home dotfiles and dot-folders (shell rc files, ``~/.ssh``, ``~/.config``)
   and everything in ``~/Library`` (LaunchAgents, LaunchDaemons, preferences).
 
+Ruling 83c: a git folder that a plan copies, moves or removes whole, inside a larger
+folder (a repo travelling with its work tree), is ordinary, except a live hook in it
+(``protected_entry``). Writing into an existing git folder stays protected.
+
 Paths are compared case-folded the way APFS folds names (Ruling 81f), so a
 ``.GIT/HOOKS`` or ``~/LIBRARY`` spelling can't step around the check.
 """
@@ -20,6 +24,7 @@ from __future__ import annotations
 
 import os
 import stat
+from functools import lru_cache
 from pathlib import Path
 
 from agent_host.adapters.tools.shell.classifier import git_dir_write_allowed
@@ -35,38 +40,100 @@ def fold(text: str) -> str:
     return text.casefold().replace("i\u0307", "i").replace("\u0131", "i")
 
 
+def fold_parts(path: Path | str) -> tuple[str, ...]:
+    """``Path(fold(path)).parts``, without pathlib's cost for a plain absolute path (the
+    run-time guard calls this for every entry of a tree)."""
+    text = fold(os.fspath(path))
+    if (text.startswith("/") and not text.startswith("//") and "//" not in text
+            and "/./" not in text and not text.endswith(("/", "/."))):
+        return ("/", *text[1:].split("/")) if len(text) > 1 else ("/",)
+    return Path(text).parts
+
+
+@lru_cache(maxsize=16)
+def _home_parts(home: str) -> tuple[str, ...]:
+    return fold_parts(home)
+
+
 def _is_git_dir_name(name: str) -> bool:
     return name == ".git" or (name.endswith(".git") and len(name) > len(".git"))
 
 
-def protected_destination(path: Path | str, home: Path | str) -> str | None:
-    """Why ``path`` (already resolved) is protected, or None for an ordinary path."""
-    parts = Path(fold(str(path))).parts
+def protected_destination(path: Path | str, home: Path | str, *,
+                          unit_from: int | None = None) -> str | None:
+    """Why ``path`` (already resolved) is protected, or None for an ordinary path.
+
+    ``unit_from`` (Ruling 83c, through ``protected_entry``): the number of leading
+    components that name the top of a tree moving as one unit. A git folder at or after
+    that index, when none comes before it, is part of a repo moving whole, so the git
+    rule doesn't apply to it or to what is inside it."""
+    parts = fold_parts(path)
     for index, name in enumerate(parts):
         if name in (".envrc", ".direnv"):
             return PROTECTED_REASON
         if _is_git_dir_name(name):
+            if unit_from is not None and index >= unit_from:
+                continue  # a repo moving whole; .envrc and the home rules still count
             inner = parts[index + 1:]
             if not inner or not git_dir_write_allowed("/.git/" + "/".join(inner)):
                 return PROTECTED_REASON
-    home_parts = Path(fold(str(home))).parts
+            unit_from = None  # inside an existing git folder: no unit below it
+    home_parts = _home_parts(os.fspath(home))
     if len(parts) > len(home_parts) and parts[:len(home_parts)] == home_parts:
-        first = parts[len(home_parts)]
-        if first.startswith(".") or first == "library":
+        rest = parts[len(home_parts):]
+        if rest[0].startswith(".") or rest[0] == "library":
             return PROTECTED_REASON
     return None
 
 
-def live_git_hook(path: Path | str) -> bool:
-    """``path`` is a git ``hooks`` folder, or an entry in one other than a ``*.sample``
-    file: a name git would run (Ruling 81a: a sample is never renamed live)."""
-    parts = Path(fold(str(path))).parts
-    for index, name in enumerate(parts):
+def protected_entry(root: Path | str, relative: Path | str, home: Path | str) -> str | None:
+    """Ruling 83c: ``protected_destination`` for ``root/relative``, an entry of a tree a
+    plan copies, moves or removes whole (``root`` its top). A git folder inside the tree
+    (in ``relative``, with none in ``root``) is a repo travelling with its work tree:
+    its internals are ordinary, except a live hook (callers check ``live_git_hook``)."""
+    top = Path(root)
+    rel = Path(relative)
+    path = top if rel == Path(".") else top / rel
+    return protected_destination(path, home, unit_from=len(fold_parts(top)))
+
+
+def hook_in_unit(root: Path | str, relative: Path | str) -> bool:
+    """The git folder holding ``root/relative`` lies wholly inside ``relative`` and none
+    lies in ``root``: the hook travels with its repo (Ruling 83c)."""
+    rel_parts = Path(fold(os.fspath(relative))).parts
+    return (not any(_is_git_dir_name(name) for name in fold_parts(root))
+            and any(_is_git_dir_name(name) for name in rel_parts))
+
+
+#: Ruling 83c: the names git runs from a hooks folder (githooks(5)), folded.
+GIT_HOOK_NAMES = frozenset({
+    "applypatch-msg", "pre-applypatch", "post-applypatch", "pre-commit",
+    "pre-merge-commit", "prepare-commit-msg", "commit-msg", "post-commit", "pre-rebase",
+    "post-checkout", "post-merge", "pre-push", "pre-receive", "update", "proc-receive",
+    "post-receive", "post-update", "reference-transaction", "push-to-checkout",
+    "pre-auto-gc", "post-rewrite", "sendemail-validate", "fsmonitor-watchman",
+    "p4-changelist", "p4-prepare-changelist", "p4-post-changelist", "p4-pre-submit",
+    "post-index-change",
+})
+
+
+def live_git_hook(path: Path | str, *, directory: bool = False) -> bool:
+    """``path`` is a live git hook (Ruling 83c): a regular file directly in a git
+    ``hooks`` folder (of a repo, a bare repo, a submodule or a worktree) whose name is
+    one git runs. The hooks folder itself, a ``*.sample`` file, any other name and a
+    folder (``directory``) are not. Callers that don't know the type pass nothing,
+    which treats it as a file (fail closed)."""
+    if directory or fold(os.path.basename(os.fspath(path))) not in GIT_HOOK_NAMES:
+        return False
+    parts = fold_parts(path)
+    if len(parts) < 3 or parts[-2] != "hooks" or parts[-1] not in GIT_HOOK_NAMES:
+        return False
+    for index, name in enumerate(parts[:-2]):
         if not _is_git_dir_name(name):
             continue
-        inner = parts[index + 1:]
-        if inner and inner[0] in ("hooks", "modules", "worktrees") and "hooks" in inner:
-            return inner[-1] == "hooks" or not inner[-1].endswith(".sample")
+        inner = parts[index + 1:-1]
+        if inner == ("hooks",) or (inner and inner[0] in ("modules", "worktrees")):
+            return True
     return False
 
 

@@ -285,7 +285,7 @@ def _kit(home: Path, inner: str) -> Path:
 
 
 @pytest.mark.parametrize("op", ["copy", "move"])
-@pytest.mark.parametrize("inner", [".envrc", ".git/config", ".direnv/run"])
+@pytest.mark.parametrize("inner", [".envrc", ".git/hooks/post-checkout", ".direnv/run"])
 def test_a_folder_carrying_a_protected_path_needs_owner_auth(files, home: Path, op: str,
                                                             inner: str):
     kit = _kit(home, inner)
@@ -330,7 +330,7 @@ def test_a_tree_too_large_to_check_counts_as_protected(files, home: Path,
     ("delete", ".zshrc", None),
     ("delete", "proj/.git/config", None),
     ("move", "Library/LaunchAgents/x.plist", "proj/x.plist"),
-    ("delete", "proj", None),  # trashing a repo moves its .git internals too
+    # Ruling 83c: trashing a whole sample-only repo is ordinary (test_files_repo_trees).
 ])
 def test_changing_a_protected_source_needs_owner_auth(files, home: Path, op: str, source: str,
                                                       destination: str | None):
@@ -366,7 +366,8 @@ def test_apply_rechecks_protection_right_before_it_runs(files, home: Path,
     async def approve(request):
         seen.append(request)
         monkeypatch.setattr(changes_module, "protected_destination",
-                            lambda path, home: "protected" if "notes-2" in str(path) else None)
+                            lambda path, home, **_: "protected" if "notes-2" in str(path)
+                            else None)
         return "once"
 
     async def execute(arguments):
@@ -384,11 +385,15 @@ def test_apply_rechecks_protection_right_before_it_runs(files, home: Path,
 # --- Ruling 81a, second addendum: symlinks, the path actually written, overwrite --------
 
 
-def test_a_live_hook_anywhere_in_the_tree_is_refused(files, home: Path):
+def test_a_live_hook_travelling_with_its_repo_needs_owner_auth(files, home: Path):
+    """Ruling 83c: a repo with a live hook is not refused; apply needs Touch ID and the
+    card shows the hook (test_files_repo_trees.py covers the rest)."""
     kit = _kit(home, ".git/hooks/pre-commit")
     for op in ("copy", "move"):
-        assert "hook" in refused(files, "propose", ops=[
-            {"op": op, "from": str(kit), "to": str(home / "proj/kit")}])
+        _plan, request = card(files, [{"op": op, "from": str(kit),
+                                       "to": str(home / "proj/kit")}])
+        assert request.requires_owner_auth and request.risk == "high"
+        assert any("proj/kit/.git/hooks/pre-commit" in reason for reason in request.reasons)
     assert not (home / "proj/kit").exists()
 
 
@@ -522,13 +527,16 @@ def test_a_symlinked_hooks_folder_is_refused(files, home: Path):
     assert not (home / "proj/repo").exists()
 
 
-def test_a_tree_with_a_git_folder_is_protected(files, home: Path):
+def test_a_tree_with_a_git_folder_and_no_live_hook_is_ordinary(files, home: Path):
+    """Ruling 83c (replaces 81a addendum 2's "a .git component is protected"): a repo
+    moving whole with its work tree is an ordinary folder."""
     kit = home / "Downloads" / "objects-only"
     (kit / ".git" / "objects" / "ab").mkdir(parents=True)
     (kit / ".git" / "objects" / "ab" / "cdef").write_text("blob")
+    (kit / ".git" / "config").write_text("[core]\n")
     _plan, request = card(files, [{"op": "copy", "from": str(kit),
                                    "to": str(home / "proj/objects-only")}])
-    assert request.requires_owner_auth
+    assert not request.requires_owner_auth and request.risk == "medium"
 
 
 def test_direct_copy_from_inside_a_git_folder_is_refused(files, home: Path):
@@ -551,8 +559,8 @@ def test_the_rename_policy_is_checked_on_the_path_it_would_write(files, home: Pa
 
 def test_overwrite_counts_what_it_removes(files, home: Path):
     old = home / "proj" / "old"
-    (old / ".git").mkdir(parents=True)
-    (old / ".git" / "config").write_text("[core]\n")
+    old.mkdir()
+    (old / ".envrc").write_text("echo owner\n")
     fresh = home / "Downloads" / "fresh"
     fresh.mkdir()
     (fresh / "a.txt").write_text("a")
