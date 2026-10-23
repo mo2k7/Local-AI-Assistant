@@ -106,3 +106,28 @@ def test_pptx_tables_are_sent_once(reader, tmp_path: Path) -> None:
     result = _read(reader, path)
     assert "| Beta | Nov |" in result["tables"][0]
     assert "Beta" not in result["text"] and "Roadmap" in result["text"]
+
+
+def test_plain_reads_do_not_spawn_mdls(reader, tmp_path: Path, monkeypatch) -> None:
+    """Lane B files M9: Spotlight metadata was fetched on every read but only used in
+    messages; it is now fetched only when the result carries a message."""
+    from agent_host.adapters.tools.files import info
+
+    spawned: list[list[str]] = []
+    real = info.run_bounded
+
+    def counting(command, **kwargs):
+        spawned.append(list(command))
+        return real(command, **kwargs)
+
+    monkeypatch.setattr(info, "run_bounded", counting)
+    notes = tmp_path / "notes.md"
+    notes.write_text("# Notes\nplain text\n")
+    assert _read(reader, notes)["text"].startswith("# Notes")
+    assert spawned == []
+    huge = tmp_path / "huge.mov"
+    with huge.open("wb") as handle:
+        handle.truncate(300 * 1024 * 1024)
+    result = _read(reader, huge)
+    assert result["info"]["size"] == 300 * 1024 * 1024
+    assert len(spawned) == 1 and spawned[0][0] == "/usr/bin/mdls"

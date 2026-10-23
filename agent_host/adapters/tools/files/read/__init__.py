@@ -27,11 +27,11 @@ PARSER_TYPES = frozenset({
 
 
 def read_file(path: Path, arguments: dict[str, Any]) -> dict[str, Any]:
-    info = file_info(path)
+    status = path.stat()
     kind = path.suffix.lower().lstrip(".")
-    if not stat.S_ISREG(path.stat().st_mode):
+    if not stat.S_ISREG(status.st_mode):
         result = unavailable(kind, "Can't read this path: it is not a regular file.")
-    elif info["size"] > MAX_BYTES and not (kind in TEXT_TYPES and "byte_range" in arguments):
+    elif status.st_size > MAX_BYTES and not (kind in TEXT_TYPES and "byte_range" in arguments):
         result = unavailable(kind, "Too large to read; use page/byte_range or export a smaller file.")
     else:
         with open_regular(path) as stream:
@@ -64,5 +64,6 @@ def read_file(path: Path, arguments: dict[str, Any]) -> dict[str, Any]:
                 result = (read_text(stream, arguments) if is_text else
                           unavailable(kind, "Can't read this binary format; metadata is available."))
     if result.get("message"):
-        result["info"] = info
+        # Metadata (an mdls process) only when the text alone is not the answer.
+        result["info"] = file_info(path)
     return result
