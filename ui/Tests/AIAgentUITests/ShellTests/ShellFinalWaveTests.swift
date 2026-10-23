@@ -295,6 +295,62 @@ struct ShellOutputTailTests {
         }
     }
 
+    /// Ruling 82c, second addendum: secrets on lines over 16 KiB straddling each cut, and a
+    /// PGP private-key block whose BEGIN lies in the omitted middle, never reach the model
+    /// text or the drawer.
+    @Test func longLineSecretsAndOrphanKeyBlocksNeverLeak() {
+        let value = "Qx7Lm2Vp9Rt4Wz8Ky3Nb6Hc1Fd5Gs0Ja7Ue2Io4P"
+        let spaced = "Qx7Lm2Vp9R t4Wz8Ky3Nb 6Hc1Fd5Gs0 Ja7Ue2Io4P"
+        func leaked(_ text: String, _ secret: String) -> Bool {
+            (0...(secret.count - 8)).contains { text.contains(String(secret.dropFirst($0).prefix(8))) }
+        }
+        func run(_ raw: [UInt8]) -> (model: String, drawer: String) {
+            let queue = DispatchQueue(label: "t82c2")
+            let drawer = OutputSink()
+            let c = RunCollector(cap: ShellSession.modelOutputBudget, forward: drawer.handler, detectPrompts: false,
+                                 queue: queue) { _ in }
+            for chunk in stride(from: 0, to: raw.count, by: 65_536) {
+                queue.sync { c.ingest(raw[chunk..<min(chunk + 65_536, raw.count)]) }
+            }
+            queue.sync { c.finish(.exited) }
+            return (c.modelOutput, drawer.text)
+        }
+        let headBytes = 65_536, tailBytes = 196_608
+        for (form, secret) in [("Authorization: Bearer \(value)", value), ("\"token\": \"\(value)\"", value),
+                               ("SECRET=\"\(spaced)\"", spaced)] {
+            for shift in [-25, -1, 3] {
+                // A >16 KiB line whose secret straddles the head's end ...
+                let pad = String(repeating: "word ", count: 4_000)                 // 20 KB, spaces included
+                var line1 = pad + form + " " + pad
+                let start1 = headBytes - pad.utf8.count + shift
+                var raw = Array(String(repeating: "x", count: max(start1 - 1, 0)).utf8) + [0x0A]
+                raw += Array((line1 + "\n").utf8)
+                raw += Array(String(repeating: "middle line\n", count: 1_000).utf8)
+                // ... and one straddling the tail's start.
+                line1 = pad + form + " " + pad + "\n"
+                let line2 = Array(line1.utf8)
+                let into = pad.utf8.count + form.utf8.count / 2 + shift
+                let after = tailBytes - (line2.count - into)
+                raw += line2 + Array(String(repeating: "t", count: max(after - 1, 0)).utf8) + [0x0A]
+                let (model, drawer) = run(raw)
+                #expect(!leaked(model, secret), "\(form) @\(shift)")
+                #expect(!leaked(drawer, secret), "\(form) @\(shift) drawer")
+            }
+        }
+        // A realistic PGP private-key block (about 6 KB) whose BEGIN lies in the omitted
+        // middle: the tail starts inside its body.
+        let bodyLine = "QWxhZGRpbjpvcGVuIHNlc2FtZQ0K" + value
+        let body = Array(String(repeating: bodyLine + "\n", count: 90).utf8)
+        let end = Array("-----END PGP PRIVATE KEY BLOCK-----\nafter the key\n".utf8)
+        var raw = Array(String(repeating: "head line\n", count: 7_000).utf8)
+        raw += Array("-----BEGIN PGP PRIVATE KEY BLOCK-----\n".utf8) + body + end
+        raw += Array(String(repeating: "f", count: tailBytes - body.count / 2 - end.count - 1).utf8) + [0x0A]
+        let (model, drawer) = run(raw)
+        #expect(!leaked(model, value), "PGP body reached the model")
+        #expect(!leaked(drawer, value), "PGP body reached the drawer")
+        #expect(model.contains("[… ") && !model.contains("QWxhZGRp"), "\(model.prefix(200))")
+    }
+
     @Test func aSecretCutAtEitherEdgeNeverReachesTheModel() {
         let body = "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789abcd"
         for (headLen, tailLen) in [(100, 300), (64, 192)] {
