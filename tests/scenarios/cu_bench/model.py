@@ -81,8 +81,8 @@ BASELINE = Mode(
 )
 
 #: Lane A changes the baseline run does NOT reproduce (they run with today's code in both
-#: modes). Each one makes the baseline look better than it was, so the measured gains are
-#: a lower bound.
+#: modes). Each one makes the baseline look better than it was, so the gains the benchmark
+#: reports (work counted exactly, times modelled) are a lower bound.
 BASELINE_GAPS = (
     "A8 (history meaning): today's history text (typed text shown, refusals folded) is used "
     "in both modes; the baseline's history wording is not reproduced.",

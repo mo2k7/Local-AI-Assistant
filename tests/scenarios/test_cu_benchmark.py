@@ -7,7 +7,10 @@ perceives, screenshots captured, which prompts carried an image and in which for
 size, prompt TEXT bytes, elements listed, guard cards, history judgements. Modelled: image
 BYTES (the simulated app sends filler of the size ``Latency.image_bytes`` assumes; the JPEG
 encode itself is Swift and never runs here) and every time (``Latency``, priced on a virtual
-clock at real scale). No budget below rests on a modelled byte count.
+clock at real scale). No budget below is set on a modelled byte count. The agent-time budgets
+are modelled times, and they include the upload time of the modelled image bytes
+(``image_upload_s_modelled``); ``test_agent_time_budget`` therefore also checks them with that
+term taken out.
 """
 
 from __future__ import annotations
@@ -99,8 +102,26 @@ def test_screenshots_drop_by_half_and_stay_near_one_per_act(bench: Any) -> None:
         assert after["image_captures"] < after["perceives"]
         assert after["image_captures_per_act"] <= 1.8, row["name"]
     overall = report["overall"]
-    assert overall["compare"]["image_captures_ratio"] <= 0.60
-    assert overall["lane_a"]["image_captures_per_act"] <= 1.5
+    # A12 tightened these (0.506 and 1.345 before it; 0.442 and 1.172 with it).
+    assert overall["compare"]["image_captures_ratio"] <= 0.47
+    assert overall["lane_a"]["image_captures_per_act"] <= 1.25
+
+
+def test_done_and_routine_middle_steps_take_no_screenshot(bench: Any) -> None:
+    """A12: nothing reads the screenshot of done's final look (the evidence check is text,
+    the fingerprint excludes pixels) or of a routine step's post-check while more steps are
+    queued (only its expectation and the next step's pre-check read it), so Lane A takes
+    none. Every task here is verified exactly, so no visual-fallback look is needed."""
+    report, _ = bench
+    for row in rows(report):
+        after, before = row["lane_a"], row["baseline"]
+        assert after["verified"] == "exact", row["name"]
+        assert after["done_look_captures"] == 0, row["name"]
+        assert after["routine_queued_captures"] == 0, row["name"]
+        assert before["done_look_captures"] == 1, row["name"]  # the capture-always app
+    lane_a = report["overall"]["lane_a"]
+    # Not vacuous: routines with middle steps ran (send_form's form, review_pr's tabs).
+    assert lane_a["routine_queued_perceives"] >= 4
 
 
 def test_prompt_text_shrinks_and_fewer_prompts_carry_a_screenshot(bench: Any) -> None:
@@ -112,8 +133,27 @@ def test_prompt_text_shrinks_and_fewer_prompts_carry_a_screenshot(bench: Any) ->
         assert after["prompt_text_bytes"] < before["prompt_text_bytes"], row["name"]
         assert after["prompt_images"] < before["prompt_images"], row["name"]
     compare = report["overall"]["compare"]
-    assert compare["prompt_text_bytes_ratio"] <= 0.75
+    # 0.589 now. Reverting A7 alone gives 0.658 (A6 alone 0.625, A5 alone 0.660), so each
+    # trips this (test_prompt_text_budget_catches_reverting_a7 checks A7).
+    assert compare["prompt_text_bytes_ratio"] <= PROMPT_TEXT_BUDGET
     assert compare["prompt_images_ratio"] <= 0.70
+
+
+#: Overall Lane A / baseline prompt text bytes, between Lane A's ratio and A7-reverted's.
+PROMPT_TEXT_BUDGET = 0.62
+
+
+def test_prompt_text_budget_catches_reverting_a7(bench: Any) -> None:
+    """The overall prompt-text budget is tight enough that reverting A7 (200 prioritised
+    elements) alone breaks it: the 7 tasks once more, with only A7 reverted."""
+    from dataclasses import replace
+
+    report, _ = bench
+    without_a7 = replace(LANE_A, name="lane_a without A7", list_limit=400, prioritize=False)
+    text = sum(run_scenario(s, without_a7).metrics()["prompt_text_bytes"] for s in BENCHMARK)
+    ratio = text / report["overall"]["baseline"]["prompt_text_bytes"]
+    assert ratio > PROMPT_TEXT_BUDGET, ratio
+    assert report["overall"]["compare"]["prompt_text_bytes_ratio"] < PROMPT_TEXT_BUDGET
 
 
 def test_screenshots_reach_the_model_as_jpeg_1440_with_the_true_scale(bench: Any) -> None:
@@ -167,6 +207,12 @@ def test_agent_time_budget(bench: Any) -> None:
     assert compare["agent_s_ratio"] <= 0.45
     # Even if the thinking level had not changed, the structural savings alone hold.
     assert compare["agent_s_same_thinking_ratio"] <= 0.70
+    # Agent time includes uploading the image bytes, whose size is modelled. The budgets
+    # hold with that term taken out of both modes, too.
+    a, b = report["overall"]["lane_a"], report["overall"]["baseline"]
+    a_s = a["agent_s"] - a["image_upload_s_modelled"]
+    assert a_s / (b["agent_s"] - b["image_upload_s_modelled"]) <= 0.45
+    assert a_s / (b["agent_s_same_thinking"] - b["image_upload_s_modelled"]) <= 0.70
     for row in rows(report):
         assert row["lane_a"]["agent_s"] < row["baseline"]["agent_s_same_thinking"], row["name"]
         assert row["lane_a"]["agent_s_per_act"] <= 9.0, row["name"]
@@ -214,14 +260,14 @@ def test_each_mode_is_what_it_claims() -> None:
 
 def test_screenshots_no_model_reads_are_few(bench: Any) -> None:
     """A capture is a screenshot, an encode and an IPC payload: Lane A rarely takes one that
-    no model call then reads. What is left is done's final verification (one a task), a
-    post-check screen superseded by a settle re-read that found the late change, and the
-    middle steps of a routine (see the evidence report)."""
+    no model call then reads. Since A12 (done's final look and routine middle steps are text
+    only) all that is left is a post-check screen superseded by a settle re-read that found
+    the late change (see the evidence report)."""
     report, _ = bench
     lane_a, baseline = report["overall"]["lane_a"], report["overall"]["baseline"]
-    assert lane_a["unread_image_captures"] <= 0.25 * lane_a["image_captures"]
-    assert lane_a["unread_image_captures"] <= baseline["unread_image_captures"] / 3
-    assert lane_a["unread_image_captures"] <= len(BENCHMARK) + lane_a["settle_late_effects"] + 3
+    assert lane_a["unread_image_captures"] <= 0.12 * lane_a["image_captures"]
+    assert lane_a["unread_image_captures"] <= baseline["unread_image_captures"] / 8
+    assert lane_a["unread_image_captures"] <= lane_a["settle_late_effects"]
 
 
 def test_each_change_pays_for_itself_on_its_own_metric() -> None:

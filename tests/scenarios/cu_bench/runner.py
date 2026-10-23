@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import copy
 import json
+import math
 import time
 from collections import Counter
 from collections.abc import Callable
@@ -189,9 +190,16 @@ class Run:
             "perceives": len(perceives),
             "perceive_failures": sum(1 for p in perceives if p.failed),
             "image_captures": sum(1 for p in perceives if p.captured),
-            "captured_image_bytes": sum(p.image_bytes for p in perceives if p.captured),
+            "captured_image_bytes_modelled": sum(p.image_bytes for p in perceives if p.captured),
             "image_captures_per_act": round(sum(1 for p in perceives if p.captured) / acted, 3),
             "unread_image_captures": self.unread_image_captures(),
+            # A12: screenshots of done's final look, and perceives / screenshots taken while
+            # a routine step with more steps queued after it was checked.
+            "done_look_captures": sum(1 for p in perceives if p.captured and p.purpose == "done"),
+            "routine_queued_perceives": sum(1 for p in perceives if p.purpose == "routine"),
+            "routine_queued_captures": sum(
+                1 for p in perceives if p.captured and p.purpose == "routine"
+            ),
             # Exact: the text the real reasoner built, and which prompts carried an image
             # in which format and size (what the reasoner read from the image header).
             "prompt_text_bytes": sum(c.cost.text_bytes for c in calls),
@@ -223,6 +231,12 @@ class Run:
             "agent_s_same_thinking": round(agent_s - thinking_extra, 2),
             "owner_wait_s": round(owner_wait, 2),
             "model_s": round(model_s, 2),
+            # The part of model_s (and so of agent_s) that is the upload of the modelled
+            # image bytes (base64): a modelled time derived from a modelled size.
+            "image_upload_s_modelled": round(
+                sum(math.ceil(c.cost.image_bytes / 3) * 4 for c in calls) / lat.uplink_bytes_per_s,
+                2,
+            ),
             "thinking_extra_s": round(thinking_extra, 2),
             "perceive_s": round(self.app.stats.perceive_s, 2),
             "act_s": round(self.app.stats.act_s, 2),
@@ -273,7 +287,34 @@ def make_session(
         resume_id=resume_id,
     )
     ui.session = session
+    _tag_perceives(session, app)
     return session, app, model, prompt, ui, audits
+
+
+def _tag_perceives(session: LiveSession, app: FakeMacApp) -> None:
+    """Tag each perceive with what the session was doing (``PerceiveRecord.purpose``), from
+    its state, so the screenshots of ``done``'s final look and of a routine's middle steps
+    can be counted (A12). Reads the session; changes nothing it does."""
+    in_done = [False]
+    finish = session._finish
+
+    async def tagged_finish(*args: Any) -> SessionOutcome:
+        in_done[0] = True
+        try:
+            return await finish(*args)
+        finally:
+            in_done[0] = False
+
+    session._finish = tagged_finish  # type: ignore[method-assign]
+
+    def purpose() -> str:
+        if in_done[0]:
+            return "done"
+        if session._routine_expected is not None and session._routine:
+            return "routine"
+        return ""
+
+    app.purpose = purpose
 
 
 def run_scenario(scenario: Scenario, mode: Mode, latency: Latency | None = None) -> Run:

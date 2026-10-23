@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Offline computer-use replay benchmark (Task A11).
+"""Offline computer-use replay benchmark (Tasks A11, A12).
 
 Runs the seven benchmark tasks through the real live session in Lane A's configuration and
-in the baseline's (8851a60 behaviour), plus the accuracy scenarios, on a virtual clock (a
-few seconds of real time; every timing reported is at real scale). Nothing touches the
-network, the screen, input or the app.
+in the baseline's (8851a60 behaviour), plus what each change is worth (Lane A with it
+reverted) and the accuracy scenarios, on a virtual clock (about 15 to 20 s of real time on
+an M2 Pro; every timing reported is at real scale). Nothing touches the network, the screen,
+input or the app.
 
 Writes, in ``--out-dir`` (default: the plan's evidence folder):
 

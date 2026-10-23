@@ -25,7 +25,10 @@ SUMMED = (
     "perceives",
     "image_captures",
     "unread_image_captures",
-    "captured_image_bytes",
+    "done_look_captures",
+    "routine_queued_perceives",
+    "routine_queued_captures",
+    "captured_image_bytes_modelled",
     "prompt_text_bytes",
     "prompt_images",
     "prompt_image_bytes_modelled",
@@ -41,6 +44,7 @@ SUMMED = (
     "agent_s_same_thinking",
     "owner_wait_s",
     "model_s",
+    "image_upload_s_modelled",
     "thinking_extra_s",
     "perceive_s",
     "act_s",
@@ -118,7 +122,7 @@ def run_all(
         overall[mode.name] = total
     overall["compare"] = compare(overall[after_mode.name], overall[before_mode.name])
     report = {
-        "benchmark": "computer-use replay benchmark (Task A11)",
+        "benchmark": "computer-use replay benchmark (Tasks A11 and A12)",
         "deterministic": True,
         "host_seconds_to_run": round(time.perf_counter() - started, 2),
         "latency_model": latency.describe(),
@@ -190,6 +194,8 @@ def markdown_tables(report: dict[str, Any]) -> str:
         ("Screenshots captured", "image_captures", _fmt),
         ("Screenshots per act", "image_captures_per_act", _fmt),
         ("Screenshots no model call read", "unread_image_captures", _fmt),
+        ("... of them, done's final look", "done_look_captures", _fmt),
+        ("... of them, routine steps with more queued", "routine_queued_captures", _fmt),
         ("Prompt text bytes, all calls (exact)", "prompt_text_bytes", _kb),
         ("Prompt text bytes per model call (exact)", "prompt_text_bytes_per_call", _kb),
         ("Prompts carrying a screenshot (exact)", "prompt_images", _fmt),
@@ -219,6 +225,7 @@ def markdown_tables(report: dict[str, Any]) -> str:
     for label, key in (
         ("Model calls (upload + prefill + thinking)", "model_s"),
         ("... of which the default-thinking surcharge", "thinking_extra_s"),
+        ("... of which uploading the (modelled) image bytes", "image_upload_s_modelled"),
         ("Perceives (AX walk, capture, encode)", "perceive_s"),
         ("Acts", "act_s"),
         ("Settle waits", "settle_wait_s"),

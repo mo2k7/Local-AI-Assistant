@@ -56,6 +56,9 @@ class PerceiveRecord:
     tree_nodes: int
     truncated: bool
     failed: bool = False
+    #: What the session was doing when it perceived (``FakeMacApp.purpose``): "done" for
+    #: ``done``'s final look, "routine" while a routine step with more queued is checked.
+    purpose: str = ""
 
 
 @dataclass
@@ -104,6 +107,8 @@ class FakeMacApp:
             else _state_class(mode.list_limit, mode.prioritize)
         )
         self.wire_payloads: list[dict[str, Any]] = []  # every payload sent (for leak checks)
+        #: Set by the runner: what the session is doing right now (tags each perceive).
+        self.purpose: Callable[[], str] = lambda: ""
 
     # -- perceive --------------------------------------------------------------------------
 
@@ -111,6 +116,7 @@ class FakeMacApp:
         lat = self.latency
         loop = asyncio.get_running_loop()
         started = loop.time()
+        purpose = self.purpose()
         capture = want_image or self.mode.capture_always
         total = lat.perceive_image_s if capture else lat.perceive_text_s
         await asyncio.sleep(lat.ax_snapshot_at_s)
@@ -153,6 +159,7 @@ class FakeMacApp:
                 count_nodes(window) + count_nodes(menu_bar),
                 result.truncated,
                 failed,
+                purpose,
             )
         )
         if failed:
