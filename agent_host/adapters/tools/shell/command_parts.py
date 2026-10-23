@@ -20,7 +20,7 @@ from __future__ import annotations
 import os
 import re
 import shlex
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -211,8 +211,23 @@ _CLONE_VALUE = frozenset({
 _WORKTREE_ADD_VALUE = frozenset({"-b", "-B", "--reason"})
 _SUBMODULE_ADD_VALUE = frozenset({"-b", "--branch", "--name", "--reference", "--depth"})
 _SUBMODULE_UPDATE_VALUE = frozenset({"--reference", "--depth", "-j", "--jobs", "--filter"})
+# `remote prune` and `remote set-head` write refs only, not config.
 _REMOTE_WRITES = frozenset({"add", "set-url", "rename", "remove", "rm", "set-branches"})
-_BRANCH_UPSTREAM = frozenset({"-u", "--set-upstream-to", "--unset-upstream", "-t", "--track"})
+_MAINTENANCE_WRITES = frozenset({"register", "start", "unregister"})
+_BRANCH_WRITE = frozenset({
+    "-m", "-M", "-c", "-C", "-d", "-D", "--delete", "--move", "--copy", "--track", "-t",
+    "-u", "--set-upstream-to", "--unset-upstream", "--edit-description",
+})
+_BRANCH_LIST = frozenset({
+    "-l", "--list", "-a", "--all", "-r", "--remotes", "--contains", "--no-contains",
+    "--merged", "--no-merged", "--points-at", "--format", "--sort", "-v", "--verbose",
+    "--show-current", "--column", "--no-column",
+})
+_CHECKOUT_CREATE = frozenset({"-b", "-B", "--track", "-t"})
+_CHECKOUT_NO_GUESS = frozenset({"--", "--detach", "--no-guess", "--orphan", "-p", "--patch",
+                                "--pathspec-from-file"})
+_SWITCH_CREATE = frozenset({"-c", "-C", "--create", "--force-create", "--track", "-t"})
+_SWITCH_NO_GUESS = frozenset({"--detach", "-d", "--no-guess", "--orphan"})
 _CONFIG_VALUE = frozenset({"-f", "--file", "--blob", "--type", "--default", "--comment",
                            "--value", "--url"})
 _CONFIG_OTHER_FILES = frozenset({"--global", "--system", "-f", "--file", "--blob"})
@@ -413,40 +428,136 @@ def _git_writes(
                        git_dir / "config"]
     if sub == "submodule":
         return _submodule_writes(rest, base, custom_git_dir)
-    writer = _config_writer(sub, rest)
+    git_dir = _git_dir(base) if base is not None else None
+    writer = _config_writer(sub, rest, base, git_dir)
     if writer is None:
         return None
     if custom_git_dir or base is None:
         return writer, None
-    git_dir = _git_dir(base)
     # Outside a repository git fails on its own: nothing to re-allow.
     return writer, ([git_dir / "config"] if git_dir is not None else [])
 
 
-def _config_writer(sub: str, rest: Sequence[str]) -> str | None:
-    """The label of a git command that writes the repository's config, else None."""
-    if sub == "remote":
-        positionals, _ = _positionals(rest, frozenset())
-        if positionals and positionals[0] in _REMOTE_WRITES:
-            return f"git remote {positionals[0]}"
+def _flags(rest: Sequence[str], value_opts: frozenset[str]) -> tuple[list[str], set[str]]:
+    """(positionals, options) of a git subcommand. Short clusters such as ``-vD`` count
+    as each letter; ``--`` is recorded as an option and ends option parsing."""
+    positionals: list[str] = []
+    flags: set[str] = set()
+    i = 0
+    while i < len(rest):
+        arg = rest[i]
+        if arg == "--":
+            flags.add("--")
+            positionals.extend(rest[i + 1:])
+            break
+        if arg.startswith("--"):
+            name = arg.split("=", 1)[0]
+            flags.add(name)
+            if "=" not in arg and name in value_opts:
+                i += 1
+        elif arg.startswith("-") and arg != "-":
+            for j, letter in enumerate(arg[1:], start=1):
+                option = "-" + letter
+                flags.add(option)
+                if option in value_opts:
+                    if j == len(arg) - 1:
+                        i += 1  # the value is the next word
+                    break  # the rest of the cluster is the value
+        else:
+            positionals.append(arg)
+        i += 1
+    return positionals, flags
+
+
+def _ref_exists(git_dir: Path, ref: str) -> bool:
+    if (git_dir / ref).is_file():
+        return True
+    try:
+        packed = (git_dir / "packed-refs").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+    return any(line.split(" ", 1)[-1].strip() == ref
+               for line in packed[:1_048_576].splitlines() if not line.startswith(("#", "^")))
+
+
+_COMMIT_LIKE = re.compile(r"^(?:[0-9a-fA-F]{7,40}|HEAD|-|FETCH_HEAD|ORIG_HEAD)$|[~^:@]")
+
+
+def _may_create_branch(name: str, base: Path | None, git_dir: Path | None) -> bool:
+    """Whether ``git checkout/switch <name>`` may create a local branch from a remote one
+    (git's guess mode), which records its upstream in .git/config."""
+    if base is None:
+        return True  # can't rule it out (the caller then refuses as undetermined)
+    if _COMMIT_LIKE.search(name) or (base / name).exists() or git_dir is None:
+        return False
+    return not (_ref_exists(git_dir, f"refs/heads/{name}")
+                or _ref_exists(git_dir, f"refs/tags/{name}"))
+
+
+def _branch_writes(pos: list[str], flags: set[str], base: Path | None,
+                   git_dir: Path | None) -> bool:
+    # Any creation counts too: branch.autoSetupMerge may record an upstream.
+    return bool(flags & _BRANCH_WRITE) or (bool(pos) and not flags & _BRANCH_LIST)
+
+
+def _checkout_writes(pos: list[str], flags: set[str], base: Path | None,
+                     git_dir: Path | None) -> bool:
+    if flags & _CHECKOUT_CREATE:
+        return True
+    if flags & _CHECKOUT_NO_GUESS or len(pos) != 1:
+        return False
+    return _may_create_branch(pos[0], base, git_dir)
+
+
+def _switch_writes(pos: list[str], flags: set[str], base: Path | None,
+                   git_dir: Path | None) -> bool:
+    if flags & _SWITCH_CREATE:
+        return True
+    if flags & _SWITCH_NO_GUESS or len(pos) != 1:
+        return False
+    return _may_create_branch(pos[0], base, git_dir)
+
+
+def _config_writes(pos: list[str], flags: set[str], base: Path | None,
+                   git_dir: Path | None) -> bool:
+    if flags & _CONFIG_OTHER_FILES or (pos and pos[0] in _CONFIG_READ_SUBS):
+        return False
+    if (pos and pos[0] in _CONFIG_WRITE_SUBS) or flags & _CONFIG_WRITE_FLAGS:
+        return True
+    return not flags & _CONFIG_READ_FLAGS and len(pos) >= 2
+
+
+# Ruling 60/60b: git subcommand → (options taking a value, "writes .git/config?").
+_ConfigRule = Callable[[list[str], set[str], "Path | None", "Path | None"], bool]
+_CONFIG_WRITERS: dict[str, tuple[frozenset[str], _ConfigRule]] = {
+    "branch": (frozenset({"-u", "--set-upstream-to", "--format", "--sort", "--points-at",
+                          "--column"}), _branch_writes),
+    "checkout": (frozenset({"-b", "-B", "--orphan", "--conflict", "--pathspec-from-file"}),
+                 _checkout_writes),
+    "switch": (frozenset({"-c", "-C", "--create", "--force-create", "--orphan",
+                          "--conflict"}), _switch_writes),
+    "push": (frozenset({"--repo", "--receive-pack", "--exec", "-o", "--push-option"}),
+             lambda pos, flags, base, gd: bool(flags & {"-u", "--set-upstream"})),
+    "pull": (frozenset(), lambda pos, flags, base, gd: "--set-upstream" in flags),
+    "fetch": (frozenset(), lambda pos, flags, base, gd: "--set-upstream" in flags),
+    "remote": (frozenset(), lambda pos, flags, base, gd: bool(pos) and pos[0] in _REMOTE_WRITES),
+    "gc": (frozenset(), lambda pos, flags, base, gd: True),
+    "maintenance": (frozenset({"--schedule", "--task"}),
+                    lambda pos, flags, base, gd: bool(pos) and pos[0] in _MAINTENANCE_WRITES),
+    "config": (_CONFIG_VALUE, _config_writes),
+}
+
+
+def _config_writer(
+    sub: str, rest: Sequence[str], base: Path | None, git_dir: Path | None
+) -> str | None:
+    """``"git <sub>"`` when this git command may write the repository's config, else None."""
+    rule = _CONFIG_WRITERS.get(sub)
+    if rule is None:
         return None
-    if sub == "branch":
-        _, flags = _positionals(rest, frozenset({"-u", "--set-upstream-to"}))
-        return "git branch (upstream)" if flags & _BRANCH_UPSTREAM else None
-    if sub == "config":
-        positionals, flags = _positionals(rest, _CONFIG_VALUE)
-        if flags & _CONFIG_OTHER_FILES:
-            return None
-        if positionals and positionals[0] in _CONFIG_READ_SUBS:
-            return None
-        if positionals and positionals[0] in _CONFIG_WRITE_SUBS:
-            return "git config"
-        if flags & _CONFIG_WRITE_FLAGS:
-            return "git config"
-        if flags & _CONFIG_READ_FLAGS:
-            return None
-        return "git config" if len(positionals) >= 2 else None
-    return None
+    value_opts, writes = rule
+    positionals, flags = _flags(rest, value_opts)
+    return f"git {sub}" if writes(positionals, flags, base, git_dir) else None
 
 
 def _submodule_writes(

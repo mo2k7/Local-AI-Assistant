@@ -434,3 +434,70 @@ def test_git_worktree_add_also_writes_config(home):
 ])
 def test_opens_app_only_when_open_is_the_program(command, expected):
     assert opens_app(simple_commands(command) or []) is expected
+
+
+# ---------------------------------------------------------------------------
+# Ruling 60b: every git command that can write .git/config
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def repo(home) -> Path:
+    proj = _repo(home / "proj")
+    heads = proj / ".git" / "refs" / "heads"
+    heads.mkdir(parents=True)
+    (heads / "main").write_text("0" * 40 + "\n")
+    (proj / ".git" / "refs" / "tags").mkdir()
+    (proj / ".git" / "refs" / "tags" / "v1").write_text("0" * 40 + "\n")
+    (proj / ".git" / "packed-refs").write_text(
+        "# pack-refs with: peeled\n" + "1" * 40 + " refs/heads/packed\n")
+    (proj / "README.md").write_text("hi")
+    return proj
+
+
+@pytest.mark.parametrize("command", [
+    # git branch: rename / copy / delete / tracking / description / creation
+    "git branch -m old new", "git branch -M new", "git branch -c a b", "git branch -C a b",
+    "git branch -d topic", "git branch -D topic", "git branch --delete topic",
+    "git branch --move a b", "git branch --copy a b", "git branch -vD topic",
+    "git branch --track topic origin/topic", "git branch -t topic origin/topic",
+    "git branch -u origin/main", "git branch --set-upstream-to=origin/main",
+    "git branch --unset-upstream", "git branch --edit-description",
+    "git branch topic", "git branch topic origin/topic",
+    # checkout / switch: any branch creation, tracking, or remote-branch guessing
+    "git checkout -b topic", "git checkout -B topic origin/x", "git checkout --track origin/x",
+    "git checkout -t origin/x", "git checkout feature-only-on-remote",
+    "git switch -c topic", "git switch -C topic", "git switch --create topic",
+    "git switch --track origin/x", "git switch feature-only-on-remote",
+    # push / pull / fetch with upstream
+    "git push -u origin topic", "git push --set-upstream origin topic",
+    "git pull --set-upstream origin main", "git fetch --set-upstream origin main",
+    # remote edits
+    "git remote add o https://x", "git remote rename o p", "git remote remove o",
+    "git remote rm o", "git remote set-url o https://y", "git remote set-branches o main",
+    # maintenance / gc
+    "git gc", "git gc --auto", "git maintenance register", "git maintenance start",
+    "git maintenance unregister",
+])
+def test_ruling_60b_config_writers(repo, home, command):
+    w = _writes(command, repo, home)
+    assert str(repo / ".git" / "config") in w.paths, command
+    assert w.configures
+
+
+@pytest.mark.parametrize("command", [
+    "git branch", "git branch -a", "git branch -vv", "git branch --list 'feat*'",
+    "git branch -r", "git branch --contains HEAD", "git branch --merged main",
+    "git branch --show-current",
+    "git checkout README.md", "git checkout -- README.md", "git checkout main",
+    "git checkout packed", "git checkout v1", "git checkout HEAD~1", "git checkout abc1234",
+    "git checkout --detach origin/x", "git checkout --no-guess feature-only-on-remote",
+    "git checkout -", "git switch main", "git switch --detach origin/x", "git switch -",
+    "git switch --no-guess feature-only-on-remote",
+    "git push origin topic", "git pull", "git fetch origin",
+    "git remote", "git remote -v", "git remote show o", "git remote prune o",
+    "git remote set-head o -a", "git remote get-url o",
+    "git tag v2", "git maintenance run",
+])
+def test_ruling_60b_non_writers(repo, home, command):
+    assert _writes(command, repo, home).paths == (), command

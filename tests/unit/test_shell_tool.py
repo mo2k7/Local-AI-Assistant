@@ -781,3 +781,17 @@ async def test_card_lists_at_most_a_dozen_paths(h: Harness):
     listing = next(r for r in card.reasons if r.startswith("allows writes to:"))
     assert listing.count(str(h.proj)) <= 12 and "more" in listing
     assert len(h.app.runs[0]["extra_write_paths"]) == 52  # all of them are still re-allowed
+
+
+@pytest.mark.asyncio
+async def test_push_set_upstream_cards_with_config_path_and_network(h: Harness):
+    """Ruling 60b: `git push -u` records the upstream in .git/config."""
+    (h.proj / ".git").mkdir()
+    await h.run("git push -u origin topic")
+    card = h.approver.requests[0]
+    assert card.requires_owner_auth is True and card.offers_always is False
+    assert h.app.runs[0]["extra_write_paths"] == [str(h.proj / ".git" / "config")]
+    assert h.app.runs[0]["allow_network"] is True
+    await h.run("git push origin topic")  # no upstream: no config write, no Touch ID
+    assert h.approver.requests[1].requires_owner_auth is False
+    assert h.app.runs[1]["extra_write_paths"] == []
