@@ -629,9 +629,9 @@ def test_fix1_write_reason_for_protected_paths(env: Env) -> None:
 # SR2: read-only git diff/show/log are hardened against repo-config programs.
 # Fix round 2 (F3): every auto-approved git read runs with config that can't
 # start programs; diff/show/log also get --no-ext-diff --no-textconv.
-G = ("git -c core.fsmonitor= -c core.pager=cat -c gpg.program=false "
-     "-c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false "
-     "--no-pager")
+G = ("git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat "
+     "-c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false "
+     "-c log.showSignature=false --no-optional-locks --no-pager")
 D = "--no-ext-diff --no-textconv"
 
 
@@ -831,3 +831,53 @@ def test_fix2_ordinary_commands_stay_read_only(env: Env) -> None:
     for command in ["ls", "cat README.md", "git status", "git diff", "git log -5",
                     "grep -rn foo src"]:
         assert env.run(command).read_only, command
+
+
+# ---------------------------------------------------------------------------
+# Fix round 3
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("command", ["git status", "git diff", "git log -5", "git show HEAD",
+                                     "git branch -a"])
+def test_fix3_hardened_git_disables_hooks_and_optional_locks(env: Env, command: str) -> None:
+    hardened = env.run(command).hardened_command
+    assert hardened is not None
+    assert " -c core.hooksPath=/dev/null " in hardened
+    assert " --no-optional-locks " in hardened
+
+
+@pytest.mark.parametrize("command", READ_ONLY)
+def test_fix3_every_hardened_git_read_disables_lazy_fetch(env: Env, command: str) -> None:
+    result = env.run(command)
+    if result.hardened_command is None:
+        assert result.env_overrides == {}
+    else:
+        assert result.env_overrides == {"GIT_NO_LAZY_FETCH": "1"}
+
+
+@pytest.mark.parametrize("command", ["git push", "git log | head", "rm x", "ls"])
+def test_fix3_no_env_overrides_without_hardening(env: Env, command: str) -> None:
+    assert env.run(command).env_overrides == {}
+
+
+@pytest.mark.parametrize("store", ["objects/ab", "lfs/objects/cd"])
+def test_fix3_git_object_store_names_are_still_checked(env: Env, store: str) -> None:
+    d = env.project / "src" / ".git" / store
+    d.mkdir(parents=True)
+    (d / ".env").write_text("K=1\n")
+    result = env.run("grep -rn foo src")
+    assert not result.read_only
+    assert "reads sensitive file" in result.reasons
+
+
+def test_fix3_git_object_store_names_cost_no_budget(env: Env,
+                                                   monkeypatch: pytest.MonkeyPatch) -> None:
+    from agent_host.adapters.tools.shell import classifier as mod
+
+    monkeypatch.setattr(mod, "_WALK_LIMIT", 40)
+    d = env.project / "src" / ".git" / "objects" / "ab"
+    d.mkdir(parents=True)
+    for i in range(100):
+        (d / f"obj{i}").write_text("x")
+    assert env.run("grep -rn foo src").read_only

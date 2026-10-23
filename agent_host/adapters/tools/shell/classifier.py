@@ -79,9 +79,11 @@ class CommandAssessment:
     refusal: str | None  # interactive/full-screen/password/app-control → message
     confident: bool  # False ⇒ treated as risky
     offers_always: bool = True  # False ⇒ the card must not offer "Always allow"
-    # For read-only git diff/show/log: the command to execute instead of the raw
-    # text, with --no-ext-diff --no-textconv so repo config can't run programs.
+    # For read-only git commands: the command S4 executes instead of the raw
+    # text, with config that stops repo or user settings from running programs.
     hardened_command: str | None = None
+    # Environment S4 sets when executing hardened_command (empty otherwise).
+    env_overrides: dict[str, str] = field(default_factory=dict)
 
 
 # ---------------------------------------------------------------------------
@@ -168,13 +170,25 @@ _GIT_MUTATING = frozenset({
     "config", "branch",
 })
 _GIT_DIFF_READS = frozenset({"diff", "show", "log"})
-# Prepended to every auto-approved git read so repo or user config can't start
-# programs (fsmonitor hook, pager, signature verifiers).
+# First layer: prepended to every auto-approved git read (status, branch, diff,
+# show, log) so repo or user config can't start programs. It covers the
+# fsmonitor hook (core.fsmonitor=), every repo hook such as post-index-change
+# run by the index refresh (core.hooksPath=/dev/null), the pager
+# (core.pager=cat, --no-pager), signature verifiers (gpg.*.program=false,
+# log.showSignature=false) and the optional index write (--no-optional-locks).
+# diff/show/log also get --no-ext-diff --no-textconv (diff.external, textconv
+# drivers), and env_overrides sets GIT_NO_LAZY_FETCH=1 so a partial clone can't
+# run remote.*.uploadpack. The second layer is the S3 shell environment:
+# GIT_CONFIG_NOSYSTEM, GIT_ATTR_SOURCE set to the empty tree (worktree
+# .gitattributes can't bind filter drivers), GIT_NO_LAZY_FETCH and hooksPath.
+# Residual (documented): filter drivers bound by $GIT_DIR/info/attributes still
+# apply; they run inside the sandbox, which bounds what they can write.
 _GIT_HARDENING_GLOBALS = (
-    "-c", "core.fsmonitor=", "-c", "core.pager=cat", "-c", "gpg.program=false",
-    "-c", "gpg.ssh.program=false", "-c", "gpg.x509.program=false",
-    "-c", "log.showSignature=false", "--no-pager",
+    "-c", "core.fsmonitor=", "-c", "core.hooksPath=/dev/null", "-c", "core.pager=cat",
+    "-c", "gpg.program=false", "-c", "gpg.ssh.program=false", "-c", "gpg.x509.program=false",
+    "-c", "log.showSignature=false", "--no-optional-locks", "--no-pager",
 )
+_GIT_HARDENING_ENV = {"GIT_NO_LAZY_FETCH": "1"}
 _GIT_RUNS_PROGRAMS = ("--ext-diff", "--textconv", "--open-files-in-pager")
 # Exact options that are also prefixes of the dangerous ones above.
 _GIT_SAFE_PREFIX_OPTIONS = frozenset({"--text"})
@@ -296,6 +310,15 @@ _CWD_LIMIT = 16
 
 def _sensitive_text(text: str) -> bool:
     return bool(_SENSITIVE_TEXT_RE.search(_ENV_TEMPLATE_RE.sub(r"\1", text)))
+
+
+def _store_has_sensitive_name(root: str) -> bool:
+    """Name-only scan of a git object store (not charged to the walk budget)."""
+    for current, dirnames, filenames in os.walk(root, followlinks=False):
+        for name in itertools.chain(dirnames, filenames):
+            if _sensitive_text(os.path.join(current, name)):
+                return True
+    return False
 
 
 class _ParseError(Exception):
@@ -599,6 +622,7 @@ class _Analysis:
         if any(not self._is_protected_home(Path(p)) for p in self.outside):
             self.risky(_OUTSIDE_REASON)
         read_only = self.read_only and self.refusal is None
+        hardened = self.hardened if read_only else None
         offers_always = (
             self.offers_always and not self.sudo and not self.outside and self.refusal is None
         )
@@ -611,7 +635,8 @@ class _Analysis:
             refusal=self.refusal,
             confident=self.confident,
             offers_always=offers_always,
-            hardened_command=self.hardened if read_only else None,
+            hardened_command=hardened,
+            env_overrides=dict(_GIT_HARDENING_ENV) if hardened else {},
         )
 
     # -- paths ---------------------------------------------------------------
@@ -745,7 +770,11 @@ class _Analysis:
         protected = (self.home / ".ssh", self.home / "Library" / "Keychains")
         for current, dirnames, filenames in os.walk(root, followlinks=False):
             if os.path.basename(current) == ".git":
+                stores = [d for d in dirnames if d in _GIT_OBJECT_STORES]
                 dirnames[:] = [d for d in dirnames if d not in _GIT_OBJECT_STORES]
+                # Object stores are binary blobs: check names only, free of budget.
+                if any(_store_has_sensitive_name(os.path.join(current, d)) for d in stores):
+                    return True
             for name in itertools.chain(dirnames, filenames):
                 budget[0] -= 1
                 if budget[0] <= 0:
@@ -834,7 +863,7 @@ class _Analysis:
                 original_globals += words[k:k + 2]
                 k += 2
                 continue
-            if words[k] not in ("--no-pager", "-P"):  # already in the hardening set
+            if words[k] not in ("--no-pager", "-P", "--no-optional-locks"):  # already set
                 original_globals.append(words[k])
             k += 1
         diff_opts = ["--no-ext-diff", "--no-textconv"] if sub in _GIT_DIFF_READS else []
