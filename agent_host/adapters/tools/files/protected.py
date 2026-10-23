@@ -22,7 +22,9 @@ folder (a repo travelling with its work tree), is ordinary, except a live hook i
 (``protected_entry``). Writing into an existing git folder stays protected.
 
 Paths are compared case-folded the way APFS folds names (Ruling 81f), so a
-``.GIT/HOOKS`` or ``~/LIBRARY`` spelling can't step around the check.
+``.GIT/HOOKS`` or ``~/LIBRARY`` spelling can't step around the check. Inside a git
+folder the raw spelling is judged as well (81f addendum: any non-ASCII byte there is
+protected, as the shell denies it), since the fold would turn ``refſ`` into ``refs``.
 """
 
 from __future__ import annotations
@@ -49,7 +51,11 @@ def fold(text: str) -> str:
 def fold_parts(path: Path | str) -> tuple[str, ...]:
     """``Path(fold(path)).parts``, without pathlib's cost for a plain absolute path (the
     run-time guard calls this for every entry of a tree)."""
-    text = fold(os.fspath(path))
+    return _split_parts(fold(os.fspath(path)))
+
+
+def _split_parts(text: str) -> tuple[str, ...]:
+    """``Path(text).parts``, with a fast path for a plain absolute path."""
     if (text.startswith("/") and not text.startswith("//") and "//" not in text
             and "/./" not in text and not text.endswith(("/", "/."))):
         return ("/", *text[1:].split("/")) if len(text) > 1 else ("/",)
@@ -95,7 +101,9 @@ def protected_destination(path: Path | str, home: Path | str, *,
     components that name the top of a tree moving as one unit. A git folder at or after
     that index, when none comes before it, is part of a repo moving whole, so the git
     rule doesn't apply to it or to what is inside it."""
-    parts = fold_parts(path)
+    raw_text = os.fspath(path)
+    parts = fold_parts(raw_text)
+    raw_parts: tuple[str, ...] | None = None
     for index, name in enumerate(parts):
         if name in (".envrc", ".direnv"):
             return PROTECTED_REASON
@@ -104,6 +112,14 @@ def protected_destination(path: Path | str, home: Path | str, *,
                 continue  # a repo moving whole; .envrc and the home rules still count
             inner = parts[index + 1:]
             if not inner or not git_dir_write_allowed("/.git/" + "/".join(inner)):
+                return PROTECTED_REASON
+            # 81f addendum: the shell judges the name as written (any non-ASCII byte under
+            # a git folder is denied), and our fold turns ſ, K, ß or ﬁ into ASCII first, so
+            # judge the raw spelling too. Protected when either denies (never laxer).
+            if raw_parts is None:
+                raw_parts = _split_parts(raw_text)
+            if (len(raw_parts) != len(parts)
+                    or not git_dir_write_allowed("/.git/" + "/".join(raw_parts[index + 1:]))):
                 return PROTECTED_REASON
             unit_from = None  # inside an existing git folder: no unit below it
     home_parts = _home_parts(os.fspath(home))
