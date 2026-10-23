@@ -15,10 +15,15 @@ import UserNotifications
 ///
 /// The notifier decides whether to post (`isOwnerAway`, injected so tests are
 /// deterministic) and posts at most once per card (`post`, injected; the
-/// production closure is `livePost`).
+/// production closure is `livePost`). "Away" means no real owner input for
+/// `awayAfter` seconds and nothing else: the app is never frontmost while the
+/// agent drives another app, so frontmost-ness says nothing about the owner.
+/// When the card resolves (answered, expired, session over) the delivered
+/// notification is withdrawn (`withdraw`, production: `liveWithdraw`).
 @MainActor
 final class GuardNotifier {
-    typealias Post = (_ title: String, _ body: String, _ sound: Bool) -> Void
+    typealias Post = (_ identifier: String, _ title: String, _ body: String, _ sound: Bool) -> Void
+    typealias Withdraw = (_ identifier: String) -> Void
 
     /// The owner counts as away after this long without any real input of theirs.
     static let awayAfter: TimeInterval = 30
@@ -34,13 +39,22 @@ final class GuardNotifier {
     /// Remember this many posted card ids (one post per card; a card lives ~60 s).
     private static let rememberedCards = 64
 
+    /// Stable per-card notification identifier (what `withdraw` removes).
+    static func identifier(forGuardId guardId: String) -> String {
+        "\(notificationCategory).\(guardId)"
+    }
+
     private let post: Post
+    private let withdraw: Withdraw
     private let isOwnerAway: () -> Bool
     private var postedOrder: [String] = []
     private var posted: Set<String> = []
+    /// Posted and not yet withdrawn.
+    private var outstanding: Set<String> = []
 
-    init(post: @escaping Post, isOwnerAway: @escaping () -> Bool) {
+    init(post: @escaping Post, withdraw: @escaping Withdraw, isOwnerAway: @escaping () -> Bool) {
         self.post = post
+        self.withdraw = withdraw
         self.isOwnerAway = isOwnerAway
     }
 
@@ -50,10 +64,24 @@ final class GuardNotifier {
     func cardShown(guardId: String, category: String) -> Bool {
         guard !guardId.isEmpty, !posted.contains(guardId), isOwnerAway() else { return false }
         posted.insert(guardId)
+        outstanding.insert(guardId)
         postedOrder.append(guardId)
         if postedOrder.count > Self.rememberedCards { posted.remove(postedOrder.removeFirst()) }
-        post(Self.title, Self.body(forCategory: category), true)
+        post(Self.identifier(forGuardId: guardId), Self.title, Self.body(forCategory: category), true)
         return true
+    }
+
+    /// The card resolved (approved, denied, expired, cancelled, session over):
+    /// take its notification down. A no-op for a card that was never posted.
+    func cardResolved(guardId: String) {
+        guard outstanding.remove(guardId) != nil else { return }
+        withdraw(Self.identifier(forGuardId: guardId))
+    }
+
+    /// Withdraw every outstanding notification except the card still waiting
+    /// (`keep`), or all of them when `keep` is nil.
+    func withdrawAll(except keep: String? = nil) {
+        for guardId in outstanding where guardId != keep { cardResolved(guardId: guardId) }
     }
 
     /// The category title for a known, detailed category; `genericBody` for
@@ -76,7 +104,7 @@ extension GuardNotifier {
     /// Posts through `UNUserNotificationCenter` (authorization is requested by
     /// `PermissionsManager`). A no-op outside an app bundle (tests, the
     /// SwiftPM test runner), where `UNUserNotificationCenter.current()` traps.
-    static let livePost: Post = { title, body, sound in
+    static let livePost: Post = { identifier, title, body, sound in
         guard Bundle.main.bundleURL.pathExtension == "app" else { return }
         GuardNotificationResponder.shared.install()
         let content = UNMutableNotificationContent()
@@ -85,8 +113,16 @@ extension GuardNotifier {
         content.sound = sound ? .default : nil
         content.categoryIdentifier = notificationCategory
         // No userInfo, no actions: nothing in the notification can answer the card.
-        let request = UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)
+        let request = UNNotificationRequest(identifier: identifier, content: content, trigger: nil)
         UNUserNotificationCenter.current().add(request) { _ in }
+    }
+
+    /// Takes the card's notification down, whether delivered or still pending.
+    static let liveWithdraw: Withdraw = { identifier in
+        guard Bundle.main.bundleURL.pathExtension == "app" else { return }
+        let center = UNUserNotificationCenter.current()
+        center.removeDeliveredNotifications(withIdentifiers: [identifier])
+        center.removePendingNotificationRequests(withIdentifiers: [identifier])
     }
 }
 

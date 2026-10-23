@@ -1,26 +1,39 @@
 #if os(macOS)
+import AppKit
 import Foundation
 import Testing
 @testable import AIAgentApp
 
 // A10: owner-away notification at guard cards. Nothing real is posted: the
-// notifier gets a recording `post` closure and an `isOwnerAway` stub, so no
-// UNUserNotificationCenter, window or input is touched. The notification never
-// approves anything and never carries card detail (credential, shell and
-// secure cards say only "Approval needed").
+// notifier gets recording `post` / `withdraw` closures and an `isOwnerAway`
+// stub, so no UNUserNotificationCenter, window or input is touched. The
+// notification never approves anything and never carries card detail
+// (credential, shell and secure cards say only "Approval needed").
+//
+// Ruling 9: "away" means no real owner input for 30 s, and nothing else. The
+// app is never frontmost while the agent drives another app, so frontmost-ness
+// is not part of the condition.
+// Ruling 10: the delivered notification is withdrawn when its card resolves.
 
 @MainActor
 private final class PostLog {
-    struct Posted: Equatable { let title: String; let body: String; let sound: Bool }
-    private(set) var posts: [Posted] = []
-    func record(_ title: String, _ body: String, _ sound: Bool) {
-        posts.append(Posted(title: title, body: body, sound: sound))
+    struct Posted: Equatable {
+        let identifier: String
+        let title: String
+        let body: String
+        let sound: Bool
     }
+    private(set) var posts: [Posted] = []
+    private(set) var withdrawn: [String] = []
+    func record(_ identifier: String, _ title: String, _ body: String, _ sound: Bool) {
+        posts.append(Posted(identifier: identifier, title: title, body: body, sound: sound))
+    }
+    func withdraw(_ identifier: String) { withdrawn.append(identifier) }
 }
 
 @MainActor
 private func makeNotifier(away: Bool, log: PostLog) -> GuardNotifier {
-    GuardNotifier(post: { log.record($0, $1, $2) }, isOwnerAway: { away })
+    GuardNotifier(post: { log.record($0, $1, $2, $3) }, withdraw: { log.withdraw($0) }, isOwnerAway: { away })
 }
 
 @Suite("GuardNotifier")
@@ -35,6 +48,8 @@ struct GuardNotifierTests {
         #expect(log.posts.first?.body == GuardCard.title(forCategory: "delete"))
         #expect(log.posts.first?.sound == true)
         #expect(log.posts.first?.title.isEmpty == false)
+        // A stable per-card identifier, so the notification can be withdrawn later.
+        #expect(log.posts.first?.identifier == GuardNotifier.identifier(forGuardId: "g1"))
     }
 
     @Test func silentWhenPresent() {
@@ -69,6 +84,43 @@ struct GuardNotifierTests {
         #expect(log.posts.count == 2)
     }
 
+    // Ruling 10: the delivered notification is withdrawn when its card resolves.
+    @Test func withdrawnWhenCardResolves() {
+        let log = PostLog()
+        let notifier = makeNotifier(away: true, log: log)
+        notifier.cardShown(guardId: "g1", category: "delete")
+        #expect(log.withdrawn.isEmpty)
+        notifier.cardResolved(guardId: "g1")
+        #expect(log.withdrawn == [log.posts[0].identifier])
+        // Once only, and a resolved card never posts again if the backend re-sends it.
+        notifier.cardResolved(guardId: "g1")
+        notifier.cardShown(guardId: "g1", category: "delete")
+        #expect(log.withdrawn.count == 1)
+        #expect(log.posts.count == 1)
+    }
+
+    @Test func resolvingACardThatNeverPostedWithdrawsNothing() {
+        let log = PostLog()
+        let notifier = makeNotifier(away: false, log: log)    // owner present: nothing was posted
+        notifier.cardShown(guardId: "g1", category: "delete")
+        notifier.cardResolved(guardId: "g1")
+        notifier.cardResolved(guardId: "never-seen")
+        #expect(log.withdrawn.isEmpty)
+    }
+
+    @Test func withdrawAllKeepsOnlyTheCardStillWaiting() {
+        let log = PostLog()
+        let notifier = makeNotifier(away: true, log: log)
+        notifier.cardShown(guardId: "g1", category: "delete")
+        notifier.cardShown(guardId: "g2", category: "purchase")
+        notifier.withdrawAll(except: "g2")
+        #expect(log.withdrawn == [GuardNotifier.identifier(forGuardId: "g1")])
+        notifier.withdrawAll(except: nil)
+        #expect(Set(log.withdrawn) == [GuardNotifier.identifier(forGuardId: "g1"),
+                                       GuardNotifier.identifier(forGuardId: "g2")])
+        #expect(log.withdrawn.count == 2)
+    }
+
     // The agent's category text is untrusted: an unrecognised category is never echoed.
     @Test func unrecognisedCategoryIsNotEchoed() {
         let log = PostLog()
@@ -81,7 +133,8 @@ struct GuardNotifierTests {
     @Test func presentCardDoesNotUseUpItsOnePost() {
         let log = PostLog()
         var away = false
-        let notifier = GuardNotifier(post: { log.record($0, $1, $2) }, isOwnerAway: { away })
+        let notifier = GuardNotifier(post: { log.record($0, $1, $2, $3) }, withdraw: { log.withdraw($0) },
+                                     isOwnerAway: { away })
         notifier.cardShown(guardId: "g1", category: "purchase")
         #expect(log.posts.isEmpty)
         away = true
@@ -111,29 +164,18 @@ private func guardEvent(_ w: GlueWorld, id: String, category: String = "delete",
     w.agent.handle(event("ui", payload))
 }
 
+@MainActor
+private func resolveEvent(_ w: GlueWorld, id: String, decision: String) {
+    w.agent.handle(event("ui", ["kind": "guard_resolved", "guard_id": id, "decision": decision]))
+}
+
 @Suite("GuardNotifier glue")
 @MainActor
 struct GuardNotifierGlueTests {
-    @Test func guardCardNotifiesWhenAppIsNotFrontmost() {
-        let w = GlueWorld()
-        w.appFrontmost = false
-        w.startSession()
-        guardEvent(w, id: "g1")
-        #expect(w.notifications.count == 1)
-        #expect(w.notifications.first?.body == GuardCard.title(forCategory: "delete"))
-        #expect(w.notifications.first?.sound == true)
-    }
-
-    @Test func silentWhileFrontmostAndOwnerRecentlyActive() {
-        let w = GlueWorld()
-        w.startSession()
-        w.clock = 10
-        guardEvent(w, id: "g1")
-        #expect(w.overlay.model.guardCard?.guardId == "g1")
-        #expect(w.notifications.isEmpty)
-    }
-
-    @Test func notifiesAfterThirtySecondsWithoutOwnerInput() {
+    // Ruling 9: only the owner's real input decides. In these tests our app is not
+    // frontmost (there is no active NSApp), exactly like a real session where the
+    // agent drives another app; it must make no difference.
+    @Test func postsWhenOwnerIdleForThirtySeconds() {
         let w = GlueWorld()
         w.startSession()
         w.clock = GuardNotifier.awayAfter - 1
@@ -142,6 +184,29 @@ struct GuardNotifierGlueTests {
         w.clock = GuardNotifier.awayAfter
         guardEvent(w, id: "g2")
         #expect(w.notifications.count == 1)
+        #expect(w.notifications.first?.body == GuardCard.title(forCategory: "delete"))
+        #expect(w.notifications.first?.sound == true)
+    }
+
+    @Test func silentWhenPresentEvenWhenTheAppIsNotFrontmost() throws {
+        #expect(NSApp?.isActive != true, "the app is not frontmost in this test")
+        let w = GlueWorld()
+        w.startSession()
+        w.clock = 100
+        w.glue.monitor?.process(try #require(ownerClick()))   // real owner input just now
+        w.clock = 100 + GuardNotifier.awayAfter - 1
+        guardEvent(w, id: "g1")
+        #expect(w.overlay.model.guardCard?.guardId == "g1")
+        #expect(w.notifications.isEmpty)
+    }
+
+    @Test func freshSessionCountsTheTaskApprovalAsOwnerInput() {
+        let w = GlueWorld()
+        w.clock = 500
+        w.startSession()
+        w.clock = 510
+        guardEvent(w, id: "g1")
+        #expect(w.notifications.isEmpty)
     }
 
     @Test func ownerInputRestartsTheAwayClock() throws {
@@ -159,8 +224,8 @@ struct GuardNotifierGlueTests {
 
     @Test func runShellCardNotificationCarriesNoCommand() {
         let w = GlueWorld()
-        w.appFrontmost = false
         w.startSession()
+        w.clock = 60
         guardEvent(w, id: "g1", category: "shell", extra: [
             "action": "run_shell", "what": "Run shell command: rm -rf ~/Secrets", "command": "rm -rf ~/Secrets",
         ])
@@ -172,8 +237,8 @@ struct GuardNotifierGlueTests {
 
     @Test func resentCardPostsOnce() {
         let w = GlueWorld()
-        w.appFrontmost = false
         w.startSession()
+        w.clock = 60
         guardEvent(w, id: "g1")
         guardEvent(w, id: "g1")
         #expect(w.notifications.count == 1)
@@ -181,8 +246,8 @@ struct GuardNotifierGlueTests {
 
     @Test func notificationNeverAnswersTheCard() async {
         let w = GlueWorld()
-        w.appFrontmost = false
         w.startSession()
+        w.clock = 60
         guardEvent(w, id: "g1")
         #expect(w.notifications.count == 1)
         try? await Task.sleep(nanoseconds: 20_000_000)
@@ -194,9 +259,80 @@ struct GuardNotifierGlueTests {
 
     @Test func noNotificationWithoutALiveSession() {
         let w = GlueWorld()
-        w.appFrontmost = false
+        w.clock = 60
         guardEvent(w, id: "g1")            // no task approved: the sink is unbound
         #expect(w.notifications.isEmpty)
+    }
+
+    // MARK: Ruling 10 — withdrawn when the card resolves
+
+    private func postedCard(_ w: GlueWorld, id: String = "g1") {
+        w.startSession()
+        w.clock = 60
+        guardEvent(w, id: id)
+        #expect(w.notifications.map(\.identifier) == [GuardNotifier.identifier(forGuardId: id)])
+        #expect(w.withdrawn.isEmpty)
+    }
+
+    @Test func withdrawnWhenTheBackendResolvesTheCard() {
+        for decision in ["once", "task", "deny", "timeout", "cancelled"] {
+            let w = GlueWorld()
+            postedCard(w)
+            resolveEvent(w, id: "g1", decision: decision)
+            #expect(w.withdrawn == [GuardNotifier.identifier(forGuardId: "g1")], "\(decision)")
+        }
+    }
+
+    @Test func withdrawnWhenTheOwnerAnswersTheCard() {
+        let w = GlueWorld()
+        postedCard(w)
+        w.overlay.model.onGuard?("g1", false, "once")   // the owner's real Deny click
+        #expect(w.withdrawn == [GuardNotifier.identifier(forGuardId: "g1")])
+        w.agent.sendControl("stop")
+    }
+
+    @Test func withdrawnWhenANewCardReplacesIt() {
+        let w = GlueWorld()
+        postedCard(w)
+        guardEvent(w, id: "g2")
+        #expect(w.withdrawn == [GuardNotifier.identifier(forGuardId: "g1")])
+        #expect(w.notifications.map(\.identifier).last == GuardNotifier.identifier(forGuardId: "g2"))
+    }
+
+    @Test func withdrawnWhenTheSessionEnds() {
+        let w = GlueWorld()
+        postedCard(w)
+        w.agent.handle(event("ui", ["kind": "done", "summary": "ok"]))
+        #expect(w.withdrawn == [GuardNotifier.identifier(forGuardId: "g1")])
+    }
+
+    @Test func withdrawnWhenTheSessionIsStoppedOrKilled() {
+        let stopped = GlueWorld()
+        postedCard(stopped)
+        stopped.glue.sessionEnded()                        // Stop, error, disconnect
+        #expect(stopped.withdrawn == [GuardNotifier.identifier(forGuardId: "g1")])
+
+        let killed = GlueWorld()
+        postedCard(killed)
+        killed.glue.killSwitchPressed()                    // ⌘⌥Esc
+        #expect(killed.withdrawn == [GuardNotifier.identifier(forGuardId: "g1")])
+    }
+
+    @Test func withdrawnWhenTheOwnerTakesOver() {
+        let w = GlueWorld()
+        postedCard(w)
+        w.state("taken_over")                              // the backend abandons the card
+        resolveEvent(w, id: "g1", decision: "cancelled")
+        #expect(w.withdrawn == [GuardNotifier.identifier(forGuardId: "g1")])
+    }
+
+    @Test func nothingToWithdrawWhenNothingWasPosted() {
+        let w = GlueWorld()
+        w.startSession()
+        guardEvent(w, id: "g1")                            // owner present: silent
+        resolveEvent(w, id: "g1", decision: "once")
+        #expect(w.notifications.isEmpty)
+        #expect(w.withdrawn.isEmpty)
     }
 }
 #endif

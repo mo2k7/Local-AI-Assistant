@@ -74,10 +74,10 @@ final class GlueWorld {
     var secureInput = false
     var cursor = CGPoint(x: 40, y: 40)
     var clock: TimeInterval = 0
-    /// A10: what the guard notifier posted (nothing real is ever posted), and
-    /// whether the app counts as frontmost.
-    private(set) var notifications: [(title: String, body: String, sound: Bool)] = []
-    var appFrontmost = true
+    /// A10: what the guard notifier posted and withdrew (nothing real is ever
+    /// posted). "Away" follows `clock` and the owner's input only (Ruling 9).
+    private(set) var notifications: [(identifier: String, title: String, body: String, sound: Bool)] = []
+    private(set) var withdrawn: [String] = []
 
     init(executor: ((FakeScene) -> LiveActionExecutor)? = nil) {
         let scene = FakeScene()
@@ -113,8 +113,8 @@ final class GlueWorld {
             startsKeyMonitors: false,
             cursorLocation: { [unowned self] in self.cursor },
             uptime: { [unowned self] in self.clock },
-            guardPost: { [unowned self] title, body, sound in notifications.append((title, body, sound)) },
-            isAppFrontmost: { [unowned self] in self.appFrontmost })
+            guardPost: { [unowned self] id, title, body, sound in notifications.append((id, title, body, sound)) },
+            guardWithdraw: { [unowned self] id in withdrawn.append(id) })
     }
 
     /// The owner approves a task: the live session starts.

@@ -94,16 +94,19 @@ final class LiveSessionGlue: LiveSessionHooks {
     private let cursorLocation: @MainActor () -> CGPoint?
     private let uptime: @MainActor () -> TimeInterval
     private let guardPost: GuardNotifier.Post
-    private let isAppFrontmost: @MainActor () -> Bool
+    private let guardWithdraw: GuardNotifier.Withdraw
     /// A10: uptime of the owner's last real input (untagged events the monitor
     /// reports, even while disarmed); set to the task approval when a session starts.
     private var lastOwnerInput: TimeInterval = 0
-    /// Posts a notification when a guard card appears while the owner is away.
+    /// Posts a notification when a guard card appears while the owner has given
+    /// no real input for 30 s (Ruling 9: nothing else counts, in particular not
+    /// whether our app is frontmost), and withdraws it when the card resolves.
     private lazy var guardNotifier = GuardNotifier(
         post: guardPost,
+        withdraw: guardWithdraw,
         isOwnerAway: { [weak self] in
             guard let self else { return true }
-            return !self.isAppFrontmost() || self.uptime() - self.lastOwnerInput >= GuardNotifier.awayAfter
+            return self.uptime() - self.lastOwnerInput >= GuardNotifier.awayAfter
         })
 
     let sink: LiveOverlaySink
@@ -122,7 +125,7 @@ final class LiveSessionGlue: LiveSessionHooks {
         cursorLocation: @escaping @MainActor () -> CGPoint? = { CGEvent(source: nil)?.location },
         uptime: @escaping @MainActor () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
         guardPost: @escaping GuardNotifier.Post = GuardNotifier.livePost,
-        isAppFrontmost: @escaping @MainActor () -> Bool = { NSApp?.isActive ?? false }
+        guardWithdraw: @escaping GuardNotifier.Withdraw = GuardNotifier.liveWithdraw
     ) {
         self.agent = agent
         self.overlay = overlay
@@ -133,7 +136,7 @@ final class LiveSessionGlue: LiveSessionHooks {
         self.cursorLocation = cursorLocation
         self.uptime = uptime
         self.guardPost = guardPost
-        self.isAppFrontmost = isAppFrontmost
+        self.guardWithdraw = guardWithdraw
         sink = LiveOverlaySink(overlay: overlay)
         agent.live = self
         sink.onEvent = { [weak self] kind, payload in self?.uiEvent(kind: kind, payload: payload) }
@@ -215,13 +218,17 @@ final class LiveSessionGlue: LiveSessionHooks {
         } else { monitor.disarm() }
     }
 
-    /// A10: after the overlay applied a `guard`, tell the owner if they are away.
-    /// The notification is a nudge only (never an approval, never card detail);
-    /// the card is answered solely by the owner's real click on the overlay.
+    /// A10: after the overlay applied an event, tell the owner a `guard` card is
+    /// waiting if they are away, and take down the notification of any card the
+    /// overlay no longer shows live (resolved, replaced, cleared). The
+    /// notification is a nudge only (never an approval, never card detail); the
+    /// card is answered solely by the owner's real click on the overlay.
     private func uiEventHandled(kind: String, payload: [String: Any]) {
-        guard kind == "guard", sessionActive, let card = overlay.model.guardCard, card.isLive,
-              card.guardId == payload["guard_id"] as? String else { return }
-        guardNotifier.cardShown(guardId: card.guardId, category: card.category)
+        let live = overlay.model.guardCard.flatMap { $0.isLive ? $0 : nil }
+        if kind == "guard", sessionActive, let card = live, card.guardId == payload["guard_id"] as? String {
+            guardNotifier.cardShown(guardId: card.guardId, category: card.category)
+        }
+        guardNotifier.withdrawAll(except: live?.guardId)
     }
 
     /// The latest `ui.state` and the open question (I4 / Ruling 108).
@@ -233,6 +240,7 @@ final class LiveSessionGlue: LiveSessionHooks {
 
     func sessionEnded() {
         cancelHandoff()
+        guardNotifier.withdrawAll()
         overlay.model.cancelOwnerAuth()
         // I1: whatever ended it (Stop, error, disconnect, done), the glue clears
         // the card and any question and hides the overlay itself — the backend's
@@ -251,6 +259,7 @@ final class LiveSessionGlue: LiveSessionHooks {
 
     func killSwitchPressed() {
         cancelHandoff()
+        guardNotifier.withdrawAll()
         overlay.model.cancelOwnerAuth()
         overlay.model.endSession()
         sessionActive = false
@@ -317,6 +326,7 @@ final class LiveSessionGlue: LiveSessionHooks {
         }
         model.onGuard = { [weak self] guardId, approved, scope in
             guard let self else { return }
+            self.guardNotifier.cardResolved(guardId: guardId)     // the owner answered it
             if approved {
                 self.beginHandoff(guardId: guardId, scope: scope)
             } else {
