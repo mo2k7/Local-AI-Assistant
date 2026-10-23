@@ -190,3 +190,100 @@ def test_app_containers_beside_icloud_drive_stay_protected(tmp_path, rel) -> Non
     r = classify(f"cp a.txt '{target}'", cwd=home / "proj", allowed_roots=[home / "proj"],
                  home=home)
     assert "writes a protected file" in r.reasons, r
+
+
+# --- Fix round 2, Ruling 82b addendum: the job lexer follows bash's token rules -----------
+
+#: Ordinary commands whose `&` is inside a here-document body, a comment or quoted text.
+NOT_BACKGROUNDING_TEXT = [
+    "cat > notes.md <<'EOF'\nTom & Jerry\nEOF",
+    "cat > a.html <<EOF\n<p>R&D &amp; more</p>\nEOF",
+    "python3 - <<'EOF'\nprint(5 & 3)\nEOF",
+    "cat <<-\"END\"\n\tx & y\n\tEND\necho done",
+    "cat <<E1 <<E2\na & b\nE1\nc & d\nE2",
+    "cat > f <<EOF\nnohup & setsid\nEOF\nls",
+    "echo hi # a & b",
+    "# &amp; a comment\nls",
+    "ls # nohup x &",
+    "python3 -c 'print(5 & 3)'",
+    "python3 -c \"print(5 & 3)\"",
+    "printf $'a & b\\n'",
+    "printf $'it\\'s & more'",
+    "a & b; wait",
+    "echo a#b",
+    "cat <<< 'x & y'",
+]
+#: Still backgrounding (the job control is real command text).
+STILL_BACKGROUNDING = [
+    "npm run dev &",
+    "cat > f <<EOF\nx & y\nEOF\nnpm run dev &",
+    "cat <<EOF & \nbody\nEOF",
+    "echo a#b & ",
+    "ls # comment\nnpm start &",
+    "echo $'x' & ",
+    "cat <<EOF\nbody\nEOF\nnohup ./serve",
+    "cat <<-EOF\n\tbody\n\tEOF\nsleep 9 &",
+]
+
+
+@pytest.mark.parametrize("command", NOT_BACKGROUNDING_TEXT)
+def test_the_job_lexer_skips_heredocs_comments_and_quotes(command) -> None:
+    from agent_host.adapters.tools.shell.command_parts import leaves_background_processes
+
+    assert not leaves_background_processes(command), command
+
+
+@pytest.mark.parametrize("command", STILL_BACKGROUNDING)
+def test_real_job_control_is_still_found(command) -> None:
+    from agent_host.adapters.tools.shell.command_parts import leaves_background_processes
+
+    assert leaves_background_processes(command), command
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("command", [
+    "cat > notes.md <<'EOF'\nTom & Jerry\nEOF",
+    "touch notes.html # &amp; entities",
+    "python3 -c 'print(5 & 3)'",
+])
+async def test_ampersands_in_text_get_an_ordinary_card(h: Harness, command) -> None:  # noqa: F811
+    from agent_host.adapters.tools.shell.plugin import BACKGROUND_IDIOM_TEXT
+
+    result = await h.run(command)
+    assert result.get("refused") != BACKGROUND_IDIOM_TEXT, result
+    assert len(h.approver.requests) == 1 and len(h.app.runs) == 1, result
+
+
+@pytest.mark.asyncio
+async def test_a_real_background_idiom_is_still_refused(h: Harness) -> None:  # noqa: F811
+    from agent_host.adapters.tools.shell.plugin import BACKGROUND_IDIOM_TEXT
+
+    result = await h.run("npm run dev &")
+    assert result["refused"] == BACKGROUND_IDIOM_TEXT and h.approver.requests == []
+    await h.run("sleep 1 & sleep 2; wait")
+    assert len(h.approver.requests) == 1
+
+
+# --- Fix round 2, Ruling 82d addendum: an undelivered card is not a deny -------------------
+
+
+def _decisions(harness: Harness) -> list[str]:
+    return [d["decision"] for _, d in harness.audit if d.get("phase") == "decision"]
+
+
+@pytest.mark.asyncio
+async def test_an_undelivered_card_is_reported_and_never_sticky(h: Harness) -> None:  # noqa: F811
+    from agent_host.adapters.tools.shell.plugin import APPROVAL_UNDELIVERED_TEXT
+
+    assert APPROVAL_UNDELIVERED_TEXT == (
+        "The approval couldn't be shown (the app isn't connected); the command didn't run.")
+    h.approver.decisions = ["undelivered"]
+    result = await h.run("rm notes.txt")
+    assert result["ok"] is False and result["output"] == APPROVAL_UNDELIVERED_TEXT
+    assert "denied" not in result["output"]
+    assert h.app.runs == [] and _decisions(h) == ["undelivered"]
+    # Not sticky: the same command in the same prompt gets a new card.
+    h.approver.decisions = ["once"]
+    await h.run("rm notes.txt")
+    assert len(h.approver.requests) == 2 and len(h.app.runs) == 1
+    assert _decisions(h) == ["undelivered", "once"]

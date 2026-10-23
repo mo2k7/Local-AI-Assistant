@@ -92,19 +92,40 @@ _PREFIX_WRAPPERS = frozenset({"env", "time", "nice", "command", "builtin", "exec
 
 
 def _job_lex(command: str) -> list[tuple[bool, str]] | None:
-    """Words and unquoted operators of ``command`` (quotes and backslashes honoured, so a
-    quoted ``'&'`` is a word); None when a quote is left open."""
+    """Words and unquoted operators of ``command``, following bash's token rules (Ruling 82b
+    addendum): single, double and ``$'…'`` quotes and backslashes are honoured (a quoted
+    ``'&'`` is a word); a ``#`` that starts a word comments out the rest of its line; a
+    here-document body (``<<WORD`` or ``<<-WORD``, the delimiter quoted or not) is skipped
+    up to its delimiter line. None when a quote is left open."""
     items: list[tuple[bool, str]] = []
     word: list[str] = []
     started = False
+    heredoc_next: bool | None = None  # after << / <<-: the next word is a delimiter (strip tabs?)
+    heredocs: list[tuple[str, bool]] = []  # delimiters whose bodies start after the next newline
     i, n = 0, len(command)
 
     def flush() -> None:
-        nonlocal started
+        nonlocal started, heredoc_next
         if word or started:
-            items.append((False, "".join(word)))
+            text = "".join(word)
+            items.append((False, text))
+            if heredoc_next is not None:
+                heredocs.append((text, heredoc_next))
+                heredoc_next = None
         word.clear()
         started = False
+
+    def skip_bodies(at: int) -> int:
+        """The index after the bodies of the pending here-documents that start at ``at``."""
+        for delimiter, strip_tabs in heredocs:
+            while at < n:
+                end = command.find("\n", at)
+                line = command[at:] if end < 0 else command[at:end]
+                at = n if end < 0 else end + 1
+                if (line.lstrip("\t") if strip_tabs else line) == delimiter:
+                    break
+        heredocs.clear()
+        return at
 
     while i < n:
         c = command[i]
@@ -113,6 +134,15 @@ def _job_lex(command: str) -> list[tuple[bool, str]] | None:
                 word.append(command[i + 1])
                 started = True
             i += 2
+        elif c == "$" and i + 1 < n and command[i + 1] == "'":
+            j = i + 2  # $'…' (ANSI-C quoting): a backslash escapes the next character
+            while j < n and command[j] != "'":
+                j += 2 if command[j] == "\\" else 1
+            if j >= n:
+                return None
+            word.append(command[i + 2:j])
+            started = True
+            i = j + 1
         elif c == "'":
             end = command.find("'", i + 1)
             if end < 0:
@@ -129,18 +159,25 @@ def _job_lex(command: str) -> list[tuple[bool, str]] | None:
             word.append(command[i + 1:j])
             started = True
             i = j + 1
+        elif c == "#" and not word and not started:
+            end = command.find("\n", i)  # a comment: up to (not including) the newline
+            i = n if end < 0 else end
         elif c in " \t":
             flush()
             i += 1
         elif c == "\n":
             flush()
             items.append((True, ";"))
-            i += 1
+            i = skip_bodies(i + 1)
         elif c in ";&|<>()":
             flush()
             op = next(o for o in _OPS if command.startswith(o, i))
             items.append((True, op))
             i += len(op)
+            if op == "<<":
+                strip_tabs = command.startswith("-", i)
+                i += 1 if strip_tabs else 0
+                heredoc_next = strip_tabs
         else:
             word.append(c)
             started = True

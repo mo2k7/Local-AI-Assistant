@@ -137,6 +137,9 @@ DENIED_TEXT = ("The owner denied running this command, so nothing ran. Don't ret
 #: Ruling 82d: the card went unanswered (the approval port's "timeout").
 APPROVAL_TIMEOUT_TEXT = ("The owner didn't answer in time; the command didn't run. "
                          "Ask again only if it's still needed.")
+#: Ruling 82d addendum: the card couldn't be shown (the approval port's "undelivered").
+APPROVAL_UNDELIVERED_TEXT = ("The approval couldn't be shown (the app isn't connected); "
+                             "the command didn't run.")
 #: Ruling 76c: the owner already denied this exact command during this prompt.
 STICKY_DENY_TEXT = ("The owner already denied this exact command during this request, so it "
                     "was not run and no new approval was asked. Don't retry it; adapt your plan "
@@ -428,6 +431,9 @@ class ShellPlugin:
             if decision == "timeout":
                 # Ruling 82d: unanswered is not "no"; never sticky.
                 return _failure(APPROVAL_TIMEOUT_TEXT)
+            if decision == "undelivered":
+                # Ruling 82d addendum: a card that couldn't be shown is not "no"; never sticky.
+                return _failure(APPROVAL_UNDELIVERED_TEXT)
             if decision != "deny" and not audited:
                 # Audit before act fails closed: nothing runs without its record.
                 return _failure(AUDIT_FAILED_TEXT)
@@ -601,7 +607,8 @@ class ShellPlugin:
 
     async def _approve(self, plan: _Plan, ctx: Any, *, timeout_s: int) -> tuple[str, bool]:
         """``(decision, carded)``; decision is ``auto_read_only``, ``allow_store``,
-        ``once``, ``always``, ``deny`` or (Ruling 82d) ``timeout``."""
+        ``once``, ``always``, ``deny`` or (Ruling 82d, + addendum) ``timeout`` or
+        ``undelivered``."""
         if plan.card_free:
             return "auto_read_only", False
         if (not plan.never_always and timeout_s <= CARD_FREE_TIMEOUT_S
@@ -623,8 +630,8 @@ class ShellPlugin:
         )
         with ctx.timeout_exempt():
             decision = await ctx.request_approval(request)
-        if decision == "timeout":  # Ruling 82d: the owner didn't answer
-            return "timeout", True
+        if decision in ("timeout", "undelivered"):  # Ruling 82d (+ addendum): not "no"
+            return decision, True
         return (decision if decision in ("once", "always") else "deny"), True
 
     def _remember_denied(self, request_id: str, command: str) -> None:

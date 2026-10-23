@@ -89,8 +89,11 @@ shell can't write (not inside `allowed_roots` or a shared temp folder, except sa
   allowlist. After the allowlist, `config`, `config.worktree`, `commondir`, `gitdir` and
   anything in or named `hooks` or `info` are denied at ANY depth under a git folder
   (`objects/info`'s own files are re-allowed; never alternates), and (Ruling 81f) any name
-  with a non-ASCII byte there is denied as written, so no name APFS folds onto a protected
-  one can be made. The allowlist: the folders `objects`, `refs`, `logs`,
+  with a non-ASCII byte there is denied, so no name APFS folds onto a protected one can be
+  made. (The sandbox folds ſ, Kelvin K, ﬁ/ﬀ/… and ß to ASCII before it matches, so for
+  those letters the folded name is judged by the ASCII rules, as APFS names it; the
+  backend's and the app's predicates deny every non-ASCII name as written, which is
+  stricter, the safe direction.) The allowlist: the folders `objects`, `refs`, `logs`,
   `rebase-merge`, `rebase-apply`, `sequencer`, `rr-cache`, and the files `index`, `HEAD`,
   `ORIG_HEAD`, `FETCH_HEAD`, `MERGE_HEAD`, `MERGE_MSG`, `MERGE_MODE`, `MERGE_RR`,
   `MERGE_AUTOSTASH`, `AUTO_MERGE`, `REBASE_HEAD`, `CHERRY_PICK_HEAD`, `REVERT_HEAD`,
@@ -562,10 +565,16 @@ rule (`grant_rules.json` "command_text": CRLF is normalised to LF; C0 but tab/LF
 DEL, C1, bidi controls and U+2028/2029 are refused; emoji joiners and variation selectors
 are fine), and (Ruling 82b) a foreground command that ends a pipeline with `&` or runs
 `nohup`/`setsid`/`disown` without a later `wait` ("Background processes are killed when
-the command ends; use background: true."; computer use refuses it too). An unanswered card
+the command ends; use background: true."; computer use refuses it too). The check reads
+the command with bash's token rules (82b addendum): text in single, double or `$'…'`
+quotes, a `#` comment and a here-document body (`<<WORD`/`<<-WORD`, the delimiter quoted
+or not) are never job control, so `cat > f <<'EOF'` with "Tom & Jerry" in its body, `#
+&amp;` or `python3 -c 'print(5 & 3)'` get an ordinary card. An unanswered card
 (Ruling 82d) gives "The owner didn't answer in time; the command didn't run. Ask again only
-if it's still needed." A command the owner denied is auto-denied, with no new card, for
-the rest of that prompt (Ruling 76c); a timeout never is.
+if it's still needed." A card that couldn't be shown (not delivered, or the connection
+failed: 82d addendum) gives "The approval couldn't be shown (the app isn't connected); the
+command didn't run." A command the owner denied is auto-denied, with no new card, for
+the rest of that prompt (Ruling 76c); a timeout or an undelivered card never is.
 
 ## 7. Audit
 
@@ -575,7 +584,8 @@ Event `shell`, never the command text and never output:
   - `request_id`, `session_id`, `run_id`;
   - `command_sha256`, `command_chars`;
   - `decision`: `auto_read_only`, `allow_store`, `once`, `always`, `deny`,
-    `timeout` (Ruling 82d: the card went unanswered; never sticky), `sticky_deny`
+    `timeout` (Ruling 82d: the card went unanswered; never sticky), `undelivered` (82d
+    addendum: the card couldn't be shown; never sticky), `sticky_deny`
     (Ruling 76c: the owner denied this exact command earlier in the same prompt, so it was
     auto-denied with no new card), `refused`, `plan_mode_blocked`, `no_engine` or
     `classifier_error`;

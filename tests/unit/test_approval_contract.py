@@ -84,9 +84,22 @@ async def test_unanswered_card_is_a_timeout_not_a_denial():
 
 
 @pytest.mark.asyncio
-async def test_undelivered_denies():
+async def test_undelivered_is_not_a_deny():
+    # Ruling 82d addendum: a card that couldn't be shown is not the owner's "no".
     p, pending, _ = port(FakeBridge(delivered=False))
-    assert await p.requester(client=Client(), request_id="r")(request()) == "deny"
+    assert await p.requester(client=Client(), request_id="r")(request()) == "undelivered"
+    assert pending == {}
+
+
+@pytest.mark.asyncio
+async def test_a_connection_error_is_undelivered_not_a_deny():
+    class BrokenBridge(FakeBridge):
+        async def send_request_message(self, **kwargs):
+            raise ConnectionError("gone")
+
+    p, pending, _ = port(BrokenBridge())
+    assert await p.requester(client=Client(), request_id="r")(request()) == "undelivered"
+    assert pending == {}
     assert pending == {}
 
 

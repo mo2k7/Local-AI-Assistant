@@ -283,8 +283,13 @@ enum SandboxProfile {
     /// attributes, exclude, sparse-checkout); `objects/info` is re-allowed after it.
     static var gitInfoDirSource: String { gitBlanketSource + "(.*/)?" + ci("info") + "(/|$)" }
 
-    /// 81f addendum: no name with a non-ASCII byte anywhere under a git folder, so a name
-    /// APFS folds onto a protected one (`alternateſ`, `conﬁg`, `hooKs`) can never be made.
+    /// 81f addendum: no name with a non-ASCII byte anywhere under a git folder. The sandbox
+    /// folds ſ, Kelvin K, ﬁ/ﬀ/… and ß to ASCII BEFORE it matches (probed by the lane S
+    /// review), so this deny fires only for letters that don't fold (é, İ, Ω, …); a folded
+    /// name (`alternateſ`, `conﬁg`, `hooKs`) is judged by the ASCII rules, as APFS names it,
+    /// and so still can't reach a protected name. `gitDirWriteAllowed` (and the backend's
+    /// twin) deny every non-ASCII name as written: stricter than the sandbox, the safe
+    /// direction (a card or refusal where the sandbox would allow the write).
     static var gitNonASCIISource: String { gitBlanketSource + ".*[^ -~]" }
 
     /// What git writes in `objects/info` (packs, commit-graph, commit-graphs/…), re-allowed
@@ -324,8 +329,9 @@ enum SandboxProfile {
     /// patterns as the profile; the backend's `classifier.git_dir_write_allowed` twin is
     /// pinned by tests/fixtures/shell/grant_rules.json).
     static func gitDirWriteAllowed(_ rawPath: String) -> Bool {
-        // 81f addendum: a non-ASCII name under a git folder is denied as written (the
-        // profile sees the raw bytes); everything else is judged APFS-folded.
+        // 81f addendum: a non-ASCII name under a git folder is denied as written; everything
+        // else is judged APFS-folded. The sandbox itself folds ſ/K/ﬁ/ß to ASCII before it
+        // matches, so for those letters this is stricter than the profile (the safe way).
         let rawRange = NSRange(rawPath.startIndex..., in: rawPath)
         if gitNonASCIIPattern?.firstMatch(in: rawPath, range: rawRange) != nil { return false }
         let path = apfsFold(rawPath)                     // Ruling 81f

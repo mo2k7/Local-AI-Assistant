@@ -29,6 +29,10 @@ logger = logging.getLogger(__name__)
 #: the model so, audits it as a timeout, and never makes it sticky. Every caller that
 #: accepts only "once"/"always" treats it as not approved.
 APPROVAL_TIMEOUT: ApprovalDecision = cast(ApprovalDecision, "timeout")
+#: Ruling 82d addendum: the card couldn't be shown (not delivered, or the connection failed).
+#: Not the owner's "no" either: nothing runs, the tool says so, audits it as undelivered and
+#: never makes it sticky. Callers that accept only "once"/"always" treat it as not approved.
+APPROVAL_UNDELIVERED: ApprovalDecision = cast(ApprovalDecision, "undelivered")
 
 
 class IPCApprovalPort:
@@ -76,12 +80,12 @@ class IPCApprovalPort:
                 require_in_flight=True,
             )
             if not delivered:
-                return "deny"
+                return APPROVAL_UNDELIVERED
             approved = await asyncio.wait_for(future, timeout=self._timeout_s)
         except asyncio.TimeoutError:
             return APPROVAL_TIMEOUT
         except ConnectionError:
-            return "deny"
+            return APPROVAL_UNDELIVERED
         finally:
             self._pending.pop(approval_id, None)
             answer = self._responses.pop(approval_id, None)

@@ -1096,7 +1096,9 @@ _GIT_INFO_DIR_RE = re.compile(r"\.git/(?:.*/)?info(?:/|$)", re.ASCII)
 #: What git writes in objects/info, re-allowed after the info deny (never alternates).
 _GIT_OBJECTS_INFO_RE = re.compile(
     r"\.git/" + _GIT_SUB + r"objects/info/(?:[^/]+|commit-graphs/[^/]+)$", re.ASCII)
-#: 81f addendum: no name with a non-ASCII byte under a git folder, judged as written.
+#: 81f addendum: no name with a non-ASCII byte under a git folder, judged as written. The
+#: sandbox folds ſ/K/ﬁ/ß to ASCII before matching, so for those letters this is stricter
+#: than the profile (the safe direction).
 _GIT_NON_ASCII_RE = re.compile(r"\.[gG][iI][tT]/.*[^ -~]", re.DOTALL)
 _GIT_INSIDE_FOLDED_RE = re.compile(r"\.git(?:/|$)", re.ASCII)
 
