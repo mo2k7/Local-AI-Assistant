@@ -669,6 +669,24 @@ final class AppState: ObservableObject {
     /// Decides when the one-time "Touch ID for sudo" setup sheet may appear.
     let sudoSetupPolicy = SudoSetupPromptPolicy()
 
+    /// Final review D1: re-sends `device.register` when the capabilities changed (Touch
+    /// ID for sudo set up), on the sudo sheet closing and on the app becoming active.
+    lazy var deviceRegistrationRefresher = DeviceRegistrationRefresher(
+        capabilities: { [weak self] in self?.deviceBridgeManifest.capabilityNames ?? [] },
+        register: { [weak self] names in
+            guard let self else { return }
+            self.registeredDevice = try await self.ipcClient.registerDevice(
+                self.deviceBridgeManifest, capabilities: names)
+        })
+    #if os(macOS)
+    private var deviceRefreshObserver: NSObjectProtocol?
+    #endif
+
+    /// Re-registers the device if its capabilities changed since the last registration.
+    func refreshDeviceRegistration() async {
+        await deviceRegistrationRefresher.refreshIfChanged()
+    }
+
     #if os(macOS)
     /// Computer-Use OS-action agent: handles `computer.*` IPC lifecycle events
     /// (screen capture + pointer/keyboard/app/shell execution) on macOS.
@@ -797,6 +815,14 @@ final class AppState: ObservableObject {
         _ = restorePersistedSessionBootstrapState()
         setupBindings()
         setupBackendCallbacks()
+        #if os(macOS)
+        // D1: the owner coming back from Terminal after setting up Touch ID for sudo.
+        deviceRefreshObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in await self?.refreshDeviceRegistration() }
+        }
+        #endif
 
         // NOTE: We deliberately do NOT re-forward ChatState/ConnectionState
         // objectWillChange into AppState. Re-forwarding re-rendered every view
@@ -848,6 +874,7 @@ final class AppState: ObservableObject {
                     }
                 } else {
                     self.registeredDevice = nil
+                    self.deviceRegistrationRefresher.reset()
                     self.stopReconciliationLoop()
                     self.resetDisconnectedUIState()
                     self.scheduleReconnectIfEligible(wasConnected: wasConnected)
@@ -1343,8 +1370,11 @@ final class AppState: ObservableObject {
         try await ipcClient.connect(toWebSocketURL: url)
         lastConnectedEndpointURL = url
         lastConnectedAuthToken = authToken
-        let registered = try await ipcClient.registerDevice(deviceBridgeManifest)
+        let capabilityNames = deviceBridgeManifest.capabilityNames
+        let registered = try await ipcClient.registerDevice(
+            deviceBridgeManifest, capabilities: capabilityNames)
         registeredDevice = registered
+        deviceRegistrationRefresher.didRegister(capabilityNames)
         
         // Perform health check after connecting
         await performHealthCheck()

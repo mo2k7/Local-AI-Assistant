@@ -138,6 +138,10 @@ struct MainPanelView: View {
                         onDontShowAgain: { appState.sudoSetupPolicy.dontShowAgain() }
                     )
                 }
+                // D1: however the sheet closes, report a Touch ID set up meanwhile.
+                .onDisappear {
+                    Task { @MainActor in await appState.refreshDeviceRegistration() }
+                }
             }
             #endif
 
