@@ -23,6 +23,7 @@ from agent_host.computer_use.screen_state import Element, ScreenState
 from agent_host.computer_use.types import SessionPolicy
 from tests.unit.cu_live_fakes import (
     TEXT,
+    FakeActuator,
     Harness,
     act,
     done,
@@ -2716,3 +2717,93 @@ async def test_settle_seconds_in_end_of_session_metrics() -> None:
     assert (await off.run()).ok
     assert off.audits[-1]["settle_seconds"] == 0.0
     assert off.audits[-1]["settle_reads"] == 0
+
+
+
+# --- A11 benchmark finding: a note's perceive must not strand an id-less action -------------
+
+
+class _EpochActuator(FakeActuator):
+    """Refuses an act whose perceive_id is not the screen's latest perceive, as the app does
+    (Ruling 86: every perceive, image-less ones included, starts a new epoch)."""
+
+    def __init__(self, latest: Any) -> None:
+        super().__init__()
+        self._latest = latest
+
+    async def act(self, payload: dict, *, perceive_id: int | None = None) -> ActResult:
+        if perceive_id != self._latest():
+            self.payloads.append(payload)
+            self.perceive_ids.append(perceive_id)
+            return ActResult(False, "screen changed since this action was planned", "ax",
+                             {"found": True}, None)
+        return await super().act(payload, perceive_id=perceive_id)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", [
+    ("open_app", {"name": "Notes"}),
+    ("wait", {"ms": 200}),
+    ("navigate", {"url": "https://example.com/next"}),
+])
+async def test_complete_step_note_then_idless_action_is_not_refused_as_stale(
+    action: tuple[str, dict[str, Any]],
+) -> None:
+    """A multi-call reply [complete_step, open_app]: the note perceives (a new epoch in the
+    app), and an action with no screen target has no pre-check to perceive again, so it used
+    to carry the planned screen's perceive_id and the app refused it as stale. It must look
+    once more (same app, window and host) and act on that perceive."""
+    from dataclasses import replace
+
+    base = screen(el(4, "AXStaticText", "Figures noted", (100.0, 100.0, 200.0, 20.0)),
+                  app="Safari", bundle="com.apple.Safari", url="https://example.com/")
+    states = [replace(base, perceive_id=i) for i in range(1, 12)]
+    h = Harness(
+        [turn([("set_plan", {"steps": ["Note the figures"]})], None),
+         turn([("complete_step", {"step_id": "step-1", "evidence": "Figures noted"})], action),
+         done("Figures noted")],
+        states, decisions=["once"],
+    )
+    seen: list[int] = []
+    original = h.screen.perceive
+
+    async def perceive(*, want_image: bool = True) -> ScreenState:
+        state = await original(want_image=want_image)
+        seen.append(state.perceive_id)
+        return state
+
+    h.screen.perceive = perceive  # type: ignore[method-assign]
+    h.actuator = _EpochActuator(lambda: seen[-1] if seen else None)
+    h.session._actuator = h.actuator
+    outcome = await h.run()
+
+    assert outcome.ok, outcome.error
+    assert [p["type"] for p in h.actuator.finished] == [action[0]]  # acted once, accepted
+    assert len(h.actuator.payloads) == 1  # never refused, never retried
+    item = next(i for i in h.history(2) if i.action.name == action[0])
+    assert item.ok, item.note
+
+
+@pytest.mark.asyncio
+async def test_idless_action_after_a_note_is_not_sent_when_the_window_changed() -> None:
+    from dataclasses import replace
+
+    base = screen(el(4, "AXStaticText", "Figures noted", (100.0, 100.0, 200.0, 20.0)),
+                  app="Safari", bundle="com.apple.Safari", url="https://example.com/")
+    other = replace(base, window_title="Another window")
+    states = [replace(s, perceive_id=i) for i, s in
+              # plan screen, the note's look, the look before acting (another window), then
+              # the screens the model re-plans and finishes on
+              enumerate([base, base, other, base, base, base], start=1)]
+    h = Harness(
+        [turn([("set_plan", {"steps": ["Note the figures"]})], None),
+         turn([("complete_step", {"step_id": "step-1", "evidence": "Figures noted"})],
+              ("navigate", {"url": "https://example.com/next"})),
+         done("Figures noted")],
+        states, decisions=["once"],
+    )
+    outcome = await h.run()
+    assert outcome.ok, outcome.error
+    assert h.actuator.payloads == []  # planned on one window, another is in front: not sent
+    stale = [i for i in h.history(2) if i.action.name == "navigate"]
+    assert len(stale) == 1 and not stale[0].ok and "changed" in stale[0].note

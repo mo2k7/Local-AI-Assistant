@@ -525,6 +525,8 @@ class LiveSession:
         self._checkpoint_writes = 0
         self._last_checkpoint: str | None = None
         self._last_perceived_at = 0.0
+        #: The perceive_id of the most recent perceive (any kind): the app's current epoch.
+        self._last_perceive_id = -1
         self._reused_read_screens = 0
         # Settle re-reads (A5): time spent waiting and looking again, how many were taken,
         # and how many found a late effect (each one a false "no visible effect" avoided).
@@ -1337,6 +1339,7 @@ class LiveSession:
                     state = replace(state, image_omitted=True)
                 self._latest_state = state
                 self._last_perceived_at = time.monotonic()
+                self._last_perceive_id = state.perceive_id
                 return state
             except Interrupted:
                 if self.controls.stopped:
@@ -1696,9 +1699,24 @@ class LiveSession:
         app for no image (``want_image=False``): the capture and encode are skipped, the
         secure-field scan and the element map are not. The returned screen is therefore
         image-less; the caller takes a full perceive before the model plans on it.
+
+        An action with no screen target is not re-verified, with one exception: when a note
+        in the same reply (``complete_step``) perceived after planning, the app's epoch has
+        moved on (Ruling 86), so it is checked on one more image-less perceive for the same
+        app, window and web host, and acts on that perceive.
         """
         if action.name in _NOT_SCREEN_RESOLVED:
-            return state, action
+            if state.perceive_id < 0 or state.perceive_id == self._last_perceive_id:
+                return state, action
+            # A note in the same reply (complete_step) perceived after planning, and the app
+            # refuses an act stamped with an older perceive (Ruling 86). Nothing here reads
+            # the screen's targets, so look once more (text only) and act on that perceive,
+            # but only if it is still the app, window and web host it was planned on.
+            fresh = await self._perceive(want_image=False)
+            if (fresh.bundle_id, fresh.window_title, _host(fresh.url)) != (
+                    state.bundle_id, state.window_title, _host(state.url)):
+                return fresh, None
+            return fresh, action
         needs_element = "element_id" in action.args or "to_element_id" in action.args
         planned_targets = _target_sigs(action, state)
         fresh = state
