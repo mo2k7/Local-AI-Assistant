@@ -488,6 +488,13 @@ class MemoryStore:
         key = hmac.new(self._master_key, b"computer-checkpoint-key:v1", hashlib.sha256).digest()
         return CryptoBox(key)
 
+    def shell_allow_key(self) -> bytes:
+        """Separate purpose key for the shell's exact-command allow list (S2/S4a)."""
+        import hashlib
+        import hmac
+
+        return hmac.new(self._master_key, b"shell-allow-key:v1", hashlib.sha256).digest()
+
     # ------------------------------------------------------------------
     # setup
     # ------------------------------------------------------------------

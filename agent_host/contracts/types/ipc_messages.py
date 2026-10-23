@@ -225,6 +225,13 @@ class StreamChunk(IPCMessage):
         return cls(id=request_id, delta=text, done=True)
 
 
+def _without_approval_id(arguments: Any) -> Any:
+    """Model tool arguments minus any ``approval_id`` key (Ruling 21)."""
+    if isinstance(arguments, dict) and "approval_id" in arguments:
+        return {k: v for k, v in arguments.items() if k != "approval_id"}
+    return arguments
+
+
 @dataclass
 class ToolCallNotification(IPCMessage):
     """Tool call notification sent to frontend."""
@@ -242,7 +249,33 @@ class ToolCallNotification(IPCMessage):
         result: Optional[str] = None,
         error: Optional[str] = None,
     ) -> "ToolCallNotification":
-        """Creates a tool call notification."""
+        """Creates a tool call notification for a tool call.
+
+        A model-authored ``approval_id`` argument is dropped (Ruling 21): the app renders
+        any PENDING card whose arguments carry one as an owner-approval card, so only
+        :meth:`approval_request` may set it.
+        """
+        return cls._build(
+            request_id, name, _without_approval_id(arguments), status, result, error
+        )
+
+    @classmethod
+    def approval_request(
+        cls, request_id: str, name: str, fields: dict[str, Any], *, result: Optional[str] = None
+    ) -> "ToolCallNotification":
+        """The PENDING owner-approval card (``fields`` carries the backend's ``approval_id``)."""
+        return cls._build(request_id, name, dict(fields), ToolCallStatus.PENDING, result, None)
+
+    @classmethod
+    def _build(
+        cls,
+        request_id: str,
+        name: str,
+        arguments: dict[str, Any],
+        status: ToolCallStatus,
+        result: Optional[str],
+        error: Optional[str],
+    ) -> "ToolCallNotification":
         tool_data = {
             "name": name,
             "arguments": arguments,
@@ -305,7 +338,12 @@ class ResultMessage(IPCMessage):
         """Creates a result message."""
         result_data: dict[str, Any] = {"content": content}
         if tool_calls:
-            result_data["tool_calls"] = tool_calls
+            # The model's tool arguments never carry an approval_id to the app (Ruling 21).
+            result_data["tool_calls"] = [
+                {**call, "arguments": _without_approval_id(call["arguments"])}
+                if isinstance(call, dict) and "arguments" in call else call
+                for call in tool_calls
+            ]
         return cls(id=request_id, result=result_data)
 
 
