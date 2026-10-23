@@ -4,6 +4,7 @@ import copy
 import hashlib
 import json
 import threading
+import unicodedata
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -14,6 +15,15 @@ from agent_host.adapters.tools.files.plan import FilePlanBuilder
 from agent_host.adapters.tools.files.undo import UndoStore, fingerprint
 from agent_host.contracts.types.approval import ApprovalRequest
 from agent_host.contracts.types.result import Failure
+
+
+def _display(value: Any) -> str:
+    """JSON-quoted path for the approval card. Format characters (bidi overrides,
+    isolates, zero-width, BOM) are escaped so a name cannot display misleadingly."""
+    text = json.dumps(value, ensure_ascii=False)
+    return "".join(
+        f"\\u{ord(ch):04x}" if unicodedata.category(ch) == "Cf" else ch for ch in text
+    )
 
 
 # A direct (unapproved) copy is bounded so it cannot fill the disk without review.
@@ -89,8 +99,8 @@ class FileChanges:
     def diff_lines(ops: list[dict[str, Any]]) -> list[str]:
         lines = []
         for op in ops:
-            source = json.dumps(op["src"], ensure_ascii=False)
-            destination = json.dumps(op.get("dest"), ensure_ascii=False)
+            source = _display(op["src"])
+            destination = _display(op.get("dest"))
             if op["op"] == "delete":
                 lines.append(f"DELETE {source} → Trash")
             else:
@@ -109,7 +119,12 @@ class FileChanges:
                 title="Apply file changes",
                 detail="\n".join(self.diff_lines(plan["ops"])),
                 reasons=("Apply the exact reviewed file-operation plan",),
-                risk="high" if any(op["op"] == "delete" for op in plan["ops"]) else "medium",
+                # Deletion and overwriting (the existing destination goes to the
+                # Trash) are the irreversible-looking changes.
+                risk="high" if any(
+                    op["op"] == "delete" or op.get("overwrite_policy") == "overwrite"
+                    for op in plan["ops"]
+                ) else "medium",
                 offers_always=False,
                 requires_owner_auth=False,
             )
