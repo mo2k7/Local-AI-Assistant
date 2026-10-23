@@ -492,19 +492,35 @@ def shell_events(msgs: list[dict[str, Any]], action: str) -> list[dict[str, Any]
 
 
 def processes_under(*markers: str) -> list[str]:
-    """``ps`` lines of live processes whose command line or environment names one of
-    ``markers`` (the suite's temp root, which is every engine process's HOME/TMPDIR):
-    anything the suite started and didn't clean up."""
-    out = subprocess.run(["/bin/ps", "-axwwE", "-o", "pid=,ppid=,pgid=,stat=,command="],
-                         capture_output=True, text=True, check=True).stdout
-    me = str(os.getpid())
-    found = []
-    for line in out.splitlines():
+    """Live processes the suite started and didn't clean up: those whose command line or
+    environment names one of ``markers`` (the suite's temp root, every engine process's
+    HOME/TMPDIR), or whose working directory is under one. Sandboxed processes hide their
+    environment from ``ps``, so the working directory (``lsof``) is what finds them."""
+    me = {str(os.getpid())}
+    ps = subprocess.run(["/bin/ps", "-axwwE", "-o", "pid=,ppid=,pgid=,stat=,command="],
+                        capture_output=True, text=True, check=True).stdout
+    lines: dict[str, str] = {}
+    for line in ps.splitlines():
         fields = line.split(None, 4)
-        if len(fields) < 5 or fields[0] == me or "/bin/ps " in fields[4]:
+        if len(fields) == 5:
+            lines[fields[0]] = line.strip()
+    cwds: dict[str, str] = {}
+    lsof = subprocess.run(["/usr/sbin/lsof", "-nP", "-a", "-d", "cwd", "-u", str(os.getuid()),
+                           "-Fpn"], capture_output=True, text=True, check=False).stdout
+    pid = ""
+    for entry in lsof.splitlines():
+        if entry.startswith("p"):
+            pid = entry[1:]
+        elif entry.startswith("n") and pid:
+            cwds[pid] = entry[1:]
+    found = []
+    for pid, line in lines.items():
+        command = line.split(None, 4)[4]
+        if pid in me or command.startswith(("/bin/ps ", "/usr/sbin/lsof ")):
             continue
-        if any(m in fields[4] for m in markers):
-            found.append(line.strip()[:300])
+        cwd = cwds.get(pid, "")
+        if any(m in command or cwd.startswith(m) for m in markers):
+            found.append(f"{line} [cwd={cwd}]")
     return found
 
 

@@ -173,4 +173,4 @@ def world(harness_binary: Path, tmp_path_factory: pytest.TempPathFactory) -> Ite
         while leftovers and time.monotonic() < deadline:
             time.sleep(0.2)
             leftovers = processes_under(str(root))
-        assert not leftovers, f"processes left behind: {leftovers}"
+        assert not leftovers, f"processes left behind: {[p[:300] for p in leftovers]}"
