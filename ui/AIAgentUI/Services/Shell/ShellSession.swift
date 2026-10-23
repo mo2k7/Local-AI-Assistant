@@ -39,6 +39,15 @@ struct ShellRunResult: Sendable, Equatable {
     /// A one-line note for the model about a recovered condition, e.g. the
     /// previous working directory no longer existing (F3 / Ruling 62c).
     var notice: String? = nil
+    /// The model's text for this run (Ruling 62h): ONE redaction pass over the
+    /// raw output (up to the cap), never derived from the drawer stream. The
+    /// backend sends it as `shell.done.output`.
+    var modelOutput: String = ""
+    /// Bytes not in `modelOutput`: past the cap, plus a dropped incomplete last
+    /// line (`shell.done.output_truncated_bytes`).
+    var modelOutputTruncatedBytes: Int = 0
+    /// The signal that ended the shell (B-M5); nil when it exited normally.
+    var signal: Int32? = nil
 }
 
 /// One chat's shell. Rulings 56 / 62a: NOT a persistent bash — each command
@@ -75,35 +84,36 @@ struct ShellRunResult: Sendable, Equatable {
 ///   shell under an extended profile, for that one run. Ruling 28: it starts
 ///   from the session's FIXED clean environment plus the cwd only — NO exported
 ///   variables are carried in, so nothing the model set earlier can steer it.
-///   The run's own cwd/export changes are carried back.
+///   Ruling 62d: only its (validated) cwd is carried back, never its exports.
 /// - The environment is exactly PATH, HOME, TMPDIR, LANG and TERM=dumb, plus
 ///   the non-interactive / git hardening (PAGER, NO_COLOR, GIT_*), set fresh for
 ///   each `bash -c`; functions, aliases and shell options never carry (new
 ///   process each time), so nothing a prior command left can hijack the next.
-/// - Output to the UI is capped at `outputCap` bytes per run (the rest is
-///   counted) and redacted with `ShellRedactor`, holding an overlap so a secret
-///   never splits across a flush boundary (I3), and flushing held non-secret
-///   output on a short timer so streaming output is shown promptly (F6).
+/// - Output is capped at `outputCap` bytes per run (the rest is counted). The
+///   model's text (`ShellRunResult.modelOutput`) is one redaction pass over the
+///   raw output (Ruling 62h); the drawer stream is a best-effort, fail-closed
+///   live view (`RunCollector`).
 /// - A timeout or Stop sends SIGTERM to the shell's group and to descendants
 ///   that left it, SIGKILL after `graceSeconds`; the next command runs in the
 ///   carried cwd (or a fallback if it is gone).
 /// - A password or confirmation prompt left waiting stops the run.
 /// - Background runs leave their work in the shell's own process group; the app
 ///   discovers it from the OS after the shell exits and tracks it in
-///   `backgroundJobs`; `terminate()` kills them all.
+///   `backgroundJobs` (group verified against recorded identities before any
+///   signal — Ruling 62g); `terminate()` kills them all.
 /// - A privileged (`sudo -k …`) run goes through `runPrivileged`: it is an
 ///   argv (not a shell string) exec'd OUTSIDE the sandbox on its own pty.
 ///
-/// Known gaps (documented): a process that double-forks (its parent exits) is
-/// re-parented to launchd and escapes the kill — including one started by an
+/// Known gaps (documented): a process that double-forks (its parent exits), or
+/// a background process that leaves the group (`setsid` / `setpgid`) before
+/// the app has recorded it, escapes the kill — including one started by an
 /// ELEVATED run, which then keeps that run's extra sandbox rights; it is still
 /// sandboxed, and if it keeps fd 3 open the state report is read best-effort
-/// (bounded, never blocking the run). A single non-delimited secret longer than
-/// the redactor's hold bound could split on the display (real tokens are far
-/// shorter; key bodies are block-handled); a `key:`/`KEY=` whose value lands on
-/// a later line than the latency flush can show the key line before the value
-/// is masked — real secrets are usually inline and prompts are caught by prompt
-/// detection.
+/// (bounded, never blocking the run). A member recorded before it left the
+/// group is still signalled by identity. The setsid-after-registration case is
+/// covered; setsid-before-registration is not. Carried env (Ruling 62f) only
+/// ever reaches default-profile runs, so a variable the family filter misses
+/// can only run code with rights the model already has.
 actor ShellSession {
     nonisolated let sessionId: String
     nonisolated let backgroundJobs = BackgroundJobs()
@@ -256,6 +266,7 @@ actor ShellSession {
                                              cap: outputCap, forward: onOutput, capture: false, detectPrompts: true)
 
         var exitCode: Int32?
+        var signal: Int32?
         var backgroundPid: Int32?
         var newCwd = cwd
         if r.background, end == .exited {
@@ -263,19 +274,28 @@ actor ShellSession {
             // the command printed. Reap the shell WITHOUT killing its group, then
             // register the live group members that outlived it (its own process
             // group — the backgrounded subshell shares it).
-            exitCode = (await process.reapOnly()).flatMap(ShellProcess.exitCode(fromWaitStatus:))
+            let status = await process.reapOnly()
+            exitCode = status.flatMap(ShellProcess.exitCode(fromWaitStatus:))
+            signal = status.flatMap(ShellProcess.signal(fromWaitStatus:))
             let members = ProcessTree.liveGroupMembers(pgid: process.pid, excluding: process.pid)
             if let rep = members.first {
                 backgroundPid = rep.pid
+                // Ruling 62g: record the shell's identity (taken at launch,
+                // before the reap) and every member, so a later signal can
+                // prove the group is still this job's.
                 backgroundJobs.add(BackgroundJobs.Job(
                     runId: r.runId, pid: rep.pid, pgid: process.pid, command: r.command, startedAt: started,
-                    logPath: logURL(for: r.runId).path, identity: rep))
+                    logPath: logURL(for: r.runId).path, identity: rep, leader: process.leaderIdentity),
+                    members: members)
             }
         } else {
             if end != .exited { newCwd = ProcessTree.workingDirectory(of: process.pid) ?? cwd }
             let status = await process.terminate(grace: end == .exited ? 0 : graceSeconds,
                                                  keepGroups: backgroundJobs.groupIds)
-            if end == .exited { exitCode = status.flatMap(ShellProcess.exitCode(fromWaitStatus:)) }
+            if end == .exited {
+                exitCode = status.flatMap(ShellProcess.exitCode(fromWaitStatus:))
+                signal = status.flatMap(ShellProcess.signal(fromWaitStatus:))
+            }
         }
 
         // Adopt the post-command cwd + exports only from a well-formed report
@@ -288,14 +308,15 @@ actor ShellSession {
         }
         lastCwd = newCwd
 
-        let hint = Self.commandHint(output: collector.displayTail, command: r.command, cwd: newCwd, home: home,
+        let hint = Self.commandHint(output: collector.modelOutput, command: r.command, cwd: newCwd, home: home,
                                     exitCode: exitCode)
         return ShellRunResult(exitCode: exitCode, durationMs: Self.ms(since: started), cwd: newCwd,
                               timedOut: end == .timeout, stopped: end == .stopped,
                               refused: end == .prompt ? Self.promptRefusal : nil,
                               truncatedBytes: collector.truncated, hint: hint,
                               resolvedExtraWritePaths: resolvedExtra.map(\.path), backgroundPid: backgroundPid,
-                              notice: notice)
+                              notice: notice, modelOutput: collector.modelOutput,
+                              modelOutputTruncatedBytes: collector.modelOutputTruncatedBytes, signal: signal)
     }
 
     // MARK: cwd resolution (F3 / Ruling 62c)
@@ -313,9 +334,13 @@ actor ShellSession {
         return ("/", "The previous working directory no longer exists; now in /.")
     }
 
-    /// The report's cwd, if it is a usable directory (else nil → keep previous).
+    /// The report's cwd, if it is an ABSOLUTE usable directory with no `.` /
+    /// `..` components (B-M2: a relative one would resolve against the app's
+    /// own cwd); else nil → keep the previous cwd.
     private func adoptableCwd(_ cwd: String) -> String? {
-        Self.isUsableDirectory(cwd) ? cwd : nil
+        guard cwd.hasPrefix("/"),
+              !cwd.split(separator: "/").contains(where: { $0 == "." || $0 == ".." }) else { return nil }
+        return Self.isUsableDirectory(cwd) ? cwd : nil
     }
 
     private static func isUsableDirectory(_ path: String) -> Bool {
@@ -359,12 +384,13 @@ actor ShellSession {
     /// app can find it from the OS after the shell exits — F1) with fd 3 closed
     /// so it never holds the report pipe open.
     private func framedScript(_ r: ShellRunRequest) -> String {
-        // The report: a magic header, the cwd, then name\0value\0 pairs — all on
-        // fd 3. Written by the EXIT trap so it reflects the final cwd/env and
-        // can't be ended early.
-        let report = "{ printf '\(Self.reportMagic)\\0%s\\0' \"$PWD\"; "
-            + "for __aia_k in $(compgen -e 2>/dev/null); do printf '%s\\0%s\\0' \"$__aia_k\" \"${!__aia_k}\"; done; "
-            + "} >&3 2>/dev/null"
+        // The report: a magic header, then `NAME=VALUE\0` for every exported
+        // variable (the cwd is `PWD`) — all on fd 3. Written by the EXIT trap so
+        // it reflects the final cwd/env and can't be ended early. B-M3: the env
+        // comes from `/usr/bin/env -0` by absolute path (no function can shadow
+        // it, and there is no word splitting, so `IFS` or a function named
+        // `printf`/`compgen` can't corrupt it).
+        let report = "{ builtin printf '\(Self.reportMagic)\\0'; /usr/bin/env -0; } >&3 2>/dev/null"
         let trap = "trap \(Self.quoted(report)) EXIT\n"
         if r.background {
             return Self.startupScript + "\n" + trap
@@ -439,8 +465,14 @@ actor ShellSession {
             in: name, range: NSRange(location: 0, length: (name as NSString).length)) != nil else { return false }
         if neverCarried.contains(name) { return false }
         let u = name.uppercased()
+        if programVariables.contains(u) || u.hasPrefix("PKG_CONFIG") { return false }
         for suffix in ["LIB", "LIBS", "PATH", "PATHS", "_HOME", "HOME", "RC", "RCFILE", "OPTS", "OPTIONS",
-                       "FLAGS", "ARGS", "_SHELL", "SHELL", "PRELOAD", "CONFIG", "DIR", "DIRS"]
+                       "FLAGS", "ARGS", "_SHELL", "SHELL", "PRELOAD", "CONFIG", "DIR", "DIRS",
+                       // Ruling 62f: names that select a program or load code.
+                       "_LIBRARY", "LIBRARY", "INIT", "RUNTIME", "_WRAPPER", "WRAPPER", "_EXEC", "EXEC", "_EXE",
+                       "_PROGRAM", "PROGRAM", "_COMMAND", "COMMAND", "_CMD", "CMD", "_BIN", "_BINARY",
+                       "_INTERPRETER", "_TOOL", "LAUNCHER", "EDITOR", "EDIT", "INPUTS", "HOOKS", "HOOK",
+                       "PROFILE", "PROFILE_USER", "PROFILE_SITE"]
         where u.hasSuffix(suffix) { return false }
         if u.contains("_CONFIG") || u.contains("CONFIG_") { return false }
         for prefix in ["LD_", "DYLD_", "BASH", "ENV", "GIT_", "PYTHON", "PERL", "RUBY", "GEM_", "BUNDLE_",
@@ -451,13 +483,25 @@ actor ShellSession {
                        "SSH_", "GPG", "GNUPG", "TZ", "LC_", "LANG", "HOME", "TMPDIR", "PS1", "PS2", "PS3", "PS4",
                        "PROMPT", "IFS", "CDPATH", "GLOBIGNORE", "HIST", "SHELLOPTS", "BASHOPTS", "POSIXLY",
                        "MALLOC", "OBJC_", "__CF", "CFFIXED", "DISPLAY", "LUA", "OPENSSL", "AUTH", "KUBE",
-                       "AWS_SHARED", "AWS_CONFIG", "DOCKER_", "TERM"]
+                       "AWS_SHARED", "AWS_CONFIG", "DOCKER_", "TERM",
+                       // Ruling 62f (+ verifier B's list): tool / interpreter families.
+                       "UV_", "TK_", "TCL_", "RUSTC", "RUST", "SWIFT", "VIM", "EXINIT", "GVIM", "EMACS", "CMAKE",
+                       "SDKROOT", "TOOLCHAINS", "BROWSER", "R_PROFILE", "R_ENVIRON", "TEX", "DOTNET", "CONDA_",
+                       "TMOUT", "SVN_", "FZF_", "MAKE", "PKG_CONFIG"]
         where u.hasPrefix(prefix) { return false }
         if u == "ENV" || u == "TERM" { return false }
         return true
     }
 
     private static let envNamePattern = try! NSRegularExpression(pattern: "^[A-Za-z_][A-Za-z0-9_]{0,127}$")
+
+    /// Ruling 62f: make's implicit program variables and other bare tool names
+    /// (`make clean` runs `$(RM)`, a build runs `$(CC)`, …).
+    static let programVariables: Set<String> = [
+        "AR", "AS", "LD", "NM", "RM", "CC", "CXX", "CPP", "FC", "F77", "STRIP", "RANLIB", "OBJCOPY", "OBJDUMP",
+        "LEX", "YACC", "M4", "MAKE", "INSTALL", "PC", "CO", "GET", "MAKEINFO", "TEX", "WEAVE", "TANGLE", "CWEAVE",
+        "CTANGLE", "TEXI2DVI", "LINT", "GPERF", "BISON", "FLEX", "SED", "AWK", "SHELL", "PERL", "PYTHON", "RUBY",
+        "NODE", "JAVA", "GO", "CARGO", "SUDO", "SSH", "SCP", "RSYNC", "GIT", "CURL", "WGET", "TAR", "ZIP", "UNZIP"]
 
     // MARK: Extra write path validation (I7)
 
@@ -735,10 +779,13 @@ actor ShellSession {
     private func runPrivileged(_ r: ShellRunRequest,
                                started: Date,
                                onOutput: @escaping @Sendable (String) -> Void) async -> ShellRunResult {
-        func result(exitCode: Int32?, end: RunCollector.End, cwd: String, truncated: Int) -> ShellRunResult {
+        func result(exitCode: Int32?, end: RunCollector.End, cwd: String, truncated: Int,
+                    collector: RunCollector? = nil, signal: Int32? = nil) -> ShellRunResult {
             ShellRunResult(exitCode: exitCode, durationMs: Self.ms(since: started), cwd: cwd,
                            timedOut: end == .timeout, stopped: end == .stopped,
-                           refused: end == .prompt ? Self.promptRefusal : nil, truncatedBytes: truncated)
+                           refused: end == .prompt ? Self.promptRefusal : nil, truncatedBytes: truncated,
+                           modelOutput: collector?.modelOutput ?? "",
+                           modelOutputTruncatedBytes: collector?.modelOutputTruncatedBytes ?? 0, signal: signal)
         }
         let cwd = lastCwd
         func refuse(_ message: String) -> ShellRunResult {
@@ -780,12 +827,16 @@ actor ShellSession {
                                              runId: r.runId, cap: outputCap, forward: onOutput, capture: false,
                                              detectPrompts: true)
         var exitCode: Int32?
+        var signal: Int32?
         if end == .exited {
-            exitCode = (await process.terminate(grace: 0, keepGroups: [])).flatMap(ShellProcess.exitCode(fromWaitStatus:))
+            let status = await process.terminate(grace: 0, keepGroups: [])
+            exitCode = status.flatMap(ShellProcess.exitCode(fromWaitStatus:))
+            signal = status.flatMap(ShellProcess.signal(fromWaitStatus:))
         } else {
             await process.terminate(grace: graceSeconds, keepGroups: [])
         }
-        return result(exitCode: exitCode, end: end, cwd: cwd, truncated: collector.truncated)
+        return result(exitCode: exitCode, end: end, cwd: cwd, truncated: collector.truncated,
+                      collector: collector, signal: signal)
     }
 
     // MARK: Helpers
@@ -816,6 +867,8 @@ final class StateReportPipe: @unchecked Sendable {
     private var writeEnd: Int32
     private let lock = NSLock()
     private var buffer = [UInt8]()
+    /// More than `readCap` arrived: the report is discarded (B-M1).
+    private var overflowed = false
     private let done = DispatchSemaphore(value: 0)
     private var finished = false
 
@@ -849,7 +902,10 @@ final class StateReportPipe: @unchecked Sendable {
     var childFd: Int32 { writeEnd }
 
     private func append(_ bytes: ArraySlice<UInt8>, cap: Int) {
-        lock.withLock { if buffer.count < cap { buffer.append(contentsOf: bytes.prefix(cap - buffer.count)) } }
+        lock.withLock {
+            if buffer.count + bytes.count > cap { overflowed = true }
+            if buffer.count < cap { buffer.append(contentsOf: bytes.prefix(cap - buffer.count)) }
+        }
     }
 
     /// Closes the parent's copy of the write end after the spawn, so the pipe
@@ -859,16 +915,17 @@ final class StateReportPipe: @unchecked Sendable {
     }
 
     /// Reads the drained report, waiting briefly for the reader to finish. nil
-    /// when the report is absent, lacks the magic header, or is otherwise
-    /// unusable; the caller then keeps the previous cwd/env.
+    /// when the report is absent, oversized (B-M1: never a truncated one),
+    /// lacks the magic header, or is otherwise unusable; the caller then keeps
+    /// the previous cwd/env.
     func read() -> State? {
         closeChildEnd()
         // Wait for EOF (the usual case); a lingering fd-3 holder (a double-forked
         // daemon) never closes it, so cap the wait and take what was buffered.
         _ = done.wait(timeout: .now() + 0.3)
-        let data = lock.withLock { buffer }
+        let (data, over) = lock.withLock { (buffer, overflowed) }
         cancel()
-        return Self.parse(data)
+        return over ? nil : Self.parse(data)
     }
 
     func cancel() {
@@ -880,19 +937,24 @@ final class StateReportPipe: @unchecked Sendable {
         }
     }
 
-    /// Parses `AIA1\0<cwd>\0(<name>\0<value>\0)*`. Requires the magic header and
-    /// a non-empty cwd; keeps only identifier-named variables.
+    /// Parses `AIA1\0(<NAME>=<value>\0)*` (`/usr/bin/env -0` after the
+    /// header). Requires the magic header and a `PWD` entry (the cwd); keeps
+    /// only identifier-named variables.
     static func parse(_ data: [UInt8]) -> State? {
         guard data.count <= readCap else { return nil }
-        let fields = data.split(separator: 0, omittingEmptySubsequences: false).map { String(decoding: $0, as: UTF8.self) }
-        guard fields.count >= 2, fields[0] == ShellSession.reportMagic, !fields[1].isEmpty else { return nil }
+        let fields = data.split(separator: 0, omittingEmptySubsequences: false)
+        guard let first = fields.first, String(decoding: first, as: UTF8.self) == ShellSession.reportMagic else { return nil }
         var env: [String: String] = [:]
-        var i = 2
-        while i + 1 < fields.count {
-            if isIdentifier(fields[i]) { env[fields[i]] = fields[i + 1] }
-            i += 2
+        var cwd: String?
+        for field in fields.dropFirst() where !field.isEmpty {
+            guard let eq = field.firstIndex(of: UInt8(ascii: "=")) else { continue }
+            let name = String(decoding: field[field.startIndex..<eq], as: UTF8.self)
+            let value = String(decoding: field[(eq + 1)...], as: UTF8.self)
+            if name == "PWD" { cwd = value; continue }
+            if isIdentifier(name) { env[name] = value }
         }
-        return State(cwd: fields[1], env: env)
+        guard let cwd, !cwd.isEmpty else { return nil }
+        return State(cwd: cwd, env: env)
     }
 
     private static func isIdentifier(_ s: String) -> Bool {

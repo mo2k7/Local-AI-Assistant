@@ -108,8 +108,15 @@ struct ShellSessionFixRound2Tests {
         let s = fx.session(graceSeconds: 0.5)
         // `wait` reaps the signalled child (avoiding a zombie that `kill -0`
         // would still see) and returns 128+signum when it was terminated.
-        let (r, out) = await s.exec("sleep 30 & p=$!; kill -TERM $p; wait $p 2>/dev/null; "
-                                    + "rc=$?; kill -0 $p 2>/dev/null && echo ALIVE || echo \"GONE rc=$rc\"")
+        // A-minor (round 5): a generous timeout so a loaded host can't time the
+        // run out before the in-sandbox kill / wait completes.
+        // The TERM is re-sent until the child is gone: on a loaded host the
+        // first one can land in the fork→exec window, before `sleep` runs.
+        let (r, out) = await s.exec("sleep 30 & p=$!; for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do "
+                                    + "kill -TERM $p 2>/dev/null; sleep 0.1; kill -0 $p 2>/dev/null || break; done; "
+                                    + "wait $p 2>/dev/null; "
+                                    + "rc=$?; kill -0 $p 2>/dev/null && echo ALIVE || echo \"GONE rc=$rc\"",
+                                    timeout: 120)
         #expect(r.exitCode == 0)
         #expect(out.contains("GONE"), "could not signal an in-sandbox child: \(out)")
         #expect(out.contains("rc=143"), "child was not terminated by SIGTERM: \(out)")   // 128 + SIGTERM(15)

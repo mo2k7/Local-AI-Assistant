@@ -113,7 +113,13 @@ enum DisclaimedSpawn {
             }
         }
         if let workingDirectory {
-            prepared.append(posix_spawn_file_actions_addchdir_np(&actions, workingDirectory))
+            // A post-fork, pre-exec chdir (the shared app must never chdir).
+            // The portable call exists from macOS 26; the `_np` one before.
+            if #available(macOS 26, *) {
+                prepared.append(posix_spawn_file_actions_addchdir(&actions, workingDirectory))
+            } else {
+                prepared.append(posix_spawn_file_actions_addchdir_np(&actions, workingDirectory))
+            }
         }
         guard prepared.allSatisfy({ $0 == 0 }) else { return .failure(.prepare) }
         // Ruling 99: never spawn with this app's TCC grants; no fallback.
