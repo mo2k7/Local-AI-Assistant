@@ -1361,7 +1361,11 @@ actor ShellSession {
                 box.collector = collector
                 if let runId { active = (runId, process, collector) }
                 process.attach(collector)
-                process.queue.asyncAfter(deadline: .now() + timeout) { collector.finish(.timeout) }
+                // Active runs are owned by the process, box and session. A finished
+                // run must not retain its raw/model output until this deadline.
+                process.queue.asyncAfter(deadline: .now() + timeout) { [weak collector] in
+                    collector?.finish(.timeout)
+                }
             }
         } onCancel: {
             if let collector = box.collector { process.queue.async { collector.finish(.stopped) } }

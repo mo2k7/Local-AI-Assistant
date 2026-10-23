@@ -267,3 +267,21 @@ T2 final verification: the real 1.1MB prompt workload passes the unchanged2s bud
 Python passes5,391 tests,8 existing skips,zero failures/errors/warnings in487.60s
 (wall489.420s);83% coverage. Changed-file Ruff and `git diff --check` pass. T2 is fixed;
 its commit id will be recorded in the next finding's evidence commit.
+
+T2 fix commit: `ee88451` (interactive refusal boundary; no new privilege).
+
+### T3: release completed collectors before their deadline
+
+`ShellCollectorLifetimeTests` observes the real engine through the forwarding closure's
+weak owner: a command emits20KB and finishes with a60s timeout, then the session ends.
+After only500ms for completed continuation frames to release, the owner must be gone.
+No production test seam, source-text assertion, or wait until the original deadline.
+RED: the owner remained alive (`task5-t3-red`,39.482s including build). The minimal fix
+makes the delayed deadline callback capture the collector weakly; the process, active
+session and continuation box still own active runs. GREEN:25 focused tests pass, including
+real timeout, Stop, sandbox and process-cleanup controls (12.565s,wall21.679s).
+
+T3 final gate: full Swift985 tests in30.550s (wall34.005s), only the8 expected AX issues;
+strict full Python5,391 passed,8 existing skips,zero failures/errors/warnings in514.52s
+(wall516.365s),83% coverage. `git diff --check` passes. No Python implementation changed.
+Logs/JSON/XML: `task5-t3-*`. The commit id will be recorded with the next finding.

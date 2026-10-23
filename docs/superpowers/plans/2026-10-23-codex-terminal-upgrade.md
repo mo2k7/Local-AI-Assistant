@@ -191,7 +191,7 @@ keep every existing test green, and update `docs/shell-protocol.md` (and its fix
   `terminal-review.md` with their commit ids.
 
 - [x] T2: prompt checks before/at/after the capture cap; RED/GREEN and full suites.
-- [ ] T3: release completed collectors before their original deadline.
+- [x] T3: release completed collectors before their original deadline; RED/GREEN and full suites.
 - [ ] T4: safe Swift toolchain compatibility and precise failure guidance.
 
 ### Task 6: Error-preserving truncation for model text
