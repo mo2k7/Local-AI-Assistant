@@ -389,6 +389,14 @@ confirmed; the original timeout's stack was not captured, so its exact time spli
 Focused async-runner, coverage and architecture checks pass28/28. The full strict suite
 passes this regression in0.451s and has only the missing-browser failures.
 
+**R11 — repository-wide lint also covers three older evidence/report scripts.** The plan's
+`agent_host tests` scope is clean after R8, but `ruff check .` exposes20 additional errors in
+two historical native-verification scripts and `scripts/generate_architecture_report.py`.
+The repairs expand grouped imports/compound statements and remove five unused local bindings,
+retaining every chart call. Syntax compilation and normalized AST comparison confirm only these
+changes; none of the report or native-verification scripts was executed. Repository-wide Ruff
+now passes with no exclusions, ignores or runtime fallback added. The final strict full-suite result is recorded below.
+
 The isolated WebKit2370 binary is missing. This is a dependency prerequisite, not a reproduced
 application bug. The latest strict full run (R10) has23 WebKit-related failures and no resource warnings/errors.
 The child-pytest regression passes in0.451s with the unchanged30s limit.
@@ -531,9 +539,18 @@ external site, real user document or other worktree was modified by these probes
   workloads, pass. The unrelated child-runner timeout remains a separate repair; no lint
   ignore, test skip, assertion relaxation or runtime fallback was added.
 
-- R10 (commit recorded in the next checkpoint): synthetic old-run retention RED1 failed
+- R10 `7713321`: synthetic old-run retention RED1 failed
   in2.19s (wall4.007s); focused28 passed in4.87s (wall5.915s), including real async plugins,
   coverage configuration and architecture. Full strict5097passed23missing-WebKit-failed8skipped
   460.32s (wall462.000s), no warnings/errors. XML confirms only18 render and5 containment
   failures, all in the unavailable-browser suites; the async regression takes0.451s. This
   validates its private temporary-directory ownership without changing the30s guard.
+
+- R11 (commit recorded in the next checkpoint): broader repository-wide Ruff RED20 errors
+  (wall0.717s), green zero (wall0.518s). Three files pass syntax compilation and an AST
+  comparison permitting only split imports and the five unused-local removals; chart calls
+  and native verification control flow are retained. Those standalone scripts were not run.
+  The same frozen-source full run validates R10/R11:5097passed23missing-WebKit-failed8skipped,
+  460.32s (wall462.000s), no warnings/errors. Only R10 and these lint repairs were uncommitted
+  during that run; they are committed separately by finding. No repeated full run is needed
+  for the intervening report/commit bookkeeping.
