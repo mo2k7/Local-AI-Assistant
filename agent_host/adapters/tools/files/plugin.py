@@ -17,8 +17,9 @@ from agent_host.adapters.tools.files.changes import FileChanges
 from agent_host.adapters.tools._path_security import normalize_user_path
 from agent_host.adapters.tools.files.info import file_info
 from agent_host.adapters.tools.files.read import read_file
+from agent_host.adapters.tools.files.sensitive import sensitive_read
 from agent_host.contracts.ports.spotlight import SpotlightPort
-from agent_host.contracts.types.approval import PermissionClass
+from agent_host.contracts.types.approval import ApprovalRequest, PermissionClass
 from agent_host.contracts.types.errors import (
     AdapterError,
     AgentError,
@@ -99,6 +100,12 @@ def _describe(exc: BaseException) -> str:
     return str(exc)
 
 
+SENSITIVE_READ_REFUSAL = (
+    "{path} may hold secrets (keys, tokens or credentials), so reading it needs the "
+    "owner's approval on a card, which was not given. Don't retry unless the owner asks."
+)
+
+
 @dataclass(frozen=True)
 class _ApprovalPermit:
     plan_id: str
@@ -137,8 +144,12 @@ class FilesPlugin:
         )
         self.changes.engine._check_active = self._check_active
         self._validator = Draft7Validator(self.input_schema)
+        self._read_permit: ContextVar[Path | None] = ContextVar(
+            "files_sensitive_read", default=None
+        )
         self.finder = FileFinder(
-            self.allowed_roots, spotlight=spotlight, scanner=scanner, scan_limit=search_scan_limit
+            self.allowed_roots, spotlight=spotlight, scanner=scanner, scan_limit=search_scan_limit,
+            home=self.home,
         )
 
     @property
@@ -200,6 +211,9 @@ class FilesPlugin:
         it outlives coroutine cancellation, including direct changes and undo.
         """
         validated = self.validate(arguments)
+        read_permit = None
+        if arguments.get("action") == "read":
+            read_permit = await self._approve_sensitive_read(arguments, ctx)
         permit = None
         if arguments.get("action") == "apply":
             plan_id = str(arguments["plan_id"])
@@ -216,6 +230,7 @@ class FilesPlugin:
                     "File changes denied: owner approval required", error_type="permission"
                 )
         token = self._permit.set(permit)
+        read_token = self._read_permit.set(read_permit)
         revoked = threading.Event()
         lifetime_token = self._revoked.set(revoked)
         try:
@@ -223,7 +238,39 @@ class FilesPlugin:
         finally:
             revoked.set()
             self._revoked.reset(lifetime_token)
+            self._read_permit.reset(read_token)
             self._permit.reset(token)
+
+    async def _approve_sensitive_read(
+        self, arguments: Mapping[str, Any], ctx: FileToolContext
+    ) -> Path | None:
+        """Ruling 81b: the shell's sensitive-read card before ``read`` of such a path.
+        Returns the approved resolved path, None when no card is needed; raises when the
+        owner doesn't approve (nothing is read)."""
+        checked = normalize_user_path(
+            str(arguments.get("path", "")), allowed_roots=self.allowed_roots, must_exist=True
+        )
+        if isinstance(checked, Failure):
+            return None  # execute reports the path error itself
+        path = checked.value
+        if not await asyncio.to_thread(sensitive_read, path, self.home):
+            return None
+        decision = None
+        if ctx.request_approval is not None:
+            decision = await ctx.request_approval(ApprovalRequest(
+                tool="files",
+                title="Read a sensitive file",
+                detail=str(path),
+                reasons=("reads sensitive file (keys, tokens or credentials)",),
+                risk="medium",
+                offers_always=False,
+                requires_owner_auth=False,
+            ))
+        if decision != "once":
+            raise ToolExecutionError(
+                SENSITIVE_READ_REFUSAL.format(path=path), error_type="permission"
+            )
+        return path
 
     def execute(self, arguments: Mapping[str, Any]) -> Result[dict[str, Any]]:
         try:
@@ -255,6 +302,17 @@ class FilesPlugin:
                 )
                 if isinstance(checked, Failure):
                     return checked
+                if (
+                    arguments["action"] == "read"
+                    and self._read_permit.get() != checked.value
+                    and sensitive_read(checked.value, self.home)
+                ):
+                    # Ruling 81b: only a read the owner approved on its card returns content.
+                    return Failure(AgentError(
+                        ErrorCode.PERMISSION,
+                        SENSITIVE_READ_REFUSAL.format(path=checked.value),
+                        source="files",
+                    ))
                 if arguments["action"] == "info":
                     return Success(file_info(checked.value))
                 maximum = arguments.get("max_chars", 40000)
