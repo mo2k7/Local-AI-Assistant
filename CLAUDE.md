@@ -8,6 +8,7 @@ for deep context.
 
 ```bash
 poetry install                           # deps into in-project .venv (Python 3.13 required)
+poetry run playwright install webkit      # browser for browse_web JS rendering
 poetry env use python3.13 && poetry install   # recreate .venv if it breaks (see Environment)
 poetry run pytest                        # run tests (coverage auto-enabled)
 poetry run pytest tests/unit/test_X.py   # single file
@@ -40,9 +41,20 @@ contracts (Ring 0, zero deps)  →  core (Ring 1)  →  adapters (Ring 2)  →  
 The LLM is treated as an **untrusted principal**. Do not weaken these without explicit user direction:
 - Path sandboxing via `allowed_roots` — never bypass `_path_security.py` checks.
 - Tool inputs validated against `schemas/*.json` — never route around `tools/executor.py`.
-- `browse_web` enforces SSRF prevention (DNS-over-HTTPS, private-IP block, redirect audit).
+- `browse_web` enforces SSRF prevention (DNS-over-HTTPS, private-IP block, redirect audit). JS rendering runs WebKit
+  behind a local SSRF proxy; WebRTC/sockets are removed in every realm and a startup canary refuses to render if
+  WebKit exposes an unreviewed network global (after a Playwright upgrade, review and regenerate with
+  `scripts/webkit_globals_allowlist.py --write`). `sandbox-exec` does NOT cover WebKit's XPC networking process.
 - Audit log is append-only, AES-256-GCM encrypted, HMAC-chained — do not rewrite history.
-- Secure defaults: `open_item=false`, `audit_include_prompt=false`, TLS verify on. Flipping these requires explicit env opt-in.
+- `files apply` (any change on disk) runs only after the owner approves that exact reviewed plan (T0 `ApprovalPort`);
+  a read grant never authorizes apply.
+- `shell`: every command is a fresh `bash -c` under `sandbox-exec` (writes only inside allowed roots; `.git`
+  config/hooks, `.envrc`, home dotfiles and `~/Library` denied; network off; signals confined). Risky commands get an
+  approval card, outside-root writes/network/`.git` config writes need Touch ID, `sudo` runs as `privileged_argv`
+  after Touch ID. The model's text comes from one redaction pass over the RAW output (`shell.done.output`), never
+  from the drawer stream. Contract: `docs/shell-protocol.md`.
+- Secure defaults: `audit_include_prompt=false`, TLS verify on; opening apps/files is a carded shell `open`.
+  Flipping these requires explicit env opt-in.
 
 ## Code Style
 
@@ -86,9 +98,9 @@ The LLM is treated as an **untrusted principal**. Do not weaken these without ex
 
 ## Gotchas
 
-- The project root lives under an iCloud path with spaces — always quote paths in shell commands.
+- The project root path contains spaces — always quote paths in shell commands.
 - Three execution modes (`Direct` / `Plan` / `Teacher`) live in `adapters/modes/`; Plan Mode has a clarification → discovery → plan → approval → apply state machine — don't short-circuit it.
-- `apply_ops` uses trash-based deletion (never hard delete) — preserve this safety net.
+- `files apply` uses trash-based deletion (never hard delete) and keeps an expiring undo — preserve this safety net.
 - Poetry, not pip — don't add `requirements.txt`.
 - Computer use is the **live loop** (`agent_host/computer_use/live_session.py` and the Swift `ComputerUse/Live/`). Every step goes through perceive, plan on the owner's selected model only, `actions.validate_action`, `Guard.check`, a fresh-perceive pre-check (same app/host, targets and verdict), audit-before-act, act, and post-check. Tasks start from chat and the owner approves the task first (`tool.confirm`). `computer.start` is a backend-internal/test entry that the app's gate refuses.
   - **Guard cards** (8 categories) are approved only by a provably real click on the overlay. Touch ID or the login password is also required for shell, credential, purchase, delete, permission and settings (`owner_auth`). Denials are sticky; they are keyed on the target, the physical click point and the landing element. Never route an act around the guard or the pre-check.
