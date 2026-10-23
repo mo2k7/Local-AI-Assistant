@@ -11,8 +11,9 @@
 //    sequence is cut by a chunk boundary. Output is TERM=dumb and NO_COLOR, so
 //    these are rare, but build tools print them anyway.
 //  - Renders carriage-return progress the way a terminal shows it: on a line,
-//    only the text after the last lone `\r` is kept. `\r\n` is just a newline,
-//    even when the `\r` and the `\n` arrive in different chunks.
+//    only the text after the last lone `\r` is kept. `\r\n` (and `\r\r\n`) is just
+//    a newline, even when the `\r` and the `\n` arrive in different chunks, and an
+//    escape sequence after a `\r` does not blank the line: only text does.
 //  - Draws every other control, invisible and bidi character as a visible
 //    `⟨U+XXXX⟩` escape (`ApprovalDisplayText`), after the two steps above.
 //  - Keeps only the last `windowBytes` of the result.
@@ -122,18 +123,13 @@ struct ShellDisplayBuffer: Equatable, Sendable {
             pendingCR = false
             commitLine()
         case "\r":
-            if pendingCR { current = "" }                           // "\r\r": the first one already returned
-            pendingCR = true
+            pendingCR = true                                        // the line is replaced only once text follows
         default:
-            if pendingCR {                                          // the line is overwritten from here
-                current = ""
-                pendingCR = false
-            }
-            if scalar == "\u{1B}" {
+            if scalar == "\u{1B}" {                                // an escape sequence alone does not blank the line
                 sequence = .escape
                 return
             }
-            ApprovalDisplayText.append(scalar, to: &current.unicodeScalars)
+            appendEscaped(scalar)
             spillIfTooLong()
         }
     }
@@ -148,7 +144,13 @@ struct ShellDisplayBuffer: Equatable, Sendable {
         spillIfTooLong()
     }
 
+    /// Adds a visible character to the line. A pending `\r` returned to the start of the line,
+    /// so the old text goes first.
     private mutating func appendEscaped(_ scalar: Unicode.Scalar) {
+        if pendingCR {
+            current = ""
+            pendingCR = false
+        }
         ApprovalDisplayText.append(scalar, to: &current.unicodeScalars)
     }
 
@@ -201,43 +203,5 @@ struct ShellDisplayBuffer: Equatable, Sendable {
             start = utf8.index(after: start)
         }
         return String(scalars[start...])
-    }
-
-    // MARK: Copy
-
-    /// `text` with ANSI color codes (SGR, `ESC [ … m`) removed and nothing else changed.
-    /// An incomplete or over-long sequence is left as it is.
-    static func strippingSGR(_ text: String) -> String {
-        let scalars = text.unicodeScalars
-        guard scalars.contains("\u{1B}") else { return text }
-        var out = String.UnicodeScalarView()
-        var index = scalars.startIndex
-        while index < scalars.endIndex {
-            let scalar = scalars[index]
-            if scalar == "\u{1B}", let end = sgrEnd(in: scalars, from: index) {
-                index = end
-                continue
-            }
-            out.append(scalar)
-            index = scalars.index(after: index)
-        }
-        return String(out)
-    }
-
-    /// The index just past a complete `ESC [ params m` starting at `start`, if there is one.
-    private static func sgrEnd(in scalars: String.UnicodeScalarView, from start: String.UnicodeScalarView.Index)
-        -> String.UnicodeScalarView.Index? {
-        var index = scalars.index(after: start)
-        guard index < scalars.endIndex, scalars[index] == "[" else { return nil }
-        index = scalars.index(after: index)
-        var length = 0
-        while index < scalars.endIndex, length <= maxSequenceBytes {
-            let value = scalars[index].value
-            if value == 0x6D { return scalars.index(after: index) }                 // "m"
-            guard (0x30...0x39).contains(value) || value == 0x3B || value == 0x3A else { return nil }   // digits ; :
-            index = scalars.index(after: index)
-            length += 1
-        }
-        return nil
     }
 }

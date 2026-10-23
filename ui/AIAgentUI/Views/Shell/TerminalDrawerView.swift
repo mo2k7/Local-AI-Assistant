@@ -239,14 +239,14 @@ struct TerminalRunView: View {
                 }
                 Spacer(minLength: 0)
                 if !run.output.isEmpty {
-                    Button("Copy raw output") {
-                        Self.copy(ShellDisplayBuffer.strippingSGR(run.output))
+                    Button("Copy output") {
+                        Self.copy(run.copyText)
                     }
                     .buttonStyle(.plain)
                     .font(.caption2)
                     .foregroundColor(.textTertiary)
-                    .help("Copies the captured output as received, without terminal color codes")
-                    .accessibilityHint("Copies the captured output without terminal color codes")
+                    .help("Copies the captured output as plain text: terminal escape sequences and control characters are removed, and invisible or direction-changing characters are shown as ⟨U+XXXX⟩")
+                    .accessibilityHint("Copies the output as plain text, without terminal escape sequences")
                     .accessibilityIdentifier("terminal.copy.\(run.id)")
                 }
             }

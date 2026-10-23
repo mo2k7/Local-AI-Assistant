@@ -418,12 +418,108 @@ private func makeState(_ recorder: StopRecorder, clock: FakeClock = FakeClock(),
         }
     }
 
-    @Test func copyTextDropsColorCodesAndNothingElse() {
-        #expect(ShellDisplayBuffer.strippingSGR("\u{1B}[31;1mred\u{1B}[0m \u{1B}[2Kx\u{1B}[m!") == "red \u{1B}[2Kx!")
-        #expect(ShellDisplayBuffer.strippingSGR("plain\r\n50%\r100%\n\u{202E}") == "plain\r\n50%\r100%\n\u{202E}")
-        #expect(ShellDisplayBuffer.strippingSGR("cut\u{1B}[3") == "cut\u{1B}[3")             // incomplete: left as is
-        let endless = "\u{1B}[" + String(repeating: "1", count: 200) + "m"
-        #expect(ShellDisplayBuffer.strippingSGR(endless) == endless)
+    @Test func repeatedCarriageReturnsAndEscapesDoNotBlankTheLine() {
+        #expect(displayed(["abc\r\r\n"]) == "abc\n")                       // \r\r\n is still a line ending
+        #expect(displayed(["abc\r\u{1B}[0m\n"]) == "abc\n")                // an escape sequence is not new text
+        #expect(displayed(["abc\r", "\r", "\u{1B}[0", "m", "\n"]) == "abc\n")
+        #expect(displayed(["abc\r\r"]) == "abc")                           // streaming: nothing replaced it yet
+        #expect(displayed(["abc\r\rxy"]) == "xy")                          // but the next text does
+        #expect(displayed(["abc\r\u{1B}[0mxy"]) == "xy")
+    }
+
+    // MARK: Copy output
+
+    /// What "Copy output" puts on the clipboard for a run that printed `raw`.
+    @MainActor private func copied(_ raw: String) -> String {
+        let state = makeState(StopRecorder())
+        state.runStarted(runId: "r1", sessionId: "s1", command: "x")
+        state.appendOutput(runId: "r1", text: raw)
+        return state.run(id: "r1")?.copyText ?? "<missing>"
+    }
+
+    @Test func copiedOutputHasNoEscapeSequences() {
+        // OSC 52 (a clipboard write) with either terminator, OSC 8 hyperlinks, an OSC cut short.
+        #expect(copied("a\u{1B}]52;c;SGVsbG8=\u{07}b") == "ab")
+        #expect(copied("a\u{1B}]52;c;SGVsbG8=\u{1B}\\b") == "ab")
+        #expect(copied("\u{1B}]8;;https://evil.example/x\u{07}click\u{1B}]8;;\u{07}") == "click")
+        #expect(copied("a\u{1B}]52;c;AAAA\nnext") == "a\nnext")              // a newline ends a broken string
+        #expect(copied("a\u{1B}]0;title\u{1B}[31mb") == "ab")              // a new escape ends it too
+        // CSI that is not a color: erase line, and conceal (the hidden text becomes plain text).
+        #expect(copied("x\u{1B}[2Ky") == "xy")
+        #expect(copied("ls\u{1B}[8m; rm -rf ~\u{1B}[0m") == "ls; rm -rf ~")
+        #expect(copied("a\u{1B}[?25l\u{1B}[1;31mb") == "ab")
+        // The 8-bit (C1) forms of the same.
+        #expect(copied("a\u{9B}2Kb") == "ab")
+        #expect(copied("a\u{9B}8mb") == "ab")
+        #expect(copied("a\u{9D}52;c;AAAA\u{07}b") == "ab")
+        // DCS, APC, PM, SOS and single-character sequences.
+        #expect(copied("a\u{1B}Pq#0;2;0;0;0\u{1B}\\b") == "ab")
+        #expect(copied("a\u{1B}_payload\u{07}b\u{1B}^pm\u{1B}\\c\u{1B}Xsos\u{1B}\\d") == "abcd")
+        #expect(copied("a\u{1B}cb\u{1B}7c\u{1B}(Bd") == "abcd")
+        #expect(copied("a\u{1B}") == "a")                                  // a lone ESC at the end
+    }
+
+    @Test func copiedOutputKeepsOnlyNewlineAndTabAsControls() {
+        #expect(copied("a\u{07}b\u{00}c\u{7F}d\u{85}e\u{0B}f\tg\nh") == "abcdef\tg\nh")
+        // Direction-changing, invisible and separator characters are shown, not pasted raw.
+        #expect(copied("echo \u{202E}gnp.txt\u{200B}\u{2028}") == "echo ⟨U+202E⟩gnp.txt⟨U+200B⟩⟨U+2028⟩")
+        #expect(copied("é 日本語 ✓") == "é 日本語 ✓")
+    }
+
+    @Test func copiedOutputCollapsesCarriageReturnProgressLikeTheDisplay() {
+        #expect(copied("10%\r50%\r100%\ndone\r\n") == "100%\ndone\n")
+        #expect(copied("abc\r\u{1B}[0m\n") == "abc\n")
+        #expect(copied("abc\r\r\n") == "abc\n")
+        #expect(copied("abc\rxy") == "xy")
+        #expect(copied("abc\r") == "abc")
+    }
+
+    @Test func copiedOutputNeverContainsAControlWhateverTheOutput() throws {
+        let palette = ["\u{1B}", "\u{9B}", "\u{9D}", "\u{90}", "\u{98}", "\u{9E}", "\u{9F}", "\u{9C}", "\u{07}",
+                       "\u{18}", "\u{1B}\\", "]", "[", "52;c;", "8m", "2K", "\r", "\n", "\t", "é", "\u{202E}",
+                       "\u{FEFF}", "\u{2029}", "x", "\u{00}", "\u{7F}", "\u{85}", "(", "P", "_", "^", "X", "c"]
+        var seed: UInt64 = 0xC0FFEE
+        func next(_ bound: Int) -> Int {
+            seed = seed &* 6364136223846793005 &+ 1442695040888963407
+            return Int((seed >> 33) % UInt64(bound))
+        }
+        var offenders: [String] = []
+        for _ in 0..<500 {
+            var raw = ""
+            for _ in 0..<(1 + next(40)) { raw += palette[next(palette.count)] }
+            for scalar in copied(raw).unicodeScalars {
+                let ok: Bool
+                switch scalar.properties.generalCategory {
+                case .control: ok = scalar == "\n" || scalar == "\t"
+                case .format, .lineSeparator, .paragraphSeparator: ok = false
+                default: ok = true
+                }
+                if !ok { offenders.append("U+\(String(scalar.value, radix: 16)) survived in \(raw.debugDescription)") }
+            }
+        }
+        #expect(offenders.isEmpty, "\(offenders.count) offenders, first: \(offenders.prefix(3))")
+    }
+
+    @Test func theCopiedTextIsTheSanitizedOutputAndTheRunKeepsTheRawOne() throws {
+        let state = makeState(StopRecorder())
+        state.runStarted(runId: "r1", sessionId: "s1", command: "x")
+        state.appendOutput(runId: "r1", text: "\u{1B}[31mred\u{1B}[0m\r\n")
+        let run = try #require(state.run(id: "r1"))
+        #expect(run.copyText == "red\n")
+        #expect(run.output == "\u{1B}[31mred\u{1B}[0m\r\n")
+    }
+
+    /// The button must copy `copyText`, never `output`.
+    @Test func theCopyButtonUsesTheSanitizedText() throws {
+        let url = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()      // …/ui
+            .appendingPathComponent("AIAgentUI/Views/Shell/TerminalDrawerView.swift")
+        let source = try String(contentsOf: url, encoding: .utf8)
+        #expect(source.contains("Self.copy(run.copyText)"))
+        #expect(source.contains("Button(\"Copy output\")"))
+        #expect(!source.contains("copy(run.output"))
+        #expect(!source.contains("strippingSGR"))
     }
 
     // MARK: Notification coalescing

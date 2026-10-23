@@ -118,6 +118,10 @@ struct ShellRun: Identifiable, Equatable, Sendable {
         return shown
     }
 
+    /// What "Copy output" copies: `output` as plain text, with no escape sequence or control
+    /// character in it (see `ShellCopyText`). Computed when asked; `output` is never changed.
+    var copyText: String { ShellCopyText.sanitized(output) }
+
     /// Adds output that fits under the cap, and counts what did not. True when anything
     /// the drawer shows changed. (Only the count of dropped bytes growing is not a change
     /// worth a re-render: the "not shown" line is already there.)
