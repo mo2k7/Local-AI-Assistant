@@ -131,3 +131,43 @@ def test_plain_reads_do_not_spawn_mdls(reader, tmp_path: Path, monkeypatch) -> N
     result = _read(reader, huge)
     assert result["info"]["size"] == 300 * 1024 * 1024
     assert len(spawned) == 1 and spawned[0][0] == "/usr/bin/mdls"
+
+
+def test_parser_worker_has_no_secrets_and_no_network(tmp_path: Path, monkeypatch) -> None:
+    """Lane B files M10: parser workers inherited GOOGLE_API_KEY and had network."""
+    import json
+    import socket
+    import sys
+
+    from agent_host.adapters.tools.files.process import run_bounded
+
+    monkeypatch.setenv("GOOGLE_API_KEY", "worker-must-not-see-this")
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(1)
+    port = listener.getsockname()[1]
+    code = (
+        "import json, os, socket\n"
+        "s = socket.socket(); s.settimeout(1)\n"
+        f"try:\n    s.connect(('127.0.0.1', {port})); net = 'connected'\n"
+        "except OSError as e:\n    net = type(e).__name__\n"
+        "print(json.dumps({'env': sorted(os.environ), 'net': net}))\n"
+    )
+    try:
+        output = run_bounded([sys.executable, "-c", code], timeout=10, max_output=65536,
+                             isolate=True)
+    finally:
+        listener.close()
+    report = json.loads(output)
+    assert "GOOGLE_API_KEY" not in report["env"]
+    assert not any(name.startswith("AI_AGENT_") for name in report["env"])
+    assert report["net"] != "connected"
+
+
+def test_isolated_worker_still_reads_every_format(reader) -> None:
+    fixtures = Path(__file__).parents[1] / "fixtures/files"
+    for name, expected in [("sample.pdf", "PDF reader"), ("sample.docx", "Document reader"),
+                           ("sample.png", "READER"), ("sample.zip", "inside.txt")]:
+        result = _read(FilesPlugin(plan_store=InMemoryPlanStore(), allowed_roots=[fixtures]),
+                       fixtures / name)
+        assert expected.casefold() in result["text"].casefold(), (name, result)

@@ -47,7 +47,7 @@ def read_file(path: Path, arguments: dict[str, Any]) -> dict[str, Any]:
                          str(stream.fileno()), kind],
                         payload=json.dumps(arguments).encode(), pass_fds=(stream.fileno(),),
                         timeout=15, max_output=4 * 1024**2, memory_mb=512,
-                        cwd=str(Path(__file__).parents[5]),
+                        cwd=str(Path(__file__).parents[5]), isolate=True,
                     )
                     result = json.loads(output)
                 except (AdapterError, ValueError):

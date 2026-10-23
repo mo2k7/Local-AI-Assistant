@@ -4,6 +4,7 @@ Darwin rejects RLIMIT_AS/RLIMIT_DATA for this interpreter. Monitor the isolated
 parser's RSS instead, so malformed documents cannot exhaust the agent host.
 """
 
+import os
 import subprocess
 import tempfile
 import time
@@ -12,15 +13,35 @@ from collections.abc import Sequence
 from agent_host.contracts.types.errors import AdapterError
 
 
+_SANDBOX_EXEC = "/usr/bin/sandbox-exec"
+# Parsers need files and on-device frameworks (Vision OCR), never the network.
+_NO_NETWORK_PROFILE = "(version 1)(allow default)(deny network*)"
+_WORKER_ENVIRONMENT = ("PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE", "USER")
+
+
+def isolated(command: Sequence[str]) -> tuple[list[str], dict[str, str]]:
+    """The command under a no-network sandbox, and an environment with no secrets
+    (no API keys, no AI_AGENT_* settings): untrusted documents are parsed there."""
+    environment = {key: os.environ[key] for key in _WORKER_ENVIRONMENT if key in os.environ}
+    if os.path.exists(_SANDBOX_EXEC):
+        return [_SANDBOX_EXEC, "-p", _NO_NETWORK_PROFILE, *command], environment
+    return list(command), environment
+
+
 def run_bounded(command: Sequence[str], *, timeout: float, max_output: int,
                 payload: bytes | None = None, pass_fds: tuple[int, ...] = (),
-                cwd: str | None = None, memory_mb: int | None = None) -> bytes:
+                cwd: str | None = None, memory_mb: int | None = None,
+                isolate: bool = False) -> bytes:
     process = None
+    environment: dict[str, str] | None = None
+    if isolate:
+        command, environment = isolated(command)
     try:
         with tempfile.TemporaryFile() as output:
             process = subprocess.Popen(
                 list(command), stdin=subprocess.PIPE if payload is not None else subprocess.DEVNULL,
                 stdout=output, stderr=subprocess.DEVNULL, pass_fds=pass_fds, cwd=cwd,
+                env=environment,
             )
             if payload is not None and process.stdin is not None:
                 process.stdin.write(payload)
