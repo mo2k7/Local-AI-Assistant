@@ -422,7 +422,7 @@ async def run_server(
     pending_tool_proxies: dict[str, tuple[str, asyncio.Future[dict[str, Any]]]] = {}
     plan_mode_clarification_states: dict[str, PlanClarificationState] = {}
     plan_mode_sessions_with_plan: dict[str, float] = {}  # session_id → timestamp
-    # Runtime-only planner preference learning. Not persisted to memory DB.
+    # Runtime-only Plan Mode option-preference learning. Not persisted to memory DB.
     plan_mode_option_learning_by_session: dict[str, dict[str, dict[str, float]]] = {}
     plan_mode_option_learning_global: dict[str, dict[str, float]] = {}
     destructive_tool_names = {"computer_use"}
@@ -497,7 +497,7 @@ async def run_server(
         if execution_mode == ExecutionMode.PLAN:
             return PlanModeHandler(**{
                 k: v for k, v in context.items()
-                if k in ("is_followup", "requires_unified_planning", "discovery_budget", "allowed_tools")
+                if k in ("is_followup", "requires_file_plan", "discovery_budget", "allowed_tools")
             })
         elif execution_mode == ExecutionMode.TEACHER:
             return TeacherModeHandler(**{

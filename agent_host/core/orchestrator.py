@@ -633,7 +633,7 @@ class PromptOrchestrator:
                 elif clarification_state is not None:
                     _effective_root_prompt = clarification_state.root_prompt
 
-            plan_mode_requires_unified_planning = (
+            plan_mode_requires_file_plan = (
                 execution_mode == ExecutionMode.PLAN
                 and self._pm._prompt_has_actionable_file_operation_intent(_effective_root_prompt)
             )
@@ -641,7 +641,7 @@ class PromptOrchestrator:
             if execution_mode == ExecutionMode.PLAN and not plan_mode_is_followup and self._pm._should_run_plan_mode_clarification(
                     prompt=prompt,
                     clarification_required=plan_mode_clarification_required,
-                    requires_unified_planning=plan_mode_requires_unified_planning,
+                    requires_file_plan=plan_mode_requires_file_plan,
                 ):
                     if (
                         clarification_state is not None
@@ -875,7 +875,7 @@ class PromptOrchestrator:
             if execution_mode == ExecutionMode.PLAN:
                 mode_handler = self._mode_handler_factory(ExecutionMode.PLAN, {
                     "is_followup": plan_mode_is_followup,
-                    "requires_unified_planning": plan_mode_requires_unified_planning,
+                    "requires_file_plan": plan_mode_requires_file_plan,
                     "discovery_budget": plan_mode_discovery_budget,
                     "allowed_tools": self._plan_mode_allowed_tools,
                 })

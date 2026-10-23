@@ -72,7 +72,7 @@ class AuditLogger:
     
     Example:
         >>> logger = AuditLogger(Path("~/.local/share/ai-agent/audit.log"))
-        >>> logger.log_event(EventType.TOOL_CALL, {"tool": "search_files", "args": {}})
+        >>> logger.log_event(EventType.TOOL_CALL, {"tool": "files", "args": {}})
     """
     
     _AUDIT_AAD = b"audit-log-entry"
@@ -158,7 +158,7 @@ class AuditLogger:
         Example:
             >>> logger.log_event(
             ...     EventType.TOOL_CALL,
-            ...     {"tool": "search_files", "args": {"query": "python"}}
+            ...     {"tool": "files", "args": {"action": "find", "query": "python"}}
             ... )
         """
         if timestamp is None:
@@ -221,8 +221,8 @@ class AuditLogger:
         
         Example:
             >>> logger.log_tool_call(
-            ...     "search_files",
-            ...     {"query": "python"},
+            ...     "files",
+            ...     {"action": "find", "query": "python"},
             ...     user_prompt="Find my Python files"
             ... )
         """
@@ -284,7 +284,7 @@ class AuditLogger:
         
         Example:
             >>> logger.log_validation_fail(
-            ...     "search_files",
+            ...     "files",
             ...     {},
             ...     ["'query' is a required property"]
             ... )

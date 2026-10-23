@@ -9,7 +9,7 @@ from __future__ import annotations
 
 def get_plan_mode_header(
     is_followup: bool,
-    requires_unified_planning: bool,
+    requires_file_plan: bool,
     discovery_budget: int,
 ) -> str:
     """Returns the pre-prompt headers for Plan Mode."""
@@ -45,7 +45,7 @@ def get_plan_mode_header(
         "Do not execute destructive tools in this mode (`files` with action=apply).\n"
     )
 
-    if requires_unified_planning:
+    if requires_file_plan:
         header += (
             "This prompt indicates actionable file-operations.\n"
             "Use `files` with action=propose to produce a reviewable file-operation plan.\n"

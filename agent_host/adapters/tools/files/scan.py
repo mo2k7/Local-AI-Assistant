@@ -1,4 +1,4 @@
-"""Bounded scanner reusing the search_files traversal priorities and exclusion rules."""
+"""Bounded local scanner with the historical traversal priorities and exclusion rules."""
 
 import asyncio
 import os

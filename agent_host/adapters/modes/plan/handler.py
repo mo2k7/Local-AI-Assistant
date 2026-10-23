@@ -26,12 +26,12 @@ class PlanModeHandler:
         self,
         *,
         is_followup: bool = False,
-        requires_unified_planning: bool = False,
+        requires_file_plan: bool = False,
         discovery_budget: int = 20,
         allowed_tools: set[str] | None = None,
     ) -> None:
         self._is_followup = is_followup
-        self._requires_unified_planning = requires_unified_planning
+        self._requires_file_plan = requires_file_plan
         self._discovery_budget = discovery_budget
         self._allowed_tools: set[str] = allowed_tools or set()
 
@@ -42,7 +42,7 @@ class PlanModeHandler:
     def get_system_prompt_addition(self) -> str:
         return get_plan_mode_header(
             is_followup=self._is_followup,
-            requires_unified_planning=self._requires_unified_planning,
+            requires_file_plan=self._requires_file_plan,
             discovery_budget=self._discovery_budget,
         )
 

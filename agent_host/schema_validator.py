@@ -38,7 +38,7 @@ class SchemaValidator:
     
     Example:
         >>> validator = SchemaValidator(Path("schemas"))
-        >>> is_valid = validator.validate_tool_call("search_files", {"query": "python"})
+        >>> is_valid = validator.validate_tool_call("files", {"action": "find", "query": "python"})
         >>> print(is_valid)
         True
     """
@@ -138,9 +138,9 @@ class SchemaValidator:
             ValidationFailedError: If validation fails.
         
         Example:
-            >>> validator.validate_tool_call("search_files", {"query": "python"})
+            >>> validator.validate_tool_call("files", {"action": "find", "query": "python"})
             True
-            >>> validator.validate_tool_call("search_files", {})  # missing required
+            >>> validator.validate_tool_call("files", {})  # missing required
             ValidationFailedError: Validation failed: 'query' is a required property
         """
         if tool_name not in self._validators:
@@ -176,7 +176,7 @@ class SchemaValidator:
             If invalid, returns (False, list of error messages).
         
         Example:
-            >>> is_valid, errors = validator.validate_tool_call_safe("search_files", {})
+            >>> is_valid, errors = validator.validate_tool_call_safe("files", {})
             >>> print(is_valid, errors)
             False ["'query' is a required property"]
         """

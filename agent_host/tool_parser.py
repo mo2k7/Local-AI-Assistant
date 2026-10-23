@@ -32,12 +32,12 @@ class ToolCall:
     
     Example:
         >>> tool_call = ToolCall(
-        ...     name="search_files",
-        ...     arguments={"query": "python", "limit": 10},
+        ...     name="files",
+        ...     arguments={"action": "find", "query": "python", "limit": 10},
         ...     raw_response={"function_call": {...}}
         ... )
         >>> print(tool_call.name)
-        search_files
+        files
     """
     
     name: str

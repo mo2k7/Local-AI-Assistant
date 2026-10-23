@@ -471,7 +471,7 @@ def test_should_run_plan_mode_clarification_runs_for_non_actionable_prompt() -> 
         plan_mode_module._should_run_plan_mode_clarification(
             prompt="Create a study plan for machine learning.",
             clarification_required=True,
-            requires_unified_planning=False,
+            requires_file_plan=False,
         )
         is True
     )
@@ -483,7 +483,7 @@ def test_should_run_plan_mode_clarification_runs_for_actionable_prompt_without_e
         plan_mode_module._should_run_plan_mode_clarification(
             prompt="Organize these files into folders.",
             clarification_required=True,
-            requires_unified_planning=True,
+            requires_file_plan=True,
         )
         is True
     )
@@ -494,7 +494,7 @@ def test_should_run_plan_mode_clarification_stays_enabled_when_explicitly_reques
         plan_mode_module._should_run_plan_mode_clarification(
             prompt="Before writing the plan, ask clarifying questions first while organizing files.",
             clarification_required=True,
-            requires_unified_planning=True,
+            requires_file_plan=True,
         )
         is True
     )

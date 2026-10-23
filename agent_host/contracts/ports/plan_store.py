@@ -1,7 +1,7 @@
 """Port interface for plan storage.
 
 Provides shared storage for plans that multiple tools need to access
-(planner, plan_ops, apply_ops).
+(the files tool's propose and apply actions).
 """
 
 from __future__ import annotations

@@ -70,7 +70,7 @@ class GeminiClient:
     
     Example:
         >>> client = GeminiClient(api_key="your-api-key")
-        >>> tools = [{"name": "search_files", "description": "Search files", "parameters": {...}}]
+        >>> tools = [{"name": "files", "description": "Search files", "parameters": {...}}]
         >>> response = client.send_prompt_with_tools("Find my Python files", tools)
         >>> # Use a different model for this request
         >>> response = client.send_prompt_with_tools("...", tools, model="gemini-2.5-pro")
@@ -457,7 +457,7 @@ class GeminiClient:
             GeminiClientError: For client-side errors.
         
         Example:
-            >>> tools = [{"name": "search_files", "parameters": {"type": "object", ...}}]
+            >>> tools = [{"name": "files", "parameters": {"type": "object", ...}}]
             >>> # Use default model
             >>> result = client.send_prompt_with_tools("Find Python files", tools)
             >>> # Use specific model for this request
@@ -516,7 +516,7 @@ class GeminiClient:
 
         Used by the tool chaining loop to feed function call results back
         to the model so it can decide on follow-up actions (e.g. calling
-        ``apply_ops`` after ``plan_ops``).
+        ``files`` action=apply after action=propose).
 
         Args:
             contents: Conversation history as a list of ``types.Content``

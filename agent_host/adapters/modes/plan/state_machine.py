@@ -313,7 +313,7 @@ def _should_run_plan_mode_clarification(
     *,
     prompt: str,
     clarification_required: bool,
-    requires_unified_planning: bool,
+    requires_file_plan: bool,
 ) -> bool:
     """Run clarification when it improves plan quality without blocking planning safety gates."""
     if not clarification_required:

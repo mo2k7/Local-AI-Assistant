@@ -274,7 +274,7 @@ def collect_plugin_metrics() -> dict[str, Any]:
 
 
         # Count async plugins
-        async_plugin_dirs = [d.name for d in plugin_dirs if (d / "handler.py").exists() and d.name in ("manage_notes", "generate_image", "read_screen")]
+        async_plugin_dirs = [d.name for d in plugin_dirs if (d / "handler.py").exists() and d.name in ("manage_notes", "read_screen")]
         metrics["plugin_async_count"] = len(async_plugin_dirs)
 
         # Check formal registry methods on ToolExecutor

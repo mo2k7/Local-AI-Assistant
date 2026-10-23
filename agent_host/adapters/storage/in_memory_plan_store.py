@@ -1,8 +1,8 @@
 """In-memory plan storage with TTL expiration.
 
 Satisfies the ``PlanStore`` protocol from ``agent_host.contracts.ports``.
-Provides shared state for the planner, plan_ops, and apply_ops plugins
-that need to read/write plans concurrently.
+Provides shared state for the files tool's propose and apply actions,
+which read/write plans concurrently.
 """
 
 from __future__ import annotations
@@ -20,7 +20,7 @@ class InMemoryPlanStore:
 
     This replaces the ``ToolExecutor._plans`` dict and related
     ``_prune_expired_plans()``, ``_MAX_PLANS``, ``_PLAN_TTL_SECONDS``
-    attributes.  Injected into planner-related plugins via constructor.
+    attributes.  Injected into the files tool via its constructor.
 
     Example::
 
