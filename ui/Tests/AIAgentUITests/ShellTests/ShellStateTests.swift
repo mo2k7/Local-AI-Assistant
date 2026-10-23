@@ -708,10 +708,7 @@ private func makeState(_ recorder: StopRecorder, clock: FakeClock = FakeClock(),
     private static let perfBudgetCPUSeconds: Double = 0.12
 }
 
-/// CPU time used by the calling thread (the main thread, for these tests).
-private func threadCPUSeconds() -> Double {
-    Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)) / 1_000_000_000
-}
+// threadCPUSeconds(): ShellStreamTestSupport.swift (the same thread CPU clock).
 
 /// ANSI-heavy build-log style output: colors, erase-line, carriage-return progress, CRLF, multibyte text.
 private func ansiHeavyOutput(bytes: Int) -> String {
