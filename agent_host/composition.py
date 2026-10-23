@@ -136,6 +136,7 @@ def register_shell(
     *,
     developer_bin: Callable[[], str | None] | None = None,
     owner_path: str | None = None,
+    computer_shell: Callable[[Any], None] | None = None,
 ) -> Any:
     """Wire the ``shell`` tool (S4a, docs/shell-protocol.md) and return its IPC handlers.
 
@@ -147,12 +148,16 @@ def register_shell(
     - registers ``shell.output``/``done``/``stop``/``jobs`` and the Settings RPCs
       ``shell.allow_list``/``allow_remove``;
     - ends a chat's shell when the chat is deleted, and forgets a connection's shells
-      when it disconnects (then runs ``disconnect_handler``).
+      when it disconnects (then runs ``disconnect_handler``);
+    - hands computer use the same sandbox (allowed roots, home, base PATH) and the shell's
+      model-text redactor for its ``run_shell`` (S7), through ``computer_shell``.
     """
     from agent_host.adapters.tools.shell.allow_store import ExactCommandAllowStore
     from agent_host.adapters.tools.shell.ipc_handlers import ShellIPCHandlers
     from agent_host.adapters.tools.shell.program_paths import build_base_path, developer_bin_dir
+    from agent_host.adapters.tools.shell.redact import redact
     from agent_host.adapters.tools.shell.session_client import ShellSessionClient
+    from agent_host.contracts.types.computer_shell import ComputerShellContext
 
     plugin = async_plugins.get("shell")
     if plugin is None:
@@ -194,4 +199,9 @@ def register_shell(
     server.register_handler("shell.allow_remove", handlers.handle_allow_remove)
     event_bus.subscribe("session.deleted", handlers.on_session_deleted)
     server.set_disconnect_handler(handlers.wrap_disconnect(disconnect_handler))
+    if computer_shell is not None:
+        computer_shell(ComputerShellContext(
+            allowed_roots=tuple(client.allowed_roots), home=client.home,
+            base_path=base_path, redact=redact,
+        ))
     return handlers

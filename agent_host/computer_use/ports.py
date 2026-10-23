@@ -57,6 +57,11 @@ class ActResult:
     #: included) when typing stopped part-way; ``None`` when the app did not say.
     typed_chars: int | None = None
     document: DocumentRead | None = None
+    #: S7: a ``run_shell``'s output as the app's shell engine gave it to the model
+    #: (``ShellRunResult.modelOutput``: one redaction pass over the raw output). Untrusted:
+    #: the session redacts it again and caps it before the model sees it. ``""`` when the
+    #: app did not send one (an older app, or any other action).
+    output: str = ""
 
 
 def act_result_from_payload(payload: Mapping[str, Any]) -> ActResult:
@@ -85,9 +90,15 @@ def act_result_from_payload(payload: Mapping[str, Any]) -> ActResult:
         ):
             raise ValueError("act_result: 'typed_chars' must be a non-negative integer")
         typed_chars = int(typed_chars)
+    output = payload.get("output")
+    if output is None:
+        output = ""  # an older app omits it
+    elif not isinstance(output, str):
+        raise ValueError("act_result: 'output' must be a string")
     return ActResult(ok=ok, error=error, used=used, precheck=dict(precheck), after=after,
                      typed_chars=typed_chars,
-                     document=DocumentRead.parse(payload["document"]) if "document" in payload else None)
+                     document=DocumentRead.parse(payload["document"]) if "document" in payload else None,
+                     output=output)
 
 
 class ScreenSource(Protocol):

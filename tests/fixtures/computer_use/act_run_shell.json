@@ -1,0 +1,14 @@
+{
+  "op_id": "3c5e7a9b1d2f4a6c8e0b2d4f6a8c0e2b",
+  "action": {
+    "type": "run_shell",
+    "command": "tail -n 3 build.log"
+  },
+  "expires_at_ms": 1792600059000,
+  "perceive_id": 4,
+  "shell": {
+    "allowed_roots": ["/Users/me/proj"],
+    "home": "/Users/me",
+    "base_path": "/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+  }
+}

@@ -479,3 +479,29 @@ async def test_done_without_output_fails_closed_end_to_end(harness) -> None:
     finally:
         app.close()
         await _stop(run_task)
+
+
+@pytest.mark.anyio
+async def test_computer_use_run_shell_gets_the_chat_shells_sandbox_and_redactor(harness) -> None:
+    # S7: on the real wiring, computer use's run_shell borrows exactly the chat shell's
+    # sandbox (allowed roots, home, base PATH) and its model-text redactor.
+    run_task, server, client, _ = await _start(harness)
+    try:
+        infra = server.handlers["computer.act_result"].__self__
+        shell_client = server.handlers["shell.done"].__self__._client
+        context = infra._computer_shell
+        assert context is not None
+        assert context.allowed_roots == (str(harness.home),)
+        assert context.home == shell_client.home == str(harness.home)
+        assert context.base_path == shell_client.base_path and context.base_path
+        assert context.sandbox_payload() == {
+            "allowed_roots": shell_client.allowed_roots, "home": shell_client.home,
+            "base_path": shell_client.base_path,
+        }
+        key = "sk-proj-FaKe0123456789abcdefXYZFaKe0123456789abcdefXYZFa"
+        assert context.redact(f"\x1b[1mok\x1b[0m\nKEY={key}\n") == (
+            "ok\nKEY=[REDACTED:openai_api_key]\n")
+        # A secret a control sequence touches masks its whole line (§3.2.1).
+        assert context.redact(f"\x1b[1mKEY={key}\x1b[0m\n") == "[REDACTED:openai_api_key]\n"
+    finally:
+        await _stop(run_task)

@@ -1,0 +1,9 @@
+{
+  "op_id": "3c5e7a9b1d2f4a6c8e0b2d4f6a8c0e2b",
+  "ok": true,
+  "error": "",
+  "used": "ax",
+  "precheck": {"found": true, "frame": null, "enabled": true},
+  "after": null,
+  "output": "Compiling 42 files\nBUILD PASSED\nOPENAI_API_KEY=[REDACTED:openai_api_key]\n"
+}

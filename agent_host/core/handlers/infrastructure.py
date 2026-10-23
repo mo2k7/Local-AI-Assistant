@@ -31,6 +31,7 @@ from agent_host.core.services.prompt_service import (
 )
 from agent_host.contracts.types.domain import ExecutionMode, MemoryMode
 from agent_host.contracts.types.computer_scope import TaskScope
+from agent_host.contracts.types.computer_shell import ComputerShellContext
 from agent_host.contracts.ports.computer_checkpoints import ComputerCheckpoints
 from agent_host.core.reliability import (
     TimeoutBudget,
@@ -195,6 +196,10 @@ class InfrastructureHandlers:
         self._computer_pending: Any = None       # its PendingOps (op_id → reply)
         self._computer_live_policy: Any = None   # SessionPolicy override (tests)
         self._computer_guard_timeout_s: float | None = None  # guard timer override (tests)
+        # S7: the chat shell's sandbox + model-text redactor for computer use's run_shell
+        # (set by the composition root once the shell tool is wired; None: run_shell is
+        # refused by the app and any output is withheld from the model).
+        self._computer_shell: ComputerShellContext | None = None
         # Guard-card ids (in _pending_tool_confirmations) owned by the running
         # session, so stop/disconnect can deny them immediately, and the scope each
         # tool.confirm answered with.
@@ -210,6 +215,11 @@ class InfrastructureHandlers:
     def set_nlp_preload_task(self, task: asyncio.Task[None] | None) -> None:
         """Set the NLP preload task reference (created after handler construction)."""
         self._plan_mode_nlp_preload_task = task
+
+    def set_computer_shell(self, context: ComputerShellContext | None) -> None:
+        """S7: the chat shell's sandbox and model-text redactor, for computer use's
+        ``run_shell`` (set by the composition root once the shell tool is wired)."""
+        self._computer_shell = context
 
     # ------------------------------------------------------------------
     # handle_prompt
@@ -1174,6 +1184,10 @@ class InfrastructureHandlers:
             IPCActuator(
                 outbox, pending, act_timeout_s=policy.act_timeout_s,
                 shell_act_timeout_s=policy.shell_act_timeout_s,
+                shell_sandbox=(
+                    self._computer_shell.sandbox_payload()
+                    if self._computer_shell is not None else None
+                ),
             ),
             ui_sink,
             Guard(),
@@ -1189,6 +1203,9 @@ class InfrastructureHandlers:
             scope=approved_scope,
             checkpoints=self._computer_checkpoints if save_progress else None,
             resume_id=resume_id,
+            shell_output_redactor=(
+                self._computer_shell.redact if self._computer_shell is not None else None
+            ),
         )
         self._computer_live = session
         self._computer_pending = pending

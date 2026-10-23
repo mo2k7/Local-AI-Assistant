@@ -203,3 +203,41 @@ def test_doc_guard_example_is_reproducible_by_the_guard() -> None:
                             state)
     assert verdict is not None and verdict.category is GuardCategory.SEND_SUBMIT
     assert doc_examples()["ui.guard"]["category"] == "send_submit"
+
+
+def test_run_shell_act_and_result_fixtures_are_the_doc_examples() -> None:
+    # S7 (C19): a run_shell act names the chat shell's sandbox; its result carries output.
+    from agent_host.computer_use.live_ipc import IPCActuator
+
+    examples = doc_examples()
+    act = load("act_run_shell.json")
+    assert examples["act.run_shell"] == act
+    assert set(act) == {"op_id", "action", "expires_at_ms", "perceive_id", "shell"}
+    assert set(act["shell"]) == {"allowed_roots", "home", "base_path"}
+    assert "shell?" in table_row("act")
+
+    # What the backend's actuator sends for a run_shell, field for field.
+    sent: list[dict[str, Any]] = []
+
+    class Outbox:
+        async def send(self, action: str, message: dict[str, Any]) -> bool:
+            sent.append(message)
+            return False
+
+    actuator = IPCActuator(Outbox(), PendingOps(), shell_sandbox=act["shell"])  # type: ignore[arg-type]
+    asyncio.run(actuator.act(act["action"], perceive_id=act["perceive_id"]))
+    assert set(sent[0]) == set(act) and sent[0]["shell"] == act["shell"]
+    assert sent[0]["action"] == act["action"]
+
+    result = load("act_result_run_shell.json")
+    assert examples["computer.act_result.run_shell"] == result
+    parsed = act_result_from_payload(result)
+    assert parsed.ok and parsed.output == result["output"]
+    assert "output?" in table_row("computer.act_result")
+    # Every other act_result fixture predates the field: it parses as "".
+    for name in ("act_result_ok.json", "act_result_stale.json", "act_result_expired.json"):
+        assert act_result_from_payload(load(name)).output == ""
+    text = doc_text()
+    for needle in ("C19", "modelOutput", "4000 characters", "…[N chars omitted]…",
+                   "never written to the audit log", "§3.2.1"):
+        assert needle in text, needle

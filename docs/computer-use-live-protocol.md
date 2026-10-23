@@ -19,6 +19,8 @@ this file and against the fixtures in `tests/fixtures/computer_use/`:
 | `act_result_outcome_unknown.json` | `computer.act_result`, `outcome_unknown:` (the app cannot tell whether it happened) |
 | `act_result_screen_changed.json` | `computer.act_result`, refused: the app perceived again since the backend's pre-check |
 | `act_result_expired.json` | `computer.act_result`, refused: read after `expires_at_ms` |
+| `act_run_shell.json` | `act` for `run_shell` exactly as sent: the chat shell's sandbox in `shell` (C19) |
+| `act_result_run_shell.json` | `computer.act_result` for `run_shell`: the command's `output` (C19) |
 
 Fixtures are the payload (`params` / lifecycle `payload`) only, never the envelope. The Python model
 that parses them is `agent_host/computer_use/screen_state.py`; the session's parsers are
@@ -31,7 +33,8 @@ This file was amended in Task 14 to match what was built. The rulings that chang
 cited where they apply: empty screenshots (R21/R31), `ui.ask` / `ask_resolved` (R44/R59), the C8
 state names (R56), `set_value` (R57), `guard_resolved` decisions (R61), `what_truncated` (R64),
 `outcome_unknown:` (R50), `expires_at_ms` (R84), `perceive_id` (R86), `typed_chars` (R92),
-`owner_auth` (R100), and the `expect_*` pre-check fields (R6/R10/R11).
+`owner_auth` (R100), the `expect_*` pre-check fields (R6/R10/R11), and `act.shell` /
+`act_result.output` (S7, C19).
 
 ## 1. Transport
 
@@ -81,8 +84,8 @@ App → backend: JSON-RPC methods. All carry `op_id` (uuid hex) where a reply is
 |---|---|---|
 | B→A | `perceive` | `{op_id, max_elements: 400, want_image?: false}` (`want_image` is sent only when `false`; missing means `true`, C17) |
 | A→B | `computer.screen_state` | `{op_id, perceive_id, error?, screenshot_png_b64 (image b64, "" allowed), screenshot_mime?: "image/jpeg"\|"image/png" (missing means png, C18), width_pt, height_pt, scale, app_name, bundle_id, window_title, window_fullscreen?, url, elements: [Element], truncated, tier: "ax"\|"canvas"}` |
-| B→A | `act` | `{op_id, action: ActionPayload, expires_at_ms, perceive_id}` |
-| A→B | `computer.act_result` | `{op_id, ok, error, used: "ax"\|"events", precheck: {found, frame, enabled}, after: Element\|null, typed_chars?}` |
+| B→A | `act` | `{op_id, action: ActionPayload, expires_at_ms, perceive_id, shell?: {allowed_roots, home, base_path}}` (`shell` only on a `run_shell`, C19) |
+| A→B | `computer.act_result` | `{op_id, ok, error, used: "ax"\|"events", precheck: {found, frame, enabled}, after: Element\|null, typed_chars?, output?}` (`output` only for a `run_shell` that ran, C19) |
 | B→A | `ui` | `{kind, ...}` kinds: `arrow_to{x,y,label}`, `outline{frame,color}`, `step{index,text,status}`, `heard{text,effect}`, `state{state, mode}`, `guard{guard_id, category, action, what, what_truncated, full_what, why, buttons:[...], timeout_s, frame, owner_auth}`, `guard_resolved{guard_id, decision}`, `ask{ask_id, question}`, `ask_resolved{ask_id, reason}`, `done{summary}`, `error{text}` |
 | A→B | `computer.control` | `{action: pause\|resume\|stop\|undo\|take_over\|hand_back\|step_go\|step_skip\|set_mode, mode?: "auto"\|"step"}` |
 | A→B | `computer.steer` | `{kind: "say"\|"type"\|"point", text?, point?: {x,y}, element_id?, ask_id?}` |
@@ -387,6 +390,24 @@ The message exactly as the app sends it (identical to `screen_state_live_mail.js
 `expires_at_ms` (C12) and `perceive_id` (C11) are top-level; the `expect_*` fields (C3) are inside
 `action`. The rest of this section shows `action` objects without them.
 
+A `run_shell` act also carries the chat shell's sandbox in `shell` (C19; identical to
+`act_run_shell.json`):
+
+<!-- example: act.run_shell -->
+```json
+{
+  "op_id": "3c5e7a9b1d2f4a6c8e0b2d4f6a8c0e2b",
+  "action": {"type": "run_shell", "command": "tail -n 3 build.log"},
+  "expires_at_ms": 1792600059000,
+  "perceive_id": 4,
+  "shell": {
+    "allowed_roots": ["/Users/me/proj"],
+    "home": "/Users/me",
+    "base_path": "/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+  }
+}
+```
+
 More `action` objects, one per action `type` (field meanings are in C3):
 
 <!-- example: act.actions -->
@@ -567,6 +588,22 @@ Refused because the app perceived again after the backend's pre-check (C11;
     "enabled": true
   },
   "after": null
+}
+```
+
+A `run_shell` that ran carries its `output` (C19; identical to `act_result_run_shell.json`; the
+app's one redaction pass already masked the key):
+
+<!-- example: computer.act_result.run_shell -->
+```json
+{
+  "op_id": "3c5e7a9b1d2f4a6c8e0b2d4f6a8c0e2b",
+  "ok": true,
+  "error": "",
+  "used": "ax",
+  "precheck": {"found": true, "frame": null, "enabled": true},
+  "after": null,
+  "output": "Compiling 42 files\nBUILD PASSED\nOPENAI_API_KEY=[REDACTED:openai_api_key]\n"
 }
 ```
 
@@ -970,7 +1007,34 @@ or has no readable size is dropped for that turn when it is perceived (never a f
 session): the backend marks the state `image_unreadable` locally (not a wire field), the model plans
 from the element list and is told the image could not be read (not the C15 privacy wording), and
 x/y replies and `done`'s visual fallback are refused as on any turn without an image. With no image
-the header says only `Screen is {w_pt} x {h_pt} points.`
+the header says only `Screen is {w_pt} x {h_pt} points.` An invalid reply, or a `done` the backend
+refuses, on such a state is followed by a fresh capture before the model plans again (Ruling 61), and
+the backend forgets its last decoded screenshot when the session ends.
+
+**C19. `run_shell` in the sandboxed shell, and its output (S7).** A `run_shell` act carries
+`shell: {allowed_roots, home, base_path}`: the chat shell's own sandbox configuration, the values a
+chat `shell.run` carries (docs/shell-protocol.md §2.1). The app runs the command in the
+computer-use session's own `ShellSession` (the chat shell's engine: a fresh `bash` under the same
+`sandbox-exec` profile, writes only inside `allowed_roots`, no network, the same command checks),
+created on the session's first `run_shell` and keyed by that session; its `cd` and exported
+variables carry over to the next `run_shell` of the same task, and it is terminated (its process
+groups and any job killed) when the session ends (done, error, Stop, the kill switch, a disconnect).
+An act without a valid `shell` is refused and runs nothing. Nothing else changes: the SHELL guard
+card, Touch ID on every command (`owner_auth`), the exact-bytes approval latch and the 60 s cap (or
+the act's expiry, whichever is first, C12) all still apply, and the latch is checked first.
+
+`computer.act_result.output` is the run's model text, `ShellRunResult.modelOutput`: one redaction
+pass over the raw output (Ruling 62h), never the live drawer stream. It is present whenever the
+command ran (`ok: false` too: a non-zero exit, a timeout, a prompt), and absent for any other action
+and for a `run_shell` refused before it ran. A missing `output` (an older app) is `""`; a
+non-string one is a malformed payload. The backend treats it as untrusted: it runs the shell tool's
+model-text pipeline over it again (strip controls, then redact; docs/shell-protocol.md §3.2.1),
+then caps it at 4000 characters, keeping the head and the tail around an explicit
+`…[N chars omitted]…` marker, and only then puts it in the step's history entry, labelled as
+untrusted data (the latest command's output in full, older ones cut like any note). Without the
+redactor, or if redaction fails, the model is told the output was withheld. The output is
+never written to the audit log; the act's audit record is unchanged (written before the act, with
+the command only under `text`, hashed unless the owner opted in).
 
 
 ## Acknowledged correction flow (2026-10-22)

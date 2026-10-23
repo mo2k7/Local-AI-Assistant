@@ -17,11 +17,12 @@ Ring rule: standard library plus this package only.
 
 import asyncio
 import contextlib
+import copy
 import logging
 import time
 import uuid
 from collections import OrderedDict
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import replace
 from typing import Any
 
@@ -247,14 +248,21 @@ class IPCActuator:
     Every ``act`` carries ``expires_at_ms`` (Ruling 84): unix epoch milliseconds,
     ``act_timeout_s`` minus one second from now. The app refuses an act it reads after
     that, so a late delivery can never run after the backend gave up waiting.
+
+    A ``run_shell`` act also carries ``shell`` (S7): the chat shell's sandbox configuration
+    (``allowed_roots``, ``home``, ``base_path``), so the app runs the command in its
+    sandboxed ``ShellSession``. Without one (``shell_sandbox=None``) the key is left out and
+    the app refuses to run the command.
     """
 
     def __init__(
         self, outbox: Outbox, pending: PendingOps, *, act_timeout_s: float = 15.0,
         shell_act_timeout_s: float = DEFAULT_SHELL_ACT_TIMEOUT_S,
+        shell_sandbox: Mapping[str, Any] | None = None,
     ) -> None:
         self._outbox = outbox
         self._pending = pending
+        self._shell_sandbox = dict(shell_sandbox) if shell_sandbox is not None else None
         # Floored so expires_at_ms (timeout minus 1 s) is always in the future when sent;
         # the same floor as the session's wait (SessionPolicy.act_wait_s / act_wait_for).
         self._act_timeout_s = floored_act_timeout(act_timeout_s)
@@ -281,6 +289,8 @@ class IPCActuator:
         }
         if perceive_id is not None:
             message["perceive_id"] = perceive_id  # Ruling 86
+        if payload.get("type") == "run_shell" and self._shell_sandbox is not None:
+            message["shell"] = copy.deepcopy(self._shell_sandbox)  # S7
         try:
             delivered = await self._outbox.send("act", message)
             if not delivered:

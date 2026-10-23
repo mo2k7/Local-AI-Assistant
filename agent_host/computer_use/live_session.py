@@ -26,7 +26,7 @@ import json
 import math
 import time
 import uuid
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from typing import Any, Literal, Protocol
 from urllib.parse import urlsplit
@@ -65,6 +65,7 @@ from agent_host.computer_use.reasoner import (
     InvalidTurn,
     TurnPlan,
     drop_unreadable_image,
+    forget_decoded_image,
     _q,  # the one quoting helper for model-written text (cap, JSON-quote, one line)
 )
 from agent_host.computer_use.screen_state import Element, ScreenState, is_container
@@ -74,6 +75,7 @@ from agent_host.computer_use.task_memory import TaskNotebook
 from agent_host.computer_use.targets import expectation_met, resolve_selector
 from agent_host.computer_use.recovery import DenialMemory, RecoveryTracker
 from agent_host.computer_use.privacy import contains_secret
+from agent_host.computer_use.shell_output import model_output
 from agent_host.contracts.types.computer_scope import TaskScope
 from agent_host.contracts.ports.computer_checkpoints import ComputerCheckpoints
 
@@ -512,6 +514,7 @@ class LiveSession:
         scope: TaskScope | None = None,
         checkpoints: ComputerCheckpoints | None = None,
         resume_id: str | None = None,
+        shell_output_redactor: Callable[[str], str] | None = None,
     ) -> None:
         self._reasoner = reasoner
         self._screen = screen
@@ -525,6 +528,9 @@ class LiveSession:
         self.notebook: TaskNotebook | None = None
         self._checkpoints = checkpoints
         self._resume_id = resume_id
+        #: S7: the shell tool's model-text pipeline (strip controls + redact), applied to a
+        #: run_shell's output before it enters history. None: the output is withheld.
+        self._redact_shell_output = shell_output_redactor
         self._checkpoint_id = uuid.uuid4().hex if checkpoints is not None else ""
         self._in_flight = False
         self._uncertain_action = False
@@ -894,6 +900,7 @@ class LiveSession:
             self._guard.new_task()  # no "Allow for this task" outlives the session
         except Exception:
             logger.exception("computer-use: could not clear the guard's task allowances")
+        forget_decoded_image()  # Ruling 61: no decoded screenshot outlives the session
         # Protocol C8 (Ruling 56): the session always ends in state "stopped"; success was
         # already shown as ui.done{summary} and failure as ui.error{text}.
         self._set_activity("stopped")
@@ -1034,7 +1041,9 @@ class LiveSession:
                 # Except an image-less one (the reused read_text screen): the refusal may be
                 # an x/y reply that needs an image, or a timeout after a long wait, so the
                 # next turn takes one full perceive instead of asking again on the same text.
-                if state is not None and state.image_omitted:
+                # Ruling 61: likewise a screen whose screenshot could not be read: the next
+                # turn takes a fresh capture rather than re-planning on the same blind state.
+                if state is not None and (state.image_omitted or state.image_unreadable):
                     state = None
                 continue
             invalid = 0
@@ -1107,6 +1116,8 @@ class LiveSession:
                     "visible on the current screen), or use ask_user to tell the owner why they "
                     f"cannot be completed. {outcome.error}",
                 ))
+                if state.image_unreadable:
+                    state = None  # Ruling 61: plan next on a fresh capture, not the blind one
                 if self._refused_dones >= self._policy.max_refused_in_row:
                     # Out of patience: end with the same receipt as any other limit. The
                     # model's own summary and evidence stay on the outcome.
@@ -2015,6 +2026,7 @@ class LiveSession:
             raise _Stopped
         if not result.ok and action.name == "type_text" and result.typed_chars:
             return await self._typed_part_way(action, state, receiver, category, result)
+        output = self._shell_output(action, result)
         if not result.ok:
             self._recovery.record(action, state, ok=False)
             if result.precheck.get("found") is False or str(result.error).startswith(
@@ -2026,7 +2038,7 @@ class LiveSession:
                 )
             else:
                 note = f"The action failed: {_one_line(result.error, 200)}"
-            self._history.append(HistoryItem(action, False, note))
+            self._history.append(HistoryItem(action, False, note, output=output))
             self._emit_quietly("step", index=self._step, text=action.intent, status="failed")
             return None
 
@@ -2088,7 +2100,7 @@ class LiveSession:
         try:
             post = await self._perceive(want_image=not light)
         except _OwnerHold:
-            self._done_unverified(action, receiver, category, state, result.after)
+            self._done_unverified(action, receiver, category, state, result.after, output=output)
             return None
         if action.name in _UNDO_TRACKED:
             left = result.after if result.after is not None else (
@@ -2170,7 +2182,7 @@ class LiveSession:
                 else:
                     note = f"The retried click failed: {_one_line(result.error, 200)}"
                 post, action = again, retry
-        self._history.append(HistoryItem(action, ok, note))
+        self._history.append(HistoryItem(action, ok, note, output=output))
         exhausted = self._recovery.record(action, state, ok=ok)
         self._emit_quietly(
             "step", index=self._step, text=action.intent, status="done" if ok else "failed"
@@ -2178,6 +2190,17 @@ class LiveSession:
         if exhausted:
             raise _SessionFailed("The same action failed repeatedly; progress was retained instead of repeating it")
         return None if look_again else post
+
+    def _shell_output(self, action: PlannedAction, result: ActResult) -> str:
+        """S7: what the model sees of a ``run_shell``'s output (``""`` for any other
+        action). The app's text goes through the shell tool's model-text pipeline and the
+        cap before it enters history; it is never audited. A refusal before anything ran
+        (the latch, the pre-check, a missing sandbox) has no output to show."""
+        if action.name != "run_shell":
+            return ""
+        if not result.ok and not result.output:
+            return ""
+        return model_output(result.output, self._redact_shell_output)
 
     def _post_check(
         self,
@@ -2346,6 +2369,7 @@ class LiveSession:
     def _done_unverified(
         self, action: PlannedAction, receiver: Element | None, category: str | None,
         state: ScreenState, after: Element | None, *, record_undo: bool = True,
+        output: str = "",
     ) -> None:
         """Ruling 110: the app performed the act, but the owner took over before the
         result could be checked. Record it as done-but-unverified (and undoable), then
@@ -2357,6 +2381,7 @@ class LiveSession:
             action, False,
             "Done (the app performed it), but unverified: the owner took over before the "
             "result could be checked. Look at the screen before repeating it.",
+            output=output,
         ))
         self._emit_quietly("step", index=self._step, text=action.intent, status="done")
         if self.controls.stopped:

@@ -244,6 +244,7 @@ class Harness:
         policy: SessionPolicy | None = None,
         guard: Guard | None = None,
         prompt_delay: float = 0.0,
+        shell_redactor: Callable[[str], str] | None = None,
     ) -> None:
         self.log = Log()
         self.reasoner = FakeReasoner(steps)
@@ -262,6 +263,7 @@ class Harness:
             self.prompt,
             self.audit,
             policy or harness_policy(),
+            shell_output_redactor=shell_redactor,
         )
 
     def audit(self, record: dict) -> None:

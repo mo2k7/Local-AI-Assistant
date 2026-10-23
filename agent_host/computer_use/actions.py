@@ -347,7 +347,11 @@ _DECLARATIONS: tuple[dict[str, Any], ...] = (
     ),
     _decl(
         "run_shell",
-        "Run a shell command. Always asks the user first.",
+        "Run a bash command in the user's sandboxed shell (no network; writes only inside "
+        "the user's allowed folders; cd and exports carry over within this task). Always "
+        "asks the user first (Touch ID). Its output (secrets masked, at most 4000 "
+        "characters) comes back in the step's history entry; editors, pagers and password "
+        "prompts are not supported.",
         {"command": {"type": "string", "description": "The exact command line."}},
         ("command",),
     ),
@@ -848,9 +852,16 @@ def _check_navigate(name: str, args: Mapping[str, Any], state: ScreenState) -> _
     return {"url": url}, None
 
 
+#: S7: the longest command line (the chat shell's ``schemas/shell.json`` limit).
+MAX_SHELL_COMMAND_CHARS = 8000
+
+
 def _check_run_shell(name: str, args: Mapping[str, Any], state: ScreenState) -> _Result:
     _text(args, "command", name)  # must not be blank
     command = args["command"]
+    if len(command) > MAX_SHELL_COMMAND_CHARS:
+        # S7: the chat shell's own limit (schemas/shell.json), as the same engine runs it.
+        raise _fail(name, f"'command' is longer than {MAX_SHELL_COMMAND_CHARS} characters")
     # Rulings 68 and 77: only visible text, tab and newline, so the guard card's
     # full_what is exactly (and visibly) the string the app executes.
     if any(_hidden_in_command(ch) for ch in command):
