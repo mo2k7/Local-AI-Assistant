@@ -801,7 +801,9 @@ actor ShellSession {
     ///   checked on the normalised path so a case variant or `/private` spelling
     ///   can't skip the walk (APFS is case-insensitive);
     /// - the resolved path lands under a denied subtree (home dotfiles, `~/.ssh`,
-    ///   `~/Library`, `.git/…`, …) without naming exactly that denied path.
+    ///   `~/Library`, `.git/…`, …) without naming exactly that denied path
+    ///   (inside `~/Library/Mobile Documents` or `~/Library/CloudStorage` is not a denied
+    ///   subtree: Ruling 84c).
     private func validateExtraWritePath(_ url: URL, gitArgvRun: Bool = false) -> Outcome<URL> {
         guard url.isFileURL else { return .failure("approved path is not a file path") }
         let lexical = url.standardizedFileURL.path
@@ -837,9 +839,13 @@ actor ShellSession {
             if rest.contains("/") { return .failure("approved path resolves into a protected folder") }
         }
         // Never re-open a concrete denied subtree (~/.ssh, ~/.config, ~/Library)
-        // from inside it.
+        // from inside it. Ruling 84c (83e): inside `~/Library/Mobile Documents` and
+        // `~/Library/CloudStorage` (iCloud Drive, file providers) a grant is an ordinary one,
+        // after the same resolved-path and symlink checks above; the profile still denies the
+        // `.git`, auto-run and `HEAD` paths there.
         for denied in deniedResolvedPaths() {
             let d = Self.normalise(denied)
+            if SandboxProfile.isInsideLibraryCarveOut(r, deniedRoot: d) { continue }
             if r.hasPrefix(d + "/") { return .failure("approved path resolves into a protected folder") }
         }
         // Ruling 77: a folder grant is a subtree grant: never one that is or

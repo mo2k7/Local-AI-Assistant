@@ -26,6 +26,10 @@ import Foundation
 ///     of a `git init`/`clone` (allowlist + its config) or an existing
 ///     repository's exact `config`/`config.lock` (Rulings 77f, 77g); an exactly
 ///     named protected home FILE is re-allowed alone, as a regular file;
+///  5c. Ruling 84a: a file, folder or symlink named `HEAD` (any case) outside every git
+///     folder is denied, after every allow, for every run (no rights, a grant, the
+///     network, a git config or init/clone run), so no run can plant a bare repository's
+///     `HEAD` in a working copy;
 ///  6. `hardDeniedWrites` (the session's control folder) are denied last, so
 ///     nothing can re-allow them;
 ///  7. no other terminal is read/write-able, only the shell's own pty (I5);
@@ -50,13 +54,50 @@ enum SandboxProfile {
 
     /// The owner's sensitive home paths: top-level dotfiles (shell profiles
     /// included), `~/.ssh`, `~/.config` and `~/Library` (Keychains,
-    /// LaunchAgents, preferences).
+    /// LaunchAgents, preferences). Ruling 84c (83e): the `~/Library` deny leaves out what
+    /// lies INSIDE `~/Library/Mobile Documents` and `~/Library/CloudStorage`
+    /// (`libraryCarveOutNames`), so a grant there is an ordinary one: the `.git`, auto-run
+    /// and `HEAD` denies still apply, and the two folders themselves stay protected.
     static func defaultDeniedWrites(home: URL) -> [URL] {
         [dotEntries(in: home),
          home.appendingPathComponent(".ssh", isDirectory: true),
          home.appendingPathComponent(".config", isDirectory: true),
          home.appendingPathComponent("Library", isDirectory: true)]
     }
+
+    /// Ruling 84c (83e): iCloud Drive and file-provider storage hold the owner's documents
+    /// and nothing in them runs automatically. Inside these folders of a denied `Library`
+    /// folder a write is not a protected-home write (their own entries stay protected).
+    static let libraryCarveOutNames = ["Mobile Documents", "CloudStorage"]
+
+    /// `path` (lowercased, normalised like `root`) lies strictly inside a carve-out of the
+    /// denied folder `root` (a `Library` folder).
+    static func isInsideLibraryCarveOut(_ path: String, deniedRoot root: String) -> Bool {
+        guard (root as NSString).lastPathComponent.lowercased() == "library" else { return false }
+        return libraryCarveOutNames.contains { path.hasPrefix(root + "/" + $0.lowercased() + "/") }
+    }
+
+    /// Ruling 84a: a path whose last component is `HEAD` (ASCII, any case) ...
+    static var headNameSource: String { "/" + ci("HEAD") + "$" }
+
+    /// ... with no component ending in `.git` (the same pattern as `gitBlanketSource`). One
+    /// regex can't say "no `.git` component": the sandbox's regex engine mismatches a
+    /// negated class of more than one character after a loop (probed), so the profile uses
+    /// `require-not` instead.
+    static var headDenyFilter: String {
+        "(require-all (regex \(quote(headNameSource))) (require-not (regex \(quote(gitBlanketSource)))))"
+    }
+
+    /// Ruling 84a: the profile denies writing `path` (as written; the kernel-resolved path in
+    /// the sandbox) because of its `HEAD` name. Pure path logic, the backend's
+    /// `classifier.head_write_denied` twin (pinned by grant_rules.json `head_name_paths`).
+    static func headWriteDenied(_ path: String) -> Bool {
+        let range = NSRange(path.startIndex..., in: path)
+        return headNamePattern?.firstMatch(in: path, range: range) != nil
+            && gitBlanketPattern?.firstMatch(in: path, range: range) == nil
+    }
+
+    private static let headNamePattern = try? NSRegularExpression(pattern: headNameSource)
 
     /// Mach services bash and the standard CLI tools need. Derived empirically
     /// (ShellMachLookupTests): with everything else denied, `ls -l`, `whoami`
@@ -91,9 +132,8 @@ enum SandboxProfile {
     ///   worktrees, modules and every unknown name stay denied (Ruling 77j replaced
     ///   the earlier name DENYLIST, which missed config.worktree);
     /// - `.envrc` / `.direnv` (direnv).
-    /// Residual (documented): a bare repo dir NOT named `.git` is writable, but
-    /// the owner's git only runs it if something points at it — which is denied
-    /// — or the owner runs git inside it directly.
+    /// Ruling 84a closes the old residual (a bare repository NOT named `*.git`): it needs a
+    /// `HEAD`, and no run may create one outside a git folder (`headDenyFilter`).
     static var otherAutorunRegexSources: [String] {
         [gitEntrySource, #"/\."# + ci("envrc") + "$", #"/\."# + ci("direnv") + "(/|$)"]
     }
@@ -321,7 +361,7 @@ enum SandboxProfile {
         // unsandboxed tools read or run — EVERYTHING under any `.git` (Ruling 77j) and
         // direnv — anywhere under the roots. The regex matches the path the kernel
         // checks (already resolved), so a symlink can't dodge it.
-        let denied = deniedWrites.flatMap(denyFilters) + Self.otherAutorunRegexSources.map { "(regex \(quote($0)))" }
+        let denied = deniedWrites.flatMap { denyFilters($0, carveOuts: true) } + Self.otherAutorunRegexSources.map { "(regex \(quote($0)))" }
         let gitBlanket = "(regex \(quote(Self.gitBlanketSource)))"
         // Ruling 77j: then ONLY the allowlist inside a `.git` (objects, refs, logs, index,
         // HEAD, merge/rebase state, …), and only inside writable folders; then the home
@@ -422,7 +462,11 @@ enum SandboxProfile {
             }
         }
 
-        let hard = hardDeniedWrites.flatMap(denyFilters)
+        // Ruling 84a: after every allow above, for every kind of run: no `HEAD` outside a git
+        // folder (git init/clone write theirs inside the new `.git`).
+        lines.append("(deny file-write* " + Self.headDenyFilter + ")")
+
+        let hard = hardDeniedWrites.flatMap { denyFilters($0) }
         if !hard.isEmpty { lines.append("(deny file-write* " + hard.joined(separator: " ") + ")") }
 
         // I5: no other terminal is readable or writable (keystroke theft), only
@@ -473,8 +517,9 @@ enum SandboxProfile {
     }
 
     /// Deny rules cover the resolved path AND the path as given, so a symlink
-    /// in either never opens a hole.
-    private static func denyFilters(_ url: URL) -> [String] {
+    /// in either never opens a hole. `carveOuts`: a denied `Library` folder leaves out what
+    /// lies inside its `libraryCarveOutNames` folders (Ruling 84c), in every spelling.
+    private static func denyFilters(_ url: URL, carveOuts: Bool = false) -> [String] {
         guard url.isFileURL else { return [] }
         if url.lastPathComponent == dotEntriesComponent {
             let parent = url.deletingLastPathComponent().path
@@ -482,7 +527,15 @@ enum SandboxProfile {
                 "(regex \(quote("^" + regexEscape($0 == "/" ? "" : $0) + "/\\.")))"
             }
         }
-        return spellings([canonicalPath(url.path), lexical(url.path)]).map { "(subpath \(quote($0)))" }
+        let paths = spellings([canonicalPath(url.path), lexical(url.path)])
+        guard carveOuts, url.lastPathComponent.lowercased() == "library" else {
+            return paths.map { "(subpath \(quote($0)))" }
+        }
+        let inside = "/(" + libraryCarveOutNames.map { ci(regexEscape($0)) }.joined(separator: "|") + ")/"
+        return paths.map { path in
+            let carved = paths.map { "(require-not (regex \(quote("^" + regexEscape($0) + inside))))" }
+            return "(require-all (subpath \(quote(path))) " + carved.joined(separator: " ") + ")"
+        }
     }
 
     /// Ruling 77b: every spelling of a path, with its `/System/Volumes/Data`
@@ -531,6 +584,7 @@ enum SandboxProfile {
             }
             for root in Set([canonicalPath(denied.path), lexical(denied.path)].compactMap { $0 }) {
                 let r = root.lowercased()
+                if isInsideLibraryCarveOut(path, deniedRoot: r) { continue }     // Ruling 84c
                 if path == r || path.hasPrefix(r + "/") { return true }
             }
         }

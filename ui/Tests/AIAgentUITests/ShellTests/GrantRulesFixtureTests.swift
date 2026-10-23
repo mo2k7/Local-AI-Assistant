@@ -69,6 +69,26 @@ private func fixturePathDirs() throws -> [String] {
     for path in try #require(cases["entries"] as? [String]) { #expect(!SandboxProfile.gitDirWriteAllowed(path), "\(path)") }
 }
 
+/// Ruling 84a: no HEAD outside a git folder (backend twin: test_shell_final_wave_fix1.py).
+@Test func appAppliesTheSharedHeadNameRule() throws {
+    let cases = try #require(try rules()["head_name_paths"] as? [String: Any])
+    for path in try #require(cases["denied"] as? [String]) { #expect(SandboxProfile.headWriteDenied(path), "\(path)") }
+    for path in try #require(cases["allowed"] as? [String]) { #expect(!SandboxProfile.headWriteDenied(path), "\(path)") }
+}
+
+/// Rulings 83e/84c: the protected home paths, with iCloud Drive and CloudStorage carved out
+/// of ~/Library (backend twin: test_shell_final_wave.py, the classifier's _is_protected_home).
+@Test func appAppliesTheSharedHomeProtectedRule() throws {
+    let cases = try #require(try rules()["home_protected"] as? [String: Any])
+    let denied = SandboxProfile.defaultDeniedWrites(home: URL(fileURLWithPath: fixtureHome, isDirectory: true))
+    for path in try #require(cases["protected"] as? [String]) {
+        #expect(SandboxProfile.isProtected(URL(fileURLWithPath: fill(path)), deniedWrites: denied), "\(path)")
+    }
+    for path in try #require(cases["allowed"] as? [String]) {
+        #expect(!SandboxProfile.isProtected(URL(fileURLWithPath: fill(path)), deniedWrites: denied), "\(path)")
+    }
+}
+
 /// Rulings 77j (M1) and 78f (+ extension): recorded remotes are network URLs; a remote-name
 /// slot takes only a configured remote.
 @Test func appAppliesTheSharedRemoteURLRules() throws {

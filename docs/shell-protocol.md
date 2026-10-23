@@ -59,7 +59,7 @@ cancelled or finished.
 | `timeout_s` | int 1–1800 | Stop the foreground command after this many seconds. For a background run it limits only the start, not the job. |
 | `background` | bool | Run as a background job (`command &`) and report `shell.done` as soon as it has started. |
 | `extra_write_paths` | [string] | Absolute, symlink-resolved paths the profile re-allows for this run only (least privilege, Ruling 77: a copy, move, link or install into an existing folder names `<dir>/<basename(src)>` per source, never the folder; an extract (`tar -x -C`, `unzip -d`) or `git clone` target is a folder grant only when it doesn't exist yet or is a plain unprotected folder; a grant that would cover home or the system is refused with a hint; `~` is expanded). These are owner-approved outside-folder writes, `<dest>/.git` for a new repository (Rulings 48/57), or `<gitdir>/config` for a command that writes the repository's git config (Rulings 60/60b/60c/67, checked against real git: `git config` writes, including `-f`/`--file` naming the repository's config; `git remote add/rename/remove/rm/set-url/set-branches`; `git branch` renaming, copying or deleting a branch (always rewrites the file) or changing its upstream or description; a new branch (`git branch`, `checkout -b/-B`, `switch -c/-C`, `--track`) only when tracking is configured: `--track`/`-t`/`--track=direct`, `--track=inherit` from a branch that has an upstream, or `branch.autoSetupMerge` (`-c`, repo, global) `always`, `inherit` (start has an upstream), `simple` (remote start of the same name) or the default `true` (remote-tracking start), never with `--no-track`; checkout/switch's remote-branch guess only when some `refs/remotes/<remote>/<name>` exists; `git push -u`; `git pull --set-upstream`; `git fetch --set-upstream` or `--filter`; `git maintenance register/start`; `git submodule init/sync/deinit/set-url/add/update --init`; `git worktree add`; `git sparse-checkout init/set` (config and `<gitdir>/info`) and `add` (`<gitdir>/info`), which get no grant at all since Ruling 77j). When the repository can't be determined (unknown cwd, `--git-dir`), the command gets an ordinary card without these paths and a reason saying so; it is never refused for that. Plain branch creation writes refs only and gets an ordinary card. |
-| `allow_network` | bool | Network allowed for this run. True only when the approved assessment has `network=True`. |
+| `allow_network` | bool | Network allowed for this run. True only when the approved assessment has `network=True`. The profile can't limit a server to loopback (SBPL's `(local ip "localhost:*")` also matches a bind to `0.0.0.0` and a connection on a LAN address), so an approved network run may serve on any interface; its card says so (Ruling 84b, §5). |
 | `allow_open` | bool | LaunchServices allowed for this run (an approved `open`, Ruling 27). |
 | `privileged` | bool | A sudo run. True if and only if `privileged_argv` is non-empty. |
 | `privileged_argv` | [string] | `["sudo", "-k", program, …args]`, or empty (Ruling 47). |
@@ -106,11 +106,37 @@ shell can't write (not inside `allowed_roots` or a shared temp folder, except sa
   name denylist that missed `config.worktree`). `git sparse-checkout`, `git worktree add`
   and work inside a linked worktree or a submodule's git folder therefore fail with EPERM;
   the app's hint says why;
+- Ruling 84a: deny creating or writing any file, folder or symlink whose last path
+  component is `HEAD` (ASCII, any case: `HEAD`, `head`, `Head`, …) when no component of the
+  path ends in `.git`, for EVERY run (no rights, a grant, the network, `open`, a git config
+  or init/clone run). The deny comes after every allow, so no grant re-opens it (only the
+  control-folder deny follows it). Without it a run could break a `.git` with allowlisted
+  writes (`rm -rf .git/refs`, garbage in `.git/HEAD`) and plant `HEAD`, `objects/`, `refs/`
+  and `config` at the top of the working copy; git's discovery would then read the working
+  copy as a bare repository and run its planted config (an `!` alias, `core.pager`,
+  `core.sshCommand`, a credential helper) in the owner's own git. git init/clone write their
+  `HEAD` inside the new `.git`, so they are unaffected; a file merely named like it
+  (`head.txt`, `HEADER`) is too. In the profile it is `(require-all (regex "/HEAD$") (require-not
+  (regex "\.git/")))` with case classes, because the sandbox's regex engine mismatches a
+  negated class of more than one character after a loop. The backend never offers a grant for
+  such a path: its classifier gives the reason "creates or changes a file named HEAD outside
+  a .git folder …" and no grant, and computer use refuses it before running. Shared rule:
+  `grant_rules.json` `head_name_paths` (`classifier.head_write_denied` /
+  `SandboxProfile.headWriteDenied`). Owner recommendation: `git config --global
+  safe.bareRepository explicit`, git's own defence against this class;
 - grant an `extra_write_paths` entry that is a folder, or doesn't exist yet, as a subtree
   and an existing file exactly, then emit the protected-path denies and the `.git`
   allowlist again (home dotfiles and dot-folders, `~/.ssh`, `~/.config`, `~/Library`,
   the `.git` entry and everything in it but the allowlist, `.envrc`/`.direnv`), so a
-  grant never re-opens anything protected beneath it; refuse any entry inside a `.git`
+  grant never re-opens anything protected beneath it. Ruling 84c (83e): the `~/Library`
+  deny leaves out what lies INSIDE `~/Library/Mobile Documents` (iCloud Drive) and
+  `~/Library/CloudStorage` (file providers), in every spelling, so a grant there (a
+  folder or an exact file, after the same resolved-path and symlink checks) is an ordinary
+  one: the `.git`, auto-run (`.envrc`/`.direnv`) and `HEAD` denies still apply there, the
+  two folders' own entries stay protected (no grant of either folder, no rename or
+  removal), and the rest of `~/Library` (`LaunchAgents`, `Preferences`, …) stays denied.
+  The backend's classifier treats the same paths as ordinary writes (`grant_rules.json`
+  `home_protected`, checked on both sides); refuse any entry inside a `.git`
   (or a `.git` itself) except in a `git_argv` run; an exactly named protected FILE
   (`~/.zshrc`) is re-allowed alone and exactly (a literal, never a subtree), and a
   protected FOLDER grant is refused (Ruling 77j M3). A new repository's `<dest>/.git`
@@ -457,7 +483,7 @@ answered with `tool.confirm`). Its `arguments` are:
 | `approval_id` | `approval-<uuid>`. |
 | `title` | `"Run command"`. |
 | `detail` | Exactly what runs: the normalised command, the hardened git form, or for sudo `sudo -k <argv…>` (`shlex.join`). |
-| `reasons` | The classifier's reasons, plus as applicable: `creates a git repository`, `changes git configuration (.git/config)`, `allows writes to: <paths>` (at most 12 listed, then `and N more`; every path is still sent), `runs a program from your folders (<names>)`, `can't confirm which program runs (the shell's PATH is unknown)`, `opens apps or files (LaunchServices is allowed for this run)`, `runs up to N min`, `keeps running in the background until stopped or the chat ends`. |
+| `reasons` | The classifier's reasons (Ruling 84b: a network reason reads "uses the network; servers it starts can be reached from other devices on your network (<program>)"), plus as applicable: `creates a git repository`, `changes git configuration (.git/config)`, `allows writes to: <paths>` (at most 12 listed, then `and N more`; every path is still sent), `runs a program from your folders (<names>)`, `can't confirm which program runs (the shell's PATH is unknown)`, `opens apps or files (LaunchServices is allowed for this run)`, `runs up to N min`, `keeps running in the background until stopped or the chat ends`. |
 | `risk` | `high` (sudo, writes outside the allowed folders, to `.git` or to `.git/config`), `low` (a read-only command carded only for its timeout), otherwise `medium`. |
 | `offers_always` | False for sudo, outside writes, `.git` and `.git/config` writes, `open`, background runs, programs from writable folders, an unknown PATH, or the classifier's `offers_always=False`. |
 | `requires_owner_auth` | Touch ID or the login password, whenever the run is `high` risk: sudo, writes outside the allowed folders, and any protected git path in `extra_write_paths` (`<dest>/.git`, `<gitdir>/config`, `<gitdir>/info`). |

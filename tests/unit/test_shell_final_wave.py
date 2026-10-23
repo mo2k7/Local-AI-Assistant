@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 
+from agent_host.adapters.tools.shell.classifier import NETWORK_CARD_TEXT
 from agent_host.adapters.tools.shell.computer_use import assess_for_computer_use
 from agent_host.contracts.types.computer_shell import ComputerShellRights
 from tests.unit.test_shell_tool import Harness, h  # noqa: F401  (the plugin harness fixture)
@@ -446,9 +447,10 @@ def test_shell_request_permission_is_deferred_to_the_card(h: Harness) -> None:  
 
 
 @pytest.mark.asyncio
-async def test_network_card_says_local_servers_too(h: Harness) -> None:  # noqa: F811
+async def test_network_card_says_its_servers_are_reachable(h: Harness) -> None:  # noqa: F811
+    # Ruling 84b superseded 76e's "(incl. local servers)".
     await h.run("curl https://example.com")
-    assert "uses the network (incl. local servers) (curl)" in h.approver.requests[0].reasons
+    assert NETWORK_CARD_TEXT + " (curl)" in h.approver.requests[0].reasons
 
 
 @pytest.mark.asyncio

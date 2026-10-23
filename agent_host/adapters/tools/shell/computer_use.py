@@ -18,6 +18,7 @@ from pathlib import Path
 from agent_host.adapters.tools.shell.classifier import (
     ENV_INJECTION_REASON,
     GIT_PROTECTED_REASON,
+    HEAD_NAME_REASON,
     OPTION_PROGRAM_REASONS,
     classify,
 )
@@ -51,6 +52,12 @@ GIT_PROTECTED_REFUSAL = (
     "inside your allowed folders), so nothing was run. Use git commands for repository "
     "changes; the owner changes git settings, hooks and info files in their own terminal."
 )
+#: Ruling 84a: the sandbox denies a HEAD outside every git folder for every run.
+HEAD_NAME_REFUSAL = (
+    "it creates or changes a file named HEAD outside a .git folder, which the sandbox never "
+    "allows (with it, git would read the folder as a repository), so nothing was run. Use "
+    "another name."
+)
 #: Ruling 82b (the chat shell's text; computer use has no background runs, the model
 #: then starts long-running servers from the chat).
 BACKGROUND_IDIOM_TEXT = ("Background processes are killed when the command ends; "
@@ -77,6 +84,8 @@ def assess_for_computer_use(
         return SUDO_REFUSAL
     if GIT_PROTECTED_REASON in assessment.reasons:
         return GIT_PROTECTED_REFUSAL
+    if HEAD_NAME_REASON in assessment.reasons:
+        return HEAD_NAME_REFUSAL
     on_path = path_folder_grant(assessment.outside_writes, home=home, base_path=base_path)
     if on_path is not None:
         return on_path

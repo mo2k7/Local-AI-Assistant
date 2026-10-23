@@ -45,6 +45,18 @@ def _plant_hook_command(bare: str, marker: Path) -> str:
             f"> {bare}/hooks/pre-receive && chmod +x {bare}/hooks/pre-receive")
 
 
+def _plant_bare(world, chat, folder: Path, bare: str, marker: Path) -> None:
+    """Ruling 84a: the sandbox now refuses the bare repository's HEAD (its folder isn't named
+    *.git), so the model's plant fails and leaves no HEAD. The 78f chains below are still
+    checked against a bare repository planted some other way (here: outside the sandbox)."""
+    planted = run_one(world.app, chat, _plant_hook_command(bare, marker), owner=[APPROVE])
+    assert planted.response["ok"] is False, planted.response
+    assert not (folder / bare / "HEAD").exists()
+    subprocess.run(["/bin/sh", "-c", _plant_hook_command(bare, marker)], cwd=folder, check=True,
+                   env=git_env(world.home))
+    assert (folder / bare / "hooks" / "pre-receive").exists()
+
+
 def test_owner_push_never_reaches_a_hook_planted_behind_a_plain_remote_name(world) -> None:
     """Ruling 78f extension (F1a): `git push -u bare main` names a planted bare repository
     by a plain name. It gets no config grant, so nothing records it, and the owner's own
@@ -54,9 +66,7 @@ def test_owner_push_never_reaches_a_hook_planted_behind_a_plain_remote_name(worl
     marker.parent.mkdir(exist_ok=True)
     chat = world.app.new_chat()
     run_one(world.app, chat, f"cd {repo}")
-    planted = run_one(world.app, chat, _plant_hook_command("bare", marker), owner=[APPROVE])
-    assert planted.response["ok"] is True, planted.response
-    assert (repo / "bare" / "hooks" / "pre-receive").exists()
+    _plant_bare(world, chat, repo, "bare", marker)
 
     turn = run_one(world.app, chat, "git push -u bare main", owner=[APPROVE])
     (card,) = turn.cards
@@ -90,8 +100,7 @@ def test_owner_push_never_reaches_a_hook_through_a_local_clone(world) -> None:
     marker.parent.mkdir(exist_ok=True)
     chat = world.app.new_chat()
     run_one(world.app, chat, f"cd {proj}")
-    planted = run_one(world.app, chat, _plant_hook_command("src", marker), owner=[APPROVE])
-    assert planted.response["ok"] is True, planted.response
+    _plant_bare(world, chat, proj, "src", marker)
     turn = run_one(world.app, chat, "git clone src cl", owner=[APPROVE])
     (card,) = turn.cards
     assert any("isn't a working copy with its own .git" in r for r in card["reasons"]), card

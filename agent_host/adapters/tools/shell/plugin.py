@@ -46,7 +46,11 @@ from pathlib import Path
 from typing import Any
 
 from agent_host.adapters.tools.shell.allow_store import _normalize
-from agent_host.adapters.tools.shell.classifier import CommandAssessment, classify
+from agent_host.adapters.tools.shell.classifier import (
+    NETWORK_CARD_TEXT,
+    CommandAssessment,
+    classify,
+)
 from agent_host.adapters.tools.shell.command_text import (
     command_text_problem,
     normalise_newlines,
@@ -489,9 +493,10 @@ class ShellPlugin:
         if assessment.refusal is not None:
             return assessment.refusal
         commands = simple_commands(command) or []
-        # Ruling 76e: an approved network run may also serve on loopback (dev servers).
+        # Rulings 76e/84b: an approved network run may serve, and SBPL can't keep a server on
+        # loopback, so the card says other devices on the network can reach it.
         plan = _Plan(command=command, executed=command, assessment=assessment,
-                     reasons=[r.replace("uses the network", "uses the network (incl. local servers)", 1)
+                     reasons=[r.replace("uses the network", NETWORK_CARD_TEXT, 1)
                               if r.startswith("uses the network") else r
                               for r in assessment.reasons])
 

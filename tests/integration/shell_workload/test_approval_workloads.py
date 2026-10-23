@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+from agent_host.adapters.tools.shell.classifier import NETWORK_CARD_TEXT
 from tests.integration.shell_workload.workload import call, run_one
 
 pytestmark = pytest.mark.e2e_shell
@@ -92,7 +93,7 @@ def test_network_command(world, chat) -> None:
     gets allow_network; nothing listens on the port, so no traffic leaves the machine."""
     turn = run_one(world.app, chat, "curl -sS -m 2 http://127.0.0.1:9/", owner=[("once", False)])
     (card,) = turn.cards
-    assert card["reasons"] == ["uses the network (incl. local servers) (curl)"]
+    assert card["reasons"] == [NETWORK_CARD_TEXT + " (curl)"]
     assert (card["risk"], card["requires_owner_auth"]) == ("medium", False)
     assert turn.runs[0]["allow_network"] is True
     assert "Failed to connect to 127.0.0.1 port 9" in turn.response["output"]

@@ -1493,5 +1493,42 @@
       "{home}/Documents/a.txt",
       "{home}/proj/.env"
     ]
+  },
+  "head_name_paths": {
+    "comment": "Ruling 84a: no run (no rights, a grant, the network or a git config run) may create or write a file, folder or symlink whose LAST path component is HEAD (ASCII case-insensitive) when no component of the path ends in '.git' (case-insensitive, as written). A planted HEAD (with objects/, refs/ and config next to it) makes git read a working copy as a bare repository and run its config. git init/clone write HEAD only inside .git. 'denied': the sandbox denies the write and the backend never offers a grant for it; 'allowed': not this rule's business (other rules may still deny them). The app's twin is SandboxProfile.headWriteDenied.",
+    "denied": [
+      "/Users/x/proj/HEAD",
+      "/Users/x/proj/head",
+      "/Users/x/proj/Head",
+      "/Users/x/proj/sub/hEaD",
+      "/HEAD",
+      "/Users/x/proj/.github/HEAD",
+      "/Users/x/proj/digit/HEAD",
+      "/Users/x/proj/git/HEAD",
+      "/Users/x/proj/.gitx/HEAD",
+      "/Users/x/proj/x.git.bak/HEAD",
+      "/Users/x/proj/.gİt/HEAD",
+      "/Users/x/Library/Mobile Documents/com~apple~CloudDocs/repo/HEAD",
+      "/private/tmp/r/HEAD"
+    ],
+    "allowed": [
+      "/Users/x/proj/.git/HEAD",
+      "/Users/x/proj/.GIT/HEAD",
+      "/Users/x/proj/.git/logs/HEAD",
+      "/Users/x/proj/.git/refs/remotes/origin/HEAD",
+      "/Users/x/proj/.git/worktrees/w/HEAD",
+      "/Users/x/proj/.git/modules/m/HEAD",
+      "/Users/x/srv/proj.git/HEAD",
+      "/Users/x/srv/Proj.GIT/refs/HEAD",
+      "/Users/x/proj/head.txt",
+      "/Users/x/proj/HEADER",
+      "/Users/x/proj/HEAD.lock",
+      "/Users/x/proj/.HEAD",
+      "/Users/x/proj/HEADS/x",
+      "/Users/x/proj/HEAD.md",
+      "/Users/x/proj/HEAD/notes.txt",
+      "/Users/x/proj/ahead",
+      "/Users/x/proj/HEADſ"
+    ]
   }
 }

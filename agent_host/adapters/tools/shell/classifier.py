@@ -74,6 +74,18 @@ GIT_PROTECTED_REASON = (
     "writes a protected file inside a repository's .git folder (the sandbox allows only "
     "git's ordinary data there: objects, refs, logs, index, HEAD and merge/rebase state)"
 )
+#: Ruling 84a: a write whose last path component is HEAD (any case) outside every git folder.
+#: The sandbox denies it for every run (a planted HEAD, with objects/, refs/ and config next to
+#: it, makes git read a working copy as a bare repository); no grant can re-open it.
+HEAD_NAME_REASON = (
+    "creates or changes a file named HEAD outside a .git folder (the sandbox denies it: with "
+    "it, git would read the folder as a repository and run its settings)"
+)
+#: Ruling 84b: the card text for an approved network run. SBPL can't limit a server to
+#: loopback, so the card says what the run may do.
+NETWORK_CARD_TEXT = (
+    "uses the network; servers it starts can be reached from other devices on your network"
+)
 
 
 @dataclass(frozen=True)
@@ -1112,6 +1124,20 @@ def git_dir_write_allowed(path: Path | str) -> bool:
     return allowed
 
 
+#: Ruling 84a: the app's ``SandboxProfile.headNameSource`` / ``gitBlanketSource`` (ASCII case
+#: classes, matched on the path as written, as the sandbox matches it).
+_HEAD_NAME_RE = re.compile(r"/[hH][eE][aA][dD]$")
+_GIT_COMPONENT_RE = re.compile(r"\.[gG][iI][tT]/")
+
+
+def head_write_denied(path: Path | str) -> bool:
+    """Ruling 84a: True when the sandbox denies writing ``path`` because its last component is
+    ``HEAD`` (ASCII, any case) and no component ends in ``.git``. Pure path logic (shared with
+    the app through ``tests/fixtures/shell/grant_rules.json`` ``head_name_paths``)."""
+    text = str(path)
+    return bool(_HEAD_NAME_RE.search(text)) and not _GIT_COMPONENT_RE.search(text)
+
+
 def inside_git_dir(path: Path | str) -> bool:
     """Ruling 78b: ``path`` is a git folder (a component ending in ``.git``) or inside one."""
     return bool(_GIT_INSIDE_FOLDED_RE.search(apfs_fold(str(path))))
@@ -1381,6 +1407,7 @@ class _Analysis:
         self.outside: list[str] = []
         self.protected_write = False
         self.git_protected_write = False
+        self.head_write = False  # Ruling 84a
         # Argument write targets of the segment being analysed: each entry lets
         # check_reads skip one occurrence of that word in the same segment only.
         self.seg_written: Counter[str] = Counter()
@@ -1412,6 +1439,8 @@ class _Analysis:
             self.risky(_PROTECTED_REASON)
         if self.git_protected_write:
             self.risky(GIT_PROTECTED_REASON)
+        if self.head_write:
+            self.risky(HEAD_NAME_REASON)
         if any(not self._is_protected_home(Path(p)) for p in self.outside):
             self.risky(_OUTSIDE_REASON)
         read_only = self.read_only and self.refusal is None
@@ -1497,6 +1526,10 @@ class _Analysis:
             # allowed folders; everything else there gets no grant (the sandbox denies it).
             if inside_git_dir(path) and not (inside and git_dir_write_allowed(path)):
                 self.git_protected_write = True
+                continue
+            # Ruling 84a: a HEAD outside every git folder is denied for every run; no grant.
+            if head_write_denied(path):
+                self.head_write = True
                 continue
             protected = self._is_protected_home(path)
             if protected:
