@@ -200,21 +200,12 @@ _GIT_HARDENING_GLOBALS = (
 _GIT_HARDENING_ENV = {"GIT_NO_LAZY_FETCH": "1", "GIT_LITERAL_PATHSPECS": "0"}
 # Ruling 53: name checks can't see what `git log -p`, `git show <commit>`,
 # `git diff A B` or a directory pathspec print from history, so every
-# auto-approved git read that can print file contents gets these exclusion
-# pathspecs appended and git itself never prints a sensitive file. They
-# mirror _SENSITIVE_TEXT_RE plus *.pem; `top` anchors them at the repo root
-# whatever the directory (or -C), and exclusions are additive, so pathspecs
-# the model supplies can't cancel them. Templates (.env.example ...) are
-# excluded too: simpler, and safe.
-_GIT_SENSITIVE_EXCLUDES = tuple(f":(top,exclude,glob,icase){pattern}" for pattern in (
-    "**/.env*",
-    "**/.ssh", "**/.ssh/**", "**/.aws", "**/.aws/**", "**/.gcp/**", "**/.gnupg/**",
-    "**/.docker/**", "**/.kube/**", "**/.config/**",
-    "**/.netrc", "**/.git-credentials", "**/.npmrc", "**/.pypirc", "**/*credentials.json",
-    "**/id_rsa*", "**/id_dsa*", "**/id_ecdsa*", "**/id_ed25519*",
-    "**/*.pem", "**/*.key", "**/*.p12", "**/*.pfx",
-    "**/*.keychain*", "**/Library/Keychains/**", "**/Library/Cookies/**",
-))
+# auto-approved git read that can print file contents gets exclusion
+# pathspecs appended (_GIT_SENSITIVE_EXCLUDES, generated from the same table
+# as _SENSITIVE_TEXT_RE plus *.pem, below) and git itself never prints a
+# sensitive file. `top` anchors them at the repo root whatever the directory
+# (or -C), and exclusions are additive, so pathspecs the model supplies can't
+# cancel them. Templates (.env.example ...) are excluded too: simpler, safe.
 # `git log` options that print no file contents (names and stats only). Any
 # other option (-p, -u, -U, --patch, --cc, -m, --raw, -L, --word-diff ...)
 # makes a log content-printing.
@@ -229,6 +220,23 @@ _GIT_LOG_NO_CONTENT = frozenset({
     "--regexp-ignore-case", "-i", "-n",
 })
 _GIT_LOG_COUNT_RE = re.compile(r"-\d+|-n\d+")
+# git show options that select a set of refs: a ref (a tag, say) can point at
+# a blob, which pathspecs don't filter, so these are never auto-approved.
+_GIT_SHOW_REF_SETS = frozenset({
+    "--all", "--tags", "--branches", "--remotes", "--glob", "--exclude", "--exclude-hidden",
+    "--stdin", "--alternate-refs", "--reflog", "--bisect", "--indexed-objects",
+})
+# git show options that take the next word as their value, measured with git
+# 2.54 (the word after each was a blob id; none printed it). Their values are
+# not revisions, so they are not peeled. Any other word is.
+_GIT_SHOW_VALUE_OPTIONS = frozenset({
+    "-n", "--max-count", "--skip", "--since", "--after", "--until", "--before", "--author",
+    "--committer", "--grep", "--grep-reflog", "--min-age", "--max-age", "-S", "-G", "-I", "-O",
+    "--date", "--encoding", "--decorate-refs", "--decorate-refs-exclude", "--diff-filter",
+    "--word-diff-regex", "--color-moved-ws", "--anchored", "--find-object", "--skip-to",
+    "--rotate-to", "--output-indicator-new", "--line-prefix", "--src-prefix", "--dst-prefix",
+    "--inter-hunk-context", "--diff-algorithm", "--diff-merges", "-l", "--since-as-filter",
+})
 _GIT_RUNS_PROGRAMS = ("--ext-diff", "--textconv", "--open-files-in-pager")
 # Exact options that are also prefixes of the dangerous ones above.
 _GIT_SAFE_PREFIX_OPTIONS = frozenset({"--text"})
@@ -324,18 +332,102 @@ _CONTROL_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
 _ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(\[[^\]]*\])?\+?=")
 _TILDE_OTHER_RE = re.compile(r"^~[^/]|=~[^/]")
 _GLOB_CHARS = frozenset("*?[")
-# Brief: ~/.ssh/**, **/.env*, ~/Library/Keychains/**, *.keychain*. Also the credential
-# stores from memory/guardrails.SENSITIVE_PATH_PATTERNS (read_document's raised tier),
-# minus its folder-wide /Library/, /System/ and /private/ markers, which would card
-# nearly every path (on macOS /tmp resolves under /private).
+# Sensitive names: ONE table that generates the name regex the classifier uses
+# (_SENSITIVE_TEXT_RE and its fast form) and the pathspecs that keep git from
+# printing such files from history (_GIT_SENSITIVE_EXCLUDES), so the two can't
+# drift. Brief: ~/.ssh/**, **/.env*, ~/Library/Keychains/**, *.keychain*. Also
+# the credential stores from memory/guardrails.SENSITIVE_PATH_PATTERNS
+# (read_document's raised tier), minus its folder-wide /Library/, /System/ and
+# /private/ markers, which would card nearly every path (on macOS /tmp
+# resolves under /private). Kinds, as regexes over a path (case-insensitive;
+# "start" is the text start or one of / : =):
+#   component  start + T + (/ or end)    a file or folder named T
+#   prefix     start + T                 a name starting with T
+#   last       start + T + end           the last name is T
+#   substring  T anywhere
+#   suffix     T + end
+_SENSITIVE_NAMES: tuple[tuple[str, str], ...] = (
+    ("component", ".ssh"), ("component", ".aws"), ("component", ".gcp"),
+    ("component", ".gnupg"), ("component", ".docker"), ("component", ".kube"),
+    ("component", ".config"),
+    ("prefix", ".env"),
+    ("substring", "library/keychains"), ("substring", ".keychain"),
+    ("substring", "library/cookies"),
+    ("last", ".netrc"), ("last", ".git-credentials"), ("last", ".npmrc"), ("last", ".pypirc"),
+    ("substring", "credentials.json"),
+    ("prefix", "id_rsa"), ("prefix", "id_dsa"), ("prefix", "id_ecdsa"), ("prefix", "id_ed25519"),
+    ("suffix", ".key"), ("suffix", ".p12"), ("suffix", ".pfx"),
+)
+# Names that count by name only when reading git history (Ruling 50: in the
+# working tree a .pem is judged by its content).
+_HISTORY_ONLY_NAMES: tuple[tuple[str, str], ...] = (("suffix", ".pem"),)
+_NAME_ANCHORED = frozenset({"component", "prefix", "last"})
+_NAME_TAILS = {"component": "(?:/|$)", "prefix": "", "last": "$", "substring": "", "suffix": "$"}
+
+
+def _name_regex(kind: str, text: str) -> str:
+    start = "(?:^|[/:=])" if kind in _NAME_ANCHORED else ""
+    return start + re.escape(text) + _NAME_TAILS[kind]
+
+
+def _fast_name_regexes(
+    names: Sequence[tuple[str, str]],
+) -> tuple[re.Pattern[str], re.Pattern[str]]:
+    """The same language as _SENSITIVE_TEXT_RE, split so re can scan in C.
+
+    re only skips ahead quickly when every alternative starts with an uncased
+    literal. So the "^" alternatives become a match at position 0, anchored
+    ones start with their "/", ":" or "=", and the others start at their
+    first non-letter character, with the letters before it moved into a
+    lookbehind. Python's case-insensitive matching is one character for one
+    character, so a lookbehind matches exactly the text the word did.
+    """
+    at_start: list[str] = []
+    by_lead: dict[str, list[str]] = {}
+    for kind, text in names:
+        tail = _NAME_TAILS[kind]
+        if kind in _NAME_ANCHORED:
+            at_start.append(re.escape(text) + tail)
+            for lead in "/:=":
+                by_lead.setdefault(lead, []).append(re.escape(text) + tail)
+            continue
+        j = next(i for i, ch in enumerate(text) if not ch.isalpha())  # an uncased lead
+        behind = f"(?<={re.escape(text[:j + 1])})" if j else ""
+        by_lead.setdefault(text[j], []).append(behind + re.escape(text[j + 1:]) + tail)
+    anywhere = "|".join(f"{re.escape(lead)}(?:{'|'.join(rest)})"
+                        for lead, rest in by_lead.items())
+    return re.compile(f"(?i)(?:{'|'.join(at_start)})"), re.compile(f"(?i){anywhere}")
+
+
+def _glob_escape(text: str) -> str:
+    """Escape git wildmatch metacharacters (* ? [ ] and backslash)."""
+    return re.sub(r"([*?\[\]\\])", r"\\\1", text)
+
+
+def _exclusion_globs(kind: str, text: str) -> list[str]:
+    """Glob pathspecs covering every path the kind's regex matches (and more).
+
+    Each name gets a file form and a folder form (``**/X`` and ``**/X/**``),
+    since a sensitive name may be a folder; anchored kinds also match after
+    ":" or "=" in a name; and "$" matches before a final newline, so ended
+    kinds get a newline form. Glob ``*`` never crosses "/".
+    """
+    t = _glob_escape(text)
+    names = {
+        "component": [t, f"*[:=]{t}"],
+        "prefix": [f"{t}*", f"*[:=]{t}*"],
+        "last": [t, f"*[:=]{t}"],
+        "substring": [f"*{t}*"],
+        "suffix": [f"*{t}"],
+    }[kind]
+    globs = [f"**/{n}" for n in names] + [f"**/{n}/**" for n in names]
+    if _NAME_TAILS[kind].endswith("$)") or _NAME_TAILS[kind] == "$":
+        globs += [f"**/{n}\n" for n in names]
+    return globs
+
+
 _SENSITIVE_TEXT_RE = re.compile(
-    r"(?i)(?:^|[/:=])\.(?:ssh|aws|gcp|gnupg|docker|kube|config)(?:/|$)"
-    r"|(?:^|[/:=])\.env"
-    r"|library/keychains|\.keychain|library/cookies"
-    r"|(?:^|[/:=])\.(?:netrc|git-credentials|npmrc|pypirc)$"
-    r"|credentials\.json"
-    r"|(?:^|[/:=])id_(?:rsa|dsa|ecdsa|ed25519)"
-    r"|\.(?:key|p12|pfx)$"
+    "(?i)" + "|".join(_name_regex(kind, text) for kind, text in _SENSITIVE_NAMES)
 )
 # Ruling 50 (corrected): .pem is not sensitive by name alone, because CA
 # bundles such as certifi's cacert.pem (271 KB) are in every virtualenv. A
@@ -353,30 +445,19 @@ _PEM_BODY_RE = re.compile(r"[A-Za-z0-9+/=]+")
 # Ruling 32: env templates carry no secrets (exact basenames, any case).
 _ENV_TEMPLATE_RE = re.compile(r"(?i)(^|[/:=])\.env\.(?:example|sample|template|dist)(?=$|/)")
 
+# Ruling 32: env templates carry no secrets (exact basenames, any case).
+_ENV_TEMPLATE_RE = re.compile(r"(?i)(^|[/:=])\.env\.(?:example|sample|template|dist)(?=$|/)")
+
 # Hot-path form of the two regexes above (the walk checks every entry of a
-# tree). They define the same language; _SENSITIVE_TEXT_RE stays the readable
-# definition and test_shell_perf.py checks the two agree. re can only skip
-# ahead quickly when a pattern starts with a literal or a set of uncased
-# characters, so:
-# * the "^" alternatives become a match at position 0 (_SENSITIVE_AT_START_RE),
-# * every other alternative starts with "/", ":", "=" or "." (the leading
-#   words of library/... and credentials.json move into lookbehinds),
-# * the template substitution runs only when the text contains ".env." (every
-#   template match does, so skipping it otherwise returns the same text).
-# Python's case-insensitive matching is one character for one character, so a
-# lookbehind matches exactly the text the original word did.
-_SENSITIVE_BODY = (
-    r"\.(?:ssh|aws|gcp|gnupg|docker|kube|config)(?:/|$)"
-    r"|\.env"
-    r"|\.(?:netrc|git-credentials|npmrc|pypirc)$"
-    r"|id_(?:rsa|dsa|ecdsa|ed25519)"
-)
-_SENSITIVE_AT_START_RE = re.compile(rf"(?i)(?:{_SENSITIVE_BODY})")
-_SENSITIVE_ANYWHERE_RE = re.compile(
-    rf"(?i)/(?:{_SENSITIVE_BODY}|(?<=library/)(?:keychains|cookies))"
-    rf"|:(?:{_SENSITIVE_BODY})"
-    rf"|=(?:{_SENSITIVE_BODY})"
-    r"|\.(?:keychain|(?:key|p12|pfx)$|(?<=credentials\.)json)"
+# tree); test_shell_perf.py checks it against _SENSITIVE_TEXT_RE. The template
+# substitution runs only when the text contains ".env." (every template match
+# does, so skipping it otherwise returns the same text).
+_SENSITIVE_AT_START_RE, _SENSITIVE_ANYWHERE_RE = _fast_name_regexes(_SENSITIVE_NAMES)
+# Ruling 53 exclusions (see _GIT_HARDENING_ENV), from the same table.
+_GIT_SENSITIVE_EXCLUDES = tuple(
+    f":(top,exclude,glob,icase){glob}"
+    for kind, text in _SENSITIVE_NAMES + _HISTORY_ONLY_NAMES
+    for glob in _exclusion_globs(kind, text)
 )
 _ENV_TEMPLATE_HINT_RE = re.compile(r"(?i)\.env\.")
 _GLOB_LIMIT = 500
@@ -403,7 +484,9 @@ def _sensitive_text(text: str) -> bool:
 _scandir = os.scandir  # test seam (slow-filesystem tests replace it)
 
 
-def _walk(top: str) -> Iterator[tuple[str, list[str], list[str], set[str]]]:
+def _walk(
+    top: str, stop: Callable[[], bool] | None = None
+) -> Iterator[tuple[str, list[str], list[str], set[str]]]:
     """``os.walk(top, followlinks=False)`` that also yields the symlink names.
 
     Same order, same error handling (an unreadable directory, or one whose
@@ -411,6 +494,9 @@ def _walk(top: str) -> Iterator[tuple[str, list[str], list[str], set[str]]]:
     in place. The difference is cost: whether an entry is a symlink comes
     from the directory listing (``DirEntry.is_symlink``) instead of one
     ``lstat`` per entry, both in the caller and before each descent.
+    ``stop`` is polled every _CLOCK_EVERY entries while a directory is listed
+    (a single huge folder); when it returns True the walk just ends, and the
+    caller must check its clock again.
     """
     stack = [top]
     while stack:
@@ -424,7 +510,9 @@ def _walk(top: str) -> Iterator[tuple[str, list[str], list[str], set[str]]]:
             continue
         with listing:
             try:
-                for entry in listing:
+                for count, entry in enumerate(listing, start=1):
+                    if stop is not None and count % _CLOCK_EVERY == 0 and stop():
+                        return
                     try:
                         is_dir = entry.is_dir()
                     except OSError:
@@ -454,7 +542,7 @@ def _store_has_sensitive_name(root: str, out_of_time: Callable[[], bool]) -> boo
     Store entries are compressed blobs, so .pem names count by name here.
     Returns None when the walk's time runs out.
     """
-    for current, dirnames, filenames, _ in _walk(root):
+    for current, dirnames, filenames, _ in _walk(root, out_of_time):
         if out_of_time():
             return None
         prefix = _child_prefix(current)
@@ -462,7 +550,7 @@ def _store_has_sensitive_name(root: str, out_of_time: Callable[[], bool]) -> boo
             full = prefix + name
             if _sensitive_text(full) or _PEM_NAME_RE.search(full):
                 return True
-    return False
+    return None if out_of_time() else False
 
 
 def _read_bounded(path: str) -> bytes | None:
@@ -878,18 +966,21 @@ class _Analysis:
         return [token]
 
     def _resolve_all(self, token: str) -> list[Path | None]:
-        key = (token, tuple(self.cwds))
+        return [p for variant in self._tilde_variants(token)
+                for p in self._resolve_variant(variant)]
+
+    def _resolve_variant(self, variant: str) -> tuple[Path | None, ...]:
+        """Where one spelling of a word resolves, in every directory it may run in."""
+        key = (variant, tuple(self.cwds))
         cached = self._resolved_words.get(key)
         if cached is None:
-            out: list[Path | None] = []
-            for variant in self._tilde_variants(token):
-                path = Path(variant)
-                if path.is_absolute():
-                    out.append(self.resolve(path))
-                else:
-                    out.extend(None if c is None else self.resolve(c / path) for c in self.cwds)
-            cached = self._resolved_words[key] = tuple(out)
-        return list(cached)
+            path = Path(variant)
+            if path.is_absolute():
+                cached = (self.resolve(path),)
+            else:
+                cached = tuple(None if c is None else self.resolve(c / path) for c in self.cwds)
+            self._resolved_words[key] = cached
+        return cached
 
     def _is_protected_home(self, path: Path) -> bool:
         if not _under(path, self.home, fold_case=True) or len(str(path)) <= len(str(self.home)):
@@ -934,13 +1025,15 @@ class _Analysis:
 
     def _unresolved_pem_is_sensitive(self, candidate: str) -> bool:
         """Ruling 50 on the word as written (a symlinked .pem is sensitive)."""
-        for variant in self._tilde_variants(candidate):
+        for index, variant in enumerate(self._tilde_variants(candidate)):
             path = Path(variant)
             bases: list[Path | None] = [None] if path.is_absolute() else list(self.cwds)
             for base in bases:
                 if base is None and not path.is_absolute():
                     return True  # unknown directory
                 full = path if base is None else base / path
+                if index and not os.path.lexists(full):
+                    continue  # the unexpanded "~/..." spelling names no file
                 if self._pem_is_sensitive(str(full)):
                     return True
         return False
@@ -983,11 +1076,20 @@ class _Analysis:
             self._unresolved_pem_is_sensitive(candidate)
         ):
             return True
-        for variant in self._tilde_variants(candidate):
+        variants = self._tilde_variants(candidate)
+        for variant in variants:
             if _GLOB_CHARS & set(variant) and self._glob_is_sensitive(variant):
                 return True
-        check = self._sensitive_path if literal else self._sensitive_name
-        return any(p is not None and check(p) for p in self._resolve_all(candidate))
+        for index, variant in enumerate(variants):
+            # variants[1] is the unexpanded "~/..." spelling, kept in case the
+            # ~ was quoted: it only matters if such a path exists (M2).
+            for path in self._resolve_variant(variant):
+                if path is None:
+                    continue
+                content = literal and (index == 0 or os.path.lexists(path))
+                if (self._sensitive_path if content else self._sensitive_name)(path):
+                    return True
+        return False
 
     def _sensitive_name(self, path: Path) -> bool:
         return _sensitive_text(str(path))
@@ -1048,7 +1150,7 @@ class _Analysis:
     def _tree_is_sensitive(self, root: Path, *, budget: list[int]) -> bool:
         """True on a sensitive entry; False otherwise, with budget[0] <= 0 if a limit tripped."""
         protected = (self.home / ".ssh", self.home / "Library" / "Keychains")
-        for current, dirnames, filenames, links in _walk(str(root)):
+        for current, dirnames, filenames, links in _walk(str(root), self._out_of_time):
             if self._out_of_time():
                 budget[0] = 0
                 return False
@@ -1087,6 +1189,8 @@ class _Analysis:
                         _under(p, target, fold_case=True) for p in protected
                     ):
                         return True
+        if self._out_of_time():  # the walk may have stopped inside a huge folder
+            budget[0] = 0
         return False
 
     # -- driver -------------------------------------------------------------
@@ -1502,6 +1606,20 @@ class _Analysis:
                 self.risky("git --literal-pathspecs would disable the exclusions that keep "
                            "sensitive files out of its output")
                 return
+            options = rest[:rest.index("--")] if "--" in rest else rest
+            if sub == "show" and any(o.split("=", 1)[0] in _GIT_SHOW_REF_SETS for o in options):
+                # Pathspecs don't filter blob objects, and a ref can point at one.
+                self.risky("git show over a set of refs can print files the exclusions "
+                           "can't hide")
+                return
+            if sub == "log" and _git_prints_content(sub, rest) and any(
+                o == "--follow" or o.startswith("-L") for o in options
+            ):
+                # git refuses -L, and --follow with more than one pathspec, so
+                # these can't run with the Ruling 53 exclusions: they get a card.
+                self.risky("git log -L or --follow with patches can't run with the exclusions "
+                           "that keep sensitive files out of its output")
+                return
             # words[0] is the program, so the subcommand sits at words[i + 1].
             self.git_read_only(sub, rest, words, i + 1, depth)
             return
@@ -1712,11 +1830,12 @@ def _git_prints_content(sub: str, rest: Sequence[str]) -> bool:
 def _peel_show_revisions(rest: Sequence[str]) -> list[str]:
     """Append ^{commit} to each revision before "--" (REV:path words are name-checked)."""
     out: list[str] = []
-    paths = False
+    paths = value_next = False
     for arg in rest:
         if arg == "--":
             paths = True
-        if paths or arg.startswith("-") or ":" in arg or not arg:
+        if value_next or paths or arg.startswith("-") or ":" in arg or not arg:
+            value_next = not value_next and not paths and arg in _GIT_SHOW_VALUE_OPTIONS
             out.append(arg)
             continue
         for sep in ("...", ".."):

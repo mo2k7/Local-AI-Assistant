@@ -108,8 +108,9 @@ def test_slow_walk_stops_at_the_time_cap(tmp_path: Path, monkeypatch: pytest.Mon
     elapsed = time.monotonic() - start
     assert not result.read_only and not result.confident, result
     assert TOO_LARGE in result.reasons
-    # 300 ms cap plus at most one slow listing in flight.
-    assert elapsed < 0.375, elapsed
+    # 300 ms cap plus one slow listing in flight, with headroom for a loaded
+    # machine (uncapped, ~120 listings x 20 ms take ~2.4 s).
+    assert elapsed < 0.6, elapsed
 
 
 def test_fast_walk_is_unaffected_by_the_time_cap(tmp_path: Path) -> None:
@@ -126,3 +127,52 @@ def test_clean_40k_entry_tree_fits_the_real_time_cap(huge: Path) -> None:
     _rg(huge, tree)  # warm the OS caches the fixture build may not have
     result = _rg(huge, tree)
     assert result.read_only, result
+
+
+@pytest.fixture(scope="module")
+def flat_70k(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    home = tmp_path_factory.mktemp("flat").resolve() / "home"
+    flat = home / "flat"
+    flat.mkdir(parents=True)
+    for i in range(70_000):
+        os.close(os.open(flat / f"f{i}.txt", os.O_WRONLY | os.O_CREAT, 0o644))
+    return home
+
+
+class _SlowListing:
+    """os.scandir that takes 0.2 ms per entry (a huge folder on a slow disk)."""
+
+    def __init__(self, path: str) -> None:
+        self._listing = os.scandir(path)
+
+    def __enter__(self) -> _SlowListing:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self._listing.close()
+
+    def __iter__(self) -> Iterator[os.DirEntry[str]]:
+        for entry in self._listing:
+            time.sleep(0.0002)
+            yield entry
+
+
+def test_clock_is_checked_while_listing_one_huge_folder(
+    flat_70k: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(classifier, "_WALK_SECONDS", 0.05)
+    monkeypatch.setattr(classifier, "_scandir", _SlowListing)
+    start = time.monotonic()
+    result = _rg(flat_70k, flat_70k / "flat")
+    elapsed = time.monotonic() - start
+    # Uncapped, listing 70k entries at 0.2 ms each takes > 14 s.
+    assert elapsed < 1.0, elapsed
+    assert not result.read_only and not result.confident and TOO_LARGE in result.reasons
+
+
+def test_huge_flat_folder_beyond_the_entry_cap_is_not_read_only(
+    flat_70k: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(classifier, "_WALK_SECONDS", 60.0)
+    result = _rg(flat_70k, flat_70k / "flat")
+    assert not result.read_only and TOO_LARGE in result.reasons

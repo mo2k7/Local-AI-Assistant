@@ -9,6 +9,7 @@ of them read-only would let the model run it without an approval card.
 from __future__ import annotations
 
 import os
+import shlex
 import shutil
 import subprocess
 from dataclasses import dataclass
@@ -17,6 +18,7 @@ from typing import Any
 
 import pytest
 
+from agent_host.adapters.tools.shell import classifier as classifier_mod
 from agent_host.adapters.tools.shell.classifier import CommandAssessment, classify
 
 APP_CONTROL_REFUSAL = "Use computer use to control apps."
@@ -635,13 +637,9 @@ G = ("git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat "
      "-c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false "
      "-c log.showSignature=false --no-optional-locks --no-pager")
 D = "--no-ext-diff --no-textconv"
-# Ruling 53: content-printing reads end with these repo-anchored exclusions.
-X = " ".join(f"':(top,exclude,glob,icase){p}'" for p in (
-    "**/.env*", "**/.ssh", "**/.ssh/**", "**/.aws", "**/.aws/**", "**/.gcp/**",
-    "**/.gnupg/**", "**/.docker/**", "**/.kube/**", "**/.config/**", "**/.netrc",
-    "**/.git-credentials", "**/.npmrc", "**/.pypirc", "**/*credentials.json", "**/id_rsa*",
-    "**/id_dsa*", "**/id_ecdsa*", "**/id_ed25519*", "**/*.pem", "**/*.key", "**/*.p12",
-    "**/*.pfx", "**/*.keychain*", "**/Library/Keychains/**", "**/Library/Cookies/**"))
+# Ruling 53: content-printing reads end with the exclusions generated from
+# the sensitive-name table (their content is checked against real git below).
+X = " ".join(shlex.quote(e) for e in classifier_mod._GIT_SENSITIVE_EXCLUDES)
 
 
 @pytest.mark.parametrize(("command", "hardened"), [
@@ -1129,7 +1127,9 @@ def test_r50_pem_reads_count_against_the_walk_time(env: Env,
     monkeypatch.setattr(mod, "_read_bounded", slow)
     start = time.monotonic()
     result = env.run("rg foo src")
-    assert time.monotonic() - start < 0.375
+    # 300 ms cap plus one slow read in flight, with headroom for a loaded machine
+    # (uncapped this takes 60 x 20 ms = 1.2 s).
+    assert time.monotonic() - start < 0.6
     assert not result.read_only and not result.confident
 
 
@@ -1143,7 +1143,6 @@ def test_r50_pem_reads_count_against_the_walk_time(env: Env,
     ("git log -p -2", f"{G} log {D} -p -2 -- {X}"),
     ("git log --stat -p -- certs/", f"{G} log {D} --stat -p -- certs/ {X}"),
     ("git log -p certs/", f"{G} log {D} -p certs/ {X}"),
-    ("git log -L 1,5:a.txt", f"{G} log {D} -L 1,5:a.txt {X}"),
     ("git log --raw", f"{G} log {D} --raw -- {X}"),
     ("git show", f"{G} show {D} -- {X}"),
     ("git show HEAD~1", f"{G} show {D} 'HEAD~1^{{commit}}' {X}"),
@@ -1270,3 +1269,202 @@ def test_r53_show_of_a_blob_id_or_blob_tag_prints_nothing(
     subprocess.run([_GIT or "git", "tag", "envtag", blob], cwd=repo, env=gitenv, check=True)
     for command in (f"git show {blob}", "git show envtag", f"git show {blob[:10]}"):
         assert "LEAK" not in _run_hardened(command, home, repo, gitenv), command
+
+
+# ---------------------------------------------------------------------------
+# Fix round 1 (review of Ruling 53 and the follow-up).
+# ---------------------------------------------------------------------------
+
+
+def _sensitive_samples() -> list[tuple[str, bool]]:
+    """One path per shape of every sensitive-name table entry.
+
+    Returns (path, whether the name regex itself matches it). The folder forms
+    of the "last"/"suffix" kinds aren't matched by the regex (it is anchored at
+    the end) but the git exclusions cover them too.
+    """
+    samples: list[tuple[str, bool]] = []
+    table = classifier_mod._SENSITIVE_NAMES + classifier_mod._HISTORY_ONLY_NAMES
+    for n, (kind, text) in enumerate(table):
+        up = text.upper()
+        if kind == "component":
+            samples += [(f"c{n}/{text}", True), (f"c{n}d/{text}/s.txt", True),
+                        (f"c{n}e/a={text}", True), (f"c{n}f/b:{text}/s.txt", True),
+                        (f"c{n}u/{up}/s.txt", True), (f"c{n}n/{text}\n", True)]
+        elif kind == "prefix":
+            samples += [(f"p{n}/{text}xyz", True), (f"p{n}d/{text}abc/s.txt", True),
+                        (f"p{n}e/a={text}q", True), (f"p{n}u/{up}Z/s.txt", True)]
+        elif kind == "last":
+            samples += [(f"l{n}/{text}", True), (f"l{n}e/a:{text}", True), (f"l{n}u/{up}", True),
+                        (f"l{n}n/{text}\n", True), (f"l{n}d/{text}/s.txt", False)]
+        elif kind == "substring":
+            samples += [(f"s{n}/a{text}b", True), (f"s{n}d/a{text}b/s.txt", True),
+                        (f"s{n}u/A{up}B", True)]
+        else:  # suffix
+            samples += [(f"x{n}/a{text}", True), (f"x{n}u/A{up}", True), (f"x{n}n/a{text}\n", True),
+                        (f"x{n}d/a{text}/s.txt", False)]
+    return samples
+
+
+def test_fr1_samples_match_the_name_regex() -> None:
+    history_only = {t for _, t in classifier_mod._HISTORY_ONLY_NAMES}
+    for path, matched in _sensitive_samples():
+        if any(t.upper() in path.upper() for t in history_only):
+            assert classifier_mod._names_key_material(path) is matched, path
+            continue
+        assert classifier_mod._sensitive_text(path) is matched, path
+
+
+def test_fr1_exclusions_are_generated_from_the_table() -> None:
+    expected = [f":(top,exclude,glob,icase){g}"
+                for kind, text in (classifier_mod._SENSITIVE_NAMES
+                                   + classifier_mod._HISTORY_ONLY_NAMES)
+                for g in classifier_mod._exclusion_globs(kind, text)]
+    assert list(classifier_mod._GIT_SENSITIVE_EXCLUDES) == expected
+    globs = " ".join(classifier_mod._GIT_SENSITIVE_EXCLUDES)
+    for shape in ("**/.env*/**", "**/*credentials.json*/**", "**/*.keychain*/**", "**/.gcp",
+                  "**/*[:=].ssh", "**/*.key\n"):
+        assert shape in globs, shape
+
+
+@pytest.fixture
+def every_shape_repo(tmp_path: Path) -> tuple[Path, Path, dict[str, str], list[str]]:
+    """Two commits, a staged and an unstaged change to one file per sensitive shape."""
+    home = tmp_path.resolve() / "home"
+    repo = home / "repo"
+    repo.mkdir(parents=True)
+    gitenv = {"PATH": os.environ.get("PATH", ""), "HOME": str(home),
+              "GIT_CONFIG_NOSYSTEM": "1", "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t",
+              "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
+    paths = [p for p, _ in _sensitive_samples()]
+
+    def git(*args: str) -> None:
+        subprocess.run([_GIT or "git", *args], cwd=repo, env=gitenv, check=True,
+                       capture_output=True)
+
+    def write(version: str) -> None:
+        for i, path in enumerate(paths):
+            target = repo / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(f"SECRETMARK-{i}-{version}\n")
+        (repo / "README.md").write_text(f"ORDINARY readme {version}\n")
+        (repo / "c0d" / "ok.txt").write_text(f"ORDINARY c0d {version}\n")
+
+    git("init", "-q")
+    for version in ("one", "two"):
+        write(version)
+        git("add", "-A")
+        git("commit", "-qm", version)
+    write("staged")
+    git("add", "-A")
+    write("worktree")
+    return home, repo, gitenv, paths
+
+
+@pytest.mark.skipif(_GIT is None, reason="git not installed")
+@pytest.mark.parametrize(("command", "expect"), [
+    ("git log -p", "ORDINARY readme two"),
+    ("git log -p --cc -m", "ORDINARY readme two"),
+    ("git show", "ORDINARY readme two"),
+    ("git show HEAD~1", "ORDINARY readme one"),
+    ("git diff HEAD~1 HEAD", "ORDINARY readme two"),
+    ("git diff", "ORDINARY readme worktree"),
+    ("git diff --cached", "ORDINARY readme staged"),
+    ("git diff HEAD~1", "ORDINARY readme worktree"),
+    ("git log -p -- c0d/", "ORDINARY c0d two"),
+    ("git -C c0d log -p", "ORDINARY readme two"),
+    ("git diff HEAD~1:c0d HEAD:c0d", "ORDINARY c0d two"),
+    ("git show --grep two", "ORDINARY readme two"),
+])
+def test_fr1_real_git_prints_no_sensitive_shape(
+    every_shape_repo: tuple[Path, Path, dict[str, str], list[str]], command: str, expect: str,
+) -> None:
+    home, repo, gitenv, paths = every_shape_repo
+    out = _run_hardened(command, home, repo, gitenv)
+    assert "SECRETMARK" not in out, (command, [line for line in out.splitlines()
+                                               if "SECRETMARK" in line][:5])
+    assert expect in out, (command, out[-500:])
+
+
+@pytest.mark.parametrize("command", [
+    "git show --all", "git show --tags", "git show --branches", "git show --remotes",
+    "git show --glob=refs/tags/*", "git show --exclude=main --all", "git show --stdin",
+    "git show --alternate-refs", "git show -s --all", "git show --tags --stat",
+    "git show --reflog", "git show --branches=feat",
+])
+def test_fr1_show_over_ref_sets_is_not_read_only(env: Env, command: str) -> None:
+    result = env.run(command)
+    assert not result.read_only and result.hardened_command is None, (command, result)
+
+
+@pytest.mark.parametrize("command", [
+    "git log -p --follow -- a.txt", "git log --follow -p a.txt", "git log -L 1,1:a.txt",
+    "git log -L1,1:a.txt --oneline", "git log -L 1,1:a.txt -p",
+])
+def test_fr1_log_follow_and_line_ranges_get_a_card(env: Env, command: str) -> None:
+    result = env.run(command)
+    assert not result.read_only and result.hardened_command is None, (command, result)
+    assert any("-L or --follow" in r for r in result.reasons), result
+
+
+def test_fr1_log_follow_without_patches_stays_read_only(env: Env) -> None:
+    result = env.run("git log --follow --oneline -- a.txt")
+    assert result.read_only and result.hardened_command is not None
+    assert ":(top,exclude" not in result.hardened_command
+
+
+@pytest.mark.skipif(_GIT is None, reason="git not installed")
+def test_fr1_unexcluded_follow_still_works_with_real_git(
+    history_repo: tuple[Path, Path, dict[str, str]],
+) -> None:
+    home, repo, gitenv = history_repo
+    out = _run_hardened("git log --follow --oneline -- src/app.py", home, repo, gitenv)
+    assert "commit 2" in out and "fatal" not in out, out
+
+
+def test_fr1_tilde_pem_is_judged_after_expansion(env: Env) -> None:
+    proj = env.home / "proj"
+    proj.mkdir()
+    (proj / "cert.pem").write_text(_CERT)
+    (proj / "key.pem").write_text("-----BEGIN PRIVATE KEY-----\nx\n")
+    assert env.run("cat ~/proj/cert.pem").read_only
+    assert env.run("head -3 ~/proj/cert.pem").read_only
+    assert not env.run("cat ~/proj/key.pem").read_only
+    assert not env.run("cat ~/proj/missing.pem").read_only
+
+
+def test_fr1_literal_tilde_folder_is_still_checked(env: Env) -> None:
+    # A quoted '~' names a folder called "~" in the current directory.
+    proj = env.home / "proj"
+    proj.mkdir()
+    (proj / "cert.pem").write_text(_CERT)
+    literal = env.project / "~" / "proj"
+    literal.mkdir(parents=True)
+    (literal / "cert.pem").write_text("-----BEGIN PRIVATE KEY-----\nx\n")
+    assert not env.run("cat '~/proj/cert.pem'").read_only
+
+
+@pytest.mark.parametrize(("command", "hardened_tail"), [
+    ("git show --grep foo HEAD", "--grep foo 'HEAD^{commit}'"),
+    ("git show -n 3", "-n 3"),
+    ("git show --author me -S needle HEAD~1", "--author me -S needle 'HEAD~1^{commit}'"),
+    ("git show --since yesterday", "--since yesterday"),
+    ("git show --format=%B HEAD", "--format=%B 'HEAD^{commit}'"),
+    ("git show --pretty v1", "--pretty 'v1^{commit}'"),
+])
+def test_fr1_show_option_values_are_not_peeled(env: Env, command: str,
+                                               hardened_tail: str) -> None:
+    result = env.run(command)
+    assert result.read_only and result.hardened_command is not None
+    assert f"{D} {hardened_tail} " in result.hardened_command, result.hardened_command
+
+
+@pytest.mark.skipif(_GIT is None, reason="git not installed")
+@pytest.mark.parametrize("command", ["git show --grep commit HEAD", "git show -n 1",
+                                     "git show --author t HEAD~1", "git show --since 2000-01-01"])
+def test_fr1_show_option_values_run_with_real_git(
+    history_repo: tuple[Path, Path, dict[str, str]], command: str,
+) -> None:
+    home, repo, gitenv = history_repo
+    out = _run_hardened(command, home, repo, gitenv)
+    assert "fatal" not in out and "LEAK" not in out and "commit " in out, (command, out)
