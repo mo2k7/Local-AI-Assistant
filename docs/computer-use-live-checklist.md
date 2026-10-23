@@ -181,6 +181,7 @@ Each of these **taints** the field (refused; accepted behaviour, fails closed):
   - in a text area, a Return that moves focus stops typing.
 - **`open_app`:** finds apps directly inside `/Applications`, one subfolder deep (Adobe-style), and in `~/Applications`, and refuses anything else.
 - **`run_shell`:**
+  - it runs sandboxed (S7): writing outside the allowed folders or reaching the network fails, and the next step's history shows the command's (redacted) output;
   - a long command is killed with its process group on Stop and on the kill switch;
   - a child that daemonises (`setsid`, `nohup … &`, `open -a`) is **not** killed. This is a documented limit; confirm you understand it.
 - **Precise text edits:** `select_text` and `set_value` (undo) edit the exact range in TextEdit and Notes.

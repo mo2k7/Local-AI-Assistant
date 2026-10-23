@@ -38,7 +38,7 @@ The old loop (Gemini's computer-use tool, a whole-screen screenshot, coordinate 
  │  5 pre-check: fresh perceive; same app/host, targets,    │◄────────┤ UserInputMonitor: owner take-over         │
  │      verdict                                             │ act     │ LiveActionExecutor: AX first, tagged      │
  │  6 audit (before execute)                                │────────►│  events second, expiry, perceive_id check │
- │  7 act ──────────────────────────────────────────────────┼◄────────┤ ShellRunner + ShellApprovalLatch          │
+ │  7 act ──────────────────────────────────────────────────┼◄────────┤ ComputerUseShell + ShellApprovalLatch     │
  │  8 post-check: did the screen change as intended?        │ act_    │ ComputerUseAgent: halt latch, kill switch │
  └──────────────────────────────────────────────────────────┘ result  └──────────────────────────────────────────┘
 ```
@@ -83,7 +83,7 @@ The old loop (Gemini's computer-use tool, a whole-screen screenshot, coordinate 
 | `LiveOverlay*` | the UI |
 | `UserInputMonitor` | take-over |
 | `PushToTalk*` | voice |
-| `ShellRunner` / `ShellApprovalLatch` | shell commands |
+| `ComputerUseShell` (→ `ShellSession`) / `ShellApprovalLatch` | shell commands |
 | `ComputerUseAgent` | session wiring |
 
 ### Starting, steering and stopping
@@ -219,6 +219,16 @@ banner (`GuardNotifier`, `LiveSessionGlue`).
   - This is defence in depth against a buggy or compromised backend.
 - **Disclaimed TCC.** The child is spawned with `responsibility_spawnattrs_setdisclaim`, so it does **not** inherit the app's Accessibility, Screen Recording or Input Monitoring grants. If the symbol is missing or the call fails, `run_shell` is refused.
 - **Stopping a command.** The command's process group is killed on timeout, Stop, cancel and the kill switch.
+- **The sandboxed engine (S7).** An approved command runs in the computer-use session's own
+  `ShellSession` (`ComputerUseShell`), the chat shell's engine: a fresh `bash` under the same
+  `sandbox-exec` profile (writes only inside the backend's allowed folders, which the `act`
+  carries in `shell`; no network) and the same command checks. Its `cd` and exports carry over
+  within the task; the session is terminated (process groups and jobs killed) when the computer-use
+  session ends. An act without a valid sandbox runs nothing.
+- **Output.** The act result carries the run's model text (`ShellRunResult.modelOutput`, one
+  redaction pass). The backend redacts it again with the shell tool's pipeline, caps it at 4000
+  characters with a marker and shows it to the model in history as untrusted data. It is never
+  audited (protocol C19).
 
 ### 2.5 Screenshots and redaction (R21, R22, R31, R54, R70, R75, R103)
 
