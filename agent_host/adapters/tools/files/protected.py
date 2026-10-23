@@ -10,7 +10,10 @@ later, so a write there plants code that runs outside any sandbox.
   and the git folder entry itself;
 - ``.envrc`` and ``.direnv`` anywhere (direnv runs them on ``cd``);
 - top-level home dotfiles and dot-folders (shell rc files, ``~/.ssh``, ``~/.config``)
-  and everything in ``~/Library`` (LaunchAgents, LaunchDaemons, preferences).
+  and everything in ``~/Library`` (LaunchAgents, LaunchDaemons, preferences), except
+  what is inside iCloud Drive and file-provider storage (``~/Library/Mobile Documents``
+  and ``~/Library/CloudStorage``, Ruling 83e): the owner's own documents, where nothing
+  runs by itself. The other rules still apply inside them.
 
 Ruling 83c: a git folder that a plan copies, moves or removes whole, inside a larger
 folder (a repo travelling with its work tree), is ordinary, except a live hook in it
@@ -24,6 +27,7 @@ from __future__ import annotations
 
 import os
 import stat
+from collections.abc import Sequence
 from functools import lru_cache
 from pathlib import Path
 
@@ -59,6 +63,17 @@ def _is_git_dir_name(name: str) -> bool:
     return name == ".git" or (name.endswith(".git") and len(name) > len(".git"))
 
 
+#: Ruling 83e: iCloud Drive and file-provider storage, as folded ``~/Library`` children.
+CLOUD_FOLDERS = frozenset({"mobile documents", "cloudstorage"})
+
+
+def cloud_relative(relative_to_home: Sequence[str]) -> bool:
+    """``~/<relative_to_home>`` (folded components) is inside iCloud Drive or a
+    file-provider folder (Ruling 83e). The two folders themselves are not."""
+    return (len(relative_to_home) >= 3 and relative_to_home[0] == "library"
+            and relative_to_home[1] in CLOUD_FOLDERS)
+
+
 def protected_destination(path: Path | str, home: Path | str, *,
                           unit_from: int | None = None) -> str | None:
     """Why ``path`` (already resolved) is protected, or None for an ordinary path.
@@ -81,7 +96,7 @@ def protected_destination(path: Path | str, home: Path | str, *,
     home_parts = _home_parts(os.fspath(home))
     if len(parts) > len(home_parts) and parts[:len(home_parts)] == home_parts:
         rest = parts[len(home_parts):]
-        if rest[0].startswith(".") or rest[0] == "library":
+        if rest[0].startswith(".") or (rest[0] == "library" and not cloud_relative(rest)):
             return PROTECTED_REASON
     return None
 

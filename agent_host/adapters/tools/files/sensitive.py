@@ -6,6 +6,12 @@ except templates, credential stores, ``id_*`` keys, …, from
 sensitive unless it holds only certificates). On top of that, the tier upgrade that
 ``schemas/files.json`` declares (``security.upgrade_when.path_patterns.sensitive``),
 which only the iOS TierResolver applied until now.
+
+Ruling 83e: on the Mac, iCloud Drive and file-provider storage
+(``~/Library/Mobile Documents/**``, ``~/Library/CloudStorage/**``) are the owner's own
+documents, not ``~/Library``: the schema's patterns see them by their full path, so its
+``^~/Library/`` tier doesn't apply there while the name patterns (``.env``, ``id_rsa``,
+``.keychain``) and the shell's sensitive names still do.
 """
 
 from __future__ import annotations
@@ -15,6 +21,7 @@ import re
 from functools import lru_cache
 from pathlib import Path
 
+from agent_host.adapters.tools.files.protected import cloud_relative, fold
 from agent_host.adapters.tools.shell.classifier import (
     _PEM_NAME_RE,
     _pem_is_public_only,
@@ -35,11 +42,19 @@ def _schema_patterns() -> tuple[re.Pattern[str], ...]:
     return tuple(re.compile(str(pattern), re.IGNORECASE) for pattern in patterns)
 
 
+def _cloud_tilde(text: str) -> bool:
+    """``text`` (a ``~/…`` spelling) is inside iCloud Drive or a file-provider folder."""
+    folded = fold(text)
+    return folded.startswith("~/") and cloud_relative(Path(folded[2:]).parts)
+
+
 def _tilde_form(path: Path, home: Path) -> str:
-    """``~/rest`` for a path in home (the schema's spelling), else the path itself."""
+    """``~/rest`` for a path in home (the schema's spelling), else the path itself. A
+    path in a cloud folder (Ruling 83e) keeps its full spelling."""
     text, base = str(path), str(home).rstrip("/")
     if text.casefold().startswith(base.casefold() + "/"):
-        return "~" + text[len(base):]
+        tilde = "~" + text[len(base):]
+        return text if _cloud_tilde(tilde) else tilde
     return text
 
 
@@ -80,7 +95,8 @@ def sensitive_member_name(member: object) -> bool:
     text = normalize_member_name(member)
     if text is None:
         return True
-    spellings = (text, "~/" + text)
+    home_spelling = "~/" + text
+    spellings = (text,) if _cloud_tilde(home_spelling) else (text, home_spelling)
     for candidate in (text, *text.split("/")):
         if _sensitive_text(candidate) or _PEM_NAME_RE.search(candidate):
             return True
