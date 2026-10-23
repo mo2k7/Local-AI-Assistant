@@ -244,7 +244,7 @@ The passing controls do not override the full-baseline failures documented in `b
   partial effect. Listed tabs move to the front of their existing priority group; unlisted tabs
   retain their order. Content, pin flags, note timestamps and history are preserved. The handler
   invokes the store once and does not fabricate timestamps or claim partial success.
-- Fix commit: pending.
+- Fix commit: `efad705`.
 
 ### I13 — Medium: deleting a watched file during scanning kills hot reload
 
@@ -256,6 +256,10 @@ The passing controls do not override the full-baseline failures documented in `b
 - Expected: normal editor deletion/rename races are tolerated and later changes are still observed.
 - Fix in Task 3: treat vanished files as deletions, contain recoverable per-file errors, and ensure
   watcher shutdown cannot abort the server's remaining cleanup.
+- Implemented with one stat snapshot per discovered file. A vanished tracked file is reported as
+  deleted once; a vanished new file is ignored. Other per-file OS errors are logged and retried
+  without discarding prior state. Shutdown logs a failed watch task and clears its reference so
+  subsequent server cleanup can continue. No module reload or running app was invoked by these tests.
 - Fix commit: pending.
 
 ## Owner-requested baseline failure repairs and dependency prerequisite
@@ -292,8 +296,15 @@ collections; no single root cause is established yet. A fixture traversal A/B pr
 semantic metric but still missed80ms, so it was not applied as a repair. Keep the threshold and
 coverage intact, retain the outliers, and verify the final baseline without diagnostic hooks.
 
+**R4 — diagnostic SQLite test fixtures leave connections open.** The I12 full run emitted36
+warnings. A focused run forcing collection at each test teardown and treating resource/unraisable
+warnings as errors produced29 passed/12 teardown errors, all in the new note-reorder and session
+revision fixtures. A SQLite connection context commits/rolls back but does not close the handle.
+Required fixture cleanup is explicit close ownership around those transaction contexts, followed
+by the same strict check; no warning suppression or production behavior change is planned.
+
 The isolated WebKit2370 binary is missing. This is a dependency prerequisite, not a reproduced
-application bug. The latest completed full run (I12) has25 failures:23 WebKit-related and2 OCR.
+application bug. The latest completed full run (I13) has25 failures:22 WebKit-related,2 OCR and1 replay timing.
 Read-only copying the installed dependency from the owner's Library was requested as a specific
 exception; no answer or permission is inferred, and no Library access/copy has occurred. The
 Task3 green-baseline gate remains mandatory.
@@ -354,9 +365,14 @@ external site, real user document or other worktree was modified by these probes
   failure category. The unchanged replay timing check passed on this run, but its earlier timing
   failures remain recorded and must be checked in the final full baseline. Ruffclean; mypy zero.
 
-- I12 pending commit: RED14 failures; a further pre-pad creation regression failed in the first
+- I12 `efad705`: RED14 failures; a further pre-pad creation regression failed in the first
   implementation and then passed after unique tab positions were fixed. Final focused69 passed
   in3.80s (15 new tests), including memory/architecture controls. Full5066passed25knownWebKit/OCRfailed
   8skipped497.37s (wall500.479s); XML confirms no new failure category and the unchanged benchmark
   passed again. Ruffclean; mypy zero. Both note-write and session-metadata failure injection prove
   rollback, including the global revision. No content/history rewrite or partial-success fallback.
+
+- I13 pending commit: RED6 failures; focused32 passed in2.03s, including scanning and architecture
+  controls. Full5072passed25failed8skipped582.45s (wall584.705s):24 known WebKit/OCR failures plus the
+  recurring replay timing failure. No hot-reload failure. Ruffclean; mypy zero. No running app or
+  module reload used; real temporary-file race and task-lifecycle checks only.

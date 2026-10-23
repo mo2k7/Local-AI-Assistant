@@ -135,17 +135,23 @@ class HotReloadManager:
         changed = []
         current_files = self._scan_files()
         
-        # Check for modified or new files
+        # One stat snapshot avoids a second deletion race after has_changed().
         for file_path in current_files:
-            if file_path in self._file_states:
-                if self._file_states[file_path].has_changed():
+            previous = self._file_states.get(file_path)
+            try:
+                observed = FileState.from_path(file_path)
+            except (FileNotFoundError, NotADirectoryError):
+                if self._file_states.pop(file_path, None) is not None:
                     changed.append(file_path)
-                    self._file_states[file_path] = FileState.from_path(file_path)
-            else:
-                # New file
-                self._file_states[file_path] = FileState.from_path(file_path)
+                continue
+            except OSError as exc:
+                # Keep the prior state so a temporary read failure is retried.
+                logger.warning("Could not inspect watched file %s: %s", file_path, exc)
+                continue
+            if previous is None or observed.mtime > previous.mtime:
+                self._file_states[file_path] = observed
                 changed.append(file_path)
-        
+
         # Check for deleted files
         deleted = set(self._file_states.keys()) - current_files
         for file_path in deleted:
@@ -272,7 +278,10 @@ class HotReloadManager:
                 await self._watch_task
             except asyncio.CancelledError:
                 pass
-            self._watch_task = None
+            except Exception:
+                logger.exception("File watcher failed before shutdown")
+            finally:
+                self._watch_task = None
         
         logger.info("File watcher stopped")
 
