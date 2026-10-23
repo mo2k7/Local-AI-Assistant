@@ -432,14 +432,10 @@ extension AgentLiveActivityWidget {
     /// Convert a raw tool identifier to a short display name.
     private func displayToolName(_ name: String) -> String {
         switch name {
-        case "search_files":       return "Search"
-        case "open_item":          return "Open"
+        case "files":              return "Files"
         case "read_screen":        return "Screen Reader"
-        case "read_document":      return "Document Reader"
         case "browse_web":         return "Browser"
         case "manage_notes":       return "Notes"
-        case "generate_image":     return "Image Gen"
-        case "create_directory":   return "File Manager"
         case "grant_folder_access": return "Folder Access"
         default:
             return name

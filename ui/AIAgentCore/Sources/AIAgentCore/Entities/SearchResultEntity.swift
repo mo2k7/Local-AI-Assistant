@@ -2,7 +2,7 @@
 //  SearchResultEntity.swift
 //  AIAgentCore — Entities module (Phase 2 P2.2)
 //
-//  A single hit from a `search_files` tool call.  The primary consumer
+//  A single hit from a `files` find call.  The primary consumer
 //  is `ViewDocumentIntent` (spec §2.2 row 8 — `.files.openFile`) which
 //  will, in Wave 5, expose an `@Parameter var target: SearchResultEntity?`
 //  so Siri can resolve "show the third one" after a file search.
@@ -19,7 +19,7 @@ import AppIntents
 
 // MARK: - SearchResultEntity
 
-/// A single hit returned by a `search_files` tool call.
+/// A single hit returned by a `files` find call.
 ///
 /// - Note: Equality / hashing is identity-based (UUID only) — two
 ///   projections of the same hit from different sessions still

@@ -180,14 +180,14 @@ public enum ErrorComposer {
     /// 12-tool schema set and fall back to a humanised form of the
     /// tool name for anything unrecognised.
     ///
-    /// - Parameter tool: Tool identifier (e.g. `"search_files"`).
+    /// - Parameter tool: Tool identifier (e.g. `"files"`).
     /// - Returns: A verb phrase suitable for "Something went wrong
     ///   while <phrase>." sentence construction (e.g. "searching your
     ///   files").
     static func toolActionVerb(tool: String) -> String {
         switch tool {
-        case "search_files":
-            return "searching your files"
+        case "files":
+            return "working with your files"
         case "read_file":
             return "reading the file"
         case "write_file":

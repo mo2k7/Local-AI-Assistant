@@ -51,11 +51,11 @@ final class ErrorComposerTests: XCTestCase {
 
     func test_toolInternalError_usesToolVerb() {
         let dialog = ErrorComposer.dialog(
-            for: .toolInternalError(tool: "search_files", underlying: "EIO")
+            for: .toolInternalError(tool: "files", underlying: "EIO")
         )
         XCTAssertEqual(
             dialog,
-            "Something went wrong while searching your files. The app has the details."
+            "Something went wrong while working with your files. The app has the details."
         )
     }
 
@@ -133,9 +133,9 @@ final class ErrorComposerTests: XCTestCase {
 
     func test_toolTimeout_withPartial_prependsContent() {
         let partial = PartialState(responseText: "I looked through your Documents folder")
-        let dialog = ErrorComposer.dialog(for: .toolTimeout(tool: "search_files"), partial: partial)
+        let dialog = ErrorComposer.dialog(for: .toolTimeout(tool: "files"), partial: partial)
         XCTAssertTrue(dialog.hasPrefix("I looked through your Documents folder but "))
-        XCTAssertTrue(dialog.contains("searching your files"))
+        XCTAssertTrue(dialog.contains("working with your files"))
     }
 
     func test_handoffFailed_withPartial_prependsContent() {
@@ -188,7 +188,7 @@ final class ErrorComposerTests: XCTestCase {
         // hasUsefulContent — only completed work matters.
         let partial = PartialState(
             responseText: "",
-            activeToolName: "search_files",
+            activeToolName: "files",
             activeToolSummary: "searching…"
         )
         let dialog = ErrorComposer.dialog(for: .networkUnreachable, partial: partial)
@@ -236,7 +236,7 @@ final class ErrorComposerTests: XCTestCase {
     // MARK: - Tool action-verb table
 
     func test_toolActionVerb_knownTools() {
-        XCTAssertEqual(ErrorComposer.toolActionVerb(tool: "search_files"), "searching your files")
+        XCTAssertEqual(ErrorComposer.toolActionVerb(tool: "files"), "working with your files")
         XCTAssertEqual(ErrorComposer.toolActionVerb(tool: "browse_web"), "searching the web")
         XCTAssertEqual(ErrorComposer.toolActionVerb(tool: "create_note"), "creating the note")
     }

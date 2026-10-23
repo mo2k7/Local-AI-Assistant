@@ -37,67 +37,55 @@ final class EntityMaterializerTests: XCTestCase {
         )
     }
 
-    // MARK: search_files
+    // MARK: files (find)
 
-    func test_searchFiles_materialisesPerCandidate() {
+    func test_filesFind_materialisesPerResult() {
         let json = """
         {
-          "candidates": [
-            { "path": "/Users/me/a.pdf", "filename": "a.pdf", "preview": "snip a" },
-            { "path": "/Users/me/b.pdf", "filename": "b.pdf" },
-            { "path": "/Users/me/c.pdf" }
-          ]
+          "results": [
+            { "path": "/Users/me/a.pdf", "kind": "pdf", "size": 10, "snippet": "snip a" },
+            { "path": "/Users/me/b.pdf", "kind": "pdf", "size": 12 },
+            { "kind": "pdf" }
+          ],
+          "notes": []
         }
         """
 
-        let out = materialize(tool: "search_files", summary: json)
-        XCTAssertEqual(out.count, 3)
-
+        let out = materialize(tool: "files", summary: json)
         let searches = out.compactMap { $0 as? SearchResultEntity }
-        XCTAssertEqual(searches.count, 3)
-
-        // First: all fields populated.
+        XCTAssertEqual(searches.count, 2)
         XCTAssertEqual(searches[0].path, "/Users/me/a.pdf")
         XCTAssertEqual(searches[0].filename, "a.pdf")
         XCTAssertEqual(searches[0].snippetPreview, "snip a")
         XCTAssertEqual(searches[0].sessionID, sessionID)
         XCTAssertEqual(searches[0].capturedAt, capturedAt)
-
-        // Second: no preview.
         XCTAssertNil(searches[1].snippetPreview)
-
-        // Third: filename falls back to lastPathComponent of path.
-        XCTAssertEqual(searches[2].filename, "c.pdf")
     }
 
-    func test_searchFiles_missingCandidates_returnsEmpty() {
-        let out = materialize(tool: "search_files", summary: "{\"other\": 1}")
-        XCTAssertTrue(out.isEmpty)
+    func test_filesOtherActions_returnEmpty() {
+        XCTAssertTrue(materialize(tool: "files", summary: "{\"other\": 1}").isEmpty)
+        let renamed = "{ \"ok\": true, \"path\": \"/a.txt\", \"undo_token\": \"t\" }"
+        XCTAssertTrue(materialize(tool: "files", summary: renamed).isEmpty)
     }
 
-    // MARK: read_document
+    func test_retiredToolNames_produceNoEntities() {
+        let json = "{ \"candidates\": [ { \"path\": \"/a.pdf\" } ] }"
+        XCTAssertTrue(materialize(tool: "search_files", summary: json).isEmpty)
+    }
 
-    func test_readDocument_materialisesSingleEntity() {
+    // MARK: files (read)
+
+    func test_filesRead_materialisesSingleDocument() {
         let json = """
-        { "path": "/Users/me/report.md", "filename": "report.md", "preview": "Hello" }
+        { "path": "/Users/me/report.md", "kind": "md", "text": "Hello", "truncated": false }
         """
-        let out = materialize(tool: "read_document", summary: json)
+        let out = materialize(tool: "files", summary: json)
         XCTAssertEqual(out.count, 1)
         let doc = out.first as? DocumentEntity
         XCTAssertEqual(doc?.path, "/Users/me/report.md")
         XCTAssertEqual(doc?.filename, "report.md")
         XCTAssertEqual(doc?.preview, "Hello")
         XCTAssertEqual(doc?.sessionID, sessionID)
-    }
-
-    func test_readDocument_filenameFallsBackToLastPathComponent() {
-        let json = """
-        { "path": "/tmp/foo/bar/report.md" }
-        """
-        let out = materialize(tool: "read_document", summary: json)
-        let doc = out.first as? DocumentEntity
-        XCTAssertEqual(doc?.filename, "report.md")
-        XCTAssertNil(doc?.preview)
     }
 
     // MARK: manage_notes
@@ -174,7 +162,7 @@ final class EntityMaterializerTests: XCTestCase {
     }
 
     func test_malformedJSON_returnsEmpty() {
-        let out = materialize(tool: "search_files", summary: "this-is-not-json")
+        let out = materialize(tool: "files", summary: "this-is-not-json")
         XCTAssertTrue(out.isEmpty)
     }
 
@@ -182,13 +170,13 @@ final class EntityMaterializerTests: XCTestCase {
 
     func test_multiRecord_preservesOrderAcrossTools() {
         let searchJSON = """
-        { "candidates": [ { "path": "/a.pdf" }, { "path": "/b.pdf" } ] }
+        { "results": [ { "path": "/a.pdf" }, { "path": "/b.pdf" } ] }
         """
         let webJSON = """
         { "results": [ { "title": "W", "url": "https://w.com" } ] }
         """
         let records = [
-            toolRecord(tool: "search_files", summary: searchJSON),
+            toolRecord(tool: "files", summary: searchJSON),
             toolRecord(tool: "browse_web",   summary: webJSON)
         ]
         let out = EntityMaterializer.materialize(
@@ -205,9 +193,9 @@ final class EntityMaterializerTests: XCTestCase {
     // MARK: Payload override via payloadsByRecordID
 
     func test_payloadsByRecordID_overridesSummary() {
-        let record = toolRecord(tool: "search_files", summary: "stale-summary")
+        let record = toolRecord(tool: "files", summary: "stale-summary")
         let override = """
-        { "candidates": [ { "path": "/override.pdf" } ] }
+        { "results": [ { "path": "/override.pdf" } ] }
         """
         let out = EntityMaterializer.materialize(
             toolResults: [record],

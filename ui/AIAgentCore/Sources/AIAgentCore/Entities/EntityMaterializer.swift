@@ -10,8 +10,8 @@
 //
 //  | `tool`           | Output                              |
 //  |------------------|-------------------------------------|
-//  | `search_files`   | one `SearchResultEntity` per candidate |
-//  | `read_document`  | single `DocumentEntity`             |
+//  | `files` find     | one `SearchResultEntity` per result |
+//  | `files` read     | single `DocumentEntity`             |
 //  | `manage_notes`   | `NoteEntity` for create / update    |
 //  | `browse_web`     | one `WebResultEntity` per hit       |
 //
@@ -89,10 +89,8 @@ public enum EntityMaterializer {
             return []
         }
         switch tool {
-        case "search_files":
-            return searchResults(from: json, sessionID: sessionID, capturedAt: capturedAt)
-        case "read_document":
-            return document(from: json, sessionID: sessionID, capturedAt: capturedAt)
+        case "files":
+            return files(from: json, sessionID: sessionID, capturedAt: capturedAt)
         case "manage_notes":
             return note(from: json, sessionID: sessionID, capturedAt: capturedAt)
         case "browse_web":
@@ -102,67 +100,51 @@ public enum EntityMaterializer {
         }
     }
 
-    // MARK: - search_files
+    // MARK: - files
 
-    /// Expected shape:
+    /// `files` results. `action=find`:
     ///
     /// ```json
-    /// { "candidates": [ { "path": "...", "filename": "...", "preview": "..." }, ... ] }
+    /// { "results": [ { "path": "...", "kind": "pdf", "snippet": "..." }, ... ] }
     /// ```
     ///
-    /// `filename` falls back to `lastPathComponent` of `path` if the
-    /// tool omits it.  `preview` is optional.
-    private static func searchResults(
+    /// becomes one `SearchResultEntity` per result; `action=read`:
+    ///
+    /// ```json
+    /// { "path": "...", "kind": "pdf", "text": "..." }
+    /// ```
+    ///
+    /// becomes a single `DocumentEntity`. Other actions produce no entity.
+    private static func files(
         from json: Any,
         sessionID: UUID,
         capturedAt: Date
     ) -> [any AgentResultEntity] {
-        guard let root = json as? [String: Any],
-              let candidates = root["candidates"] as? [[String: Any]]
-        else {
-            debugLog("skip search_files; missing 'candidates' array")
+        guard let root = json as? [String: Any] else {
+            debugLog("skip files; payload is not an object")
             return []
         }
-        return candidates.compactMap { c -> SearchResultEntity? in
-            guard let path = c["path"] as? String else { return nil }
-            let filename = (c["filename"] as? String)
-                ?? (path as NSString).lastPathComponent
-            let snippet = c["preview"] as? String ?? c["snippet"] as? String
-            return SearchResultEntity(
-                path: path,
-                filename: filename,
-                snippetPreview: snippet,
-                sessionID: sessionID,
-                capturedAt: capturedAt
-            )
+        if let results = root["results"] as? [[String: Any]] {
+            return results.compactMap { row -> SearchResultEntity? in
+                guard let path = row["path"] as? String else { return nil }
+                return SearchResultEntity(
+                    path: path,
+                    filename: (path as NSString).lastPathComponent,
+                    snippetPreview: row["snippet"] as? String,
+                    sessionID: sessionID,
+                    capturedAt: capturedAt
+                )
+            }
         }
-    }
-
-    // MARK: - read_document
-
-    /// Expected shape:
-    ///
-    /// ```json
-    /// { "path": "...", "filename": "...", "preview": "..." }
-    /// ```
-    private static func document(
-        from json: Any,
-        sessionID: UUID,
-        capturedAt: Date
-    ) -> [any AgentResultEntity] {
-        guard let root = json as? [String: Any],
-              let path = root["path"] as? String
-        else {
-            debugLog("skip read_document; missing 'path'")
+        guard let path = root["path"] as? String, let text = root["text"] as? String else {
+            debugLog("skip files; neither find results nor a read document")
             return []
         }
-        let filename = (root["filename"] as? String)
-            ?? (path as NSString).lastPathComponent
-        let preview = root["preview"] as? String
+        let preview = text.isEmpty ? nil : String(text.prefix(280))
         return [
             DocumentEntity(
                 path: path,
-                filename: filename,
+                filename: (path as NSString).lastPathComponent,
                 preview: preview,
                 sessionID: sessionID,
                 capturedAt: capturedAt

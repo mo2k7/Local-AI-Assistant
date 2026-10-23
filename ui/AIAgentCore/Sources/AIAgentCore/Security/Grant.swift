@@ -47,7 +47,7 @@ public struct Grant: Codable, Identifiable, Sendable, Equatable, Hashable {
     /// this doesn't match the current schema version (spec §7.6).
     public let policyVersion: String
     /// If the grant was produced by Plan Mode approval, the plan it binds to
-    /// (§7.5). When set, the grant is only valid for `apply_ops` calls carrying
+    /// (§7.5). When set, the grant is only valid for `files` apply calls carrying
     /// the same plan ID.
     public let planID: UUID?
     /// If the grant is `.session`-scoped, the session it belongs to. `nil` for

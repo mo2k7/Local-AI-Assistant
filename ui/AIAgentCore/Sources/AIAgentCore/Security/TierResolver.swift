@@ -322,7 +322,7 @@ public struct TierResolver: Sendable {
 
     /// Detects an irreversible action declared in the tool args. Checks
     /// `action`, `op`, `operation` keys plus a top-level `operations` array
-    /// (used by `apply_ops`).
+    /// (used by `files` apply).
     func irreversibleActionPresent(args: [String: Any], actions: [String]) -> Bool {
         guard !actions.isEmpty else { return false }
         let set = Set(actions.map { $0.lowercased() })

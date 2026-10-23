@@ -108,7 +108,7 @@ public enum IntentCopy {
     /// live body text.
     ///
     /// - Parameters:
-    ///   - toolName: Tool identifier (e.g. `"search_files"`) when the event is
+    ///   - toolName: Tool identifier (e.g. `"files"`) when the event is
     ///     `.toolStart` / `.toolEnd`. Ignored for other events.
     ///   - eventKind: Which `AgentEvent` case is being rendered.
     ///   - subAction: For tools that have sub-verbs (notably
@@ -206,11 +206,11 @@ public enum IntentCopy {
     /// destructive operations (e.g. "Delete 3 files").
     ///
     /// - Parameters:
-    ///   - tool: Tool identifier (e.g. `"apply_ops"`).
+    ///   - tool: Tool identifier (e.g. `"files"`).
     ///   - action: The verb authored by the LLM in `PermissionReason.action`.
     ///   - tier: Raw tier string (`"t0"` … `"t4"`).
     ///   - itemCount: Optional count used by bulk-destructive tooling
-    ///     (`apply_ops`). Only applied when `count > 1`.
+    ///     (`files` apply). Only applied when `count > 1`.
     /// - Returns: The button label, or the empty string when no button should
     ///   be rendered (T0 auto, T1 notice-only banner).
     public static func actionButton(

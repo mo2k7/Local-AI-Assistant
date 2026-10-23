@@ -118,7 +118,7 @@ final class AgentLiveActivityManager {
     /// Update the activity to show a tool call in progress.
     ///
     /// - Parameters:
-    ///   - name: The tool being executed (e.g. "browse_web", "search_files").
+    ///   - name: The tool being executed (e.g. "browse_web", "files").
     ///   - step: Current step number (1-based).
     ///   - total: Total expected steps, or 0 if unknown.
     func updateToolCall(name: String, step: Int, total: Int) async {
@@ -324,13 +324,10 @@ final class AgentLiveActivityManager {
     /// Convert a raw tool name to a short human-readable label.
     private func humanReadableToolName(_ name: String) -> String {
         switch name {
-        case "search_files":       return "Searching"
-        case "open_item":          return "Opening"
+        case "files":              return "Files"
         case "read_screen":        return "Reading screen"
-        case "read_document":      return "Reading doc"
         case "browse_web":         return "Browsing"
         case "manage_notes":       return "Notes"
-        case "create_directory":   return "Creating folder"
         case "grant_folder_access": return "Folder access"
         default:                   return name.replacingOccurrences(of: "_", with: " ").capitalized
         }

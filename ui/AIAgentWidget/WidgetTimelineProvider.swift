@@ -138,7 +138,7 @@ struct WidgetProgressSnapshot: Sendable, Equatable {
     /// with what the user sees in the Dynamic Island.
     private static func humanAction(for toolName: String) -> String {
         switch toolName {
-        case "search_files":         return "Searching your files…"
+        case "files":                return "Working on your files…"
         case "browser", "web_search": return "Looking online…"
         case "create_note":          return "Jotting that down…"
         case "open_file":            return "Opening file…"

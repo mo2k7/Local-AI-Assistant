@@ -25,7 +25,7 @@ final class PlanModeBridgeTests: XCTestCase {
             sessionID: sessionID
         )
 
-        XCTAssertEqual(reason.tool, "apply_ops")
+        XCTAssertEqual(reason.tool, "files")
         XCTAssertEqual(reason.action, PlanModeBridge.defaultActionText)
         XCTAssertEqual(reason.consequence, PlanModeBridge.defaultConsequenceText)
         XCTAssertEqual(reason.tier, .t3)
@@ -157,6 +157,6 @@ final class PlanModeBridgeTests: XCTestCase {
         XCTAssertEqual(grant.source, .planModeApproval)
         XCTAssertEqual(grant.planID, planID)
         XCTAssertEqual(grant.scope, .single)
-        XCTAssertEqual(grant.reason.tool, "apply_ops")
+        XCTAssertEqual(grant.reason.tool, "files")
     }
 }

@@ -50,7 +50,7 @@ public struct CapturedToolContext: Codable, Identifiable, Sendable, Hashable {
 
     // MARK: Blocked tool call
 
-    /// Name of the tool that was blocked (e.g. `"search_files"`).  The
+    /// Name of the tool that was blocked (e.g. `"files"`).  The
     /// resume path re-invokes the tool with the same name.
     public let blockedToolName: String
 

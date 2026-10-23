@@ -23,7 +23,7 @@ import Foundation
 // the real one must remain `Codable`+`Sendable`+`Equatable` with the
 // same surface.
 public struct ToolProgress: Codable, Sendable, Equatable {
-    /// Tool identifier (e.g. `"search_files"`).
+    /// Tool identifier (e.g. `"files"`).
     public var name: String
     /// Short human-readable description (e.g. `"Finding your resume…"`).
     public var humanStatus: String

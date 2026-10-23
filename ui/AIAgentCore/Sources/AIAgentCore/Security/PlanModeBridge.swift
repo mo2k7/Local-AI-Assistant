@@ -3,7 +3,7 @@
 // See docs/superpowers/specs/2026-04-16-siri-intents-design.md §7.5.
 //
 // Converts a Plan Mode approval into a `PermissionReason` + `Grant` tagged
-// with the plan's UUID. When `apply_ops` subsequently executes with a
+// with the plan's UUID. When `files` action=apply subsequently executes with a
 // matching `planID`, `PermissionBroker` finds the grant via `GrantStore` and
 // auto-approves. Sub-operations bound by the plan's affected resources also
 // proceed silently; sub-ops that stray outside the plan are rejected with a
@@ -31,7 +31,7 @@ public enum PlanModeBridge {
     ///
     /// The resource is a `.composite(...)` of every resource the plan
     /// touches, so a single grant covers the whole plan and the broker can
-    /// look it up verbatim when `apply_ops` runs.
+    /// look it up verbatim when `files` action=apply runs.
     ///
     /// - Parameters:
     ///   - planID: The plan UUID — used by the broker to bind the resulting
@@ -71,7 +71,7 @@ public enum PlanModeBridge {
         }
 
         return try PermissionReason(
-            tool: "apply_ops",
+            tool: "files",
             action: action,
             resource: resource,
             purpose: planRationale,
@@ -83,7 +83,7 @@ public enum PlanModeBridge {
     }
 
     /// Persist the plan-approval grant into a `GrantStore` so the broker can
-    /// find it on the subsequent `apply_ops` call. Convenience wrapper over
+    /// find it on the subsequent `files` action=apply call. Convenience wrapper over
     /// `createPermissionFromPlanApproval` + `GrantStore.createGrant`.
     ///
     /// - Returns: The created `Grant`.
@@ -113,7 +113,7 @@ public enum PlanModeBridge {
 
     /// Whether `subOpResource` is covered by the plan's approved set.
     ///
-    /// Used by the broker when executing a sub-operation inside `apply_ops`:
+    /// Used by the broker when executing a sub-operation inside `files` apply:
     /// if the sub-op's target isn't in `approvedResources`, the broker emits
     /// a `policy_violation_plan_drift` audit event and rejects the call.
     ///

@@ -74,7 +74,7 @@ public protocol ToolExecutorProtocol: Sendable {
     /// Execute `tool` with `args` on behalf of `sessionID`.
     ///
     /// - Parameters:
-    ///   - tool: Tool identifier (e.g. `"search_files"`).  Must match
+    ///   - tool: Tool identifier (e.g. `"files"`).  Must match
     ///     the name on the blocked ``CapturedToolContext``.
     ///   - args: JSON-decoded args dictionary.  The resume path passes
     ///     the args it round-tripped out of

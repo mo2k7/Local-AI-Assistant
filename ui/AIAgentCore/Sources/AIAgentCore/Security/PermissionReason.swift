@@ -17,7 +17,7 @@ public protocol PermissionReasonProtocol: Codable, Sendable {
     /// Stable identifier — used by `PermissionBroker` to correlate the
     /// request with the user's response and by the audit trail.
     var id: UUID { get }
-    /// Tool name that is about to be invoked (e.g. `"apply_ops"`).
+    /// Tool name that is about to be invoked (e.g. `"files"`).
     var tool: String { get }
     /// Verb phrase describing what will happen (e.g. `"Delete"`, `"Move"`).
     var action: String { get }
@@ -53,7 +53,7 @@ public enum PermissionReasonError: Error, Equatable, Sendable {
 public struct PermissionReason: PermissionReasonProtocol, Identifiable, Equatable, Hashable {
     /// Stable identifier used by broker + audit trail to correlate the lifecycle.
     public let id: UUID
-    /// Tool name (e.g. `"apply_ops"`). Must be non-empty.
+    /// Tool name (e.g. `"files"`). Must be non-empty.
     public let tool: String
     /// Verb phrase, 3-40 chars (e.g. `"Delete"`, `"Move to Trash"`).
     public let action: String

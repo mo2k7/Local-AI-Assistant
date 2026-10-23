@@ -2,7 +2,7 @@
 //  DocumentEntity.swift
 //  AIAgentCore — Entities module (Phase 2 P2.2)
 //
-//  An opened / read document, materialized from a `read_document`
+//  An opened / read document, materialized from a `files` read
 //  tool call.  Consumed by `ViewDocumentIntent` (spec §2.2 row 8 —
 //  `.files.openFile`) and by follow-up phrases like "summarize that
 //  file" which Wave 5 Xcode wiring will route through an

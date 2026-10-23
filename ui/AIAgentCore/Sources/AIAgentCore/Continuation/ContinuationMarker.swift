@@ -67,7 +67,7 @@ public struct ChatMessageSerialized: Codable, Sendable, Hashable {
 /// in flight at the moment of capture — the main app re-runs the call
 /// with the captured args in that case.
 public struct ToolCallRecordSerialized: Codable, Sendable, Hashable {
-    /// Tool identifier (e.g. `"search_files"`).
+    /// Tool identifier (e.g. `"files"`).
     public let toolName: String
     /// JSON-encoded arguments passed to the tool.
     ///
