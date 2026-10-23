@@ -85,11 +85,12 @@ public final class DefaultSchemaLoader: SchemaLoader, @unchecked Sendable {
         "manage_notes.update": .t2,
         "manage_notes.delete": .t3,
         "metadata": .t0,
-        // The shell tool (schemas/shell.json): T2, split by the backend's T0
-        // action class. "read_only" covers commands the classifier is confident
-        // only read; "risky" is everything else (the backend also cards it).
+        // The shell tool (schemas/shell.json): T2. The backend splits it by its
+        // T0 action class (`shell:read_only` / `shell:risky` grants) and cards
+        // risky runs itself; nothing here composes those keys today, so both
+        // stay at T2 and can never lower the tool's tier.
         "shell": .t2,
-        "shell.read_only": .t1,
+        "shell.read_only": .t2,
         "shell.risky": .t2,
     ]
 

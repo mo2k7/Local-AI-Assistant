@@ -60,7 +60,7 @@ final class TierResolverTests: XCTestCase {
     func test_shell_isT2_withPerActionClasses() {
         let fallback = DefaultSchemaLoader()                         // no schemas dir: the built-in map
         XCTAssertEqual(fallback.defaultTier(for: "shell"), .t2)
-        XCTAssertEqual(fallback.defaultTier(for: "shell.read_only"), .t1)
+        XCTAssertEqual(fallback.defaultTier(for: "shell.read_only"), .t2)   // never below the tool
         XCTAssertEqual(fallback.defaultTier(for: "shell.risky"), .t2)
         // schemas/shell.json agrees with the fallback.
         let schemas = URL(fileURLWithPath: #filePath)
