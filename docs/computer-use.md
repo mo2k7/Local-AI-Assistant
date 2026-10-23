@@ -225,10 +225,17 @@ banner (`GuardNotifier`, `LiveSessionGlue`).
   carries in `shell`; no network) and the same command checks. Its `cd` and exports carry over
   within the task; the session is terminated (process groups and jobs killed) when the computer-use
   session ends. An act without a valid sandbox runs nothing.
+- **Rights on the card (Ruling 75).** The backend classifies each command with the chat shell's
+  classifier. Network access, exact write paths outside the allowed folders (including the
+  protected `.git` paths) and `open` are shown on the SHELL card and approved with Touch ID for
+  that one run, which then runs elevated (fixed base environment, never the carried exports).
+  The latch holds the command together with exactly those rights. sudo, interactive and
+  app-control commands are refused before any card.
 - **Output.** The act result carries the run's model text (`ShellRunResult.modelOutput`, one
   redaction pass). The backend redacts it again with the shell tool's pipeline, caps it at 4000
   characters with a marker and shows it to the model in history as untrusted data. It is never
-  audited (protocol C19).
+  audited; a `computer_shell_result` record keeps the exit status or signal, duration, output
+  size and a truncated flag (protocol C19).
 
 ### 2.5 Screenshots and redaction (R21, R22, R31, R54, R70, R75, R103)
 
