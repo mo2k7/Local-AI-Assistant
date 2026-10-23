@@ -31,6 +31,7 @@ import itertools
 import os
 import re
 import shlex
+from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -166,6 +167,14 @@ _GIT_MUTATING = frozenset({
     "filter-branch", "filter-repo", "reflog", "update-ref", "notes", "worktree", "init",
     "config", "branch",
 })
+_GIT_DIFF_READS = frozenset({"diff", "show", "log"})
+# Prepended to every auto-approved git read so repo or user config can't start
+# programs (fsmonitor hook, pager, signature verifiers).
+_GIT_HARDENING_GLOBALS = (
+    "-c", "core.fsmonitor=", "-c", "core.pager=cat", "-c", "gpg.program=false",
+    "-c", "gpg.ssh.program=false", "-c", "gpg.x509.program=false",
+    "-c", "log.showSignature=false", "--no-pager",
+)
 _GIT_RUNS_PROGRAMS = ("--ext-diff", "--textconv", "--open-files-in-pager")
 # Exact options that are also prefixes of the dangerous ones above.
 _GIT_SAFE_PREFIX_OPTIONS = frozenset({"--text"})
@@ -274,11 +283,19 @@ _SENSITIVE_TEXT_RE = re.compile(
     r"|(?:^|[/:=])id_(?:rsa|dsa|ecdsa|ed25519)"
     r"|\.(?:pem|key|p12|pfx)$"
 )
+# Ruling 32: env templates carry no secrets (exact basenames, any case).
+_ENV_TEMPLATE_RE = re.compile(r"(?i)(^|[/:=])\.env\.(?:example|sample|template|dist)(?=$|/)")
 _GLOB_LIMIT = 500
 _WALK_LIMIT = 20_000
-_STDIO_FDS = frozenset({"0", "1", "2", "-"})
+_GIT_OBJECT_STORES = frozenset({"objects", "lfs"})
+_STDIO_FDS = frozenset({"0", "1", "2", "-", "0-", "1-", "2-"})
+_FD_RE = re.compile(r"^\d+-?$")  # N (duplicate) or N- (move) of a descriptor
 _DEV_FD_RE = re.compile(r"^/dev/(?:fd/|stdin$|stdout$|stderr$)")
 _CWD_LIMIT = 16
+
+
+def _sensitive_text(text: str) -> bool:
+    return bool(_SENSITIVE_TEXT_RE.search(_ENV_TEMPLATE_RE.sub(r"\1", text)))
 
 
 class _ParseError(Exception):
@@ -554,9 +571,11 @@ class _Analysis:
         self.reasons: list[str] = []
         self.outside: list[str] = []
         self.protected_write = False
-        self.written: set[str] = set()  # tokens used as write targets (not reads)
-        # git diff/show/log invocations to harden: (words, index to insert at).
-        self.git_hardening: list[tuple[list[str], int]] = []
+        # Argument write targets of the segment being analysed: each entry lets
+        # check_reads skip one occurrence of that word in the same segment only.
+        self.seg_written: Counter[str] = Counter()
+        # Auto-approved git reads to harden: (words, index of the subcommand, subcommand).
+        self.git_hardening: list[tuple[list[str], int, str]] = []
         self.eval_depth = 0
         self.hardened: str | None = None
 
@@ -620,8 +639,9 @@ class _Analysis:
         first = str(path)[len(str(self.home)) + 1:].split("/", 1)[0]
         return first.startswith(".") or first.lower() == "library"
 
-    def write(self, token: str) -> None:
-        self.written.add(token)
+    def write(self, token: str, *, argument: bool = True) -> None:
+        if argument:
+            self.seg_written[token] += 1
         for path in self._resolve_all(token):
             if path is None:
                 self.risky("writes to a path whose location can't be determined",
@@ -637,12 +657,13 @@ class _Analysis:
                     self.outside.append(text)
 
     def _sensitive_path(self, path: Path) -> bool:
-        return bool(_SENSITIVE_TEXT_RE.search(str(path)))
+        return _sensitive_text(str(path))
 
-    def check_reads(self, tokens: Sequence[str]) -> None:
+    def check_reads(self, tokens: Sequence[str], *, skip_written: bool = False) -> None:
         for token in tokens:
-            if token in self.written:
-                continue  # reported as a write
+            if skip_written and self.seg_written[token] > 0:
+                self.seg_written[token] -= 1
+                continue  # this argument is a write target, reported as a write
             candidates = [token]
             if "=" in token:
                 candidates.append(token.split("=", 1)[1])
@@ -666,7 +687,7 @@ class _Analysis:
                    for p in self._resolve_all(candidate))
 
     def _candidate_is_sensitive(self, candidate: str) -> bool:
-        if _SENSITIVE_TEXT_RE.search(candidate):
+        if _sensitive_text(candidate):
             return True
         for variant in self._tilde_variants(candidate):
             if _GLOB_CHARS & set(variant) and self._glob_is_sensitive(variant):
@@ -693,13 +714,13 @@ class _Analysis:
                     return True
         return False
 
-    def check_recursive_reads(self, dirs: Sequence[str], *, hidden: bool) -> None:
+    def check_recursive_reads(self, dirs: Sequence[str]) -> None:
         """A recursive content search over a tree reads every file in it.
 
         Walks each tree (bounded, without following symlinks) for sensitive
-        names. ``hidden=False`` mirrors rg's default of skipping hidden files and
-        folders, but hidden ``.env*`` files are still reported in the folders
-        that are visited (an ignore file can whitelist them).
+        names, hidden entries included: rg skips hidden files by default, but
+        an ignore file can whitelist them (``!.aws/``), so this over-approximates.
+        Git object stores are compressed binaries and are not walked.
         """
         protected = [self.home / ".ssh", self.home / "Library" / "Keychains"]
         budget = [_WALK_LIMIT]
@@ -713,34 +734,29 @@ class _Analysis:
                 if any(_under(p, path, fold_case=True) for p in protected):
                     self.risky(SENSITIVE_READ_REASON)
                     return
-                if self._tree_is_sensitive(path, hidden=hidden, budget=budget):
+                if self._tree_is_sensitive(path, budget=budget):
                     self.risky(SENSITIVE_READ_REASON)
                     return
                 if budget[0] <= 0:
                     self.risky("searches a folder tree too large to check", confident=False)
                     return
 
-    def _tree_is_sensitive(self, root: Path, *, hidden: bool, budget: list[int]) -> bool:
+    def _tree_is_sensitive(self, root: Path, *, budget: list[int]) -> bool:
+        protected = (self.home / ".ssh", self.home / "Library" / "Keychains")
         for current, dirnames, filenames in os.walk(root, followlinks=False):
-            if not hidden:
-                dirnames[:] = [d for d in dirnames if not d.startswith(".")]
+            if os.path.basename(current) == ".git":
+                dirnames[:] = [d for d in dirnames if d not in _GIT_OBJECT_STORES]
             for name in itertools.chain(dirnames, filenames):
                 budget[0] -= 1
                 if budget[0] <= 0:
                     return False
-                lowered = name.lower()
-                if lowered.startswith(".env") or ".keychain" in lowered:
-                    return True
-                if not hidden and name.startswith("."):
-                    continue
                 full = os.path.join(current, name)
-                if _SENSITIVE_TEXT_RE.search(full):
+                if _sensitive_text(full):
                     return True
                 if os.path.islink(full):
                     target = _safe_resolve(Path(full))
                     if target is None or self._sensitive_path(target) or any(
-                        _under(p, target, fold_case=True)
-                        for p in (self.home / ".ssh", self.home / "Library" / "Keychains")
+                        _under(p, target, fold_case=True) for p in protected
                     ):
                         return True
         return False
@@ -797,15 +813,35 @@ class _Analysis:
         if top and self.git_hardening:
             simple = len(segments) == 1 and not segments[0].redirects
             if not simple:
-                self.risky("git diff/show/log can run without a card only as a single "
-                           "command without redirection")
+                self.risky("git reads can run without a card only as a single command "
+                           "without redirection")
             else:
-                words, at = self.git_hardening[0]
-                # shlex.join quotes every word; expand a leading ~ first, as bash did.
-                words = [self._tilde_variants(w)[0] for w in words]
-                self.hardened = shlex.join(
-                    words[:at] + ["--no-ext-diff", "--no-textconv"] + words[at:]
-                )
+                words, at, sub = self.git_hardening[0]
+                self.hardened = self._harden_git(words, at, sub)
+
+    def _harden_git(self, words: list[str], at: int, sub: str) -> str:
+        """The git command S4 executes instead of the raw text.
+
+        Shape: ``git <hardening -c options> --no-pager <original globals> <sub>
+        [--no-ext-diff --no-textconv for diff/show/log] <rest>``.
+        """
+        # shlex.join quotes every word; expand a leading ~ first, as bash did.
+        words = [self._tilde_variants(w)[0] for w in words]
+        original_globals: list[str] = []
+        k = 1
+        while k < at:
+            if words[k] == "-C" and k + 1 < at:
+                original_globals += words[k:k + 2]
+                k += 2
+                continue
+            if words[k] not in ("--no-pager", "-P"):  # already in the hardening set
+                original_globals.append(words[k])
+            k += 1
+        diff_opts = ["--no-ext-diff", "--no-textconv"] if sub in _GIT_DIFF_READS else []
+        return shlex.join(
+            [words[0], *_GIT_HARDENING_GLOBALS, *original_globals, sub, *diff_opts,
+             *words[at + 1:]]
+        )
 
     def segment(self, seg: _Segment) -> None:
         for op, target in seg.redirects:
@@ -821,26 +857,30 @@ class _Analysis:
             return
         if None in self.cwds:
             self.risky("runs in a directory that can't be determined", confident=False)
-        self.program(words, seg, depth=0)
-        self.check_reads(words)
+        saved, self.seg_written = self.seg_written, Counter()
+        try:
+            self.program(words, seg, depth=0)
+            self.check_reads(words, skip_written=True)
+        finally:
+            self.seg_written = saved
 
     def redirect(self, op: str, target: str, seg: _Segment) -> None:
         if op in (">", ">>", ">|", "&>", "&>>", ">&", "<>"):
             if op == ">&" and target in _STDIO_FDS:
-                return  # fd duplication such as 2>&1
-            if op == ">&" and target.isdigit():
+                return  # fd duplication or move such as 2>&1, >&-, 2>&1-
+            if op == ">&" and _FD_RE.match(target):
                 self.risky("writes to an inherited file descriptor", confident=False)
                 return
             if target == "/dev/null" and op != "<>":
                 return
             self.risky("redirects output to a file")
-            self.write(target)
+            self.write(target, argument=False)
             if op == "<>":
                 self.check_reads([target])
         elif op in ("<", "<&"):
             if op == "<&" and target in _STDIO_FDS:
                 return
-            if op == "<&" and target.isdigit():
+            if op == "<&" and _FD_RE.match(target):
                 self.risky("reads an inherited file descriptor", confident=False)
                 return
             seg.stdin_redirect = True
@@ -1113,7 +1153,7 @@ class _Analysis:
             return
         if sub in _GIT_READ_ONLY:
             # words[0] is the program, so the subcommand sits at words[i + 1].
-            self.git_read_only(sub, rest, words, i + 2, depth)
+            self.git_read_only(sub, rest, words, i + 1, depth)
             return
         if low in _GIT_MUTATING:
             self.risky(f"changes git history or working tree (git {low})")
@@ -1121,10 +1161,14 @@ class _Analysis:
             self.risky(f"runs git {low}")
 
     def git_read_only(
-        self, sub: str, rest: list[str], words: list[str], insert_at: int, depth: int
+        self, sub: str, rest: list[str], words: list[str], sub_at: int, depth: int
     ) -> None:
         for k, r in enumerate(rest):
             name = r.split("=", 1)[0]
+            if "%G" in r or _long_prefix(name, ("--show-signature", "--verify-signatures")):
+                # Signature checks run gpg/ssh-keygen (gpg.program) from config.
+                self.risky(f"git {sub} {r} verifies signatures with an external program")
+                return
             if name in _GIT_SAFE_PREFIX_OPTIONS:
                 continue
             if _long_prefix(name, ("--output",)):
@@ -1141,22 +1185,22 @@ class _Analysis:
         if sub == "branch":
             if not _git_branch_read_only(rest):
                 self.risky("changes branches (git branch)")
-            return
-        if sub == "status":
+                return
+        elif sub == "status":
             if any(r in ("--verbose", "-v", "-vv")
                    or (r.startswith("-") and not r.startswith("--") and "v" in r)
                    for r in rest):
                 self.risky("git status -v shows diffs, which repo config can filter")
-            return
+                return
         # diff / show / log: git expands pathspec patterns itself, over history too.
         unverifiable = [r for r in rest
                         if not r.startswith("-") and (_GLOB_CHARS & set(r) or ":(" in r)]
-        if unverifiable:
+        if sub in _GIT_DIFF_READS and unverifiable:
             self.risky(f"git pathspec pattern {unverifiable[0]} can't be checked",
                        confident=False)
             return
         if depth == 0:
-            self.git_hardening.append((words, insert_at))
+            self.git_hardening.append((words, sub_at, sub))
 
     def network_program(self, name: str, args: list[str]) -> None:
         self.network = True
@@ -1293,17 +1337,9 @@ class _Analysis:
             )
             if not recursive:
                 return
-            hidden = True  # grep -r reads hidden files
-        else:
-            hidden = (
-                "." in shorts
-                or shorts.count("u") >= 2
-                or "--hidden" in long_names
-                or long_names.count("--unrestricted") >= 2
-            )
         # Every non-option word is checked: guessing which one is the pattern
         # is how a real folder slips through.
-        self.check_recursive_reads(positionals + ([] if paths else ["."]), hidden=hidden)
+        self.check_recursive_reads(positionals + ([] if paths else ["."]))
 
 
 def _long_prefix(name: str, options: Sequence[str]) -> bool:

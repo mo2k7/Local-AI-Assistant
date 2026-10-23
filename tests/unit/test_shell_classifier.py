@@ -627,12 +627,27 @@ def test_fix1_write_reason_for_protected_paths(env: Env) -> None:
 
 
 # SR2: read-only git diff/show/log are hardened against repo-config programs.
+# Fix round 2 (F3): every auto-approved git read runs with config that can't
+# start programs; diff/show/log also get --no-ext-diff --no-textconv.
+G = ("git -c core.fsmonitor= -c core.pager=cat -c gpg.program=false "
+     "-c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false "
+     "--no-pager")
+D = "--no-ext-diff --no-textconv"
+
+
 @pytest.mark.parametrize(("command", "hardened"), [
-    ("git log --oneline -5", "git log --no-ext-diff --no-textconv --oneline -5"),
-    ("git diff HEAD~1", "git diff --no-ext-diff --no-textconv 'HEAD~1'"),
-    ("git show HEAD:README.md", "git show --no-ext-diff --no-textconv HEAD:README.md"),
-    ("git -C src log -- 'a b'", "git -C src log --no-ext-diff --no-textconv -- 'a b'"),
-    ("git --no-pager diff", "git --no-pager diff --no-ext-diff --no-textconv"),
+    ("git log --oneline -5", f"{G} log {D} --oneline -5"),
+    ("git diff HEAD~1", f"{G} diff {D} 'HEAD~1'"),
+    ("git show HEAD:README.md", f"{G} show {D} HEAD:README.md"),
+    ("git -C src log -- 'a b'", f"{G} -C src log {D} -- 'a b'"),
+    ("git --no-pager diff", f"{G} diff {D}"),
+    ("git -P log", f"{G} log {D}"),
+    ("git log", f"{G} log {D}"),
+    ("git status", f"{G} status"),
+    ("git status --short", f"{G} status --short"),
+    ("git branch -a", f"{G} branch -a"),
+    ("git branch --list 'feat/*'", f"{G} branch --list 'feat/*'"),
+    ("/usr/bin/git status", f"/usr/bin/git {G[4:]} status"),
 ])
 def test_fix1_git_hardened_command(env: Env, command: str, hardened: str) -> None:
     result = env.run(command)
@@ -642,23 +657,19 @@ def test_fix1_git_hardened_command(env: Env, command: str, hardened: str) -> Non
 
 def test_fix1_git_hardened_command_expands_tilde(env: Env) -> None:
     result = env.run("git -C ~/project log")
-    assert result.hardened_command == (
-        f"git -C {env.home}/project log --no-ext-diff --no-textconv"
-    )
+    assert result.hardened_command == f"{G} -C {env.home}/project log {D}"
 
 
-@pytest.mark.parametrize(("command", "hardened"), [
-    ("git log", "git log --no-ext-diff --no-textconv"),
-])
-def test_fix1_git_hardened_plain_log(env: Env, command: str, hardened: str) -> None:
-    result = env.run(command)
-    assert result.read_only
-    assert result.hardened_command == hardened
-
-
-@pytest.mark.parametrize("command", ["git status", "git branch -a", "ls -la", "rm x"])
+@pytest.mark.parametrize("command", ["ls -la", "rm x", "cat README.md"])
 def test_fix1_no_hardening_needed(env: Env, command: str) -> None:
     assert env.run(command).hardened_command is None
+
+
+@pytest.mark.parametrize("command", READ_ONLY)
+def test_fix2_every_read_only_git_command_is_hardened(env: Env, command: str) -> None:
+    result = env.run(command)
+    is_git = command.split()[0].endswith("git")
+    assert (result.hardened_command is not None) == is_git, (command, result)
 
 
 @pytest.mark.parametrize("command", [
@@ -666,6 +677,8 @@ def test_fix1_no_hardening_needed(env: Env, command: str) -> None:
     "git diff; ls",
     "git show HEAD 2>/dev/null",
     "cd src && git log",
+    "git status && ls",
+    "git branch | cat",
 ])
 def test_fix1_git_textconv_commands_only_as_single_command(env: Env, command: str) -> None:
     result = env.run(command)
@@ -696,3 +709,125 @@ def test_fix1_line_continuation_joins_words_like_bash(env: Env) -> None:
     joined = env.run("ls \\\nrm x")
     assert joined == env.run("ls rm x")
     assert not env.run("ls\nrm x").read_only  # a bare newline does separate commands
+
+
+# ---------------------------------------------------------------------------
+# Fix round 2
+# ---------------------------------------------------------------------------
+
+
+# F1: fd moves (N<&M-, N>&M-) read or write an inherited descriptor too.
+@pytest.mark.parametrize("command", [
+    "cat <&3-", "cat 0<&3-", "echo x >&3-", "echo x 1>&9-", "cat <&10-",
+])
+def test_fix2_fd_moves_are_not_read_only(env: Env, command: str) -> None:
+    result = env.run(command)
+    assert not result.read_only and not result.confident, (command, result)
+
+
+@pytest.mark.parametrize("command", [
+    "cat a.txt <&-", "echo x >&-", "echo x 2>&1-", "cat a.txt 0<&0-", "echo x >&2-",
+])
+def test_fix2_stdio_fd_moves_and_closes_stay_read_only(env: Env, command: str) -> None:
+    assert env.run(command).read_only, command
+
+
+# F2: ripgrep searches hidden entries that an ignore file whitelists.
+@pytest.mark.parametrize("hidden", [".aws/credentials", ".env", ".ssh/id_ed25519"])
+@pytest.mark.parametrize("command", ["rg foo sub", "grep -r foo sub"])
+def test_fix2_recursive_search_reports_hidden_sensitive(env: Env, hidden: str,
+                                                        command: str) -> None:
+    target = env.project / "sub" / hidden
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("x")
+    (env.project / "sub" / ".ignore").write_text("!.aws/\n!.env\n")
+    result = env.run(command)
+    assert not result.read_only, (command, hidden, result)
+    assert "reads sensitive file" in result.reasons
+
+
+# F3: signature verification runs gpg (gpg.program), even when hardened.
+@pytest.mark.parametrize("command", [
+    "git log --show-signature",
+    "git show --show-signature HEAD",
+    "git log --format=%G?",
+    "git log --format '%h %GG'",
+    "git log --pretty=format:%GK",
+    "git show --pretty=tformat:%GS HEAD",
+    "git merge --verify-signatures x",
+])
+def test_fix2_git_signature_checks_are_not_read_only(env: Env, command: str) -> None:
+    result = env.run(command)
+    assert not result.read_only, (command, result)
+    assert result.hardened_command is None
+
+
+# F4: write targets only shadow their own argument, never a later read.
+@pytest.mark.parametrize("command", [
+    "cp .env .env.bak; cat .env",
+    "touch .env && cat .env",
+    "cp .env /tmp/x",
+    "tee .env < .env",
+])
+def test_fix2_reads_of_written_paths_are_still_reported(env: Env, command: str) -> None:
+    result = env.run(command)
+    assert "reads sensitive file" in result.reasons, (command, result)
+
+
+def test_fix2_eval_does_not_leak_write_targets(env: Env) -> None:
+    result = env.run("eval touch .env; cat .env")
+    assert "reads sensitive file" in result.reasons
+
+
+# F5: env templates are not secrets.
+@pytest.mark.parametrize("name", [".env.example", ".env.sample", ".env.template",
+                                  ".env.dist", ".ENV.EXAMPLE"])
+def test_fix2_env_templates_are_not_sensitive(env: Env, name: str) -> None:
+    (env.project / "src" / name).write_text("API_KEY=\n")
+    (env.project / name).write_text("API_KEY=\n")
+    assert env.run(f"cat {name}").read_only
+    assert env.run("grep -rn foo src").read_only
+    # A tree whose only dotfile is the template (the project root also holds the
+    # fixture's keylink -> ~/.ssh/id_rsa, which is rightly reported).
+    assert env.run("rg foo", cwd=env.project / "src").read_only
+
+
+@pytest.mark.parametrize("name", [".env", ".env.local", ".env.production", ".envrc",
+                                  ".env.example.local", ".env.examples"])
+def test_fix2_other_env_files_stay_sensitive(env: Env, name: str) -> None:
+    (env.project / "src" / name).write_text("API_KEY=x\n")
+    assert not env.run(f"cat src/{name}").read_only
+    assert not env.run("grep -rn foo src").read_only
+    assert not env.run("rg foo src").read_only
+
+
+# F6: git object stores don't count against the walk budget.
+def test_fix2_walk_skips_git_object_stores(env: Env, monkeypatch: pytest.MonkeyPatch) -> None:
+    from agent_host.adapters.tools.shell import classifier as mod
+
+    monkeypatch.setattr(mod, "_WALK_LIMIT", 40)
+    for store in ("objects", "lfs"):
+        d = env.project / "src" / ".git" / store / "ab"
+        d.mkdir(parents=True)
+        for i in range(30):
+            (d / f"obj{i}").write_text("x")
+    assert env.run("grep -rn foo src").read_only
+
+
+def test_fix2_walk_cap_still_applies_elsewhere(env: Env,
+                                               monkeypatch: pytest.MonkeyPatch) -> None:
+    from agent_host.adapters.tools.shell import classifier as mod
+
+    monkeypatch.setattr(mod, "_WALK_LIMIT", 40)
+    d = env.project / "src" / "node_modules"
+    d.mkdir()
+    for i in range(60):
+        (d / f"f{i}").write_text("x")
+    result = env.run("grep -rn foo src")
+    assert not result.read_only and not result.confident
+
+
+def test_fix2_ordinary_commands_stay_read_only(env: Env) -> None:
+    for command in ["ls", "cat README.md", "git status", "git diff", "git log -5",
+                    "grep -rn foo src"]:
+        assert env.run(command).read_only, command
