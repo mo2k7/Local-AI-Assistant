@@ -55,8 +55,10 @@ The LLM is treated as an **untrusted principal**. Do not weaken these without ex
   existing `.git` or anything in one (overwrite) needs Touch ID and says "Replaces the git settings of <repo>"
   (Ruling 83f). A plan touching more than 10 protected locations is refused before any card (Ruling 83i), so in
   practice replacing a real repo's `.git` (about 22 entries) is refused, not carded (83j). A Touch ID approved op
-  keeps file modes (83g). iCloud Drive and `~/Library/CloudStorage` are
-  ordinary files, not `~/Library`, and `files find` searches them (Rulings 83e, 83h). The change engine re-checks every op at run time, and every entry
+  keeps file modes (83g). iCloud Drive (`com~apple~CloudDocs`) and CloudStorage provider folders are
+  ordinary files, not `~/Library`, and `files find` searches only those (Rulings 83e, 83h, 84c addendum); other
+  apps' iCloud containers (the rest of `~/Library/Mobile Documents`) and the bare `CloudStorage` level stay
+  `~/Library`. The change engine re-checks every op at run time, and every entry
   a tree copy or move writes (Ruling 83d), fd-relative and without following links; a move is staged under a
   hidden name and judged before it lands (put back, else quarantined to the Trash, on a stop), and a
   cross-volume move is a checked copy, then the original to the Trash. `files` never creates symlinks or plants
