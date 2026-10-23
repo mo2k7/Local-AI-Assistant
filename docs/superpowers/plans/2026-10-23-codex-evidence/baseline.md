@@ -3,6 +3,8 @@
 Status: **baseline collected; not green**. Every requested baseline command has run.
 Task 0 records the failures; it does not approve an exception to the full-green gate after Task 3.
 The full Python suite has unresolved environment failures, so no later gate is represented as passed.
+The Task 3 checkpoint at the end supersedes the original failure state below; Task 0 evidence
+is preserved as measured.
 
 ## Checkout and isolation
 
@@ -135,3 +137,68 @@ with the executable missing it has no valid browser evidence. No failures are wa
 Task 0 interpretation: its actions are to run and record the baseline. Those actions are complete.
 The expected green result is unmet. Report-only Tasks 1 and 2 can investigate without changing
 production behavior; Task 3's explicit full-green gate must not be crossed until resolved.
+
+## Task 3 validation checkpoint
+
+All 13 original infrastructure findings have separate fix commits and reproduced RED/GREEN
+checks in [the infrastructure report](infra-audit.md). The later owner instruction to fix all
+failures also covers the original mypy/Ruff failures, actual cold OCR, accepted-socket cleanup,
+coverage overhead, native-home isolation and the resource/fixture failures exposed during
+verification. No test was newly skipped or xfailed, no pass threshold was weakened, and no
+substitute runtime output or silent fallback was introduced. Tasks 0–2 are complete; Task 3's
+implementation/verification actions are recorded, but its **full-green gate remains unmet**.
+Tasks 4–14 have not started, and no Task 14 handoff exists.
+
+Verified source is now committed through `ef77e09`. The final Python run used the same frozen
+source later committed in R10/R11; intervening changes are report/commit bookkeeping. All checks
+below used the isolated wrapper from the assigned worktree. Swift live-AX and Keychain opt-ins
+were explicitly disabled; this does not change the eight ungated AX baseline issues.
+
+| Check | Exit | Observed result | Wall seconds |
+| --- | ---: | --- | ---: |
+| Full pytest, resource/unraisable warnings as errors | 1 | 5,097 passed, 23 missing-WebKit failures, 8 existing skips; no warnings/errors; suite 460.32 s | 462.000 |
+| `mypy agent_host` | 0 | Zero errors across 187 source files | 2.498 |
+| `ruff check .` | 0 | Clean across the repository, including older evidence/report scripts | 0.518 |
+| `swift build` | 0 | Build complete in 25.88 s | 28.039 |
+| Full `swift test` | 1 | 954 tests, exactly the same 8 AX issues; suite 30.585 s | 35.483 |
+| `pytest -m e2e_shell` | 0 | 45 passed, 5,083 deselected; suite 23.97 s | 25.191 |
+| Workload report, separate run | 0 | 45 passed, no skips; suite 20.30 s, zero processes left | 21.280 |
+
+The 23 Python failures are 18 in `test_browse_render.py` and 5 in
+`test_browse_render_containment.py`. The first direct renderer failure is the missing
+`webkit-2370/pw_run.sh` prerequisite; timing and containment assertions cannot establish browser
+behavior without that executable. No browser was downloaded or replaced with another engine.
+The exact cache path in the owner's Library has not been inspected. A specific exception to
+check/copy that dependency read-only, if present, remains unanswered. The initial native-worker
+isolation limitations recorded above are historical evidence and are not retroactively cleared
+by the later native-home fixes.
+
+The Swift issues are still only `AXElementMapTests.swift` lines 135, 191, 232, 280, 309, 329, 370, 411,
+all `AXTestWindow.axWindow() == nil`. They are the plan's explicitly expected headless baseline,
+not claimed as passing. Architecture checks pass; `main.py` remains 1,395 lines. No app launch,
+external dependency download, push or merge occurred.
+
+### Shell performance comparison
+
+The generated [Task 3 workload report](task3-workload.md) retains all measurements and behavior.
+The same report command and unchanged workload budgets produced the following comparison:
+
+| Measure | Task 0 | Task 3 |
+| --- | ---: | ---: |
+| Cardless round trip p50 / p95 | 35.0 / 37.2 ms | 27.0 / 29.5 ms |
+| Engine duration p50 / p95 | 29.0 / 32.0 ms | 22.0 / 24.0 ms |
+| Round-trip overhead p50 / p95 | 5.6 / 6.3 ms | 4.6 / 5.2 ms |
+| Classifier CPU p50 / p95 | 0.272 / 0.592 ms | 0.241 / 0.577 ms |
+| 1 MB output median / maximum | 0.534 / 0.536 s | 0.427 / 0.439 s |
+| Backend / harness CPU per command | 5.26 / 3.8 ms | 4.2 / 3.0 ms |
+| Forty-command burst | 1.14 s | 0.96 s |
+| Processes left after teardown | 0 | 0 |
+
+No measured shell performance regression is present. These are observations from this host,
+not a controlled causal claim that every improvement comes from the infrastructure changes.
+They do not waive the missing-browser gate.
+
+Raw logs/JSON: `task3-checkpoint-pytest`, `task3-final-mypy`, `task3-all-lint-green`,
+`task3-final-swift-build`, `task3-final-swift-test`, `task3-final-e2e-shell`,
+`task3-final-workload` in `.superpowers/sdd/2026-10-23-codex-terminal-upgrade/`.
+The pytest checks additionally retain JUnit XML; the full run records 82% line coverage.

@@ -137,13 +137,22 @@ approval → apply state machine must not be short-circuited), `agent_host/gemin
 `docs/*protocol*.md`, anything under `agent_host/computer_use/` or `ui/AIAgentUI/Services/ComputerUse/`.
 
 For each finding marked "fix in Task 3", in severity order:
-- [ ] **Step 1:** Write the failing test that reproduces it (unit or integration).
-- [ ] **Step 2:** Run it; confirm it fails for the reported reason.
-- [ ] **Step 3:** Minimal fix.
-- [ ] **Step 4:** Run that test, then the full pytest (and `swift test` if Swift changed).
-- [ ] **Step 5:** Commit one finding per commit; update `infra-audit.md` with the commit id.
+- [x] **Step 1:** Write the failing test that reproduces it (unit or integration).
+- [x] **Step 2:** Run it; confirm it fails for the reported reason.
+- [x] **Step 3:** Minimal fix.
+- [x] **Step 4:** Run that test, then the full pytest (and `swift test` if Swift changed).
+- [x] **Step 5:** Commit one finding per commit; update `infra-audit.md` with the commit id.
 
 **Gate after Task 3:** full baseline (Task 0 Step 1) green, numbers not regressed.
+
+**Checkpoint:** the steps above are complete for all reproduced findings and the later
+owner-requested baseline repairs; fix commits and RED/GREEN evidence are in
+[infra-audit.md](2026-10-23-codex-evidence/infra-audit.md).
+The gate is **not passed**: 23 browser tests still need the missing isolated WebKit dependency.
+All other Python checks, mypy, repository-wide Ruff, Swift build and real shell workloads pass;
+Swift tests retain only the 8 explicitly expected headless AX issues. Shell timings do not regress.
+A read-only exception to inspect/copy the specific Library browser cache, if present, is pending.
+Tasks 4–14 remain unstarted; no integration merge, push or final handoff has occurred.
 
 ## Phase 3 — Sync with the finished terminal
 

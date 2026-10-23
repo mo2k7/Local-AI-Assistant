@@ -4,6 +4,14 @@ Reviewed base: `7234a02ca41cf13cd9f6c0d138a5a10351c0c0b0` on `codex/infra-audit`
 This is a focused reliability review across the requested areas, not a claim that every line or
 every possible security failure has been audited. No production code changed in Task 2.
 
+Current Task 3 checkpoint: all 13 original findings and the additional failure repairs below are
+committed. Full strict pytest: 5,097 passed, 23 missing-WebKit failures, 8 existing skips; no
+resource warnings/errors. Mypy and repository-wide Ruff are clean. Swift build passes; its full
+test suite retains exactly the 8 expected headless AX issues. Both final 45-test shell workload
+runs pass, with no measured performance regression and zero leftover processes. The Task 3 gate
+remains unmet, so Tasks 4–14 and the integration merge have not started. See
+[the current baseline checkpoint](baseline.md#task-3-validation-checkpoint) for exact timings.
+
 ## Evidence and boundaries
 
 Probes: `/tmp/codex-review/infra/test_findings.py`. They assert the required behavior and deliberately
@@ -360,10 +368,10 @@ re-export, late `sys` imports in browse_web DNS/handler modules, the unused hand
 `drawbridge` import, and the logger statement preceding canonical error re-exports in
 `tool_parser.py`. Required fix: make the re-export explicit, move imports before executable
 statements, and remove the redundant import while preserving the imported client/policy types.
-Implemented with no added lint suppression or runtime fallback. Ruff across the plan baseline scope (`agent_host tests`) and mypy now
-pass. The strict full-suite check passes all import/behavior controls but exposes an
-independent 30s timeout in the R7 child-pytest regression; the child cleanup ownership is repaired separately in R10, with its original limit and
-resource assertions retained.
+Implemented with no added lint suppression or runtime fallback. Ruff across the plan baseline
+scope (`agent_host tests`) and mypy now pass. The strict full-suite check passes all import/behavior controls but exposes an
+independent30s timeout in the R7 child-pytest regression. R10 separately repairs child cleanup
+ownership, with its original limit and resource assertions retained.
 
 **R9 — the headless workload harness does not bind its native home.** Its explicit launch
 environment includes a temporary `HOME` but omits the Foundation home/preference settings.
@@ -374,12 +382,12 @@ negative cases show missing/empty/relative homes reach process creation. The hel
 an explicit absolute home before opening resources and copies the supplied environment with
 native home/preferences bound to it; the caller's dictionary is unchanged. Seven focused native
 home and stream-cleanup checks pass; the full strict suite has only missing-WebKit failures. This
-is the headless
-test driver, not a GUI application launch or a production shell-policy change.
+changes the headless test driver; no GUI application launch or production shell-policy change
+is involved.
 
 **R10 — the child pytest regression inherits cleanup of unrelated runs.** R8's full run
 exposes its30s subprocess guard. A diagnostic completes the actual two plugin checks in0.37s
-but takes24.137s overall; import profiling accounts for less than0.2s. The installed pytest
+but takes 24.137 s overall; the visible import profile records 0.272 s. The installed pytest
 allocates its default shared temporary root and registers old-run deletion at interpreter exit.
 A deterministic reproduction creates five synthetic earlier runs under a private temporary root:
 the child passes both async checks but deletes their evidence. The regression now passes a private
@@ -402,8 +410,9 @@ application bug. The latest strict full run (R10) has23 WebKit-related failures 
 The child-pytest regression passes in0.451s with the unchanged30s limit.
 SQLite, harness pipe and ambient event-loop leaks are repaired. OCR, proxy lifecycle and the unchanged replay timing checks remain green. Missing-browser timeout cases vary with process startup timing;
 a passing timeout case does not establish successful rendering.
-Read-only copying the installed dependency from the owner's Library was requested as a specific
-exception; no answer or permission is inferred, and no Library access/copy has occurred. The
+Checking/copying the dependency from the owner's Library, if present, was requested as a specific
+read-only exception. No answer or permission is inferred, and that cache has not been inspected
+or copied; earlier native-worker isolation limits remain recorded in `baseline.md`. The
 Task3 green-baseline gate remains mandatory.
 
 ## Review coverage and negative results
@@ -546,7 +555,7 @@ external site, real user document or other worktree was modified by these probes
   failures, all in the unavailable-browser suites; the async regression takes0.451s. This
   validates its private temporary-directory ownership without changing the30s guard.
 
-- R11 (commit recorded in the next checkpoint): broader repository-wide Ruff RED20 errors
+- R11 `ef77e09`: broader repository-wide Ruff RED20 errors
   (wall0.717s), green zero (wall0.518s). Three files pass syntax compilation and an AST
   comparison permitting only split imports and the five unused-local removals; chart calls
   and native verification control flow are retained. Those standalone scripts were not run.
