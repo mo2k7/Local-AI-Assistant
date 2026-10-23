@@ -7,6 +7,8 @@ import threading
 import time
 from typing import Any, Mapping, Sequence
 
+# ToolExecutionError's canonical definition is in contracts; re-exported here.
+from agent_host.contracts.types.errors import ToolExecutionError  # noqa: F401
 from agent_host.contracts.types.events import ToolExecutionCompleted, ToolExecutionStarted
 from agent_host.contracts.types.result import Failure, Success
 from agent_host.core.reliability import (
@@ -19,8 +21,9 @@ from agent_host.core.reliability import (
 logger = logging.getLogger(__name__)
 
 
-# Canonical definition in contracts/types/errors.py; re-exported for backward compat.
-from agent_host.contracts.types.errors import ToolExecutionError  # noqa: F401
+# Failures caused by the request itself (a wrong path, a bad argument, a refused or
+# cancelled action) say nothing about the tool's health and never trip its breaker.
+_OWNER_ERROR_TYPES = frozenset({"validation", "not_found", "permission", "cancelled"})
 
 
 class ToolExecutor:
@@ -179,8 +182,9 @@ class ToolExecutor:
             raise ToolExecutionError(f"Unsupported tool: {tool_name}", error_type="not_found")
         # Rate limiting
         self._check_rate_limit(tool_name)
+        breaker = self._breaker_key(plugin, tool_name, arguments)
         try:
-            self._circuit_breaker.before_call(tool_name)
+            self._circuit_breaker.before_call(breaker)
         except ReliabilityError as exc:
             raise ToolExecutionError(str(exc), error_type="circuit_open", retryable=True) from exc
 
@@ -197,8 +201,9 @@ class ToolExecutor:
 
         try:
             result = plugin.execute(arguments)
-        except ToolExecutionError:
-            self._circuit_breaker.after_call(tool_name, success=False)
+        except ToolExecutionError as exc:
+            if exc.error_type not in _OWNER_ERROR_TYPES:
+                self._circuit_breaker.after_call(breaker, success=False)
             if self._event_bus:
                 latency_ms = max(0.0, (time.perf_counter() - started_perf) * 1000.0)
                 self._event_bus.publish(ToolExecutionCompleted(
@@ -212,10 +217,10 @@ class ToolExecutor:
                 ))
             raise
         except ReliabilityError as exc:
-            self._circuit_breaker.after_call(tool_name, success=False)
+            self._circuit_breaker.after_call(breaker, success=False)
             raise ToolExecutionError(str(exc), error_type="circuit_open", retryable=True) from exc
         except Exception as exc:  # pragma: no cover - defensive wrapper
-            self._circuit_breaker.after_call(tool_name, success=False)
+            self._circuit_breaker.after_call(breaker, success=False)
             if self._event_bus:
                 latency_ms = max(0.0, (time.perf_counter() - started_perf) * 1000.0)
                 self._event_bus.publish(ToolExecutionCompleted(
@@ -232,7 +237,9 @@ class ToolExecutor:
         # Unwrap Result type from plugin.
         if isinstance(result, Failure):
             err = result.error
-            self._circuit_breaker.after_call(tool_name, success=False)
+            code = err.code.value if hasattr(err, "code") else "internal"
+            if code not in _OWNER_ERROR_TYPES:
+                self._circuit_breaker.after_call(breaker, success=False)
             if self._event_bus:
                 latency_ms = max(0.0, (time.perf_counter() - started_perf) * 1000.0)
                 self._event_bus.publish(ToolExecutionCompleted(
@@ -246,20 +253,20 @@ class ToolExecutor:
                 ))
             raise ToolExecutionError(
                 err.message if hasattr(err, "message") else str(err),
-                error_type=err.code.value if hasattr(err, "code") else "internal",
+                error_type=code,
                 retryable=getattr(err, "retryable", False),
             )
         output = result.value if hasattr(result, "value") else result
 
         if not isinstance(output, Mapping):
-            self._circuit_breaker.after_call(tool_name, success=False)
+            self._circuit_breaker.after_call(breaker, success=False)
             raise ToolExecutionError(f"Tool '{tool_name}' returned invalid output payload")
 
         finished_at = time.time()
         latency_ms = max(0.0, (time.perf_counter() - started_perf) * 1000.0)
         output_payload = dict(output)
         success = bool(output_payload.get("ok", True))
-        self._circuit_breaker.after_call(tool_name, success=success)
+        self._circuit_breaker.after_call(breaker, success=success)
         envelope = ToolResultEnvelope(
             ok=success,
             output=output_payload,
@@ -296,6 +303,19 @@ class ToolExecutor:
             "side_effects": envelope["side_effects"],
             "audit_id": audit_id,
         }
+
+    @staticmethod
+    def _breaker_key(plugin: Any, tool_name: str, arguments: Mapping[str, Any]) -> str:
+        """Circuit-breaker scope: per action when the plugin says so, else per tool."""
+        keyer = getattr(plugin, "circuit_key", None)
+        if callable(keyer):
+            try:
+                key = keyer(arguments)
+            except Exception:
+                key = None
+            if isinstance(key, str) and key:
+                return key
+        return tool_name
 
     @staticmethod
     def _format_unexpected_tool_error(tool_name: str, exc: BaseException) -> str:

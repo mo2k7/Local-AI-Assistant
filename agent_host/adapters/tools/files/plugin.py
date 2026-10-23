@@ -19,7 +19,12 @@ from agent_host.adapters.tools.files.info import file_info
 from agent_host.adapters.tools.files.read import read_file
 from agent_host.contracts.ports.spotlight import SpotlightPort
 from agent_host.contracts.types.approval import PermissionClass
-from agent_host.contracts.types.errors import AgentError, ErrorCode, ToolExecutionError
+from agent_host.contracts.types.errors import (
+    AdapterError,
+    AgentError,
+    ErrorCode,
+    ToolExecutionError,
+)
 from agent_host.contracts.types.tool_context import FileToolContext
 from agent_host.contracts.types.result import Failure, Result, Success
 
@@ -56,6 +61,17 @@ def _verb_words(phrase: str) -> set[str]:
                 if stem.endswith("i"):
                     words.add(stem[:-1] + "y")  # "copies" -> "copy"
     return words & _ALL_VERBS
+
+
+_ACTIONS = frozenset({
+    "find", "read", "info", "create_folder", "rename", "copy", "propose", "apply", "undo",
+})
+
+
+def _describe(exc: BaseException) -> str:
+    if isinstance(exc, OSError) and exc.strerror:
+        return f"{exc.strerror}: {exc.filename}" if exc.filename else exc.strerror
+    return str(exc)
 
 
 @dataclass(frozen=True)
@@ -128,6 +144,12 @@ class FilesPlugin:
         if words & _READ_VERBS:
             return PermissionClass("read", required=False)
         return PermissionClass("other", required=True)
+
+    @staticmethod
+    def circuit_key(arguments: Mapping[str, Any]) -> str:
+        """Each action has its own breaker: a failing reader never disables find."""
+        action = arguments.get("action")
+        return f"files:{action}" if action in _ACTIONS else "files"
 
     def _check_active(self) -> None:
         revoked = self._revoked.get()
@@ -224,8 +246,20 @@ class FilesPlugin:
                 }
                 return Success(read_file(checked.value, read_arguments))
             raise ValueError("Unsupported files action")
-        except (OSError, ValueError, LookupError, TypeError) as exc:
-            return Failure(AgentError(ErrorCode.VALIDATION, str(exc), source="files"))
+        except FileNotFoundError as exc:
+            return Failure(AgentError(ErrorCode.NOT_FOUND, _describe(exc), source="files"))
+        except PermissionError as exc:
+            return Failure(AgentError(ErrorCode.PERMISSION, _describe(exc), source="files"))
+        except (
+            ValueError, LookupError, TypeError, FileExistsError, IsADirectoryError,
+            NotADirectoryError,
+        ) as exc:
+            return Failure(AgentError(ErrorCode.VALIDATION, _describe(exc), source="files"))
+        except (OSError, AdapterError) as exc:
+            # Disk, Trash or worker failures: these (only) count toward the breaker.
+            return Failure(
+                AgentError(ErrorCode.DEPENDENCY, _describe(exc), source="files", retryable=True)
+            )
 
     def health_check(self) -> Result[bool]:
         return Success(True)
