@@ -62,6 +62,13 @@ _READ_VERBS = frozenset({
     "show", "preview", "examine", "check", "get", "browse", "scan", "summarize",
     "summarise", "propose", "plan",
 })
+# Politeness and filler skipped when keying an unknown verb's grant, so
+# "Please symlink" and "Please chmod" get separate grants.
+_FILLER_WORDS = frozenset({
+    "please", "pls", "kindly", "can", "could", "would", "will", "you", "u", "just", "go",
+    "ahead", "now", "then", "the", "a", "an", "to", "and", "i", "we", "want", "need",
+    "let", "me", "us", "it", "this", "that", "these", "those", "my", "for", "quickly",
+})
 _ALL_VERBS = _APPLY_GATED_VERBS | _DIRECT_CHANGE_VERBS | _READ_VERBS
 
 
@@ -163,7 +170,9 @@ class FilesPlugin:
         if words & _READ_VERBS:
             return PermissionClass("read", required=False, note=_READ_NOTE)
         # Unknown verbs: an ordinary card, and a grant for this verb only.
-        verb = next(iter(re.findall(r"[a-z]+", phrase.casefold())), "unknown")
+        words_in_order = [word for word in re.findall(r"[a-z]+", phrase.casefold())
+                          if word not in _FILLER_WORDS]
+        verb = words_in_order[0] if words_in_order else "unknown"
         return PermissionClass(f"other:{verb}", required=True)
 
     @staticmethod

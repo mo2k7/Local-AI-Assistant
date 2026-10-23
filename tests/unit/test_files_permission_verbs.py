@@ -205,3 +205,25 @@ def test_notes_describe_the_real_gating() -> None:
     granted = asyncio.run(_ask(orch, "Rename", "r3"))
     assert "rename" in granted["note"] and "without another prompt" in granted["note"]
     assert "propose" in granted["note"]
+
+
+@pytest.mark.parametrize("phrase,key", [
+    ("Please symlink", "other:symlink"),
+    ("Please chmod", "other:chmod"),
+    ("Could you please just go ahead and chmod", "other:chmod"),
+    ("Kindly tag the photos", "other:tag"),
+    ("Now label it", "other:label"),
+    ("Set permissions", "other:set"),
+])
+def test_unknown_verb_key_skips_filler_words(phrase: str, key: str) -> None:
+    """Round 3 n1-new: 'Please X' and 'Please Y' shared files:other:please."""
+    assert FilesPlugin.permission_class({"action": phrase}).action_class == key
+
+
+def test_polite_unknown_verbs_do_not_share_a_grant() -> None:
+    orch = _orchestrator(answer=True)
+    asyncio.run(_ask(orch, "Please symlink", "r1"))
+    asyncio.run(_ask(orch, "Please chmod", "r2"))
+    assert orch._ipc_bridge.cards == 2
+    assert orch._session_permission_grants == {"s": {"files:other:symlink",
+                                                     "files:other:chmod"}}
