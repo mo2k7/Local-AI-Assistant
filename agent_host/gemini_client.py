@@ -992,32 +992,33 @@ class GeminiClient:
         # Guard: the Gemini SDK .text property raises ValueError when the
         # response contains non-text parts (e.g. function_call only).
         try:
-            if hasattr(response, 'text') and response.text:
-                result["text"] = response.text
-                logger.debug(f"Parsed text response: {len(response.text)} chars")
+            response_text = getattr(response, "text", None)
+            if response_text:
+                result["text"] = response_text
+                logger.debug(f"Parsed text response: {len(response_text)} chars")
         except (ValueError, AttributeError):
             pass
 
-        # Fallback: extract text from candidates when .text property is unavailable
-        if result["text"] is None:
-            try:
-                candidates = getattr(response, 'candidates', None) or []
-                if candidates:
-                    content = getattr(candidates[0], 'content', None)
-                    result["model_content"] = self._coerce_model_content(content)
-                    if content:
-                        parts = getattr(content, 'parts', None) or []
-                        text_parts: list[str] = [
-                            text
-                            for part in parts
-                            if isinstance(text := getattr(part, 'text', None), str) and text
-                        ]
-                        if text_parts:
-                            joined_text = "".join(text_parts)
-                            result["text"] = joined_text
-                            logger.debug(f"Parsed text from candidates: {len(joined_text)} chars")
-            except (ValueError, AttributeError, IndexError):
-                pass
+        # Continuation requires the complete model turn, including signed tool
+        # parts, regardless of whether the same turn also includes visible text.
+        try:
+            candidates = getattr(response, 'candidates', None) or []
+            if candidates:
+                content = getattr(candidates[0], 'content', None)
+                result["model_content"] = self._coerce_model_content(content)
+                if result["text"] is None and content:
+                    parts = getattr(content, 'parts', None) or []
+                    text_parts: list[str] = [
+                        text
+                        for part in parts
+                        if isinstance(text := getattr(part, 'text', None), str) and text
+                    ]
+                    if text_parts:
+                        joined_text = "".join(text_parts)
+                        result["text"] = joined_text
+                        logger.debug(f"Parsed text from candidates: {len(joined_text)} chars")
+        except (ValueError, AttributeError, IndexError):
+            pass
         
         if result["text"] is None and result["function_call"] is None:
             logger.warning("Empty response from Gemini API")

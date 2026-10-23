@@ -134,7 +134,7 @@ The passing controls do not override the full-baseline failures documented in `b
   to integer milliseconds at the SDK boundary. Both API modes and both configuration variables are
   covered; an invalid primary value cannot silently select the secondary/default timeout. Unset
   configuration retains the SDK's normal default. No real SDK client or network request was created.
-- Fix commit: pending.
+- Fix commit: `6497280`.
 
 ### I7 — High: mixed text/tool responses lose Gemini continuation metadata
 
@@ -149,6 +149,10 @@ The passing controls do not override the full-baseline failures documented in `b
 - Fix in Task 3: capture/coerce candidate content independently from text fallback. Keep tests for
   tool-only and wrapped SDK objects; do not modify the off-limits orchestrator.
 - Limit: signature loss is reproduced locally; no live API rejection was attempted.
+- Implemented: preserve the full first candidate content independently of visible-text extraction,
+  including all tool parts and their signatures. SDK content retains object identity; wrapped content
+  is validated with the existing SDK conversion. The original response is not mutated. The text
+  property is read once, and private thought text remains excluded in the real SDK fixture.
 - Fix commit: pending.
 
 ### I8 — Medium: a global delta cursor compares unrelated per-session counters
@@ -266,4 +270,5 @@ external site, real user document or other worktree was modified by these probes
 - I2 `8f03d05`: RED9 failures/1 control; focused42 passed in0.52s. Full4921passed24baselinefailed8skipped476.13s (wall478.749s), XML confirms no new failures. Ruffclean, mypy exactly baseline1. Retention no longer reclaims disk space or repairs prior damaged chains; original archives are preserved.
 - I4 `bbe9468`: final added RED8 failures/16 controls after initial ownership and cache reproductions; focused28 passed in1.34s. Final full4944passed25failed8skipped389.94s (wall391.759s). All failures remain in WebKit/OCR suites; the 0.25s timeout case now reaches the missing-WebKit error before its deadline, accounting for the fluctuating failure count. Ruffclean, all three edited shell scripts pass bash syntax checks. No app or real OS process was launched/signalled by the startup regression probes.
 - I5 `c48a7d4`: RED8 failures (lost append and deleted-target crash, plus missing atomic API); final focused65 passed in4.73s, including architecture checks. Full4953passed25WebKit/OCRfailed8skipped478.38s (wall505.807s); XML confirms no other failure categories. Ruffclean; mypy still has the original read_screen assignment error, now scheduled for repair under the owner all-failures instruction. One encryption assertion initially assumed bytes rather than the actual JSON string storage; corrected to test plaintext absence in the stored string.
-- I6 implementation: RED50 failures/2 controls; focused76 passed in0.72s. Full5005passed25WebKit/OCRfailed8skipped385.33s (wall387.372s); XML confirms no other failures. Ruffclean, including the pre-existing late-import issue in the edited client; mypy still one pending read_screen error. Invalid explicit settings fail clearly per the owner no-fallback instruction.
+- I6 `6497280`: RED50 failures/2 controls; focused76 passed in0.72s. Full5005passed25WebKit/OCRfailed8skipped385.33s (wall387.372s); XML confirms no other failures. Ruffclean, including the pre-existing late-import issue in the edited client; mypy still one pending read_screen error. Invalid explicit settings fail clearly per the owner no-fallback instruction.
+- I7 implementation: RED3 failures; focused79 passed in1.30s. Full5008passed25WebKit/OCRfailed8skipped416.20s (wall418.486s); XML confirms no other failures. Ruffclean; mypy remains the one pending read_screen error. Native and wrapped SDK fixtures retain every signed part without mutating the response or exposing its private-thought text as visible text.
