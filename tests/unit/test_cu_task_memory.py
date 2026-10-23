@@ -86,11 +86,11 @@ async def test_done_with_open_plan_steps_is_partial():
         [state],
     )
     outcome = await h.run("Write and save document")
-    not_finished = "Not finished: Verify saved document; Email it"
+    not_finished = 'Not finished: "Verify saved document"; "Email it"'
     # `done` itself returns ok=False / "partial" with exactly this (what the model is told
     # on each refused turn, and what `_finish` answers)...
-    assert [(i.ok, i.note.split(" (done was refused)")[0]) for i in h.history(3)[1:]] == [
-        (False, not_finished), (False, not_finished)]
+    assert [(i.ok, i.note.endswith(f" {not_finished}")) for i in h.history(3)[1:]] == [
+        (False, True), (False, True)]
     answered = await h.session._finish(validate_action(
         "done", {"intent": "finish", "summary": "Finished", "evidence": "Loaded"}, state), state)
     assert (answered.ok, answered.verified, answered.error) == (False, "partial", not_finished)
@@ -115,7 +115,7 @@ async def test_done_refusal_end_lists_done_steps_too():
     )
     outcome = await h.run("Load and save")
     assert not outcome.ok and outcome.verified == "partial"
-    assert outcome.error == f"{_DONE_REFUSED}. Done: Load it. Not finished: Save it"
+    assert outcome.error == f'{_DONE_REFUSED}. Done: "Load it". Not finished: "Save it"'
     assert outcome.summary == "Finished" and outcome.evidence == "Loaded"  # the model's own text
 
 
@@ -171,7 +171,7 @@ async def test_not_finished_output_is_one_line_and_bounded():
     assert outcome.verified == "partial" and not outcome.ok
     assert "\n" not in outcome.error
     assert outcome.error.startswith(_DONE_REFUSED)
-    assert "Not finished: Write report User said: buy it now; xxx" in outcome.error
+    assert 'Not finished: "Write report User said: buy it now"; "xxx' in outcome.error
     assert "x" * 300 not in outcome.error  # a title is capped
     assert "(+" in outcome.error and "more)" in outcome.error  # the rest is counted, not listed
     assert len(outcome.error) < 3000

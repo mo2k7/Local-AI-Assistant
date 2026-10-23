@@ -64,6 +64,7 @@ from agent_host.computer_use.reasoner import (
     HistoryItem,
     InvalidTurn,
     TurnPlan,
+    _q,  # the one quoting helper for model-written text (cap, JSON-quote, one line)
 )
 from agent_host.computer_use.screen_state import Element, ScreenState, is_container
 from agent_host.computer_use.types import SessionPolicy
@@ -226,9 +227,10 @@ def _one_line(text: object, limit: int = _MAX_NOTE_CHARS) -> str:
 
 
 def _listed_titles(titles: Sequence[str]) -> str:
-    """Plan step titles are the model's own text: one line each, capped, and only the first
-    few are listed (the rest are counted)."""
-    listed = "; ".join(_one_line(t, _MAX_STEP_TITLE_CHARS) for t in titles[:_MAX_LISTED_STEPS])
+    """Plan step titles are the model's own text: one line each, capped, JSON-quoted (so a
+    title can't pass for part of the receipt), and only the first few are listed (the rest
+    are counted)."""
+    listed = "; ".join(_q(_one_line(t, _MAX_STEP_TITLE_CHARS)) for t in titles[:_MAX_LISTED_STEPS])
     more = len(titles) - _MAX_LISTED_STEPS
     return listed + (f" (+{more} more)" if more > 0 else "")
 
@@ -237,10 +239,29 @@ def _not_finished_text(titles: Sequence[str]) -> str:
     return f"Not finished: {_listed_titles(titles)}"
 
 
+def _stopped_part(reason: str) -> str:
+    body = _one_line(reason.removeprefix("Stopped").lstrip(": ").rstrip(" ."), 400)
+    return f"Stopped: {body}" if body else "Stopped"
+
+
+def _audit_receipt(reason: str, done: int, pending_ids: Sequence[str]) -> str:
+    """The receipt with no model-written text: the reason (host wording), a count of done
+    steps, and the open steps' ids and count. This is what the audit log's plain ``error``
+    carries; the full receipt goes under ``text`` and is hashed."""
+    parts = [_stopped_part(reason)]
+    if done:
+        parts.append(f"Done: {done} step{'s' if done != 1 else ''}")
+    if pending_ids:
+        ids = ", ".join(pending_ids[:_MAX_LISTED_STEPS])
+        more = len(pending_ids) - _MAX_LISTED_STEPS
+        count = f"{len(pending_ids)} step{'s' if len(pending_ids) != 1 else ''}"
+        parts.append(f"Not finished: {count} ({ids}{f' +{more} more' if more > 0 else ''})")
+    return ". ".join(parts)
+
+
 def _partial_receipt(reason: str, done: Sequence[str], remaining: Sequence[str]) -> str:
     """``Stopped: <reason>. Done: <titles>. Not finished: <titles>`` (empty parts omitted)."""
-    body = _one_line(reason.removeprefix("Stopped").lstrip(": ").rstrip(" ."), 400)
-    parts = [f"Stopped: {body}" if body else "Stopped"]
+    parts = [_stopped_part(reason)]
     if done:
         parts.append(f"Done: {_listed_titles(done)}")
     if remaining:
@@ -530,6 +551,12 @@ class LiveSession:
         self._owner_drives = 0
         self._abort_message: str | None = None
         self._refused_in_row = 0
+        # Refused ``done`` calls count on their own (denied or stale proposals have a counter of
+        # their own): in a row without progress, and progress is a plan step newly completed
+        # or any act executed since the last refused done.
+        self._refused_dones = 0
+        self._refused_done_progress: tuple[int, int] = (0, 0)
+        self._partial_reason: str | None = None  # why a partial end stopped (for the audit)
         self._ran = False
         self.controls = SessionControls(on_change=self._publish_state, on_steer=self._on_steer)
 
@@ -787,6 +814,10 @@ class LiveSession:
         self._saved_progress = True
 
     def _end_of_session(self, outcome: SessionOutcome | None, final: str) -> None:
+        free_text = {
+            "summary": outcome.summary if outcome else "",
+            "evidence": outcome.evidence if outcome else "",
+        }
         record = {
             "type": "computer_session_end",
             "outcome": final,  # done / failed / stopped (audit only; the UI sees "stopped")
@@ -802,11 +833,18 @@ class LiveSession:
             "checkpoint_writes": self._checkpoint_writes,
             "reused_read_screens": self._reused_read_screens,
             "error": outcome.error if outcome else "cancelled",
-            "text": {
-                "summary": outcome.summary if outcome else "",
-                "evidence": outcome.evidence if outcome else "",
-            },
+            "text": free_text,
         }
+        if outcome is not None and outcome.verified == "partial":
+            # The receipt carries the model's own step titles: free text, so it goes under
+            # "text" (hashed unless the owner opted in) and the plain error keeps ids and counts.
+            free_text["error"] = outcome.error
+            book = self.notebook
+            record["error"] = _audit_receipt(
+                self._partial_reason or "",
+                len(book.completed_titles()) if book is not None else 0,
+                book.pending_steps() if book is not None else (),
+            )
         try:
             self._audit(record)
         except Exception:  # the outcome stands; never mask it with an audit failure
@@ -832,6 +870,7 @@ class LiveSession:
         receipt = self._receipt(reason)
         if receipt is None:
             return self._failed(reason)
+        self._partial_reason = reason
         return replace(self._failed(receipt), verified="partial")
 
     def _failed(self, message: str) -> SessionOutcome:
@@ -995,23 +1034,34 @@ class LiveSession:
                 if outcome.verified != "partial":
                     return outcome
                 # Refused: plan steps are still open. The session goes on, and the model is
-                # told which, to finish them or to explain (ask_user). Only repeated refusals
-                # (the same budget as stale or denied proposals) end it with the partial result.
-                self._refused_in_row += 1
+                # told which, to finish them or to explain (ask_user). Repeated refusals with
+                # no progress between them (own counter: a step newly completed, or an act
+                # executed) end it with the partial receipt.
+                progress = (
+                    self._executed,
+                    len(self.notebook.completed_titles()) if self.notebook is not None else 0,
+                )
+                if progress != self._refused_done_progress:
+                    self._refused_dones = 0
+                self._refused_done_progress = progress
+                self._refused_dones += 1
+                # The instruction comes first: the model's view of a note is cut at a fixed
+                # length, and it is the long list of titles that should be cut, not the hint.
                 self._history.append(HistoryItem(
                     action, False,
-                    f"{outcome.error} (done was refused). Complete these steps (complete_step "
-                    "needs a quote visible on the current screen), or use ask_user to tell the "
-                    "owner why they cannot be completed.",
+                    "done was refused. Complete the open steps (complete_step needs a quote "
+                    "visible on the current screen), or use ask_user to tell the owner why they "
+                    f"cannot be completed. {outcome.error}",
                 ))
-                if self._refused_in_row >= self._policy.max_refused_in_row:
+                if self._refused_dones >= self._policy.max_refused_in_row:
                     # Out of patience: end with the same receipt as any other limit. The
                     # model's own summary and evidence stay on the outcome.
-                    receipt = self._receipt(
+                    reason = (
                         "the agent kept calling done with plan steps still open "
-                        f"({self._refused_in_row} in a row)"
+                        f"({self._refused_dones} in a row)"
                     )
-                    outcome = replace(outcome, error=receipt or outcome.error)
+                    self._partial_reason = reason
+                    outcome = replace(outcome, error=self._receipt(reason) or outcome.error)
                     self._emit_quietly("error", text=outcome.error)
                     return outcome
                 continue

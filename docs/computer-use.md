@@ -317,6 +317,8 @@ The full task is retained up to 200000 characters. `set_plan`, `remember`, `reca
 Existing requirements/findings are never silently evicted. Notes remain untrusted evidence;
 completion of a plan step requires currently visible text. In a multi-call reply `complete_step` still checks its evidence on a freshly read screen, and a note the notebook refuses becomes a failed history entry while the other notes and the action proceed. `computer_session_end` reports how many replies held more than one call as `multi_call_replies`.
 
+`done` is accepted only when its evidence is on the fresh final screen **and** every step of a set plan is complete (each step was verified when `complete_step` ran; steps are not re-checked on the final screen, so multi-app tasks can finish). With open steps it is refused: the session goes on and the model is told which steps remain; repeated refusals with no progress, or a budget or refusal limit, end it with `ok=false` and `verified="partial"` (alongside `exact`, `visual`, `none`), and the owner sees `Stopped: <reason>. Done: "<titles>". Not finished: "<titles>"` (step titles are model text: quoted, one line, capped). The audit's `computer_session_end` keeps only ids and counts in `error`; the titles are under `text.error`, hashed like other free text.
+
 `read_text` reads native nonsecure text in chunks of at most 8000 UTF-16 units, with total
 length, `next_offset`, `complete` and a SHA-256 revision. Follow offsets and restart when the
 revision changes. `edit_text` needs that revision and one unique exact match; native selection
