@@ -27,12 +27,23 @@ struct TerminalDrawerView: View {
     @ObservedObject var state: ShellState
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    /// Height of the open drawer's scrolling body.
-    static let bodyHeight: CGFloat = 220
+    /// Tallest the open drawer's scrolling body gets.
+    static let maxBodyHeight: CGFloat = 220
+    /// Shortest it is squeezed to.
+    static let minBodyHeight: CGFloat = 120
+    /// Share of the available height the body may take.
+    static let maxBodyShare: CGFloat = 0.4
     /// Tallest a single run's output box grows before it scrolls.
     static let outputMaxHeight: CGFloat = 100
-    /// How much of a run's output is drawn at once. The rest is kept (and copyable).
-    static let outputWindowBytes = 64 * 1024
+
+    /// At most 40% of the height the chat area has (and never above `maxBodyHeight`), but
+    /// never below `minBodyHeight`, so it stays usable in a small panel.
+    static func bodyHeight(forAvailable available: CGFloat) -> CGFloat {
+        min(maxBodyHeight, max(minBodyHeight, available * maxBodyShare))
+    }
+
+    /// The height of the area the drawer shares with the chat (set by MainContentAreaView).
+    var availableHeight: CGFloat = 600
 
     var body: some View {
         if state.hasActivity {
@@ -109,6 +120,7 @@ struct TerminalDrawerView: View {
                     TerminalRunView(
                         run: run,
                         isStopping: state.isStopping(run.id),
+                        isStalled: state.isStopStalled(run.id),
                         canStop: state.canStop,
                         compact: false,
                         reduceMotion: reduceMotion,
@@ -121,7 +133,7 @@ struct TerminalDrawerView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .scrollIndicators(.visible)
-        .frame(height: Self.bodyHeight)
+        .frame(height: Self.bodyHeight(forAvailable: availableHeight))
     }
 
     private var jobsSection: some View {
@@ -139,6 +151,7 @@ struct TerminalDrawerView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                     TerminalStopButton(
                         isStopping: state.isStopping(job.runId),
+                        isStalled: state.isStopStalled(job.runId),
                         canStop: state.canStop,
                         identifier: "terminal.jobStop.\(job.runId)",
                         onStop: { state.requestStop(runId: job.runId) })
@@ -176,6 +189,7 @@ struct TerminalDrawerView: View {
 struct TerminalRunView: View {
     let run: ShellRun
     let isStopping: Bool
+    let isStalled: Bool
     let canStop: Bool
     let compact: Bool
     let reduceMotion: Bool
@@ -197,6 +211,7 @@ struct TerminalRunView: View {
                 if run.isRunning {
                     TerminalStopButton(
                         isStopping: isStopping,
+                        isStalled: isStalled,
                         canStop: canStop,
                         identifier: "terminal.stop.\(run.id)",
                         onStop: onStop)
@@ -223,12 +238,16 @@ struct TerminalRunView: View {
                         .foregroundColor(.textTertiary)
                 }
                 Spacer(minLength: 0)
-                if !run.isRunning, !run.output.isEmpty {
-                    Button("Copy output") { Self.copy(run.displayOutput(windowBytes: .max)) }
-                        .buttonStyle(.plain)
-                        .font(.caption2)
-                        .foregroundColor(.textTertiary)
-                        .accessibilityIdentifier("terminal.copy.\(run.id)")
+                if !run.output.isEmpty {
+                    Button("Copy raw output") {
+                        Self.copy(ShellDisplayBuffer.strippingSGR(run.output))
+                    }
+                    .buttonStyle(.plain)
+                    .font(.caption2)
+                    .foregroundColor(.textTertiary)
+                    .help("Copies the captured output as received, without terminal color codes")
+                    .accessibilityHint("Copies the captured output without terminal color codes")
+                    .accessibilityIdentifier("terminal.copy.\(run.id)")
                 }
             }
         }
@@ -268,12 +287,11 @@ private struct TerminalOutputView: View {
         ScrollViewReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
-                    Text(verbatim: run.displayOutput(windowBytes: TerminalDrawerView.outputWindowBytes))
-                        .font(.system(size: 11, design: .monospaced))
-                        .foregroundColor(.textPrimary)
-                        .textSelection(.enabled)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                    // The text was prepared as it arrived (ShellDisplayBuffer): drawing it
+                    // costs a layout, not a scan.
+                    if let notice = run.earlierHiddenNotice { line(notice, color: .textTertiary) }
+                    line(run.displayTail, color: .textPrimary)
+                    if let notice = run.droppedNotice { line(notice, color: .textTertiary) }
                     Color.clear.frame(height: 0).id(Self.endAnchor)
                 }
                 .padding(6)
@@ -296,6 +314,18 @@ private struct TerminalOutputView: View {
             }
         }
         .accessibilityIdentifier("terminal.output.\(run.id)")
+    }
+
+    @ViewBuilder
+    private func line(_ text: String, color: Color) -> some View {
+        if !text.isEmpty {
+            Text(verbatim: text)
+                .font(.system(size: 11, design: .monospaced))
+                .foregroundColor(color)
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
     }
 }
 
@@ -335,23 +365,29 @@ private struct TerminalHistoryRow: View {
             .accessibilityIdentifier("terminal.history.row.\(run.id)")
 
             if isExpanded {
-                TerminalRunView(run: run, isStopping: false, canStop: false, compact: false,
-                                reduceMotion: reduceMotion, onStop: {})
+                TerminalRunView(run: run, isStopping: false, isStalled: false, canStop: false,
+                                compact: false, reduceMotion: reduceMotion, onStop: {})
             }
         }
     }
 }
 
-/// Stop. Becomes a disabled "Stopping…" once the stop has been sent.
+/// Stop. A disabled "Stopping…" once the stop has been sent, "Stop again" if it went unanswered.
 private struct TerminalStopButton: View {
     let isStopping: Bool
+    let isStalled: Bool
     let canStop: Bool
     let identifier: String
     let onStop: () -> Void
 
+    private var title: String {
+        if isStopping { return "Stopping…" }
+        return isStalled ? "Stop again" : "Stop"
+    }
+
     var body: some View {
         Button(action: onStop) {
-            Text(isStopping ? "Stopping…" : "Stop")
+            Text(title)
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundColor(.textPrimary)
                 .padding(.horizontal, 8)
@@ -363,7 +399,7 @@ private struct TerminalStopButton: View {
         .buttonStyle(.plain)
         .disabled(isStopping || !canStop)
         .opacity(isStopping || !canStop ? 0.55 : 1)
-        .accessibilityLabel(isStopping ? "Stopping" : "Stop")
+        .accessibilityLabel(title)
         .accessibilityIdentifier(identifier)
     }
 }

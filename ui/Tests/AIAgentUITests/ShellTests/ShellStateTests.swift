@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import Testing
 @testable import AIAgentApp
@@ -13,10 +14,52 @@ private final class StopRecorder {
     func record(_ id: String) { ids.append(id) }
 }
 
+/// A clock and scheduler the test moves by hand, so throttling and the stop timeout are exact.
 @MainActor
-private func makeState(_ recorder: StopRecorder, outputCap: Int = ShellState.defaultOutputCapBytes,
-                       maxFinished: Int = ShellState.defaultMaxFinishedRuns) -> ShellState {
-    ShellState(stop: { recorder.record($0) }, outputCapBytes: outputCap, maxFinishedRuns: maxFinished)
+private final class FakeClock {
+    private(set) var time: TimeInterval = 1_000
+    private var queue: [(due: TimeInterval, work: @MainActor () -> Void)] = []
+
+    func now() -> TimeInterval { time }
+
+    func schedule(_ delay: TimeInterval, _ work: @escaping @MainActor () -> Void) {
+        queue.append((time + delay, work))
+    }
+
+    func advance(_ seconds: TimeInterval) {
+        let target = time + seconds
+        while let index = queue.indices.filter({ queue[$0].due <= target })
+            .min(by: { queue[$0].due < queue[$1].due }) {
+            let item = queue.remove(at: index)
+            time = max(time, item.due)
+            item.work()
+        }
+        time = target
+    }
+}
+
+/// Counts `objectWillChange` sends (what makes SwiftUI re-render the drawer).
+private final class NoteCounter: @unchecked Sendable {
+    private(set) var count = 0
+    private var cancellable: AnyCancellable?
+    var onNote: (() -> Void)?
+
+    @MainActor init(_ state: ShellState) {
+        cancellable = state.objectWillChange.sink { [weak self] in
+            self?.count += 1
+            self?.onNote?()
+        }
+    }
+}
+
+@MainActor
+private func makeState(_ recorder: StopRecorder, clock: FakeClock = FakeClock(),
+                       outputCap: Int = ShellState.defaultOutputCapBytes,
+                       maxFinished: Int = ShellState.defaultMaxFinishedRuns,
+                       displayWindow: Int = ShellState.defaultDisplayWindowBytes) -> ShellState {
+    ShellState(stop: { recorder.record($0) }, outputCapBytes: outputCap, maxFinishedRuns: maxFinished,
+               displayWindowBytes: displayWindow,
+               now: { clock.now() }, scheduleAfter: { clock.schedule($0, $1) })
 }
 
 @Suite @MainActor struct ShellStateTests {
@@ -66,7 +109,7 @@ private func makeState(_ recorder: StopRecorder, outputCap: Int = ShellState.def
         #expect(run.outputBytes == 1_048_576)
         #expect(run.output.utf8.count == 1_048_576)
         #expect(run.droppedBytes == 1_800_000 - 1_048_576)
-        #expect(run.displayOutput(windowBytes: 2_000_000).hasSuffix("[… 751424 bytes not shown]"))
+        #expect(run.displayOutput.hasSuffix("[… 751424 bytes not shown]"))
 
         // The cap is per run: a second run starts with an empty budget.
         state.runStarted(runId: "r2", sessionId: "s1", command: "echo hi")
@@ -77,8 +120,8 @@ private func makeState(_ recorder: StopRecorder, outputCap: Int = ShellState.def
         // Bytes the engine already dropped before they reached the drawer are counted too.
         state.runFinished(runId: "r1", exitCode: 0, durationMs: 10, truncatedBytes: 1_000)
         #expect(state.run(id: "r1")?.notShownBytes == 751_424 + 1_000)
-        #expect(try #require(state.run(id: "r1")).displayOutput(windowBytes: 2_000_000).hasSuffix("[… 752424 bytes not shown]"))
-        #expect(try #require(state.run(id: "r2")).displayOutput(windowBytes: 2_000_000) == "hi\n")   // no notice when nothing was dropped
+        #expect(try #require(state.run(id: "r1")).displayOutput.hasSuffix("[… 752424 bytes not shown]"))
+        #expect(try #require(state.run(id: "r2")).displayOutput == "hi\n")   // no notice when nothing was dropped
     }
 
     @Test func capNeverSplitsACharacter() throws {
@@ -95,16 +138,22 @@ private func makeState(_ recorder: StopRecorder, outputCap: Int = ShellState.def
     }
 
     @Test func displayWindowShowsTheTailWithoutSplittingCharacters() throws {
-        let state = makeState(StopRecorder())
-        state.runStarted(runId: "r1", sessionId: "s1", command: "x")
-        state.appendOutput(runId: "r1", text: "héllo wörld\nsecond lïne\n")
-        let run = try #require(state.run(id: "r1"))
-        let windowed = run.displayOutput(windowBytes: 12)
-        #expect(windowed.hasPrefix("[… "))
-        #expect(windowed.contains("earlier bytes not shown here]\n"))
-        #expect(windowed.hasSuffix("lïne\n"))
-        #expect(!windowed.contains("\u{FFFD}"))
-        #expect(run.displayOutput(windowBytes: 1_000) == "héllo wörld\nsecond lïne\n")
+        let text = "héllo wörld\nsecond lïne\n"
+        let small = makeState(StopRecorder(), displayWindow: 12)
+        small.runStarted(runId: "r1", sessionId: "s1", command: "x")
+        small.appendOutput(runId: "r1", text: text)
+        let run = try #require(small.run(id: "r1"))
+        #expect(run.displayOutput.hasPrefix("[… 15 earlier bytes not shown here]\n"))
+        #expect(run.displayTail == "econd lïne\n")
+        #expect(run.hiddenLeadingBytes == 15)
+        #expect(run.displayOutput.hasSuffix("lïne\n"))
+        #expect(!run.displayOutput.contains("\u{FFFD}"))
+        #expect(run.output == text)                                  // the full capped output is still held
+
+        let roomy = makeState(StopRecorder())
+        roomy.runStarted(runId: "r1", sessionId: "s1", command: "x")
+        roomy.appendOutput(runId: "r1", text: text)
+        #expect(roomy.run(id: "r1")?.displayOutput == text)
     }
 
     // MARK: Display text
@@ -123,7 +172,7 @@ private func makeState(_ recorder: StopRecorder, outputCap: Int = ShellState.def
         let state = makeState(StopRecorder())
         state.runStarted(runId: "r1", sessionId: "s1", command: "x")
         state.appendOutput(runId: "r1", text: "ok\r\nevil \u{202E}txt\r\n")
-        let shown = try #require(state.run(id: "r1")).displayOutput(windowBytes: 1_000)
+        let shown = try #require(state.run(id: "r1")).displayOutput
         #expect(shown == "ok\nevil ⟨U+202E⟩txt\n")
         #expect(state.run(id: "r1")?.output == "ok\r\nevil \u{202E}txt\r\n")   // stored as received
     }
@@ -298,5 +347,343 @@ private func makeState(_ recorder: StopRecorder, outputCap: Int = ShellState.def
         #expect(state.run(id: "a")?.statusSummary.hasPrefix("Stopped") == true)
         #expect(state.run(id: "b")?.isRunning == true)
         #expect(state.jobs.map(\.runId) == ["j2"])
+    }
+
+    // MARK: Terminal text (ANSI, carriage returns)
+
+    @Test func ansiSequencesAreStrippedFromTheDisplay() {
+        #expect(displayed(["\u{1B}[31;1mred\u{1B}[0m ok\u{1B}[2K\u{1B}[?25l!\n"]) == "red ok!\n")
+        // A sequence cut by a chunk boundary anywhere is still removed.
+        #expect(displayed(["a\u{1B}", "[3", "1mX\u{1B}[", "0m", "Y"]) == "aXY")
+    }
+
+    @Test func carriageReturnProgressShowsOnlyTheLastUpdate() {
+        #expect(displayed(["10%\r50%\r100%\ndone\r\n"]) == "100%\ndone\n")
+        // The same split across chunks, including between the CR and the LF of a CRLF.
+        #expect(displayed(["10%\r", "50%\r10", "0%\n", "done\r", "\n"]) == "100%\ndone\n")
+        // A progress line in flight shows its latest update (a trailing CR alone changes nothing yet).
+        #expect(displayed(["10%\r50%"]) == "50%")
+        #expect(displayed(["10%\r"]) == "10%")
+        // "\r" then an erase-line sequence then text: the new text replaces the old line.
+        #expect(displayed(["abc\r\u{1B}[Kxy\n"]) == "xy\n")
+    }
+
+    @Test func otherControlAndBidiCharactersStayVisible() {
+        #expect(displayed(["a\u{07}b\u{202E}c\u{1B}x\u{1B}[\n"]) == "a⟨U+0007⟩b⟨U+202E⟩c⟨U+001B⟩x⟨U+001B⟩[\n")
+        // An escape sequence still open when the run ends is shown, not hidden.
+        let state = makeState(StopRecorder())
+        state.runStarted(runId: "r1", sessionId: "s1", command: "x")
+        state.appendOutput(runId: "r1", text: "ok\u{1B}[3")
+        #expect(state.run(id: "r1")?.displayTail == "ok")
+        state.runFinished(runId: "r1", exitCode: 0, durationMs: 1)
+        #expect(state.run(id: "r1")?.displayTail == "ok⟨U+001B⟩[3")
+    }
+
+    @Test func anEndlessEscapeSequenceCannotSwallowTheOutput() {
+        let shown = displayed(["\u{1B}[" + String(repeating: "1", count: 200) + "\nreal output\n"])
+        #expect(shown.hasPrefix("⟨U+001B⟩["))
+        #expect(shown.hasSuffix("\nreal output\n"))
+    }
+
+    @Test func incrementalDisplayMatchesFromScratchAtAnyChunking() throws {
+        let palette = ["a", "bc", "é", "✓", "\n", "\r", "\r\n", "\u{1B}[31m", "\u{1B}[0m", "\u{1B}[2K", "\u{1B}",
+                       "[", "\u{07}", "\u{202E}", " ", "x", "100%", "\u{1B}[1;"]
+        var seed: UInt64 = 0x5EED
+        func next(_ bound: Int) -> Int {
+            seed = seed &* 6364136223846793005 &+ 1442695040888963407
+            return Int((seed >> 33) % UInt64(bound))
+        }
+        var raw = ""
+        for _ in 0..<4_000 { raw += palette[next(palette.count)] }
+        let scalars = Array(raw.unicodeScalars)
+
+        for window in [40, 300, ShellState.defaultDisplayWindowBytes] {
+            let state = makeState(StopRecorder(), displayWindow: window)
+            state.runStarted(runId: "r1", sessionId: "s1", command: "x")
+            var index = 0
+            while index < scalars.count {
+                let end = min(index + 1 + next(50), scalars.count)       // 1...50 scalars per chunk
+                var view = String.UnicodeScalarView()
+                view.append(contentsOf: scalars[index..<end])
+                state.appendOutput(runId: "r1", text: String(view))
+                index = end
+            }
+            state.runFinished(runId: "r1", exitCode: 0, durationMs: 1)
+            let run = try #require(state.run(id: "r1"))
+            let scratch = ShellDisplayBuffer.render(raw, windowBytes: window)
+            #expect(run.output == raw)
+            #expect(run.displayTail == scratch.text, "window \(window)")
+            #expect(run.hiddenLeadingBytes == scratch.hiddenBytes, "window \(window)")
+            #expect(run.displayTail.utf8.count <= window)
+        }
+    }
+
+    @Test func copyTextDropsColorCodesAndNothingElse() {
+        #expect(ShellDisplayBuffer.strippingSGR("\u{1B}[31;1mred\u{1B}[0m \u{1B}[2Kx\u{1B}[m!") == "red \u{1B}[2Kx!")
+        #expect(ShellDisplayBuffer.strippingSGR("plain\r\n50%\r100%\n\u{202E}") == "plain\r\n50%\r100%\n\u{202E}")
+        #expect(ShellDisplayBuffer.strippingSGR("cut\u{1B}[3") == "cut\u{1B}[3")             // incomplete: left as is
+        let endless = "\u{1B}[" + String(repeating: "1", count: 200) + "m"
+        #expect(ShellDisplayBuffer.strippingSGR(endless) == endless)
+    }
+
+    // MARK: Notification coalescing
+
+    @Test func notificationsAreCoalescedWhileStreaming() {
+        let clock = FakeClock()
+        let state = makeState(StopRecorder(), clock: clock)
+        state.runStarted(runId: "r1", sessionId: "s1", command: "yes")          // flushes at once
+        let notes = NoteCounter(state)
+
+        state.appendOutput(runId: "r1", text: "a\n")                            // just flushed: held
+        state.appendOutput(runId: "r1", text: "b\n")
+        clock.advance(0.05)
+        state.appendOutput(runId: "r1", text: "c\n")
+        #expect(notes.count == 0)
+        clock.advance(0.06)                                                     // 110 ms: one trailing flush
+        #expect(notes.count == 1)
+        clock.advance(1)
+        #expect(notes.count == 1)                                               // nothing pending: no idle ticks
+
+        state.appendOutput(runId: "r1", text: "d\n")                            // quiet for a while: shown at once
+        #expect(notes.count == 2)
+        state.appendOutput(runId: "r1", text: "e\n")                            // held again
+        #expect(notes.count == 2)
+        state.runFinished(runId: "r1", exitCode: 0, durationMs: 1)              // the end flushes immediately
+        #expect(notes.count == 3)
+        clock.advance(1)
+        #expect(notes.count == 3)                                               // the held flush is not repeated
+    }
+
+    @Test func startAndFinishFlushImmediately() {
+        let clock = FakeClock()
+        let state = makeState(StopRecorder(), clock: clock)
+        let notes = NoteCounter(state)
+        state.runStarted(runId: "r1", sessionId: "s1", command: "a")
+        let afterStart = notes.count
+        #expect(afterStart >= 1)
+        state.runStarted(runId: "r2", sessionId: "s1", command: "b")            // no time passed: still immediate
+        #expect(notes.count > afterStart)
+        let afterSecond = notes.count
+        state.runFinished(runId: "r1", exitCode: 0, durationMs: 1)
+        #expect(notes.count > afterSecond)
+    }
+
+    @Test func collapsedDrawerGetsNoOutputNotifications() {
+        let clock = FakeClock()
+        let state = makeState(StopRecorder(), clock: clock)
+        state.runStarted(runId: "r1", sessionId: "s1", command: "yes")
+        state.isDrawerOpen = false
+        let notes = NoteCounter(state)
+        for _ in 0..<50 {
+            state.appendOutput(runId: "r1", text: "line\n")
+            clock.advance(0.2)
+        }
+        #expect(notes.count == 0)
+        #expect(state.run(id: "r1")?.outputBytes == 250)                        // still collected
+        state.isDrawerOpen = true                                               // reopening shows the latest
+        #expect(notes.count == 1)
+    }
+
+    @Test func changesPastTheCapDoNotNotifyAgain() {
+        let clock = FakeClock()
+        let state = makeState(StopRecorder(), clock: clock, outputCap: 10)
+        state.runStarted(runId: "r1", sessionId: "s1", command: "yes")
+        state.appendOutput(runId: "r1", text: "0123456789")
+        clock.advance(1)
+        let notes = NoteCounter(state)
+
+        state.appendOutput(runId: "r1", text: "more")                           // the "not shown" line appears
+        clock.advance(0.2)
+        #expect(notes.count == 1)
+        for _ in 0..<20 {
+            state.appendOutput(runId: "r1", text: "xxxx")                       // only the count grows
+            clock.advance(0.2)
+        }
+        #expect(notes.count == 1)
+        #expect(state.run(id: "r1")?.droppedBytes == 4 + 80)
+    }
+
+    @Test func anEqualBackgroundJobListIsNotRepublished() {
+        let state = makeState(StopRecorder())
+        let notes = NoteCounter(state)
+        let job = ShellBackgroundJob(runId: "bg1", sessionId: "s1", command: "server", startedAt: Date(timeIntervalSince1970: 1))
+        state.backgroundJobs([job])
+        #expect(notes.count == 1)
+        state.backgroundJobs([job])                                             // the engine polls: same list
+        #expect(notes.count == 1)
+        state.backgroundJobs([job, ShellBackgroundJob(runId: "bg2", sessionId: "s1", command: "watcher")])
+        #expect(notes.count == 2)
+    }
+
+    // MARK: Stop that goes nowhere
+
+    @Test func stopIsOfferedAgainWhenNothingEndsTheRunWithinTenSeconds() {
+        let clock = FakeClock()
+        let recorder = StopRecorder()
+        let state = makeState(recorder, clock: clock)
+        state.runStarted(runId: "r1", sessionId: "s1", command: "sleep 1e9")
+        state.requestStop(runId: "r1")
+        #expect(state.isStopping("r1"))
+        #expect(!state.isStopStalled("r1"))
+        clock.advance(9.5)
+        #expect(state.isStopping("r1"))
+        clock.advance(1)                                                        // 10.5 s and no shell.done
+        #expect(!state.isStopping("r1"))
+        #expect(state.isStopStalled("r1"))                                      // the button says "Stop again"
+
+        state.requestStop(runId: "r1")
+        #expect(recorder.ids == ["r1", "r1"])
+        #expect(state.isStopping("r1"))
+        #expect(!state.isStopStalled("r1"))
+        clock.advance(9)                                                        // the first attempt's timer must not fire again
+        #expect(state.isStopping("r1"))
+        clock.advance(2)
+        #expect(state.isStopStalled("r1"))
+
+        state.runFinished(runId: "r1", exitCode: nil, durationMs: 30_000, stopped: true)
+        #expect(!state.isStopping("r1"))
+        #expect(!state.isStopStalled("r1"))
+        clock.advance(60)
+        #expect(!state.isStopStalled("r1"))
+    }
+
+    // MARK: Cost of a noisy command
+
+    @Test func streamingAnsiHeavyOutputStaysCheapAndCoalesced() throws {
+        let clock = FakeClock()
+        let state = makeState(StopRecorder(), clock: clock)
+        state.runStarted(runId: "r1", sessionId: "s1", command: "swift build")
+        let notes = NoteCounter(state)
+        // What the drawer does on every re-render: read the text to draw.
+        notes.onNote = { _ = state.run(id: "r1")?.displayTail.utf8.count }
+
+        let raw = ansiHeavyOutput(bytes: 2_200_000)
+        var chunks: [String] = []
+        var view = String.UnicodeScalarView()
+        var inChunk = 0
+        for scalar in raw.unicodeScalars {
+            view.append(scalar)
+            inChunk += 1
+            if inChunk == 4_096 {
+                chunks.append(String(view))
+                view = String.UnicodeScalarView()
+                inChunk = 0
+            }
+        }
+        if inChunk > 0 { chunks.append(String(view)) }
+
+        // 4 KB every 10 ms of simulated time.
+        let cpuBefore = threadCPUSeconds()
+        let wallBefore = ContinuousClock.now
+        for chunk in chunks {
+            state.appendOutput(runId: "r1", text: chunk)
+            clock.advance(0.01)
+        }
+        state.runFinished(runId: "r1", exitCode: 0, durationMs: 1)
+        let cpu = threadCPUSeconds() - cpuBefore
+        let wall = ContinuousClock.now - wallBefore
+
+        // (i) Cost, as main-thread CPU time (a busy machine does not skew it). Before the
+        // incremental path this loop took about 16 s: about 31 ms per chunk.
+        #expect(cpu < Self.perfBudgetCPUSeconds, "used \(cpu) s of CPU, budget \(Self.perfBudgetCPUSeconds) s")
+        #expect(wall < .seconds(10), "took \(wall)")
+
+        // (ii) At most ~10 re-renders per second of simulated time (plus the start and the end),
+        // while it keeps the view current. Past the output cap nothing changes, so nothing is sent.
+        let simulatedSeconds = Double(chunks.count) * 0.01
+        let streamingSeconds = Double(ShellState.defaultOutputCapBytes / 4_096) * 0.01
+        #expect(Double(notes.count) <= simulatedSeconds * 11 + 2, "\(notes.count) notifications in \(simulatedSeconds) s")
+        #expect(Double(notes.count) >= streamingSeconds * 8, "\(notes.count) notifications in \(streamingSeconds) s of output")
+
+        // (iii) The incrementally kept text is exactly what a from-scratch pass gives.
+        let run = try #require(state.run(id: "r1"))
+        let scratch = ShellDisplayBuffer.render(run.output, windowBytes: ShellState.defaultDisplayWindowBytes)
+        #expect(run.displayTail == scratch.text)
+        #expect(run.hiddenLeadingBytes == scratch.hiddenBytes)
+        #expect(run.displayTail.utf8.count <= ShellState.defaultDisplayWindowBytes)
+        #expect(!run.displayTail.contains("\u{1B}"))
+        #expect(!run.displayTail.contains("\r"))
+        #expect(run.outputBytes == ShellState.defaultOutputCapBytes)
+    }
+
+    /// Measured at 0.04 s of CPU (debug build) for the loop above; three times that. The old
+    /// path used about 16 s.
+    private static let perfBudgetCPUSeconds: Double = 0.12
+}
+
+/// CPU time used by the calling thread (the main thread, for these tests).
+private func threadCPUSeconds() -> Double {
+    Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)) / 1_000_000_000
+}
+
+/// ANSI-heavy build-log style output: colors, erase-line, carriage-return progress, CRLF, multibyte text.
+private func ansiHeavyOutput(bytes: Int) -> String {
+    var out = ""
+    var line = 0
+    while out.utf8.count < bytes {
+        line += 1
+        out += "\u{1B}[1;3\(line % 8)m[\(line)]\u{1B}[0m \u{1B}[32mcompiling ✓\u{1B}[0m "
+        out += "Sources/Fïle\(line % 97).swift \u{1B}[2K\r  \(line % 100)%\r\u{1B}[K  done\r\n"
+    }
+    return out
+}
+
+/// What the drawer would draw for a run that was fed these chunks (before the run ends).
+@MainActor
+private func displayed(_ chunks: [String], window: Int = ShellState.defaultDisplayWindowBytes) -> String {
+    let state = makeState(StopRecorder(), displayWindow: window)
+    state.runStarted(runId: "r1", sessionId: "s1", command: "x")
+    for chunk in chunks { state.appendOutput(runId: "r1", text: chunk) }
+    return state.run(id: "r1")?.displayTail ?? "<missing>"
+}
+
+// MARK: - Routing from the backend
+
+@Suite @MainActor struct AppStateShellRoutingTests {
+
+    @Test func shellDomainEventsReachShellState() {
+        let shell = ShellState()
+        let run = IPCSystemEvent(domain: "shell", action: "run",
+                                 payload: ["run_id": "r1", "session_id": "s1", "command": "ls"], seq: 7)
+        #expect(AppState.routeShellEvent(run, to: shell))
+        #expect(shell.run(id: "r1")?.command == "ls")
+
+        let other = IPCSystemEvent(domain: "session", action: "updated", payload: ["run_id": "r2"], seq: nil)
+        #expect(!AppState.routeShellEvent(other, to: shell))
+        #expect(shell.runs.count == 1)
+    }
+
+    /// AppState itself is a heavy singleton (hotkeys, backend, persisted state), so a test cannot
+    /// build one. This pins the one call that matters: `handleSystemEvent` hands "shell" events to
+    /// `routeShellEvent` BEFORE the lifecycle `seq` guard, so a merge cannot silently drop it.
+    @Test func handleSystemEventRoutesShellEventsBeforeTheSeqGuard() throws {
+        let url = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()      // …/ui
+            .appendingPathComponent("AIAgentUI/State/AppState.swift")
+        let source = try String(contentsOf: url, encoding: .utf8)
+        let start = try #require(source.range(of: "func handleSystemEvent(_ event: IPCSystemEvent)"))
+        let body = String(source[start.lowerBound...].prefix(900))
+        let route = try #require(body.range(of: "routeShellEvent(event)"))
+        let seqGuard = try #require(body.range(of: "lastLifecycleSeq"))
+        #expect(route.lowerBound < seqGuard.lowerBound)
+        #expect(body[route.upperBound...].prefix(80).contains("return"))
+    }
+}
+
+// MARK: - Layout
+
+@Suite @MainActor struct TerminalDrawerLayoutTests {
+
+    @Test func bodyHeightIsAtMostFortyPercentOfTheAvailableHeightWithAFloor() {
+        func height(_ available: CGFloat) -> CGFloat { TerminalDrawerView.bodyHeight(forAvailable: available) }
+        #expect(abs(height(2_000) - 220) < 0.001)       // never taller than its preferred height
+        #expect(abs(height(500) - 200) < 0.001)         // 40%
+        #expect(abs(height(400) - 160) < 0.001)
+        #expect(abs(height(250) - 120) < 0.001)         // floor
+        #expect(abs(height(0) - 120) < 0.001)
+        for available in stride(from: 300.0, through: 3_000.0, by: 50.0) {
+            #expect(height(CGFloat(available)) <= max(CGFloat(available) * 0.4, 120) + 0.001)
+        }
     }
 }

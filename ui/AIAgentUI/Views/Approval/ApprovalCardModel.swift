@@ -103,14 +103,22 @@ enum ApprovalRouting {
 enum ApprovalDisplayText {
     static func visible(_ text: String) -> String {
         var out = String.UnicodeScalarView()
-        for scalar in text.unicodeScalars {
-            if needsEscape(scalar) {
-                out.append(contentsOf: String(format: "⟨U+%04X⟩", scalar.value).unicodeScalars)
-            } else {
-                out.append(scalar)
-            }
-        }
+        for scalar in text.unicodeScalars { append(scalar, to: &out) }
         return String(out)
+    }
+
+    /// Appends `scalar`, or its `⟨U+XXXX⟩` escape when it must not be drawn as is. The
+    /// one place the rule lives, so incremental callers (the terminal drawer) cannot drift.
+    static func append(_ scalar: Unicode.Scalar, to out: inout String.UnicodeScalarView) {
+        guard needsEscape(scalar) else {
+            out.append(scalar)
+            return
+        }
+        let hex = String(scalar.value, radix: 16, uppercase: true)
+        out.append(contentsOf: "⟨U+".unicodeScalars)
+        if hex.utf8.count < 4 { out.append(contentsOf: String(repeating: "0", count: 4 - hex.utf8.count).unicodeScalars) }
+        out.append(contentsOf: hex.unicodeScalars)
+        out.append("⟩")
     }
 
     private static func needsEscape(_ scalar: Unicode.Scalar) -> Bool {

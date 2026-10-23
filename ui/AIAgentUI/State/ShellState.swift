@@ -14,7 +14,14 @@
 //
 //  Everything the LLM controls is untrusted when shown: the command is drawn
 //  with `ApprovalDisplayText.visible` (the same escapes as the approval card),
-//  and so is the output.
+//  and so is the output (see `ShellDisplayBuffer`).
+//
+//  Cost of a noisy command (this runs on the main actor, shared with the chat):
+//  - Each chunk is processed once into a bounded display tail
+//    (`ShellDisplayBuffer`); nothing rescans the window on a re-render.
+//  - Change notifications for streaming output are coalesced to about 10 a
+//    second. Starting or finishing a run, the Stop state, the job list and the
+//    drawer being opened still update at once.
 //
 
 import Combine
@@ -48,18 +55,42 @@ struct ShellRun: Identifiable, Equatable, Sendable {
     let command: String
     let background: Bool
     let startedAt: Date
+    /// `command` with invisible, direction-changing and control characters drawn visibly.
+    /// Computed once.
+    let displayCommand: String
+
     /// Output as received, up to the per-run cap. Everything past the cap is only counted.
-    var output: String = ""
+    private(set) var output = ""
     /// UTF-8 bytes held in `output`.
-    var outputBytes: Int = 0
+    private(set) var outputBytes = 0
     /// Bytes received but not kept because the run had reached the cap.
-    var droppedBytes: Int = 0
-    var phase: Phase = .running
+    private(set) var droppedBytes = 0
+    private(set) var phase: Phase = .running
+    /// "Running…", "Exit 0 · 1.2 s", "Stopped · 3.0 s", "Timed out · 2 min", "Refused: …".
+    /// Recomputed only when the run ends.
+    private(set) var statusSummary = "Running…"
+    /// The text to draw, kept up to date one chunk at a time.
+    private var display: ShellDisplayBuffer
+
+    init(id: String, sessionId: String, command: String, background: Bool, startedAt: Date,
+         displayWindowBytes: Int = ShellDisplayBuffer.defaultWindowBytes) {
+        self.id = id
+        self.sessionId = sessionId
+        self.command = command
+        self.background = background
+        self.startedAt = startedAt
+        self.displayCommand = ApprovalDisplayText.visible(command)
+        self.display = ShellDisplayBuffer(windowBytes: displayWindowBytes)
+    }
 
     var isRunning: Bool { phase == .running }
 
-    /// The command with invisible, direction-changing and control characters drawn visibly.
-    var displayCommand: String { ApprovalDisplayText.visible(command) }
+    /// The last part of the output as it should be drawn: ANSI removed, `\r` progress
+    /// collapsed, control and bidi characters visible. Bounded by the display window.
+    var displayTail: String { display.text }
+
+    /// Display bytes before `displayTail` that are not drawn.
+    var hiddenLeadingBytes: Int { display.hiddenBytes }
 
     /// Output bytes the owner cannot see: dropped here plus dropped by the engine.
     var notShownBytes: Int {
@@ -67,37 +98,59 @@ struct ShellRun: Identifiable, Equatable, Sendable {
         return droppedBytes
     }
 
-    /// "Running…", "Exit 0 · 1.2 s", "Stopped · 3.0 s", "Timed out · 2 min", "Refused: …".
-    var statusSummary: String {
-        guard case .finished(let outcome) = phase else { return "Running…" }
+    var earlierHiddenNotice: String? {
+        display.hiddenBytes > 0 ? "[… \(display.hiddenBytes) earlier bytes not shown here]" : nil
+    }
+
+    var droppedNotice: String? {
+        notShownBytes > 0 ? "[… \(notShownBytes) bytes not shown]" : nil
+    }
+
+    /// Everything the output box says, as one string (the pieces are drawn separately).
+    var displayOutput: String {
+        var shown = ""
+        if let notice = earlierHiddenNotice { shown = notice + "\n" }
+        shown += display.text
+        if let notice = droppedNotice {
+            if !shown.isEmpty, !shown.hasSuffix("\n") { shown += "\n" }
+            shown += notice
+        }
+        return shown
+    }
+
+    /// Adds output that fits under the cap, and counts what did not. True when anything
+    /// the drawer shows changed. (Only the count of dropped bytes growing is not a change
+    /// worth a re-render: the "not shown" line is already there.)
+    mutating func appendKept(_ kept: String, dropped: Int) -> Bool {
+        var changed = false
+        if !kept.isEmpty {
+            output.append(kept)
+            outputBytes += kept.utf8.count
+            display.append(kept)
+            changed = true
+        }
+        if dropped > 0 {
+            if droppedBytes == 0 { changed = true }
+            droppedBytes += dropped
+        }
+        return changed
+    }
+
+    mutating func finish(_ outcome: ShellRunOutcome) {
+        display.finalize()
+        phase = .finished(outcome)
+        statusSummary = Self.summary(of: outcome)
+    }
+
+    private static func summary(of outcome: ShellRunOutcome) -> String {
         if let refused = outcome.refused, !refused.isEmpty {
             return "Refused: \(ApprovalDisplayText.visible(refused))"
         }
-        let duration = Self.formatDuration(ms: outcome.durationMs)
+        let duration = formatDuration(ms: outcome.durationMs)
         if outcome.timedOut { return "Timed out · \(duration)" }
         if outcome.stopped { return "Stopped · \(duration)" }
         if let code = outcome.exitCode { return "Exit \(code) · \(duration)" }
         return "Finished · \(duration)"
-    }
-
-    /// The text to draw: the last `windowBytes` of the output (a very long output
-    /// would make the text view crawl), terminal line endings turned into plain
-    /// newlines, control and bidi characters made visible, and a closing
-    /// "[… N bytes not shown]" line when anything was dropped.
-    func displayOutput(windowBytes: Int) -> String {
-        var text = output
-        var prefix = ""
-        if windowBytes >= 0, outputBytes > windowBytes {
-            let (tail, hidden) = Self.tail(of: output, maxBytes: windowBytes)
-            text = tail
-            prefix = "[… \(hidden) earlier bytes not shown here]\n"
-        }
-        var shown = prefix + ApprovalDisplayText.visible(text.replacingOccurrences(of: "\r\n", with: "\n"))
-        if notShownBytes > 0 {
-            if !shown.isEmpty, !shown.hasSuffix("\n") { shown += "\n" }
-            shown += "[… \(notShownBytes) bytes not shown]"
-        }
-        return shown
     }
 
     static func formatDuration(ms: Int) -> String {
@@ -110,19 +163,6 @@ struct ShellRun: Identifiable, Equatable, Sendable {
         let rest = total % 60
         return rest == 0 ? "\(minutes) min" : "\(minutes) min \(rest) s"
     }
-
-    /// The last `maxBytes` UTF-8 bytes of `text`, starting on a character boundary,
-    /// and how many bytes were left out in front.
-    private static func tail(of text: String, maxBytes: Int) -> (String, Int) {
-        let utf8 = text.utf8
-        guard utf8.count > maxBytes else { return (text, 0) }
-        let scalars = text.unicodeScalars
-        var start = utf8.index(utf8.endIndex, offsetBy: -maxBytes)
-        while start < utf8.endIndex, start.samePosition(in: scalars) == nil {
-            start = utf8.index(after: start)
-        }
-        return (String(scalars[start...]), utf8.distance(from: utf8.startIndex, to: start))
-    }
 }
 
 /// A background job the engine is still holding (`command &`).
@@ -132,15 +172,16 @@ struct ShellBackgroundJob: Identifiable, Equatable, Sendable {
     let sessionId: String
     let command: String
     let startedAt: Date?
+    let displayCommand: String
 
     var id: String { runId }
-    var displayCommand: String { ApprovalDisplayText.visible(command) }
 
     init(runId: String, sessionId: String = "", command: String, startedAt: Date? = nil) {
         self.runId = runId
         self.sessionId = sessionId
         self.command = command
         self.startedAt = startedAt
+        self.displayCommand = ApprovalDisplayText.visible(command)
     }
 }
 
@@ -154,16 +195,26 @@ final class ShellState: ObservableObject {
     static let defaultOutputCapBytes = 1_048_576
     /// Finished runs kept in History. Older ones are dropped so memory stays bounded.
     static let defaultMaxFinishedRuns = 20
+    /// How much of a run's output is kept ready to draw.
+    static let defaultDisplayWindowBytes = ShellDisplayBuffer.defaultWindowBytes
 
-    /// Every run, oldest first. Mutated in place (the output can be 1 MB), so it
-    /// notifies through `willSet` instead of `@Published`.
-    private(set) var runs: [ShellRun] = [] {
-        willSet { objectWillChange.send() }
+    /// Real-time delay on the main actor. Tests inject their own.
+    static let defaultSchedule: @MainActor (TimeInterval, @escaping @MainActor () -> Void) -> Void = { delay, work in
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: UInt64(max(delay, 0) * 1_000_000_000))
+            work()
+        }
     }
+
+    /// Every run, oldest first. Not `@Published`: it is mutated in place on every chunk, and
+    /// its notifications are coalesced by hand (see `noteStreamingChange`).
+    private(set) var runs: [ShellRun] = []
     /// Background jobs the engine reported, as last given to `backgroundJobs(_:)`.
     @Published private(set) var jobs: [ShellBackgroundJob] = []
     /// Run ids with a stop in flight (the Stop button shows "Stopping…").
     @Published private(set) var stoppingIds: Set<String> = []
+    /// Run ids whose stop got no answer in time (the Stop button shows "Stop again").
+    @Published private(set) var stalledStopIds: Set<String> = []
     /// The drawer's body is showing. A new run opens it; the owner can collapse it.
     @Published var isDrawerOpen = false
     /// History is collapsed until the owner opens it.
@@ -176,15 +227,36 @@ final class ShellState: ObservableObject {
 
     private let outputCapBytes: Int
     private let maxFinishedRuns: Int
+    private let displayWindowBytes: Int
+    private let notifyInterval: TimeInterval
+    private let stopRetryDelay: TimeInterval
+    private let now: @MainActor () -> TimeInterval
+    private let scheduleAfter: @MainActor (TimeInterval, @escaping @MainActor () -> Void) -> Void
+
+    private var lastNotify: TimeInterval = -.infinity
+    private var notifyDirty = false
+    private var notifyScheduled = false
+    private var stopAttempts: [String: Int] = [:]
 
     init(
         stop: (@MainActor (String) -> Void)? = nil,
         outputCapBytes: Int = ShellState.defaultOutputCapBytes,
-        maxFinishedRuns: Int = ShellState.defaultMaxFinishedRuns
+        maxFinishedRuns: Int = ShellState.defaultMaxFinishedRuns,
+        displayWindowBytes: Int = ShellState.defaultDisplayWindowBytes,
+        notifyInterval: TimeInterval = 0.1,
+        stopRetryDelay: TimeInterval = 10,
+        now: @escaping @MainActor () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
+        scheduleAfter: @escaping @MainActor (TimeInterval, @escaping @MainActor () -> Void) -> Void
+            = ShellState.defaultSchedule
     ) {
         self.stop = stop
         self.outputCapBytes = max(outputCapBytes, 0)
         self.maxFinishedRuns = max(maxFinishedRuns, 0)
+        self.displayWindowBytes = displayWindowBytes
+        self.notifyInterval = notifyInterval
+        self.stopRetryDelay = stopRetryDelay
+        self.now = now
+        self.scheduleAfter = scheduleAfter
     }
 
     // MARK: Reading
@@ -209,6 +281,9 @@ final class ShellState: ObservableObject {
 
     func isStopping(_ runId: String) -> Bool { stoppingIds.contains(runId) }
 
+    /// A stop was sent and nothing ended the run in time: offer Stop again.
+    func isStopStalled(_ runId: String) -> Bool { stalledStopIds.contains(runId) }
+
     /// A stop handler is wired, so the Stop buttons work.
     var canStop: Bool { stop != nil }
 
@@ -217,9 +292,10 @@ final class ShellState: ObservableObject {
     /// A run began. Opens the drawer. Announcing the same run again changes nothing.
     func runStarted(runId: String, sessionId: String, command: String, background: Bool = false) {
         guard !runId.isEmpty, run(id: runId) == nil else { return }
-        runs.append(ShellRun(id: runId, sessionId: sessionId, command: command,
-                             background: background, startedAt: Date()))
+        runs.append(ShellRun(id: runId, sessionId: sessionId, command: command, background: background,
+                             startedAt: Date(), displayWindowBytes: displayWindowBytes))
         isDrawerOpen = true
+        flushNow()
     }
 
     /// A chunk of (already redacted) output, in arrival order. Kept up to the per-run
@@ -228,23 +304,20 @@ final class ShellState: ObservableObject {
         guard !text.isEmpty, let index = runs.firstIndex(where: { $0.id == runId }) else { return }
         let room = max(outputCapBytes - runs[index].outputBytes, 0)
         let size = text.utf8.count
+        let changed: Bool
         if size <= room {
-            runs[index].output.append(text)
-            runs[index].outputBytes += size
-            return
+            changed = runs[index].appendKept(text, dropped: 0)
+        } else {
+            var keep = room
+            var kept = String(text.utf8.prefix(keep))
+            while kept == nil, keep > 0 {       // the cut fell inside a character: back up
+                keep -= 1
+                kept = String(text.utf8.prefix(keep))
+            }
+            let keptText = kept ?? ""
+            changed = runs[index].appendKept(keptText, dropped: size - keptText.utf8.count)
         }
-        var keep = room
-        var kept = String(text.utf8.prefix(keep))
-        while kept == nil, keep > 0 {       // the cut fell inside a character: back up
-            keep -= 1
-            kept = String(text.utf8.prefix(keep))
-        }
-        let keptText = kept ?? ""
-        if !keptText.isEmpty {
-            runs[index].output.append(keptText)
-            runs[index].outputBytes += keptText.utf8.count
-        }
-        runs[index].droppedBytes += size - keptText.utf8.count
+        if changed { noteStreamingChange() }
     }
 
     /// The run ended (the fields of `shell.done`).
@@ -258,8 +331,9 @@ final class ShellState: ObservableObject {
             stopped: stopped, refused: refused, truncatedBytes: truncatedBytes))
     }
 
-    /// The engine's current background jobs. Replaces the list.
+    /// The engine's current background jobs. Replaces the list (an equal list changes nothing).
     func backgroundJobs(_ list: [ShellBackgroundJob]) {
+        guard list != jobs else { return }
         jobs = list
         pruneStopping()
     }
@@ -267,10 +341,11 @@ final class ShellState: ObservableObject {
     // MARK: Stop
 
     /// The Stop button (a running run, or a background job). Sends one stop per run
-    /// until it ends; anything not running or not a job is ignored.
+    /// until it ends or goes unanswered (then it can be sent again); anything not
+    /// running or not a job is ignored.
     func requestStop(runId: String) {
         guard let stop, isStoppable(runId), !stoppingIds.contains(runId) else { return }
-        stoppingIds.insert(runId)
+        markStopping(runId)
         stop(runId)
     }
 
@@ -278,7 +353,7 @@ final class ShellState: ObservableObject {
     /// stop to the engine, so this only shows "Stopping…".
     func stopRequestedByBackend(runId: String) {
         guard isStoppable(runId) else { return }
-        stoppingIds.insert(runId)
+        markStopping(runId)
     }
 
     /// The chat session ended (`shell.end`): its runs are over and its jobs are gone.
@@ -317,22 +392,70 @@ final class ShellState: ObservableObject {
         }
     }
 
+    // MARK: Notifications
+
+    /// Streaming output changed what is shown. Re-renders at most `1 / notifyInterval` times a
+    /// second: the first change after a quiet spell goes out at once, later ones wait for one
+    /// trailing flush. Nothing is sent while the drawer is collapsed (nothing shows the output).
+    private func noteStreamingChange() {
+        guard isDrawerOpen else { return }
+        notifyDirty = true
+        let elapsed = now() - lastNotify
+        if elapsed >= notifyInterval {
+            flushNow()
+            return
+        }
+        guard !notifyScheduled else { return }
+        notifyScheduled = true
+        scheduleAfter(notifyInterval - elapsed) { [weak self] in
+            guard let self else { return }
+            self.notifyScheduled = false
+            if self.notifyDirty { self.flushNow() }
+        }
+    }
+
+    /// Tells SwiftUI now. For a run starting or ending, which must not wait.
+    private func flushNow() {
+        notifyDirty = false
+        lastNotify = now()
+        objectWillChange.send()
+    }
+
     // MARK: Private
 
     private func isStoppable(_ runId: String) -> Bool {
         run(id: runId)?.isRunning == true || jobs.contains { $0.runId == runId }
     }
 
+    /// Shows "Stopping…" and starts the clock: if nothing ends the run in `stopRetryDelay`,
+    /// the button turns into "Stop again".
+    private func markStopping(_ runId: String) {
+        stalledStopIds.remove(runId)
+        stoppingIds.insert(runId)
+        let attempt = (stopAttempts[runId] ?? 0) + 1
+        stopAttempts[runId] = attempt
+        scheduleAfter(stopRetryDelay) { [weak self] in
+            guard let self, self.stopAttempts[runId] == attempt,
+                  self.stoppingIds.contains(runId), self.isStoppable(runId) else { return }
+            self.stoppingIds.remove(runId)
+            self.stalledStopIds.insert(runId)
+        }
+    }
+
     private func finish(_ runId: String, _ outcome: ShellRunOutcome) {
         guard let index = runs.firstIndex(where: { $0.id == runId }), runs[index].isRunning else { return }
-        runs[index].phase = .finished(outcome)
+        runs[index].finish(outcome)
         pruneStopping()
         trimFinishedRuns()
+        flushNow()
     }
 
     private func pruneStopping() {
-        let live = stoppingIds.filter { isStoppable($0) }
-        if live != stoppingIds { stoppingIds = live }
+        let stopping = stoppingIds.filter { isStoppable($0) }
+        if stopping != stoppingIds { stoppingIds = stopping }
+        let stalled = stalledStopIds.filter { isStoppable($0) }
+        if stalled != stalledStopIds { stalledStopIds = stalled }
+        if !stopAttempts.isEmpty { stopAttempts = stopAttempts.filter { isStoppable($0.key) } }
     }
 
     private func trimFinishedRuns() {
