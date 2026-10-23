@@ -116,3 +116,45 @@ async def test_scan_is_bounded_and_does_not_follow_directory_links(tmp_path):
     assert await FileScanner([root], max_entries=2).query(
         "report", limit=20, include_hidden=False
     ) == []
+
+
+# --- Ruling 83h: iCloud Drive and file-provider folders are searched; ~/Library is not ------
+
+
+def _library_home(tmp_path):
+    home = (tmp_path / "home").resolve()
+    icloud = make_file(home, "Library/Mobile Documents/com~apple~CloudDocs/budget-plan.txt")
+    drive = make_file(home, "Library/CloudStorage/GoogleDrive-x/My Drive/budget-notes.txt")
+    prefs = make_file(home, "Library/Preferences/budget-app.plist")
+    caches = make_file(home, "Library/Application Support/App/budget-cache.txt")
+    desk = make_file(home, "Desktop/budget.txt")
+    return home, icloud, drive, prefs, caches, desk
+
+
+@pytest.mark.asyncio
+async def test_the_scan_finds_icloud_and_cloud_storage_files_but_not_the_rest_of_library(
+    tmp_path,
+):
+    home, icloud, drive, prefs, caches, desk = _library_home(tmp_path)
+    result = await FileFinder([home], spotlight=Spotlight()).find({"query": "budget"})
+    found = {row["path"] for row in result["results"]}
+    assert {str(icloud), str(drive), str(desk)} <= found
+    assert str(prefs) not in found and str(caches) not in found
+
+
+@pytest.mark.asyncio
+async def test_spotlight_hits_in_cloud_folders_are_kept(tmp_path):
+    home, icloud, drive, prefs, caches, _desk = _library_home(tmp_path)
+    spotlight = Spotlight([icloud, drive, prefs, caches])
+    result = await FileFinder([home], spotlight=spotlight).find({"query": "budget"})
+    found = {row["path"] for row in result["results"]}
+    assert {str(icloud), str(drive)} <= found
+    assert str(prefs) not in found and str(caches) not in found
+
+
+@pytest.mark.asyncio
+async def test_a_root_inside_icloud_drive_is_searched(tmp_path):
+    home, icloud, *_rest = _library_home(tmp_path)
+    root = icloud.parent
+    result = await FileFinder([root], spotlight=Spotlight()).find({"query": "budget"})
+    assert [row["path"] for row in result["results"]] == [str(icloud)]

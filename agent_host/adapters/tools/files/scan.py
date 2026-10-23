@@ -316,10 +316,18 @@ class FileScanner:
                 return True
         return False
 
+    #: Ruling 83h: iCloud Drive and file-provider folders are searched; the rest of
+    #: ~/Library is not.
+    _CLOUD_FOLDERS: tuple[str, ...] = ("Mobile Documents", "CloudStorage")
+    _CLOUD_FOLDERS_LOWER: frozenset[str] = frozenset(name.lower() for name in _CLOUD_FOLDERS)
+
     def _is_excluded_relative_path(self, relative: Path) -> bool:
         if not relative.parts:
             return False
-        if relative.parts[0] in self._EXCLUDED_TOP_LEVEL_DIRS:
+        if relative.parts[0] in self._EXCLUDED_TOP_LEVEL_DIRS and not (
+            relative.parts[0] == "Library" and len(relative.parts) >= 2
+            and relative.parts[1].lower() in self._CLOUD_FOLDERS_LOWER
+        ):
             return True
         return self._path_has_noisy_components(relative)
 
@@ -335,7 +343,10 @@ class FileScanner:
     @classmethod
     def _path_has_noisy_components(cls, path: Path) -> bool:
         parts = [part.lower() for part in path.parts]
-        if any(part in cls._NOISY_COMPONENTS for part in parts):
+        if any(part in cls._NOISY_COMPONENTS and not (
+            part == "library" and index + 1 < len(parts)
+            and parts[index + 1] in cls._CLOUD_FOLDERS_LOWER
+        ) for index, part in enumerate(parts)):
             return True
         if any(
             any(part.endswith(suffix) for suffix in cls._NOISY_SUFFIXES)
@@ -363,7 +374,7 @@ class FileScanner:
             return targets
 
         if root_resolved != home:
-            return [(root, set())]
+            return [(root, set()), *self._cloud_targets(root)]
 
         prioritized_targets: list[tuple[Path, set[str]]] = []
         skipped_names: set[str] = set()
@@ -379,7 +390,20 @@ class FileScanner:
             skipped_names.add(dir_name)
 
         prioritized_targets.append((root, skipped_names))
-        return prioritized_targets
+        return prioritized_targets + self._cloud_targets(root)
+
+    def _cloud_targets(self, root: Path) -> list[tuple[Path, set[str]]]:
+        """Ruling 83h: ``<root>/Library/Mobile Documents`` and ``CloudStorage``, walked on
+        their own, since the walk of ``root`` never enters ``Library``."""
+        targets: list[tuple[Path, set[str]]] = []
+        for name in self._CLOUD_FOLDERS:
+            candidate = root / "Library" / name
+            if candidate.is_symlink() or not candidate.is_dir():
+                continue
+            if self._path_within_allowed_roots(candidate) and not self._path_is_excluded(
+                    candidate):
+                targets.append((candidate, set()))
+        return targets
 
     @classmethod
     def _directory_sort_key(
