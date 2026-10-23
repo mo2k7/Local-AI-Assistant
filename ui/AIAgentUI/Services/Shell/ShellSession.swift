@@ -156,6 +156,16 @@ actor ShellSession {
     private var activeRunId: String?
     private var active: (runId: String, process: ShellProcess, collector: RunCollector)?
     private var stopRequested = false
+    /// S4b hook (M-1): stops for runs that haven't started yet, oldest first
+    /// (bounded). Such a run never starts.
+    private var pendingStops: [String] = []
+    static let maxPendingStops = 256
+    /// S4b test seam: runs after a background run's shell has exited and before
+    /// its job is registered (the window a late stop can land in). Nil in
+    /// production.
+    private var backgroundExitHook: (@Sendable (String) async -> Void)?
+
+    func setBackgroundExitHookForTesting(_ hook: (@Sendable (String) async -> Void)?) { backgroundExitHook = hook }
     private var terminated = false
 
     init(sessionId: String, allowedRoots: [URL], home: URL, path: String,
@@ -195,6 +205,11 @@ actor ShellSession {
                            stopped: false, refused: message, truncatedBytes: 0)
         }
         if terminated { return refuse("The shell session has ended.") }
+        if let index = pendingStops.firstIndex(of: r.runId) {
+            pendingStops.remove(at: index)
+            return ShellRunResult(exitCode: nil, durationMs: Self.ms(since: started), cwd: lastCwd, timedOut: false,
+                                  stopped: true, refused: nil, truncatedBytes: 0)
+        }
         guard activeRunId == nil else { return refuse("Another command is still running in this shell.") }
 
         // A privileged run is an argv, not a command string, and bypasses the
@@ -271,6 +286,7 @@ actor ShellSession {
         var exitCode: Int32?
         var signal: Int32?
         var backgroundPid: Int32?
+        var stoppedAfterLaunch = false
         var newCwd = cwd
         if r.background, end == .exited {
             // F1 / Ruling 62a: the job is discovered from the OS, never from text
@@ -280,6 +296,7 @@ actor ShellSession {
             let status = await process.reapOnly()
             exitCode = status.flatMap(ShellProcess.exitCode(fromWaitStatus:))
             signal = status.flatMap(ShellProcess.signal(fromWaitStatus:))
+            if let hook = backgroundExitHook { await hook(r.runId) }
             let members = ProcessTree.liveGroupMembers(pgid: process.pid, excluding: process.pid)
             if let rep = members.first {
                 backgroundPid = rep.pid
@@ -290,6 +307,13 @@ actor ShellSession {
                     runId: r.runId, pid: rep.pid, pgid: process.pid, command: r.command, startedAt: started,
                     logPath: logURL(for: r.runId).path, identity: rep, leader: process.leaderIdentity),
                     members: members)
+                // S4b hook (M-1): a stop that came in once the shell had
+                // already exited (so it couldn't end the run) kills the job now.
+                if stopRequested {
+                    await backgroundJobs.stop(runId: r.runId, grace: graceSeconds)
+                    backgroundPid = nil
+                    stoppedAfterLaunch = true
+                }
             }
         } else {
             if end != .exited { newCwd = ProcessTree.workingDirectory(of: process.pid) ?? cwd }
@@ -314,7 +338,7 @@ actor ShellSession {
         let hint = Self.commandHint(output: collector.modelOutput, command: r.command, cwd: newCwd, home: home,
                                     exitCode: exitCode)
         return ShellRunResult(exitCode: exitCode, durationMs: Self.ms(since: started), cwd: newCwd,
-                              timedOut: end == .timeout, stopped: end == .stopped,
+                              timedOut: end == .timeout, stopped: end == .stopped || stoppedAfterLaunch,
                               refused: end == .prompt ? Self.promptRefusal : nil,
                               truncatedBytes: collector.truncated, hint: hint,
                               resolvedExtraWritePaths: resolvedExtra.map(\.path), backgroundPid: backgroundPid,
@@ -328,16 +352,27 @@ actor ShellSession {
     private func withoutOverrides(_ exported: [String: String], _ overrides: [String: String]) -> [String: String] {
         var env = exported
         for (key, value) in overrides where env[key] == value {
-            env[key] = key == "PATH" ? commandEnvironment(elevated: false)["PATH"] : carriedEnv[key]
+            env[key] = key == "PATH" ? nextCommandPath() : carriedEnv[key]
         }
         return env
     }
 
-    /// S4b hook: the PATH the next default-profile command will use
-    /// (`shell.done.path`): the carried PATH extras that still exist, then the
-    /// base PATH.
+    /// S4b hook (I-1): every PATH entry the next default-profile command's
+    /// PATH is built from (`shell.done.path`): the carried extras, unfiltered
+    /// and in order, then the base PATH. The launch drops extras that don't
+    /// exist yet, but the backend must see them all: one may appear later
+    /// (Ruling 58 cards programs from writable folders).
     func nextCommandPath() -> String {
-        commandEnvironment(elevated: false)["PATH"] ?? basePath
+        carriedPathExtras.isEmpty ? basePath : (carriedPathExtras + [basePath]).joined(separator: ":")
+    }
+
+    /// S4b hook (M-5): start this (fresh) session in `directory` instead of
+    /// home. Only an absolute, usable directory with no `.`/`..` components is
+    /// taken; false otherwise (the cwd is unchanged).
+    func adoptWorkingDirectory(_ directory: String) -> Bool {
+        guard let usable = adoptableCwd(directory) else { return false }
+        lastCwd = usable
+        return true
     }
 
     // MARK: cwd resolution (F3 / Ruling 62c)
@@ -618,13 +653,21 @@ actor ShellSession {
     }
 
     /// Stops the foreground run with this id, or the background job it started.
+    /// S4b hook (M-1): a stop for a run that hasn't started yet is remembered,
+    /// and that run never starts; one that lands after a background run's shell
+    /// exited kills the job as soon as it is registered.
     func stop(runId: String) async {
-        if let active, active.runId == runId {
-            active.process.queue.async { active.collector.finish(.stopped) }
+        if activeRunId == runId {
+            stopRequested = true
+            if let active, active.runId == runId { active.process.queue.async { active.collector.finish(.stopped) } }
             return
         }
-        if activeRunId == runId { stopRequested = true; return }
-        await backgroundJobs.stop(runId: runId, grace: graceSeconds)
+        if backgroundJobs.job(runId: runId) != nil {
+            await backgroundJobs.stop(runId: runId, grace: graceSeconds)
+            return
+        }
+        pendingStops.append(runId)
+        if pendingStops.count > Self.maxPendingStops { pendingStops.removeFirst() }
     }
 
     /// Ends the session: kills the foreground run and every background job;
