@@ -1245,11 +1245,12 @@ class LiveSession:
         """Re-validate the reply's real action against ``state``; never trust the planner's object.
 
         Returns ``(plan, "")`` for a usable reply. ``(None, why)`` means nothing in it is
-        usable, and ``(plan, why)`` that the real action was refused while the plan's notes
-        stand (``plan.action`` is then ``None``). A bare ``PlannedAction`` (a routine step,
-        or a planner that predates multi-call replies) is a one-action plan; a notebook
-        call in the action slot is a note, so every notebook call takes one path. Each note
-        is re-validated as it is applied (``_apply_notes``).
+        usable, and ``(plan, why)`` that the real action was refused (here or by the
+        reasoner, ``TurnPlan.problem``) while the plan's notes stand (``plan.action`` is
+        then ``None``). A bare ``PlannedAction`` (a routine step, or a planner that
+        predates multi-call replies) is a one-action plan; a notebook call in the action
+        slot is a note, so every notebook call takes one path. Each note is re-validated as
+        it is applied (``_apply_notes``).
         """
         if isinstance(reply, InvalidTurn):
             return None, reply.reason
@@ -1258,16 +1259,19 @@ class LiveSession:
         if not isinstance(reply, TurnPlan):
             return None, "The reply was not an action. Nothing was done."
         if reply.action is not None and reply.action.name in NOTEBOOK_ACTIONS:
-            reply = TurnPlan((*reply.notes, reply.action), None, reply.dropped)
+            reply = replace(reply, notes=(*reply.notes, reply.action), action=None)
+        if reply.problem:
+            # The model's first real call did not validate: no action runs this turn (a
+            # later one is never promoted in its place); the valid notes still stand.
+            return (replace(reply, action=None) if reply.notes else None), reply.problem
         if reply.action is None:
             if not reply.notes:
                 return None, "The reply held no action. Nothing was done."
             return reply, ""
         action, problem = LiveSession._revalidated(reply.action, state)
         if action is None:
-            plan = TurnPlan(reply.notes, None, reply.dropped) if reply.notes else None
-            return plan, problem
-        return TurnPlan(reply.notes, action, reply.dropped), ""
+            return (replace(reply, action=None) if reply.notes else None), problem
+        return replace(reply, action=action), ""
 
     @staticmethod
     def _revalidated(item: PlannedAction, state: ScreenState) -> tuple[PlannedAction | None, str]:
@@ -1293,13 +1297,14 @@ class LiveSession:
             self._multi_call_replies += 1
         if not plan.dropped:
             return
-        names = [_one_line(name, 80) for name in plan.dropped[:_MAX_IGNORED_NAMES]]
+        names = [_one_line(name, 140) for name in plan.dropped[:_MAX_IGNORED_NAMES]]
         listed = ", ".join(names)
         if len(plan.dropped) > _MAX_IGNORED_NAMES:
             listed += f" (+{len(plan.dropped) - _MAX_IGNORED_NAMES} more)"
-        note = (
+        note = _one_line(
             f"Only the first action ran; ignored: {listed}"
-            if plan.action is not None else f"Ignored: {listed}"
+            if plan.action is not None else f"Ignored: {listed}",
+            400,
         )
         self._history.append(HistoryItem(
             PlannedAction(name=IGNORED_CALLS, args={}, intent=""), True, note, notice=True,

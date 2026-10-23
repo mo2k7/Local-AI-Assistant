@@ -1392,12 +1392,13 @@ def test_second_real_action_is_dropped_and_named() -> None:
     assert result.dropped == ("wait", "done")
 
 
-def test_note_after_the_action_is_dropped_not_applied() -> None:
-    # It was meant to follow the action, but notes run first: never on the wrong screen.
-    result = _plan(_CLICK_SEND, _REMEMBER)
+def test_notes_are_collected_wherever_they_appear_in_the_reply() -> None:
+    result = _plan(_REMEMBER, _CLICK_SEND, _COMPLETE, _WAIT)
     assert isinstance(result, TurnPlan)
-    assert result.notes == ()
-    assert result.dropped == ("remember",)
+    assert [n.name for n in result.notes] == ["remember", "complete_step"]  # reply order
+    assert result.action is not None and result.action.name == "click"
+    assert result.dropped == ("wait",)
+    assert result.problem == ""
 
 
 def test_done_after_notes_is_the_action() -> None:
@@ -1408,16 +1409,49 @@ def test_done_after_notes_is_the_action() -> None:
 
 
 def test_invalid_extra_call_does_not_discard_valid_action() -> None:
+    # An invalid LATER call never discards a valid first action.
     for bad, named in (
-        (("click", {"element_id": 99, "intent": "A button that is not there"}), "click"),
-        (("format_disk", {"intent": "x"}), '(unknown action "format_disk")'),
-        (("wait", None), "wait"),
+        (("click", {"element_id": 99, "intent": "A button that is not there"}),
+         "click (invalid: element #99 is not in the current element list)"),
+        (("format_disk", {"intent": "x"}),
+         '(unknown action "format_disk") (invalid: unknown action \'format_disk\')'),
+        (("wait", None), "wait (invalid: 'intent' is required)"),
     ):
         result = _plan(_REMEMBER, _CLICK_SEND, bad)
         assert isinstance(result, TurnPlan), bad
         assert [n.name for n in result.notes] == ["remember"]
         assert result.action is not None and result.action.name == "click"
         assert result.dropped == (named,)
+        assert result.problem == ""
+
+
+def test_invalid_first_real_call_is_never_skipped_for_a_later_action() -> None:
+    bad = ("click", {"element_id": 99, "intent": "A button that is not there"})
+    # Nothing else valid: an InvalidTurn carrying the first call's reason.
+    result = _plan(bad, _WAIT)
+    assert isinstance(result, InvalidTurn)
+    assert result.reason.startswith("click: element #99 is not in the current element list")
+    # Valid notes still stand, but no real action runs: the later wait is only named.
+    result = _plan(_REMEMBER, bad, _WAIT, _CLICK_SEND)
+    assert isinstance(result, TurnPlan)
+    assert [n.name for n in result.notes] == ["remember"]
+    assert result.action is None
+    assert result.dropped == ("wait", "click")
+    assert result.problem.startswith("click: element #99 is not in the current element list")
+    assert result.calls == 4
+
+
+def test_dropped_invalid_calls_carry_a_short_reason() -> None:
+    result = _plan(
+        _CLICK_SEND, _WAIT, ("click", {"element_id": 9, "intent": "x"}),
+        ("set_plan", {"intent": "Plan", "steps": []}),
+    )
+    assert isinstance(result, TurnPlan)
+    assert result.dropped == (
+        "wait",
+        "click (invalid: element #9 is not in the current element list)",
+        "set_plan (invalid: steps must be 1–100 nonempty strings, at most 1000 chars each)",
+    )
 
 
 def test_invalid_note_is_dropped_and_the_action_still_runs() -> None:
@@ -1425,7 +1459,7 @@ def test_invalid_note_is_dropped_and_the_action_still_runs() -> None:
     assert isinstance(result, TurnPlan)
     assert result.notes == ()
     assert result.action is not None and result.action.name == "click"
-    assert result.dropped == ("set_plan",)
+    assert len(result.dropped) == 1 and result.dropped[0].startswith("set_plan (invalid: steps")
 
 
 def test_invalid_turn_only_when_no_call_validates() -> None:

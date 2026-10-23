@@ -119,7 +119,8 @@ SYSTEM_INSTRUCTION = (
     "3. Always reply with a function call. Notebook calls (set_plan, remember, recall, "
     "complete_step) may come first, in the order you want them applied: they run before the "
     "action. Give one action per turn (the one real action: any other call, including done "
-    "and ask_user). Later calls are ignored, never queued; use sequence for a short routine.\n"
+    "and ask_user). Later calls are ignored, never queued, and a later call never replaces an invalid "
+    "action; use sequence for a short routine.\n"
     "4. Target an element by its element id (#n) from the latest element list whenever "
     "one fits. Ids are renumbered on every screen, so never reuse an id from history. Use "
     "x/y only when no listed element fits, and then explain why in why_coordinates. "
@@ -191,20 +192,25 @@ class TurnPlan:
     """What one model reply asks for, after every call was validated on its own (A4).
 
     ``notes`` are the notebook calls (``set_plan`` / ``remember`` / ``recall`` /
-    ``complete_step``) in the order the model gave them; they are applied first. ``action``
-    is the first other call, the only one that touches the owner's apps (``None`` when the
-    reply held notes only). ``dropped`` names every later call that was ignored: a second
-    real action, a note after the action, or a call that did not validate.
+    ``complete_step``) wherever they appear in the reply, in the model's order; they are
+    applied first. ``action`` is the first non-notebook call, the only one that touches the
+    owner's apps (``None`` when the reply held notes only, or when that call was invalid).
+    ``dropped`` names every other call that was ignored: a later real action (valid or
+    not) and a note that did not validate, each invalid one with a short reason. A later
+    real call is never promoted to the action, so ``problem`` carries why the FIRST real
+    call did not validate (``""`` otherwise): then no action runs this turn, and the notes
+    still do.
     """
 
     notes: tuple[PlannedAction, ...]
     action: PlannedAction | None
     dropped: tuple[str, ...]
+    problem: str = ""
 
     @property
     def calls(self) -> int:
         """How many function calls the reply held."""
-        return len(self.notes) + (self.action is not None) + len(self.dropped)
+        return len(self.notes) + (self.action is not None) + len(self.dropped) + bool(self.problem)
 
 
 @dataclass(frozen=True)
@@ -722,15 +728,24 @@ def _image_bytes(state: ScreenState) -> _Image | None:
 # --- reply parsing ------------------------------------------------------------------------
 
 
+def _short_reason(name: str, reason: str) -> str:
+    """The head of a validation reason, for a one-line "ignored: click (invalid: ...)" note."""
+    text = reason.removesuffix(" Nothing was done.").removeprefix(f"{name}: ")
+    return _cap(_single_line(text.split(";", 1)[0]).rstrip(" ."), 80)
+
+
 def parse_reply(response: Any, state: ScreenState) -> TurnPlan | InvalidTurn:
     """Turn a raw model response into a ``TurnPlan``, or an ``InvalidTurn`` (A4).
 
-    Each call is validated on its own. Notebook calls before the first real action become
-    ``notes``, in order; the first valid other call is the ``action``. Everything else is
-    ignored, never queued, and named in ``dropped``: every call after the action (a note
-    there was meant to follow it, but notes run first) and every call that did not
-    validate. Only a reply in which no call validates is an ``InvalidTurn``; it carries
-    the reasons of the rejected calls.
+    Each call is validated on its own. Notebook calls become ``notes`` wherever they
+    appear, in the model's order (they run before the action). The real action is the FIRST
+    non-notebook call, in the model's order: when it is invalid no action runs and the
+    reason is the plan's ``problem``; a later real call is never promoted in its place (it
+    may have depended on the first). Later real calls are always ignored, never queued, and
+    named in ``dropped``, as is a note that did not validate (with a short reason for each
+    invalid one). A reply with nothing valid in it, or whose only valid calls are later real
+    actions after an invalid first one, is an ``InvalidTurn`` carrying the rejected calls'
+    reasons, the first call's first.
     """
     candidates = getattr(response, "candidates", None) or []
     content = getattr(candidates[0], "content", None) if candidates else None
@@ -759,25 +774,37 @@ def parse_reply(response: Any, state: ScreenState) -> TurnPlan | InvalidTurn:
     notes: list[PlannedAction] = []
     action: PlannedAction | None = None
     dropped: list[str] = []
-    problems: list[str] = []
+    rejected: list[str] = []  # every invalid call's reason, in the model's order
+    problem = ""
+    real_seen = False
     for call in calls:
         name = str(getattr(call, "name", "") or "")
-        if action is not None:
-            dropped.append(_action_name(name))
-            continue
+        is_note = name in NOTEBOOK_ACTIONS
+        later_real = real_seen and not is_note
+        real_seen = real_seen or not is_note
         args = getattr(call, "args", None)
         if args is None:
             args = {}
         try:
             planned = validate_action(name, args, state)
         except InvalidAction as exc:
-            problems.append(exc.reason)
-            dropped.append(_action_name(name))
+            rejected.append(exc.reason)
+            if is_note or later_real:
+                dropped.append(
+                    f"{_action_name(name)} (invalid: {_short_reason(name, exc.reason)})"
+                )
+            else:
+                problem = exc.reason  # the first real call: nothing real runs this turn
             continue
-        if planned.name in NOTEBOOK_ACTIONS:
+        if is_note:
             notes.append(planned)
+        elif later_real:
+            dropped.append(_action_name(name))
         else:
             action = planned
-    if action is None and not notes:
-        return InvalidTurn(reason=" ".join(problems[:_MAX_REPORTED_PROBLEMS]), raw_text=raw_text)
+    if not notes and action is None:
+        return InvalidTurn(reason=" ".join(rejected[:_MAX_REPORTED_PROBLEMS]), raw_text=raw_text)
+    if problem:
+        # Never skip ahead to a later real action; the valid notes still stand.
+        return TurnPlan(tuple(notes), None, tuple(dropped), problem)
     return TurnPlan(tuple(notes), action, tuple(dropped))

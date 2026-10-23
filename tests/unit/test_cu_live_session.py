@@ -1855,55 +1855,156 @@ async def test_multi_call_counter_in_end_metrics() -> None:
     assert session_end(quiet)["multi_call_replies"] == 0
 
 
+class _ScriptedModel:
+    """The model client behind a real ``Reasoner``: replies built from ``(name, args)`` calls."""
+
+    def __init__(self, *replies: list[tuple[str, dict[str, Any]]]) -> None:
+        from types import SimpleNamespace
+
+        def reply(calls: list[tuple[str, dict[str, Any]]]) -> Any:
+            parts = [SimpleNamespace(text=None, function_call=SimpleNamespace(name=n, args=a))
+                     for n, a in calls]
+            return SimpleNamespace(
+                candidates=[SimpleNamespace(content=SimpleNamespace(parts=parts))])
+
+        self.replies = [reply(calls) for calls in replies]
+
+    def supports_computer_agent(self, model: str) -> tuple[bool, str]:
+        return True, ""
+
+    async def agent_step_generate(self, contents: Any, **kwargs: Any) -> Any:
+        return self.replies.pop(0)
+
+
+class _RealRun:
+    """A ``LiveSession`` driven by a real ``Reasoner`` over scripted model replies."""
+
+    def __init__(self, replies: list[list[tuple[str, dict[str, Any]]]], states: list[Any],
+                 results: list[Any] | None = None) -> None:
+        from agent_host.computer_use.live_session import LiveSession
+        from agent_host.computer_use.reasoner import Reasoner
+        from tests.unit.cu_live_fakes import (
+            FakeActuator,
+            FakeGuardPrompt,
+            FakeScreen,
+            FakeUi,
+            Log,
+        )
+
+        self.histories: list[list[Any]] = []
+        outer = self
+
+        class Spy(Reasoner):
+            async def next_action(self, task, state, history, steering, pointed_at=None):
+                outer.histories.append(list(history))
+                return await super().next_action(task, state, history, steering, pointed_at)
+
+        self.audits: list[dict[str, Any]] = []
+        self.actuator = FakeActuator(results, Log())
+        self.session = LiveSession(
+            Spy(_ScriptedModel(*replies), "model-x"), FakeScreen(states, Log()),
+            self.actuator, FakeUi(), Guard(), FakeGuardPrompt(), self.audits.append,
+            SessionPolicy(perceive_timeout_s=0.5),
+        )
+
+    async def run(self) -> SessionOutcome:
+        return await asyncio.wait_for(self.session.run("Say hi"), timeout=10)
+
+    @property
+    def typed(self) -> list[str]:
+        return [p["type"] for p in self.actuator.payloads]
+
+
+_DONE_HI = ("done", {"intent": "end", "summary": "Finished", "evidence": "hi"})
+_TYPE = ("type_text", {"intent": "type", "element_id": 7, "text": "hi"})
+
+
+def _note(key: str, text: str) -> tuple[str, dict[str, Any]]:
+    return ("remember", {"intent": "note", "key": key, "text": text})
+
+
 @pytest.mark.asyncio
 async def test_real_reasoner_multi_call_reply_runs_notes_then_action() -> None:
-    from types import SimpleNamespace
-
-    from agent_host.computer_use.reasoner import Reasoner
-    from agent_host.computer_use.types import SessionPolicy
-    from tests.unit.cu_live_fakes import (
-        FakeActuator,
-        FakeGuardPrompt,
-        FakeScreen,
-        FakeUi,
-        Log,
+    run = _RealRun(
+        [[_note("k", "hi"), _TYPE, ("key", {"intent": "extra", "combo": "cmd+s"})], [_DONE_HI]],
+        [notes(""), notes(""), notes("hi")], [_typed_hi()],
     )
-
-    def call(name: str, args: dict[str, Any]) -> Any:
-        return SimpleNamespace(text=None, function_call=SimpleNamespace(name=name, args=args))
-
-    def reply(*parts: Any) -> Any:
-        return SimpleNamespace(candidates=[SimpleNamespace(content=SimpleNamespace(parts=parts))])
-
-    class Client:
-        def __init__(self) -> None:
-            self.replies = [
-                reply(call("remember", {"intent": "n", "key": "k", "text": "hi"}),
-                      call("type_text", {"intent": "type", "element_id": 7, "text": "hi"}),
-                      call("key", {"intent": "extra", "combo": "cmd+s"})),
-                reply(call("done", {"intent": "end", "summary": "Finished", "evidence": "hi"})),
-            ]
-
-        def supports_computer_agent(self, model: str) -> tuple[bool, str]:
-            return True, ""
-
-        async def agent_step_generate(self, contents, **kwargs):
-            return self.replies.pop(0)
-
-    audits: list[dict[str, Any]] = []
-    actuator = FakeActuator([_typed_hi()], Log())
-    from agent_host.computer_use.live_session import LiveSession
-
-    session = LiveSession(
-        Reasoner(Client(), "model-x"),
-        FakeScreen([notes(""), notes(""), notes("hi")], Log()),
-        actuator, FakeUi(), Guard(), FakeGuardPrompt(), audits.append,
-        SessionPolicy(perceive_timeout_s=0.5),
-    )
-    outcome = await asyncio.wait_for(session.run("Say hi"), timeout=10)
+    outcome = await run.run()
 
     assert outcome.ok, outcome.error
-    assert [p["type"] for p in actuator.payloads] == ["type_text"]  # the key press was ignored
-    assert "hi" in session.notebook.recall("k")
-    end = next(a for a in audits if a["type"] == "computer_session_end")
+    assert run.typed == ["type_text"]  # the key press was ignored
+    assert "hi" in run.session.notebook.recall("k")
+    end = next(a for a in run.audits if a["type"] == "computer_session_end")
     assert end["multi_call_replies"] == 1
+    note = run.histories[1][0]
+    assert note.action.name == IGNORED_CALLS
+    assert note.note == "Only the first action ran; ignored: key"
+
+
+@pytest.mark.asyncio
+async def test_note_after_action_is_still_applied() -> None:
+    # A note the model put after its action is applied too, in reply order, and before the
+    # action executes (the history shows notes first).
+    run = _RealRun(
+        [[_note("first", "one"), _TYPE, _note("second", "two")], [_DONE_HI]],
+        [notes(""), notes(""), notes("hi")], [_typed_hi()],
+    )
+    outcome = await run.run()
+
+    assert outcome.ok, outcome.error
+    assert [(i.action.name, i.ok) for i in run.histories[1]] == [
+        ("remember", True), ("remember", True), ("type_text", True)]
+    assert [i.action.args["key"] for i in run.histories[1][:2]] == ["first", "second"]
+    assert "one" in run.session.notebook.recall("first")
+    assert "two" in run.session.notebook.recall("second")
+    assert run.typed == ["type_text"]
+    events = [a["type"] for a in run.audits if a["type"] in ("computer_action",)]
+    assert events == ["computer_action"]
+
+
+@pytest.mark.asyncio
+async def test_invalid_first_action_runs_nothing_even_if_later_action_valid() -> None:
+    # [invalid click, valid type_text]: typing would land in whatever is focused. The
+    # valid note still stands; no real action runs; the model is told why.
+    bad_click = ("click", {"intent": "Press it", "element_id": 99})
+    run = _RealRun(
+        [[_note("k", "kept"), bad_click, _TYPE], [_DONE_HI]],
+        [notes(""), notes("hi")],
+    )
+    outcome = await run.run()
+
+    assert outcome.ok, outcome.error
+    assert run.actuator.payloads == []
+    assert not [a for a in run.audits if a["type"] == "computer_action"]
+    assert "kept" in run.session.notebook.recall("k")
+    items = run.histories[1]
+    assert [(i.action.name, i.ok) for i in items] == [
+        (IGNORED_CALLS, True), ("remember", True), ("invalid_reply", False)]
+    assert items[0].note == "Ignored: type_text"
+    assert "element #99" in items[2].note and "Nothing was done" in items[2].note
+
+
+@pytest.mark.asyncio
+async def test_invalid_first_action_alone_is_an_invalid_reply() -> None:
+    run = _RealRun(
+        [[("click", {"intent": "Press it", "element_id": 99}), _TYPE], [_DONE_HI]],
+        [notes(""), notes("hi")],
+    )
+    outcome = await run.run()
+    assert outcome.ok, outcome.error
+    assert run.actuator.payloads == []
+    assert [i.action.name for i in run.histories[1]] == ["invalid_reply"]
+
+
+@pytest.mark.asyncio
+async def test_ignored_note_says_why_an_invalid_call_was_ignored() -> None:
+    run = _RealRun(
+        [[_TYPE, ("click", {"intent": "Press it", "element_id": 99}),
+          ("key", {"intent": "extra", "combo": "cmd+s"})], [_DONE_HI]],
+        [notes(""), notes(""), notes("hi")], [_typed_hi()],
+    )
+    outcome = await run.run()
+    assert outcome.ok, outcome.error
+    assert run.histories[1][0].note == (
+        "Only the first action ran; ignored: "
+        "click (invalid: element #99 is not in the current element list), key")
