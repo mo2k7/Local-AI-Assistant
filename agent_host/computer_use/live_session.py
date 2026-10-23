@@ -1387,6 +1387,8 @@ class LiveSession:
                 self._latest_state = state
                 self._last_perceived_at = time.monotonic()
                 self._last_perceive_id = state.perceive_id
+                # The reused read screen is plannable once: any newer look supersedes it.
+                self._read_screen = None
                 return state
             except Interrupted:
                 if self.controls.stopped:
@@ -1497,30 +1499,24 @@ class LiveSession:
         entry and the rest still run; none of that ends the session. ``complete_step``
         checks its evidence on a freshly perceived screen, exactly as it always did. When a
         real action follows, that perceive carries no screenshot (nothing reads it) and the
-        action keeps the screen it was planned on (also as ``_latest_state``), so its
-        pre-check and ``done``'s verification compare against what the model saw; otherwise
-        the fresh screen is the one to plan on.
+        action keeps the screen it was planned on (the return value), so its pre-check and
+        ``done``'s verification compare against what the model saw; otherwise the fresh
+        screen is the one to plan on. ``_latest_state`` (only used to resolve where the
+        owner pointed) stays the app's latest perceive, whichever that is.
         """
         view = state
-        try:
-            for note in notes:
-                try:
-                    checked, problem = self._revalidated(note, view)
-                    if checked is None:
-                        self._history.append(HistoryItem(note, False, problem))
-                        continue
-                    if checked.name == "complete_step":
-                        view = await self._perceive(want_image=not acting)
-                    self._notebook_action(checked, view)
-                    await self._save_progress()
-                except _OwnerHold:
-                    return None
-        finally:
-            if acting:
-                # A note's own perceive is never "the screen the model planned on": every
-                # later consumer (the pre-check, done's final verification) must see the
-                # one the action was planned on.
-                self._latest_state = state
+        for note in notes:
+            try:
+                checked, problem = self._revalidated(note, view)
+                if checked is None:
+                    self._history.append(HistoryItem(note, False, problem))
+                    continue
+                if checked.name == "complete_step":
+                    view = await self._perceive(want_image=not acting)
+                self._notebook_action(checked, view)
+                await self._save_progress()
+            except _OwnerHold:
+                return None
         return state if acting else view
 
     async def _attempt(

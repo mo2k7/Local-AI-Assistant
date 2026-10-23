@@ -2350,23 +2350,28 @@ async def test_notes_before_done_cannot_make_done_pass_on_unseen_screen(with_not
 
 
 @pytest.mark.asyncio
-async def test_notes_leave_the_planned_screen_as_the_latest_state_when_an_action_follows() -> None:
+async def test_notes_keep_the_planned_screen_for_the_action_and_latest_for_pointing() -> None:
+    # The action beside the notes is attempted on the screen it was planned on (its
+    # pre-check and done compare against that), while ``_latest_state``, which only resolves
+    # where the owner pointed (``_point_of``), stays the app's latest perceive: the note's.
     planned = notes("draft")
     h = Harness(
         [turn([("complete_step", {"step_id": "step-9", "evidence": "x"})], _TYPE_HI), done("hi")],
         [planned, notes("moved"), notes("moved"), notes("hi")],
         results=[_typed_hi()],
     )
-    seen: list[ScreenState | None] = []
+    seen: list[tuple[ScreenState, ScreenState | None]] = []
     original = h.session._attempt
 
     async def spy(action: PlannedAction, state: ScreenState, **kwargs: Any) -> Any:
-        seen.append(h.session._latest_state)
+        seen.append((state, h.session._latest_state))
         return await original(action, state, **kwargs)
 
     h.session._attempt = spy  # type: ignore[method-assign]
     await h.run()
-    assert seen and seen[0] is planned  # the note's perceive did not replace it
+    attempted_on, latest = seen[0]
+    assert attempted_on is planned
+    assert latest is not None and latest.elements[0].value == "moved"
 
 
 # --- A5: a settle re-read before "no visible effect" -------------------------------------

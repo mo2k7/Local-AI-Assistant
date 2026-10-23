@@ -268,6 +268,24 @@ async def test_reasoner_timeout_on_the_reused_read_screen_replans_on_a_full_perc
 
 
 @pytest.mark.asyncio
+async def test_read_screen_gate_is_one_shot():
+    # Final review M5: the reused read screen is plannable only until the next perceive.
+    h = _read_then(done("Document"))
+    seen = []
+    original = h.session._perceive
+
+    async def spy(**kwargs):
+        state = await original(**kwargs)
+        seen.append(h.session._read_screen)
+        return state
+
+    h.session._perceive = spy
+    assert (await h.run()).ok
+    assert h.session._read_screen is None
+    assert all(gate is None for gate in seen)  # every perceive cleared it
+
+
+@pytest.mark.asyncio
 async def test_done_planned_on_the_image_less_read_screen_cannot_pass_visual():
     # Final review M1: "visual" means the model saw the screen it says shows the result.
     # A done planned on the image-less read screen is refused with an observe-first hint
