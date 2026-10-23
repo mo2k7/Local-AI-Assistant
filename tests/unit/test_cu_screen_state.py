@@ -125,6 +125,35 @@ def test_image_omitted_is_backend_set_and_never_read_from_the_wire() -> None:
     assert "image_omitted" not in payload
 
 
+def test_screenshot_mime_defaults_to_png_and_parses_jpeg() -> None:
+    payload = load("screen_state_textedit.json")
+    assert "screenshot_mime" not in payload  # a client that predates A3: missing means png
+    assert parse_screen_state(payload).screenshot_mime == "image/png"
+    assert parse_screen_state({**payload, "screenshot_mime": "image/png"}).screenshot_mime == (
+        "image/png"
+    )
+    jpeg = parse_screen_state({**payload, "screenshot_mime": "image/jpeg"})
+    assert jpeg.screenshot_mime == "image/jpeg"
+    assert jpeg.screenshot_png_b64 == payload["screenshot_png_b64"]  # the field name is unchanged
+    # An empty screenshot may leave the mime off, or carry either legal value.
+    assert parse_screen_state({**payload, "screenshot_png_b64": ""}).screenshot_mime == "image/png"
+    assert make_state(()).screenshot_mime == "image/png"
+
+
+@pytest.mark.parametrize(
+    "mime",
+    ["image/gif", "image/webp", "IMAGE/PNG", "image/jpg", " image/png", "png", "jpeg", "", None,
+     7, True, ["image/png"], {"image/png": 1}],
+)
+def test_bad_mime_rejected_by_parser(mime: Any) -> None:
+    payload = {**load("screen_state_textedit.json"), "screenshot_mime": mime}
+    with pytest.raises(ValueError, match="screenshot_mime"):
+        parse_screen_state(payload)
+    # An empty screenshot does not excuse an illegal mime.
+    with pytest.raises(ValueError, match="screenshot_mime"):
+        parse_screen_state({**payload, "screenshot_png_b64": ""})
+
+
 def test_parse_fixture_round_trip() -> None:
     payload = load("screen_state_textedit.json")
     state = parse_screen_state(payload)
@@ -700,6 +729,7 @@ def test_value_objects_are_frozen_and_have_the_contract_fields() -> None:
         "perceive_id",  # Ruling 86
         "window_fullscreen",  # Optional native window state; missing means unknown.
         "image_omitted",  # Backend-set (want_image=False), never parsed from the wire.
+        "screenshot_mime",  # A3: "image/png" (the default) or "image/jpeg".
     ]
 
 

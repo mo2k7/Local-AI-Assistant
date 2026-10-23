@@ -1139,7 +1139,8 @@ class LiveSession:
 
         ``want_image=False`` is for a perceive whose screenshot nothing reads (the
         pre-action check, ``observe`` polls): the app skips the capture and encode but still
-        scans for secure fields and maps the elements. The model never plans on one.
+        scans for secure fields and maps the elements. The model never plans on one, except
+        a ``read_text`` continuation screen (the pre-check's, reused).
         """
         if self.controls.stopped:
             raise _Stopped

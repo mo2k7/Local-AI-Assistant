@@ -138,9 +138,9 @@ Each of these **taints** the field (refused; accepted behaviour, fails closed):
 
 ## 5. Perception and screenshots
 
-- **Overlay never captured:** the overlay is visible on screen but absent from the PNG, and the PNG shows only the target app's windows.
+- **Overlay never captured:** the overlay is visible on screen but absent from the image, and the image shows only the target app's windows.
 - **Translucent windows:** a translucent target window with another app behind it shows no other-app pixels.
-- **Image size:** on a 1440×900 Retina display the PNG is 1920×1200 (the 1920 px cap). Capture plus annotation stays within about 1.0 s.
+- **Image size:** on a 1440×900 Retina display the image is a 1440×900 JPEG (the 1440 px cap; `screenshot_mime` is `image/jpeg`), and the prompt says `pixels = points x 1`. Capture plus annotation stays within about 1.0 s.
 - **Coordinate spaces:** `SCWindow.frame` is in the AX global top-left space. If every perceive comes back without an image, the two spaces differ.
 - **Sheets:** a TextEdit Save sheet appears in the image.
 - **Secure-field scan:**

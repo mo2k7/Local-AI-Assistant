@@ -160,22 +160,113 @@ private func fakeProvider(
 
 @Test func annotateAndEncodeFitTheScreenshotBudget() throws {
     // Ruling 15: screenshot + annotation ≤ 1.0 s. 400 badges on a 1440x900 pt,
-    // 2x image, then PNG + base64, must leave most of that budget for capture.
+    // 2x image, then JPEG + base64, must leave most of that budget for capture.
     let base = blankImage(width: 2880, height: 1800)
     let elements = (1...400).map { i in element(i, [Double((i % 40) * 36), Double((i / 40) * 90), 30, 20]) }
     let started = Date()
     let out = try #require(MarkAnnotator.annotate(image: base, elements: elements, scale: 2.0))
-    let png = try #require(ScreenStateProvider.pngData(out))
-    _ = png.base64EncodedString()
+    let jpeg = try #require(ScreenStateProvider.jpegData(out))
+    _ = jpeg.base64EncodedString()
     let elapsed = Date().timeIntervalSince(started)
     #expect(elapsed < 0.6, "annotate+encode took \(elapsed)s")
+}
+
+// MARK: - JPEG model image (A3)
+
+@Test func encodesJPEGWithinLongEdge() async throws {
+    // The live capture is rendered at most 1440 px on its long edge, whatever the
+    // display's backing scale: a 1470 x 956 pt display at 2x becomes 1440 x 936.
+    #expect(ScreenCaptureService.liveMaxLongEdge == 1440)
+    let size = ScreenCaptureService.liveCaptureSize(
+        widthPt: 1470, heightPt: 956, backingScale: 2.0, maxLongEdge: ScreenCaptureService.liveMaxLongEdge)
+    #expect(max(size.width, size.height) <= 1440)
+    #expect(size.width == 1440 && size.height == 936)
+    // A small display is not scaled up past its backing scale (1280 x 800 pt at 1x).
+    let small = ScreenCaptureService.liveCaptureSize(widthPt: 1280, heightPt: 800, backingScale: 1.0, maxLongEdge: 1440)
+    #expect(small.width == 1280 && small.height == 800)
+    // A 1440 pt display at 2x is capped to 1440 px, not 2880.
+    let retina = ScreenCaptureService.liveCaptureSize(widthPt: 1440, heightPt: 900, backingScale: 2.0, maxLongEdge: 1440)
+    #expect(retina.width == 1440 && retina.height == 900)
+
+    let image = blankImage(width: size.width, height: size.height)
+    let provider = fakeProvider(screenshot: { _ in
+        LiveScreenshot(image: image, widthPt: 1470, heightPt: 956, scale: 2.0, windows: [incidentalWindow])
+    })
+    let payload = try await provider.capture(opId: "op", maxElements: 400)
+
+    #expect(payload["screenshot_mime"] as? String == "image/jpeg")
+    let b64 = try #require(payload["screenshot_png_b64"] as? String)
+    let data = try #require(Data(base64Encoded: b64))
+    #expect(Array(data.prefix(3)) == [0xFF, 0xD8, 0xFF], "not a JPEG (SOI)")
+    #expect(Array(data.suffix(2)) == [0xFF, 0xD9], "JPEG not terminated (EOI)")
+    let decoded = try #require(NSBitmapImageRep(data: data))
+    #expect(decoded.pixelsWide == size.width && decoded.pixelsHigh == size.height)
+    #expect(max(decoded.pixelsWide, decoded.pixelsHigh) <= 1440)
+    // The wire still describes the display, not the image (C5, C18).
+    #expect(payload["width_pt"] as? Int == 1470 && payload["scale"] as? Double == 2.0)
+}
+
+@Test func jpegQualityIsPointEight() throws {
+    // A page-like image with many badges drawn on it.
+    let base = blankImage(width: 1440, height: 900, gray: 0.9)
+    let elements = (1...120).map { i in element(i, [Double((i % 20) * 70), Double((i / 20) * 120), 60, 30]) }
+    let out = try #require(MarkAnnotator.annotate(image: base, elements: elements, scale: 1.0))
+    let jpeg = try #require(ScreenStateProvider.jpegData(out))
+    #expect(ScreenStateProvider.modelImageQuality == 0.8)
+    let lowQ = try #require(ScreenStateProvider.jpegData(out, quality: 0.2))
+    #expect(lowQ.count < jpeg.count, "quality is not applied")
+    let rep = try #require(NSBitmapImageRep(data: jpeg))
+    #expect(rep.pixelsWide == 1440 && rep.pixelsHigh == 900)
+}
+
+@Test func redactionIsDrawnBeforeTheJPEGEncode() async throws {
+    // Secure field over a high-contrast stripe pattern: after JPEG the field is still one
+    // flat colour (the pixels were overwritten before encoding), so nothing under it can
+    // be recovered from the encoded image.
+    let w = 1440, h = 900
+    let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
+                        space: CGColorSpaceCreateDeviceRGB(),
+                        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+    for i in 0..<(w / 4) {
+        ctx.setFillColor(CGColor(gray: i % 2 == 0 ? 0 : 1, alpha: 1))
+        ctx.fill(CGRect(x: i * 4, y: 0, width: 4, height: h))
+    }
+    let striped = ctx.makeImage()!
+    let provider = fakeProvider(
+        screenshot: { _ in LiveScreenshot(image: striped, widthPt: 1440, heightPt: 900, scale: 2.0, windows: [incidentalWindow]) },
+        secureScan: { _ in SecureFieldScan(frames: [CGRect(x: 400, y: 400, width: 400, height: 100)], complete: true) }
+    )
+    let payload = try await provider.capture(opId: "op", maxElements: 400)
+    #expect(payload["screenshot_mime"] as? String == "image/jpeg")
+    let image = try decodedImage(payload)
+    // Interior of the redacted frame (away from its 2 px outset edge and JPEG block bleed).
+    let samples = stride(from: 430, to: 770, by: 17).flatMap { x in
+        stride(from: 420, to: 480, by: 11).map { y in pixel(image, x, y) }
+    }
+    let first = samples[0]
+    for s in samples {
+        #expect(abs(Int(s.r) - Int(first.r)) <= 6 && abs(Int(s.g) - Int(first.g)) <= 6
+                    && abs(Int(s.b) - Int(first.b)) <= 6, "stripes visible through the redaction")
+    }
+    let redact = MarkAnnotator.redactColor.components ?? []
+    #expect(abs(Double(first.r) / 255 - redact[0]) < 0.06)
+}
+
+@Test func imagelessPayloadHasNoMime() async throws {
+    // Nothing to describe: the key is sent only with an image.
+    let payload = try await fakeProvider().capture(opId: "op", maxElements: 400, wantImage: false)
+    #expect(payload["screenshot_png_b64"] as? String == "")
+    #expect(payload["screenshot_mime"] == nil)
+    let fixture = try fixtureObject("screen_state_textedit.json")
+    #expect(Set(payload.keys) == Set(fixture.keys))
 }
 
 // MARK: - ScreenStateProvider
 
 @Test func payloadMatchesProtocolKeys() async throws {
     let payload = try await fakeProvider().capture(opId: "c0a8e5d27b1f4a3e9d6c2b1a0f9e8d7c", maxElements: 400)
-    let fixture = try fixtureObject("screen_state_textedit.json")
+    // A full perceive is the JPEG message (C18); an image-less one is the older shape.
+    let fixture = try fixtureObject("screen_state_jpeg.json")
     #expect(Set(payload.keys) == Set(fixture.keys))
     #expect(JSONSerialization.isValidJSONObject(payload))
 
@@ -196,11 +287,12 @@ private func fakeProvider(
     #expect(elements.count == 3)
     for el in elements { #expect(Set(el.keys) == Set(fixtureElement.keys)) }
 
-    // The screenshot is a real PNG, base64 encoded.
+    // The screenshot is a real JPEG (C18), base64 encoded, and says so.
+    #expect(payload["screenshot_mime"] as? String == "image/jpeg")
     let b64 = try #require(payload["screenshot_png_b64"] as? String)
-    let png = try #require(Data(base64Encoded: b64))
-    #expect(Array(png.prefix(8)) == [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
-    let decoded = try #require(NSBitmapImageRep(data: png))
+    let jpeg = try #require(Data(base64Encoded: b64))
+    #expect(Array(jpeg.prefix(3)) == [0xFF, 0xD8, 0xFF])
+    let decoded = try #require(NSBitmapImageRep(data: jpeg))
     #expect(decoded.pixelsWide == 1440)
 
     // Round trip through JSON as the IPC layer does: width/height stay integers.
@@ -312,9 +404,11 @@ private func countingProvider(_ seams: SeamCounts) -> ScreenStateProvider {
     #expect(seams.count("annotate") == 0)
     #expect(payload["screenshot_png_b64"] as? String == "")
     #expect(payload["error"] == nil)
-    // Everything else is the ordinary payload, with the same keys as a full one.
+    // Everything else is the ordinary payload, with the same keys as a full one (the mime
+    // type describes an image, so it is sent only with one: protocol C18).
     let full = try await countingProvider(SeamCounts()).capture(opId: "op", maxElements: 400)
-    #expect(Set(payload.keys) == Set(full.keys))
+    #expect(Set(payload.keys) == Set(full.keys).subtracting(["screenshot_mime"]))
+    #expect(payload["screenshot_mime"] == nil && full["screenshot_mime"] as? String == "image/jpeg")
     #expect(payload["app_name"] as? String == "TextEdit")
     #expect(payload["window_title"] as? String == "Untitled")
     #expect(payload["width_pt"] as? Int == 1440)
@@ -413,7 +507,7 @@ private func countingProvider(_ seams: SeamCounts) -> ScreenStateProvider {
     #expect(ScreenCaptureService.windowIDsToCapture(windows, targetPid: me, ownPid: me).isEmpty)
 }
 
-private func decodedPNG(_ payload: [String: Any]) throws -> CGImage {
+private func decodedImage(_ payload: [String: Any]) throws -> CGImage {
     let b64 = try #require(payload["screenshot_png_b64"] as? String)
     let data = try #require(Data(base64Encoded: b64))
     let rep = try #require(NSBitmapImageRep(data: data))
@@ -434,7 +528,7 @@ private func decodedPNG(_ payload: [String: Any]) throws -> CGImage {
     )
     let payload = try await provider.capture(opId: "op", maxElements: 400)
     #expect(scans.get() == 1)
-    let image = try decodedPNG(payload)
+    let image = try decodedImage(payload)
     #expect(image.width == 1440)
     let inside = pixel(image, 700, 515), outside = pixel(image, 300, 515)
     #expect([inside.r, inside.g, inside.b] != [255, 255, 255], "secure field not redacted")

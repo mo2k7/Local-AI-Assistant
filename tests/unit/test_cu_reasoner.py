@@ -5,6 +5,7 @@ import ast
 import asyncio
 import base64
 import json
+import struct
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -20,6 +21,7 @@ from agent_host.computer_use.reasoner import (
     Reasoner,
     UnsupportedModelError,
     build_contents,
+    image_size,
 )
 from agent_host.computer_use.screen_state import Element, ScreenState
 from agent_host.gemini_client import GeminiAPIError, GeminiClient, GeminiClientError
@@ -1003,3 +1005,168 @@ def test_png_without_a_valid_ihdr_is_not_an_image(png: bytes) -> None:
     with pytest.raises(ValueError):
         _run(Reasoner(client, MODEL), state)
     assert client.calls == []
+
+
+# --- A3: JPEG screenshots and the true image scale -------------------------------------------
+
+
+def _png_of_size(width: int, height: int) -> bytes:
+    """A PNG header (signature + IHDR); enough for the size reader, not a decodable image."""
+    ihdr = struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0)
+    return b"\x89PNG\r\n\x1a\n" + struct.pack(">I", 13) + b"IHDR" + ihdr + b"\x00" * 4
+
+
+def _jpeg_of_size(width: int, height: int, sof: int | None = 0xC0) -> bytes:
+    """A JPEG's marker stream (SOI, APP0, DQT, SOF, SOS, EOI) with the given frame size.
+
+    ``sof=None`` leaves the frame header out (a stream that never says its size)."""
+    app0 = b"\xff\xe0" + struct.pack(">H", 16) + b"JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00"
+    dqt = b"\xff\xdb" + struct.pack(">H", 67) + b"\x00" + bytes(64)
+    frame = b"" if sof is None else (
+        bytes([0xFF, sof]) + struct.pack(">HBHHB", 11, 8, height, width, 1) + b"\x01\x11\x00"
+    )
+    sos = b"\xff\xda" + struct.pack(">H", 8) + b"\x01\x01\x00\x00\x3f\x00" + b"\x12\x34"
+    return b"\xff\xd8" + app0 + dqt + frame + sos + b"\xff\xd9"
+
+
+def _image_state(data: bytes, mime: str, **kw: Any) -> ScreenState:
+    base = _state().__dict__
+    return ScreenState(**{**base, "screenshot_png_b64": base64.b64encode(data).decode(),
+                          "screenshot_mime": mime, **kw})
+
+
+def test_image_size_png_and_jpeg() -> None:
+    assert image_size(_png_of_size(1440, 900), "image/png") == (1440, 900)
+    assert image_size(base64.b64decode(PNG_B64), "image/png") == (1, 1)
+    # The JPEG reader walks past APP0/DQT to the frame header; baseline (SOF0) and
+    # progressive (SOF2) both carry the size.
+    assert image_size(_jpeg_of_size(1440, 900), "image/jpeg") == (1440, 900)
+    assert image_size(_jpeg_of_size(1280, 720, sof=0xC2), "image/jpeg") == (1280, 720)
+    # Fill bytes (0xFF 0xFF) before a marker are legal and skipped.
+    padded = _jpeg_of_size(640, 480).replace(b"\xff\xdb", b"\xff\xff\xdb", 1)
+    assert image_size(padded, "image/jpeg") == (640, 480)
+
+
+@pytest.mark.parametrize(
+    ("data", "mime"),
+    [
+        pytest.param(b"", "image/png", id="empty-png"),
+        pytest.param(b"", "image/jpeg", id="empty-jpeg"),
+        pytest.param(b"GIF89a" + bytes(40), "image/png", id="gif-as-png"),
+        pytest.param(b"GIF89a" + bytes(40), "image/jpeg", id="gif-as-jpeg"),
+        pytest.param(b"\x89PNG\r\n\x1a\n", "image/png", id="png-signature-only"),
+        pytest.param(_png_of_size(0, 0), "image/png", id="png-0x0"),
+        pytest.param(_png_of_size(1, 0), "image/png", id="png-zero-height"),
+        pytest.param(_png_of_size(1440, 900)[:30], "image/png", id="png-truncated-ihdr"),
+        pytest.param(_png_of_size(5, 5).replace(b"IHDR", b"IDAT"), "image/png", id="png-no-ihdr"),
+        pytest.param(_png_of_size(1440, 900), "image/jpeg", id="png-bytes-jpeg-mime"),
+        pytest.param(_jpeg_of_size(1440, 900), "image/png", id="jpeg-bytes-png-mime"),
+        pytest.param(_jpeg_of_size(1440, 900), "image/gif", id="unknown-mime"),
+        pytest.param(_jpeg_of_size(1440, 900), "", id="empty-mime"),
+        pytest.param(b"\xff\xd8", "image/jpeg", id="jpeg-soi-only"),
+        pytest.param(b"\xff\xd8\xff\xd9", "image/jpeg", id="jpeg-eoi-before-frame"),
+        pytest.param(_jpeg_of_size(0, 0), "image/jpeg", id="jpeg-0x0"),
+        pytest.param(_jpeg_of_size(10, 0), "image/jpeg", id="jpeg-zero-height"),
+        pytest.param(_jpeg_of_size(1440, 900, sof=0xC1), "image/jpeg", id="jpeg-sof1-unsupported"),
+        pytest.param(_jpeg_of_size(1440, 900)[:30], "image/jpeg", id="jpeg-truncated-segment"),
+        pytest.param(_jpeg_of_size(1, 1, sof=None), "image/jpeg", id="jpeg-sos-before-any-frame"),
+        pytest.param(b"\xff\xd8\xff\xe0\x00\x01", "image/jpeg", id="jpeg-segment-length-1"),
+        pytest.param(b"\xff\xd8\xff\xe0\xff\xff" + bytes(20), "image/jpeg",
+                     id="jpeg-segment-past-end"),
+        pytest.param(b"\xff\xd8\x00\x00\x00\x00", "image/jpeg", id="jpeg-not-at-marker"),
+    ],
+)
+def test_image_size_rejects_garbage(data: bytes, mime: str) -> None:
+    with pytest.raises(ValueError):
+        image_size(data, mime)
+
+
+def test_header_uses_real_image_ratio() -> None:
+    # The app renders the screenshot at most 1440 px wide, whatever the display's backing
+    # scale: a 1440 px image of a 1470 pt screen is 0.98x, not the 2x the display reports.
+    client = FakeClient([_call_response("wait", {"intent": "x", "ms": 100})])
+    state = _image_state(_jpeg_of_size(1440, 936), "image/jpeg", width_pt=1470, height_pt=956,
+                         scale=2.0)
+    _run(Reasoner(client, MODEL), state)
+    header = next(t for t in _texts(client.calls[0]["contents"]) if t.startswith("Current screen"))
+    assert (
+        "Screenshot is 1440 x 936 pixels for 1470 x 956 points (pixels = points x 0.98). "
+        "Give x/y in points." in header
+    )
+    assert "2x" not in header and "points x 2" not in header
+
+    # A retina-sized image keeps its true ratio too.
+    client = FakeClient([_call_response("wait", {"intent": "x", "ms": 100})])
+    _run(Reasoner(client, MODEL), _image_state(_png_of_size(2880, 1800), "image/png"))
+    header = next(t for t in _texts(client.calls[0]["contents"]) if t.startswith("Current screen"))
+    assert "Screenshot is 2880 x 1800 pixels for 1440 x 900 points (pixels = points x 2)." in header
+
+
+def test_header_omits_the_pixel_line_without_an_image() -> None:
+    for omitted in (False, True):
+        client = FakeClient([_call_response("wait", {"intent": "x", "ms": 100})])
+        state = ScreenState(**{**_state().__dict__, "screenshot_png_b64": "",
+                               "image_omitted": omitted, "width_pt": 1470, "height_pt": 956})
+        _run(Reasoner(client, MODEL), state)
+        header = next(
+            t for t in _texts(client.calls[0]["contents"]) if t.startswith("Current screen")
+        )
+        assert "Screen is 1470 x 956 points." in header
+        assert "Give x/y in points." in header
+        assert "Screenshot is" not in header and "pixels" not in header
+
+
+def test_jpeg_sent_with_jpeg_mime() -> None:
+    jpeg = _jpeg_of_size(1440, 900)
+    client = FakeClient([_call_response("wait", {"intent": "x", "ms": 100})])
+    _run(Reasoner(client, MODEL), _image_state(jpeg, "image/jpeg"))
+    images = [p["inline_data"] for p in client.calls[0]["contents"][0]["parts"]
+              if "inline_data" in p]
+    assert images == [{"mime_type": "image/jpeg", "data": jpeg}]  # decoded bytes, right mime
+
+    # A PNG still goes out as a PNG, and a state that never said otherwise is a PNG.
+    png = _png_of_size(1440, 900)
+    client = FakeClient([_call_response("wait", {"intent": "x", "ms": 100})])
+    _run(Reasoner(client, MODEL), _image_state(png, "image/png"))
+    images = [p["inline_data"] for p in client.calls[0]["contents"][0]["parts"]
+              if "inline_data" in p]
+    assert images == [{"mime_type": "image/png", "data": png}]
+    assert _state().screenshot_mime == "image/png"
+
+
+@pytest.mark.parametrize(
+    ("data", "mime"),
+    [
+        pytest.param(_jpeg_of_size(1440, 900), "image/png", id="jpeg-bytes-png-mime"),
+        pytest.param(_png_of_size(1440, 900), "image/jpeg", id="png-bytes-jpeg-mime"),
+        pytest.param(_jpeg_of_size(1440, 900), "image/gif", id="unknown-mime"),
+        pytest.param(_jpeg_of_size(1, 1, sof=None), "image/jpeg", id="jpeg-without-frame"),
+    ],
+)
+def test_image_bytes_must_match_the_declared_mime(data: bytes, mime: str) -> None:
+    client = FakeClient([_call_response("wait", {"intent": "x", "ms": 100})])
+    with pytest.raises(ValueError):
+        _run(Reasoner(client, MODEL), _image_state(data, mime))
+    assert client.calls == []
+
+
+def test_image_omitted_keeps_the_thin_tree_hint() -> None:
+    # A text-only turn (image not requested) with a thin element list gets the same
+    # "wait and look again" hint as a withheld image; a rich list does not need it.
+    client = FakeClient([_call_response("wait", {"intent": "x", "ms": 100})])
+    state = ScreenState(**{**_state().__dict__, "screenshot_png_b64": "", "image_omitted": True})
+    _run(Reasoner(client, MODEL), state)
+    text = "\n".join(_texts(client.calls[0]["contents"]))
+    assert NO_NEW_SCREENSHOT_LINE in text
+    assert "prefer wait (500-1500 ms)" in text
+    assert "privacy" not in text.lower()
+
+    rich = tuple(_element(i, "AXButton", f"B{i}", frame=(10.0 * i, 20.0, 8.0, 8.0))
+                 for i in range(1, 7))
+    client = FakeClient([_call_response("wait", {"intent": "x", "ms": 100})])
+    state = ScreenState(**{**_state(elements=rich).__dict__, "screenshot_png_b64": "",
+                           "image_omitted": True})
+    _run(Reasoner(client, MODEL), state)
+    text = "\n".join(_texts(client.calls[0]["contents"]))
+    assert NO_NEW_SCREENSHOT_LINE in text
+    assert "prefer wait" not in text

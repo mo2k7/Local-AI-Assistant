@@ -4,6 +4,7 @@ has a doc example, and the new live fixtures are what the backend accepts."""
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 from pathlib import Path
 from typing import Any
@@ -17,6 +18,7 @@ from agent_host.computer_use.live_session import (
     SCREEN_CHANGED_PREFIX,
 )
 from agent_host.computer_use.ports import act_result_from_payload, screen_state_from_payload
+from agent_host.computer_use.reasoner import image_size
 from tests.unit.test_cu_screen_state import doc_examples, doc_text, table_row
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "computer_use"
@@ -36,6 +38,41 @@ def test_live_screen_state_fixture_is_the_doc_example_and_parses() -> None:
     secure = state.element(5)
     assert secure is not None and secure.secure and secure.value == ""
     assert "perceive_id" in table_row("computer.screen_state")
+
+
+def test_jpeg_screen_state_fixture_is_the_doc_example_and_parses() -> None:
+    fixture = load("screen_state_jpeg.json")
+    examples = doc_examples()
+    example = examples["computer.screen_state.jpeg"]
+    assert set(example) == set(fixture)
+    for key in set(fixture) - {"elements"}:
+        assert example[key] == fixture[key], key
+    by_id = {e["id"]: e for e in fixture["elements"]}  # the doc shows an excerpt of them
+    assert example["elements"] and all(el == by_id[el["id"]] for el in example["elements"])
+    assert fixture["screenshot_mime"] == "image/jpeg"
+    # The key name is unchanged, but it now holds the image's base64 whatever its format.
+    data = base64.b64decode(fixture["screenshot_png_b64"], validate=True)
+    assert data.startswith(b"\xff\xd8\xff")
+    assert image_size(data, "image/jpeg") == (1, 1)  # a real 1 x 1 JPEG stands in
+    state = screen_state_from_payload({**fixture, "perceive_id": 1})
+    assert state.screenshot_mime == "image/jpeg"
+    # The older fixtures are what a client without the field sends: png.
+    old = screen_state_from_payload({**load("screen_state_textedit.json"), "perceive_id": 1})
+    assert old.screenshot_mime == "image/png"
+    assert "screenshot_mime" not in load("screen_state_textedit.json")
+    assert "screenshot_mime" in table_row("computer.screen_state")
+    assert "image b64" in table_row("computer.screen_state")
+    text = doc_text()
+    for needle in ("C18", "`screenshot_mime`", "missing means `image/png`", "image b64",
+                   "quality 0.8", "1440 px", "SOF0", "pixels = points x"):
+        assert needle in text, needle
+
+
+def test_doc_does_not_claim_the_model_always_plans_on_a_full_perceive() -> None:
+    # A read_text continuation screen is planned on without a fresh image (A2 ruling).
+    text = doc_text()
+    assert "It always plans on" not in text
+    assert "except a `read_text` continuation screen" in text
 
 
 def test_perceive_no_image_fixture_is_the_doc_example_and_what_the_backend_sends() -> None:

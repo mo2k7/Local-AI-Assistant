@@ -128,7 +128,7 @@ struct ScreenStateProvider: Sendable {
     /// Throws only `CancellationError`.
     ///
     /// `wantImage: false` (protocol C17) skips the screenshot capture, the mark
-    /// annotation and the PNG encode, and replies `screenshot_png_b64: ""`. The
+    /// annotation and the JPEG encode, and replies `screenshot_png_b64: ""`. The
     /// secure-field scan and the AX element map still run, so targets, secure
     /// flags, window title and URL are exactly what a full perceive reports.
     func capture(opId: String, maxElements: Int = 400, wantImage: Bool = true,
@@ -180,12 +180,13 @@ struct ScreenStateProvider: Sendable {
             let elements = map.elements
             let redact = scan.frames
             let annotate = self.annotate
-            // Fail closed: if annotation (redaction) fails, no image is sent.
-            let png: String? = await Task.detached(priority: .userInitiated) {
+            // Fail closed: if annotation (redaction) fails, no image is sent. The encode is
+            // last, so no pixel of a redacted field is in the JPEG (protocol C18).
+            let jpeg: String? = await Task.detached(priority: .userInitiated) {
                 guard let annotated = annotate(shot.image, elements, imageScale, redact) else { return nil }
-                return Self.pngData(annotated)?.base64EncodedString()
+                return Self.jpegData(annotated)?.base64EncodedString()
             }.value
-            encoded = png ?? ""
+            encoded = jpeg ?? ""
         }
         let geometry = shot.map { DisplayGeometry(widthPt: $0.widthPt, heightPt: $0.heightPt, scale: $0.scale) }
             ?? display()
@@ -204,6 +205,8 @@ struct ScreenStateProvider: Sendable {
             "truncated": map.truncated,
             "tier": map.tier,
         ]
+        // Only with an image: missing means png on the wire, and there is nothing to describe.
+        if !encoded.isEmpty { payload["screenshot_mime"] = Self.modelImageMime }
         if let fullscreen = map.windowFullscreen { payload["window_fullscreen"] = fullscreen }
         return payload
     }
@@ -247,12 +250,24 @@ struct ScreenStateProvider: Sendable {
         ["op_id": opId, "error": text]
     }
 
-    static func pngData(_ image: CGImage) -> Data? {
+    /// The format of the model image and what `screenshot_mime` says (protocol C18).
+    static let modelImageMime = "image/jpeg"
+    /// JPEG quality of the model image: text and UI chrome stay legible, at a fraction of
+    /// a PNG's size.
+    static let modelImageQuality: CGFloat = 0.8
+
+    /// JPEG-encodes an (already redacted and annotated) image. The image is opaque, so the
+    /// white background only guards against a stray alpha channel turning black.
+    static func jpegData(_ image: CGImage, quality: CGFloat = ScreenStateProvider.modelImageQuality) -> Data? {
         let data = NSMutableData()
-        guard let dest = CGImageDestinationCreateWithData(data, UTType.png.identifier as CFString, 1, nil) else {
+        guard let dest = CGImageDestinationCreateWithData(data, UTType.jpeg.identifier as CFString, 1, nil) else {
             return nil
         }
-        CGImageDestinationAddImage(dest, image, nil)
+        let options: [CFString: Any] = [
+            kCGImageDestinationLossyCompressionQuality: quality,
+            kCGImageDestinationBackgroundColor: CGColor(gray: 1, alpha: 1),
+        ]
+        CGImageDestinationAddImage(dest, image, options as CFDictionary)
         guard CGImageDestinationFinalize(dest) else { return nil }
         return data as Data
     }

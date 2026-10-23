@@ -7,7 +7,8 @@ this file and against the fixtures in `tests/fixtures/computer_use/`:
 
 | Fixture | Message |
 |---|---|
-| `screen_state_textedit.json` | `computer.screen_state`, `tier: "ax"`, complete element list |
+| `screen_state_textedit.json` | `computer.screen_state`, `tier: "ax"`, complete element list (no `screenshot_mime`: a PNG, C18) |
+| `screen_state_jpeg.json` | `computer.screen_state` as the app sends a full perceive now: `screenshot_mime: "image/jpeg"` (C18) |
 | `screen_state_chrome_truncated.json` | `computer.screen_state`, `truncated: true`, contains a secure field |
 | `act_result_ok.json` | `computer.act_result`, success, `after` present |
 | `act_result_stale.json` | `computer.act_result`, refused by the pre-check (element moved) |
@@ -22,8 +23,9 @@ this file and against the fixtures in `tests/fixtures/computer_use/`:
 Fixtures are the payload (`params` / lifecycle `payload`) only, never the envelope. The Python model
 that parses them is `agent_host/computer_use/screen_state.py`; the session's parsers are
 `screen_state_from_payload` and `act_result_from_payload` in `agent_host/computer_use/ports.py`.
-`screen_state_textedit.json` and `screen_state_chrome_truncated.json` are the capture payload before
-the app tags it with `perceive_id` (C11); `screen_state_live_mail.json` is the message as sent.
+`screen_state_textedit.json`, `screen_state_chrome_truncated.json` and `screen_state_jpeg.json` are the
+capture payload before the app tags it with `perceive_id` (C11); `screen_state_live_mail.json` is the
+message as sent.
 
 This file was amended in Task 14 to match what was built. The rulings that changed the wire are
 cited where they apply: empty screenshots (R21/R31), `ui.ask` / `ask_resolved` (R44/R59), the C8
@@ -78,7 +80,7 @@ App → backend: JSON-RPC methods. All carry `op_id` (uuid hex) where a reply is
 | Direction | action / method | payload |
 |---|---|---|
 | B→A | `perceive` | `{op_id, max_elements: 400, want_image?: false}` (`want_image` is sent only when `false`; missing means `true`, C17) |
-| A→B | `computer.screen_state` | `{op_id, perceive_id, error?, screenshot_png_b64 ("" allowed), width_pt, height_pt, scale, app_name, bundle_id, window_title, window_fullscreen?, url, elements: [Element], truncated, tier: "ax"\|"canvas"}` |
+| A→B | `computer.screen_state` | `{op_id, perceive_id, error?, screenshot_png_b64 (image b64, "" allowed), screenshot_mime?: "image/jpeg"\|"image/png" (missing means png, C18), width_pt, height_pt, scale, app_name, bundle_id, window_title, window_fullscreen?, url, elements: [Element], truncated, tier: "ax"\|"canvas"}` |
 | B→A | `act` | `{op_id, action: ActionPayload, expires_at_ms, perceive_id}` |
 | A→B | `computer.act_result` | `{op_id, ok, error, used: "ax"\|"events", precheck: {found, frame, enabled}, after: Element\|null, typed_chars?}` |
 | B→A | `ui` | `{kind, ...}` kinds: `arrow_to{x,y,label}`, `outline{frame,color}`, `step{index,text,status}`, `heard{text,effect}`, `state{state, mode}`, `guard{guard_id, category, action, what, what_truncated, full_what, why, buttons:[...], timeout_s, frame, owner_auth}`, `guard_resolved{guard_id, decision}`, `ask{ask_id, question}`, `ask_resolved{ask_id, reason}`, `done{summary}`, `error{text}` |
@@ -149,13 +151,65 @@ ordinary `computer.screen_state` with `screenshot_png_b64: ""` and every other f
 ### `computer.screen_state` (app to backend)
 
 The elements below are an excerpt of `screen_state_textedit.json`; the fixture holds the complete
-payload. The screenshot is a real PNG in production (a 1x1 pixel stands in here).
+payload. The screenshot is a real image in production (a 1x1 pixel PNG stands in here, and it has no
+`screenshot_mime`, so it is a PNG: C18).
 
 <!-- example: computer.screen_state -->
 ```json
 {
   "op_id": "c0a8e5d27b1f4a3e9d6c2b1a0f9e8d7c",
   "screenshot_png_b64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==",
+  "width_pt": 1440,
+  "height_pt": 900,
+  "scale": 2.0,
+  "app_name": "TextEdit",
+  "bundle_id": "com.apple.TextEdit",
+  "window_title": "Untitled",
+  "url": "",
+  "elements": [
+    {
+      "id": 7,
+      "role": "AXTextArea",
+      "subrole": "",
+      "label": "Text",
+      "value": "Meeting notes\nBuy milk\nCall Sam",
+      "frame": [320.0, 200.0, 800.0, 520.0],
+      "enabled": true,
+      "focused": true,
+      "selected": false,
+      "secure": false,
+      "text_selection": [31, 0],
+      "actions": []
+    },
+    {
+      "id": 8,
+      "role": "AXButton",
+      "subrole": "",
+      "label": "Share",
+      "value": "",
+      "frame": [1060.0, 160.0, 48.0, 24.0],
+      "enabled": false,
+      "focused": false,
+      "selected": false,
+      "secure": false,
+      "text_selection": null,
+      "actions": ["AXPress"]
+    }
+  ],
+  "truncated": false,
+  "tier": "ax"
+}
+```
+
+What the app sends for a full perceive now (C18; `screen_state_jpeg.json`): the same message with
+`screenshot_mime`, here a real 1x1 pixel JPEG. The elements are the same excerpt of the fixture.
+
+<!-- example: computer.screen_state.jpeg -->
+```json
+{
+  "op_id": "a7c3e1f9b5d24680ace2468bdf13579b",
+  "screenshot_png_b64": "/9j/4AAQSkZJRgABAQAASABIAAD/wAARCAABAAEDASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9sAQwACAgICAgIDAgIDBAMDAwQFBAQEBAUHBQUFBQUHCAcHBwcHBwgICAgICAgICgoKCgoKCwsLCwsNDQ0NDQ0NDQ0N/9sAQwECAgIDAwMGAwMGDQkHCQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0N/90ABAAB/9oADAMBAAIRAxEAPwDuKKKK/wBAD5c//9k=",
+  "screenshot_mime": "image/jpeg",
   "width_pt": 1440,
   "height_pt": 900,
   "scale": 2.0,
@@ -777,8 +831,9 @@ refuses the act (nothing is done) when the element it resolves no longer has tha
 has no element target or when `ok` is false.
 
 **C5. Geometry.** All frames and points are screen points (not pixels) with the origin at the top-left
-of the primary display. Pixels = points x `scale`. Consumers must not assume the PNG's pixel size; use
-`width_pt`, `height_pt` and `scale`.
+of the primary display. `scale` is the display's backing scale. Consumers must not assume the image's
+pixel size is points x `scale` (C18 caps it at 1440 px on the long edge); use `width_pt`, `height_pt`
+and the image's own size.
 
 **C6. Text offsets.** `text_selection` and `range` are `[location, length]` in UTF-16 code units of
 the element's `value` (the unit of `AXSelectedTextRange`), not Python code points.
@@ -867,19 +922,35 @@ resolved one, the `element_id` under it; the next model turn is told what the ow
 `ask_id` is set only on an answer to an open `ui.ask` (C14).
 
 **C17. `want_image` (A2).** `perceive` may carry `want_image: false`. The app then skips the screenshot
-capture, the mark annotation and the PNG/base64 encoding, and replies with `screenshot_png_b64: ""`
+capture, the mark annotation and the image/base64 encoding, and replies with `screenshot_png_b64: ""`
 (a legal state, C15). It still runs the secure-field scan and builds the element map, takes the same
 `perceive_id` (C11) and reports the same app, window title, URL, fullscreen state, elements and secure
 flags as a full perceive would: only the pixels are missing. A missing `want_image` means `true`, and
 only a JSON `false` turns the image off (a full perceive is the default and the safe reading). The backend sends it
 only where nothing reads the image: the pre-action check (it compares app, exact window title, host,
 targets and the guard verdict, all from elements) and `observe` polls (an expectation reads elements,
-never pixels). It always plans on, and verifies completion against, a full perceive: an `observe`
+never pixels). The model plans on, and completion is verified against, a full perceive, except a `read_text` continuation screen
+(it reuses the pre-check's image-less one and continues the read from the element list): an `observe`
 ends on one, and a pre-check that refuses to act is followed by exactly one full perceive before the
 model re-plans. The pre-check still looks at the screen afresh before every act; only its capture is
 cheaper. `image_omitted` is not a wire field: the backend marks such a state locally (it asked for
 no image), so the model is told "no new screenshot, the screen was re-read as text only" and not the
 privacy wording of C15, which stays for an image the app itself withheld. The app can never set it.
+
+**C18. Image format and true scale (A3).** `screenshot_png_b64` keeps its name for compatibility but
+holds the image b64, in the format `screenshot_mime` names: `"image/jpeg"` (what the app sends now:
+JPEG quality 0.8) or `"image/png"`. The app sends `screenshot_mime` whenever the image is non-empty;
+missing means `image/png` (a client that predates this field, and the older fixtures), and any other
+value is a malformed payload (the backend rejects it, never guesses). Redaction of secure fields and
+the mark annotation are drawn first; the encode is last, so no pixel of a redacted field is in the
+encoded image. The live capture is rendered at most 1440 px on its long edge (never above the
+display's backing scale), so the image is generally NOT `scale` x the screen in points: a 1440 px
+image of a 1470 pt screen is x 0.98. The backend therefore checks the bytes against the mime type
+before the model sees them (PNG signature, or JPEG `ff d8 ff`), reads the image's real pixel size
+from the PNG IHDR or the JPEG SOF0/SOF2 header, and tells the model `Screenshot is {w_px} x {h_px}
+pixels for {w_pt} x {h_pt} points (pixels = points x {w_px / w_pt:.3g}). Give x/y in points.` It sends
+the image with the matching `mime_type`. A mime type that does not match its bytes, or a header with
+no real size, fails the turn. With no image the header says only `Screen is {w_pt} x {h_pt} points.`
 
 
 ## Acknowledged correction flow (2026-10-22)
