@@ -362,8 +362,20 @@ re-export, late `sys` imports in browse_web DNS/handler modules, the unused hand
 statements, and remove the redundant import while preserving the imported client/policy types.
 No lint suppression or runtime fallback is needed. Cleanup and full validation pending.
 
+**R9 — the headless workload harness does not bind its native home.** Its explicit launch
+environment includes a temporary `HOME` but omits the Foundation home/preference settings.
+An actual Foundation worker launched through `HarnessApp`, with the owner home, network and
+preference/security services denied by an independent sandbox, returns the real owner path.
+That proves the path-resolution error, not a historical owner-file access. Three additional
+negative cases show missing/empty/relative homes reach process creation. The helper now requires
+an explicit absolute home before opening resources and copies the supplied environment with
+native home/preferences bound to it; the caller's dictionary is unchanged. Seven focused native
+home and stream-cleanup checks pass; the full strict suite has only missing-WebKit failures. This
+is the headless
+test driver, not a GUI application launch or a production shell-policy change.
+
 The isolated WebKit2370 binary is missing. This is a dependency prerequisite, not a reproduced
-application bug. The latest strict full run (R5) has22 WebKit-related failures and no resource warnings/errors.
+application bug. The latest strict full run (R9) has23 WebKit-related failures and no resource warnings/errors.
 SQLite, harness pipe and ambient event-loop leaks are repaired. OCR, proxy lifecycle and the unchanged replay timing checks remain green. Missing-browser timeout cases vary with process startup timing;
 a passing timeout case does not establish successful rendering.
 Read-only copying the installed dependency from the owner's Library was requested as a specific
@@ -479,10 +491,18 @@ external site, real user document or other worktree was modified by these probes
   5091passed23missing-WebKit-failed8skipped464.87s (wall466.644s), no warnings/errors. XML confirms
   every non-browser check passes, including the unchanged replay timing check.
 
-- R5 (commit ID recorded in the next report update): RED2 failures in0.61s (wall20.979s),
+- R5 `b5573ca`: RED2 failures in0.61s (wall20.979s),
   missing native override and actual Foundation home resolving outside the temporary directory.
   The first fixed run exposed only Foundation's `/var` spelling for `/private/var`; the test now
   allows those two exact temporary names and verifies they identify the same inode before
   accepting the result. Focused28 passed in1.70s (wall8.469s); the generated browser sandbox loads
   successfully in the OS with a harmless worker (1 passed,0.36s). Ruff clean, mypy zero. Full
   strict5094passed22missing-WebKit-failed8skipped484.52s (wall486.341s), no warnings/errors.
+
+- R9 (commit ID recorded in the next report update): RED4 failures in0.51s (wall1.959s);
+  actual native-home mismatch and unsafe home values reaching process creation. Focused7 passed
+  with strict resource/unraisable handling in0.91s (wall1.56s), including all existing stream
+  cleanup regressions. Ruff clean. Full strict5097passed23missing-WebKit-failed8skipped500.77s
+  (wall524.825s), no warnings/errors. All45 real shell workloads and the benchmark pass. This
+  confirms the test launch boundary's native home; it does not retroactively prove which paths
+  earlier harness executions accessed.

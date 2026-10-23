@@ -271,6 +271,11 @@ class HarnessApp:
 
     def __init__(self, binary: Path, *, port: int, token: str, env: dict[str, str],
                  owner: Owner, log_path: Path) -> None:
+        native_home = env.get("HOME")
+        if not native_home or not Path(native_home).is_absolute():
+            raise ValueError("The shell workload harness requires an explicit absolute HOME")
+        # Foundation does not use HOME alone for its native directories/preferences.
+        native_env = dict(env, CFFIXED_USER_HOME=native_home, __CFPREFERENCES_AVOID_DAEMON="1")
         self.owner = owner
         self.events: list[dict[str, Any]] = []
         self.cond = threading.Condition()
@@ -280,7 +285,7 @@ class HarnessApp:
             self.proc = subprocess.Popen(
                 [str(binary), "--url", f"ws://127.0.0.1:{port}", "--token", token,
                  "--protocol", PROTOCOL_VERSION],
-                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self._stderr, env=env,
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self._stderr, env=native_env,
                 start_new_session=True,
             )
         except BaseException:

@@ -72,7 +72,7 @@ def test_failed_harness_launch_closes_its_log(tmp_path, monkeypatch):
                 tmp_path / "unused",
                 port=1,
                 token="fixture-token",
-                env={},
+                env={"HOME": str(tmp_path)},
                 owner=workload.Owner(),
                 log_path=tmp_path / "stderr.log",
             )
