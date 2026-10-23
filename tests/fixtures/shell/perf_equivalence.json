@@ -4245,6 +4245,101 @@
    "section": "typical"
   },
   {
+   "command": "git log -p -- .venv/lib/python3.13/site-packages/certifi/cacert.pem",
+   "cwd": "app",
+   "result": {
+    "confident": true,
+    "env_overrides": {},
+    "hardened_command": null,
+    "network": false,
+    "offers_always": true,
+    "outside_writes": [],
+    "read_only": false,
+    "reasons": [
+     "reads sensitive file"
+    ],
+    "refusal": null,
+    "sudo": false
+   },
+   "section": "typical"
+  },
+  {
+   "command": "git show HEAD:node_modules/jsdom/test/fixtures/cert.pem",
+   "cwd": "app",
+   "result": {
+    "confident": true,
+    "env_overrides": {},
+    "hardened_command": null,
+    "network": false,
+    "offers_always": true,
+    "outside_writes": [],
+    "read_only": false,
+    "reasons": [
+     "reads sensitive file"
+    ],
+    "refusal": null,
+    "sudo": false
+   },
+   "section": "typical"
+  },
+  {
+   "command": "git -C ~/code/leaky diff -- certs/server.key",
+   "cwd": "app",
+   "result": {
+    "confident": true,
+    "env_overrides": {},
+    "hardened_command": null,
+    "network": false,
+    "offers_always": true,
+    "outside_writes": [],
+    "read_only": false,
+    "reasons": [
+     "reads sensitive file"
+    ],
+    "refusal": null,
+    "sudo": false
+   },
+   "section": "typical"
+  },
+  {
+   "command": "git -C ~/code/leaky log --oneline -- certs/ca.pem",
+   "cwd": "app",
+   "result": {
+    "confident": true,
+    "env_overrides": {},
+    "hardened_command": null,
+    "network": false,
+    "offers_always": true,
+    "outside_writes": [],
+    "read_only": false,
+    "reasons": [
+     "reads sensitive file"
+    ],
+    "refusal": null,
+    "sudo": false
+   },
+   "section": "typical"
+  },
+  {
+   "command": "git blame src/app/config/settings.toml",
+   "cwd": "app",
+   "result": {
+    "confident": true,
+    "env_overrides": {},
+    "hardened_command": null,
+    "network": false,
+    "offers_always": true,
+    "outside_writes": [],
+    "read_only": false,
+    "reasons": [
+     "runs git blame"
+    ],
+    "refusal": null,
+    "sudo": false
+   },
+   "section": "typical"
+  },
+  {
    "command": "grep TODO src/app/main.py",
    "cwd": "app",
    "result": {

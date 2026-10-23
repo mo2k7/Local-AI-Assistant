@@ -883,22 +883,26 @@ def test_fix3_git_object_store_names_cost_no_budget(env: Env,
     assert env.run("grep -rn foo src").read_only
 
 
+
 # ---------------------------------------------------------------------------
-# Ruling 50: .pem / .key files are sensitive only when they hold a private key
-# (or can't be read as text); .p12, .pfx and id_* stay sensitive by name.
+# Ruling 50 (as corrected): a .pem file is not sensitive only when it holds
+# nothing but CERTIFICATE / TRUSTED CERTIFICATE / X509 CRL armour blocks plus
+# blank and '#' comment lines (scanned in full, up to 512 KB). .key, .p12,
+# .pfx and id_* are sensitive by name. Git history reads judge names only.
 # ---------------------------------------------------------------------------
 
-_CERT = (
-    "-----BEGIN CERTIFICATE-----\n"
-    + "MIIFazCCA1OgAwIBAgIRAIIQz7DSQONZRGPgu2OCiwAwDQYJKoZIhvcNAQELBQAw\n" * 20
-    + "-----END CERTIFICATE-----\n"
-)
+_B64 = "MIIFazCCA1OgAwIBAgIRAIIQz7DSQONZRGPgu2OCiwAwDQYJKoZIhvcNAQELBQAw\n"
+_CERT = "-----BEGIN CERTIFICATE-----\n" + _B64 * 20 + "-----END CERTIFICATE-----\n"
 
 
-def _ca_bundle() -> str:
+def _ca_bundle(count: int = 60) -> str:
     """certifi's cacert.pem shape: comment headers and many CA certificates."""
     return "".join(f"\n# Issuer: CN=Root CA {i} O=Example Trust\n# Label: \"Root {i}\"\n{_CERT}"
-                   for i in range(60))
+                   for i in range(count))
+
+
+def _armour(label: str) -> str:
+    return f"-----BEGIN {label}-----\n{_B64 * 3}-----END {label}-----\n"
 
 
 @pytest.fixture
@@ -914,9 +918,31 @@ def certifi(env: Env) -> Path:
                                      "cat .venv/lib/python3.13/site-packages/certifi/cacert.pem",
                                      "head -5 .venv/lib/python3.13/site-packages/certifi/*.pem"])
 def test_r50_ca_bundle_pem_is_not_sensitive(env: Env, certifi: Path, command: str) -> None:
-    assert len(_ca_bundle()) > 4096
+    assert len(_ca_bundle()) > 64 * 1024 // 2
     result = env.run(command)
     assert result.read_only, (command, result)
+
+
+def test_r50_installed_certifi_bundle_is_not_sensitive(env: Env) -> None:
+    certifi = pytest.importorskip("certifi")
+    real = Path(certifi.where()).read_bytes()
+    (env.project / "src" / "cacert.pem").write_bytes(real)
+    assert env.run("cat src/cacert.pem").read_only
+    assert env.run("rg foo src").read_only
+
+
+@pytest.mark.parametrize("content", [
+    _armour("TRUSTED CERTIFICATE"),
+    _armour("X509 CRL"),
+    _CERT + "\n\n# trailing comment\n" + _armour("X509 CRL"),
+    _CERT.replace("\n", "\r\n"),
+    "",
+    "# only a comment\n\n",
+])
+def test_r50_public_only_pem_shapes_are_not_sensitive(env: Env, content: str) -> None:
+    (env.project / "src" / "trust.pem").write_text(content)
+    assert env.run("cat src/trust.pem").read_only
+    assert env.run("rg foo src").read_only
 
 
 _PRIVATE_HEADERS = [
@@ -930,7 +956,7 @@ _PRIVATE_HEADERS = [
 
 
 @pytest.mark.parametrize("header", _PRIVATE_HEADERS)
-@pytest.mark.parametrize("name", ["server.pem", "tls.key", "BUNDLE.PEM"])
+@pytest.mark.parametrize("name", ["server.pem", "BUNDLE.PEM"])
 def test_r50_private_key_pem_is_sensitive(env: Env, header: str, name: str) -> None:
     keys = env.project / "src" / "certs"
     keys.mkdir()
@@ -939,6 +965,55 @@ def test_r50_private_key_pem_is_sensitive(env: Env, header: str, name: str) -> N
         result = env.run(command)
         assert not result.read_only, (command, result)
         assert "reads sensitive file" in result.reasons, (command, result)
+
+
+@pytest.mark.parametrize("content", [
+    _armour("PUBLIC KEY"),
+    _armour("CERTIFICATE REQUEST"),
+    _armour("DH PARAMETERS"),
+    _armour("EC PARAMETERS"),
+    _B64 * 5,  # unlabelled base64
+    '{"key": "MIIEvQIBADANBgkqh"}\n',  # JSON
+    "plain text notes\n",
+    _CERT + "trailing junk\n",
+    _CERT[:-len("-----END CERTIFICATE-----\n")],  # unterminated block
+    _CERT.replace("END CERTIFICATE", "END X509 CRL"),  # mismatched END
+    "-----BEGIN CERTIFICATE-----\nnot base64!\n-----END CERTIFICATE-----\n",
+    "-----BEGIN CERTIFICATE-----\nProc-Type: 4,ENCRYPTED\n" + _B64 + "-----END CERTIFICATE-----\n",
+    _CERT + "-----BEGIN CERTIFICATE-----\n" + _CERT,  # nested BEGIN
+    "  -----BEGIN CERTIFICATE-----x\n" + _B64 + "-----END CERTIFICATE-----\n",
+])
+def test_r50_other_pem_content_is_sensitive(env: Env, content: str) -> None:
+    (env.project / "src" / "thing.pem").write_text(content)
+    assert not env.run("cat src/thing.pem").read_only
+    assert not env.run("rg foo src").read_only
+
+
+@pytest.mark.parametrize("content", [b"0\x82\x04\xa4\x02\x01\x00\x02\x82\x01\x01\x00",
+                                     b"\xff\xfe\xfdnot utf-8",
+                                     _CERT.encode() + b"\x00"])
+def test_r50_binary_pem_is_sensitive(env: Env, content: bytes) -> None:
+    (env.project / "src" / "server.pem").write_bytes(content)
+    assert not env.run("cat src/server.pem").read_only
+    assert not env.run("rg foo src").read_only
+
+
+def test_r50_pem_beyond_the_scan_bound_is_sensitive(env: Env) -> None:
+    from agent_host.adapters.tools.shell import classifier as mod
+
+    big = _ca_bundle(1 + mod._PEM_SCAN_BYTES // len(_CERT))
+    assert len(big.encode()) > mod._PEM_SCAN_BYTES
+    (env.project / "src" / "huge.pem").write_text(big)
+    assert not env.run("cat src/huge.pem").read_only
+    assert not env.run("rg foo src").read_only
+
+
+def test_r50_private_key_after_many_certificates_is_sensitive(env: Env) -> None:
+    late = _ca_bundle(60) + "-----BEGIN PRIVATE KEY-----\n" + _B64 + "-----END PRIVATE KEY-----\n"
+    assert len(late) > 64 * 1024
+    (env.project / "src" / "chain.pem").write_text(late)
+    assert not env.run("cat src/chain.pem").read_only
+    assert not env.run("rg foo src").read_only
 
 
 def test_r50_unreadable_pem_is_sensitive(env: Env) -> None:
@@ -952,16 +1027,8 @@ def test_r50_unreadable_pem_is_sensitive(env: Env) -> None:
         pem.chmod(0o644)
 
 
-@pytest.mark.parametrize("content", [b"0\x82\x04\xa4\x02\x01\x00\x02\x82\x01\x01\x00",
-                                     b"\xff\xfe\xfdnot utf-8"])
-def test_r50_binary_key_file_is_sensitive(env: Env, content: bytes) -> None:
-    (env.project / "src" / "server.key").write_bytes(content)
-    assert not env.run("cat src/server.key").read_only
-    assert not env.run("rg foo src").read_only
-
-
 def test_r50_missing_pem_fails_closed(env: Env) -> None:
-    for command in ["cat nowhere.pem", "git show HEAD:server.pem", "cat ~/x.key"]:
+    for command in ["cat nowhere.pem", "cat ~/x.pem"]:
         assert not env.run(command).read_only, command
 
 
@@ -992,28 +1059,49 @@ def test_r50_symlink_to_private_key_pem_is_sensitive(env: Env) -> None:
     assert not env.run("cat src/notes").read_only
 
 
-def test_r50_symlink_to_ca_bundle_is_read_only_by_name_rules(env: Env) -> None:
+def test_r50_symlink_to_ca_bundle_is_read_only(env: Env) -> None:
     (env.outside / "ca.pem").write_text(_CERT)
     os.symlink(env.outside / "ca.pem", env.project / "src" / "trust")
     assert env.run("cat src/trust").read_only
     assert env.run("rg foo src").read_only
 
 
-def test_r50_only_the_first_4kb_is_read(env: Env) -> None:
-    # Ruling 50 reads at most 4 KB: a key after 4 KB of certificates isn't seen.
-    late = "#" * 4096 + "\n-----BEGIN PRIVATE KEY-----\n"
-    (env.project / "src" / "chain.pem").write_text(late)
-    assert env.run("cat src/chain.pem").read_only
-
-
-@pytest.mark.parametrize("name", ["cert.p12", "cert.pfx", "id_rsa", "id_ed25519.bak"])
-def test_r50_other_key_names_stay_sensitive_by_name(env: Env, name: str) -> None:
-    (env.project / "src" / name).write_text("plain text, no key here\n")
+@pytest.mark.parametrize("name", ["server.key", "TLS.KEY", "cert.p12", "cert.pfx", "id_rsa",
+                                  "id_ed25519.bak"])
+@pytest.mark.parametrize("content", ["", "plain text, no key here\n", _CERT])
+def test_r50_key_names_stay_sensitive_by_name(env: Env, name: str, content: str) -> None:
+    (env.project / "src" / name).write_text(content)
     assert not env.run(f"cat src/{name}").read_only
     assert not env.run("rg foo src").read_only
 
 
-def test_r50_key_reads_count_against_the_walk_time(env: Env,
+@pytest.mark.parametrize("command", [
+    "git show HEAD:server.pem",
+    "git show HEAD:certs/ca.pem",
+    "git log -p -- certs/ca.pem",
+    "git log --follow -p certs/ca.pem",
+    "git diff -- tls.key",
+    "git diff HEAD~1 -- certs/ca.pem",
+    "git blame certs/ca.pem",
+    "git grep foo -- certs/ca.pem",
+    "git -C certs log -p -- ca.pem",
+])
+def test_r50_git_history_reads_judge_key_names_only(env: Env, command: str) -> None:
+    # The working-tree file is a harmless certificate; history may not be.
+    (env.project / "certs").mkdir()
+    (env.project / "certs" / "ca.pem").write_text(_CERT)
+    (env.project / "ca.pem").write_text(_CERT)
+    result = env.run(command)
+    assert not result.read_only, (command, result)
+    assert "reads sensitive file" in result.reasons, (command, result)
+
+
+def test_r50_git_history_reads_of_other_files_stay_read_only(env: Env) -> None:
+    for command in ["git log -p -- README.md", "git show HEAD:src/main.py", "git diff -- a.txt"]:
+        assert env.run(command).read_only, command
+
+
+def test_r50_pem_reads_count_against_the_walk_time(env: Env,
                                                    monkeypatch: pytest.MonkeyPatch) -> None:
     import time
 
@@ -1023,13 +1111,13 @@ def test_r50_key_reads_count_against_the_walk_time(env: Env,
     certs.mkdir()
     for i in range(60):
         (certs / f"ca{i}.pem").write_text(_CERT)
-    real = mod._read_head
+    real = mod._read_bounded
 
     def slow(path: str) -> bytes | None:
         time.sleep(0.02)
         return real(path)
 
-    monkeypatch.setattr(mod, "_read_head", slow)
+    monkeypatch.setattr(mod, "_read_bounded", slow)
     start = time.monotonic()
     result = env.run("rg foo src")
     assert time.monotonic() - start < 0.375

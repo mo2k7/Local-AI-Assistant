@@ -244,6 +244,11 @@ cat ~/code/leaky/certs/server.key
 head ~/code/leaky/certs/*.pem
 cat ~/code/leaky/certs/*
 cat missing-cert.pem
+git log -p -- .venv/lib/python3.13/site-packages/certifi/cacert.pem
+git show HEAD:node_modules/jsdom/test/fixtures/cert.pem
+git -C ~/code/leaky diff -- certs/server.key
+git -C ~/code/leaky log --oneline -- certs/ca.pem
+git blame src/app/config/settings.toml
 # --- searching (not recursive) ------------------------------------------------
 grep TODO src/app/main.py
 grep -n 'def ' src/app/main.py

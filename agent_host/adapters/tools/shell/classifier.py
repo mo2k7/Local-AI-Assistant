@@ -172,6 +172,11 @@ _GIT_MUTATING = frozenset({
     "config", "branch",
 })
 _GIT_DIFF_READS = frozenset({"diff", "show", "log"})
+# Ruling 50: subcommands that read history judge path arguments by name only.
+_GIT_HISTORY_READS = frozenset({
+    "diff", "show", "log", "blame", "grep", "whatchanged", "cat-file", "format-patch",
+    "archive", "annotate", "difftool", "range-diff",
+})
 # First layer: prepended to every auto-approved git read (status, branch, diff,
 # show, log) so repo or user config can't start programs. It covers the
 # fsmonitor hook (core.fsmonitor=), every repo hook such as post-index-change
@@ -297,16 +302,21 @@ _SENSITIVE_TEXT_RE = re.compile(
     r"|(?:^|[/:=])\.(?:netrc|git-credentials|npmrc|pypirc)$"
     r"|credentials\.json"
     r"|(?:^|[/:=])id_(?:rsa|dsa|ecdsa|ed25519)"
-    r"|\.(?:p12|pfx)$"
+    r"|\.(?:key|p12|pfx)$"
 )
-# Ruling 50: .pem and .key are not sensitive by name alone (CA bundles such as
-# certifi's cacert.pem are everywhere). Such a file is sensitive when its first
-# 4 KB can't be read as text or contain "PRIVATE KEY" (every PEM private-key
-# armour: PRIVATE, ENCRYPTED, RSA, EC, OPENSSH, PGP ... PRIVATE KEY). Read
-# failures, symlinks (O_NOFOLLOW) and non-regular files count as sensitive.
-_KEY_FILE_NAME_RE = re.compile(r"(?i)\.(?:pem|key)$")
-_KEY_HEAD_BYTES = 4096
-_PRIVATE_KEY_MARK = "PRIVATE KEY"
+# Ruling 50 (corrected): .pem is not sensitive by name alone, because CA
+# bundles such as certifi's cacert.pem (271 KB) are in every virtualenv. A
+# .pem file is NOT sensitive only when the whole file (at most _PEM_SCAN_BYTES)
+# is UTF-8 text made solely of CERTIFICATE / TRUSTED CERTIFICATE / X509 CRL
+# armour blocks with base64 bodies, plus blank and '#' comment lines. Anything
+# else fails closed: other labels, stray text, NUL bytes, larger files, read
+# errors, symlinks (O_NOFOLLOW) and non-regular files. Git history reads judge
+# .pem names only (the working tree says nothing about history).
+_PEM_NAME_RE = re.compile(r"(?i)\.pem$")
+_PEM_SCAN_BYTES = 512 * 1024
+_PEM_PUBLIC_LABELS = frozenset({"CERTIFICATE", "TRUSTED CERTIFICATE", "X509 CRL"})
+_PEM_BEGIN_RE = re.compile(r"-----BEGIN ([A-Z0-9 ]+)-----")
+_PEM_BODY_RE = re.compile(r"[A-Za-z0-9+/=]+")
 # Ruling 32: env templates carry no secrets (exact basenames, any case).
 _ENV_TEMPLATE_RE = re.compile(r"(?i)(^|[/:=])\.env\.(?:example|sample|template|dist)(?=$|/)")
 
@@ -333,7 +343,7 @@ _SENSITIVE_ANYWHERE_RE = re.compile(
     rf"(?i)/(?:{_SENSITIVE_BODY}|(?<=library/)(?:keychains|cookies))"
     rf"|:(?:{_SENSITIVE_BODY})"
     rf"|=(?:{_SENSITIVE_BODY})"
-    r"|\.(?:keychain|(?:p12|pfx)$|(?<=credentials\.)json)"
+    r"|\.(?:keychain|(?:key|p12|pfx)$|(?<=credentials\.)json)"
 )
 _ENV_TEMPLATE_HINT_RE = re.compile(r"(?i)\.env\.")
 _GLOB_LIMIT = 500
@@ -408,7 +418,7 @@ def _child_prefix(directory: str) -> str:
 def _store_has_sensitive_name(root: str, out_of_time: Callable[[], bool]) -> bool | None:
     """Name-only scan of a git object store (not charged to the entry budget).
 
-    Store entries are compressed blobs, so .pem/.key names count by name here.
+    Store entries are compressed blobs, so .pem names count by name here.
     Returns None when the walk's time runs out.
     """
     for current, dirnames, filenames, _ in _walk(root):
@@ -417,13 +427,13 @@ def _store_has_sensitive_name(root: str, out_of_time: Callable[[], bool]) -> boo
         prefix = _child_prefix(current)
         for name in itertools.chain(dirnames, filenames):
             full = prefix + name
-            if _sensitive_text(full) or _KEY_FILE_NAME_RE.search(full):
+            if _sensitive_text(full) or _PEM_NAME_RE.search(full):
                 return True
     return False
 
 
-def _read_head(path: str) -> bytes | None:
-    """Up to _KEY_HEAD_BYTES of a regular file, without following a final symlink.
+def _read_bounded(path: str) -> bytes | None:
+    """Up to _PEM_SCAN_BYTES + 1 bytes of a regular file, not following a final symlink.
 
     None when the file can't be opened or read, is a symlink (O_NOFOLLOW), or
     isn't a regular file (O_NONBLOCK keeps a FIFO from blocking the open).
@@ -438,8 +448,8 @@ def _read_head(path: str) -> bytes | None:
             return None
         chunks: list[bytes] = []
         size = 0
-        while size < _KEY_HEAD_BYTES:
-            chunk = os.read(fd, _KEY_HEAD_BYTES - size)
+        while size <= _PEM_SCAN_BYTES:
+            chunk = os.read(fd, _PEM_SCAN_BYTES + 1 - size)
             if not chunk:
                 break
             chunks.append(chunk)
@@ -451,21 +461,29 @@ def _read_head(path: str) -> bytes | None:
         os.close(fd)
 
 
-def _head_is_key_material(head: bytes) -> bool:
-    """False only for UTF-8 text without NUL bytes and without "PRIVATE KEY"."""
-    if b"\x00" in head:
-        return True
+def _pem_is_public_only(data: bytes) -> bool:
+    """True only for certificate/CRL armour blocks plus blank and '#' lines."""
+    if len(data) > _PEM_SCAN_BYTES or b"\x00" in data:
+        return False
     try:
-        text = head.decode("utf-8")
-    except UnicodeDecodeError as exc:
-        # A multi-byte character cut by the read limit is still text.
-        if len(head) == _KEY_HEAD_BYTES and exc.start >= _KEY_HEAD_BYTES - 3 and (
-            exc.reason == "unexpected end of data"
-        ):
-            text = head[: exc.start].decode("utf-8")
-        else:
-            return True
-    return _PRIVATE_KEY_MARK in text
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        return False
+    label: str | None = None  # inside a block: its label
+    for raw in text.split("\n"):
+        line = raw.strip()
+        if label is None:
+            if not line or line.startswith("#"):
+                continue
+            begin = _PEM_BEGIN_RE.fullmatch(line)
+            if begin is None or begin.group(1) not in _PEM_PUBLIC_LABELS:
+                return False
+            label = begin.group(1)
+        elif line == f"-----END {label}-----":
+            label = None
+        elif not _PEM_BODY_RE.fullmatch(line):
+            return False
+    return label is None
 
 
 class _ParseError(Exception):
@@ -778,7 +796,7 @@ class _Analysis:
         self.eval_depth = 0
         self.hardened: str | None = None
         self._walk_started: float | None = None  # first walk or key read of this call
-        self._key_files: dict[str, bool] = {}  # Ruling 50 verdicts by path
+        self._pem_files: dict[str, bool] = {}  # Ruling 50 verdicts by path
 
     # -- recording ---------------------------------------------------------
 
@@ -866,22 +884,22 @@ class _Analysis:
     def _sensitive_path(self, path: Path) -> bool:
         text = str(path)
         return _sensitive_text(text) or (
-            bool(_KEY_FILE_NAME_RE.search(text)) and self._key_file_is_sensitive(text)
+            bool(_PEM_NAME_RE.search(text)) and self._pem_is_sensitive(text)
         )
 
-    def _key_file_is_sensitive(self, path: str) -> bool:
-        """Ruling 50 for one .pem/.key path; the read counts against the walk time."""
-        verdict = self._key_files.get(path)
+    def _pem_is_sensitive(self, path: str) -> bool:
+        """Ruling 50 for one .pem path; the read counts against the walk time."""
+        verdict = self._pem_files.get(path)
         if verdict is not None:
             return verdict
         if self._out_of_time():
             self.risky("took too long to check the files it reads", confident=False)
             return True
-        head = _read_head(path)
-        verdict = self._key_files[path] = head is None or _head_is_key_material(head)
+        data = _read_bounded(path)
+        verdict = self._pem_files[path] = data is None or not _pem_is_public_only(data)
         return verdict
 
-    def _unresolved_key_file_is_sensitive(self, candidate: str) -> bool:
+    def _unresolved_pem_is_sensitive(self, candidate: str) -> bool:
         """Ruling 50 on the word as written (a symlinked .pem is sensitive)."""
         for variant in self._tilde_variants(candidate):
             path = Path(variant)
@@ -890,7 +908,7 @@ class _Analysis:
                 if base is None and not path.is_absolute():
                     return True  # unknown directory
                 full = path if base is None else base / path
-                if self._key_file_is_sensitive(str(full)):
+                if self._pem_is_sensitive(str(full)):
                     return True
         return False
 
@@ -928,8 +946,8 @@ class _Analysis:
         # _glob_is_sensitive checks one by one (a file literally named like the
         # pattern is one of them). So the literal gets name checks only.
         literal = not (_GLOB_CHARS & set(candidate))
-        if literal and _KEY_FILE_NAME_RE.search(candidate) and (
-            self._unresolved_key_file_is_sensitive(candidate)
+        if literal and _PEM_NAME_RE.search(candidate) and (
+            self._unresolved_pem_is_sensitive(candidate)
         ):
             return True
         for variant in self._tilde_variants(candidate):
@@ -1024,11 +1042,11 @@ class _Analysis:
                 full = prefix + name
                 if _sensitive_text(full):
                     return True
-                if _KEY_FILE_NAME_RE.search(name):
+                if _PEM_NAME_RE.search(name):
                     if self._out_of_time():
                         budget[0] = 0
                         return False
-                    if self._key_file_is_sensitive(full):
+                    if self._pem_is_sensitive(full):
                         return True
                 if name in links:
                     target = self.resolve(Path(full))
@@ -1414,6 +1432,8 @@ class _Analysis:
             return
         sub, rest = args[i], args[i + 1:]
         low = sub.lower()
+        if low in _GIT_HISTORY_READS and any(_names_key_material(r) for r in rest):
+            self.risky(SENSITIVE_READ_REASON)
         rest_positionals = [r for r in rest if not r.startswith("-")]
         remote_sub = rest_positionals[0].lower() if rest_positionals else ""
         if (
@@ -1617,6 +1637,12 @@ class _Analysis:
         # Every non-option word is checked: guessing which one is the pattern
         # is how a real folder slips through.
         self.check_recursive_reads(positionals + ([] if paths else ["."]))
+
+
+def _names_key_material(word: str) -> bool:
+    """Name-only check of a git argument (path, REV:path, --opt=path, pathspec)."""
+    return any(_sensitive_text(part) or _PEM_NAME_RE.search(part)
+               for part in (word, word.rpartition(":")[2], word.partition("=")[2]) if part)
 
 
 def _long_prefix(name: str, options: Sequence[str]) -> bool:
