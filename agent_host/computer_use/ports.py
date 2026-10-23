@@ -102,7 +102,8 @@ class ScreenSource(Protocol):
     unchanged: the secure-field scan and the element map still run, so redaction state,
     targets, app, window title and URL are exactly what a full perceive reports. The
     session asks for no image only where nothing reads one (the pre-action check, the
-    ``observe`` polls); the model always plans on a full perceive.
+    ``observe`` polls); the model plans on a full perceive, except a ``read_text``
+    continuation screen (the pre-check's image-less one, reused).
     """
 
     async def perceive(self, *, want_image: bool = True) -> ScreenState: ...

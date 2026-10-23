@@ -35,6 +35,9 @@ TRUNCATION_MARKER = "(element list truncated)"
 NO_ELEMENTS_LINE = "(no accessible elements)"
 
 TIERS = ("ax", "canvas")
+#: The image formats the app may send in ``screenshot_png_b64`` (the key name predates
+#: JPEG; it holds the image's base64 whatever the format). Missing means PNG.
+IMAGE_MIMES = ("image/png", "image/jpeg")
 
 _SECURE_ROLE = "AXSecureTextField"
 _MAX_RENDERED_CHARS = 200
@@ -89,6 +92,9 @@ class ScreenState:
     #: never parsed from the wire, so the app cannot claim it. An image the app withheld
     #: (redaction could not finish) leaves it False: that is a privacy outcome, not a choice.
     image_omitted: bool = False
+    #: The format of ``screenshot_png_b64``: one of ``IMAGE_MIMES`` (A3). A client that
+    #: predates the field sent PNG, so missing on the wire means ``"image/png"``.
+    screenshot_mime: str = "image/png"
 
     def element(self, id: int) -> Element | None:
         """The element with this id, or ``None``."""
@@ -233,6 +239,7 @@ def parse_screen_state(payload: Mapping[str, Any]) -> ScreenState:
 
     return ScreenState(
         screenshot_png_b64=_get_str(payload, "screenshot_png_b64", "screen_state"),
+        screenshot_mime=_get_screenshot_mime(payload),
         width_pt=_get_int(payload, "width_pt", "screen_state"),
         height_pt=_get_int(payload, "height_pt", "screen_state"),
         scale=scale,
@@ -246,6 +253,17 @@ def parse_screen_state(payload: Mapping[str, Any]) -> ScreenState:
         perceive_id=_get_perceive_id(payload),
         window_fullscreen=fullscreen,
     )
+
+
+def _get_screenshot_mime(payload: Mapping[str, Any]) -> str:
+    """``screenshot_mime`` (A3): absent ⇒ ``"image/png"``; present ⇒ exactly one of the two
+    known types (no case folding, no aliases, no null)."""
+    if "screenshot_mime" not in payload:
+        return "image/png"
+    value = payload["screenshot_mime"]
+    if not isinstance(value, str) or value not in IMAGE_MIMES:
+        raise ValueError(f"screen_state: 'screenshot_mime' must be one of {IMAGE_MIMES}")
+    return value
 
 
 def _get_perceive_id(payload: Mapping[str, Any]) -> int:

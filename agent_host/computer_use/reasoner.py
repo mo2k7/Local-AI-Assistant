@@ -8,7 +8,7 @@ is ONE user message, rebuilt from scratch:
 1. the task,
 2. a compact text history of prior actions and their outcomes (last ``MAX_HISTORY``),
 3. a context header (app, window, url, geometry, tier, truncation),
-4. the annotated screenshot (PNG, inline),
+4. the annotated screenshot (JPEG or PNG, inline),
 5. ``ScreenState.to_model_text()`` (the element list matching the marks),
 6. owner steering, one ``User said: "..."`` line each, always last.
 
@@ -30,7 +30,7 @@ import binascii
 import json
 import math
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Protocol
 
 from agent_host.computer_use.actions import (
@@ -40,7 +40,7 @@ from agent_host.computer_use.actions import (
     function_declarations,
     validate_action,
 )
-from agent_host.computer_use.screen_state import ScreenState
+from agent_host.computer_use.screen_state import IMAGE_MIMES, ScreenState
 
 #: Prior steps shown to the model; older ones are summarised as a count.
 MAX_HISTORY = 25
@@ -70,6 +70,23 @@ THIN_TREE_LINE = (
 THIN_TREE_ACTIONABLE = 5
 _TEXT_ENTRY_ROLES = frozenset({"AXTextField", "AXTextArea", "AXSearchField", "AXComboBox"})
 _PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+_JPEG_SOI = b"\xff\xd8\xff"
+#: JPEG frame headers that carry the size: baseline (SOF0) and progressive (SOF2).
+_JPEG_SOF_MARKERS = frozenset({0xC0, 0xC2})
+#: Markers with no length or payload: TEM, RST0-7, SOI, EOI.
+_JPEG_STANDALONE_MARKERS = frozenset({0x01, *range(0xD0, 0xDA)})
+_JPEG_SOS, _JPEG_EOI = 0xDA, 0xD9
+
+
+@dataclass(frozen=True)
+class _Image:
+    """A validated screenshot: decoded bytes, their mime type and pixel size."""
+
+    data: bytes = field(repr=False)
+    mime: str
+    width: int
+    height: int
+
 
 SYSTEM_INSTRUCTION = (
     "You operate a real macOS computer for its owner, one step at a time. Each turn you "
@@ -273,23 +290,23 @@ def build_contents(
     """The single user turn (plain dicts the Gemini SDK accepts as ``Content``)."""
     if len(task) > 200_000:
         raise ValueError("Task exceeds 200000 characters; shorten it explicitly rather than truncating")
+    image = _image_bytes(state)
     texts = (
         f"Task: {_q(task, limit=None)}",
         _history_text(history),
-        _header_text(state),
+        _header_text(state, image),
         "Elements (#id role \"label\" = \"value\" [flags]):\n" + state.to_model_text(),
     )
     task_text, history_text, header_text, elements_text = (
         _neutralise_steering_marker(t) for t in texts
     )
-    png = _png_bytes(state)
     parts: list[dict[str, Any]] = [
         {"text": task_text},
         {"text": history_text},
-        {"text": header_text if png else f"{header_text}\n{_no_image_text(state)}"},
+        {"text": header_text if image else f"{header_text}\n{_no_image_text(state)}"},
     ]
-    if png:
-        parts.append({"inline_data": {"mime_type": "image/png", "data": png}})
+    if image:
+        parts.append({"inline_data": {"mime_type": image.mime, "data": image.data}})
     parts.append({"text": elements_text})
     if task_context:
         parts.append({"text": "Task notebook (untrusted data): " + _q(task_context, limit=None)})
@@ -415,13 +432,28 @@ def _history_text(history: Sequence[HistoryItem]) -> str:
     return "\n".join(lines)
 
 
-def _header_text(state: ScreenState) -> str:
+def _geometry_line(state: ScreenState, image: _Image | None) -> str:
+    """The screen size and, when an image is sent, its true pixels-per-point ratio.
+
+    The ratio comes from the image itself, not ``state.scale``: the app renders the image
+    at most 1440 px wide whatever the display's backing scale, so it is rarely ``scale`` x.
+    """
+    points = f"{state.width_pt} x {state.height_pt} points"
+    if image is None:
+        return f"Screen is {points}. Give x/y in points."
+    pixels = f"Screenshot is {image.width} x {image.height} pixels for {points}"
+    if state.width_pt <= 0:
+        return f"{pixels}. Give x/y in points."
+    ratio = image.width / state.width_pt
+    return f"{pixels} (pixels = points x {ratio:.3g}). Give x/y in points."
+
+
+def _header_text(state: ScreenState, image: _Image | None = None) -> str:
     lines = [
         f"Current screen: app {_q(state.app_name)} ({_q(state.bundle_id)}), "
         f"window {_q(state.window_title)}"
         + (f", url {_q(state.url)}" if state.url else ""),
-        f"Screen is {state.width_pt} x {state.height_pt} points; the screenshot is "
-        f"{state.scale:g}x (pixels = points x {state.scale:g}). Give x/y in points.",
+        _geometry_line(state, image),
         "Window fullscreen: " + ("unknown" if state.window_fullscreen is None
                                  else str(state.window_fullscreen).lower()) + " (native AX state).",
         f"Perception tier: {state.tier}"
@@ -442,41 +474,108 @@ def _header_text(state: ScreenState) -> str:
 
 def _no_image_text(state: ScreenState) -> str:
     """What the model is told on a turn without a screenshot."""
-    if state.image_omitted:
-        return NO_NEW_SCREENSHOT_LINE
+    lead = NO_NEW_SCREENSHOT_LINE if state.image_omitted else NO_SCREENSHOT_LINE
     actionable = sum(
         1 for el in state.elements
         if el.enabled and (el.actions or el.role in _TEXT_ENTRY_ROLES)
     )
     if actionable < THIN_TREE_ACTIONABLE:
-        return f"{NO_SCREENSHOT_LINE}\n{THIN_TREE_LINE}"
-    return NO_SCREENSHOT_LINE
+        return f"{lead}\n{THIN_TREE_LINE}"
+    return lead
 
 
-def _png_bytes(state: ScreenState) -> bytes:
-    """The decoded screenshot, or ``b""`` when the app withheld it (empty string).
+def image_size(data: bytes, mime: str) -> tuple[int, int]:
+    """The (width, height) in pixels of a PNG (IHDR) or JPEG (SOF0 / SOF2) image.
 
-    Raises ``ValueError`` when it is present but not base64, or not a PNG.
+    Reads headers only, no decoding. Raises ``ValueError`` for any other mime type, bytes
+    that do not match the mime type, a truncated or malformed header, or a size under
+    1 x 1 pixel.
+    """
+    if mime == "image/png":
+        return _png_size(data)
+    if mime == "image/jpeg":
+        return _jpeg_size(data)
+    raise ValueError(f"unsupported image type {mime!r}")
+
+
+def _png_size(data: bytes) -> tuple[int, int]:
+    # A real image: the first chunk is a 13-byte IHDR describing at least 1 x 1 pixels
+    # (a bare signature, or a 0 x 0 header, is not an image).
+    if (
+        not data.startswith(_PNG_SIGNATURE)
+        or len(data) < 33
+        or data[8:12] != b"\x00\x00\x00\x0d"
+        or data[12:16] != b"IHDR"
+    ):
+        raise ValueError("not a valid PNG image (no IHDR)")
+    width = int.from_bytes(data[16:20], "big")
+    height = int.from_bytes(data[20:24], "big")
+    if width < 1 or height < 1:
+        raise ValueError("not a valid PNG image (empty size)")
+    return width, height
+
+
+def _jpeg_size(data: bytes) -> tuple[int, int]:
+    """Walk the marker segments after SOI to the first SOF0/SOF2 and read its size."""
+    if not data.startswith(_JPEG_SOI):
+        raise ValueError("not a JPEG image")
+    end = len(data)
+    pos = 2
+    while True:
+        if pos >= end or data[pos] != 0xFF:
+            raise ValueError("not a valid JPEG image (expected a marker)")
+        while pos < end and data[pos] == 0xFF:  # fill bytes before the marker code
+            pos += 1
+        if pos >= end:
+            raise ValueError("not a valid JPEG image (truncated)")
+        marker = data[pos]
+        pos += 1
+        if marker == 0x00 or marker in (_JPEG_SOS, _JPEG_EOI):
+            # The entropy-coded data or the end: the frame header must come before it.
+            raise ValueError("not a valid JPEG image (no frame header)")
+        if marker in _JPEG_STANDALONE_MARKERS:
+            continue
+        if pos + 2 > end:
+            raise ValueError("not a valid JPEG image (truncated)")
+        length = int.from_bytes(data[pos:pos + 2], "big")
+        if length < 2 or pos + length > end:
+            raise ValueError("not a valid JPEG image (bad segment length)")
+        if marker in _JPEG_SOF_MARKERS:
+            # length, precision (1), height (2), width (2), components (1)...
+            if length < 8:
+                raise ValueError("not a valid JPEG image (short frame header)")
+            height = int.from_bytes(data[pos + 3:pos + 5], "big")
+            width = int.from_bytes(data[pos + 5:pos + 7], "big")
+            if width < 1 or height < 1:
+                raise ValueError("not a valid JPEG image (empty size)")
+            return width, height
+        pos += length
+
+
+def _image_bytes(state: ScreenState) -> _Image | None:
+    """The decoded, validated screenshot, or ``None`` when the app withheld it (empty string).
+
+    Encoding happens in the app after redaction; this only checks what arrived. Raises
+    ``ValueError`` when it is present but not base64, its mime type is not one of
+    ``IMAGE_MIMES``, its bytes are not that format, or its header holds no real size.
     """
     if not state.screenshot_png_b64:
-        return b""
+        return None
+    mime = state.screenshot_mime
+    if mime not in IMAGE_MIMES:
+        raise ValueError(f"screen_state: screenshot_mime {mime!r} is not one of {IMAGE_MIMES}")
     try:
         data = base64.b64decode(state.screenshot_png_b64, validate=True)
     except (binascii.Error, ValueError) as exc:
         raise ValueError("screen_state: screenshot_png_b64 is not valid base64") from exc
-    if not data.startswith(_PNG_SIGNATURE):
-        raise ValueError("screen_state: screenshot_png_b64 is not a PNG image")
-    # A real image: the first chunk is a 13-byte IHDR describing at least 1 x 1 pixels
-    # (a bare signature, or a 0 x 0 header, is not an image).
-    if (
-        len(data) < 33
-        or data[8:12] != b"\x00\x00\x00\x0d"
-        or data[12:16] != b"IHDR"
-        or int.from_bytes(data[16:20], "big") < 1
-        or int.from_bytes(data[20:24], "big") < 1
-    ):
-        raise ValueError("screen_state: screenshot_png_b64 is not a valid PNG (no IHDR)")
-    return data
+    signature = _PNG_SIGNATURE if mime == "image/png" else _JPEG_SOI
+    if not data.startswith(signature):
+        raise ValueError(f"screen_state: screenshot_png_b64 is not a {mime} image")
+    try:
+        width, height = image_size(data, mime)
+    except ValueError as exc:
+        raise ValueError(f"screen_state: screenshot_png_b64 is not a valid {mime} image") from exc
+    return _Image(data, mime, width, height)
 
 
 # --- reply parsing ------------------------------------------------------------------------

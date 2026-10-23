@@ -129,7 +129,7 @@ final class ScreenCaptureService: Sendable {
     /// of `targetPid` (never one of this process). Every included window's
     /// frame and layer is returned, so the provider can check, after the scan,
     /// that the image holds nothing the secure scan did not walk (Ruling 70).
-    func captureLiveScreenshot(targetPid: pid_t, maxLongEdge: Int = 1920) async throws -> LiveScreenshot {
+    func captureLiveScreenshot(targetPid: pid_t, maxLongEdge: Int = ScreenCaptureService.liveMaxLongEdge) async throws -> LiveScreenshot {
         // The ScreenCaptureKit call is the permission probe (as in
         // PermissionsManager): without the grant it throws — fail closed.
         let content: SCShareableContent
@@ -161,16 +161,32 @@ final class ScreenCaptureService: Sendable {
                 == display.displayID
         }?.backingScaleFactor ?? 2.0
         // Render straight at the target size (no full-res capture + resample).
-        let longest = Double(max(widthPt, heightPt))
-        let factor = min(Double(backing), Double(maxLongEdge) / max(longest, 1))
+        let size = Self.liveCaptureSize(widthPt: widthPt, heightPt: heightPt, backingScale: Double(backing),
+                                        maxLongEdge: maxLongEdge)
         let config = SCStreamConfiguration()
-        config.width = max(1, Int((Double(widthPt) * factor).rounded()))
-        config.height = max(1, Int((Double(heightPt) * factor).rounded()))
+        config.width = size.width
+        config.height = size.height
         config.showsCursor = true
 
         let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
         return LiveScreenshot(image: image, widthPt: widthPt, heightPt: heightPt, scale: Double(backing),
                               windows: windows.map { CapturedWindow(frame: $0.frame, layer: $0.windowLayer) })
+    }
+
+    /// The longest edge, in pixels, of a live computer-use capture (A3). The model reads a
+    /// 1440 px image as well as a 1920 px one, at a fraction of the encode, upload and
+    /// token cost.
+    static let liveMaxLongEdge = 1440
+
+    /// The pixel size a live capture is rendered at (pure, for tests): the display's
+    /// backing scale, reduced so the long edge is at most `maxLongEdge`. Never above the
+    /// backing scale, so a small display is not scaled up.
+    static func liveCaptureSize(widthPt: Int, heightPt: Int, backingScale: Double,
+                                maxLongEdge: Int) -> (width: Int, height: Int) {
+        let longest = Double(max(widthPt, heightPt))
+        let factor = min(backingScale, Double(maxLongEdge) / max(longest, 1))
+        return (max(1, Int((Double(widthPt) * factor).rounded())),
+                max(1, Int((Double(heightPt) * factor).rounded())))
     }
 
     /// The windows a live capture includes (pure, for tests): on-screen
