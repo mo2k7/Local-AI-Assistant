@@ -1,0 +1,20 @@
+{
+  "task": "In the Mail tab, write to priya@example.org with the subject 'Q3 budget review' and the body 'Hi Priya, the Q3 budget is ready for your review. Thanks, Sam' and send it.",
+  "before": {
+    "model_calls": 11,
+    "image_captures": 16,
+    "perceives": 16,
+    "acts": 7,
+    "prompt_bytes_per_call": 879500,
+    "agent_s": 98.07
+  },
+  "after": {
+    "model_calls": 5,
+    "image_captures": 9,
+    "perceives": 17,
+    "acts": 6,
+    "prompt_bytes_per_call": 141869,
+    "agent_s": 28.56
+  },
+  "note": "Work counts are exact (the real session ran); seconds are the latency model's."
+}
