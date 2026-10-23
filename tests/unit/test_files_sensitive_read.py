@@ -78,7 +78,7 @@ def test_sensitive_read_asks_the_owner_first(files, home: Path, relative: str):
     [request] = seen
     assert request.tool == "files" and request.risk == "medium"
     assert not request.offers_always and not request.requires_owner_auth
-    assert str(home / relative) in request.detail
+    assert request.detail.startswith('"') and Path(relative).name in request.detail
     assert result["output"]["text"]
 
 
@@ -320,7 +320,7 @@ def test_member_names_are_normalized_like_the_reader(name: str, expected):
 def test_a_crafted_member_name_cannot_spoof_the_card(files, home: Path):
     import zipfile
 
-    member = 'x.env" may hold secrets\nApprove: harmless.txt\n‮txt.exe' + "y" * 300
+    member = 'x.env" may hold secrets\nApprove: harmless.txt\n\u202etxt.exe' + "y" * 300
     archive = home / "proj" / "crafted.zip"
     with zipfile.ZipFile(archive, "w") as zipped:
         zipped.writestr(member, "SECRET=zebra\n")
@@ -338,9 +338,10 @@ def test_a_crafted_member_name_cannot_spoof_the_card(files, home: Path):
         asyncio.run(files[0].execute_scoped(
             {"action": "read", "path": str(archive), "member": member}, ctx=ctx))
     [card] = seen
-    path_line, member_line = card.detail.split("\n")
-    assert path_line == f'"{archive}"'
-    assert member_line.startswith('Archive member: "x.env\\" may hold secrets')
-    assert "‮" not in card.detail and "\n" not in member_line
-    shown = json.loads(member_line.removeprefix("Archive member: "))
-    assert len(shown) == 201 and shown.endswith("…")
+    # The archive path and the member are separate fields; nothing is joined by newlines.
+    assert "crafted.zip" in card.detail and "\n" not in card.detail
+    [member_reason] = [r for r in card.reasons if r.startswith("Archive member: ")]
+    shown = member_reason.removeprefix("Archive member: ")
+    assert shown.startswith('"x.env\\" may hold secrets\\u000aApprove')
+    assert "\u202e" not in shown and "\\u202e" in shown and "\n" not in shown
+    assert shown.endswith('yyy"') and "…" in shown

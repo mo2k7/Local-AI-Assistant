@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from agent_host.adapters.tools.files.find import FileFinder, Scanner
-from agent_host.adapters.tools.files.changes import FileChanges
+from agent_host.adapters.tools.files.changes import FileChanges, _display
 from agent_host.adapters.tools._path_security import normalize_user_path
 from agent_host.adapters.tools.files.info import file_info
 from agent_host.adapters.tools.files.read import read_file
@@ -95,13 +95,6 @@ _ACTIONS = frozenset({
 })
 
 
-def _display_path(path: Path) -> str:
-    """A path on a card, with format characters escaped (as on the apply card)."""
-    from agent_host.adapters.tools.files.changes import _display
-
-    return _display(str(path))
-
-
 def _describe(exc: BaseException) -> str:
     if isinstance(exc, OSError) and exc.strerror:
         return f"{exc.strerror}: {exc.filename}" if exc.filename else exc.strerror
@@ -118,23 +111,6 @@ SENSITIVE_MEMBER_REFUSAL = (
     "The archive member {member} in {path} may hold secrets (keys, tokens or credentials), "
     "so reading it needs the owner's approval on a card, which was not given."
 )
-
-
-# Ruling 82a's command-text rule (tests/fixtures/shell/grant_rules.json "command_text"),
-# used here for display: C0 controls (tab and LF included: a card line stays one line),
-# DEL, C1 controls, bidi controls and the Unicode line/paragraph separators.
-_UNSAFE_DISPLAY_RE = re.compile(
-    "[\x00-\x1f\x7f\x80-\x9f\u200e\u200f\u202a-\u202e\u2066-\u2069\u2028\u2029]")
-_MEMBER_DISPLAY_MAX = 200
-
-
-def _member_for_card(name: str) -> str:
-    """An archive member name as quoted data on a card: unsafe characters removed,
-    capped at 200 characters with an ellipsis (Ruling 81b, fourth addendum)."""
-    text = _UNSAFE_DISPLAY_RE.sub("", name)
-    if len(text) > _MEMBER_DISPLAY_MAX:
-        text = text[:_MEMBER_DISPLAY_MAX] + "…"
-    return json.dumps(text, ensure_ascii=False)
 
 
 @dataclass
@@ -309,8 +285,9 @@ class FilesPlugin:
             decision = await ctx.request_approval(ApprovalRequest(
                 tool="files",
                 title="Read a sensitive file",
-                detail=f"{_display_path(path)}\nArchive member: {_member_for_card(member)}",
-                reasons=("reads sensitive file (keys, tokens or credentials)",),
+                detail=_display(str(path)),
+                reasons=("reads sensitive file (keys, tokens or credentials)",
+                         f"Archive member: {_display(member)}"),
                 risk="medium",
                 offers_always=False,
                 requires_owner_auth=False,
@@ -343,7 +320,7 @@ class FilesPlugin:
             decision = await ctx.request_approval(ApprovalRequest(
                 tool="files",
                 title="Read a sensitive file",
-                detail=str(path),
+                detail=_display(str(path)),
                 reasons=("reads sensitive file (keys, tokens or credentials)",),
                 risk="medium",
                 offers_always=False,
@@ -351,7 +328,7 @@ class FilesPlugin:
             ))
         if decision != "once":
             raise ToolExecutionError(
-                SENSITIVE_READ_REFUSAL.format(path=path), error_type="permission"
+                SENSITIVE_READ_REFUSAL.format(path=_display(str(path))), error_type="permission"
             )
         return path
 
@@ -395,7 +372,7 @@ class FilesPlugin:
                     # Ruling 81b: only a read the owner approved on its card returns content.
                     return Failure(AgentError(
                         ErrorCode.PERMISSION,
-                        SENSITIVE_READ_REFUSAL.format(path=checked.value),
+                        SENSITIVE_READ_REFUSAL.format(path=_display(str(checked.value))),
                         source="files",
                     ))
                 if arguments["action"] == "info":
@@ -434,8 +411,8 @@ class FilesPlugin:
                     return Failure(AgentError(
                         ErrorCode.PERMISSION,
                         SENSITIVE_MEMBER_REFUSAL.format(
-                            member=_member_for_card(str(content["sensitive_member"])),
-                            path=checked.value),
+                            member=_display(str(content["sensitive_member"])),
+                            path=_display(str(checked.value))),
                         source="files",
                     ))
                 return Success({**content, "path": str(checked.value)})

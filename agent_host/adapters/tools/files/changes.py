@@ -21,13 +21,32 @@ from agent_host.contracts.types.approval import ApprovalRequest
 from agent_host.contracts.types.result import Failure
 
 
+#: Ruling 81b (fifth addendum): long values keep their head and their tail (the
+#: basename) on a card: the first and last this many characters, "…" between.
+DISPLAY_KEEP = 100
+_ESCAPED_CATEGORIES = frozenset({"Cc", "Cf", "Zl", "Zp"})
+
+
 def _display(value: Any) -> str:
-    """JSON-quoted path for the approval card. Format characters (bidi overrides,
-    isolates, zero-width, BOM) are escaped so a name cannot display misleadingly."""
-    text = json.dumps(value, ensure_ascii=False)
-    return "".join(
-        f"\\u{ord(ch):04x}" if unicodedata.category(ch) == "Cf" else ch for ch in text
-    )
+    """THE sanitizer for untrusted text on any `files` card (and in its messages): a
+    quoted value in which every control, format (bidi overrides and isolates included,
+    zero-width, BOM), line- or paragraph-separator character is shown as visible
+    ``\\uXXXX`` text, never hidden or stripped; ``"`` and ``\\`` are escaped. A
+    value longer than 2 x DISPLAY_KEEP + 1 characters is cut in the middle, so its
+    basename stays visible."""
+    text = "null" if value is None else str(value)
+    if len(text) > 2 * DISPLAY_KEEP + 1:
+        text = text[:DISPLAY_KEEP] + "…" + text[-DISPLAY_KEEP:]
+    out = []
+    for ch in text:
+        if ch in '"\\':
+            out.append("\\" + ch)
+        elif unicodedata.category(ch) in _ESCAPED_CATEGORIES:
+            code = ord(ch)
+            out.append(f"\\u{code:04x}" if code <= 0xFFFF else f"\\U{code:08x}")
+        else:
+            out.append(ch)
+    return '"' + "".join(out) + '"' if value is not None else "null"
 
 
 # A direct (unapproved) copy is bounded so it cannot fill the disk without review.
@@ -203,11 +222,12 @@ class FileChanges:
             digest = hashlib.sha256(json.dumps(plan, sort_keys=True).encode()).hexdigest()
             protected, _refusals, paths = self.assess(plan["ops"])
             reasons = ["Apply the exact reviewed file-operation plan"]
-            reasons += [f"Changes a protected location: {item}" for item in protected[:10]]
+            reasons += [f"Changes a protected location: {_display(item)}"
+                        for item in protected[:10]]
             if len(protected) > 10:
                 reasons.append(f"…and {len(protected) - 10} more protected paths")
             secrets = self.sensitive_sources(plan["ops"])
-            reasons += [f"Copies or moves a file that may hold secrets: {item}"
+            reasons += [f"Copies or moves a file that may hold secrets: {_display(item)}"
                         for item in secrets[:10]]
             if len(secrets) > 10:
                 reasons.append(f"…and {len(secrets) - 10} more files that may hold secrets")
@@ -245,12 +265,12 @@ class FileChanges:
             source = self.path(str(op["src"]), exists=False)
             entries = _tree(source)
             if entries is None:
-                found.append(f"{_display(str(source))} ({_TOO_MANY})")
+                found.append(f"{source} ({_TOO_MANY})")
                 continue
             for relative, _link in entries:
                 target = _under(source, relative)
                 if sensitive_read(target, self.home):
-                    text = _display(str(target))
+                    text = str(target)
                     if text not in found:
                         found.append(text)
         return found
@@ -289,18 +309,18 @@ class FileChanges:
             source = self.path(str(op["src"]), exists=False)
             entries = _tree(source)
             if entries is None:
-                add(f"{_display(str(source))} ({_TOO_MANY})")
+                add(f"{source} ({_TOO_MANY})")
                 entries = [(Path("."), source.is_symlink())]
             elif _has_git_component(source) or any(
                 _has_git_component(rel) for rel, _link in entries
             ):
-                add(f"{_display(str(source))} (contains a .git folder)")
+                add(f"{source} (contains a .git folder)")
             if kind in ("copy", "move", "rename") and any(link for _rel, link in entries):
                 refusals.append(SYMLINK_TREE_REFUSAL)
             if kind in ("move", "rename", "delete"):
                 for relative, _link in entries:
                     if self._is_protected(_under(source, relative)):
-                        add(_display(str(_under(source, relative))), _under(source, relative))
+                        add(str(_under(source, relative)), _under(source, relative))
             if op.get("dest"):
                 requested = self.path(str(op["dest"]), exists=False)
                 try:
@@ -314,16 +334,15 @@ class FileChanges:
                         if live_git_hook(target):
                             refusals.append(LIVE_HOOK_REFUSAL.format(path=_display(str(target))))
                         elif self._is_protected(target):
-                            add(_display(str(target)), target)
+                            add(str(target), target)
                 if policy == "overwrite" and (requested.exists() or requested.is_symlink()):
                     existing = _tree(requested)
                     if existing is None:
-                        add(f"{_display(str(requested))} ({_TOO_MANY})")
+                        add(f"{requested} ({_TOO_MANY})")
                     else:
                         for relative, _link in existing:
                             if self._is_protected(_under(requested, relative)):
-                                add(_display(str(_under(requested, relative))),
-                                    _under(requested, relative))
+                                add(str(_under(requested, relative)), _under(requested, relative))
                 if policy == "rename" and len(protected) > before:
                     refusals.append(RENAME_POLICY_REFUSAL)
         return protected, list(dict.fromkeys(refusals)), frozenset(paths)
