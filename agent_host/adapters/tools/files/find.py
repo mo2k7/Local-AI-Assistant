@@ -60,6 +60,11 @@ class FileFinder:
             notes.append("Local scanner unavailable; showing Spotlight results.")
         else:
             hits.extend(scanned)
+            if getattr(self.scanner, "content_paused", False):
+                notes.append(
+                    "File contents were not searched locally (earlier reads are still "
+                    "stuck on a slow volume); names and Spotlight results are shown."
+                )
         extensions = {str(ext).lower().lstrip(".") for ext in arguments.get("extensions", [])}
         after = arguments.get("modified_after")
         minimum = 0.0

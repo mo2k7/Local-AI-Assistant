@@ -10,6 +10,7 @@ These tests use seams and temporary trees; they never touch the real ~/Documents
 import asyncio
 import os
 import stat
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -140,3 +141,71 @@ def test_default_scanner_reads_real_st_flags(tmp_path: Path) -> None:
     assert stat.S_ISREG(status.st_mode)
     assert status.st_flags & SF_DATALESS == 0
     assert SF_DATALESS == 0x40000000
+
+
+class _NoSpotlight:
+    async def query(self, text, roots, limit):
+        return []
+
+
+def _hung_plugin(root: Path, release: threading.Event, calls: list, limit: float = 0.5):
+    from agent_host.adapters.storage.in_memory_plan_store import InMemoryPlanStore
+    from agent_host.adapters.tools.files import FilesPlugin
+
+    def hung_read(path: Path, size: int) -> bytes:
+        calls.append(path)
+        release.wait(4.0)  # A read on a hung network volume or a file being fetched.
+        return b"nothing"
+
+    scanner = FileScanner([root], read_head=hung_read, deadline_seconds=limit)
+    return FilesPlugin(allowed_roots=[root], plan_store=InMemoryPlanStore(),
+                       spotlight=_NoSpotlight(), scanner=scanner)
+
+
+def test_find_through_the_plugin_returns_within_the_deadline(tmp_path: Path) -> None:
+    """Re-review N1: asyncio.run joined the default executor, so FilesPlugin.execute
+    waited for the stuck read (4 s) even though query() had given up."""
+    root = tmp_path / "Documents"
+    _tree(root, 20)
+    (root / "folder3" / "zebra report.txt").write_text("x")
+    release, calls = threading.Event(), []
+    plugin = _hung_plugin(root, release, calls)
+    try:
+        started = time.monotonic()
+        result = plugin.execute({"action": "find", "query": "zebra"})
+        elapsed = time.monotonic() - started
+        assert elapsed < 0.5 + 0.3, elapsed
+        assert calls, "the hung read was reached"
+        names = [Path(row["path"]).name for row in result.unwrap()["results"]]
+        assert "zebra report.txt" in names or names == []
+    finally:
+        release.set()
+
+
+def test_abandoned_workers_are_capped_and_content_reads_pause(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agent_host.adapters.tools.files import scan as scan_module
+
+    monkeypatch.setattr(scan_module, "MAX_ABANDONED_SCANS", 2)
+    root = tmp_path / "Documents"
+    _tree(root, 20)
+    (root / "folder1" / "zebra notes.md").write_text("x")
+    release, calls = threading.Event(), []
+    plugin = _hung_plugin(root, release, calls, limit=0.3)
+    try:
+        for _ in range(2):  # Two finds leave two workers stuck in reads.
+            plugin.execute({"action": "find", "query": "zebra"})
+        reads_before = len(calls)
+        started = time.monotonic()
+        result = plugin.execute({"action": "find", "query": "zebra"}).unwrap()
+        assert time.monotonic() - started < 0.3 + 0.3
+        assert len(calls) == reads_before, "no content read while the cap is reached"
+        assert [Path(row["path"]).name for row in result["results"]] == ["zebra notes.md"]
+        assert any("content" in note.lower() for note in result["notes"]), result["notes"]
+    finally:
+        release.set()
+    deadline = time.monotonic() + 5
+    while scan_module._abandoned_count() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert scan_module._abandoned_count() == 0  # Finished workers are released.

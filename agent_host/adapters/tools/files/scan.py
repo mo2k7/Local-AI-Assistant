@@ -29,6 +29,18 @@ _HEAD_BYTES = 65536
 _CONTENT_BUDGET = 4 * 1024 * 1024
 
 
+# Scans still blocked in a read after their caller's deadline. Bounded so stuck
+# volumes cannot pile up threads: at the cap, scans skip content reads.
+MAX_ABANDONED_SCANS = 8
+_ABANDONED = [0]
+_ABANDONED_LOCK = threading.Lock()
+
+
+def _abandoned_count() -> int:
+    with _ABANDONED_LOCK:
+        return _ABANDONED[0]
+
+
 @dataclass(frozen=True)
 class ScanHit:
     path: Path
@@ -62,27 +74,59 @@ class FileScanner:
         self._deadline = deadline_seconds
         self._lstat = lstat
         self._read_head = read_head
+        self.content_paused = False
 
     async def query(self, text: str, *, limit: int, include_hidden: bool) -> list[ScanHit]:
-        """Hits found within the deadline. A read that blocks past it is abandoned:
-        the worker stops before its next open, and the caller already has its answer."""
+        """Hits found within the deadline, however long a read blocks.
+
+        The scan runs on its own daemon thread, never the loop's default executor
+        (asyncio.run joins that on shutdown, which made `find` wait for a stuck
+        read). A worker still running at the deadline is abandoned: it stops before
+        its next open and finishes in the background. While MAX_ABANDONED_SCANS are
+        outstanding, new scans match names and metadata only (no content reads).
+        """
         hits: list[ScanHit] = []
         stop = threading.Event()
-        worker = asyncio.ensure_future(
-            asyncio.to_thread(self._scan, text, limit, include_hidden, hits, stop)
-        )
-        worker.add_done_callback(lambda task: task.cancelled() or task.exception())
+        loop = asyncio.get_running_loop()
+        done = asyncio.Event()
+        read_content = _abandoned_count() < MAX_ABANDONED_SCANS
+        self.content_paused = not read_content
+        state = {"abandoned": False, "finished": False}
+
+        def notify() -> None:
+            try:
+                loop.call_soon_threadsafe(done.set)
+            except RuntimeError:
+                pass  # The caller's loop is already closed; nobody is waiting.
+
+        def run() -> None:
+            try:
+                self._scan(text, limit, include_hidden, hits, stop, read_content=read_content)
+            except Exception:
+                pass  # Partial hits are still returned; errors never escape a thread.
+            finally:
+                with _ABANDONED_LOCK:
+                    state["finished"] = True
+                    if state["abandoned"]:
+                        _ABANDONED[0] -= 1
+                notify()
+
+        threading.Thread(target=run, name="files-scan", daemon=True).start()
         try:
-            await asyncio.wait_for(asyncio.shield(worker), self._deadline + 0.2)
+            await asyncio.wait_for(done.wait(), self._deadline + 0.2)
         except TimeoutError:
             pass
         finally:
             stop.set()
+            with _ABANDONED_LOCK:
+                if not state["finished"]:
+                    state["abandoned"] = True
+                    _ABANDONED[0] += 1
         return list(hits)
 
     def _scan(
         self, text: str, limit: int, include_hidden: bool, hits: list[ScanHit],
-        stop: threading.Event,
+        stop: threading.Event, *, read_content: bool = True,
     ) -> None:
         matcher = QueryMatcher(text)
         tokens = matcher.tokens
@@ -153,6 +197,7 @@ class FileScanner:
                         snippet = ""
                         if (
                             matched is NO_MATCH
+                            and read_content
                             and budget > 0
                             and match_name_text.rpartition(".")[2].lower() in CONTENT_TYPES
                             and "." in match_name_text
