@@ -62,45 +62,70 @@ def _format_exception_message(exc: BaseException, *, fallback: str = "Internal s
 
 
 class _SlidingWindowRateLimiter:
-    """Per-client sliding-window rate limiter."""
+    """Per-client sliding-window rate limiter with separate buckets (Rulings 76h/76i).
 
-    # The shell run messages are the app's answers to runs the backend itself started
-    # (docs/shell-protocol.md §3: checked for run, connection and seq, else dropped). A
-    # model running quick commands sends two per command, so counting them refused the
-    # final shell.done of a finished run and the model was told it timed out.
-    _EXEMPT_METHODS = frozenset({
-        "auth.hello", "ping",
+    - Run replies (the app's answers to runs the BACKEND started: shell output/done/
+      stop/jobs and computer-use screen_state/act_result) share a high-capacity bucket
+      of ``RUN_REPLY_MAX`` per ``RUN_REPLY_WINDOW_S``. A model running quick commands,
+      or a computer-use observe polling fast perceives, sends far more than 30 in 10 s;
+      a dropped shell.done or act_result left a finished run looking timed out or
+      wedged the task. Their handlers still check run, connection and seq and drop a
+      mismatch cheaply; the bucket bounds a flood from a buggy or compromised app.
+    - The owner's own answers and controls (tool.confirm, computer.control,
+      computer.stop) have their own bucket, so no burst of other traffic starves them.
+    - Every other RPC (settings included) keeps ``max_requests`` per ``window_seconds``.
+    """
+
+    _EXEMPT_METHODS = frozenset({"auth.hello", "ping"})
+    RUN_REPLY_METHODS = frozenset({
         "shell.output", "shell.done", "shell.stop", "shell.jobs",
+        "computer.screen_state", "computer.act_result",
     })
+    RUN_REPLY_MAX = 2000
+    RUN_REPLY_WINDOW_S = 10.0
+    OWNER_CONTROL_METHODS = frozenset({"tool.confirm", "computer.control", "computer.stop"})
+    OWNER_CONTROL_MAX = 300
+    OWNER_CONTROL_WINDOW_S = 10.0
 
     def __init__(self, max_requests: int, window_seconds: float):
         if max_requests <= 0 or window_seconds <= 0:
             raise ValueError("max_requests and window_seconds must be positive")
         self._max_requests = max_requests
         self._window_seconds = window_seconds
-        self._windows: dict[str, deque[float]] = {}
+        self._windows: dict[tuple[str, str], deque[float]] = {}
+
+    def limits(self, method: str) -> tuple[str, int, float]:
+        """The bucket ``method`` counts in: (name, max requests, window seconds)."""
+        if method in self.RUN_REPLY_METHODS:
+            return "run", self.RUN_REPLY_MAX, self.RUN_REPLY_WINDOW_S
+        if method in self.OWNER_CONTROL_METHODS:
+            return "owner", self.OWNER_CONTROL_MAX, self.OWNER_CONTROL_WINDOW_S
+        return "general", self._max_requests, self._window_seconds
 
     def check(self, client_id: str, method: str) -> bool:
         """Return True if the request is allowed, False if rate-limited."""
         if method in self._EXEMPT_METHODS:
             return True
+        bucket, max_requests, window_seconds = self.limits(method)
         now = time.monotonic()
-        window = self._windows.get(client_id)
+        key = (client_id, bucket)
+        window = self._windows.get(key)
         if window is None:
             window = deque()
-            self._windows[client_id] = window
-        cutoff = now - self._window_seconds
+            self._windows[key] = window
+        cutoff = now - window_seconds
         # Prune expired entries
         while window and window[0] < cutoff:
             window.popleft()
-        if len(window) >= self._max_requests:
+        if len(window) >= max_requests:
             return False
         window.append(now)
         return True
 
     def remove_client(self, client_id: str) -> None:
         """Remove tracking state for a disconnected client."""
-        self._windows.pop(client_id, None)
+        for key in [key for key in self._windows if key[0] == client_id]:
+            del self._windows[key]
 
 
 @dataclass
@@ -618,11 +643,11 @@ class IPCServer:
 
                 if not self._rate_limiter.check(client_id, request.method):
                     logger.warning("Rate limiting client %s for method %s", client_id, request.method)
+                    _bucket, limit, window = self._rate_limiter.limits(request.method)
                     await client.send(
                         ErrorMessage.rate_limited(
                             request.id,
-                            f"Exceeded {self._rate_limiter._max_requests} requests "
-                            f"per {self._rate_limiter._window_seconds}s window",
+                            f"Exceeded {limit} requests per {window}s window",
                         ).to_bytes()
                     )
                     continue
