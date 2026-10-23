@@ -17,6 +17,7 @@ to skip the budgets on slow or loaded machines.
 
 from __future__ import annotations
 
+import importlib
 import json
 import os
 import random
@@ -27,9 +28,10 @@ from pathlib import Path
 import pytest
 
 from agent_host.adapters.tools.shell import classifier
-from agent_host.adapters.tools.shell.redact import redact
+from agent_host.adapters.tools.shell.redact import PATTERNS, SecretPattern, redact
 
 from .shell_perf_workload import (
+    FIXTURES,
     SNAPSHOT_PATH,
     Workload,
     build_workload,
@@ -42,6 +44,10 @@ from .shell_perf_workload import (
     run_entry,
     sha,
 )
+
+
+redact_mod = importlib.import_module("agent_host.adapters.tools.shell.redact")
+SECRETS = FIXTURES / "secrets.json"
 
 
 @pytest.fixture(scope="module")
@@ -253,3 +259,82 @@ def test_corpus_covers_the_workload(workload: Workload) -> None:
 def test_snapshot_file_is_current_format(snapshot: dict) -> None:
     assert set(snapshot) == {"classify", "redact", "redact_fuzz_sha256", "redact_examples"}
     assert Path(SNAPSHOT_PATH).name == "perf_equivalence.json"
+
+
+# ---------------------------------------------------------------------------
+# Redaction accelerators
+# ---------------------------------------------------------------------------
+
+
+def _finder_texts() -> list[str]:
+    examples = [example for entry in json.loads(SECRETS.read_text())
+                for example in entry["examples"]]
+    framed = [f"{pre}{ex}{post}" for ex in examples
+              for pre, post in (("", ""), ("x", "x"), (" ", "\n"), ("_", "="), ("é", "日"))]
+    big = mixed_output()
+    return (framed + _alternative_texts() + fuzz_samples(1500)
+            + [big[i:i + 4096] for i in range(0, 65536, 4096)])
+
+
+def _alternative_texts() -> list[str]:
+    """One text per literal alternative of each accelerated pattern."""
+    body = "Ab0" * 20
+    texts = [f"x {p}{'A' * 16} y" for p in (
+        "AKIA", "ASIA", "ABIA", "ACCA", "AGPA", "AIDA", "AIPA", "ANPA", "ANVA", "AROA", "APKA",
+        "ASCA")]
+    texts += [f"{p}_{body}" for p in ("ghp", "gho", "ghu", "ghs", "ghr")]
+    texts += [f"github_pat_{body}", f"sk-ant-{body}", f"MII{body}", f"AIza{body}",
+              f"ya29.{body}", f"eyJ{body}.eyJ{body}.{body}"]
+    texts += [f"sk-{kind}{body}" for kind in ("", "proj-", "svcacct-", "admin-")]
+    texts += [f"{a}_{b}_{body}" for a in ("sk", "rk") for b in ("live", "test")]
+    texts += [f"xox{c}-{body}" for c in "baprs"]
+    keys = ["api_key", "api-key", "apikey", "access_key", "accesskey", "private_key",
+            "client_secret", "secret", "token", "passwd", "password", "credential",
+            "credentials", "pass", "auth", "_pass", "-auth", ".pwd", "x_pwd_y", "my.auth.z"]
+    for key in keys:
+        for variant in (key, key.upper(), key.replace("s", "ſ").replace("i", "ı")
+                        .replace("k", "K")):
+            texts += [f"{variant}=hunter2hunter2", f'{variant}: "hunter2 x"', f"{variant} => 'abcdef'"]
+    for header in ("bearer", "BEARER", "Bearer"):
+        texts.append(f"Authorization: {header} {body}")
+    for kind in ("basic", "token", "BASIC", "Token"):
+        texts += [f"authorization: {kind} {body}", f"AUTHORIZATION:{kind} {body}"]
+    texts += [f"aws_secret_access_key = {'w' * 40}", f"AWSSECRETACCESSKEY:{'w' * 40}",
+              f"aİws_secret_access_Key={'w' * 40}"]
+    return texts
+
+
+def test_every_accelerator_is_active() -> None:
+    # A stale pin silently falls back to plain sub (correct but slow): catch it here.
+    accelerated = {p.name for p in PATTERNS if p.finder is not None or p.required is not None}
+    assert accelerated == set(redact_mod._ACCELERATORS)
+
+
+@pytest.mark.parametrize("pattern", [p for p in PATTERNS if p.finder is not None],
+                         ids=lambda p: p.name)
+def test_finders_match_wherever_their_pattern_can_start(pattern: SecretPattern) -> None:
+    assert pattern.finder is not None
+    starts = 0
+    for text in _finder_texts():
+        for i in range(len(text) + 1):
+            if pattern.regex.match(text, i):
+                starts += 1
+                assert pattern.finder.match(text, i), (pattern.name, text, i)
+    assert starts > 0, pattern.name
+
+
+@pytest.mark.parametrize("pattern", [p for p in PATTERNS if p.required is not None],
+                         ids=lambda p: p.name)
+def test_required_regex_is_found_in_every_match(pattern: SecretPattern) -> None:
+    assert pattern.required is not None
+    matches = 0
+    for text in _finder_texts():
+        for match in pattern.regex.finditer(text):
+            matches += 1
+            assert pattern.required.search(match.group(0)), (pattern.name, match.group(0))
+    assert matches > 0
+
+
+def test_stale_pin_falls_back_to_plain_sub() -> None:
+    assert redact_mod._accelerator("github_token", "\\bgh_[a-z]+") == {}
+    assert redact_mod._accelerator("not_accelerated", "x") == {}
