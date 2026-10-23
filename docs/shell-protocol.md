@@ -564,12 +564,25 @@ backend refuses (Ruling 82a) a command with a character outside the shared comma
 rule (`grant_rules.json` "command_text": CRLF is normalised to LF; C0 but tab/LF, a bare CR,
 DEL, C1, bidi controls and U+2028/2029 are refused; emoji joiners and variation selectors
 are fine), and (Ruling 82b) a foreground command that ends a pipeline with `&` or runs
-`nohup`/`setsid`/`disown` without a later `wait` ("Background processes are killed when
-the command ends; use background: true."; computer use refuses it too). The check reads
-the command with bash's token rules (82b addendum): text in single, double or `$'…'`
-quotes, a `#` comment and a here-document body (`<<WORD`/`<<-WORD`, the delimiter quoted
-or not) are never job control, so `cat > f <<'EOF'` with "Tom & Jerry" in its body, `#
-&amp;` or `python3 -c 'print(5 & 3)'` get an ordinary card. An unanswered card
+`nohup`/`setsid`/`disown` that no `wait` surely waits for ("Background processes are
+killed when the command ends; use background: true."; computer use refuses it too). The
+check reads the command with the app's bash 3.2 token rules (82b addendum, 85d): text in
+single, double or `$'…'` quotes, a `#` comment and a here-document body (`<<WORD`/`<<-WORD`,
+the delimiter quoted or not) are never job control, so `cat > f <<'EOF'` with "Tom & Jerry"
+in its body, `# &amp;` or `python3 -c 'print(5 & 3)'` get an ordinary card. `$((…))`,
+`((…))`, `$[…]` and `${…}` are one word (a `<<` in them is a shift, never a here-document);
+`$(…)`, backticks and `<(…)` are read as commands of their own, also inside double quotes
+and in an expanding here-document body, so a job hidden there is found. The check may
+over-refuse but never misses a job (Ruling 85d): text it can't follow (an unterminated
+quote, say) gets a raw scan in which any `&` outside `&&`, `&>`, `>&`, `<&` and `|&`, and
+any `nohup`/`setsid`/`disown`, is job control. `wait` excuses a job only as a bare `wait`
+command at the top level, later in the same list (the same line, which bash parses whole
+before running), after `;` or `&` and not in a pipeline, with nothing in that list that can
+end it early (`exit`, `exec`, `kill`, a `${x:?}` or arithmetic that can fail, …) and no
+shell changer anywhere (`set`, `shopt`, a function, …); the job must be in the shell's own
+job table (not in `( )`, a pipeline or a backgrounded compound, not disowned). So
+`a & b; wait` and `for f in *; do x "$f" & done; wait` run, while `a & false && wait` and a
+`wait` on the next line are refused. An unanswered card
 (Ruling 82d) gives "The owner didn't answer in time; the command didn't run. Ask again only
 if it's still needed." A card that couldn't be shown (not delivered, or the connection
 failed: 82d addendum) gives "The approval couldn't be shown (the app isn't connected); the
