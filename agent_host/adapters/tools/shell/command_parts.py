@@ -17,6 +17,8 @@ write; anything unparseable gets a card or a refusal.
 
 from __future__ import annotations
 
+import bisect
+import functools
 import os
 import re
 import shlex
@@ -24,7 +26,7 @@ import stat
 import subprocess
 import tempfile
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from agent_host.adapters.tools.shell.classifier import (
@@ -33,7 +35,6 @@ from agent_host.adapters.tools.shell.classifier import (
     refused_grant_root,
     _ASSIGN_RE,
     _OPS,
-    _SEPARATORS,
     _ParseError,
     _scan,
     _segments,
@@ -90,89 +91,293 @@ _DETACHERS = frozenset({"nohup", "setsid", "disown"})
 _PREFIX_WRAPPERS = frozenset({"env", "time", "nice", "command", "builtin", "exec", "caffeinate",
                               "stdbuf"})
 
+# --- Ruling 85d: reading a command for job control the way the app's bash 3.2 does -------
+#
+# The check may over-refuse, but it must never miss a job that outlives the command. So the
+# reader follows bash 3.2's own rules where it can, and whatever it can't follow is decided
+# by a raw scan that can only over-refuse.
 
-def _job_lex(command: str) -> list[tuple[bool, str]] | None:
-    """Words and unquoted operators of ``command``, following bash's token rules (Ruling 82b
-    addendum): single, double and ``$'…'`` quotes and backslashes are honoured (a quoted
-    ``'&'`` is a word); a ``#`` that starts a word comments out the rest of its line; a
-    here-document body (``<<WORD`` or ``<<-WORD``, the delimiter quoted or not) is skipped
-    up to its delimiter line. None when a quote is left open."""
-    items: list[tuple[bool, str]] = []
+
+class _Unparsed(Exception):
+    """Text the job reader can't follow the way bash 3.2 does."""
+
+
+_WORD, _OP = "word", "op"
+_QUOTED = 1  # word flag: quoting or a backslash in it (so not a reserved word)
+_RISKY = 2  # word flag: an expansion that can end the rest of the list (bash exits it on error)
+
+
+@dataclass
+class _Found:
+    """What a scan met: the bodies of command substitutions (each runs as its own command),
+    and whether an expansion can fail (``${x:?}``, ``$((1/0))``, ``$$``)."""
+
+    subs: list[str] = field(default_factory=list)
+    risky: bool = False
+
+
+_GROUP_SPECIALS = {
+    '"': re.compile(r'[\\"$`]'),
+    "`": re.compile(r"[\\`$]"),
+    ")": re.compile(r"""[\\()'"`$#]"""),
+    "}": re.compile(r"""[\\}'"`$]"""),
+    "]": re.compile(r"""[\\\[\]'"`$]"""),
+}
+_GROUP_OPENERS = {")": "(", "]": "["}
+#: Parameter expansions that can't fail without ``set -u`` (a shell changer, below).
+_PLAIN_PARAM = re.compile(r"\$\{#?[A-Za-z_][A-Za-z0-9_]*(?:\[[@*]\])?(?::?[-+][^}]*)?\}")
+
+
+def _group(s: str, i: int, close: str, found: _Found | None, *, comments: bool = False,
+           ansi: bool = False) -> int:
+    """bash 3.2's ``parse_matched_pair``: ``s[i:]`` follows an opener; the index after its
+    closer. Quotes, backticks, ``$(``, ``${`` and ``$[`` nest; a ``#`` after a blank starts a
+    comment only in a command group read with ``comments``. Command substitutions met on
+    the way (but not inside another one) go to ``found.subs``."""
+    n = len(s)
+    if close == "'":
+        if not ansi:
+            end = s.find("'", i)
+            if end < 0:
+                raise _Unparsed
+            return end + 1
+        while i < n:  # $'…': a backslash escapes the next character
+            if s[i] == "'":
+                return i + 1
+            i += 2 if s[i] == "\\" else 1
+        raise _Unparsed
+    specials, opener = _GROUP_SPECIALS[close], _GROUP_OPENERS.get(close)
+    start, depth, dollar_at = i, 1, -2
+    while True:
+        m = specials.search(s, i)
+        if m is None:
+            raise _Unparsed
+        j = m.start()
+        ch = s[j]
+        if ch == "#":
+            i = j + 1
+            if comments and (j == start or s[j - 1] in " \t\n"):
+                end = s.find("\n", j)
+                if end < 0:
+                    raise _Unparsed
+                i = end + 1
+        elif ch == "\\":
+            i = j + 2
+        elif ch == close:
+            depth -= 1
+            if depth == 0:
+                return j + 1
+            i = j + 1
+        elif ch == opener:
+            depth += 1
+            i = j + 1
+        elif ch == "$":
+            if j + 1 < n and s[j + 1] in "({[":
+                i = _dollar(s, j, found, comments=None if close == '"' else True)
+            else:
+                dollar_at, i = j, j + 1
+        elif ch == "`":
+            end = _group_end(s, j + 1, "`")
+            if found is not None:
+                found.subs.append(_unbackslash(s[j + 1:end - 1]))
+            i = end
+        elif found is None:  # a quote inside a grouping construct
+            i = _group_end(s, j + 1, ch, ansi=ch == "'" and dollar_at == j - 1)
+        else:
+            i = _group(s, j + 1, ch, found, ansi=ch == "'" and dollar_at == j - 1)
+
+
+@functools.lru_cache(maxsize=4096)
+def _group_end(s: str, i: int, close: str, comments: bool = False, ansi: bool = False) -> int:
+    """``_group`` with nothing to record, remembered: ``_command_end`` reads a group twice,
+    and without this every nested group would be read 2**depth times."""
+    return _group(s, i, close, None, comments=comments, ansi=ansi)
+
+
+def _command_end(s: str, i: int, comments: bool | None) -> int:
+    """The index after the ``)`` of a command group whose text starts at ``s[i]``.
+    ``comments`` None: bash matches it without ``#`` comments and runs it with them (a
+    ``$(…)`` in double quotes or a here-document, a ``<(…)``), so the two must agree."""
+    if comments is not None:
+        return _group_end(s, i, ")", comments)
+    end = _group_end(s, i, ")")
+    if _group_end(s, i, ")", True) != end:
+        raise _Unparsed
+    return end
+
+
+def _dollar(s: str, i: int, found: _Found | None, *, comments: bool | None) -> int:
+    """``$(``, ``${`` or ``$[`` at ``s[i]``: the index after the construct."""
+    kind = s[i + 1]
+    if kind == "{":
+        end = _group(s, i + 2, "}", found) if found is not None else _group_end(s, i + 2, "}")
+        if found is not None and not _PLAIN_PARAM.fullmatch(s, i, end):
+            found.risky = True
+        return end
+    if kind == "[":  # $[…]: arithmetic
+        end = _group(s, i + 2, "]", found) if found is not None else _group_end(s, i + 2, "]")
+        if found is not None:
+            found.risky = True
+        return end
+    end = _command_end(s, i + 2, comments)
+    body = s[i + 2:end - 1]
+    if body.startswith("(") and body.endswith(")"):
+        # bash's own test: $((…)) is arithmetic. It isn't run; what it expands is.
+        if found is not None:
+            found.risky = True
+            _group(s, i + 2, ")", found, comments=bool(comments))
+    elif found is not None:
+        found.subs.append(body)
+    return end
+
+
+def _unbackslash(text: str) -> str:
+    """The command inside backticks: ``\\\\``, ``\\``` and ``\\$`` lose their backslash."""
+    return re.sub(r"\\([\\`$])", r"\1", text)
+
+
+_HEREDOC_SPECIALS = re.compile(r"[\\$`]")
+
+
+def _heredoc_expansions(body: str, found: _Found) -> None:
+    """A here-document whose delimiter is unquoted expands ``$`` and backticks in its body."""
+    i = 0
+    while (m := _HEREDOC_SPECIALS.search(body, i)) is not None:
+        j = m.start()
+        if body[j] == "\\":
+            i = j + 2
+            continue
+        found.risky = True
+        if body[j] == "`":
+            end = _group(body, j + 1, "`", None)
+            found.subs.append(_unbackslash(body[j + 1:end - 1]))
+            i = end
+        elif body.startswith(("$(", "${", "$["), j):
+            i = _dollar(body, j, found, comments=None)
+        else:
+            i = j + 1
+
+
+@dataclass
+class _Lexed:
+    items: list[tuple[str, str, int]]  # (_WORD or _OP, text, flags)
+    subs: list[str]  # command substitution bodies, each read as a command of its own
+
+
+_CONTINUES = frozenset({"|", "|&", "&&", "||"})  # a newline after one of these is a blank
+
+
+def _lex(command: str) -> _Lexed:
+    """Words and unquoted operators of ``command``, following bash 3.2's token rules (Rulings
+    82b addendum, 85d). Single, double and ``$'…'`` quotes and backslashes are honoured; a
+    ``#`` that starts a word comments out the rest of its line; a here-document body is
+    skipped to its delimiter line (its ``$(…)`` still run when the delimiter is unquoted);
+    ``$((…))``, ``((…))``, ``$[…]`` and ``${…}`` are parts of one word, so a ``<<`` in them
+    is never a here-document; ``$(…)``, backticks and ``<(…)`` are commands of their own.
+    A newline is the operator ``"\\n"``. Raises _Unparsed for what it can't follow."""
+    items: list[tuple[str, str, int]] = []
+    found = _Found()  # the substitutions of every word; ``risky`` is per word
     word: list[str] = []
-    started = False
+    started = quoted = False
     heredoc_next: bool | None = None  # after << / <<-: the next word is a delimiter (strip tabs?)
-    heredocs: list[tuple[str, bool]] = []  # delimiters whose bodies start after the next newline
+    heredocs: list[tuple[str, bool, int]] = []  # (delimiter, strip tabs, item index; -1: quoted)
     i, n = 0, len(command)
 
     def flush() -> None:
-        nonlocal started, heredoc_next
+        nonlocal started, quoted, heredoc_next
         if word or started:
             text = "".join(word)
-            items.append((False, text))
             if heredoc_next is not None:
-                heredocs.append((text, heredoc_next))
+                heredocs.append((text, heredoc_next, -1 if quoted else len(items)))
                 heredoc_next = None
+            items.append((_WORD, text, (_QUOTED if quoted else 0) | (_RISKY if found.risky else 0)))
         word.clear()
-        started = False
+        started = quoted = found.risky = False
 
     def skip_bodies(at: int) -> int:
         """The index after the bodies of the pending here-documents that start at ``at``."""
-        for delimiter, strip_tabs in heredocs:
+        for delimiter, strip_tabs, index in heredocs:
+            body_start = body_end = at
             while at < n:
                 end = command.find("\n", at)
                 line = command[at:] if end < 0 else command[at:end]
-                at = n if end < 0 else end + 1
+                body_end, at = at, n if end < 0 else end + 1
                 if (line.lstrip("\t") if strip_tabs else line) == delimiter:
                     break
+            else:
+                body_end = n  # no delimiter line: bash reads the body to the end, too
+            if index >= 0:
+                body = _Found()
+                _heredoc_expansions(command[body_start:body_end], body)
+                found.subs.extend(body.subs)
+                if body.risky:
+                    kind, text, flags = items[index]
+                    items[index] = (kind, text, flags | _RISKY)
         heredocs.clear()
         return at
 
     while i < n:
         c = command[i]
+        nxt = command[i + 1] if i + 1 < n else ""
         if c == "\\":
-            if i + 1 < n and command[i + 1] != "\n":
-                word.append(command[i + 1])
-                started = True
+            if nxt and nxt != "\n":
+                word.append(nxt)
+                started = quoted = True
             i += 2
-        elif c == "$" and i + 1 < n and command[i + 1] == "'":
-            j = i + 2  # $'…' (ANSI-C quoting): a backslash escapes the next character
-            while j < n and command[j] != "'":
-                j += 2 if command[j] == "\\" else 1
-            if j >= n:
-                return None
-            word.append(command[i + 2:j])
-            started = True
-            i = j + 1
-        elif c == "'":
-            end = command.find("'", i + 1)
-            if end < 0:
-                return None
-            word.append(command[i + 1:end])
-            started = True
-            i = end + 1
-        elif c == '"':
-            j = i + 1
-            while j < n and command[j] != '"':
-                j += 2 if command[j] == "\\" else 1
-            if j >= n:
-                return None
-            word.append(command[i + 1:j])
-            started = True
-            i = j + 1
+        elif c == "$" and nxt == "'":
+            end = _group(command, i + 2, "'", None, ansi=True)
+            word.append(command[i + 2:end - 1])
+            started = quoted = True
+            i = end
+        elif c == "$" and nxt and nxt in "({[":
+            end = _dollar(command, i, found, comments=True)
+            word.append(command[i:end])
+            started, i = True, end
+        elif c == "$" and nxt == "$":  # $$, the shell's own pid (kill $$)
+            found.risky = True
+            word.append(c)
+            started, i = True, i + 1
+        elif c == "`":
+            end = _group(command, i + 1, "`", None)
+            found.subs.append(_unbackslash(command[i + 1:end - 1]))
+            word.append(command[i:end])
+            started, i = True, end
+        elif c in "'\"":
+            end = _group(command, i + 1, c, found if c == '"' else None)
+            word.append(command[i + 1:end - 1])
+            started = quoted = True
+            i = end
         elif c == "#" and not word and not started:
             end = command.find("\n", i)  # a comment: up to (not including) the newline
             i = n if end < 0 else end
+        elif c == "(" and nxt == "(" and not started and _arith_command_end(command, i) > 0:
+            end = _arith_command_end(command, i)
+            _group(command, i + 2, ")", found)
+            found.risky = True
+            word.append(command[i:end])
+            started, i = True, end
+        elif c in "<>" and nxt == "(":  # <(…) / >(…): process substitution, part of the word
+            end = _command_end(command, i + 2, None)
+            found.subs.append(command[i + 2:end - 1])
+            word.append(command[i:end])
+            started, i = True, end
         elif c in " \t":
             flush()
             i += 1
         elif c == "\n":
             flush()
-            items.append((True, ";"))
+            heredoc_next = None  # `<<` with no word before the newline: a syntax error
+            if not (items and items[-1][0] == _OP and items[-1][1] in _CONTINUES):
+                items.append((_OP, "\n", 0))
             i = skip_bodies(i + 1)
         elif c in ";&|<>()":
+            if (c in "<>" and word and not quoted and heredoc_next is None
+                    and "".join(word).isdigit()):
+                word.clear()  # an fd number (`2>/dev/null`), not a word of the command
+                started = False
             flush()
             op = next(o for o in _OPS if command.startswith(o, i))
-            items.append((True, op))
+            items.append((_OP, op, 0))
             i += len(op)
             if op == "<<":
                 strip_tabs = command.startswith("-", i)
@@ -183,51 +388,279 @@ def _job_lex(command: str) -> list[tuple[bool, str]] | None:
             started = True
             i += 1
     flush()
-    return items
+    return _Lexed(items, found.subs)
+
+
+def _arith_command_end(s: str, i: int) -> int:
+    """``((`` at ``s[i]``: the index after ``((…))`` when bash 3.2 reads it as an arithmetic
+    command (``parse_arith_cmd``), else -1 (two subshell parens)."""
+    end = _group(s, i + 2, ")", None)
+    return end + 1 if s.startswith(")", end) else -1
+
+
+_SEPARATOR_OPS = frozenset({"\n", ";", "&", "&&", "||", "|", "|&", ";;", ";&", ";;&"})
+_PIPES = frozenset({"|", "|&"})
+#: bash refuses these after an empty command (a syntax error: nothing on that line runs).
+_NEEDS_COMMAND = frozenset({";", "&", "&&", "||", "|", "|&"})
+_OPENING = {"if": "if", "while": "loop", "until": "loop", "for": "loop", "select": "loop",
+            "case": "case", "{": "{"}
+_MIDDLE = {"then": "if", "elif": "if", "else": "if", "do": "loop"}
+_CLOSING = {"fi": "if", "done": "loop", "esac": "case", "}": "{"}
+#: Commands that can end the rest of a list (or the shell) before a later ``wait`` runs.
+_LIST_ENDERS = frozenset({"exit", "exec", "return", "break", "continue", "kill", "pkill",
+                          "killall", "logout", "suspend", "let", "[["})
+#: Builtins that change how later commands behave (errexit, aliases, a ``wait`` function,
+#: read-only variables, traps): with one anywhere, no ``wait`` is trusted.
+_SHELL_CHANGERS = frozenset({"set", "shopt", "enable", "alias", "unalias", "readonly",
+                             "declare", "typeset", "local", "trap", "source", ".", "eval",
+                             "function"})
+#: bash's own read-only variables: assigning one ends the list.
+_READONLY_VARS = frozenset({"SHELLOPTS", "BASHOPTS", "EUID", "UID", "PPID", "BASH_VERSINFO"})
+
+
+@dataclass(eq=False)
+class _Frame:
+    """An open compound command: ``(``, ``{``, ``if``, ``loop`` or ``case``."""
+
+    kind: str
+    parent: _Frame | None
+    unwaitable: bool  # runs in a subshell (a ``(…)``, piped, or backgrounded as a whole)
+    state: str = ""  # case: "head", "pattern" or "body"
+    patterns: bool = False  # case: this arm has a pattern word
+
+
+def _leading(words: Sequence[str]) -> list[str]:
+    """The program names a simple command starts with: assignments dropped, wrappers followed."""
+    out: list[str] = []
+    for word in words:
+        if _ASSIGN_RE.match(word):
+            continue
+        name = _base(word)
+        out.append(name)
+        if name not in _PREFIX_WRAPPERS:
+            break
+    return out
+
+
+def _assigns_readonly(word: str) -> bool:
+    name = re.split(r"[\[+=]", word, maxsplit=1)[0]
+    return bool(_ASSIGN_RE.match(word)) and name in _READONLY_VARS
+
+
+def _jobs_outlive(items: list[tuple[str, str, int]]) -> bool:
+    """Ruling 82b / 85d over the items of one command (not its substitutions): True when a
+    job (a pipeline ended by ``&``, or a nohup/setsid/disown command) may outlive it.
+
+    A job is excused only by a ``wait`` it surely reaches: a bare ``wait`` command at the top
+    level, after the job in the same list (the same line, as bash reads and runs it: a syntax
+    error anywhere in it stops all of it), run unconditionally (after ``;`` or ``&``, not in a
+    pipeline), with no command in that list that can end it early and no shell changer
+    anywhere. The job must be in the shell's own job table: not inside ``( )``, a pipeline or
+    a compound that is itself backgrounded, and not disowned. Anything the walk can't follow
+    excuses nothing."""
+    stack: list[_Frame] = []
+    frames: list[_Frame] = []  # every frame, parents first
+    jobs: list[tuple[int, int, _Frame | None, bool]] = []  # (at, list, frame, wait may excuse)
+    waits: list[tuple[int, int]] = []  # (at, list)
+    enders: list[int] = []  # where a command that can end its list early ends
+    list_starts = [0]
+    confused = changed = target = risky = False
+    words: list[tuple[str, int]] = []  # the current simple command (no keywords, no targets)
+    has_tokens = False  # the current command has a word, a redirection or a closer
+    closed: _Frame | None = None  # the compound the current command closed
+    andor_closed: list[list[_Frame]] = [[]]  # per open frame: compounds closed in its and-or list
+    prev_sep: str | None = None  # the separator before the current command (None: list start)
+    skip = 0
+
+    def end_command(sep: str | None, at: int) -> None:
+        nonlocal changed, risky
+        texts = [text for text, _ in words]
+        lead = set(_leading(texts))
+        list_no = len(list_starts) - 1
+        if "disown" in lead or sep == "&" or _DETACHERS & lead:
+            jobs.append((at, list_no, stack[-1] if stack else None, "disown" not in lead))
+        if lead & _SHELL_CHANGERS:
+            changed = True
+        if (lead & _LIST_ENDERS or risky or any(flags & _RISKY for _, flags in words)
+                or any(_assigns_readonly(text) for text in texts)):
+            enders.append(at)
+        risky = False
+        if (texts == ["wait"] and not stack and prev_sep in (";", "&")
+                and sep in (None, "\n", ";", "&&", "||")):
+            waits.append((at, list_no))
+
+    def push(kind: str, unwaitable: bool) -> _Frame:
+        frame = _Frame(kind, stack[-1] if stack else None, unwaitable)
+        stack.append(frame)
+        frames.append(frame)
+        andor_closed.append([])
+        return frame
+
+    def pop() -> _Frame:
+        frame = stack.pop()
+        andor_closed.pop()
+        andor_closed[-1].append(frame)
+        return frame
+
+    for index, (kind, text, flags) in enumerate(items):
+        if skip:
+            skip -= 1
+            continue
+        top = stack[-1] if stack else None
+        in_case_head = top is not None and top.kind == "case" and top.state != "body"
+        if kind == _WORD:
+            if target:  # a redirection's target (or a here-document delimiter)
+                target = False
+                risky = risky or bool(flags & _RISKY)
+                continue
+            if in_case_head:
+                assert top is not None
+                if top.state == "head":
+                    if text == "in" and not flags & _QUOTED:
+                        top.state = "pattern"
+                elif text == "esac" and not flags & _QUOTED and not top.patterns:
+                    closed, has_tokens = pop(), True
+                else:
+                    top.patterns = True
+                continue
+            if closed is not None:
+                confused = True  # a word after `}`, `fi`, `done`, `esac` or `)`: bash refuses
+            keyword = "" if flags & _QUOTED or has_tokens else text
+            if keyword in _OPENING:
+                frame = push(_OPENING[keyword], prev_sep in _PIPES)
+                if keyword in ("for", "select", "case"):
+                    has_tokens = True  # a header follows, not a command
+                    frame.state = "head" if keyword == "case" else ""
+            elif keyword in _MIDDLE:
+                if top is None or top.kind != _MIDDLE[keyword]:
+                    confused = True
+            elif keyword in _CLOSING:
+                if top is None or top.kind != _CLOSING[keyword]:
+                    confused = True
+                else:
+                    closed = pop()
+                has_tokens = True
+            elif keyword in ("!", "time"):
+                pass
+            elif keyword == "function":
+                changed = True
+            else:
+                words.append((text, flags))
+                has_tokens = True
+            continue
+        # an operator
+        if target:
+            confused, target = True, False  # a redirection with no target
+        if in_case_head:
+            assert top is not None
+            if top.state == "pattern" and text == ")":
+                top.state, top.patterns, prev_sep = "body", False, ";"
+                words, has_tokens = [], False
+            elif not (text == "\n" or (top.state == "pattern" and text in ("(", "|"))):
+                confused = True
+            continue
+        if text == "(":
+            if (len(words) == 1 and closed is None and index + 1 < len(items)
+                    and items[index + 1][:2] == (_OP, ")")):
+                changed, skip = True, 1  # name(): a function definition; its body follows
+                words, has_tokens = [], False
+            elif has_tokens:
+                confused = True
+            else:
+                push("(", True)
+            continue
+        if text == ")":
+            end_command(")", index)
+            if top is not None and top.kind == "(":
+                closed = pop()
+            else:
+                confused = True
+            words, has_tokens = [], True
+            continue
+        if text in _SEPARATOR_OPS:
+            if text in _NEEDS_COMMAND and not has_tokens:
+                confused = True
+            end_command(text, index)
+            if text == "&":
+                for frame in andor_closed[-1]:
+                    frame.unwaitable = True  # a compound backgrounded as a whole: a subshell
+            if text in _PIPES and closed is not None:
+                closed.unwaitable = True
+            if text not in _CONTINUES:
+                andor_closed[-1].clear()
+            if text in (";;", ";&", ";;&"):
+                if top is None or top.kind != "case" or text != ";;":
+                    confused = True  # bash 3.2 has no ;& or ;;&
+                else:
+                    top.state, top.patterns = "pattern", False
+            if text == "\n" and not stack:
+                list_starts.append(index + 1)
+            words, has_tokens, closed, prev_sep = [], False, None, text
+            continue
+        target = has_tokens = True  # a redirection
+    if target or stack:
+        confused = True
+    end_command(None, len(items))
+
+    if not jobs:
+        return False
+    if confused or changed:
+        return True
+    for frame in frames:  # a frame inside an unwaitable one is unwaitable too
+        frame.unwaitable = frame.unwaitable or bool(frame.parent and frame.parent.unwaitable)
+    first_ender: dict[int, int] = {}
+    for end in enders:
+        first_ender.setdefault(bisect.bisect_right(list_starts, end) - 1, end)
+    last_wait: dict[int, int] = {}  # per list: the last wait no earlier command can skip
+    for wait_at, list_no in waits:
+        if first_ender.get(list_no, wait_at + 1) > wait_at:
+            last_wait[list_no] = wait_at
+    return any(not may_wait or (frame is not None and frame.unwaitable)
+               or last_wait.get(list_no, -1) < at
+               for at, list_no, frame, may_wait in jobs)
+
+
+_JOB_AMPERSAND = re.compile(r"[<>|]&|&[&>]|&")
+_DETACHER_WORD = re.compile(r"\b(?:nohup|setsid|disown)\b")
+_MAX_NESTING = 64
+
+
+def _raw_job_control(text: str) -> bool:
+    """Ruling 85d fallback for text the reader can't follow: any ``&`` that isn't part of
+    ``&&``, ``&>``, ``>&``, ``<&`` or ``|&``, and any nohup/setsid/disown, counts as job
+    control. It can only over-refuse."""
+    if any(m.group() == "&" for m in _JOB_AMPERSAND.finditer(text)):
+        return True
+    return bool(_DETACHER_WORD.search(text)
+                or _DETACHER_WORD.search(re.sub(r"[\\'\"]", "", text)))
+
+
+def _leaves(text: str, depth: int) -> bool:
+    if depth > _MAX_NESTING:
+        return _raw_job_control(text)
+    try:
+        lexed = _lex(text)
+    except _Unparsed:
+        return _raw_job_control(text)
+    return _jobs_outlive(lexed.items) or any(_leaves(sub, depth + 1) for sub in lexed.subs)
 
 
 def leaves_background_processes(command: str) -> bool:
     """Ruling 82b: ``command`` ends a pipeline with ``&`` (job control, not ``&&``) or runs
-    nohup/setsid/disown, with no ``wait`` later in the list. A foreground run kills what
-    is left in its process group when it ends, so such a server or watcher would be
-    reported started and already be dead. False when the command can't be parsed (the
-    card and the sandbox still apply)."""
-    items = _job_lex(command)
-    if items is None:
-        return False
-    lists: list[tuple[list[str], str]] = []  # (words, the operator that ended them)
-    words: list[str] = []
-    skip = False
-    for is_op, text in items:
-        if is_op and text in _SEPARATORS:
-            lists.append((words, text))
-            words = []
-        elif is_op:
-            skip = True  # a redirection: its target is not a word of the command
-        elif skip:
-            skip = False
-        else:
-            words.append(text)
-    lists.append((words, ""))
+    nohup/setsid/disown, and no ``wait`` surely waits for it. A foreground run kills what is
+    left in its process group when it ends, so such a server or watcher would be reported
+    started and already be dead.
 
-    def leading(words: list[str]) -> list[str]:
-        out: list[str] = []
-        for word in words:
-            if _ASSIGN_RE.match(word):
-                continue
-            name = _base(word)
-            out.append(name)
-            if name not in _PREFIX_WRAPPERS:
-                break
-        return out
-
-    backgrounded = -1
-    for index, (words, ended_by) in enumerate(lists):
-        if ended_by == "&" or _DETACHERS & set(leading(words)):
-            backgrounded = index
-    if backgrounded < 0:
-        return False
-    return not any(leading(words)[:1] == ["wait"] for words, _ in lists[backgrounded + 1:])
+    Ruling 85d: this may over-refuse but never misses a real job. The command is read the
+    way bash 3.2 reads it (``_lex``), each ``$(…)``, backtick and ``<(…)`` as a command of its
+    own; text that can't be read that way gets a raw scan (``_raw_job_control``); and
+    ``wait`` excuses a job only as ``_jobs_outlive`` says."""
+    try:
+        return _leaves(command, 0)
+    except RecursionError:
+        return _raw_job_control(command)
+    finally:
+        _group_end.cache_clear()  # don't keep the command's text alive
 
 
 def path_folder_grant(
