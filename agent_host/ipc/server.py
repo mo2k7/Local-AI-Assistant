@@ -64,7 +64,14 @@ def _format_exception_message(exc: BaseException, *, fallback: str = "Internal s
 class _SlidingWindowRateLimiter:
     """Per-client sliding-window rate limiter."""
 
-    _EXEMPT_METHODS = frozenset({"auth.hello", "ping"})
+    # The shell run messages are the app's answers to runs the backend itself started
+    # (docs/shell-protocol.md §3: checked for run, connection and seq, else dropped). A
+    # model running quick commands sends two per command, so counting them refused the
+    # final shell.done of a finished run and the model was told it timed out.
+    _EXEMPT_METHODS = frozenset({
+        "auth.hello", "ping",
+        "shell.output", "shell.done", "shell.stop", "shell.jobs",
+    })
 
     def __init__(self, max_requests: int, window_seconds: float):
         if max_requests <= 0 or window_seconds <= 0:

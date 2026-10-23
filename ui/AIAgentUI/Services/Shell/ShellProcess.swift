@@ -35,6 +35,12 @@ final class ShellProcess: @unchecked Sendable {
     private var exitedFlag = false
     private var termination: Task<Int32?, Never>?
     private var collector: RunCollector?          // touched on `queue` only
+    /// Bytes read before the run's collector was attached (`queue` only). Reading starts
+    /// at spawn and the collector arrives a moment later, so a fast program (the
+    /// privileged path has no bash bootstrap) could otherwise lose its whole output.
+    private var early: [UInt8] = []
+    /// More than any output cap: `early` only spans the instant before `attach`.
+    static let maxEarlyBytes = 8 * 1_048_576
 
     private init(pid: pid_t, master: Int32, ttyPath: String) {
         self.pid = pid
@@ -170,7 +176,11 @@ final class ShellProcess: @unchecked Sendable {
                 return buffer.withUnsafeMutableBytes { Darwin.read(masterFd, $0.baseAddress, $0.count) }
             }
             if n > 0 {
-                collector?.ingest(buffer[0..<n])
+                if let collector {
+                    collector.ingest(buffer[0..<n])
+                } else if early.count < Self.maxEarlyBytes {
+                    early.append(contentsOf: buffer[0..<min(n, Self.maxEarlyBytes - early.count)])
+                }
                 continue
             }
             if n == 0 { return true }
@@ -193,11 +203,17 @@ final class ShellProcess: @unchecked Sendable {
 
     // MARK: Runs
 
-    /// Attaches `collector` (on the queue, so it sees only bytes read after
-    /// this call). A collector attached to an exited shell ends at once.
+    /// Attaches `collector` (on the queue). It first gets what the process wrote before
+    /// this call (each process has exactly one run, so that output is the run's own).
+    /// A collector attached to an exited shell then ends at once.
     func attach(_ collector: RunCollector) {
         queue.async {
             self.collector = collector
+            if !self.early.isEmpty {
+                let pending = self.early
+                self.early = []
+                collector.ingest(pending[...])
+            }
             if self.isExited { collector.finish(.eof) }
         }
     }

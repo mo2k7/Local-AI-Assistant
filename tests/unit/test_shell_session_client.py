@@ -477,3 +477,31 @@ async def test_runs_without_done_have_no_output_even_after_streaming() -> None:
     client.forget_client(ADDR)
     outcome = await task
     assert outcome.error and outcome.output is None
+
+
+@pytest.mark.asyncio
+async def test_disconnect_then_prompt_cancel_logs_no_unretrieved_future():
+    """W1 workload: on a disconnect the composition's handler forgets the connection's
+    shells (aborting the waiting run's future) and THEN the prompt is cancelled, so no
+    one ever reads the abort and asyncio logged "Future exception was never retrieved"
+    on every disconnect with a command running."""
+    import gc
+
+    loop = asyncio.get_running_loop()
+    reported: list[dict[str, Any]] = []
+    previous = loop.get_exception_handler()
+    loop.set_exception_handler(lambda _loop, context: reported.append(context))
+    try:
+        client, app = make_client(poll_s=5.0), FakeApp()
+        session = client.session("chat-1", ADDR)
+        task, _ = await start_run(client, app, session, command="sleep 30", timeout_s=30)
+        client.forget_client(ADDR)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        del task
+        gc.collect()
+        await asyncio.sleep(0)
+    finally:
+        loop.set_exception_handler(previous)
+    assert [c.get("message") for c in reported] == []

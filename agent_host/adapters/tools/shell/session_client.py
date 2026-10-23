@@ -273,6 +273,10 @@ class ShellSessionClient:
         for run in list(self._runs.values()):
             if match(run) and not run.future.done():
                 run.future.set_exception(_RunAborted(message))
+                # Mark it read: on a disconnect the prompt waiting for it is cancelled
+                # next, and nobody would, so asyncio would log an unretrieved exception.
+                # A waiter that is still there gets it from result() as before.
+                run.future.exception()
 
     # ------------------------------------------------------------------ runs
 
