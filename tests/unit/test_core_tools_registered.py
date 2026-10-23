@@ -57,3 +57,12 @@ def test_system_diagnostics_reports_tools_ready_on_real_registry(
     assert payload["errors"] == []
     assert payload["tools_ready"] is True
     assert payload["status"] == "ok"
+
+
+def test_rate_limit_table_names_only_registered_tools(tmp_path: Path) -> None:
+    from agent_host.tools.executor import ToolExecutor
+
+    _, executor = _real_executor(tmp_path)
+    table = set(ToolExecutor._RATE_LIMIT_MAX_CALLS)
+    assert "files" in table
+    assert table <= set(executor.list_plugins()), sorted(table - set(executor.list_plugins()))

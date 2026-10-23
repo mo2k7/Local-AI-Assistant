@@ -39,13 +39,7 @@ class ToolExecutor:
     # Limits set very high so the model can call tools as many times as needed.
     _RATE_LIMIT_WINDOW_SECONDS = 60.0
     _RATE_LIMIT_MAX_CALLS: dict[str, int] = {
-        "search_files": 999999,
-        "apply_ops": 999999,
-        "planner": 999999,
-        "plan_ops": 999999,
-        "open_item": 999999,
-        "create_directory": 999999,
-        "read_document": 999999,
+        "files": 999999,
         "browse_web": 999999,
     }
 
