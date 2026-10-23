@@ -244,9 +244,10 @@ def test_escape_at_every_offset_inside_a_secret_is_masked(escape: str) -> None:
         for cut in range(start + 1, end):
             text = f"x {example[:cut]}{escape}{example[cut:]} y"
             out = redact(text)
-            # Rejoined and masked as without the escape, or (when the token as it came
-            # already matched next to the escape) its whole line masked (Ruling 62i).
-            assert out == plain or out.startswith("[REDACTED:"), (name, escape, cut, out)
+            # Rejoined and masked as without the escape, or its whole line masked (62i)
+            # or removed (an escape other than SGR/EL inside a word, 62j).
+            assert out == plain or out.startswith("[REDACTED:") or out.startswith(
+                "[control sequence removed]"), (name, escape, cut, out)
             assert not _leaks(secret, out), (name, escape, cut, out)
 
 
@@ -472,16 +473,14 @@ def test_malformed_escape_taking_a_token_character_masks_the_line(partial: str) 
             assert not _leaks(secret, out), (name, cut, out)
 
 
-def test_random_escapes_and_overwrites_never_leave_a_secret_visible() -> None:
-    """Randomized (Ruling 62i): up to three of: complete escapes, \\r overwrites, and an
-    OSC that hits STRING_SEQUENCE_MAX, at random offsets in a token."""
+def _random_leaks(seed: int, escapes: list[str], count: int = 20_000) -> tuple[int, int]:
+    """``(cases, leaking cases)``: each case puts up to three random ``escapes`` at random
+    offsets of a fixture secret; a leak is any 8-character substring of it visible."""
     import random
 
-    rng = random.Random(4096)
-    escapes = [*COMPLETE_ESCAPES.values(), "\r", "\r\r", f"{ESC}]{'A' * 2_100}",
-               f"{ESC}]0;{'B' * 2_100}\x07"]
-    cases = 0
-    for _ in range(3_000):
+    rng = random.Random(seed)
+    cases = leaking = 0
+    for _ in range(count):
         name, regex, group, example = rng.choice(SINGLE_LINE)
         start, end = _secret(regex, group, example)
         secret = example[start:end]
@@ -493,7 +492,90 @@ def test_random_escapes_and_overwrites_never_leave_a_secret_visible() -> None:
             text += example[last:cut] + rng.choice(escapes)
             last = cut
         text += example[last:] + " b\n"
-        out = redact(text)
-        assert not _leaks(secret, out), (name, repr(text), out)
         cases += 1
-    assert cases > 2_000
+        leaking += bool(_leaks(secret, redact(text)))
+    return cases, leaking
+
+
+_WELL_FORMED = [*COMPLETE_ESCAPES.values(), "\r", "\r\r", f"{ESC}]{'A' * 2_100}",
+                f"{ESC}]0;{'B' * 2_100}\x07"]
+
+
+def test_random_escapes_and_overwrites_never_leave_a_secret_visible() -> None:
+    """Randomized property (Rulings 62i/62j), 20,000 cases: up to three of complete
+    escapes, \\r overwrites and an OSC over STRING_SEQUENCE_MAX in a token -> 0 leaks."""
+    cases, leaking = _random_leaks(4096, _WELL_FORMED)
+    assert cases > 15_000 and leaking == 0
+
+
+def test_random_malformed_escapes_rarely_leave_a_secret_partly_visible() -> None:
+    """Adds malformed escapes that take a token's characters (``ESC [``, ``ESC (``, a lone
+    ESC, ``ESC [1;``, ``ESC [?25``) and a short unterminated OSC that a later BEL closes.
+    Combinations of two of them in one token are the documented residual (§3.2.1):
+    measured 1-5 per 20,000; this guards it at 0.05%."""
+    malformed = [f"{ESC}[", f"{ESC}(", ESC, f"{ESC}[1;", f"{ESC}[?25", f"{ESC}]0;t"]
+    cases, leaking = _random_leaks(4096, _WELL_FORMED + malformed)
+    assert cases > 15_000 and leaking <= 10, leaking
+
+
+# ---------------------------------------------------------------------------
+# Ruling 62j: escapes inside a word, and only the views that can matter
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("escape", [
+    f"{ESC}[1A", f"{ESC}[2C", f"{ESC}[?25l", f"{ESC}[1;", f"{ESC}[", f"{ESC}(B", f"{ESC}7",
+    f"{ESC}=", "\x9b2J", f"{ESC}]0;t\x07",
+])
+def test_escape_other_than_sgr_or_el_inside_a_word_removes_the_line(escape: str) -> None:
+    from agent_host.adapters.tools.shell.redact import CONTROL_REMOVED_MARKER, strip_controls
+
+    text = f"before\nid AKIAIOSF{escape}ODNN7EXAMPLE end\nafter\n"
+    assert strip_controls(text) == f"before\n{CONTROL_REMOVED_MARKER}\nafter\n"
+    out = redact(text)
+    assert "IOSF" not in out and "ODNN7" not in out
+    # Before a word (not inside one) a complete one is stripped as usual.
+    if escape not in (f"{ESC}[1;", f"{ESC}["):
+        assert strip_controls(f"x {escape}word y\n") == "x word y\n"
+
+
+@pytest.mark.parametrize("escape", [f"{ESC}[m", f"{ESC}[K", f"{ESC}[01;31m", f"{ESC}[0K"])
+def test_sgr_and_erase_inside_a_word_keep_the_line(escape: str) -> None:
+    from agent_host.adapters.tools.shell.redact import strip_controls
+
+    assert strip_controls(f"get_{escape}token = settings.token\n") == (
+        "get_token = settings.token\n")
+    secret = "ghp_" + "a" * 36
+    assert redact(f"export T={secret[:9]}{escape}{secret[9:]}\n") in (
+        "export T=[REDACTED:github_token]\n", "[REDACTED:github_token]\n")
+
+
+def test_csi_parameters_that_take_a_tokens_digits_never_leave_it_visible() -> None:
+    """Residual 3 of 62i: ``ESC [1;`` before ``234…`` took the digits as parameters."""
+    for name, regex, group, example in SINGLE_LINE:
+        start, end = _secret(regex, group, example)
+        secret = example[start:end]
+        if _leaks(secret, redact(f"a {example} b\n")):
+            continue
+        for cut in range(start, end + 1):
+            for partial in (f"{ESC}[1;", f"{ESC}[?25", f"{ESC}[0"):
+                out = redact(f"a {example[:cut]}{partial}{example[cut:]} b\n")
+                assert not _leaks(secret, out), (name, cut, partial, out)
+
+
+def test_grep_colour_lines_are_unchanged_by_the_line_rules() -> None:
+    """400 realistic ``grep --color`` lines: the 62i/62j line rules change none of them
+    (masked exactly as strip + patterns would)."""
+    import importlib
+    import random
+
+    from tests.unit.shell_perf_workload import _grep_colour
+
+    module = importlib.import_module("agent_host.adapters.tools.shell.redact")
+    changed = 0
+    for line in _grep_colour(random.Random(3), 400):
+        plain = module.collapse_overwrites(
+            module._mask_patterns(module.strip_controls(line), module.PATTERNS))
+        changed += redact(line) != plain
+        assert "[control sequence removed]" not in redact(line), line
+    assert changed == 0

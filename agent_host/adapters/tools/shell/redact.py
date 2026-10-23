@@ -12,9 +12,10 @@ Rulings 62h/62i): CSI, OSC and the other string sequences, charset
 designations (``ESC ( B``), every other two-character escape (``ESC 7``,
 ``ESC =``), and C0/C1 controls except ``\\n``, ``\\t`` and ``\\r``. A colour code
 or charset switch inside or right before a value would otherwise split it, or
-glue a letter to it, so no pattern matches. A string sequence that may hide
-part of a token (unterminated, over-long, inside a word) replaces its line
-with a marker; a line whose secret a removed sequence touched is masked whole;
+glue a letter to it, so no pattern matches. SGR/EL colour goes without a
+trace; a string sequence that is unterminated or over-long, and any other
+sequence inside a word (Ruling 62j), replaces its line with a marker; a line
+whose secret a removed sequence touched is masked whole;
 patterns also match across a lone ``\\r``, and ``\\r`` overwrites collapse only
 after masking (``redact``). The returned text is the stripped, redacted text.
 The app follows the same order (docs/shell-protocol.md §3.2.1).
@@ -143,16 +144,30 @@ PATTERNS: tuple[SecretPattern, ...] = _load_patterns(SECRETS_PATH)
 # Terminal control sequences (Rulings 62h, 62i)
 # ---------------------------------------------------------------------------
 
-#: Replaces a line whose string sequence (OSC, DCS, SOS, PM, APC) may hide part of a
-#: token (fail closed, Ruling 62i): one that is unterminated, longer than
-#: STRING_SEQUENCE_MAX characters, or sits inside a word.
+#: Replaces a line where a removed sequence may hide part of a token (fail closed,
+#: Rulings 62i/62j): an OSC/DCS/SOS/PM/APC that is unterminated or longer than
+#: STRING_SEQUENCE_MAX characters, or any sequence but SGR/EL inside a word.
 CONTROL_REMOVED_MARKER = "[control sequence removed]"
 STRING_SEQUENCE_MAX = 2_048
-# Left where a terminated string sequence was removed, until _inside_word_lines looks at
-# its neighbours (a C0 control, so _CONTROL_RE removes it afterwards).
-_STRING_SENTINEL = "\x1f"
-# A removed string sequence with a token character on both sides.
-_INSIDE_WORD_RE = re.compile(r"(?<=[A-Za-z0-9_\-+/=.~])\x1f+(?=[A-Za-z0-9_\-+/=.~])")
+# Left where a sequence other than SGR/EL was removed, until _mask_inside_word looks at
+# its neighbours (C0 controls, so _CONTROL_RE removes them afterwards): one for a CSI,
+# one for any other sequence.
+_CSI_SENTINEL = "\x1e"
+_SENTINEL = "\x1f"
+_SENTINELS = _CSI_SENTINEL + _SENTINEL
+_TOKEN_CLASS = r"[A-Za-z0-9_\-+/=.~]"
+# Inside a word: a CSI right after a token character (its parameters may have taken the
+# token's digits and its final byte the next letter, ``AKIA ESC[1; 234…``), or any other
+# removed sequence with a token character on both sides.
+_INSIDE_WORD_RE = re.compile(
+    rf"(?<={_TOKEN_CLASS})(?:[\x1e\x1f]*\x1e|[\x1e\x1f]+(?={_TOKEN_CLASS}))")
+# Every CSI (also partial) other than SGR/EL, once those are gone.
+_CSI_RE = re.compile(r"(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]?")
+# C0/C1 controls but the sentinels (removed before the inside-word check).
+_OTHER_CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1d\x7f-\x9f]")
+# SGR (``ESC [ … m``, colour) and EL (``ESC [ … K``, erase in line): ordinary colour.
+# Removed without a trace, so a word coloured in the middle (grep --color) rejoins.
+_SILENT_RE = re.compile(r"(?:\x1b\[|\x9b)[0-?]*[ -/]*[mK]")
 # A string sequence ends at BEL or ST. Without one it is cut at CAN, SUB, a line end or
 # the start of another sequence (ESC, an 8-bit introducer): every scan stops there, so
 # stripping is linear.
@@ -177,6 +192,8 @@ _ANSI_RE = re.compile(
     r"|\x1b[0-~]"
 )
 _SEQUENCE_START_RE = re.compile(r"[\x1b\x90\x98\x9b\x9d-\x9f]")
+_STRING_RE = re.compile(
+    rf"(?:\x1b[\]PX^_]|[\x90\x98\x9d\x9e\x9f])[^{_STRING_STOP}]*(?P<term>\x07|\x1b\\|\x9c)?")
 # C0 controls except \n, \t and \r (handled on its own), DEL and C1 controls.
 _CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]")
 # A line holding a lone \r (a progress overwrite), once \r\n became \n.
@@ -185,18 +202,19 @@ _STRIP_PASSES = 8
 
 
 def _strip_escapes_once(text: str) -> str:
-    """One pass of ``_ANSI_RE``. An unterminated or overlong string sequence replaces its
-    whole line (line start to line end; the newline stays) with
-    ``CONTROL_REMOVED_MARKER``; a terminated one leaves ``_STRING_SENTINEL``."""
+    """One pass: SGR/EL go without a trace; every other sequence leaves ``_SENTINEL``,
+    except an unterminated or over-long string sequence, which replaces its whole line
+    (line start to line end; the newline stays) with ``CONTROL_REMOVED_MARKER``."""
+    if not any(_overlong_or_open(m) for m in _STRING_RE.finditer(text)):
+        # The usual case, in C: no string sequence has to drop its line.
+        return _ANSI_RE.sub(_SENTINEL, _CSI_RE.sub(_CSI_SENTINEL, _SILENT_RE.sub("", text)))
     pieces: list[str] = []
     pos = 0
     match = _ANSI_RE.search(text)
     while match is not None:
         pieces.append(text[pos:match.start()])
         pos = match.end()
-        if match.group("string") is not None and (
-            match.group("term") is None or match.end() - match.start() > STRING_SEQUENCE_MAX
-        ):
+        if match.group("string") is not None and _overlong_or_open(match):
             while pieces and "\n" not in pieces[-1]:  # back to the start of the line
                 pieces.pop()
             if pieces:
@@ -204,28 +222,39 @@ def _strip_escapes_once(text: str) -> str:
             pieces.append(CONTROL_REMOVED_MARKER)
             line_end = text.find("\n", pos)
             pos = len(text) if line_end < 0 else line_end
-        elif match.group("string") is not None:
-            pieces.append(_STRING_SENTINEL)
+        elif _SILENT_RE.fullmatch(match.group(0)):
+            pass
+        elif _CSI_RE.fullmatch(match.group(0)):
+            pieces.append(_CSI_SENTINEL)
+        else:
+            pieces.append(_SENTINEL)
         match = _ANSI_RE.search(text, pos)
-    if not pieces:
-        return text
     pieces.append(text[pos:])
     return "".join(pieces)
 
 
+def _overlong_or_open(match: re.Match[str]) -> bool:
+    """A string sequence without BEL/ST, or longer than ``STRING_SEQUENCE_MAX``."""
+    return match.group("term") is None or match.end() - match.start() > STRING_SEQUENCE_MAX
+
+
 def strip_controls(text: str) -> str:
-    """Shell text without terminal control sequences (Rulings 62h, 62i).
+    """Shell text without terminal control sequences (Rulings 62h, 62i, 62j).
 
     1. Remove escape sequences. Removing one can join an ESC left in front of it with
        the text after it into a new sequence (``ESC ESC[m (B``), so this repeats while
        one is left and something changed (at most ``_STRIP_PASSES`` passes; what is left
-       goes as plain controls in step 3). An OSC/DCS/SOS/PM/APC that is unterminated,
-       longer than ``STRING_SEQUENCE_MAX`` or inside a word replaces its whole line
-       with ``CONTROL_REMOVED_MARKER``.
-    2. ``\\r\\n`` → ``\\n``.
-    3. Remove every C0 control but ``\\n``, ``\\t`` and ``\\r``, DEL and C1 controls.
+       goes as plain controls in step 4). An OSC/DCS/SOS/PM/APC that is unterminated or
+       longer than ``STRING_SEQUENCE_MAX`` replaces its whole line with
+       ``CONTROL_REMOVED_MARKER``.
+    2. A line where a sequence other than SGR/EL sat inside a word becomes
+       ``CONTROL_REMOVED_MARKER``: a CSI right after a token character, or any other
+       sequence with a token character right before and right after it (controls
+       between them don't count).
+    3. ``\r\n`` → ``\n``.
+    4. Remove every C0 control but ``\n``, ``\t`` and ``\r``, DEL and C1 controls.
 
-    A lone ``\\r`` stays: ``redact`` matches secrets across it and collapses the
+    A lone ``\r`` stays: ``redact`` matches secrets across it and collapses the
     overwrite only after masking (Ruling 62i). The number of lines never changes.
     """
     if _SEQUENCE_START_RE.search(text):
@@ -236,16 +265,18 @@ def strip_controls(text: str) -> str:
             text = stripped
             if not _SEQUENCE_START_RE.search(text):
                 break
-    if _STRING_SENTINEL in text:
-        text = _mask_inside_word_strings(text)
+    if _CSI_SENTINEL in text or _SENTINEL in text:
+        # Other controls go first, so they don't separate a sequence from its word.
+        text = _mask_inside_word(_OTHER_CONTROL_RE.sub("", text))
     if "\r\n" in text:
         text = text.replace("\r\n", "\n")
     return _CONTROL_RE.sub("", text)
 
 
-def _mask_inside_word_strings(text: str) -> str:
-    """A line where a removed string sequence sat inside a word becomes the marker: the
-    sequence's body may have been part of a token (``AKIA\\e]0;tIO\\aSFOD…``)."""
+def _mask_inside_word(text: str) -> str:
+    """A line where a removed sequence (other than SGR/EL) sat inside a word becomes the
+    marker: it may have taken part of a token (``AKIA ESC]0;tIO BEL SFOD…``,
+    ``AKIA ESC[1; 234…``)."""
     found = [m.start() for m in _INSIDE_WORD_RE.finditer(text)]
     if not found:
         return text
@@ -388,6 +419,16 @@ _LENIENT: dict[int, tuple[re.Pattern[str], str]] = {
         + r"|\x1b[ -/]+(?:(?P<c>[0-9A-Za-z])|[0-~])?"
         + r"|\x1b(?:(?P<d>[0-9A-Za-z])|[0-~])"
         + r"|[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]"), r"\g<a>\g<b>\g<c>\g<d>"),
+    # Like 0, but SGR/EL go whole (their final byte was their own: a colour code, not a
+    # token's letter, next to an escape that did take one).
+    4: (re.compile(
+        _STRING_ALT
+        + r"|(?:\x1b\[|\x9b)[0-?]*[ -/]*[mK]"
+        + r"|\x1b\[[0-?]*[ -/]*(?:(?P<a>[A-Za-z])|[@-~])?"
+        + r"|\x9b[0-?]*[ -/]*(?:(?P<b>[A-Za-z])|[@-~])?"
+        + r"|\x1b[ -/]+(?:(?P<c>[0-9A-Za-z])|[0-~])?"
+        + r"|\x1b(?:(?P<d>[0-9A-Za-z])|[0-~])"
+        + r"|[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]"), r"\g<a>\g<b>\g<c>\g<d>"),
     # After a visible character: all but the ESC (or the 8-bit CSI introducer).
     1: (re.compile(
         _STRING_ALT
@@ -446,24 +487,61 @@ def _lenient_view(text: str, drop: int) -> tuple[str, list[int], list[int]]:
     return "".join(pieces), points, kept
 
 
+# Ruling 62j: the lenient views run only on lines where they can matter.
+# A removed sequence other than a well-formed SGR/EL, or any other removed control.
+_ODD_RE = re.compile(r"\x1b(?!\[[0-?]*[ -/]*[mK])|\x9b(?![0-?]*[ -/]*[mK])"
+                     r"|[\x00-\x08\x0b\x0c\x0e-\x1a\x1c-\x1f\x7f-\x9a\x9c-\x9f]")
+# SGR/EL inside a word (it may have taken the token's ``m`` or ``K``), checked once each
+# SGR/EL became \x01 (so a colour code's own final byte is no neighbour).
+_INSIDE_SGR_RE = re.compile(rf"{_TOKEN_CLASS}\x01+{_TOKEN_CLASS}")
+# A secret anchor candidate: any pattern's literal start or key word, or a run of 16
+# token characters (checked on the line with every removed sequence dropped).
+_ANCHOR_RE = re.compile(
+    r"(?i:sk[-_]|rk_|gh[pousr]_|github_pat|xox|eyj|aiza|ya29|bearer|basic|token|begin"
+    r"|mii|b3blbnnzac|pass|pwd|secret|key|auth|credential|://|hooks\.slack|redacted"
+    r"|a(?:kia|sia|bia|cca|gpa|ida|ipa|npa|nva|roa|pka|sca))"
+    r"|[A-Za-z0-9_\-+/=.]{16}")
+
+
+def _lenient_rows(text: str, rows: list[str]) -> list[int]:
+    """Rows (indices) worth the lenient views: a removed sequence that isn't plain colour
+    (or colour inside a word), and a secret anchor candidate. Found with whole-text
+    scans; only the candidate rows are looked at one by one."""
+    candidates = _rows_of(text, _ODD_RE)
+    if _SILENT_RE.search(text):
+        candidates |= _rows_of(_SILENT_RE.sub("\x01", text), _INSIDE_SGR_RE)
+    return [index for index in sorted(candidates)
+            if _ANCHOR_RE.search(_REMOVED_RE.sub("", rows[index]))
+            or _ANCHOR_RE.search(rows[index])]
+
+
+def _rows_of(text: str, regex: re.Pattern[str]) -> set[int]:
+    """The rows (by ``\\n``) where ``regex`` matches."""
+    starts = [match.start() for match in regex.finditer(text)]
+    if not starts:
+        return set()
+    newlines = [match.start() for match in re.finditer("\n", text)]
+    return {bisect.bisect_left(newlines, start) for start in starts}
+
+
 def _hit_lines(text: str, patterns: Sequence[SecretPattern]) -> dict[int, str]:
     """``{line index: pattern name}`` for each secret that touches a control sequence
     stripping removes (Ruling 62i), found on the lenient views (``_lenient_view``) of
-    the lines that hold one.
+    the lines where they can matter (``_lenient_rows``, Ruling 62j).
 
     Stripping can eat part of a token (``ESC [`` takes the next letter as its final
     byte), so such a line is masked whole.
     """
     rows = text.split("\n")
-    chosen = [i for i, row in enumerate(rows) if _CONTROL_RE.search(row)]
+    chosen = _lenient_rows(text, rows)
     if not chosen:
         return {}
     # Rows where a sequence follows a visible character: only there can it have taken a
     # token's inner characters (views 1 to 3).
     inside = [i for i in chosen if _AFTER_VISIBLE_RE.search(rows[i])]
     lines: dict[int, str] = {}
-    for drop in (0, 1, 2, 3):
-        rows_used = chosen if drop == 0 else inside
+    for drop in (0, 4, 1, 2, 3):
+        rows_used = chosen if drop in (0, 4) else inside
         if not rows_used:
             continue
         found = _hits_in_rows([rows[i] for i in rows_used], patterns, drop)

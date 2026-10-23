@@ -230,48 +230,67 @@ A background run (`output` is what was printed before the job started, often emp
 }
 ```
 
-#### 3.2.1 Control sequences and redaction (Rulings 62h, 62i)
+#### 3.2.1 Control sequences and redaction (Rulings 62h, 62i, 62j)
 
-Both sides strip these before redaction (backend: `redact.redact`, which also handles
-`refused`, `hint` and `error` text). An escape right before or inside a token would
-otherwise split it, or glue a letter to it, and no pattern would match.
+Both sides follow this exact order (backend: `redact.redact`, which also handles
+`refused`, `hint` and `error` text). Token characters are `A-Z a-z 0-9 _ - + / = . ~`.
 
-| Removed | Form |
+**Sequences.**
+
+| Kind | Form |
 |---|---|
-| CSI | `ESC [` parameters, intermediates, final byte; also partial (no final byte) |
-| OSC, DCS, SOS, PM, APC | `ESC ]`, `ESC P`, `ESC X`, `ESC ^`, `ESC _` up to BEL or ST (`ESC \`). Its **whole line** becomes `[control sequence removed]` when it is unterminated (cut by CR, LF, CAN, SUB, ESC or an 8-bit introducer, or the end of the text), longer than 2,048 characters, or inside a word (a visible character right before it and right after it) |
-| Charset designations and other nF escapes | `ESC ( X`, `ESC ) X`, `ESC * X`, `ESC + X`, `ESC # 8`…: `ESC`, bytes 0x20–0x2F, one byte 0x30–0x7E; also partial |
-| Other two-character escapes | `ESC 7`/`ESC 8`, `ESC =`/`ESC >`, `ESC c`, `ESC M`…: `ESC` and one byte 0x30–0x7E |
-| 8-bit forms | CSI `0x9B…`; strings introduced by `0x90`, `0x98`, `0x9D`, `0x9E`, `0x9F` (same rules as above) |
-| Controls | Every C0 control except `\n`, `\t` and `\r`, DEL and C1 controls (a lone ESC included) |
+| SGR / EL ("plain colour") | CSI (`ESC [` or 8-bit `0x9B`) with final byte `m` or `K`: `[0-?]*[ -/]*[mK]` |
+| Other CSI | `ESC [` / `0x9B`, parameters `[0-?]*`, intermediates `[ -/]*`, final `[@-~]`; also partial (no final byte) |
+| String | OSC `ESC ]`, DCS `ESC P`, SOS `ESC X`, PM `ESC ^`, APC `ESC _` (8-bit `0x9D 0x90 0x98 0x9E 0x9F`) up to BEL or ST (`ESC \`, `0x9C`); cut without a terminator at CR, LF, CAN, SUB, ESC, an 8-bit introducer or the end of the text |
+| nF | `ESC`, `[ -/]+`, final `[0-~]` (`ESC ( B`, `ESC ) 0`, `ESC * X`, `ESC + X`, `ESC # 8`…); also partial |
+| Other two-character | `ESC [0-~]` (`ESC 7`/`ESC 8`, `ESC =`/`ESC >`, `ESC c`, `ESC M`…) |
+| Controls | Every C0 control but `\n`, `\t` and `\r`; DEL; C1 controls; a lone ESC |
 
-Removing a sequence can join an ESC left in front of it with the text after it into a
-new sequence, so the escape pass repeats while one is left (at most 8 passes). Then
-`\r\n` becomes `\n`. Stripping never changes the number of lines.
+**Order.**
+1. **Lines whose secret a sequence touched** (Ruling 62i), only where it can matter
+   (Ruling 62j). A line is looked at when it holds a removed sequence other than a
+   well-formed SGR/EL (or a control), or an SGR/EL with a token character right
+   before and right after it, **and** a secret anchor: a pattern's literal start or key
+   word (`sk-`, `sk_`, `rk_`, `AKIA`/`ASIA`/…, `ghp_`…, `github_pat`, `xox`, `eyJ`,
+   `AIza`, `ya29`, `Bearer`, `Basic`, `Token`, `BEGIN`, `MII`, `b3BlbnNzaC`, `pass`,
+   `pwd`, `secret`, `key`, `auth`, `credential`, `://`, `hooks.slack`, `REDACTED`,
+   any case), or a run of 16 token characters once every removed sequence is dropped.
+   On such lines the patterns also run on lenient views: (a) every sequence dropped
+   but its final byte kept when it is a letter (for non-CSI escapes also a digit);
+   (b) the same with SGR/EL dropped whole; and, for a sequence right after a visible
+   character, (c) all but its `ESC`, (d) all but its first two characters, (e) what
+   follows a CSI's parameters. Each view also with `\r` removed and with `\r` read as
+   `\n`. If a found secret has a removed sequence inside its masked part, or a view
+   kept a letter of it or any separator inside the whole match, the whole line becomes
+   `[REDACTED:<pattern>]` (after step 2).
+2. **Strip** (repeat while a sequence is left and something changed, at most 8 passes;
+   a removal can join an ESC left before it with the text after it):
+   - SGR/EL: removed without a trace (a word coloured in the middle rejoins);
+   - a string sequence that is unterminated or longer than 2,048 characters: its
+     **whole line** becomes `[control sequence removed]`;
+   - every other sequence: removed, and its place remembered.
 
-The order (backend `redact`, Ruling 62i):
-1. **Lines whose secret a sequence touched.** The patterns also run on lenient views
-   of every line that holds a removed sequence: the sequence dropped but its final
-   byte kept when it is a letter (`ESC [` took the token's first letter), and, for a
-   sequence right after a visible character, all but its `ESC`, all but its first two
-   characters, or what follows a CSI's parameters (`sk ESC ( -ant`: the escape took
-   `-a`). When a secret found there has a removed sequence inside its masked part, or
-   the view kept a letter or a separator of it from a sequence, that whole line
-   becomes `[REDACTED:<pattern>]`.
-2. Strip as above. A lone `\r` stays for now.
-3. **Every pattern**, in file order. Across a lone `\r` each one also runs on two
-   views: `\r` removed (a token cut by `\r` is whole again) and `\r` read as a line
-   break (an overwritten `-----BEGIN … PRIVATE KEY-----`, `Bearer ` or
-   `AWS_SECRET_ACCESS_KEY=` still anchors the value after it). A match is masked in
-   the text itself.
+   Then the remaining controls are removed (they never separate a sequence from its
+   word), and a line becomes `[control sequence removed]` where a remembered
+   **CSI** directly follows a token character (its parameters may have taken the
+   token's digits and its final byte the next letter), or where any other remembered
+   sequence has a token character directly before **and** after it. Then `\r\n`
+   becomes `\n`. A lone `\r` stays. The number of lines never changes.
+3. **Every pattern**, in file order. Only when the text holds a lone `\r`, each one
+   also runs on two views: `\r` removed (a token cut by `\r` is whole again), then
+   `\r` read as a line break (an overwritten `-----BEGIN … PRIVATE KEY-----`, `Bearer `
+   or `AWS_SECRET_ACCESS_KEY=` still anchors the value after it). A match is masked
+   in the text itself.
 4. **Then** each `\r`-overwritten line keeps its last non-empty segment, as a terminal
    shows it. Masking first means an overwrite can never hide a secret's anchor.
 
-Residual: a malformed escape inside a token whose parameters took the token's digits
-(`ESC [1;` before `234…`), or two different malformed escapes in one token, can still
-leave an exact-length token (an AWS key id, a Google API key) unmatched; a randomized
-test of 20,000 such tokens leaves under 1% partly visible. Complete escapes, `\r`
-overwrites and over-long or unterminated strings leave none.
+**Measured.** Randomized, 20,000 tokens each with up to three complete escapes, `\r`
+overwrites or over-long string sequences: no 8-character substring of a secret is
+visible. Every single malformed escape (`ESC [`, `ESC (`, a lone `ESC`, `ESC #`,
+`ESC )`, `ESC [1;`, `ESC [?25`, `ESC [0`) at every offset of every fixture secret: none.
+Residual: two different malformed escapes in one token, or a short unterminated OSC
+that a later BEL closes inside a token, leave one partly visible in 1-5 of 20,000
+random cases. Colour-heavy 1 MB redacts in about 140 ms (72 ms before Ruling 62h).
 
 ### 3.3 `shell.stop` (from the app)
 
