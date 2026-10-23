@@ -124,6 +124,19 @@ def isolate_writable_state(monkeypatch: pytest.MonkeyPatch, tmp_path_factory) ->
     return state_dir
 
 
+@pytest.fixture(autouse=True)
+def isolate_external_browser_rendering(monkeypatch):
+    # Real WebKit tests use the renderer with an injected local origin. Existing
+    # fake-fetch tests must never accidentally navigate a public website.
+    from agent_host.adapters.tools.browse_web import handler
+    from agent_host.adapters.tools.browse_web.render import RenderError
+
+    def unavailable(*_args, **_kwargs):
+        raise RenderError("External rendering disabled in isolated tests")
+
+    monkeypatch.setattr(handler, "_render_for_extraction", unavailable)
+
+
 @pytest.fixture
 def schemas_dir() -> Path:
     """Return path to schemas directory."""
