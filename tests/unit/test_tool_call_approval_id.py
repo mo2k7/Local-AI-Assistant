@@ -32,3 +32,17 @@ def test_arguments_without_approval_id_are_passed_through_unchanged():
     args = {"command": "ls", "nested": {"approval_id": "kept: not a card key"}}
     sent = ToolCallNotification.create("r", "shell", args)
     assert sent.tool["arguments"] is args
+
+
+def test_result_message_tool_calls_drop_approval_id():
+    """M5: the final result's tool_calls list reaches the app too."""
+    from agent_host.contracts.types.ipc_messages import ResultMessage
+
+    msg = ResultMessage.create("r", "done", tool_calls=[
+        {"name": "shell", "arguments": {"approval_id": "approval-x", "command": "ls"},
+         "status": "success"},
+        {"name": "x", "arguments": "not a dict"},
+    ])
+    calls = msg.result["tool_calls"]
+    assert calls[0]["arguments"] == {"command": "ls"}
+    assert calls[1]["arguments"] == "not a dict"

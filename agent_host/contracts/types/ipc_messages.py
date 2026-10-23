@@ -338,7 +338,12 @@ class ResultMessage(IPCMessage):
         """Creates a result message."""
         result_data: dict[str, Any] = {"content": content}
         if tool_calls:
-            result_data["tool_calls"] = tool_calls
+            # The model's tool arguments never carry an approval_id to the app (Ruling 21).
+            result_data["tool_calls"] = [
+                {**call, "arguments": _without_approval_id(call["arguments"])}
+                if isinstance(call, dict) and "arguments" in call else call
+                for call in tool_calls
+            ]
         return cls(id=request_id, result=result_data)
 
 

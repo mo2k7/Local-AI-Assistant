@@ -60,6 +60,20 @@ class EventType(str, Enum):
         return self.value
 
 
+def _audit_arguments(tool_name: Any, arguments: Any) -> Any:
+    """Tool arguments as audited. A ``shell`` command is never written in clear (the
+    shell tool's own audit records only its SHA-256): it becomes a hash and a length."""
+    if tool_name != "shell" or not isinstance(arguments, dict):
+        return arguments
+    command = arguments.get("command")
+    if not isinstance(command, str):
+        return arguments
+    safe = {key: value for key, value in arguments.items() if key != "command"}
+    safe["command_sha256"] = hashlib.sha256(command.encode("utf-8")).hexdigest()
+    safe["command_chars"] = len(command)
+    return safe
+
+
 class AuditLogger:
     """JSONL audit logger for agent operations.
     
@@ -228,7 +242,7 @@ class AuditLogger:
         """
         data: Dict[str, Any] = {
             "tool": tool_name,
-            "arguments": arguments,
+            "arguments": _audit_arguments(tool_name, arguments),
             "validated": validated,
         }
         if user_prompt is not None:
@@ -263,6 +277,9 @@ class AuditLogger:
             "message": message,
         }
         if details is not None:
+            if "arguments" in details:
+                details = {**details, "arguments": _audit_arguments(
+                    details.get("tool"), details["arguments"])}
             data["details"] = details
         
         self.log_event(EventType.ERROR, data)
@@ -291,7 +308,7 @@ class AuditLogger:
         """
         data = {
             "tool": tool_name,
-            "arguments": arguments,
+            "arguments": _audit_arguments(tool_name, arguments),
             "errors": errors,
         }
         self.log_event(EventType.VALIDATION_FAIL, data)
