@@ -96,3 +96,17 @@ def test_format_files_read_puts_tables_back_in_place() -> None:
     }
     content, _ = _format_tool_execution_output("files", execution)
     assert content == "Intro\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n\nOutro"
+
+
+def test_format_files_read_places_a_continued_table() -> None:
+    execution = {
+        "tool": "files",
+        "ok": True,
+        "output": {
+            "kind": "docx", "truncated": True,
+            "text": "[Table 2, continued]\n\nAfter",
+            "tables": ["| A |\n| --- |\n| 9 |"],
+        },
+    }
+    content, _ = _format_tool_execution_output("files", execution)
+    assert content.startswith("| A |\n| --- |\n| 9 |\n\nAfter")

@@ -12,6 +12,7 @@ The Python backend is the **primary** formatter.  The Swift
 from __future__ import annotations
 
 import json
+import re
 import time
 from pathlib import Path
 from typing import Any
@@ -383,9 +384,10 @@ def _format_files(output: dict[str, Any], execution: dict[str, object]) -> tuple
         content = str(output.get("text") or output.get("message") or "No readable text found.")
         tables = output.get("tables")
         if isinstance(tables, list):
-            for number, table in enumerate(tables, 1):
-                marker = f"[Table {number}]"
-                content = (content.replace(marker, str(table), 1) if marker in content
+            markers = re.findall(r"\[Table \d+(?:, continued)?\]", content)
+            for index, table in enumerate(tables):
+                marker = markers[index] if index < len(markers) else None
+                content = (content.replace(marker, str(table), 1) if marker
                            else f"{content}\n\n{table}")
         if output.get("truncated"):
             content += "\n\nMore content is available on the next page."
