@@ -2,6 +2,8 @@
 
 import time
 
+import pytest
+
 from agent_host.adapters.tools.browse_web import handler
 from tests.unit.test_browse_web_compliance import _infra
 
@@ -124,3 +126,30 @@ def test_engine_deadline_does_not_wait_for_worker_shutdown(monkeypatch):
     result = asyncio.run(search_merge.query_engines(["slow"], slow))
     assert time.monotonic() - start < 0.2
     assert result[0]["errors"][0]["error_class"] == "engine_timeout"
+
+
+@pytest.mark.parametrize("tracker", [
+    "igshid=abc", "msclkid=1", "yclid=2", "gbraid=3", "wbraid=4", "twclid=5", "ttclid=6",
+    "li_fat_id=7", "mc_cid=8", "mc_eid=9", "mc_tc=10", "ref_src=twsrc", "ref_url=x",
+    "_hsenc=p2", "_hsmi=11", "s_kwcid=AL!1", "vero_id=12", "vero_conv=13",
+    "oly_anon_id=14", "oly_enc_id=15", "_ga=2.1", "_gl=1*x", "utm_content=z",
+    "spm=a2c", "srsltid=AfmB", "epik=dj0", "rb_clickid=16", "zanpid=17", "irclickid=18",
+])
+def test_common_trackers_merge_across_engines(tracker):
+    """Lane B browse M2: the same page under two engines merges, keeping real params."""
+    from agent_host.adapters.tools.browse_web.search_merge import merge_rankings
+
+    merged = merge_rankings(
+        [
+            [row(f"https://example.com/article?id=7&{tracker}")],
+            [row("https://example.com/article?id=7")],
+        ]
+    )
+    assert [item["url"] for item in merged] == ["https://example.com/article?id=7"]
+
+
+@pytest.mark.parametrize("meaningful", ["ref=main", "id=7", "page=2", "q=clid", "source=docs"])
+def test_meaningful_params_are_kept(meaningful):
+    from agent_host.adapters.tools.browse_web.search_merge import normalize_url
+
+    assert meaningful in normalize_url(f"https://example.com/a?{meaningful}&utm_medium=x")

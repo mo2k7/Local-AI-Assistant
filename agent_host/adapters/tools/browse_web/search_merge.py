@@ -9,7 +9,20 @@ from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 ENGINE_TIMEOUT_SECONDS = 6.0
-_TRACKING = {"fbclid", "gclid", "dclid", "mc_cid", "mc_eid"}
+# Parameters that only identify the click/campaign, never the page. Stripped for
+# cross-engine dedupe so one page does not take two of the ranked slots.
+_TRACKING = frozenset({
+    "fbclid", "gclid", "dclid", "msclkid", "yclid", "gbraid", "wbraid", "twclid", "ttclid",
+    "li_fat_id", "igshid", "ref_src", "ref_url", "_hsenc", "_hsmi", "s_kwcid", "vero_id",
+    "vero_conv", "_ga", "_gl", "spm", "srsltid", "epik", "rb_clickid", "zanpid",
+    "irclickid", "mkt_tok", "wickedid", "trk", "trkcampaign", "sc_campaign", "sc_channel",
+})
+_TRACKING_PREFIXES = ("utm_", "mc_", "oly_", "pk_", "hsa_")
+
+
+def _is_tracking(key: str) -> bool:
+    lowered = key.lower()
+    return lowered in _TRACKING or lowered.startswith(_TRACKING_PREFIXES)
 
 
 def normalize_url(url: str) -> str:
@@ -26,7 +39,7 @@ def normalize_url(url: str) -> str:
     query = sorted(
         (key, value)
         for key, value in parse_qsl(parsed.query, keep_blank_values=True)
-        if not key.lower().startswith("utm_") and key.lower() not in _TRACKING
+        if not _is_tracking(key)
     )
     return urlunsplit((parsed.scheme.lower(), host, parsed.path or "/", urlencode(query), ""))
 
