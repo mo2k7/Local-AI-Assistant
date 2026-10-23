@@ -249,6 +249,31 @@ struct ShellBackgroundJobReportTests {
         await s.terminate()
     }
 
+    /// M4: a job log past the cap rotates into `<log>.1`, keeping the tail.
+    @Test func jobLogsRotatePastTheCap() async throws {
+        let fx = try ShellFixture(); defer { fx.cleanup() }
+        let s = fx.session()
+        let cap = ShellSession.jobLogCap
+        let (r, _) = await s.exec("head -c \(cap + 2_000_000) /dev/zero | tr '\\0' a; echo; echo END-MARK; sleep 30",
+                                  background: true)
+        let log = try #require(r.logPath)
+        let deadline = Date().addingTimeInterval(20)
+        while Date() < deadline {
+            let text = (try? String(contentsOfFile: log, encoding: .utf8)) ?? ""
+            if text.contains("END-MARK") { break }
+            try await Task.sleep(nanoseconds: 100_000_000)
+        }
+        await s.rotateJobLogs()
+        let current = (try? FileManager.default.attributesOfItem(atPath: log)[.size] as? Int) ?? -1
+        let previous = (try? FileManager.default.attributesOfItem(atPath: log + ".1")[.size] as? Int) ?? -1
+        #expect(current >= 0 && current < 1024, "\(current)")
+        #expect(previous > 0 && previous <= cap, "\(previous)")
+        let tail = try String(contentsOfFile: log + ".1", encoding: .utf8)
+        #expect(tail.hasSuffix("END-MARK\n"))
+        // The job keeps writing to the (truncated) log.
+        await s.terminate()
+    }
+
     @Test func jobsListCarriesEndedJobsWithExitCodesOnce() {
         ShellJobLedger.shared.record(sessionId: "chat-ledger", runId: "job-1", exitCode: 2)
         let first = ShellWire.jobsParams(sessionId: "chat-ledger", runningRunIds: ["job-2"])

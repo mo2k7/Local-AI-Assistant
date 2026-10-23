@@ -526,6 +526,18 @@ actor ShellSession {
         while jobLogOrder.count > Self.maxHeldJobLogs { dropJobLog(jobLogOrder[0]) }
     }
 
+    /// M4: job logs are capped at `jobLogCap` with two-file rotation (`<log>.1` holds the
+    /// previous part), keeping the tail. Called on every jobs poll (about once a second),
+    /// so a log can briefly exceed the cap by what a job writes between polls.
+    static let jobLogCap = 8 * 1_048_576
+
+    func rotateJobLogs() async {
+        for (runId, log) in jobLogs {
+            if backgroundJobs.job(runId: runId) == nil, log.isEnded { continue }
+            log.rotateIfNeeded(cap: Self.jobLogCap)
+        }
+    }
+
     private func dropJobLog(_ runId: String) {
         jobLogs.removeValue(forKey: runId)?.close()
         jobLogOrder.removeAll { $0 == runId }
@@ -2051,6 +2063,31 @@ final class JobLog: @unchecked Sendable {
         guard !closed else { return }
         closed = true
         Darwin.close(fd)
+    }
+
+    var isEnded: Bool { lock.withLock { closed } }
+
+    /// M4: past `cap`, the log's last `cap` bytes move to `<path>.1` (a new file the app
+    /// creates: never followed, never pre-existing) and the log is truncated through the
+    /// app's own descriptor (the job appends, so it goes on writing at the start). Nothing
+    /// is read through the path. Returns whether it rotated.
+    @discardableResult
+    func rotateIfNeeded(cap: Int) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        var st = stat()
+        guard !closed, fstat(fd, &st) == 0, Int(st.st_size) > cap else { return false }
+        let size = Int(st.st_size)
+        let start = max(0, size - cap)
+        var buffer = [UInt8](repeating: 0, count: size - start)
+        let n = buffer.withUnsafeMutableBytes { pread(fd, $0.baseAddress, $0.count, off_t(start)) }
+        let previous = path + ".1"
+        unlink(previous)
+        let out = open(previous, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        if out >= 0 {
+            if n > 0 { _ = buffer.withUnsafeBytes { Darwin.write(out, $0.baseAddress, n) } }
+            Darwin.close(out)
+        }
+        return ftruncate(fd, 0) == 0
     }
 }
 /// Ruling 78g addendum: the exact bytes of a repository's config before a run that copies

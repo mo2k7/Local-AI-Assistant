@@ -19,11 +19,14 @@ protocol ShellEngineSession: AnyObject, Sendable {
     func jobExitCode(runId: String) -> Int32?
     /// Ruling 82e: the names of the variables the session carries (never values).
     func carriedVariableNames() async -> [String]
+    /// M4: rotate background job logs past their cap.
+    func rotateJobLogs() async
 }
 
 extension ShellEngineSession {
     func jobExitCode(runId: String) -> Int32? { nil }
     func carriedVariableNames() async -> [String] { [] }
+    func rotateJobLogs() async {}
 }
 
 extension ShellSession: ShellEngineSession {}
@@ -463,6 +466,7 @@ final class ShellIPCHandler {
 
     private func refreshJobs(_ entry: SessionEntry) async {
         let engine = entry.engine
+        await engine.rotateJobLogs()                // M4
         let jobs = await Task.detached { engine.backgroundJobs.list() }.value
         guard sessions[entry.config.sessionId] === entry else { return }   // ended meanwhile
         entry.jobs = jobs
