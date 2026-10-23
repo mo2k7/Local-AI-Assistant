@@ -226,3 +226,35 @@ Logs/JSON/XML: `task3-webkit-restored` and `task3-gate-pytest`; copy manifest: `
 in the worktree scratch evidence directory. Earlier blocked runs and native-isolation limits
 remain historical evidence. The permission applies to this dependency copy; all other global
 constraints remain in force.
+
+## Task 4 post-merge baseline
+
+Merged the newer local integration commit `a979b524171ad23273b394d51546eee2849e0ee3`
+into this branch as `058b818`; local main `c4dc0b3` was its ancestor. No conflicts,
+other-worktree writes, remote access or push. Updated protocol and module headers were
+re-read; the upstream/follow-up matrix is in [terminal-review.md](terminal-review.md).
+All checks below ran against the same frozen merged source.
+
+| Check | Exit | Observed result | Wall seconds |
+| --- | ---: | --- | ---: |
+| Full pytest, resource/unraisable warnings as errors | 0 | 5,390 passed, 8 existing skips; 545.62 s; 83% coverage | 547.596 |
+| Repository Ruff | 0 | Clean | 1.042 |
+| Mypy | 0 | 189 source files, zero errors | 3.077 |
+| Swift build | 0 | Build complete, 11.89 s | 15.062 |
+| Full Swift test | 1 | 981 tests, only the 8 existing AX issues; 30.962 s | 106.532 |
+| Shell e2e | 0 | 46 passed, 5,352 deselected; 38.84 s | 63.284 |
+| Separate workload report | 0 | 46 passed, no skips; 25.17 s | 26.854 |
+
+Swift issues remain the same eight `AXElementMapTests` lines listed above. Swift build
+warnings remain visible in the logs; the build is not claimed warning-free. Existing
+Python skips are unchanged. The separate performance run began after the e2e tests had
+finished; the earlier pytest process was still completing exit housekeeping briefly.
+
+The [Task 4 workload report](task4-workload.md) measures cardless p50/p95 **28.9/35.0 ms**
+(Task 0:35.0/37.2), overhead4.7/5.9 ms, classifier0.203/0.587 CPU ms, 1MB output
+median/max0.394/0.396 s, backend/harness CPU4.4/3.4 ms per command, and40-command burst
+0.98 s. All budgets pass and teardown leaves zero processes. No measured regression
+against Task0; small differences against Task3 are observations, not causal claims.
+The report still records the known sticky-denial and loopback-server gaps, to be made
+assertions and repaired by the planned mission tests. Full raw logs/JSON/XML use the
+`task4-` prefix in the scratch evidence directory. Task4 is complete.

@@ -212,3 +212,33 @@ finding is duplicated here. Every T1–T6 item must be rechecked after Task 4 be
 | T4 | 5, 10 | Reproduced; remaining build-system cause requires investigation |
 | T5 | 9 | Reproduced; pending merge and implementation |
 | T6 | 10, 11 | Reproduced; pending merge and implementation |
+
+## Task 4 upstream recheck
+
+Merged immutable local integration head `a979b524171ad23273b394d51546eee2849e0ee3`
+into this branch as `058b818`. It descends from local main `c4dc0b3d` and is newer.
+The merge applied without conflicts; the only automatic same-file merge combined the upstream
+browser navigation-rate-limit change with the earlier import repair. All infrastructure fixes
+and the execution plan remain present. `CLAUDE.md`, `AGENTS.md`, the full shell protocol and the
+Python/Swift shell module headers were reread after the merge.
+
+| Finding / planned feature | Merged state and next action |
+| --- | --- |
+| T1 / Task6 diagnostic preservation | Still required: RunCollector retains the first output-cap bytes; backend keeps only200,000-character ends and applies head/tail display capping. The rolling drawer change `05d5f42` does not change this model-text path. |
+| T2 / Task5 prompt detection | Still required: RunCollector.append returns at/after the cap before schedulePromptCheck. Reproduce with a permanent regression, then repair. |
+| T3 / Task5 collector retention | Still required: ShellSession.perform's delayed callback strongly captures the collector. Reproduce lifetime/Stop behavior, then repair. |
+| T4 / Tasks5,10 Swift toolchain | No SwiftPM compatibility or cache environment was added upstream. Reproduce on the merged engine; retain the outer sandbox and truthful failure guidance. |
+| T5 / Task9 ended jobs | Still required: BackgroundJobs drops dead jobs without exit metadata; no readiness or log paging API exists. |
+| T6 / Task10 tool caches | Still required: no purpose-built package cache root or package-manager cache environment exists. |
+| Task7 structured summaries | Still required: no result_parsers module or structured shell result. |
+| Task8 output retrieval/batches | Still required: execute/schema expose only run/jobs/stop; no output store, paging or batch API. |
+| Task11 host-scoped proxy | Still required: no EgressProxy, host inference or scoped-network feature flag/profile variant. |
+
+Relevant queued work already merged: separate run-reply/owner-control rate-limit buckets are
+**fixed upstream (`001efca`)** and protected git config execution/grants are
+**fixed upstream (`fd9d197`, `29ed8a7`, `4e9b61a`, `ae039d5`, `4a02b2c`)**. Keep these implementations
+and their cross-language fixtures; do not duplicate them. The drawer now rolls its bounded
+output window (`05d5f42`). Other queued76-series behavior is not assumed complete merely because
+it was listed in the old plan: the current workload still records denial retry behavior and
+cards git blame; complex missions will assert the required behavior directly. No new claim that
+those excluded Task1 findings were independently discovered is made.

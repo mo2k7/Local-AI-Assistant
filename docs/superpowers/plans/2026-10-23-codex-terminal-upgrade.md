@@ -35,8 +35,8 @@ work are copied into Global Constraints below.
 - Swift: `swift build --package-path ui --scratch-path .build/codex`,
   `swift test --package-path ui --scratch-path .build/codex`. Baseline: the only expected failures are
   8 `AXElementMapTests` issues (no accessibility window in this environment).
-- Baselines to keep: full pytest green; `poetry run mypy agent_host` = exactly 1 pre-existing error
-  (`read_screen/handler.py:49`); ruff clean on every file you change; `main.py` < 1500 lines;
+- Baselines to keep: full pytest green; `poetry run mypy agent_host` clean (the original
+  `read_screen/handler.py:49` baseline error was fixed in Task 3 under the owner fix-all instruction); ruff clean on every file you change; `main.py` < 1500 lines;
   `tests/unit/test_architecture_rules.py` green (contracts → core → adapters ring rule).
 - Security invariants in `CLAUDE.md` are non-negotiable. In particular for the terminal: every command
   runs under `sandbox-exec`; writes only inside allowed roots unless the owner approved a specific path
@@ -171,8 +171,8 @@ and will merge it to `main`.
   `git log --oneline -1 main`. Merge whichever is newer into your branch:
   `git merge --no-ff <that ref>`. Resolve conflicts keeping both sides' intent (their terminal changes
   win on terminal files; your Task 3 fixes win on yours).
-- [ ] **Step 2:** Re-run the full baseline; update `baseline.md` with post-merge numbers. Commit.
-- [ ] **Step 3:** Re-read `docs/shell-protocol.md` and the shell module headers — Tasks 5–13 build on
+- [x] **Step 2:** Re-run the full baseline; update `baseline.md` with post-merge numbers. Commit.
+- [x] **Step 3:** Re-read `docs/shell-protocol.md` and the shell module headers — Tasks 5–13 build on
   this merged state, not on what you read in Task 1. Claude's final fix wave (Rulings 76b–76i, the stale
   background-job status, 77g) may already be in the merged code: re-check every Task 1 finding and every
   bullet in Tasks 5–11 against it, mark already-fixed items "fixed upstream (commit …)" in
@@ -389,8 +389,7 @@ End with a single "Questions for the owner" list (one line each, options + recom
 
 ### Task 14: Final verification and handoff
 
-- [ ] **Step 1:** Full verification: pytest (full), `pytest -m e2e_shell` 3× green, mypy (1 baseline
-  error), ruff on changed files, `swift build`, full `swift test` (AX baseline only), protocol doc tests.
+- [ ] **Step 1:** Full verification: pytest (full), `pytest -m e2e_shell` 3× green, mypy (zero errors after the Task 3 repair), ruff on changed files, `swift build`, full `swift test` (AX baseline only), protocol doc tests.
 - [ ] **Step 2:** Self-review the whole branch diff against this plan and `CLAUDE.md`; fix anything off.
 - [ ] **Step 3:** Write `docs/superpowers/plans/2026-10-23-codex-evidence/handoff.md`: what changed
   (per task, with commit ids), before/after numbers vs `baseline.md`, every bug found (security-relevant
