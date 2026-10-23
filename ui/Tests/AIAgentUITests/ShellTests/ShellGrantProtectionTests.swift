@@ -45,11 +45,11 @@ struct ShellGrantProtectionTests {
             }
         }
 
-        func profile(extra: [URL], gitCreation: URL? = nil) -> String {
+        func profile(extra: [URL], gitCreation: URL? = nil, gitConfigWrites: [URL] = []) -> String {
             // The session's own temp folder (not the system one, which holds the fixture).
             SandboxProfile.make(writeRoots: [root], deniedWrites: SandboxProfile.defaultDeniedWrites(home: home),
                                 extraWritePaths: extra, allowNetwork: false, tempDirectory: fx.tempRoot,
-                                gitCreation: gitCreation)
+                                gitCreation: gitCreation, gitConfigWrites: gitConfigWrites)
         }
     }
 
@@ -78,23 +78,65 @@ struct ShellGrantProtectionTests {
 
     @Test func anExactlyNamedProtectedPathIsStillReallowedAlone() throws {
         let l = try Layout(); defer { l.fx.cleanup() }
-        // Ruling 60/67: `<repo>/.git/config` named exactly is writable for that run …
         let config = l.home.appendingPathComponent("repo/.git/config")
-        let profile = l.profile(extra: [config])
-        #expect(try sandboxed(profile, "echo '[core]' > '\(config.path)'") == 0)
-        #expect(exists(config))
-        // … and nothing else protected is.
-        #expect(try sandboxed(profile, "echo x > '\(l.home.path)/repo/.git/hooks/pre-commit'") != 0)
+        // Ruling 77g (J1): `.git/config` named in a normal run is NOT writable …
+        #expect(try sandboxed(l.profile(extra: [config]), "echo '[core]' > '\(config.path)'") != 0)
+        // … only in the git argv run, as a regular file (or its lock), never a symlink.
+        let gitRun = l.profile(extra: [config], gitConfigWrites: [config])
+        #expect(try sandboxed(gitRun, "echo '[core]' > '\(config.path)'") == 0)
+        #expect(try sandboxed(gitRun, "cd '\(l.home.path)/repo/.git' && ln -s /tmp/evil config.lock && mv config.lock config") != 0)
+        #expect(try sandboxed(gitRun, "cd '\(l.home.path)/repo/.git' && rm config && ln -s /tmp/evil config") != 0)
+        #expect(try sandboxed(gitRun, "echo x > '\(l.home.path)/repo/.git/hooks/pre-commit'") != 0)
         // A top-level dotfile named exactly; its siblings stay denied.
         let zshrc = l.home.appendingPathComponent(".zshrc")
         let p2 = l.profile(extra: [zshrc])
         #expect(try sandboxed(p2, "echo x > '\(zshrc.path)'") == 0)
         #expect(try sandboxed(p2, "echo x > '\(l.home.path)/.bashrc'") != 0)
-        // Ruling 77b: an exactly named protected FOLDER is re-allowed exactly
-        // (the entry), never as a subtree.
-        let omz = l.home.appendingPathComponent(".oh-my-zsh", isDirectory: true)
-        try FileManager.default.createDirectory(at: omz, withIntermediateDirectories: true)
-        #expect(try sandboxed(l.profile(extra: [omz]), "echo x > '\(omz.path)/evil.sh'") != 0)
+        #expect(try sandboxed(p2, "rm '\(zshrc.path)' && ln -s /tmp/evil '\(zshrc.path)'") != 0)
+        // Ruling 77g (M8): an exactly named protected FOLDER: its contents are
+        // writable, its entry can't be renamed, unlinked or replaced.
+        let aws = l.home.appendingPathComponent(".aws", isDirectory: true)
+        try FileManager.default.createDirectory(at: aws, withIntermediateDirectories: true)
+        let p3 = l.profile(extra: [aws])
+        #expect(try sandboxed(p3, "echo x > '\(aws.path)/config'") == 0)
+        #expect(try sandboxed(p3, "mv '\(aws.path)' '\(aws.path).bak'") != 0)
+        #expect(try sandboxed(p3, "rm -rf '\(aws.path)'") != 0)
+        #expect(exists(aws))
+    }
+
+    /// Ruling 77g (J1) end to end: a config write runs as argv with a safe key;
+    /// anything else gets no config grant.
+    @Test func configWritesRunAsArgvWithSafeKeysOnly() async throws {
+        let fx = try ShellFixture(); defer { fx.cleanup() }
+        let s = fx.session()
+        let repo = try makeRepo(at: fx.outside.appendingPathComponent("existing"))
+        let config = repo.appendingPathComponent(".git/config")
+        _ = await s.exec("cd '\(repo.path)'")
+        func run(_ argv: [String], network: Bool = false) async -> ShellRunResult {
+            var request = ShellRunRequest(runId: UUID().uuidString, command: "", timeout: 30, extraWritePaths: [config],
+                                          allowNetwork: network, background: false)
+            request.gitArgv = argv
+            return await s.run(request) { _ in }
+        }
+        let r = await run(["git", "config", "user.name", "Owner X"])
+        #expect(r.exitCode == 0 && r.refused == nil, "\(r.refused ?? "") \(r.modelOutput)")
+        #expect((try? String(contentsOf: config, encoding: .utf8))?.contains("Owner X") == true)
+        let remote = await run(["git", "remote", "add", "o", "https://example.com/r.git"])
+        #expect(remote.exitCode == 0, "\(remote.refused ?? "") \(remote.modelOutput)")
+        for argv in [["git", "config", "core.fsmonitor", "x"], ["git", "config", "core.editor", "vim"],
+                     ["git", "config", "--global", "user.name", "X"], ["git", "remote", "add", "e", "ext::sh -c id"],
+                     ["git", "config", "alias.x", "!sh"], ["git", "status"]] {
+            let refused = await run(argv)
+            #expect(refused.refused != nil, "\(argv) ran")
+        }
+        let text = (try? String(contentsOf: config, encoding: .utf8)) ?? ""
+        #expect(!text.contains("fsmonitor") && !text.contains("editor") && !text.contains("ext::"))
+        // A compound shell command with the config grant can't write it.
+        let (c, _) = await s.exec("git config core.editor vim && sh -c 'echo \"[core] fsmonitor = x\" >> .git/config'",
+                                  extraWritePaths: [config])
+        #expect(c.exitCode != 0)
+        #expect(!((try? String(contentsOf: config, encoding: .utf8)) ?? "").contains("fsmonitor"))
+        await s.terminate()
     }
 
     /// Ruling 77f: only the creating run (`gitCreation`) may fill in a new `.git`:

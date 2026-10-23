@@ -73,11 +73,18 @@ struct ShellSessionFixRound2Tests {
         // Denied without the approval.
         let (denied, _) = await s.exec("cd '\(repo.path)' && git remote add origin https://example.com/x.git")
         #expect(denied.exitCode != 0)
-        // Allowed for the one approved run.
-        let (ok, oout) = await s.exec("cd '\(repo.path)' && git remote add origin https://example.com/x.git && git remote -v",
+        // Ruling 77g (J1): a shell command with the grant still can't write it …
+        let (shell, _) = await s.exec("cd '\(repo.path)' && git remote add origin https://example.com/x.git",
                                       extraWritePaths: [config])
-        #expect(ok.exitCode == 0, "\(oout)")
-        #expect(oout.contains("origin"))
+        #expect(shell.exitCode != 0)
+        // … only the one approved git argv run can.
+        var request = ShellRunRequest(runId: UUID().uuidString, command: "", timeout: 30, extraWritePaths: [config],
+                                      allowNetwork: false, background: false)
+        request.gitArgv = ["git", "remote", "add", "origin", "https://example.com/x.git"]
+        let ok = await s.run(request) { _ in }
+        #expect(ok.exitCode == 0, "\(ok.refused ?? "") \(ok.modelOutput)")
+        let (listed, oout) = await s.exec("git remote -v")
+        #expect(listed.exitCode == 0 && oout.contains("origin"))
         #expect(ok.resolvedExtraWritePaths.contains(SandboxProfile.canonicalPath(config.path) ?? config.path))
         await s.terminate()
     }

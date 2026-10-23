@@ -107,6 +107,12 @@ enum SandboxProfile {
 
     static var gitChildDenyRegexes: [String] { gitChildRegexSources.map { "(regex \(quote($0)))" } }
 
+    /// A repository/dir auto-run path (C2): a `.git` entry or child, `.envrc`, `.direnv`.
+    static func isAutorunProtected(_ url: URL) -> Bool {
+        guard let real = canonicalPath(url.path) else { return false }
+        return autorunPatterns.contains { $0.firstMatch(in: real, range: NSRange(real.startIndex..., in: real)) != nil }
+    }
+
     /// Every `.git` entry itself (any case).
     static var gitEntryDenyRegex: String { "(regex \(quote(#"/\."# + ci("git") + "$")))" }
 
@@ -129,7 +135,8 @@ enum SandboxProfile {
 
     static func make(writeRoots: [URL], deniedWrites: [URL], extraWritePaths: [URL], allowNetwork: Bool,
                      allowOpen: Bool = false, tempDirectory: URL? = nil, ttyPath: String? = nil,
-                     hardDeniedWrites: [URL] = [], gitCreation: URL? = nil) -> String {
+                     hardDeniedWrites: [URL] = [], gitCreation: URL? = nil,
+                     gitConfigWrites: [URL] = []) -> String {
         var lines = ["(version 1)", "(allow default)", "(deny file-write*)"]
 
         var allowed: [String] = []
@@ -157,7 +164,7 @@ enum SandboxProfile {
         // A `.git` is never granted here: only a NEW one, below (Ruling 77d).
         let extra = extraWritePaths.filter { !isGitDirectory($0) }
             .flatMap { allowFilters($0, directory: isGrantFolder($0)) }
-        if !extraWritePaths.isEmpty || gitCreation != nil {
+        if !extraWritePaths.isEmpty || gitCreation != nil || !gitConfigWrites.isEmpty {
             if !extra.isEmpty { lines.append("(allow file-write* " + extra.joined(separator: " ") + ")") }
             // Ruling 77: a grant never re-opens anything protected beneath it …
             lines.append("(deny file-write* " + denied.joined(separator: " ") + ")")
@@ -192,8 +199,30 @@ enum SandboxProfile {
                 let configs = newGitDirs.flatMap { allowFilters($0.appendingPathComponent("config"), directory: false) }
                 lines.append("(allow file-write* " + configs.joined(separator: " ") + ")")
             }
-            let exact = protectedExtras.filter { !isGitDirectory($0) }.flatMap { allowFilters($0, directory: false) }
-            if !exact.isEmpty { lines.append("(allow file-write* " + exact.joined(separator: " ") + ")") }
+            // Ruling 77g (J1): a repository's protected files (config, …) only through
+            // the git argv run, as REGULAR FILES (config and its lock; never a symlink).
+            let configFiles = gitConfigWrites.flatMap { config in
+                [config, config.deletingLastPathComponent().appendingPathComponent("config.lock")]
+                    .flatMap { allowFilters($0, directory: false) }
+                    .map { "(require-all \($0) (vnode-type REGULAR-FILE))" }
+            }
+            if !configFiles.isEmpty { lines.append("(allow file-write* " + configFiles.joined(separator: " ") + ")") }
+            // Exactly named protected home paths (Ruling 77b; 77g M8): a folder's
+            // contents are writable but never its entry (no rename, unlink or
+            // replace); a file only as a regular file. Repository auto-run files
+            // never get one here.
+            let exactPaths = protectedExtras.filter { !isGitDirectory($0) && !isAutorunProtected($0) }
+            for path in exactPaths {
+                let literal = allowFilters(path, directory: false)
+                guard !literal.isEmpty else { continue }
+                if isDirectory(path) {
+                    lines.append("(allow file-write* " + allowFilters(path, directory: true).joined(separator: " ") + ")")
+                    lines.append("(deny file-write* " + literal.joined(separator: " ") + ")")
+                } else {
+                    lines.append("(allow file-write* " + literal.map {
+                        "(require-all \($0) (vnode-type REGULAR-FILE))" }.joined(separator: " ") + ")")
+                }
+            }
         }
 
         let hard = hardDeniedWrites.flatMap(denyFilters)

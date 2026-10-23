@@ -230,7 +230,7 @@ actor ShellSession {
             activeRunId = r.runId
             stopRequested = false
             defer { activeRunId = nil; active = nil }
-            return await runGitCreation(r, started: started, onOutput: onOutput)
+            return await runGitArgv(r, started: started, onOutput: onOutput)
         }
 
         // A privileged run is an argv, not a command string, and bypasses the
@@ -430,13 +430,14 @@ actor ShellSession {
 
     /// The sandbox profile builder for a run.
     private func profileMaker(extraWritePaths: [URL], allowNetwork: Bool,
-                              allowOpen: Bool, gitCreation: URL? = nil) -> (String) -> String {
+                              allowOpen: Bool, gitCreation: URL? = nil,
+                              gitConfigWrites: [URL] = []) -> (String) -> String {
         let (roots, home, temp, control) = (allowedRoots, self.home, tempDir, controlDir)
         return { tty in
             SandboxProfile.make(writeRoots: roots, deniedWrites: SandboxProfile.defaultDeniedWrites(home: home),
                                 extraWritePaths: extraWritePaths, allowNetwork: allowNetwork, allowOpen: allowOpen,
                                 tempDirectory: temp, ttyPath: tty, hardDeniedWrites: [control],
-                                gitCreation: gitCreation)
+                                gitCreation: gitCreation, gitConfigWrites: gitConfigWrites)
         }
     }
 
@@ -641,8 +642,7 @@ actor ShellSession {
         // Ruling 77: a folder grant is a subtree grant: never one that is or
         // contains home, `/`, `/Users`, `/Volumes`, `/private`, `/Library`,
         // `/System`, `/Applications` or a denied subtree root.
-        if SandboxProfile.isGrantFolder(resolved), let broad = broadGrantRoot(r) ?? broadGrantRoot(resolvedPath.lowercased(),
-                                                                                             normalised: false) {
+        if SandboxProfile.isGrantFolder(resolved), let broad = Self.broadGrantRoot(resolvedPath, home: home.path) {
             return .failure(Self.broadGrantRefusal + " (\(broad))")
         }
         return .success(resolved)
@@ -651,21 +651,34 @@ actor ShellSession {
     static let broadGrantRefusal = "approved folder is or contains your home folder, a system folder or a "
         + "protected folder; name the specific files instead"
 
-    /// Ruling 77: the refused root a folder grant at normalised path `r` would
-    /// cover (equal to or containing it), or nil.
-    private func broadGrantRoot(_ r: String, normalised: Bool = true) -> String? {
-        var roots = ["/", "/Users", "/Volumes", "/private", "/Library", "/System", "/Applications",
-                     "/System/Volumes", SandboxProfile.dataVolume]
-        roots += [home.path] + SandboxProfile.defaultDeniedWrites(home: home)
+    /// Ruling 77/77g: the folders a grant may never be or contain (shared with the
+    /// backend through tests/fixtures/shell/grant_rules.json).
+    static let refusedGrantRoots = [
+        "/", "/Users", "/Volumes", "/private", "/Library", "/System", "/Applications", "/System/Volumes",
+        SandboxProfile.dataVolume, "/opt/homebrew", "/usr/local", "/usr", "/opt", "/var", "/etc", "/bin", "/sbin",
+        "/cores", "/private/var", "/private/etc", "/private/tmp",
+    ]
+
+    /// The refused root a folder grant at `path` would cover (equal to or containing
+    /// it, in any spelling), or nil. Pure path logic.
+    static func broadGrantRoot(_ path: String, home: String) -> String? {
+        let homeURL = URL(fileURLWithPath: home, isDirectory: true)
+        let roots = refusedGrantRoots + [home] + SandboxProfile.defaultDeniedWrites(home: homeURL)
             .filter { $0.lastPathComponent != SandboxProfile.dotEntriesComponent }.map(\.path)
-        for root in roots {
-            for spelling in Set([root, SandboxProfile.canonicalPath(root) ?? root]) {
-                let n = normalised ? Self.normalise(spelling) : spelling.lowercased()
-                if r == n || n.hasPrefix(r == "/" ? "/" : r + "/") || r == "/" { return root }
+        let forms = Set([normalise(path), path.lowercased()].map { $0.count > 1 && $0.hasSuffix("/") ? String($0.dropLast()) : $0 })
+        for r in forms {
+            for root in roots {
+                for spelling in Set([root, SandboxProfile.canonicalPath(root) ?? root]) {
+                    for n in Set([normalise(spelling), spelling.lowercased()]) {
+                        if r == "/" || r == n || n.hasPrefix(r + "/") { return root }
+                    }
+                }
             }
         }
         return nil
     }
+
+    static func isBroadGrant(_ path: String, home: String) -> Bool { broadGrantRoot(path, home: home) != nil }
 
     /// Resolved concrete denied subtrees (the named directories; the home
     /// dotfile family is handled separately in the caller).
@@ -761,6 +774,77 @@ actor ShellSession {
         let gitDir: URL
     }
 
+    /// Ruling 77g (J1): `git config` keys a grant may write (none can run a program).
+    static let gitConfigSafeKeys: Set<String> = [
+        "user.name", "user.email", "init.defaultbranch", "pull.rebase", "pull.ff", "push.default",
+        "push.autosetupremote", "fetch.prune", "core.autocrlf", "core.eol", "merge.conflictstyle",
+        "rerere.enabled", "rebase.autostash", "diff.renames", "log.date",
+    ]
+    static let gitConfigSafeSubsectionKeys: [String: Set<String>] = [
+        "branch": ["remote", "merge", "rebase", "description"],
+        "remote": ["url", "pushurl", "fetch", "prune", "tagopt"],
+    ]
+    /// Git subcommands whose config writes are git's own (Rulings 60/60b/60c).
+    static let gitConfigWriters: Set<String> = [
+        "config", "remote", "branch", "checkout", "switch", "submodule", "sparse-checkout", "fetch", "push",
+        "pull", "maintenance",
+    ]
+    static let gitConfigRefusal = "This git configuration change was refused: only one plain git command with a "
+        + "safe setting can write a repository's config here; nothing was run."
+
+    static func gitConfigKeySafe(_ key: String) -> Bool {
+        let parts = key.split(separator: ".", omittingEmptySubsequences: false).map(String.init)
+        guard parts.count >= 2, parts.allSatisfy({ !$0.isEmpty }) else { return false }
+        let section = parts[0].lowercased(), name = parts[parts.count - 1].lowercased()
+        if section == "color" { return true }
+        if parts.count == 2 { return gitConfigSafeKeys.contains("\(section).\(name)") }
+        return gitConfigSafeSubsectionKeys[section]?.contains(name) ?? false
+    }
+
+    struct GitConfigPlan: Equatable {
+        let arguments: [String]
+        let configs: [URL]
+    }
+
+    /// Ruling 77g (J1): validates a config-writing `gitArgv` and builds the argv the
+    /// app execs (git from the base PATH, forced hardening first).
+    private func gitConfigPlan(_ r: ShellRunRequest) -> Outcome<GitConfigPlan> {
+        let argv = r.gitArgv
+        guard (2...32).contains(argv.count), argv[0] == "git", Self.gitConfigWriters.contains(argv[1]),
+              argv.allSatisfy({ !$0.isEmpty && $0.utf8.count <= 4096 && ShellApprovalLatch.isAcceptableCommand($0)
+                  && !$0.contains("\n") && !$0.contains("\t") && !$0.contains("::") })
+        else { return .failure(Self.gitConfigRefusal) }
+        if argv[1] == "config" {
+            let rest = Array(argv.dropFirst(2))
+            let forbidden: Set<String> = ["--global", "--system", "--file", "-f", "--blob", "--worktree", "-e", "--edit",
+                                          "--rename-section", "--remove-section", "rename-section", "remove-section",
+                                          "edit"]
+            guard !rest.contains(where: { forbidden.contains($0) || $0.hasPrefix("--file=") || $0.hasPrefix("--blob=") })
+            else { return .failure(Self.gitConfigRefusal) }
+            var args = rest.filter { !$0.hasPrefix("-") }
+            if let first = args.first, ["set", "unset", "get", "list"].contains(first) { args.removeFirst() }
+            guard let key = args.first, Self.gitConfigKeySafe(key) else { return .failure(Self.gitConfigRefusal) }
+        }
+        // Only exact `<gitdir>/config` paths of a real repository.
+        var configs: [URL] = []
+        for path in r.extraWritePaths {
+            let url = path.standardizedFileURL
+            let gitDir = url.deletingLastPathComponent()
+            var st = stat()
+            guard url.lastPathComponent == "config", url.path.lowercased().contains("/.git"),
+                  lstat(gitDir.path, &st) == 0, (st.st_mode & S_IFMT) == S_IFDIR
+            else { return .failure(Self.gitConfigRefusal) }
+            configs.append(url)
+        }
+        guard !configs.isEmpty else { return .failure(Self.gitConfigRefusal) }
+        guard let git = basePath.split(separator: ":").map({ String($0) + "/git" })
+            .first(where: { FileManager.default.isExecutableFile(atPath: $0) })
+        else { return .failure("git was not found on the shell's PATH; nothing was run.") }
+        let arguments = [git, "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false",
+                         "-c", "protocol.ext.allow=never", "-c", "protocol.fd.allow=never"] + argv.dropFirst(1)
+        return .success(GitConfigPlan(arguments: arguments, configs: configs))
+    }
+
     /// Validates `gitArgv` (the app's own check; the backend made the same one) and
     /// builds the argv the app execs: git from the base PATH, forced hardening first.
     private func gitCreationPlan(_ r: ShellRunRequest) -> Outcome<GitCreationPlan> {
@@ -788,7 +872,9 @@ actor ShellSession {
             i += 1
         }
         guard positionals.count == (clone ? 2 : 1), positionals.allSatisfy({ $0.hasPrefix("/") || $0.hasPrefix("https://") }),
-              let destPath = positionals.last, destPath.hasPrefix("/")
+              let destPath = positionals.last, destPath.hasPrefix("/"),
+              // Ruling 77g (M4): never home, a refused root or a folder containing them.
+              !Self.isBroadGrant(destPath, home: home.path)
         else { return .failure(Self.gitCreationRefusal) }
         let destination = URL(fileURLWithPath: destPath).standardizedFileURL
         let gitDir = destination.appendingPathComponent(".git")
@@ -829,18 +915,29 @@ actor ShellSession {
         return .success(GitCreationPlan(arguments: arguments, destination: destination, gitDir: gitDir))
     }
 
-    /// Ruling 77f: the one run that may create a `.git`, as argv under sandbox-exec.
-    private func runGitCreation(_ r: ShellRunRequest, started: Date,
-                                onOutput: @escaping @Sendable (String) -> Void) async -> ShellRunResult {
+    /// Rulings 77f/77g: the git runs that may write protected repository files
+    /// (creating a `.git`, or an existing repository's config), as argv under sandbox-exec.
+    private func runGitArgv(_ r: ShellRunRequest, started: Date,
+                            onOutput: @escaping @Sendable (String) -> Void) async -> ShellRunResult {
         let cwd = lastCwd
         func refuse(_ message: String) -> ShellRunResult {
             ShellRunResult(exitCode: nil, durationMs: Self.ms(since: started), cwd: cwd, timedOut: false,
                            stopped: false, refused: message, truncatedBytes: 0)
         }
-        let plan: GitCreationPlan
-        switch gitCreationPlan(r) {
-        case .success(let p): plan = p
-        case .failure(let message): return refuse(message)
+        let creating = r.gitArgv.count > 1 && Self.gitCreationOptions[r.gitArgv[1]] != nil
+        var creation: GitCreationPlan?
+        var configWrites: [URL] = []
+        let arguments: [String]
+        if creating {
+            switch gitCreationPlan(r) {
+            case .success(let p): creation = p; arguments = p.arguments
+            case .failure(let message): return refuse(message)
+            }
+        } else {
+            switch gitConfigPlan(r) {
+            case .success(let p): configWrites = p.configs; arguments = p.arguments
+            case .failure(let message): return refuse(message)
+            }
         }
         var resolvedExtra: [URL] = []
         for extra in r.extraWritePaths {
@@ -850,10 +947,12 @@ actor ShellSession {
             }
         }
         let (runCwd, _) = resolveWorkingDirectory()
-        let gitDir = URL(fileURLWithPath: SandboxProfile.canonicalPath(plan.gitDir.path) ?? plan.gitDir.path)
+        let gitDir = creation.map { URL(fileURLWithPath: SandboxProfile.canonicalPath($0.gitDir.path) ?? $0.gitDir.path) }
         let profile = profileMaker(extraWritePaths: resolvedExtra, allowNetwork: r.allowNetwork, allowOpen: false,
-                                   gitCreation: gitDir)
-        let launched = ShellProcess.launchSandboxedArgv(arguments: plan.arguments,
+                                   gitCreation: gitDir,
+                                   gitConfigWrites: configWrites.map {
+                                       URL(fileURLWithPath: SandboxProfile.canonicalPath($0.path) ?? $0.path) })
+        let launched = ShellProcess.launchSandboxedArgv(arguments: arguments,
                                                          environment: commandEnvironment(elevated: true),
                                                          workingDirectory: runCwd, disclaim: disclaim, profile: profile)
         let process: ShellProcess
@@ -881,7 +980,7 @@ actor ShellSession {
         // directory at <destination>/.git; otherwise it is moved aside.
         var notice: String?
         var quarantined = 0
-        if let problem = Self.gitEntryProblem(plan.gitDir, destination: plan.destination) {
+        if let plan = creation, let problem = Self.gitEntryProblem(plan.gitDir, destination: plan.destination) {
             quarantined = 1
             notice = Self.moveAside(plan.gitDir, because: problem)
         }
