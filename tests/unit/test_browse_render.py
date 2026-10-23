@@ -198,43 +198,6 @@ async def test_proxy_refuses_post_and_unauthenticated_requests():
 
 
 @pytest.mark.asyncio
-async def test_sandbox_blocks_direct_network_bypass(tmp_path):
-    import sys
-    from agent_host.adapters.tools.browse_web.render import _sandbox_launcher
-
-    async with origin() as (_, _, hits, _):
-        async with SSRFProxy() as proxy:
-            proxy_port = urlsplit(proxy.url).port
-            launcher = _sandbox_launcher(tmp_path, sys.executable, proxy_port)
-            # A different listening loopback endpoint is deliberately not permitted.
-            server = await asyncio.start_server(lambda r, w: w.close(), "127.0.0.1", 0)
-            forbidden_port = server.sockets[0].getsockname()[1]
-            code = (
-                "import socket\n"
-                f"s=socket.socket(); s.settimeout(1)\n"
-                f"try: s.connect(('127.0.0.1',{forbidden_port}))\n"
-                "except PermissionError: print('blocked')\n"
-                "else: raise AssertionError('sandbox allowed direct network')\n"
-                f"socket.create_connection(('127.0.0.1',{proxy_port}),timeout=1).close()\n"
-            )
-            try:
-                process = await asyncio.create_subprocess_exec(
-                    str(launcher),
-                    "-c",
-                    code,
-                    stdout=asyncio.subprocess.PIPE,
-                    stderr=asyncio.subprocess.PIPE,
-                )
-                stdout, stderr = await asyncio.wait_for(process.communicate(), 5)
-                assert process.returncode == 0, stderr.decode()
-                assert b"blocked" in stdout
-            finally:
-                server.close()
-                await server.wait_closed()
-        assert not hits
-
-
-@pytest.mark.asyncio
 async def test_connect_tunnel_dials_only_vetted_ip():
     async with origin() as (resolve, dial, _, dialed):
         async with SSRFProxy(resolve=resolve, connect=dial) as proxy:

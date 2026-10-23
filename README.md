@@ -46,8 +46,15 @@ Its retrieval client checks each URL before sending bounded, uncompressed respon
 HTTP redirects during rendering are refused because WebKit skips redirect interception;
 the tool returns static text with an explicit fallback note. The initial static fetch still
 supports vetted redirects. Renderer TLS verification is always enabled.
-The macOS network sandbox restricts browser connections to that proxy; if WebKit or
-the sandbox is unavailable, browsing returns static text with an explicit rendering note.
+WebKit itself holds no proxy credential, so any request the renderer does not route fails
+closed, and WebSockets are refused. The `sandbox-exec` profile confines only the launcher's
+own process tree: WebKit's networking runs in an XPC service started by launchd and is not
+covered by it. Direct-socket APIs (WebRTC/STUN/TURN, WebTransport, WebSocket, workers) are
+therefore removed from every page frame and popup by an init script, and a capability
+canary checks every frame realm before each render: any network-capable or unreviewed global
+refuses the render. If WebKit, the sandbox or the canary is unavailable or fails, browsing
+returns static text with an explicit rendering note. After a Playwright/WebKit upgrade,
+review new page globals with `poetry run python scripts/webkit_globals_allowlist.py`.
 No interactive app launch is required for the isolated renderer tests.
 
 3. **Configure Environment:**

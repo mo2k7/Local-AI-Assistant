@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
+import logging
 import os
 import re
 import secrets
@@ -28,9 +30,123 @@ from agent_host.adapters.tools.browse_web.ssrf_proxy import (
 )
 from agent_host.contracts.types.errors import AdapterError
 
+logger = logging.getLogger(__name__)
+
 
 class RenderError(AdapterError):
     """Rendering failed or exceeded a safety/resource bound."""
+
+
+# Containment of page egress (honest scope): every HTTP(S) request is routed and
+# fetched by our proxy-authenticated client, the browser itself holds no proxy
+# credential (unrouted traffic fails closed with 407), and WebSockets are refused by
+# route. `sandbox-exec` wraps only the launcher's own process tree: WebKit's
+# networking and web-content XPC services are started by launchd and are NOT
+# confined by it. So APIs that open sockets directly (WebRTC/STUN/TURN, WebTransport,
+# WebSocket, workers) are removed from every page realm by an init script, and a
+# capability canary verifies that before each render, failing closed.
+_SCRUBBED_GLOBALS: tuple[str, ...] = (
+    "RTCPeerConnection", "webkitRTCPeerConnection", "RTCDataChannel", "RTCRtpSender",
+    "RTCRtpReceiver", "RTCRtpTransceiver", "RTCIceTransport", "RTCDtlsTransport",
+    "RTCSctpTransport", "RTCIceCandidate", "RTCSessionDescription", "RTCCertificate",
+    "RTCDTMFSender", "WebTransport", "WebSocket", "WebSocketStream", "SharedWorker", "Worker",
+    "ServiceWorker", "ServiceWorkerContainer", "ServiceWorkerRegistration",
+)
+# Any global whose name looks network-capable is removed too (and is never allowed).
+_SCRUBBED_PATTERN = (
+    r"^(?:webkit)?RTC|PeerConnection|^WebTransport|^WebSocket|Worker$|^ServiceWorker|Socket$"
+)
+_ALLOWLIST_PATH = Path(__file__).with_name("webkit_globals.json")
+
+
+@functools.lru_cache(maxsize=1)
+def _allowlist() -> dict[str, Any]:
+    data: dict[str, Any] = json.loads(_ALLOWLIST_PATH.read_text())
+    return data
+
+
+def _allowed_globals() -> frozenset[str]:
+    """Reviewed page globals of the bundled WebKit (scripts/webkit_globals_allowlist.py)."""
+    return frozenset(_allowlist()["window"])
+
+
+def _allowed_navigator() -> frozenset[str]:
+    return frozenset(_allowlist()["navigator"])
+
+
+def _scrub_script() -> str:
+    """Runs before page code in every frame and popup (Playwright init script)."""
+    return (
+        "(() => {\n"
+        f"  const names = new Set({json.dumps(list(_SCRUBBED_GLOBALS))});\n"
+        f"  const capable = new RegExp({json.dumps(_SCRUBBED_PATTERN)});\n"
+        """  for (const name of Object.getOwnPropertyNames(globalThis)) {
+    if (capable.test(name)) names.add(name);
+  }
+  const lock = (target, name, value) => {
+    try {
+      Object.defineProperty(target, name, {
+        value, writable: false, configurable: false, enumerable: false,
+      });
+    } catch (error) {}  // The canary reports anything that stays reachable.
+  };
+  for (const name of names) lock(globalThis, name, undefined);
+  if (typeof Navigator === 'function' && 'serviceWorker' in Navigator.prototype) {
+    lock(Navigator.prototype, 'serviceWorker', undefined);
+  }
+  lock(globalThis, 'open', function open() { return null; });
+})();
+"""
+    )
+
+
+_CANARY = """([allowed, allowedNavigator, pattern, scrubbed]) => {
+  const ok = new Set(allowed), okNavigator = new Set(allowedNavigator);
+  const capable = new RegExp(pattern);
+  const frame = document.createElement('iframe');
+  document.documentElement.appendChild(frame);
+  const unexpected = new Set();
+  for (const realm of [window, frame.contentWindow]) {
+    for (const name of Object.getOwnPropertyNames(realm)) {
+      if (/^[0-9]+$/.test(name) || /^__(agent_document_|playwright|pw)/.test(name)) continue;
+      let value = null;
+      try { value = realm[name]; } catch (error) {}
+      if (value === undefined) continue;
+      if (!ok.has(name) || capable.test(name)) unexpected.add(name);
+    }
+    for (const name of scrubbed) {
+      try { if (realm[name] !== undefined) unexpected.add(name); } catch (error) {}
+    }
+    const proto = realm.Navigator && realm.Navigator.prototype;
+    for (const name of proto ? Object.getOwnPropertyNames(proto) : []) {
+      const descriptor = Object.getOwnPropertyDescriptor(proto, name);
+      if ('value' in descriptor && descriptor.value === undefined) continue;
+      if (!okNavigator.has(name)) unexpected.add('navigator.' + name);
+    }
+    try {
+      if (realm.navigator.serviceWorker !== undefined) unexpected.add('navigator.serviceWorker');
+    } catch (error) {}
+  }
+  frame.remove();
+  return [...unexpected].sort();
+}"""
+
+
+async def _capability_canary(page: Any) -> None:
+    """Fail closed if any network-capable or unreviewed global is reachable after the
+    init script, in the main frame or a fresh about:blank iframe (e.g. after a WebKit
+    upgrade adds an egress API). Runs on the blank page before any URL is loaded.
+    Playwright's own route/WebSocket bindings (__playwright*, __pw*) are expected."""
+    unexpected = await page.evaluate(
+        _CANARY,
+        [sorted(_allowed_globals()), sorted(_allowed_navigator()), _SCRUBBED_PATTERN,
+         list(_SCRUBBED_GLOBALS)],
+    )
+    if unexpected:
+        names = ", ".join(str(name) for name in unexpected[:20])
+        logger.warning("Renderer capability canary failed; static fallback: %s", names)
+        raise RenderError(f"Renderer capability canary failed: unexpected globals {names}")
+
 
 
 @dataclass(frozen=True)
@@ -227,19 +343,18 @@ async def render_page(
                     await context.route("**/*", route_request)
                     await context.route_web_socket("**/*", deny_socket)
                     document_key = "__agent_document_" + secrets.token_hex(16)
-                    # Defense in depth; the OS sandbox also blocks non-proxy UDP/TCP.
                     # Capture the source before page scripts run. History API URL
                     # changes preserve this non-writable property; a real document
                     # navigation gets its own value and must have a fetched response.
+                    # Then remove direct-egress APIs (see _SCRUBBED_GLOBALS): the OS
+                    # sandbox does not confine WebKit's networking process.
                     await context.add_init_script(
                         "Object.defineProperty(window, " + json.dumps(document_key)
-                        + ", {value: location.href, writable: false, configurable: false});"
-                        + """
-                        for (const key of ['RTCPeerConnection', 'webkitRTCPeerConnection']) {
-                            Object.defineProperty(globalThis, key, {value: undefined, configurable: false});
-                        }
-                    """)
+                        + ", {value: location.href, writable: false, configurable: false});\n"
+                        + _scrub_script()
+                    )
                     page = await context.new_page()
+                    await _capability_canary(page)
 
                     async def close_popup(popup: Any) -> None:
                         await popup.close()
