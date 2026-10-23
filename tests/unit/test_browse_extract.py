@@ -153,3 +153,24 @@ def test_tables_come_from_table_rows_not_dashes_in_code():
         "| Plan | Price |\n| --- | --- |\n| Basic | $5 |\n| Pro | $9 |",
         "| Name | Qty |\n|---|---|\n| Apple | 3 |",
     ]
+
+
+def test_css_hidden_text_is_not_extracted():
+    """Lane B browse M5: display:none / hidden / aria-hidden text stays out of `text`."""
+    from agent_host.adapters.tools.browse_web import content
+
+    body = "<p>Visible paragraph about solar panels and how they convert light.</p>" * 6
+    html = (
+        "<html><body><article><h1>Solar guide</h1>" + body
+        + '<div style="display: none">HIDDEN-DISPLAY-NONE</div>'
+        + '<p hidden>HIDDEN-ATTRIBUTE</p>'
+        + '<span aria-hidden="true">HIDDEN-ARIA</span>'
+        + '<div style="color:red;visibility:hidden">HIDDEN-VISIBILITY</div>'
+        + "<template><p>HIDDEN-TEMPLATE</p></template>"
+        + '<p style="display:block">Shown closing paragraph.</p>'
+        + "</article></body></html>"
+    )
+    extracted = content._extract_content_from_html(html, "https://example.com/solar")
+    assert "Visible paragraph about solar panels" in extracted["content"]
+    assert "Shown closing paragraph." in extracted["content"]
+    assert "HIDDEN-" not in extracted["content"], extracted["content"]

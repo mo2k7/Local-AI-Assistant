@@ -423,6 +423,20 @@ def compact_fields(text: str, url: str) -> dict[str, Any]:
     return {"text": text, "tables": tables[:10], "links_of_interest": links}
 
 
+_HIDDEN_STYLE = re.compile(r"(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*hidden)", re.I)
+
+
+def _is_hidden_element(tag: Any) -> bool:
+    if getattr(tag, "name", None) == "template":
+        return True
+    attributes = getattr(tag, "attrs", None) or {}
+    if "hidden" in attributes:
+        return True
+    if str(attributes.get("aria-hidden", "")).strip().lower() == "true":
+        return True
+    return bool(_HIDDEN_STYLE.search(str(attributes.get("style", ""))))
+
+
 def _extract_content_from_html(
     raw_html: str,
     url: str,
@@ -498,6 +512,13 @@ def _extract_content_from_html(
     result["links_found"] = len(soup.find_all("a", href=True))
     result["images_found"] = len(soup.find_all("img"))
 
+    # --- Drop content a reader never sees (hidden instructions, templates) ---
+    # The prompt-injection scan still runs over the raw body separately.
+    for tag in soup.find_all(_is_hidden_element):
+        if not tag.decomposed:
+            tag.decompose()
+    visible_html = str(soup)
+
     # --- Strip non-content tags ---
     for tag_name in _STRIP_TAGS:
         for tag in soup.find_all(tag_name):
@@ -510,7 +531,7 @@ def _extract_content_from_html(
     content_soup = BeautifulSoup(main_content, "html.parser") if main_content else soup
     try:
         primary = trafilatura.extract(
-            raw_html, url=url, output_format="markdown", include_tables=True,
+            visible_html, url=url, output_format="markdown", include_tables=True,
             include_links=True, include_formatting=True, include_comments=True,
             favor_precision=True, fast=True,
         ) or ""
