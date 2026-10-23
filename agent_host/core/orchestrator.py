@@ -293,7 +293,7 @@ class PromptOrchestrator:
             _audit("deferred_to_execution_gate")
             return {
                 "granted": True,
-                "note": (
+                "note": permission.note or (
                     f"The user is asked to confirm `{target}` itself when you call it. "
                     "Call the tool now; do not request permission for it again."
                 ),
@@ -311,7 +311,8 @@ class PromptOrchestrator:
 
         if not permission.required:
             _audit("not_required")
-            return {"granted": True, "note": f"This `{target}` action needs no permission."}
+            return {"granted": True,
+                    "note": permission.note or f"This `{target}` action needs no permission."}
         key = grant_key(target, permission)
 
         granted_tools = self._session_permission_grants.get(session_id)
@@ -368,7 +369,10 @@ class PromptOrchestrator:
                 ).to_bytes(),
                 require_in_flight=True,
             )
-            return {"granted": True, "scope": "session", "tool": target}
+            granted: dict[str, Any] = {"granted": True, "scope": "session", "tool": target}
+            if permission.note:
+                granted["note"] = permission.note
+            return granted
 
         decision = "timeout" if approved is None else "denied"
         _audit(decision)

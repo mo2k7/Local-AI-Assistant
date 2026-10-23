@@ -15,7 +15,6 @@ import pytest
 
 from agent_host.adapters.tools.files import FilesPlugin
 from agent_host.composition import build_approval_wiring
-from agent_host.contracts.types.approval import PermissionClass
 from agent_host.core.orchestrator import PromptOrchestrator
 
 READ_VERBS = [
@@ -36,22 +35,23 @@ UNKNOWN_VERBS = ["Process", "Frobnicate", "Handle it"]
 
 @pytest.mark.parametrize("verb", READ_VERBS)
 def test_read_verbs_need_no_permission(verb: str) -> None:
-    assert FilesPlugin.permission_class({"action": verb}) == PermissionClass(
-        "read", required=False
-    )
+    permission = FilesPlugin.permission_class({"action": verb})
+    assert (permission.action_class, permission.required) == ("read", False)
 
 
 @pytest.mark.parametrize("verb", DIRECT_CHANGE_VERBS)
 def test_direct_change_verbs_are_the_change_class(verb: str) -> None:
-    assert FilesPlugin.permission_class({"action": verb}) == PermissionClass(
-        "change", required=True, deferred=False
+    permission = FilesPlugin.permission_class({"action": verb})
+    assert (permission.action_class, permission.required, permission.deferred) == (
+        "change", True, False
     )
 
 
 @pytest.mark.parametrize("verb", APPLY_GATED_VERBS)
 def test_apply_gated_verbs_defer_to_the_apply_card(verb: str) -> None:
-    assert FilesPlugin.permission_class({"action": verb}) == PermissionClass(
-        "change", required=True, deferred=True
+    permission = FilesPlugin.permission_class({"action": verb})
+    assert (permission.action_class, permission.required, permission.deferred) == (
+        "change", True, True
     )
 
 
@@ -59,7 +59,7 @@ def test_apply_gated_verbs_defer_to_the_apply_card(verb: str) -> None:
 def test_unknown_verbs_get_an_ordinary_card(verb: str) -> None:
     permission = FilesPlugin.permission_class({"action": verb})
     assert permission.required is True and permission.deferred is False
-    assert permission.action_class not in {"read", "change", "apply"}
+    assert permission.action_class.startswith("other:")
 
 
 class _Bridge:
@@ -132,7 +132,7 @@ def test_apply_gated_verb_defers_without_a_card_or_grant(verb: str) -> None:
     orch = _orchestrator(answer=True)
     result = asyncio.run(_ask(orch, verb))
     assert result["granted"] is True
-    assert "confirm" in result["note"]
+    assert "approves the exact" in result["note"]
     assert orch._ipc_bridge.cards == 0  # Only the exact-plan apply card asks.
     assert orch._session_permission_grants == {}
 
@@ -161,3 +161,47 @@ def test_executed_files_actions_classify_like_their_verbs() -> None:
     for action, action_class in expected.items():
         assert FilesPlugin.permission_class({"action": action}).action_class == action_class
     assert FilesPlugin.permission_class({"action": "apply"}).deferred is True
+
+
+# --- Fix round 2 (n1, n2) ------------------------------------------------------------
+
+
+@pytest.mark.parametrize("verb", ["Erase", "Wipe", "Purge", "Shred", "Remove", "Destroy",
+                                  "Unlink", "Discard", "Erasing old logs"])
+def test_delete_synonyms_defer_to_the_apply_card(verb: str) -> None:
+    permission = FilesPlugin.permission_class({"action": verb})
+    assert permission.deferred and permission.required
+    orch = _orchestrator(answer=True)
+    assert asyncio.run(_ask(orch, verb))["granted"] is True
+    assert orch._ipc_bridge.cards == 0 and orch._session_permission_grants == {}
+
+
+@pytest.mark.parametrize("verb", ["Archive", "Compress", "Zip", "Unzip", "Extract"])
+def test_archive_verbs_are_the_change_class(verb: str) -> None:
+    permission = FilesPlugin.permission_class({"action": verb})
+    assert (permission.action_class, permission.required, permission.deferred) == (
+        "change", True, False
+    )
+
+
+def test_unknown_verb_grants_are_per_verb() -> None:
+    orch = _orchestrator(answer=True)
+    asyncio.run(_ask(orch, "Process", "r1"))
+    asyncio.run(_ask(orch, "Process these", "r2"))  # Same verb: grant reused.
+    asyncio.run(_ask(orch, "Frobnicate", "r3"))  # Different verb: new card.
+    assert orch._ipc_bridge.cards == 2
+    assert orch._session_permission_grants == {"s": {"files:other:process",
+                                                     "files:other:frobnicate"}}
+
+
+def test_notes_describe_the_real_gating() -> None:
+    """The model is told exactly what runs directly and what needs propose/apply."""
+    orch = _orchestrator(answer=True)
+    deferred = asyncio.run(_ask(orch, "Delete", "r1"))["note"]
+    assert "propose" in deferred and "apply" in deferred and "approv" in deferred
+    assert "create_folder" in deferred  # ...and what does not get a second prompt.
+    read = asyncio.run(_ask(orch, "Read", "r2"))["note"]
+    assert "find" in read and "read" in read and "propose" in read
+    granted = asyncio.run(_ask(orch, "Rename", "r3"))
+    assert "rename" in granted["note"] and "without another prompt" in granted["note"]
+    assert "propose" in granted["note"]

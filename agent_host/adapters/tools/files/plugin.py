@@ -33,12 +33,30 @@ from agent_host.contracts.types.result import Failure, Result, Success
 # change, read. Anything else is unknown and gets an ordinary permission card.
 _APPLY_GATED_VERBS = frozenset({
     "apply", "move", "delete", "trash", "remove", "organize", "organise", "overwrite",
-    "replace", "sort", "tidy", "clean", "cleanup", "bulk",
+    "replace", "sort", "tidy", "clean", "cleanup", "bulk", "erase", "wipe", "purge",
+    "shred", "destroy", "unlink", "discard",
 })
 _DIRECT_CHANGE_VERBS = frozenset({
     "create", "make", "write", "rename", "copy", "duplicate", "undo", "save", "edit",
-    "modify", "update", "add",
+    "modify", "update", "add", "archive", "compress", "zip", "unzip", "extract",
 })
+# Exactly how `files` actions are gated (told to the model after request_permission).
+_APPLY_NOTE = (
+    "No permission card is needed now. Moves, deletion (always to the Trash), "
+    "overwrites, folder renames/copies, copies over 256 MB and any multi-item change run "
+    "only as `files` action=propose followed by action=apply; the owner approves the exact "
+    "plan on the apply card when you call apply. Do not request permission for it again. "
+    "create_folder, rename/copy of one file and undo run directly when called."
+)
+_DIRECT_NOTE = (
+    "Allowed for this session: `files` create_folder, rename (one file), copy (one file, "
+    "up to 256 MB) and undo now run when called, without another prompt. Moves, deletion "
+    "and multi-item changes still need action=propose, then owner approval on action=apply."
+)
+_READ_NOTE = (
+    "`files` find, read, info and propose never need permission; call them directly. "
+    "propose changes nothing: the owner approves a plan only when you call apply."
+)
 _READ_VERBS = frozenset({
     "read", "find", "search", "list", "info", "view", "open", "inspect", "look", "locate",
     "show", "preview", "examine", "check", "get", "browse", "scan", "summarize",
@@ -136,14 +154,17 @@ class FilesPlugin:
         to the exact-plan apply card (never asked twice). Direct changes share one
         ``files:change`` grant. Unknown verbs get an ordinary card of their own class.
         """
-        words = _verb_words(str(request.get("action", "")))
+        phrase = str(request.get("action", ""))
+        words = _verb_words(phrase)
         if words & _APPLY_GATED_VERBS:
-            return PermissionClass("change", required=True, deferred=True)
+            return PermissionClass("change", required=True, deferred=True, note=_APPLY_NOTE)
         if words & _DIRECT_CHANGE_VERBS:
-            return PermissionClass("change", required=True)
+            return PermissionClass("change", required=True, note=_DIRECT_NOTE)
         if words & _READ_VERBS:
-            return PermissionClass("read", required=False)
-        return PermissionClass("other", required=True)
+            return PermissionClass("read", required=False, note=_READ_NOTE)
+        # Unknown verbs: an ordinary card, and a grant for this verb only.
+        verb = next(iter(re.findall(r"[a-z]+", phrase.casefold())), "unknown")
+        return PermissionClass(f"other:{verb}", required=True)
 
     @staticmethod
     def circuit_key(arguments: Mapping[str, Any]) -> str:

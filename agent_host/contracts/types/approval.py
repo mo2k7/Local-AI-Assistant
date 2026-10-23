@@ -49,6 +49,8 @@ class PermissionClass:
     action_class: str = "default"
     required: bool = True
     deferred: bool = False
+    # What to tell the model about how this action is actually gated (optional).
+    note: str = ""
 
 
 def grant_key(tool: str, permission: PermissionClass) -> str:
