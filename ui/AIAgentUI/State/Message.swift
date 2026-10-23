@@ -115,6 +115,32 @@ struct ToolCall: Identifiable, Equatable, Sendable {
         guard case .array(let items)? = arguments["reasons"] else { return [] }
         return items.compactMap { if case .string(let s) = $0 { return s } else { return nil } }
     }
+
+    /// Missing or unknown risk reads as `.high`: the strictest card, never the laxest.
+    var approvalRisk: ApprovalRisk {
+        if case .string(let raw)? = arguments["risk"], let risk = ApprovalRisk(rawValue: raw) {
+            return risk
+        }
+        return .high
+    }
+
+    private func approvalFlag(_ key: String, default fallback: Bool) -> Bool {
+        if case .bool(let flag)? = arguments[key] { return flag }
+        return fallback
+    }
+
+    /// "Always allow" is shown only when the backend offers it.
+    var approvalOffersAlways: Bool { approvalFlag("offers_always", default: false) }
+
+    /// Unknown reads as required: ask for Touch ID rather than skip it.
+    var approvalRequiresOwnerAuth: Bool { approvalFlag("requires_owner_auth", default: true) }
+}
+
+/// How risky the backend rates an approval request.
+enum ApprovalRisk: String, Equatable, Sendable {
+    case low
+    case medium
+    case high
 }
 
 /// Status of a tool call execution

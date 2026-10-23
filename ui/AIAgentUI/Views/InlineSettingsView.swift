@@ -742,6 +742,15 @@ struct InlineSettingsView: View {
                     }
                     #endif
 
+                    #if os(macOS)
+                    settingsSection(title: "Always-allowed shell commands", category: .privacy) {
+                        ShellAllowListRows(service: appState.shellAllowListService)
+                        Text("Each entry matches one exact command. Revoking asks again next time.")
+                            .font(.caption)
+                            .foregroundColor(.textSecondary)
+                    }
+                    #endif
+
                     settingsSection(title: "Web browsing", category: .privacy) {
                         VStack(alignment: .leading, spacing: ThemeConstants.spacingS) {
                             Text("Web Browsing")

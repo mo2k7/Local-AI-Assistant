@@ -146,6 +146,10 @@ struct IPCMemoryEntry: Decodable, Identifiable {
     }
 }
 
+private struct IPCShellAllowListResult: Decodable {
+    let commands: [String]
+}
+
 private struct IPCDeleteMemoryResult: Decodable {
     let deleted: Bool
     let memoryId: String
@@ -923,6 +927,22 @@ final class IPCClient: ObservableObject {
                 "decision": AnyCodable(decision),
                 "owner_authenticated": AnyCodable(ownerAuthenticated),
             ]
+        )
+    }
+
+    // MARK: - Shell "always allow" list
+
+    /// The exact shell commands the owner chose "Always allow" for.
+    func shellAllowList() async throws -> [String] {
+        let content = try await sendRPC(method: "shell.allow_list", params: [:])
+        return try decodeJSONPayload(content, as: IPCShellAllowListResult.self).commands
+    }
+
+    /// Revokes one exact command from that list.
+    func shellAllowRemove(_ command: String) async throws {
+        _ = try await sendRPC(
+            method: "shell.allow_remove",
+            params: ["command": AnyCodable(command)]
         )
     }
 
