@@ -418,3 +418,70 @@ async def test_unverifiable_done_and_unknown_action_are_not_success():
     )
     assert not (await h.run()).ok
     assert len(h.actuator.payloads) == 1
+
+
+# --- A8: routine steps in the model's history ------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_sequence_plan_line_withholds_step_text_in_step_mode():
+    from agent_host.computer_use.reasoner import _history_text
+
+    steps = [type_step("Name", "Ada-secret"), type_step("City", "London-secret")]
+    h = Harness([act("sequence", steps=steps), done("Name")], [form_state()])
+    h.session.controls.set_mode("step")  # the plan itself is then recorded, not queued
+    assert (await h.run()).ok
+    plan = h.history(1)[0]
+    assert plan.action.name == "sequence" and "step mode" in plan.note
+    rendered = _history_text(h.history(1))
+    assert "secret" not in rendered
+    assert rendered.count("[text withheld, 10 chars]") == 1  # Ada-secret
+    assert rendered.count("[text withheld, 13 chars]") == 1  # London-secret
+
+
+@pytest.mark.asyncio
+async def test_executed_routine_type_step_text_shown_for_plain_field():
+    from agent_host.computer_use.reasoner import _history_text
+
+    steps = [type_step("Name", "Ada"), type_step("City", "London", mode="replace_all")]
+    typed = [
+        ok_result(after=el(1, "AXTextField", "Name", (100.0, 100.0, 200.0, 24.0), value="Ada")),
+        ok_result(after=el(2, "AXTextField", "City", (100.0, 140.0, 200.0, 24.0), value="London")),
+    ]
+    h = Harness([act("sequence", steps=steps), done("Name")], [form_state()], results=typed)
+    assert (await h.run()).ok
+    items = [i for i in h.history(1) if i.action.name == "type_text"]
+    assert [i.action.args["text"] for i in items] == ["Ada", "London"]
+    assert not any(i.text_withheld for i in items)
+    rendered = _history_text(h.history(1))
+    assert '"text": "Ada"' in rendered and '"text": "London"' in rendered
+    assert "withheld" not in rendered
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("field", ["secure", "credential_label"])
+async def test_executed_routine_type_step_withheld_for_secure_field(field):
+    from agent_host.computer_use.reasoner import _history_text
+
+    secret = "hunter2-correct-horse"
+    if field == "secure":
+        label = "Pin"
+        later = form_state(password_secure=True)  # secure by the time its step comes up
+        states = [form_state(), form_state(), later]
+    else:
+        label = "Password"  # the guard classifies the step as a credential
+        later = screen(
+            el(1, "AXTextField", "Name", (100.0, 100.0, 200.0, 24.0)),
+            el(2, "AXTextField", "Password", (100.0, 140.0, 200.0, 24.0)),
+        )
+        states = [later]
+    steps = [type_step("Name", "Ada"), type_step(label, secret)]
+    typed = [ok_result(after=el(1, "AXTextField", "Name", (100.0, 100.0, 200.0, 24.0), value="Ada"))]
+    h = Harness([act("sequence", steps=steps), done("Name")], states, results=typed)
+    assert (await h.run()).ok
+    # The step never types, and wherever its text could surface it is withheld.
+    assert [p["text"] for p in h.actuator.payloads] == ["Ada"]
+    for call in range(len(h.reasoner.calls)):
+        items = h.history(call)
+        assert secret not in _history_text(items)
+        assert all(i.text_withheld for i in items if secret in str(i.action.args))
