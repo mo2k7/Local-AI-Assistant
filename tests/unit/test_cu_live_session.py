@@ -1746,11 +1746,11 @@ async def test_second_real_action_dropped_with_history_note() -> None:
     assert [p["type"] for p in h.actuator.payloads] == ["type_text"]  # only the first ran
     note, executed = h.history(1)
     assert note.action.name == IGNORED_CALLS and note.notice
-    assert note.note == "Only the first action ran; ignored: click, type_text"
+    assert note.note == "Only the first action was used; ignored: click, type_text"
     assert executed.action.name == "type_text" and executed.ok
     from agent_host.computer_use.reasoner import _history_text
 
-    assert "(calls ignored): \"Only the first action ran; ignored: click, type_text\"" in (
+    assert "(calls ignored): \"Only the first action was used; ignored: click, type_text\"" in (
         _history_text(h.history(1)))
 
 
@@ -1938,7 +1938,7 @@ async def test_real_reasoner_multi_call_reply_runs_notes_then_action() -> None:
     assert end["multi_call_replies"] == 1
     note = run.histories[1][0]
     assert note.action.name == IGNORED_CALLS
-    assert note.note == "Only the first action ran; ignored: key"
+    assert note.note == "Only the first action was used; ignored: key"
 
 
 @pytest.mark.asyncio
@@ -2006,5 +2006,47 @@ async def test_ignored_note_says_why_an_invalid_call_was_ignored() -> None:
     outcome = await run.run()
     assert outcome.ok, outcome.error
     assert run.histories[1][0].note == (
-        "Only the first action ran; ignored: "
+        "Only the first action was used; ignored: "
         "click (invalid: element #99 is not in the current element list), key")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("with_note", [False, True])
+async def test_notes_before_done_cannot_make_done_pass_on_unseen_screen(with_note: bool) -> None:
+    # A note's own perceive (even a failing complete_step) must not become "the screen the
+    # model planned on": done's evidence is not in the text, so only a screen that matches
+    # the planned one could pass it as "visual". It was planned on "draft", not "sent".
+    def reply(state: ScreenState) -> TurnPlan:
+        finish = validate_action(
+            "done", {"intent": "finish", "summary": "Sent", "evidence": "Message delivered"},
+            state)
+        note = validate_action(
+            "complete_step", {"intent": "t", "step_id": "step-9", "evidence": "x"}, state)
+        return TurnPlan((note,) if with_note else (), finish, ())
+
+    h = Harness([reply], [notes("draft"), notes("sent"), notes("sent")])
+    outcome = await h.run()
+
+    assert not outcome.ok
+    assert "not verified" in outcome.error
+    assert outcome.verified == "none"
+
+
+@pytest.mark.asyncio
+async def test_notes_leave_the_planned_screen_as_the_latest_state_when_an_action_follows() -> None:
+    planned = notes("draft")
+    h = Harness(
+        [turn([("complete_step", {"step_id": "step-9", "evidence": "x"})], _TYPE_HI), done("hi")],
+        [planned, notes("moved"), notes("moved"), notes("hi")],
+        results=[_typed_hi()],
+    )
+    seen: list[ScreenState | None] = []
+    original = h.session._attempt
+
+    async def spy(action: PlannedAction, state: ScreenState, **kwargs: Any) -> Any:
+        seen.append(h.session._latest_state)
+        return await original(action, state, **kwargs)
+
+    h.session._attempt = spy  # type: ignore[method-assign]
+    await h.run()
+    assert seen and seen[0] is planned  # the note's perceive did not replace it

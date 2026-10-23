@@ -23,9 +23,11 @@ The model is an untrusted principal and the screen is untrusted text: every stri
 comes from the screen, the app or a history note is JSON-quoted onto one line, so nothing
 can start a line that looks like owner steering. Every function call in the reply is
 validated on its own (``validate_action``). The reply becomes a ``TurnPlan``: the notebook
-calls in order, then the first other call as the one real action; later calls are named
-and ignored, never queued. Only a reply with no valid call becomes an ``InvalidTurn`` the
-session feeds back to the model (never success).
+calls wherever they appear, in the model's order, and the FIRST non-notebook call as the one
+real action. Later real calls are named and ignored, never queued; if the first real call is
+invalid no action runs (a later one never takes its place) and the plan carries the reason.
+A reply with no valid note and no valid first action becomes an ``InvalidTurn`` the session
+feeds back to the model (never success).
 
 Ring rule: standard library, ``contracts`` and this package only (no ``google.genai``;
 the SDK lives in ``gemini_client``).
@@ -297,8 +299,10 @@ class Reasoner:
     ) -> TurnPlan | InvalidTurn:
         """One model turn. Returns a validated ``TurnPlan`` or an ``InvalidTurn``.
 
-        Every call in the reply is validated on its own: the notebook calls (in order) and
-        the first other call survive; an ``InvalidTurn`` means no call validated.
+        Every call in the reply is validated on its own. The valid notebook calls survive
+        in the model's order; the real action is the first non-notebook call, and only if it
+        is valid (otherwise ``TurnPlan.problem`` says why, or the result is an
+        ``InvalidTurn`` when no note survived either). Later real calls are always ignored.
 
         ``steering`` is every owner message for this turn, oldest first: things said or
         typed while watching AND answers to ``ask_user``. It carries only owner-authored
@@ -745,7 +749,7 @@ def parse_reply(response: Any, state: ScreenState) -> TurnPlan | InvalidTurn:
     named in ``dropped``, as is a note that did not validate (with a short reason for each
     invalid one). A reply with nothing valid in it, or whose only valid calls are later real
     actions after an invalid first one, is an ``InvalidTurn`` carrying the rejected calls'
-    reasons, the first call's first.
+    reasons, the first real call's first.
     """
     candidates = getattr(response, "candidates", None) or []
     content = getattr(candidates[0], "content", None) if candidates else None
@@ -774,7 +778,7 @@ def parse_reply(response: Any, state: ScreenState) -> TurnPlan | InvalidTurn:
     notes: list[PlannedAction] = []
     action: PlannedAction | None = None
     dropped: list[str] = []
-    rejected: list[str] = []  # every invalid call's reason, in the model's order
+    rejected: list[str] = []  # every invalid call's reason; the first real call's first
     problem = ""
     real_seen = False
     for call in calls:
@@ -788,13 +792,14 @@ def parse_reply(response: Any, state: ScreenState) -> TurnPlan | InvalidTurn:
         try:
             planned = validate_action(name, args, state)
         except InvalidAction as exc:
-            rejected.append(exc.reason)
             if is_note or later_real:
+                rejected.append(exc.reason)
                 dropped.append(
                     f"{_action_name(name)} (invalid: {_short_reason(name, exc.reason)})"
                 )
             else:
                 problem = exc.reason  # the first real call: nothing real runs this turn
+                rejected.insert(0, exc.reason)  # and its reason is always reported first
             continue
         if is_note:
             notes.append(planned)

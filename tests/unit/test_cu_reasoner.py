@@ -1479,3 +1479,11 @@ def test_parse_reply_handles_unnamed_calls_and_text_around_them() -> None:
 def test_system_prompt_allows_notes_before_one_action() -> None:
     assert "exactly one action per turn" not in SYSTEM_INSTRUCTION
     assert "one real action" in SYSTEM_INSTRUCTION
+
+
+def test_all_invalid_reply_reports_the_first_real_call_first() -> None:
+    # The first real call's reason is never the one a long list of rejected calls cuts off.
+    bad_notes = [("set_plan", {"intent": "Plan", "steps": []})] * 6
+    result = _plan(*bad_notes, ("click", {"element_id": 99, "intent": "Nothing there"}))
+    assert isinstance(result, InvalidTurn)
+    assert result.reason.startswith("click: element #99 is not in the current element list")
