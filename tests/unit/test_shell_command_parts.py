@@ -182,7 +182,8 @@ def test_git_worktree_add_needs_worktree_and_admin_dirs(home):
     proj = home / "proj"
     (proj / ".git").mkdir()
     w = _writes("git worktree add -b feat ../wt", proj, home)
-    assert set(w.paths) == {str(home / "wt" / ".git"), str(proj / ".git" / "worktrees")}
+    assert set(w.paths) == {str(home / "wt" / ".git"), str(proj / ".git" / "worktrees"),
+                            str(proj / ".git" / "config")}  # config: Ruling 60
 
 
 def test_git_submodule_add_and_update_init(home):
@@ -322,3 +323,114 @@ def test_unknown_path_is_conservative(home):
     _, no_programs = programs_from_writable_dirs(["cd"], path=None, cwd=home, roots=[home],
                                                  home=home)
     assert no_programs is False  # only builtins: nothing to resolve
+
+
+# ---------------------------------------------------------------------------
+# Fix round 1: Ruling 60 (git config writers) and M4 (open only as the program)
+# ---------------------------------------------------------------------------
+
+
+def _repo(path: Path) -> Path:
+    (path / ".git").mkdir(parents=True)
+    return path
+
+
+@pytest.mark.parametrize("command", [
+    "git remote add origin https://example.com/x.git",
+    "git remote set-url origin https://example.com/y.git",
+    "git remote rename origin upstream",
+    "git remote remove origin",
+    "git remote rm origin",
+    "git config user.name Me",
+    "git config --local core.autocrlf false",
+    "git config --unset user.name",
+    "git config set user.name Me",
+    "git branch -u origin/main",
+    "git branch --set-upstream-to=origin/main",
+    "git branch --unset-upstream",
+    "git submodule init",
+])
+def test_git_config_writers_need_the_repo_config(home, command):
+    proj = _repo(home / "proj")
+    w = _writes(command, proj, home)
+    assert w.paths == (str(proj / ".git" / "config"),)
+    assert w.configures and not w.creates
+
+
+@pytest.mark.parametrize("command", [
+    "git config user.name",
+    "git config --get user.name",
+    "git config --list",
+    "git config get user.name",
+    "git config --global user.name Me",
+    "git config -f other.cfg a.b c",
+    "git remote -v",
+    "git remote show origin",
+    "git branch -vv",
+])
+def test_git_config_reads_and_other_files_need_nothing(home, command):
+    proj = _repo(home / "proj")
+    assert _writes(command, proj, home).paths == ()
+
+
+def test_git_config_found_by_walking_up_from_a_subfolder(home):
+    proj = _repo(home / "proj")
+    (proj / "src" / "deep").mkdir(parents=True)
+    w = _writes("git remote add o x", proj / "src" / "deep", home)
+    assert w.paths == (str(proj / ".git" / "config"),)
+
+
+def test_git_config_follows_a_gitfile(home):
+    """A submodule checkout: `.git` is a file pointing into the superproject."""
+    top = _repo(home / "proj")
+    modules = top / ".git" / "modules" / "lib"
+    modules.mkdir(parents=True)
+    sub = top / "lib"
+    sub.mkdir()
+    (sub / ".git").write_text("gitdir: ../.git/modules/lib\n")
+    w = _writes("git config user.name Me", sub, home)
+    assert w.paths == (str(modules / "config"),)
+
+
+def test_git_config_in_a_linked_worktree_uses_the_common_dir(home):
+    main = _repo(home / "proj")
+    admin = main / ".git" / "worktrees" / "wt"
+    admin.mkdir(parents=True)
+    (admin / "commondir").write_text("../..\n")
+    wt = home / "wt"
+    wt.mkdir()
+    (wt / ".git").write_text(f"gitdir: {admin}\n")
+    w = _writes("git remote add o x", wt, home)
+    assert w.paths == (str(main / ".git" / "config"),)
+    add = _writes("git worktree add ../wt2", wt, home)
+    assert str(main / ".git" / "worktrees") in add.paths
+    assert str(main / ".git" / "config") in add.paths
+
+
+def test_git_config_writer_outside_a_repo_needs_nothing(home):
+    assert _writes("git remote add o x", home / "proj", home).paths == ()
+
+
+def test_git_config_writer_with_unknown_cwd_is_undetermined(home):
+    _repo(home / "proj")
+    assert _writes('cd "$X" && git remote add o x', home / "proj", home).undetermined
+
+
+def test_git_worktree_add_also_writes_config(home):
+    proj = _repo(home / "proj")
+    w = _writes("git worktree add ../wt", proj, home)
+    assert str(proj / ".git" / "config") in w.paths and w.creates
+
+
+@pytest.mark.parametrize("command, expected", [
+    ("env -u open ls", False),        # -u takes a value: `open` is an env var name
+    ("env FOO=1 open x", True),
+    ("nohup open README.md", True),
+    ("timeout 5 open x", True),
+    ("nice -n 5 open x", True),
+    ("echo open", False),
+    ("command -v open", False),
+    ("open -a Safari", True),
+])
+def test_opens_app_only_when_open_is_the_program(command, expected):
+    assert opens_app(simple_commands(command) or []) is expected

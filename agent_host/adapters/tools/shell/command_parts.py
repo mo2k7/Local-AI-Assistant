@@ -95,14 +95,61 @@ def program_candidates(commands: Sequence[Sequence[str]]) -> list[str]:
     return list(dict.fromkeys(names))
 
 
+# Wrapper → (options that take a value, positionals before the wrapped program).
+_UNWRAP: dict[str, tuple[frozenset[str], int]] = {
+    "nohup": (frozenset(), 0),
+    "time": (frozenset({"-f", "-o"}), 0),
+    "nice": (frozenset({"-n", "--adjustment"}), 0),
+    "timeout": (frozenset({"-s", "-k", "--signal", "--kill-after"}), 1),
+    "gtimeout": (frozenset({"-s", "-k", "--signal", "--kill-after"}), 1),
+    "command": (frozenset(), 0),
+    "builtin": (frozenset(), 0),
+    "exec": (frozenset({"-a"}), 0),
+    "caffeinate": (frozenset({"-t", "-w"}), 0),
+    "stdbuf": (frozenset({"-i", "-o", "-e"}), 0),
+    "xargs": (frozenset({"-E", "-I", "-J", "-L", "-n", "-P", "-R", "-S", "-s", "-d", "-a"}), 0),
+    "env": (frozenset({"-u", "--unset", "-P", "-S", "--split-string", "-C", "--chdir"}), 0),
+    "sudo": (frozenset({"-u", "-g", "-h", "-p", "-C", "-D", "-r", "-t", "-U", "-T", "-R",
+                        "--user", "--group", "--host", "--prompt", "--close-from",
+                        "--chdir", "--role", "--type", "--other-user", "--command-timeout",
+                        "--login-class", "--chroot"}), 0),
+}
+
+
+def unwrap(words: Sequence[str]) -> list[str]:
+    """The argv of the program a command really runs, past wrappers such as ``env``,
+    ``nohup``, ``timeout 5`` or ``sudo -u x`` (their options and their values skipped).
+    Empty when nothing runs (``command -v x`` only prints a path)."""
+    argv = list(words)
+    for _ in range(8):
+        if not argv:
+            return []
+        name = _base(argv[0])
+        spec = _UNWRAP.get(name)
+        if spec is None:
+            return argv
+        value_opts, skip = spec
+        i = 1
+        while i < len(argv) and argv[i].startswith("-") and argv[i] != "-":
+            option = argv[i]
+            if option == "--":
+                i += 1
+                break
+            if name == "command" and option in ("-v", "-V"):
+                return []
+            i += 2 if option.split("=", 1)[0] in value_opts and "=" not in option else 1
+        if name == "env":
+            while i < len(argv) and _ASSIGN_RE.match(argv[i]):
+                i += 1
+        argv = argv[i + skip:]
+    return argv
+
+
 def opens_app(commands: Sequence[Sequence[str]]) -> bool:
-    """True if any command runs ``open`` (directly or behind a wrapper)."""
+    """True if any command's program (after unwrapping) is ``open``."""
     for words in commands:
-        if not words:
-            continue
-        if _base(words[0]) == "open":
-            return True
-        if _base(words[0]) in _WRAPPERS and any(_base(w) == "open" for w in words[1:]):
+        argv = unwrap(words)
+        if argv and _base(argv[0]) == "open":
             return True
     return False
 
@@ -147,6 +194,8 @@ class RepoWrites:
     paths: tuple[str, ...] = ()
     # The git subcommand whose destination couldn't be worked out (then the tool refuses).
     undetermined: str | None = None
+    creates: bool = False  # init / clone / worktree add / submodule add, update --init
+    configures: bool = False  # writes the repository's git config (Ruling 60)
 
 
 _GIT_GLOBAL_VALUE = frozenset({"-c", "--exec-path", "--namespace", "--config-env",
@@ -162,6 +211,19 @@ _CLONE_VALUE = frozenset({
 _WORKTREE_ADD_VALUE = frozenset({"-b", "-B", "--reason"})
 _SUBMODULE_ADD_VALUE = frozenset({"-b", "--branch", "--name", "--reference", "--depth"})
 _SUBMODULE_UPDATE_VALUE = frozenset({"--reference", "--depth", "-j", "--jobs", "--filter"})
+_REMOTE_WRITES = frozenset({"add", "set-url", "rename", "remove", "rm", "set-branches"})
+_BRANCH_UPSTREAM = frozenset({"-u", "--set-upstream-to", "--unset-upstream", "-t", "--track"})
+_CONFIG_VALUE = frozenset({"-f", "--file", "--blob", "--type", "--default", "--comment",
+                           "--value", "--url"})
+_CONFIG_OTHER_FILES = frozenset({"--global", "--system", "-f", "--file", "--blob"})
+_CONFIG_READ_SUBS = frozenset({"get", "list"})
+_CONFIG_WRITE_SUBS = frozenset({"set", "unset", "rename-section", "remove-section", "edit"})
+_CONFIG_WRITE_FLAGS = frozenset({"--unset", "--unset-all", "--add", "--replace-all",
+                                 "--rename-section", "--remove-section", "--edit", "-e"})
+_CONFIG_READ_FLAGS = frozenset({"--get", "--get-all", "--get-regexp", "--get-urlmatch",
+                                "--list", "-l", "--get-color", "--get-colorbool"})
+_CREATING = frozenset({"git init", "git clone", "git worktree add", "git submodule add",
+                       "git submodule update --init"})
 _GITMODULES_PATH_RE = re.compile(r"^\s*path\s*=\s*(.+?)\s*$", re.MULTILINE)
 
 
@@ -197,7 +259,9 @@ def _humanish(repo: str) -> str:
 
 
 def _git_dir(start: Path) -> Path | None:
-    """The git directory of the repository containing ``start`` (main repo for worktrees)."""
+    """The common git directory of the repository containing ``start``: the nearest
+    ``.git`` folder, or where a ``.git`` file's ``gitdir:`` points; for a linked worktree
+    the main repository's git directory (its ``commondir``)."""
     for folder in (start, *start.parents):
         dot = folder / ".git"
         if dot.is_dir():
@@ -211,7 +275,13 @@ def _git_dir(start: Path) -> Path | None:
             if not match:
                 return None
             target = Path(match.group(1).strip())
-            target = target if target.is_absolute() else folder / target
+            target = _lexical(target if target.is_absolute() else folder / target)
+            try:
+                common = (target / "commondir").read_text(encoding="utf-8").strip()
+            except OSError:
+                common = ""
+            if common:
+                return _lexical(Path(common) if os.path.isabs(common) else target / common)
             if target.parent.name == "worktrees":
                 return target.parent.parent
             return target
@@ -237,10 +307,13 @@ def _git_argv(words: Sequence[str]) -> list[str] | None:
 def repo_creation_writes(
     commands: Sequence[Sequence[str]], *, cwd: str | Path, home: str | Path
 ) -> RepoWrites:
-    """``.git`` write paths for ``git init``/``clone``/``worktree add``/``submodule add``
-    and ``submodule update --init``, following literal ``cd`` between commands."""
+    """Protected git paths a command writes, following literal ``cd`` between commands:
+    ``<dest>/.git`` for ``git init``/``clone``/``worktree add``/``submodule add``/
+    ``submodule update --init`` (Rulings 48/57), and ``<gitdir>/config`` for every git
+    command that writes the repository's config (Ruling 60)."""
     current: Path | None = _lexical(Path(cwd))
     paths: list[str] = []
+    creates = configures = False
     for words in commands:
         name = _base(words[0])
         if name == "cd":
@@ -258,9 +331,13 @@ def repo_creation_writes(
         sub, writes = found
         if writes is None:
             return RepoWrites(tuple(dict.fromkeys(paths)), undetermined=sub)
+        if sub in _CREATING:
+            creates = True
+        if any(p.name == "config" for p in writes):
+            configures = True
         # Symlinks resolved, as the classifier does for its write paths (and the app does).
         paths.extend(os.path.realpath(p) for p in writes)
-    return RepoWrites(tuple(dict.fromkeys(paths)))
+    return RepoWrites(tuple(dict.fromkeys(paths)), creates=creates, configures=configures)
 
 
 def _cd(current: Path | None, args: Sequence[str], home: Path) -> Path | None:
@@ -332,9 +409,43 @@ def _git_writes(
         git_dir = _git_dir(base) if base is not None else None
         if custom_git_dir or base is None or len(positionals) < 2 or git_dir is None:
             return label, None
-        return label, [_lexical(base / positionals[1]) / ".git", git_dir / "worktrees"]
+        return label, [_lexical(base / positionals[1]) / ".git", git_dir / "worktrees",
+                       git_dir / "config"]
     if sub == "submodule":
         return _submodule_writes(rest, base, custom_git_dir)
+    writer = _config_writer(sub, rest)
+    if writer is None:
+        return None
+    if custom_git_dir or base is None:
+        return writer, None
+    git_dir = _git_dir(base)
+    # Outside a repository git fails on its own: nothing to re-allow.
+    return writer, ([git_dir / "config"] if git_dir is not None else [])
+
+
+def _config_writer(sub: str, rest: Sequence[str]) -> str | None:
+    """The label of a git command that writes the repository's config, else None."""
+    if sub == "remote":
+        positionals, _ = _positionals(rest, frozenset())
+        if positionals and positionals[0] in _REMOTE_WRITES:
+            return f"git remote {positionals[0]}"
+        return None
+    if sub == "branch":
+        _, flags = _positionals(rest, frozenset({"-u", "--set-upstream-to"}))
+        return "git branch (upstream)" if flags & _BRANCH_UPSTREAM else None
+    if sub == "config":
+        positionals, flags = _positionals(rest, _CONFIG_VALUE)
+        if flags & _CONFIG_OTHER_FILES:
+            return None
+        if positionals and positionals[0] in _CONFIG_READ_SUBS:
+            return None
+        if positionals and positionals[0] in _CONFIG_WRITE_SUBS:
+            return "git config"
+        if flags & _CONFIG_WRITE_FLAGS:
+            return "git config"
+        if flags & _CONFIG_READ_FLAGS:
+            return None
+        return "git config" if len(positionals) >= 2 else None
     return None
 
 
@@ -347,6 +458,12 @@ def _submodule_writes(
     if k >= len(rest):
         return None
     action, args = rest[k], list(rest[k + 1:])
+    if action == "init":
+        label = "git submodule init"
+        git_dir = _git_dir(base) if base is not None else None
+        if custom_git_dir or base is None:
+            return label, None
+        return label, ([git_dir / "config"] if git_dir is not None else [])
     if action == "add":
         label = "git submodule add"
         positionals, _ = _positionals(args, _SUBMODULE_ADD_VALUE)
