@@ -4,14 +4,28 @@ import asyncio
 from collections.abc import Sequence
 from pathlib import Path
 
+from agent_host.adapters.tools.files.query import query_tokens
 from agent_host.contracts.types.errors import AdapterError
+
+
+def spotlight_expression(text: str) -> str:
+    """AND of per-word predicates: each word in the file name or as a content word.
+
+    Query words contain only letters and digits (query_tokens splits on everything
+    else), so no quote, backslash or Spotlight wildcard (* ?) reaches the expression.
+    """
+    clauses = [
+        f'(kMDItemFSName == "*{token}*"cd || kMDItemTextContent == "{token}*"cdw)'
+        for token in query_tokens(text)
+    ]
+    return " && ".join(clauses)
 
 
 class SpotlightAdapter:
     async def query(self, text: str, roots: Sequence[Path], limit: int) -> list[Path]:
-        # Escape the literal before placing it in a Spotlight string expression.
-        literal = text.replace("\\", "\\\\").replace('"', '\\"')
-        expression = f'kMDItemFSName == "*{literal}*"cd || kMDItemTextContent == "{literal}"cd'
+        expression = spotlight_expression(text)
+        if not expression:
+            return []
 
         async def query_root(root: Path) -> list[Path]:
             process = None

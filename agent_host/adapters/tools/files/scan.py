@@ -4,14 +4,29 @@ import asyncio
 import os
 import re
 import stat
+import threading
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from difflib import SequenceMatcher
 from pathlib import Path
+from typing import Any
 
 from agent_host.adapters.tools._path_security import normalize_user_path
+from agent_host.adapters.tools.files.query import NO_MATCH, QueryMatcher, content_snippet
 from agent_host.contracts.types.result import Success
+
+# st_flags bit for a file whose data is not on disk (evicted by iCloud/File Provider).
+# Opening and reading it downloads the whole file and blocks; never read one.
+SF_DATALESS = 0x40000000
+# Content is matched only in local plain-text files; Spotlight covers indexed formats.
+CONTENT_TYPES = frozenset({
+    "txt", "md", "markdown", "csv", "tsv", "log", "py", "swift", "js", "ts", "jsx", "tsx",
+    "json", "yaml", "yml", "toml", "xml", "html", "htm", "sh", "bash", "zsh", "c", "h",
+    "cpp", "rs", "go", "java", "css", "sql", "ini", "cfg", "tex", "rst", "srt", "vtt",
+    "org", "rtf",
+})
+_HEAD_BYTES = 65536
+_CONTENT_BUDGET = 4 * 1024 * 1024
 
 
 @dataclass(frozen=True)
@@ -21,77 +36,159 @@ class ScanHit:
     content_match: bool = False
 
 
+def _read_head(path: Path, size: int) -> bytes:
+    """Read the start of one local regular file without following links."""
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as handle:
+        opened = os.fstat(handle.fileno())
+        # Re-check on the opened inode: the file may have been evicted meanwhile.
+        if not stat.S_ISREG(opened.st_mode) or getattr(opened, "st_flags", 0) & SF_DATALESS:
+            return b""
+        return handle.read(size)
+
+
 class FileScanner:
-    def __init__(self, roots: Sequence[Path], *, max_entries: int = 20000):
+    def __init__(
+        self,
+        roots: Sequence[Path],
+        *,
+        max_entries: int = 20000,
+        deadline_seconds: float = 2.0,
+        lstat: Callable[[Path], Any] = os.lstat,
+        read_head: Callable[[Path, int], bytes] = _read_head,
+    ):
         self._allowed_roots = tuple(root.resolve() for root in roots)
         self._max_entries = max_entries
+        self._deadline = deadline_seconds
+        self._lstat = lstat
+        self._read_head = read_head
 
     async def query(self, text: str, *, limit: int, include_hidden: bool) -> list[ScanHit]:
-        return await asyncio.to_thread(self._scan, text, limit, include_hidden)
-
-    def _scan(self, text: str, limit: int, include_hidden: bool) -> list[ScanHit]:
-        query = text.casefold()
+        """Hits found within the deadline. A read that blocks past it is abandoned:
+        the worker stops before its next open, and the caller already has its answer."""
         hits: list[ScanHit] = []
-        visited: set[Path] = set()
-        deadline = time.monotonic() + 2.0
+        stop = threading.Event()
+        worker = asyncio.ensure_future(
+            asyncio.to_thread(self._scan, text, limit, include_hidden, hits, stop)
+        )
+        worker.add_done_callback(lambda task: task.cancelled() or task.exception())
+        try:
+            await asyncio.wait_for(asyncio.shield(worker), self._deadline + 0.2)
+        except TimeoutError:
+            pass
+        finally:
+            stop.set()
+        return list(hits)
+
+    def _scan(
+        self, text: str, limit: int, include_hidden: bool, hits: list[ScanHit],
+        stop: threading.Event,
+    ) -> None:
+        matcher = QueryMatcher(text)
+        tokens = matcher.tokens
+        if not tokens:
+            return
+        visited: set[str] = set()
+        deadline = time.monotonic() + self._deadline
+
+        def expired() -> bool:
+            return stop.is_set() or time.monotonic() >= deadline
+
         scanned = 0
-        content_budget = 4 * 1024 * 1024
+        budget = _CONTENT_BUDGET
         for root in self._allowed_roots:
+            root_text = str(root)
             for target, skip in self._ordered_walk_targets(root):
                 for current, dirs, files in os.walk(target, followlinks=False):
+                    if expired():
+                        return
                     parent = Path(current)
-                    if time.monotonic() >= deadline:
-                        return hits
                     dirs[:] = sorted(
                         (d for d in dirs if (include_hidden or not d.startswith("."))
                          and not (parent == target and d in skip)
                          and not self._path_is_excluded(parent / d)
                          and not (parent / d).is_symlink()),
                         key=lambda d: self._directory_sort_key(
-                            d, query_tokens=query.split(), folder_hints=set()
+                            d, query_tokens=tokens, folder_hints=set()
                         ),
                     )
+                    # The walk starts at resolved roots and never enters a linked
+                    # folder, so `current` is canonical; only file links need resolving.
+                    relative = os.path.relpath(current, root_text)
+                    relative = "" if relative == "." else relative
+                    at_root = current == root_text
                     for name in files:
-                        if scanned >= self._max_entries or time.monotonic() >= deadline:
-                            return hits
+                        if scanned >= self._max_entries or expired():
+                            return
                         scanned += 1
                         if not include_hidden and name.startswith("."):
                             continue
-                        checked = normalize_user_path(
-                            str(parent / name), allowed_roots=self._allowed_roots, must_exist=True
-                        )
-                        if not isinstance(checked, Success):
+                        if self._file_name_is_noisy(name, at_root=at_root):
                             continue
-                        path = checked.value
-                        if path in visited or self._path_is_excluded(path):
-                            continue
-                        visited.add(path)
+                        full = os.path.join(current, name)
                         try:
-                            if not stat.S_ISREG(path.stat().st_mode):
-                                continue
-                            matched = query in name.casefold()
-                            snippet = ""
-                            if not matched and content_budget > 0:
-                                fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-                                with os.fdopen(fd, "rb") as handle:
-                                    if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
-                                        continue
-                                    raw = handle.read(min(65536, content_budget))
-                                content_budget -= len(raw)
-                                if b"\0" not in raw:
-                                    content = raw.decode("utf-8", errors="replace")
-                                    index = content.casefold().find(query)
-                                    if index >= 0:
-                                        snippet = content[max(0, index - 60):index + 180]
-                            fuzzy = SequenceMatcher(None, query, path.stem.casefold()).ratio() >= .6
-                            if matched or snippet or fuzzy:
-                                hits.append(ScanHit(path, snippet, bool(snippet)))
-                                if len(hits) >= limit:
-                                    return hits
+                            status = self._lstat(full)
                         except OSError:
                             continue
-        return hits
+                        match_name_text, match_parent = name, relative
+                        if stat.S_ISLNK(status.st_mode):
+                            checked = normalize_user_path(
+                                full, allowed_roots=self._allowed_roots, must_exist=True
+                            )
+                            if not isinstance(checked, Success):
+                                continue
+                            if self._path_is_excluded(checked.value):
+                                continue
+                            full = str(checked.value)
+                            try:
+                                status = self._lstat(full)
+                            except OSError:
+                                continue
+                            match_name_text = checked.value.name
+                            match_parent = self._relative_parent(checked.value)
+                        if full in visited or not stat.S_ISREG(status.st_mode):
+                            continue
+                        visited.add(full)
+                        matched = matcher.match(match_name_text, match_parent)
+                        snippet = ""
+                        if (
+                            matched is NO_MATCH
+                            and budget > 0
+                            and match_name_text.rpartition(".")[2].lower() in CONTENT_TYPES
+                            and "." in match_name_text
+                            and not getattr(status, "st_flags", 0) & SF_DATALESS
+                            and status.st_size > 0
+                            and not expired()
+                        ):
+                            try:
+                                raw = self._read_head(Path(full), min(_HEAD_BYTES, budget))
+                            except OSError:
+                                continue
+                            budget -= len(raw)
+                            if raw and b"\0" not in raw:
+                                content = raw.decode("utf-8", errors="replace")
+                                snippet = content_snippet(tokens, content)
+                        if matched is not NO_MATCH or snippet:
+                            hits.append(ScanHit(Path(full), snippet, bool(snippet)))
+                            if len(hits) >= limit:
+                                return
 
+    @classmethod
+    def _file_name_is_noisy(cls, name: str, *, at_root: bool) -> bool:
+        """File-level exclusions; every folder above was already checked when walked."""
+        lowered = name.lower()
+        if lowered in cls._NOISY_COMPONENTS or (at_root and name in cls._EXCLUDED_TOP_LEVEL_DIRS):
+            return True
+        if any(lowered.endswith(suffix) for suffix in cls._NOISY_SUFFIXES):
+            return True
+        return any(pattern.search(lowered) for pattern in cls._NOISY_FILENAME_PATTERNS)
+
+    def _relative_parent(self, path: Path) -> str:
+        for root in self._allowed_roots:
+            if path.is_relative_to(root):
+                relative = str(path.parent.relative_to(root))
+                return "" if relative == "." else relative
+        return str(path.parent)
 
     _EXCLUDED_TOP_LEVEL_DIRS: frozenset[str] = frozenset({
         "System",

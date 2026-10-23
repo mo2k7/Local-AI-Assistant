@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from agent_host.adapters.tools._path_security import normalize_user_path
+from agent_host.adapters.tools.files.query import NameMatch, QueryMatcher
 from agent_host.adapters.tools.files.rank import rank_key
 from agent_host.adapters.tools.files.scan import FileScanner, ScanHit
 from agent_host.adapters.tools.files.spotlight import SpotlightAdapter
@@ -36,6 +37,9 @@ class FileFinder:
 
     async def find(self, arguments: Mapping[str, Any]) -> dict[str, Any]:
         query = str(arguments["query"]).strip()
+        matcher = QueryMatcher(query)
+        if not matcher.tokens:
+            raise ValueError("find needs a query with at least one letter or digit")
         limit = max(1, min(100, int(arguments.get("limit", 20))))
         hidden = bool(arguments.get("include_hidden", False))
         sources = await asyncio.gather(
@@ -49,6 +53,8 @@ class FileFinder:
         if isinstance(spotlight, BaseException):
             notes.append("Spotlight unavailable; showing local scanner results.")
         else:
+            # Spotlight ANDs each word over name and content; whether the name itself
+            # matched is decided below, so a content-only hit never outranks a name.
             hits.extend(ScanHit(path, content_match=True) for path in spotlight)
         if isinstance(scanned, BaseException):
             notes.append("Local scanner unavailable; showing Spotlight results.")
@@ -61,6 +67,7 @@ class FileFinder:
             parsed = datetime.fromisoformat(str(after).replace("Z", "+00:00"))
             minimum = parsed.replace(tzinfo=parsed.tzinfo or timezone.utc).timestamp()
         merged: dict[Path, tuple[dict[str, Any], bool]] = {}
+        matches: dict[Path, NameMatch] = {}
         for hit in hits:
             checked = normalize_user_path(str(hit.path), allowed_roots=self.roots, must_exist=True)
             if not isinstance(checked, Success):
@@ -85,6 +92,9 @@ class FileFinder:
                 "size": metadata.st_size,
                 "modified": metadata.st_mtime,
             }
+            if path not in matches:
+                parent = str(relative.parent) if str(relative.parent) != "." else ""
+                matches[path] = matcher.match(path.name, parent)
             old = merged.get(path)
             if hit.snippet:
                 row["snippet"] = hit.snippet[:240]
@@ -95,7 +105,7 @@ class FileFinder:
             merged,
             key=lambda p: rank_key(
                 p,
-                query,
+                matches[p],
                 content_hit=merged[p][1],
                 modified=merged[p][0]["modified"],
                 folder_hint=str(arguments.get("folder_hint", "")),
