@@ -120,8 +120,6 @@ def build_history_repo(work: Path, home: Path) -> HistoryRepo:
     git(repo, "fast-import", "--quiet", "--done", home=home, data=bytes(out))
     git(repo, "checkout", "-q", "main", home=home)
 
-    secret_commit = git(repo, "rev-list", "-n", "1", "--all", "--", "config/.env",
-                        home=home).strip()
     first_env = git(repo, "log", "--format=%H", "--reverse", "--", "config/.env",
                     home=home).split()[0]
     keychain_commit = git(repo, "log", "--format=%H", "--", "Library/Keychains",

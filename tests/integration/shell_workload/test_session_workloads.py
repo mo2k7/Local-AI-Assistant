@@ -172,6 +172,7 @@ def test_disconnect_ends_every_session_and_both_sides_restart_fresh(world, sessd
     # The backend cancels the connection's in-flight prompt (docs/shell-protocol.md §4:
     # the prompt is gone), so the model gets no further turn; the run is not left behind.
     assert _wait(lambda: world.backend.shell_plugin._client.existing_session(chat) is None)
+    assert ScriptedModel.records[first].response is None
     assert _wait(lambda: not _alive(world, "sleep 30")), "the foreground run survived"
     assert _wait(lambda: not _alive(world, "tail -f disconnect.log")), "the job survived"
     assert _wait(lambda: app.status()["sessions"] == 0)
