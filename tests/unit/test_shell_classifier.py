@@ -1958,16 +1958,19 @@ def test_fr4_random_revision_words_never_leak(
 
     home, repo, gitenv, ids = r64_repo
     _plant(repo, ids)
+    _tree_tags(repo, gitenv)
     t1, t2, s1, s2 = ids["T1"], ids["T2"], ids["S1"], ids["S2"]
     words = [t1, t2, s1, s2, f"{s1}:", f"{t2}:", f"{s1}..{s2}", f"{s1}...{s2}", f"{s1}^{{tree}}",
              f"{s1}^{{tree}}:", "HEAD~1", "HEAD", "main", "HEAD~1:LIBRARY", "HEAD:LIBRARY",
              f"{s1}:KEYCHAINS/x", f"{s2}:KEYCHAINS", "HEAD~1:KEYCHAINS", "HEAD:KEYCHAINS",
              "--no-index", "--", "-R", "--cached", "--stat", "-p", ".", "LIBRARY", "KEYCHAINS",
              f"HEAD~1..{s2}:", f"^{s1}", f"{s1}^!", f"{s2}^@", "HEAD:", ":LIBRARY/KEYCHAINS/x",
-             "--merge-base", "-I", "--grep", "--end-of-options", f"{s1}~0", f"{t1}^0"]
+             "--merge-base", "-I", "--grep", "--end-of-options", f"{s1}~0", f"{t1}^0",
+             "--tags=tree*", "--glob=refs/tags/*", "--all", "--tags", "--remotes", "-g",
+             "--reflog", "--not", "treetag", "anntree", "treetag:KEYCHAINS/x"]
     rng = random.Random(64)
     approved = 0
-    for _ in range(160):
+    for _ in range(240):
         sub = rng.choice(["diff", "diff", "show", "log -p", "log --stat"])
         args = [rng.choice(words) for _ in range(rng.randint(1, 4))]
         command = "git " + sub + " " + " ".join(shlex.quote(a) for a in args)
@@ -2065,3 +2068,149 @@ def test_fr4b_planted_tree_id_files_stay_closed(
         command = _r64(shape, ids)
         result, out = _filtered_run(command, home, repo, gitenv)
         assert out is None, (command, result.hardened_command)
+
+
+# ---------------------------------------------------------------------------
+# Fix round 5: ref-set options (N1), exact ref lookup (N2), lazy packed-refs
+# (N3) and --not after a revision (N4).
+# ---------------------------------------------------------------------------
+
+REF_SETS = ["--all", "--branches", "--branches=f*", "--tags", "--tags=tree*", "--remotes",
+            "--remotes=o*", "--glob=refs/tags/*", "--exclude=x --tags", "--reflog", "--bisect",
+            "--stdin", "--walk-reflogs", "-g", "--alternate-refs", "--indexed-objects",
+            "--exclude-hidden=fetch --all", "--single-worktree"]
+
+
+@pytest.mark.parametrize("sub", ["diff", "show"])
+@pytest.mark.parametrize("option", REF_SETS)
+def test_fr5_ref_set_options_get_a_card_on_diff_and_show(env: Env, sub: str, option: str) -> None:
+    for command in (f"git {sub} {option} HEAD", f"git {sub} HEAD {option}",
+                    f"git {sub} {option}"):
+        result = env.run(command)
+        assert not result.read_only, (command, result.hardened_command)
+
+
+def _tree_tags(repo: Path, gitenv: dict[str, str]) -> None:
+    """Tags at a subtree holding KEYCHAINS/, at the keychain blob, and an annotated one."""
+    def git(*args: str) -> str:
+        return subprocess.run([_GIT or "git", *args], cwd=repo, env=gitenv, check=True,
+                              capture_output=True, text=True).stdout.strip()
+
+    tree, blob = git("rev-parse", "HEAD:LIBRARY"), git("rev-parse", "HEAD:LIBRARY/KEYCHAINS/x")
+    git("tag", "treetag", tree)
+    git("tag", "blobtag", blob)
+    git("tag", "-a", "-m", "m", "anntree", tree)
+    git("update-ref", "refs/remotes/origin/tree", tree)
+
+
+@pytest.mark.skipif(_GIT is None, reason="git not installed")
+@pytest.mark.parametrize("command", [
+    "git diff --tags=tree* HEAD", "git diff --tags=tree*", "git diff --tags=tree* --cached",
+    "git diff HEAD --tags=tree*", "git diff '--glob=refs/tags/tree*' HEAD", "git diff --all",
+    "git diff --remotes=origin/t* HEAD~1",
+])
+def test_fr5_ref_sets_on_diff_no_longer_reach_tree_tags(
+    r64_repo: tuple[Path, Path, dict[str, str], dict[str, str]], command: str,
+) -> None:
+    home, repo, gitenv, _ = r64_repo
+    _tree_tags(repo, gitenv)
+    result, out = _filtered_run(command, home, repo, gitenv)
+    assert out is None, (command, result.hardened_command)
+
+
+@pytest.mark.skipif(_GIT is None, reason="git not installed")
+@pytest.mark.parametrize("command", [
+    "git log -p --tags", "git log -p --tags=tree*", "git log -p '--glob=refs/tags/*'",
+    "git log -p --all", "git log -p --remotes", "git log -p --reflog", "git log -p -g",
+    "git log -p --walk-reflogs", "git log -p --alternate-refs", "git log -p --indexed-objects",
+    "git log -p --branches --tags", "git log --stat --all", "git log -p --all -- LIBRARY",
+    "git log -p --not --tags=blob* --all",
+])
+def test_fr5_log_walks_only_commits_so_ref_sets_stay_card_less(
+    r64_repo: tuple[Path, Path, dict[str, str], dict[str, str]], command: str,
+) -> None:
+    # git log adds only commits to its walk: a tag at a tree or blob prints
+    # nothing of the tree, so ref sets on log keep running without a card.
+    home, repo, gitenv, _ = r64_repo
+    _tree_tags(repo, gitenv)
+    result, out = _filtered_run(command, home, repo, gitenv)
+    assert out is not None, (command, result.reasons)
+    assert "SECRET" not in out and "KEYCHAINS/x" not in out.replace("LIBRARY/KEYCHAINS/x", "")
+
+
+@pytest.mark.parametrize(("command", "read_only"), [
+    ("git log --oneline main --not feature", False), ("git log -p HEAD --not --remotes", False),
+    ("git log --oneline --not feature main", True), ("git log --not --remotes -p", True),
+])
+def test_fr5_not_after_a_revision_gets_a_card(env: Env, command: str, read_only: bool) -> None:
+    # The rebuild moves options before the revisions, and --not negates only
+    # what follows it, so --not after a revision would change the meaning.
+    _git_init(env.project)
+    assert env.run(command).read_only is read_only, command
+
+
+@pytest.mark.skipif(_GIT is None, reason="git not installed")
+@pytest.mark.parametrize(("command", "expect"), [
+    ("git diff .", "+PUBLICREADME3"), ("git diff HEAD~1 .", "PUBLICREADME3"),
+    ("git log -p .", "PUBLICNOTES1"), ("git log --oneline .", "c1"),
+    ("git show HEAD .", "+TAGS2"), ("git diff tags", "+TAGS3"),
+    ("git diff heads", "+HEADS3"), ("git diff remotes", "+REMOTES3"),
+    ("git diff INDEX", "+INDEX3"), ("git diff HOOKS", "+HOOKS3"), ("git diff CONFIG", "+CONFIG3"),
+    ("git diff LOGS", "+LOGS3"), ("git diff MAIN", "+MAIN3"), ("git diff Feature", "+FEATURE3"),
+])
+def test_fr5_ref_lookup_counts_only_exact_regular_files(
+    r64_repo: tuple[Path, Path, dict[str, str], dict[str, str]], command: str, expect: str,
+) -> None:
+    home, repo, gitenv, _ = r64_repo
+    tracked = {"tags/a": "TAGS", "heads/a": "HEADS", "remotes/a": "REMOTES", "INDEX": "INDEX",
+               "HOOKS": "HOOKS", "CONFIG": "CONFIG", "LOGS/a": "LOGS", "MAIN": "MAIN",
+               "Feature": "FEATURE"}
+    for path, text in tracked.items():
+        (repo / path).parent.mkdir(parents=True, exist_ok=True)
+        (repo / path).write_text(f"{text}2\n")
+    subprocess.run([_GIT or "git", "add", "-A"], cwd=repo, env=gitenv, check=True)
+    subprocess.run([_GIT or "git", "commit", "-qm", "c3"], cwd=repo, env=gitenv, check=True)
+    for path, text in tracked.items():
+        (repo / path).write_text(f"{text}3\n")
+    (repo / "README.md").write_text("PUBLICREADME3\n")
+    result, out = _filtered_run(command, home, repo, gitenv)
+    assert out is not None, (command, result.reasons)
+    assert "fatal" not in out and "SECRET" not in out and expect in out, (command, out)
+
+
+@pytest.mark.skipif(_GIT is None or os.environ.get("AI_AGENT_SKIP_PERF") == "1",
+                    reason="git not installed or AI_AGENT_SKIP_PERF=1")
+def test_fr5_many_packed_refs_cost_nothing_without_path_words(tmp_path: Path) -> None:
+    import time
+
+    home = tmp_path.resolve() / "home"
+    repo = home / "repo"
+    repo.mkdir(parents=True)
+    gitenv = {"PATH": os.environ.get("PATH", ""), "HOME": str(home), "GIT_CONFIG_NOSYSTEM": "1",
+              "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t",
+              "GIT_COMMITTER_EMAIL": "t@t"}
+    subprocess.run([_GIT or "git", "init", "-q", "-b", "main"], cwd=repo, env=gitenv, check=True)
+    (repo / "README.md").write_text("x\n")
+    sha = "0" * 40
+    lines = "".join(f"{sha} refs/remotes/origin/pr/{i:07d}/head\n" for i in range(300_000))
+    (repo / ".git" / "packed-refs").write_text("# pack-refs with: peeled sorted \n" + lines)
+
+    def median_ms(command: str) -> float:
+        times = []
+        for _ in range(7):
+            start = time.perf_counter()
+            classify(command, cwd=repo, allowed_roots=[home], home=home)
+            times.append(time.perf_counter() - start)
+        return sorted(times)[3] * 1000
+
+    # No word names a path: packed-refs is never read (about 0.2 ms; 5 ms is headroom).
+    assert median_ms("git log -p -3") < 5
+    assert median_ms("git diff HEAD~1") < 5
+    # A path word needs the lookup: one bounded scan of the 23 MB file.
+    assert median_ms("git diff README.md") < 100
+    # A word found in packed-refs (refs/remotes/<w>) is ambiguous.
+    found = (repo / "origin" / "pr" / "0000042")
+    found.mkdir(parents=True)
+    (found / "head").write_text("x\n")
+    assert not classify("git diff origin/pr/0000042/head", cwd=repo, allowed_roots=[home],
+                        home=home).read_only

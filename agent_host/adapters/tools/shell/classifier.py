@@ -236,11 +236,15 @@ _GIT_LOG_NO_CONTENT = frozenset({
     "--regexp-ignore-case", "-i", "-n",
 })
 _GIT_LOG_COUNT_RE = re.compile(r"-\d+|-n\d+")
-# git show options that select a set of refs: a ref (a tag, say) can point at
-# a blob, which pathspecs don't filter, so these are never auto-approved.
+# git show/diff options that select a set of refs: a ref (a tag, say) can
+# point at a blob, which pathspecs don't filter, or at a subtree, which
+# rebases its paths past the exclusions (fix round 5, N1), and ref targets are
+# never peeled, so these are never auto-approved on show or diff. git log
+# walks only commits, so there they stay card-less (tested with real git).
 _GIT_SHOW_REF_SETS = frozenset({
     "--all", "--tags", "--branches", "--remotes", "--glob", "--exclude", "--exclude-hidden",
     "--stdin", "--alternate-refs", "--reflog", "--bisect", "--indexed-objects",
+    "--walk-reflogs", "-g", "--single-worktree",
 })
 # git show/log/diff options that take the next word as their value, measured
 # with git 2.54 (the word after each was a blob id; none printed it). Their
@@ -962,6 +966,7 @@ class _Analysis:
         self.hardened: str | None = None
         self.hardened_prints_content = False
         self._walk_started: float | None = None  # first walk or key read of this call
+        self._ref_lookups: dict[tuple[str, ...], Callable[[str], bool]] = {}
         self._pem_files: dict[str, bool] = {}  # Ruling 50 verdicts by path
 
     # -- recording ---------------------------------------------------------
@@ -1221,34 +1226,34 @@ class _Analysis:
     def _git_ref_lookup(self, globals_: Sequence[str]) -> Callable[[str], bool]:
         """Whether a word names a ref of the repo git runs in (Ruling 64b).
 
-        Checks what git's revision lookup tries: HEAD, @ and pseudorefs, and
-        refs/<w>, refs/tags/<w>, refs/heads/<w>, refs/remotes/<w> and
-        refs/remotes/<w>/HEAD, loose (in the common dir of a linked
-        worktree too) or in packed-refs, and all-caps names with a file in
-        the git dir (pseudorefs). Fails closed: when the repo can't be
-        found or read (or uses reftable), every word counts as a ref.
+        Checks what git's revision lookup tries: HEAD, @ and the special
+        heads; all-caps names held as a file in the git dir (pseudorefs);
+        and refs/<w>, refs/tags/<w>, refs/heads/<w>, refs/remotes/<w> and
+        refs/remotes/<w>/HEAD, loose (in the common dir of a linked worktree
+        too) or in packed-refs. Loose refs count only as regular files whose
+        every path part matches a directory entry exactly, so "." or a
+        folder (refs/tags) never counts and case-insensitive APFS can't turn
+        INDEX into .git/index. Nothing is read until a word needs it, and
+        one lookup serves both the check and the rebuild (fix round 5).
+        Fails closed: when the repo can't be found or read (or uses
+        reftable), every word counts as a ref.
         """
-        bases = self._git_bases(globals_)
-        stores = [_git_common_dir(base) for base in bases] if bases else [None]
+        key = tuple(globals_)
+        cached = self._ref_lookups.get(key)
+        if cached is not None:
+            return cached
+        stores: list[_GitRefStore | None] | None = None
 
         def names_ref(word: str) -> bool:
+            nonlocal stores
             if _SPECIAL_HEAD_RE.match(word):
                 return True
-            candidates = (f"refs/{word}", f"refs/tags/{word}", f"refs/heads/{word}",
-                          f"refs/remotes/{word}", f"refs/remotes/{word}/HEAD")
-            for store in stores:
-                if store is None:
-                    return True
-                git_dir, common, packed = store
-                if _PSEUDO_REF_RE.match(word) and (os.path.lexists(git_dir / word)
-                                                   or os.path.lexists(common / word)):
-                    return True
-                if any(os.path.lexists(common / c) for c in candidates):
-                    return True
-                if packed & {c.casefold() for c in candidates}:
-                    return True
-            return False
+            if stores is None:
+                bases = self._git_bases(globals_)
+                stores = [_GitRefStore.find(base) for base in bases] if bases else [None]
+            return any(store is None or store.names_ref(word) for store in stores)
 
+        self._ref_lookups[key] = names_ref
         return names_ref
 
     def _out_of_time(self) -> bool:
@@ -1938,9 +1943,10 @@ def _git_content_read_problem(sub: str, rest: Sequence[str], globals_: Sequence[
     if "--full-diff" in names:
         # Pathspecs then only choose commits: every file of them is printed.
         return f"git {sub} --full-diff prints files the exclusions can't hide"
-    if sub == "show" and any(n in _GIT_SHOW_REF_SETS for n in names):
-        # Pathspecs don't filter blob objects, and a ref can point at one.
-        return "git show over a set of refs can print files the exclusions can't hide"
+    if sub in ("show", "diff") and any(n in _GIT_SHOW_REF_SETS for n in names):
+        # Pathspecs don't filter blob objects, a ref can point at one, and a
+        # ref at a subtree rebases its paths; ref targets aren't peeled.
+        return f"git {sub} over a set of refs can print files the exclusions can't hide"
     if sub == "log" and any(w == "--follow" or w.startswith("-L") for w in words):
         # git refuses -L, and --follow with more than one pathspec, so these
         # can't run with the Ruling 53 exclusions.
@@ -2057,43 +2063,85 @@ class _GitRevArgs:
     pathspecs: tuple[str, ...]
 
 
-def _git_common_dir(base: Path) -> tuple[Path, Path, frozenset[str]] | None:
-    """(git dir, common dir, casefolded packed ref names) of the repo holding base.
+class _GitRefStore:
+    """The refs of one repo, read lazily for Ruling 64b's ambiguity check."""
 
-    None when no repo is found or its refs can't be read (fail closed).
-    """
-    try:
-        current = base.resolve()
-        for folder in (current, *current.parents):
-            dot = folder / ".git"
-            if dot.is_dir():
-                git_dir = dot
-            elif dot.is_file():
-                text = dot.read_text(encoding="utf-8", errors="replace").strip()
-                if not text.startswith("gitdir:"):
+    def __init__(self, git_dir: Path, common: Path) -> None:
+        self.git_dir = git_dir
+        self.common = common
+        self._listings: dict[Path, frozenset[str] | None] = {}
+        self._packed: bytes | None = None
+
+    @classmethod
+    def find(cls, base: Path) -> _GitRefStore | None:
+        """The repo holding base; None when none is found or it can't be read."""
+        try:
+            current = base.resolve()
+            for folder in (current, *current.parents):
+                dot = folder / ".git"
+                if dot.is_dir():
+                    git_dir = dot
+                elif dot.is_file():
+                    text = dot.read_text(encoding="utf-8", errors="replace").strip()
+                    if not text.startswith("gitdir:"):
+                        return None
+                    git_dir = (folder / text[len("gitdir:"):].strip()).resolve()
+                else:
+                    continue
+                common = git_dir
+                if (git_dir / "commondir").is_file():
+                    pointer = (git_dir / "commondir").read_text(encoding="utf-8").strip()
+                    common = (git_dir / pointer).resolve()
+                if (common / "reftable").exists() or (git_dir / "reftable").exists():
                     return None
-                git_dir = (folder / text[len("gitdir:"):].strip()).resolve()
-            else:
-                continue
-            common = git_dir
-            if (git_dir / "commondir").is_file():
-                pointer = (git_dir / "commondir").read_text(encoding="utf-8").strip()
-                common = (git_dir / pointer).resolve()
-            if (common / "reftable").exists() or (git_dir / "reftable").exists():
-                return None
-            packed: set[str] = set()
-            packed_file = common / "packed-refs"
-            if packed_file.exists():
-                with packed_file.open(encoding="utf-8", errors="replace") as fh:
-                    for line in fh:
-                        if line[:1] in ("#", "^"):
-                            continue
-                        _, _, name = line.rstrip("\n").partition(" ")
-                        packed.add(name.casefold())
-            return git_dir, common, frozenset(packed)
-    except OSError:
+                return cls(git_dir, common)
+        except OSError:
+            return None
         return None
-    return None
+
+    def _entries(self, folder: Path) -> frozenset[str] | None:
+        if folder not in self._listings:
+            try:
+                self._listings[folder] = frozenset(os.listdir(folder))
+            except OSError:
+                self._listings[folder] = None
+        return self._listings[folder]
+
+    def _regular_file(self, root: Path, relative: str) -> bool:
+        """relative names a regular file under root, each part matched exactly."""
+        current = root
+        for part in relative.split("/"):
+            if part in ("", ".", ".."):
+                return False
+            entries = self._entries(current)
+            if entries is None or part not in entries:
+                return False
+            current = current / part
+        return current.is_file()
+
+    def _packed_has(self, names: Sequence[str]) -> bool:
+        if self._packed is None:
+            try:
+                data = (self.common / "packed-refs").read_bytes()
+            except FileNotFoundError:
+                data = b""
+            self._packed = data if data.endswith(b"\n") else data + b"\n"
+        # Lines are "<id> <name>"; a space can't occur in a ref name, so
+        # " <name>\n" matches only that exact name.
+        return any(b" " + name.encode("utf-8", "surrogateescape") + b"\n" in self._packed
+                   for name in names)
+
+    def names_ref(self, word: str) -> bool:
+        try:
+            if _PSEUDO_REF_RE.match(word) and (self._regular_file(self.git_dir, word)
+                                               or self._regular_file(self.common, word)):
+                return True
+            candidates = (f"refs/{word}", f"refs/tags/{word}", f"refs/heads/{word}",
+                          f"refs/remotes/{word}", f"refs/remotes/{word}/HEAD")
+            return (any(self._regular_file(self.common, c) for c in candidates)
+                    or self._packed_has(candidates))
+        except (OSError, UnicodeError):
+            return True
 
 
 def _git_rev_args(
@@ -2140,6 +2188,10 @@ def _git_rev_args(
         if word.startswith("-") and word != "-":
             if word in ("--no-index", "--end-of-options", "--stdin"):
                 return f"git {sub} {word} can't run without a card"
+            if word == "--not" and positionals:
+                # The rebuild moves options before the revisions, and --not
+                # negates only what follows it (fix round 5, N4).
+                return f"git {sub} --not after a revision can't be rebuilt safely"
             if (word in _GIT_VALUE_OPTIONS or _bundle_takes_value(word)) and i + 1 < len(rest):
                 value = rest[i + 1]
                 if value == "--":
