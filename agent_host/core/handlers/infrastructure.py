@@ -529,7 +529,6 @@ class InfrastructureHandlers:
                 tool_timeout_seconds=self._tool_timeout_seconds,
                 db_timeout_seconds=self._db_timeout_seconds,
                 confirmation_timeout_seconds=self._confirmation_timeout_seconds,
-                image_timeout_seconds=self._config.image_timeout_seconds,
             )
 
             # Reject duplicate in-flight request ids to avoid ambiguous cancellation/routing.

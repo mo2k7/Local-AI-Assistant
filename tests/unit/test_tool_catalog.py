@@ -83,3 +83,13 @@ def test_retired_langgraph_flag_is_ignored(monkeypatch: pytest.MonkeyPatch) -> N
     monkeypatch.setenv("GOOGLE_API_KEY", "test")
     monkeypatch.setenv("AI_AGENT_USE_LANGGRAPH", "true")
     assert not getattr(Config.from_env(), "use_langgraph", False)
+
+
+def test_image_timeout_compatibility_fields_removed() -> None:
+    """Image generation is gone; no config or timeout field may still carry its budget."""
+    import dataclasses
+
+    from agent_host.core.reliability import TimeoutBudget
+
+    assert "image_timeout_seconds" not in {f.name for f in dataclasses.fields(Config)}
+    assert "image_timeout_seconds" not in {f.name for f in dataclasses.fields(TimeoutBudget)}

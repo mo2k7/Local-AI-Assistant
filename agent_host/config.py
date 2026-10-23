@@ -114,8 +114,6 @@ class Config:
     enable_open_item: bool = False
     audit_include_prompt: bool = False
     search_scan_limit: int = 20000
-    # Compatibility with Lane A's infrastructure timeout construction; no image tool uses it.
-    image_timeout_seconds: float = 180.0
     require_no_training: bool = False
     use_vertexai: bool = False
     vertex_project: Optional[str] = None
