@@ -195,7 +195,40 @@ _GIT_HARDENING_GLOBALS = (
     "-c", "gpg.program=false", "-c", "gpg.ssh.program=false", "-c", "gpg.x509.program=false",
     "-c", "log.showSignature=false", "--no-optional-locks", "--no-pager",
 )
-_GIT_HARDENING_ENV = {"GIT_NO_LAZY_FETCH": "1"}
+# GIT_LITERAL_PATHSPECS=1 (exported earlier in the session) would turn the
+# Ruling 53 exclusions below into literal paths, so it is pinned off.
+_GIT_HARDENING_ENV = {"GIT_NO_LAZY_FETCH": "1", "GIT_LITERAL_PATHSPECS": "0"}
+# Ruling 53: name checks can't see what `git log -p`, `git show <commit>`,
+# `git diff A B` or a directory pathspec print from history, so every
+# auto-approved git read that can print file contents gets these exclusion
+# pathspecs appended and git itself never prints a sensitive file. They
+# mirror _SENSITIVE_TEXT_RE plus *.pem; `top` anchors them at the repo root
+# whatever the directory (or -C), and exclusions are additive, so pathspecs
+# the model supplies can't cancel them. Templates (.env.example ...) are
+# excluded too: simpler, and safe.
+_GIT_SENSITIVE_EXCLUDES = tuple(f":(top,exclude,glob,icase){pattern}" for pattern in (
+    "**/.env*",
+    "**/.ssh", "**/.ssh/**", "**/.aws", "**/.aws/**", "**/.gcp/**", "**/.gnupg/**",
+    "**/.docker/**", "**/.kube/**", "**/.config/**",
+    "**/.netrc", "**/.git-credentials", "**/.npmrc", "**/.pypirc", "**/*credentials.json",
+    "**/id_rsa*", "**/id_dsa*", "**/id_ecdsa*", "**/id_ed25519*",
+    "**/*.pem", "**/*.key", "**/*.p12", "**/*.pfx",
+    "**/*.keychain*", "**/Library/Keychains/**", "**/Library/Cookies/**",
+))
+# `git log` options that print no file contents (names and stats only). Any
+# other option (-p, -u, -U, --patch, --cc, -m, --raw, -L, --word-diff ...)
+# makes a log content-printing.
+_GIT_LOG_NO_CONTENT = frozenset({
+    "--oneline", "--graph", "--decorate", "--no-decorate", "--all", "--branches", "--tags",
+    "--remotes", "--since", "--after", "--until", "--before", "--author", "--committer",
+    "--grep", "--invert-grep", "--all-match", "--format", "--pretty", "--abbrev-commit",
+    "--no-abbrev-commit", "--abbrev", "--date", "--relative-date", "--reverse", "--merges",
+    "--no-merges", "--first-parent", "--max-count", "--skip", "--name-only", "--name-status",
+    "--stat", "--shortstat", "--numstat", "--summary", "--follow", "--left-right",
+    "--topo-order", "--date-order", "--no-color", "--color", "--source",
+    "--regexp-ignore-case", "-i", "-n",
+})
+_GIT_LOG_COUNT_RE = re.compile(r"-\d+|-n\d+")
 _GIT_RUNS_PROGRAMS = ("--ext-diff", "--textconv", "--open-files-in-pager")
 # Exact options that are also prefixes of the dangerous ones above.
 _GIT_SAFE_PREFIX_OPTIONS = frozenset({"--text"})
@@ -1118,7 +1151,11 @@ class _Analysis:
         """The git command S4 executes instead of the raw text.
 
         Shape: ``git <hardening -c options> --no-pager <original globals> <sub>
-        [--no-ext-diff --no-textconv for diff/show/log] <rest>``.
+        [--no-ext-diff --no-textconv for diff/show/log] <rest>
+        [[--] <Ruling 53 exclusions> when it can print file contents]``.
+        ``git show`` revisions are peeled to commits (``REV^{commit}``) so a
+        blob id or a tag pointing at a blob can't print a file the
+        exclusions would have hidden.
         """
         # shlex.join quotes every word; expand a leading ~ first, as bash did.
         words = [self._tilde_variants(w)[0] for w in words]
@@ -1133,9 +1170,21 @@ class _Analysis:
                 original_globals.append(words[k])
             k += 1
         diff_opts = ["--no-ext-diff", "--no-textconv"] if sub in _GIT_DIFF_READS else []
+        rest = words[at + 1:]
+        tail: list[str] = []
+        if _git_prints_content(sub, rest):
+            if sub == "show":
+                rest = _peel_show_revisions(rest)
+            # Without "--", the exclusions still parse as pathspecs (git
+            # recognises ":(" magic). A trailing option could take the next
+            # word as its value, so then "--" goes first: it is the only word
+            # such an option can swallow.
+            if "--" not in rest and (not rest or rest[-1].startswith("-")):
+                tail.append("--")
+            tail += _GIT_SENSITIVE_EXCLUDES
         return shlex.join(
             [words[0], *_GIT_HARDENING_GLOBALS, *original_globals, sub, *diff_opts,
-             *words[at + 1:]]
+             *rest, *tail]
         )
 
     def segment(self, seg: _Segment) -> None:
@@ -1449,6 +1498,10 @@ class _Analysis:
         if unsafe_global:
             return
         if sub in _GIT_READ_ONLY:
+            if "--literal-pathspecs" in args[:i] and _git_prints_content(sub, rest):
+                self.risky("git --literal-pathspecs would disable the exclusions that keep "
+                           "sensitive files out of its output")
+                return
             # words[0] is the program, so the subcommand sits at words[i + 1].
             self.git_read_only(sub, rest, words, i + 1, depth)
             return
@@ -1637,6 +1690,44 @@ class _Analysis:
         # Every non-option word is checked: guessing which one is the pattern
         # is how a real folder slips through.
         self.check_recursive_reads(positionals + ([] if paths else ["."]))
+
+
+def _git_prints_content(sub: str, rest: Sequence[str]) -> bool:
+    """True when a read-only git subcommand can print file contents (Ruling 53)."""
+    if sub in ("diff", "show"):
+        return True
+    if sub != "log":
+        return False
+    for arg in rest:
+        if arg == "--":
+            break
+        if not arg.startswith("-") or arg == "-":
+            continue
+        if arg.split("=", 1)[0] in _GIT_LOG_NO_CONTENT or _GIT_LOG_COUNT_RE.fullmatch(arg):
+            continue
+        return True
+    return False
+
+
+def _peel_show_revisions(rest: Sequence[str]) -> list[str]:
+    """Append ^{commit} to each revision before "--" (REV:path words are name-checked)."""
+    out: list[str] = []
+    paths = False
+    for arg in rest:
+        if arg == "--":
+            paths = True
+        if paths or arg.startswith("-") or ":" in arg or not arg:
+            out.append(arg)
+            continue
+        for sep in ("...", ".."):
+            if sep in arg:
+                left, _, right = arg.partition(sep)
+                out.append(sep.join(f"{side}^{{commit}}" if side else side
+                                    for side in (left, right)))
+                break
+        else:
+            out.append(f"{arg}^{{commit}}")
+    return out
 
 
 def _names_key_material(word: str) -> bool:

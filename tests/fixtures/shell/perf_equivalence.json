@@ -6,6 +6,7 @@
    "result": {
     "confident": true,
     "env_overrides": {
+     "GIT_LITERAL_PATHSPECS": "0",
      "GIT_NO_LAZY_FETCH": "1"
     },
     "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false --no-optional-locks --no-pager status",
@@ -25,6 +26,7 @@
    "result": {
     "confident": true,
     "env_overrides": {
+     "GIT_LITERAL_PATHSPECS": "0",
      "GIT_NO_LAZY_FETCH": "1"
     },
     "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false --no-optional-locks --no-pager status --short",
@@ -44,6 +46,7 @@
    "result": {
     "confident": true,
     "env_overrides": {
+     "GIT_LITERAL_PATHSPECS": "0",
      "GIT_NO_LAZY_FETCH": "1"
     },
     "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false --no-optional-locks --no-pager status -s",
@@ -63,6 +66,7 @@
    "result": {
     "confident": true,
     "env_overrides": {
+     "GIT_LITERAL_PATHSPECS": "0",
      "GIT_NO_LAZY_FETCH": "1"
     },
     "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false --no-optional-locks --no-pager status -sb",
@@ -82,6 +86,7 @@
    "result": {
     "confident": true,
     "env_overrides": {
+     "GIT_LITERAL_PATHSPECS": "0",
      "GIT_NO_LAZY_FETCH": "1"
     },
     "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false --no-optional-locks --no-pager status --porcelain",
@@ -101,6 +106,7 @@
    "result": {
     "confident": true,
     "env_overrides": {
+     "GIT_LITERAL_PATHSPECS": "0",
      "GIT_NO_LAZY_FETCH": "1"
     },
     "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false --no-optional-locks --no-pager status --porcelain=v2 --branch",
@@ -120,6 +126,7 @@
    "result": {
     "confident": true,
     "env_overrides": {
+     "GIT_LITERAL_PATHSPECS": "0",
      "GIT_NO_LAZY_FETCH": "1"
     },
     "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false --no-optional-locks --no-pager status --short --untracked-files=no",
@@ -139,6 +146,7 @@
    "result": {
     "confident": true,
     "env_overrides": {
+     "GIT_LITERAL_PATHSPECS": "0",
      "GIT_NO_LAZY_FETCH": "1"
     },
     "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false --no-optional-locks --no-pager status -- src",
@@ -158,6 +166,7 @@
    "result": {
     "confident": true,
     "env_overrides": {
+     "GIT_LITERAL_PATHSPECS": "0",
      "GIT_NO_LAZY_FETCH": "1"
     },
     "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false --no-optional-locks --no-pager -C src status",
@@ -177,6 +186,7 @@
    "result": {
     "confident": true,
     "env_overrides": {
+     "GIT_LITERAL_PATHSPECS": "0",
      "GIT_NO_LAZY_FETCH": "1"
     },
     "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false --no-optional-locks --no-pager -C <BASE>/home/code/app status --short",
@@ -196,6 +206,7 @@
    "result": {
     "confident": true,
     "env_overrides": {
+     "GIT_LITERAL_PATHSPECS": "0",
      "GIT_NO_LAZY_FETCH": "1"
     },
     "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false --no-optional-locks --no-pager status",
@@ -215,6 +226,7 @@
    "result": {
     "confident": true,
     "env_overrides": {
+     "GIT_LITERAL_PATHSPECS": "0",
      "GIT_NO_LAZY_FETCH": "1"
     },
     "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false --no-optional-locks --no-pager branch",
@@ -234,6 +246,7 @@
    "result": {
     "confident": true,
     "env_overrides": {
+     "GIT_LITERAL_PATHSPECS": "0",
      "GIT_NO_LAZY_FETCH": "1"
     },
     "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false --no-optional-locks --no-pager branch -a",
@@ -253,6 +266,7 @@
    "result": {
     "confident": true,
     "env_overrides": {
+     "GIT_LITERAL_PATHSPECS": "0",
      "GIT_NO_LAZY_FETCH": "1"
     },
     "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false --no-optional-locks --no-pager branch -r",
@@ -272,6 +286,7 @@
    "result": {
     "confident": true,
     "env_overrides": {
+     "GIT_LITERAL_PATHSPECS": "0",
      "GIT_NO_LAZY_FETCH": "1"
     },
     "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false --no-optional-locks --no-pager branch -vv",
@@ -291,6 +306,7 @@
    "result": {
     "confident": true,
     "env_overrides": {
+     "GIT_LITERAL_PATHSPECS": "0",
      "GIT_NO_LAZY_FETCH": "1"
     },
     "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false --no-optional-locks --no-pager branch --show-current",
@@ -310,6 +326,7 @@
    "result": {
     "confident": true,
     "env_overrides": {
+     "GIT_LITERAL_PATHSPECS": "0",
      "GIT_NO_LAZY_FETCH": "1"
     },
     "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false --no-optional-locks --no-pager branch --list 'feat/*'",
@@ -329,6 +346,7 @@
    "result": {
     "confident": true,
     "env_overrides": {
+     "GIT_LITERAL_PATHSPECS": "0",
      "GIT_NO_LAZY_FETCH": "1"
     },
     "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false --no-optional-locks --no-pager branch --list 'fix/*' -v",
@@ -367,6 +385,7 @@
    "result": {
     "confident": true,
     "env_overrides": {
+     "GIT_LITERAL_PATHSPECS": "0",
      "GIT_NO_LAZY_FETCH": "1"
     },
     "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false --no-optional-locks --no-pager branch --no-merged",
@@ -405,6 +424,7 @@
    "result": {
     "confident": true,
     "env_overrides": {
+     "GIT_LITERAL_PATHSPECS": "0",
      "GIT_NO_LAZY_FETCH": "1"
     },
     "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false --no-optional-locks --no-pager branch --sort=-committerdate",
@@ -424,6 +444,7 @@
    "result": {
     "confident": true,
     "env_overrides": {
+     "GIT_LITERAL_PATHSPECS": "0",
      "GIT_NO_LAZY_FETCH": "1"
     },
     "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false --no-optional-locks --no-pager branch '--format=%(refname:short)'",
@@ -443,6 +464,7 @@
    "result": {
     "confident": true,
     "env_overrides": {
+     "GIT_LITERAL_PATHSPECS": "0",
      "GIT_NO_LAZY_FETCH": "1"
     },
     "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false --no-optional-locks --no-pager log --no-ext-diff --no-textconv",
@@ -462,6 +484,7 @@
    "result": {
     "confident": true,
     "env_overrides": {
+     "GIT_LITERAL_PATHSPECS": "0",
      "GIT_NO_LAZY_FETCH": "1"
     },
     "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false --no-optional-locks --no-pager log --no-ext-diff --no-textconv --oneline",
@@ -481,6 +504,7 @@
    "result": {
     "confident": true,
     "env_overrides": {
+     "GIT_LITERAL_PATHSPECS": "0",
      "GIT_NO_LAZY_FETCH": "1"
     },
     "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false --no-optional-locks --no-pager log --no-ext-diff --no-textconv --oneline -5",
@@ -500,6 +524,7 @@
    "result": {
     "confident": true,
     "env_overrides": {
+     "GIT_LITERAL_PATHSPECS": "0",
      "GIT_NO_LAZY_FETCH": "1"
     },
     "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false --no-optional-locks --no-pager log --no-ext-diff --no-textconv --oneline -20",
@@ -519,6 +544,7 @@
    "result": {
     "confident": true,
     "env_overrides": {
+     "GIT_LITERAL_PATHSPECS": "0",
      "GIT_NO_LAZY_FETCH": "1"
     },
     "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false --no-optional-locks --no-pager log --no-ext-diff --no-textconv -1",
@@ -538,6 +564,7 @@
    "result": {
     "confident": true,
     "env_overrides": {
+     "GIT_LITERAL_PATHSPECS": "0",
      "GIT_NO_LAZY_FETCH": "1"
     },
     "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false --no-optional-locks --no-pager log --no-ext-diff --no-textconv -3 --stat",
@@ -557,9 +584,10 @@
    "result": {
     "confident": true,
     "env_overrides": {
+     "GIT_LITERAL_PATHSPECS": "0",
      "GIT_NO_LAZY_FETCH": "1"
     },
-    "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false --no-optional-locks --no-pager log --no-ext-diff --no-textconv -p -2",
+    "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false --no-optional-locks --no-pager log --no-ext-diff --no-textconv -p -2 -- ':(top,exclude,glob,icase)**/.env*' ':(top,exclude,glob,icase)**/.ssh' ':(top,exclude,glob,icase)**/.ssh/**' ':(top,exclude,glob,icase)**/.aws' ':(top,exclude,glob,icase)**/.aws/**' ':(top,exclude,glob,icase)**/.gcp/**' ':(top,exclude,glob,icase)**/.gnupg/**' ':(top,exclude,glob,icase)**/.docker/**' ':(top,exclude,glob,icase)**/.kube/**' ':(top,exclude,glob,icase)**/.config/**' ':(top,exclude,glob,icase)**/.netrc' ':(top,exclude,glob,icase)**/.git-credentials' ':(top,exclude,glob,icase)**/.npmrc' ':(top,exclude,glob,icase)**/.pypirc' ':(top,exclude,glob,icase)**/*credentials.json' ':(top,exclude,glob,icase)**/id_rsa*' ':(top,exclude,glob,icase)**/id_dsa*' ':(top,exclude,glob,icase)**/id_ecdsa*' ':(top,exclude,glob,icase)**/id_ed25519*' ':(top,exclude,glob,icase)**/*.pem' ':(top,exclude,glob,icase)**/*.key' ':(top,exclude,glob,icase)**/*.p12' ':(top,exclude,glob,icase)**/*.pfx' ':(top,exclude,glob,icase)**/*.keychain*' ':(top,exclude,glob,icase)**/Library/Keychains/**' ':(top,exclude,glob,icase)**/Library/Cookies/**'",
     "network": false,
     "offers_always": true,
     "outside_writes": [],
@@ -576,6 +604,7 @@
    "result": {
     "confident": true,
     "env_overrides": {
+     "GIT_LITERAL_PATHSPECS": "0",
      "GIT_NO_LAZY_FETCH": "1"
     },
     "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false --no-optional-locks --no-pager log --no-ext-diff --no-textconv --oneline --graph --decorate --all",
@@ -595,6 +624,7 @@
    "result": {
     "confident": true,
     "env_overrides": {
+     "GIT_LITERAL_PATHSPECS": "0",
      "GIT_NO_LAZY_FETCH": "1"
     },
     "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false --no-optional-locks --no-pager log --no-ext-diff --no-textconv --oneline --graph -15",
@@ -614,6 +644,7 @@
    "result": {
     "confident": true,
     "env_overrides": {
+     "GIT_LITERAL_PATHSPECS": "0",
      "GIT_NO_LAZY_FETCH": "1"
     },
     "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false --no-optional-locks --no-pager log --no-ext-diff --no-textconv '--since=2 weeks ago' --oneline",
@@ -633,6 +664,7 @@
    "result": {
     "confident": true,
     "env_overrides": {
+     "GIT_LITERAL_PATHSPECS": "0",
      "GIT_NO_LAZY_FETCH": "1"
     },
     "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false --no-optional-locks --no-pager log --no-ext-diff --no-textconv '--author=Dev Person' --oneline",
@@ -652,6 +684,7 @@
    "result": {
     "confident": true,
     "env_overrides": {
+     "GIT_LITERAL_PATHSPECS": "0",
      "GIT_NO_LAZY_FETCH": "1"
     },
     "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false --no-optional-locks --no-pager log --no-ext-diff --no-textconv '--format=%h %an %s' -10",
@@ -671,6 +704,7 @@
    "result": {
     "confident": true,
     "env_overrides": {
+     "GIT_LITERAL_PATHSPECS": "0",
      "GIT_NO_LAZY_FETCH": "1"
     },
     "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false --no-optional-locks --no-pager log --no-ext-diff --no-textconv '--pretty=format:%h %ad | %s%d [%an]' --date=short",
@@ -690,6 +724,7 @@
    "result": {
     "confident": true,
     "env_overrides": {
+     "GIT_LITERAL_PATHSPECS": "0",
      "GIT_NO_LAZY_FETCH": "1"
     },
     "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false --no-optional-locks --no-pager log --no-ext-diff --no-textconv --pretty=oneline -n 10",
@@ -709,6 +744,7 @@
    "result": {
     "confident": true,
     "env_overrides": {
+     "GIT_LITERAL_PATHSPECS": "0",
      "GIT_NO_LAZY_FETCH": "1"
     },
     "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false --no-optional-locks --no-pager log --no-ext-diff --no-textconv --name-only -3",
@@ -728,6 +764,7 @@
    "result": {
     "confident": true,
     "env_overrides": {
+     "GIT_LITERAL_PATHSPECS": "0",
      "GIT_NO_LAZY_FETCH": "1"
     },
     "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false --no-optional-locks --no-pager log --no-ext-diff --no-textconv --name-status -5",
@@ -747,6 +784,7 @@
    "result": {
     "confident": true,
     "env_overrides": {
+     "GIT_LITERAL_PATHSPECS": "0",
      "GIT_NO_LAZY_FETCH": "1"
     },
     "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false --no-optional-locks --no-pager log --no-ext-diff --no-textconv --follow -- src/app/main.py",
@@ -766,9 +804,10 @@
    "result": {
     "confident": true,
     "env_overrides": {
+     "GIT_LITERAL_PATHSPECS": "0",
      "GIT_NO_LAZY_FETCH": "1"
     },
-    "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false --no-optional-locks --no-pager log --no-ext-diff --no-textconv -Sget_token --oneline",
+    "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false --no-optional-locks --no-pager log --no-ext-diff --no-textconv -Sget_token --oneline -- ':(top,exclude,glob,icase)**/.env*' ':(top,exclude,glob,icase)**/.ssh' ':(top,exclude,glob,icase)**/.ssh/**' ':(top,exclude,glob,icase)**/.aws' ':(top,exclude,glob,icase)**/.aws/**' ':(top,exclude,glob,icase)**/.gcp/**' ':(top,exclude,glob,icase)**/.gnupg/**' ':(top,exclude,glob,icase)**/.docker/**' ':(top,exclude,glob,icase)**/.kube/**' ':(top,exclude,glob,icase)**/.config/**' ':(top,exclude,glob,icase)**/.netrc' ':(top,exclude,glob,icase)**/.git-credentials' ':(top,exclude,glob,icase)**/.npmrc' ':(top,exclude,glob,icase)**/.pypirc' ':(top,exclude,glob,icase)**/*credentials.json' ':(top,exclude,glob,icase)**/id_rsa*' ':(top,exclude,glob,icase)**/id_dsa*' ':(top,exclude,glob,icase)**/id_ecdsa*' ':(top,exclude,glob,icase)**/id_ed25519*' ':(top,exclude,glob,icase)**/*.pem' ':(top,exclude,glob,icase)**/*.key' ':(top,exclude,glob,icase)**/*.p12' ':(top,exclude,glob,icase)**/*.pfx' ':(top,exclude,glob,icase)**/*.keychain*' ':(top,exclude,glob,icase)**/Library/Keychains/**' ':(top,exclude,glob,icase)**/Library/Cookies/**'",
     "network": false,
     "offers_always": true,
     "outside_writes": [],
@@ -785,9 +824,10 @@
    "result": {
     "confident": true,
     "env_overrides": {
+     "GIT_LITERAL_PATHSPECS": "0",
      "GIT_NO_LAZY_FETCH": "1"
     },
-    "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false --no-optional-locks --no-pager log --no-ext-diff --no-textconv -Gtimeout --oneline -- src",
+    "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false --no-optional-locks --no-pager log --no-ext-diff --no-textconv -Gtimeout --oneline -- src ':(top,exclude,glob,icase)**/.env*' ':(top,exclude,glob,icase)**/.ssh' ':(top,exclude,glob,icase)**/.ssh/**' ':(top,exclude,glob,icase)**/.aws' ':(top,exclude,glob,icase)**/.aws/**' ':(top,exclude,glob,icase)**/.gcp/**' ':(top,exclude,glob,icase)**/.gnupg/**' ':(top,exclude,glob,icase)**/.docker/**' ':(top,exclude,glob,icase)**/.kube/**' ':(top,exclude,glob,icase)**/.config/**' ':(top,exclude,glob,icase)**/.netrc' ':(top,exclude,glob,icase)**/.git-credentials' ':(top,exclude,glob,icase)**/.npmrc' ':(top,exclude,glob,icase)**/.pypirc' ':(top,exclude,glob,icase)**/*credentials.json' ':(top,exclude,glob,icase)**/id_rsa*' ':(top,exclude,glob,icase)**/id_dsa*' ':(top,exclude,glob,icase)**/id_ecdsa*' ':(top,exclude,glob,icase)**/id_ed25519*' ':(top,exclude,glob,icase)**/*.pem' ':(top,exclude,glob,icase)**/*.key' ':(top,exclude,glob,icase)**/*.p12' ':(top,exclude,glob,icase)**/*.pfx' ':(top,exclude,glob,icase)**/*.keychain*' ':(top,exclude,glob,icase)**/Library/Keychains/**' ':(top,exclude,glob,icase)**/Library/Cookies/**'",
     "network": false,
     "offers_always": true,
     "outside_writes": [],
@@ -804,6 +844,7 @@
    "result": {
     "confident": true,
     "env_overrides": {
+     "GIT_LITERAL_PATHSPECS": "0",
      "GIT_NO_LAZY_FETCH": "1"
     },
     "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false --no-optional-locks --no-pager log --no-ext-diff --no-textconv main..feature/search --oneline",
@@ -823,6 +864,7 @@
    "result": {
     "confident": true,
     "env_overrides": {
+     "GIT_LITERAL_PATHSPECS": "0",
      "GIT_NO_LAZY_FETCH": "1"
     },
     "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false --no-optional-locks --no-pager log --no-ext-diff --no-textconv origin/main..HEAD --oneline",
@@ -842,6 +884,7 @@
    "result": {
     "confident": true,
     "env_overrides": {
+     "GIT_LITERAL_PATHSPECS": "0",
      "GIT_NO_LAZY_FETCH": "1"
     },
     "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false --no-optional-locks --no-pager log --no-ext-diff --no-textconv --reverse --oneline -10",
@@ -861,6 +904,7 @@
    "result": {
     "confident": true,
     "env_overrides": {
+     "GIT_LITERAL_PATHSPECS": "0",
      "GIT_NO_LAZY_FETCH": "1"
     },
     "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false --no-optional-locks --no-pager log --no-ext-diff --no-textconv --merges --oneline -5",
@@ -880,6 +924,7 @@
    "result": {
     "confident": true,
     "env_overrides": {
+     "GIT_LITERAL_PATHSPECS": "0",
      "GIT_NO_LAZY_FETCH": "1"
     },
     "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false --no-optional-locks --no-pager log --no-ext-diff --no-textconv --no-merges --oneline -10",
@@ -899,6 +944,7 @@
    "result": {
     "confident": true,
     "env_overrides": {
+     "GIT_LITERAL_PATHSPECS": "0",
      "GIT_NO_LAZY_FETCH": "1"
     },
     "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false --no-optional-locks --no-pager log --no-ext-diff --no-textconv --stat --summary -1",
@@ -918,9 +964,10 @@
    "result": {
     "confident": true,
     "env_overrides": {
+     "GIT_LITERAL_PATHSPECS": "0",
      "GIT_NO_LAZY_FETCH": "1"
     },
-    "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false --no-optional-locks --no-pager log --no-ext-diff --no-textconv -L 1,20:src/app/main.py",
+    "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false --no-optional-locks --no-pager log --no-ext-diff --no-textconv -L 1,20:src/app/main.py ':(top,exclude,glob,icase)**/.env*' ':(top,exclude,glob,icase)**/.ssh' ':(top,exclude,glob,icase)**/.ssh/**' ':(top,exclude,glob,icase)**/.aws' ':(top,exclude,glob,icase)**/.aws/**' ':(top,exclude,glob,icase)**/.gcp/**' ':(top,exclude,glob,icase)**/.gnupg/**' ':(top,exclude,glob,icase)**/.docker/**' ':(top,exclude,glob,icase)**/.kube/**' ':(top,exclude,glob,icase)**/.config/**' ':(top,exclude,glob,icase)**/.netrc' ':(top,exclude,glob,icase)**/.git-credentials' ':(top,exclude,glob,icase)**/.npmrc' ':(top,exclude,glob,icase)**/.pypirc' ':(top,exclude,glob,icase)**/*credentials.json' ':(top,exclude,glob,icase)**/id_rsa*' ':(top,exclude,glob,icase)**/id_dsa*' ':(top,exclude,glob,icase)**/id_ecdsa*' ':(top,exclude,glob,icase)**/id_ed25519*' ':(top,exclude,glob,icase)**/*.pem' ':(top,exclude,glob,icase)**/*.key' ':(top,exclude,glob,icase)**/*.p12' ':(top,exclude,glob,icase)**/*.pfx' ':(top,exclude,glob,icase)**/*.keychain*' ':(top,exclude,glob,icase)**/Library/Keychains/**' ':(top,exclude,glob,icase)**/Library/Cookies/**'",
     "network": false,
     "offers_always": true,
     "outside_writes": [],
@@ -937,6 +984,7 @@
    "result": {
     "confident": true,
     "env_overrides": {
+     "GIT_LITERAL_PATHSPECS": "0",
      "GIT_NO_LAZY_FETCH": "1"
     },
     "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false --no-optional-locks --no-pager log --no-ext-diff --no-textconv --oneline -10",
@@ -956,6 +1004,7 @@
    "result": {
     "confident": true,
     "env_overrides": {
+     "GIT_LITERAL_PATHSPECS": "0",
      "GIT_NO_LAZY_FETCH": "1"
     },
     "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false --no-optional-locks --no-pager log --no-ext-diff --no-textconv -5",
@@ -975,6 +1024,7 @@
    "result": {
     "confident": true,
     "env_overrides": {
+     "GIT_LITERAL_PATHSPECS": "0",
      "GIT_NO_LAZY_FETCH": "1"
     },
     "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false --no-optional-locks --no-pager log --no-ext-diff --no-textconv --oneline -- src/app/api",
@@ -994,6 +1044,7 @@
    "result": {
     "confident": true,
     "env_overrides": {
+     "GIT_LITERAL_PATHSPECS": "0",
      "GIT_NO_LAZY_FETCH": "1"
     },
     "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false --no-optional-locks --no-pager log --no-ext-diff --no-textconv --grep=fix --oneline",
@@ -1013,6 +1064,7 @@
    "result": {
     "confident": true,
     "env_overrides": {
+     "GIT_LITERAL_PATHSPECS": "0",
      "GIT_NO_LAZY_FETCH": "1"
     },
     "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false --no-optional-locks --no-pager log --no-ext-diff --no-textconv --shortstat -5",
@@ -1032,9 +1084,10 @@
    "result": {
     "confident": true,
     "env_overrides": {
+     "GIT_LITERAL_PATHSPECS": "0",
      "GIT_NO_LAZY_FETCH": "1"
     },
-    "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false --no-optional-locks --no-pager diff --no-ext-diff --no-textconv",
+    "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false --no-optional-locks --no-pager diff --no-ext-diff --no-textconv -- ':(top,exclude,glob,icase)**/.env*' ':(top,exclude,glob,icase)**/.ssh' ':(top,exclude,glob,icase)**/.ssh/**' ':(top,exclude,glob,icase)**/.aws' ':(top,exclude,glob,icase)**/.aws/**' ':(top,exclude,glob,icase)**/.gcp/**' ':(top,exclude,glob,icase)**/.gnupg/**' ':(top,exclude,glob,icase)**/.docker/**' ':(top,exclude,glob,icase)**/.kube/**' ':(top,exclude,glob,icase)**/.config/**' ':(top,exclude,glob,icase)**/.netrc' ':(top,exclude,glob,icase)**/.git-credentials' ':(top,exclude,glob,icase)**/.npmrc' ':(top,exclude,glob,icase)**/.pypirc' ':(top,exclude,glob,icase)**/*credentials.json' ':(top,exclude,glob,icase)**/id_rsa*' ':(top,exclude,glob,icase)**/id_dsa*' ':(top,exclude,glob,icase)**/id_ecdsa*' ':(top,exclude,glob,icase)**/id_ed25519*' ':(top,exclude,glob,icase)**/*.pem' ':(top,exclude,glob,icase)**/*.key' ':(top,exclude,glob,icase)**/*.p12' ':(top,exclude,glob,icase)**/*.pfx' ':(top,exclude,glob,icase)**/*.keychain*' ':(top,exclude,glob,icase)**/Library/Keychains/**' ':(top,exclude,glob,icase)**/Library/Cookies/**'",
     "network": false,
     "offers_always": true,
     "outside_writes": [],
@@ -1051,9 +1104,10 @@
    "result": {
     "confident": true,
     "env_overrides": {
+     "GIT_LITERAL_PATHSPECS": "0",
      "GIT_NO_LAZY_FETCH": "1"
     },
-    "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false --no-optional-locks --no-pager diff --no-ext-diff --no-textconv --stat",
+    "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false --no-optional-locks --no-pager diff --no-ext-diff --no-textconv --stat -- ':(top,exclude,glob,icase)**/.env*' ':(top,exclude,glob,icase)**/.ssh' ':(top,exclude,glob,icase)**/.ssh/**' ':(top,exclude,glob,icase)**/.aws' ':(top,exclude,glob,icase)**/.aws/**' ':(top,exclude,glob,icase)**/.gcp/**' ':(top,exclude,glob,icase)**/.gnupg/**' ':(top,exclude,glob,icase)**/.docker/**' ':(top,exclude,glob,icase)**/.kube/**' ':(top,exclude,glob,icase)**/.config/**' ':(top,exclude,glob,icase)**/.netrc' ':(top,exclude,glob,icase)**/.git-credentials' ':(top,exclude,glob,icase)**/.npmrc' ':(top,exclude,glob,icase)**/.pypirc' ':(top,exclude,glob,icase)**/*credentials.json' ':(top,exclude,glob,icase)**/id_rsa*' ':(top,exclude,glob,icase)**/id_dsa*' ':(top,exclude,glob,icase)**/id_ecdsa*' ':(top,exclude,glob,icase)**/id_ed25519*' ':(top,exclude,glob,icase)**/*.pem' ':(top,exclude,glob,icase)**/*.key' ':(top,exclude,glob,icase)**/*.p12' ':(top,exclude,glob,icase)**/*.pfx' ':(top,exclude,glob,icase)**/*.keychain*' ':(top,exclude,glob,icase)**/Library/Keychains/**' ':(top,exclude,glob,icase)**/Library/Cookies/**'",
     "network": false,
     "offers_always": true,
     "outside_writes": [],
@@ -1070,9 +1124,10 @@
    "result": {
     "confident": true,
     "env_overrides": {
+     "GIT_LITERAL_PATHSPECS": "0",
      "GIT_NO_LAZY_FETCH": "1"
     },
-    "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false --no-optional-locks --no-pager diff --no-ext-diff --no-textconv --cached",
+    "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false --no-optional-locks --no-pager diff --no-ext-diff --no-textconv --cached -- ':(top,exclude,glob,icase)**/.env*' ':(top,exclude,glob,icase)**/.ssh' ':(top,exclude,glob,icase)**/.ssh/**' ':(top,exclude,glob,icase)**/.aws' ':(top,exclude,glob,icase)**/.aws/**' ':(top,exclude,glob,icase)**/.gcp/**' ':(top,exclude,glob,icase)**/.gnupg/**' ':(top,exclude,glob,icase)**/.docker/**' ':(top,exclude,glob,icase)**/.kube/**' ':(top,exclude,glob,icase)**/.config/**' ':(top,exclude,glob,icase)**/.netrc' ':(top,exclude,glob,icase)**/.git-credentials' ':(top,exclude,glob,icase)**/.npmrc' ':(top,exclude,glob,icase)**/.pypirc' ':(top,exclude,glob,icase)**/*credentials.json' ':(top,exclude,glob,icase)**/id_rsa*' ':(top,exclude,glob,icase)**/id_dsa*' ':(top,exclude,glob,icase)**/id_ecdsa*' ':(top,exclude,glob,icase)**/id_ed25519*' ':(top,exclude,glob,icase)**/*.pem' ':(top,exclude,glob,icase)**/*.key' ':(top,exclude,glob,icase)**/*.p12' ':(top,exclude,glob,icase)**/*.pfx' ':(top,exclude,glob,icase)**/*.keychain*' ':(top,exclude,glob,icase)**/Library/Keychains/**' ':(top,exclude,glob,icase)**/Library/Cookies/**'",
     "network": false,
     "offers_always": true,
     "outside_writes": [],
@@ -1089,9 +1144,10 @@
    "result": {
     "confident": true,
     "env_overrides": {
+     "GIT_LITERAL_PATHSPECS": "0",
      "GIT_NO_LAZY_FETCH": "1"
     },
-    "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false --no-optional-locks --no-pager diff --no-ext-diff --no-textconv --staged",
+    "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false --no-optional-locks --no-pager diff --no-ext-diff --no-textconv --staged -- ':(top,exclude,glob,icase)**/.env*' ':(top,exclude,glob,icase)**/.ssh' ':(top,exclude,glob,icase)**/.ssh/**' ':(top,exclude,glob,icase)**/.aws' ':(top,exclude,glob,icase)**/.aws/**' ':(top,exclude,glob,icase)**/.gcp/**' ':(top,exclude,glob,icase)**/.gnupg/**' ':(top,exclude,glob,icase)**/.docker/**' ':(top,exclude,glob,icase)**/.kube/**' ':(top,exclude,glob,icase)**/.config/**' ':(top,exclude,glob,icase)**/.netrc' ':(top,exclude,glob,icase)**/.git-credentials' ':(top,exclude,glob,icase)**/.npmrc' ':(top,exclude,glob,icase)**/.pypirc' ':(top,exclude,glob,icase)**/*credentials.json' ':(top,exclude,glob,icase)**/id_rsa*' ':(top,exclude,glob,icase)**/id_dsa*' ':(top,exclude,glob,icase)**/id_ecdsa*' ':(top,exclude,glob,icase)**/id_ed25519*' ':(top,exclude,glob,icase)**/*.pem' ':(top,exclude,glob,icase)**/*.key' ':(top,exclude,glob,icase)**/*.p12' ':(top,exclude,glob,icase)**/*.pfx' ':(top,exclude,glob,icase)**/*.keychain*' ':(top,exclude,glob,icase)**/Library/Keychains/**' ':(top,exclude,glob,icase)**/Library/Cookies/**'",
     "network": false,
     "offers_always": true,
     "outside_writes": [],
@@ -1108,9 +1164,10 @@
    "result": {
     "confident": true,
     "env_overrides": {
+     "GIT_LITERAL_PATHSPECS": "0",
      "GIT_NO_LAZY_FETCH": "1"
     },
-    "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false --no-optional-locks --no-pager diff --no-ext-diff --no-textconv HEAD",
+    "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false --no-optional-locks --no-pager diff --no-ext-diff --no-textconv HEAD ':(top,exclude,glob,icase)**/.env*' ':(top,exclude,glob,icase)**/.ssh' ':(top,exclude,glob,icase)**/.ssh/**' ':(top,exclude,glob,icase)**/.aws' ':(top,exclude,glob,icase)**/.aws/**' ':(top,exclude,glob,icase)**/.gcp/**' ':(top,exclude,glob,icase)**/.gnupg/**' ':(top,exclude,glob,icase)**/.docker/**' ':(top,exclude,glob,icase)**/.kube/**' ':(top,exclude,glob,icase)**/.config/**' ':(top,exclude,glob,icase)**/.netrc' ':(top,exclude,glob,icase)**/.git-credentials' ':(top,exclude,glob,icase)**/.npmrc' ':(top,exclude,glob,icase)**/.pypirc' ':(top,exclude,glob,icase)**/*credentials.json' ':(top,exclude,glob,icase)**/id_rsa*' ':(top,exclude,glob,icase)**/id_dsa*' ':(top,exclude,glob,icase)**/id_ecdsa*' ':(top,exclude,glob,icase)**/id_ed25519*' ':(top,exclude,glob,icase)**/*.pem' ':(top,exclude,glob,icase)**/*.key' ':(top,exclude,glob,icase)**/*.p12' ':(top,exclude,glob,icase)**/*.pfx' ':(top,exclude,glob,icase)**/*.keychain*' ':(top,exclude,glob,icase)**/Library/Keychains/**' ':(top,exclude,glob,icase)**/Library/Cookies/**'",
     "network": false,
     "offers_always": true,
     "outside_writes": [],
@@ -1127,9 +1184,10 @@
    "result": {
     "confident": true,
     "env_overrides": {
+     "GIT_LITERAL_PATHSPECS": "0",
      "GIT_NO_LAZY_FETCH": "1"
     },
-    "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false --no-optional-locks --no-pager diff --no-ext-diff --no-textconv 'HEAD~1'",
+    "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false --no-optional-locks --no-pager diff --no-ext-diff --no-textconv 'HEAD~1' ':(top,exclude,glob,icase)**/.env*' ':(top,exclude,glob,icase)**/.ssh' ':(top,exclude,glob,icase)**/.ssh/**' ':(top,exclude,glob,icase)**/.aws' ':(top,exclude,glob,icase)**/.aws/**' ':(top,exclude,glob,icase)**/.gcp/**' ':(top,exclude,glob,icase)**/.gnupg/**' ':(top,exclude,glob,icase)**/.docker/**' ':(top,exclude,glob,icase)**/.kube/**' ':(top,exclude,glob,icase)**/.config/**' ':(top,exclude,glob,icase)**/.netrc' ':(top,exclude,glob,icase)**/.git-credentials' ':(top,exclude,glob,icase)**/.npmrc' ':(top,exclude,glob,icase)**/.pypirc' ':(top,exclude,glob,icase)**/*credentials.json' ':(top,exclude,glob,icase)**/id_rsa*' ':(top,exclude,glob,icase)**/id_dsa*' ':(top,exclude,glob,icase)**/id_ecdsa*' ':(top,exclude,glob,icase)**/id_ed25519*' ':(top,exclude,glob,icase)**/*.pem' ':(top,exclude,glob,icase)**/*.key' ':(top,exclude,glob,icase)**/*.p12' ':(top,exclude,glob,icase)**/*.pfx' ':(top,exclude,glob,icase)**/*.keychain*' ':(top,exclude,glob,icase)**/Library/Keychains/**' ':(top,exclude,glob,icase)**/Library/Cookies/**'",
     "network": false,
     "offers_always": true,
     "outside_writes": [],
@@ -1146,9 +1204,10 @@
    "result": {
     "confident": true,
     "env_overrides": {
+     "GIT_LITERAL_PATHSPECS": "0",
      "GIT_NO_LAZY_FETCH": "1"
     },
-    "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false --no-optional-locks --no-pager diff --no-ext-diff --no-textconv 'HEAD~3..HEAD'",
+    "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false --no-optional-locks --no-pager diff --no-ext-diff --no-textconv 'HEAD~3..HEAD' ':(top,exclude,glob,icase)**/.env*' ':(top,exclude,glob,icase)**/.ssh' ':(top,exclude,glob,icase)**/.ssh/**' ':(top,exclude,glob,icase)**/.aws' ':(top,exclude,glob,icase)**/.aws/**' ':(top,exclude,glob,icase)**/.gcp/**' ':(top,exclude,glob,icase)**/.gnupg/**' ':(top,exclude,glob,icase)**/.docker/**' ':(top,exclude,glob,icase)**/.kube/**' ':(top,exclude,glob,icase)**/.config/**' ':(top,exclude,glob,icase)**/.netrc' ':(top,exclude,glob,icase)**/.git-credentials' ':(top,exclude,glob,icase)**/.npmrc' ':(top,exclude,glob,icase)**/.pypirc' ':(top,exclude,glob,icase)**/*credentials.json' ':(top,exclude,glob,icase)**/id_rsa*' ':(top,exclude,glob,icase)**/id_dsa*' ':(top,exclude,glob,icase)**/id_ecdsa*' ':(top,exclude,glob,icase)**/id_ed25519*' ':(top,exclude,glob,icase)**/*.pem' ':(top,exclude,glob,icase)**/*.key' ':(top,exclude,glob,icase)**/*.p12' ':(top,exclude,glob,icase)**/*.pfx' ':(top,exclude,glob,icase)**/*.keychain*' ':(top,exclude,glob,icase)**/Library/Keychains/**' ':(top,exclude,glob,icase)**/Library/Cookies/**'",
     "network": false,
     "offers_always": true,
     "outside_writes": [],
@@ -1165,9 +1224,10 @@
    "result": {
     "confident": true,
     "env_overrides": {
+     "GIT_LITERAL_PATHSPECS": "0",
      "GIT_NO_LAZY_FETCH": "1"
     },
-    "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false --no-optional-locks --no-pager diff --no-ext-diff --no-textconv main",
+    "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false --no-optional-locks --no-pager diff --no-ext-diff --no-textconv main ':(top,exclude,glob,icase)**/.env*' ':(top,exclude,glob,icase)**/.ssh' ':(top,exclude,glob,icase)**/.ssh/**' ':(top,exclude,glob,icase)**/.aws' ':(top,exclude,glob,icase)**/.aws/**' ':(top,exclude,glob,icase)**/.gcp/**' ':(top,exclude,glob,icase)**/.gnupg/**' ':(top,exclude,glob,icase)**/.docker/**' ':(top,exclude,glob,icase)**/.kube/**' ':(top,exclude,glob,icase)**/.config/**' ':(top,exclude,glob,icase)**/.netrc' ':(top,exclude,glob,icase)**/.git-credentials' ':(top,exclude,glob,icase)**/.npmrc' ':(top,exclude,glob,icase)**/.pypirc' ':(top,exclude,glob,icase)**/*credentials.json' ':(top,exclude,glob,icase)**/id_rsa*' ':(top,exclude,glob,icase)**/id_dsa*' ':(top,exclude,glob,icase)**/id_ecdsa*' ':(top,exclude,glob,icase)**/id_ed25519*' ':(top,exclude,glob,icase)**/*.pem' ':(top,exclude,glob,icase)**/*.key' ':(top,exclude,glob,icase)**/*.p12' ':(top,exclude,glob,icase)**/*.pfx' ':(top,exclude,glob,icase)**/*.keychain*' ':(top,exclude,glob,icase)**/Library/Keychains/**' ':(top,exclude,glob,icase)**/Library/Cookies/**'",
     "network": false,
     "offers_always": true,
     "outside_writes": [],
@@ -1184,9 +1244,10 @@
    "result": {
     "confident": true,
     "env_overrides": {
+     "GIT_LITERAL_PATHSPECS": "0",
      "GIT_NO_LAZY_FETCH": "1"
     },
-    "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false --no-optional-locks --no-pager diff --no-ext-diff --no-textconv main...feature/search",
+    "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false --no-optional-locks --no-pager diff --no-ext-diff --no-textconv main...feature/search ':(top,exclude,glob,icase)**/.env*' ':(top,exclude,glob,icase)**/.ssh' ':(top,exclude,glob,icase)**/.ssh/**' ':(top,exclude,glob,icase)**/.aws' ':(top,exclude,glob,icase)**/.aws/**' ':(top,exclude,glob,icase)**/.gcp/**' ':(top,exclude,glob,icase)**/.gnupg/**' ':(top,exclude,glob,icase)**/.docker/**' ':(top,exclude,glob,icase)**/.kube/**' ':(top,exclude,glob,icase)**/.config/**' ':(top,exclude,glob,icase)**/.netrc' ':(top,exclude,glob,icase)**/.git-credentials' ':(top,exclude,glob,icase)**/.npmrc' ':(top,exclude,glob,icase)**/.pypirc' ':(top,exclude,glob,icase)**/*credentials.json' ':(top,exclude,glob,icase)**/id_rsa*' ':(top,exclude,glob,icase)**/id_dsa*' ':(top,exclude,glob,icase)**/id_ecdsa*' ':(top,exclude,glob,icase)**/id_ed25519*' ':(top,exclude,glob,icase)**/*.pem' ':(top,exclude,glob,icase)**/*.key' ':(top,exclude,glob,icase)**/*.p12' ':(top,exclude,glob,icase)**/*.pfx' ':(top,exclude,glob,icase)**/*.keychain*' ':(top,exclude,glob,icase)**/Library/Keychains/**' ':(top,exclude,glob,icase)**/Library/Cookies/**'",
     "network": false,
     "offers_always": true,
     "outside_writes": [],
@@ -1203,9 +1264,10 @@
    "result": {
     "confident": true,
     "env_overrides": {
+     "GIT_LITERAL_PATHSPECS": "0",
      "GIT_NO_LAZY_FETCH": "1"
     },
-    "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false --no-optional-locks --no-pager diff --no-ext-diff --no-textconv --name-only",
+    "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false --no-optional-locks --no-pager diff --no-ext-diff --no-textconv --name-only -- ':(top,exclude,glob,icase)**/.env*' ':(top,exclude,glob,icase)**/.ssh' ':(top,exclude,glob,icase)**/.ssh/**' ':(top,exclude,glob,icase)**/.aws' ':(top,exclude,glob,icase)**/.aws/**' ':(top,exclude,glob,icase)**/.gcp/**' ':(top,exclude,glob,icase)**/.gnupg/**' ':(top,exclude,glob,icase)**/.docker/**' ':(top,exclude,glob,icase)**/.kube/**' ':(top,exclude,glob,icase)**/.config/**' ':(top,exclude,glob,icase)**/.netrc' ':(top,exclude,glob,icase)**/.git-credentials' ':(top,exclude,glob,icase)**/.npmrc' ':(top,exclude,glob,icase)**/.pypirc' ':(top,exclude,glob,icase)**/*credentials.json' ':(top,exclude,glob,icase)**/id_rsa*' ':(top,exclude,glob,icase)**/id_dsa*' ':(top,exclude,glob,icase)**/id_ecdsa*' ':(top,exclude,glob,icase)**/id_ed25519*' ':(top,exclude,glob,icase)**/*.pem' ':(top,exclude,glob,icase)**/*.key' ':(top,exclude,glob,icase)**/*.p12' ':(top,exclude,glob,icase)**/*.pfx' ':(top,exclude,glob,icase)**/*.keychain*' ':(top,exclude,glob,icase)**/Library/Keychains/**' ':(top,exclude,glob,icase)**/Library/Cookies/**'",
     "network": false,
     "offers_always": true,
     "outside_writes": [],
@@ -1222,9 +1284,10 @@
    "result": {
     "confident": true,
     "env_overrides": {
+     "GIT_LITERAL_PATHSPECS": "0",
      "GIT_NO_LAZY_FETCH": "1"
     },
-    "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false --no-optional-locks --no-pager diff --no-ext-diff --no-textconv --name-status 'HEAD~1'",
+    "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false --no-optional-locks --no-pager diff --no-ext-diff --no-textconv --name-status 'HEAD~1' ':(top,exclude,glob,icase)**/.env*' ':(top,exclude,glob,icase)**/.ssh' ':(top,exclude,glob,icase)**/.ssh/**' ':(top,exclude,glob,icase)**/.aws' ':(top,exclude,glob,icase)**/.aws/**' ':(top,exclude,glob,icase)**/.gcp/**' ':(top,exclude,glob,icase)**/.gnupg/**' ':(top,exclude,glob,icase)**/.docker/**' ':(top,exclude,glob,icase)**/.kube/**' ':(top,exclude,glob,icase)**/.config/**' ':(top,exclude,glob,icase)**/.netrc' ':(top,exclude,glob,icase)**/.git-credentials' ':(top,exclude,glob,icase)**/.npmrc' ':(top,exclude,glob,icase)**/.pypirc' ':(top,exclude,glob,icase)**/*credentials.json' ':(top,exclude,glob,icase)**/id_rsa*' ':(top,exclude,glob,icase)**/id_dsa*' ':(top,exclude,glob,icase)**/id_ecdsa*' ':(top,exclude,glob,icase)**/id_ed25519*' ':(top,exclude,glob,icase)**/*.pem' ':(top,exclude,glob,icase)**/*.key' ':(top,exclude,glob,icase)**/*.p12' ':(top,exclude,glob,icase)**/*.pfx' ':(top,exclude,glob,icase)**/*.keychain*' ':(top,exclude,glob,icase)**/Library/Keychains/**' ':(top,exclude,glob,icase)**/Library/Cookies/**'",
     "network": false,
     "offers_always": true,
     "outside_writes": [],
@@ -1241,9 +1304,10 @@
    "result": {
     "confident": true,
     "env_overrides": {
+     "GIT_LITERAL_PATHSPECS": "0",
      "GIT_NO_LAZY_FETCH": "1"
     },
-    "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false --no-optional-locks --no-pager diff --no-ext-diff --no-textconv --word-diff",
+    "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false --no-optional-locks --no-pager diff --no-ext-diff --no-textconv --word-diff -- ':(top,exclude,glob,icase)**/.env*' ':(top,exclude,glob,icase)**/.ssh' ':(top,exclude,glob,icase)**/.ssh/**' ':(top,exclude,glob,icase)**/.aws' ':(top,exclude,glob,icase)**/.aws/**' ':(top,exclude,glob,icase)**/.gcp/**' ':(top,exclude,glob,icase)**/.gnupg/**' ':(top,exclude,glob,icase)**/.docker/**' ':(top,exclude,glob,icase)**/.kube/**' ':(top,exclude,glob,icase)**/.config/**' ':(top,exclude,glob,icase)**/.netrc' ':(top,exclude,glob,icase)**/.git-credentials' ':(top,exclude,glob,icase)**/.npmrc' ':(top,exclude,glob,icase)**/.pypirc' ':(top,exclude,glob,icase)**/*credentials.json' ':(top,exclude,glob,icase)**/id_rsa*' ':(top,exclude,glob,icase)**/id_dsa*' ':(top,exclude,glob,icase)**/id_ecdsa*' ':(top,exclude,glob,icase)**/id_ed25519*' ':(top,exclude,glob,icase)**/*.pem' ':(top,exclude,glob,icase)**/*.key' ':(top,exclude,glob,icase)**/*.p12' ':(top,exclude,glob,icase)**/*.pfx' ':(top,exclude,glob,icase)**/*.keychain*' ':(top,exclude,glob,icase)**/Library/Keychains/**' ':(top,exclude,glob,icase)**/Library/Cookies/**'",
     "network": false,
     "offers_always": true,
     "outside_writes": [],
@@ -1260,9 +1324,10 @@
    "result": {
     "confident": true,
     "env_overrides": {
+     "GIT_LITERAL_PATHSPECS": "0",
      "GIT_NO_LAZY_FETCH": "1"
     },
-    "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false --no-optional-locks --no-pager diff --no-ext-diff --no-textconv -U10 src/app/main.py",
+    "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false --no-optional-locks --no-pager diff --no-ext-diff --no-textconv -U10 src/app/main.py ':(top,exclude,glob,icase)**/.env*' ':(top,exclude,glob,icase)**/.ssh' ':(top,exclude,glob,icase)**/.ssh/**' ':(top,exclude,glob,icase)**/.aws' ':(top,exclude,glob,icase)**/.aws/**' ':(top,exclude,glob,icase)**/.gcp/**' ':(top,exclude,glob,icase)**/.gnupg/**' ':(top,exclude,glob,icase)**/.docker/**' ':(top,exclude,glob,icase)**/.kube/**' ':(top,exclude,glob,icase)**/.config/**' ':(top,exclude,glob,icase)**/.netrc' ':(top,exclude,glob,icase)**/.git-credentials' ':(top,exclude,glob,icase)**/.npmrc' ':(top,exclude,glob,icase)**/.pypirc' ':(top,exclude,glob,icase)**/*credentials.json' ':(top,exclude,glob,icase)**/id_rsa*' ':(top,exclude,glob,icase)**/id_dsa*' ':(top,exclude,glob,icase)**/id_ecdsa*' ':(top,exclude,glob,icase)**/id_ed25519*' ':(top,exclude,glob,icase)**/*.pem' ':(top,exclude,glob,icase)**/*.key' ':(top,exclude,glob,icase)**/*.p12' ':(top,exclude,glob,icase)**/*.pfx' ':(top,exclude,glob,icase)**/*.keychain*' ':(top,exclude,glob,icase)**/Library/Keychains/**' ':(top,exclude,glob,icase)**/Library/Cookies/**'",
     "network": false,
     "offers_always": true,
     "outside_writes": [],
@@ -1279,9 +1344,10 @@
    "result": {
     "confident": true,
     "env_overrides": {
+     "GIT_LITERAL_PATHSPECS": "0",
      "GIT_NO_LAZY_FETCH": "1"
     },
-    "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false --no-optional-locks --no-pager diff --no-ext-diff --no-textconv -- src/app/main.py",
+    "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false --no-optional-locks --no-pager diff --no-ext-diff --no-textconv -- src/app/main.py ':(top,exclude,glob,icase)**/.env*' ':(top,exclude,glob,icase)**/.ssh' ':(top,exclude,glob,icase)**/.ssh/**' ':(top,exclude,glob,icase)**/.aws' ':(top,exclude,glob,icase)**/.aws/**' ':(top,exclude,glob,icase)**/.gcp/**' ':(top,exclude,glob,icase)**/.gnupg/**' ':(top,exclude,glob,icase)**/.docker/**' ':(top,exclude,glob,icase)**/.kube/**' ':(top,exclude,glob,icase)**/.config/**' ':(top,exclude,glob,icase)**/.netrc' ':(top,exclude,glob,icase)**/.git-credentials' ':(top,exclude,glob,icase)**/.npmrc' ':(top,exclude,glob,icase)**/.pypirc' ':(top,exclude,glob,icase)**/*credentials.json' ':(top,exclude,glob,icase)**/id_rsa*' ':(top,exclude,glob,icase)**/id_dsa*' ':(top,exclude,glob,icase)**/id_ecdsa*' ':(top,exclude,glob,icase)**/id_ed25519*' ':(top,exclude,glob,icase)**/*.pem' ':(top,exclude,glob,icase)**/*.key' ':(top,exclude,glob,icase)**/*.p12' ':(top,exclude,glob,icase)**/*.pfx' ':(top,exclude,glob,icase)**/*.keychain*' ':(top,exclude,glob,icase)**/Library/Keychains/**' ':(top,exclude,glob,icase)**/Library/Cookies/**'",
     "network": false,
     "offers_always": true,
     "outside_writes": [],
@@ -1298,9 +1364,10 @@
    "result": {
     "confident": true,
     "env_overrides": {
+     "GIT_LITERAL_PATHSPECS": "0",
      "GIT_NO_LAZY_FETCH": "1"
     },
-    "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false --no-optional-locks --no-pager diff --no-ext-diff --no-textconv --stat 'HEAD~5'",
+    "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false --no-optional-locks --no-pager diff --no-ext-diff --no-textconv --stat 'HEAD~5' ':(top,exclude,glob,icase)**/.env*' ':(top,exclude,glob,icase)**/.ssh' ':(top,exclude,glob,icase)**/.ssh/**' ':(top,exclude,glob,icase)**/.aws' ':(top,exclude,glob,icase)**/.aws/**' ':(top,exclude,glob,icase)**/.gcp/**' ':(top,exclude,glob,icase)**/.gnupg/**' ':(top,exclude,glob,icase)**/.docker/**' ':(top,exclude,glob,icase)**/.kube/**' ':(top,exclude,glob,icase)**/.config/**' ':(top,exclude,glob,icase)**/.netrc' ':(top,exclude,glob,icase)**/.git-credentials' ':(top,exclude,glob,icase)**/.npmrc' ':(top,exclude,glob,icase)**/.pypirc' ':(top,exclude,glob,icase)**/*credentials.json' ':(top,exclude,glob,icase)**/id_rsa*' ':(top,exclude,glob,icase)**/id_dsa*' ':(top,exclude,glob,icase)**/id_ecdsa*' ':(top,exclude,glob,icase)**/id_ed25519*' ':(top,exclude,glob,icase)**/*.pem' ':(top,exclude,glob,icase)**/*.key' ':(top,exclude,glob,icase)**/*.p12' ':(top,exclude,glob,icase)**/*.pfx' ':(top,exclude,glob,icase)**/*.keychain*' ':(top,exclude,glob,icase)**/Library/Keychains/**' ':(top,exclude,glob,icase)**/Library/Cookies/**'",
     "network": false,
     "offers_always": true,
     "outside_writes": [],
@@ -1317,9 +1384,10 @@
    "result": {
     "confident": true,
     "env_overrides": {
+     "GIT_LITERAL_PATHSPECS": "0",
      "GIT_NO_LAZY_FETCH": "1"
     },
-    "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false --no-optional-locks --no-pager diff --no-ext-diff --no-textconv --check",
+    "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false --no-optional-locks --no-pager diff --no-ext-diff --no-textconv --check -- ':(top,exclude,glob,icase)**/.env*' ':(top,exclude,glob,icase)**/.ssh' ':(top,exclude,glob,icase)**/.ssh/**' ':(top,exclude,glob,icase)**/.aws' ':(top,exclude,glob,icase)**/.aws/**' ':(top,exclude,glob,icase)**/.gcp/**' ':(top,exclude,glob,icase)**/.gnupg/**' ':(top,exclude,glob,icase)**/.docker/**' ':(top,exclude,glob,icase)**/.kube/**' ':(top,exclude,glob,icase)**/.config/**' ':(top,exclude,glob,icase)**/.netrc' ':(top,exclude,glob,icase)**/.git-credentials' ':(top,exclude,glob,icase)**/.npmrc' ':(top,exclude,glob,icase)**/.pypirc' ':(top,exclude,glob,icase)**/*credentials.json' ':(top,exclude,glob,icase)**/id_rsa*' ':(top,exclude,glob,icase)**/id_dsa*' ':(top,exclude,glob,icase)**/id_ecdsa*' ':(top,exclude,glob,icase)**/id_ed25519*' ':(top,exclude,glob,icase)**/*.pem' ':(top,exclude,glob,icase)**/*.key' ':(top,exclude,glob,icase)**/*.p12' ':(top,exclude,glob,icase)**/*.pfx' ':(top,exclude,glob,icase)**/*.keychain*' ':(top,exclude,glob,icase)**/Library/Keychains/**' ':(top,exclude,glob,icase)**/Library/Cookies/**'",
     "network": false,
     "offers_always": true,
     "outside_writes": [],
@@ -1336,9 +1404,10 @@
    "result": {
     "confident": true,
     "env_overrides": {
+     "GIT_LITERAL_PATHSPECS": "0",
      "GIT_NO_LAZY_FETCH": "1"
     },
-    "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false --no-optional-locks --no-pager diff --no-ext-diff --no-textconv --no-color",
+    "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false --no-optional-locks --no-pager diff --no-ext-diff --no-textconv --no-color -- ':(top,exclude,glob,icase)**/.env*' ':(top,exclude,glob,icase)**/.ssh' ':(top,exclude,glob,icase)**/.ssh/**' ':(top,exclude,glob,icase)**/.aws' ':(top,exclude,glob,icase)**/.aws/**' ':(top,exclude,glob,icase)**/.gcp/**' ':(top,exclude,glob,icase)**/.gnupg/**' ':(top,exclude,glob,icase)**/.docker/**' ':(top,exclude,glob,icase)**/.kube/**' ':(top,exclude,glob,icase)**/.config/**' ':(top,exclude,glob,icase)**/.netrc' ':(top,exclude,glob,icase)**/.git-credentials' ':(top,exclude,glob,icase)**/.npmrc' ':(top,exclude,glob,icase)**/.pypirc' ':(top,exclude,glob,icase)**/*credentials.json' ':(top,exclude,glob,icase)**/id_rsa*' ':(top,exclude,glob,icase)**/id_dsa*' ':(top,exclude,glob,icase)**/id_ecdsa*' ':(top,exclude,glob,icase)**/id_ed25519*' ':(top,exclude,glob,icase)**/*.pem' ':(top,exclude,glob,icase)**/*.key' ':(top,exclude,glob,icase)**/*.p12' ':(top,exclude,glob,icase)**/*.pfx' ':(top,exclude,glob,icase)**/*.keychain*' ':(top,exclude,glob,icase)**/Library/Keychains/**' ':(top,exclude,glob,icase)**/Library/Cookies/**'",
     "network": false,
     "offers_always": true,
     "outside_writes": [],
@@ -1355,9 +1424,10 @@
    "result": {
     "confident": true,
     "env_overrides": {
+     "GIT_LITERAL_PATHSPECS": "0",
      "GIT_NO_LAZY_FETCH": "1"
     },
-    "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false --no-optional-locks --no-pager diff --no-ext-diff --no-textconv --color-words",
+    "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false --no-optional-locks --no-pager diff --no-ext-diff --no-textconv --color-words -- ':(top,exclude,glob,icase)**/.env*' ':(top,exclude,glob,icase)**/.ssh' ':(top,exclude,glob,icase)**/.ssh/**' ':(top,exclude,glob,icase)**/.aws' ':(top,exclude,glob,icase)**/.aws/**' ':(top,exclude,glob,icase)**/.gcp/**' ':(top,exclude,glob,icase)**/.gnupg/**' ':(top,exclude,glob,icase)**/.docker/**' ':(top,exclude,glob,icase)**/.kube/**' ':(top,exclude,glob,icase)**/.config/**' ':(top,exclude,glob,icase)**/.netrc' ':(top,exclude,glob,icase)**/.git-credentials' ':(top,exclude,glob,icase)**/.npmrc' ':(top,exclude,glob,icase)**/.pypirc' ':(top,exclude,glob,icase)**/*credentials.json' ':(top,exclude,glob,icase)**/id_rsa*' ':(top,exclude,glob,icase)**/id_dsa*' ':(top,exclude,glob,icase)**/id_ecdsa*' ':(top,exclude,glob,icase)**/id_ed25519*' ':(top,exclude,glob,icase)**/*.pem' ':(top,exclude,glob,icase)**/*.key' ':(top,exclude,glob,icase)**/*.p12' ':(top,exclude,glob,icase)**/*.pfx' ':(top,exclude,glob,icase)**/*.keychain*' ':(top,exclude,glob,icase)**/Library/Keychains/**' ':(top,exclude,glob,icase)**/Library/Cookies/**'",
     "network": false,
     "offers_always": true,
     "outside_writes": [],
@@ -1374,9 +1444,10 @@
    "result": {
     "confident": true,
     "env_overrides": {
+     "GIT_LITERAL_PATHSPECS": "0",
      "GIT_NO_LAZY_FETCH": "1"
     },
-    "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false --no-optional-locks --no-pager diff --no-ext-diff --no-textconv origin/main",
+    "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false --no-optional-locks --no-pager diff --no-ext-diff --no-textconv origin/main ':(top,exclude,glob,icase)**/.env*' ':(top,exclude,glob,icase)**/.ssh' ':(top,exclude,glob,icase)**/.ssh/**' ':(top,exclude,glob,icase)**/.aws' ':(top,exclude,glob,icase)**/.aws/**' ':(top,exclude,glob,icase)**/.gcp/**' ':(top,exclude,glob,icase)**/.gnupg/**' ':(top,exclude,glob,icase)**/.docker/**' ':(top,exclude,glob,icase)**/.kube/**' ':(top,exclude,glob,icase)**/.config/**' ':(top,exclude,glob,icase)**/.netrc' ':(top,exclude,glob,icase)**/.git-credentials' ':(top,exclude,glob,icase)**/.npmrc' ':(top,exclude,glob,icase)**/.pypirc' ':(top,exclude,glob,icase)**/*credentials.json' ':(top,exclude,glob,icase)**/id_rsa*' ':(top,exclude,glob,icase)**/id_dsa*' ':(top,exclude,glob,icase)**/id_ecdsa*' ':(top,exclude,glob,icase)**/id_ed25519*' ':(top,exclude,glob,icase)**/*.pem' ':(top,exclude,glob,icase)**/*.key' ':(top,exclude,glob,icase)**/*.p12' ':(top,exclude,glob,icase)**/*.pfx' ':(top,exclude,glob,icase)**/*.keychain*' ':(top,exclude,glob,icase)**/Library/Keychains/**' ':(top,exclude,glob,icase)**/Library/Cookies/**'",
     "network": false,
     "offers_always": true,
     "outside_writes": [],
@@ -1393,9 +1464,10 @@
    "result": {
     "confident": true,
     "env_overrides": {
+     "GIT_LITERAL_PATHSPECS": "0",
      "GIT_NO_LAZY_FETCH": "1"
     },
-    "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false --no-optional-locks --no-pager diff --no-ext-diff --no-textconv --cached --stat",
+    "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false --no-optional-locks --no-pager diff --no-ext-diff --no-textconv --cached --stat -- ':(top,exclude,glob,icase)**/.env*' ':(top,exclude,glob,icase)**/.ssh' ':(top,exclude,glob,icase)**/.ssh/**' ':(top,exclude,glob,icase)**/.aws' ':(top,exclude,glob,icase)**/.aws/**' ':(top,exclude,glob,icase)**/.gcp/**' ':(top,exclude,glob,icase)**/.gnupg/**' ':(top,exclude,glob,icase)**/.docker/**' ':(top,exclude,glob,icase)**/.kube/**' ':(top,exclude,glob,icase)**/.config/**' ':(top,exclude,glob,icase)**/.netrc' ':(top,exclude,glob,icase)**/.git-credentials' ':(top,exclude,glob,icase)**/.npmrc' ':(top,exclude,glob,icase)**/.pypirc' ':(top,exclude,glob,icase)**/*credentials.json' ':(top,exclude,glob,icase)**/id_rsa*' ':(top,exclude,glob,icase)**/id_dsa*' ':(top,exclude,glob,icase)**/id_ecdsa*' ':(top,exclude,glob,icase)**/id_ed25519*' ':(top,exclude,glob,icase)**/*.pem' ':(top,exclude,glob,icase)**/*.key' ':(top,exclude,glob,icase)**/*.p12' ':(top,exclude,glob,icase)**/*.pfx' ':(top,exclude,glob,icase)**/*.keychain*' ':(top,exclude,glob,icase)**/Library/Keychains/**' ':(top,exclude,glob,icase)**/Library/Cookies/**'",
     "network": false,
     "offers_always": true,
     "outside_writes": [],
@@ -1412,9 +1484,10 @@
    "result": {
     "confident": true,
     "env_overrides": {
+     "GIT_LITERAL_PATHSPECS": "0",
      "GIT_NO_LAZY_FETCH": "1"
     },
-    "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false --no-optional-locks --no-pager diff --no-ext-diff --no-textconv -w",
+    "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false --no-optional-locks --no-pager diff --no-ext-diff --no-textconv -w -- ':(top,exclude,glob,icase)**/.env*' ':(top,exclude,glob,icase)**/.ssh' ':(top,exclude,glob,icase)**/.ssh/**' ':(top,exclude,glob,icase)**/.aws' ':(top,exclude,glob,icase)**/.aws/**' ':(top,exclude,glob,icase)**/.gcp/**' ':(top,exclude,glob,icase)**/.gnupg/**' ':(top,exclude,glob,icase)**/.docker/**' ':(top,exclude,glob,icase)**/.kube/**' ':(top,exclude,glob,icase)**/.config/**' ':(top,exclude,glob,icase)**/.netrc' ':(top,exclude,glob,icase)**/.git-credentials' ':(top,exclude,glob,icase)**/.npmrc' ':(top,exclude,glob,icase)**/.pypirc' ':(top,exclude,glob,icase)**/*credentials.json' ':(top,exclude,glob,icase)**/id_rsa*' ':(top,exclude,glob,icase)**/id_dsa*' ':(top,exclude,glob,icase)**/id_ecdsa*' ':(top,exclude,glob,icase)**/id_ed25519*' ':(top,exclude,glob,icase)**/*.pem' ':(top,exclude,glob,icase)**/*.key' ':(top,exclude,glob,icase)**/*.p12' ':(top,exclude,glob,icase)**/*.pfx' ':(top,exclude,glob,icase)**/*.keychain*' ':(top,exclude,glob,icase)**/Library/Keychains/**' ':(top,exclude,glob,icase)**/Library/Cookies/**'",
     "network": false,
     "offers_always": true,
     "outside_writes": [],
@@ -1431,9 +1504,10 @@
    "result": {
     "confident": true,
     "env_overrides": {
+     "GIT_LITERAL_PATHSPECS": "0",
      "GIT_NO_LAZY_FETCH": "1"
     },
-    "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false --no-optional-locks --no-pager diff --no-ext-diff --no-textconv --ignore-all-space 'HEAD~1'",
+    "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false --no-optional-locks --no-pager diff --no-ext-diff --no-textconv --ignore-all-space 'HEAD~1' ':(top,exclude,glob,icase)**/.env*' ':(top,exclude,glob,icase)**/.ssh' ':(top,exclude,glob,icase)**/.ssh/**' ':(top,exclude,glob,icase)**/.aws' ':(top,exclude,glob,icase)**/.aws/**' ':(top,exclude,glob,icase)**/.gcp/**' ':(top,exclude,glob,icase)**/.gnupg/**' ':(top,exclude,glob,icase)**/.docker/**' ':(top,exclude,glob,icase)**/.kube/**' ':(top,exclude,glob,icase)**/.config/**' ':(top,exclude,glob,icase)**/.netrc' ':(top,exclude,glob,icase)**/.git-credentials' ':(top,exclude,glob,icase)**/.npmrc' ':(top,exclude,glob,icase)**/.pypirc' ':(top,exclude,glob,icase)**/*credentials.json' ':(top,exclude,glob,icase)**/id_rsa*' ':(top,exclude,glob,icase)**/id_dsa*' ':(top,exclude,glob,icase)**/id_ecdsa*' ':(top,exclude,glob,icase)**/id_ed25519*' ':(top,exclude,glob,icase)**/*.pem' ':(top,exclude,glob,icase)**/*.key' ':(top,exclude,glob,icase)**/*.p12' ':(top,exclude,glob,icase)**/*.pfx' ':(top,exclude,glob,icase)**/*.keychain*' ':(top,exclude,glob,icase)**/Library/Keychains/**' ':(top,exclude,glob,icase)**/Library/Cookies/**'",
     "network": false,
     "offers_always": true,
     "outside_writes": [],
@@ -1450,9 +1524,10 @@
    "result": {
     "confident": true,
     "env_overrides": {
+     "GIT_LITERAL_PATHSPECS": "0",
      "GIT_NO_LAZY_FETCH": "1"
     },
-    "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false --no-optional-locks --no-pager show --no-ext-diff --no-textconv",
+    "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false --no-optional-locks --no-pager show --no-ext-diff --no-textconv -- ':(top,exclude,glob,icase)**/.env*' ':(top,exclude,glob,icase)**/.ssh' ':(top,exclude,glob,icase)**/.ssh/**' ':(top,exclude,glob,icase)**/.aws' ':(top,exclude,glob,icase)**/.aws/**' ':(top,exclude,glob,icase)**/.gcp/**' ':(top,exclude,glob,icase)**/.gnupg/**' ':(top,exclude,glob,icase)**/.docker/**' ':(top,exclude,glob,icase)**/.kube/**' ':(top,exclude,glob,icase)**/.config/**' ':(top,exclude,glob,icase)**/.netrc' ':(top,exclude,glob,icase)**/.git-credentials' ':(top,exclude,glob,icase)**/.npmrc' ':(top,exclude,glob,icase)**/.pypirc' ':(top,exclude,glob,icase)**/*credentials.json' ':(top,exclude,glob,icase)**/id_rsa*' ':(top,exclude,glob,icase)**/id_dsa*' ':(top,exclude,glob,icase)**/id_ecdsa*' ':(top,exclude,glob,icase)**/id_ed25519*' ':(top,exclude,glob,icase)**/*.pem' ':(top,exclude,glob,icase)**/*.key' ':(top,exclude,glob,icase)**/*.p12' ':(top,exclude,glob,icase)**/*.pfx' ':(top,exclude,glob,icase)**/*.keychain*' ':(top,exclude,glob,icase)**/Library/Keychains/**' ':(top,exclude,glob,icase)**/Library/Cookies/**'",
     "network": false,
     "offers_always": true,
     "outside_writes": [],
@@ -1469,9 +1544,10 @@
    "result": {
     "confident": true,
     "env_overrides": {
+     "GIT_LITERAL_PATHSPECS": "0",
      "GIT_NO_LAZY_FETCH": "1"
     },
-    "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false --no-optional-locks --no-pager show --no-ext-diff --no-textconv HEAD",
+    "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false --no-optional-locks --no-pager show --no-ext-diff --no-textconv 'HEAD^{commit}' ':(top,exclude,glob,icase)**/.env*' ':(top,exclude,glob,icase)**/.ssh' ':(top,exclude,glob,icase)**/.ssh/**' ':(top,exclude,glob,icase)**/.aws' ':(top,exclude,glob,icase)**/.aws/**' ':(top,exclude,glob,icase)**/.gcp/**' ':(top,exclude,glob,icase)**/.gnupg/**' ':(top,exclude,glob,icase)**/.docker/**' ':(top,exclude,glob,icase)**/.kube/**' ':(top,exclude,glob,icase)**/.config/**' ':(top,exclude,glob,icase)**/.netrc' ':(top,exclude,glob,icase)**/.git-credentials' ':(top,exclude,glob,icase)**/.npmrc' ':(top,exclude,glob,icase)**/.pypirc' ':(top,exclude,glob,icase)**/*credentials.json' ':(top,exclude,glob,icase)**/id_rsa*' ':(top,exclude,glob,icase)**/id_dsa*' ':(top,exclude,glob,icase)**/id_ecdsa*' ':(top,exclude,glob,icase)**/id_ed25519*' ':(top,exclude,glob,icase)**/*.pem' ':(top,exclude,glob,icase)**/*.key' ':(top,exclude,glob,icase)**/*.p12' ':(top,exclude,glob,icase)**/*.pfx' ':(top,exclude,glob,icase)**/*.keychain*' ':(top,exclude,glob,icase)**/Library/Keychains/**' ':(top,exclude,glob,icase)**/Library/Cookies/**'",
     "network": false,
     "offers_always": true,
     "outside_writes": [],
@@ -1488,9 +1564,10 @@
    "result": {
     "confident": true,
     "env_overrides": {
+     "GIT_LITERAL_PATHSPECS": "0",
      "GIT_NO_LAZY_FETCH": "1"
     },
-    "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false --no-optional-locks --no-pager show --no-ext-diff --no-textconv --stat",
+    "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false --no-optional-locks --no-pager show --no-ext-diff --no-textconv --stat -- ':(top,exclude,glob,icase)**/.env*' ':(top,exclude,glob,icase)**/.ssh' ':(top,exclude,glob,icase)**/.ssh/**' ':(top,exclude,glob,icase)**/.aws' ':(top,exclude,glob,icase)**/.aws/**' ':(top,exclude,glob,icase)**/.gcp/**' ':(top,exclude,glob,icase)**/.gnupg/**' ':(top,exclude,glob,icase)**/.docker/**' ':(top,exclude,glob,icase)**/.kube/**' ':(top,exclude,glob,icase)**/.config/**' ':(top,exclude,glob,icase)**/.netrc' ':(top,exclude,glob,icase)**/.git-credentials' ':(top,exclude,glob,icase)**/.npmrc' ':(top,exclude,glob,icase)**/.pypirc' ':(top,exclude,glob,icase)**/*credentials.json' ':(top,exclude,glob,icase)**/id_rsa*' ':(top,exclude,glob,icase)**/id_dsa*' ':(top,exclude,glob,icase)**/id_ecdsa*' ':(top,exclude,glob,icase)**/id_ed25519*' ':(top,exclude,glob,icase)**/*.pem' ':(top,exclude,glob,icase)**/*.key' ':(top,exclude,glob,icase)**/*.p12' ':(top,exclude,glob,icase)**/*.pfx' ':(top,exclude,glob,icase)**/*.keychain*' ':(top,exclude,glob,icase)**/Library/Keychains/**' ':(top,exclude,glob,icase)**/Library/Cookies/**'",
     "network": false,
     "offers_always": true,
     "outside_writes": [],
@@ -1507,9 +1584,10 @@
    "result": {
     "confident": true,
     "env_overrides": {
+     "GIT_LITERAL_PATHSPECS": "0",
      "GIT_NO_LAZY_FETCH": "1"
     },
-    "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false --no-optional-locks --no-pager show --no-ext-diff --no-textconv 'HEAD~1'",
+    "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false --no-optional-locks --no-pager show --no-ext-diff --no-textconv 'HEAD~1^{commit}' ':(top,exclude,glob,icase)**/.env*' ':(top,exclude,glob,icase)**/.ssh' ':(top,exclude,glob,icase)**/.ssh/**' ':(top,exclude,glob,icase)**/.aws' ':(top,exclude,glob,icase)**/.aws/**' ':(top,exclude,glob,icase)**/.gcp/**' ':(top,exclude,glob,icase)**/.gnupg/**' ':(top,exclude,glob,icase)**/.docker/**' ':(top,exclude,glob,icase)**/.kube/**' ':(top,exclude,glob,icase)**/.config/**' ':(top,exclude,glob,icase)**/.netrc' ':(top,exclude,glob,icase)**/.git-credentials' ':(top,exclude,glob,icase)**/.npmrc' ':(top,exclude,glob,icase)**/.pypirc' ':(top,exclude,glob,icase)**/*credentials.json' ':(top,exclude,glob,icase)**/id_rsa*' ':(top,exclude,glob,icase)**/id_dsa*' ':(top,exclude,glob,icase)**/id_ecdsa*' ':(top,exclude,glob,icase)**/id_ed25519*' ':(top,exclude,glob,icase)**/*.pem' ':(top,exclude,glob,icase)**/*.key' ':(top,exclude,glob,icase)**/*.p12' ':(top,exclude,glob,icase)**/*.pfx' ':(top,exclude,glob,icase)**/*.keychain*' ':(top,exclude,glob,icase)**/Library/Keychains/**' ':(top,exclude,glob,icase)**/Library/Cookies/**'",
     "network": false,
     "offers_always": true,
     "outside_writes": [],
@@ -1526,9 +1604,10 @@
    "result": {
     "confident": true,
     "env_overrides": {
+     "GIT_LITERAL_PATHSPECS": "0",
      "GIT_NO_LAZY_FETCH": "1"
     },
-    "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false --no-optional-locks --no-pager show --no-ext-diff --no-textconv HEAD --name-only",
+    "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false --no-optional-locks --no-pager show --no-ext-diff --no-textconv 'HEAD^{commit}' --name-only -- ':(top,exclude,glob,icase)**/.env*' ':(top,exclude,glob,icase)**/.ssh' ':(top,exclude,glob,icase)**/.ssh/**' ':(top,exclude,glob,icase)**/.aws' ':(top,exclude,glob,icase)**/.aws/**' ':(top,exclude,glob,icase)**/.gcp/**' ':(top,exclude,glob,icase)**/.gnupg/**' ':(top,exclude,glob,icase)**/.docker/**' ':(top,exclude,glob,icase)**/.kube/**' ':(top,exclude,glob,icase)**/.config/**' ':(top,exclude,glob,icase)**/.netrc' ':(top,exclude,glob,icase)**/.git-credentials' ':(top,exclude,glob,icase)**/.npmrc' ':(top,exclude,glob,icase)**/.pypirc' ':(top,exclude,glob,icase)**/*credentials.json' ':(top,exclude,glob,icase)**/id_rsa*' ':(top,exclude,glob,icase)**/id_dsa*' ':(top,exclude,glob,icase)**/id_ecdsa*' ':(top,exclude,glob,icase)**/id_ed25519*' ':(top,exclude,glob,icase)**/*.pem' ':(top,exclude,glob,icase)**/*.key' ':(top,exclude,glob,icase)**/*.p12' ':(top,exclude,glob,icase)**/*.pfx' ':(top,exclude,glob,icase)**/*.keychain*' ':(top,exclude,glob,icase)**/Library/Keychains/**' ':(top,exclude,glob,icase)**/Library/Cookies/**'",
     "network": false,
     "offers_always": true,
     "outside_writes": [],
@@ -1545,9 +1624,10 @@
    "result": {
     "confident": true,
     "env_overrides": {
+     "GIT_LITERAL_PATHSPECS": "0",
      "GIT_NO_LAZY_FETCH": "1"
     },
-    "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false --no-optional-locks --no-pager show --no-ext-diff --no-textconv HEAD:README.md",
+    "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false --no-optional-locks --no-pager show --no-ext-diff --no-textconv HEAD:README.md ':(top,exclude,glob,icase)**/.env*' ':(top,exclude,glob,icase)**/.ssh' ':(top,exclude,glob,icase)**/.ssh/**' ':(top,exclude,glob,icase)**/.aws' ':(top,exclude,glob,icase)**/.aws/**' ':(top,exclude,glob,icase)**/.gcp/**' ':(top,exclude,glob,icase)**/.gnupg/**' ':(top,exclude,glob,icase)**/.docker/**' ':(top,exclude,glob,icase)**/.kube/**' ':(top,exclude,glob,icase)**/.config/**' ':(top,exclude,glob,icase)**/.netrc' ':(top,exclude,glob,icase)**/.git-credentials' ':(top,exclude,glob,icase)**/.npmrc' ':(top,exclude,glob,icase)**/.pypirc' ':(top,exclude,glob,icase)**/*credentials.json' ':(top,exclude,glob,icase)**/id_rsa*' ':(top,exclude,glob,icase)**/id_dsa*' ':(top,exclude,glob,icase)**/id_ecdsa*' ':(top,exclude,glob,icase)**/id_ed25519*' ':(top,exclude,glob,icase)**/*.pem' ':(top,exclude,glob,icase)**/*.key' ':(top,exclude,glob,icase)**/*.p12' ':(top,exclude,glob,icase)**/*.pfx' ':(top,exclude,glob,icase)**/*.keychain*' ':(top,exclude,glob,icase)**/Library/Keychains/**' ':(top,exclude,glob,icase)**/Library/Cookies/**'",
     "network": false,
     "offers_always": true,
     "outside_writes": [],
@@ -1564,9 +1644,10 @@
    "result": {
     "confident": true,
     "env_overrides": {
+     "GIT_LITERAL_PATHSPECS": "0",
      "GIT_NO_LAZY_FETCH": "1"
     },
-    "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false --no-optional-locks --no-pager show --no-ext-diff --no-textconv HEAD:src/app/main.py",
+    "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false --no-optional-locks --no-pager show --no-ext-diff --no-textconv HEAD:src/app/main.py ':(top,exclude,glob,icase)**/.env*' ':(top,exclude,glob,icase)**/.ssh' ':(top,exclude,glob,icase)**/.ssh/**' ':(top,exclude,glob,icase)**/.aws' ':(top,exclude,glob,icase)**/.aws/**' ':(top,exclude,glob,icase)**/.gcp/**' ':(top,exclude,glob,icase)**/.gnupg/**' ':(top,exclude,glob,icase)**/.docker/**' ':(top,exclude,glob,icase)**/.kube/**' ':(top,exclude,glob,icase)**/.config/**' ':(top,exclude,glob,icase)**/.netrc' ':(top,exclude,glob,icase)**/.git-credentials' ':(top,exclude,glob,icase)**/.npmrc' ':(top,exclude,glob,icase)**/.pypirc' ':(top,exclude,glob,icase)**/*credentials.json' ':(top,exclude,glob,icase)**/id_rsa*' ':(top,exclude,glob,icase)**/id_dsa*' ':(top,exclude,glob,icase)**/id_ecdsa*' ':(top,exclude,glob,icase)**/id_ed25519*' ':(top,exclude,glob,icase)**/*.pem' ':(top,exclude,glob,icase)**/*.key' ':(top,exclude,glob,icase)**/*.p12' ':(top,exclude,glob,icase)**/*.pfx' ':(top,exclude,glob,icase)**/*.keychain*' ':(top,exclude,glob,icase)**/Library/Keychains/**' ':(top,exclude,glob,icase)**/Library/Cookies/**'",
     "network": false,
     "offers_always": true,
     "outside_writes": [],
@@ -1583,9 +1664,10 @@
    "result": {
     "confident": true,
     "env_overrides": {
+     "GIT_LITERAL_PATHSPECS": "0",
      "GIT_NO_LAZY_FETCH": "1"
     },
-    "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false --no-optional-locks --no-pager show --no-ext-diff --no-textconv main:pyproject.toml",
+    "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false --no-optional-locks --no-pager show --no-ext-diff --no-textconv main:pyproject.toml ':(top,exclude,glob,icase)**/.env*' ':(top,exclude,glob,icase)**/.ssh' ':(top,exclude,glob,icase)**/.ssh/**' ':(top,exclude,glob,icase)**/.aws' ':(top,exclude,glob,icase)**/.aws/**' ':(top,exclude,glob,icase)**/.gcp/**' ':(top,exclude,glob,icase)**/.gnupg/**' ':(top,exclude,glob,icase)**/.docker/**' ':(top,exclude,glob,icase)**/.kube/**' ':(top,exclude,glob,icase)**/.config/**' ':(top,exclude,glob,icase)**/.netrc' ':(top,exclude,glob,icase)**/.git-credentials' ':(top,exclude,glob,icase)**/.npmrc' ':(top,exclude,glob,icase)**/.pypirc' ':(top,exclude,glob,icase)**/*credentials.json' ':(top,exclude,glob,icase)**/id_rsa*' ':(top,exclude,glob,icase)**/id_dsa*' ':(top,exclude,glob,icase)**/id_ecdsa*' ':(top,exclude,glob,icase)**/id_ed25519*' ':(top,exclude,glob,icase)**/*.pem' ':(top,exclude,glob,icase)**/*.key' ':(top,exclude,glob,icase)**/*.p12' ':(top,exclude,glob,icase)**/*.pfx' ':(top,exclude,glob,icase)**/*.keychain*' ':(top,exclude,glob,icase)**/Library/Keychains/**' ':(top,exclude,glob,icase)**/Library/Cookies/**'",
     "network": false,
     "offers_always": true,
     "outside_writes": [],
@@ -1602,9 +1684,10 @@
    "result": {
     "confident": true,
     "env_overrides": {
+     "GIT_LITERAL_PATHSPECS": "0",
      "GIT_NO_LAZY_FETCH": "1"
     },
-    "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false --no-optional-locks --no-pager show --no-ext-diff --no-textconv v2.0",
+    "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false --no-optional-locks --no-pager show --no-ext-diff --no-textconv 'v2.0^{commit}' ':(top,exclude,glob,icase)**/.env*' ':(top,exclude,glob,icase)**/.ssh' ':(top,exclude,glob,icase)**/.ssh/**' ':(top,exclude,glob,icase)**/.aws' ':(top,exclude,glob,icase)**/.aws/**' ':(top,exclude,glob,icase)**/.gcp/**' ':(top,exclude,glob,icase)**/.gnupg/**' ':(top,exclude,glob,icase)**/.docker/**' ':(top,exclude,glob,icase)**/.kube/**' ':(top,exclude,glob,icase)**/.config/**' ':(top,exclude,glob,icase)**/.netrc' ':(top,exclude,glob,icase)**/.git-credentials' ':(top,exclude,glob,icase)**/.npmrc' ':(top,exclude,glob,icase)**/.pypirc' ':(top,exclude,glob,icase)**/*credentials.json' ':(top,exclude,glob,icase)**/id_rsa*' ':(top,exclude,glob,icase)**/id_dsa*' ':(top,exclude,glob,icase)**/id_ecdsa*' ':(top,exclude,glob,icase)**/id_ed25519*' ':(top,exclude,glob,icase)**/*.pem' ':(top,exclude,glob,icase)**/*.key' ':(top,exclude,glob,icase)**/*.p12' ':(top,exclude,glob,icase)**/*.pfx' ':(top,exclude,glob,icase)**/*.keychain*' ':(top,exclude,glob,icase)**/Library/Keychains/**' ':(top,exclude,glob,icase)**/Library/Cookies/**'",
     "network": false,
     "offers_always": true,
     "outside_writes": [],
@@ -1621,9 +1704,10 @@
    "result": {
     "confident": true,
     "env_overrides": {
+     "GIT_LITERAL_PATHSPECS": "0",
      "GIT_NO_LAZY_FETCH": "1"
     },
-    "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false --no-optional-locks --no-pager show --no-ext-diff --no-textconv --format=%B -s HEAD",
+    "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false --no-optional-locks --no-pager show --no-ext-diff --no-textconv --format=%B -s 'HEAD^{commit}' ':(top,exclude,glob,icase)**/.env*' ':(top,exclude,glob,icase)**/.ssh' ':(top,exclude,glob,icase)**/.ssh/**' ':(top,exclude,glob,icase)**/.aws' ':(top,exclude,glob,icase)**/.aws/**' ':(top,exclude,glob,icase)**/.gcp/**' ':(top,exclude,glob,icase)**/.gnupg/**' ':(top,exclude,glob,icase)**/.docker/**' ':(top,exclude,glob,icase)**/.kube/**' ':(top,exclude,glob,icase)**/.config/**' ':(top,exclude,glob,icase)**/.netrc' ':(top,exclude,glob,icase)**/.git-credentials' ':(top,exclude,glob,icase)**/.npmrc' ':(top,exclude,glob,icase)**/.pypirc' ':(top,exclude,glob,icase)**/*credentials.json' ':(top,exclude,glob,icase)**/id_rsa*' ':(top,exclude,glob,icase)**/id_dsa*' ':(top,exclude,glob,icase)**/id_ecdsa*' ':(top,exclude,glob,icase)**/id_ed25519*' ':(top,exclude,glob,icase)**/*.pem' ':(top,exclude,glob,icase)**/*.key' ':(top,exclude,glob,icase)**/*.p12' ':(top,exclude,glob,icase)**/*.pfx' ':(top,exclude,glob,icase)**/*.keychain*' ':(top,exclude,glob,icase)**/Library/Keychains/**' ':(top,exclude,glob,icase)**/Library/Cookies/**'",
     "network": false,
     "offers_always": true,
     "outside_writes": [],
@@ -1640,9 +1724,10 @@
    "result": {
     "confident": true,
     "env_overrides": {
+     "GIT_LITERAL_PATHSPECS": "0",
      "GIT_NO_LAZY_FETCH": "1"
     },
-    "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false --no-optional-locks --no-pager show --no-ext-diff --no-textconv 'HEAD~2' -- src/app/main.py",
+    "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false --no-optional-locks --no-pager show --no-ext-diff --no-textconv 'HEAD~2^{commit}' -- src/app/main.py ':(top,exclude,glob,icase)**/.env*' ':(top,exclude,glob,icase)**/.ssh' ':(top,exclude,glob,icase)**/.ssh/**' ':(top,exclude,glob,icase)**/.aws' ':(top,exclude,glob,icase)**/.aws/**' ':(top,exclude,glob,icase)**/.gcp/**' ':(top,exclude,glob,icase)**/.gnupg/**' ':(top,exclude,glob,icase)**/.docker/**' ':(top,exclude,glob,icase)**/.kube/**' ':(top,exclude,glob,icase)**/.config/**' ':(top,exclude,glob,icase)**/.netrc' ':(top,exclude,glob,icase)**/.git-credentials' ':(top,exclude,glob,icase)**/.npmrc' ':(top,exclude,glob,icase)**/.pypirc' ':(top,exclude,glob,icase)**/*credentials.json' ':(top,exclude,glob,icase)**/id_rsa*' ':(top,exclude,glob,icase)**/id_dsa*' ':(top,exclude,glob,icase)**/id_ecdsa*' ':(top,exclude,glob,icase)**/id_ed25519*' ':(top,exclude,glob,icase)**/*.pem' ':(top,exclude,glob,icase)**/*.key' ':(top,exclude,glob,icase)**/*.p12' ':(top,exclude,glob,icase)**/*.pfx' ':(top,exclude,glob,icase)**/*.keychain*' ':(top,exclude,glob,icase)**/Library/Keychains/**' ':(top,exclude,glob,icase)**/Library/Cookies/**'",
     "network": false,
     "offers_always": true,
     "outside_writes": [],
@@ -1659,9 +1744,10 @@
    "result": {
     "confident": true,
     "env_overrides": {
+     "GIT_LITERAL_PATHSPECS": "0",
      "GIT_NO_LAZY_FETCH": "1"
     },
-    "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false --no-optional-locks --no-pager show --no-ext-diff --no-textconv --oneline --stat HEAD",
+    "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false --no-optional-locks --no-pager show --no-ext-diff --no-textconv --oneline --stat 'HEAD^{commit}' ':(top,exclude,glob,icase)**/.env*' ':(top,exclude,glob,icase)**/.ssh' ':(top,exclude,glob,icase)**/.ssh/**' ':(top,exclude,glob,icase)**/.aws' ':(top,exclude,glob,icase)**/.aws/**' ':(top,exclude,glob,icase)**/.gcp/**' ':(top,exclude,glob,icase)**/.gnupg/**' ':(top,exclude,glob,icase)**/.docker/**' ':(top,exclude,glob,icase)**/.kube/**' ':(top,exclude,glob,icase)**/.config/**' ':(top,exclude,glob,icase)**/.netrc' ':(top,exclude,glob,icase)**/.git-credentials' ':(top,exclude,glob,icase)**/.npmrc' ':(top,exclude,glob,icase)**/.pypirc' ':(top,exclude,glob,icase)**/*credentials.json' ':(top,exclude,glob,icase)**/id_rsa*' ':(top,exclude,glob,icase)**/id_dsa*' ':(top,exclude,glob,icase)**/id_ecdsa*' ':(top,exclude,glob,icase)**/id_ed25519*' ':(top,exclude,glob,icase)**/*.pem' ':(top,exclude,glob,icase)**/*.key' ':(top,exclude,glob,icase)**/*.p12' ':(top,exclude,glob,icase)**/*.pfx' ':(top,exclude,glob,icase)**/*.keychain*' ':(top,exclude,glob,icase)**/Library/Keychains/**' ':(top,exclude,glob,icase)**/Library/Cookies/**'",
     "network": false,
     "offers_always": true,
     "outside_writes": [],
@@ -9637,6 +9723,7 @@
    "result": {
     "confident": true,
     "env_overrides": {
+     "GIT_LITERAL_PATHSPECS": "0",
      "GIT_NO_LAZY_FETCH": "1"
     },
     "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false --no-optional-locks --no-pager log --no-ext-diff --no-textconv '--format=%h|%s'",
@@ -10494,6 +10581,7 @@
    "result": {
     "confident": true,
     "env_overrides": {
+     "GIT_LITERAL_PATHSPECS": "0",
      "GIT_NO_LAZY_FETCH": "1"
     },
     "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false --no-optional-locks --no-pager status",
@@ -10513,6 +10601,7 @@
    "result": {
     "confident": true,
     "env_overrides": {
+     "GIT_LITERAL_PATHSPECS": "0",
      "GIT_NO_LAZY_FETCH": "1"
     },
     "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false --no-optional-locks --no-pager status --short",
@@ -10532,6 +10621,7 @@
    "result": {
     "confident": true,
     "env_overrides": {
+     "GIT_LITERAL_PATHSPECS": "0",
      "GIT_NO_LAZY_FETCH": "1"
     },
     "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false --no-optional-locks --no-pager log --no-ext-diff --no-textconv --oneline -5",
@@ -10551,9 +10641,10 @@
    "result": {
     "confident": true,
     "env_overrides": {
+     "GIT_LITERAL_PATHSPECS": "0",
      "GIT_NO_LAZY_FETCH": "1"
     },
-    "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false --no-optional-locks --no-pager diff --no-ext-diff --no-textconv 'HEAD~1'",
+    "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false --no-optional-locks --no-pager diff --no-ext-diff --no-textconv 'HEAD~1' ':(top,exclude,glob,icase)**/.env*' ':(top,exclude,glob,icase)**/.ssh' ':(top,exclude,glob,icase)**/.ssh/**' ':(top,exclude,glob,icase)**/.aws' ':(top,exclude,glob,icase)**/.aws/**' ':(top,exclude,glob,icase)**/.gcp/**' ':(top,exclude,glob,icase)**/.gnupg/**' ':(top,exclude,glob,icase)**/.docker/**' ':(top,exclude,glob,icase)**/.kube/**' ':(top,exclude,glob,icase)**/.config/**' ':(top,exclude,glob,icase)**/.netrc' ':(top,exclude,glob,icase)**/.git-credentials' ':(top,exclude,glob,icase)**/.npmrc' ':(top,exclude,glob,icase)**/.pypirc' ':(top,exclude,glob,icase)**/*credentials.json' ':(top,exclude,glob,icase)**/id_rsa*' ':(top,exclude,glob,icase)**/id_dsa*' ':(top,exclude,glob,icase)**/id_ecdsa*' ':(top,exclude,glob,icase)**/id_ed25519*' ':(top,exclude,glob,icase)**/*.pem' ':(top,exclude,glob,icase)**/*.key' ':(top,exclude,glob,icase)**/*.p12' ':(top,exclude,glob,icase)**/*.pfx' ':(top,exclude,glob,icase)**/*.keychain*' ':(top,exclude,glob,icase)**/Library/Keychains/**' ':(top,exclude,glob,icase)**/Library/Cookies/**'",
     "network": false,
     "offers_always": true,
     "outside_writes": [],
@@ -10570,9 +10661,10 @@
    "result": {
     "confident": true,
     "env_overrides": {
+     "GIT_LITERAL_PATHSPECS": "0",
      "GIT_NO_LAZY_FETCH": "1"
     },
-    "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false --no-optional-locks --no-pager show --no-ext-diff --no-textconv HEAD:README.md",
+    "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false --no-optional-locks --no-pager show --no-ext-diff --no-textconv HEAD:README.md ':(top,exclude,glob,icase)**/.env*' ':(top,exclude,glob,icase)**/.ssh' ':(top,exclude,glob,icase)**/.ssh/**' ':(top,exclude,glob,icase)**/.aws' ':(top,exclude,glob,icase)**/.aws/**' ':(top,exclude,glob,icase)**/.gcp/**' ':(top,exclude,glob,icase)**/.gnupg/**' ':(top,exclude,glob,icase)**/.docker/**' ':(top,exclude,glob,icase)**/.kube/**' ':(top,exclude,glob,icase)**/.config/**' ':(top,exclude,glob,icase)**/.netrc' ':(top,exclude,glob,icase)**/.git-credentials' ':(top,exclude,glob,icase)**/.npmrc' ':(top,exclude,glob,icase)**/.pypirc' ':(top,exclude,glob,icase)**/*credentials.json' ':(top,exclude,glob,icase)**/id_rsa*' ':(top,exclude,glob,icase)**/id_dsa*' ':(top,exclude,glob,icase)**/id_ecdsa*' ':(top,exclude,glob,icase)**/id_ed25519*' ':(top,exclude,glob,icase)**/*.pem' ':(top,exclude,glob,icase)**/*.key' ':(top,exclude,glob,icase)**/*.p12' ':(top,exclude,glob,icase)**/*.pfx' ':(top,exclude,glob,icase)**/*.keychain*' ':(top,exclude,glob,icase)**/Library/Keychains/**' ':(top,exclude,glob,icase)**/Library/Cookies/**'",
     "network": false,
     "offers_always": true,
     "outside_writes": [],
@@ -10589,6 +10681,7 @@
    "result": {
     "confident": true,
     "env_overrides": {
+     "GIT_LITERAL_PATHSPECS": "0",
      "GIT_NO_LAZY_FETCH": "1"
     },
     "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false --no-optional-locks --no-pager branch",
@@ -10608,6 +10701,7 @@
    "result": {
     "confident": true,
     "env_overrides": {
+     "GIT_LITERAL_PATHSPECS": "0",
      "GIT_NO_LAZY_FETCH": "1"
     },
     "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false --no-optional-locks --no-pager branch -a",
@@ -10627,6 +10721,7 @@
    "result": {
     "confident": true,
     "env_overrides": {
+     "GIT_LITERAL_PATHSPECS": "0",
      "GIT_NO_LAZY_FETCH": "1"
     },
     "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false --no-optional-locks --no-pager branch --list 'feat/*'",
@@ -10646,6 +10741,7 @@
    "result": {
     "confident": true,
     "env_overrides": {
+     "GIT_LITERAL_PATHSPECS": "0",
      "GIT_NO_LAZY_FETCH": "1"
     },
     "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false --no-optional-locks --no-pager -C src status",
@@ -10665,6 +10761,7 @@
    "result": {
     "confident": true,
     "env_overrides": {
+     "GIT_LITERAL_PATHSPECS": "0",
      "GIT_NO_LAZY_FETCH": "1"
     },
     "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false --no-optional-locks --no-pager log --no-ext-diff --no-textconv -3",
@@ -11211,6 +11308,7 @@
    "result": {
     "confident": true,
     "env_overrides": {
+     "GIT_LITERAL_PATHSPECS": "0",
      "GIT_NO_LAZY_FETCH": "1"
     },
     "hardened_command": "/usr/bin/git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false --no-optional-locks --no-pager status",
@@ -16747,6 +16845,7 @@
    "result": {
     "confident": true,
     "env_overrides": {
+     "GIT_LITERAL_PATHSPECS": "0",
      "GIT_NO_LAZY_FETCH": "1"
     },
     "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false --no-optional-locks --no-pager -C <BASE>/home/project log --no-ext-diff --no-textconv",
@@ -16766,6 +16865,7 @@
    "result": {
     "confident": true,
     "env_overrides": {
+     "GIT_LITERAL_PATHSPECS": "0",
      "GIT_NO_LAZY_FETCH": "1"
     },
     "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false --no-optional-locks --no-pager status -sb",

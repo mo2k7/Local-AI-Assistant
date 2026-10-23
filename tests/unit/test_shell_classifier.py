@@ -9,6 +9,8 @@ of them read-only would let the model run it without an approval card.
 from __future__ import annotations
 
 import os
+import shutil
+import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -633,14 +635,21 @@ G = ("git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat "
      "-c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false "
      "-c log.showSignature=false --no-optional-locks --no-pager")
 D = "--no-ext-diff --no-textconv"
+# Ruling 53: content-printing reads end with these repo-anchored exclusions.
+X = " ".join(f"':(top,exclude,glob,icase){p}'" for p in (
+    "**/.env*", "**/.ssh", "**/.ssh/**", "**/.aws", "**/.aws/**", "**/.gcp/**",
+    "**/.gnupg/**", "**/.docker/**", "**/.kube/**", "**/.config/**", "**/.netrc",
+    "**/.git-credentials", "**/.npmrc", "**/.pypirc", "**/*credentials.json", "**/id_rsa*",
+    "**/id_dsa*", "**/id_ecdsa*", "**/id_ed25519*", "**/*.pem", "**/*.key", "**/*.p12",
+    "**/*.pfx", "**/*.keychain*", "**/Library/Keychains/**", "**/Library/Cookies/**"))
 
 
 @pytest.mark.parametrize(("command", "hardened"), [
     ("git log --oneline -5", f"{G} log {D} --oneline -5"),
-    ("git diff HEAD~1", f"{G} diff {D} 'HEAD~1'"),
-    ("git show HEAD:README.md", f"{G} show {D} HEAD:README.md"),
+    ("git diff HEAD~1", f"{G} diff {D} 'HEAD~1' {X}"),
+    ("git show HEAD:README.md", f"{G} show {D} HEAD:README.md {X}"),
     ("git -C src log -- 'a b'", f"{G} -C src log {D} -- 'a b'"),
-    ("git --no-pager diff", f"{G} diff {D}"),
+    ("git --no-pager diff", f"{G} diff {D} -- {X}"),
     ("git -P log", f"{G} log {D}"),
     ("git log", f"{G} log {D}"),
     ("git status", f"{G} status"),
@@ -853,7 +862,7 @@ def test_fix3_every_hardened_git_read_disables_lazy_fetch(env: Env, command: str
     if result.hardened_command is None:
         assert result.env_overrides == {}
     else:
-        assert result.env_overrides == {"GIT_NO_LAZY_FETCH": "1"}
+        assert result.env_overrides == {"GIT_NO_LAZY_FETCH": "1", "GIT_LITERAL_PATHSPECS": "0"}
 
 
 @pytest.mark.parametrize("command", ["git push", "git log | head", "rm x", "ls"])
@@ -1122,3 +1131,142 @@ def test_r50_pem_reads_count_against_the_walk_time(env: Env,
     result = env.run("rg foo src")
     assert time.monotonic() - start < 0.375
     assert not result.read_only and not result.confident
+
+
+# ---------------------------------------------------------------------------
+# Ruling 53: content-printing git reads exclude sensitive files in git itself.
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(("command", "hardened"), [
+    ("git log -p", f"{G} log {D} -p -- {X}"),
+    ("git log -p -2", f"{G} log {D} -p -2 -- {X}"),
+    ("git log --stat -p -- certs/", f"{G} log {D} --stat -p -- certs/ {X}"),
+    ("git log -p certs/", f"{G} log {D} -p certs/ {X}"),
+    ("git log -L 1,5:a.txt", f"{G} log {D} -L 1,5:a.txt {X}"),
+    ("git log --raw", f"{G} log {D} --raw -- {X}"),
+    ("git show", f"{G} show {D} -- {X}"),
+    ("git show HEAD~1", f"{G} show {D} 'HEAD~1^{{commit}}' {X}"),
+    ("git show --stat abc123", f"{G} show {D} --stat 'abc123^{{commit}}' {X}"),
+    ("git show v1..v2", f"{G} show {D} 'v1^{{commit}}..v2^{{commit}}' {X}"),
+    ("git show HEAD -- src", f"{G} show {D} 'HEAD^{{commit}}' -- src {X}"),
+    ("git diff HEAD~2 HEAD", f"{G} diff {D} 'HEAD~2' HEAD {X}"),
+    ("git diff --cached", f"{G} diff {D} --cached -- {X}"),
+    ("git diff HEAD -I", f"{G} diff {D} HEAD -I -- {X}"),
+    ("git diff -- a.txt", f"{G} diff {D} -- a.txt {X}"),
+    # Name-only or message-only logs print no file contents: unchanged.
+    ("git log --oneline --stat -5", f"{G} log {D} --oneline --stat -5"),
+    ("git log --name-only --format=%h -n 3", f"{G} log {D} --name-only --format=%h -n 3"),
+])
+def test_r53_content_reads_get_exclusions(env: Env, command: str, hardened: str) -> None:
+    result = env.run(command)
+    assert result.read_only, (command, result)
+    assert result.hardened_command == hardened
+
+
+@pytest.mark.parametrize("command", ["git --literal-pathspecs log -p",
+                                     "git --literal-pathspecs diff",
+                                     "git --literal-pathspecs show HEAD"])
+def test_r53_literal_pathspecs_cannot_disable_exclusions(env: Env, command: str) -> None:
+    result = env.run(command)
+    assert not result.read_only and result.hardened_command is None
+
+
+def test_r53_name_only_log_keeps_literal_pathspecs(env: Env) -> None:
+    assert env.run("git --literal-pathspecs log --oneline").read_only
+
+
+@pytest.mark.parametrize("command", ["git log -p -- ':(top)certs'",
+                                     "git log -p -- ':(literal)certs/server.pem'"])
+def test_r53_model_pathspec_magic_is_not_auto_approved(env: Env, command: str) -> None:
+    assert not env.run(command).read_only
+
+
+_GIT = shutil.which("git")
+
+
+@pytest.fixture
+def history_repo(tmp_path: Path) -> tuple[Path, Path, dict[str, str]]:
+    """A repo whose history holds .env, certs/server.pem and deploy/id_rsa."""
+    home = tmp_path.resolve() / "home"
+    repo = home / "repo"
+    (repo / "certs").mkdir(parents=True)
+    (repo / "deploy").mkdir()
+    (repo / "src").mkdir()
+    gitenv = {"PATH": os.environ.get("PATH", ""), "HOME": str(home),
+              "GIT_CONFIG_NOSYSTEM": "1", "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t",
+              "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
+
+    def git(*args: str) -> None:
+        subprocess.run([_GIT or "git", *args], cwd=repo, env=gitenv, check=True,
+                       capture_output=True)
+
+    git("init", "-q")
+    for n, word in enumerate(("hello", "world", "again")):
+        (repo / ".env").write_text(f"API_KEY=LEAK-env-{n}\n")
+        (repo / "certs" / "server.pem").write_text(f"-----BEGIN PRIVATE KEY-----\nLEAK-pem-{n}\n")
+        (repo / "deploy" / "id_rsa").write_text(f"LEAK-idrsa-{n}\n")
+        (repo / "certs" / "README").write_text(f"certs {word}\n")
+        (repo / "src" / "app.py").write_text(f"print('{word}')\n")
+        (repo / "README.md").write_text(f"readme {word}\n")
+        git("add", "-A")
+        git("commit", "-qm", f"commit {n}")
+    return home, repo, gitenv
+
+
+def _run_hardened(command: str, home: Path, cwd: Path, gitenv: dict[str, str],
+                  extra_env: dict[str, str] | None = None) -> str:
+    result = classify(command, cwd=cwd, allowed_roots=[home], home=home)
+    assert result.read_only and result.hardened_command, (command, result)
+    env = {**gitenv, **(extra_env or {}), **result.env_overrides}
+    done = subprocess.run(["/bin/sh", "-c", result.hardened_command], cwd=cwd, env=env,
+                          capture_output=True, text=True)
+    return done.stdout + done.stderr
+
+
+@pytest.mark.skipif(_GIT is None, reason="git not installed")
+@pytest.mark.parametrize(("command", "subdir", "expect"), [
+    ("git log -p", "", "readme"),
+    ("git log -p -3", "", "print("),
+    ("git show HEAD~1", "", "readme world"),
+    ("git show", "", "readme again"),
+    ("git diff HEAD~2 HEAD", "", "readme again"),
+    ("git diff HEAD~2 HEAD --stat", "", "README.md"),
+    ("git log -p -- certs/", "", "certs world"),
+    ("git log -p certs/", "", "certs world"),
+    ("git log -p -- ':!README.md'", "", "print("),
+    ("git log --raw", "", "README.md"),
+    ("git log -p", "src", "readme"),
+    ("git -C src log -p", "", "readme"),
+    ("git diff HEAD~2 HEAD -I", "", ""),
+    ("git log -p --grep", "", ""),
+])
+def test_r53_real_git_never_prints_sensitive_history(
+    history_repo: tuple[Path, Path, dict[str, str]], command: str, subdir: str, expect: str,
+) -> None:
+    home, repo, gitenv = history_repo
+    out = _run_hardened(command, home, repo / subdir if subdir else repo, gitenv)
+    assert "LEAK" not in out, (command, out)
+    assert expect in out, (command, out)
+
+
+@pytest.mark.skipif(_GIT is None, reason="git not installed")
+def test_r53_exported_literal_pathspecs_is_overridden(
+    history_repo: tuple[Path, Path, dict[str, str]],
+) -> None:
+    home, repo, gitenv = history_repo
+    out = _run_hardened("git log -p -- certs/", home, repo, gitenv,
+                        extra_env={"GIT_LITERAL_PATHSPECS": "1"})
+    assert "LEAK" not in out and "certs world" in out, out
+
+
+@pytest.mark.skipif(_GIT is None, reason="git not installed")
+def test_r53_show_of_a_blob_id_or_blob_tag_prints_nothing(
+    history_repo: tuple[Path, Path, dict[str, str]],
+) -> None:
+    home, repo, gitenv = history_repo
+    blob = subprocess.run([_GIT or "git", "rev-parse", "HEAD~1:.env"], cwd=repo, env=gitenv,
+                          check=True, capture_output=True, text=True).stdout.strip()
+    subprocess.run([_GIT or "git", "tag", "envtag", blob], cwd=repo, env=gitenv, check=True)
+    for command in (f"git show {blob}", "git show envtag", f"git show {blob[:10]}"):
+        assert "LEAK" not in _run_hardened(command, home, repo, gitenv), command
