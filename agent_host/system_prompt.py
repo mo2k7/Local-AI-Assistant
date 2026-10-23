@@ -204,10 +204,6 @@ def format_tool_belt(tools: Sequence[dict[str, Any]]) -> str:
         lines.append(
             "- Use `read_screen` only when the user refers to visible screen content like 'this page', 'this site', or 'what's on screen'. Do not replace it with web search."
         )
-    if "planner" in available_tool_names:
-        lines.append(
-            "- Use `planner` to analyze or re-evaluate a complex operational goal before proposing execution steps."
-        )
     if "plan_ops" in available_tool_names:
         lines.append(
             "- Use `plan_ops` to build explicit file operation sequences. Do not call it for pure explanation or information-only tasks."

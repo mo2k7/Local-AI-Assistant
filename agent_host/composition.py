@@ -24,26 +24,12 @@ def _build_strict_tool_executor(
     from agent_host.adapters.tools.create_directory import CreateDirectoryPlugin
     from agent_host.adapters.tools.open_item import OpenItemPlugin
     from agent_host.adapters.tools.read_document import ReadDocumentPlugin
-    from agent_host.adapters.tools.planner import PlannerPlugin
     from agent_host.adapters.tools.plan_ops import PlanOpsPlugin
     from agent_host.adapters.tools.apply_ops import ApplyOpsPlugin
     from agent_host.adapters.tools.browse_web import BrowseWebPlugin
     from agent_host.adapters.tools.search_files import SearchFilesPlugin
     from agent_host.adapters.tools.computer_use.plugin import ComputerUsePlugin
     from agent_host.adapters.storage.in_memory_plan_store import InMemoryPlanStore
-    from agent_host.planning import (
-        UnifiedPlanningEngine,
-        UnifiedPlanningSecurityError,
-        UnifiedPlanningUnavailableError,
-    )
-
-    try:
-        planner_engine = UnifiedPlanningEngine()
-    except (UnifiedPlanningUnavailableError, UnifiedPlanningSecurityError) as exc:
-        raise RuntimeError(
-            f"Secure unified-planning engine initialization failed: {exc}"
-        ) from exc
-
     plan_store = InMemoryPlanStore()
     roots_list = [
         root.expanduser().resolve(strict=False) for root in config.allowed_roots
@@ -59,19 +45,9 @@ def _build_strict_tool_executor(
         ),
         ("read_document", ReadDocumentPlugin, {"allowed_roots": roots_list}),
         (
-            "planner",
-            PlannerPlugin,
-            {
-                "planner_engine": planner_engine,
-                "plan_store": plan_store,
-                "allowed_roots": roots_list,
-            },
-        ),
-        (
             "plan_ops",
             PlanOpsPlugin,
             {
-                "planner_engine": planner_engine,
                 "plan_store": plan_store,
                 "allowed_roots": roots_list,
             },

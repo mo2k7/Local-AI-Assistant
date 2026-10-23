@@ -89,7 +89,6 @@ The LLM is treated as an **untrusted principal**. Do not weaken these without ex
 - The project root lives under an iCloud path with spaces — always quote paths in shell commands.
 - Three execution modes (`Direct` / `Plan` / `Teacher`) live in `adapters/modes/`; Plan Mode has a clarification → discovery → plan → approval → apply state machine — don't short-circuit it.
 - `apply_ops` uses trash-based deletion (never hard delete) — preserve this safety net.
-- `unified-planning` is hash-pinned (`AI_AGENT_UNIFIED_PLANNING_HASH_PIN`); version bumps require updating the pin.
 - Poetry, not pip — don't add `requirements.txt`.
 - Computer use is the **live loop** (`agent_host/computer_use/live_session.py` and the Swift `ComputerUse/Live/`). Every step goes through perceive, plan on the owner's selected model only, `actions.validate_action`, `Guard.check`, a fresh-perceive pre-check (same app/host, targets and verdict), audit-before-act, act, and post-check. Tasks start from chat and the owner approves the task first (`tool.confirm`). `computer.start` is a backend-internal/test entry that the app's gate refuses.
   - **Guard cards** (8 categories) are approved only by a provably real click on the overlay. Touch ID or the login password is also required for shell, credential, purchase, delete, permission and settings (`owner_auth`). Denials are sticky; they are keyed on the target, the physical click point and the landing element. Never route an act around the guard or the pre-check.

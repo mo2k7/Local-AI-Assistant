@@ -571,7 +571,6 @@ class PromptOrchestrator:
             prompt_for_model = prepared.augmented_prompt
             resolved_user_prompt = prompt
             clarification_context_block = ""
-            unified_planning_context_block = ""
             plan_mode_discovery_budget = self._pm._parse_plan_mode_discovery_budget()
             plan_mode_clarification_required = self._pm._parse_plan_mode_clarification_required()
             latest_plan_clarification_state = None  # PlanClarificationState | None
@@ -854,87 +853,6 @@ class PromptOrchestrator:
                 )
                 prompt_for_model = f"{prompt_for_model}\n\n" + "\n".join(lines)
 
-            if execution_mode == ExecutionMode.PLAN and not plan_mode_is_followup:
-                await _send_mode_status("Preparing unified planner context...")
-                planner_bootstrap_goal = self._pm._sanitize_planner_bootstrap_goal(resolved_user_prompt)
-                planner_bootstrap_args = {"mode": "analyze", "goal": planner_bootstrap_goal}
-                planner_bootstrap_execution: dict[str, object]
-                try:
-                    planner_bootstrap_execution = await self._run_blocking(
-                        label="tool.execute.planner_bootstrap",
-                        timeout_seconds=self._tool_timeout_seconds,
-                        func=self._tool_executor.execute,
-                        args=("planner", planner_bootstrap_args),
-                        request_id=request_id,
-                        method=request.method,
-                    )
-                except ToolExecutionError as exc:
-                    bootstrap_error = (
-                        "Plan mode requires unified-planning initialization before drafting. "
-                        f"Planner bootstrap failed: {exc}"
-                    )
-                    await self._ipc_bridge.send_request_error(
-                        client=client,
-                        request_id=request_id,
-                        code=ErrorMessage.INVALID_REQUEST,
-                        message=bootstrap_error,
-                        require_in_flight=True,
-                    )
-                    if self._ipc_bridge.is_request_in_flight(request_id):
-                        await self._run_blocking(
-                            label="db.record_interaction",
-                            timeout_seconds=self._db_timeout_seconds,
-                            func=self._memory_manager.record_interaction,
-                            args=(),
-                            kwargs={
-                                "session_id": session_id,
-                                "memory_mode": memory_mode,
-                                "user_prompt": prompt,
-                                "assistant_response": bootstrap_error,
-                                "model_name": model or self._config.model_name,
-                            },
-                            request_id=request_id,
-                            method=request.method,
-                        )
-                    return
-
-                if not planner_bootstrap_execution.get("ok", False):
-                    bootstrap_error = (
-                        "Plan mode requires unified-planning initialization before drafting. "
-                        "Planner bootstrap returned non-success status."
-                    )
-                    await self._ipc_bridge.send_request_error(
-                        client=client,
-                        request_id=request_id,
-                        code=ErrorMessage.INVALID_REQUEST,
-                        message=bootstrap_error,
-                        require_in_flight=True,
-                    )
-                    if self._ipc_bridge.is_request_in_flight(request_id):
-                        await self._run_blocking(
-                            label="db.record_interaction",
-                            timeout_seconds=self._db_timeout_seconds,
-                            func=self._memory_manager.record_interaction,
-                            args=(),
-                            kwargs={
-                                "session_id": session_id,
-                                "memory_mode": memory_mode,
-                                "user_prompt": prompt,
-                                "assistant_response": bootstrap_error,
-                                "model_name": model or self._config.model_name,
-                            },
-                            request_id=request_id,
-                            method=request.method,
-                        )
-                    return
-
-                unified_planning_context_block = self._pm._build_unified_planning_bootstrap_context(
-                    planner_bootstrap_execution
-                )
-                if unified_planning_context_block:
-                    prompt_for_model = f"{prompt_for_model}\n\n{unified_planning_context_block}"
-                await _send_mode_status("Planner initialized, preparing model...")
-
             # Inject model identity into the cached base prompt for this request.
             effective_model = model or self._config.model_name
             system_instruction = inject_model_identity(
@@ -1008,15 +926,8 @@ class PromptOrchestrator:
             last_non_terminal_result: tuple[str, dict[str, object]] | None = None
             browse_web_called_this_turn = False
             live_web_audit_used = False
-            # The planner bootstrap at line ~2364 already called `planner`
-            # for Plan Mode requests, so mark it as used to avoid false
-            # discovery budget enforcement in the tool chain loop.
-            plan_mode_planner_used = execution_mode == ExecutionMode.PLAN
-            # Tracks whether the model has called `plan_ops` (or `planner`)
-            # to actually produce a plan.  Separate from planner_used because
-            # the bootstrap pre-satisfies budget but doesn't produce the plan.
+            # A reviewed file-operation plan is still required before applying changes.
             plan_mode_plan_produced = False
-            plan_mode_discovery_calls = 0
             plan_mode_alignment_retry_used = False
             plan_mode_post_clarification_retry_used = False
             plan_mode_nudge_used = False
@@ -1342,10 +1253,9 @@ class PromptOrchestrator:
                         )
                         final_assistant_response = text
                     else:
-                        # Plan Mode planner nudge: if the model returned no actionable
+                        # Plan Mode proposal nudge: if the model returned no actionable
                         # output without having produced a plan, re-prompt it to call
-                        # plan_ops.  Uses plan_mode_plan_produced (not planner_used)
-                        # because the bootstrap pre-satisfies planner_used for budget
+                        # plan_ops. Use plan_mode_plan_produced
                         # enforcement but doesn't produce the actual plan.
                         continuation_callable = getattr(self._gemini_client, "send_continuation", None)
                         can_retry_with_continuation = callable(continuation_callable)
@@ -1371,7 +1281,7 @@ class PromptOrchestrator:
                             )
                             nudge_text = (
                                 "You MUST now call the `plan_ops` tool to produce a structured, "
-                                "phased execution plan. The planner context is already loaded. "
+                                "phased execution plan. "
                                 "Do not return text — call `plan_ops` with your plan now."
                             ) if last_non_terminal_result is None else (
                                 "You gathered discovery information but returned no plan. "
@@ -1491,69 +1401,12 @@ class PromptOrchestrator:
                     browse_web_called_this_turn = True
 
                 if execution_mode == ExecutionMode.PLAN and tool_call.name in self._pm._PLAN_MODE_PLANNER_TOOLS:
-                    plan_mode_planner_used = True
-                    # Only mark plan as produced for plan_ops or planner
-                    # in create/replan mode (analyze mode is advisory only).
-                    if tool_call.name == "plan_ops" or (
-                        tool_call.name == "planner"
-                        and tool_call.arguments.get("mode") in ("create", "replan")
-                    ):
-                        plan_mode_plan_produced = True
-                        self._plan_mode_sessions_with_plan[session_id] = time.time()
+                    plan_mode_plan_produced = True
+                    self._plan_mode_sessions_with_plan[session_id] = time.time()
                     if len(self._plan_mode_sessions_with_plan) > 100:
                         _evict_sp = list(self._plan_mode_sessions_with_plan)[:20]
                         for _ek_sp in _evict_sp:
                             self._plan_mode_sessions_with_plan.pop(_ek_sp, None)
-                elif (
-                    execution_mode == ExecutionMode.PLAN
-                    and plan_mode_requires_unified_planning
-                    and not plan_mode_planner_used
-                    and tool_call.name in self._pm._PLAN_MODE_DISCOVERY_TOOLS
-                ):
-                    plan_mode_discovery_calls += 1
-                    if plan_mode_discovery_calls > plan_mode_discovery_budget:
-                        rejection = (
-                            "Plan mode requires unified planning for actionable file operations. "
-                            "Call `planner` or `plan_ops` now before additional discovery tools. "
-                            f"Discovery budget before planning: {plan_mode_discovery_budget}."
-                        )
-                        if show_tool_call_card:
-                            await self._ipc_bridge.send_request_message(
-                                client=client,
-                                request_id=request_id,
-                                payload=ToolCallNotification.failed(
-                                    request_id,
-                                    tool_call.name,
-                                    tool_call.arguments,
-                                    rejection,
-                                ).to_bytes(),
-                                require_in_flight=True,
-                            )
-                        await self._ipc_bridge.send_request_error(
-                            client=client,
-                            request_id=request_id,
-                            code=ErrorMessage.INVALID_REQUEST,
-                            message=rejection,
-                            require_in_flight=True,
-                        )
-                        if self._ipc_bridge.is_request_in_flight(request_id):
-                            await self._run_blocking(
-                                label="db.record_interaction",
-                                timeout_seconds=self._db_timeout_seconds,
-                                func=self._memory_manager.record_interaction,
-                                args=(),
-                                kwargs={
-                                    "session_id": session_id,
-                                    "memory_mode": memory_mode,
-                                    "user_prompt": prompt,
-                                    "assistant_response": rejection,
-                                    "model_name": model or self._config.model_name,
-                                },
-                                request_id=request_id,
-                                method=request.method,
-                            )
-                        return
-
                 if show_tool_call_card:
                     await self._ipc_bridge.send_request_message(
                         client=client,
@@ -1567,7 +1420,6 @@ class PromptOrchestrator:
                     _tool_phase_labels = {
                         "search_files": "Scanning your files...",
                         "read_document": "Reading document contents...",
-                        "planner": "Initializing the planner...",
                         "plan_ops": "Building the execution plan...",
                         "apply_ops": "Executing the plan...",
                         "read_screen": "Reading screen contents...",

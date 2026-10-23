@@ -73,10 +73,6 @@ def _patch_tool_runtime(
         make_plugin_class("read_document"),
     )
     monkeypatch.setattr(
-        "agent_host.adapters.tools.planner.PlannerPlugin",
-        make_plugin_class("planner"),
-    )
-    monkeypatch.setattr(
         "agent_host.adapters.tools.plan_ops.PlanOpsPlugin",
         make_plugin_class("plan_ops"),
     )
@@ -94,10 +90,6 @@ def _patch_tool_runtime(
     )
     monkeypatch.setattr(
         "agent_host.adapters.storage.in_memory_plan_store.InMemoryPlanStore",
-        lambda: object(),
-    )
-    monkeypatch.setattr(
-        "agent_host.planning.UnifiedPlanningEngine",
         lambda: object(),
     )
 

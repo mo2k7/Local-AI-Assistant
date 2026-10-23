@@ -97,7 +97,6 @@ class TestValidReason:
             "manage_notes",
             "metadata",
             "plan_ops",
-            "planner",
             "computer_use",
         ],
     )

@@ -178,7 +178,7 @@ public enum IntentCopy {
             return "Reading the screen…"
         case "metadata":
             return "Checking file details…"
-        case "plan_ops", "planner":
+        case "plan_ops":
             return "Planning…"
         default:
             return "Working…"
@@ -204,8 +204,7 @@ public enum IntentCopy {
         case "open_item":      return "opening"
         case "read_screen":    return "reading the screen"
         case "metadata":       return "checking file details"
-        case "plan_ops",
-             "planner":        return "planning"
+        case "plan_ops":       return "planning"
         default:               return "working on that"
         }
     }

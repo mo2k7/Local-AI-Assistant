@@ -115,72 +115,10 @@ def test_plan_and_apply_ops_move_file(tmp_path: Path) -> None:
     assert dest.exists()
 
 
-def test_planner_create_returns_structured_plan(tmp_path: Path) -> None:
-    executor = _make_executor(tmp_path)
-    src = tmp_path / "inbox" / "draft.txt"
-    dest = tmp_path / "archive" / "draft.txt"
-    src.parent.mkdir(parents=True, exist_ok=True)
-    src.write_text("data")
-
-    planned = executor.execute(
-        "planner",
-        {
-            "mode": "create",
-            "goal": "Organize draft file",
-            "ops": [{"op": "move", "src": str(src), "dest": str(dest)}],
-        },
-    )
-
-    assert planned["ok"] is True
-    output = planned["output"]
-    assert isinstance(output.get("plan_id"), str)
-    privacy = output.get("privacy", {})
-    assert privacy.get("path_data_sent_to_unified_planning") is False
-    assert privacy.get("network_disabled_during_planning") is True
 
 
-def test_planner_analyze_reports_complexity(tmp_path: Path) -> None:
-    executor = _make_executor(tmp_path)
-    analyzed = executor.execute(
-        "planner",
-        {
-            "mode": "analyze",
-            "goal": "Assess complexity",
-            "ops": [{"op": "copy", "src": "/redacted/source.txt", "dest": "/redacted/dest.txt"}],
-        },
-    )
-
-    assert analyzed["ok"] is True
-    complexity = analyzed["output"].get("complexity")
-    assert isinstance(complexity, dict)
-    assert "level" in complexity
 
 
-@pytest.mark.parametrize("mode", ["create", "replan"])
-def test_planner_create_or_replan_without_ops_returns_advisory_plan(
-    tmp_path: Path,
-    mode: str,
-) -> None:
-    executor = _make_executor(tmp_path)
-    planned = executor.execute(
-        "planner",
-        {
-            "mode": mode,
-            "goal": "Create a study roadmap",
-        },
-    )
-
-    assert planned["ok"] is True
-    output = planned["output"]
-    assert output.get("mode") == mode
-    assert output.get("goal") == "Create a study roadmap"
-    assert output.get("op_count") == 0
-    assert output.get("advisory_only") is True
-    assert output.get("requires_ops_for_execution") is True
-    assert "plan_id" not in output
-    assert isinstance(output.get("complexity"), dict)
-    issues = output.get("issues")
-    assert isinstance(issues, list) and issues
 
 
 def test_apply_ops_delete_moves_to_trash_by_default(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -109,10 +109,6 @@ def isolate_writable_state(monkeypatch: pytest.MonkeyPatch, tmp_path_factory) ->
     monkeypatch.setenv("PYTHON_DOTENV_DISABLED", "1")
 
     state_dir = tmp_path_factory.mktemp("isolated-state")
-    monkeypatch.setenv(
-        "AI_AGENT_UNIFIED_PLANNING_HASH_PIN_STORE",
-        str(state_dir / "security" / "unified_planning_hash_store.json"),
-    )
     monkeypatch.setenv("AI_AGENT_MEMORY_ROOT", str(state_dir / "memory"))
     monkeypatch.setenv("AI_AGENT_AUDIT_LOG_PATH", str(state_dir / "audit" / "audit.log"))
     monkeypatch.setenv("AI_AGENT_ARTIFACT_DIR", str(state_dir / "artifacts"))
@@ -157,72 +153,8 @@ def patch_memory_keychain(monkeypatch):
     monkeypatch.setattr("agent_host.memory.keychain._load_from_keychain", lambda: b"k" * 32)
 
 
-class FakeUnifiedPlanner:
-    """Deterministic planner stub used in tests.
-
-    Replaces the real UnifiedPlanningEngine so tests don't need the
-    ``unified-planning`` package installed.
-    """
-
-    version = "test-stub"
-    policy_checksum = "test-policy-checksum"
-    policy_attestation_verified = True
-    package_hash = "test-package-hash"
-    package_hash_verified = True
-    package_hash_pinned = False
-    package_hash_auto_rotate_enabled = False
-
-    def analyze_complexity(self, *, steps, dependency_count):
-        op_count = len(steps) if isinstance(steps, list) else 0
-        score = op_count + int(dependency_count)
-        if score <= 3:
-            level = "low"
-            strategy = "linear"
-        elif score <= 8:
-            level = "medium"
-            strategy = "dependency_ordered"
-        else:
-            level = "high"
-            strategy = "risk_first_structured"
-        return {
-            "score": score,
-            "level": level,
-            "strategy": strategy,
-            "factors": {
-                "op_count": op_count,
-                "destructive_op_count": 0,
-                "invalid_op_count": 0,
-                "dependency_count": int(dependency_count),
-            },
-        }
-
-    def plan_order(self, *, step_count, dependencies):
-        _ = dependencies
-        return {
-            "engine": "unified-planning",
-            "engine_version": self.version,
-            "engine_name": "test-stub",
-            "status": "SOLVED_SATISFICING",
-            "ordered_indices": list(range(int(step_count))),
-        }
 
 
-@pytest.fixture(autouse=True)
-def patch_secure_planner(monkeypatch):
-    """Use a deterministic local planner stub in tests.
-
-    Production still requires unified-planning; this patch is test-only to avoid
-    external dependency installation in constrained CI/sandbox environments.
-
-    Since ToolExecutor now receives plugins via DI (no internal
-    ``_build_planner_engine``), this fixture patches the
-    ``UnifiedPlanningEngine`` class itself so any code that instantiates
-    it (including test helpers that build plugins) gets the fake.
-    """
-    monkeypatch.setattr(
-        "agent_host.planning.UnifiedPlanningEngine",
-        FakeUnifiedPlanner,
-    )
 
 
 def build_tool_executor(
@@ -239,7 +171,6 @@ def build_tool_executor(
     from agent_host.adapters.tools.create_directory import CreateDirectoryPlugin
     from agent_host.adapters.tools.open_item import OpenItemPlugin
     from agent_host.adapters.tools.read_document import ReadDocumentPlugin
-    from agent_host.adapters.tools.planner import PlannerPlugin
     from agent_host.adapters.tools.plan_ops import PlanOpsPlugin
     from agent_host.adapters.tools.apply_ops import ApplyOpsPlugin
     from agent_host.adapters.tools.browse_web import BrowseWebPlugin
@@ -247,7 +178,6 @@ def build_tool_executor(
     from agent_host.adapters.storage.in_memory_plan_store import InMemoryPlanStore
     from agent_host.tools.executor import ToolExecutor
 
-    planner_engine = FakeUnifiedPlanner()
     plan_store = InMemoryPlanStore()
     roots_list = [tmp_path.resolve()]
 
@@ -255,8 +185,7 @@ def build_tool_executor(
         CreateDirectoryPlugin(allowed_roots=roots_list),
         OpenItemPlugin(allowed_roots=roots_list, enable=enable_open_item),
         ReadDocumentPlugin(allowed_roots=roots_list),
-        PlannerPlugin(planner_engine=planner_engine, plan_store=plan_store, allowed_roots=roots_list),
-        PlanOpsPlugin(planner_engine=planner_engine, plan_store=plan_store, allowed_roots=roots_list),
+        PlanOpsPlugin(plan_store=plan_store, allowed_roots=roots_list),
         ApplyOpsPlugin(plan_store=plan_store, allowed_roots=roots_list, enable_open_item=enable_open_item),
         BrowseWebPlugin(),
         SearchFilesPlugin(allowed_roots=roots_list, search_scan_limit=max(200, search_scan_limit)),

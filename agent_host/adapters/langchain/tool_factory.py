@@ -52,7 +52,7 @@ def build_langchain_tools(
     sync_plugins:
         A sequence of objects implementing the ``ToolPlugin`` protocol
         (e.g. ``SearchFilesPlugin``, ``BrowseWebPlugin``, ``ReadDocumentPlugin``,
-        ``PlannerPlugin``, ``PlanOpsPlugin``, ``ApplyOpsPlugin``,
+        ``PlanOpsPlugin``, ``ApplyOpsPlugin``,
         ``OpenItemPlugin``, ``CreateDirectoryPlugin``).
     note_plugins:
         A mapping of tool name to async note plugin instance.

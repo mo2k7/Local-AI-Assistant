@@ -63,7 +63,6 @@ public struct ToolAllowlist: Codable, Sendable, Equatable {
         "manage_notes",
         "metadata",
         "plan_ops",
-        "planner"
     ]
 
     /// Default allowlist — every known tool enabled.

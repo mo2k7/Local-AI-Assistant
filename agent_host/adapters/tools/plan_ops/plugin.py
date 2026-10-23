@@ -1,8 +1,7 @@
 """Tool plugin: plan_ops.
 
 Validates and orders a list of file operations into an executable plan.
-Uses the unified planning engine for dependency-aware ordering and
-complexity analysis.  Stores the resulting plan in the shared
+Validates locally, retaining the reviewed input order. Stores the plan in the shared
 ``InMemoryPlanStore`` so ``ApplyOpsPlugin`` can later execute it.
 """
 
@@ -18,12 +17,6 @@ from agent_host.adapters.tools._path_security import normalize_user_path
 from agent_host.contracts.types.errors import AgentError, ErrorCode
 from agent_host.contracts.types.result import Failure, Result, Success
 
-from agent_host.planning import (
-    UnifiedPlanningEngine,
-    UnifiedPlanningSecurityError,
-    UnifiedPlanningUnavailableError,
-)
-
 logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
@@ -32,35 +25,9 @@ logger = logging.getLogger(__name__)
 _VALID_OP_KINDS = {"move", "rename", "delete", "copy"}
 _OVERWRITE_POLICIES = {"fail", "rename", "overwrite"}
 
-_PLANNER_OP_CODES: dict[str, int] = {
-    "move": 1,
-    "rename": 2,
-    "delete": 3,
-    "copy": 4,
-}
-
-_PLANNER_PRIVACY_POLICY_VERSION = "v2-strict-no-text"
-
-
 # ---------------------------------------------------------------------------
 # Shared utility helpers
 # ---------------------------------------------------------------------------
-
-def _planner_op_code(op_kind: str) -> int:
-    return int(_PLANNER_OP_CODES.get(str(op_kind).strip().lower(), 0))
-
-
-def _abstract_steps_from_normalized_ops(
-    ops: Sequence[Mapping[str, Any]],
-) -> list[tuple[int, int, bool]]:
-    """Convert normalized op dicts to abstract (index, op_code, valid) tuples."""
-    steps: list[tuple[int, int, bool]] = []
-    for index, op in enumerate(ops):
-        op_kind = str(op.get("op", "")).strip().lower()
-        op_code = _planner_op_code(op_kind)
-        is_valid = bool(op.get("valid", False))
-        steps.append((index, op_code, is_valid))
-    return steps
 
 
 def _infer_plan_dependencies(
@@ -68,8 +35,7 @@ def _infer_plan_dependencies(
 ) -> list[tuple[int, int]]:
     """Build abstract dependency edges using local path comparisons.
 
-    Only returns integer edges -- no path strings are sent to the
-    external planner engine.
+    Only returns forward dependency edges; input order satisfies them.
     """
     edges: set[tuple[int, int]] = set()
     for i, left in enumerate(ops):
@@ -88,28 +54,6 @@ def _infer_plan_dependencies(
     return sorted(edges)
 
 
-def _assert_no_text_boundary_payload(payload: Any, *, context: str) -> None:
-    """Ensure no string/binary values leak across the planner boundary."""
-    if isinstance(payload, str):
-        raise ValueError(f"{context} must not contain string values")
-    if isinstance(payload, (bytes, bytearray, memoryview)):
-        raise ValueError(f"{context} must not contain binary values")
-    if payload is None:
-        return
-    if isinstance(payload, bool):
-        return
-    if isinstance(payload, int):
-        return
-    if isinstance(payload, (list, tuple, set, frozenset)):
-        for value in payload:
-            _assert_no_text_boundary_payload(value, context=context)
-        return
-    raise ValueError(
-        f"{context} contains unsupported type for planner boundary: "
-        f"{type(payload).__name__}"
-    )
-
-
 # ---------------------------------------------------------------------------
 # Plugin
 # ---------------------------------------------------------------------------
@@ -119,23 +63,20 @@ class PlanOpsPlugin:
     """Self-contained plugin for the ``plan_ops`` tool.
 
     Validates a list of file operations, normalizes paths, infers
-    dependencies, and delegates ordering to the unified planning
-    engine.  The resulting plan is stored in the shared plan store.
+    dependencies, and preserves their input order. The resulting plan
+    is stored in the shared plan store.
     """
 
     def __init__(
         self,
         *,
-        planner_engine: Any,
         plan_store: Any,
         allowed_roots: Sequence[Path],
     ) -> None:
-        self._planner = planner_engine
         self._plan_store = plan_store
         self._allowed_roots: list[Path] = [
             r.expanduser().resolve(strict=False) for r in allowed_roots
         ]
-        self._planner_lock_reason: str = ""
 
     # ------------------------------------------------------------------
     # ToolPlugin protocol
@@ -196,162 +137,14 @@ class PlanOpsPlugin:
         return Success(True)
 
     # ------------------------------------------------------------------
-    # Engine construction (patch target for tests)
+    # Local operation validation
     # ------------------------------------------------------------------
 
-    @staticmethod
-    def _build_default_engine() -> UnifiedPlanningEngine:
-        """Build a default planner engine.
-
-        Exists as a static method so tests can monkeypatch it.
-        """
-        try:
-            return UnifiedPlanningEngine()
-        except (UnifiedPlanningUnavailableError, UnifiedPlanningSecurityError) as exc:
-            raise RuntimeError(
-                "Secure unified-planning engine initialization failed. "
-                "Install and configure 'unified-planning' (Apache-2.0) "
-                f"before running the agent. Details: {exc}"
-            ) from exc
 
     # ------------------------------------------------------------------
     # Internal
     # ------------------------------------------------------------------
 
-    def _raise_if_locked(self) -> Result[None] | None:
-        """Return ``Failure`` if the planner is security-locked."""
-        if self._planner_lock_reason:
-            return Failure(AgentError(
-                code=ErrorCode.PERMISSION,
-                message=(
-                    "Planner is security-locked for this session due to a "
-                    f"prior policy violation: {self._planner_lock_reason}"
-                ),
-                source="plan_ops",
-            ))
-        return None
-
-    def _privacy_payload(self) -> dict[str, Any]:
-        """Build the privacy disclosure dict for planner responses."""
-        policy_checksum = getattr(self._planner, "policy_checksum", "")
-        package_hash = getattr(self._planner, "package_hash", "")
-        return {
-            "policy_version": _PLANNER_PRIVACY_POLICY_VERSION,
-            "boundary_payload_mode": "numeric_boolean_only",
-            "string_payload_blocked": True,
-            "binary_payload_blocked": True,
-            "path_data_sent_to_unified_planning": False,
-            "network_disabled_during_planning": True,
-            "planner_security_locked": bool(self._planner_lock_reason),
-            "policy_checksum": str(policy_checksum),
-            "policy_attestation_verified": bool(
-                getattr(self._planner, "policy_attestation_verified", False)
-            ),
-            "package_hash": str(package_hash),
-            "package_hash_verified": bool(
-                getattr(self._planner, "package_hash_verified", False)
-            ),
-            "package_hash_pinned": bool(
-                getattr(self._planner, "package_hash_pinned", False)
-            ),
-            "package_hash_auto_rotate_enabled": bool(
-                getattr(self._planner, "package_hash_auto_rotate_enabled", False)
-            ),
-        }
-
-    def _analyze_complexity(
-        self,
-        *,
-        steps: list[tuple[int, int, bool]],
-        dependency_count: int,
-    ) -> Result[dict[str, Any]]:
-        """Call the planner engine's ``analyze_complexity``."""
-        locked = self._raise_if_locked()
-        if locked is not None:
-            return locked  # type: ignore[return-value]
-
-        try:
-            _assert_no_text_boundary_payload(steps, context="planner steps")
-            _assert_no_text_boundary_payload(
-                dependency_count, context="planner dependency_count"
-            )
-        except ValueError as exc:
-            return Failure(AgentError(
-                code=ErrorCode.VALIDATION,
-                message=str(exc),
-                source="plan_ops",
-            ))
-
-        try:
-            result = self._planner.analyze_complexity(
-                steps=steps,
-                dependency_count=dependency_count,
-            )
-            return Success(result)
-        except UnifiedPlanningSecurityError as exc:
-            self._planner_lock_reason = str(exc).strip() or exc.__class__.__name__
-            return Failure(AgentError(
-                code=ErrorCode.PERMISSION,
-                message=(
-                    "Planner security policy violation detected; "
-                    "planner has been locked for this session"
-                ),
-                source="plan_ops",
-            ))
-        except UnifiedPlanningUnavailableError as exc:
-            return Failure(AgentError(
-                code=ErrorCode.DEPENDENCY,
-                message=f"Planner unavailable: {exc}",
-                source="plan_ops",
-            ))
-
-    def _plan_order(
-        self,
-        *,
-        step_count: int,
-        dependencies: list[tuple[int, int]],
-    ) -> Result[dict[str, Any]]:
-        """Call the planner engine's ``plan_order``."""
-        locked = self._raise_if_locked()
-        if locked is not None:
-            return locked  # type: ignore[return-value]
-
-        try:
-            _assert_no_text_boundary_payload(
-                step_count, context="planner step_count"
-            )
-            _assert_no_text_boundary_payload(
-                dependencies, context="planner dependencies"
-            )
-        except ValueError as exc:
-            return Failure(AgentError(
-                code=ErrorCode.VALIDATION,
-                message=str(exc),
-                source="plan_ops",
-            ))
-
-        try:
-            result = self._planner.plan_order(
-                step_count=step_count,
-                dependencies=dependencies,
-            )
-            return Success(result)
-        except UnifiedPlanningSecurityError as exc:
-            self._planner_lock_reason = str(exc).strip() or exc.__class__.__name__
-            return Failure(AgentError(
-                code=ErrorCode.PERMISSION,
-                message=(
-                    "Planner security policy violation detected; "
-                    "planner has been locked for this session"
-                ),
-                source="plan_ops",
-            ))
-        except UnifiedPlanningUnavailableError as exc:
-            return Failure(AgentError(
-                code=ErrorCode.DEPENDENCY,
-                message=f"Planner unavailable: {exc}",
-                source="plan_ops",
-            ))
 
     def _normalize_path(
         self,
@@ -370,10 +163,6 @@ class PlanOpsPlugin:
         )
 
     def _execute_inner(self, arguments: Mapping[str, Any]) -> Result[dict[str, Any]]:
-        locked = self._raise_if_locked()
-        if locked is not None:
-            return locked  # type: ignore[return-value]
-
         # Prune expired plans and enforce capacity.
         self._plan_store.prune_expired()
         if self._plan_store.plan_count >= self._plan_store._max_plans:
@@ -478,53 +267,20 @@ class PlanOpsPlugin:
             })
             issues.extend(f"ops[{index}]: {issue}" for issue in entry_issues)
 
-        # Dependency inference and complexity analysis.
+        # Preserve the reviewed input order. All inferred dependencies point forward.
         dependency_edges = _infer_plan_dependencies(normalized_ops)
-        abstract_steps = _abstract_steps_from_normalized_ops(normalized_ops)
-
-        complexity_result = self._analyze_complexity(
-            steps=abstract_steps,
-            dependency_count=len(dependency_edges),
-        )
-        if complexity_result.is_err:
-            return complexity_result  # type: ignore[return-value]
-        complexity = complexity_result.unwrap()
-
-        # Plan ordering via the planner engine.
-        planner_result = self._plan_order(
-            step_count=len(normalized_ops),
-            dependencies=dependency_edges,
-        )
-        if planner_result.is_err:
-            return planner_result  # type: ignore[return-value]
-        planner_output = planner_result.unwrap()
-
-        ordered_indices_raw = planner_output.get("ordered_indices", [])
-        if not isinstance(ordered_indices_raw, list):
-            return Failure(AgentError(
-                code=ErrorCode.INTERNAL,
-                message="Planner returned invalid ordered_indices payload",
-                source="plan_ops",
-            ))
-
-        ordered_ops: list[dict[str, Any]] = []
-        for planner_step, ordered_index in enumerate(ordered_indices_raw, start=1):
-            if not isinstance(ordered_index, int):
-                return Failure(AgentError(
-                    code=ErrorCode.INTERNAL,
-                    message="Planner returned non-integer index",
-                    source="plan_ops",
-                ))
-            if ordered_index < 0 or ordered_index >= len(normalized_ops):
-                return Failure(AgentError(
-                    code=ErrorCode.INTERNAL,
-                    message="Planner returned out-of-range index",
-                    source="plan_ops",
-                ))
-            op_record = dict(normalized_ops[ordered_index])
-            op_record["source_index"] = ordered_index
-            op_record["planner_step"] = planner_step
-            ordered_ops.append(op_record)
+        score = len(normalized_ops) + len(dependency_edges)
+        complexity = {
+            "score": score,
+            "level": "low" if score <= 3 else "medium" if score <= 8 else "high",
+            "strategy": "input_order",
+            "factors": {"op_count": len(normalized_ops),
+                        "dependency_count": len(dependency_edges)},
+        }
+        ordered_ops = [
+            {**op, "source_index": index, "planner_step": index + 1}
+            for index, op in enumerate(normalized_ops)
+        ]
 
         # Store plan.
         plan_id = f"plan-{uuid.uuid4().hex[:12]}"
@@ -533,7 +289,6 @@ class PlanOpsPlugin:
             "ops": ordered_ops,
             "issues": issues,
             "complexity": complexity,
-            "planner": planner_output,
         })
 
         return Success({
@@ -542,7 +297,5 @@ class PlanOpsPlugin:
             "ops": ordered_ops,
             "issues": issues,
             "complexity": complexity,
-            "planner": planner_output,
-            "privacy": self._privacy_payload(),
             "approval_required": True,
         })

@@ -72,7 +72,6 @@ public final class DefaultSchemaLoader: SchemaLoader, @unchecked Sendable {
         "browse_web": .t0,
         "read_screen": .t3,
         "plan_ops": .t0,
-        "planner": .t0,
         "apply_ops": .t3,
         "open_item": .t2,
         "create_dir": .t2,

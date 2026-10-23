@@ -18,20 +18,20 @@ final class ToolAllowlistTests: XCTestCase {
         }
     }
 
-    func test_knownTools_hasExactly11() {
-        XCTAssertEqual(ToolAllowlist.knownTools.count, 11)
+    func test_knownTools_hasExactly10() {
+        XCTAssertEqual(ToolAllowlist.knownTools.count, 10)
         // And no dupes.
-        XCTAssertEqual(Set(ToolAllowlist.knownTools).count, 11)
+        XCTAssertEqual(Set(ToolAllowlist.knownTools).count, 10)
     }
 
     func test_knownTools_matchesSpecEnum() {
         // Spec §7.2 enum: search_files, read_document, browse_web,
         // read_screen, apply_ops, open_item, create_dir,
-        // manage_notes, metadata, plan_ops, planner.
+        // manage_notes, metadata, plan_ops.
         let expected: Set<String> = [
             "search_files", "read_document", "browse_web", "read_screen",
             "apply_ops", "open_item", "create_dir",
-            "manage_notes", "metadata", "plan_ops", "planner"
+            "manage_notes", "metadata", "plan_ops"
         ]
         XCTAssertEqual(Set(ToolAllowlist.knownTools), expected)
     }

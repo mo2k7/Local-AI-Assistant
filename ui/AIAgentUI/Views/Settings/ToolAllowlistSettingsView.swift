@@ -157,8 +157,6 @@ private struct ToolAllowlistSection {
                       subtitle: "Reads file size, type, and modified date — no content."),
                 .init(tool: "plan_ops", displayName: "Plan operations",
                       subtitle: "Dry-runs a change plan without touching anything."),
-                .init(tool: "planner", displayName: "Planner",
-                      subtitle: "Thinks through a multi-step task before acting.")
             ]
         ),
         ToolAllowlistSection(

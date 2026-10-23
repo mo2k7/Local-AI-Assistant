@@ -33,7 +33,6 @@ def test_main_load_dotenv_is_neutered() -> None:
 
 def test_writable_security_stores_point_outside_repo() -> None:
     for name in (
-        "AI_AGENT_UNIFIED_PLANNING_HASH_PIN_STORE",
         "AI_AGENT_MEMORY_ROOT",
         "AI_AGENT_AUDIT_LOG_PATH",
     ):
@@ -42,13 +41,6 @@ def test_writable_security_stores_point_outside_repo() -> None:
         assert not Path(value).resolve().is_relative_to(REPO_ROOT), name
 
 
-def test_hash_pin_rotation_settings_are_not_inherited() -> None:
-    for name in (
-        "AI_AGENT_UNIFIED_PLANNING_HASH_PIN",
-        "AI_AGENT_UNIFIED_PLANNING_HASH_PIN_AUTO_ROTATE",
-        "AI_AGENT_UNIFIED_PLANNING_HASH_PIN_STORE_HMAC_KEY",
-    ):
-        assert name not in os.environ, name
 
 
 def test_guarded_security_files_are_tracked() -> None:
@@ -59,16 +51,13 @@ def test_guarded_security_files_are_tracked() -> None:
         "agent_host/adapters/tools/browse_web/data/browse_security_attestation.json"
         in digests
     )
-    store = REPO_ROOT / ".ai-agent-security" / "unified_planning_hash_store.json"
-    if store.is_file():
-        assert ".ai-agent-security/unified_planning_hash_store.json" in digests
 
 
-def test_guarded_globs_cover_the_runtime_hash_pin_store(tmp_path: Path) -> None:
-    store = tmp_path / ".ai-agent-security" / "unified_planning_hash_store.json"
+def test_guarded_globs_cover_runtime_security_state(tmp_path: Path) -> None:
+    store = tmp_path / ".ai-agent-security" / "test-security-state.json"
     store.parent.mkdir()
     store.write_text("{}", encoding="utf-8")
 
-    assert ".ai-agent-security/unified_planning_hash_store.json" in guarded_file_digests(
+    assert ".ai-agent-security/test-security-state.json" in guarded_file_digests(
         tmp_path
     )

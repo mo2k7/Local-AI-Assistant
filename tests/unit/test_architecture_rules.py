@@ -330,8 +330,8 @@ class TestPluginProtocolConformance:
         executor = build_tool_executor(tmp_path, search_scan_limit=200)
 
         plugin_names = executor.list_plugins()
-        assert len(plugin_names) >= 8, (
-            f"Expected at least 8 plugins, got {len(plugin_names)}"
+        assert len(plugin_names) >= 7, (
+            f"Expected at least 7 plugins, got {len(plugin_names)}"
         )
         for name in plugin_names:
             plugin = executor.get(name)

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import subprocess
 from pathlib import Path
 
@@ -10,7 +9,6 @@ import pytest
 
 from agent_host.adapters.tools.apply_ops.plugin import ApplyOpsPlugin
 from agent_host.adapters.tools.search_files.plugin import SearchFilesPlugin
-from agent_host.planning import UnifiedPlanningSecurityError
 from agent_host.tools.executor import ToolExecutionError, ToolExecutor
 from tests.conftest import build_tool_executor
 
@@ -338,246 +336,14 @@ def test_plan_ops_handles_null_byte_path_without_crashing(tmp_path: Path) -> Non
     assert any("null byte" in str(issue).lower() for issue in issues)
 
 
-def test_plan_ops_does_not_send_paths_to_unified_planning(tmp_path: Path) -> None:
-    executor = _make_executor(tmp_path)
-    src = tmp_path / "inbox" / "a.txt"
-    dest = tmp_path / "archive" / "a.txt"
-    src.parent.mkdir(parents=True, exist_ok=True)
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    src.write_text("x")
-
-    captured: dict[str, object] = {}
-
-    class _CapturePlanner:
-        version = "capture"
-
-        def analyze_complexity(self, *, steps, dependency_count):
-            captured["steps"] = steps
-            captured["dependency_count"] = dependency_count
-            return {"score": 1, "level": "low", "strategy": "linear", "factors": {}}
-
-        def plan_order(self, *, step_count, dependencies):
-            captured["step_count"] = step_count
-            captured["dependencies"] = dependencies
-            return {
-                "engine": "unified-planning",
-                "engine_version": self.version,
-                "engine_name": "capture",
-                "status": "SOLVED_SATISFICING",
-                "ordered_indices": list(range(step_count)),
-            }
-
-    # Patch the planner on the plugin, not the executor.
-    executor.get("plan_ops")._planner = _CapturePlanner()
-    planned = executor.execute(
-        "plan_ops",
-        {"ops": [{"op": "move", "src": str(src), "dest": str(dest)}]},
-    )
-
-    assert planned["ok"] is True
-    serialized_steps = json.dumps(captured.get("steps", []))
-    serialized_deps = json.dumps(captured.get("dependencies", []))
-    assert str(src.resolve()) not in serialized_steps
-    assert str(dest.resolve()) not in serialized_steps
-    assert str(src.resolve()) not in serialized_deps
-    assert str(dest.resolve()) not in serialized_deps
-    steps = captured.get("steps", [])
-    assert isinstance(steps, list)
-    assert steps and all(isinstance(step, (list, tuple)) and len(step) == 3 for step in steps)
-    for step in steps:
-        step_id, op_code, is_valid = step
-        assert isinstance(step_id, int) and not isinstance(step_id, bool)
-        assert isinstance(op_code, int) and not isinstance(op_code, bool)
-        assert isinstance(is_valid, bool)
 
 
-def test_planner_analyze_sends_abstract_numeric_payload_only(tmp_path: Path) -> None:
-    executor = _make_executor(tmp_path)
-    src = tmp_path / "inbox" / "sensitive.txt"
-    dest = tmp_path / "archive" / "sensitive.txt"
-    src.parent.mkdir(parents=True, exist_ok=True)
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    src.write_text("x")
-
-    captured: dict[str, object] = {}
-
-    class _CapturePlanner:
-        version = "capture"
-
-        def analyze_complexity(self, *, steps, dependency_count):
-            captured["steps"] = steps
-            captured["dependency_count"] = dependency_count
-            return {"score": 2, "level": "low", "strategy": "linear", "factors": {}}
-
-        def plan_order(self, *, step_count, dependencies):
-            _ = (step_count, dependencies)
-            return {
-                "engine": "unified-planning",
-                "engine_version": self.version,
-                "engine_name": "capture",
-                "status": "SOLVED_SATISFICING",
-                "ordered_indices": [],
-            }
-
-    # Patch the planner on the plugin, not the executor.
-    executor.get("planner")._planner = _CapturePlanner()
-    analyzed = executor.execute(
-        "planner",
-        {
-            "mode": "analyze",
-            "goal": f"Audit {src}",
-            "ops": [
-                {"op": "move", "src": str(src), "dest": str(dest)},
-                {"op": "C:/users/private/path-like-op-name", "src": "token", "dest": "out"},
-                "invalid-op-entry",
-            ],
-        },
-    )
-
-    assert analyzed["ok"] is True
-    steps = captured.get("steps", [])
-    assert isinstance(steps, list)
-    assert len(steps) == 3
-    for step in steps:
-        assert isinstance(step, (list, tuple))
-        assert len(step) == 3
-        step_id, op_code, is_valid = step
-        assert isinstance(step_id, int) and not isinstance(step_id, bool)
-        assert isinstance(op_code, int) and not isinstance(op_code, bool)
-        assert isinstance(is_valid, bool)
-
-    serialized_steps = json.dumps(steps)
-    assert str(src.resolve()) not in serialized_steps
-    assert str(dest.resolve()) not in serialized_steps
-    assert "private" not in serialized_steps.lower()
 
 
-def test_plan_ops_never_sends_sensitive_path_variants_to_planner(tmp_path: Path) -> None:
-    executor = _make_executor(tmp_path)
-    captured: dict[str, object] = {}
-    variants = [
-        "/Users/name/Documents/secret.txt",
-        "../secrets/.env",
-        "./private/key.pem",
-        "~/Library/Application Support/app/config.json",
-        "C:\\Users\\name\\Desktop\\passwords.txt",
-        "C:/Users/name/Desktop/passwords.txt",
-        "\\\\server\\share\\finance.xlsx",
-        "\\\\?\\C:\\Users\\name\\AppData\\Local\\token.db",
-        "\\\\.\\pipe\\sensitive",
-        "file:///Users/name/Downloads/file.txt",
-        "smb://server/share/confidential.pdf",
-        "afp://nas/share/archive.zip",
-        "ftp://host/private.txt",
-        "%2FUsers%2Fname%2FSecrets%2Fdb.sqlite",
-        "%252FUsers%252Fname%252FSecrets%252Fdb.sqlite",
-        "L1VzZXJzL25hbWUvc2VjcmV0LnR4dA==",
-        "C:\\PROGRA~1\\Private\\a.txt",
-        "file.txt:stream",
-        "$HOME/.ssh/id_rsa",
-        "%USERPROFILE%\\Desktop\\notes.txt",
-        "．．/．．/private.txt",
-        "／Users／name／secret.txt",
-        "C：＼Users＼name＼secret.txt",
-        "dir\u200b/hidden.txt",
-        "dir\u2066/rtl.txt\u2069",
-        "name\x00hidden.txt",
-    ]
-
-    class _CapturePlanner:
-        version = "capture"
-
-        def analyze_complexity(self, *, steps, dependency_count):
-            captured["steps"] = steps
-            captured["dependency_count"] = dependency_count
-            return {"score": 1, "level": "low", "strategy": "linear", "factors": {}}
-
-        def plan_order(self, *, step_count, dependencies):
-            captured["dependencies"] = dependencies
-            return {
-                "engine": "unified-planning",
-                "engine_version": self.version,
-                "engine_name": "capture",
-                "status": "SOLVED_SATISFICING",
-                "ordered_indices": list(range(step_count)),
-            }
-
-    # Patch the planner on the plugin, not the executor.
-    executor.get("plan_ops")._planner = _CapturePlanner()
-    ops = [{"op": "delete", "src": variant} for variant in variants]
-    planned = executor.execute("plan_ops", {"ops": ops})
-
-    assert isinstance(planned["output"].get("plan_id"), str)
-    serialized = json.dumps(
-        {
-            "steps": captured.get("steps", []),
-            "dependencies": captured.get("dependencies", []),
-        },
-        ensure_ascii=False,
-    )
-    for variant in variants:
-        assert variant not in serialized
-
-    steps = captured.get("steps", [])
-    assert isinstance(steps, list)
-    assert len(steps) == len(variants)
-    for step in steps:
-        assert isinstance(step, (list, tuple))
-        assert len(step) == 3
-        assert isinstance(step[0], int) and not isinstance(step[0], bool)
-        assert isinstance(step[1], int) and not isinstance(step[1], bool)
-        assert isinstance(step[2], bool)
 
 
-def test_planner_security_violation_locks_planner_session(tmp_path: Path) -> None:
-    executor = _make_executor(tmp_path)
-
-    class _FailingPlanner:
-        version = "fail"
-
-        def analyze_complexity(self, *, steps, dependency_count):
-            _ = (steps, dependency_count)
-            raise UnifiedPlanningSecurityError("intentional test security trip")
-
-        def plan_order(self, *, step_count, dependencies):
-            _ = (step_count, dependencies)
-            raise AssertionError("plan_order should not be reached")
-
-    # Patch the planner on the plugin, not the executor.
-    executor.get("planner")._planner = _FailingPlanner()
-    with pytest.raises(ToolExecutionError, match="(?i)security"):
-        executor.execute(
-            "planner",
-            {"mode": "analyze", "goal": "Lock planner", "ops": [{"op": "delete", "src": "x"}]},
-        )
-
-    with pytest.raises(ToolExecutionError, match="(?i)lock"):
-        executor.execute(
-            "planner",
-            {"mode": "analyze", "goal": "Should remain locked", "ops": []},
-        )
 
 
-def test_plan_ops_privacy_payload_reports_strict_policy(tmp_path: Path) -> None:
-    executor = _make_executor(tmp_path)
-    src = tmp_path / "a.txt"
-    src.write_text("x")
-
-    planned = executor.execute("plan_ops", {"ops": [{"op": "delete", "src": str(src)}]})
-    privacy = planned["output"].get("privacy", {})
-
-    assert isinstance(privacy, dict)
-    assert privacy.get("policy_version") == "v2-strict-no-text"
-    assert privacy.get("boundary_payload_mode") == "numeric_boolean_only"
-    assert privacy.get("string_payload_blocked") is True
-    assert privacy.get("binary_payload_blocked") is True
-    assert privacy.get("path_data_sent_to_unified_planning") is False
-    assert privacy.get("policy_attestation_verified") is True
-    assert privacy.get("package_hash_verified") is True
-    assert privacy.get("package_hash_pinned") is False
-    assert privacy.get("package_hash_auto_rotate_enabled") is False
-    assert isinstance(privacy.get("policy_checksum"), str)
-    assert isinstance(privacy.get("package_hash"), str)
 
 
 def test_apply_ops_rejects_invalid_stop_on_error_type(tmp_path: Path) -> None:

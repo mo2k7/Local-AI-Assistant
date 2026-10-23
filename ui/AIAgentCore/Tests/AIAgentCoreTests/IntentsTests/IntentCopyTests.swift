@@ -87,7 +87,6 @@ final class IntentCopyTests: XCTestCase {
         XCTAssertEqual(IntentCopy.header(toolName: "read_screen", eventKind: .toolStart), "Reading the screen…")
         XCTAssertEqual(IntentCopy.header(toolName: "metadata",    eventKind: .toolStart), "Checking file details…")
         XCTAssertEqual(IntentCopy.header(toolName: "plan_ops",    eventKind: .toolStart), "Planning…")
-        XCTAssertEqual(IntentCopy.header(toolName: "planner",     eventKind: .toolStart), "Planning…")
     }
 
     func test_header_unknownTool_fallsBackToWorking() {
@@ -123,7 +122,7 @@ final class IntentCopyTests: XCTestCase {
         let tools = [
             "search_files", "read_document", "browse_web", "manage_notes",
             "apply_ops", "create_dir", "open_item",
-            "read_screen", "metadata", "plan_ops", "planner"
+            "read_screen", "metadata", "plan_ops"
         ]
         for tool in tools {
             let verb = IntentCopy.actionVerb(tool: tool)
@@ -143,7 +142,6 @@ final class IntentCopyTests: XCTestCase {
         XCTAssertEqual(IntentCopy.actionVerb(tool: "read_screen"),   "reading the screen")
         XCTAssertEqual(IntentCopy.actionVerb(tool: "metadata"),      "checking file details")
         XCTAssertEqual(IntentCopy.actionVerb(tool: "plan_ops"),      "planning")
-        XCTAssertEqual(IntentCopy.actionVerb(tool: "planner"),       "planning")
     }
 
     func test_actionVerb_unknownTool_returnsFallback() {

@@ -143,8 +143,6 @@ class TestSpecificTiers:
     def test_plan_ops_is_T0(self) -> None:
         assert self._tier("plan_ops.json") == "T0"
 
-    def test_planner_is_T0(self) -> None:
-        assert self._tier("planner.json") == "T0"
 
     def test_open_item_is_T2(self) -> None:
         assert self._tier("open_item.json") == "T2"

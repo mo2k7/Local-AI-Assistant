@@ -427,7 +427,6 @@ async def run_server(
     plan_mode_option_learning_global: dict[str, dict[str, float]] = {}
     destructive_tool_names = {"apply_ops", "computer_use"}
     plan_mode_allowed_tools = {
-        "planner",
         "plan_ops",
         "search_files",
         "read_document",
@@ -1167,16 +1166,13 @@ def main(args: list[str] | None = None) -> int:
         from agent_host.adapters.tools.create_directory import CreateDirectoryPlugin
         from agent_host.adapters.tools.open_item import OpenItemPlugin
         from agent_host.adapters.tools.read_document import ReadDocumentPlugin
-        from agent_host.adapters.tools.planner import PlannerPlugin
         from agent_host.adapters.tools.plan_ops import PlanOpsPlugin
         from agent_host.adapters.tools.apply_ops import ApplyOpsPlugin
         from agent_host.adapters.tools.browse_web import BrowseWebPlugin
         from agent_host.adapters.tools.search_files import SearchFilesPlugin
         from agent_host.adapters.storage.in_memory_plan_store import InMemoryPlanStore
-        from agent_host.planning import UnifiedPlanningEngine
 
         cli_plan_store = InMemoryPlanStore()
-        cli_planner_engine = UnifiedPlanningEngine()
         cli_roots = [root.expanduser().resolve(strict=False) for root in config.allowed_roots]
         cli_roots = list(dict.fromkeys(cli_roots))
 
@@ -1185,8 +1181,7 @@ def main(args: list[str] | None = None) -> int:
             (CreateDirectoryPlugin, {"allowed_roots": cli_roots}),
             (OpenItemPlugin, {"allowed_roots": cli_roots, "enable": config.enable_open_item}),
             (ReadDocumentPlugin, {"allowed_roots": cli_roots}),
-            (PlannerPlugin, {"planner_engine": cli_planner_engine, "plan_store": cli_plan_store, "allowed_roots": cli_roots}),
-            (PlanOpsPlugin, {"planner_engine": cli_planner_engine, "plan_store": cli_plan_store, "allowed_roots": cli_roots}),
+            (PlanOpsPlugin, {"plan_store": cli_plan_store, "allowed_roots": cli_roots}),
             (ApplyOpsPlugin, {"plan_store": cli_plan_store, "allowed_roots": cli_roots, "enable_open_item": config.enable_open_item}),
             (BrowseWebPlugin, {}),
             (SearchFilesPlugin, {"allowed_roots": cli_roots, "search_scan_limit": max(200, int(config.search_scan_limit))}),

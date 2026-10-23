@@ -4362,7 +4362,7 @@ final class AppState: ObservableObject {
     private func shouldSuppressToolCallCard(_ toolCall: ToolCall) -> Bool {
         let modeForActivePrompt = activePromptExecutionMode ?? executionMode
         guard modeForActivePrompt == .plan else { return false }
-        return toolCall.name == "planner"
+        return false
     }
 
     private func updateBrowsePolicyNotice(from toolCall: ToolCall?) {

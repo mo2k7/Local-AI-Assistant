@@ -576,7 +576,7 @@ fileprivate func toolIcon(for tool: String) -> String {
     case "open_item":          return "arrow.up.forward.app"
     case "read_screen":        return "rectangle.on.rectangle"
     case "metadata":           return "info.circle"
-    case "plan_ops", "planner": return "list.bullet.rectangle"
+    case "plan_ops": return "list.bullet.rectangle"
     default:                   return "hand.raised"
     }
 }

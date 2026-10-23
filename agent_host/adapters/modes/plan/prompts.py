@@ -48,7 +48,7 @@ def get_plan_mode_header(
     if requires_unified_planning:
         header += (
             "This prompt indicates actionable file-operations.\n"
-            "Use unified planning via `planner`/`plan_ops` early.\n"
+            "Use `plan_ops` to produce a reviewable file-operation plan.\n"
             "Limit pre-planning discovery calls (`search_files`, "
             "`read_document`) to "
             f"{discovery_budget} before producing a plan.\n"
