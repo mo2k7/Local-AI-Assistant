@@ -65,10 +65,15 @@ import Testing
                                       hardDeniedWrites: [URL(fileURLWithPath: "/private/tmp/ctrl")])
     let lines = profile.split(separator: "\n").map(String.init)
     let deny = try! #require(lines.firstIndex { $0.hasPrefix("(deny file-write* ") && $0.contains("Library") })
-    let reallow = try! #require(lines.firstIndex { $0.contains("(literal \"/Users/someone/.zshrc\")") })
+    // A path that doesn't exist yet is granted as a subtree (Ruling 77) …
+    let reallow = try! #require(lines.firstIndex { $0.contains("(subpath \"/Users/someone/.zshrc\")") })
+    // … the protected denies are emitted again after it (step 5b) …
+    let redeny = try! #require(lines.lastIndex { $0.hasPrefix("(deny file-write* ") && $0.contains("Library") })
+    // … and the exactly named protected path is re-allowed alone, after that.
+    let exact = try! #require(lines.lastIndex { $0.contains("(subpath \"/Users/someone/.zshrc\")") })
     let hard = try! #require(lines.firstIndex { $0.contains("/private/tmp/ctrl") })
-    #expect(deny < reallow)
-    #expect(reallow < hard)                                          // the control folder can't be re-allowed
+    #expect(deny < reallow && reallow < redeny && redeny < exact)
+    #expect(exact < hard)                                            // the control folder can't be re-allowed
 }
 
 @Test func sandboxQuoteEscapesQuotesAndBackslashes() {

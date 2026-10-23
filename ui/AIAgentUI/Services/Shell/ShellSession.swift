@@ -608,13 +608,37 @@ actor ShellSession {
             if rest.contains("/") { return .failure("approved path resolves into a protected folder") }
         }
         // Never re-open a concrete denied subtree (~/.ssh, ~/.config, ~/Library)
-        // unless the request names exactly it.
+        // from inside it.
         for denied in deniedResolvedPaths() {
             let d = Self.normalise(denied)
-            if r == d { continue }                                   // the exact denied path: allowed per the ruling
             if r.hasPrefix(d + "/") { return .failure("approved path resolves into a protected folder") }
         }
+        // Ruling 77: a folder grant is a subtree grant: never one that is or
+        // contains home, `/`, `/Users`, `/Volumes`, `/private`, `/Library`,
+        // `/System`, `/Applications` or a denied subtree root.
+        if SandboxProfile.isGrantFolder(resolved), let broad = broadGrantRoot(r) ?? broadGrantRoot(resolvedPath.lowercased(),
+                                                                                             normalised: false) {
+            return .failure(Self.broadGrantRefusal + " (\(broad))")
+        }
         return .success(resolved)
+    }
+
+    static let broadGrantRefusal = "approved folder is or contains your home folder, a system folder or a "
+        + "protected folder; name the specific files instead"
+
+    /// Ruling 77: the refused root a folder grant at normalised path `r` would
+    /// cover (equal to or containing it), or nil.
+    private func broadGrantRoot(_ r: String, normalised: Bool = true) -> String? {
+        var roots = ["/", "/Users", "/Volumes", "/private", "/Library", "/System", "/Applications"]
+        roots += [home.path] + SandboxProfile.defaultDeniedWrites(home: home)
+            .filter { $0.lastPathComponent != SandboxProfile.dotEntriesComponent }.map(\.path)
+        for root in roots {
+            for spelling in Set([root, SandboxProfile.canonicalPath(root) ?? root]) {
+                let n = normalised ? Self.normalise(spelling) : spelling.lowercased()
+                if r == n || n.hasPrefix(r == "/" ? "/" : r + "/") || r == "/" { return root }
+            }
+        }
+        return nil
     }
 
     /// Resolved concrete denied subtrees (the named directories; the home

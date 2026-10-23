@@ -14,7 +14,13 @@ import Foundation
 ///  4. `deniedWrites` (sensitive home paths) AND the repo/dir files the owner's
 ///     own tools auto-execute (`.git/hooks`, `.git/config`, `.envrc`, …; C2)
 ///     are denied again, inside the roots too;
-///  5. `extraWritePaths` (approved by the owner) are re-allowed;
+///  5. `extraWritePaths` (approved by the owner) are re-allowed: a folder (or
+///     a path that doesn't exist yet) as a subtree, an existing file exactly;
+///  5b. Ruling 77: the step-4 denies are emitted AGAIN, so a subtree grant
+///     never re-opens a protected path beneath it (`D/.ssh`, `D/.zshrc`,
+///     `D/Library`, `D/repo/.git/hooks`, …); then an approved path that is
+///     ITSELF protected (named exactly, e.g. `<repo>/.git/config` for Ruling
+///     60, or the new `<dest>/.git` of a `git init`) is re-allowed, alone;
 ///  6. `hardDeniedWrites` (the session's control folder) are denied last, so
 ///     nothing can re-allow them;
 ///  7. no other terminal is read/write-able, only the shell's own pty (I5);
@@ -81,7 +87,9 @@ enum SandboxProfile {
     /// Residual (documented): a bare repo dir NOT named `.git` is writable, but
     /// the owner's git only runs it if something points at it — which is denied
     /// — or the owner runs git inside it directly.
-    static var autorunDenyRegexes: [String] {
+    static var autorunDenyRegexes: [String] { autorunRegexSources.map { "(regex \(quote($0)))" } }
+
+    static var autorunRegexSources: [String] {
         let g = ci("git")
         let sub = ["config", "hooks", "info", "commondir", "worktrees", "modules"].map(ci).joined(separator: "|")
         let subNested = ["config", "hooks", "info", "commondir", "worktrees"].map(ci).joined(separator: "|")
@@ -91,7 +99,7 @@ enum SandboxProfile {
             #"/\."# + g + "/" + ci("modules") + "/.*/(" + subNested + ")(/|$)",
             #"/\."# + ci("envrc") + "$",
             #"/\."# + ci("direnv") + "(/|$)",
-        ].map { "(regex \(quote($0)))" }
+        ]
     }
     /// Added only for an approved network run: DNS and TLS trust evaluation.
     static let networkMachServices = [
@@ -133,8 +141,16 @@ enum SandboxProfile {
 
         // extraWritePaths (approved, per run) may re-allow a specific denied
         // path — e.g. `<repo>/.git/config` for one `git remote add`.
-        let extra = extraWritePaths.flatMap { allowFilters($0, directory: isDirectory($0)) }
-        if !extra.isEmpty { lines.append("(allow file-write* " + extra.joined(separator: " ") + ")") }
+        let extra = extraWritePaths.flatMap { allowFilters($0, directory: isGrantFolder($0)) }
+        if !extra.isEmpty {
+            lines.append("(allow file-write* " + extra.joined(separator: " ") + ")")
+            // Ruling 77: a grant never re-opens anything protected beneath it …
+            lines.append("(deny file-write* " + denied.joined(separator: " ") + ")")
+            // … unless that exact protected path is the one the owner approved.
+            let exact = extraWritePaths.filter { isProtected($0, deniedWrites: deniedWrites) }
+                .flatMap { allowFilters($0, directory: isGrantFolder($0)) }
+            if !exact.isEmpty { lines.append("(allow file-write* " + exact.joined(separator: " ") + ")") }
+        }
 
         let hard = hardDeniedWrites.flatMap(denyFilters)
         if !hard.isEmpty { lines.append("(deny file-write* " + hard.joined(separator: " ") + ")") }
@@ -200,6 +216,45 @@ enum SandboxProfile {
     private static func isDirectory(_ url: URL) -> Bool {
         var isDir: ObjCBool = false
         return FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir) && isDir.boolValue
+    }
+
+    /// A grant covers a subtree for an existing folder AND for a path that doesn't
+    /// exist yet (a folder the command creates: an extract / clone target);
+    /// only an existing non-folder is granted exactly. Protected entries beneath
+    /// stay denied either way (Ruling 77, step 5b).
+    static func isGrantFolder(_ url: URL) -> Bool {
+        var isDir: ObjCBool = false
+        let exists = FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir)
+        return !exists || isDir.boolValue
+    }
+
+    /// Ruling 77: `url` itself is a protected path: a denied home path or inside
+    /// one, a top-level home dot entry, or a repo/dir auto-run file (C2). Case-
+    /// insensitive (APFS); a false positive only re-allows exactly the approved path.
+    static func isProtected(_ url: URL, deniedWrites: [URL]) -> Bool {
+        guard let real = canonicalPath(url.path) else { return false }
+        let path = real.lowercased()
+        for denied in deniedWrites {
+            if denied.lastPathComponent == dotEntriesComponent {
+                for parent in Set([canonicalPath(denied.deletingLastPathComponent().path),
+                                   lexical(denied.deletingLastPathComponent().path)].compactMap { $0 }) {
+                    if path.hasPrefix((parent == "/" ? "" : parent.lowercased()) + "/.") { return true }
+                }
+                continue
+            }
+            for root in Set([canonicalPath(denied.path), lexical(denied.path)].compactMap { $0 }) {
+                let r = root.lowercased()
+                if path == r || path.hasPrefix(r + "/") { return true }
+            }
+        }
+        return autorunPatterns.contains { regex in
+            regex.firstMatch(in: real, range: NSRange(real.startIndex..., in: real)) != nil
+        }
+    }
+
+    /// The C2 auto-run patterns, compiled (the same text as `autorunDenyRegexes`).
+    private static let autorunPatterns: [NSRegularExpression] = autorunRegexSources.compactMap {
+        try? NSRegularExpression(pattern: $0)
     }
 
     // MARK: Paths and escaping
