@@ -521,3 +521,28 @@ def test_unknown_program_card_text_and_interactive_advice(tmp_path) -> None:
     assert "runs a program the app doesn't recognise (frobnicate)" in r.reasons
     r = classify("less notes.txt", cwd=root, allowed_roots=[root], home=root)
     assert r.refusal and "files read" in r.refusal and "line range" in r.refusal
+
+
+def test_git_blame_is_card_less_only_inside_roots_with_no_base_change(tmp_path) -> None:
+    # Ruling 76b addendum.
+    from agent_host.adapters.tools.shell.classifier import classify
+
+    home = tmp_path.resolve()
+    proj = home / "proj"
+    (proj / "src").mkdir(parents=True)
+    _git("init", "-q", cwd=proj)
+    (proj / "src" / "main.py").write_text("x\n")
+    (home / ".ssh").mkdir()
+    (home / ".ssh" / "id_rsa").write_text("k")
+    (home / "outside.py").write_text("x\n")
+
+    def card_free(command: str) -> bool:
+        r = classify(command, cwd=proj, allowed_roots=[proj], home=home)
+        return r.read_only and r.confident and r.refusal is None
+
+    assert card_free("git blame src/main.py")
+    for command in ("git -C ~/.ssh blame id_rsa", "git blame ../.ssh/id_rsa", "git blame ../outside.py",
+                    "git blame /etc/hosts", "git -C src blame main.py", "git -c x.y=z blame src/main.py",
+                    "git --git-dir=.git blame src/main.py", "git --work-tree=. blame src/main.py",
+                    "GIT_DIR=.git git blame src/main.py", "GIT_WORK_TREE=. git blame src/main.py"):
+        assert not card_free(command), command

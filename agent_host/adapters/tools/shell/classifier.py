@@ -2260,11 +2260,23 @@ class _Analysis:
             # words[0] is the program, so the subcommand sits at words[i + 1].
             self.git_read_only(sub, rest, words, i + 1, depth, self._git_path_exists(args[:i]))
             return
-        if sub == "blame":  # Ruling 76b: one path, allowlisted options, card-less
+        if sub == "blame":  # Ruling 76b (+ addendum): one path, allowlisted options, card-less
             parsed_blame = _git_blame_args(rest)
             if isinstance(parsed_blame, str):
                 self.risky(parsed_blame)
-            elif depth == 0:
+                return
+            # No repository base change (-C, --git-dir, --work-tree, -c; GIT_DIR/GIT_WORK_TREE
+            # in the env prefix are refused as env injection), and the path, resolved against
+            # the cwd, inside the allowed folders (the output filter is no safety net here).
+            if any(g not in ("--no-pager", "-P", "--no-optional-locks") for g in args[:i]):
+                self.risky("runs git blame with a changed repository or setting")
+                return
+            resolved = self._resolve_all(parsed_blame[1])
+            if not resolved or any(p is None or not any(_under(p, root, fold_case=False)
+                                                        for root in self.roots) for p in resolved):
+                self.risky("runs git blame on a file outside the allowed folders")
+                return
+            if depth == 0:
                 self.git_hardening.append((words, i + 1, sub))
             return
         if low in _GIT_MUTATING:
