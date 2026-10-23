@@ -50,6 +50,7 @@ from agent_host.adapters.tools.shell.command_parts import (
     GitConfigRun,
     GitCreation,
     git_config_run,
+    path_folder_grant,
     git_creation,
     repo_creation_writes,
     simple_commands,
@@ -444,7 +445,7 @@ class ShellPlugin:
         # Ruling 77g (J1): an existing repository's protected paths (its config) only for
         # one simple git command run as argv with an allowlisted key.
         if repo_paths:
-            config_run = git_config_run(command, repo_paths)
+            config_run = git_config_run(command, repo_paths, roots=self._roots)
             if isinstance(config_run, GitConfigRun) and not assessment.sudo:
                 plan.git_argv = config_run.argv
                 plan.git_network = assessment.network
@@ -464,6 +465,11 @@ class ShellPlugin:
         plan.extra_write_paths = list(dict.fromkeys([*assessment.outside_writes, *repo_paths]))
         if background and (plan.extra_write_paths or plan.git_argv):
             return BACKGROUND_GRANT_REFUSAL
+        # Ruling 77j (M2): never a grant inside a folder on the base PATH (the app refuses it).
+        base_path = getattr(self._client, "base_path", "") or ""
+        on_path = path_folder_grant(plan.extra_write_paths, home=self._home, base_path=base_path)
+        if on_path is not None:
+            return on_path
         if plan.extra_write_paths:
             shown = plan.extra_write_paths[:CARD_PATH_LIMIT]
             more = len(plan.extra_write_paths) - len(shown)

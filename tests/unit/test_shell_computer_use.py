@@ -397,16 +397,11 @@ def test_backend_applies_the_shared_grant_rules() -> None:
     # so the backend never issues a grant the app refuses, and vice versa.
     import json
 
-    from agent_host.adapters.tools.shell.classifier import is_broad_folder
     from agent_host.adapters.tools.shell.command_parts import git_config_key_safe
 
     rules = json.loads((Path(__file__).resolve().parents[1] / "fixtures" / "shell" /
                         "grant_rules.json").read_text())
-    home = "/Users/fixture-home"
-    for path in rules["broad_folders"]["refused"]:
-        assert is_broad_folder(path.replace("{home}", home), home), path
-    for path in rules["broad_folders"]["allowed"]:
-        assert not is_broad_folder(path.replace("{home}", home), home), path
+    # broad_folders: test_backend_applies_the_shared_refused_grant_paths (Ruling 77j).
     for key in rules["git_config_keys"]["safe"]:
         assert git_config_key_safe(key), key
     for key in rules["git_config_keys"]["unsafe"]:
@@ -540,3 +535,159 @@ def test_rsync_remote_shell_is_only_ssh_with_allowlisted_options(roots) -> None:
     for shell in ("ssh", "ssh -p 22", "ssh -p22 -q", "ssh -o Port=2222 -o BatchMode=yes",
                   "ssh -oPort=2222", "/usr/bin/ssh -p 22"):
         assert not _rsync_remote_shell_dynamic(["-e", shell, "a", "h:b"]), shell
+
+
+# --- Ruling 77j: an ALLOWLIST inside .git; remote URLs; program folders; protected folders --
+
+
+FIXTURE_HOME = "/Users/fixture-home"
+FIXTURE_TMP = "/private/var/folders/zz/fixture/T"
+
+
+def _fill(text: str, root: str = "/Users/fixture-home/proj") -> str:
+    return (text.replace("{home}", FIXTURE_HOME).replace("{tmp}", FIXTURE_TMP)
+            .replace("{root}", root))
+
+
+def test_backend_applies_the_shared_git_internal_rules() -> None:
+    # The app's twin (GrantRulesFixtureTests.swift) checks the same paths against the
+    # profile's own regexes and real sandbox-exec.
+    from agent_host.adapters.tools.shell.classifier import git_dir_write_allowed
+
+    cases = _rules()["git_internal_paths"]
+    for base in ("/Users/x/proj/.git/", "/Users/x/proj/.GIT/", "/tmp/r/sub/.Git/"):
+        for rel in cases["writable"]:
+            assert git_dir_write_allowed(base + rel), base + rel
+        for rel in cases["protected"]:
+            assert not git_dir_write_allowed(base + rel), base + rel
+    # Only paths inside a .git are judged; the .git entry itself is never writable.
+    assert git_dir_write_allowed("/Users/x/proj/src/objects/info/alternates")
+    assert not git_dir_write_allowed("/Users/x/proj/.git")
+
+
+def test_backend_applies_the_shared_refused_grant_paths() -> None:
+    from agent_host.adapters.tools.shell.classifier import is_broad_folder, refused_grant_root
+
+    rules = _rules()
+    paths = rules["refused_grant_paths"]
+    path_dirs = [_fill(p) for p in paths["path"]]
+    for path in paths["refused"]:
+        assert refused_grant_root(_fill(path), FIXTURE_HOME, path_dirs=path_dirs,
+                                  user_temp=FIXTURE_TMP), path
+    for path in paths["allowed"]:
+        assert refused_grant_root(_fill(path), FIXTURE_HOME, path_dirs=path_dirs,
+                                  user_temp=FIXTURE_TMP) is None, path
+    broad = rules["broad_folders"]
+    for path in broad["refused"]:
+        assert is_broad_folder(_fill(path), FIXTURE_HOME, path_dirs=path_dirs,
+                               user_temp=FIXTURE_TMP), path
+    for path in broad["allowed"]:
+        assert not is_broad_folder(_fill(path), FIXTURE_HOME, path_dirs=path_dirs,
+                                   user_temp=FIXTURE_TMP), path
+
+
+def test_backend_applies_the_shared_remote_url_rules() -> None:
+    from agent_host.adapters.tools.shell.command_parts import git_remote_problem
+
+    root = "/Users/fixture-home/proj"
+    cases = _rules()["git_remote_argv"]
+    for argv in cases["accepted"]:
+        assert git_remote_problem([_fill(a, root) for a in argv], [root]) is None, argv
+    for argv in cases["refused"]:
+        assert git_remote_problem([_fill(a, root) for a in argv], [root]) is not None, argv
+
+
+def test_review_chain_sparse_checkout_and_config_worktree_get_nothing(repo_roots) -> None:
+    # J2: step 1 (git sparse-checkout) gets no config grant; step 2 (planting
+    # .git/config.worktree) is refused in computer use: it is a protected .git file.
+    from agent_host.adapters.tools.shell.command_parts import GIT_SPARSE_TEXT, git_config_run
+
+    home, repo, _ = repo_roots
+    config = str(repo / ".git" / "config")
+
+    def cu(command: str) -> ComputerShellRights | str:
+        return assess_for_computer_use(command, cwd=str(repo), allowed_roots=[home], home=home)
+
+    for command in ("git sparse-checkout set x", "git sparse-checkout init --cone",
+                    "git sparse-checkout add y"):
+        refusal = cu(command)
+        assert isinstance(refusal, str) and "sparse-checkout" in refusal, command
+        assert git_config_run(command, [config]) == GIT_SPARSE_TEXT
+    for command in ("cp ../notes.cfg .git/config.worktree",
+                    "printf '[core]\\n\\tfsmonitor = x\\n' > .git/config.worktree",
+                    "cp x .GIT/Config.Worktree", "cp x .git/config.lock", "cp x .git/hooks/pre-push",
+                    "echo x > .git/info/exclude", "echo x > .git/objects/info/alternates",
+                    "touch .git/foo", "mkdir -p .git/worktrees/w", "echo x > .git/commondir",
+                    "mv .git .git2", "rm -rf .git"):
+        refusal = cu(command)
+        assert isinstance(refusal, str) and ".git" in refusal, (command, refusal)
+    # Ordinary git data inside the allowed folder needs no right at all.
+    for command in ("cp HEAD.bak .git/ORIG_HEAD", "touch .git/refs/heads/topic",
+                    "echo x > notes.txt"):
+        assert cu(command) == ComputerShellRights(), command
+    # Outside the allowed folders even ordinary git data gets no grant.
+    outside = repo.parent.parent / "outside"
+    refusal = cu(f"touch {outside}/r/.git/refs/heads/x")
+    assert isinstance(refusal, str) and ".git" in refusal
+
+
+def test_chat_shows_protected_git_writes_but_grants_nothing(repo_roots) -> None:
+    from agent_host.adapters.tools.shell.classifier import GIT_PROTECTED_REASON, classify
+
+    home, repo, _ = repo_roots
+    result = classify("cp notes.cfg .git/config.worktree", cwd=repo, allowed_roots=[home],
+                      home=home)
+    assert GIT_PROTECTED_REASON in result.reasons and result.outside_writes == ()
+    plain = classify("touch .git/refs/heads/topic", cwd=repo, allowed_roots=[home], home=home)
+    assert GIT_PROTECTED_REASON not in plain.reasons and plain.outside_writes == ()
+
+
+def test_remote_urls_outside_the_allowlist_get_no_config_grant(repo_roots) -> None:
+    home, repo, _ = repo_roots
+
+    def cu(command: str) -> ComputerShellRights | str:
+        return assess_for_computer_use(command, cwd=str(repo), allowed_roots=[home], home=home)
+
+    for command in ("git remote add o foo://x", "git remote add o git://example.com/r.git",
+                    "git remote set-url origin /opt/x.git", "git config remote.o.url foo://x",
+                    "git push -u foo://x main", "git config branch.main.remote foo://x"):
+        refusal = cu(command)
+        assert isinstance(refusal, str), command
+    for command in ("git remote add o https://example.com/r.git",
+                    "git remote add o git@github.com:o/r.git",
+                    f"git remote add o {home}/other.git", "git push -u origin main"):
+        rights = cu(command)
+        assert isinstance(rights, ComputerShellRights) and rights.git_argv, command
+
+
+def test_program_and_system_folders_get_no_grant_even_for_one_file(roots) -> None:
+    home, project, _ = roots
+    (project / "x").write_text("x")
+    for command in ("cp x /usr/local/bin/x", "cp x /opt/homebrew/bin/git",
+                    "tar -xf a.tar -C /opt/homebrew/bin", "cp x /Applications/A.app/Contents/x",
+                    "cp x /Library/LaunchDaemons/x.plist", "cp x /private/etc/hosts",
+                    "cp x /private/var/db/x", "touch /usr/local/share/x"):
+        refusal = narrow(command, home, project)
+        assert isinstance(refusal, str), (command, refusal)
+    # A folder on the base PATH (here ~/bin) is refused too, file by file.
+    (home / "bin").mkdir()
+    rights = assess_for_computer_use("cp x ~/bin/tool", cwd=str(project), allowed_roots=[project],
+                                     home=home, base_path=f"{home}/bin:/usr/bin:/bin")
+    assert isinstance(rights, str), rights
+    rights = assess_for_computer_use("cp x ~/notes.txt", cwd=str(project),
+                                     allowed_roots=[project], home=home,
+                                     base_path=f"{home}/bin:/usr/bin:/bin")
+    assert isinstance(rights, ComputerShellRights)
+    assert rights.extra_write_paths == (str(home / "notes.txt"),)
+
+
+def test_protected_home_folders_are_never_granted_whole(roots) -> None:
+    home, project, _ = roots
+    (home / ".aws").mkdir()
+    (home / ".zshrc").write_text("")
+    for command in ("rm -rf ~/.aws", "touch ~/.aws", "chmod 700 ~/.aws", "mv ~/.aws ~/.aws2"):
+        refusal = narrow(command, home, project)
+        assert isinstance(refusal, str) and "protected folder" in refusal, (command, refusal)
+    rights = narrow("echo 'export X=1' >> ~/.zshrc", home, project)
+    assert isinstance(rights, ComputerShellRights)
+    assert rights.extra_write_paths == (str(home / ".zshrc"),)

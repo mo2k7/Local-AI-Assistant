@@ -15,14 +15,68 @@ private func rules() throws -> [String: Any] {
     return try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
 }
 
+private let fixtureHome = "/Users/fixture-home"
+private let fixtureTemp = "/private/var/folders/zz/fixture/T"
+private let fixtureRoot = "/Users/fixture-home/proj"
+
+private func fill(_ text: String) -> String {
+    text.replacingOccurrences(of: "{home}", with: fixtureHome).replacingOccurrences(of: "{tmp}", with: fixtureTemp)
+        .replacingOccurrences(of: "{root}", with: fixtureRoot)
+}
+
+private func fixturePathDirs() throws -> [String] {
+    let paths = try #require(try rules()["refused_grant_paths"] as? [String: Any])
+    return try #require(paths["path"] as? [String]).map(fill)
+}
+
 @Test func appAppliesTheSharedBroadFolderRules() throws {
     let broad = try #require(try rules()["broad_folders"] as? [String: [String]])
-    let home = "/Users/fixture-home"
+    let dirs = try fixturePathDirs()
     for path in broad["refused"] ?? [] {
-        #expect(ShellSession.isBroadGrant(path.replacingOccurrences(of: "{home}", with: home), home: home), "\(path)")
+        #expect(ShellSession.isBroadGrant(fill(path), home: fixtureHome, pathDirs: dirs, userTemp: fixtureTemp), "\(path)")
     }
     for path in broad["allowed"] ?? [] {
-        #expect(!ShellSession.isBroadGrant(path.replacingOccurrences(of: "{home}", with: home), home: home), "\(path)")
+        #expect(!ShellSession.isBroadGrant(fill(path), home: fixtureHome, pathDirs: dirs, userTemp: fixtureTemp), "\(path)")
+    }
+}
+
+/// Ruling 77j (M2): no grant, file or folder, at or under a refused subtree or a base-PATH folder.
+@Test func appAppliesTheSharedRefusedGrantPaths() throws {
+    let paths = try #require(try rules()["refused_grant_paths"] as? [String: Any])
+    let dirs = try fixturePathDirs()
+    for path in try #require(paths["refused"] as? [String]) {
+        #expect(ShellSession.refusedGrantRoot(fill(path), home: fixtureHome, pathDirs: dirs, userTemp: fixtureTemp) != nil,
+                "\(path)")
+    }
+    for path in try #require(paths["allowed"] as? [String]) {
+        #expect(ShellSession.refusedGrantRoot(fill(path), home: fixtureHome, pathDirs: dirs, userTemp: fixtureTemp) == nil,
+                "\(path)")
+    }
+}
+
+/// Ruling 77j: the .git allowlist, judged by the profile's own patterns.
+@Test func appAppliesTheSharedGitInternalRules() throws {
+    let cases = try #require(try rules()["git_internal_paths"] as? [String: Any])
+    for base in ["/Users/x/proj/.git/", "/Users/x/proj/.GIT/", "/tmp/r/sub/.Git/"] {
+        for rel in try #require(cases["writable"] as? [String]) {
+            #expect(SandboxProfile.gitDirWriteAllowed(base + rel), "\(base + rel)")
+        }
+        for rel in try #require(cases["protected"] as? [String]) {
+            #expect(!SandboxProfile.gitDirWriteAllowed(base + rel), "\(base + rel)")
+        }
+    }
+    #expect(SandboxProfile.gitDirWriteAllowed("/Users/x/proj/src/objects/info/alternates"))
+    #expect(!SandboxProfile.gitDirWriteAllowed("/Users/x/proj/.git"))
+}
+
+/// Ruling 77j (M1): remote URLs a config run may record.
+@Test func appAppliesTheSharedRemoteURLRules() throws {
+    let cases = try #require(try rules()["git_remote_argv"] as? [String: Any])
+    for argv in try #require(cases["accepted"] as? [[String]]) {
+        #expect(ShellSession.gitRemoteProblem(argv.map(fill), roots: [fixtureRoot]) == nil, "\(argv)")
+    }
+    for argv in try #require(cases["refused"] as? [[String]]) {
+        #expect(ShellSession.gitRemoteProblem(argv.map(fill), roots: [fixtureRoot]) != nil, "\(argv)")
     }
 }
 

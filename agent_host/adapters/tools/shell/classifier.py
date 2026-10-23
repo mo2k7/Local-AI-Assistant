@@ -32,6 +32,7 @@ import os
 import re
 import shlex
 import stat
+import tempfile
 import time
 from collections import Counter
 from collections.abc import Callable, Iterator, Sequence
@@ -67,6 +68,12 @@ _SUDO_EDIT_REFUSAL = (
 SENSITIVE_READ_REASON = "reads sensitive file"
 _OUTSIDE_REASON = "writes outside the allowed folders"
 _PROTECTED_REASON = "writes a protected file"
+#: Ruling 77j: a write inside a repository's .git outside the allowlist below (or outside
+#: the allowed folders). The sandbox denies it; no grant can re-open it.
+GIT_PROTECTED_REASON = (
+    "writes a protected file inside a repository's .git folder (the sandbox allows only "
+    "git's ordinary data there: objects, refs, logs, index, HEAD and merge/rebase state)"
+)
 
 
 @dataclass(frozen=True)
@@ -965,10 +972,21 @@ def _short_form(path: Path | str) -> str:
     return text
 
 
-def is_broad_folder(path: Path | str, home: Path | str) -> bool:
+def is_broad_folder(
+    path: Path | str, home: Path | str, *, path_dirs: Sequence[str] = (),
+    user_temp: str | None = None,
+) -> bool:
     """Ruling 77/77g: ``path`` is (in any spelling) home, a refused root, a denied home
-    subtree, or a folder containing one. Pure path logic (shared with the app through
+    subtree, or a folder containing one; Ruling 77j: or it lies in a refused subtree or a
+    base-PATH folder. Pure path logic (shared with the app through
     ``tests/fixtures/shell/grant_rules.json``)."""
+    if refused_grant_root(path, home, path_dirs=path_dirs, user_temp=user_temp) is not None:
+        return True
+    return _broad_root_folder(path, home)
+
+
+def _broad_root_folder(path: Path | str, home: Path | str) -> bool:
+    """Ruling 77/77g: ``path`` is home, a refused root, a denied home subtree, or contains one."""
     home_path = Path(home)
     roots = [*(Path(r) for r in _REFUSED_GRANT_ROOTS), home_path, home_path / ".ssh",
              home_path / ".config", home_path / "Library"]
@@ -976,6 +994,82 @@ def is_broad_folder(path: Path | str, home: Path | str) -> bool:
     if str(path).lower().rstrip("/") in ("/system/volumes", _DATA_VOLUME):
         return True
     return any(_short_under(root, path) for root in [*roots, *resolved])
+
+
+#: Ruling 77j (M2): no grant at all (an exact file included) at or under these, in any
+#: spelling; the per-user temporary folder (where the app keeps the session's own temp
+#: folder) is the one exception under /private/var.
+_REFUSED_GRANT_SUBTREES = ("/usr", "/bin", "/sbin", "/opt", "/Applications", "/Library",
+                           "/System", "/private/etc", "/private/var", "/etc", "/var")
+
+
+_CS_DARWIN_USER_TEMP_DIR = 65537  # <unistd.h>; os.confstr_names doesn't list it
+
+
+def user_temp_dir() -> str:
+    """The per-user temporary folder (``DARWIN_USER_TEMP_DIR``, as the app resolves it)."""
+    try:
+        folder = os.confstr(_CS_DARWIN_USER_TEMP_DIR) or ""
+    except (OSError, ValueError):
+        folder = ""
+    return os.path.realpath(folder or tempfile.gettempdir())
+
+
+def refused_grant_root(
+    path: Path | str, home: Path | str, *, path_dirs: Sequence[str] = (),
+    user_temp: str | None = None,
+) -> str | None:
+    """Ruling 77j (M2): the refused folder that ``path`` (a file or a folder) lies in: a
+    system or program folder, or a folder on the base PATH; None if a grant may name it.
+    Pure path logic (shared with the app through ``tests/fixtures/shell/grant_rules.json``)."""
+    del home  # the same parameters as the app's rule; home folders are judged elsewhere
+    text = str(path)
+    if not text.startswith("/"):
+        return None
+    for folder in path_dirs:
+        if folder.startswith("/") and folder.rstrip("/") and any(
+                _short_under(text, spelling)
+                for spelling in {folder, os.path.realpath(folder)}):
+            return folder
+    temp = user_temp if user_temp is not None else user_temp_dir()
+    if temp.startswith("/") and temp.rstrip("/") and _short_under(text, temp):
+        return None
+    for root in _REFUSED_GRANT_SUBTREES:
+        if any(_short_under(text, spelling) for spelling in {root, os.path.realpath(root)}):
+            return root
+    return None
+
+
+#: Ruling 77j: what ordinary git work writes inside a .git folder (relative to it). Every
+#: other path under any .git stays denied by the sandbox (the app's
+#: ``SandboxProfile.gitAllowRegexSource``; both pinned by grant_rules.json).
+GIT_WRITABLE_DIRS = ("objects", "refs", "logs", "rebase-merge", "rebase-apply", "sequencer",
+                     "rr-cache")
+GIT_WRITABLE_FILES = (
+    "index", "HEAD", "ORIG_HEAD", "FETCH_HEAD", "MERGE_HEAD", "MERGE_MSG", "MERGE_MODE",
+    "MERGE_RR", "MERGE_AUTOSTASH", "AUTO_MERGE", "REBASE_HEAD", "CHERRY_PICK_HEAD",
+    "REVERT_HEAD", "COMMIT_EDITMSG", "SQUASH_MSG", "TAG_EDITMSG", "packed-refs",
+    "packed-refs.new", "shallow", "gc.log", "gc.pid",
+)
+_GIT_ALLOW_RE = re.compile(
+    r"/\.git/(?:(?:" + "|".join(map(re.escape, GIT_WRITABLE_DIRS)) + r")(?:/|$)|(?:"
+    + "|".join(map(re.escape, GIT_WRITABLE_FILES))
+    + r"|BISECT_[A-Za-z_]+|index\.stash\.[0-9]+|next-index-[0-9]+)(?:\.lock)?$)",
+    re.IGNORECASE)
+#: Inside ``objects``: alternates files, and the objects / objects/info entries themselves
+#: (so a prepared folder can't be renamed into place with an alternates file inside).
+_GIT_INNER_DENY_RE = re.compile(
+    r"/\.git/objects(?:/info(?:/(?:alternates|http-alternates))?)?$", re.IGNORECASE)
+_GIT_INSIDE_RE = re.compile(r"/\.git(?:/|$)", re.IGNORECASE)
+
+
+def git_dir_write_allowed(path: Path | str) -> bool:
+    """Ruling 77j: False for a path inside any ``.git`` (or the entry itself) that ordinary
+    git work doesn't write; True for allowlisted ones and for paths outside any .git."""
+    text = str(path)
+    if not _GIT_INSIDE_RE.search(text):
+        return True
+    return bool(_GIT_ALLOW_RE.search(text)) and not _GIT_INNER_DENY_RE.search(text)
 
 
 def _short_under(path: Path | str, base: Path | str) -> bool:
@@ -993,8 +1087,13 @@ BROAD_GRANT_REFUSAL = (
     "instead (for example `cp a.txt ~/a.txt`), or work inside your allowed folders."
 )
 PROTECTED_GRANT_REFUSAL = (
-    "it would extract or clone into {path}, a protected folder, so it can't be approved. "
-    "Use a new folder or one inside your allowed folders."
+    "it would write into all of {path}, a protected folder, so it can't be approved. Name "
+    "an exact file instead (such as ~/.zshrc), or use a new folder or one inside your "
+    "allowed folders."
+)
+PROGRAM_FOLDER_REFUSAL = (
+    "it would write {path}, inside a system or program folder (programs the owner runs live "
+    "there), so it can't be approved. Work inside your allowed folders instead."
 )
 
 
@@ -1231,6 +1330,7 @@ class _Analysis:
         self.reasons: list[str] = []
         self.outside: list[str] = []
         self.protected_write = False
+        self.git_protected_write = False
         # Argument write targets of the segment being analysed: each entry lets
         # check_reads skip one occurrence of that word in the same segment only.
         self.seg_written: Counter[str] = Counter()
@@ -1260,6 +1360,8 @@ class _Analysis:
     def result(self) -> CommandAssessment:
         if self.protected_write:
             self.risky(_PROTECTED_REASON)
+        if self.git_protected_write:
+            self.risky(GIT_PROTECTED_REASON)
         if any(not self._is_protected_home(Path(p)) for p in self.outside):
             self.risky(_OUTSIDE_REASON)
         read_only = self.read_only and self.refusal is None
@@ -1321,7 +1423,7 @@ class _Analysis:
         or a denied home subtree (``~/.ssh``, ``~/.config``, ``~/Library``)."""
         if path.exists() and not path.is_dir():
             return False  # an existing file is granted exactly; a new path is a subtree
-        return is_broad_folder(path, self.home)
+        return _broad_root_folder(path, self.home)
 
     def write(self, token: str, *, argument: bool = True, folder_grant: bool = False) -> None:
         """Record a write. ``folder_grant``: the command writes unknown names inside
@@ -1335,14 +1437,27 @@ class _Analysis:
                            confident=False)
                 continue
             inside = any(_under(path, root, fold_case=False) for root in self.roots)
+            # Ruling 77j: inside a .git only git's ordinary data, and only inside the
+            # allowed folders; everything else there gets no grant (the sandbox denies it).
+            if _GIT_INSIDE_RE.search(str(path)) and not (inside and git_dir_write_allowed(path)):
+                self.git_protected_write = True
+                continue
             protected = self._is_protected_home(path)
             if protected:
                 self.protected_write = True
             if not inside or protected:
+                # Ruling 77j: sandbox grants only (a sudo run has none: the owner sees
+                # its writes on the Touch ID card).
+                if (not self.sudo and refused_grant_root(path, self.home) is not None
+                        and not self._broad_folder(path)):
+                    self.refuse(PROGRAM_FOLDER_REFUSAL.format(path=path))
+                    continue
                 if self._broad_folder(path):
                     self.refuse(BROAD_GRANT_REFUSAL.format(path=path))
                     continue
-                if folder_grant and protected and path.is_dir():
+                # Ruling 77j (M3): an existing protected home folder is never granted
+                # whole (the app refuses it too); only exact files can be named.
+                if not self.sudo and protected and path.is_dir():
                     self.refuse(PROTECTED_GRANT_REFUSAL.format(path=path))
                     continue
                 text = str(path)

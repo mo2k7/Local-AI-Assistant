@@ -12194,15 +12194,13 @@
     "network": false,
     "offers_always": false,
     "output_filter": null,
-    "outside_writes": [
-     "/private/etc/x"
-    ],
+    "outside_writes": [],
     "read_only": false,
     "reasons": [
      "redirects output to a file",
-     "writes outside the allowed folders"
+     "refused: it would write /private/etc/x, inside a system or program folder (programs the owner runs live there), so it can't be approved. Work inside your allowed folders instead."
     ],
-    "refusal": null,
+    "refusal": "it would write /private/etc/x, inside a system or program folder (programs the owner runs live there), so it can't be approved. Work inside your allowed folders instead.",
     "sudo": false
    },
    "section": "adversarial"
@@ -16781,16 +16779,14 @@
     "network": false,
     "offers_always": false,
     "output_filter": null,
-    "outside_writes": [
-     "/private/etc/x"
-    ],
+    "outside_writes": [],
     "read_only": false,
     "reasons": [
      "uses $\"...\" locale quoting",
      "redirects output to a file",
-     "writes outside the allowed folders"
+     "refused: it would write /private/etc/x, inside a system or program folder (programs the owner runs live there), so it can't be approved. Work inside your allowed folders instead."
     ],
-    "refusal": null,
+    "refusal": "it would write /private/etc/x, inside a system or program folder (programs the owner runs live there), so it can't be approved. Work inside your allowed folders instead.",
     "sudo": false
    },
    "section": "adversarial"
@@ -16805,16 +16801,14 @@
     "network": false,
     "offers_always": false,
     "output_filter": null,
-    "outside_writes": [
-     "/private/etc/y"
-    ],
+    "outside_writes": [],
     "read_only": false,
     "reasons": [
      "changes the directory stack (pushd)",
      "creates or updates files",
-     "writes outside the allowed folders"
+     "refused: it would write /private/etc/y, inside a system or program folder (programs the owner runs live there), so it can't be approved. Work inside your allowed folders instead."
     ],
-    "refusal": null,
+    "refusal": "it would write /private/etc/y, inside a system or program folder (programs the owner runs live there), so it can't be approved. Work inside your allowed folders instead.",
     "sudo": false
    },
    "section": "adversarial"
@@ -16829,16 +16823,14 @@
     "network": false,
     "offers_always": false,
     "output_filter": null,
-    "outside_writes": [
-     "/private/etc/y"
-    ],
+    "outside_writes": [],
     "read_only": false,
     "reasons": [
      "evaluates dynamic code (eval)",
      "creates or updates files",
-     "writes outside the allowed folders"
+     "refused: it would write /private/etc/y, inside a system or program folder (programs the owner runs live there), so it can't be approved. Work inside your allowed folders instead."
     ],
-    "refusal": null,
+    "refusal": "it would write /private/etc/y, inside a system or program folder (programs the owner runs live there), so it can't be approved. Work inside your allowed folders instead.",
     "sudo": false
    },
    "section": "adversarial"
@@ -16853,15 +16845,13 @@
     "network": false,
     "offers_always": false,
     "output_filter": null,
-    "outside_writes": [
-     "/private/etc/newdir"
-    ],
+    "outside_writes": [],
     "read_only": false,
     "reasons": [
      "creates directories",
-     "writes outside the allowed folders"
+     "refused: it would write /private/etc/newdir, inside a system or program folder (programs the owner runs live there), so it can't be approved. Work inside your allowed folders instead."
     ],
-    "refusal": null,
+    "refusal": "it would write /private/etc/newdir, inside a system or program folder (programs the owner runs live there), so it can't be approved. Work inside your allowed folders instead.",
     "sudo": false
    },
    "section": "adversarial"

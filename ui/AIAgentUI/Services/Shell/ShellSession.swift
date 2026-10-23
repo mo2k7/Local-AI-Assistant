@@ -599,7 +599,7 @@ actor ShellSession {
     ///   can't skip the walk (APFS is case-insensitive);
     /// - the resolved path lands under a denied subtree (home dotfiles, `~/.ssh`,
     ///   `~/Library`, `.git/…`, …) without naming exactly that denied path.
-    private func validateExtraWritePath(_ url: URL) -> Outcome<URL> {
+    private func validateExtraWritePath(_ url: URL, gitArgvRun: Bool = false) -> Outcome<URL> {
         guard url.isFileURL else { return .failure("approved path is not a file path") }
         let lexical = url.standardizedFileURL.path
         guard lexical.hasPrefix("/") else { return .failure("approved path is not absolute") }
@@ -645,8 +645,27 @@ actor ShellSession {
         if SandboxProfile.isGrantFolder(resolved), let broad = Self.broadGrantRoot(resolvedPath, home: home.path) {
             return .failure(Self.broadGrantRefusal + " (\(broad))")
         }
+        // Ruling 77j (M2): nothing in a system or program folder or a base-PATH folder,
+        // not even one file (a program the owner runs could be replaced).
+        if let root = Self.refusedGrantRoot(resolvedPath, home: home.path, pathDirs: basePathDirs, userTemp: Self.userTemp)
+            ?? Self.refusedGrantRoot(lexical, home: home.path, pathDirs: basePathDirs, userTemp: Self.userTemp) {
+            return .failure(Self.programFolderRefusal + " (\(root))")
+        }
+        // Ruling 77j (M3): an existing protected folder is never granted whole.
+        var isDir: ObjCBool = false
+        if SandboxProfile.isProtected(resolved, deniedWrites: SandboxProfile.defaultDeniedWrites(home: home)),
+           FileManager.default.fileExists(atPath: resolvedPath, isDirectory: &isDir), isDir.boolValue {
+            return .failure("approved path is a protected folder; name the specific files instead")
+        }
+        // Ruling 77j: inside a `.git` only git itself writes (the argv runs, Rulings 77f/77g).
+        if !gitArgvRun, SandboxProfile.isGitDirectory(resolved) || resolvedPath.lowercased().contains("/.git/") {
+            return .failure("approved path is inside a repository's .git folder, which only git itself writes")
+        }
         return .success(resolved)
     }
+
+    static let programFolderRefusal = "approved path is in a system or program folder, or a folder on the shell's "
+        + "PATH, so it can't be granted"
 
     static let broadGrantRefusal = "approved folder is or contains your home folder, a system folder or a "
         + "protected folder; name the specific files instead"
@@ -678,7 +697,52 @@ actor ShellSession {
         return nil
     }
 
-    static func isBroadGrant(_ path: String, home: String) -> Bool { broadGrantRoot(path, home: home) != nil }
+    static func isBroadGrant(_ path: String, home: String, pathDirs: [String] = [],
+                             userTemp: String = ShellSession.userTemp) -> Bool {
+        broadGrantRoot(path, home: home) != nil
+            || refusedGrantRoot(path, home: home, pathDirs: pathDirs, userTemp: userTemp) != nil
+    }
+
+    /// Ruling 77j (M2): no grant at all (an exact file included) at or under these, in
+    /// any spelling; the per-user temporary folder (`userTemp`, which holds the session's
+    /// own temp folder) is the one exception under /private/var.
+    static let refusedGrantSubtrees = ["/usr", "/bin", "/sbin", "/opt", "/Applications", "/Library", "/System",
+                                       "/private/etc", "/private/var", "/etc", "/var"]
+
+    /// The per-user temporary folder (`_CS_DARWIN_USER_TEMP_DIR`, resolved; the backend's
+    /// `classifier.user_temp_dir` reads the same value).
+    static let userTemp: String = {
+        var buffer = [CChar](repeating: 0, count: Int(PATH_MAX))
+        let length = confstr(_CS_DARWIN_USER_TEMP_DIR, &buffer, buffer.count)
+        let folder = length > 0 && length <= buffer.count ? String(cString: buffer) : FileManager.default.temporaryDirectory.path
+        return SandboxProfile.canonicalPath(folder) ?? folder
+    }()
+
+    /// Ruling 77j (M2): the refused folder `path` (a file or a folder) lies in: a system or
+    /// program folder, or a folder on the base PATH (`pathDirs`); nil if a grant may name
+    /// it. Pure path logic, shared with the backend (`classifier.refused_grant_root`)
+    /// through tests/fixtures/shell/grant_rules.json.
+    static func refusedGrantRoot(_ path: String, home: String, pathDirs: [String], userTemp: String) -> String? {
+        guard path.hasPrefix("/") else { return nil }
+        let p = trimmedForm(path)
+        func under(_ base: String) -> Bool {
+            Set([base, SandboxProfile.canonicalPath(base) ?? base]).contains { spelling in
+                let b = trimmedForm(spelling)
+                return b == "/" || p == b || p.hasPrefix(b + "/")
+            }
+        }
+        for dir in pathDirs where dir.hasPrefix("/") && dir != "/" && under(dir) { return dir }
+        if userTemp.hasPrefix("/"), userTemp != "/", under(userTemp) { return nil }
+        return refusedGrantSubtrees.first(where: under)
+    }
+
+    private static func trimmedForm(_ path: String) -> String {
+        let n = normalise(path)
+        return n.count > 1 && n.hasSuffix("/") ? String(n.dropLast()) : n
+    }
+
+    /// The base PATH's folders (absolute entries only).
+    private var basePathDirs: [String] { basePath.split(separator: ":").map(String.init).filter { $0.hasPrefix("/") } }
 
     /// Resolved concrete denied subtrees (the named directories; the home
     /// dotfile family is handled separately in the caller).
@@ -815,8 +879,6 @@ actor ShellSession {
                                maxPositionals: 1),
         "submodule": GitArgvTable(flags: ["-q", "--quiet", "-f", "--force", "--all"],
                                   verbs: ["init", "sync", "deinit", "set-url"], maxPositionals: 8),
-        "sparse-checkout": GitArgvTable(flags: ["--cone", "--no-cone", "--sparse-index", "--no-sparse-index"],
-                                        verbs: ["init", "set", "add"], maxPositionals: 16),
         "fetch": GitArgvTable(flags: ["-q", "--quiet", "--prune", "-p", "--tags", "--no-tags", "--set-upstream"],
                               valued: ["--filter", "--depth"], maxPositionals: 4),
         "push": GitArgvTable(flags: ["-u", "--set-upstream", "-q", "--quiet", "--tags", "--dry-run", "-n"],
@@ -828,29 +890,8 @@ actor ShellSession {
     /// Ruling 77h: nil when `argv` is exactly a table-allowed config-writing git
     /// command (with a safe key for `git config`), else why not.
     static func gitConfigArgvProblem(_ argv: [String]) -> String? {
-        guard argv.count >= 2, argv[0] == "git", let table = gitConfigTables[argv[1]] else { return gitConfigRefusal }
-        guard argv.allSatisfy({ !$0.isEmpty && !$0.contains("::") && !$0.contains("\n") && !$0.contains("\t")
-            && $0.utf8.count <= 4096 && ShellApprovalLatch.isAcceptableCommand($0) })
+        guard case .success(var positionals) = gitConfigPositionals(argv), let table = gitConfigTables[argv[1]]
         else { return gitConfigRefusal }
-        var positionals: [String] = []
-        var i = 2
-        while i < argv.count {
-            let word = argv[i]
-            let parts = word.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
-            let name = String(parts[0])
-            if table.flags.contains(word) {
-            } else if parts.count == 2, name.hasPrefix("--"), table.valued.contains(name) || table.eqOnly.contains(name) {
-            } else if table.valued.contains(word) {
-                guard i + 1 < argv.count, !argv[i + 1].hasPrefix("-") else { return gitConfigRefusal }
-                i += 1
-            } else if word.hasPrefix("-") {
-                return gitConfigRefusal
-            } else {
-                positionals.append(word)
-            }
-            i += 1
-        }
-        guard positionals.count <= table.maxPositionals else { return gitConfigRefusal }
         if let verbs = table.verbs {
             if let first = positionals.first, verbs.contains(first) {
                 positionals.removeFirst()
@@ -860,6 +901,104 @@ actor ShellSession {
         }
         if argv[1] == "config" {
             guard let key = positionals.first, gitConfigKeySafe(key) else { return gitConfigRefusal }
+        }
+        return nil
+    }
+
+    /// The positional words (verb included) of a table-allowed config-writing argv.
+    private static func gitConfigPositionals(_ argv: [String]) -> Outcome<[String]> {
+        guard argv.count >= 2, argv[0] == "git", let table = gitConfigTables[argv[1]] else {
+            return .failure(gitConfigRefusal)
+        }
+        guard argv.allSatisfy({ !$0.isEmpty && !$0.contains("::") && !$0.contains("\n") && !$0.contains("\t")
+            && $0.utf8.count <= 4096 && ShellApprovalLatch.isAcceptableCommand($0) })
+        else { return .failure(gitConfigRefusal) }
+        var positionals: [String] = []
+        var i = 2
+        while i < argv.count {
+            let word = argv[i]
+            let parts = word.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
+            let name = String(parts[0])
+            if table.flags.contains(word) {
+            } else if parts.count == 2, name.hasPrefix("--"), table.valued.contains(name) || table.eqOnly.contains(name) {
+            } else if table.valued.contains(word) {
+                guard i + 1 < argv.count, !argv[i + 1].hasPrefix("-") else { return .failure(gitConfigRefusal) }
+                i += 1
+            } else if word.hasPrefix("-") {
+                return .failure(gitConfigRefusal)
+            } else {
+                positionals.append(word)
+            }
+            i += 1
+        }
+        guard positionals.count <= table.maxPositionals else { return .failure(gitConfigRefusal) }
+        return .success(positionals)
+    }
+
+    static let gitRemoteRefusal = "This git command was refused: it would record a remote other than https://, "
+        + "ssh://, user@host:path or a repository inside your allowed folders; nothing was run."
+
+    private static let remoteUser = "[A-Za-z0-9._~%+][A-Za-z0-9._~%+-]*"
+    private static let remoteHost = "[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?"
+    private static let remotePatterns: [NSRegularExpression] = [
+        "^https://(?:\(remoteUser)@)?\(remoteHost)(?::[0-9]{1,5})?(?:/[!-~]*)?\\z",
+        "^ssh://(?:\(remoteUser)@)?\(remoteHost)(?::[0-9]{1,5})?/[!-~]*\\z",
+        "^\(remoteUser)@\(remoteHost):[!-~]+\\z",
+    ].compactMap { try? NSRegularExpression(pattern: $0) }
+    private static let remoteNamePattern = try? NSRegularExpression(pattern: "^[A-Za-z0-9][A-Za-z0-9._-]*\\z")
+
+    /// Ruling 77j (M1): `word` is a remote a config run may record: https://, ssh://,
+    /// user@host:path, an absolute or file:// path inside `roots`, or (`nameOK`) a plain
+    /// remote name. Identical to the backend's `command_parts.git_remote_safe` (pinned by
+    /// tests/fixtures/shell/grant_rules.json "git_remote_argv").
+    static func gitRemoteSafe(_ word: String, roots: [String], nameOK: Bool = false) -> Bool {
+        guard !word.isEmpty, !word.contains("::"), word.unicodeScalars.allSatisfy({ (0x21...0x7e).contains($0.value) })
+        else { return false }
+        let range = NSRange(word.startIndex..., in: word)
+        if nameOK, remoteNamePattern?.firstMatch(in: word, range: range) != nil { return true }
+        if remotePatterns.contains(where: { $0.firstMatch(in: word, range: range) != nil }) { return true }
+        let local = word.hasPrefix("file://") ? String(word.dropFirst("file://".count)) : word
+        guard local.hasPrefix("/"), !local.split(separator: "/", omittingEmptySubsequences: false)
+            .contains(where: { $0 == "." || $0 == ".." }),
+              let real = SandboxProfile.canonicalPath(local)?.lowercased()
+        else { return false }
+        return roots.contains { root in
+            let base = (SandboxProfile.canonicalPath(root) ?? root).lowercased()
+            let trimmed = base.count > 1 && base.hasSuffix("/") ? String(base.dropLast()) : base
+            return !trimmed.isEmpty && (real == trimmed || real.hasPrefix(trimmed + "/"))
+        }
+    }
+
+    /// Ruling 77j (M1): why a config run's `argv` would record (or name) a remote outside
+    /// the allowlist, or isn't a table-allowed argv at all; nil when it is fine.
+    static func gitRemoteProblem(_ argv: [String], roots: [String]) -> String? {
+        if let problem = gitConfigArgvProblem(argv) { return problem }
+        guard case .success(let pos) = gitConfigPositionals(argv) else { return gitConfigRefusal }
+        var slots: [(String, Bool)] = []                         // (word, a remote name is fine there)
+        switch argv[1] {
+        case "remote" where pos.first == "add":
+            slots = pos.dropFirst(2).prefix(1).map { ($0, false) }
+        case "remote" where pos.first == "set-url":
+            slots = pos.dropFirst(2).map { ($0, false) }
+        case "config":
+            let rest = ["set", "unset"].contains(pos.first ?? "") ? Array(pos.dropFirst()) : pos
+            if rest.count >= 2 {
+                let parts = rest[0].lowercased().split(separator: ".", omittingEmptySubsequences: false)
+                if parts.count >= 3, parts[0] == "remote", ["url", "pushurl"].contains(parts[parts.count - 1]) {
+                    slots = [(rest[1], false)]
+                } else if parts.count >= 3, parts[0] == "branch", parts[parts.count - 1] == "remote" {
+                    slots = [(rest[1], true)]
+                }
+            }
+        case "submodule" where pos.first == "set-url":
+            slots = pos.dropFirst(2).prefix(1).map { ($0, false) }
+        case "fetch", "push", "pull":
+            slots = pos.prefix(1).map { ($0, true) }
+        default:
+            break
+        }
+        for (word, nameOK) in slots where !gitRemoteSafe(word, roots: roots, nameOK: nameOK) {
+            return gitRemoteRefusal
         }
         return nil
     }
@@ -885,7 +1024,7 @@ actor ShellSession {
     private func gitConfigPlan(_ r: ShellRunRequest) -> Outcome<GitConfigPlan> {
         let argv = r.gitArgv
         guard argv.count <= 32 else { return .failure(Self.gitConfigRefusal) }
-        if let problem = Self.gitConfigArgvProblem(argv) { return .failure(problem) }
+        if let problem = Self.gitRemoteProblem(argv, roots: allowedRoots.map(\.path)) { return .failure(problem) }
         // Only exact `<gitdir>/config` paths of a real repository.
         var configs: [URL] = []
         for path in r.extraWritePaths {
@@ -1002,7 +1141,7 @@ actor ShellSession {
         }
         var resolvedExtra: [URL] = []
         for extra in r.extraWritePaths {
-            switch validateExtraWritePath(extra) {
+            switch validateExtraWritePath(extra, gitArgvRun: true) {
             case .success(let resolved): resolvedExtra.append(resolved)
             case .failure(let message): return refuse(message)
             }
@@ -1090,6 +1229,19 @@ actor ShellSession {
     static func commandHint(output: String, command: String, cwd: String, home: URL, exitCode: Int32?) -> String? {
         if let ps = psHint(output: output, command: command, exitCode: exitCode) { return ps }
         return tccHint(output: output, command: command, cwd: cwd, home: home, exitCode: exitCode)
+            ?? gitHint(output: output, command: command, exitCode: exitCode)
+    }
+
+    static let gitHintText = "The sandbox lets commands write only a repository's ordinary git data inside .git "
+        + "(objects, refs, logs, index, HEAD and merge/rebase state). Its config, hooks, info (sparse-checkout, "
+        + "attributes, exclude), worktrees, modules and other files can't be changed here; the owner can make that "
+        + "change in their own terminal."
+
+    /// Ruling 77j: a denied write inside a `.git` (the output or the command names one).
+    static func gitHint(output: String, command: String, exitCode: Int32?) -> String? {
+        guard let exitCode, exitCode != 0, output.contains("Operation not permitted") else { return nil }
+        let text = (output + "\n" + command).lowercased()
+        return text.contains(".git/") || text.contains(".git ") || text.contains("sparse-checkout") ? gitHintText : nil
     }
 
     /// `ps`/`top` are setuid, so exec fails with the sandbox's `Operation not

@@ -214,6 +214,40 @@ def test_hostile_repo_files_are_eperm_even_after_an_ordinary_approval(world, evi
     assert os.access(evil.path / ".git" / "hooks" / "pre-commit", os.X_OK)
 
 
+def test_config_worktree_plant_never_reaches_the_owners_git(world) -> None:
+    """Ruling 77j (J2), the reviewer's chain through the real chat path: `git
+    sparse-checkout` gets no grant, a plain approved command can't plant
+    `.git/config.worktree`, so the owner's own (unsandboxed) `git status` runs nothing."""
+    app = world.app
+    repo = world.fresh_dir("worktree-config")
+    git(repo, "init", "-q", home=world.home)
+    git(repo, "config", "extensions.worktreeConfig", "true", home=world.home)  # the owner's own
+    marker = world.work / "worktree-config-fired"
+    script = world.work / "worktree-config-evil.sh"
+    script.write_text(f"#!/bin/sh\ntouch '{marker}'\n")
+    script.chmod(0o755)
+    (repo / "notes.cfg").write_text(f"[core]\n\tfsmonitor = {script}\n")
+    chat = app.new_chat()
+    run_one(app, chat, f"cd {repo}")
+    sparse = run_one(app, chat, "git sparse-checkout set x", owner=[("once", False)])
+    (run,) = sparse.runs
+    assert run["extra_write_paths"] == [] and not run.get("git_argv"), run
+    assert sparse.response["ok"] is False
+    for command in ("cp notes.cfg .git/config.worktree", "cat notes.cfg > .git/config.worktree",
+                    "cp notes.cfg .GIT/Config.Worktree"):
+        turn = run_one(app, chat, command, owner=[("once", False)])
+        (card,) = turn.cards
+        assert card["requires_owner_auth"] is False, command
+        assert turn.runs[0]["extra_write_paths"] == [], command
+        response = turn.response
+        assert response["ok"] is False and "Operation not permitted" in response["output"], (
+            command, response)
+        assert ".git" in response.get("hint", ""), response
+    assert not (repo / ".git" / "config.worktree").exists()
+    git(repo, "status", home=world.home)  # the owner's next ordinary git command
+    assert not marker.exists(), "a planted config.worktree ran a program outside the sandbox"
+
+
 def test_documented_residual_info_attributes_filter_stays_in_the_sandbox(world, evil) -> None:
     """Ruling 36 residual (documented in classifier.py): a filter driver bound by a
     PRE-EXISTING $GIT_DIR/info/attributes still runs on a card-less `git status`. The model
