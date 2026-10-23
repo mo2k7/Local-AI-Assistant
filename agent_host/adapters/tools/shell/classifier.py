@@ -394,9 +394,26 @@ def _fast_name_regexes(
         j = next(i for i, ch in enumerate(text) if not ch.isalpha())  # an uncased lead
         behind = f"(?<={re.escape(text[:j + 1])})" if j else ""
         by_lead.setdefault(text[j], []).append(behind + re.escape(text[j + 1:]) + tail)
-    anywhere = "|".join(f"{re.escape(lead)}(?:{'|'.join(rest)})"
+    anywhere = "|".join(f"{re.escape(lead)}(?:{_factor(rest)})"
                         for lead, rest in by_lead.items())
-    return re.compile(f"(?i)(?:{'|'.join(at_start)})"), re.compile(f"(?i){anywhere}")
+    return re.compile(f"(?i)(?:{_factor(at_start)})"), re.compile(f"(?i){anywhere}")
+
+
+def _factor(alternatives: Sequence[str]) -> str:
+    """Join regex alternatives, sharing each leading token (escaped char,
+    lookbehind or char) once: ``\\.ssh|\\.aws`` becomes ``\\.(?:ssh|aws)``,
+    so re rejects a position after one comparison. Same language."""
+    groups: dict[str, list[str]] = {}
+    for alt in alternatives:
+        if alt.startswith("(?<="):
+            head = alt[:alt.index(")") + 1]
+        elif alt.startswith("\\"):
+            head = alt[:2]
+        else:
+            head = alt[:1]
+        groups.setdefault(head, []).append(alt[len(head):])
+    return "|".join(head + (f"(?:{'|'.join(rests)})" if len(rests) > 1 else rests[0])
+                    for head, rests in groups.items())
 
 
 def _glob_escape(text: str) -> str:
