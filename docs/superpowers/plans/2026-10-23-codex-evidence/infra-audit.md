@@ -114,7 +114,7 @@ The passing controls do not override the full-baseline failures documented in `b
   for formatting metadata, then reports failure if the append target vanished or became unreadable.
   Existing replacement/pin/title edits share the transaction to avoid overwriting an overlapping append.
   Tests use independent stores and force one append to pause after reading, while another tries to write.
-- Fix commit: pending.
+- Fix commit: `c48a7d4`.
 
 ### I6 — High: Gemini timeout settings are interpreted 1,000 times too short
 
@@ -126,9 +126,14 @@ The passing controls do not override the full-baseline failures documented in `b
 - Local dependency evidence: installed `google/genai/types.py:1927–1928` documents milliseconds;
   `_api_client.py:219` divides the value by 1000 for the transport. No internet lookup was needed.
 - Expected: 180 seconds becomes 180000 milliseconds; valid fractional seconds work; invalid and
-  non-finite values safely fall back instead of crashing startup.
+  non-finite values receive a clear configuration error before constructing the SDK client.
+  The owner later required no fallbacks; this supersedes the original default-on-invalid proposal.
 - Fix in Task 3: validate finite positive seconds and convert once at the SDK boundary, covering
   both configured timeout variables and both client modes.
+- Implemented: finite-positive validation, overflow check, and one ceiling conversion from seconds
+  to integer milliseconds at the SDK boundary. Both API modes and both configuration variables are
+  covered; an invalid primary value cannot silently select the secondary/default timeout. Unset
+  configuration retains the SDK's normal default. No real SDK client or network request was created.
 - Fix commit: pending.
 
 ### I7 — High: mixed text/tool responses lose Gemini continuation metadata
@@ -260,4 +265,5 @@ external site, real user document or other worktree was modified by these probes
 - I3 `5f9116c`: RED6/6 failures; durability RED1/1; focused32 passed in0.46s. Full4911passed24baselinefailed8skipped470.95s (wall473.558s), XML confirms no new failures; changed-file ruff clean. No live crash/power-loss test; fault injection verifies ordering and preservation.
 - I2 `8f03d05`: RED9 failures/1 control; focused42 passed in0.52s. Full4921passed24baselinefailed8skipped476.13s (wall478.749s), XML confirms no new failures. Ruffclean, mypy exactly baseline1. Retention no longer reclaims disk space or repairs prior damaged chains; original archives are preserved.
 - I4 `bbe9468`: final added RED8 failures/16 controls after initial ownership and cache reproductions; focused28 passed in1.34s. Final full4944passed25failed8skipped389.94s (wall391.759s). All failures remain in WebKit/OCR suites; the 0.25s timeout case now reaches the missing-WebKit error before its deadline, accounting for the fluctuating failure count. Ruffclean, all three edited shell scripts pass bash syntax checks. No app or real OS process was launched/signalled by the startup regression probes.
-- I5 implementation: RED8 failures (lost append and deleted-target crash, plus missing atomic API); final focused65 passed in4.73s, including architecture checks. Full4953passed25WebKit/OCRfailed8skipped478.38s (wall505.807s); XML confirms no other failure categories. Ruffclean; mypy still has the original read_screen assignment error, now scheduled for repair under the owner all-failures instruction. One encryption assertion initially assumed bytes rather than the actual JSON string storage; corrected to test plaintext absence in the stored string.
+- I5 `c48a7d4`: RED8 failures (lost append and deleted-target crash, plus missing atomic API); final focused65 passed in4.73s, including architecture checks. Full4953passed25WebKit/OCRfailed8skipped478.38s (wall505.807s); XML confirms no other failure categories. Ruffclean; mypy still has the original read_screen assignment error, now scheduled for repair under the owner all-failures instruction. One encryption assertion initially assumed bytes rather than the actual JSON string storage; corrected to test plaintext absence in the stored string.
+- I6 implementation: RED50 failures/2 controls; focused76 passed in0.72s. Full5005passed25WebKit/OCRfailed8skipped385.33s (wall387.372s); XML confirms no other failures. Ruffclean, including the pre-existing late-import issue in the edited client; mypy still one pending read_screen error. Invalid explicit settings fail clearly per the owner no-fallback instruction.
