@@ -186,13 +186,17 @@ keep every existing test green, and update `docs/shell-protocol.md` (and its fix
 
 ### Task 5: Fix the terminal findings from Task 1 that no later task covers
 
-- [ ] For each Task 1 finding marked "new task needed" that is not an owner decision: failing test →
+- [x] For each Task 1 finding marked "new task needed" that is not an owner decision: failing test →
   minimal fix → full suite → commit (one per finding). Security-relevant fixes are listed explicitly in
   `terminal-review.md` with their commit ids.
 
 - [x] T2: prompt checks before/at/after the capture cap; RED/GREEN and full suites.
 - [x] T3: release completed collectors before their original deadline; RED/GREEN and full suites.
-- [ ] T4: safe Swift toolchain compatibility and precise failure guidance.
+- [x] T4: safe Swift toolchain compatibility and precise failure guidance. Native paths and
+  explicit native-engine/direct-compiler builds are verified. The current beta default Swift
+  Build engine drops compiler path variables and remains unsupported under the strict sandbox;
+  its failed exit status and targeted guidance are preserved, with no automatic fallback.
+  See `terminal-review.md` for the reproduced limitation and full-suite evidence.
 
 ### Task 6: Error-preserving truncation for model text
 

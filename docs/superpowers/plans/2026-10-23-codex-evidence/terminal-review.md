@@ -209,7 +209,7 @@ finding is duplicated here. Every T1–T6 item must be rechecked after Task 4 be
 | T1 | 6, 8, 12 | Reproduced; pending merge and implementation |
 | T2 | 5 | Reproduced; pending merge and regression/fix |
 | T3 | 5 | Reproduced; pending merge and regression/fix |
-| T4 | 5, 10 | Reproduced; remaining build-system cause requires investigation |
+| T4 | 5, 10 | Native paths/toolchain fixed and precise guidance added in Task5; default beta Swift Build limitation remains explicit. Persistent caches remain Task10. |
 | T5 | 9 | Reproduced; pending merge and implementation |
 | T6 | 10, 11 | Reproduced; pending merge and implementation |
 
@@ -285,3 +285,68 @@ T3 final gate: full Swift985 tests in30.550s (wall34.005s), only the8 expected A
 strict full Python5,391 passed,8 existing skips,zero failures/errors/warnings in514.52s
 (wall516.365s),83% coverage. `git diff --check` passes. No Python implementation changed.
 Logs/JSON/XML: `task5-t3-*`. The commit id will be recorded with the next finding.
+
+
+T3 fix commit: `7189671` (completed collector ownership).
+
+### T4: native paths, selected toolchain and explicit compatibility guidance
+
+Root causes reproduced after the merge:
+
+- Setting only `HOME` did not bind Foundation's native home. The fixed environment
+  now supplies `CFFIXED_USER_HOME` and avoids the preferences daemon.
+- Foundation's native temporary directory ignored `TMPDIR`. A standalone Foundation
+  fixture could read/write ordinary files but failed an atomic write and item-replacement
+  directory creation. `DIRHELPER_USER_DIR_SUFFIX` directs it into the existing private
+  session temp directory. The native root is resolved with `confstr` and canonical paths;
+  unsupported temp roots fail closed. No sandbox allow was added.
+- Full Xcode puts Swift/Clang under `Toolchains/XcodeDefault.xctoolchain/usr/bin`, not
+  `Developer/usr/bin`. The base PATH now includes that non-writable toolchain first;
+  the fixed `SDKROOT` supplies its matching installed macOS SDK. Without the SDK,
+  direct Swift compilation reproduced `unable to load standard library`; retaining
+  xcrun's shim reproduced a denied shared-temp cache write. Both are avoided by the
+  explicit compiler path and SDK mapping, not a shared-temp grant.
+
+The current beta's **default Swift Build engine remains incompatible** with the strict
+terminal sandbox. A temporary diagnostic interposer in the isolated fixture logged only
+its own compiler spawn paths and four path variables: manifest processes inherit the
+session mapping; build frontend and linker processes receive none of those variables.
+The exact failing linker argv succeeds when called directly with the session environment.
+`-save-temps`, `SWIFT_EXEC`, `XCODE_XCCONFIG_FILE`, and xcrun's no-cache option did not
+repair the external engine; none was added as a workaround. Raw evidence is
+`/tmp/codex-review/terminal/task5-toolchain/{link-probe,spawn-probe}.json` and the
+`task5-t4-*` command logs. No interposer is in production code.
+
+Task1's accepted T4 remedy explicitly permits precise limitation guidance when a safe
+build is unsupported. The result now explains the nested SwiftPM sandbox failure and
+this distinct linker-environment failure, retaining the real failed exit code. There is
+no automatic retry, engine fallback, or permission expansion. A separately, explicitly
+configured `--build-system native` package is the positive end-to-end test; it must build,
+run real Foundation atomic writes, and prove native home/temp match the fake home/private
+temp. Direct `swiftc` must also compile and run it. Native mode is deprecated by this
+SwiftPM version, so its success does not establish default-engine or future-version
+compatibility. This toolchain limitation will be carried to the final handoff and owner
+options, not described as a successful default build.
+
+RED evidence: native home exports (2 failures); native temp mapping/family filter (3
+issues); missing nested-sandbox hint; missing Xcode toolchain PATH (1 failure); missing
+SDK/linker hint (3 issues); real package builds failing on cache/atomic/linker paths.
+Two test-oracle corrections are explicit: `getconf` returns the unsuffixed root (the
+native suffix is applied by Foundation), and native home paths must be compared after
+canonicalization (`/tmp` and `/private/tmp` are aliases). The real Foundation executable
+checks the resulting paths and atomic write; environment strings alone are insufficient.
+Swift Testing optional-chain expectations were replaced by `#require` before positive
+hint assertions so a nil hint cannot short-circuit the assertion.
+
+Final T4 gate: full strict Python **5,394 passed,8 existing skips**, zero failures,
+errors or warnings,564.78s (wall566.633s),83% coverage. Full Swift **993 tests**,30.915s
+(wall70.386s), with only the8 expected headless AX issues. Repository-wide Ruff passes
+(wall0.533s); mypy passes189 source files (wall1.594s). The supported real native-package
+and direct-compiler workload passes in9.36s (wall10.264s), with additional owner-home and
+network denies in its focused proof; it also passes in the full suite. The environment
+whitelist remains exact, with the three intentionally added fixed variables enumerated.
+No new skip, xfail, relaxed timing bound, automatic engine switch or sandbox allowance.
+Evidence: `task5-t4-supported-build-green2`, `task5-t4-swift-final`,
+`task5-t4-pytest-full`, `task5-t4-ruff-final`, `task5-t4-mypy-final`. The fix commit id
+will be recorded with Task6. Default Swift Build remains the explicit external-toolchain
+limitation described above; its failing probes are retained, not presented as passing.

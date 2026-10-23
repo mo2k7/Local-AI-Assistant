@@ -146,6 +146,43 @@ shell can't write (not inside `allowed_roots` or a shared temp folder, except sa
 - send `shell.output` chunks (the drawer's live view) and then exactly one `shell.done`
   for this `run_id`, carrying `output`: the model's text (§3.2, Ruling 62h).
 
+### 2.1.1 Native tool paths and Swift builds
+
+The fixed child environment binds `CFFIXED_USER_HOME` to the session's `HOME`, sets
+`__CFPREFERENCES_AVOID_DAEMON=1`, and binds Foundation's native temporary directory to
+that same session's `TMPDIR` with `DIRHELPER_USER_DIR_SUFFIX`. The native suffix is
+derived from the canonical Darwin temp root and the app-created session directory;
+a temp directory outside that root is refused before execution. These values cannot
+be replaced by carried exports. No additional paths or Mach services are allowed.
+
+When the selected Xcode has a default toolchain, its `usr/bin` precedes Xcode's
+utilities and the system shims in the base PATH. It passes the same non-writable
+PATH check as every other entry. `SDKROOT` is fixed to that Xcode's installed macOS
+SDK, so direct `swiftc`/`clang` invocations retain the SDK that xcrun normally supplies.
+This avoids xcrun's attempt to write its shared cache; it does not allow that cache.
+
+For an offline, dependency-free Swift package, the verified explicit configuration is:
+
+```sh
+SWIFTPM_MODULECACHE_OVERRIDE="$PWD/shell-cache/modules" \
+CLANG_MODULE_CACHE_PATH="$PWD/shell-cache/modules" \
+swift build --build-system native --disable-sandbox --disable-automatic-resolution \
+  --scratch-path build --cache-path shell-cache/packages \
+  --config-path shell-cache/config --security-path shell-cache/security
+```
+
+`--disable-sandbox` disables only SwiftPM's nested manifest sandbox; the terminal's
+outer sandbox remains enabled. The engine never adds flags, retries a failed build,
+or switches build systems. On the audited Xcode beta (Swift6.4), default Swift Build
+replaces compiler subprocess environments and omits `HOME`, `CFFIXED_USER_HOME`,
+`TMPDIR` and `DIRHELPER_USER_DIR_SUFFIX`. Its linker then fails with `permissionDenied`;
+the identical linker command succeeds in the session's normal environment. A targeted
+hint explains this limitation without changing the exit status. The explicit native
+engine above builds and runs the Foundation atomic-write fixture, but SwiftPM marks
+that engine deprecated. Default Swift Build compatibility is not claimed. Persistent
+tool caches are described separately when implemented; project-local paths above are
+required for this configuration.
+
 ### 2.2 `shell.stop`
 
 `{run_id, session_id}`. Stop that run, or the background job it started: SIGTERM to

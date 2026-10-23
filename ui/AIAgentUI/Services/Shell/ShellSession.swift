@@ -94,7 +94,8 @@ struct ShellRunResult: Sendable, Equatable {
 ///   from the session's FIXED clean environment plus the cwd only — NO exported
 ///   variables are carried in, so nothing the model set earlier can steer it.
 ///   Ruling 62d: only its (validated) cwd is carried back, never its exports.
-/// - The environment is exactly PATH, HOME, TMPDIR, LANG and TERM=dumb, plus
+/// - The environment is PATH, HOME, TMPDIR, LANG and TERM=dumb, fixed native
+///   home/temp overrides (CFFIXED_USER_HOME, DIRHELPER_USER_DIR_SUFFIX), plus
 ///   the non-interactive / git hardening (PAGER, NO_COLOR, GIT_*), set fresh for
 ///   each `bash -c`; functions, aliases and shell options never carry (new
 ///   process each time), so nothing a prior command left can hijack the next.
@@ -146,6 +147,8 @@ actor ShellSession {
     private let sessionDir: URL
     private let controlDir: URL
     private let tempDir: URL
+    private let nativeTempSuffix: String?
+    private let sdkRoot: String?
     private let externalDiffScript: URL
     /// Ruling 77b: an EMPTY template folder (in the never-writable control
     /// folder) for `git init` / `clone`, so they copy no hooks or info files —
@@ -187,6 +190,7 @@ actor ShellSession {
         self.allowedRoots = allowedRoots
         self.home = home
         self.basePath = path
+        self.sdkRoot = Self.xcodeSDKRoot(path: path)
         self.graceSeconds = graceSeconds
         self.outputCap = outputCap
         self.disclaim = disclaim
@@ -203,6 +207,7 @@ actor ShellSession {
         }
         fm.createFile(atPath: externalDiffScript.path, contents: Data(Self.externalDiffSource.utf8),
                       attributes: [.posixPermissions: 0o500])
+        nativeTempSuffix = Self.nativeTemporarySuffix(for: tempDir)
         lastCwd = fm.fileExists(atPath: home.path) ? home.path : (allowedRoots.first?.path ?? "/")
         startDir = lastCwd
     }
@@ -216,6 +221,9 @@ actor ShellSession {
                            stopped: false, refused: message, truncatedBytes: 0)
         }
         if terminated { return refuse("The shell session has ended.") }
+        guard nativeTempSuffix != nil else {
+            return refuse("The shell cannot map its private temporary directory to the native macOS temporary root; nothing was run.")
+        }
         if let index = pendingStops.firstIndex(of: r.runId) {
             pendingStops.remove(at: index)
             return ShellRunResult(exitCode: nil, durationMs: Self.ms(since: started), cwd: lastCwd, timedOut: false,
@@ -567,7 +575,7 @@ actor ShellSession {
                        "LDFLAGS", "SSL_", "CURL", "REQUESTS_", "HTTP", "HTTPS", "FTP", "ALL_PROXY", "NO_PROXY",
                        "SSH_", "GPG", "GNUPG", "TZ", "LC_", "LANG", "HOME", "TMPDIR", "PS1", "PS2", "PS3", "PS4",
                        "PROMPT", "IFS", "CDPATH", "GLOBIGNORE", "HIST", "SHELLOPTS", "BASHOPTS", "POSIXLY",
-                       "MALLOC", "OBJC_", "__CF", "CFFIXED", "DISPLAY", "LUA", "OPENSSL", "AUTH", "KUBE",
+                       "MALLOC", "OBJC_", "__CF", "CFFIXED", "DIRHELPER_", "DISPLAY", "LUA", "OPENSSL", "AUTH", "KUBE",
                        "AWS_SHARED", "AWS_CONFIG", "DOCKER_", "TERM",
                        // Ruling 62f (+ verifier B's list): tool / interpreter families.
                        "UV_", "TK_", "TCL_", "RUSTC", "RUST", "SWIFT", "VIM", "EXINIT", "GVIM", "EMACS", "CMAKE",
@@ -1230,6 +1238,35 @@ actor ShellSession {
         if let ps = psHint(output: output, command: command, exitCode: exitCode) { return ps }
         return tccHint(output: output, command: command, cwd: cwd, home: home, exitCode: exitCode)
             ?? gitHint(output: output, command: command, exitCode: exitCode)
+            ?? swiftPMHint(output: output, command: command, exitCode: exitCode)
+    }
+
+    /// SwiftPM's manifest sandbox cannot be nested inside the terminal sandbox.
+    /// This is guidance only: no command is rewritten or automatically retried.
+    static func swiftPMHint(output: String, command: String, exitCode: Int32?) -> String? {
+        guard let exitCode, exitCode != 0 else { return nil }
+        let nestedSandbox = output.contains("sandbox_apply: Operation not permitted")
+        let linkerEnvironment = output.contains("error: permissionDenied") && output.contains("error: Ld ")
+            && output.contains("swiftc") && output.contains(" -emit-executable ")
+        guard nestedSandbox || linkerEnvironment else { return nil }
+        for segment in command.split(whereSeparator: { "|;&\n".contains($0) }) {
+            let words = segment.split(whereSeparator: { $0 == " " || $0 == "\t" })
+            guard words.count >= 2, words[0].split(separator: "/").last == "swift",
+                  ["build", "test", "package", "run"].contains(String(words[1])) else { continue }
+            if linkerEnvironment {
+                return "Swift Build's linker can fail here when its subprocess environment drops the shell's "
+                    + "temporary-directory mapping. Keep the terminal sandbox enabled and select a compatible "
+                    + "build configuration explicitly (SwiftPM --build-system native, when supported, with "
+                    + "project-local caches and --disable-sandbox for the inner manifest sandbox). The command "
+                    + "was not retried and its failure is unchanged."
+            }
+            return "SwiftPM cannot apply its nested manifest sandbox here. Use explicit project-local "
+                + "--scratch-path, --cache-path, --config-path and --security-path, project-local "
+                + "SWIFTPM_MODULECACHE_OVERRIDE and CLANG_MODULE_CACHE_PATH, and --disable-sandbox "
+                + "for SwiftPM's inner sandbox. The terminal sandbox remains enabled; this does not grant "
+                + "network or access to other folders."
+        }
+        return nil
     }
 
     static let gitHintText = "The sandbox lets commands write only a repository's ordinary git data inside .git "
@@ -1273,13 +1310,55 @@ actor ShellSession {
 
     private enum Outcome<T> { case success(T), failure(String) }
 
+    /// Direct Xcode compiler binaries need the matching SDK which an xcrun shim
+    /// normally supplies. Resolve it from the fixed, validated base PATH once; do
+    /// not run xcrun, read owner configuration, or carry a model-supplied SDKROOT.
+    private static func xcodeSDKRoot(path: String) -> String? {
+        let suffix = "/Toolchains/XcodeDefault.xctoolchain/usr/bin"
+        for entry in path.split(separator: ":") where entry.hasSuffix(suffix) {
+            let developer = URL(fileURLWithPath: String(entry.dropLast(suffix.count)))
+            let sdk = developer.appendingPathComponent("Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk")
+            var isDirectory: ObjCBool = false
+            guard FileManager.default.fileExists(atPath: sdk.path, isDirectory: &isDirectory),
+                  isDirectory.boolValue else { return nil }
+            return SandboxProfile.canonicalPath(sdk.path)
+        }
+        return nil
+    }
+
+    /// Foundation uses the Darwin temp root plus a native suffix, not TMPDIR.
+    /// Direct that native lookup into the SAME private directory the sandbox already
+    /// allows. Never grant the login user's shared temp root. The suffix is trusted
+    /// session state; a carried export cannot replace it.
+    private static func nativeTemporarySuffix(for directory: URL) -> String? {
+        let length = confstr(_CS_DARWIN_USER_TEMP_DIR, nil, 0)
+        guard length > 1, length <= 4096 else { return nil }
+        var buffer = [CChar](repeating: 0, count: length)
+        guard confstr(_CS_DARWIN_USER_TEMP_DIR, &buffer, length) == length else { return nil }
+        let root = String(decoding: buffer.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
+        guard let base = SandboxProfile.canonicalPath(root),
+              let target = SandboxProfile.canonicalPath(directory.path),
+              target.hasPrefix(base + "/") else { return nil }
+        let relative = String(target.dropFirst(base.count + 1))
+        // confstr returns the unsuffixed Darwin root even when the app itself
+        // has a DIRHELPER_USER_DIR_SUFFIX. The canonical relative path already
+        // includes any such parent prefix; never append it twice.
+        return relative + "/"
+    }
+
     /// The shell's whole environment (nothing is inherited from the app).
     private nonisolated var environment: [String: String] {
         var env = ["PATH": basePath,
                    "HOME": home.path,
+                   // Foundation otherwise resolves the login user's real home even
+                   // when HOME points at this isolated session's home.
+                   "CFFIXED_USER_HOME": home.path,
+                   "__CFPREFERENCES_AVOID_DAEMON": "1",
                    "TMPDIR": tempDir.path + "/",
                    "LANG": ProcessInfo.processInfo.environment["LANG"].flatMap { $0.isEmpty ? nil : $0 } ?? "en_US.UTF-8",
                    "TERM": "dumb"]
+        env["DIRHELPER_USER_DIR_SUFFIX"] = nativeTempSuffix
+        env["SDKROOT"] = sdkRoot
         env.merge(Self.nonInteractiveEnvironment(externalDiff: externalDiffScript.path)) { _, new in new }
         env["GIT_TEMPLATE_DIR"] = gitTemplateDir.path          // wins over init.templateDir config
         return env

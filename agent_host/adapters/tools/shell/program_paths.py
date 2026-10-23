@@ -2,8 +2,8 @@
 
 Two rulings meet here:
 
-* Ruling 46: the session's base PATH is ``$(xcode-select -p)/usr/bin`` (so the xcrun shims
-  don't try to write their cache), then ``/usr/bin:/bin:/usr/sbin:/sbin``, then the owner's
+* Ruling 46: the session's base PATH starts with the selected Xcode default toolchain
+  (when present), then ``$(xcode-select -p)/usr/bin`` (avoiding xcrun compiler shims), then ``/usr/bin:/bin:/usr/sbin:/sbin``, then the owner's
   PATH entries that exist and are NOT writable by the shell.
 * Ruling 58: a command is never read-only when one of its programs resolves, through the
   session's carried PATH, to a file in a folder the shell can write. Otherwise a command
@@ -131,6 +131,12 @@ def build_base_path(
         entries.append(entry)
 
     if developer_bin:
+        # A full Xcode keeps swift/clang in its default toolchain, not Developer/usr/bin.
+        # CLT installations keep them directly in usr/bin. Both paths pass the same
+        # writable-directory exclusion before they can precede the system tools.
+        developer = Path(developer_bin).parent.parent
+        add(str(developer / "Toolchains" / "XcodeDefault.xctoolchain" / "usr" / "bin"),
+            must_exist=True)
         add(developer_bin, must_exist=True)
     for entry in ESSENTIAL_PATH:
         add(entry, must_exist=False)

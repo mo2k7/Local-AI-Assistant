@@ -37,9 +37,9 @@ struct ShellSessionTests {
         let (_, names) = await s.exec("env | cut -d= -f1 | grep -v '^_$' | sort | tr '\\n' ' '")
         let gitKeys = (0...8).map { "GIT_CONFIG_KEY_\($0)" }.joined(separator: " ")
         let gitValues = (0...8).map { "GIT_CONFIG_VALUE_\($0)" }.joined(separator: " ")
-        let expected = "CLICOLOR GIT_ATTR_NOSYSTEM GIT_ATTR_SOURCE GIT_CONFIG_COUNT \(gitKeys) GIT_CONFIG_NOSYSTEM "
+        let expected = "CFFIXED_USER_HOME CLICOLOR DIRHELPER_USER_DIR_SUFFIX GIT_ATTR_NOSYSTEM GIT_ATTR_SOURCE GIT_CONFIG_COUNT \(gitKeys) GIT_CONFIG_NOSYSTEM "
             + "\(gitValues) GIT_NO_LAZY_FETCH GIT_PAGER GIT_TEMPLATE_DIR GIT_TERMINAL_PROMPT GREP_COLORS HISTFILE HOME LANG "
-            + "NO_COLOR PAGER PATH PWD SHLVL TERM TMPDIR "
+            + "NO_COLOR PAGER PATH PWD SHLVL TERM TMPDIR __CFPREFERENCES_AVOID_DAEMON "
         #expect(names == expected)
         await s.terminate()
     }

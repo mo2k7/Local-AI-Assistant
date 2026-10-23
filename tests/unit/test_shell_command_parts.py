@@ -748,3 +748,25 @@ def test_unknown_cwd_is_undetermined_without_paths(repo, home):
     assert w.paths == () and w.undetermined == "git checkout"
     later = _writes('cd "$D" && git status; cd /tmp && git status', repo, home)
     assert later.undetermined is None
+
+
+def test_xcode_toolchain_precedes_shims_and_preserves_developer_utilities(home, tmp_path):
+    developer = tmp_path / "Xcode.app" / "Contents" / "Developer"
+    utilities = developer / "usr" / "bin"
+    toolchain = developer / "Toolchains" / "XcodeDefault.xctoolchain" / "usr" / "bin"
+    utilities.mkdir(parents=True)
+    toolchain.mkdir(parents=True)
+    path = build_base_path("", developer_bin=str(utilities), roots=[home], home=home,
+                          temp_dirs=())
+    assert path.split(":")[:3] == [str(toolchain), str(utilities), "/usr/bin"]
+
+
+def test_xcode_toolchain_is_excluded_when_writable(home, tmp_path):
+    developer = home / "Xcode.app" / "Contents" / "Developer"
+    utilities = developer / "usr" / "bin"
+    toolchain = developer / "Toolchains" / "XcodeDefault.xctoolchain" / "usr" / "bin"
+    utilities.mkdir(parents=True)
+    toolchain.mkdir(parents=True)
+    path = build_base_path("", developer_bin=str(utilities), roots=[home], home=home,
+                          temp_dirs=())
+    assert path == "/usr/bin:/bin:/usr/sbin:/sbin"
