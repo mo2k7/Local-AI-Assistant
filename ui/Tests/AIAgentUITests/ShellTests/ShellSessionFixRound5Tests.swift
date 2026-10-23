@@ -103,6 +103,27 @@ struct ShellSessionFixRound5Tests {
 
     // MARK: Ruling 62f — env families
 
+    @Test func programPickingFamiliesFromFinalVerificationAreNotCarried() {
+        for n in ["GH_PAGER", "BAT_PAGER", "DELTA_PAGER", "GH_BROWSER", "CLOUDSDK_PYTHON",
+                  "PIPX_DEFAULT_PYTHON", "VIRTUALENV_PYTHON", "POETRY_PYTHON", "PYENV_VERSION",
+                  "GHC_ENVIRONMENT", "COVERAGE_PROCESS_START", "SUDO_ASKPASS", "SSH_ASKPASS",
+                  "EXTERNAL_DIFF", "NODE_VERSION"] {
+            #expect(!ShellSession.isCarriableEnvName(n), "\(n) is carriable")
+        }
+        for ok in ["FOO", "MY_SETTING", "AWS_REGION", "PORT", "DEBUG", "APP_ENV_NAME"] {
+            #expect(ShellSession.isCarriableEnvName(ok), "\(ok) dropped")
+        }
+    }
+
+    @Test func publicRedactUsesTheFullModelTextPipeline() {
+        let token = "sk-proj-FaKe" + String(repeating: "Ab3", count: 16)
+        for prefix in ["\u{1B} ", "\u{1B}(", "\u{1B}7", ""] {
+            let out = ShellRedactor.shared.redact("key: \(prefix)\(token) done")
+            #expect(!out.contains(String(token.dropFirst(3).prefix(12))), "raw tail after \(prefix.debugDescription)")
+        }
+        #expect(ShellRedactor.shared.redact("nothing secret here") == "nothing secret here")
+    }
+
     @Test func codeLoadingFamiliesFromRuling62fAreNotCarried() async throws {
         let names = ["RM", "AR", "AS", "LD", "NM", "CC", "CXX", "CPP", "FC", "F77", "STRIP", "RANLIB", "OBJCOPY",
                      "OBJDUMP", "LEX", "YACC", "M4", "MAKE", "INSTALL", "PKG_CONFIG", "PKG_CONFIG_LIBDIR",

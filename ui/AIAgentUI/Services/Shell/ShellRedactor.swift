@@ -225,9 +225,10 @@ struct ShellRedactor: @unchecked Sendable {      // NSRegularExpression is immut
         String(decoding: TerminalControlStripper.stripAll(Array(text.utf16)).text, as: UTF16.self)
     }
 
-    /// Strips terminal control sequences, then masks every known secret.
+    /// The model-text pipeline for one complete text: control stripping, the matching views
+    /// and the line rules of `modelText`, so no caller can get a weaker pass by accident.
     func redact(_ text: String) -> String {
-        mask(stripAnsi(text))
+        modelText(raw: Array(text.utf8), truncatedBytes: 0).text
     }
 
     /// Masks every known secret (no control stripping).
