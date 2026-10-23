@@ -31,8 +31,9 @@ import itertools
 import os
 import re
 import shlex
+import time
 from collections import Counter
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -327,7 +328,12 @@ _SENSITIVE_ANYWHERE_RE = re.compile(
 )
 _ENV_TEMPLATE_HINT_RE = re.compile(r"(?i)\.env\.")
 _GLOB_LIMIT = 500
-_WALK_LIMIT = 20_000
+# Ruling 49: a recursive search walks at most this many entries and spends at
+# most this long per classify() call (clock checked per directory and every
+# _CLOCK_EVERY entries); past either limit the command is not read-only.
+_WALK_LIMIT = 60_000
+_WALK_SECONDS = 0.300
+_CLOCK_EVERY = 256
 _GIT_OBJECT_STORES = frozenset({"objects", "lfs"})
 _STDIO_FDS = frozenset({"0", "1", "2", "-", "0-", "1-", "2-"})
 _FD_RE = re.compile(r"^\d+-?$")  # N (duplicate) or N- (move) of a descriptor
@@ -340,6 +346,9 @@ def _sensitive_text(text: str) -> bool:
     if _ENV_TEMPLATE_HINT_RE.search(text):
         text = _ENV_TEMPLATE_RE.sub(r"\1", text)
     return bool(_SENSITIVE_AT_START_RE.match(text) or _SENSITIVE_ANYWHERE_RE.search(text))
+
+
+_scandir = os.scandir  # test seam (slow-filesystem tests replace it)
 
 
 def _walk(top: str) -> Iterator[tuple[str, list[str], list[str], set[str]]]:
@@ -358,7 +367,7 @@ def _walk(top: str) -> Iterator[tuple[str, list[str], list[str], set[str]]]:
         filenames: list[str] = []
         links: set[str] = set()
         try:
-            listing = os.scandir(current)
+            listing = _scandir(current)
         except OSError:
             continue
         with listing:
@@ -387,9 +396,14 @@ def _child_prefix(directory: str) -> str:
     return directory if directory.endswith("/") else directory + "/"
 
 
-def _store_has_sensitive_name(root: str) -> bool:
-    """Name-only scan of a git object store (not charged to the walk budget)."""
+def _store_has_sensitive_name(root: str, out_of_time: Callable[[], bool]) -> bool | None:
+    """Name-only scan of a git object store (not charged to the entry budget).
+
+    Returns None when the walk's time runs out.
+    """
     for current, dirnames, filenames, _ in _walk(root):
+        if out_of_time():
+            return None
         prefix = _child_prefix(current)
         for name in itertools.chain(dirnames, filenames):
             if _sensitive_text(prefix + name):
@@ -706,6 +720,7 @@ class _Analysis:
         self.git_hardening: list[tuple[list[str], int, str]] = []
         self.eval_depth = 0
         self.hardened: str | None = None
+        self._walk_started: float | None = None  # first walk of this call
 
     # -- recording ---------------------------------------------------------
 
@@ -875,19 +890,39 @@ class _Analysis:
                     self.risky("searches a folder tree too large to check", confident=False)
                     return
 
+    def _out_of_time(self) -> bool:
+        """True once this call's walks have used up _WALK_SECONDS."""
+        now = time.monotonic()
+        if self._walk_started is None:
+            self._walk_started = now
+        return now - self._walk_started > _WALK_SECONDS
+
     def _tree_is_sensitive(self, root: Path, *, budget: list[int]) -> bool:
+        """True on a sensitive entry; False otherwise, with budget[0] <= 0 if a limit tripped."""
         protected = (self.home / ".ssh", self.home / "Library" / "Keychains")
         for current, dirnames, filenames, links in _walk(str(root)):
+            if self._out_of_time():
+                budget[0] = 0
+                return False
             if os.path.basename(current) == ".git":
                 stores = [d for d in dirnames if d in _GIT_OBJECT_STORES]
                 dirnames[:] = [d for d in dirnames if d not in _GIT_OBJECT_STORES]
                 # Object stores are binary blobs: check names only, free of budget.
-                if any(_store_has_sensitive_name(os.path.join(current, d)) for d in stores):
-                    return True
+                for store in stores:
+                    found = _store_has_sensitive_name(os.path.join(current, store),
+                                                      self._out_of_time)
+                    if found is None:
+                        budget[0] = 0
+                        return False
+                    if found:
+                        return True
             prefix = _child_prefix(current)
             for name in itertools.chain(dirnames, filenames):
                 budget[0] -= 1
                 if budget[0] <= 0:
+                    return False
+                if budget[0] % _CLOCK_EVERY == 0 and self._out_of_time():
+                    budget[0] = 0
                     return False
                 full = prefix + name
                 if _sensitive_text(full):

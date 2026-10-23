@@ -9954,16 +9954,14 @@
    "command": "rg TODO app app",
    "cwd": "code",
    "result": {
-    "confident": false,
+    "confident": true,
     "env_overrides": {},
     "hardened_command": null,
     "network": false,
     "offers_always": true,
     "outside_writes": [],
-    "read_only": false,
-    "reasons": [
-     "searches a folder tree too large to check"
-    ],
+    "read_only": true,
+    "reasons": [],
     "refusal": null,
     "sudo": false
    },
@@ -9971,6 +9969,23 @@
   },
   {
    "command": "grep -rn x app/node_modules app/.venv app/.git app",
+   "cwd": "code",
+   "result": {
+    "confident": true,
+    "env_overrides": {},
+    "hardened_command": null,
+    "network": false,
+    "offers_always": true,
+    "outside_writes": [],
+    "read_only": true,
+    "reasons": [],
+    "refusal": null,
+    "sudo": false
+   },
+   "section": "walk"
+  },
+  {
+   "command": "rg TODO app app app app app",
    "cwd": "code",
    "result": {
     "confident": false,

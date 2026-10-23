@@ -559,9 +559,11 @@ grep -rn 'import os' .
 rg --hidden password
 grep -rn TODO leaky
 rg TODO app/src leaky/src
-# Shared walk budget (20k entries) runs out on the second tree.
+# Shared walk budget: 20k before Ruling 49 (these two ran out), 60k after.
 rg TODO app app
 grep -rn x app/node_modules app/.venv app/.git app
+# Five passes over the repo (~14k counted entries each; .git object stores are free) exceed 60k.
+rg TODO app app app app app
 #@ section=walk cwd=leaky
 rg TOKEN
 grep -r TOKEN config
