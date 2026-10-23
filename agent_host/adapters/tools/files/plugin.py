@@ -1,57 +1,182 @@
 """Unified file tool. Mutations are added behind owner approval in B6."""
 
 import asyncio
+import threading
+from contextvars import ContextVar
+from dataclasses import dataclass
+
+from jsonschema import Draft7Validator
 import json
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
 from agent_host.adapters.tools.files.find import FileFinder, Scanner
+from agent_host.adapters.tools.files.changes import FileChanges
 from agent_host.adapters.tools._path_security import normalize_user_path
 from agent_host.adapters.tools.files.info import file_info
 from agent_host.adapters.tools.files.read import read_file
 from agent_host.contracts.ports.spotlight import SpotlightPort
-from agent_host.contracts.types.errors import AgentError, ErrorCode
+from agent_host.contracts.types.errors import AgentError, ErrorCode, ToolExecutionError
+from agent_host.contracts.types.tool_context import FileToolContext
 from agent_host.contracts.types.result import Failure, Result, Success
+
+
+@dataclass(frozen=True)
+class _ApprovalPermit:
+    plan_id: str
+    digest: str
+    revoked: threading.Event
 
 
 class FilesPlugin:
     name = "files"
     description = "Find, read and safely organize files inside allowed folders."
 
-    def __init__(self, *, allowed_roots: Sequence[Path], spotlight: SpotlightPort | None = None,
-                 scanner: Scanner | None = None, search_scan_limit: int = 20000):
+    def __init__(
+        self,
+        *,
+        allowed_roots: Sequence[Path],
+        plan_store: Any,
+        spotlight: SpotlightPort | None = None,
+        scanner: Scanner | None = None,
+        search_scan_limit: int = 20000,
+        operation_journal: Any = None,
+    ):
         self.allowed_roots = tuple(root.expanduser().resolve() for root in allowed_roots)
-        self.finder = FileFinder(self.allowed_roots, spotlight=spotlight, scanner=scanner,
-                                 scan_limit=search_scan_limit)
+        self.changes = FileChanges(
+            self.allowed_roots, plan_store=plan_store, operation_journal=operation_journal
+        )
+        self.trash_directory = self.changes.engine._trash_directory()
+        self.changes.engine._trash_override = lambda: self.trash_directory
+        self._permit: ContextVar[_ApprovalPermit | None] = ContextVar(
+            "files_approval", default=None
+        )
+        self.changes.engine._check_active = self._check_active
+        self._validator = Draft7Validator(self.input_schema)
+        self.finder = FileFinder(
+            self.allowed_roots, spotlight=spotlight, scanner=scanner, scan_limit=search_scan_limit
+        )
 
     @property
     def input_schema(self) -> dict[str, Any]:
         return json.loads((Path(__file__).parents[4] / "schemas/files.json").read_text())
 
+    def validate(self, arguments: Mapping[str, Any]) -> dict[str, Any]:
+        public = {
+            key: value
+            for key, value in arguments.items()
+            if key not in {"_request_id", "_tool_call_id"}
+        }
+        errors = sorted(self._validator.iter_errors(public), key=lambda e: str(e.path))
+        if errors:
+            location = ".".join(str(part) for part in errors[0].absolute_path)
+            raise ToolExecutionError(f"{location}: {errors[0].message}", error_type="validation")
+        return dict(arguments)
+
+    @staticmethod
+    def action_class(arguments: Mapping[str, Any]) -> str:
+        action = str(arguments.get("action", ""))
+        if action in {"find", "read", "info", "propose"}:
+            return "read"
+        if action in {"create_folder", "rename", "copy", "undo"}:
+            return "change"
+        return "apply"
+
+    @classmethod
+    def skips_permission(cls, arguments: Mapping[str, Any]) -> bool:
+        return cls.action_class(arguments) == "read"
+
+    def _check_active(self) -> None:
+        permit = self._permit.get()
+        if permit is not None and permit.revoked.is_set():
+            raise ValueError("File approval was cancelled")
+
+    async def execute_scoped(
+        self, arguments: Mapping[str, Any], *, ctx: FileToolContext
+    ) -> dict[str, Any]:
+        """Ask on the original request task; execute through the injected ToolExecutor.
+
+        The permit is a server object, never a model argument. asyncio.to_thread
+        copies its context; it is revoked even when the worker outlives cancellation.
+        """
+        validated = self.validate(arguments)
+        permit = None
+        if arguments.get("action") == "apply":
+            plan_id = str(arguments["plan_id"])
+            try:
+                digest, request = await asyncio.to_thread(self.changes.review, plan_id)
+            except ValueError as exc:
+                raise ToolExecutionError(str(exc), error_type="validation") from exc
+            if ctx.request_approval is not None:
+                decision = await ctx.request_approval(request)
+                if decision == "once":
+                    permit = _ApprovalPermit(plan_id, digest, threading.Event())
+            if permit is None:
+                raise ToolExecutionError(
+                    "File changes denied: owner approval required", error_type="permission"
+                )
+        token = self._permit.set(permit)
+        try:
+            return await ctx.execute(validated)
+        finally:
+            if permit is not None:
+                permit.revoked.set()
+            self._permit.reset(token)
+
     def execute(self, arguments: Mapping[str, Any]) -> Result[dict[str, Any]]:
         try:
+            self.validate(arguments)
+            action = arguments.get("action")
+            if action in {"create_folder", "rename", "copy", "undo", "propose", "apply"}:
+                with self.changes.lock:
+                    self._check_active()
+                    if action == "propose":
+                        return Success(self.changes.propose(arguments))
+                    if action == "apply":
+                        permit = self._permit.get()
+                        digest = (
+                            permit.digest
+                            if permit is not None and permit.plan_id == arguments["plan_id"]
+                            else None
+                        )
+                        return Success(self.changes.apply(arguments, approved_digest=digest))
+                    return Success(self.changes.direct(arguments))
             if arguments.get("action") == "find":
                 if not str(arguments.get("query", "")).strip():
                     raise ValueError("find requires a non-empty query")
                 return Success(asyncio.run(self.finder.find(arguments)))
             if arguments.get("action") in {"read", "info"}:
-                checked = normalize_user_path(str(arguments.get("path", "")),
-                                              allowed_roots=self.allowed_roots, must_exist=True)
+                checked = normalize_user_path(
+                    str(arguments.get("path", "")),
+                    allowed_roots=self.allowed_roots,
+                    must_exist=True,
+                )
                 if isinstance(checked, Failure):
                     return checked
                 if arguments["action"] == "info":
                     return Success(file_info(checked.value))
                 maximum = arguments.get("max_chars", 40000)
-                if isinstance(maximum, bool) or not isinstance(maximum, int) or not 1 <= maximum <= 200000:
+                if (
+                    isinstance(maximum, bool)
+                    or not isinstance(maximum, int)
+                    or not 1 <= maximum <= 200000
+                ):
                     raise ValueError("max_chars must be between 1 and 200000")
                 for field in ("page", "offset"):
                     value = arguments.get(field, 1 if field == "page" else 0)
-                    if isinstance(value, bool) or not isinstance(value, int) or value < (1 if field == "page" else 0):
+                    if (
+                        isinstance(value, bool)
+                        or not isinstance(value, int)
+                        or value < (1 if field == "page" else 0)
+                    ):
                         raise ValueError(f"Invalid {field}")
-                read_arguments = {key: value for key, value in arguments.items()
-                                  if key in {"page", "sheet", "byte_range", "max_chars",
-                                             "member", "offset", "encoding"}}
+                read_arguments = {
+                    key: value
+                    for key, value in arguments.items()
+                    if key
+                    in {"page", "sheet", "byte_range", "max_chars", "member", "offset", "encoding"}
+                }
                 return Success(read_file(checked.value, read_arguments))
             raise ValueError("Unsupported files action")
         except (OSError, ValueError, LookupError, TypeError) as exc:

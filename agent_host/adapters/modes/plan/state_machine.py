@@ -26,10 +26,9 @@ _PLAN_MODE_CLARIFICATION_SCORE_THRESHOLD_DEFAULT = 0.34
 _PLAN_MODE_CLARIFICATION_CONFIDENCE_TARGET_DEFAULT = 0.72
 _PLAN_MODE_OPTION_KEYS = ("A", "B", "C", "D")
 _PLAN_MODE_DISCOVERY_TOOLS = {
-    "search_files",
-    "read_document",
+    "files",
 }
-_PLAN_MODE_PLANNER_TOOLS = {"plan_ops"}
+_PLAN_MODE_PLANNER_TOOLS = {"files"}
 _PLAN_MODE_OP_VERB_PATTERN = re.compile(
     r"\b(move|copy|rename|delete|remove|organize|reorganize|sort|archive|relocate|transfer|arrange|clean(?:\s+up)?|create|make|apply|execute)\b"
 )

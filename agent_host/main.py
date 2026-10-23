@@ -425,11 +425,9 @@ async def run_server(
     # Runtime-only planner preference learning. Not persisted to memory DB.
     plan_mode_option_learning_by_session: dict[str, dict[str, dict[str, float]]] = {}
     plan_mode_option_learning_global: dict[str, dict[str, float]] = {}
-    destructive_tool_names = {"apply_ops", "computer_use"}
+    destructive_tool_names = {"computer_use"}
     plan_mode_allowed_tools = {
-        "plan_ops",
-        "search_files",
-        "read_document",
+        "files",
         "read_screen",
         "manage_notes",
         "browse_web",
@@ -518,6 +516,12 @@ async def run_server(
     approval_port, approval_responses, permission_classifier = build_approval_wiring(
         ipc_bridge, pending_tool_confirmations, timeout_s=confirmation_timeout_seconds
     )
+    from agent_host.adapters.tools.files import FilesPlugin
+    from agent_host.contracts.types.approval import PermissionClass
+
+    permission_classifier.register("files", lambda req: PermissionClass(
+        action_class=FilesPlugin.action_class(req), required=not FilesPlugin.skips_permission(req)
+    ))
 
     orchestrator = PromptOrchestrator(
         gemini_client=gemini_client,
@@ -1090,28 +1094,18 @@ def main(args: list[str] | None = None) -> int:
         return EXIT_CONFIG_ERROR
 
     try:
-        from agent_host.adapters.tools.create_directory import CreateDirectoryPlugin
-        from agent_host.adapters.tools.open_item import OpenItemPlugin
-        from agent_host.adapters.tools.read_document import ReadDocumentPlugin
-        from agent_host.adapters.tools.plan_ops import PlanOpsPlugin
-        from agent_host.adapters.tools.apply_ops import ApplyOpsPlugin
         from agent_host.adapters.tools.browse_web import BrowseWebPlugin
-        from agent_host.adapters.tools.search_files import SearchFilesPlugin
+        from agent_host.adapters.tools.files import FilesPlugin
         from agent_host.adapters.storage.in_memory_plan_store import InMemoryPlanStore
 
-        cli_plan_store = InMemoryPlanStore()
         cli_roots = [root.expanduser().resolve(strict=False) for root in config.allowed_roots]
         cli_roots = list(dict.fromkeys(cli_roots))
 
         cli_plugins = []
         cli_plugin_specs: list[tuple[Any, dict[str, Any]]] = [
-            (CreateDirectoryPlugin, {"allowed_roots": cli_roots}),
-            (OpenItemPlugin, {"allowed_roots": cli_roots, "enable": config.enable_open_item}),
-            (ReadDocumentPlugin, {"allowed_roots": cli_roots}),
-            (PlanOpsPlugin, {"plan_store": cli_plan_store, "allowed_roots": cli_roots}),
-            (ApplyOpsPlugin, {"plan_store": cli_plan_store, "allowed_roots": cli_roots, "enable_open_item": config.enable_open_item}),
+            (FilesPlugin, {"allowed_roots": cli_roots, "plan_store": InMemoryPlanStore(),
+                           "search_scan_limit": max(200, int(config.search_scan_limit))}),
             (BrowseWebPlugin, {}),
-            (SearchFilesPlugin, {"allowed_roots": cli_roots, "search_scan_limit": max(200, int(config.search_scan_limit))}),
         ]
         for pcls, pkw in cli_plugin_specs:
             try:

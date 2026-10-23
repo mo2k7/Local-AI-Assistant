@@ -10,7 +10,7 @@ func toolResultFormatterLeavesPlainTextUntouched() {
 @Test
 func toolResultFormatterRendersSearchFilesPayloadAsMarkdownList() {
     let content = """
-    {"tool":"search_files","ok":true,"timestamp":1770446741.1303859,"output":{"ok":true,"query":"gemini","limit":10,"scanned_entries":20001,"truncated":true,"truncated_reason":"Reached walk scan limit (20001 entries)","matches":[{"path":"/Users/test/Downloads/generated-image.png","name":"generated-image.png","display_path":"~/Downloads/generated-image.png","uri":"file:///Users/test/Downloads/generated-image.png"}]}}
+    {"tool":"files","ok":true,"timestamp":1770446741.1303859,"output":{"ok":true,"query":"gemini","limit":10,"scanned_entries":20001,"truncated":true,"truncated_reason":"Reached walk scan limit (20001 entries)","results":[{"path":"/Users/test/Downloads/generated-image.png","name":"generated-image.png","display_path":"~/Downloads/generated-image.png","uri":"file:///Users/test/Downloads/generated-image.png"}]}}
     """
 
     let normalized = ToolResultFormatter.normalizeContent(content)
@@ -24,7 +24,7 @@ func toolResultFormatterRendersSearchFilesPayloadAsMarkdownList() {
 @Test
 func toolResultFormatterRendersSearchFilesNoMatchPayloadClearly() {
     let content = """
-    {"tool":"search_files","ok":true,"timestamp":1770446741.1303859,"output":{"ok":true,"query":"gemini","limit":10,"scanned_entries":20001,"truncated":true,"matches":[]}}
+    {"tool":"files","ok":true,"timestamp":1770446741.1303859,"output":{"ok":true,"query":"gemini","limit":10,"scanned_entries":20001,"truncated":true,"results":[]}}
     """
 
     let normalized = ToolResultFormatter.normalizeContent(content)

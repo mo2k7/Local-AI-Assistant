@@ -4275,7 +4275,7 @@ final class AppState: ObservableObject {
         // Mac backend, which waits for this prompt).
         // Any tool may also ask for owner approval: its PENDING card carries `approval_id`.
         if let toolCall = currentToolCall,
-           toolCall.name == "apply_ops" || toolCall.name == "request_permission"
+           toolCall.name == "request_permission"
                || toolCall.isApprovalRequest,
            toolCall.status == .pending {
             pendingDestructiveToolCall = toolCall
@@ -4734,14 +4734,15 @@ extension AppState {
             Message.user("Search for Python files")
         ])
         state.currentToolCall = ToolCall(
-            name: "search_files",
+            name: "files",
             arguments: [
                 "query": .string("Python files"),
-                "path_filter": .string("Documents")
+                "action": .string("find"),
+                "folder_hint": .string("Documents")
             ],
             status: .executing
         )
-        state.status = .callingTool(toolName: "search_files")
+        state.status = .callingTool(toolName: "files")
         state.isConnected = true
         state.startupPhase = .ready
         return state

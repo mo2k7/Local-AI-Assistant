@@ -1,8 +1,8 @@
-"""Tool plugin: plan_ops.
+"""Tool plugin: files.
 
 Validates and orders a list of file operations into an executable plan.
 Validates locally, retaining the reviewed input order. Stores the plan in the shared
-``InMemoryPlanStore`` so ``ApplyOpsPlugin`` can later execute it.
+``InMemoryPlanStore`` so ``FileOperationEngine`` can later execute it.
 """
 
 from __future__ import annotations
@@ -59,8 +59,8 @@ def _infer_plan_dependencies(
 # ---------------------------------------------------------------------------
 
 
-class PlanOpsPlugin:
-    """Self-contained plugin for the ``plan_ops`` tool.
+class FilePlanBuilder:
+    """Self-contained plugin for the ``files`` tool.
 
     Validates a list of file operations, normalizes paths, infers
     dependencies, and preserves their input order. The resulting plan
@@ -84,7 +84,7 @@ class PlanOpsPlugin:
 
     @property
     def name(self) -> str:
-        return "plan_ops"
+        return "files"
 
     @property
     def description(self) -> str:
@@ -123,15 +123,17 @@ class PlanOpsPlugin:
         }
 
     def execute(self, arguments: Mapping[str, Any]) -> Result[dict[str, Any]]:
-        """Execute the plan_ops tool, returning Success or Failure."""
+        """Execute the files tool, returning Success or Failure."""
         try:
             return self._execute_inner(arguments)
         except Exception as exc:
-            return Failure(AgentError(
-                code=ErrorCode.INTERNAL,
-                message=f"Unexpected error in plan_ops: {exc}",
-                source="plan_ops",
-            ))
+            return Failure(
+                AgentError(
+                    code=ErrorCode.INTERNAL,
+                    message=f"Unexpected error in files: {exc}",
+                    source="files",
+                )
+            )
 
     def health_check(self) -> Result[bool]:
         return Success(True)
@@ -140,11 +142,9 @@ class PlanOpsPlugin:
     # Local operation validation
     # ------------------------------------------------------------------
 
-
     # ------------------------------------------------------------------
     # Internal
     # ------------------------------------------------------------------
-
 
     def _normalize_path(
         self,
@@ -166,23 +166,27 @@ class PlanOpsPlugin:
         # Prune expired plans and enforce capacity.
         self._plan_store.prune_expired()
         if self._plan_store.plan_count >= self._plan_store._max_plans:
-            return Failure(AgentError(
-                code=ErrorCode.RATE_LIMITED,
-                message=(
-                    f"Too many active plans ({self._plan_store.plan_count}). "
-                    f"Execute or wait for existing plans to expire "
-                    f"(TTL={int(self._plan_store._ttl_seconds)}s)."
-                ),
-                source="plan_ops",
-            ))
+            return Failure(
+                AgentError(
+                    code=ErrorCode.RATE_LIMITED,
+                    message=(
+                        f"Too many active plans ({self._plan_store.plan_count}). "
+                        f"Execute or wait for existing plans to expire "
+                        f"(TTL={int(self._plan_store._ttl_seconds)}s)."
+                    ),
+                    source="files",
+                )
+            )
 
         ops_raw = arguments.get("ops")
         if not isinstance(ops_raw, list) or not ops_raw:
-            return Failure(AgentError(
-                code=ErrorCode.VALIDATION,
-                message="plan_ops requires a non-empty 'ops' array",
-                source="plan_ops",
-            ))
+            return Failure(
+                AgentError(
+                    code=ErrorCode.VALIDATION,
+                    message="files requires a non-empty 'ops' array",
+                    source="files",
+                )
+            )
 
         normalized_ops: list[dict[str, Any]] = []
         issues: list[str] = []
@@ -190,35 +194,31 @@ class PlanOpsPlugin:
         for index, raw_op in enumerate(ops_raw):
             if not isinstance(raw_op, Mapping):
                 issues.append(f"ops[{index}] must be an object")
-                normalized_ops.append({
-                    "op": "",
-                    "src": "",
-                    "dest": None,
-                    "issues": ["op entry must be an object"],
-                    "valid": False,
-                })
+                normalized_ops.append(
+                    {
+                        "op": "",
+                        "src": "",
+                        "dest": None,
+                        "issues": ["op entry must be an object"],
+                        "valid": False,
+                    }
+                )
                 continue
 
             op_kind = str(raw_op.get("op", "")).strip().lower()
             src_raw = str(raw_op.get("src", "")).strip()
             dest_value = raw_op.get("dest")
             dest_raw = str(dest_value).strip() if dest_value is not None else ""
-            overwrite_policy_raw = str(
-                raw_op.get("overwrite_policy", "fail")
-            ).strip().lower()
+            overwrite_policy_raw = str(raw_op.get("overwrite_policy", "fail")).strip().lower()
             entry_issues: list[str] = []
 
             if op_kind not in _VALID_OP_KINDS:
-                entry_issues.append(
-                    f"op must be one of {', '.join(sorted(_VALID_OP_KINDS))}"
-                )
+                entry_issues.append(f"op must be one of {', '.join(sorted(_VALID_OP_KINDS))}")
             if not src_raw:
                 entry_issues.append("src is required")
             if overwrite_policy_raw not in _OVERWRITE_POLICIES:
                 allowed = ", ".join(sorted(_OVERWRITE_POLICIES))
-                entry_issues.append(
-                    f"overwrite_policy must be one of {allowed}"
-                )
+                entry_issues.append(f"overwrite_policy must be one of {allowed}")
 
             # Normalize source path.
             src_path_result = normalize_user_path(
@@ -257,14 +257,16 @@ class PlanOpsPlugin:
                     else:
                         entry_issues.append(dest_path_result.error.message)
 
-            normalized_ops.append({
-                "op": op_kind,
-                "src": str(src_path),
-                "dest": str(dest_path) if dest_path else None,
-                "overwrite_policy": overwrite_policy_raw,
-                "issues": entry_issues,
-                "valid": not entry_issues,
-            })
+            normalized_ops.append(
+                {
+                    "op": op_kind,
+                    "src": str(src_path),
+                    "dest": str(dest_path) if dest_path else None,
+                    "overwrite_policy": overwrite_policy_raw,
+                    "issues": entry_issues,
+                    "valid": not entry_issues,
+                }
+            )
             issues.extend(f"ops[{index}]: {issue}" for issue in entry_issues)
 
         # Preserve the reviewed input order. All inferred dependencies point forward.
@@ -274,8 +276,7 @@ class PlanOpsPlugin:
             "score": score,
             "level": "low" if score <= 3 else "medium" if score <= 8 else "high",
             "strategy": "input_order",
-            "factors": {"op_count": len(normalized_ops),
-                        "dependency_count": len(dependency_edges)},
+            "factors": {"op_count": len(normalized_ops), "dependency_count": len(dependency_edges)},
         }
         ordered_ops = [
             {**op, "source_index": index, "planner_step": index + 1}
@@ -284,18 +285,23 @@ class PlanOpsPlugin:
 
         # Store plan.
         plan_id = f"plan-{uuid.uuid4().hex[:12]}"
-        self._plan_store.store_plan(plan_id, {
-            "created_at": time.time(),
-            "ops": ordered_ops,
-            "issues": issues,
-            "complexity": complexity,
-        })
+        self._plan_store.store_plan(
+            plan_id,
+            {
+                "created_at": time.time(),
+                "ops": ordered_ops,
+                "issues": issues,
+                "complexity": complexity,
+            },
+        )
 
-        return Success({
-            "ok": not issues,
-            "plan_id": plan_id,
-            "ops": ordered_ops,
-            "issues": issues,
-            "complexity": complexity,
-            "approval_required": True,
-        })
+        return Success(
+            {
+                "ok": not issues,
+                "plan_id": plan_id,
+                "ops": ordered_ops,
+                "issues": issues,
+                "complexity": complexity,
+                "approval_required": True,
+            }
+        )

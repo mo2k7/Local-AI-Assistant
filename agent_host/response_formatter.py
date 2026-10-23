@@ -661,18 +661,38 @@ def _format_planner(
 # Dispatcher table
 # ---------------------------------------------------------------------------
 
+def _format_files(output: dict[str, Any], execution: dict[str, object]) -> tuple[str, str]:
+    if "diff_lines" in output:
+        lines = [str(output.get("summary", "File changes")), ""]
+        lines.extend(f"- {line}" for line in output.get("diff_lines", []))
+        lines.append(f"\nPlan: `{output.get('plan_id', '')}`. Approval is required before applying.")
+        content = "\n".join(lines)
+    elif "text" in output:
+        content = str(output.get("text") or output.get("message") or "No readable text found.")
+        if output.get("truncated"):
+            content += "\n\nMore content is available on the next page."
+    elif "results" in output and "applied" not in output:
+        content, _ = _format_search_files({"matches": output["results"]}, execution)
+        notes = output.get("notes", [])
+        if isinstance(notes, list) and notes:
+            content += "\n\n" + "\n".join(str(note) for note in notes)
+    elif "applied" in output:
+        return _format_apply_ops(output, execution)
+    elif "undo_token" in output:
+        content = f"Done: `{output.get('path', '')}`\n\nUndo token: `{output['undo_token']}` (1 hour)."
+    elif "undone" in output:
+        content = f"Undid the {output['undone']} change."
+    elif "size" in output:
+        content = f"{output.get('kind', 'File')} · {output['size']} bytes"
+    else:
+        return _format_unknown_tool("files", execution)
+    return content, content[:1200]
+
+
 _FORMATTERS: dict[
     str,
     Any,
 ] = {
-    "search_files": _format_search_files,
-    "get_metadata": _format_get_metadata,
-    "read_text": _format_read_text,
-    "extract_content": _format_extract_content,
-    "planner": _format_planner,
-    "plan_ops": _format_plan_ops,
-    "apply_ops": _format_apply_ops,
-    "open_item": _format_open_item,
-    "create_directory": _format_create_directory,
+    "files": _format_files,
     "browse_web": _format_browse_web,
 }

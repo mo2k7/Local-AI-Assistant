@@ -36,7 +36,7 @@ from tests.unit.test_computer_use_task_approval import (  # shared harness
 def _attestation(tool: str) -> dict[str, object]:
     return {
         "tool": tool,
-        "action": "Create",
+        "action": "find" if tool == "files" else "Create",
         "resource": {"kind": "note", "value": "inbox"},
         "purpose": "Save the shopping list you dictated so you can find it later.",
         "consequence": "The list will not be saved anywhere.",
@@ -63,7 +63,6 @@ class _PermissionCallingClient:
 
     def resolve_text_model(self, requested_model: str | None = None) -> str:
         return requested_model or self.model_name
-
 
     @staticmethod
     def _supports_native_deep_think(model_name: str) -> bool:
@@ -198,7 +197,7 @@ async def test_permission_timeout_fails_closed(harness) -> None:
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("target", ["apply_ops", "computer_use", "search_files"])
+@pytest.mark.parametrize("target", ["files", "computer_use", "browse_web"])
 async def test_hard_gated_and_t0_tools_do_not_prompt(harness, target: str) -> None:
     _PermissionCallingClient.target = target
     run_task, server, client, session_id = await _start(harness)

@@ -108,6 +108,7 @@ async def _running_server(
         base64.b64encode(b"r" * 32).decode("ascii"),
     )
     monkeypatch.setenv("AI_AGENT_IPC_AUTH_TOKEN", TEST_IPC_AUTH_TOKEN)
+
     class _EmbeddingReadyGeminiClient(gemini_client_cls):
         def __init__(self, **kwargs: object) -> None:
             super().__init__(**kwargs)
@@ -130,7 +131,6 @@ async def _running_server(
             if isinstance(configured, str) and configured.strip():
                 return configured
             return "gemini-test"
-
 
         def send_continuation(self, **kwargs: object) -> dict[str, object]:
             base_impl = getattr(gemini_client_cls, "send_continuation", None)
@@ -273,7 +273,11 @@ async def test_rejects_duplicate_inflight_request_ids(monkeypatch, tmp_path: Pat
                 "jsonrpc": "2.0",
                 "id": prompt_id,
                 "method": "prompt",
-                "params": {"prompt": "first", "model": "gemini-3-flash-preview", "session_id": session_id},
+                "params": {
+                    "prompt": "first",
+                    "model": "gemini-3-flash-preview",
+                    "session_id": session_id,
+                },
             },
         )
         await asyncio.sleep(0.05)
@@ -283,7 +287,11 @@ async def test_rejects_duplicate_inflight_request_ids(monkeypatch, tmp_path: Pat
                 "jsonrpc": "2.0",
                 "id": prompt_id,
                 "method": "prompt",
-                "params": {"prompt": "duplicate", "model": "gemini-3-flash-preview", "session_id": session_id},
+                "params": {
+                    "prompt": "duplicate",
+                    "model": "gemini-3-flash-preview",
+                    "session_id": session_id,
+                },
             },
         )
         await _send_request(
@@ -344,7 +352,9 @@ async def test_rejects_duplicate_inflight_request_ids(monkeypatch, tmp_path: Pat
 
 
 @pytest.mark.anyio
-async def test_cancel_without_request_id_cancels_all_client_prompts(monkeypatch, tmp_path: Path) -> None:
+async def test_cancel_without_request_id_cancels_all_client_prompts(
+    monkeypatch, tmp_path: Path
+) -> None:
     """Cancel without target id should cancel every active prompt for that client."""
 
     class _SlowGeminiClient:
@@ -367,7 +377,11 @@ async def test_cancel_without_request_id_cancels_all_client_prompts(monkeypatch,
                     "jsonrpc": "2.0",
                     "id": prompt_id,
                     "method": "prompt",
-                    "params": {"prompt": prompt_id, "model": "gemini-3-flash-preview", "session_id": session_id},
+                    "params": {
+                        "prompt": prompt_id,
+                        "model": "gemini-3-flash-preview",
+                        "session_id": session_id,
+                    },
                 },
             )
 
@@ -417,13 +431,19 @@ async def test_cancel_without_request_id_cancels_all_client_prompts(monkeypatch,
             ):
                 break
 
-        assert cancel_result_mentions_two, "Cancel-all acknowledgement did not include both prompts."
+        assert cancel_result_mentions_two, (
+            "Cancel-all acknowledgement did not include both prompts."
+        )
         assert cancelled_prompts == set(prompt_ids), "Not all active prompts were cancelled."
-        assert completed_prompts == set(prompt_ids), "Not all cancelled prompts emitted complete status."
+        assert completed_prompts == set(prompt_ids), (
+            "Not all cancelled prompts emitted complete status."
+        )
 
 
 @pytest.mark.anyio
-async def test_malformed_prompt_params_type_returns_invalid_request(monkeypatch, tmp_path: Path) -> None:
+async def test_malformed_prompt_params_type_returns_invalid_request(
+    monkeypatch, tmp_path: Path
+) -> None:
     """Prompt params with wrong JSON type should fail cleanly as invalid request."""
 
     class _FastGeminiClient:
@@ -455,7 +475,9 @@ async def test_malformed_prompt_params_type_returns_invalid_request(monkeypatch,
 
 
 @pytest.mark.anyio
-async def test_rapid_session_switching_keeps_histories_isolated(monkeypatch, tmp_path: Path) -> None:
+async def test_rapid_session_switching_keeps_histories_isolated(
+    monkeypatch, tmp_path: Path
+) -> None:
     """Back-to-back prompts across sessions should preserve per-session transcript boundaries."""
 
     class _FastGeminiClient:
@@ -570,7 +592,7 @@ async def test_tool_validation_failure_feeds_error_back_to_model(
             pass
 
         def send_prompt_with_tools(self, **_kwargs: object) -> dict[str, object]:
-            return {"function_call": {"name": "search_files", "args": {}}}
+            return {"function_call": {"name": "files", "args": {"action": "find"}}}
 
         def send_continuation(self, **_kwargs: object) -> dict[str, object]:
             return {"text": "Validation failed for search_files: query is required."}
@@ -588,7 +610,11 @@ async def test_tool_validation_failure_feeds_error_back_to_model(
                 "jsonrpc": "2.0",
                 "id": request_id,
                 "method": "prompt",
-                "params": {"prompt": "find files", "model": "gemini-3-flash-preview", "session_id": session_id},
+                "params": {
+                    "prompt": "find files",
+                    "model": "gemini-3-flash-preview",
+                    "session_id": session_id,
+                },
             },
         )
 
@@ -601,7 +627,7 @@ async def test_tool_validation_failure_feeds_error_back_to_model(
             if (
                 message.get("type") == "status"
                 and message.get("status") == "calling_tool"
-                and message.get("detail") == "search_files"
+                and message.get("detail") == "files"
             ):
                 saw_calling_tool = True
 
@@ -609,7 +635,7 @@ async def test_tool_validation_failure_feeds_error_back_to_model(
                 tool_payload = message.get("tool", {})
                 if (
                     isinstance(tool_payload, dict)
-                    and tool_payload.get("name") == "search_files"
+                    and tool_payload.get("name") == "files"
                     and tool_payload.get("status") == "failed"
                 ):
                     saw_failed_tool_notification = True
@@ -628,7 +654,9 @@ async def test_tool_validation_failure_feeds_error_back_to_model(
 
 
 @pytest.mark.anyio
-async def test_tool_success_result_includes_tool_calls_payload_for_ui(monkeypatch, tmp_path: Path) -> None:
+async def test_tool_success_result_includes_tool_calls_payload_for_ui(
+    monkeypatch, tmp_path: Path
+) -> None:
     """Successful tool execution should include result.content and result.tool_calls for UI parity."""
 
     workspace = tmp_path / "workspace"
@@ -643,8 +671,8 @@ async def test_tool_success_result_includes_tool_calls_payload_for_ui(monkeypatc
         def send_prompt_with_tools(self, **_kwargs: object) -> dict[str, object]:
             return {
                 "function_call": {
-                    "name": "search_files",
-                    "args": {"query": "python", "limit": 5},
+                    "name": "files",
+                    "args": {"action": "find", "query": "python", "limit": 5},
                 }
             }
 
@@ -667,7 +695,11 @@ async def test_tool_success_result_includes_tool_calls_payload_for_ui(monkeypatc
                 "jsonrpc": "2.0",
                 "id": request_id,
                 "method": "prompt",
-                "params": {"prompt": "find python files", "model": "gemini-3-flash-preview", "session_id": session_id},
+                "params": {
+                    "prompt": "find python files",
+                    "model": "gemini-3-flash-preview",
+                    "session_id": session_id,
+                },
             },
         )
 
@@ -686,8 +718,8 @@ async def test_tool_success_result_includes_tool_calls_payload_for_ui(monkeypatc
         assert tool_calls
         first_tool_call = tool_calls[0]
         assert isinstance(first_tool_call, dict)
-        assert first_tool_call.get("name") == "search_files"
-        assert first_tool_call.get("arguments") == {"query": "python", "limit": 5}
+        assert first_tool_call.get("name") == "files"
+        assert first_tool_call.get("arguments") == {"action": "find", "query": "python", "limit": 5}
 
 
 @pytest.mark.anyio
@@ -735,7 +767,11 @@ async def test_rapid_repeated_sends_complete_all_requests(monkeypatch, tmp_path:
                     "jsonrpc": "2.0",
                     "id": request_id,
                     "method": "prompt",
-                    "params": {"prompt": request_id, "model": "gemini-3-flash-preview", "session_id": session_id},
+                    "params": {
+                        "prompt": request_id,
+                        "model": "gemini-3-flash-preview",
+                        "session_id": session_id,
+                    },
                 },
             )
 

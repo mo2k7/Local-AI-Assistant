@@ -39,13 +39,10 @@ struct FloatingToolCall: Identifiable {
     /// SF Symbol name for the tool.
     var iconName: String {
         switch name {
-        case "search_files":      return "magnifyingglass.circle.fill"
-        case "open_item":         return "arrow.up.forward.app.fill"
+        case "files":      return "magnifyingglass.circle.fill"
         case "read_screen":       return "eye.fill"
-        case "read_document":     return "doc.text.fill"
         case "browse_web":        return "globe"
         case "manage_notes":      return "note.text"
-        case "create_directory":  return "folder.fill.badge.plus"
         case "grant_folder_access": return "folder.badge.gearshape"
         default:                  return "gearshape.fill"
         }

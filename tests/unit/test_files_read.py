@@ -1,5 +1,8 @@
 """Fixture-based document readers and hostile/oversized input guards."""
 
+from agent_host.adapters.storage.in_memory_plan_store import InMemoryPlanStore
+
+
 import os
 from pathlib import Path
 
@@ -19,15 +22,22 @@ def read(plugin, path, **arguments):
 
 @pytest.fixture
 def reader(tmp_path):
-    return FilesPlugin(allowed_roots=[FIXTURES, tmp_path])
+    return FilesPlugin(plan_store=InMemoryPlanStore(), allowed_roots=[FIXTURES, tmp_path])
 
 
-@pytest.mark.parametrize("filename, expected", [
-    ("sample.txt", "Café reader"), ("sample.py", "print"),
-    ("sample.pdf", "PDF reader"), ("sample.docx", "Document reader"),
-    ("sample.xlsx", "Spreadsheet reader"), ("sample.pptx", "Slides reader"),
-    ("sample.pages", "PDF reader"), ("sample.png", "READER"),
-])
+@pytest.mark.parametrize(
+    "filename, expected",
+    [
+        ("sample.txt", "Café reader"),
+        ("sample.py", "print"),
+        ("sample.pdf", "PDF reader"),
+        ("sample.docx", "Document reader"),
+        ("sample.xlsx", "Spreadsheet reader"),
+        ("sample.pptx", "Slides reader"),
+        ("sample.pages", "PDF reader"),
+        ("sample.png", "READER"),
+    ],
+)
 def test_reads_each_document_type(reader, filename, expected):
     result = read(reader, FIXTURES / filename)
     assert expected.casefold() in result["text"].casefold()
@@ -103,7 +113,7 @@ def test_path_outside_roots_rejected(tmp_path):
     outside = tmp_path / "secret.txt"
     outside.write_text("private")
     (allowed / "link.txt").symlink_to(outside)
-    plugin = FilesPlugin(allowed_roots=[allowed])
+    plugin = FilesPlugin(plan_store=InMemoryPlanStore(), allowed_roots=[allowed])
     for path in (outside, allowed / "link.txt"):
         assert isinstance(plugin.execute({"action": "read", "path": str(path)}), Failure)
 
@@ -151,5 +161,7 @@ def test_reader_subprocess_timeout_terminates_child():
 
     started = time.monotonic()
     with pytest.raises(AdapterError, match="time limit"):
-        run_bounded([sys.executable, "-c", "import time; time.sleep(30)"], timeout=.1, max_output=100)
+        run_bounded(
+            [sys.executable, "-c", "import time; time.sleep(30)"], timeout=0.1, max_output=100
+        )
     assert time.monotonic() - started < 2

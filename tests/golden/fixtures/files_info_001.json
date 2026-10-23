@@ -1,0 +1,30 @@
+{
+  "test_id": "files_info_001",
+  "description": "Inspect file metadata",
+  "mock_gemini_response": {
+    "candidates": [
+      {
+        "content": {
+          "parts": [
+            {
+              "functionCall": {
+                "name": "files",
+                "args": {
+                  "path": "/Users/test/Documents/presentation.pptx",
+                  "action": "info"
+                }
+              }
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "expected_tool_call": {
+    "name": "files",
+    "arguments": {
+      "path": "/Users/test/Documents/presentation.pptx",
+      "action": "info"
+    }
+  }
+}

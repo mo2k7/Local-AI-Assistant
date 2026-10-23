@@ -62,7 +62,6 @@ def _embedding_ready_gemini_client(gemini_client_cls: type) -> type:
                 return configured
             return "gemini-test"
 
-
         def send_continuation(self, **kwargs: object) -> dict[str, object]:
             base_impl = getattr(gemini_client_cls, "send_continuation", None)
             if callable(base_impl):
@@ -210,7 +209,9 @@ async def test_handle_message_internal_error_falls_back_when_exception_is_empty(
     assert "RuntimeError" in message_text
 
 
-def test_trace_message_write_failure_is_non_fatal(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_trace_message_write_failure_is_non_fatal(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     monkeypatch.setenv("AI_AGENT_DEBUG_PROTOCOL_TRACE", "1")
     server = IPCServer()
     # Force write failure: assigning a directory path causes open("a") to fail.
@@ -401,7 +402,11 @@ async def test_run_server_cancel_cancels_inflight_prompt(monkeypatch) -> None:
                 "jsonrpc": "2.0",
                 "id": prompt_id,
                 "method": "prompt",
-                "params": {"prompt": "long running", "model": "gemini-3-flash-preview", "session_id": session_id},
+                "params": {
+                    "prompt": "long running",
+                    "model": "gemini-3-flash-preview",
+                    "session_id": session_id,
+                },
             }
             writer.write((json.dumps(prompt_request) + "\n").encode("utf-8"))
             await writer.drain()
@@ -466,7 +471,9 @@ async def test_run_server_cancel_cancels_inflight_prompt(monkeypatch) -> None:
 
 
 @pytest.mark.anyio
-async def test_run_server_cancel_rejects_cross_client_request_id(monkeypatch, tmp_path: Path) -> None:
+async def test_run_server_cancel_rejects_cross_client_request_id(
+    monkeypatch, tmp_path: Path
+) -> None:
     """A client must not be able to cancel another client's in-flight request."""
 
     monkeypatch.setenv(
@@ -535,7 +542,11 @@ async def test_run_server_cancel_rejects_cross_client_request_id(monkeypatch, tm
                 "jsonrpc": "2.0",
                 "id": prompt_id,
                 "method": "prompt",
-                "params": {"prompt": "do work", "model": "gemini-3-flash-preview", "session_id": session_id},
+                "params": {
+                    "prompt": "do work",
+                    "model": "gemini-3-flash-preview",
+                    "session_id": session_id,
+                },
             }
             writer1.write((json.dumps(prompt_request) + "\n").encode("utf-8"))
             await writer1.drain()
@@ -564,14 +575,12 @@ async def test_run_server_cancel_rejects_cross_client_request_id(monkeypatch, tm
                     continue
                 if message.get("type") == "error":
                     assert message.get("error", {}).get("code") == ErrorMessage.INVALID_REQUEST
-                    assert "not active for this client" in str(
-                        message.get("error", {}).get("message", "")
-                    ).lower()
+                    assert (
+                        "not active for this client"
+                        in str(message.get("error", {}).get("message", "")).lower()
+                    )
                     saw_cancel_denied = True
-                if (
-                    message.get("type") == "status"
-                    and message.get("status") == "complete"
-                ):
+                if message.get("type") == "status" and message.get("status") == "complete":
                     saw_cancel_complete = True
                 if saw_cancel_denied and saw_cancel_complete:
                     break
@@ -597,10 +606,7 @@ async def test_run_server_cancel_rejects_cross_client_request_id(monkeypatch, tm
                         saw_prompt_cancel_error = True
                 if message.get("type") == "result":
                     saw_prompt_result = True
-                if (
-                    message.get("type") == "status"
-                    and message.get("status") == "complete"
-                ):
+                if message.get("type") == "status" and message.get("status") == "complete":
                     saw_prompt_complete = True
                 if saw_prompt_result and saw_prompt_complete:
                     break
@@ -702,7 +708,9 @@ async def test_run_server_rejects_oversized_unterminated_request_buffer(
 
 @pytest.mark.anyio
 @pytest.mark.parametrize("prompt_value", [123, ["hello"], "", "   "])
-async def test_run_server_rejects_non_string_or_blank_prompt(monkeypatch, prompt_value: object) -> None:
+async def test_run_server_rejects_non_string_or_blank_prompt(
+    monkeypatch, prompt_value: object
+) -> None:
     """Prompt requests must provide a non-empty string prompt."""
 
     monkeypatch.setenv(
@@ -957,7 +965,9 @@ async def test_prompt_disconnect_mid_request_suppresses_post_disconnect_emission
 
 
 @pytest.mark.anyio
-async def test_run_server_executes_tool_call_and_returns_result(monkeypatch, tmp_path: Path) -> None:
+async def test_run_server_executes_tool_call_and_returns_result(
+    monkeypatch, tmp_path: Path
+) -> None:
     """Validated tool calls should execute and return structured result payloads."""
     monkeypatch.setenv(
         "AI_AGENT_MEMORY_MASTER_KEY_B64",
@@ -976,8 +986,8 @@ async def test_run_server_executes_tool_call_and_returns_result(monkeypatch, tmp
         def send_prompt_with_tools(self, **_kwargs: object) -> dict[str, object]:
             return {
                 "function_call": {
-                    "name": "search_files",
-                    "args": {"query": "python", "limit": 5},
+                    "name": "files",
+                    "args": {"action": "find", "query": "python", "limit": 5},
                 }
             }
 
@@ -1038,7 +1048,11 @@ async def test_run_server_executes_tool_call_and_returns_result(monkeypatch, tmp
                 "jsonrpc": "2.0",
                 "id": request_id,
                 "method": "prompt",
-                "params": {"prompt": "find python files", "model": "gemini-3-flash-preview", "session_id": session_id},
+                "params": {
+                    "prompt": "find python files",
+                    "model": "gemini-3-flash-preview",
+                    "session_id": session_id,
+                },
             }
             writer.write((json.dumps(prompt_request) + "\n").encode("utf-8"))
             await writer.drain()
@@ -1063,7 +1077,11 @@ async def test_run_server_executes_tool_call_and_returns_result(monkeypatch, tmp
                         saw_tool_success = True
                 if message.get("type") == "result":
                     content = message.get("result", {}).get("content", "")
-                    if isinstance(content, str) and "Found" in content and str(target_file) in content:
+                    if (
+                        isinstance(content, str)
+                        and "Found" in content
+                        and str(target_file) in content
+                    ):
                         saw_result_with_output = True
                 if message.get("type") == "status" and message.get("status") == "complete":
                     saw_complete = True
@@ -1206,7 +1224,10 @@ async def test_run_server_audits_text_only_answer_and_forces_browse_before_final
                 if message.get("type") == "status":
                     if message.get("detail") == "Verifying whether live web lookup is needed...":
                         saw_live_web_status = True
-                    if message.get("status") == "calling_tool" and message.get("detail") == "browse_web":
+                    if (
+                        message.get("status") == "calling_tool"
+                        and message.get("detail") == "browse_web"
+                    ):
                         saw_browse_tool = True
                     if message.get("status") == "complete":
                         saw_complete = True
@@ -1221,347 +1242,6 @@ async def test_run_server_audits_text_only_answer_and_forces_browse_before_final
             assert "early 2025" not in final_result
             assert state["browse_calls"] == 1
             assert state["continuation_calls"] >= 2
-        finally:
-            writer.close()
-            await writer.wait_closed()
-    finally:
-        server_task.cancel()
-        with suppress(asyncio.CancelledError):
-            await asyncio.wait_for(server_task, timeout=5.0)
-
-
-
-
-
-
-@pytest.mark.anyio
-async def test_apply_ops_tool_waits_for_confirmation_before_execution(monkeypatch, tmp_path: Path) -> None:
-    """Destructive apply_ops calls should pause at pending until tool.confirm arrives."""
-
-    monkeypatch.setenv(
-        "AI_AGENT_MEMORY_MASTER_KEY_B64",
-        base64.b64encode(b"2" * 32).decode("ascii"),
-    )
-
-    class _ApplyOpsGeminiClient:
-        def __init__(self, **_kwargs: object) -> None:
-            pass
-
-        def send_prompt_with_tools(self, **_kwargs: object) -> dict[str, object]:
-            return {
-                "function_call": {
-                    "name": "apply_ops",
-                    "args": {"plan_id": "plan-missing"},
-                }
-            }
-
-    class _DummyReloadManager:
-        version = 1
-
-        async def start(self) -> None:
-            return None
-
-        async def stop(self) -> None:
-            return None
-
-        def on_reload(self, _callback) -> None:
-            return None
-
-        def reload_modules(self, trigger: str):
-            return SimpleNamespace(success=True, error=None, trigger=trigger)
-
-    monkeypatch.setattr(
-        main_module,
-        "GeminiClient",
-        _embedding_ready_gemini_client(_ApplyOpsGeminiClient),
-    )
-    import agent_host.ipc.hot_reload as hot_reload_module
-
-    monkeypatch.setattr(
-        hot_reload_module,
-        "init_reload_manager",
-        lambda **_kwargs: _DummyReloadManager(),
-    )
-
-    port = reserve_tcp_port()
-    endpoint_url = f"ws://127.0.0.1:{port}"
-    config = Config(
-        gemini_api_key="test-key",
-        schemas_dir=Path(__file__).resolve().parents[2] / "schemas",
-        memory_root=tmp_path / "memory",
-        allowed_roots=[tmp_path / "workspace"],
-        automations_dir=tmp_path / "automations",
-        enable_open_item=False,
-        search_scan_limit=2000,
-    )
-
-    server_task = asyncio.create_task(
-        main_module.run_server(config=config, host="127.0.0.1", port=port, verbose=False)
-    )
-
-    try:
-        reader, writer = await _connect_transport(endpoint_url)
-        await _authenticate_socket(reader, writer)
-        try:
-            session_id = await _create_session_via_socket(reader, writer)
-            request_id = "req-confirm-tool-1"
-            confirm_id = "req-confirm-tool-ack-1"
-            writer.write(
-                (
-                    json.dumps(
-                        {
-                            "jsonrpc": "2.0",
-                            "id": request_id,
-                            "method": "prompt",
-                            "params": {
-                                "prompt": "please execute planned operations",
-                                "model": "gemini-3-flash-preview",
-                                "session_id": session_id,
-                            },
-                        }
-                    )
-                    + "\n"
-                ).encode("utf-8")
-            )
-            await writer.drain()
-
-            saw_pending = False
-            saw_executing_before_confirm = False
-            pending_deadline = asyncio.get_running_loop().time() + 4.0
-            while asyncio.get_running_loop().time() < pending_deadline:
-                line = await asyncio.wait_for(
-                    reader.readline(),
-                    timeout=max(0.05, pending_deadline - asyncio.get_running_loop().time()),
-                )
-                if not line:
-                    break
-                message = json.loads(line.decode("utf-8"))
-                if message.get("id") != request_id:
-                    continue
-                if message.get("type") != "tool_call":
-                    continue
-                tool = message.get("tool", {})
-                if tool.get("status") == "pending":
-                    saw_pending = True
-                    break
-                if tool.get("status") == "executing":
-                    saw_executing_before_confirm = True
-
-            assert saw_pending, "Expected pending tool_call before confirmation."
-            assert not saw_executing_before_confirm, "Tool started executing before confirmation."
-
-            writer.write(
-                (
-                    json.dumps(
-                        {
-                            "jsonrpc": "2.0",
-                            "id": confirm_id,
-                            "method": "tool.confirm",
-                            "params": {"request_id": request_id, "approved": True},
-                        }
-                    )
-                    + "\n"
-                ).encode("utf-8")
-            )
-            await writer.drain()
-
-            saw_confirm_ack = False
-            saw_executing_after_confirm = False
-            saw_terminal = False
-            deadline = asyncio.get_running_loop().time() + 6.0
-            while asyncio.get_running_loop().time() < deadline:
-                line = await asyncio.wait_for(
-                    reader.readline(),
-                    timeout=max(0.05, deadline - asyncio.get_running_loop().time()),
-                )
-                if not line:
-                    break
-                message = json.loads(line.decode("utf-8"))
-
-                if message.get("id") == confirm_id and message.get("type") == "result":
-                    saw_confirm_ack = True
-
-                if message.get("id") == request_id and message.get("type") == "tool_call":
-                    tool = message.get("tool", {})
-                    if tool.get("status") == "executing":
-                        saw_executing_after_confirm = True
-                if (
-                    message.get("id") == request_id
-                    and message.get("type") == "status"
-                    and message.get("status") == "complete"
-                ):
-                    saw_terminal = True
-
-                if saw_confirm_ack and saw_executing_after_confirm and saw_terminal:
-                    break
-
-            assert saw_confirm_ack, "Expected tool.confirm acknowledgement result."
-            assert saw_executing_after_confirm, "Expected tool execution after approval."
-            assert saw_terminal, "Expected terminal complete status."
-        finally:
-            writer.close()
-            await writer.wait_closed()
-    finally:
-        server_task.cancel()
-        with suppress(asyncio.CancelledError):
-            await asyncio.wait_for(server_task, timeout=5.0)
-
-
-@pytest.mark.anyio
-async def test_apply_ops_tool_denied_confirmation_fails_without_execution(monkeypatch, tmp_path: Path) -> None:
-    """Denied confirmations should terminate the request without tool execution."""
-
-    monkeypatch.setenv(
-        "AI_AGENT_MEMORY_MASTER_KEY_B64",
-        base64.b64encode(b"3" * 32).decode("ascii"),
-    )
-
-    class _ApplyOpsGeminiClient:
-        def __init__(self, **_kwargs: object) -> None:
-            pass
-
-        def send_prompt_with_tools(self, **_kwargs: object) -> dict[str, object]:
-            return {
-                "function_call": {
-                    "name": "apply_ops",
-                    "args": {"plan_id": "plan-missing"},
-                }
-            }
-
-    class _DummyReloadManager:
-        version = 1
-
-        async def start(self) -> None:
-            return None
-
-        async def stop(self) -> None:
-            return None
-
-        def on_reload(self, _callback) -> None:
-            return None
-
-        def reload_modules(self, trigger: str):
-            return SimpleNamespace(success=True, error=None, trigger=trigger)
-
-    monkeypatch.setattr(
-        main_module,
-        "GeminiClient",
-        _embedding_ready_gemini_client(_ApplyOpsGeminiClient),
-    )
-    import agent_host.ipc.hot_reload as hot_reload_module
-
-    monkeypatch.setattr(
-        hot_reload_module,
-        "init_reload_manager",
-        lambda **_kwargs: _DummyReloadManager(),
-    )
-
-    port = reserve_tcp_port()
-    endpoint_url = f"ws://127.0.0.1:{port}"
-    config = Config(
-        gemini_api_key="test-key",
-        schemas_dir=Path(__file__).resolve().parents[2] / "schemas",
-        memory_root=tmp_path / "memory",
-        allowed_roots=[tmp_path / "workspace"],
-        automations_dir=tmp_path / "automations",
-        enable_open_item=False,
-        search_scan_limit=2000,
-    )
-
-    server_task = asyncio.create_task(
-        main_module.run_server(config=config, host="127.0.0.1", port=port, verbose=False)
-    )
-
-    try:
-        reader, writer = await _connect_transport(endpoint_url)
-        await _authenticate_socket(reader, writer)
-        try:
-            session_id = await _create_session_via_socket(reader, writer)
-            request_id = "req-confirm-deny-1"
-            confirm_id = "req-confirm-deny-ack-1"
-            writer.write(
-                (
-                    json.dumps(
-                        {
-                            "jsonrpc": "2.0",
-                            "id": request_id,
-                            "method": "prompt",
-                            "params": {
-                                "prompt": "run dangerous plan",
-                                "model": "gemini-3-flash-preview",
-                                "session_id": session_id,
-                            },
-                        }
-                    )
-                    + "\n"
-                ).encode("utf-8")
-            )
-            await writer.drain()
-
-            # Wait for pending tool call first.
-            pending_deadline = asyncio.get_running_loop().time() + 4.0
-            saw_pending = False
-            while asyncio.get_running_loop().time() < pending_deadline:
-                line = await asyncio.wait_for(
-                    reader.readline(),
-                    timeout=max(0.05, pending_deadline - asyncio.get_running_loop().time()),
-                )
-                if not line:
-                    break
-                message = json.loads(line.decode("utf-8"))
-                if message.get("id") == request_id and message.get("type") == "tool_call":
-                    if message.get("tool", {}).get("status") == "pending":
-                        saw_pending = True
-                        break
-            assert saw_pending, "Expected pending apply_ops tool call."
-
-            writer.write(
-                (
-                    json.dumps(
-                        {
-                            "jsonrpc": "2.0",
-                            "id": confirm_id,
-                            "method": "tool.confirm",
-                            "params": {"request_id": request_id, "approved": False},
-                        }
-                    )
-                    + "\n"
-                ).encode("utf-8")
-            )
-            await writer.drain()
-
-            saw_executing = False
-            saw_denied_error = False
-            saw_complete = False
-            deadline = asyncio.get_running_loop().time() + 6.0
-            while asyncio.get_running_loop().time() < deadline:
-                line = await asyncio.wait_for(
-                    reader.readline(),
-                    timeout=max(0.05, deadline - asyncio.get_running_loop().time()),
-                )
-                if not line:
-                    break
-                message = json.loads(line.decode("utf-8"))
-                if message.get("id") != request_id:
-                    continue
-                if message.get("type") == "tool_call":
-                    if message.get("tool", {}).get("status") == "executing":
-                        saw_executing = True
-                if message.get("type") == "error":
-                    text = str(message.get("error", {}).get("message", "")).lower()
-                    if "denied" in text:
-                        saw_denied_error = True
-                if (
-                    message.get("type") == "status"
-                    and message.get("status") == "complete"
-                ):
-                    saw_complete = True
-                if saw_denied_error and saw_complete:
-                    break
-
-            assert not saw_executing, "Denied confirmation should not execute the tool."
-            assert saw_denied_error, "Expected denied error after confirmation denial."
-            assert saw_complete, "Expected terminal complete status."
         finally:
             writer.close()
             await writer.wait_closed()
@@ -1598,15 +1278,12 @@ async def test_plan_ops_chains_to_apply_ops_via_send_continuation(
         def send_prompt_with_tools(self, **_kwargs: object) -> dict[str, object]:
             return {
                 "function_call": {
-                    "name": "plan_ops",
+                    "name": "files",
                     "args": {
+                        "action": "propose",
                         "ops": [
-                            {
-                                "op": "move",
-                                "src": str(source_file),
-                                "dest": str(destination_file),
-                            }
-                        ]
+                            {"op": "move", "from": str(source_file), "to": str(destination_file)}
+                        ],
                     },
                 }
             }
@@ -1626,7 +1303,10 @@ async def test_plan_ops_chains_to_apply_ops_via_send_continuation(
                     continue
                 for part in parts:
                     function_response = getattr(part, "function_response", None)
-                    if function_response is None or getattr(function_response, "name", None) != "plan_ops":
+                    if (
+                        function_response is None
+                        or getattr(function_response, "name", None) != "files"
+                    ):
                         continue
                     response_payload = getattr(function_response, "response", None)
                     if not isinstance(response_payload, dict):
@@ -1641,7 +1321,9 @@ async def test_plan_ops_chains_to_apply_ops_via_send_continuation(
                     break
 
             assert isinstance(plan_id, str) and plan_id
-            return {"function_call": {"name": "apply_ops", "args": {"plan_id": plan_id}}}
+            return {
+                "function_call": {"name": "files", "args": {"action": "apply", "plan_id": plan_id}}
+            }
 
     class _DummyReloadManager:
         version = 1
@@ -1736,9 +1418,13 @@ async def test_plan_ops_chains_to_apply_ops_via_send_continuation(
                     tool = message.get("tool", {})
                     name = tool.get("name")
                     status = tool.get("status")
-                    if name == "plan_ops" and status == "success":
+                    if (
+                        name == "files"
+                        and status == "success"
+                        and tool.get("arguments", {}).get("action") == "propose"
+                    ):
                         saw_plan_success = True
-                    if name == "apply_ops" and status == "pending":
+                    if name == "files" and status == "pending":
                         saw_apply_pending = True
                         if not confirm_sent:
                             writer.write(
@@ -1748,7 +1434,10 @@ async def test_plan_ops_chains_to_apply_ops_via_send_continuation(
                                             "jsonrpc": "2.0",
                                             "id": confirm_id,
                                             "method": "tool.confirm",
-                                            "params": {"request_id": request_id, "approved": True},
+                                            "params": {
+                                                "request_id": tool["arguments"]["approval_id"],
+                                                "approved": True,
+                                            },
                                         }
                                     )
                                     + "\n"
@@ -1756,9 +1445,13 @@ async def test_plan_ops_chains_to_apply_ops_via_send_continuation(
                             )
                             await writer.drain()
                             confirm_sent = True
-                    if name == "apply_ops" and status == "executing":
+                    if name == "files" and status == "executing":
                         saw_apply_executing = True
-                    if name == "apply_ops" and status == "success":
+                    if (
+                        name == "files"
+                        and status == "success"
+                        and tool.get("arguments", {}).get("action") == "apply"
+                    ):
                         saw_apply_success = True
 
                 if message.get("id") == confirm_id and message.get("type") == "result":
@@ -1824,7 +1517,12 @@ async def test_plan_mode_rejects_apply_ops_without_prior_plan(
             pass
 
         def send_prompt_with_tools(self, **_kwargs: object) -> dict[str, object]:
-            return {"function_call": {"name": "apply_ops", "args": {"plan_id": "plan-missing"}}}
+            return {
+                "function_call": {
+                    "name": "files",
+                    "args": {"action": "apply", "plan_id": "plan-missing"},
+                }
+            }
 
     class _DummyReloadManager:
         version = 1
@@ -1913,13 +1611,10 @@ async def test_plan_mode_rejects_apply_ops_without_prior_plan(
                 if message.get("id") != request_id:
                     continue
                 if message.get("type") == "error":
-                    saw_error = "planning-only" in str(
-                        message.get("error", {}).get("message", "")
-                    ).lower()
-                if (
-                    message.get("type") == "status"
-                    and message.get("status") == "complete"
-                ):
+                    saw_error = (
+                        "planning-only" in str(message.get("error", {}).get("message", "")).lower()
+                    )
+                if message.get("type") == "status" and message.get("status") == "complete":
                     saw_complete = True
                 # Tool call cards are intentionally hidden in Plan Mode
                 # (BUG 13), so we only check the error + complete status.
@@ -2046,13 +1741,11 @@ async def test_plan_mode_rejects_create_directory_tool(
                 if message.get("id") != request_id:
                     continue
                 if message.get("type") == "error":
-                    saw_error = "disabled in plan mode" in str(
-                        message.get("error", {}).get("message", "")
-                    ).lower()
-                if (
-                    message.get("type") == "status"
-                    and message.get("status") == "complete"
-                ):
+                    saw_error = (
+                        "disabled in plan mode"
+                        in str(message.get("error", {}).get("message", "")).lower()
+                    )
+                if message.get("type") == "status" and message.get("status") == "complete":
                     saw_complete = True
                 # Tool call cards are intentionally hidden in Plan Mode
                 # (BUG 13), so we only check the error + complete status.
@@ -2158,7 +1851,11 @@ async def test_tool_chain_depth_limit_returns_last_non_terminal_result(
                             "jsonrpc": "2.0",
                             "id": request_id,
                             "method": "prompt",
-                            "params": {"prompt": "loop metadata", "model": "gemini-3-flash-preview", "session_id": session_id},
+                            "params": {
+                                "prompt": "loop metadata",
+                                "model": "gemini-3-flash-preview",
+                                "session_id": session_id,
+                            },
                         }
                     )
                     + "\n"
@@ -2197,7 +1894,9 @@ async def test_tool_chain_depth_limit_returns_last_non_terminal_result(
             assert saw_result, "Expected fallback result when chain depth limit is reached."
             assert saw_depth_text, "Expected depth-limit marker in fallback result content."
             assert saw_complete, "Expected terminal complete status."
-            assert state["continuation_calls"] == 1, "Expected exactly one continuation call at depth=2."
+            assert state["continuation_calls"] == 1, (
+                "Expected exactly one continuation call at depth=2."
+            )
         finally:
             writer.close()
             await writer.wait_closed()

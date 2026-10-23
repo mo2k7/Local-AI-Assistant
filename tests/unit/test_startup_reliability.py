@@ -60,37 +60,9 @@ def _patch_tool_runtime(
 
         return _Plugin
 
+    monkeypatch.setattr("agent_host.adapters.tools.files.FilesPlugin", make_plugin_class("files"))
     monkeypatch.setattr(
-        "agent_host.adapters.tools.create_directory.CreateDirectoryPlugin",
-        make_plugin_class("create_directory"),
-    )
-    monkeypatch.setattr(
-        "agent_host.adapters.tools.open_item.OpenItemPlugin",
-        make_plugin_class("open_item"),
-    )
-    monkeypatch.setattr(
-        "agent_host.adapters.tools.read_document.ReadDocumentPlugin",
-        make_plugin_class("read_document"),
-    )
-    monkeypatch.setattr(
-        "agent_host.adapters.tools.plan_ops.PlanOpsPlugin",
-        make_plugin_class("plan_ops"),
-    )
-    monkeypatch.setattr(
-        "agent_host.adapters.tools.apply_ops.ApplyOpsPlugin",
-        make_plugin_class("apply_ops"),
-    )
-    monkeypatch.setattr(
-        "agent_host.adapters.tools.browse_web.BrowseWebPlugin",
-        make_plugin_class("browse_web"),
-    )
-    monkeypatch.setattr(
-        "agent_host.adapters.tools.search_files.SearchFilesPlugin",
-        make_plugin_class("search_files"),
-    )
-    monkeypatch.setattr(
-        "agent_host.adapters.storage.in_memory_plan_store.InMemoryPlanStore",
-        lambda: object(),
+        "agent_host.adapters.tools.browse_web.BrowseWebPlugin", make_plugin_class("browse_web")
     )
 
 
@@ -98,9 +70,9 @@ def test_build_strict_tool_executor_fails_when_required_plugin_init_breaks(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _patch_tool_runtime(monkeypatch, failing_init_plugin="search_files")
+    _patch_tool_runtime(monkeypatch, failing_init_plugin="files")
 
-    with pytest.raises(RuntimeError, match="Required plugin 'search_files' failed to initialize"):
+    with pytest.raises(RuntimeError, match="Required plugin 'files' failed to initialize"):
         main_module._build_strict_tool_executor(_make_config(tmp_path), event_bus=None)
 
 

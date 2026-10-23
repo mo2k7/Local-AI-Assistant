@@ -1,4 +1,5 @@
 """Pytest configuration and shared fixtures."""
+
 from __future__ import annotations
 
 import hashlib
@@ -83,9 +84,8 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
     )
     if not changed:
         return
-    message = (
-        "TEST ISOLATION BREACH: the suite modified tracked security files: "
-        + ", ".join(changed)
+    message = "TEST ISOLATION BREACH: the suite modified tracked security files: " + ", ".join(
+        changed
     )
     reporter = session.config.pluginmanager.get_plugin("terminalreporter")
     if reporter is not None:
@@ -93,7 +93,6 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
     else:  # pragma: no cover
         print(message, file=sys.stderr)
     session.exitstatus = pytest.ExitCode.TESTS_FAILED
-
 
 
 @pytest.fixture(autouse=True)
@@ -109,6 +108,10 @@ def isolate_writable_state(monkeypatch: pytest.MonkeyPatch, tmp_path_factory) ->
     monkeypatch.setenv("PYTHON_DOTENV_DISABLED", "1")
 
     state_dir = tmp_path_factory.mktemp("isolated-state")
+    monkeypatch.setattr(
+        "agent_host.adapters.tools.files.operation_engine.FileOperationEngine._trash_directory",
+        staticmethod(lambda: state_dir / "Trash"),
+    )
     monkeypatch.setenv("AI_AGENT_MEMORY_ROOT", str(state_dir / "memory"))
     monkeypatch.setenv("AI_AGENT_AUDIT_LOG_PATH", str(state_dir / "audit" / "audit.log"))
     monkeypatch.setenv("AI_AGENT_ARTIFACT_DIR", str(state_dir / "artifacts"))
@@ -153,10 +156,6 @@ def patch_memory_keychain(monkeypatch):
     monkeypatch.setattr("agent_host.memory.keychain._load_from_keychain", lambda: b"k" * 32)
 
 
-
-
-
-
 def build_tool_executor(
     tmp_path: Path,
     *,
@@ -168,27 +167,36 @@ def build_tool_executor(
 
     Shared helper for all test files that need a working executor.
     """
-    from agent_host.adapters.tools.create_directory import CreateDirectoryPlugin
-    from agent_host.adapters.tools.open_item import OpenItemPlugin
-    from agent_host.adapters.tools.read_document import ReadDocumentPlugin
-    from agent_host.adapters.tools.plan_ops import PlanOpsPlugin
-    from agent_host.adapters.tools.apply_ops import ApplyOpsPlugin
-    from agent_host.adapters.tools.browse_web import BrowseWebPlugin
-    from agent_host.adapters.tools.search_files import SearchFilesPlugin
     from agent_host.adapters.storage.in_memory_plan_store import InMemoryPlanStore
+    from agent_host.adapters.tools.files import FilesPlugin
+    from agent_host.adapters.tools.browse_web import BrowseWebPlugin
     from agent_host.tools.executor import ToolExecutor
 
-    plan_store = InMemoryPlanStore()
-    roots_list = [tmp_path.resolve()]
-
     plugins = [
-        CreateDirectoryPlugin(allowed_roots=roots_list),
-        OpenItemPlugin(allowed_roots=roots_list, enable=enable_open_item),
-        ReadDocumentPlugin(allowed_roots=roots_list),
-        PlanOpsPlugin(plan_store=plan_store, allowed_roots=roots_list),
-        ApplyOpsPlugin(plan_store=plan_store, allowed_roots=roots_list, enable_open_item=enable_open_item),
+        FilesPlugin(
+            plan_store=InMemoryPlanStore(),
+            allowed_roots=[tmp_path.resolve()],
+            search_scan_limit=max(200, search_scan_limit),
+        ),
         BrowseWebPlugin(),
-        SearchFilesPlugin(allowed_roots=roots_list, search_scan_limit=max(200, search_scan_limit)),
     ]
-
     return ToolExecutor(plugins=plugins, event_bus=event_bus)
+
+
+def apply_files_for_test(executor, arguments):
+    """Exercise the real files approval boundary with an explicit fake owner click."""
+    import asyncio
+    from agent_host.contracts.types.tool_context import FileToolContext
+
+    async def approve(_request):
+        return "once"
+
+    async def execute(args):
+        return await asyncio.to_thread(executor.execute, "files", args)
+
+    return asyncio.run(
+        executor.get("files").execute_scoped(
+            {"action": "apply", **arguments},
+            ctx=FileToolContext(request_approval=approve, execute=execute),
+        )
+    )

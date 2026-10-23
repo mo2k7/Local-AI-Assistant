@@ -21,20 +21,8 @@ enum ToolResultFormatter {
 
         // Dispatch to per-tool fallback renderers
         switch toolName {
-        case "search_files":
-            return renderSearchFiles(payload: payload) ?? content
-        case "get_metadata":
-            return renderGetMetadata(payload: payload) ?? content
-        case "read_text":
-            return renderReadText(payload: payload) ?? content
-        case "extract_content":
-            return renderExtractContent(payload: payload) ?? content
-        case "plan_ops":
-            return renderPlanOps(payload: payload) ?? content
-        case "apply_ops":
-            return renderApplyOps(payload: payload) ?? content
-        case "open_item":
-            return renderOpenItem(payload: payload) ?? content
+        case "files":
+            return renderFiles(payload: payload) ?? content
         case "run_automation":
             return renderRunAutomation(payload: payload) ?? content
         case "browse_web":
@@ -46,6 +34,35 @@ enum ToolResultFormatter {
             }
             return content
         }
+    }
+
+    private static func renderFiles(payload: [String: Any]) -> String? {
+        let output = payload["output"] as? [String: Any] ?? payload
+        if let lines = output["diff_lines"] as? [String] {
+            return lines.map { "- " + $0 }.joined(separator: "\n")
+        }
+        if let text = output["text"] as? String {
+            let body = text.isEmpty ? (output["message"] as? String ?? "No readable text found.") : text
+            return body + ((output["truncated"] as? Bool == true) ? "\n\nMore content is available." : "")
+        }
+        if output["applied"] != nil { return renderApplyOps(payload: payload) }
+        if let rows = output["results"] as? [[String: Any]] {
+            var compatible = output
+            compatible["matches"] = rows
+            let body = renderSearchFiles(payload: ["output": compatible]) ?? "No files found."
+            let notes = output["notes"] as? [String] ?? []
+            return ([body] + notes).joined(separator: "\n")
+        }
+        if let token = output["undo_token"] as? String {
+            return "File change complete. Undo token: `\(token)` (1 hour)."
+        }
+        if let undone = output["undone"] as? String {
+            return "Undid the file change: \(undone)."
+        }
+        if let kind = output["kind"] as? String {
+            return "Type: \(kind). Size: \(humanSize(output["size"]))."
+        }
+        return nil
     }
 
     // MARK: - search_files

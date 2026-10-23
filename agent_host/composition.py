@@ -21,56 +21,20 @@ def _build_strict_tool_executor(
     operation_journal: Any | None = None,
 ) -> tuple[ToolExecutor, list[Path]]:
     """Build the required sync tool plugins and fail closed on any startup issue."""
-    from agent_host.adapters.tools.create_directory import CreateDirectoryPlugin
-    from agent_host.adapters.tools.open_item import OpenItemPlugin
-    from agent_host.adapters.tools.read_document import ReadDocumentPlugin
-    from agent_host.adapters.tools.plan_ops import PlanOpsPlugin
-    from agent_host.adapters.tools.apply_ops import ApplyOpsPlugin
     from agent_host.adapters.tools.browse_web import BrowseWebPlugin
-    from agent_host.adapters.tools.search_files import SearchFilesPlugin
     from agent_host.adapters.tools.computer_use.plugin import ComputerUsePlugin
+    from agent_host.adapters.tools.files import FilesPlugin
     from agent_host.adapters.storage.in_memory_plan_store import InMemoryPlanStore
-    plan_store = InMemoryPlanStore()
     roots_list = [
         root.expanduser().resolve(strict=False) for root in config.allowed_roots
     ]
     roots_list = list(dict.fromkeys(roots_list))
 
     plugin_specs: list[tuple[str, Any, dict[str, Any]]] = [
-        ("create_directory", CreateDirectoryPlugin, {"allowed_roots": roots_list}),
-        (
-            "open_item",
-            OpenItemPlugin,
-            {"allowed_roots": roots_list, "enable": config.enable_open_item},
-        ),
-        ("read_document", ReadDocumentPlugin, {"allowed_roots": roots_list}),
-        (
-            "plan_ops",
-            PlanOpsPlugin,
-            {
-                "plan_store": plan_store,
-                "allowed_roots": roots_list,
-            },
-        ),
-        (
-            "apply_ops",
-            ApplyOpsPlugin,
-            {
-                "plan_store": plan_store,
-                "allowed_roots": roots_list,
-                "enable_open_item": config.enable_open_item,
-                "operation_journal": operation_journal,
-            },
-        ),
+        ("files", FilesPlugin, {"allowed_roots": roots_list, "plan_store": InMemoryPlanStore(),
+                                 "search_scan_limit": max(200, int(config.search_scan_limit)),
+                                 "operation_journal": operation_journal}),
         ("browse_web", BrowseWebPlugin, {}),
-        (
-            "search_files",
-            SearchFilesPlugin,
-            {
-                "allowed_roots": roots_list,
-                "search_scan_limit": max(200, int(config.search_scan_limit)),
-            },
-        ),
         ("computer_use", ComputerUsePlugin, {}),
     ]
 

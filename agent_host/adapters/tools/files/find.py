@@ -20,12 +20,18 @@ class Scanner(Protocol):
 
 
 class FileFinder:
-    def __init__(self, roots: Sequence[Path], *, spotlight: SpotlightPort | None = None,
-                 scanner: Scanner | None = None, scan_limit: int = 20000):
+    def __init__(
+        self,
+        roots: Sequence[Path],
+        *,
+        spotlight: SpotlightPort | None = None,
+        scanner: Scanner | None = None,
+        scan_limit: int = 20000,
+    ):
         self.roots = tuple(root.expanduser().resolve() for root in roots)
         self.spotlight = spotlight if spotlight is not None else SpotlightAdapter()
-        self.scanner = scanner if scanner is not None else FileScanner(
-            self.roots, max_entries=scan_limit
+        self.scanner = (
+            scanner if scanner is not None else FileScanner(self.roots, max_entries=scan_limit)
         )
 
     async def find(self, arguments: Mapping[str, Any]) -> dict[str, Any]:
@@ -60,6 +66,8 @@ class FileFinder:
             if not isinstance(checked, Success):
                 continue
             path = checked.value
+            if FileScanner._path_has_noisy_components(path):
+                continue
             relative = next(path.relative_to(r) for r in self.roots if path.is_relative_to(r))
             if not hidden and any(part.startswith(".") for part in relative.parts):
                 continue
@@ -72,8 +80,10 @@ class FileFinder:
             if not stat.S_ISREG(metadata.st_mode) or metadata.st_mtime < minimum:
                 continue
             row: dict[str, Any] = {
-                "path": str(path), "kind": path.suffix.lower().lstrip(".") or "file",
-                "size": metadata.st_size, "modified": metadata.st_mtime,
+                "path": str(path),
+                "kind": path.suffix.lower().lstrip(".") or "file",
+                "size": metadata.st_size,
+                "modified": metadata.st_mtime,
             }
             old = merged.get(path)
             if hit.snippet:
@@ -81,8 +91,14 @@ class FileFinder:
             elif old and old[0].get("snippet"):
                 row["snippet"] = old[0]["snippet"]
             merged[path] = row, hit.content_match or bool(old and old[1])
-        ordered = sorted(merged, key=lambda p: rank_key(
-            p, query, content_hit=merged[p][1], modified=merged[p][0]["modified"],
-            folder_hint=str(arguments.get("folder_hint", "")),
-        ))
+        ordered = sorted(
+            merged,
+            key=lambda p: rank_key(
+                p,
+                query,
+                content_hit=merged[p][1],
+                modified=merged[p][0]["modified"],
+                folder_hint=str(arguments.get("folder_hint", "")),
+            ),
+        )
         return {"results": [merged[p][0] for p in ordered[:limit]], "notes": notes}

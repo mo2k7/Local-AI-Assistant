@@ -1,4 +1,4 @@
-"""Tool plugin: apply_ops.
+"""Tool plugin: files.
 
 Executes a previously-created plan (from ``PlanOpsPlugin``) by applying
 file operations (move, rename, copy, delete) with conflict resolution,
@@ -16,7 +16,7 @@ import os
 import shutil
 import uuid
 from pathlib import Path
-from typing import Any, Mapping, Sequence
+from typing import Any, Callable, Mapping, Sequence
 
 from agent_host.adapters.tools._path_security import (
     normalize_user_path,
@@ -30,7 +30,6 @@ logger = logging.getLogger(__name__)
 # Constants (mirrored from ToolExecutor)
 # ---------------------------------------------------------------------------
 _OVERWRITE_POLICIES = {"fail", "rename", "overwrite"}
-_HARD_DELETE_ENV_VAR = "AI_AGENT_ENABLE_HARD_DELETE"
 _TRASH_COLLISION_ATTEMPTS = 100
 _APPLY_IDEMPOTENCY_CACHE_MAX = 200
 
@@ -40,8 +39,8 @@ _APPLY_IDEMPOTENCY_CACHE_MAX = 200
 # ---------------------------------------------------------------------------
 
 
-class ApplyOpsPlugin:
-    """Self-contained plugin for the ``apply_ops`` tool.
+class FileOperationEngine:
+    """Self-contained plugin for the ``files`` tool.
 
     Executes an ordered plan of file operations stored in the shared
     plan store.  Supports dry-run mode, stop-on-error, post-op
@@ -64,6 +63,8 @@ class ApplyOpsPlugin:
         self._idempotency_cache: dict[str, dict] = {}
         self._enable_open_item = enable_open_item
         self._operation_journal = operation_journal
+        self._trash_override: Callable[[], Path] | None = None
+        self._check_active: Callable[[], None] | None = None
 
     # ------------------------------------------------------------------
     # ToolPlugin protocol
@@ -71,7 +72,7 @@ class ApplyOpsPlugin:
 
     @property
     def name(self) -> str:
-        return "apply_ops"
+        return "files"
 
     @property
     def description(self) -> str:
@@ -92,22 +93,19 @@ class ApplyOpsPlugin:
                 "dry_run": {
                     "type": "boolean",
                     "description": (
-                        "If true, preview what would happen without "
-                        "executing any operations"
+                        "If true, preview what would happen without executing any operations"
                     ),
                 },
                 "stop_on_error": {
                     "type": "boolean",
                     "description": (
-                        "If true, stop processing remaining ops after "
-                        "the first failure"
+                        "If true, stop processing remaining ops after the first failure"
                     ),
                 },
                 "verify_after": {
                     "type": "boolean",
                     "description": (
-                        "If true (default), verify each operation "
-                        "completed successfully"
+                        "If true (default), verify each operation completed successfully"
                     ),
                 },
                 "idempotency_key": {
@@ -122,23 +120,28 @@ class ApplyOpsPlugin:
         }
 
     def execute(self, arguments: Mapping[str, Any]) -> Result[dict[str, Any]]:
-        """Execute the apply_ops tool, returning Success or Failure."""
+        """Execute the files tool, returning Success or Failure."""
         try:
             return self._execute_inner(arguments)
         except Exception as exc:
-            return Failure(AgentError(
-                code=ErrorCode.INTERNAL,
-                message=f"Unexpected error in apply_ops: {exc}",
-                source="apply_ops",
-            ))
+            return Failure(
+                AgentError(
+                    code=ErrorCode.INTERNAL,
+                    message=f"Unexpected error in files: {exc}",
+                    source="files",
+                )
+            )
 
     def health_check(self) -> Result[bool]:
         return Success(True)
 
     def _journal(self, event: Mapping[str, Any]) -> None:
+        check = getattr(self, "_check_active", None)
+        if str(event.get("phase", "")).startswith("before") and check is not None:
+            check()
         if self._operation_journal is None:
             return
-        self._operation_journal.record({"tool": "apply_ops", **dict(event)})
+        self._operation_journal.record({"tool": "files", **dict(event)})
 
     # ------------------------------------------------------------------
     # Internal — lock check
@@ -147,14 +150,16 @@ class ApplyOpsPlugin:
     def _raise_if_locked(self) -> Result[None] | None:
         """Return ``Failure`` if the planner is security-locked."""
         if self._planner_lock_reason:
-            return Failure(AgentError(
-                code=ErrorCode.PERMISSION,
-                message=(
-                    "Planner is security-locked for this session due to a "
-                    f"prior policy violation: {self._planner_lock_reason}"
-                ),
-                source="apply_ops",
-            ))
+            return Failure(
+                AgentError(
+                    code=ErrorCode.PERMISSION,
+                    message=(
+                        "Planner is security-locked for this session due to a "
+                        f"prior policy violation: {self._planner_lock_reason}"
+                    ),
+                    source="files",
+                )
+            )
         return None
 
     # ------------------------------------------------------------------
@@ -166,7 +171,9 @@ class ApplyOpsPlugin:
         return Path.home().expanduser().resolve(strict=False) / ".Trash"
 
     def _trash_directory_candidates(self, *, src_path: Path) -> list[Path]:
-        candidates: list[Path] = [self._trash_directory()]
+        candidates: list[Path] = [
+            self._trash_override() if self._trash_override else self._trash_directory()
+        ]
         src_resolved = src_path.expanduser().resolve(strict=False)
         for root in self._allowed_roots:
             if src_resolved == root or root in src_resolved.parents:
@@ -214,9 +221,7 @@ class ApplyOpsPlugin:
             if src_resolved.parent == trash_resolved:
                 return src_resolved
 
-            destination = self._next_available_trash_path(
-                src_path.name, trash_dir=trash_dir
-            )
+            destination = self._next_available_trash_path(src_path.name, trash_dir=trash_dir)
             try:
                 shutil.move(str(src_path), str(destination))
                 return destination
@@ -265,9 +270,7 @@ class ApplyOpsPlugin:
             return self._next_available_destination_path(destination), True
         if overwrite_policy == "overwrite":
             return destination, True
-        raise ValueError(
-            f"Destination already exists: {destination} (overwrite_policy=fail)"
-        )
+        raise ValueError(f"Destination already exists: {destination} (overwrite_policy=fail)")
 
     # ------------------------------------------------------------------
     # Internal — post-op verification
@@ -288,35 +291,21 @@ class ApplyOpsPlugin:
             if dest_path is None:
                 return "Verification failed: destination path missing"
             if src_path.exists():
-                return (
-                    f"Verification failed: source still exists "
-                    f"after {op_kind}: {src_path}"
-                )
+                return f"Verification failed: source still exists after {op_kind}: {src_path}"
             if not dest_path.exists():
-                return (
-                    f"Verification failed: destination missing "
-                    f"after {op_kind}: {dest_path}"
-                )
+                return f"Verification failed: destination missing after {op_kind}: {dest_path}"
             return None
         if op_kind == "copy":
             if dest_path is None:
                 return "Verification failed: destination path missing"
             if not src_path.exists():
-                return (
-                    f"Verification failed: source missing after copy: {src_path}"
-                )
+                return f"Verification failed: source missing after copy: {src_path}"
             if not dest_path.exists():
-                return (
-                    f"Verification failed: destination missing "
-                    f"after copy: {dest_path}"
-                )
+                return f"Verification failed: destination missing after copy: {dest_path}"
             return None
         if op_kind == "delete":
             if src_path.exists():
-                return (
-                    f"Verification failed: source still exists "
-                    f"after delete: {src_path}"
-                )
+                return f"Verification failed: source still exists after delete: {src_path}"
             return None
         return None
 
@@ -335,7 +324,7 @@ class ApplyOpsPlugin:
     # Internal — main execution
     # ------------------------------------------------------------------
 
-    def _execute_inner(  # noqa: C901 — faithful reproduction of apply_ops logic
+    def _execute_inner(  # noqa: C901 — faithful reproduction of files logic
         self,
         arguments: Mapping[str, Any],
     ) -> Result[dict[str, Any]]:
@@ -345,48 +334,58 @@ class ApplyOpsPlugin:
 
         plan_id = str(arguments.get("plan_id", "")).strip()
         if not plan_id:
-            return Failure(AgentError(
-                code=ErrorCode.VALIDATION,
-                message="apply_ops requires 'plan_id'",
-                source="apply_ops",
-            ))
+            return Failure(
+                AgentError(
+                    code=ErrorCode.VALIDATION,
+                    message="files requires 'plan_id'",
+                    source="files",
+                )
+            )
 
         # Prune expired plans, then look up.
         self._plan_store.prune_expired()
         plan = self._plan_store.get_plan(plan_id)
         if plan is None:
-            return Failure(AgentError(
-                code=ErrorCode.NOT_FOUND,
-                message=f"Unknown or expired plan_id: {plan_id}",
-                source="apply_ops",
-            ))
+            return Failure(
+                AgentError(
+                    code=ErrorCode.NOT_FOUND,
+                    message=f"Unknown or expired plan_id: {plan_id}",
+                    source="files",
+                )
+            )
 
         # ----- Parse boolean flags -----
         dry_run_raw = arguments.get("dry_run", False)
         if not isinstance(dry_run_raw, bool):
-            return Failure(AgentError(
-                code=ErrorCode.VALIDATION,
-                message="apply_ops 'dry_run' must be a boolean when provided",
-                source="apply_ops",
-            ))
+            return Failure(
+                AgentError(
+                    code=ErrorCode.VALIDATION,
+                    message="files 'dry_run' must be a boolean when provided",
+                    source="files",
+                )
+            )
         dry_run: bool = dry_run_raw
 
         stop_on_error_raw = arguments.get("stop_on_error", False)
         if not isinstance(stop_on_error_raw, bool):
-            return Failure(AgentError(
-                code=ErrorCode.VALIDATION,
-                message="apply_ops 'stop_on_error' must be a boolean when provided",
-                source="apply_ops",
-            ))
+            return Failure(
+                AgentError(
+                    code=ErrorCode.VALIDATION,
+                    message="files 'stop_on_error' must be a boolean when provided",
+                    source="files",
+                )
+            )
         stop_on_error: bool = stop_on_error_raw
 
         verify_after_raw = arguments.get("verify_after", True)
         if not isinstance(verify_after_raw, bool):
-            return Failure(AgentError(
-                code=ErrorCode.VALIDATION,
-                message="apply_ops 'verify_after' must be a boolean when provided",
-                source="apply_ops",
-            ))
+            return Failure(
+                AgentError(
+                    code=ErrorCode.VALIDATION,
+                    message="files 'verify_after' must be a boolean when provided",
+                    source="files",
+                )
+            )
         verify_after: bool = verify_after_raw
 
         # ----- Idempotency key -----
@@ -396,17 +395,21 @@ class ApplyOpsPlugin:
         elif isinstance(idempotency_key_raw, str):
             idempotency_key = idempotency_key_raw.strip()
             if not idempotency_key:
-                return Failure(AgentError(
-                    code=ErrorCode.VALIDATION,
-                    message="apply_ops 'idempotency_key' cannot be empty",
-                    source="apply_ops",
-                ))
+                return Failure(
+                    AgentError(
+                        code=ErrorCode.VALIDATION,
+                        message="files 'idempotency_key' cannot be empty",
+                        source="files",
+                    )
+                )
         else:
-            return Failure(AgentError(
-                code=ErrorCode.VALIDATION,
-                message="apply_ops 'idempotency_key' must be a string when provided",
-                source="apply_ops",
-            ))
+            return Failure(
+                AgentError(
+                    code=ErrorCode.VALIDATION,
+                    message="files 'idempotency_key' must be a string when provided",
+                    source="files",
+                )
+            )
 
         # Check idempotency cache.
         if idempotency_key and idempotency_key in self._idempotency_cache:
@@ -419,18 +422,20 @@ class ApplyOpsPlugin:
         # ----- Execute ops -----
         ops = plan.get("ops", [])
         if not isinstance(ops, list):
-            return Failure(AgentError(
-                code=ErrorCode.INTERNAL,
-                message=f"Invalid plan data for {plan_id}",
-                source="apply_ops",
-            ))
+            return Failure(
+                AgentError(
+                    code=ErrorCode.INTERNAL,
+                    message=f"Invalid plan data for {plan_id}",
+                    source="files",
+                )
+            )
 
         results: list[dict[str, Any]] = []
         failures = 0
         applied = 0
         skipped = 0
         stop_processing = False
-        hard_delete_enabled = self._is_enabled_env_var(_HARD_DELETE_ENV_VAR)
+        hard_delete_enabled = False
 
         for index, op in enumerate(ops):
             operation_index = index
@@ -442,37 +447,39 @@ class ApplyOpsPlugin:
             # Skip remaining ops after a prior failure when stop_on_error.
             if stop_processing:
                 skipped += 1
-                results.append({
-                    "index": operation_index,
-                    "ok": False,
-                    "skipped": True,
-                    "error": (
-                        "Skipped because stop_on_error=true after prior failure"
-                    ),
-                })
+                results.append(
+                    {
+                        "index": operation_index,
+                        "ok": False,
+                        "skipped": True,
+                        "error": ("Skipped because stop_on_error=true after prior failure"),
+                    }
+                )
                 continue
 
             if not isinstance(op, Mapping):
                 failures += 1
-                results.append({
-                    "index": operation_index,
-                    "ok": False,
-                    "error": "Invalid op record",
-                })
+                results.append(
+                    {
+                        "index": operation_index,
+                        "ok": False,
+                        "error": "Invalid op record",
+                    }
+                )
                 if stop_on_error:
                     stop_processing = True
                 continue
 
             if op.get("issues"):
                 failures += 1
-                results.append({
-                    "index": operation_index,
-                    "op": op.get("op"),
-                    "ok": False,
-                    "error": "; ".join(
-                        str(issue) for issue in op.get("issues", [])
-                    ),
-                })
+                results.append(
+                    {
+                        "index": operation_index,
+                        "op": op.get("op"),
+                        "ok": False,
+                        "error": "; ".join(str(issue) for issue in op.get("issues", [])),
+                    }
+                )
                 if stop_on_error:
                     stop_processing = True
                 continue
@@ -480,26 +487,24 @@ class ApplyOpsPlugin:
             op_kind = str(op.get("op", ""))
             src_raw = str(op.get("src", ""))
             dest_raw = op.get("dest")
-            overwrite_policy_raw = str(
-                op.get("overwrite_policy", "fail")
-            ).strip().lower()
+            overwrite_policy_raw = str(op.get("overwrite_policy", "fail")).strip().lower()
 
             if overwrite_policy_raw not in _OVERWRITE_POLICIES:
                 failures += 1
-                results.append({
-                    "index": operation_index,
-                    "op": op_kind,
-                    "ok": False,
-                    "src": src_raw,
-                    "dest": (
-                        str(dest_raw) if isinstance(dest_raw, str) else None
-                    ),
-                    "error": (
-                        f"Invalid overwrite_policy: {overwrite_policy_raw} "
-                        f"(expected one of: "
-                        f"{', '.join(sorted(_OVERWRITE_POLICIES))})"
-                    ),
-                })
+                results.append(
+                    {
+                        "index": operation_index,
+                        "op": op_kind,
+                        "ok": False,
+                        "src": src_raw,
+                        "dest": (str(dest_raw) if isinstance(dest_raw, str) else None),
+                        "error": (
+                            f"Invalid overwrite_policy: {overwrite_policy_raw} "
+                            f"(expected one of: "
+                            f"{', '.join(sorted(_OVERWRITE_POLICIES))})"
+                        ),
+                    }
+                )
                 if stop_on_error:
                     stop_processing = True
                 continue
@@ -515,13 +520,15 @@ class ApplyOpsPlugin:
             )
             if isinstance(src_path_result, Failure):
                 failures += 1
-                results.append({
-                    "index": operation_index,
-                    "op": op_kind,
-                    "ok": False,
-                    "src": src_raw,
-                    "error": src_path_result.error.message,
-                })
+                results.append(
+                    {
+                        "index": operation_index,
+                        "op": op_kind,
+                        "ok": False,
+                        "src": src_raw,
+                        "error": src_path_result.error.message,
+                    }
+                )
                 if stop_on_error:
                     stop_processing = True
                 continue
@@ -536,14 +543,16 @@ class ApplyOpsPlugin:
                 )
                 if isinstance(dest_path_result, Failure):
                     failures += 1
-                    results.append({
-                        "index": operation_index,
-                        "op": op_kind,
-                        "ok": False,
-                        "src": str(src_path),
-                        "dest": dest_raw,
-                        "error": dest_path_result.error.message,
-                    })
+                    results.append(
+                        {
+                            "index": operation_index,
+                            "op": op_kind,
+                            "ok": False,
+                            "src": str(src_path),
+                            "dest": dest_raw,
+                            "error": dest_path_result.error.message,
+                        }
+                    )
                     if stop_on_error:
                         stop_processing = True
                     continue
@@ -601,29 +610,33 @@ class ApplyOpsPlugin:
 
             except _OpError as op_exc:
                 failures += 1
-                results.append({
-                    "index": operation_index,
-                    "op": op_kind,
-                    "ok": False,
-                    "src": str(src_path),
-                    "dest": str(dest_path) if dest_path else None,
-                    "error": str(op_exc),
-                    "error_type": op_exc.error_type,
-                    "retryable": op_exc.retryable,
-                })
+                results.append(
+                    {
+                        "index": operation_index,
+                        "op": op_kind,
+                        "ok": False,
+                        "src": str(src_path),
+                        "dest": str(dest_path) if dest_path else None,
+                        "error": str(op_exc),
+                        "error_type": op_exc.error_type,
+                        "retryable": op_exc.retryable,
+                    }
+                )
                 if stop_on_error:
                     stop_processing = True
 
             except Exception as exc:
                 failures += 1
-                results.append({
-                    "index": operation_index,
-                    "op": op_kind,
-                    "ok": False,
-                    "src": str(src_path),
-                    "dest": str(dest_path) if dest_path else None,
-                    "error": str(exc),
-                })
+                results.append(
+                    {
+                        "index": operation_index,
+                        "op": op_kind,
+                        "ok": False,
+                        "src": str(src_path),
+                        "dest": str(dest_path) if dest_path else None,
+                        "error": str(exc),
+                    }
+                )
                 if stop_on_error:
                     stop_processing = True
 
@@ -636,11 +649,7 @@ class ApplyOpsPlugin:
             "verify_after": verify_after,
             "idempotency_key": idempotency_key or None,
             "idempotent_replay": False,
-            "applied": (
-                applied
-                if not dry_run
-                else len([row for row in results if row.get("ok")])
-            ),
+            "applied": (applied if not dry_run else len([row for row in results if row.get("ok")])),
             "failed": failures,
             "skipped": skipped,
             "results": results,
@@ -654,9 +663,7 @@ class ApplyOpsPlugin:
             ):
                 oldest_key = next(iter(self._idempotency_cache))
                 self._idempotency_cache.pop(oldest_key, None)
-            self._idempotency_cache[idempotency_key] = json.loads(
-                json.dumps(result_payload)
-            )
+            self._idempotency_cache[idempotency_key] = json.loads(json.dumps(result_payload))
 
         return Success(result_payload)
 
@@ -683,11 +690,9 @@ class ApplyOpsPlugin:
             raise _OpError(f"Source does not exist: {src_path}")
 
         try:
-            resolved_dest, destination_conflict = (
-                self._resolve_destination_with_policy(
-                    destination=dest_path,
-                    overwrite_policy=overwrite_policy_raw,
-                )
+            resolved_dest, destination_conflict = self._resolve_destination_with_policy(
+                destination=dest_path,
+                overwrite_policy=overwrite_policy_raw,
             )
         except ValueError as exc:
             raise _OpError(str(exc)) from exc
@@ -695,38 +700,42 @@ class ApplyOpsPlugin:
         overwrite_details: dict[str, Any] = {}
 
         if dry_run:
-            will_overwrite = bool(
-                destination_conflict and overwrite_policy_raw == "overwrite"
+            will_overwrite = bool(destination_conflict and overwrite_policy_raw == "overwrite")
+            results.append(
+                {
+                    "index": operation_index,
+                    "op": op_kind,
+                    "ok": True,
+                    "dry_run": True,
+                    "src": str(src_path),
+                    "dest": str(resolved_dest),
+                    "overwrite_policy": overwrite_policy_raw,
+                    "destination_conflict": destination_conflict,
+                    "will_overwrite": will_overwrite,
+                }
             )
-            results.append({
-                "index": operation_index,
-                "op": op_kind,
-                "ok": True,
-                "dry_run": True,
-                "src": str(src_path),
-                "dest": str(resolved_dest),
-                "overwrite_policy": overwrite_policy_raw,
-                "destination_conflict": destination_conflict,
-                "will_overwrite": will_overwrite,
-            })
             return
 
         if destination_conflict and overwrite_policy_raw == "overwrite":
             try:
-                self._journal({
-                    "phase": "before_overwrite_cleanup",
-                    "op": op_kind,
-                    "index": operation_index,
-                    "path": str(resolved_dest),
-                })
+                self._journal(
+                    {
+                        "phase": "before_overwrite_cleanup",
+                        "op": op_kind,
+                        "index": operation_index,
+                        "path": str(resolved_dest),
+                    }
+                )
                 overwritten_trashed = self._move_path_to_trash(resolved_dest)
-                self._journal({
-                    "phase": "after_overwrite_cleanup",
-                    "op": op_kind,
-                    "index": operation_index,
-                    "path": str(resolved_dest),
-                    "trashed_to": str(overwritten_trashed),
-                })
+                self._journal(
+                    {
+                        "phase": "after_overwrite_cleanup",
+                        "op": op_kind,
+                        "index": operation_index,
+                        "path": str(resolved_dest),
+                        "trashed_to": str(overwritten_trashed),
+                    }
+                )
             except (PermissionError, OSError) as overwrite_exc:
                 raise _OpError(
                     f"Overwrite destination cleanup failed: {overwrite_exc}"
@@ -736,22 +745,26 @@ class ApplyOpsPlugin:
                 "overwritten_destination_trashed_to": str(overwritten_trashed),
             }
 
+        self._journal(
+            {
+                "phase": "before_mutation",
+                "op": op_kind,
+                "index": operation_index,
+                "src": str(src_path),
+                "dest": str(resolved_dest),
+            }
+        )
         resolved_dest.parent.mkdir(parents=True, exist_ok=True)
-        self._journal({
-            "phase": "before_mutation",
-            "op": op_kind,
-            "index": operation_index,
-            "src": str(src_path),
-            "dest": str(resolved_dest),
-        })
         shutil.move(str(src_path), str(resolved_dest))
-        self._journal({
-            "phase": "after_mutation",
-            "op": op_kind,
-            "index": operation_index,
-            "src": str(src_path),
-            "dest": str(resolved_dest),
-        })
+        self._journal(
+            {
+                "phase": "after_mutation",
+                "op": op_kind,
+                "index": operation_index,
+                "src": str(src_path),
+                "dest": str(resolved_dest),
+            }
+        )
 
         verification_error = (
             self._verify_apply_result(
@@ -798,11 +811,9 @@ class ApplyOpsPlugin:
             raise _OpError(f"Source does not exist: {src_path}")
 
         try:
-            resolved_dest, destination_conflict = (
-                self._resolve_destination_with_policy(
-                    destination=dest_path,
-                    overwrite_policy=overwrite_policy_raw,
-                )
+            resolved_dest, destination_conflict = self._resolve_destination_with_policy(
+                destination=dest_path,
+                overwrite_policy=overwrite_policy_raw,
             )
         except ValueError as exc:
             raise _OpError(str(exc)) from exc
@@ -810,38 +821,42 @@ class ApplyOpsPlugin:
         overwrite_details: dict[str, Any] = {}
 
         if dry_run:
-            will_overwrite = bool(
-                destination_conflict and overwrite_policy_raw == "overwrite"
+            will_overwrite = bool(destination_conflict and overwrite_policy_raw == "overwrite")
+            results.append(
+                {
+                    "index": operation_index,
+                    "op": "copy",
+                    "ok": True,
+                    "dry_run": True,
+                    "src": str(src_path),
+                    "dest": str(resolved_dest),
+                    "overwrite_policy": overwrite_policy_raw,
+                    "destination_conflict": destination_conflict,
+                    "will_overwrite": will_overwrite,
+                }
             )
-            results.append({
-                "index": operation_index,
-                "op": "copy",
-                "ok": True,
-                "dry_run": True,
-                "src": str(src_path),
-                "dest": str(resolved_dest),
-                "overwrite_policy": overwrite_policy_raw,
-                "destination_conflict": destination_conflict,
-                "will_overwrite": will_overwrite,
-            })
             return
 
         if destination_conflict and overwrite_policy_raw == "overwrite":
             try:
-                self._journal({
-                    "phase": "before_overwrite_cleanup",
-                    "op": "copy",
-                    "index": operation_index,
-                    "path": str(resolved_dest),
-                })
+                self._journal(
+                    {
+                        "phase": "before_overwrite_cleanup",
+                        "op": "copy",
+                        "index": operation_index,
+                        "path": str(resolved_dest),
+                    }
+                )
                 overwritten_trashed = self._move_path_to_trash(resolved_dest)
-                self._journal({
-                    "phase": "after_overwrite_cleanup",
-                    "op": "copy",
-                    "index": operation_index,
-                    "path": str(resolved_dest),
-                    "trashed_to": str(overwritten_trashed),
-                })
+                self._journal(
+                    {
+                        "phase": "after_overwrite_cleanup",
+                        "op": "copy",
+                        "index": operation_index,
+                        "path": str(resolved_dest),
+                        "trashed_to": str(overwritten_trashed),
+                    }
+                )
             except (PermissionError, OSError) as overwrite_exc:
                 raise _OpError(
                     f"Overwrite destination cleanup failed: {overwrite_exc}"
@@ -851,29 +866,34 @@ class ApplyOpsPlugin:
                 "overwritten_destination_trashed_to": str(overwritten_trashed),
             }
 
+        self._journal(
+            {
+                "phase": "before_mutation",
+                "op": "copy",
+                "index": operation_index,
+                "src": str(src_path),
+                "dest": str(resolved_dest),
+            }
+        )
         resolved_dest.parent.mkdir(parents=True, exist_ok=True)
-        self._journal({
-            "phase": "before_mutation",
-            "op": "copy",
-            "index": operation_index,
-            "src": str(src_path),
-            "dest": str(resolved_dest),
-        })
         if src_path.is_dir():
             shutil.copytree(
                 str(src_path),
                 str(resolved_dest),
                 dirs_exist_ok=False,
+                symlinks=True,
             )
         else:
             shutil.copy2(str(src_path), str(resolved_dest))
-        self._journal({
-            "phase": "after_mutation",
-            "op": "copy",
-            "index": operation_index,
-            "src": str(src_path),
-            "dest": str(resolved_dest),
-        })
+        self._journal(
+            {
+                "phase": "after_mutation",
+                "op": "copy",
+                "index": operation_index,
+                "src": str(src_path),
+                "dest": str(resolved_dest),
+            }
+        )
 
         verification_error = (
             self._verify_apply_result(
@@ -923,82 +943,41 @@ class ApplyOpsPlugin:
 
         if dry_run:
             delete_mode = "hard" if hard_delete_enabled else "trash"
-            results.append({
-                "index": operation_index,
-                "op": "delete",
-                "ok": True,
-                "dry_run": True,
-                "src": str(src_path),
-                "delete_mode": delete_mode,
-                "is_dir": src_path.is_dir(),
-            })
-            return True
-
-        if hard_delete_enabled:
-            self._journal({
-                "phase": "before_mutation",
-                "op": "delete",
-                "index": operation_index,
-                "src": str(src_path),
-                "delete_mode": "hard",
-            })
-            if src_path.is_symlink():
-                src_path.unlink()
-            elif src_path.is_dir():
-                shutil.rmtree(src_path)
-            else:
-                src_path.unlink()
-            self._journal({
-                "phase": "after_mutation",
-                "op": "delete",
-                "index": operation_index,
-                "src": str(src_path),
-                "delete_mode": "hard",
-            })
-
-            verification_error = (
-                self._verify_apply_result(
-                    op_kind="delete",
-                    src_path=src_path,
-                    dest_path=None,
-                )
-                if verify_after
-                else None
+            results.append(
+                {
+                    "index": operation_index,
+                    "op": "delete",
+                    "ok": True,
+                    "dry_run": True,
+                    "src": str(src_path),
+                    "delete_mode": delete_mode,
+                    "is_dir": src_path.is_dir(),
+                }
             )
-            if verification_error:
-                raise _OpError(
-                    f"{verification_error} "
-                    f"(Note: the delete of '{src_path}' was already executed.)"
-                )
-
-            results.append({
-                "index": operation_index,
-                "op": "delete",
-                "ok": True,
-                "src": str(src_path),
-                "delete_mode": "hard",
-                "hard_delete_env_var": _HARD_DELETE_ENV_VAR,
-            })
             return True
 
         # Soft delete (trash).
         try:
-            self._journal({
-                "phase": "before_mutation",
-                "op": "delete",
-                "index": operation_index,
-                "src": str(src_path),
-                "delete_mode": "trash",
-            })
+            self._journal(
+                {
+                    "phase": "before_mutation",
+                    "op": "delete",
+                    "index": operation_index,
+                    "src": str(src_path),
+                    "delete_mode": "trash",
+                }
+            )
             trashed_path = self._move_path_to_trash(src_path)
-            self._journal({
-                "phase": "after_mutation",
-                "op": "delete",
-                "index": operation_index,
-                "src": str(src_path),
-                "delete_mode": "trash",
-                "trashed_to": str(trashed_path),
-            })
+            self._journal(
+                {
+                    "phase": "after_mutation",
+                    "op": "delete",
+                    "index": operation_index,
+                    "src": str(src_path),
+                    "delete_mode": "trash",
+                    "trashed_to": str(trashed_path),
+                }
+            )
             verification_error = (
                 self._verify_apply_result(
                     op_kind="delete",
@@ -1010,33 +989,31 @@ class ApplyOpsPlugin:
             )
             if verification_error:
                 raise _OpError(
-                    f"{verification_error} "
-                    f"(Note: the delete of '{src_path}' was already executed.)"
+                    f"{verification_error} (Note: the delete of '{src_path}' was already executed.)"
                 )
-            results.append({
-                "index": operation_index,
-                "op": "delete",
-                "ok": True,
-                "src": str(src_path),
-                "delete_mode": "trash",
-                "trash_path": str(trashed_path),
-                "hard_delete_env_var": _HARD_DELETE_ENV_VAR,
-            })
+            results.append(
+                {
+                    "index": operation_index,
+                    "op": "delete",
+                    "ok": True,
+                    "src": str(src_path),
+                    "delete_mode": "trash",
+                    "trash_path": str(trashed_path),
+                }
+            )
             return True
 
         except (PermissionError, OSError) as trash_exc:
             # Safety: do NOT silently fall back to hard delete.
-            results.append({
-                "index": operation_index,
-                "op": "delete",
-                "ok": False,
-                "src": str(src_path),
-                "error": (
-                    f"Trash failed: {trash_exc}. "
-                    f"Set {_HARD_DELETE_ENV_VAR}=true to enable "
-                    f"permanent deletion."
-                ),
-            })
+            results.append(
+                {
+                    "index": operation_index,
+                    "op": "delete",
+                    "ok": False,
+                    "src": str(src_path),
+                    "error": (f"Trash failed: {trash_exc}. No permanent deletion was attempted."),
+                }
+            )
             return None
 
 

@@ -567,16 +567,10 @@ fileprivate func reasonRow(eyebrow: String, body: String) -> some View {
 @available(iOS 17.0, *)
 fileprivate func toolIcon(for tool: String) -> String {
     switch tool {
-    case "search_files":       return "magnifyingglass"
-    case "read_document":      return "doc.text"
+    case "files":       return "magnifyingglass"
     case "browse_web":         return "globe"
     case "manage_notes":       return "note.text"
-    case "apply_ops":          return "wand.and.stars"
-    case "create_dir":         return "folder.badge.plus"
-    case "open_item":          return "arrow.up.forward.app"
     case "read_screen":        return "rectangle.on.rectangle"
-    case "metadata":           return "info.circle"
-    case "plan_ops": return "list.bullet.rectangle"
     default:                   return "hand.raised"
     }
 }

@@ -151,10 +151,16 @@ public enum IntentCopy {
     ///   falls back to the generic "Working with your notes…".
     private static func headerForToolStart(toolName: String?, subAction: String?) -> String {
         switch toolName {
-        case "search_files":
-            return "Searching your files…"
-        case "read_document":
-            return "Reading your document…"
+        case "files":
+            switch subAction {
+            case "find": return "Searching your files…"
+            case "read": return "Reading your file…"
+            case "info": return "Checking file details…"
+            case "propose": return "Preparing file changes…"
+            case "apply": return "Applying file changes…"
+            case "undo": return "Undoing the file change…"
+            default: return "Working with your files…"
+            }
         case "browse_web":
             return "Looking up the web…"
         case "manage_notes":
@@ -168,18 +174,8 @@ public enum IntentCopy {
             default:
                 return "Working with your notes…"
             }
-        case "apply_ops":
-            return "Applying changes…"
-        case "create_dir":
-            return "Creating a folder…"
-        case "open_item":
-            return "Opening…"
         case "read_screen":
             return "Reading the screen…"
-        case "metadata":
-            return "Checking file details…"
-        case "plan_ops":
-            return "Planning…"
         default:
             return "Working…"
         }
@@ -195,16 +191,10 @@ public enum IntentCopy {
     ///   Falls back to "working on that" for unknown tools.
     public static func actionVerb(tool: String) -> String {
         switch tool {
-        case "search_files":   return "searching your files"
-        case "read_document":  return "reading your document"
+        case "files":          return "working with your files"
         case "browse_web":     return "browsing the web"
         case "manage_notes":   return "working with your notes"
-        case "apply_ops":      return "applying changes"
-        case "create_dir":     return "creating the folder"
-        case "open_item":      return "opening"
         case "read_screen":    return "reading the screen"
-        case "metadata":       return "checking file details"
-        case "plan_ops":       return "planning"
         default:               return "working on that"
         }
     }
@@ -233,7 +223,7 @@ public enum IntentCopy {
         guard tier != "t0" && tier != "t1" else { return "" }
 
         switch tool {
-        case "apply_ops":
+        case "files":
             if let count = itemCount, count > 1 {
                 let verb = action.isEmpty ? "Apply" : action
                 return "\(verb) \(count) files"
@@ -241,8 +231,6 @@ public enum IntentCopy {
             return action.isEmpty ? "Apply" : action
         case "manage_notes":
             return action.isEmpty ? "Continue" : action
-        case "open_item":
-            return "Open"
         case "read_screen":
             return "Capture screen"
         case "browse_web":

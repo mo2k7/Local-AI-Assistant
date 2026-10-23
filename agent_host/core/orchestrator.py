@@ -87,7 +87,6 @@ _COMPUTER_USE_TIMEOUT_TEXT = (
 # (no double-asking), T0 tools need nothing, and anything else asks the user
 # once per session per tool.
 _PERMISSION_TOOL_ALIASES: dict[str, str] = {
-    "create_dir": "create_directory",
 }
 _PERMISSION_GRANT_MAX_SESSIONS = 512
 
@@ -287,7 +286,9 @@ class PromptOrchestrator:
             except Exception as exc:
                 logger.warning("permission audit failed (request %s): %s", request_id, exc)
 
-        if target in self._destructive_tool_names or target in ALWAYS_CONFIRM_TOOL_NAMES:
+        if (target in self._destructive_tool_names or target in ALWAYS_CONFIRM_TOOL_NAMES
+                or (target == "files" and arguments.get("action") == "apply"
+                    and getattr(self, "_approval_port", None) is not None)):
             _audit("deferred_to_execution_gate")
             return {
                 "granted": True,
@@ -303,7 +304,7 @@ class PromptOrchestrator:
             tier = str(security.get("tier", ""))
         except Exception:
             tier = ""
-        if tier == "T0":
+        if tier == "T0" and target != "files":
             _audit("not_required")
             return {"granted": True, "note": f"`{target}` is read-only (T0); no permission needed."}
 
@@ -1255,7 +1256,7 @@ class PromptOrchestrator:
                     else:
                         # Plan Mode proposal nudge: if the model returned no actionable
                         # output without having produced a plan, re-prompt it to call
-                        # plan_ops. Use plan_mode_plan_produced
+                        # files propose. Use plan_mode_plan_produced
                         # enforcement but doesn't produce the actual plan.
                         continuation_callable = getattr(self._gemini_client, "send_continuation", None)
                         can_retry_with_continuation = callable(continuation_callable)
@@ -1280,12 +1281,12 @@ class PromptOrchestrator:
                                 )
                             )
                             nudge_text = (
-                                "You MUST now call the `plan_ops` tool to produce a structured, "
+                                "You MUST now call the `files` with `action=propose` tool to produce a structured, "
                                 "phased execution plan. "
-                                "Do not return text — call `plan_ops` with your plan now."
+                                "Do not return text — call `files` with `action=propose` with your plan now."
                             ) if last_non_terminal_result is None else (
                                 "You gathered discovery information but returned no plan. "
-                                "You MUST now call the `plan_ops` tool to produce a structured, "
+                                "You MUST now call the `files` with `action=propose` tool to produce a structured, "
                                 "phased execution plan based on the discovery results above. "
                                 "Do not call more discovery tools. Produce the plan now."
                             )
@@ -1353,7 +1354,11 @@ class PromptOrchestrator:
                         final_assistant_response = fallback_text
                     break
 
-                if execution_mode == ExecutionMode.PLAN and tool_call.name not in self._plan_mode_allowed_tools:
+                if execution_mode == ExecutionMode.PLAN and (
+                    tool_call.name not in self._plan_mode_allowed_tools
+                    or (tool_call.name == "files" and tool_call.arguments.get("action")
+                        not in {"find", "read", "info", "propose"})
+                ):
                     allowed_tool_list = ", ".join(sorted(self._plan_mode_allowed_tools))
                     rejection = (
                         "Plan mode is planning-only. This tool is disabled in plan mode: "
@@ -1400,13 +1405,6 @@ class PromptOrchestrator:
                 if tool_call.name == "browse_web":
                     browse_web_called_this_turn = True
 
-                if execution_mode == ExecutionMode.PLAN and tool_call.name in self._pm._PLAN_MODE_PLANNER_TOOLS:
-                    plan_mode_plan_produced = True
-                    self._plan_mode_sessions_with_plan[session_id] = time.time()
-                    if len(self._plan_mode_sessions_with_plan) > 100:
-                        _evict_sp = list(self._plan_mode_sessions_with_plan)[:20]
-                        for _ek_sp in _evict_sp:
-                            self._plan_mode_sessions_with_plan.pop(_ek_sp, None)
                 if show_tool_call_card:
                     await self._ipc_bridge.send_request_message(
                         client=client,
@@ -1415,13 +1413,9 @@ class PromptOrchestrator:
                         require_in_flight=True,
                     )
                 else:
-                    # Plan Mode: tool cards are hidden, so send a user-friendly
-                    # phase description so the status bar stays dynamic.
+                    # Plan Mode hides cards, but keeps the phase status visible.
                     _tool_phase_labels = {
-                        "search_files": "Scanning your files...",
-                        "read_document": "Reading document contents...",
-                        "plan_ops": "Building the execution plan...",
-                        "apply_ops": "Executing the plan...",
+                        "files": "Working with your files...",
                         "read_screen": "Reading screen contents...",
                         "computer_use": "Driving the computer...",
                         "manage_notes": "Managing your notes...",
@@ -2122,18 +2116,7 @@ class PromptOrchestrator:
                     )
                     continue
 
-                if tool_call.name == "apply_ops":
-                    await self._ipc_bridge.send_request_message(
-                        client=client,
-                        request_id=request_id,
-                        payload=StatusUpdate.executing_plan(
-                            request_id,
-                            f"Executing plan: {tool_call.arguments.get('plan_id', '')}",
-                        ).to_bytes(),
-                        require_in_flight=True,
-                    )
-
-                if show_tool_call_card:
+                if show_tool_call_card and tool_call.name != "files":
                     await self._ipc_bridge.send_request_message(
                         client=client,
                         request_id=request_id,
@@ -2199,14 +2182,42 @@ class PromptOrchestrator:
                         local_tool_arguments["_tool_call_id"] = (
                             f"{request_id}:{chain_depth}:{tool_call.name}"
                         )
-                        execution = await self._run_blocking(
-                            label="tool.execute",
-                            timeout_seconds=self._tool_timeout_seconds,
-                            func=self._tool_executor.execute,
-                            args=(tool_call.name, local_tool_arguments),
-                            request_id=request_id,
-                            method=request.method,
-                        )
+                        if tool_call.name == "files":
+                            from agent_host.contracts.types.tool_context import FileToolContext
+
+                            async def execute_files(args: dict[str, Any]) -> dict[str, Any]:
+                                if show_tool_call_card:
+                                    await self._ipc_bridge.send_request_message(
+                                        client=client, request_id=request_id,
+                                        payload=ToolCallNotification.executing(
+                                            request_id, "files", tool_call.arguments
+                                        ).to_bytes(), require_in_flight=True,
+                                    )
+                                return await self._run_blocking(
+                                    label="tool.execute", timeout_seconds=self._tool_timeout_seconds,
+                                    func=self._tool_executor.execute, args=("files", args),
+                                    request_id=request_id, method=request.method,
+                                )
+
+                            files_plugin = self._tool_executor.get("files")
+                            execution = await files_plugin.execute_scoped(
+                                local_tool_arguments,
+                                ctx=FileToolContext(
+                                    request_approval=self.approval_requester(
+                                        client=client, request_id=request_id
+                                    ),
+                                    execute=execute_files,
+                                ),
+                            )
+                        else:
+                            execution = await self._run_blocking(
+                                label="tool.execute",
+                                timeout_seconds=self._tool_timeout_seconds,
+                                func=self._tool_executor.execute,
+                                args=(tool_call.name, local_tool_arguments),
+                                request_id=request_id,
+                                method=request.method,
+                            )
                     if not self._ipc_bridge.is_request_in_flight(request_id):
                         logger.info(
                             "Skipping late tool execution response for inactive request: %s",
@@ -2246,9 +2257,15 @@ class PromptOrchestrator:
                     )
                     if (
                         execution_mode == ExecutionMode.PLAN
-                        and tool_call.name == "plan_ops"
+                        and tool_call.name == "files"
+                        and tool_call.arguments.get("action") == "propose"
                         and execution.get("ok")
                     ):
+                        plan_mode_plan_produced = True
+                        self._plan_mode_sessions_with_plan[session_id] = time.time()
+                        if len(self._plan_mode_sessions_with_plan) > 100:
+                            for expired_session in list(self._plan_mode_sessions_with_plan)[:20]:
+                                self._plan_mode_sessions_with_plan.pop(expired_session, None)
                         planned_id = ""
                         output_payload = execution.get("output", {})
                         if isinstance(output_payload, dict):
@@ -2322,7 +2339,8 @@ class PromptOrchestrator:
                     )
                     final_assistant_response = plan_mode_result_override
                     break
-                if tool_call.name in self._destructive_tool_names:
+                if (tool_call.name in self._destructive_tool_names
+                        or (tool_call.name == "files" and tool_call.arguments.get("action") == "apply")):
                     await mode_handler.post_generation_hook(response_text=execution_content)
                     await self._ipc_bridge.send_request_message(
                         client=client,

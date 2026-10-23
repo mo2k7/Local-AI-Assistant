@@ -33,7 +33,9 @@ def test_generate_image_absent(tmp_path: Path, schemas_dir: Path) -> None:
 
 @pytest.mark.asyncio
 async def test_planner_absent_and_plan_mode_starts(
-    server_harness, monkeypatch: pytest.MonkeyPatch, schemas_dir: Path  # noqa: F811
+    server_harness,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    schemas_dir: Path,  # noqa: F811
 ) -> None:
     """Plan Mode must reach discovery without a hidden planner bootstrap call."""
     monkeypatch.setenv("AI_AGENT_PLAN_MODE_CLARIFICATION_REQUIRED", "0")
@@ -46,7 +48,9 @@ async def test_planner_absent_and_plan_mode_starts(
 
     class DiscoveryClient(_ComputerUseCallingClient):
         def send_prompt_with_tools(self, **_kwargs):
-            return {"function_call": {"name": "search_files", "args": {"query": "probe"}}}
+            return {
+                "function_call": {"name": "files", "args": {"action": "find", "query": "probe"}}
+            }
 
     monkeypatch.setattr(main_module, "GeminiClient", DiscoveryClient)
     monkeypatch.setattr(ToolExecutor, "execute", record_execute)
@@ -54,13 +58,17 @@ async def test_planner_absent_and_plan_mode_starts(
     try:
         await server.handlers["prompt"](
             IncomingRequest(
-                id="catalog-plan-discovery", method="prompt",
-                params={"prompt": "Find my probe files and plan their organization",
-                        "session_id": session_id, "execution_mode": "plan"},
+                id="catalog-plan-discovery",
+                method="prompt",
+                params={
+                    "prompt": "Find my probe files and plan their organization",
+                    "session_id": session_id,
+                    "execution_mode": "plan",
+                },
             ),
             client,
         )
-        await _wait_until(lambda: "search_files" in executed, what="Plan Mode discovery")
+        await _wait_until(lambda: "files" in executed, what="Plan Mode discovery")
         assert "planner" not in executed
         advertised = SchemaValidator(schemas_dir).get_all_tools_for_gemini()
         assert "planner" not in {tool["name"] for tool in advertised}

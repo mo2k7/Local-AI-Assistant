@@ -87,6 +87,95 @@
     "encoding": {
       "type": "string",
       "maxLength": 40
+    },
+    "new_name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255,
+      "pattern": "^[^/\\\\\\x00]+$"
+    },
+    "to": {
+      "type": "string",
+      "minLength": 1
+    },
+    "plan_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 100
+    },
+    "undo_token": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 100
+    },
+    "stop_on_error": {
+      "type": "boolean",
+      "default": false
+    },
+    "verify_after": {
+      "type": "boolean",
+      "default": true
+    },
+    "ops": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 100,
+      "items": {
+        "type": "object",
+        "properties": {
+          "op": {
+            "type": "string",
+            "enum": [
+              "move",
+              "rename",
+              "copy",
+              "delete"
+            ]
+          },
+          "from": {
+            "type": "string",
+            "minLength": 1
+          },
+          "to": {
+            "type": "string",
+            "minLength": 1
+          },
+          "overwrite_policy": {
+            "type": "string",
+            "enum": [
+              "fail",
+              "rename",
+              "overwrite"
+            ],
+            "default": "fail"
+          }
+        },
+        "required": [
+          "op",
+          "from"
+        ],
+        "additionalProperties": false,
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "op": {
+                  "enum": [
+                    "move",
+                    "rename",
+                    "copy"
+                  ]
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "to"
+              ]
+            }
+          }
+        ]
+      }
     }
   },
   "required": [
@@ -121,6 +210,92 @@
       "then": {
         "required": [
           "path"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "action": {
+            "const": "create_folder"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "path"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "action": {
+            "const": "rename"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "path",
+          "new_name"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "action": {
+            "const": "copy"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "path",
+          "to"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "action": {
+            "const": "propose"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "ops"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "action": {
+            "const": "apply"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "plan_id"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "action": {
+            "const": "undo"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "undo_token"
         ]
       }
     }

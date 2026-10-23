@@ -147,27 +147,17 @@ private struct ToolAllowlistSection {
             headerLabel: "Read-only (T0)",
             footerLabel: "These tools read but never modify. Safe to leave on.",
             tools: [
-                .init(tool: "search_files", displayName: "Search files",
-                      subtitle: "Lets AI Agent find files in folders you've granted."),
-                .init(tool: "read_document", displayName: "Read document",
-                      subtitle: "Opens documents inside granted folders for analysis."),
                 .init(tool: "browse_web", displayName: "Browse web",
                       subtitle: "Fetches pages from allowlisted domains."),
-                .init(tool: "metadata", displayName: "Check file details",
-                      subtitle: "Reads file size, type, and modified date — no content."),
-                .init(tool: "plan_ops", displayName: "Plan operations",
-                      subtitle: "Dry-runs a change plan without touching anything."),
             ]
         ),
         ToolAllowlistSection(
-            tier: .t2,
-            headerLabel: "Confirm (T2)",
-            footerLabel: "Requires [Allow] before running.",
+            tier: .t1,
+            headerLabel: "Files",
+            footerLabel: "Read files, undo small changes, and approve plans before applying them.",
             tools: [
-                .init(tool: "open_item", displayName: "Open item",
-                      subtitle: "Opens URLs, files, and apps."),
-                .init(tool: "create_dir", displayName: "Create folder",
-                      subtitle: "Creates new folders inside granted locations.")
+                .init(tool: "files", displayName: "Files",
+                      subtitle: "Find, read, copy, rename and organize files in granted folders.")
             ]
         ),
         ToolAllowlistSection(
@@ -175,8 +165,6 @@ private struct ToolAllowlistSection {
             headerLabel: "Destructive (T3+)",
             footerLabel: "Requires an action-verb confirmation (e.g. \"Delete 3 files\").",
             tools: [
-                .init(tool: "apply_ops", displayName: "Apply operations",
-                      subtitle: "Executes a plan — move, rename, trash, or copy files."),
                 .init(tool: "read_screen", displayName: "Read screen",
                       subtitle: "One-shot screenshot reading for visual context."),
                 .init(tool: "manage_notes", displayName: "Manage notes",

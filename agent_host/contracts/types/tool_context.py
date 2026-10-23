@@ -16,6 +16,8 @@ import asyncio
 from dataclasses import dataclass
 from typing import Any, Awaitable, Callable
 
+from agent_host.contracts.types.approval import ApprovalRequester
+
 
 @dataclass
 class NoteToolContext:
@@ -56,3 +58,11 @@ class ScreenToolContext:
     resolved_user_prompt: str
     read_screen_ocr_max_chars: int
     read_screen_ocr_max_lines: int
+
+
+@dataclass(frozen=True)
+class FileToolContext:
+    """Owner requester and guarded executor bound to the active prompt task."""
+
+    request_approval: ApprovalRequester | None
+    execute: Callable[[dict[str, Any]], Awaitable[dict[str, Any]]]

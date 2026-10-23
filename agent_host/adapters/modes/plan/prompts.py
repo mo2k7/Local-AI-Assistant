@@ -25,32 +25,32 @@ def get_plan_mode_header(
             "- If they ask a question, answer it in context.\n"
             "- If they reference notes (e.g. 'elaborate on the notes', 'make them detailed'),\n"
             "  use the [SESSION_NOTES] section in the prompt -- the notes are already there.\n"
-            "  Do NOT call `read_screen` or `search_files` to find note content.\n"
+            "  Do NOT call `read_screen` or `files` with action=find to find note content.\n"
             "  Use `manage_notes` to modify or add notes directly.\n"
             "Do NOT restart the planning process. Do NOT ask clarification questions.\n"
-            "Only call `plan_ops` if they explicitly request a revised or new plan.\n"
+            "Only call `files` with action=propose if they explicitly request a revised or new plan.\n"
         )
 
     header = (
         "## EXECUTION MODE\n\n"
         "Current mode: **PLAN**.\n"
-        "This mode is planning-only. Unified-planning context is preloaded.\n\n"
-        "**MANDATORY**: You MUST produce a structured plan by calling `plan_ops`.\n"
+        "This mode is planning-only. File changes require a reviewed proposal.\n\n"
+        "**MANDATORY**: You MUST produce a structured plan by calling `files` with action=propose.\n"
         "Workflow: (1) optionally gather context with discovery tools, then "
-        "(2) call `plan_ops` to create the phased execution plan.\n"
+        "(2) call `files` with action=propose to create the phased execution plan.\n"
         "NEVER return only discovery results or empty text without a plan.\n"
         "Your text response must be a human-readable plan summary -- not raw tool output.\n\n"
         "Blend advanced planning rigor with concise, user-friendly communication.\n"
         "Make assumptions explicit and easy to revise.\n"
-        "Do not execute destructive tools in this mode (`apply_ops`).\n"
+        "Do not execute destructive tools in this mode (`files` with action=apply).\n"
     )
 
     if requires_unified_planning:
         header += (
             "This prompt indicates actionable file-operations.\n"
-            "Use `plan_ops` to produce a reviewable file-operation plan.\n"
-            "Limit pre-planning discovery calls (`search_files`, "
-            "`read_document`) to "
+            "Use `files` with action=propose to produce a reviewable file-operation plan.\n"
+            "Limit pre-planning discovery calls (`files` with action=find, "
+            "`files` with action=read) to "
             f"{discovery_budget} before producing a plan.\n"
         )
 

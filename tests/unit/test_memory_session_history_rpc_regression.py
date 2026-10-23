@@ -67,13 +67,16 @@ def _continuation_ready_client(client_cls: type) -> type:
             setattr(
                 client_cls,
                 "resolve_text_model",
-                lambda self, requested_model=None: requested_model or getattr(self, "model_name", "gemini-test"),
+                lambda self, requested_model=None: requested_model
+                or getattr(self, "model_name", "gemini-test"),
             )
         if not hasattr(client_cls, "_supports_native_deep_think"):
             setattr(
                 client_cls,
                 "_supports_native_deep_think",
-                staticmethod(lambda model_name: "thinking" in model_name or "deep-think" in model_name),
+                staticmethod(
+                    lambda model_name: "thinking" in model_name or "deep-think" in model_name
+                ),
             )
         setattr(client_cls, "_strict_runtime_ready", True)
 
@@ -216,7 +219,9 @@ async def _create_test_session(fake_server: _FakeServer, client: _DummyClient) -
     return session_id
 
 
-def _latest_lifecycle_event(fake_server: _FakeServer, *, domain: str, action: str) -> dict[str, object]:
+def _latest_lifecycle_event(
+    fake_server: _FakeServer, *, domain: str, action: str
+) -> dict[str, object]:
     assert fake_server.broadcast_messages, "Expected at least one broadcast message."
     for system_message in reversed(fake_server.broadcast_messages):
         if system_message.get("type") != "system":
@@ -284,7 +289,9 @@ async def test_session_history_unknown_session_returns_invalid_request_no_side_e
         assert len(client.sent) == 1
         assert client.sent[0].get("type") == "error"
         assert client.sent[0].get("error", {}).get("code") == -32600
-        assert "unknown session_id" in str(client.sent[0].get("error", {}).get("message", "")).lower()
+        assert (
+            "unknown session_id" in str(client.sent[0].get("error", {}).get("message", "")).lower()
+        )
 
         client.sent.clear()
         list_request = IncomingRequest(
@@ -435,9 +442,10 @@ async def test_session_history_rejects_memory_mode_and_does_not_mutate_session_m
         await fake_server.handlers["session.history"](history_request, client)
         assert client.sent and client.sent[0].get("type") == "error"
         assert client.sent[0].get("error", {}).get("code") == -32600
-        assert "no longer accepts memory_mode" in str(
-            client.sent[0].get("error", {}).get("message", "")
-        ).lower()
+        assert (
+            "no longer accepts memory_mode"
+            in str(client.sent[0].get("error", {}).get("message", "")).lower()
+        )
 
         client.sent.clear()
         list_request = IncomingRequest(
@@ -944,7 +952,9 @@ async def test_prompt_record_interaction_emits_session_activity_event(
 
 
 @pytest.mark.anyio
-async def test_prompt_omitted_memory_mode_uses_existing_session_mode(monkeypatch, tmp_path: Path) -> None:
+async def test_prompt_omitted_memory_mode_uses_existing_session_mode(
+    monkeypatch, tmp_path: Path
+) -> None:
     monkeypatch.setenv(
         "AI_AGENT_MEMORY_MASTER_KEY_B64",
         base64.b64encode(b"r" * 32).decode("ascii"),
@@ -995,8 +1005,7 @@ async def test_prompt_omitted_memory_mode_uses_existing_session_mode(monkeypatch
         await fake_server.handlers["prompt"](prompt_request, client)
         await _wait_for_request_complete(client, "req-prompt-keep-off-mode")
         assert not any(
-            message.get("id") == "req-prompt-keep-off-mode"
-            and message.get("type") == "error"
+            message.get("id") == "req-prompt-keep-off-mode" and message.get("type") == "error"
             for message in client.sent
         )
 
@@ -1020,7 +1029,9 @@ async def test_prompt_omitted_memory_mode_uses_existing_session_mode(monkeypatch
 
 
 @pytest.mark.anyio
-async def test_prompt_rejects_invalid_memory_mode_and_unknown_session(monkeypatch, tmp_path: Path) -> None:
+async def test_prompt_rejects_invalid_memory_mode_and_unknown_session(
+    monkeypatch, tmp_path: Path
+) -> None:
     monkeypatch.setenv(
         "AI_AGENT_MEMORY_MASTER_KEY_B64",
         base64.b64encode(b"s" * 32).decode("ascii"),
@@ -1074,7 +1085,9 @@ async def test_prompt_rejects_invalid_memory_mode_and_unknown_session(monkeypatc
         await fake_server.handlers["prompt"](invalid_mode_prompt, client)
         assert client.sent and client.sent[0].get("type") == "error"
         assert client.sent[0].get("error", {}).get("code") == -32600
-        assert "invalid memory_mode" in str(client.sent[0].get("error", {}).get("message", "")).lower()
+        assert (
+            "invalid memory_mode" in str(client.sent[0].get("error", {}).get("message", "")).lower()
+        )
 
         client.sent.clear()
         unknown_session_prompt = IncomingRequest(
@@ -1088,7 +1101,9 @@ async def test_prompt_rejects_invalid_memory_mode_and_unknown_session(monkeypatc
         await fake_server.handlers["prompt"](unknown_session_prompt, client)
         assert client.sent and client.sent[0].get("type") == "error"
         assert client.sent[0].get("error", {}).get("code") == -32600
-        assert "unknown session_id" in str(client.sent[0].get("error", {}).get("message", "")).lower()
+        assert (
+            "unknown session_id" in str(client.sent[0].get("error", {}).get("message", "")).lower()
+        )
         assert not (tmp_path / "memory" / "sessions" / "missing-session.db").exists()
 
         client.sent.clear()
@@ -1103,7 +1118,9 @@ async def test_prompt_rejects_invalid_memory_mode_and_unknown_session(monkeypatc
         await fake_server.handlers["prompt"](malformed_session_prompt, client)
         assert client.sent and client.sent[0].get("type") == "error"
         assert client.sent[0].get("error", {}).get("code") == -32600
-        assert "invalid session_id" in str(client.sent[0].get("error", {}).get("message", "")).lower()
+        assert (
+            "invalid session_id" in str(client.sent[0].get("error", {}).get("message", "")).lower()
+        )
     finally:
         latest = _FakeServer.latest
         if latest is not None:
@@ -1159,7 +1176,9 @@ async def test_prompt_rejects_invalid_verbosity_value(monkeypatch, tmp_path: Pat
         await fake_server.handlers["prompt"](invalid_verbosity_prompt, client)
         assert client.sent and client.sent[0].get("type") == "error"
         assert client.sent[0].get("error", {}).get("code") == -32600
-        assert "invalid verbosity" in str(client.sent[0].get("error", {}).get("message", "")).lower()
+        assert (
+            "invalid verbosity" in str(client.sent[0].get("error", {}).get("message", "")).lower()
+        )
     finally:
         latest = _FakeServer.latest
         if latest is not None:
@@ -1214,9 +1233,10 @@ async def test_prompt_rejects_invalid_execution_mode(monkeypatch, tmp_path: Path
         await fake_server.handlers["prompt"](invalid_mode_prompt, client)
         assert client.sent and client.sent[0].get("type") == "error"
         assert client.sent[0].get("error", {}).get("code") == -32600
-        assert "invalid execution_mode" in str(
-            client.sent[0].get("error", {}).get("message", "")
-        ).lower()
+        assert (
+            "invalid execution_mode"
+            in str(client.sent[0].get("error", {}).get("message", "")).lower()
+        )
     finally:
         latest = _FakeServer.latest
         if latest is not None:
@@ -1285,7 +1305,9 @@ async def test_prompt_teacher_mode_auto_captures_note(monkeypatch, tmp_path: Pat
             message.get("type") == "status"
             and "study notes" in str(message.get("detail", "")).lower()
             for message in request_messages
-        ), f"Expected teacher note capture status message, got: {[m for m in request_messages if m.get('type') == 'status']}"
+        ), (
+            f"Expected teacher note capture status message, got: {[m for m in request_messages if m.get('type') == 'status']}"
+        )
         assert any(message.get("type") == "result" for message in request_messages)
     finally:
         latest = _FakeServer.latest
@@ -1309,7 +1331,9 @@ async def test_prompt_teacher_mode_no_text_returns_error(monkeypatch, tmp_path: 
         def send_prompt_with_tools(self, **_kwargs: object) -> dict[str, object]:
             return {}
 
-    monkeypatch.setattr(main_module, "GeminiClient", _continuation_ready_client(_NoTextGeminiClient))
+    monkeypatch.setattr(
+        main_module, "GeminiClient", _continuation_ready_client(_NoTextGeminiClient)
+    )
     import agent_host.ipc.server as server_module
 
     monkeypatch.setattr(server_module, "IPCServer", _FakeServer)
@@ -1413,9 +1437,9 @@ async def test_prompt_rejects_non_boolean_deep_think(monkeypatch, tmp_path: Path
         await fake_server.handlers["prompt"](invalid_prompt, client)
         assert client.sent and client.sent[0].get("type") == "error"
         assert client.sent[0].get("error", {}).get("code") == -32600
-        assert "invalid deep_think" in str(
-            client.sent[0].get("error", {}).get("message", "")
-        ).lower()
+        assert (
+            "invalid deep_think" in str(client.sent[0].get("error", {}).get("message", "")).lower()
+        )
     finally:
         latest = _FakeServer.latest
         if latest is not None:
@@ -1531,9 +1555,10 @@ async def test_prompt_rejects_invalid_presentation_and_stream_animation_modes(
         await fake_server.handlers["prompt"](invalid_presentation_prompt, client)
         assert client.sent and client.sent[0].get("type") == "error"
         assert client.sent[0].get("error", {}).get("code") == -32600
-        assert "invalid presentation_style" in str(
-            client.sent[0].get("error", {}).get("message", "")
-        ).lower()
+        assert (
+            "invalid presentation_style"
+            in str(client.sent[0].get("error", {}).get("message", "")).lower()
+        )
 
         client.sent.clear()
         invalid_stream_animation_prompt = IncomingRequest(
@@ -1549,9 +1574,10 @@ async def test_prompt_rejects_invalid_presentation_and_stream_animation_modes(
         await fake_server.handlers["prompt"](invalid_stream_animation_prompt, client)
         assert client.sent and client.sent[0].get("type") == "error"
         assert client.sent[0].get("error", {}).get("code") == -32600
-        assert "invalid stream_animation" in str(
-            client.sent[0].get("error", {}).get("message", "")
-        ).lower()
+        assert (
+            "invalid stream_animation"
+            in str(client.sent[0].get("error", {}).get("message", "")).lower()
+        )
     finally:
         latest = _FakeServer.latest
         if latest is not None:
@@ -1610,9 +1636,9 @@ async def test_prompt_validates_input_paths_and_plan_mode_statuses(
         )
         await fake_server.handlers["prompt"](invalid_paths_prompt, client)
         assert client.sent and client.sent[0].get("type") == "error"
-        assert "invalid input_paths" in str(
-            client.sent[0].get("error", {}).get("message", "")
-        ).lower()
+        assert (
+            "invalid input_paths" in str(client.sent[0].get("error", {}).get("message", "")).lower()
+        )
 
         dropped = tmp_path / "incoming.txt"
         dropped.write_text("payload")
@@ -1673,7 +1699,9 @@ async def test_prompt_plan_mode_discovery_allowed_after_planner_bootstrap(
             pass
 
         def send_prompt_with_tools(self, **_kwargs: object) -> dict[str, object]:
-            return {"function_call": {"name": "search_files", "args": {"query": "invoice"}}}
+            return {
+                "function_call": {"name": "files", "args": {"action": "find", "query": "invoice"}}
+            }
 
         def send_continuation(self, **_kwargs: object) -> dict[str, object]:
             state["continuation_calls"] += 1
@@ -1681,7 +1709,11 @@ async def test_prompt_plan_mode_discovery_allowed_after_planner_bootstrap(
                 return {"function_call": {"name": "read_text", "args": {"path": "~/ignored.txt"}}}
             return {"text": "Plan complete."}
 
-    monkeypatch.setattr(main_module, "GeminiClient", _continuation_ready_client(_DiscoveryAfterBootstrapGeminiClient))
+    monkeypatch.setattr(
+        main_module,
+        "GeminiClient",
+        _continuation_ready_client(_DiscoveryAfterBootstrapGeminiClient),
+    )
     import agent_host.ipc.server as server_module
 
     monkeypatch.setattr(server_module, "IPCServer", _FakeServer)
@@ -1758,7 +1790,8 @@ async def test_prompt_plan_mode_allows_discovery_after_planner_tool_runs(
     )
     monkeypatch.setenv("AI_AGENT_PLAN_MODE_DISCOVERY_BEFORE_PLANNER", "0")
     from agent_host.adapters.modes.plan import state_machine as plan_sm
-    monkeypatch.setattr(plan_sm, "_PLAN_MODE_PLANNER_TOOLS", {"search_files"})
+
+    monkeypatch.setattr(plan_sm, "_PLAN_MODE_PLANNER_TOOLS", {"files"})
 
     readable_file = tmp_path / "allowed-read-after-planner.txt"
     readable_file.write_text("ok", encoding="utf-8")
@@ -1769,7 +1802,9 @@ async def test_prompt_plan_mode_allows_discovery_after_planner_tool_runs(
             pass
 
         def send_prompt_with_tools(self, **_kwargs: object) -> dict[str, object]:
-            return {"function_call": {"name": "search_files", "args": {"query": "invoice"}}}
+            return {
+                "function_call": {"name": "files", "args": {"action": "find", "query": "invoice"}}
+            }
 
         def send_continuation(self, **_kwargs: object) -> dict[str, object]:
             state["continuation_calls"] += 1
@@ -1782,7 +1817,9 @@ async def test_prompt_plan_mode_allows_discovery_after_planner_tool_runs(
                 }
             return {"text": "Plan complete."}
 
-    monkeypatch.setattr(main_module, "GeminiClient", _continuation_ready_client(_PlannerThenDiscoveryGeminiClient))
+    monkeypatch.setattr(
+        main_module, "GeminiClient", _continuation_ready_client(_PlannerThenDiscoveryGeminiClient)
+    )
     import agent_host.ipc.server as server_module
 
     monkeypatch.setattr(server_module, "IPCServer", _FakeServer)
@@ -1979,7 +2016,9 @@ async def test_prompt_plan_mode_requests_clarification_before_planning(
             type(self).send_prompt_calls += 1
             return {"text": "unexpected"}
 
-    monkeypatch.setattr(main_module, "GeminiClient", _continuation_ready_client(_CountingGeminiClient))
+    monkeypatch.setattr(
+        main_module, "GeminiClient", _continuation_ready_client(_CountingGeminiClient)
+    )
     import agent_host.ipc.server as server_module
 
     monkeypatch.setattr(server_module, "IPCServer", _FakeServer)
@@ -2065,7 +2104,9 @@ async def test_prompt_plan_mode_clarification_reply_advances_to_planning(
             type(self).send_prompt_calls += 1
             return {"text": "Tailored plan ready based on your answers."}
 
-    monkeypatch.setattr(main_module, "GeminiClient", _continuation_ready_client(_CountingGeminiClient))
+    monkeypatch.setattr(
+        main_module, "GeminiClient", _continuation_ready_client(_CountingGeminiClient)
+    )
     import agent_host.ipc.server as server_module
 
     monkeypatch.setattr(server_module, "IPCServer", _FakeServer)
@@ -2116,7 +2157,9 @@ async def test_prompt_plan_mode_clarification_reply_advances_to_planning(
         await fake_server.handlers["prompt"](prompt_request_1, client)
         await _wait_for_request_complete(client, request_id_1)
 
-        request_messages_1 = [message for message in client.sent if message.get("id") == request_id_1]
+        request_messages_1 = [
+            message for message in client.sent if message.get("id") == request_id_1
+        ]
         result_messages_1 = [m for m in request_messages_1 if m.get("type") == "result"]
         assert result_messages_1
         content_1 = str(result_messages_1[-1].get("result", {}).get("content", ""))
@@ -2137,7 +2180,9 @@ async def test_prompt_plan_mode_clarification_reply_advances_to_planning(
         await fake_server.handlers["prompt"](prompt_request_2, client)
         await _wait_for_request_complete(client, request_id_2)
 
-        request_messages_2 = [message for message in client.sent if message.get("id") == request_id_2]
+        request_messages_2 = [
+            message for message in client.sent if message.get("id") == request_id_2
+        ]
         result_messages_2 = [m for m in request_messages_2 if m.get("type") == "result"]
         assert result_messages_2
         content_2 = str(result_messages_2[-1].get("result", {}).get("content", ""))
@@ -2193,7 +2238,9 @@ async def test_prompt_plan_mode_clarification_reply_does_not_loop_when_model_rea
                 )
             }
 
-    monkeypatch.setattr(main_module, "GeminiClient", _continuation_ready_client(_LoopingClarificationGeminiClient))
+    monkeypatch.setattr(
+        main_module, "GeminiClient", _continuation_ready_client(_LoopingClarificationGeminiClient)
+    )
     import agent_host.ipc.server as server_module
 
     monkeypatch.setattr(server_module, "IPCServer", _FakeServer)
@@ -2284,7 +2331,9 @@ async def test_prompt_plan_mode_clarification_reply_does_not_loop_when_model_rea
 
 
 @pytest.mark.anyio
-async def test_session_create_and_history_reject_invalid_memory_mode(monkeypatch, tmp_path: Path) -> None:
+async def test_session_create_and_history_reject_invalid_memory_mode(
+    monkeypatch, tmp_path: Path
+) -> None:
     monkeypatch.setenv(
         "AI_AGENT_MEMORY_MASTER_KEY_B64",
         base64.b64encode(b"t" * 32).decode("ascii"),
@@ -2344,9 +2393,10 @@ async def test_session_create_and_history_reject_invalid_memory_mode(monkeypatch
         await fake_server.handlers["session.history"](bad_history_request, client)
         assert client.sent and client.sent[0].get("type") == "error"
         assert client.sent[0].get("error", {}).get("code") == -32600
-        assert "no longer accepts memory_mode" in str(
-            client.sent[0].get("error", {}).get("message", "")
-        ).lower()
+        assert (
+            "no longer accepts memory_mode"
+            in str(client.sent[0].get("error", {}).get("message", "")).lower()
+        )
     finally:
         latest = _FakeServer.latest
         if latest is not None:
@@ -2358,6 +2408,7 @@ async def test_session_create_and_history_reject_invalid_memory_mode(monkeypatch
 # ---------------------------------------------------------------------------
 # _is_plan_mode_followup unit tests
 # ---------------------------------------------------------------------------
+
 
 def test_is_plan_mode_followup_affirmatives():
     """Short affirmative replies are follow-ups when a plan exists."""
@@ -2397,16 +2448,35 @@ def test_is_plan_mode_followup_new_planning_request():
 def test_is_plan_mode_execution_approval_affirmatives():
     """Affirmative approvals are detected for auto-execute."""
     fn = plan_mode_module._is_plan_mode_execution_approval
-    for phrase in ("yes", "Yes!", "ok", "sure", "go ahead", "proceed", "do it",
-                   "let's go", "sounds good", "perfect", "great", "approved", "confirmed"):
+    for phrase in (
+        "yes",
+        "Yes!",
+        "ok",
+        "sure",
+        "go ahead",
+        "proceed",
+        "do it",
+        "let's go",
+        "sounds good",
+        "perfect",
+        "great",
+        "approved",
+        "confirmed",
+    ):
         assert fn(phrase), f"Expected approval for: {phrase!r}"
 
 
 def test_is_plan_mode_execution_approval_non_approvals():
     """Non-approval follow-ups should not trigger auto-execute."""
     fn = plan_mode_module._is_plan_mode_execution_approval
-    for phrase in ("what about duplicates?", "can you also handle PDFs?",
-                   "no", "wait", "revise the plan", "actually change step 2"):
+    for phrase in (
+        "what about duplicates?",
+        "can you also handle PDFs?",
+        "no",
+        "wait",
+        "revise the plan",
+        "actually change step 2",
+    ):
         assert not fn(phrase), f"Should NOT be approval: {phrase!r}"
 
 
@@ -2474,9 +2544,9 @@ async def test_notes_update_rejects_non_boolean_is_pinned(monkeypatch, tmp_path:
         await fake_server.handlers["notes.update"](update_note, client)
         assert client.sent and client.sent[0].get("type") == "error"
         assert client.sent[0].get("error", {}).get("code") == -32600
-        assert "invalid is_pinned" in str(
-            client.sent[0].get("error", {}).get("message", "")
-        ).lower()
+        assert (
+            "invalid is_pinned" in str(client.sent[0].get("error", {}).get("message", "")).lower()
+        )
     finally:
         latest = _FakeServer.latest
         if latest is not None:
@@ -2525,9 +2595,7 @@ async def test_notes_delete_rejects_unknown_session(monkeypatch, tmp_path: Path)
         await fake_server.handlers["notes.delete"](delete_note, client)
         assert client.sent and client.sent[0].get("type") == "error"
         assert client.sent[0].get("error", {}).get("code") == -32600
-        assert "unknown session" in str(
-            client.sent[0].get("error", {}).get("message", "")
-        ).lower()
+        assert "unknown session" in str(client.sent[0].get("error", {}).get("message", "")).lower()
     finally:
         latest = _FakeServer.latest
         if latest is not None:
@@ -2537,7 +2605,9 @@ async def test_notes_delete_rejects_unknown_session(monkeypatch, tmp_path: Path)
 
 
 @pytest.mark.anyio
-async def test_session_list_limit_zero_returns_all_saved_sessions(monkeypatch, tmp_path: Path) -> None:
+async def test_session_list_limit_zero_returns_all_saved_sessions(
+    monkeypatch, tmp_path: Path
+) -> None:
     monkeypatch.setenv(
         "AI_AGENT_MEMORY_MASTER_KEY_B64",
         base64.b64encode(b"2" * 32).decode("ascii"),

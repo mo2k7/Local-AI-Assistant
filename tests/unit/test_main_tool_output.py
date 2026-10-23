@@ -7,11 +7,11 @@ from agent_host.core.services.prompt_service import _format_tool_execution_outpu
 
 def test_format_search_files_output_lists_paths() -> None:
     execution = {
-        "tool": "search_files",
+        "tool": "files",
         "ok": True,
         "output": {
             "query": "python",
-            "matches": [
+            "results": [
                 {"path": "/Users/test/Documents/a.py"},
                 {"path": "/Users/test/Desktop/b.py"},
             ],
@@ -19,7 +19,7 @@ def test_format_search_files_output_lists_paths() -> None:
         },
     }
 
-    content, summary = _format_tool_execution_output("search_files", execution)
+    content, summary = _format_tool_execution_output("files", execution)
 
     assert "Found 2 matching file(s)." in content
     assert "[a.py](file:///Users/test/Documents/a.py)" in content
@@ -30,16 +30,16 @@ def test_format_search_files_output_lists_paths() -> None:
 
 def test_format_search_files_output_empty_result_guides_user() -> None:
     execution = {
-        "tool": "search_files",
+        "tool": "files",
         "ok": True,
         "output": {
             "query": "nonexistent",
-            "matches": [],
+            "results": [],
             "truncated": False,
         },
     }
 
-    content, summary = _format_tool_execution_output("search_files", execution)
+    content, summary = _format_tool_execution_output("files", execution)
 
     assert "No files found." in content
     assert "Try a more specific" in content
@@ -48,7 +48,7 @@ def test_format_search_files_output_empty_result_guides_user() -> None:
 
 def test_format_apply_ops_output_accepts_non_integer_indexes() -> None:
     execution = {
-        "tool": "apply_ops",
+        "tool": "files",
         "ok": False,
         "output": {
             "plan_id": "plan-123",
@@ -67,7 +67,7 @@ def test_format_apply_ops_output_accepts_non_integer_indexes() -> None:
         },
     }
 
-    content, summary = _format_tool_execution_output("apply_ops", execution)
+    content, summary = _format_tool_execution_output("files", execution)
 
     assert "**Operations Applied** — plan `plan-123`" in content
     assert "?. ❌ **move** `/tmp/a.txt` — Invalid path" in content

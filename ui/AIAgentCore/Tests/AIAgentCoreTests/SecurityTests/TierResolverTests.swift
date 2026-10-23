@@ -30,6 +30,37 @@ final class TierResolverTests: XCTestCase {
         super.tearDown()
     }
 
+    func test_files_actions_keep_their_tiers() async {
+        let resolver = TierResolver(grantStore: grantStore, sessionTracker: tracker)
+        let session = UUID()
+        for action in ["find", "read", "info", "propose"] {
+            let tier = await resolver.resolveTier(tool: "files", args: ["action": action], sessionID: session)
+            XCTAssertEqual(tier, .t0)
+        }
+        for action in ["create_folder", "rename", "copy", "undo"] {
+            let tier = await resolver.resolveTier(tool: "files", args: ["action": action], sessionID: session)
+            XCTAssertEqual(tier, .t1)
+        }
+    }
+
+    func test_files_read_grant_cannot_downgrade_apply() async throws {
+        let session = UUID()
+        let reason = try PermissionReason(
+            tool: "files", action: "Read", resource: .folder("/Users/me/Documents"),
+            purpose: String(repeating: "p", count: 40),
+            consequence: String(repeating: "c", count: 20),
+            scope: .session, tier: .t1, sessionID: session
+        )
+        _ = grantStore.createGrant(reason: reason, source: .userConfirmed)
+        let resolver = TierResolver(grantStore: grantStore, sessionTracker: tracker)
+        let tier = await resolver.resolveTier(tool: "files", args: ["action": "apply"], sessionID: session)
+        XCTAssertEqual(tier, .t3)
+        let sensitive = await resolver.resolveTier(
+            tool: "files", args: ["action": "apply", "path": "/Users/me/id_rsa"], sessionID: session
+        )
+        XCTAssertEqual(sensitive, .t4)
+    }
+
     // MARK: - Modifier: base tier from schema
 
     func test_defaultTier_lookedUpFromSchema() async {

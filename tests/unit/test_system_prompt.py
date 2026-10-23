@@ -17,7 +17,7 @@ from agent_host.system_prompt import (
 def test_format_tool_belt_lists_required_and_optional_args() -> None:
     tools = [
         {
-            "name": "search_files",
+            "name": "files",
             "description": "Find files based on metadata or content",
             "parameters": {
                 "type": "object",
@@ -33,7 +33,7 @@ def test_format_tool_belt_lists_required_and_optional_args() -> None:
     text = format_tool_belt(tools)
 
     assert "ACTIVE TOOL BELT" in text
-    assert "`search_files`" in text
+    assert "`files`" in text
     assert "Required args: query" in text
     assert "Optional args: path" in text
 
@@ -41,14 +41,21 @@ def test_format_tool_belt_lists_required_and_optional_args() -> None:
 def test_format_tool_belt_includes_tool_routing_playbook_for_loaded_tools() -> None:
     tools = [
         {
-            "name": "search_files",
+            "name": "files",
             "description": "Find files based on metadata or content",
-            "parameters": {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]},
+            "parameters": {
+                "type": "object",
+                "properties": {"query": {"type": "string"}},
+                "required": ["query"],
+            },
         },
         {
-            "name": "read_document",
+            "name": "files",
             "description": "Extract text from documents",
-            "parameters": {"type": "object", "properties": {"path": {"type": "string"}, "mode": {"type": "string"}}},
+            "parameters": {
+                "type": "object",
+                "properties": {"path": {"type": "string"}, "mode": {"type": "string"}},
+            },
         },
         {
             "name": "browse_web",
@@ -56,9 +63,13 @@ def test_format_tool_belt_includes_tool_routing_playbook_for_loaded_tools() -> N
             "parameters": {"type": "object", "properties": {"url": {"type": "string"}}},
         },
         {
-            "name": "apply_ops",
+            "name": "files",
             "description": "Execute a previously planned operation",
-            "parameters": {"type": "object", "properties": {"plan_id": {"type": "string"}}, "required": ["plan_id"]},
+            "parameters": {
+                "type": "object",
+                "properties": {"plan_id": {"type": "string"}},
+                "required": ["plan_id"],
+            },
         },
     ]
 
@@ -67,13 +78,19 @@ def test_format_tool_belt_includes_tool_routing_playbook_for_loaded_tools() -> N
     assert "TOOL ROUTING PLAYBOOK" in text
     assert "CONVERSATION-FIRST RULES" in text
     assert "If the conversation context already answers the request, do not call a tool." in text
-    assert "Use `search_files` to discover candidate local paths" in text
-    assert "Use `read_document` to inspect files" in text
+    assert "Use `files` action=find" in text
+    assert "Use action=read" in text
     assert "Use `browse_web` only for web content" in text
-    assert "If the user explicitly asks you to look up, verify, browse, search online, or get the latest/current web information" in text
-    assert "Do not use `browse_web` just to restate, reformat, or continue an existing conversation." in text
+    assert (
+        "If the user explicitly asks you to look up, verify, browse, search online, or get the latest/current web information"
+        in text
+    )
+    assert (
+        "Do not use `browse_web` just to restate, reformat, or continue an existing conversation."
+        in text
+    )
     assert "Do not answer time-sensitive web questions from memory first" in text
-    assert "Use `apply_ops` only when a concrete plan already exists" in text
+    assert "apply asks the owner to approve the exact plan" in text
     assert "TOOL CHOICE ANTI-PATTERNS" in text
     assert "Do not treat every follow-up as a new research task." in text
     assert "Do not answer latest/current web questions from stale memory" in text
@@ -85,14 +102,18 @@ def test_format_tool_belt_routes_computer_control_to_computer_use() -> None:
     open_item tool for 'open Safari')."""
     tools = [
         {
-            "name": "open_item",
+            "name": "files",
             "description": "Open an item (file or app) by path",
             "parameters": {"type": "object", "properties": {"path": {"type": "string"}}},
         },
         {
             "name": "computer_use",
             "description": "Drive the Mac (mouse, keyboard, apps) to accomplish a task",
-            "parameters": {"type": "object", "properties": {"task": {"type": "string"}}, "required": ["task"]},
+            "parameters": {
+                "type": "object",
+                "properties": {"task": {"type": "string"}},
+                "required": ["task"],
+            },
         },
     ]
 
@@ -102,14 +123,14 @@ def test_format_tool_belt_routes_computer_control_to_computer_use() -> None:
     assert "`computer_use`" in text
     assert "open" in text.lower() and "app" in text.lower()
     # Anti-pattern: open_item must be explicitly disclaimed for interactive control.
-    assert "Do not use `open_item`" in text
+    assert "`open_item`" not in text
 
 
 def test_format_tool_belt_omits_computer_use_routing_when_unavailable() -> None:
     """No computer_use guidance leaks in when the tool is not loaded."""
     tools = [
         {
-            "name": "search_files",
+            "name": "files",
             "description": "Find files",
             "parameters": {"type": "object", "properties": {"query": {"type": "string"}}},
         },
@@ -159,7 +180,7 @@ def test_build_system_prompt_appends_runtime_tool_catalog(tmp_path: Path) -> Non
 
     tools = [
         {
-            "name": "read_document",
+            "name": "files",
             "description": "Read text content from a file",
             "parameters": {
                 "type": "object",
@@ -173,7 +194,7 @@ def test_build_system_prompt_appends_runtime_tool_catalog(tmp_path: Path) -> Non
 
     assert "Base prompt body" in built
     assert "ACTIVE TOOL BELT" in built
-    assert "`read_document`" in built
+    assert "`files`" in built
 
 
 def test_build_system_prompt_without_tools_uses_base_prompt(tmp_path: Path) -> None:
@@ -223,7 +244,10 @@ def test_inject_model_identity_includes_requested_verbosity_level() -> None:
     assert "ACTIVE VERBOSITY LEVEL" in rendered
     assert "Current verbosity: **V2**" in rendered
     assert "Runtime checklist (mandatory for V2)" in rendered
-    assert "Do NOT include dedicated sections titled Alternatives, Pitfalls, Verification, or Recommendation." in rendered
+    assert (
+        "Do NOT include dedicated sections titled Alternatives, Pitfalls, Verification, or Recommendation."
+        in rendered
+    )
 
 
 def test_inject_model_identity_ignores_invalid_verbosity() -> None:
