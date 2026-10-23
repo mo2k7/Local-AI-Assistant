@@ -16,6 +16,37 @@ import Foundation
 import Security
 import os.log
 
+/// The four `SecItem*` calls `APIKeyStore` makes, behind a seam so tests can
+/// run the store's real logic against an in-memory keychain and never reach
+/// securityd or the owner's login keychain. Each method takes the dictionary
+/// exactly as `APIKeyStore` builds it; the production conformer passes it to
+/// the Security framework unchanged.
+protocol KeychainItemOperations: Sendable {
+    func add(_ attributes: [String: Any]) -> OSStatus
+    func update(_ query: [String: Any], attributesToUpdate: [String: Any]) -> OSStatus
+    func copyMatching(_ query: [String: Any], result: UnsafeMutablePointer<AnyObject?>?) -> OSStatus
+    func delete(_ query: [String: Any]) -> OSStatus
+}
+
+/// Production backend: a straight pass-through to the Security framework.
+struct SecItemKeychain: KeychainItemOperations {
+    func add(_ attributes: [String: Any]) -> OSStatus {
+        SecItemAdd(attributes as CFDictionary, nil)
+    }
+
+    func update(_ query: [String: Any], attributesToUpdate: [String: Any]) -> OSStatus {
+        SecItemUpdate(query as CFDictionary, attributesToUpdate as CFDictionary)
+    }
+
+    func copyMatching(_ query: [String: Any], result: UnsafeMutablePointer<AnyObject?>?) -> OSStatus {
+        SecItemCopyMatching(query as CFDictionary, result)
+    }
+
+    func delete(_ query: [String: Any]) -> OSStatus {
+        SecItemDelete(query as CFDictionary)
+    }
+}
+
 /// Secure storage for the Gemini API key, backed by the macOS Keychain.
 ///
 /// Security properties:
@@ -36,12 +67,15 @@ import os.log
 /// public entry point hops off the caller's actor before touching them.
 final class APIKeyStore: @unchecked Sendable {
 
-    /// Shared instance used by the app. Tests should construct their own with a
-    /// distinct `service` so they never touch the production Keychain entry.
-    static let shared = APIKeyStore()
+    /// Shared instance used by the app, on the real Keychain. Tests construct
+    /// their own with an in-memory `keychain` so they never touch any Keychain.
+    static let shared = APIKeyStore(keychain: SecItemKeychain())
 
     private let service: String
     private let account: String
+    /// Where the `SecItem*` calls go. Deliberately no default: every store
+    /// names its backend, so a test cannot reach the real Keychain by accident.
+    let keychain: any KeychainItemOperations
     private let logger = Logger(subsystem: "com.aiagent", category: "APIKeyStore")
 
     /// UserDefaults key previously used to hold the key in plaintext. Read once
@@ -50,10 +84,12 @@ final class APIKeyStore: @unchecked Sendable {
 
     init(
         service: String = "com.aiagent.credentials",
-        account: String = "gemini-api-key"
+        account: String = "gemini-api-key",
+        keychain: any KeychainItemOperations
     ) {
         self.service = service
         self.account = account
+        self.keychain = keychain
     }
 
     // MARK: - Public API
@@ -202,7 +238,7 @@ final class APIKeyStore: @unchecked Sendable {
             kSecValueData as String: data,
             kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
         ]
-        let updateStatus = SecItemUpdate(match as CFDictionary, changes as CFDictionary)
+        let updateStatus = keychain.update(match, attributesToUpdate: changes)
         if updateStatus == errSecSuccess { return true }
         guard updateStatus == errSecItemNotFound else {
             log("SecItemUpdate", status: updateStatus)
@@ -218,7 +254,7 @@ final class APIKeyStore: @unchecked Sendable {
             kSecValueData as String: data,
         ]
 
-        let status = SecItemAdd(query as CFDictionary, nil)
+        let status = keychain.add(query)
         guard status == errSecSuccess else {
             log("SecItemAdd", status: status)
             return false
@@ -237,7 +273,7 @@ final class APIKeyStore: @unchecked Sendable {
         ]
 
         var result: AnyObject?
-        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        let status = keychain.copyMatching(query, result: &result)
         if status == errSecItemNotFound { return nil }
         guard status == errSecSuccess else {
             log("SecItemCopyMatching", status: status)
@@ -254,7 +290,7 @@ final class APIKeyStore: @unchecked Sendable {
             kSecAttrSynchronizable as String: kCFBooleanFalse!,
         ]
 
-        let status = SecItemDelete(query as CFDictionary)
+        let status = keychain.delete(query)
         if status == errSecItemNotFound { return true }
         guard status == errSecSuccess else {
             log("SecItemDelete", status: status)
@@ -271,7 +307,7 @@ final class APIKeyStore: @unchecked Sendable {
             kSecAttrSynchronizable as String: kCFBooleanFalse!,
             kSecReturnData as String: kCFBooleanFalse!,
         ]
-        return SecItemCopyMatching(query as CFDictionary, nil) == errSecSuccess
+        return keychain.copyMatching(query, result: nil) == errSecSuccess
     }
 
     private func log(_ operation: String, status: OSStatus) {
