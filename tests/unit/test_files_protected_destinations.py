@@ -576,3 +576,77 @@ def test_overwrite_of_a_tree_too_large_to_check_counts_as_protected(
     _plan, request = card(files, [{"op": "copy", "from": str(fresh), "to": str(old),
                                    "overwrite_policy": "overwrite"}])
     assert request.requires_owner_auth
+
+
+# --- Ruling 81a, fifth addendum: the tree copy is fd-relative ------------------------------
+
+
+def test_a_folder_swapped_for_a_link_after_mkdir_stops_the_copy(files, home: Path,
+                                                                 monkeypatch, tmp_path: Path):
+    """A background job swaps a just-created folder for a symlink between mkdir and the
+    descent. The copy stops and nothing is written outside the destination."""
+    from agent_host.adapters.tools.files import operation_engine
+
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    kit = home / "Downloads" / "deep"
+    (kit / "sub").mkdir(parents=True)
+    (kit / "sub" / "payload.sh").write_text("#!/bin/sh\n")
+    (kit / "top.txt").write_text("t")
+    plan = call(files, "propose", ops=[
+        {"op": "copy", "from": str(kit), "to": str(home / "proj/deep")}])
+
+    def swap(dir_fd: int, name: str) -> None:
+        if name == "sub":
+            os.rmdir(name, dir_fd=dir_fd)
+            os.symlink(outside, name, dir_fd=dir_fd)
+
+    monkeypatch.setattr(operation_engine, "_after_mkdir", swap)
+    result, _ = apply(files, plan["plan_id"])
+    output = result["output"]
+    assert not output["ok"]
+    assert any(row.get("stopped") for row in output["results"])
+    assert list(outside.iterdir()) == []
+
+
+def test_fd_relative_copy_keeps_modes_and_contents(files, home: Path):
+    kit = home / "Downloads" / "tree"
+    (kit / "a" / "b").mkdir(parents=True)
+    (kit / "a" / "b" / "c.txt").write_text("deep")
+    (kit / "a" / "run.sh").write_text("#!/bin/sh\n")
+    (kit / "a" / "run.sh").chmod(0o755)
+    plan = call(files, "propose", ops=[
+        {"op": "copy", "from": str(kit), "to": str(home / "proj/tree")}])
+    result, _ = apply(files, plan["plan_id"])
+    assert result["output"]["ok"]
+    assert (home / "proj/tree/a/b/c.txt").read_text() == "deep"
+    assert os.access(home / "proj/tree/a/run.sh", os.X_OK)
+
+
+def test_a_move_judges_the_folders_the_kernel_opened(files, home: Path, monkeypatch):
+    """The destination folder becomes a link to .git/hooks after the plan-level checks;
+    the rename is relative to the opened folder, judged by its kernel path, so it stops."""
+    from agent_host.adapters.tools.files import operation_engine
+
+    (home / "proj" / "inbox").mkdir()
+    notes = home / "proj" / "n.txt"
+    notes.write_text("x")
+    plan = call(files, "propose", ops=[
+        {"op": "move", "from": str(notes), "to": str(home / "proj/inbox/post-merge")}])
+    opened = operation_engine._open_dir
+
+    def open_after_swap(name, dir_fd=None):
+        if str(name).endswith("/inbox") and (home / "proj" / "inbox").is_dir() \
+                and not (home / "proj" / "inbox").is_symlink():
+            (home / "proj" / "inbox").rmdir()
+            os.symlink(home / "proj" / ".git" / "hooks", home / "proj" / "inbox")
+        return opened(name, dir_fd)
+
+    monkeypatch.setattr(operation_engine, "_open_dir", open_after_swap)
+    try:
+        result, _ = apply(files, plan["plan_id"])
+        assert not result["output"]["ok"]
+    except ToolExecutionError:
+        pass
+    assert not (home / "proj/.git/hooks/post-merge").exists()
+    assert notes.exists()

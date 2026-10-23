@@ -10,10 +10,12 @@ filesystem mutations.
 
 from __future__ import annotations
 
+import errno
 import json
 import logging
 import os
 import shutil
+import stat
 import uuid
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
@@ -761,7 +763,11 @@ class FileOperationEngine:
             }
         )
         resolved_dest.parent.mkdir(parents=True, exist_ok=True)
-        shutil.move(str(src_path), str(resolved_dest))
+
+        def verify(kernel_src: Path, kernel_dest: Path) -> None:
+            self._guard(op_kind, kernel_src, kernel_dest, False)
+
+        _move_fd_relative(src_path, resolved_dest, verify)
         self._journal(
             {
                 "phase": "after_mutation",
@@ -885,10 +891,13 @@ class FileOperationEngine:
             }
         )
         resolved_dest.parent.mkdir(parents=True, exist_ok=True)
+        def verify(kernel_dest: Path) -> None:
+            self._guard("copy", src_path, kernel_dest, False)
+
         if src_path.is_dir():
-            _copy_tree_nofollow(src_path, resolved_dest)
+            _copy_tree_nofollow(src_path, resolved_dest, verify)
         else:
-            _copy_file_nofollow(src_path, resolved_dest)
+            _copy_file_nofollow(src_path, resolved_dest, verify)
         self._journal(
             {
                 "phase": "after_mutation",
@@ -1028,44 +1037,166 @@ class FileOperationEngine:
 # ---------------------------------------------------------------------------
 
 
-def _copy_file_nofollow(src: Path, dest: Path) -> None:
-    """``shutil.copy2`` for one file, but neither end is followed if it is a symlink:
-    the source opens with O_NOFOLLOW and the destination is created atomically with
-    O_EXCL | O_NOFOLLOW, so it is never written through a link nor over an existing
-    name (Ruling 81a, third addendum)."""
-    cloexec = getattr(os, "O_CLOEXEC", 0)
-    source_fd = os.open(src, os.O_RDONLY | os.O_NOFOLLOW | cloexec)
+# Ruling 81a (fifth addendum): copies and moves work fd-relative. A folder is opened
+# once (O_DIRECTORY | O_NOFOLLOW), its kernel path checked, and everything below it is
+# created and opened relative to that descriptor, so swapping a just-created folder for
+# a symlink can't redirect a write. Test seam: called after each folder is created.
+_after_mkdir: Callable[[int, str], None] | None = None
+_MAX_COPY_DEPTH = 64
+_CLOEXEC = getattr(os, "O_CLOEXEC", 0)
+_DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | _CLOEXEC
+
+
+def _fd_path(fd: int) -> Path:
+    """The kernel's path of an open folder (F_GETPATH): no string resolution."""
+    import fcntl
+
+    raw = fcntl.fcntl(fd, fcntl.F_GETPATH, bytes(1024))  # type: ignore[attr-defined]
+    return Path(os.fsdecode(raw.split(b"\0", 1)[0]))
+
+
+def _open_dir(name: str | Path, dir_fd: int | None = None) -> int:
+    """Open a folder without following a final symlink, and check it is a folder this
+    user owns; anything else stops the operation."""
     try:
-        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | cloexec
-        fd = os.open(dest, flags, 0o600)
+        fd = os.open(name, _DIR_FLAGS, dir_fd=dir_fd)
+    except OSError as exc:
+        raise _GuardStop(f"{name} is not a plain folder (a symlink or missing): {exc}") from exc
+    status = os.fstat(fd)
+    if not stat.S_ISDIR(status.st_mode) or status.st_uid != os.getuid():
+        os.close(fd)
+        raise _GuardStop(f"{name} is not a folder owned by this user")
+    return fd
+
+
+def _copy_times(source_status: os.stat_result, fd: int) -> None:
+    os.fchmod(fd, stat.S_IMODE(source_status.st_mode))
+    if os.utime in os.supports_fd:
+        os.utime(fd, ns=(source_status.st_atime_ns, source_status.st_mtime_ns))
+
+
+def _copy_file_at(source_fd: int, dest_name: str, dest_dir_fd: int) -> None:
+    """Copy an open regular file into a new name of an open folder (O_EXCL|O_NOFOLLOW)."""
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | _CLOEXEC
+    fd = os.open(dest_name, flags, 0o600, dir_fd=dest_dir_fd)
+    try:
+        with os.fdopen(source_fd, "rb", closefd=False) as source, \
+                os.fdopen(fd, "wb", closefd=False) as target:
+            shutil.copyfileobj(source, target, 1024 * 1024)
+        _copy_times(os.fstat(source_fd), fd)
+    finally:
+        os.close(fd)
+
+
+def _copy_dir_at(src_fd: int, dst_fd: int, depth: int) -> None:
+    if depth > _MAX_COPY_DEPTH:
+        raise _OpError("Folder nesting is too deep to copy")
+    with os.scandir(src_fd) as listing:
+        names = [entry.name for entry in listing]
+    for name in names:
+        status = os.stat(name, dir_fd=src_fd, follow_symlinks=False)
+        if stat.S_ISLNK(status.st_mode):
+            raise _GuardStop(f"{name} is a symbolic link; files never copies links")
+        if stat.S_ISDIR(status.st_mode):
+            child_src = _open_dir(name, src_fd)
+            try:
+                os.mkdir(name, 0o700, dir_fd=dst_fd)
+                if _after_mkdir is not None:
+                    _after_mkdir(dst_fd, name)
+                child_dst = _open_dir(name, dst_fd)
+                try:
+                    _copy_dir_at(child_src, child_dst, depth + 1)
+                    _copy_times(os.fstat(child_src), child_dst)
+                finally:
+                    os.close(child_dst)
+            finally:
+                os.close(child_src)
+        elif stat.S_ISREG(status.st_mode):
+            source_fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | _CLOEXEC, dir_fd=src_fd)
+            try:
+                _copy_file_at(source_fd, name, dst_fd)
+            finally:
+                os.close(source_fd)
+        else:
+            raise _GuardStop(f"{name} is not a regular file or folder; files never copies it")
+
+
+def _open_parent(dest: Path, verify: Callable[[Path], None] | None) -> int:
+    """Open ``dest``'s folder (the one string resolution), then judge the path the
+    kernel reports for it plus the final name."""
+    parent_fd = _open_dir(dest.parent)
+    try:
+        if verify is not None:
+            verify(_fd_path(parent_fd) / dest.name)
+    except BaseException:
+        os.close(parent_fd)
+        raise
+    return parent_fd
+
+
+def _copy_file_nofollow(src: Path, dest: Path,
+                        verify: Callable[[Path], None] | None = None) -> None:
+    """``shutil.copy2`` for one file, without following a link at either end: the source
+    opens with O_NOFOLLOW, the destination is created with O_EXCL | O_NOFOLLOW relative
+    to its verified folder."""
+    source_fd = os.open(src, os.O_RDONLY | os.O_NOFOLLOW | _CLOEXEC)
+    try:
+        parent_fd = _open_parent(dest, verify)
         try:
-            with os.fdopen(source_fd, "rb", closefd=False) as source, \
-                    os.fdopen(fd, "wb", closefd=False) as target:
-                shutil.copyfileobj(source, target, 1024 * 1024)
+            _copy_file_at(source_fd, dest.name, parent_fd)
         finally:
-            os.close(fd)
+            os.close(parent_fd)
     finally:
         os.close(source_fd)
-    shutil.copystat(src, dest, follow_symlinks=False)
 
 
-def _copy_tree_nofollow(src: Path, dest: Path) -> None:
-    """Copy a folder tree. Ruling 81a (fourth addendum): files never creates symlinks,
-    so a link met here (placed after the guard looked) stops the copy instead of being
-    followed or recreated."""
-    os.mkdir(dest)
-    for folder, directories, names in os.walk(src, followlinks=False):
-        base = Path(folder)
-        target_base = dest / base.relative_to(src)
-        for name in directories:
-            if (base / name).is_symlink():
-                raise _GuardStop(f"{base / name} is a symbolic link; files never copies links")
-            os.mkdir(target_base / name)
-        for name in names:
-            if (base / name).is_symlink():
-                raise _GuardStop(f"{base / name} is a symbolic link; files never copies links")
-            _copy_file_nofollow(base / name, target_base / name)
-        shutil.copystat(base, target_base, follow_symlinks=False)
+def _copy_tree_nofollow(src: Path, dest: Path,
+                        verify: Callable[[Path], None] | None = None) -> None:
+    """Copy a folder tree fd-relative on both sides (Ruling 81a, fifth addendum). No
+    step re-resolves a path string after its first open; a symlink met anywhere stops
+    the copy; each folder's descriptors are closed as the walk leaves it."""
+    src_fd = _open_dir(src)
+    try:
+        parent_fd = _open_parent(dest, verify)
+        try:
+            os.mkdir(dest.name, 0o700, dir_fd=parent_fd)
+            if _after_mkdir is not None:
+                _after_mkdir(parent_fd, dest.name)
+            dst_fd = _open_dir(dest.name, parent_fd)
+        finally:
+            os.close(parent_fd)
+        try:
+            _copy_dir_at(src_fd, dst_fd, 0)
+            _copy_times(os.fstat(src_fd), dst_fd)
+        finally:
+            os.close(dst_fd)
+    finally:
+        os.close(src_fd)
+
+
+def _move_fd_relative(src: Path, dest: Path,
+                      verify: Callable[[Path, Path], None] | None = None) -> None:
+    """Move/rename with renameat on verified folder descriptors: both folders are opened
+    once, judged by their kernel paths, and the names are renamed relative to them (a
+    final symlink is moved or replaced, never followed). Across volumes it falls back
+    to shutil.move (the remaining window is documented in the final-wave report)."""
+    src_parent = _open_dir(src.parent)
+    try:
+        dst_parent = _open_dir(dest.parent)
+        try:
+            if verify is not None:
+                verify(_fd_path(src_parent) / src.name, _fd_path(dst_parent) / dest.name)
+            try:
+                os.rename(src.name, dest.name, src_dir_fd=src_parent, dst_dir_fd=dst_parent)
+                return
+            except OSError as exc:
+                if exc.errno != errno.EXDEV:
+                    raise
+        finally:
+            os.close(dst_parent)
+    finally:
+        os.close(src_parent)
+    shutil.move(str(src), str(dest))
 
 
 class _OpError(Exception):
