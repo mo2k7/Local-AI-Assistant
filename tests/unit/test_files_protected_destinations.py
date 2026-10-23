@@ -285,7 +285,7 @@ def _kit(home: Path, inner: str) -> Path:
 
 
 @pytest.mark.parametrize("op", ["copy", "move"])
-@pytest.mark.parametrize("inner", [".git/hooks/pre-commit", ".envrc", ".git/config"])
+@pytest.mark.parametrize("inner", [".envrc", ".git/config", ".direnv/run"])
 def test_a_folder_carrying_a_protected_path_needs_owner_auth(files, home: Path, op: str,
                                                             inner: str):
     kit = _kit(home, inner)
@@ -379,3 +379,95 @@ def test_apply_rechecks_protection_right_before_it_runs(files, home: Path,
     assert "Touch ID" in str(caught.value)
     assert not seen[0].requires_owner_auth
     assert not (home / "proj/notes-2.txt").exists()
+
+
+# --- Ruling 81a, second addendum: symlinks, the path actually written, overwrite --------
+
+
+def test_a_live_hook_anywhere_in_the_tree_is_refused(files, home: Path):
+    kit = _kit(home, ".git/hooks/pre-commit")
+    for op in ("copy", "move"):
+        assert "hook" in refused(files, "propose", ops=[
+            {"op": op, "from": str(kit), "to": str(home / "proj/kit")}])
+    assert not (home / "proj/kit").exists()
+
+
+def test_a_tree_with_a_symlink_is_protected_and_the_link_is_copied_as_a_link(files,
+                                                                           home: Path):
+    kit = home / "Downloads" / "linked"
+    kit.mkdir()
+    (kit / "a.txt").write_text("a")
+    (kit / "alias").symlink_to(home / ".zshrc")
+    plan, request = card(files, [{"op": "copy", "from": str(kit),
+                                  "to": str(home / "proj/linked")}])
+    assert request.requires_owner_auth and request.risk == "high"
+    result, _ = apply(files, plan["plan_id"])
+    assert result["output"]["ok"] and (home / "proj/linked/alias").is_symlink()
+    assert not (home / ".zshrc").exists()  # never followed or written through
+
+
+def test_a_symlinked_hooks_folder_is_refused(files, home: Path):
+    kit = home / "Downloads" / "repo"
+    (kit / ".git").mkdir(parents=True)
+    (home / "Downloads" / "myhooks").mkdir()
+    (kit / ".git" / "hooks").symlink_to(home / "Downloads" / "myhooks",
+                                        target_is_directory=True)
+    message = refused(files, "propose", ops=[
+        {"op": "copy", "from": str(kit), "to": str(home / "proj/repo")}])
+    assert "hook" in message or "symlink" in message
+
+
+def test_a_tree_with_a_git_folder_is_protected(files, home: Path):
+    kit = home / "Downloads" / "objects-only"
+    (kit / ".git" / "objects" / "ab").mkdir(parents=True)
+    (kit / ".git" / "objects" / "ab" / "cdef").write_text("blob")
+    _plan, request = card(files, [{"op": "copy", "from": str(kit),
+                                   "to": str(home / "proj/objects-only")}])
+    assert request.requires_owner_auth
+
+
+def test_direct_copy_from_inside_a_git_folder_is_refused(files, home: Path):
+    head = home / "proj" / ".git" / "HEAD"
+    assert "protected" in refused(files, "copy", path=str(head),
+                                  to=str(home / "proj/HEAD.txt"))
+
+
+def test_the_rename_policy_is_checked_on_the_path_it_would_write(files, home: Path):
+    """.git/index is allowlisted, but the conflict rename writes '.git/index (1)'."""
+    index = home / "proj" / ".git" / "index"
+    index.write_bytes(b"DIRC")
+    notes = home / "proj" / "notes.txt"
+    notes.write_text("n")
+    message = refused(files, "propose", ops=[
+        {"op": "copy", "from": str(notes), "to": str(index), "overwrite_policy": "rename"}])
+    assert "rename" in message
+    assert not list(index.parent.glob("index (*"))
+
+
+def test_overwrite_counts_what_it_removes(files, home: Path):
+    old = home / "proj" / "old"
+    (old / ".git").mkdir(parents=True)
+    (old / ".git" / "config").write_text("[core]\n")
+    fresh = home / "Downloads" / "fresh"
+    fresh.mkdir()
+    (fresh / "a.txt").write_text("a")
+    _plan, request = card(files, [{"op": "copy", "from": str(fresh), "to": str(old),
+                                   "overwrite_policy": "overwrite"}])
+    assert request.requires_owner_auth and request.risk == "high"
+
+
+def test_overwrite_of_a_tree_too_large_to_check_counts_as_protected(
+    files, home: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from agent_host.adapters.tools.files import changes as changes_module
+
+    old = home / "proj" / "big"
+    old.mkdir()
+    for index in range(10):
+        (old / f"f{index}").write_text("x")
+    fresh = home / "Downloads" / "f.txt"
+    fresh.write_text("x")
+    monkeypatch.setattr(changes_module, "PROTECTION_WALK_MAX_ENTRIES", 3)
+    _plan, request = card(files, [{"op": "copy", "from": str(fresh), "to": str(old),
+                                   "overwrite_policy": "overwrite"}])
+    assert request.requires_owner_auth

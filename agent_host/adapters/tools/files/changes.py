@@ -43,20 +43,37 @@ def protected_destination(path: Path, home: Path) -> str | None:
     return _protected.protected_destination(path, home)
 
 
-def _tree(root: Path) -> list[Path] | None:
-    """``root``'s relative entries (``.`` first), or None past the walk bound."""
-    entries = [Path(".")]
+def _tree(root: Path) -> list[tuple[Path, bool]] | None:
+    """``root``'s relative entries (``.`` first) with whether each is a symlink, or None
+    past the walk bound. Symlinks are listed, never followed."""
+    entries = [(Path("."), root.is_symlink())]
     if not root.is_dir() or root.is_symlink():
         return entries
     for folder, directories, names in os.walk(root, followlinks=False):
-        base = Path(folder).relative_to(root)
+        base = Path(folder)
         for name in directories + names:
-            entries.append(base / name)
+            entries.append(((base / name).relative_to(root), (base / name).is_symlink()))
             if len(entries) > PROTECTION_WALK_MAX_ENTRIES:
                 return None
     return entries
 
 
+def _has_git_component(path: Path) -> bool:
+    return any(_protected.fold(part) == ".git" for part in path.parts)
+
+
+def _under(root: Path, relative: Path) -> Path:
+    return root if relative == Path(".") else root / relative
+
+
+SYMLINK_INTO_PROTECTED_REFUSAL = (
+    "{path} is a symlink that would land in a protected location, so files never "
+    "places it"
+)
+RENAME_POLICY_REFUSAL = (
+    "the 'rename' conflict policy can't be used for a change that touches a protected "
+    "location (it would write a name nobody reviewed); use 'fail' or 'overwrite'"
+)
 LIVE_HOOK_REFUSAL = (
     "{path} would be a git hook that runs on the owner's next git command, so files "
     "never writes it (a *.sample hook can't be renamed live either)"
@@ -123,6 +140,9 @@ class FileChanges:
                     if live_git_hook(destination):
                         raise ValueError(LIVE_HOOK_REFUSAL.format(path=destination))
                     snapshot[destination] = fingerprint(destination)
+            _protected_now, refusals = self.assess(proposed["ops"])
+            if refusals:
+                raise ValueError(refusals[0])
             active = set(self.store.list_plans())
             self.snapshots = {key: value for key, value in self.snapshots.items() if key in active}
             self.snapshots[plan_id] = snapshot
@@ -184,33 +204,72 @@ class FileChanges:
         return bool(live_git_hook(path) or protected_destination(path, self.home))
 
     def protected_paths(self, ops: Sequence[Mapping[str, Any]]) -> list[str]:
-        """Ruling 81a (+ addendum): what in the plan touches the shell's protected-path
-        table, for display. Every path the op creates (``dest/<each entry of the source
-        tree>``) and, for move/rename/delete, every path it removes (the source tree).
-        A tree past the walk bound counts as protected."""
-        found: list[str] = []
+        return self.assess(ops)[0]
+
+    def assess(self, ops: Sequence[Mapping[str, Any]]) -> tuple[list[str], list[str]]:
+        """Ruling 81a (+ both addenda): ``(protected, refusals)`` for a plan.
+
+        Walked without following symlinks, bounded (past the bound = protected):
+        - every path the op creates, ``<dest>/<each entry of the source tree>``, at the
+          requested dest AND at the path the conflict policy would really write;
+        - for move/rename/delete, every path it removes (the source tree);
+        - for overwrite of an existing dest, every path in the tree it removes.
+        A source tree with a symlink or a ``.git`` component is protected. A live git
+        hook, or a symlink landing in a protected place, anywhere is refused; so is the
+        ``rename`` policy on a protected op.
+        """
+        protected: list[str] = []
+        refusals: list[str] = []
 
         def add(text: str) -> None:
-            if text not in found:
-                found.append(text)
+            if text not in protected:
+                protected.append(text)
 
         for op in ops:
+            before = len(protected)
+            kind = str(op.get("op"))
+            policy = str(op.get("overwrite_policy", "fail"))
             source = self.path(str(op["src"]), exists=False)
             entries = _tree(source)
             if entries is None:
                 add(f"{_display(str(source))} ({_TOO_MANY})")
-                continue
-            roots: list[Path] = []
-            if op.get("op") in ("move", "rename", "delete"):
-                roots.append(source)
+                entries = [(Path("."), source.is_symlink())]
+            elif any(link for _rel, link in entries[1:]) or _has_git_component(source) or any(
+                _has_git_component(rel) for rel, _link in entries
+            ):
+                add(f"{_display(str(source))} (contains symlinks or a .git folder)")
+            if kind in ("move", "rename", "delete"):
+                for relative, _link in entries:
+                    if self._is_protected(_under(source, relative)):
+                        add(_display(str(_under(source, relative))))
             if op.get("dest"):
-                roots.append(self.path(str(op["dest"]), exists=False))
-            for root in roots:
-                for relative in entries:
-                    target = root / relative if relative != Path(".") else root
-                    if self._is_protected(target):
-                        add(_display(str(target)))
-        return found
+                requested = self.path(str(op["dest"]), exists=False)
+                try:
+                    written, _conflict = self.engine._resolve_destination_with_policy(
+                        destination=requested, overwrite_policy=policy)
+                except ValueError:
+                    written = requested  # a fail-policy conflict: the op won't run
+                for root in dict.fromkeys((requested, written)):
+                    for relative, link in entries:
+                        target = _under(root, relative)
+                        if live_git_hook(target):
+                            refusals.append(LIVE_HOOK_REFUSAL.format(path=_display(str(target))))
+                        elif self._is_protected(target):
+                            add(_display(str(target)))
+                            if link:
+                                refusals.append(SYMLINK_INTO_PROTECTED_REFUSAL.format(
+                                    path=_display(str(target))))
+                if policy == "overwrite" and (requested.exists() or requested.is_symlink()):
+                    existing = _tree(requested)
+                    if existing is None:
+                        add(f"{_display(str(requested))} ({_TOO_MANY})")
+                    else:
+                        for relative, _link in existing:
+                            if self._is_protected(_under(requested, relative)):
+                                add(_display(str(_under(requested, relative))))
+                if policy == "rename" and len(protected) > before:
+                    refusals.append(RENAME_POLICY_REFUSAL)
+        return protected, list(dict.fromkeys(refusals))
 
     def _strip_protected_exec_bits(self, destination: Path) -> None:
         """Ruling 81a: no exec bit on any protected path at or under ``destination``
@@ -243,12 +302,26 @@ class FileChanges:
             if op.get("dest") and live_git_hook(self.path(str(op["dest"]), exists=False)):
                 raise ValueError(LIVE_HOOK_REFUSAL.format(path=op["dest"]))
         # Checked again right before running: the trees may have changed since the card.
-        if self.protected_paths(ops) and not approved_owner_auth:
+        protected_now, refusals = self.assess(ops)
+        if refusals:
+            raise ValueError(refusals[0])
+        if protected_now and not approved_owner_auth:
             raise ValueError(
                 "This plan now changes a protected location, which needs the owner's Touch "
                 "ID; propose it again so the owner sees the new card"
             )
-        destinations = [self.path(str(op["dest"]), exists=False) for op in ops if op.get("dest")]
+        destinations: list[Path] = []
+        for op in ops:
+            if op.get("dest"):
+                requested = self.path(str(op["dest"]), exists=False)
+                destinations.append(requested)
+                try:
+                    written, _ = self.engine._resolve_destination_with_policy(
+                        destination=requested,
+                        overwrite_policy=str(op.get("overwrite_policy", "fail")))
+                    destinations.append(written)
+                except ValueError:
+                    pass
         result = self.engine.execute(
             {
                 "plan_id": plan_id,
@@ -259,7 +332,11 @@ class FileChanges:
         )
         # Ruling 81a: never an exec bit on a protected destination (a copy keeps the
         # source's mode), whatever the engine did with the rest of the plan.
-        for destination in destinations:
+        if not isinstance(result, Failure):
+            # The paths the engine reports it actually wrote.
+            destinations += [Path(str(entry["dest"])) for entry in result.value.get("results", [])
+                             if isinstance(entry, Mapping) and entry.get("dest")]
+        for destination in dict.fromkeys(destinations):
             self._strip_protected_exec_bits(destination)
         if isinstance(result, Failure):
             raise ValueError(result.error.message)
@@ -315,6 +392,8 @@ class FileChanges:
             self.engine._journal({"phase": "after_mutation", "op": action, "path": str(source)})
             return {"ok": True, "path": str(source), "undo_token": token}
         self._single_file(source, action)
+        if _has_git_component(source):  # Ruling 81a, second addendum
+            self._refuse_protected(source)
         if action == "copy":
             size = source.stat().st_size
             if size > DIRECT_COPY_MAX_BYTES:
@@ -353,8 +432,10 @@ class FileChanges:
         return {"ok": True, "path": str(destination), "undo_token": token}
 
     def _refuse_protected(self, destination: Path) -> None:
-        """Ruling 81a: a direct change (no card) never writes a protected location."""
-        if live_git_hook(destination) or protected_destination(destination, self.home):
+        """Ruling 81a: a direct change (no card) never writes a protected location, nor
+        touches anything inside a .git folder (second addendum)."""
+        if (live_git_hook(destination) or protected_destination(destination, self.home)
+                or _has_git_component(destination)):
             raise ValueError(PROTECTED_DIRECT_REFUSAL.format(path=_display(str(destination))))
 
     def reverse(self, token: str) -> dict[str, Any]:
