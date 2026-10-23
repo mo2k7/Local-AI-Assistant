@@ -68,3 +68,10 @@ async def test_planner_absent_and_plan_mode_starts(
         assert "planner" not in executor.list_plugins()
     finally:
         await _stop(run_task)
+
+
+def test_retired_langgraph_flag_is_ignored(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An old environment setting cannot revive the removed execution path."""
+    monkeypatch.setenv("GOOGLE_API_KEY", "test")
+    monkeypatch.setenv("AI_AGENT_USE_LANGGRAPH", "true")
+    assert not getattr(Config.from_env(), "use_langgraph", False)

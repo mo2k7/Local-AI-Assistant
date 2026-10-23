@@ -571,23 +571,6 @@ async def run_server(
     )
 
     # ------------------------------------------------------------------
-    # LangGraph agent (feature-flagged, default off; see
-    # adapters/langchain/prompt_handler.py)
-    # ------------------------------------------------------------------
-    langgraph_agent = None
-    if config.use_langgraph:
-        from agent_host.adapters.langchain.prompt_handler import build_langgraph_agent
-
-        langgraph_agent = build_langgraph_agent(
-            config=config,
-            tool_executor=tool_executor,
-            async_plugins=_async_plugins,
-            memory_manager=memory_manager,
-        )
-    else:
-        logger.info("LangGraph mode DISABLED — using legacy PromptOrchestrator")
-
-    # ------------------------------------------------------------------
     # Infrastructure handlers
     # ------------------------------------------------------------------
     plan_mode_nlp_state: dict[str, Any] = {
@@ -804,64 +787,8 @@ async def run_server(
             ).to_bytes()
         )
 
-    # ------------------------------------------------------------------
-    # LangGraph prompt handler (alternative to infra.handle_prompt). Lives in
-    # adapters/langchain/prompt_handler.py; tools run through the guarded
-    # pipeline (schema validation, ToolExecutor, tool.confirm, CU launcher).
-    # ------------------------------------------------------------------
-    handle_prompt_langgraph = None
-    if langgraph_agent is not None:
-        from agent_host.adapters.langchain.prompt_handler import (
-            create_langgraph_prompt_handler,
-        )
-
-        handle_prompt_langgraph = create_langgraph_prompt_handler(
-            agent=langgraph_agent,
-            config=config,
-            runtime=runtime,
-            ipc_bridge=ipc_bridge,
-            memory_manager=memory_manager,
-            gemini_client=gemini_client,
-            audit_logger=audit_logger,
-            event_bus=event_bus,
-            validator=validator,
-            tool_executor=tool_executor,
-            async_plugins=_async_plugins,
-            pending_tool_confirmations=pending_tool_confirmations,
-            pending_screen_captures=pending_screen_captures,
-            computer_use_launcher=infra.run_computer_session,
-            active_prompt_tasks=active_prompt_tasks,
-            create_mode_handler=_create_mode_handler,
-            normalize_path_fn=normalize_user_path,
-            plan_mode_nlp_state=plan_mode_nlp_state,
-            get_plan_mode_nlp_preload_task=lambda: plan_mode_nlp_preload_task,
-            base_system_instruction=base_system_instruction,
-            destructive_tool_names=destructive_tool_names,
-            plan_mode_allowed_tools=plan_mode_allowed_tools,
-            max_tool_chain_depth=max_tool_chain_depth,
-            db_timeout_seconds=db_timeout_seconds,
-            model_timeout_seconds=model_timeout_seconds,
-            tool_timeout_seconds=tool_timeout_seconds,
-            prompt_timeout_seconds=prompt_timeout_seconds,
-            prompt_timeout_max_seconds=prompt_timeout_max_seconds,
-            confirmation_timeout_seconds=confirmation_timeout_seconds,
-            deep_think_model_timeout_multiplier=deep_think_model_timeout_multiplier,
-            teacher_model_timeout_multiplier=teacher_model_timeout_multiplier,
-            continuation_model_timeout_multiplier=continuation_model_timeout_multiplier,
-            model_timeout_max_seconds=model_timeout_max_seconds,
-            read_screen_ocr_max_chars=read_screen_ocr_max_chars,
-            read_screen_ocr_max_lines=read_screen_ocr_max_lines,
-        )
-
-    # ------------------------------------------------------------------
-    # Register all handlers
-    # ------------------------------------------------------------------
-    if handle_prompt_langgraph is not None:
-        server.register_handler("prompt", handle_prompt_langgraph)
-        logger.info("Registered LangGraph prompt handler")
-    else:
-        server.register_handler("prompt", infra.handle_prompt)
-        logger.info("Registered legacy prompt handler")
+    # Register all handlers.
+    server.register_handler("prompt", infra.handle_prompt)
     server.register_handler("cancel", infra.handle_cancel)
     server.register_handler("ipc.ack", handle_ipc_ack)
     server.register_handler("tool.confirm", infra.handle_tool_confirm)
