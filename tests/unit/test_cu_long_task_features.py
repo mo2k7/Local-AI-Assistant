@@ -359,6 +359,44 @@ async def test_routine_type_step_into_guarded_field_stops_the_queue():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("scope", [
+    # A research scope never types outside a browser on an approved host.
+    {"mode": "research", "hosts": ["example.com"]},
+    # A document-edit scope for another window of the same app.
+    {"mode": "document_edit", "apps": ["com.apple.TextEdit"], "windows": ["Notes.txt"]},
+])
+async def test_queued_routine_type_step_is_refused_by_a_restrictive_scope(scope):
+    # Final review M6 (A6 ledger): a queued type step goes through the same scope check as
+    # a planned one; nothing is typed and the refusal is audited.
+    from agent_host.contracts.types.computer_scope import TaskScope
+
+    steps = [type_step("Name", "Ada"), type_step("City", "London")]
+    h = Harness([act("sequence", steps=steps), done("Name")], [form_state()])
+    h.session._scope = TaskScope.from_mapping(scope)
+    assert (await h.run()).ok
+    assert h.actuator.payloads == []
+    denied = [r for r in h.audits if r["type"] == "computer_scope_denied"]
+    assert denied and denied[0]["action"] == "type_text"
+    assert not h.prompt.asked
+    assert any("scope" in item.note for item in h.history(1) if item.action.name == "type_text")
+
+
+@pytest.mark.asyncio
+async def test_queued_routine_type_step_is_refused_by_the_exact_window_title_precheck():
+    # Final review M6: the fresh pre-check of a queued type step compares the window title
+    # exactly; one trailing space is another window, so nothing is typed.
+    retitled = replace(form_state(), window_title="Untitled ")
+    steps = [type_step("Name", "Ada"), type_step("City", "London")]
+    h = Harness([act("sequence", steps=steps), done("Name")], [form_state(), retitled])
+    assert (await h.run()).ok
+    assert h.actuator.payloads == []
+    refused = [i for i in h.history(1) if i.action.name == "type_text"]
+    assert refused and not refused[0].ok and "changed" in refused[0].note
+    assert h.history(1)[-1].note.startswith("Routine stopped")
+    assert h.reasoner.calls[1]["state"].window_title == "Untitled "
+
+
+@pytest.mark.asyncio
 async def test_observe_waits_for_condition_without_acting_or_extra_model_calls():
     before = screen(el(1, "AXStaticText", "Loading"))
     after = screen(el(1, "AXStaticText", "Ready"))
