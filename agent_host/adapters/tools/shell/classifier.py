@@ -43,8 +43,8 @@ APP_CONTROL_REFUSAL = "Use computer use to control apps."
 
 _INTERACTIVE_REFUSAL = (
     "'{name}' needs an interactive terminal (full-screen program, editor or pager), "
-    "which the shell tool doesn't support. Use a non-interactive command instead, "
-    "for example cat, head, grep or sed."
+    "which the shell tool doesn't support. To read a file, use `files read` with a line "
+    "range; otherwise use a non-interactive command such as cat, head, grep or sed -n."
 )
 _PASSWORD_REFUSAL = (
     "'{name}' asks for a password, and the shell tool never handles passwords. "
@@ -73,6 +73,18 @@ _PROTECTED_REASON = "writes a protected file"
 GIT_PROTECTED_REASON = (
     "writes a protected file inside a repository's .git folder (the sandbox allows only "
     "git's ordinary data there: objects, refs, logs, index, HEAD and merge/rebase state)"
+)
+#: Ruling 84a: a write whose last path component is HEAD (any case) anywhere but git's own HEAD
+#: locations in a git folder. The sandbox denies it for every run (a planted HEAD, with objects/, refs/ and config next to
+#: it, makes git read a working copy as a bare repository); no grant can re-open it.
+HEAD_NAME_REASON = (
+    "creates or changes a file named HEAD where git doesn't keep one (the sandbox denies it: "
+    "with it, git could read a folder as a repository and run its settings)"
+)
+#: Ruling 84b: the card text for an approved network run. SBPL can't limit a server to
+#: loopback, so the card says what the run may do.
+NETWORK_CARD_TEXT = (
+    "uses the network; servers it starts can be reached from other devices on your network"
 )
 
 
@@ -1051,25 +1063,100 @@ GIT_WRITABLE_FILES = (
     "REVERT_HEAD", "COMMIT_EDITMSG", "SQUASH_MSG", "TAG_EDITMSG", "packed-refs",
     "packed-refs.new", "shallow", "gc.log", "gc.pid",
 )
+#: Ruling 81f: how APFS folds names, for the characters that fold to ASCII letters (the
+#: app's ``SandboxProfile.apfsFold`` is identical). İ and ı don't fold to i on APFS.
+_APFS_FOLD = {"\u017f": "s", "\u212a": "k", "\u00df": "ss", "\u1e9e": "ss", "\ufb00": "ff",
+              "\ufb01": "fi", "\ufb02": "fl", "\ufb03": "ffi", "\ufb04": "ffl", "\ufb05": "st",
+              "\ufb06": "st"}
+
+
+def apfs_fold(text: str) -> str:
+    """``text`` with ASCII letters lowercased and the non-ASCII letters APFS folds to ASCII
+    replaced (Ruling 81f), so the ``.git`` patterns judge the name APFS would use."""
+    return "".join(_APFS_FOLD.get(c, c.lower() if c.isascii() else c) for c in text)
+
+
+#: Ruling 78b: a git folder is any component ending in ".git" (a working copy's .git or a
+#: bare repository named proj.git); inside it, a linked worktree's worktrees/<n>/ and a
+#: submodule's modules/**/ get the same allowlist.
+_GIT_SUB = r"(?:(?:worktrees/[^/]+|modules(?:/[^/]+)+)/)?"
 _GIT_ALLOW_RE = re.compile(
-    r"/\.git/(?:(?:" + "|".join(map(re.escape, GIT_WRITABLE_DIRS)) + r")(?:/|$)|(?:"
-    + "|".join(map(re.escape, GIT_WRITABLE_FILES))
-    + r"|BISECT_[A-Za-z_]+|index\.stash\.[0-9]+|next-index-[0-9]+)(?:\.lock)?$)",
-    re.IGNORECASE)
+    r"\.git/" + _GIT_SUB + r"(?:(?:" + "|".join(map(re.escape, (d.lower() for d in GIT_WRITABLE_DIRS)))
+    + r")(?:/|$)|(?:" + "|".join(map(re.escape, (f.lower() for f in GIT_WRITABLE_FILES)))
+    + r"|bisect_[a-z_]+|index\.stash\.[0-9]+|next-index-[0-9]+)(?:\.lock)?$)", re.ASCII)
 #: Inside ``objects``: alternates files, and the objects / objects/info entries themselves
 #: (so a prepared folder can't be renamed into place with an alternates file inside).
-_GIT_INNER_DENY_RE = re.compile(
-    r"/\.git/objects(?:/info(?:/(?:alternates|http-alternates))?)?$", re.IGNORECASE)
-_GIT_INSIDE_RE = re.compile(r"/\.git(?:/|$)", re.IGNORECASE)
+_GIT_OBJECTS_DENY_RE = re.compile(
+    r"\.git/" + _GIT_SUB + r"objects(?:/info(?:/(?:alternates|http-alternates))?)?$", re.ASCII)
+#: 78b addendum: what git reads as configuration or runs, at ANY depth under a git folder,
+#: so no allowlisted folder can be dressed up as a git folder a planted gitfile points at.
+_GIT_CONFIG_LIKE_RE = re.compile(
+    r"\.git/(?:.*/)?(?:(?:config|config\.worktree|commondir|gitdir)$|hooks(?:/|$))", re.ASCII)
+_GIT_INFO_DIR_RE = re.compile(r"\.git/(?:.*/)?info(?:/|$)", re.ASCII)
+#: What git writes in objects/info, re-allowed after the info deny (never alternates).
+_GIT_OBJECTS_INFO_RE = re.compile(
+    r"\.git/" + _GIT_SUB + r"objects/info/(?:[^/]+|commit-graphs/[^/]+)$", re.ASCII)
+#: 81f addendum: no name with a non-ASCII byte under a git folder, judged as written. The
+#: sandbox folds ſ/K/ﬁ/ß to ASCII before matching, so for those letters this is stricter
+#: than the profile (the safe direction).
+_GIT_NON_ASCII_RE = re.compile(r"\.[gG][iI][tT]/.*[^ -~]", re.DOTALL)
+_GIT_INSIDE_FOLDED_RE = re.compile(r"\.git(?:/|$)", re.ASCII)
 
 
 def git_dir_write_allowed(path: Path | str) -> bool:
-    """Ruling 77j: False for a path inside any ``.git`` (or the entry itself) that ordinary
-    git work doesn't write; True for allowlisted ones and for paths outside any .git."""
-    text = str(path)
-    if not _GIT_INSIDE_RE.search(text):
+    """Rulings 77j, 78b, 81f: False for a path inside any git folder (a component ending in
+    ``.git``; or the entry itself) that ordinary git work doesn't write; True for
+    allowlisted ones and for paths outside any git folder. Compared APFS-folded."""
+    if _GIT_NON_ASCII_RE.search(str(path)):
+        return False
+    text = apfs_fold(str(path))
+    if not _GIT_INSIDE_FOLDED_RE.search(text):
         return True
-    return bool(_GIT_ALLOW_RE.search(text)) and not _GIT_INNER_DENY_RE.search(text)
+    if text.endswith(".git"):  # a git folder's entry, even inside an allowlisted folder
+        return False
+    # The app's profile rules in order (a later match wins).
+    allowed = bool(_GIT_ALLOW_RE.search(text))
+    if _GIT_OBJECTS_DENY_RE.search(text) or _GIT_CONFIG_LIKE_RE.search(text) or _GIT_INFO_DIR_RE.search(
+            text):
+        allowed = False
+    if _GIT_OBJECTS_INFO_RE.search(text):
+        allowed = True
+    if _GIT_OBJECTS_DENY_RE.search(text) or _GIT_CONFIG_LIKE_RE.search(text):
+        allowed = False
+    return allowed
+
+
+#: Ruling 84a (final rule): the app's ``SandboxProfile.headNameSource`` / ``headHomeSource``
+#: (ASCII case classes, matched on the path as written, as the sandbox matches it). git's own
+#: HEAD locations in a git folder (and its worktrees/<n>, modules/**): <gitdir>/HEAD,
+#: logs/HEAD, refs/remotes/<r>/HEAD, logs/refs/remotes/<r>/HEAD.
+_HEAD = "[hH][eE][aA][dD]"
+_HEAD_NAME_RE = re.compile("/" + _HEAD + "$")
+_HEAD_HOME_RE = re.compile(
+    r"\.[gG][iI][tT]/(?:(?:[wW][oO][rR][kK][tT][rR][eE][eE][sS]/[^/]+"
+    r"|[mM][oO][dD][uU][lL][eE][sS](?:/[^/]+)+)/)?(?:" + _HEAD
+    + r"|[lL][oO][gG][sS]/" + _HEAD
+    + r"|(?:[lL][oO][gG][sS]/)?[rR][eE][fF][sS]/[rR][eE][mM][oO][tT][eE][sS]/[^/]+/" + _HEAD
+    + ")$")
+
+
+def head_write_denied(path: Path | str) -> bool:
+    """Ruling 84a (final rule): True when the sandbox denies writing ``path`` because its last
+    component is ``HEAD`` (ASCII, any case) and it isn't one of git's own HEAD locations in a
+    git folder. Pure path logic (shared with the app through
+    ``tests/fixtures/shell/grant_rules.json`` ``head_name_paths``)."""
+    text = str(path)
+    return bool(_HEAD_NAME_RE.search(text)) and not _HEAD_HOME_RE.search(text)
+
+
+def inside_git_dir(path: Path | str) -> bool:
+    """Ruling 78b: ``path`` is a git folder (a component ending in ``.git``) or inside one."""
+    return bool(_GIT_INSIDE_FOLDED_RE.search(apfs_fold(str(path))))
+
+
+#: Ruling 81d: the clock the recursive-walk time cap reads (a test seam: the equivalence
+#: test freezes it so a loaded machine can't trip the cap and change a result).
+_walk_clock: Callable[[], float] = time.monotonic
 
 
 def _short_under(path: Path | str, base: Path | str) -> bool:
@@ -1090,6 +1177,13 @@ PROTECTED_GRANT_REFUSAL = (
     "it would write into all of {path}, a protected folder, so it can't be approved. Name "
     "an exact file instead (such as ~/.zshrc), or use a new folder or one inside your "
     "allowed folders."
+)
+#: Ruling 84a addendum: a folder moved out of a git folder can carry git's HEAD (logs/, refs/,
+#: refs/remotes/<r>/) and make the folder it lands in look like a repository.
+GIT_MOVE_OUT_REFUSAL = (
+    "it would move {path} out of a repository's .git folder (an entry from there can carry "
+    "git's HEAD and make another folder look like a repository), so it can't be approved. "
+    "Use git commands for repository changes."
 )
 PROGRAM_FOLDER_REFUSAL = (
     "it would write {path}, inside a system or program folder (programs the owner runs live "
@@ -1331,6 +1425,7 @@ class _Analysis:
         self.outside: list[str] = []
         self.protected_write = False
         self.git_protected_write = False
+        self.head_write = False  # Ruling 84a
         # Argument write targets of the segment being analysed: each entry lets
         # check_reads skip one occurrence of that word in the same segment only.
         self.seg_written: Counter[str] = Counter()
@@ -1362,6 +1457,8 @@ class _Analysis:
             self.risky(_PROTECTED_REASON)
         if self.git_protected_write:
             self.risky(GIT_PROTECTED_REASON)
+        if self.head_write:
+            self.risky(HEAD_NAME_REASON)
         if any(not self._is_protected_home(Path(p)) for p in self.outside):
             self.risky(_OUTSIDE_REASON)
         read_only = self.read_only and self.refusal is None
@@ -1415,8 +1512,17 @@ class _Analysis:
         p, h = _short_form(path), _short_form(self.home).rstrip("/")
         if not p.startswith(h + "/"):
             return False
-        first = p[len(h) + 1:].split("/", 1)[0]
-        return first.startswith(".") or first == "library"
+        parts = p[len(h) + 1:].split("/")
+        # Rulings 83e/84c (+ addendum): iCloud Drive and file-provider folders hold the owner's
+        # documents and nothing in them runs automatically: inside iCloud Drive itself
+        # (Mobile Documents/com~apple~CloudDocs, not the apps' containers beside it) and
+        # inside one provider's folder under CloudStorage a write is an ordinary one (the
+        # .git and sensitive-name rules still apply).
+        if len(parts) > 3 and parts[0] == "library" and (
+                (parts[1] == "mobile documents" and parts[2] == "com~apple~clouddocs")
+                or parts[1] == "cloudstorage"):
+            return False
+        return parts[0].startswith(".") or parts[0] == "library"
 
     def _broad_folder(self, path: Path) -> bool:
         """Ruling 77: an existing folder that is or contains home, a refused system root
@@ -1439,8 +1545,12 @@ class _Analysis:
             inside = any(_under(path, root, fold_case=False) for root in self.roots)
             # Ruling 77j: inside a .git only git's ordinary data, and only inside the
             # allowed folders; everything else there gets no grant (the sandbox denies it).
-            if _GIT_INSIDE_RE.search(str(path)) and not (inside and git_dir_write_allowed(path)):
+            if inside_git_dir(path) and not (inside and git_dir_write_allowed(path)):
                 self.git_protected_write = True
+                continue
+            # Ruling 84a: a HEAD outside every git folder is denied for every run; no grant.
+            if head_write_denied(path):
+                self.head_write = True
                 continue
             protected = self._is_protected_home(path)
             if protected:
@@ -1708,7 +1818,7 @@ class _Analysis:
 
     def _out_of_time(self) -> bool:
         """True once this call's walks have used up _WALK_SECONDS."""
-        now = time.monotonic()
+        now = _walk_clock()
         if self._walk_started is None:
             self._walk_started = now
         return now - self._walk_started > _WALK_SECONDS
@@ -1816,7 +1926,9 @@ class _Analysis:
             else:
                 words, at, sub = self.git_hardening[0]
                 self.hardened = self._harden_git(words, at, sub)
-                self.hardened_prints_content = _git_prints_content(sub, words[at + 1:])
+                # Ruling 76b: blame prints file content, so the output filter applies.
+                self.hardened_prints_content = (_git_prints_content(sub, words[at + 1:])
+                                                or sub == "blame")
                 if self.hardened is None:  # git_read_only parsed it, so never expected
                     self.risky(f"git {sub} arguments can't be rebuilt safely")
 
@@ -1845,6 +1957,11 @@ class _Analysis:
             k += 1
         rest = words[at + 1:]
         head = [words[0], *_GIT_HARDENING_GLOBALS, *original_globals, sub]
+        if sub == "blame":  # Ruling 76b: rebuilt from its parsed parts
+            blame = _git_blame_args(rest)
+            if isinstance(blame, str):
+                return None
+            return shlex.join([*head, *blame[0], "--", blame[1]])
         if sub not in _GIT_DIFF_READS:
             return shlex.join([*head, *rest])
         parsed = _git_rev_args(sub, rest, self._git_path_exists(words[1:at]),
@@ -2013,8 +2130,14 @@ class _Analysis:
         elif name in _READ_ONLY_PLAIN:
             if name in ("grep", "rg"):
                 self.search(name, args)
+        elif name in ("tr", "seq"):
+            pass  # M6: they read only stdin or their arguments and write only stdout
+        elif name in ("sort", "uniq", "sed"):
+            problem = _text_filter_problem(name, args)  # M6: read-only within limits
+            if problem:
+                self.risky(problem)
         else:
-            self.risky(f"unrecognized program '{name}'", confident=False)
+            self.risky(f"runs a program the app doesn't recognise ({name})", confident=False)
             self.taint_cwd()  # it may be a function or script that changes directory
 
     def taint_cwd(self) -> None:
@@ -2202,6 +2325,25 @@ class _Analysis:
             # words[0] is the program, so the subcommand sits at words[i + 1].
             self.git_read_only(sub, rest, words, i + 1, depth, self._git_path_exists(args[:i]))
             return
+        if sub == "blame":  # Ruling 76b (+ addendum): one path, allowlisted options, card-less
+            parsed_blame = _git_blame_args(rest)
+            if isinstance(parsed_blame, str):
+                self.risky(parsed_blame)
+                return
+            # No repository base change (-C, --git-dir, --work-tree, -c; GIT_DIR/GIT_WORK_TREE
+            # in the env prefix are refused as env injection), and the path, resolved against
+            # the cwd, inside the allowed folders (the output filter is no safety net here).
+            if any(g not in ("--no-pager", "-P", "--no-optional-locks") for g in args[:i]):
+                self.risky("runs git blame with a changed repository or setting")
+                return
+            resolved = self._resolve_all(parsed_blame[1])
+            if not resolved or any(p is None or not any(_under(p, root, fold_case=False)
+                                                        for root in self.roots) for p in resolved):
+                self.risky("runs git blame on a file outside the allowed folders")
+                return
+            if depth == 0:
+                self.git_hardening.append((words, i + 1, sub))
+            return
         if low in _GIT_MUTATING:
             self.risky(f"changes git history or working tree (git {low})")
         else:
@@ -2322,6 +2464,16 @@ class _Analysis:
             else:
                 dest, sources, is_dir = ".", positionals, True
             if name == "mv":
+                # Ruling 84a (final rule): nothing strictly inside a git folder (an ancestor
+                # component ends in .git), whatever its own name, moves out of one (a git
+                # folder's own entry is the .git rule's: the sandbox never renames it).
+                dests = [p for p in self._resolve_all(dest) if p is not None]
+                for src in sources:
+                    for path in self._resolve_all(src):
+                        if (path is not None and inside_git_dir(path.parent)
+                                and any(not inside_git_dir(d) for d in dests)):
+                            self.refuse(GIT_MOVE_OUT_REFUSAL.format(path=path))
+                            return
                 for src in sources:  # moving removes the source
                     self.write(src)
             if no_target_dir:
@@ -2861,6 +3013,97 @@ def _git_rev_args(
         revisions = [_peel_revision(left), _peel_revision(right)]
         paths_first = [path if relative else f":(top){path}"]
     return _GitRevArgs(tuple(options), tuple(revisions), tuple(paths_first + pathspecs))
+
+
+#: Ruling 76b: the git blame options a card-less blame may carry (none reads a file,
+#: runs a program or names a revision).
+_GIT_BLAME_FLAGS = frozenset({"-w", "-M", "-C", "-e", "-s", "-l", "-n", "-f", "-t", "-c", "-p",
+                              "--porcelain", "--line-porcelain", "--show-email", "--show-name",
+                              "--show-number", "--root", "--minimal"})
+_GIT_BLAME_RANGE = re.compile(r"[0-9]{1,9}(?:,[+-]?[0-9]{1,9})?")
+_GIT_BLAME_DATE = re.compile(r"--date=[a-z-]{1,20}")
+
+
+def _git_blame_args(rest: Sequence[str]) -> tuple[list[str], str] | str:
+    """Ruling 76b: ``(options, path)`` of a ``git blame`` that may run without a card (one
+    working-tree path, allowlisted options), else the reason it needs one."""
+    options: list[str] = []
+    paths: list[str] = []
+    after_dashes = False
+    i = 0
+    while i < len(rest):
+        word = rest[i]
+        if after_dashes or not word.startswith("-"):
+            paths.append(word)
+        elif word == "--":
+            after_dashes = True
+        elif word in _GIT_BLAME_FLAGS or _GIT_BLAME_DATE.fullmatch(word):
+            options.append(word)
+        elif word == "-L" and i + 1 < len(rest) and _GIT_BLAME_RANGE.fullmatch(rest[i + 1]):
+            options += [word, rest[i + 1]]
+            i += 1
+        elif word.startswith("-L") and _GIT_BLAME_RANGE.fullmatch(word[2:]):
+            options.append(word)
+        else:
+            return "runs git blame"
+        i += 1
+    if len(paths) != 1 or not paths[0] or _GLOB_CHARS & set(paths[0]) or ":(" in paths[0]:
+        return "runs git blame"
+    return options, paths[0]
+
+
+_SED_PRINT_SCRIPT = re.compile(r"(?:[0-9]{1,9}|\$)(?:,(?:[0-9]{1,9}|\$))?p|/[^/\\\n]*/p")
+
+
+def _text_filter_problem(name: str, args: Sequence[str]) -> str | None:
+    """M6: why ``sort``/``uniq``/``sed`` isn't a plain read here (None: it only reads its
+    file arguments, which check_reads judges, and writes stdout)."""
+    if name == "sort":
+        i = 0
+        while i < len(args):
+            arg = args[i]
+            if arg == "--":
+                break
+            if arg.startswith("--"):
+                option = arg.split("=", 1)[0]
+                if _long_prefix(option, ("--output", "--temporary-directory", "--compress-program",
+                                         "--files0-from", "--random-source")):
+                    return "sort writes or reads a file named by an option"
+                if "=" not in arg and _long_prefix(option, ("--key", "--field-separator",
+                                                            "--buffer-size", "--parallel")):
+                    i += 1
+            elif arg.startswith("-") and len(arg) > 1:
+                for j, ch in enumerate(arg[1:], start=1):
+                    if ch in "oT":
+                        return "sort writes or reads a file named by an option"
+                    if ch in "ktS":
+                        if j == len(arg) - 1:
+                            i += 1
+                        break
+            i += 1
+        return None
+    if name == "uniq":
+        positionals, i = 0, 0
+        while i < len(args):
+            arg = args[i]
+            if arg in ("-f", "-s", "-w"):
+                i += 1
+            elif not arg.startswith("-") or arg == "-":
+                positionals += 1
+            i += 1
+        return "uniq writes its output to a file" if positionals > 1 else None
+    # sed: only `sed -n [-E|-r] [-e] <N[,M]p | $p | /re/p> [files]`.
+    rest = list(args)
+    if not rest or rest[0] != "-n":
+        return "runs sed with a script that can change files"
+    rest = rest[1:]
+    while rest and rest[0] in ("-E", "-r"):
+        rest = rest[1:]
+    if rest and rest[0] == "-e":
+        rest = rest[1:]
+    if not rest or not _SED_PRINT_SCRIPT.fullmatch(rest[0]) or any(a.startswith("-") for a in rest[1:]):
+        return "runs sed with a script that can change files"
+    return None
 
 
 def _git_prints_content(sub: str, rest: Sequence[str]) -> bool:

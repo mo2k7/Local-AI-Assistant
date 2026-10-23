@@ -59,9 +59,12 @@ enum ShellWire {
     /// launching shell's). A recovery `notice` rides on `hint`.
     static func doneParams(runId: String, result: ShellRunResult, path: String?, background: Bool,
                            logPath: String?) -> [String: Any] {
+        // Ruling 82f: a background run reports an exit code only when its job had already
+        // exited (the job's own code); a started job has none of its own yet.
+        let exitCode = background && !result.backgroundExited ? nil : result.exitCode
         var params: [String: Any] = [
             "run_id": runId,
-            "exit_code": background ? NSNull() : (result.exitCode.map { Int($0) as Any } ?? NSNull()),
+            "exit_code": exitCode.map { Int($0) as Any } ?? NSNull(),
             "duration_ms": max(result.durationMs, 0),
             "cwd": result.cwd,
             "timed_out": result.timedOut,
@@ -72,12 +75,16 @@ enum ShellWire {
             "output_truncated_bytes": max(result.modelOutputTruncatedBytes, 0),
         ]
         if let path, !path.isEmpty { params["path"] = path }
+        // Ruling 76g: the signal that ended a timed-out or stopped run (e.g. 15 or 9).
+        if let signal = result.signal, result.timedOut || result.stopped { params["signal"] = Int(signal) }
         let hint = [result.hint, result.notice].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n")
         if !hint.isEmpty { params["hint"] = hint }
         if result.gitQuarantined > 0 { params["git_quarantined"] = result.gitQuarantined }   // Ruling 77e
-        if background, let pid = result.backgroundPid {
-            params["background_pid"] = Int(pid)
-            if let logPath { params["log_path"] = logPath }
+        if background {
+            if let pid = result.backgroundPid { params["background_pid"] = Int(pid) }
+            if result.backgroundExited { params["background_exited"] = true }
+            // Ruling 82f: always, so the model can read a failed job's log.
+            if let path = logPath ?? result.logPath { params["log_path"] = path }
         }
         return params
     }
@@ -86,9 +93,43 @@ enum ShellWire {
     static func stopParams(runId: String) -> [String: Any] { ["run_id": runId] }
 
     /// `shell.jobs {session_id, jobs}`: the session's complete list of live
-    /// background jobs. A job that ended is simply no longer listed.
+    /// background jobs, then (Ruling 82f) each job that ended since the last list, once,
+    /// with `running: false` and its exit code (`ShellJobLedger`).
     static func jobsParams(sessionId: String, runningRunIds: [String]) -> [String: Any] {
-        ["session_id": sessionId, "jobs": runningRunIds.map { ["run_id": $0, "running": true] as [String: Any] }]
+        let running = runningRunIds.map { ["run_id": $0, "running": true] as [String: Any] }
+        let ended = ShellJobLedger.shared.take(sessionId: sessionId).filter { !runningRunIds.contains($0.runId) }.map {
+            ["run_id": $0.runId, "running": false, "exit_code": $0.exitCode.map { Int($0) as Any } ?? NSNull()]
+                as [String: Any]
+        }
+        return ["session_id": sessionId, "jobs": running + ended]
+    }
+}
+
+/// Ruling 82f: background jobs that ended, with their exit codes, waiting for the next
+/// `shell.jobs` of their session (bounded; the oldest are dropped).
+final class ShellJobLedger: @unchecked Sendable {
+    static let shared = ShellJobLedger()
+    static let limit = 256
+
+    struct Ended: Equatable { let runId: String; let exitCode: Int32? }
+
+    private let lock = NSLock()
+    private var ended: [(sessionId: String, job: Ended)] = []
+
+    func record(sessionId: String, runId: String, exitCode: Int32?) {
+        lock.withLock {
+            ended.removeAll { $0.job.runId == runId }
+            ended.append((sessionId, Ended(runId: runId, exitCode: exitCode)))
+            if ended.count > Self.limit { ended.removeFirst(ended.count - Self.limit) }
+        }
+    }
+
+    func take(sessionId: String) -> [Ended] {
+        lock.withLock {
+            let mine = ended.filter { $0.sessionId == sessionId }.map(\.job)
+            ended.removeAll { $0.sessionId == sessionId }
+            return mine
+        }
     }
 }
 #endif

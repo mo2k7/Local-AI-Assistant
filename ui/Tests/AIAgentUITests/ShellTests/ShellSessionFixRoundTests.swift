@@ -139,7 +139,9 @@ struct ShellSessionFixRoundTests {
         let (r, out) = await capped.exec("", timeout: 30, privilegedArgv: ["sudo", "-k", "/bin/sh", "-c",
             "head -c 200000 /dev/zero | tr '\\0' a"])
         #expect(r.exitCode == 0)
-        #expect(out.utf8.count <= 4096 && out.utf8.count >= 4096 - ShellRedactor.maxSecretLength - 256)
+        // Ruling 82c: the drawer keeps rolling; the model text stays within the budget.
+        #expect(out.utf8.count == 200_000)
+        #expect(r.modelOutput.utf8.count <= 4096 + 64)
         #expect(r.truncatedBytes >= 200_000 - 4096)
         await capped.terminate()
     }
@@ -356,26 +358,17 @@ private func collectorFeeding(_ box: CollectBox, cap: Int = 1 << 20, queue: Disp
     }
 }
 
-/// At the cap, the held tail (which may be a secret prefix) is dropped and
-/// counted, and NOTHING is forwarded after the cap.
-@Test func capDropsHeldTailAndStopsForwarding() {
+/// Ruling 82c: past the model budget the drawer keeps rolling (it never freezes), and
+/// the model text keeps the head and the tail around a marker.
+@Test func pastTheBudgetTheDrawerKeepsRolling() {
     let queue = DispatchQueue(label: "aiagent.shell.redactcap.test")
     let box = CollectBox()
-    var ended = false
-    let collector = RunCollector(cap: 1000, forward: box.handler,
-                                 detectPrompts: false, queue: queue) { _ in ended = true }
-    // 990 'x', then a token straddling the 1000-byte cap.
-    var bytes = [UInt8](repeating: UInt8(ascii: "x"), count: 990)
-    bytes.append(contentsOf: Array("sk-ant-FaKe0123456789abcdefXYZ".utf8))
-    queue.sync { collector.ingest(bytes[...]) }
-    // More output after the cap must be ignored entirely.
-    queue.sync { collector.ingest(Array("yyyyyyyyyy".utf8)[...]) }
+    let collector = RunCollector(cap: 1000, forward: box.handler, detectPrompts: false, queue: queue) { _ in }
+    queue.sync { collector.ingest(Array((String(repeating: "x", count: 1990) + "\n").utf8)[...]) }
+    queue.sync { collector.ingest(Array("yyyyyyyyyy\n".utf8)[...]) }
     queue.sync { collector.finish(.exited) }
-    _ = ended
-    let out = box.out
-    #expect(!out.contains("sk-ant-FaKe0123456789abcdefXYZ"), "secret prefix shown at cap")
-    #expect(!out.contains("y"), "forwarded after the cap")
-    #expect(out.utf8.count <= 1000)
+    #expect(box.out.hasSuffix("yyyyyyyyyy\n"), "the drawer froze")
     #expect(collector.truncated > 0)
+    #expect(collector.modelOutput.contains(" bytes omitted …]\n") && collector.modelOutput.hasSuffix("yyyyyyyyyy\n"))
 }
 #endif

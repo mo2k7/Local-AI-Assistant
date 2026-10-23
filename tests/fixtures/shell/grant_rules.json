@@ -521,7 +521,7 @@
     ]
   },
   "git_internal_paths": {
-    "comment": "Ruling 77j: paths inside a .git folder. A run may write only 'writable' ones, and only inside a writable folder; every other path under any .git stays denied ('protected'; the config run alone writes exactly config and config.lock).",
+    "comment": "Rulings 77j, 78b and 81f: paths inside a git folder. A git folder is ANY path component ending in '.git' (a working copy's .git and bare repositories named proj.git), plus, inside it, a linked worktree's worktrees/<n>/ and a submodule's modules/**/ (the same allowlist again). A run may write only 'writable' ones, and only inside a writable folder; every other path under such a folder stays denied ('protected'; config, config.worktree, commondir, gitdir and hooks always). Paths are compared folded the way APFS folds names ('fold': ſ→s, K→k, ß/ẞ→ss, ﬀ/ﬁ/ﬂ/ﬃ/ﬄ/ﬅ/ﬆ; İ and ı don't fold to i). 'bases' are the git folders every relative case is checked under. Addenda: config, config.worktree, commondir, gitdir and anything in or named hooks or info are denied at ANY depth under a git folder (objects/info's own files are re-allowed: packs, commit-graph, commit-graphs/*; never alternates), and any name with a non-ASCII byte under a git folder is denied as written (so no name APFS folds onto a protected one can be made; non-ASCII ref names fail).",
     "writable": [
       "index",
       "index.lock",
@@ -581,7 +581,26 @@
       "sequencer/todo",
       "rr-cache/ab/preimage",
       "Objects/ab/cdef",
-      "head"
+      "head",
+      "worktrees/w/HEAD",
+      "worktrees/w/index",
+      "worktrees/w/logs/HEAD",
+      "worktrees/w/ORIG_HEAD.lock",
+      "modules/m/objects/x",
+      "modules/m/HEAD",
+      "modules/m/index.lock",
+      "modules/m/refs/heads/main",
+      "modules/a/b/HEAD",
+      "modules/a/modules/c/objects/ab/cd",
+      "HEAD.locK",
+      "HEAD",
+      "objects/info/commit-graph",
+      "objects/info/commit-graphs/graph-2.graph",
+      "objects/info/packs",
+      "modules/m/objects/info/packs",
+      "refs/heads/configure",
+      "refs/heads/hook",
+      "logs/refs/heads/information"
     ],
     "protected": [
       "config",
@@ -604,11 +623,9 @@
       "gitdir",
       "worktrees",
       "worktrees/w/config.worktree",
-      "worktrees/w/HEAD",
       "modules",
       "modules/m/config",
       "modules/m/hooks/post-checkout",
-      "modules/m/objects/x",
       "objects",
       "objects/info",
       "objects/info/alternates",
@@ -627,11 +644,67 @@
       "FETCH_HEAD/x",
       "BISECT_",
       "COMMIT_EDITMSG.bak",
-      "x/objects/y"
+      "x/objects/y",
+      "worktrees/w/config",
+      "worktrees/w/config.worktree",
+      "worktrees/w/commondir",
+      "worktrees/w/gitdir",
+      "worktrees/w/hooks/pre-commit",
+      "worktrees",
+      "worktrees/w",
+      "modules/m/config",
+      "modules/m/config.worktree",
+      "modules/m/hooks/pre-commit",
+      "modules/a/b/config",
+      "modules/m",
+      "modules/m/objects",
+      "modules/m/objects/info/alternates",
+      "objects/info/alternateſ",
+      "objects/info/http-alternateſ",
+      "Objects/Info/ALTERNATEſ",
+      "hookſ/pre-commit",
+      "conﬁg",
+      "worktrees/w/objects/info/alternates",
+      "objects/info/alternateſs",
+      "refſ/x",
+      "refs/heads/config",
+      "refs/heads/hooks/x",
+      "logs/refs/heads/info/x",
+      "modules/m/refs/x/config",
+      "modules/m/refs/x/commondir",
+      "modules/m/refs/x/gitdir",
+      "modules/m/logs/x/hooks/pre-commit",
+      "modules/m/refs/x/info/exclude",
+      "refs/heads/café",
+      "refs/tags/v‐x",
+      "objects/ab/é",
+      "worktrees/w/refs/config.worktree",
+      "conFiG",
+      "Hooks",
+      "INFO/x"
+    ],
+    "bases": [
+      "/Users/x/proj/.git/",
+      "/Users/x/proj/.GIT/",
+      "/tmp/r/sub/.Git/",
+      "/Users/x/srv/proj.git/",
+      "/Users/x/srv/Proj.GIT/"
+    ],
+    "outside": [
+      "/Users/x/proj/src/objects/info/alternates",
+      "/Users/x/proj/.gİt/config",
+      "/Users/x/proj/.gıt/config",
+      "/Users/x/proj/.github/workflows/x.yml",
+      "/Users/x/proj/digit/config"
+    ],
+    "entries": [
+      "/Users/x/proj/.git",
+      "/Users/x/srv/proj.git",
+      "/Users/x/srv/A.GIT"
     ]
   },
   "git_remote_argv": {
-    "comment": "Ruling 77j (M1): remote URLs a config run may record: https://, ssh://, user@host:path, and file:// or absolute local paths inside an allowed folder {root}; a remote NAME where git takes a repository (fetch/push/pull, branch.<n>.remote). Anything else gets no grant.",
+    "comment": "Rulings 77j (M1) and 78f (+ extension): a remote a config run records (remote add/set-url, remote.<n>.url/pushurl, submodule set-url) must be a network URL: https://, ssh:// or user@host:path. Local paths and file:// are refused. A remote-name slot (push -u <r>, fetch/pull --set-upstream <r>, branch.<b>.remote) takes only a remote already configured in the run's repo ('configured_remotes', read from its .git/config with the bounded parse pinned by 'git_config_remotes'); any other word gets the same network-URL check. Anything else gets no grant.",
     "accepted": [
       [
         "git",
@@ -655,20 +728,6 @@
         "add",
         "gh",
         "git@github.com:o/r.git"
-      ],
-      [
-        "git",
-        "remote",
-        "add",
-        "local",
-        "{root}/other.git"
-      ],
-      [
-        "git",
-        "remote",
-        "add",
-        "local",
-        "file://{root}/other.git"
       ],
       [
         "git",
@@ -762,6 +821,32 @@
         "branch",
         "-u",
         "origin/main"
+      ],
+      [
+        "git",
+        "config",
+        "branch.main.remote",
+        "upstream"
+      ],
+      [
+        "git",
+        "push",
+        "--set-upstream",
+        "upstream",
+        "main"
+      ],
+      [
+        "git",
+        "fetch",
+        "--set-upstream",
+        "origin",
+        "main"
+      ],
+      [
+        "git",
+        "config",
+        "branch.dev.remote",
+        "https://example.com/r.git"
       ]
     ],
     "refused": [
@@ -965,7 +1050,517 @@
         "--set-upstream",
         "git://h/r",
         "main"
+      ],
+      [
+        "git",
+        "remote",
+        "add",
+        "local",
+        "{root}/other.git"
+      ],
+      [
+        "git",
+        "remote",
+        "add",
+        "local",
+        "file://{root}/other.git"
+      ],
+      [
+        "git",
+        "push",
+        "-u",
+        "bare",
+        "main"
+      ],
+      [
+        "git",
+        "push",
+        "--set-upstream",
+        "Origin",
+        "main"
+      ],
+      [
+        "git",
+        "fetch",
+        "--set-upstream",
+        "bare",
+        "main"
+      ],
+      [
+        "git",
+        "pull",
+        "--set-upstream",
+        "bare",
+        "main"
+      ],
+      [
+        "git",
+        "config",
+        "branch.main.remote",
+        "bare"
+      ],
+      [
+        "git",
+        "config",
+        "set",
+        "branch.main.remote",
+        "local"
+      ],
+      [
+        "git",
+        "remote",
+        "set-url",
+        "origin",
+        "{root}/x.git"
+      ],
+      [
+        "git",
+        "remote",
+        "set-url",
+        "origin",
+        "file://{root}/x.git"
+      ],
+      [
+        "git",
+        "config",
+        "remote.origin.url",
+        "file://{root}/x"
+      ],
+      [
+        "git",
+        "config",
+        "remote.origin.pushurl",
+        "{root}/x"
+      ],
+      [
+        "git",
+        "submodule",
+        "set-url",
+        "s",
+        "{root}/x"
+      ],
+      [
+        "git",
+        "push",
+        "-u",
+        "{root}/bare",
+        "main"
+      ],
+      [
+        "git",
+        "push",
+        "-u",
+        "file://{root}/bare",
+        "main"
+      ],
+      [
+        "git",
+        "config",
+        "branch.main.remote",
+        "{root}/bare"
       ]
+    ],
+    "configured_remotes": [
+      "origin",
+      "upstream"
+    ]
+  },
+  "git_config_remotes": {
+    "comment": "Rulings 78f extension and addenda 2-4: the configured remotes of a repository config, judged by GIT'S OWN parser: the bytes are copied to a private temp file and read with `/usr/bin/git config --file <copy> --no-includes --null --list` (argv, no shell; env GIT_CONFIG_NOSYSTEM=1, GIT_CONFIG_GLOBAL=/dev/null, a private HOME). A remote counts only when it has a url and every url and pushurl it has is a network URL. Any include., includeif. or url. key (insteadOf can rewrite a safe URL), a NUL, a file over 262144 bytes, or a config git can't parse counts no remote at all (fail closed: remote-name slots then fall back to the URL check).",
+    "cases": [
+      {
+        "config": "[core]\n\tbare = false\n[remote \"origin\"]\n\turl = https://e.com/r.git\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n[branch \"main\"]\n\tremote = origin\n",
+        "remotes": [
+          "origin"
+        ]
+      },
+      {
+        "config": "[remote \"bare\"]\n\tfetch = +refs/heads/*:refs/remotes/bare/*\n",
+        "remotes": []
+      },
+      {
+        "config": "[remote \"a\"]\n\tURL = https://e.com/a\n[Remote \"b\"]\n  Url=git@h:b\n",
+        "remotes": [
+          "a",
+          "b"
+        ]
+      },
+      {
+        "config": "[remote \"a\"]\n\turl = https://e.com/a\n\tfetch = x \\\n[remote \"b\"]\n\turl = /tmp/b\n",
+        "remotes": []
+      },
+      {
+        "config": "[remote \"x\"] url = https://e.com/x\n",
+        "remotes": [
+          "x"
+        ]
+      },
+      {
+        "config": "[remote \"x\"]\n\turl =\n",
+        "remotes": []
+      },
+      {
+        "config": "[remote.foo]\n\turl = https://e.com/x\n",
+        "remotes": [
+          "foo"
+        ]
+      },
+      {
+        "config": "[remote \"o\"]\n\t# url = https://e.com/x\n\t; url = https://e.com/y\n",
+        "remotes": []
+      },
+      {
+        "config": "[remote \"a b\"]\n\turl = https://e.com/x\n[remote \"o\\\"x\"]\n\turl = https://e.com/y\n",
+        "remotes": []
+      },
+      {
+        "config": "[remote \"o\"]\n\tfetch = x\n[remote \"o\"]\n\turl = https://e.com/y\n",
+        "remotes": [
+          "o"
+        ]
+      },
+      {
+        "config": "[remote \"o\"]\n[core]\n\turl = https://e.com/y\n",
+        "remotes": []
+      },
+      {
+        "config": "[include]\n\tpath = other.cfg\n[remote \"origin\"]\n\turl = https://e.com/r ; note\n",
+        "remotes": []
+      },
+      {
+        "config": "[remote \"o\"]\n\turl = https://e.com/y\u0000\n",
+        "remotes": []
+      },
+      {
+        "config": "[remote \"up.stream-2\"]\r\n\turl = ssh://git@h/r\r\n",
+        "remotes": [
+          "up.stream-2"
+        ]
+      },
+      {
+        "config": "[remote \"x\"]\n\tpromisor = true\n\tpartialclonefilter = blob:none\n",
+        "remotes": []
+      },
+      {
+        "config": "[remote \"l\"]\n\turl = /tmp/bare\n",
+        "remotes": []
+      },
+      {
+        "config": "[remote \"m\"]\n\turl = https://e.com/x\n\tpushurl = /tmp/bare\n",
+        "remotes": []
+      },
+      {
+        "config": "[remote \"q\"]\n\turl = \"https://e.com/q.git\"\n[remote \"f\"]\n\turl = file:///tmp/x\n",
+        "remotes": [
+          "q"
+        ]
+      },
+      {
+        "config": "[remote \"o\"]\n\turl = https://e.com/o # c\n\tpushurl = git@h:o.git\n",
+        "remotes": [
+          "o"
+        ]
+      },
+      {
+        "config": "[remote \"origin\"]\n\turl = https://github.com/o/r.git\n[url \"/tmp/x\"]\n\tinsteadOf = https://github.com/\n",
+        "remotes": []
+      },
+      {
+        "config": "[URL \"/tmp/x/\"]\n\tpushInsteadOf = git@github.com:\n[remote \"origin\"]\n\turl = git@github.com:o/r.git\n",
+        "remotes": []
+      },
+      {
+        "config": "[url.foo]\n\tinsteadOf = bar\n[remote \"origin\"]\n\turl = https://e.com/r\n",
+        "remotes": []
+      },
+      {
+        "config": "[remote \"origin\"]\n\turl = https://e.com/r\n[urls]\n\tx = y\n",
+        "remotes": [
+          "origin"
+        ]
+      },
+      {
+        "config": "[remote \"o\"]\r\n\turl = https://e.com/r\r\n",
+        "note": "CRLF",
+        "remotes": [
+          "o"
+        ]
+      },
+      {
+        "config": "[remote \"o\"]\n\turl = https://e.com/r\rfile:///tmp/x\n",
+        "note": "bare CR inside a value",
+        "remotes": []
+      },
+      {
+        "config": "[remote \"o\"]\n\turl = https://e.com/r\n\tpushurl\u000b= /tmp/bare\n",
+        "note": "vertical tab before =",
+        "remotes": []
+      },
+      {
+        "config": "[remote \"o\"]\n\turl = https://e.com/r\n[include]\n\tpath = /tmp/evil.cfg\n",
+        "note": "include",
+        "remotes": []
+      },
+      {
+        "config": "[includeIf \"gitdir:/\"]\n\tpath = /tmp/evil.cfg\n[remote \"o\"]\n\turl = https://e.com/r\n",
+        "note": "includeIf",
+        "remotes": []
+      },
+      {
+        "config": "[remote \"o\"]\n\turl = https://github.com/o/r\n[  url   \"/tmp/x\"  ]\n\tinsteadOf=https://github.com/\n",
+        "note": "url with odd spacing",
+        "remotes": []
+      },
+      {
+        "config": "[url \"/tmp/x\"]insteadOf=https://github.com/\n[remote \"o\"]\n\turl = https://github.com/o/r\n",
+        "note": "url header with key on the same line",
+        "remotes": []
+      },
+      {
+        "config": "[remote \"o\"\n\turl = https://e.com/r\n",
+        "note": "unparseable header",
+        "remotes": []
+      },
+      {
+        "config": "[remote \"o\"]\n\turl = \"https://e.com/r\n",
+        "note": "unterminated quote",
+        "remotes": []
+      }
+    ]
+  },
+  "command_text": {
+    "comment": "Ruling 82a: one command-text rule, applied by the backend before any card (and by the app before it runs anything). CRLF is first normalised to LF ('normalised'). Refused: C0 controls except tab and LF (so a bare CR), DEL, C1 controls, bidi controls (U+200E/200F, U+202A-202E, U+2066-2069) and U+2028/2029. Everything else is allowed, including ZWJ U+200D and the variation selectors U+FE00-FE0F of emoji. A sudo argv element takes the same rule, plus no tab or LF and no shell syntax ('sudo_elements').",
+    "accepted": [
+      "git commit -m 'feat: ✨ add ❤️'",
+      "echo 'Done ✔️'",
+      "echo 'dev 👨‍💻'",
+      "echo 'plain ✅'",
+      "printf 'a\\tb'",
+      "echo a\techo",
+      "echo a\necho b",
+      "echo 'café 日本'",
+      "echo ︎",
+      "ls"
+    ],
+    "refused": [
+      "echo \u0000",
+      "echo \u0007",
+      "echo \u001b[31mred",
+      "echo ",
+      "echo ",
+      "echo 31m",
+      "echo ‎",
+      "echo ‏",
+      "echo ‪",
+      "echo ‮",
+      "echo ⁦",
+      "echo ⁩",
+      "echo  ",
+      "echo  ",
+      "echo a\rb",
+      "echo a\r",
+      "\recho a"
+    ],
+    "normalised": [
+      [
+        "echo a\r\necho b\r\n",
+        "echo a\necho b\n"
+      ],
+      [
+        "cat <<'EOF'\r\nline\r\nEOF\r\n",
+        "cat <<'EOF'\nline\nEOF\n"
+      ],
+      [
+        "echo a",
+        "echo a"
+      ]
+    ],
+    "sudo_elements": {
+      "accepted": [
+        "café",
+        "✔️",
+        "dev👨‍💻",
+        "/usr/bin/true"
+      ],
+      "refused": [
+        "a",
+        "a‎",
+        "a‮",
+        "a\tb",
+        "a\nb",
+        "a\rb",
+        "a",
+        "a ",
+        "a;b",
+        "$(x)",
+        "a\u0000"
+      ]
+    }
+  },
+  "gitmodules": {
+    "comment": "Ruling 78g: before `git submodule init`/`sync` (which copy .gitmodules URLs into .git/config) gets a config grant, both sides parse the repository's .gitmodules (at most 65536 bytes, read without following a symlink and only as a regular one-link file of the owner) and every url must be a network URL (the git_remote_argv rule). Unparseable (a continuation line, a NUL, a header with text after it, an include section, a quoted value that isn't one plain \"...\", an inline comment in a url value, any other line) or unsafe means no grant. No .gitmodules: nothing is copied, the grant stands.",
+    "cases": [
+      {
+        "text": "[submodule \"lib\"]\n\tpath = lib\n\turl = https://github.com/o/lib.git\n",
+        "ok": true
+      },
+      {
+        "text": "[submodule \"a\"]\n\tpath = a\n\turl = git@github.com:o/a.git\n[submodule \"b\"]\n\tpath = b\n\tURL = ssh://git@h/b.git\n\tbranch = main\n",
+        "ok": true
+      },
+      {
+        "text": "# comment\n; another\n\n[submodule \"q\"]\n\turl = \"https://e.com/q.git\"\n",
+        "ok": true
+      },
+      {
+        "text": "[submodule \"x\"]\n\tpath = x\n\tshallow\n\turl=https://e.com/x\n",
+        "ok": true
+      },
+      {
+        "text": "",
+        "ok": true
+      },
+      {
+        "text": "[submodule \"l\"]\n\turl = ../lib.git\n",
+        "ok": false
+      },
+      {
+        "text": "[submodule \"l\"]\n\turl = /Users/me/bare\n",
+        "ok": false
+      },
+      {
+        "text": "[submodule \"l\"]\n\turl = file:///Users/me/bare\n",
+        "ok": false
+      },
+      {
+        "text": "[submodule \"l\"]\n\turl = ext::sh -c touch% /tmp/x\n",
+        "ok": false
+      },
+      {
+        "text": "[submodule \"l\"]\n\turl = https://e.com/l.git\n[submodule \"m\"]\n\turl = bare\n",
+        "ok": false
+      },
+      {
+        "text": "[submodule \"l\"]\n\turl = https://e.com/\\\n\t../x\n",
+        "ok": false
+      },
+      {
+        "text": "[submodule \"l\"] url = https://e.com/l.git\n",
+        "ok": false
+      },
+      {
+        "text": "[include]\n\tpath = other\n",
+        "ok": false
+      },
+      {
+        "text": "[submodule \"l\"]\n\turl = \"https://e.com/a\" \"b\"\n",
+        "ok": false
+      },
+      {
+        "text": "[submodule \"l\"]\n\turl = https://e.com/l.git ; ../x\n",
+        "ok": false
+      },
+      {
+        "text": "[submodule \"l\"]\n\turl = https://e.com/l.git\u0000\n",
+        "ok": false
+      },
+      {
+        "text": "[submodule \"l\"]\n\tthis is not a key\n",
+        "ok": false
+      },
+      {
+        "text": "[submodule \"l\"]\n\turl =\n",
+        "ok": false
+      }
+    ]
+  },
+  "home_protected": {
+    "comment": "Rulings 83e and 84c (+ addendum): home paths a write is protected for (the classifier's _is_protected_home; the app's SandboxProfile.isProtected): top-level home dot entries and ~/Library, EXCEPT inside ~/Library/Mobile Documents/com~apple~CloudDocs (iCloud Drive) and inside one provider's folder ~/Library/CloudStorage/<provider>/ (iCloud Drive and file providers hold the owner's documents and nothing there runs automatically). Those folders themselves, and the app containers beside iCloud Drive in Mobile Documents, stay protected. The .git, sensitive-name and PEM rules still apply inside them.",
+    "protected": [
+      "{home}/.zshrc",
+      "{home}/.ssh/config",
+      "{home}/Library",
+      "{home}/Library/LaunchAgents/x.plist",
+      "{home}/Library/Mobile Documents",
+      "{home}/Library/CloudStorage",
+      "{home}/library/mobile documents",
+      "{home}/Library/Keychains/login.keychain-db",
+      "{home}/Library/Mobile Documents/com~apple~CloudDocs",
+      "{home}/Library/Mobile Documents/x.txt",
+      "{home}/Library/Mobile Documents/iCloud~com~example~app/Documents/x.txt",
+      "{home}/Library/Mobile Documents/com~apple~TextEdit/Documents/x.rtf",
+      "{home}/Library/CloudStorage/Dropbox",
+      "{home}/Library/CloudStorage/x.txt"
+    ],
+    "allowed": [
+      "{home}/Library/Mobile Documents/com~apple~CloudDocs/report.docx",
+      "{home}/Library/CloudStorage/Dropbox/notes.txt",
+      "{home}/LIBRARY/Mobile Documents/com~apple~CloudDocs/x",
+      "{home}/Library/Mobile Documents/COM~APPLE~CLOUDDOCS/Reports/a.txt",
+      "{home}/Library/CloudStorage/GoogleDrive-me@example.com/My Drive/a.txt",
+      "{home}/Documents/a.txt",
+      "{home}/proj/.env"
+    ]
+  },
+  "head_name_paths": {
+    "comment": "Ruling 84a (final rule): no run (no rights, a grant, the network or a git config/init run) may create or write a file, folder or symlink whose LAST path component is HEAD (ASCII case-insensitive) anywhere but git's own HEAD locations in a git folder (a component ending in '.git', and inside it worktrees/<n> and modules/**): <gitdir>/HEAD, logs/HEAD, refs/remotes/<r>/HEAD, logs/refs/remotes/<r>/HEAD (case-insensitive, as written). A planted HEAD (with objects/, refs/ and config next to it) makes git read a folder as a bare repository and run its config. 'denied': the sandbox denies the write and the backend never offers a grant for it; 'allowed': not this rule's business (other rules may still deny them). The app's twin is SandboxProfile.headWriteDenied.",
+    "denied": [
+      "/Users/x/proj/HEAD",
+      "/Users/x/proj/head",
+      "/Users/x/proj/Head",
+      "/Users/x/proj/sub/hEaD",
+      "/HEAD",
+      "/Users/x/proj/.github/HEAD",
+      "/Users/x/proj/digit/HEAD",
+      "/Users/x/proj/git/HEAD",
+      "/Users/x/proj/.gitx/HEAD",
+      "/Users/x/proj/x.git.bak/HEAD",
+      "/Users/x/proj/.gİt/HEAD",
+      "/Users/x/Library/Mobile Documents/com~apple~CloudDocs/repo/HEAD",
+      "/private/tmp/r/HEAD",
+      "/Users/x/proj/.git/refs/heads/x/HEAD",
+      "/Users/x/proj/.git/refs/HEAD",
+      "/Users/x/proj/.git/refs/heads/HEAD",
+      "/Users/x/proj/.git/refs/remotes/HEAD",
+      "/Users/x/proj/.git/refs/remotes/o/x/HEAD",
+      "/Users/x/proj/.git/logs/refs/heads/HEAD",
+      "/Users/x/proj/.git/logs/refs/HEAD",
+      "/Users/x/proj/.git/objects/zz/HEAD",
+      "/Users/x/proj/.git/rebase-merge/HEAD",
+      "/Users/x/proj/.git/sequencer/head",
+      "/Users/x/proj/.git/rr-cache/x/HEAD",
+      "/Users/x/proj/.git/worktrees/HEAD",
+      "/Users/x/proj/.git/worktrees/w/x/HEAD",
+      "/Users/x/proj/.git/modules/HEAD",
+      "/Users/x/srv/Proj.GIT/refs/HEAD",
+      "/Users/x/srv/proj.git/objects/HEAD"
+    ],
+    "allowed": [
+      "/Users/x/proj/.git/HEAD",
+      "/Users/x/proj/.GIT/HEAD",
+      "/Users/x/proj/.git/logs/HEAD",
+      "/Users/x/proj/.git/Logs/head",
+      "/Users/x/proj/.git/refs/remotes/origin/HEAD",
+      "/Users/x/proj/.git/logs/refs/remotes/origin/HEAD",
+      "/Users/x/proj/.git/worktrees/w/HEAD",
+      "/Users/x/proj/.git/worktrees/w/logs/HEAD",
+      "/Users/x/proj/.git/modules/m/HEAD",
+      "/Users/x/proj/.git/modules/a/b/HEAD",
+      "/Users/x/proj/.git/modules/m/refs/remotes/o/HEAD",
+      "/Users/x/srv/proj.git/HEAD",
+      "/Users/x/srv/Proj.GIT/refs/remotes/o/HEAD",
+      "/Users/x/proj/head.txt",
+      "/Users/x/proj/HEADER",
+      "/Users/x/proj/HEAD.lock",
+      "/Users/x/proj/.git/HEAD.lock",
+      "/Users/x/proj/.git/ORIG_HEAD",
+      "/Users/x/proj/.git/rebase-merge/head-name",
+      "/Users/x/proj/.HEAD",
+      "/Users/x/proj/HEADS/x",
+      "/Users/x/proj/HEAD.md",
+      "/Users/x/proj/HEAD/notes.txt",
+      "/Users/x/proj/ahead",
+      "/Users/x/proj/HEADſ"
     ]
   }
 }

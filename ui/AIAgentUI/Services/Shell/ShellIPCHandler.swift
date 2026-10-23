@@ -15,6 +15,18 @@ protocol ShellEngineSession: AnyObject, Sendable {
     /// Start a fresh session in `directory` (an absolute, usable directory)
     /// instead of home. False when it isn't one.
     func adoptWorkingDirectory(_ directory: String) async -> Bool
+    /// Ruling 82f: the exit status a background job left when it ended, or nil.
+    func jobExitCode(runId: String) -> Int32?
+    /// Ruling 82e: the names of the variables the session carries (never values).
+    func carriedVariableNames() async -> [String]
+    /// M4: rotate background job logs past their cap.
+    func rotateJobLogs() async
+}
+
+extension ShellEngineSession {
+    func jobExitCode(runId: String) -> Int32? { nil }
+    func carriedVariableNames() async -> [String] { [] }
+    func rotateJobLogs() async {}
 }
 
 extension ShellSession: ShellEngineSession {}
@@ -300,14 +312,15 @@ final class ShellIPCHandler {
             }
         }
         let path = await engine.nextCommandPath()
-        let logPath = request.background ? engine.backgroundJobs.job(runId: runId)?.logPath : nil
+        let carried = await engine.carriedVariableNames()
+        let logPath = request.background ? engine.backgroundJobs.job(runId: runId)?.logPath ?? result.logPath : nil
         let current = sessions[entry.config.sessionId] === entry
         if current {
             if result.cwd.hasPrefix("/") { entry.lastCwd = result.cwd }
             entry.lastPath = path
         }
         finish(runId: runId, result: result, path: path, background: request.background, logPath: logPath,
-               epoch: runEpoch)
+               epoch: runEpoch, carried: carried)
         if request.background, result.backgroundPid != nil, current {
             await refreshJobs(entry)
             ensureJobsPolling()
@@ -362,7 +375,7 @@ final class ShellIPCHandler {
     }
 
     private func finish(runId: String, result: ShellRunResult, path: String?, background: Bool, logPath: String?,
-                        epoch runEpoch: Int) {
+                        epoch runEpoch: Int, carried: [String] = []) {
         runs[runId] = nil
         state.runFinished(runId: runId, exitCode: result.exitCode, durationMs: result.durationMs, cwd: result.cwd,
                           timedOut: result.timedOut, stopped: result.stopped, refused: result.refused,
@@ -374,8 +387,10 @@ final class ShellIPCHandler {
             "timed_out": String(result.timedOut),
         ])
         guard runEpoch == epoch else { return }   // that connection is gone
-        enqueue(.done(runId: runId, params: ShellWire.doneParams(runId: runId, result: result, path: path,
-                                                                  background: background, logPath: logPath)))
+        var params = ShellWire.doneParams(runId: runId, result: result, path: path, background: background,
+                                          logPath: logPath)
+        params["carried"] = carried                 // Ruling 82e: names only
+        enqueue(.done(runId: runId, params: params))
     }
 
     /// Stops a run (even one that hasn't reached the engine yet) or the
@@ -451,10 +466,17 @@ final class ShellIPCHandler {
 
     private func refreshJobs(_ entry: SessionEntry) async {
         let engine = entry.engine
+        await engine.rotateJobLogs()                // M4
         let jobs = await Task.detached { engine.backgroundJobs.list() }.value
         guard sessions[entry.config.sessionId] === entry else { return }   // ended meanwhile
         entry.jobs = jobs
         let ids = jobs.map(\.runId)
+        // Ruling 82f: a job that ended since the last list goes out once more, with its
+        // exit code (ShellWire.jobsParams takes it from the ledger).
+        for gone in (entry.reportedJobIds ?? []) where !ids.contains(gone) {
+            ShellJobLedger.shared.record(sessionId: entry.config.sessionId, runId: gone,
+                                         exitCode: engine.jobExitCode(runId: gone))
+        }
         if entry.reportedJobIds != ids {
             entry.reportedJobIds = ids
             enqueue(.jobs(sessionId: entry.config.sessionId, runIds: ids))
@@ -571,10 +593,6 @@ struct ShellRunPayload {
     let cwd: String?
     let run: ShellRunRequest
 
-    /// The backend's `sudo_argv` rule: one simple command, no shell syntax.
-    static let forbiddenPrivilegedCharacters = CharacterSet(charactersIn: "|;&<>()$`*?[]{}~!#\\")
-        .union(.controlCharacters)
-        .union(CharacterSet(charactersIn: "\u{7F}"))
 
     static func parse(_ payload: [String: Any]) -> Result<ShellRunPayload, Refusal> {
         func refuse(_ message: String) -> Result<ShellRunPayload, Refusal> {
@@ -651,6 +669,7 @@ struct ShellRunPayload {
         run.privilegedArgv = argv
         run.envOverrides = env
         run.gitArgv = gitArgv
+        run.sharedTextRule = true      // Ruling 82a: the backend carded it under the same rule
         return .success(ShellRunPayload(sessionId: sessionId, allowedRoots: roots, home: home, basePath: basePath,
                                         cwd: payload["cwd"] as? String, run: run))
     }
@@ -674,8 +693,10 @@ struct ShellRunPayload {
         guard argv.count >= 3, argv[0] == "sudo", argv[1] == "-k" else {
             return "a privileged run must be [\"sudo\", \"-k\", program, …]"
         }
-        for element in argv where element.unicodeScalars.contains(where: forbiddenPrivilegedCharacters.contains) {
-            return "a privileged argument contains shell syntax or a control character"
+        // Ruling 82a: the backend's `sudo_argv` rule (no shell syntax, tab or line break)
+        // plus the shared command-text rule, so an approved sudo is never refused here.
+        for element in argv {
+            if let problem = ShellCommandText.sudoElementProblem(element) { return problem }
         }
         let program = argv[2]
         if program.isEmpty || program.hasPrefix("-") { return "a privileged run can't pass sudo options" }

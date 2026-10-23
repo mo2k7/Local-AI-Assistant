@@ -80,6 +80,13 @@ final class ShellBridgeHarness {
         backend.requests("shell.jobs").last { $0.params["session_id"] as? String == session }?
             .params["jobs"] as? [[String: Any]]
     }
+
+    /// Ruling 82f: the last list names no running job (an ended one is listed once with
+    /// `running: false` and its exit code).
+    func noRunningJobs(_ session: String = "chat-1") -> Bool {
+        guard let jobs = lastJobs(session) else { return false }
+        return jobs.allSatisfy { $0["running"] as? Bool == false }
+    }
 }
 
 /// Runs `body` against a fresh harness and always closes it.
@@ -283,18 +290,35 @@ struct ShellIPCHandlerTests {
             // The backend stops it: the job dies, the list empties, no second done.
             h.backend.sendShell("stop", ["run_id": "bg1", "session_id": "chat-1"])
             #expect(await processGone(pid_t(pid)))
-            #expect(await eventually { h.lastJobs()?.isEmpty == true })
+            #expect(await eventually { h.noRunningJobs() })
             #expect(await eventually { h.shell.jobs.isEmpty })
             #expect(h.backend.dones(runId: "bg1").count == 1)
         }
     }
 
+    /// Ruling 82e: shell.done carries the names (never values) of the carried variables.
+    @Test func doneCarriesTheCarriedVariableNames() async throws {
+        try await withBridge { h in
+            h.run("cv1", "export DATABASE_URL=postgres://pw@h/db")
+            _ = try await h.done("cv1")
+            h.run("cv2", "true")
+            let done = try await h.done("cv2")
+            let carried = done["carried"] as? [String] ?? []
+            #expect(carried.contains("DATABASE_URL"), "\(carried)")
+            #expect(!carried.joined().contains("pw@"))
+        }
+    }
+
     @Test func aJobThatExitsOnItsOwnLeavesTheList() async throws {
         try await withBridge { h in
-            h.run("bg2", "sleep 1", background: true)
+            h.run("bg2", "sleep 1; exit 4", background: true)
             _ = try await h.done("bg2")
             #expect(await eventually { (h.lastJobs()?.count ?? 0) == 1 })
-            #expect(await eventually(10) { h.lastJobs()?.isEmpty == true })
+            #expect(await eventually(10) { h.noRunningJobs() })
+            // Ruling 82f: the ended job is reported once with its exit code.
+            let ended = h.backend.requests("shell.jobs").flatMap { $0.params["jobs"] as? [[String: Any]] ?? [] }
+                .first { $0["running"] as? Bool == false }
+            #expect(ended?["run_id"] as? String == "bg2" && ended?["exit_code"] as? Int == 4, "\(String(describing: ended))")
             #expect(await eventually { h.shell.jobs.isEmpty })
         }
     }
@@ -354,7 +378,7 @@ struct ShellIPCHandlerTests {
             #expect(await eventually { h.shell.jobs.count == 1 })
             h.shell.requestStop(runId: "bg3")
             #expect(await processGone(pid_t(pid)))
-            #expect(await eventually { h.lastJobs()?.isEmpty == true })
+            #expect(await eventually { h.noRunningJobs() })
             #expect(h.backend.requests("shell.stop").first?.params["run_id"] as? String == "bg3")
         }
     }

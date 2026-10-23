@@ -36,15 +36,27 @@ import hashlib
 import importlib
 import logging
 import os
+import re
 import shlex
+import signal as _signal
+from collections import OrderedDict
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from agent_host.adapters.tools.shell.allow_store import _normalize
-from agent_host.adapters.tools.shell.classifier import CommandAssessment, classify
+from agent_host.adapters.tools.shell.classifier import (
+    NETWORK_CARD_TEXT,
+    CommandAssessment,
+    classify,
+)
+from agent_host.adapters.tools.shell.command_text import (
+    command_text_problem,
+    normalise_newlines,
+)
 from agent_host.adapters.tools.shell.command_parts import (
+    leaves_background_processes,
     opens_app,
     program_candidates,
     GitConfigRun,
@@ -60,6 +72,7 @@ from agent_host.adapters.tools.shell.output import DEFAULT_OUTPUT_LIMIT, cap_out
 from agent_host.adapters.tools.shell.program_paths import programs_from_writable_dirs
 from agent_host.adapters.tools.shell.redact import redact
 from agent_host.adapters.tools.shell.session_client import (
+    DISCONNECTED_TEXT,
     CollectedOutput,
     RunOutcome,
     ShellSession,
@@ -114,7 +127,37 @@ BACKGROUND_GRANT_REFUSAL = (
     "allowed folders."
 )
 BACKGROUND_REASON = "keeps running in the background until stopped or the chat ends"
+#: Ruling 82b: a foreground run whose list backgrounds a process (`cmd &`, nohup, setsid,
+#: disown) without a later `wait`: what it leaves running is killed when it ends.
+BACKGROUND_IDIOM_TEXT = ("Background processes are killed when the command ends; "
+                         "use background: true.")
 NO_OUTPUT_TEXT = "The app didn't return this command's output."
+DENIED_TEXT = ("The owner denied running this command, so nothing ran. Don't retry it; "
+               "adapt your plan or tell the owner what you couldn't do.")
+#: Ruling 82d: the card went unanswered (the approval port's "timeout").
+APPROVAL_TIMEOUT_TEXT = ("The owner didn't answer in time; the command didn't run. "
+                         "Ask again only if it's still needed.")
+#: Ruling 82d addendum: the card couldn't be shown (the approval port's "undelivered").
+APPROVAL_UNDELIVERED_TEXT = ("The approval couldn't be shown (the app isn't connected); "
+                             "the command didn't run.")
+#: Ruling 76c: the owner already denied this exact command during this prompt.
+STICKY_DENY_TEXT = ("The owner already denied this exact command during this request, so it "
+                    "was not run and no new approval was asked. Don't retry it; adapt your plan "
+                    "or tell the owner what you couldn't do.")
+#: Ruling 82e: elevated runs (network, outside writes, open) start from a clean
+#: environment (Ruling 28): the session's exported variables and virtualenv don't apply.
+CLEAN_ENV_NOTE = ("This command ran in a clean environment (network, outside-write and open "
+                  "runs do): exported variables and an activated virtualenv don't apply. Set "
+                  "them inline, e.g. `source .venv/bin/activate && pip install …` or "
+                  "`FOO=1 cmd`.")
+_VAR_USE = re.compile(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)")
+#: Ruling 82f: a background run with no live job when the app looked for it.
+BACKGROUND_EXITED_TEXT = ("The background command exited immediately with code {code}; "
+                          "nothing is running. The end of its log:\n")
+BACKGROUND_NO_JOB_TEXT = ("The app found no background job for this command (it ended at "
+                          "once or never started); nothing is running. See log_path.")
+#: Prompts whose denied commands are remembered (oldest forgotten first).
+STICKY_DENY_PROMPTS = 64
 OUTPUT_WITHHELD = (
     "[output withheld: the filter that hides sensitive files from this git command's "
     "output isn't available]"
@@ -175,6 +218,7 @@ class _Plan:
     allow_open: bool = False
     card_free: bool = False  # read-only + confident with nothing else needing a card
     never_always: bool = False  # never offer "Always allow", never skip via allow store
+    elevated: bool = False  # Ruling 82e: runs from the clean environment (Ruling 28)
 
 
 class ShellPlugin:
@@ -191,6 +235,8 @@ class ShellPlugin:
         self._audit: Callable[[str, dict[str, Any]], None] | None = None
         self._classify: Callable[..., CommandAssessment] = classify
         self._output_filters: Mapping[str, Callable[[str], tuple[str, int]]] | None = None
+        # Ruling 76c: per prompt (request id), the exact commands the owner denied.
+        self._denied: OrderedDict[str, set[str]] = OrderedDict()
 
     # ------------------------------------------------------------------ plugin protocol
 
@@ -295,7 +341,11 @@ class ShellPlugin:
             if (assessment.read_only and assessment.confident and not assessment.sudo
                     and assessment.refusal is None):
                 return PermissionClass(action_class="read_only", required=False)
-        return PermissionClass(action_class="risky", required=True)
+        # M3: the tool asks the owner on its own card for each risky command, so a
+        # request_permission alert (which can't show the command) adds nothing.
+        return PermissionClass(action_class="risky", required=True, deferred=True,
+                               note="The owner approves each risky command on its own card "
+                                    "when you run it.")
 
     # ------------------------------------------------------------------ actions
 
@@ -325,7 +375,9 @@ class ShellPlugin:
         raw = arguments.get("command")
         if not isinstance(raw, str) or not _normalize(raw):
             return _failure("run needs a non-empty command.")
-        command = _normalize(raw)
+        # Ruling 82a: CRLF → LF, then the shared character rule, before any card.
+        command = _normalize(normalise_newlines(raw))
+        text_problem = command_text_problem(command)
         timeout_s = arguments.get("timeout_s", DEFAULT_TIMEOUT_S)
         if (isinstance(timeout_s, bool) or not isinstance(timeout_s, int)
                 or not 1 <= timeout_s <= MAX_TIMEOUT_S):
@@ -334,6 +386,11 @@ class ShellPlugin:
         if CAP_SHELL not in ctx.client_capabilities:
             self._audit_decision(ctx, command, None, "no_engine", None)
             return _failure(NO_ENGINE_TEXT)
+        if text_problem is None and not background and leaves_background_processes(command):
+            text_problem = BACKGROUND_IDIOM_TEXT
+        if text_problem is not None:
+            self._audit_decision(ctx, command, None, "refused", None)
+            return _failure(text_problem, refused=text_problem)
 
         session = self._session(ctx)
         async with session.lock:
@@ -360,18 +417,30 @@ class ShellPlugin:
                 self._audit_decision(ctx, command, assessment, "plan_mode_blocked", plan)
                 return _failure(PLAN_MODE_TEXT.format(why=why))
 
+            denied = self._denied.get(str(ctx.request_id), set())
+            if command in denied and not plan.card_free:
+                # Ruling 76c: no second card for a command the owner just said no to.
+                self._audit_decision(ctx, command, assessment, "sticky_deny", plan,
+                                     background=background, timeout_s=timeout_s)
+                return _failure(STICKY_DENY_TEXT)
             decision, carded = await self._approve(plan, ctx, timeout_s=timeout_s)
             run_id = new_run_id()
             audited = self._audit_decision(ctx, command, assessment, decision, plan,
                                            run_id=run_id, background=background,
                                            timeout_s=timeout_s)
+            if decision == "timeout":
+                # Ruling 82d: unanswered is not "no"; never sticky.
+                return _failure(APPROVAL_TIMEOUT_TEXT)
+            if decision == "undelivered":
+                # Ruling 82d addendum: a card that couldn't be shown is not "no"; never sticky.
+                return _failure(APPROVAL_UNDELIVERED_TEXT)
             if decision != "deny" and not audited:
                 # Audit before act fails closed: nothing runs without its record.
                 return _failure(AUDIT_FAILED_TEXT)
             if decision == "deny":
-                return _failure(
-                    "The owner denied running this command, so nothing ran. Don't retry it; "
-                    "adapt your plan or tell the owner what you couldn't do.")
+                if carded:
+                    self._remember_denied(str(ctx.request_id), command)
+                return _failure(DENIED_TEXT)
             if decision == "always" and not plan.never_always and self._allow_store is not None:
                 try:
                     self._allow_store.add(command)
@@ -380,30 +449,44 @@ class ShellPlugin:
 
             # An owner-approved run has its own limit (timeout_s, up to 30 min), so it
             # doesn't count toward the prompt timeout; a card-less run does.
-            with (ctx.timeout_exempt() if carded else contextlib.nullcontext()):
-                outcome = await self._client.run(
-                    session,
-                    run_id=run_id,
-                    command=plan.executed,
-                    timeout_s=timeout_s,
-                    background=background,
-                    send_event=ctx.send_event,
-                    send_control=ctx.send_control,
-                    client_connected=ctx.client_connected,
-                    extra_write_paths=plan.extra_write_paths,
-                    # A local git_argv clone needs no network (Ruling 77f).
-                    allow_network=plan.git_network if plan.git_argv else assessment.network,
-                    allow_open=plan.allow_open,
-                    privileged_argv=plan.privileged_argv,
-                    git_argv=plan.git_argv,
-                    env_overrides=(dict(assessment.env_overrides)
-                                   if assessment.hardened_command and not plan.privileged_argv
-                                   else {}),
-                    may_change_env=not assessment.read_only,
-                )
+            try:
+                with (ctx.timeout_exempt() if carded else contextlib.nullcontext()):
+                    outcome = await self._client.run(
+                        session,
+                        run_id=run_id,
+                        command=plan.executed,
+                        timeout_s=timeout_s,
+                        background=background,
+                        send_event=ctx.send_event,
+                        send_control=ctx.send_control,
+                        client_connected=ctx.client_connected,
+                        extra_write_paths=plan.extra_write_paths,
+                        # A local git_argv clone needs no network (Ruling 77f).
+                        allow_network=plan.git_network if plan.git_argv else assessment.network,
+                        allow_open=plan.allow_open,
+                        privileged_argv=plan.privileged_argv,
+                        git_argv=plan.git_argv,
+                        env_overrides=(dict(assessment.env_overrides)
+                                       if assessment.hardened_command and not plan.privileged_argv
+                                       else {}),
+                        may_change_env=not assessment.read_only,
+                    )
+            except asyncio.CancelledError:
+                # M1 / Ruling 76f: the prompt went away mid-run (owner Stop, prompt timeout,
+                # disconnect): a best-effort done record, then the cancel goes on.
+                connected = True
+                with contextlib.suppress(Exception):
+                    connected = bool(ctx.client_connected())
+                self._audit_done(command, RunOutcome(run_id),
+                                 outcome_name="cancelled" if connected else "disconnected")
+                raise
             self._audit_done(command, outcome)
-            return self._result(outcome, self._assessment_filter(assessment),
-                                background=background)
+            result = self._result(outcome, self._assessment_filter(assessment),
+                                  background=background)
+            if plan.elevated and outcome.error is None and outcome.refused is None:
+                result["hint"] = (result["hint"] + "\n" + CLEAN_ENV_NOTE) if result.get("hint") \
+                    else CLEAN_ENV_NOTE
+            return result
 
     # ------------------------------------------------------------------ planning
 
@@ -416,8 +499,12 @@ class ShellPlugin:
         if assessment.refusal is not None:
             return assessment.refusal
         commands = simple_commands(command) or []
+        # Rulings 76e/84b: an approved network run may serve, and SBPL can't keep a server on
+        # loopback, so the card says other devices on the network can reach it.
         plan = _Plan(command=command, executed=command, assessment=assessment,
-                     reasons=list(assessment.reasons))
+                     reasons=[r.replace("uses the network", NETWORK_CARD_TEXT, 1)
+                              if r.startswith("uses the network") else r
+                              for r in assessment.reasons])
 
         if assessment.sudo:
             if CAP_SUDO_TOUCH_ID not in ctx.client_capabilities:
@@ -488,6 +575,17 @@ class ShellPlugin:
         plan.allow_open = opens_app(commands)
         if plan.allow_open:
             plan.reasons.append(OPEN_REASON)
+        # Ruling 82e: an elevated run won't see the session's exported variables.
+        plan.elevated = (assessment.network or bool(plan.extra_write_paths) or plan.allow_open) \
+            and not plan.privileged_argv and not plan.git_argv
+        if plan.elevated and session.carried:
+            for name in dict.fromkeys(_VAR_USE.findall(command)):
+                if name in session.carried and name != "VIRTUAL_ENV":
+                    plan.reasons.append(f"uses ${name}, which this run won't have (it starts from "
+                                        "a clean environment)")
+            if "VIRTUAL_ENV" in session.carried:
+                plan.reasons.append("the activated virtualenv won't apply (this run starts "
+                                    "from a clean environment)")
         if timeout_s > CARD_FREE_TIMEOUT_S:
             plan.reasons.append(f"runs up to {_minutes(timeout_s)} min")
         if background:
@@ -509,7 +607,8 @@ class ShellPlugin:
 
     async def _approve(self, plan: _Plan, ctx: Any, *, timeout_s: int) -> tuple[str, bool]:
         """``(decision, carded)``; decision is ``auto_read_only``, ``allow_store``,
-        ``once``, ``always`` or ``deny``."""
+        ``once``, ``always``, ``deny`` or (Ruling 82d, + addendum) ``timeout`` or
+        ``undelivered``."""
         if plan.card_free:
             return "auto_read_only", False
         if (not plan.never_always and timeout_s <= CARD_FREE_TIMEOUT_S
@@ -531,7 +630,16 @@ class ShellPlugin:
         )
         with ctx.timeout_exempt():
             decision = await ctx.request_approval(request)
+        if decision in ("timeout", "undelivered"):  # Ruling 82d (+ addendum): not "no"
+            return decision, True
         return (decision if decision in ("once", "always") else "deny"), True
+
+    def _remember_denied(self, request_id: str, command: str) -> None:
+        """Ruling 76c: remember a denial for the rest of this prompt (bounded)."""
+        self._denied.setdefault(request_id, set()).add(command)
+        self._denied.move_to_end(request_id)
+        while len(self._denied) > STICKY_DENY_PROMPTS:
+            self._denied.popitem(last=False)
 
     # ------------------------------------------------------------------ results
 
@@ -605,8 +713,15 @@ class ShellPlugin:
             text, sections = self._no_output_text(outcome), None
         else:
             text, sections = self._model_output(outcome.output, filter_name)
+        no_job = (background and outcome.error is None and outcome.refused is None
+                  and not outcome.stopped and outcome.background_pid is None)
+        if no_job:
+            # Ruling 82f: a job that already exited is reported, never as started.
+            code = "none" if outcome.exit_code is None else str(outcome.exit_code)
+            text = (BACKGROUND_EXITED_TEXT.format(code=code) + text
+                    if outcome.background_exited else BACKGROUND_NO_JOB_TEXT)
         if background:
-            ok = outcome.error is None and outcome.refused is None
+            ok = outcome.error is None and outcome.refused is None and not no_job
         else:
             ok = (outcome.error is None and outcome.refused is None and not outcome.timed_out
                   and not outcome.stopped and outcome.exit_code == 0)
@@ -624,6 +739,9 @@ class ShellPlugin:
             result["refused"] = _app_text(outcome.refused)
         if outcome.error is not None:
             result["error"] = _app_text(outcome.error)
+        signal_name = self._signal_name(outcome)
+        if signal_name is not None:
+            result["signal"] = signal_name  # Ruling 76g
         if outcome.truncated_bytes:
             result["truncated_bytes"] = outcome.truncated_bytes
         if outcome.output_truncated_bytes:
@@ -634,10 +752,21 @@ class ShellPlugin:
             result["sensitive_sections_omitted"] = sections
         if background:
             result["background"] = True
-            result["job_id"] = outcome.run_id
+            if not no_job:
+                result["job_id"] = outcome.run_id
             if outcome.log_path:
                 result["log_path"] = outcome.log_path
         return result
+
+    @staticmethod
+    def _signal_name(outcome: RunOutcome) -> str | None:
+        """Ruling 76g: the signal that ended a timed-out or stopped run, by name."""
+        if outcome.signal is None or not (outcome.timed_out or outcome.stopped):
+            return None
+        try:
+            return _signal.Signals(outcome.signal).name
+        except ValueError:
+            return f"signal {outcome.signal}"
 
     @staticmethod
     def _summary(outcome: RunOutcome, *, background: bool) -> str:
@@ -648,12 +777,19 @@ class ShellPlugin:
             return _app_text(outcome.error)[:200]
         if outcome.refused is not None:
             return f"Refused: {_app_text(outcome.refused)}"[:200]
+        if background and outcome.background_pid is None and not outcome.stopped:
+            if outcome.background_exited:
+                code = "none" if outcome.exit_code is None else outcome.exit_code
+                return f"Background command exited immediately (code {code})"
+            return "No background job started"
         if background:
             return f"Started in the background (job {outcome.run_id})"
+        name = ShellPlugin._signal_name(outcome)
+        how = f" ({name})" if name else ""
         if outcome.timed_out:
-            return f"Timed out · {seconds:.1f} s"
+            return f"Timed out · {seconds:.1f} s{how}"
         if outcome.stopped:
-            return f"Stopped · {seconds:.1f} s"
+            return f"Stopped · {seconds:.1f} s{how}"
         if outcome.exit_code is None:
             return f"Finished · {seconds:.1f} s"
         return f"Exit {outcome.exit_code} · {seconds:.1f} s"
@@ -696,9 +832,25 @@ class ShellPlugin:
             "timeout_s": timeout_s,
         })
 
-    def _audit_done(self, command: str, outcome: RunOutcome) -> None:
+    @staticmethod
+    def _outcome_name(outcome: RunOutcome) -> str:
+        if outcome.error is not None and outcome.error.startswith(DISCONNECTED_TEXT):
+            return "disconnected"
+        if outcome.timed_out:
+            return "timeout"
+        if outcome.stopped:
+            return "stopped"
+        if outcome.refused is not None:
+            return "refused"
+        if outcome.error is not None:
+            return "error"
+        return "completed"
+
+    def _audit_done(self, command: str, outcome: RunOutcome, *,
+                    outcome_name: str | None = None) -> None:
         self._log({
             "phase": "done",
+            "outcome": outcome_name or self._outcome_name(outcome),
             "run_id": outcome.run_id,
             "command_sha256": _sha256(command),
             "exit_code": outcome.exit_code,

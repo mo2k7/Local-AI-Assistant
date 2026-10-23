@@ -235,7 +235,7 @@ struct ShellSessionFixRound5Tests {
         let (r, _) = await s.exec("printf 'first\\n'; head -c 20000 /dev/zero | tr '\\0' x")
         #expect(r.truncatedBytes > 0)
         #expect(r.modelOutputTruncatedBytes == 20_000, "\(r.modelOutputTruncatedBytes)")
-        #expect(r.modelOutput == "first\n…[20000 bytes not captured]…\n", "\(r.modelOutput.debugDescription)")
+        #expect(r.modelOutput == "first\n[… 20000 bytes omitted …]\n", "\(r.modelOutput.debugDescription)")  // Ruling 82c
         await s.terminate()
     }
 

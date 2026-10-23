@@ -730,7 +730,7 @@ async def test_app_strings_are_redacted_before_the_model(h: Harness):
 @pytest.mark.asyncio
 async def test_open_reason_and_never_card_free(h: Harness):
     """M4: `open` behind a wrapper still gets LaunchServices, a stated reason and a card."""
-    await h.run("nohup open notes.txt")
+    await h.run("nice open notes.txt")  # (nohup is refused: Ruling 82b)
     card = h.approver.requests[0]
     assert h.app.runs[0]["allow_open"] is True
     assert any("opens apps or files" in r for r in card.reasons)
@@ -817,8 +817,10 @@ async def test_card_lists_at_most_a_dozen_paths(h: Harness):
 
 @pytest.mark.asyncio
 async def test_push_set_upstream_cards_with_config_path_and_network(h: Harness):
-    """Ruling 60b: `git push -u` records the upstream in .git/config."""
+    """Ruling 60b: `git push -u` records the upstream in .git/config (Ruling 78f extension:
+    only for a remote the repository already configures)."""
     (h.proj / ".git").mkdir()
+    (h.proj / ".git" / "config").write_text('[remote "origin"]\n\turl = https://e.com/r.git\n')
     await h.run("git push -u origin topic")
     card = h.approver.requests[0]
     assert card.requires_owner_auth is True and card.offers_always is False

@@ -286,7 +286,7 @@ CASES: list[tuple[str, dict[str, Any]]] = [
     ("cat f | python3", {"confident": False}),
     ("python3 <<EOF\nimport os\nEOF", {"confident": False}),
     ("cat <<EOF\nhello\nEOF", {"confident": False}),
-    ("make test", {"confident": False, "reason": "unrecognized"}),
+    ("make test", {"confident": False, "reason": "doesn't recognise"}),
     ("X=1 ls", {"confident": False}),
     ("PAGER='rm -rf x' git log", {"confident": False}),
     ("export PATH=/tmp:$PATH", {"confident": False}),

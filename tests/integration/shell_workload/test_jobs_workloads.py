@@ -115,10 +115,18 @@ def test_dev_server_on_loopback(world, jobdir, chat) -> None:
     (card,) = turn.cards
     assert "runs arbitrary code (python3)" in card["reasons"]
     response = turn.response
-    assert response["ok"] is True and response["background"] is True
-    job_id, log_path = response["job_id"], response["log_path"]
+    assert response["background"] is True and response["log_path"]
     run = turn.runs[-1]
     assert run["allow_network"] is False
+    if response["ok"] is False:
+        # Ruling 82f: the bind failed before the app looked for the job, so the run is
+        # reported as exited at once, with the log's end, and no job is listed.
+        assert "exited immediately" in response["output"], response
+        assert "Operation not permitted" in response["output"]
+        world.record("long_running", "http_server_loopback_bound", False)
+        assert _wait_gone(world, "http.server") == []
+        return
+    job_id, log_path = response["job_id"], response["log_path"]
     deadline = time.monotonic() + 8
     log = ""
     while time.monotonic() < deadline:

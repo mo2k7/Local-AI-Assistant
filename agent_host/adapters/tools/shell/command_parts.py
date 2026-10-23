@@ -20,6 +20,9 @@ from __future__ import annotations
 import os
 import re
 import shlex
+import stat
+import subprocess
+import tempfile
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -29,6 +32,8 @@ from agent_host.adapters.tools.shell.classifier import (
     is_broad_folder,
     refused_grant_root,
     _ASSIGN_RE,
+    _OPS,
+    _SEPARATORS,
     _ParseError,
     _scan,
     _segments,
@@ -42,8 +47,11 @@ _WRAPPERS = frozenset({
 })
 
 # A sudo command reaches the app as argv and is executed with no shell, so nothing a
-# shell would expand or interpret may appear in it (Ruling 47).
-_SUDO_FORBIDDEN = re.compile(r"[|;&<>()$`*?\[\]{}~!#\\\n\r\t\x00-\x08\x0b-\x1f\x7f]")
+# shell would expand or interpret may appear in it (Ruling 47), nor (Ruling 82a, the
+# app's rule) a C1 control, a bidi control or a line/paragraph separator.
+_SUDO_FORBIDDEN = re.compile(
+    "[|;&<>()$`*?\\[\\]{}~!#\\\\\n\r\t\x00-\x08\x0b-\x1f\x7f-\x9f"
+    "\u200e\u200f\u202a-\u202e\u2066-\u2069\u2028\u2029]")
 SUDO_SPLIT_REFUSAL = (
     "sudo runs only one simple command, executed directly without a shell: no pipes, "
     "';', '&&', '||', '&', redirections, $ or backtick substitutions, globs, '~', "
@@ -74,6 +82,152 @@ def simple_commands(command: str) -> list[list[str]] | None:
         if words:
             out.append(words)
     return out
+
+
+#: Ruling 82b: programs that detach a process from the command that started it.
+_DETACHERS = frozenset({"nohup", "setsid", "disown"})
+#: Wrappers that run the next word as the program (a detacher may follow them).
+_PREFIX_WRAPPERS = frozenset({"env", "time", "nice", "command", "builtin", "exec", "caffeinate",
+                              "stdbuf"})
+
+
+def _job_lex(command: str) -> list[tuple[bool, str]] | None:
+    """Words and unquoted operators of ``command``, following bash's token rules (Ruling 82b
+    addendum): single, double and ``$'…'`` quotes and backslashes are honoured (a quoted
+    ``'&'`` is a word); a ``#`` that starts a word comments out the rest of its line; a
+    here-document body (``<<WORD`` or ``<<-WORD``, the delimiter quoted or not) is skipped
+    up to its delimiter line. None when a quote is left open."""
+    items: list[tuple[bool, str]] = []
+    word: list[str] = []
+    started = False
+    heredoc_next: bool | None = None  # after << / <<-: the next word is a delimiter (strip tabs?)
+    heredocs: list[tuple[str, bool]] = []  # delimiters whose bodies start after the next newline
+    i, n = 0, len(command)
+
+    def flush() -> None:
+        nonlocal started, heredoc_next
+        if word or started:
+            text = "".join(word)
+            items.append((False, text))
+            if heredoc_next is not None:
+                heredocs.append((text, heredoc_next))
+                heredoc_next = None
+        word.clear()
+        started = False
+
+    def skip_bodies(at: int) -> int:
+        """The index after the bodies of the pending here-documents that start at ``at``."""
+        for delimiter, strip_tabs in heredocs:
+            while at < n:
+                end = command.find("\n", at)
+                line = command[at:] if end < 0 else command[at:end]
+                at = n if end < 0 else end + 1
+                if (line.lstrip("\t") if strip_tabs else line) == delimiter:
+                    break
+        heredocs.clear()
+        return at
+
+    while i < n:
+        c = command[i]
+        if c == "\\":
+            if i + 1 < n and command[i + 1] != "\n":
+                word.append(command[i + 1])
+                started = True
+            i += 2
+        elif c == "$" and i + 1 < n and command[i + 1] == "'":
+            j = i + 2  # $'…' (ANSI-C quoting): a backslash escapes the next character
+            while j < n and command[j] != "'":
+                j += 2 if command[j] == "\\" else 1
+            if j >= n:
+                return None
+            word.append(command[i + 2:j])
+            started = True
+            i = j + 1
+        elif c == "'":
+            end = command.find("'", i + 1)
+            if end < 0:
+                return None
+            word.append(command[i + 1:end])
+            started = True
+            i = end + 1
+        elif c == '"':
+            j = i + 1
+            while j < n and command[j] != '"':
+                j += 2 if command[j] == "\\" else 1
+            if j >= n:
+                return None
+            word.append(command[i + 1:j])
+            started = True
+            i = j + 1
+        elif c == "#" and not word and not started:
+            end = command.find("\n", i)  # a comment: up to (not including) the newline
+            i = n if end < 0 else end
+        elif c in " \t":
+            flush()
+            i += 1
+        elif c == "\n":
+            flush()
+            items.append((True, ";"))
+            i = skip_bodies(i + 1)
+        elif c in ";&|<>()":
+            flush()
+            op = next(o for o in _OPS if command.startswith(o, i))
+            items.append((True, op))
+            i += len(op)
+            if op == "<<":
+                strip_tabs = command.startswith("-", i)
+                i += 1 if strip_tabs else 0
+                heredoc_next = strip_tabs
+        else:
+            word.append(c)
+            started = True
+            i += 1
+    flush()
+    return items
+
+
+def leaves_background_processes(command: str) -> bool:
+    """Ruling 82b: ``command`` ends a pipeline with ``&`` (job control, not ``&&``) or runs
+    nohup/setsid/disown, with no ``wait`` later in the list. A foreground run kills what
+    is left in its process group when it ends, so such a server or watcher would be
+    reported started and already be dead. False when the command can't be parsed (the
+    card and the sandbox still apply)."""
+    items = _job_lex(command)
+    if items is None:
+        return False
+    lists: list[tuple[list[str], str]] = []  # (words, the operator that ended them)
+    words: list[str] = []
+    skip = False
+    for is_op, text in items:
+        if is_op and text in _SEPARATORS:
+            lists.append((words, text))
+            words = []
+        elif is_op:
+            skip = True  # a redirection: its target is not a word of the command
+        elif skip:
+            skip = False
+        else:
+            words.append(text)
+    lists.append((words, ""))
+
+    def leading(words: list[str]) -> list[str]:
+        out: list[str] = []
+        for word in words:
+            if _ASSIGN_RE.match(word):
+                continue
+            name = _base(word)
+            out.append(name)
+            if name not in _PREFIX_WRAPPERS:
+                break
+        return out
+
+    backgrounded = -1
+    for index, (words, ended_by) in enumerate(lists):
+        if ended_by == "&" or _DETACHERS & set(leading(words)):
+            backgrounded = index
+    if backgrounded < 0:
+        return False
+    return not any(leading(words)[:1] == ["wait"] for words, _ in lists[backgrounded + 1:])
 
 
 def path_folder_grant(
@@ -399,6 +553,22 @@ GIT_CREATION_HINT = (
 )
 
 
+#: Ruling 78f extension: a local clone source that isn't a `<dir>/.git`-backed repository.
+LOCAL_CLONE_TEXT = (
+    "clones a local repository that isn't a working copy with its own .git folder (a bare "
+    "repository's hooks would run when the owner pushes to it), so it can't get a "
+    "repository grant; clone from its https or ssh URL instead"
+)
+
+
+def _real_directory(path: str) -> bool:
+    """``path`` is a directory itself (lstat: never a symlink, file or gitfile)."""
+    try:
+        return stat.S_ISDIR(os.lstat(path).st_mode)
+    except OSError:
+        return False
+
+
 @dataclass(frozen=True)
 class GitCreation:
     """Ruling 77f: a single, simple ``git init <dir>`` / ``git clone <url> <dir>`` that may
@@ -493,7 +663,15 @@ def git_creation(command: str, *, cwd: str | Path, roots: Sequence[Path],
             if not any(_inside(source, os.path.realpath(r)) for r in roots):
                 return ("clones a local repository from outside the allowed folders, so it "
                         "can't get a repository grant")
-            argv.append(source)
+            # Ruling 78f extension: clone records its source as origin, and the owner's
+            # push runs that repository's hooks. Only a repository whose git folder is a
+            # real `.git` (whose hooks no command here can write) may be cloned, and it is
+            # named as `<dir>/.git`, so git never falls back to `<dir>` read as a bare repo.
+            git_dir = source if os.path.basename(source).lower() == ".git" else os.path.join(
+                source, ".git")
+            if not _real_directory(git_dir):
+                return LOCAL_CLONE_TEXT
+            argv.append(git_dir)
     argv.append(dest)
     return GitCreation(argv=tuple(argv), dest=dest, network=network, clone=sub == "clone")
 
@@ -524,11 +702,12 @@ GIT_SPARSE_TEXT = (
     ".git/config and .git/info/sparse-checkout) that no command here can write; the owner "
     "can run it in their own terminal"
 )
-#: Ruling 77j (M1): the remote URLs a config run may record.
+#: Rulings 77j (M1) and 78f: the remotes a config run may record.
 GIT_REMOTE_TEXT = (
-    "records a remote that can't get a grant: only https://, ssh://, user@host:path, or a "
-    "repository inside your allowed folders (an absolute path or file://) can be saved, "
-    "and a remote name where git takes a repository"
+    "records a remote that can't get a grant: only a network URL (https://, ssh:// or "
+    "user@host:path) can be saved as a remote, and a remote name only when it is already "
+    "configured in this repository. Local paths and file:// can't be saved; fetch or pull "
+    "from a local repository once instead (without --set-upstream)"
 )
 
 
@@ -672,39 +851,117 @@ _SCP_URL = re.compile(rf"{_REMOTE_USER}@{_REMOTE_HOST}:[!-~]+")
 _REMOTE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 
 
-def git_remote_safe(word: str, roots: Sequence[Path | str], *, name_ok: bool = False) -> bool:
-    """Ruling 77j (M1): ``word`` is a remote a config run may record: https://, ssh://,
-    user@host:path, an absolute or file:// path inside ``roots``, or (``name_ok``) a plain
-    remote name. Anything else (other schemes, ``transport::address``, relative paths)
-    is not. The app's ``ShellSession.gitRemoteSafe`` applies the same rule."""
+#: Ruling 78f extension: the most of a .git/config the remote-name check reads.
+CONFIG_PARSE_LIMIT = 262_144
+#: Ruling 78f addendum 4: git's own config parser, run as argv on a private copy.
+GIT_PROGRAM = "/usr/bin/git"
+_FAIL_CLOSED_PREFIXES = ("include.", "includeif.", "url.")
+
+
+def git_config_pairs(data: bytes) -> list[tuple[str, str | None]] | None:
+    """Ruling 78f addendum 4: the ``(key, value)`` pairs git itself reads from ``data`` (a
+    config file's bytes), or None when git can't parse it. The bytes are written to a
+    private temp copy and parsed with ``git config --file <copy> --no-includes --null
+    --list`` (argv, no shell; only GIT_CONFIG_NOSYSTEM, GIT_CONFIG_GLOBAL=/dev/null and a
+    private HOME), which reads that one file and runs no hook or fsmonitor. A bare boolean
+    key has the value None. The app's ``ShellSession.gitConfigPairs`` is identical."""
+    if len(data) > CONFIG_PARSE_LIMIT:
+        return None
+    with tempfile.TemporaryDirectory(prefix="aia-gitconfig-") as folder:
+        copy = os.path.join(folder, "config")
+        fd = os.open(copy, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+        env = {"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null", "HOME": folder,
+               "PATH": "/usr/bin:/bin"}
+        try:
+            done = subprocess.run(
+                [GIT_PROGRAM, "config", "--file", copy, "--no-includes", "--null", "--list"],
+                capture_output=True, env=env, timeout=10, cwd=folder, check=False)
+        except (OSError, subprocess.SubprocessError):
+            return None
+    if done.returncode != 0:
+        return None
+    raw = done.stdout
+    if raw and not raw.endswith(b"\0"):
+        return None
+    pairs: list[tuple[str, str | None]] = []
+    for item in raw.split(b"\0")[:-1] if raw else []:
+        try:
+            text = item.decode("utf-8")
+        except UnicodeDecodeError:
+            return None
+        key, newline, value = text.partition("\n")
+        if not key or "\x00" in key:
+            return None
+        pairs.append((key, value if newline else None))
+    return pairs
+
+
+def remotes_from_pairs(pairs: list[tuple[str, str | None]] | None) -> frozenset[str]:
+    """Rulings 78f addenda 2-4: the valid remotes of a parsed config: a remote counts only
+    when it has a url and every url and pushurl it has is a network URL. Any include,
+    includeIf or url (insteadOf) key, or a config git can't parse, counts none."""
+    if pairs is None or any(k.lower().startswith(_FAIL_CLOSED_PREFIXES) for k, _ in pairs):
+        return frozenset()
+    urls: dict[str, list[tuple[str, str | None]]] = {}
+    for key, value in pairs:
+        section, _, rest = key.partition(".")
+        name, dot, leaf = rest.rpartition(".")
+        if section.lower() == "remote" and dot and leaf.lower() in ("url", "pushurl"):
+            urls.setdefault(name, []).append((leaf.lower(), value))
+    return frozenset(
+        name for name, entries in urls.items()
+        if _REMOTE_NAME.fullmatch(name) and any(k == "url" for k, _ in entries)
+        and all(v is not None and git_remote_safe(v) for _, v in entries))
+
+
+def configured_remotes(text: str) -> frozenset[str]:
+    """The valid remotes a config text defines, judged by git's own parser (pinned by
+    grant_rules.json "git_config_remotes"; the app's ``ShellSession.configuredRemotes``)."""
+    data = text.encode("utf-8", "surrogatepass")
+    if b"\0" in data:
+        return frozenset()
+    return remotes_from_pairs(git_config_pairs(data))
+
+
+def configured_remotes_of(config_path: str) -> frozenset[str]:
+    """``configured_remotes`` of the file at ``config_path``, read as an untouched file (no
+    symlink, one link, the owner's, bounded); empty when it can't be read so."""
+    data = read_untouched_file(config_path, CONFIG_PARSE_LIMIT)
+    if data is None or b"\0" in data:
+        return frozenset()
+    return remotes_from_pairs(git_config_pairs(data))
+
+
+def git_remote_safe(word: str, *, name_ok: bool = False,
+                    remotes: frozenset[str] = frozenset()) -> bool:
+    """Rulings 77j (M1) and 78f: ``word`` is a remote a config run may record: a network
+    URL (https://, ssh://, user@host:path), or (``name_ok``, a slot where git takes a
+    repository) a remote already configured in the repository (``remotes``). Local paths,
+    file://, other schemes, ``transport::address`` and unknown names are not: git reads an
+    unknown name as a path, and a local repository's hooks run on the owner's push. The
+    app's ``ShellSession.gitRemoteSafe`` applies the same rule."""
     if not word or "::" in word or any(c.isspace() or ord(c) < 0x21 or ord(c) > 0x7e
                                        for c in word):
         return False
-    if name_ok and _REMOTE_NAME.fullmatch(word):
+    if name_ok and word in remotes and _REMOTE_NAME.fullmatch(word):
         return True
-    if _HTTPS_URL.fullmatch(word) or _SSH_URL.fullmatch(word) or _SCP_URL.fullmatch(word):
-        return True
-    local = word.removeprefix("file://")
-    if not local.startswith("/") or any(part in (".", "..") for part in local.split("/")):
-        return False
-    real = os.path.realpath(local)
-    for root in roots:
-        base = os.path.realpath(str(root)).lower().rstrip("/")
-        if base and (real.lower() == base or real.lower().startswith(base + "/")):
-            return True
-    return False
+    return bool(_HTTPS_URL.fullmatch(word) or _SSH_URL.fullmatch(word)
+                or _SCP_URL.fullmatch(word))
 
 
-def git_remote_problem(argv: Sequence[str], roots: Sequence[Path | str]) -> str | None:
-    """Ruling 77j (M1): why a config run's ``argv`` would record a remote outside the URL
-    allowlist (or isn't a table-allowed argv at all); None when every remote it records or
-    names is safe. The app's ``ShellSession.gitRemoteProblem`` applies the same rule."""
+def git_remote_problem(argv: Sequence[str], *, remotes: frozenset[str] = frozenset()) -> str | None:
+    """Rulings 77j (M1) and 78f: why a config run's ``argv`` would record a remote that isn't
+    a network URL (or a configured remote, where git takes a repository), or isn't a
+    table-allowed argv at all; None when every remote it records or names is safe. The
+    app's ``ShellSession.gitRemoteProblem`` applies the same rule."""
     problem = git_config_argv_problem(argv)
     if problem is not None:
         return problem
     parsed = _git_config_positionals(argv)
     pos = parsed if isinstance(parsed, list) else []
-    slots: list[tuple[str, bool]] = []  # (word, a remote name is fine there)
+    slots: list[tuple[str, bool]] = []  # (word, a configured remote name is fine there)
     sub = argv[1]
     if sub == "remote" and pos:
         if pos[0] == "add":
@@ -724,8 +981,95 @@ def git_remote_problem(argv: Sequence[str], roots: Sequence[Path | str]) -> str 
     elif sub in ("fetch", "push", "pull") and pos:
         slots = [(pos[0], True)]
     for word, name_ok in slots:
-        if not git_remote_safe(word, roots, name_ok=name_ok):
+        if not git_remote_safe(word, name_ok=name_ok, remotes=remotes):
             return GIT_REMOTE_TEXT
+    return None
+
+
+#: Ruling 78g: the most of a .gitmodules the classifier reads.
+GITMODULES_LIMIT = 65_536
+GITMODULES_TEXT = (
+    "runs git submodule init/sync, which copies the URLs in .gitmodules into the repository's "
+    "config, and .gitmodules has a URL that isn't a network URL (https://, ssh:// or "
+    "user@host:path) or can't be read safely, so it gets no grant; the owner can run it"
+)
+_GITMODULES_KEY = re.compile(r"[A-Za-z][A-Za-z0-9-]*")
+
+
+def gitmodules_problem(text: str) -> str | None:
+    """Ruling 78g: why a .gitmodules can't be copied into config (an unparseable line or a
+    URL that isn't a network URL); None when every URL is safe. Identical to the app's
+    ``ShellSession.gitmodulesProblem`` (pinned by grant_rules.json "gitmodules")."""
+    if len(text.encode("utf-8", "surrogatepass")) > GITMODULES_LIMIT or "\x00" in text:
+        return GITMODULES_TEXT
+    for raw in text.replace("\r\n", "\n").split("\n"):
+        line = raw.strip(" \t")
+        if not line or line[0] in "#;":
+            continue
+        if raw.endswith("\\"):
+            return GITMODULES_TEXT
+        if line.startswith("["):
+            if not line.endswith("]") or line.count("]") != 1 or line[1:].lstrip(" \t").lower().startswith(
+                    "include"):
+                return GITMODULES_TEXT
+            continue
+        key, eq, value = line.partition("=")
+        key = key.strip(" \t")
+        if not _GITMODULES_KEY.fullmatch(key):
+            return GITMODULES_TEXT
+        if key.lower() != "url":
+            continue
+        value = value.strip(" \t")
+        if not eq or not value:
+            return GITMODULES_TEXT
+        if '"' in value:
+            if len(value) < 2 or value[0] != '"' or value[-1] != '"' or '"' in value[1:-1] \
+                    or "\\" in value:
+                return GITMODULES_TEXT
+            value = value[1:-1]
+        elif "#" in value or ";" in value:
+            return GITMODULES_TEXT
+        if not git_remote_safe(value):
+            return GITMODULES_TEXT
+    return None
+
+
+def read_untouched_file(path: str, limit: int) -> bytes | None:
+    """A file a sandboxed run could have touched, read only when it is (without following a
+    symlink) a regular file of this user with one link; None otherwise (missing included).
+    Over ``limit`` bytes also gives None."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or st.st_uid != os.getuid():
+            return None
+        data = os.read(fd, limit + 1)
+        return None if len(data) > limit else data
+    finally:
+        os.close(fd)
+
+
+def _gitmodules_check(words: Sequence[str], config_paths: Sequence[str]) -> str | None:
+    """Ruling 78g: for `git submodule init`/`sync`, every .gitmodules URL must be safe."""
+    parsed = _git_config_positionals(words)
+    if not isinstance(parsed, list) or words[1] != "submodule" or parsed[:1] not in (["init"], ["sync"]):
+        return None
+    for config in config_paths:
+        git_dir = os.path.dirname(config)
+        if os.path.basename(git_dir) != ".git":
+            return GITMODULES_TEXT
+        gitmodules = os.path.join(os.path.dirname(git_dir), ".gitmodules")
+        if not os.path.lexists(gitmodules):
+            continue  # nothing to copy
+        data = read_untouched_file(gitmodules, GITMODULES_LIMIT)
+        if data is None:
+            return GITMODULES_TEXT
+        problem = gitmodules_problem(data.decode("utf-8", "replace"))
+        if problem is not None:
+            return problem
     return None
 
 
@@ -733,8 +1077,9 @@ def git_config_run(
     command: str, config_paths: Sequence[str], *, roots: Sequence[Path | str] = ()
 ) -> GitConfigRun | str:
     """The argv run for a command whose classification needs ``config_paths`` (exact
-    ``<gitdir>/config`` paths), or why it gets no grant (Rulings 77g, 77h, 77j).
-    ``roots``: the allowed folders a local remote path must be inside."""
+    ``<gitdir>/config`` paths), or why it gets no grant (Rulings 77g, 77h, 77j, 78f).
+    ``roots`` is unused since Ruling 78f (no local remote is ever recorded)."""
+    del roots
     commands = simple_commands(command)
     if commands is None or len(commands) != 1 or set(command) & _SHELL_SYNTAX:
         return GIT_CONFIG_FORM_TEXT
@@ -744,12 +1089,14 @@ def git_config_run(
         return GIT_CONFIG_FORM_TEXT
     if words[:2] == ["git", "sparse-checkout"]:
         return GIT_SPARSE_TEXT
-    problem = git_remote_problem(words, roots)
-    if problem is not None:
-        return problem
     paths = tuple(p for p in config_paths if os.path.basename(p) == "config")
     if not paths:
         return GIT_CONFIG_FORM_TEXT
+    # Ruling 78f extension: a remote name counts only when the repository configures it.
+    remotes = frozenset.intersection(*(configured_remotes_of(p) for p in paths))
+    problem = git_remote_problem(words, remotes=remotes) or _gitmodules_check(words, paths)
+    if problem is not None:
+        return problem
     return GitConfigRun(argv=tuple(words), paths=paths)
 
 

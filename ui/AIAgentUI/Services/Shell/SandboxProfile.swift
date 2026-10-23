@@ -26,6 +26,10 @@ import Foundation
 ///     of a `git init`/`clone` (allowlist + its config) or an existing
 ///     repository's exact `config`/`config.lock` (Rulings 77f, 77g); an exactly
 ///     named protected home FILE is re-allowed alone, as a regular file;
+///  5c. Ruling 84a: a file, folder or symlink named `HEAD` (any case) anywhere but git's own
+///     HEAD locations is denied, and no folder that can hold one is unlinked (renamed or
+///     removed), after every allow, for every run (no rights, a grant, the network, a git
+///     config or init/clone run), so no run can plant a bare repository's `HEAD`;
 ///  6. `hardDeniedWrites` (the session's control folder) are denied last, so
 ///     nothing can re-allow them;
 ///  7. no other terminal is read/write-able, only the shell's own pty (I5);
@@ -50,12 +54,97 @@ enum SandboxProfile {
 
     /// The owner's sensitive home paths: top-level dotfiles (shell profiles
     /// included), `~/.ssh`, `~/.config` and `~/Library` (Keychains,
-    /// LaunchAgents, preferences).
+    /// LaunchAgents, preferences). Ruling 84c (83e, + addendum): the `~/Library` deny leaves
+    /// out what lies INSIDE `~/Library/Mobile Documents/com~apple~CloudDocs` and inside
+    /// each `~/Library/CloudStorage/<provider>/`, so a grant there is an ordinary one: the
+    /// `.git`, auto-run and `HEAD` denies still apply, and those folders themselves (and the
+    /// app containers in Mobile Documents) stay protected.
     static func defaultDeniedWrites(home: URL) -> [URL] {
         [dotEntries(in: home),
          home.appendingPathComponent(".ssh", isDirectory: true),
          home.appendingPathComponent(".config", isDirectory: true),
          home.appendingPathComponent("Library", isDirectory: true)]
+    }
+
+    /// Ruling 84c (83e, + addendum): iCloud Drive and file-provider storage hold the owner's
+    /// documents and nothing in them runs automatically. Inside iCloud Drive itself
+    /// (`Mobile Documents/com~apple~CloudDocs`, not the app containers beside it) and inside
+    /// one provider's folder (`CloudStorage/<provider>/`) of a denied `Library` folder, a
+    /// write is not a protected-home write; those folders' own entries stay protected.
+    static let iCloudDriveFolder = "Mobile Documents/com~apple~CloudDocs"
+    static let cloudStorageFolder = "CloudStorage"
+
+    /// `path` (lowercased, normalised like `root`) lies strictly inside a carve-out of the
+    /// denied folder `root` (a `Library` folder).
+    static func isInsideLibraryCarveOut(_ path: String, deniedRoot root: String) -> Bool {
+        guard (root as NSString).lastPathComponent.lowercased() == "library" else { return false }
+        if path.hasPrefix(root + "/" + iCloudDriveFolder.lowercased() + "/") { return true }
+        let storage = root + "/" + cloudStorageFolder.lowercased() + "/"
+        guard path.hasPrefix(storage) else { return false }
+        let rest = path.dropFirst(storage.count)                 // "<provider>/..."
+        guard let slash = rest.firstIndex(of: "/") else { return false }
+        return slash != rest.startIndex && rest.index(after: slash) != rest.endIndex
+    }
+
+    /// The carve-outs inside a `Library` folder, as a regex fragment after `<Library>/`.
+    static var libraryCarveOutSource: String {
+        "(" + ci(regexEscape(iCloudDriveFolder)) + "|" + ci(cloudStorageFolder) + "/[^/]+)/"
+    }
+
+    /// Ruling 84a (final rule): a path whose last component is `HEAD` (ASCII, any case) ...
+    static var headNameSource: String { "/" + ci("HEAD") + "$" }
+
+    /// ... may only be one of git's own exact HEAD locations in a git folder (`.git`,
+    /// `*.git`, `worktrees/<n>`, `modules/**`): `<gitdir>/HEAD`, `logs/HEAD`,
+    /// `refs/remotes/<r>/HEAD` or `logs/refs/remotes/<r>/HEAD`. Anywhere else (outside every
+    /// git folder, or elsewhere inside one: `refs/heads/x/HEAD`, `objects/zz/HEAD`,
+    /// `sequencer/head`, …) it is denied, so a HEAD exists only where git puts it.
+    static var headHomeSource: String {
+        let head = ci("HEAD")
+        let remote = "/[^/]+/" + head
+        return gitBlanketSource + gitSubfolderSource + "(" + head + "|" + ci("logs/") + head + "|"
+            + ci("refs/remotes") + remote + "|" + ci("logs/refs/remotes") + remote + ")$"
+    }
+
+    /// One regex can't say "not one of these": the sandbox's regex engine mismatches a negated
+    /// class of more than one character after a loop (probed), so the profile uses
+    /// `require-not`.
+    static var headDenyFilter: String {
+        "(require-all (regex \(quote(headNameSource))) (require-not (regex \(quote(headHomeSource)))))"
+    }
+
+    /// Ruling 84a: the profile denies writing `path` (as written; the kernel-resolved path in
+    /// the sandbox) because of its `HEAD` name. Pure path logic, the backend's
+    /// `classifier.head_write_denied` twin (pinned by grant_rules.json `head_name_paths`).
+    static func headWriteDenied(_ path: String) -> Bool {
+        let range = NSRange(path.startIndex..., in: path)
+        return headNamePattern?.firstMatch(in: path, range: range) != nil
+            && headHomePattern?.firstMatch(in: path, range: range) == nil
+    }
+
+    private static let headNamePattern = try? NSRegularExpression(pattern: headNameSource)
+    private static let headHomePattern = try? NSRegularExpression(pattern: headHomeSource)
+
+    /// Ruling 84a (final rule): every folder that can hold one of those HEAD locations can't
+    /// be unlinked (a rename's source, or rmdir), so no HEAD git put there is carried out of a
+    /// git folder: a git folder itself (`*.git`, `worktrees/<n>`, any folder under
+    /// `modules/`, and the `worktrees`/`modules` folders), and in each `logs`, `logs/refs`,
+    /// `logs/refs/remotes`, `logs/refs/remotes/<r>`, `refs`, `refs/remotes`,
+    /// `refs/remotes/<r>`. Folders only (git's lockfile rename over a ref FILE is an unlink
+    /// of it); writes inside them stay allowed. Cost: a removed remote's empty folder stays.
+    /// (`<gitdir>/HEAD` itself isn't covered: replacing it is an unlink of it, so every HEAD
+    /// update would fail, and it can only be moved to a name `headDenyFilter` allows.)
+    static var gitHeadFolderSources: [String] {
+        let names = ["logs", "logs/refs", "logs/refs/remotes", "refs", "refs/remotes"].map { ci(regexEscape($0)) }
+        let remotes = ["logs/refs/remotes", "refs/remotes"].map { ci(regexEscape($0)) + "/[^/]+" }
+        return [gitEntrySource,
+                gitBlanketSource + "(" + ci("worktrees") + "(/[^/]+)?|" + ci("modules") + "(/[^/]+)*)$",
+                gitBlanketSource + gitSubfolderSource + "(" + (names + remotes).joined(separator: "|") + ")$"]
+    }
+
+    static var gitHeadFolderFilter: String {
+        "(require-all (require-any " + gitHeadFolderSources.map { "(regex \(quote($0)))" }.joined(separator: " ")
+            + ") (vnode-type DIRECTORY))"
     }
 
     /// Mach services bash and the standard CLI tools need. Derived empirically
@@ -91,15 +180,55 @@ enum SandboxProfile {
     ///   worktrees, modules and every unknown name stay denied (Ruling 77j replaced
     ///   the earlier name DENYLIST, which missed config.worktree);
     /// - `.envrc` / `.direnv` (direnv).
-    /// Residual (documented): a bare repo dir NOT named `.git` is writable, but
-    /// the owner's git only runs it if something points at it — which is denied
-    /// — or the owner runs git inside it directly.
+    /// Ruling 84a closes the old residual (a bare repository NOT named `*.git`): it needs a
+    /// `HEAD`, and no run may create one outside git's own HEAD locations (`headDenyFilter`).
     static var otherAutorunRegexSources: [String] {
-        [#"/\."# + ci("git") + "$", #"/\."# + ci("envrc") + "$", #"/\."# + ci("direnv") + "(/|$)"]
+        [gitEntrySource, #"/\."# + ci("envrc") + "$", #"/\."# + ci("direnv") + "(/|$)"]
     }
 
-    /// Anything under any `.git` (denied first; the allowlist is re-allowed after it).
-    static var gitBlanketSource: String { #"/\."# + ci("git") + "/" }
+    /// Ruling 78b: a git folder is ANY path component ending in `.git` (a working copy's
+    /// `.git`, and bare repositories named `proj.git`, whose hooks run on the owner's push).
+    /// Its entry itself: never created, renamed, replaced or removed.
+    static var gitEntrySource: String { #"\."# + ci("git") + "$" }
+
+    /// Anything under any git folder (denied first; the allowlist is re-allowed after it).
+    static var gitBlanketSource: String { #"\."# + ci("git") + "/" }
+
+    /// Ruling 78b: inside a git folder, a linked worktree's admin folder `worktrees/<n>/`
+    /// and a submodule's git folder `modules/**/` get the same allowlist (their config,
+    /// config.worktree, commondir, gitdir and hooks stay denied: not on it).
+    static var gitSubfolderSource: String {
+        "((" + ci("worktrees") + "/[^/]+|" + ci("modules") + "(/[^/]+)+)/)?"
+    }
+
+    /// Ruling 81f: how APFS folds names, for the characters that fold to ASCII letters
+    /// (identical to the backend's `classifier.apfs_fold`). İ and ı don't fold to i.
+    static let apfsFoldTable: [Unicode.Scalar: String] = [
+        "\u{017F}": "s", "\u{212A}": "k", "\u{00DF}": "ss", "\u{1E9E}": "ss", "\u{FB00}": "ff",
+        "\u{FB01}": "fi", "\u{FB02}": "fl", "\u{FB03}": "ffi", "\u{FB04}": "ffl", "\u{FB05}": "st",
+        "\u{FB06}": "st",
+    ]
+
+    /// `text` with ASCII letters lowercased and the letters APFS folds to ASCII replaced.
+    static func apfsFold(_ text: String) -> String {
+        var out = ""
+        for scalar in text.unicodeScalars {
+            if let folded = apfsFoldTable[scalar] {
+                out += folded
+            } else if (0x41...0x5A).contains(scalar.value) {
+                out.unicodeScalars.append(Unicode.Scalar(scalar.value + 0x20)!)
+            } else {
+                out.unicodeScalars.append(scalar)
+            }
+        }
+        return out
+    }
+
+    /// Ruling 78b: `path` is a git folder (a component ending in `.git`) or inside one.
+    static func isInsideGitDir(_ path: String) -> Bool {
+        let folded = apfsFold(path)
+        return folded.hasSuffix(".git") || folded.contains(".git/")
+    }
 
     /// Ruling 77j: the folders (and everything in them) ordinary git work writes inside
     /// a `.git`, and the files (each also with a `.lock` suffix). Identical to the
@@ -117,7 +246,7 @@ enum SandboxProfile {
     /// Files numbered by git: `BISECT_*`, `index.stash.<pid>` (stash) and
     /// `next-index-<pid>.lock` (a partial commit).
     static var gitAllowSources: [String] {
-        let prefix = #"/\."# + ci("git") + "/"
+        let prefix = gitBlanketSource + gitSubfolderSource
         let lock = #"(\."# + ci("lock") + ")?$"
         let files = gitWritableFiles.map { ci(regexEscape($0)) }
             + [ci("BISECT_") + "[A-Za-z_]+", ci("index") + #"\."# + ci("stash") + #"\.[0-9]+"#,
@@ -129,16 +258,62 @@ enum SandboxProfile {
     /// `objects` and `objects/info` entries themselves (so a prepared folder holding an
     /// alternates file can't be renamed into place).
     static var gitInnerDenySources: [String] {
-        let objects = #"/\."# + ci("git") + "/" + ci("objects")
+        gitObjectsDenySources + gitConfigLikeSources + [gitInfoDirSource, gitNonASCIISource]
+    }
+
+    /// Alternates files and the `objects` / `objects/info` entries themselves.
+    static var gitObjectsDenySources: [String] {
+        let objects = gitBlanketSource + gitSubfolderSource + ci("objects")
         return [objects + "/" + ci("info") + "/(" + ci("alternates") + "|" + ci("http-alternates") + ")$",
                 objects + "(/" + ci("info") + ")?$"]
     }
 
-    /// The deny filters that follow every allowlist allow: the inner denies, and no
-    /// symlink created anywhere under a `.git` (git never makes one there).
+    /// 78b addendum: what git reads as configuration or runs, at ANY depth under a git
+    /// folder (so no allowlisted folder, e.g. `modules/m/refs/x/`, can be dressed up as a
+    /// git folder a planted gitfile points at): `config`, `config.worktree`, `commondir`,
+    /// `gitdir` and anything in or named `hooks`.
+    static var gitConfigLikeSources: [String] {
+        let anyDepth = gitBlanketSource + "(.*/)?"
+        return [anyDepth + "(" + ["config", "config.worktree", "commondir", "gitdir"].map { ci(regexEscape($0)) }
+                    .joined(separator: "|") + ")$",
+                anyDepth + ci("hooks") + "(/|$)"]
+    }
+
+    /// 78b addendum: anything in or named `info` at any depth (the git folder's own info:
+    /// attributes, exclude, sparse-checkout); `objects/info` is re-allowed after it.
+    static var gitInfoDirSource: String { gitBlanketSource + "(.*/)?" + ci("info") + "(/|$)" }
+
+    /// 81f addendum: no name with a non-ASCII byte anywhere under a git folder. The sandbox
+    /// folds ſ, Kelvin K, ﬁ/ﬀ/… and ß to ASCII BEFORE it matches (probed by the lane S
+    /// review), so this deny fires only for letters that don't fold (é, İ, Ω, …); a folded
+    /// name (`alternateſ`, `conﬁg`, `hooKs`) is judged by the ASCII rules, as APFS names it,
+    /// and so still can't reach a protected name. `gitDirWriteAllowed` (and the backend's
+    /// twin) deny every non-ASCII name as written: stricter than the sandbox, the safe
+    /// direction (a card or refusal where the sandbox would allow the write).
+    static var gitNonASCIISource: String { gitBlanketSource + ".*[^ -~]" }
+
+    /// What git writes in `objects/info` (packs, commit-graph, commit-graphs/…), re-allowed
+    /// after the `info` deny; alternates and the config-like names are denied again after.
+    static var gitObjectsInfoSource: String {
+        gitBlanketSource + gitSubfolderSource + ci("objects") + "/" + ci("info") + "/([^/]+|"
+            + ci("commit-graphs") + "/[^/]+)$"
+    }
+
     static var gitInnerDenyFilters: [String] {
         gitInnerDenySources.map { "(regex \(quote($0)))" }
             + ["(require-all (regex \(quote(gitBlanketSource))) (vnode-type SYMLINK))"]
+    }
+
+    /// Denied again after the `objects/info` re-allow.
+    static var gitSecondDenyFilters: [String] {
+        (gitObjectsDenySources + gitConfigLikeSources + [gitNonASCIISource]).map { "(regex \(quote($0)))" }
+            + ["(require-all (regex \(quote(gitBlanketSource))) (vnode-type SYMLINK))"]
+    }
+
+    static func gitObjectsInfoRule(areas: [String]) -> String? {
+        guard !areas.isEmpty else { return nil }
+        return "(allow file-write* (require-all (require-any " + areas.joined(separator: " ")
+            + ") (regex \(quote(gitObjectsInfoSource)))))"
     }
 
     /// The allowlist, re-allowed only inside `areas` (subpath filters of writable folders).
@@ -153,15 +328,32 @@ enum SandboxProfile {
     /// everything else there and for the `.git` entry itself. Pure path logic (the same
     /// patterns as the profile; the backend's `classifier.git_dir_write_allowed` twin is
     /// pinned by tests/fixtures/shell/grant_rules.json).
-    static func gitDirWriteAllowed(_ path: String) -> Bool {
+    static func gitDirWriteAllowed(_ rawPath: String) -> Bool {
+        // 81f addendum: a non-ASCII name under a git folder is denied as written; everything
+        // else is judged APFS-folded. The sandbox itself folds ſ/K/ﬁ/ß to ASCII before it
+        // matches, so for those letters this is stricter than the profile (the safe way).
+        let rawRange = NSRange(rawPath.startIndex..., in: rawPath)
+        if gitNonASCIIPattern?.firstMatch(in: rawPath, range: rawRange) != nil { return false }
+        let path = apfsFold(rawPath)                     // Ruling 81f
         let range = NSRange(path.startIndex..., in: path)
         func matches(_ regex: NSRegularExpression?) -> Bool { regex?.firstMatch(in: path, range: range) != nil }
         if matches(gitEntryPattern) { return false }
         guard matches(gitBlanketPattern) else { return true }
-        return gitAllowPatterns.contains(where: matches) && !gitInnerDenyPatterns.contains(where: matches)
+        // The profile's rules in order (a later match wins).
+        var allowed = gitAllowPatterns.contains(where: matches)
+        if gitInnerDenyPatterns.contains(where: matches) { allowed = false }
+        if matches(gitObjectsInfoPattern) { allowed = true }
+        if gitSecondDenyPatterns.contains(where: matches) { allowed = false }
+        return allowed
     }
 
-    private static let gitEntryPattern = try? NSRegularExpression(pattern: #"/\."# + ci("git") + "$")
+    private static let gitNonASCIIPattern = try? NSRegularExpression(pattern: gitNonASCIISource,
+                                                                     options: [.dotMatchesLineSeparators])
+    private static let gitObjectsInfoPattern = try? NSRegularExpression(pattern: gitObjectsInfoSource)
+    private static let gitSecondDenyPatterns: [NSRegularExpression?] =
+        (gitObjectsDenySources + gitConfigLikeSources).map { try? NSRegularExpression(pattern: $0) }
+
+    private static let gitEntryPattern = try? NSRegularExpression(pattern: gitEntrySource)
     private static let gitBlanketPattern = try? NSRegularExpression(pattern: gitBlanketSource)
     private static let gitAllowPatterns: [NSRegularExpression?] = gitAllowSources.map {
         try? NSRegularExpression(pattern: $0)
@@ -179,7 +371,7 @@ enum SandboxProfile {
     }
 
     /// Every `.git` entry itself (any case).
-    static var gitEntryDenyRegex: String { "(regex \(quote(#"/\."# + ci("git") + "$")))" }
+    static var gitEntryDenyRegex: String { "(regex \(quote(gitEntrySource)))" }
 
     /// The path's last component is `.git` (any case).
     static func isGitDirectory(_ url: URL) -> Bool {
@@ -223,7 +415,7 @@ enum SandboxProfile {
         // unsandboxed tools read or run — EVERYTHING under any `.git` (Ruling 77j) and
         // direnv — anywhere under the roots. The regex matches the path the kernel
         // checks (already resolved), so a symlink can't dodge it.
-        let denied = deniedWrites.flatMap(denyFilters) + Self.otherAutorunRegexSources.map { "(regex \(quote($0)))" }
+        let denied = deniedWrites.flatMap { denyFilters($0, carveOuts: true) } + Self.otherAutorunRegexSources.map { "(regex \(quote($0)))" }
         let gitBlanket = "(regex \(quote(Self.gitBlanketSource)))"
         // Ruling 77j: then ONLY the allowlist inside a `.git` (objects, refs, logs, index,
         // HEAD, merge/rebase state, …), and only inside writable folders; then the home
@@ -233,6 +425,8 @@ enum SandboxProfile {
             lines.append("(deny file-write* " + (denied + [gitBlanket]).joined(separator: " ") + ")")
             if let allow = Self.gitAllowRule(areas: areas) { lines.append(allow) }
             lines.append("(deny file-write* " + (denied + Self.gitInnerDenyFilters).joined(separator: " ") + ")")
+            if let info = Self.gitObjectsInfoRule(areas: areas) { lines.append(info) }
+            lines.append("(deny file-write* " + (denied + Self.gitSecondDenyFilters).joined(separator: " ") + ")")
         }
         gitWork(in: areas)
 
@@ -265,11 +459,14 @@ enum SandboxProfile {
             if !gitDirs.isEmpty {
                 let entries = newGitDirs.flatMap { allowFilters($0, directory: false) }
                 if let allow = Self.gitAllowRule(areas: gitDirs) { lines.append(allow) }
+                lines.append("(deny file-write* " + Self.gitInnerDenyFilters.joined(separator: " ") + ")")
+                if let info = Self.gitObjectsInfoRule(areas: gitDirs) { lines.append(info) }
+                lines.append("(deny file-write* " + Self.gitSecondDenyFilters.joined(separator: " ") + ")")
+                // The new repository's own top-level config (and its lock), regular files only.
                 let configs = newGitDirs.flatMap { git in
                     ["config", "config.lock"].flatMap { allowFilters(git.appendingPathComponent($0), directory: false) }
                 }.map { "(require-all \($0) (vnode-type REGULAR-FILE))" }
                 lines.append("(allow file-write* " + configs.joined(separator: " ") + ")")
-                lines.append("(deny file-write* " + Self.gitInnerDenyFilters.joined(separator: " ") + ")")
                 // git init makes `objects` and `objects/info` (created as directories only).
                 let objectDirs = newGitDirs.flatMap { git in
                     ["objects", "objects/info"].flatMap { allowFilters(git.appendingPathComponent($0), directory: false) }
@@ -319,7 +516,13 @@ enum SandboxProfile {
             }
         }
 
-        let hard = hardDeniedWrites.flatMap(denyFilters)
+        // Ruling 84a: after every allow above, for every kind of run: a `HEAD` only at git's own
+        // HEAD locations (git init/clone write theirs inside the new `.git`), and no folder
+        // that can hold one is renamed or removed.
+        lines.append("(deny file-write* " + Self.headDenyFilter + ")")
+        lines.append("(deny file-write-unlink " + Self.gitHeadFolderFilter + ")")
+
+        let hard = hardDeniedWrites.flatMap { denyFilters($0) }
         if !hard.isEmpty { lines.append("(deny file-write* " + hard.joined(separator: " ") + ")") }
 
         // I5: no other terminal is readable or writable (keystroke theft), only
@@ -352,6 +555,10 @@ enum SandboxProfile {
         if allowOpen { machAllow.append("(global-name-regex \(quote(Self.launchServicesMachRegex)))") }
         lines.append("(allow mach-lookup " + machAllow.joined(separator: " ") + ")")
 
+        // Ruling 76e: an approved network run may serve on loopback (dev servers). SBPL can't
+        // narrow binding or accepting to loopback: its `(local ip "localhost:*")` filter also
+        // matches a bind to 0.0.0.0 and a connection arriving on a LAN address (probed with
+        // sandbox-exec), so a network run's profile leaves the network open, as before.
         if !allowNetwork { lines.append("(deny network*)") }
         return lines.joined(separator: "\n") + "\n"
     }
@@ -366,8 +573,10 @@ enum SandboxProfile {
     }
 
     /// Deny rules cover the resolved path AND the path as given, so a symlink
-    /// in either never opens a hole.
-    private static func denyFilters(_ url: URL) -> [String] {
+    /// in either never opens a hole. `carveOuts`: a denied `Library` folder leaves out what
+    /// lies inside iCloud Drive and inside each CloudStorage provider's folder (Ruling 84c),
+    /// in every spelling.
+    private static func denyFilters(_ url: URL, carveOuts: Bool = false) -> [String] {
         guard url.isFileURL else { return [] }
         if url.lastPathComponent == dotEntriesComponent {
             let parent = url.deletingLastPathComponent().path
@@ -375,7 +584,16 @@ enum SandboxProfile {
                 "(regex \(quote("^" + regexEscape($0 == "/" ? "" : $0) + "/\\.")))"
             }
         }
-        return spellings([canonicalPath(url.path), lexical(url.path)]).map { "(subpath \(quote($0)))" }
+        let paths = spellings([canonicalPath(url.path), lexical(url.path)])
+        guard carveOuts, url.lastPathComponent.lowercased() == "library" else {
+            return paths.map { "(subpath \(quote($0)))" }
+        }
+        return paths.map { path in
+            let carved = paths.map {
+                "(require-not (regex \(quote("^" + regexEscape($0) + "/" + libraryCarveOutSource))))"
+            }
+            return "(require-all (subpath \(quote(path))) " + carved.joined(separator: " ") + ")"
+        }
     }
 
     /// Ruling 77b: every spelling of a path, with its `/System/Volumes/Data`
@@ -424,6 +642,7 @@ enum SandboxProfile {
             }
             for root in Set([canonicalPath(denied.path), lexical(denied.path)].compactMap { $0 }) {
                 let r = root.lowercased()
+                if isInsideLibraryCarveOut(path, deniedRoot: r) { continue }     // Ruling 84c
                 if path == r || path.hasPrefix(r + "/") { return true }
             }
         }

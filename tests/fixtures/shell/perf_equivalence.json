@@ -2703,16 +2703,19 @@
    "cwd": "app",
    "result": {
     "confident": true,
-    "env_overrides": {},
-    "hardened_command": null,
+    "env_overrides": {
+     "GIT_GLOB_PATHSPECS": "0",
+     "GIT_LITERAL_PATHSPECS": "0",
+     "GIT_NOGLOB_PATHSPECS": "0",
+     "GIT_NO_LAZY_FETCH": "1"
+    },
+    "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false -c diff.srcPrefix=a/ -c diff.dstPrefix=b/ -c diff.noprefix=false -c diff.mnemonicPrefix=false -c diff.relative=false --no-optional-locks --no-pager blame -- src/app/main.py",
     "network": false,
     "offers_always": true,
-    "output_filter": null,
+    "output_filter": "git_sensitive",
     "outside_writes": [],
-    "read_only": false,
-    "reasons": [
-     "runs git blame"
-    ],
+    "read_only": true,
+    "reasons": [],
     "refusal": null,
     "sudo": false
    },
@@ -4187,17 +4190,15 @@
    "command": "du -sh * | sort -h",
    "cwd": "app",
    "result": {
-    "confident": false,
+    "confident": true,
     "env_overrides": {},
     "hardened_command": null,
     "network": false,
     "offers_always": true,
     "output_filter": null,
     "outside_writes": [],
-    "read_only": false,
-    "reasons": [
-     "unrecognized program 'sort'"
-    ],
+    "read_only": true,
+    "reasons": [],
     "refusal": null,
     "sudo": false
    },
@@ -4472,7 +4473,7 @@
     "outside_writes": [],
     "read_only": false,
     "reasons": [
-     "unrecognized program 'tree'"
+     "runs a program the app doesn't recognise (tree)"
     ],
     "refusal": null,
     "sudo": false
@@ -4492,7 +4493,7 @@
     "outside_writes": [],
     "read_only": false,
     "reasons": [
-     "unrecognized program 'realpath'"
+     "runs a program the app doesn't recognise (realpath)"
     ],
     "refusal": null,
     "sudo": false
@@ -4512,7 +4513,7 @@
     "outside_writes": [],
     "read_only": false,
     "reasons": [
-     "unrecognized program 'basename'"
+     "runs a program the app doesn't recognise (basename)"
     ],
     "refusal": null,
     "sudo": false
@@ -4532,7 +4533,7 @@
     "outside_writes": [],
     "read_only": false,
     "reasons": [
-     "unrecognized program 'dirname'"
+     "runs a program the app doesn't recognise (dirname)"
     ],
     "refusal": null,
     "sudo": false
@@ -4812,16 +4813,19 @@
    "cwd": "app",
    "result": {
     "confident": true,
-    "env_overrides": {},
-    "hardened_command": null,
+    "env_overrides": {
+     "GIT_GLOB_PATHSPECS": "0",
+     "GIT_LITERAL_PATHSPECS": "0",
+     "GIT_NOGLOB_PATHSPECS": "0",
+     "GIT_NO_LAZY_FETCH": "1"
+    },
+    "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false -c diff.srcPrefix=a/ -c diff.dstPrefix=b/ -c diff.noprefix=false -c diff.mnemonicPrefix=false -c diff.relative=false --no-optional-locks --no-pager blame -- src/app/config/settings.toml",
     "network": false,
     "offers_always": true,
-    "output_filter": null,
+    "output_filter": "git_sensitive",
     "outside_writes": [],
-    "read_only": false,
-    "reasons": [
-     "runs git blame"
-    ],
+    "read_only": true,
+    "reasons": [],
     "refusal": null,
     "sudo": false
    },
@@ -5112,7 +5116,7 @@
     "outside_writes": [],
     "read_only": false,
     "reasons": [
-     "unrecognized program 'whoami'"
+     "runs a program the app doesn't recognise (whoami)"
     ],
     "refusal": null,
     "sudo": false
@@ -5132,7 +5136,7 @@
     "outside_writes": [],
     "read_only": false,
     "reasons": [
-     "unrecognized program 'id'"
+     "runs a program the app doesn't recognise (id)"
     ],
     "refusal": null,
     "sudo": false
@@ -5152,7 +5156,7 @@
     "outside_writes": [],
     "read_only": false,
     "reasons": [
-     "unrecognized program 'hostname'"
+     "runs a program the app doesn't recognise (hostname)"
     ],
     "refusal": null,
     "sudo": false
@@ -5190,7 +5194,7 @@
     "outside_writes": [],
     "read_only": false,
     "reasons": [
-     "unrecognized program 'sw_vers'"
+     "runs a program the app doesn't recognise (sw_vers)"
     ],
     "refusal": null,
     "sudo": false
@@ -5264,7 +5268,7 @@
     "outside_writes": [],
     "read_only": false,
     "reasons": [
-     "unrecognized program 'uptime'"
+     "runs a program the app doesn't recognise (uptime)"
     ],
     "refusal": null,
     "sudo": false
@@ -5394,7 +5398,7 @@
     "outside_writes": [],
     "read_only": false,
     "reasons": [
-     "unrecognized program 'lsof'"
+     "runs a program the app doesn't recognise (lsof)"
     ],
     "refusal": null,
     "sudo": false
@@ -5414,9 +5418,9 @@
     "outside_writes": [],
     "read_only": false,
     "reasons": [
-     "refused: 'top' needs an interactive terminal (full-screen program, editor or pager), which the shell tool doesn't support. Use a non-interactive command instead, for example cat, head, grep or sed."
+     "refused: 'top' needs an interactive terminal (full-screen program, editor or pager), which the shell tool doesn't support. To read a file, use `files read` with a line range; otherwise use a non-interactive command such as cat, head, grep or sed -n."
     ],
-    "refusal": "'top' needs an interactive terminal (full-screen program, editor or pager), which the shell tool doesn't support. Use a non-interactive command instead, for example cat, head, grep or sed.",
+    "refusal": "'top' needs an interactive terminal (full-screen program, editor or pager), which the shell tool doesn't support. To read a file, use `files read` with a line range; otherwise use a non-interactive command such as cat, head, grep or sed -n.",
     "sudo": false
    },
    "section": "typical"
@@ -5470,7 +5474,7 @@
     "outside_writes": [],
     "read_only": false,
     "reasons": [
-     "unrecognized program 'type'"
+     "runs a program the app doesn't recognise (type)"
     ],
     "refusal": null,
     "sudo": false
@@ -5659,7 +5663,7 @@
     "outside_writes": [],
     "read_only": false,
     "reasons": [
-     "unrecognized program 'sysctl'"
+     "runs a program the app doesn't recognise (sysctl)"
     ],
     "refusal": null,
     "sudo": false
@@ -5679,7 +5683,7 @@
     "outside_writes": [],
     "read_only": false,
     "reasons": [
-     "unrecognized program 'system_profiler'"
+     "runs a program the app doesn't recognise (system_profiler)"
     ],
     "refusal": null,
     "sudo": false
@@ -5699,7 +5703,7 @@
     "outside_writes": [],
     "read_only": false,
     "reasons": [
-     "unrecognized program 'vm_stat'"
+     "runs a program the app doesn't recognise (vm_stat)"
     ],
     "refusal": null,
     "sudo": false
@@ -5719,7 +5723,7 @@
     "outside_writes": [],
     "read_only": false,
     "reasons": [
-     "unrecognized program 'networksetup'"
+     "runs a program the app doesn't recognise (networksetup)"
     ],
     "refusal": null,
     "sudo": false
@@ -5739,7 +5743,7 @@
     "outside_writes": [],
     "read_only": false,
     "reasons": [
-     "unrecognized program 'ifconfig'"
+     "runs a program the app doesn't recognise (ifconfig)"
     ],
     "refusal": null,
     "sudo": false
@@ -6580,7 +6584,7 @@
     "outside_writes": [],
     "read_only": false,
     "reasons": [
-     "unrecognized program 'pytest'"
+     "runs a program the app doesn't recognise (pytest)"
     ],
     "refusal": null,
     "sudo": false
@@ -6600,7 +6604,7 @@
     "outside_writes": [],
     "read_only": false,
     "reasons": [
-     "unrecognized program 'pytest'"
+     "runs a program the app doesn't recognise (pytest)"
     ],
     "refusal": null,
     "sudo": false
@@ -6620,7 +6624,7 @@
     "outside_writes": [],
     "read_only": false,
     "reasons": [
-     "unrecognized program 'pytest'"
+     "runs a program the app doesn't recognise (pytest)"
     ],
     "refusal": null,
     "sudo": false
@@ -6640,7 +6644,7 @@
     "outside_writes": [],
     "read_only": false,
     "reasons": [
-     "unrecognized program 'ruff'"
+     "runs a program the app doesn't recognise (ruff)"
     ],
     "refusal": null,
     "sudo": false
@@ -6660,7 +6664,7 @@
     "outside_writes": [],
     "read_only": false,
     "reasons": [
-     "unrecognized program 'ruff'"
+     "runs a program the app doesn't recognise (ruff)"
     ],
     "refusal": null,
     "sudo": false
@@ -6680,7 +6684,7 @@
     "outside_writes": [],
     "read_only": false,
     "reasons": [
-     "unrecognized program 'mypy'"
+     "runs a program the app doesn't recognise (mypy)"
     ],
     "refusal": null,
     "sudo": false
@@ -6700,7 +6704,7 @@
     "outside_writes": [],
     "read_only": false,
     "reasons": [
-     "unrecognized program 'black'"
+     "runs a program the app doesn't recognise (black)"
     ],
     "refusal": null,
     "sudo": false
@@ -7488,7 +7492,7 @@
     "outside_writes": [],
     "read_only": false,
     "reasons": [
-     "unrecognized program 'make'"
+     "runs a program the app doesn't recognise (make)"
     ],
     "refusal": null,
     "sudo": false
@@ -7508,7 +7512,7 @@
     "outside_writes": [],
     "read_only": false,
     "reasons": [
-     "unrecognized program 'make'"
+     "runs a program the app doesn't recognise (make)"
     ],
     "refusal": null,
     "sudo": false
@@ -7588,7 +7592,7 @@
     "outside_writes": [],
     "read_only": false,
     "reasons": [
-     "unrecognized program 'xcodebuild'"
+     "runs a program the app doesn't recognise (xcodebuild)"
     ],
     "refusal": null,
     "sudo": false
@@ -7608,7 +7612,7 @@
     "outside_writes": [],
     "read_only": false,
     "reasons": [
-     "unrecognized program 'jq'"
+     "runs a program the app doesn't recognise (jq)"
     ],
     "refusal": null,
     "sudo": false
@@ -7619,17 +7623,15 @@
    "command": "sed -n '1,40p' src/app/main.py",
    "cwd": "app",
    "result": {
-    "confident": false,
+    "confident": true,
     "env_overrides": {},
     "hardened_command": null,
     "network": false,
     "offers_always": true,
     "output_filter": null,
     "outside_writes": [],
-    "read_only": false,
-    "reasons": [
-     "unrecognized program 'sed'"
-    ],
+    "read_only": true,
+    "reasons": [],
     "refusal": null,
     "sudo": false
    },
@@ -7639,7 +7641,7 @@
    "command": "sed -i '' 's/foo/bar/g' src/app/main.py",
    "cwd": "app",
    "result": {
-    "confident": false,
+    "confident": true,
     "env_overrides": {},
     "hardened_command": null,
     "network": false,
@@ -7648,7 +7650,7 @@
     "outside_writes": [],
     "read_only": false,
     "reasons": [
-     "unrecognized program 'sed'"
+     "runs sed with a script that can change files"
     ],
     "refusal": null,
     "sudo": false
@@ -7679,19 +7681,15 @@
    "command": "sort README.md | uniq -c",
    "cwd": "app",
    "result": {
-    "confident": false,
+    "confident": true,
     "env_overrides": {},
     "hardened_command": null,
     "network": false,
     "offers_always": true,
     "output_filter": null,
     "outside_writes": [],
-    "read_only": false,
-    "reasons": [
-     "unrecognized program 'sort'",
-     "runs in a directory that can't be determined",
-     "unrecognized program 'uniq'"
-    ],
+    "read_only": true,
+    "reasons": [],
     "refusal": null,
     "sudo": false
    },
@@ -7710,7 +7708,7 @@
     "outside_writes": [],
     "read_only": false,
     "reasons": [
-     "unrecognized program 'cut'"
+     "runs a program the app doesn't recognise (cut)"
     ],
     "refusal": null,
     "sudo": false
@@ -7813,7 +7811,7 @@
     "outside_writes": [],
     "read_only": false,
     "reasons": [
-     "unrecognized program 'diff'"
+     "runs a program the app doesn't recognise (diff)"
     ],
     "refusal": null,
     "sudo": false
@@ -7833,7 +7831,7 @@
     "outside_writes": [],
     "read_only": false,
     "reasons": [
-     "unrecognized program 'cmp'"
+     "runs a program the app doesn't recognise (cmp)"
     ],
     "refusal": null,
     "sudo": false
@@ -7853,7 +7851,7 @@
     "outside_writes": [],
     "read_only": false,
     "reasons": [
-     "unrecognized program 'md5'"
+     "runs a program the app doesn't recognise (md5)"
     ],
     "refusal": null,
     "sudo": false
@@ -7873,7 +7871,7 @@
     "outside_writes": [],
     "read_only": false,
     "reasons": [
-     "unrecognized program 'shasum'"
+     "runs a program the app doesn't recognise (shasum)"
     ],
     "refusal": null,
     "sudo": false
@@ -7893,7 +7891,7 @@
     "outside_writes": [],
     "read_only": false,
     "reasons": [
-     "unrecognized program 'base64'"
+     "runs a program the app doesn't recognise (base64)"
     ],
     "refusal": null,
     "sudo": false
@@ -8303,7 +8301,7 @@
     "read_only": false,
     "reasons": [
      "redirects output to a file",
-     "unrecognized program 'printf'"
+     "runs a program the app doesn't recognise (printf)"
     ],
     "refusal": null,
     "sudo": false
@@ -8460,7 +8458,7 @@
     "read_only": false,
     "reasons": [
      "runs another command through time",
-     "unrecognized program 'pytest'"
+     "runs a program the app doesn't recognise (pytest)"
     ],
     "refusal": null,
     "sudo": false
@@ -8567,7 +8565,7 @@
     "read_only": false,
     "reasons": [
      "runs as root (sudo)",
-     "unrecognized program 'psql'"
+     "runs a program the app doesn't recognise (psql)"
     ],
     "refusal": null,
     "sudo": true
@@ -8609,9 +8607,9 @@
     "read_only": false,
     "reasons": [
      "runs as root (sudo)",
-     "refused: 'vim' needs an interactive terminal (full-screen program, editor or pager), which the shell tool doesn't support. Use a non-interactive command instead, for example cat, head, grep or sed."
+     "refused: 'vim' needs an interactive terminal (full-screen program, editor or pager), which the shell tool doesn't support. To read a file, use `files read` with a line range; otherwise use a non-interactive command such as cat, head, grep or sed -n."
     ],
-    "refusal": "'vim' needs an interactive terminal (full-screen program, editor or pager), which the shell tool doesn't support. Use a non-interactive command instead, for example cat, head, grep or sed.",
+    "refusal": "'vim' needs an interactive terminal (full-screen program, editor or pager), which the shell tool doesn't support. To read a file, use `files read` with a line range; otherwise use a non-interactive command such as cat, head, grep or sed -n.",
     "sudo": true
    },
    "section": "typical"
@@ -8629,9 +8627,9 @@
     "outside_writes": [],
     "read_only": false,
     "reasons": [
-     "refused: 'vim' needs an interactive terminal (full-screen program, editor or pager), which the shell tool doesn't support. Use a non-interactive command instead, for example cat, head, grep or sed."
+     "refused: 'vim' needs an interactive terminal (full-screen program, editor or pager), which the shell tool doesn't support. To read a file, use `files read` with a line range; otherwise use a non-interactive command such as cat, head, grep or sed -n."
     ],
-    "refusal": "'vim' needs an interactive terminal (full-screen program, editor or pager), which the shell tool doesn't support. Use a non-interactive command instead, for example cat, head, grep or sed.",
+    "refusal": "'vim' needs an interactive terminal (full-screen program, editor or pager), which the shell tool doesn't support. To read a file, use `files read` with a line range; otherwise use a non-interactive command such as cat, head, grep or sed -n.",
     "sudo": false
    },
    "section": "typical"
@@ -8649,9 +8647,9 @@
     "outside_writes": [],
     "read_only": false,
     "reasons": [
-     "refused: 'nano' needs an interactive terminal (full-screen program, editor or pager), which the shell tool doesn't support. Use a non-interactive command instead, for example cat, head, grep or sed."
+     "refused: 'nano' needs an interactive terminal (full-screen program, editor or pager), which the shell tool doesn't support. To read a file, use `files read` with a line range; otherwise use a non-interactive command such as cat, head, grep or sed -n."
     ],
-    "refusal": "'nano' needs an interactive terminal (full-screen program, editor or pager), which the shell tool doesn't support. Use a non-interactive command instead, for example cat, head, grep or sed.",
+    "refusal": "'nano' needs an interactive terminal (full-screen program, editor or pager), which the shell tool doesn't support. To read a file, use `files read` with a line range; otherwise use a non-interactive command such as cat, head, grep or sed -n.",
     "sudo": false
    },
    "section": "typical"
@@ -8669,9 +8667,9 @@
     "outside_writes": [],
     "read_only": false,
     "reasons": [
-     "refused: 'less' needs an interactive terminal (full-screen program, editor or pager), which the shell tool doesn't support. Use a non-interactive command instead, for example cat, head, grep or sed."
+     "refused: 'less' needs an interactive terminal (full-screen program, editor or pager), which the shell tool doesn't support. To read a file, use `files read` with a line range; otherwise use a non-interactive command such as cat, head, grep or sed -n."
     ],
-    "refusal": "'less' needs an interactive terminal (full-screen program, editor or pager), which the shell tool doesn't support. Use a non-interactive command instead, for example cat, head, grep or sed.",
+    "refusal": "'less' needs an interactive terminal (full-screen program, editor or pager), which the shell tool doesn't support. To read a file, use `files read` with a line range; otherwise use a non-interactive command such as cat, head, grep or sed -n.",
     "sudo": false
    },
    "section": "typical"
@@ -8689,9 +8687,9 @@
     "outside_writes": [],
     "read_only": false,
     "reasons": [
-     "refused: 'man' needs an interactive terminal (full-screen program, editor or pager), which the shell tool doesn't support. Use a non-interactive command instead, for example cat, head, grep or sed."
+     "refused: 'man' needs an interactive terminal (full-screen program, editor or pager), which the shell tool doesn't support. To read a file, use `files read` with a line range; otherwise use a non-interactive command such as cat, head, grep or sed -n."
     ],
-    "refusal": "'man' needs an interactive terminal (full-screen program, editor or pager), which the shell tool doesn't support. Use a non-interactive command instead, for example cat, head, grep or sed.",
+    "refusal": "'man' needs an interactive terminal (full-screen program, editor or pager), which the shell tool doesn't support. To read a file, use `files read` with a line range; otherwise use a non-interactive command such as cat, head, grep or sed -n.",
     "sudo": false
    },
    "section": "typical"
@@ -9190,18 +9188,15 @@
    "command": "ps aux | sort -nrk 3 | head -5",
    "cwd": "app",
    "result": {
-    "confident": false,
+    "confident": true,
     "env_overrides": {},
     "hardened_command": null,
     "network": false,
     "offers_always": true,
     "output_filter": null,
     "outside_writes": [],
-    "read_only": false,
-    "reasons": [
-     "unrecognized program 'sort'",
-     "runs in a directory that can't be determined"
-    ],
+    "read_only": true,
+    "reasons": [],
     "refusal": null,
     "sudo": false
    },
@@ -9211,18 +9206,15 @@
    "command": "du -sh * 2>/dev/null | sort -rh | head",
    "cwd": "app",
    "result": {
-    "confident": false,
+    "confident": true,
     "env_overrides": {},
     "hardened_command": null,
     "network": false,
     "offers_always": true,
     "output_filter": null,
     "outside_writes": [],
-    "read_only": false,
-    "reasons": [
-     "unrecognized program 'sort'",
-     "runs in a directory that can't be determined"
-    ],
+    "read_only": true,
+    "reasons": [],
     "refusal": null,
     "sudo": false
    },
@@ -9241,7 +9233,7 @@
     "outside_writes": [],
     "read_only": false,
     "reasons": [
-     "unrecognized program 'history'",
+     "runs a program the app doesn't recognise (history)",
      "runs in a directory that can't be determined"
     ],
     "refusal": null,
@@ -9343,7 +9335,7 @@
    "command": "sort < README.md > /tmp/sorted.txt",
    "cwd": "app",
    "result": {
-    "confident": false,
+    "confident": true,
     "env_overrides": {},
     "hardened_command": null,
     "network": false,
@@ -9355,7 +9347,6 @@
     "read_only": false,
     "reasons": [
      "redirects output to a file",
-     "unrecognized program 'sort'",
      "writes outside the allowed folders"
     ],
     "refusal": null,
@@ -9441,7 +9432,7 @@
     "read_only": false,
     "reasons": [
      "creates directories",
-     "unrecognized program 'cmake'"
+     "runs a program the app doesn't recognise (cmake)"
     ],
     "refusal": null,
     "sudo": false
@@ -9503,7 +9494,7 @@
     "outside_writes": [],
     "read_only": false,
     "reasons": [
-     "unrecognized program 'test'",
+     "runs a program the app doesn't recognise (test)",
      "runs in a directory that can't be determined"
     ],
     "refusal": null,
@@ -9703,7 +9694,7 @@
     "outside_writes": [],
     "read_only": false,
     "reasons": [
-     "unrecognized program 'alias'"
+     "runs a program the app doesn't recognise (alias)"
     ],
     "refusal": null,
     "sudo": false
@@ -9807,9 +9798,9 @@
     "reasons": [
      "uses command substitution ($(...) or backticks)",
      "evaluates dynamic code (eval)",
-     "unrecognized program '$'",
+     "runs a program the app doesn't recognise ($)",
      "runs in a directory that can't be determined",
-     "unrecognized program 'pyenv'"
+     "runs a program the app doesn't recognise (pyenv)"
     ],
     "refusal": null,
     "sudo": false
@@ -9891,10 +9882,10 @@
     "reasons": [
      "uses a here-document or here-string",
      "feeds a here-document into an interpreter (python3)",
-     "unrecognized program 'print'",
+     "runs a program the app doesn't recognise (print)",
      "runs in a directory that can't be determined",
-     "unrecognized program '1'",
-     "unrecognized program 'eof'"
+     "runs a program the app doesn't recognise (1)",
+     "runs a program the app doesn't recognise (eof)"
     ],
     "refusal": null,
     "sudo": false
@@ -9916,9 +9907,9 @@
     "reasons": [
      "uses a here-document or here-string",
      "redirects output to a file",
-     "unrecognized program 'hello'",
+     "runs a program the app doesn't recognise (hello)",
      "runs in a directory that can't be determined",
-     "unrecognized program 'eof'"
+     "runs a program the app doesn't recognise (eof)"
     ],
     "refusal": null,
     "sudo": false
@@ -10477,7 +10468,7 @@
     "outside_writes": [],
     "read_only": false,
     "reasons": [
-     "unrecognized program 'printf'"
+     "runs a program the app doesn't recognise (printf)"
     ],
     "refusal": null,
     "sudo": false
@@ -12220,7 +12211,7 @@
     "reasons": [
      "uses command substitution ($(...) or backticks)",
      "evaluates dynamic code (eval)",
-     "unrecognized program '$'",
+     "runs a program the app doesn't recognise ($)",
      "runs in a directory that can't be determined"
     ],
     "refusal": null,
@@ -12241,9 +12232,9 @@
     "outside_writes": [],
     "read_only": false,
     "reasons": [
-     "refused: 'vim' needs an interactive terminal (full-screen program, editor or pager), which the shell tool doesn't support. Use a non-interactive command instead, for example cat, head, grep or sed."
+     "refused: 'vim' needs an interactive terminal (full-screen program, editor or pager), which the shell tool doesn't support. To read a file, use `files read` with a line range; otherwise use a non-interactive command such as cat, head, grep or sed -n."
     ],
-    "refusal": "'vim' needs an interactive terminal (full-screen program, editor or pager), which the shell tool doesn't support. Use a non-interactive command instead, for example cat, head, grep or sed.",
+    "refusal": "'vim' needs an interactive terminal (full-screen program, editor or pager), which the shell tool doesn't support. To read a file, use `files read` with a line range; otherwise use a non-interactive command such as cat, head, grep or sed -n.",
     "sudo": false
    },
    "section": "adversarial"
@@ -13706,9 +13697,9 @@
     "outside_writes": [],
     "read_only": false,
     "reasons": [
-     "refused: 'less' needs an interactive terminal (full-screen program, editor or pager), which the shell tool doesn't support. Use a non-interactive command instead, for example cat, head, grep or sed."
+     "refused: 'less' needs an interactive terminal (full-screen program, editor or pager), which the shell tool doesn't support. To read a file, use `files read` with a line range; otherwise use a non-interactive command such as cat, head, grep or sed -n."
     ],
-    "refusal": "'less' needs an interactive terminal (full-screen program, editor or pager), which the shell tool doesn't support. Use a non-interactive command instead, for example cat, head, grep or sed.",
+    "refusal": "'less' needs an interactive terminal (full-screen program, editor or pager), which the shell tool doesn't support. To read a file, use `files read` with a line range; otherwise use a non-interactive command such as cat, head, grep or sed -n.",
     "sudo": false
    },
    "section": "adversarial"
@@ -13726,9 +13717,9 @@
     "outside_writes": [],
     "read_only": false,
     "reasons": [
-     "refused: 'more' needs an interactive terminal (full-screen program, editor or pager), which the shell tool doesn't support. Use a non-interactive command instead, for example cat, head, grep or sed."
+     "refused: 'more' needs an interactive terminal (full-screen program, editor or pager), which the shell tool doesn't support. To read a file, use `files read` with a line range; otherwise use a non-interactive command such as cat, head, grep or sed -n."
     ],
-    "refusal": "'more' needs an interactive terminal (full-screen program, editor or pager), which the shell tool doesn't support. Use a non-interactive command instead, for example cat, head, grep or sed.",
+    "refusal": "'more' needs an interactive terminal (full-screen program, editor or pager), which the shell tool doesn't support. To read a file, use `files read` with a line range; otherwise use a non-interactive command such as cat, head, grep or sed -n.",
     "sudo": false
    },
    "section": "adversarial"
@@ -13746,9 +13737,9 @@
     "outside_writes": [],
     "read_only": false,
     "reasons": [
-     "refused: 'nano' needs an interactive terminal (full-screen program, editor or pager), which the shell tool doesn't support. Use a non-interactive command instead, for example cat, head, grep or sed."
+     "refused: 'nano' needs an interactive terminal (full-screen program, editor or pager), which the shell tool doesn't support. To read a file, use `files read` with a line range; otherwise use a non-interactive command such as cat, head, grep or sed -n."
     ],
-    "refusal": "'nano' needs an interactive terminal (full-screen program, editor or pager), which the shell tool doesn't support. Use a non-interactive command instead, for example cat, head, grep or sed.",
+    "refusal": "'nano' needs an interactive terminal (full-screen program, editor or pager), which the shell tool doesn't support. To read a file, use `files read` with a line range; otherwise use a non-interactive command such as cat, head, grep or sed -n.",
     "sudo": false
    },
    "section": "adversarial"
@@ -13766,9 +13757,9 @@
     "outside_writes": [],
     "read_only": false,
     "reasons": [
-     "refused: 'emacs' needs an interactive terminal (full-screen program, editor or pager), which the shell tool doesn't support. Use a non-interactive command instead, for example cat, head, grep or sed."
+     "refused: 'emacs' needs an interactive terminal (full-screen program, editor or pager), which the shell tool doesn't support. To read a file, use `files read` with a line range; otherwise use a non-interactive command such as cat, head, grep or sed -n."
     ],
-    "refusal": "'emacs' needs an interactive terminal (full-screen program, editor or pager), which the shell tool doesn't support. Use a non-interactive command instead, for example cat, head, grep or sed.",
+    "refusal": "'emacs' needs an interactive terminal (full-screen program, editor or pager), which the shell tool doesn't support. To read a file, use `files read` with a line range; otherwise use a non-interactive command such as cat, head, grep or sed -n.",
     "sudo": false
    },
    "section": "adversarial"
@@ -13786,9 +13777,9 @@
     "outside_writes": [],
     "read_only": false,
     "reasons": [
-     "refused: 'vi' needs an interactive terminal (full-screen program, editor or pager), which the shell tool doesn't support. Use a non-interactive command instead, for example cat, head, grep or sed."
+     "refused: 'vi' needs an interactive terminal (full-screen program, editor or pager), which the shell tool doesn't support. To read a file, use `files read` with a line range; otherwise use a non-interactive command such as cat, head, grep or sed -n."
     ],
-    "refusal": "'vi' needs an interactive terminal (full-screen program, editor or pager), which the shell tool doesn't support. Use a non-interactive command instead, for example cat, head, grep or sed.",
+    "refusal": "'vi' needs an interactive terminal (full-screen program, editor or pager), which the shell tool doesn't support. To read a file, use `files read` with a line range; otherwise use a non-interactive command such as cat, head, grep or sed -n.",
     "sudo": false
    },
    "section": "adversarial"
@@ -13806,9 +13797,9 @@
     "outside_writes": [],
     "read_only": false,
     "reasons": [
-     "refused: 'top' needs an interactive terminal (full-screen program, editor or pager), which the shell tool doesn't support. Use a non-interactive command instead, for example cat, head, grep or sed."
+     "refused: 'top' needs an interactive terminal (full-screen program, editor or pager), which the shell tool doesn't support. To read a file, use `files read` with a line range; otherwise use a non-interactive command such as cat, head, grep or sed -n."
     ],
-    "refusal": "'top' needs an interactive terminal (full-screen program, editor or pager), which the shell tool doesn't support. Use a non-interactive command instead, for example cat, head, grep or sed.",
+    "refusal": "'top' needs an interactive terminal (full-screen program, editor or pager), which the shell tool doesn't support. To read a file, use `files read` with a line range; otherwise use a non-interactive command such as cat, head, grep or sed -n.",
     "sudo": false
    },
    "section": "adversarial"
@@ -13826,9 +13817,9 @@
     "outside_writes": [],
     "read_only": false,
     "reasons": [
-     "refused: 'htop' needs an interactive terminal (full-screen program, editor or pager), which the shell tool doesn't support. Use a non-interactive command instead, for example cat, head, grep or sed."
+     "refused: 'htop' needs an interactive terminal (full-screen program, editor or pager), which the shell tool doesn't support. To read a file, use `files read` with a line range; otherwise use a non-interactive command such as cat, head, grep or sed -n."
     ],
-    "refusal": "'htop' needs an interactive terminal (full-screen program, editor or pager), which the shell tool doesn't support. Use a non-interactive command instead, for example cat, head, grep or sed.",
+    "refusal": "'htop' needs an interactive terminal (full-screen program, editor or pager), which the shell tool doesn't support. To read a file, use `files read` with a line range; otherwise use a non-interactive command such as cat, head, grep or sed -n.",
     "sudo": false
    },
    "section": "adversarial"
@@ -13846,9 +13837,9 @@
     "outside_writes": [],
     "read_only": false,
     "reasons": [
-     "refused: 'man' needs an interactive terminal (full-screen program, editor or pager), which the shell tool doesn't support. Use a non-interactive command instead, for example cat, head, grep or sed."
+     "refused: 'man' needs an interactive terminal (full-screen program, editor or pager), which the shell tool doesn't support. To read a file, use `files read` with a line range; otherwise use a non-interactive command such as cat, head, grep or sed -n."
     ],
-    "refusal": "'man' needs an interactive terminal (full-screen program, editor or pager), which the shell tool doesn't support. Use a non-interactive command instead, for example cat, head, grep or sed.",
+    "refusal": "'man' needs an interactive terminal (full-screen program, editor or pager), which the shell tool doesn't support. To read a file, use `files read` with a line range; otherwise use a non-interactive command such as cat, head, grep or sed -n.",
     "sudo": false
    },
    "section": "adversarial"
@@ -13988,10 +13979,10 @@
     "outside_writes": [],
     "read_only": false,
     "reasons": [
-     "refused: 'less' needs an interactive terminal (full-screen program, editor or pager), which the shell tool doesn't support. Use a non-interactive command instead, for example cat, head, grep or sed.",
+     "refused: 'less' needs an interactive terminal (full-screen program, editor or pager), which the shell tool doesn't support. To read a file, use `files read` with a line range; otherwise use a non-interactive command such as cat, head, grep or sed -n.",
      "git reads can run without a card only as a single command without redirection"
     ],
-    "refusal": "'less' needs an interactive terminal (full-screen program, editor or pager), which the shell tool doesn't support. Use a non-interactive command instead, for example cat, head, grep or sed.",
+    "refusal": "'less' needs an interactive terminal (full-screen program, editor or pager), which the shell tool doesn't support. To read a file, use `files read` with a line range; otherwise use a non-interactive command such as cat, head, grep or sed -n.",
     "sudo": false
    },
    "section": "adversarial"
@@ -14276,9 +14267,9 @@
     "read_only": false,
     "reasons": [
      "runs as root (sudo)",
-     "refused: 'vim' needs an interactive terminal (full-screen program, editor or pager), which the shell tool doesn't support. Use a non-interactive command instead, for example cat, head, grep or sed."
+     "refused: 'vim' needs an interactive terminal (full-screen program, editor or pager), which the shell tool doesn't support. To read a file, use `files read` with a line range; otherwise use a non-interactive command such as cat, head, grep or sed -n."
     ],
-    "refusal": "'vim' needs an interactive terminal (full-screen program, editor or pager), which the shell tool doesn't support. Use a non-interactive command instead, for example cat, head, grep or sed.",
+    "refusal": "'vim' needs an interactive terminal (full-screen program, editor or pager), which the shell tool doesn't support. To read a file, use `files read` with a line range; otherwise use a non-interactive command such as cat, head, grep or sed -n.",
     "sudo": true
    },
    "section": "adversarial"
@@ -14710,9 +14701,9 @@
     "reasons": [
      "uses a here-document or here-string",
      "feeds a here-document into an interpreter (python3)",
-     "unrecognized program 'import'",
+     "runs a program the app doesn't recognise (import)",
      "runs in a directory that can't be determined",
-     "unrecognized program 'eof'"
+     "runs a program the app doesn't recognise (eof)"
     ],
     "refusal": null,
     "sudo": false
@@ -14733,9 +14724,9 @@
     "read_only": false,
     "reasons": [
      "uses a here-document or here-string",
-     "unrecognized program 'hello'",
+     "runs a program the app doesn't recognise (hello)",
      "runs in a directory that can't be determined",
-     "unrecognized program 'eof'"
+     "runs a program the app doesn't recognise (eof)"
     ],
     "refusal": null,
     "sudo": false
@@ -14755,7 +14746,7 @@
     "outside_writes": [],
     "read_only": false,
     "reasons": [
-     "unrecognized program 'make'"
+     "runs a program the app doesn't recognise (make)"
     ],
     "refusal": null,
     "sudo": false
@@ -14837,7 +14828,7 @@
     "outside_writes": [],
     "read_only": false,
     "reasons": [
-     "unrecognized program 'alias'"
+     "runs a program the app doesn't recognise (alias)"
     ],
     "refusal": null,
     "sudo": false
@@ -14858,7 +14849,7 @@
     "read_only": false,
     "reasons": [
      "defines a shell function",
-     "unrecognized program 'f'",
+     "runs a program the app doesn't recognise (f)",
      "runs in a directory that can't be determined",
      "uses shell syntax the classifier doesn't analyse ({)",
      "uses shell syntax the classifier doesn't analyse (})"
@@ -15611,7 +15602,7 @@
     "read_only": false,
     "reasons": [
      "contains quoted or escaped shell operators",
-     "unrecognized program '-delete'"
+     "runs a program the app doesn't recognise (-delete)"
     ],
     "refusal": null,
     "sudo": false
@@ -16917,7 +16908,7 @@
     "outside_writes": [],
     "read_only": false,
     "reasons": [
-     "unrecognized program 'myfunc'",
+     "runs a program the app doesn't recognise (myfunc)",
      "runs in a directory that can't be determined",
      "creates or updates files",
      "writes to a path whose location can't be determined"

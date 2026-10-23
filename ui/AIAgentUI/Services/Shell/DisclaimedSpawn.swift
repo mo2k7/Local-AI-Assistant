@@ -61,8 +61,8 @@ enum DisclaimedSpawn {
     /// (Ruling 62a); with `POSIX_SPAWN_CLOEXEC_DEFAULT` it is the ONLY extra fd
     /// the child inherits.
     static func spawn(path: String, arguments: [String], environment: [String]?, stdio: Stdio,
-                      workingDirectory: String? = nil, childFd3: Int32? = nil, disclaim: Disclaim,
-                      shouldAbort: () -> Bool = { false }) -> Result<pid_t, Failure> {
+                      workingDirectory: String? = nil, childFd3: Int32? = nil, childFd4: Int32? = nil,
+                      disclaim: Disclaim, shouldAbort: () -> Bool = { false }) -> Result<pid_t, Failure> {
         var attrs: posix_spawnattr_t?
         guard posix_spawnattr_init(&attrs) == 0 else { return .failure(.prepare) }
         defer { posix_spawnattr_destroy(&attrs) }
@@ -111,6 +111,11 @@ enum DisclaimedSpawn {
             } else {
                 prepared.append(posix_spawn_file_actions_adddup2(&actions, childFd3, 3))
             }
+        }
+        // Ruling 82f addendum: a background job's log, created and opened by the app.
+        if let childFd4 {
+            prepared.append(childFd4 == 4 ? posix_spawn_file_actions_addinherit_np(&actions, 4)
+                                          : posix_spawn_file_actions_adddup2(&actions, childFd4, 4))
         }
         if let workingDirectory {
             // A post-fork, pre-exec chdir (the shared app must never chdir).

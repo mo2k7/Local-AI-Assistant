@@ -253,10 +253,11 @@ struct ShellGrantProtectionTests {
         #expect(r.exitCode == 0 && r.refused == nil, "\(r.refused ?? "") \(r.modelOutput)")
         #expect(exists(made.appendingPathComponent(".git/HEAD")))
         #expect(!exists(made.appendingPathComponent(".git/hooks")) && !exists(made.appendingPathComponent(".git/info")))
-        // A local source inside the allowed roots (the fixture home).
+        // A local source inside the allowed roots (the fixture home), named as its real
+        // `<dir>/.git` (Ruling 78f extension: the backend sends that form).
         let source = try makeRepo(at: fx.home.appendingPathComponent("src"))
         let copy = fx.outside.appendingPathComponent("copy")
-        let c = await gitRun(s, ["git", "clone", "-q", source.path, copy.path],
+        let c = await gitRun(s, ["git", "clone", "-q", source.path + "/.git", copy.path],
                              rights: [copy, copy.appendingPathComponent(".git")])
         #expect(c.exitCode == 0 && c.refused == nil, "\(c.refused ?? "") \(c.modelOutput)")
         #expect(exists(copy.appendingPathComponent("f.txt")) && exists(copy.appendingPathComponent(".git/HEAD")))

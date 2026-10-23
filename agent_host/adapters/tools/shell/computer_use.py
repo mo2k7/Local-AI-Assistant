@@ -18,6 +18,7 @@ from pathlib import Path
 from agent_host.adapters.tools.shell.classifier import (
     ENV_INJECTION_REASON,
     GIT_PROTECTED_REASON,
+    HEAD_NAME_REASON,
     OPTION_PROGRAM_REASONS,
     classify,
 )
@@ -27,6 +28,7 @@ from agent_host.adapters.tools.shell.command_parts import (
     GitCreation,
     git_config_run,
     git_creation,
+    leaves_background_processes,
     opens_app,
     path_folder_grant,
     repo_creation_writes,
@@ -50,6 +52,16 @@ GIT_PROTECTED_REFUSAL = (
     "inside your allowed folders), so nothing was run. Use git commands for repository "
     "changes; the owner changes git settings, hooks and info files in their own terminal."
 )
+#: Ruling 84a: the sandbox denies a HEAD outside git's own HEAD locations for every run.
+HEAD_NAME_REFUSAL = (
+    "it creates or changes a file named HEAD where git doesn't keep one, which the sandbox "
+    "never allows (with it, git could read a folder as a repository), so nothing was run. "
+    "Use another name."
+)
+#: Ruling 82b (the chat shell's text; computer use has no background runs, the model
+#: then starts long-running servers from the chat).
+BACKGROUND_IDIOM_TEXT = ("Background processes are killed when the command ends; "
+                         "use background: true.")
 SUDO_REFUSAL = (
     "sudo can't run in computer use, so nothing was run. Use the chat's shell tool for "
     "commands that need root (the owner approves them there with Touch ID), or do the step "
@@ -62,6 +74,9 @@ def assess_for_computer_use(
 ) -> ComputerShellRights | str:
     """The rights ``command`` needs when run from ``cwd``, or the refusal for the model.
     ``base_path``: the shell's base PATH (no grant inside one of its folders, Ruling 77j)."""
+    # Ruling 82b: a computer-use run is always foreground, so what it backgrounds dies.
+    if leaves_background_processes(command):
+        return BACKGROUND_IDIOM_TEXT
     assessment = classify(command, cwd=Path(cwd), allowed_roots=list(allowed_roots), home=home)
     if assessment.refusal is not None:
         return assessment.refusal
@@ -69,6 +84,8 @@ def assess_for_computer_use(
         return SUDO_REFUSAL
     if GIT_PROTECTED_REASON in assessment.reasons:
         return GIT_PROTECTED_REFUSAL
+    if HEAD_NAME_REASON in assessment.reasons:
+        return HEAD_NAME_REFUSAL
     on_path = path_folder_grant(assessment.outside_writes, home=home, base_path=base_path)
     if on_path is not None:
         return on_path

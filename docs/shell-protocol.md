@@ -59,11 +59,11 @@ cancelled or finished.
 | `timeout_s` | int 1–1800 | Stop the foreground command after this many seconds. For a background run it limits only the start, not the job. |
 | `background` | bool | Run as a background job (`command &`) and report `shell.done` as soon as it has started. |
 | `extra_write_paths` | [string] | Absolute, symlink-resolved paths the profile re-allows for this run only (least privilege, Ruling 77: a copy, move, link or install into an existing folder names `<dir>/<basename(src)>` per source, never the folder; an extract (`tar -x -C`, `unzip -d`) or `git clone` target is a folder grant only when it doesn't exist yet or is a plain unprotected folder; a grant that would cover home or the system is refused with a hint; `~` is expanded). These are owner-approved outside-folder writes, `<dest>/.git` for a new repository (Rulings 48/57), or `<gitdir>/config` for a command that writes the repository's git config (Rulings 60/60b/60c/67, checked against real git: `git config` writes, including `-f`/`--file` naming the repository's config; `git remote add/rename/remove/rm/set-url/set-branches`; `git branch` renaming, copying or deleting a branch (always rewrites the file) or changing its upstream or description; a new branch (`git branch`, `checkout -b/-B`, `switch -c/-C`, `--track`) only when tracking is configured: `--track`/`-t`/`--track=direct`, `--track=inherit` from a branch that has an upstream, or `branch.autoSetupMerge` (`-c`, repo, global) `always`, `inherit` (start has an upstream), `simple` (remote start of the same name) or the default `true` (remote-tracking start), never with `--no-track`; checkout/switch's remote-branch guess only when some `refs/remotes/<remote>/<name>` exists; `git push -u`; `git pull --set-upstream`; `git fetch --set-upstream` or `--filter`; `git maintenance register/start`; `git submodule init/sync/deinit/set-url/add/update --init`; `git worktree add`; `git sparse-checkout init/set` (config and `<gitdir>/info`) and `add` (`<gitdir>/info`), which get no grant at all since Ruling 77j). When the repository can't be determined (unknown cwd, `--git-dir`), the command gets an ordinary card without these paths and a reason saying so; it is never refused for that. Plain branch creation writes refs only and gets an ordinary card. |
-| `allow_network` | bool | Network allowed for this run. True only when the approved assessment has `network=True`. |
+| `allow_network` | bool | Network allowed for this run. True only when the approved assessment has `network=True`. The profile can't limit a server to loopback (SBPL's `(local ip "localhost:*")` also matches a bind to `0.0.0.0` and a connection on a LAN address), so an approved network run may serve on any interface; its card says so (Ruling 84b, §5). |
 | `allow_open` | bool | LaunchServices allowed for this run (an approved `open`, Ruling 27). |
 | `privileged` | bool | A sudo run. True if and only if `privileged_argv` is non-empty. |
 | `privileged_argv` | [string] | `["sudo", "-k", program, …args]`, or empty (Ruling 47). |
-| `git_argv` | [string] | Ruling 77f: `["git", "init"\|"clone", safe options…, (absolute local source or https URL,) absolute destination]` for the one kind of run that may create a `.git`, or empty. The app runs it WITHOUT a shell, as argv, still under `sandbox-exec`, with git resolved from the base PATH and forced hardening prepended (`-c core.hooksPath=/dev/null -c core.fsmonitor=false -c protocol.allow=never -c protocol.https.allow=always`, `-c protocol.file.allow=user` only for a local source inside `allowed_roots`, `--template=`, and `--no-recurse-submodules` for a clone). It re-validates the argv (only `-q`/`--quiet`, `-b`/`--initial-branch`; for a clone `-q`, `-b`/`--branch`, `--depth`, `--single-branch`, `-o`/`--origin`), refuses a clone whose destination exists or an init whose `.git` exists, and refuses `background`. `extra_write_paths` must name exactly the destination's `.git` (and the destination for a clone or a new folder). Ruling 77g: an existing repository's protected `<gitdir>/config` is likewise written ONLY by one simple git command sent as `git_argv` (`config`, `remote`, `branch`, `checkout`, `switch`, `submodule`, `fetch`, `push`, `pull`; Ruling 77j removed `sparse-checkout`), run with `-c core.hooksPath=/dev/null -c core.fsmonitor=false -c protocol.ext.allow=never -c protocol.fd.allow=never`. Ruling 77h: each subcommand has an exact option table (flags, value-taking options as `--opt value` or `--opt=value`, allowed verbs, a positional limit), shared by the backend (`command_parts.GIT_CONFIG_TABLES`) and the app (`ShellSession.gitConfigTables`) and pinned by `grant_rules.json` `git_config_argv` plus a fuzz on both sides; anything outside it (`--upload-pack`, `--receive-pack`, `--exec`, `-u` for fetch/pull, `-c`, `--template`, `--recurse-submodules`, `submodule foreach/update/add`, `--file`/`--global`, `maintenance`, …) gets no grant. A `git config` write must use a key from the shared allowlist (`tests/fixtures/shell/grant_rules.json`: `user.*`, `init.defaultBranch`, `pull.rebase`/`ff`, `push.default`/`autoSetupRemote`, `fetch.prune`, `core.autocrlf`/`eol`, `merge.conflictStyle`, `rerere.enabled`, `rebase.autoStash`, `diff.renames`, `log.date`, `color.*`, `branch.<n>.{remote,merge,rebase,description}`, `remote.<n>.{url,pushurl,fetch,prune,tagOpt}`), and no argument may contain `::` (`ext::`/`fd::`). Ruling 77j (M1): a remote it records (`remote add`/`set-url`, `remote.<n>.url`/`pushurl`, `submodule set-url`) must be `https://`, `ssh://`, `user@host:path`, or an absolute or `file://` path inside `allowed_roots`; where git takes a repository (`fetch`/`push`/`pull`, `branch.<n>.remote`) a plain remote name is fine too (shared rule `grant_rules.json` `git_remote_argv`). Any other command needing that config gets no grant. |
+| `git_argv` | [string] | Ruling 77f: `["git", "init"\|"clone", safe options…, (absolute local source or https URL,) absolute destination]` for the one kind of run that may create a `.git`, or empty. The app runs it WITHOUT a shell, as argv, still under `sandbox-exec`, with git resolved from the base PATH and forced hardening prepended (`-c core.hooksPath=/dev/null -c core.fsmonitor=false -c protocol.allow=never -c protocol.https.allow=always`, `-c protocol.file.allow=user` only for a local source inside `allowed_roots`, `--template=`, and `--no-recurse-submodules` for a clone). It re-validates the argv (only `-q`/`--quiet`, `-b`/`--initial-branch`; for a clone `-q`, `-b`/`--branch`, `--depth`, `--single-branch`, `-o`/`--origin`), refuses a clone whose destination exists or an init whose `.git` exists, and refuses `background`. `extra_write_paths` must name exactly the destination's `.git` (and the destination for a clone or a new folder). Ruling 77g: an existing repository's protected `<gitdir>/config` is likewise written ONLY by one simple git command sent as `git_argv` (`config`, `remote`, `branch`, `checkout`, `switch`, `submodule`, `fetch`, `push`, `pull`; Ruling 77j removed `sparse-checkout`), run with `-c core.hooksPath=/dev/null -c core.fsmonitor=false -c protocol.ext.allow=never -c protocol.fd.allow=never`. Ruling 77h: each subcommand has an exact option table (flags, value-taking options as `--opt value` or `--opt=value`, allowed verbs, a positional limit), shared by the backend (`command_parts.GIT_CONFIG_TABLES`) and the app (`ShellSession.gitConfigTables`) and pinned by `grant_rules.json` `git_config_argv` plus a fuzz on both sides; anything outside it (`--upload-pack`, `--receive-pack`, `--exec`, `-u` for fetch/pull, `-c`, `--template`, `--recurse-submodules`, `submodule foreach/update/add`, `--file`/`--global`, `maintenance`, …) gets no grant. A `git config` write must use a key from the shared allowlist (`tests/fixtures/shell/grant_rules.json`: `user.*`, `init.defaultBranch`, `pull.rebase`/`ff`, `push.default`/`autoSetupRemote`, `fetch.prune`, `core.autocrlf`/`eol`, `merge.conflictStyle`, `rerere.enabled`, `rebase.autoStash`, `diff.renames`, `log.date`, `color.*`, `branch.<n>.{remote,merge,rebase,description}`, `remote.<n>.{url,pushurl,fetch,prune,tagOpt}`), and no argument may contain `::` (`ext::`/`fd::`). Rulings 77j (M1) and 78f: a remote it records (`remote add`/`set-url`, `remote.<n>.url`/`pushurl`, `submodule set-url`) must be a network URL: `https://`, `ssh://` or `user@host:path` (local paths and `file://` are refused: a local repository's hooks run on the owner's push); where git takes a repository (`push -u`, `fetch`/`pull --set-upstream`, `branch.<n>.remote`) a remote name is fine only when the repository's `.git/config` already defines it validly: with at least one `url`, every `url` and `pushurl` of it a network URL (78f addendum 2); since 78f addendum 4 every config judged for a security decision is read by GIT'S OWN parser, never a hand parser: its bytes (read without following a symlink, one link, the owner's, bounded) are copied to a private temp file and listed with `/usr/bin/git config --file <copy> --no-includes --null --list` (argv, no shell; env `GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=/dev/null`, a private `HOME`); any `include.`, `includeif.` or `url.` key (insteadOf can rewrite a safe URL into a local path, 78f addendum 3), a NUL, an oversized file or a git error counts no remote at all (`grant_rules.json` `git_config_remotes`, the same cases on both sides); after a config run the app also refuses and restores a result where a remote the run touched isn't valid, or a `branch.<b>.remote` / `extensions.partialclone` names anything but `.`, a valid remote or a network URL, and any other word gets the URL check (shared rule `git_remote_argv`). A local `git clone` source must be a working copy whose `.git` is a real folder, and is sent as `<dir>/.git`, so git never reads `<dir>` as a bare repository (78f extension). Ruling 78g: `git submodule init`/`sync` get the config run only when every URL in the repository's `.gitmodules` (read bounded, never through a symlink or a hard link) is a network URL (`grant_rules.json` `gitmodules`); that pre-read is only an early, friendly refusal. The boundary is the result (78g addenda): before EVERY granted config run (`git config`, `remote`, `branch`, `checkout`/`switch --track`, every `submodule` verb, `fetch`/`pull --set-upstream`, `push -u`) the app snapshots the exact bytes of each `.git/config` it may write (no symlink, one link, the owner's); after it the app reads the config with git's own parser on a private copy (as above; no shell, no hooks) and every entry the run added (one not present, identically, before) must be an allowed key with a safe value: the 77g safe keys, the submodule keys git writes (`url`, `active`, `branch`, `update` without `!`, …), partial-clone and repository-format keys; remote and submodule `url`/`pushurl` network-only; `branch.<b>.remote` a configured remote, `.` or a network URL. Anything else (`core.fsmonitor`, `core.hooksPath`, `core.sshCommand`, `*.helper`, filter/diff/merge drivers, `alias.*`, …; and any `url.`, `include.` or `includeif.` key at all, 78f addenda 3-4), an unparseable result or one that isn't a plain file gets the snapshot written back atomically (a new file in the same folder, renamed over the config, its inode re-checked), and the run is refused ("the submodule URLs aren't allowed; the git config was restored." or "the run left a git setting or remote URL that isn't allowed; the git config was restored."). Any other command needing that config gets no grant. |
 | `env_overrides` | {string: string} | Environment variables for this run only. Apply every key; they win over the session environment. Sent only with a hardened read-only git command, and only the classifier's git hardening keys (`GIT_NO_LAZY_FETCH`, `GIT_LITERAL_PATHSPECS`, `GIT_GLOB_PATHSPECS`, `GIT_NOGLOB_PATHSPECS`) with single-line values of at most 4 KB. The app refuses a run with any other key or value (fail closed). |
 | `base_path` | string | The session's base PATH (Ruling 46). See below. |
 | `allowed_roots` | [string] | The folders the sandbox lets commands write. These are the same roots the backend classified against. |
@@ -80,9 +80,20 @@ shell can't write (not inside `allowed_roots` or a shared temp folder, except sa
   `allowed_roots`, `home` and `base_path`;
 - run `command` with `/bin/bash` under the default sandbox profile, plus only what
   `extra_write_paths`, `allow_network` and `allow_open` re-allow for this one run;
-- inside any `.git` (any case), deny every write except the ALLOWLIST of what ordinary
+- inside any git folder, deny every write except the ALLOWLIST of what ordinary
   git work writes, and allow that only inside a writable folder (an allowed root, the
-  session's temp folder, or a folder grant): the folders `objects`, `refs`, `logs`,
+  session's temp folder, or a folder grant). Ruling 78b: a git folder is ANY path component
+  ending in `.git` (any case; bare repositories named `proj.git` too), its entry is never
+  created, renamed, replaced or removed (so no gitfile can be planted or changed), and a
+  linked worktree's `worktrees/<n>/` and a submodule's `modules/**/` inside it get the same
+  allowlist. After the allowlist, `config`, `config.worktree`, `commondir`, `gitdir` and
+  anything in or named `hooks` or `info` are denied at ANY depth under a git folder
+  (`objects/info`'s own files are re-allowed; never alternates), and (Ruling 81f) any name
+  with a non-ASCII byte there is denied, so no name APFS folds onto a protected one can be
+  made. (The sandbox folds ſ, Kelvin K, ﬁ/ﬀ/… and ß to ASCII before it matches, so for
+  those letters the folded name is judged by the ASCII rules, as APFS names it; the
+  backend's and the app's predicates deny every non-ASCII name as written, which is
+  stricter, the safe direction.) The allowlist: the folders `objects`, `refs`, `logs`,
   `rebase-merge`, `rebase-apply`, `sequencer`, `rr-cache`, and the files `index`, `HEAD`,
   `ORIG_HEAD`, `FETCH_HEAD`, `MERGE_HEAD`, `MERGE_MSG`, `MERGE_MODE`, `MERGE_RR`,
   `MERGE_AUTOSTASH`, `AUTO_MERGE`, `REBASE_HEAD`, `CHERRY_PICK_HEAD`, `REVERT_HEAD`,
@@ -98,11 +109,63 @@ shell can't write (not inside `allowed_roots` or a shared temp folder, except sa
   name denylist that missed `config.worktree`). `git sparse-checkout`, `git worktree add`
   and work inside a linked worktree or a submodule's git folder therefore fail with EPERM;
   the app's hint says why;
+- Ruling 84a (final rule for this class; every run: no rights, a grant, the network,
+  `open`, a git config or init/clone run; after every allow, so no grant re-opens it, with
+  only the control-folder deny after it). Without it a run could break a `.git` with
+  allowlisted writes (`rm -rf .git/refs`, garbage in `.git/HEAD`) and plant `HEAD`,
+  `objects/`, `refs/` and `config` in a folder; git's discovery would then read that folder
+  as a bare repository and run its planted config (an `!` alias, `core.pager`,
+  `core.sshCommand`, a credential helper) in the owner's own git.
+  (1) A file, folder or symlink whose last path component is `HEAD` (ASCII, any case:
+  `HEAD`, `head`, `Head`, …) may be created or written ONLY at git's own HEAD locations in a
+  git folder (a component ending in `.git`, and inside it `worktrees/<n>` and `modules/**`):
+  `<gitdir>/HEAD`, `logs/HEAD`, `refs/remotes/<r>/HEAD` and `logs/refs/remotes/<r>/HEAD`.
+  Anywhere else it is denied: in a working copy, and inside a git folder too
+  (`refs/heads/x/HEAD`, `objects/zz/HEAD`, `rebase-merge/HEAD`, `sequencer/head`, …). In the
+  profile it is `(require-all (regex "/HEAD$") (require-not (regex <those locations>)))`
+  with case classes, because the sandbox's regex engine mismatches a negated class of more
+  than one character after a loop.
+  (2) No folder that can hold one of those locations may be unlinked (a rename's source and
+  `rmdir` are the same sandbox operation): a git folder itself (`*.git`, `worktrees/<n>`,
+  every folder under `modules/`, and the `worktrees`/`modules` folders), and in each
+  `logs`, `logs/refs`, `logs/refs/remotes`, `logs/refs/remotes/<r>`, `refs`,
+  `refs/remotes` and `refs/remotes/<r>`, nested `*.git` folders included. Folders only:
+  git's lockfile rename over a ref file (or over `<gitdir>/HEAD`) is an unlink of that file
+  and stays allowed; `<gitdir>/HEAD` can only be renamed to a name (1) allows. Writes
+  inside those folders stay allowed.
+  Costs: a tracked file named HEAD outside `.git` can't be created or changed (a clone of a
+  repository that tracks one fails at checkout); a range cherry-pick or revert (`git
+  cherry-pick A..B`, which writes `.git/sequencer/head`) fails ("failed to finalize
+  '.git/sequencer/head'") and leaves a `.git/sequencer` folder (`git cherry-pick --quit`
+  clears it), while a single-commit cherry-pick or revert works; `git remote remove` (which
+  also needs the config run) can't remove `refs/remotes/<r>`, and `update-ref -d` leaves an
+  empty `refs/remotes/<r>` that git ignores; inside a submodule's git folder (`.git/modules/…`)
+  no folder can be removed, so its rebase or gc can leave state behind; `rm -rf .git/logs`
+  and the like fail after emptying the folder. git init/clone (their `HEAD`, `logs/HEAD`
+  and `refs/remotes/origin/HEAD` are git's own locations), commit, checkout, branch -d,
+  pack-refs, gc, rebase, stash and single cherry-picks are unaffected.
+  The backend mirrors (1) (`classifier.head_write_denied`: the reason "creates or changes a
+  file named HEAD where git doesn't keep one …" and no grant; computer use refuses it), shared
+  through `grant_rules.json` `head_name_paths` (`SandboxProfile.headWriteDenied`), and refuses
+  an `mv` whose source is strictly inside a git folder (an ancestor component ends in
+  `.git`), whatever its own name, and whose destination is outside one ("it would move … out
+  of a repository's .git folder …"). Owner recommendation: `git config --global
+  safe.bareRepository explicit`, git's own defence against this class;
 - grant an `extra_write_paths` entry that is a folder, or doesn't exist yet, as a subtree
   and an existing file exactly, then emit the protected-path denies and the `.git`
   allowlist again (home dotfiles and dot-folders, `~/.ssh`, `~/.config`, `~/Library`,
   the `.git` entry and everything in it but the allowlist, `.envrc`/`.direnv`), so a
-  grant never re-opens anything protected beneath it; refuse any entry inside a `.git`
+  grant never re-opens anything protected beneath it. Ruling 84c (83e, + addendum): the
+  `~/Library` deny leaves out what lies INSIDE `~/Library/Mobile Documents/com~apple~CloudDocs`
+  (iCloud Drive) and inside each provider's folder `~/Library/CloudStorage/<provider>/`
+  (file providers), in every spelling, so a grant there (a folder or an exact file, after
+  the same resolved-path and symlink checks) is an ordinary one: the `.git`, auto-run
+  (`.envrc`/`.direnv`) and `HEAD` denies still apply there. Those folders' own entries stay
+  protected (no grant of them, no rename or removal), as do the app containers beside iCloud
+  Drive in `Mobile Documents` (`iCloud~com~…`, `com~apple~TextEdit`, …) and the rest of
+  `~/Library` (`LaunchAgents`, `Preferences`, …).
+  The backend's classifier treats the same paths as ordinary writes (`grant_rules.json`
+  `home_protected`, checked on both sides); refuse any entry inside a `.git`
   (or a `.git` itself) except in a `git_argv` run; an exactly named protected FILE
   (`~/.zshrc`) is re-allowed alone and exactly (a literal, never a subtree), and a
   protected FOLDER grant is refused (Ruling 77j M3). A new repository's `<dest>/.git`
@@ -178,8 +241,13 @@ is dropped when:
 - it arrives after `shell.done`.
 
 The run messages (`shell.output`, `shell.done`, `shell.stop`, `shell.jobs`) answer runs
-the backend started, so the per-connection IPC rate limit (30 requests per 10 s by
-default) neither counts nor refuses them. The Settings RPCs (§3.5) stay limited.
+the backend started, so they don't count against the per-connection IPC rate limit (30
+requests per 10 s by default). Rulings 76h/76i: they (and computer use's `screen_state` /
+`act_result` replies) have their own high-capacity bucket instead, 2,000 per 10 s per
+connection; a flood beyond it is dropped without stalling valid runs, and a message for an
+unknown run or with a stale `seq` is still dropped cheaply. The owner's `tool.confirm`,
+`computer.control` and `computer.stop` are protected separately, so a reply flood never
+starves them. The Settings RPCs (§3.5) and every other RPC stay at 30 per 10 s.
 
 ### 3.1 `shell.output`
 
@@ -211,21 +279,29 @@ default) neither counts nor refuses them. The Settings RPCs (§3.5) stay limited
 | `duration_ms` | int ≥ 0 | |
 | `cwd` | string | The session cwd after the command. Absolute; anything else is ignored. The backend classifies the next command against it. |
 | `timed_out` / `stopped` | bool | `true` only when the JSON value is `true`. |
+| `carried` | [string], optional | Ruling 82e: the NAMES (never values) of the exported variables the session carries into its next default run (at most 128, identifier names only). An elevated run (network, outside writes, `open`) starts from a clean environment (Ruling 28): its card says when the command uses one of these names or an activated virtualenv (`VIRTUAL_ENV`), and its result's `hint` says that exports and the virtualenv don't apply, with the inline fix (`source .venv/bin/activate && …`, `FOO=1 cmd`). |
+| `signal` | int, optional | Ruling 76g: the signal that ended a timed-out or stopped run (15 SIGTERM, or 9 SIGKILL after the grace). The model's result carries it by name (`"signal": "SIGTERM"`) and the card summary shows it. |
 | `refused` | string or null | The app refused or ended the run, e.g. `"Interactive prompt detected"`. |
 | `truncated_bytes` | int ≥ 0 | Bytes the engine dropped past its own output cap. |
 | `output` | string | **Required (Ruling 62h).** The model's text: the app's one redaction pass over the run's **raw** captured output, made at the end of the run (below). Never built from the drawer stream. `""` when the command printed nothing. |
 | `output_truncated_bytes` | int ≥ 0 | Raw bytes the app left out of `output` (past the output cap). |
 | `path` | string | **Required from S4b.** Every entry the session's next command's PATH is built from: the carried entries, in order, including ones that don't exist yet (the launch skips those, but one may appear later), then the base PATH. Never empty: the app leaves it out only when it knows no PATH at all (a refused run with no shell session and no usable `base_path`). If it is missing after a command that could change the environment, the backend treats the PATH as unknown, and every read-only command then needs a card (Ruling 58). |
-| `hint` | string | E.g. the TCC hint for `Operation not permitted` under Desktop, Documents or Downloads. |
+| `hint` | string | E.g. the TCC hint for `Operation not permitted` under Desktop, Documents or Downloads. Ruling 78h: when the run ends with rebase or cherry-pick state in its repository whose todo or opts carry exec lines (`exec`/`x`, or `exec` in opts), it carries the fixed warning "A rebase or cherry-pick is in progress with commands that will run when you continue."; the exec lines themselves go only to the drawer stream (redacted), never into `output` or `hint`. A todo that can't be read safely (a symlink or hard link) warns too. |
 | `git_quarantined` | int, optional | Ruling 77e: new `.git` folders the run created that failed the post-run check (not a real directory inside its repository, a hook other than git's `*.sample` files, or a config key that runs a program) and that the app moved aside to `.git.quarantined-<timestamp>`; the notice is in `hint`. Audited as a count. |
-| `background_pid` | int | Background runs: the job's pid. |
-| `log_path` | string | Background runs: where the job's output goes. |
+| `background_pid` | int | Background runs: the job's pid. Absent when no job was found (below). |
+| `log_path` | string | Background runs: where the job's output goes. Ruling 82f: sent for EVERY background run, also when the job is already gone. The app creates the log itself (`O_CREAT|O_EXCL|O_NOFOLLOW`, mode 0600) and hands it to the job as fd 4; it reads the log only through the descriptor it kept, and only while the path still names that file (same dev/inode, one link, the owner's uid, a regular file). Otherwise the model gets `[the job's log was replaced; not shown]` and nothing is read (82f addendum). M4: on each jobs poll (about once a second) a log past 8 MiB moves its last 8 MiB to `<log_path>.1` (a new file the app creates) and is truncated through the app's descriptor, so a job's logs stay near 16 MiB. |
+| `background_exited` | bool, optional | Ruling 82f: the background job had already exited when the app looked for it. `exit_code` is then the job's own (from its status file; null if it left none) and `output` ends with the redacted tail of its log. The backend reports `ok: false`, "The background command exited immediately with code N", and records no job (S4b: a background run without `background_pid` is never listed as running). |
 
 Only the first `shell.done` for a waiting run counts. Malformed fields are coerced
 safely: a wrong type becomes null, `0` or `false`.
 
-**How the app makes `output`** (Ruling 62h). It keeps the run's raw output, bounded by
-the engine's output cap, and at the end of the run:
+**How the app makes `output`** (Rulings 62h, 82c). It keeps the run's raw output: the
+first 64 KiB (head) and a rolling tail of the last 192 KiB across the whole stream, so the
+end of a long build or test run (its failure summary) always reaches the model. Past that
+budget the head's incomplete last line and the tail's incomplete first line are dropped,
+each part is redacted on its own, and `[… N bytes omitted …]` (N counts every raw byte
+left out) goes between them; `output_truncated_bytes` and `truncated_bytes` carry N. The
+drawer stream keeps rolling; it no longer freezes at a cap. At the end of the run:
 1. decodes it once as UTF-8 (invalid bytes become U+FFFD);
 2. strips terminal control sequences and runs the full redactor once over the whole
    text (`secrets.json`, no streaming state), in the order of §3.2.1: a lone `\r`
@@ -385,9 +461,10 @@ reported as stopped. The app stops the engine itself.
 ### 3.4 `shell.jobs`
 
 `{session_id, jobs: [{run_id, running, exit_code?}]}`. The app's complete list of that
-session's background jobs, sent whenever it changes. Jobs the backend started that are
-no longer listed are recorded as ended. This is what `action: "jobs"` reports to the
-model.
+session's background jobs, sent whenever it changes. Ruling 82f: a job that ended since
+the last list is sent once more with `running: false` and its `exit_code` (from the job's
+status file; null when it was killed or left none). Jobs the backend started that are no
+longer listed are recorded as ended. This is what `action: "jobs"` reports to the model.
 
 ### 3.5 Settings: `shell.allow_list`, `shell.allow_remove` (Rulings 3/13)
 
@@ -406,7 +483,7 @@ model.
 |---|---|---|
 | No `shell.done` within `timeout_s + 15 s` (background: `30 s + 15 s`) | Sends `shell.stop` and waits 5 s more | A late `shell.done` is used, with `timed_out: true`. Otherwise `error` and `timed_out: true`. |
 | The prompt is cancelled | Sends `shell.stop` | Nothing: the prompt is gone. |
-| App disconnects mid-run | Drops the connection's sessions | `error: "The app disconnected…"`. |
+| App disconnects mid-run | Drops the connection's sessions; writes the `done` audit record with `outcome: "disconnected"` (Ruling 76f) | `error: "The app disconnected; the command's outcome is unknown."` |
 | Chat deleted mid-run | Sends `shell.end` | `error: "The chat ended…"`. |
 | `shell.run` not delivered | Nothing is waited for | `error: "The command was not sent…"`. |
 
@@ -435,7 +512,7 @@ answered with `tool.confirm`). Its `arguments` are:
 | `approval_id` | `approval-<uuid>`. |
 | `title` | `"Run command"`. |
 | `detail` | Exactly what runs: the normalised command, the hardened git form, or for sudo `sudo -k <argv…>` (`shlex.join`). |
-| `reasons` | The classifier's reasons, plus as applicable: `creates a git repository`, `changes git configuration (.git/config)`, `allows writes to: <paths>` (at most 12 listed, then `and N more`; every path is still sent), `runs a program from your folders (<names>)`, `can't confirm which program runs (the shell's PATH is unknown)`, `opens apps or files (LaunchServices is allowed for this run)`, `runs up to N min`, `keeps running in the background until stopped or the chat ends`. |
+| `reasons` | The classifier's reasons (Ruling 84b: a network reason reads "uses the network; servers it starts can be reached from other devices on your network (<program>)"), plus as applicable: `creates a git repository`, `changes git configuration (.git/config)`, `allows writes to: <paths>` (at most 12 listed, then `and N more`; every path is still sent), `runs a program from your folders (<names>)`, `can't confirm which program runs (the shell's PATH is unknown)`, `opens apps or files (LaunchServices is allowed for this run)`, `runs up to N min`, `keeps running in the background until stopped or the chat ends`. |
 | `risk` | `high` (sudo, writes outside the allowed folders, to `.git` or to `.git/config`), `low` (a read-only command carded only for its timeout), otherwise `medium`. |
 | `offers_always` | False for sudo, outside writes, `.git` and `.git/config` writes, `open`, background runs, programs from writable folders, an unknown PATH, or the classifier's `offers_always=False`. |
 | `requires_owner_auth` | Touch ID or the login password, whenever the run is `high` risk: sudo, writes outside the allowed folders, and any protected git path in `extra_write_paths` (`<dest>/.git`, `<gitdir>/config`, `<gitdir>/info`). |
@@ -482,7 +559,22 @@ App-supplied text (`refused`, `hint`, `error`) is redacted and capped at 2,000 c
 before it reaches the model or the card summary.
 
 Refusals, Plan Mode blocks, owner denials, missing capabilities and audit failures return
-`{"ok": false, "output": <message>}` and send nothing to the app.
+`{"ok": false, "output": <message>}` and send nothing to the app. Before any card the
+backend refuses (Ruling 82a) a command with a character outside the shared command-text
+rule (`grant_rules.json` "command_text": CRLF is normalised to LF; C0 but tab/LF, a bare CR,
+DEL, C1, bidi controls and U+2028/2029 are refused; emoji joiners and variation selectors
+are fine), and (Ruling 82b) a foreground command that ends a pipeline with `&` or runs
+`nohup`/`setsid`/`disown` without a later `wait` ("Background processes are killed when
+the command ends; use background: true."; computer use refuses it too). The check reads
+the command with bash's token rules (82b addendum): text in single, double or `$'…'`
+quotes, a `#` comment and a here-document body (`<<WORD`/`<<-WORD`, the delimiter quoted
+or not) are never job control, so `cat > f <<'EOF'` with "Tom & Jerry" in its body, `#
+&amp;` or `python3 -c 'print(5 & 3)'` get an ordinary card. An unanswered card
+(Ruling 82d) gives "The owner didn't answer in time; the command didn't run. Ask again only
+if it's still needed." A card that couldn't be shown (not delivered, or the connection
+failed: 82d addendum) gives "The approval couldn't be shown (the app isn't connected); the
+command didn't run." A command the owner denied is auto-denied, with no new card, for
+the rest of that prompt (Ruling 76c); a timeout or an undelivered card never is.
 
 ## 7. Audit
 
@@ -492,13 +584,20 @@ Event `shell`, never the command text and never output:
   - `request_id`, `session_id`, `run_id`;
   - `command_sha256`, `command_chars`;
   - `decision`: `auto_read_only`, `allow_store`, `once`, `always`, `deny`,
-    `refused`, `plan_mode_blocked`, `no_engine` or `classifier_error`;
+    `timeout` (Ruling 82d: the card went unanswered; never sticky), `undelivered` (82d
+    addendum: the card couldn't be shown; never sticky), `sticky_deny`
+    (Ruling 76c: the owner denied this exact command earlier in the same prompt, so it was
+    auto-denied with no new card), `refused`, `plan_mode_blocked`, `no_engine` or
+    `classifier_error`;
   - `read_only`, `confident`, `network`, `sudo`;
   - `outside_writes` and `extra_write_paths` (counts);
   - `background`, `timeout_s`.
 - The decision record fails closed: if it can't be written, the command is not run and
   the model is told why. The `done` record is best effort.
-- `phase: "done"`. Fields: `run_id`, `command_sha256`, `exit_code`, `duration_ms`,
+- `phase: "done"`. Fields: `outcome` (`completed`, `timeout`, `stopped`, `refused`,
+  `error`, `disconnected` (Ruling 76f) or `cancelled` (M1: the prompt was cancelled while
+  the run was waiting; written best effort before the cancel goes on)), `run_id`,
+  `command_sha256`, `exit_code`, `duration_ms`,
   `timed_out`, `stopped`, `refused` (bool), `error` (bool), `output_returned` (bool:
   whether `shell.done.output` was valid), `output_chars`, `output_truncated_bytes`.
   Never the output text, raw or redacted.
