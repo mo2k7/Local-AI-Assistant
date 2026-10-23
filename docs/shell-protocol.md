@@ -63,7 +63,7 @@ cancelled or finished.
 | `allow_open` | bool | LaunchServices allowed for this run (an approved `open`, Ruling 27). |
 | `privileged` | bool | A sudo run. True if and only if `privileged_argv` is non-empty. |
 | `privileged_argv` | [string] | `["sudo", "-k", program, …args]`, or empty (Ruling 47). |
-| `env_overrides` | {string: string} | Environment variables for this run. Apply every key; they win over the session environment. Sent only with a hardened read-only git command (for example `GIT_NO_LAZY_FETCH=1`, `GIT_LITERAL_PATHSPECS=0`). |
+| `env_overrides` | {string: string} | Environment variables for this run only. Apply every key; they win over the session environment. Sent only with a hardened read-only git command, and only the classifier's git hardening keys (`GIT_NO_LAZY_FETCH`, `GIT_LITERAL_PATHSPECS`, `GIT_GLOB_PATHSPECS`, `GIT_NOGLOB_PATHSPECS`) with single-line values of at most 4 KB. The app refuses a run with any other key or value (fail closed). |
 | `base_path` | string | The session's base PATH (Ruling 46). See below. |
 | `allowed_roots` | [string] | The folders the sandbox lets commands write. These are the same roots the backend classified against. |
 | `home` | string | The owner's home folder (the initial cwd). |
@@ -83,14 +83,20 @@ shell can't write (not inside `allowed_roots` or a shared temp folder, except sa
   `command`, and exec `/usr/bin/sudo -k -- privileged_argv[2:]` directly. No shell, no
   sandbox (sudo can't exec under it), a clean environment plus the cwd, the session's
   timeout, output caps and redaction (Ruling 26);
-- apply every `env_overrides` key to that run;
+- apply every `env_overrides` key to that run (and refuse a run whose keys aren't the git
+  hardening set above);
+- after recreating a chat's shell (its `allowed_roots`, `home` or `base_path` changed), run
+  the command in `cwd` when that is `home` or an existing directory inside the new
+  `allowed_roots`, and otherwise refuse it ("run it again"), never run it elsewhere;
 - send `shell.output` chunks (the drawer's live view) and then exactly one `shell.done`
   for this `run_id`, carrying `output`: the model's text (§3.2, Ruling 62h).
 
 ### 2.2 `shell.stop`
 
 `{run_id, session_id}`. Stop that run, or the background job it started: SIGTERM to
-the group, then SIGKILL after the grace period. The app then still sends the run's
+the group, then SIGKILL after the grace period. The app acts only when `session_id` names
+the chat that run or job belongs to. A stop that arrives before its run has started is
+remembered, and that run never starts. The app then still sends the run's
 `shell.done` (with `stopped: true`) if it hasn't already. An unknown `run_id` is ignored.
 The backend sends this when:
 - the prompt is cancelled (owner Stop, prompt timeout, client disconnect) while a run is
@@ -150,7 +156,7 @@ is dropped when:
 | `truncated_bytes` | int ≥ 0 | Bytes the engine dropped past its own output cap. |
 | `output` | string | **Required (Ruling 62h).** The model's text: the app's one redaction pass over the run's **raw** captured output, made at the end of the run (below). Never built from the drawer stream. `""` when the command printed nothing. |
 | `output_truncated_bytes` | int ≥ 0 | Raw bytes the app left out of `output` (past the output cap). |
-| `path` | string | **Required from S4b.** The PATH the session will use for its next command. If it is missing after a command that could change the environment, the backend treats the PATH as unknown, and every read-only command then needs a card (Ruling 58). |
+| `path` | string | **Required from S4b.** Every entry the session's next command's PATH is built from: the carried entries, in order, including ones that don't exist yet (the launch skips those, but one may appear later), then the base PATH. Never empty: the app leaves it out only when it knows no PATH at all (a refused run with no shell session and no usable `base_path`). If it is missing after a command that could change the environment, the backend treats the PATH as unknown, and every read-only command then needs a card (Ruling 58). |
 | `hint` | string | E.g. the TCC hint for `Operation not permitted` under Desktop, Documents or Downloads. |
 | `background_pid` | int | Background runs: the job's pid. |
 | `log_path` | string | Background runs: where the job's output goes. |

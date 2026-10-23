@@ -946,6 +946,36 @@ final class IPCClient: ObservableObject {
         )
     }
 
+    #if os(macOS)
+    // MARK: - Shell run messages (docs/shell-protocol.md §3)
+
+    /// `shell.output {run_id, text, seq}`: one redacted drawer chunk.
+    func sendShellOutput(runId: String, text: String, seq: Int) async throws {
+        _ = try await sendRPC(method: "shell.output",
+                              params: Self.anyCodable(ShellWire.outputParams(runId: runId, text: text, seq: seq)))
+    }
+
+    /// `shell.done` (built by `ShellWire.doneParams`).
+    func sendShellDone(_ params: [String: Any]) async throws {
+        _ = try await sendRPC(method: "shell.done", params: Self.anyCodable(params))
+    }
+
+    /// `shell.stop {run_id}`: the owner pressed Stop in the drawer.
+    func sendShellStop(runId: String) async throws {
+        _ = try await sendRPC(method: "shell.stop", params: Self.anyCodable(ShellWire.stopParams(runId: runId)))
+    }
+
+    /// `shell.jobs {session_id, jobs}`: the session's live background jobs.
+    func sendShellJobs(sessionId: String, runningRunIds: [String]) async throws {
+        _ = try await sendRPC(method: "shell.jobs", params: Self.anyCodable(
+            ShellWire.jobsParams(sessionId: sessionId, runningRunIds: runningRunIds)))
+    }
+
+    private static func anyCodable(_ params: [String: Any]) -> [String: AnyCodable] {
+        params.mapValues { AnyCodable($0) }
+    }
+    #endif
+
     /// Sends a screen capture response back to the backend.
     func sendScreenCapture(
         requestId: String,
@@ -1634,4 +1664,10 @@ extension IPCClient: LiveComputerIPC {
         return p
     }
 }
+#endif
+
+#if os(macOS)
+// MARK: - Shell (docs/shell-protocol.md)
+
+extension IPCClient: ShellIPCSending {}
 #endif

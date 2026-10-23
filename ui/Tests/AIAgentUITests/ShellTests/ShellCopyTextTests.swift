@@ -127,10 +127,7 @@ enum ShellNastyInput: String, CaseIterable, Sendable, CustomTestStringConvertibl
     }
 }
 
-/// CPU time used by the calling thread.
-private func threadCPUSeconds() -> Double {
-    Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)) / 1_000_000_000
-}
+// threadCPUSeconds(): ShellStreamTestSupport.swift (the same thread CPU clock).
 
 @Suite struct ShellCopyTextTests {
 

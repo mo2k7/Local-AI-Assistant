@@ -93,33 +93,21 @@ final class ShellApprovalLatch: @unchecked Sendable {
 /// Known limit (docs at T14): children that call setsid, double-fork, or are
 /// started through `open` / `launchctl` leave the group and are not killed.
 enum ShellRunner {
-    // MARK: Ruling 99 — no inherited TCC grants
+    // MARK: Ruling 99 — no inherited TCC grants (shared with ShellSession: DisclaimedSpawn)
 
     /// Shown on every shell approval (the panel, and the live SHELL guard card).
     static let permissionNote = ComputerUseApprovalRequest.shellPermissionNote
 
     static let disclaimUnavailableError = "shell commands are disabled: could not drop inherited permissions"
 
-    /// Marks the spawn attributes so the child is its OWN TCC-responsible
-    /// process: it does not inherit this app's Accessibility, Screen Recording
-    /// or Input Monitoring grants. Returns 0 on success.
-    typealias Disclaim = @Sendable (inout posix_spawnattr_t?) -> Int32
+    typealias Disclaim = DisclaimedSpawn.Disclaim
+    typealias GroupKiller = DisclaimedSpawn.GroupKiller
 
-    private typealias DisclaimFunction = @convention(c) (UnsafeMutablePointer<posix_spawnattr_t?>, Int32) -> Int32
-
-    /// `responsibility_spawnattrs_setdisclaim`, resolved at run time from the
-    /// process's loaded images (exported by libquarantine), or nil.
-    static func disclaimFunction() -> UnsafeMutableRawPointer? {
-        let rtldDefault = UnsafeMutableRawPointer(bitPattern: -2)      // RTLD_DEFAULT
-        return dlsym(rtldDefault, "responsibility_spawnattrs_setdisclaim")
-    }
+    /// `responsibility_spawnattrs_setdisclaim`, resolved at run time, or nil.
+    static func disclaimFunction() -> UnsafeMutableRawPointer? { DisclaimedSpawn.disclaimFunction() }
 
     /// The real disclaim: -1 when the symbol is missing (fail closed).
-    static let systemDisclaim: Disclaim = { attrs in
-        guard let symbol = disclaimFunction() else { return -1 }
-        let setDisclaim = unsafeBitCast(symbol, to: DisclaimFunction.self)
-        return setDisclaim(&attrs, 1)
-    }
+    static let systemDisclaim: Disclaim = DisclaimedSpawn.systemDisclaim
 
     static func run(_ command: String, timeout: TimeInterval = 60, graceSeconds: TimeInterval = 2,
                     isHalted: @Sendable () -> Bool = { false },
@@ -129,44 +117,18 @@ enum ShellRunner {
         }
         if Task.isCancelled || isHalted() { return "The command was stopped before it started." }
 
-        var attrs: posix_spawnattr_t?
-        guard posix_spawnattr_init(&attrs) == 0 else { return "The command could not be prepared; nothing was run." }
-        defer { posix_spawnattr_destroy(&attrs) }
-        var all = sigset_t()
-        sigfillset(&all)
-        sigdelset(&all, SIGKILL)
-        sigdelset(&all, SIGSTOP)
-        var none = sigset_t()
-        sigemptyset(&none)
-        var actions: posix_spawn_file_actions_t?
-        guard posix_spawn_file_actions_init(&actions) == 0 else {
-            return "The command could not be prepared; nothing was run."
+        let spawned = DisclaimedSpawn.spawn(path: "/bin/zsh", arguments: ["/bin/zsh", "-c", command],
+                                            environment: nil, stdio: .devNull, disclaim: disclaim,
+                                            shouldAbort: { Task.isCancelled || isHalted() })
+        let child: pid_t
+        switch spawned {
+        case .success(let pid): child = pid
+        case .failure(.prepare): return "The command could not be prepared; nothing was run."
+        case .failure(.disclaim): return disclaimUnavailableError
+        case .failure(.aborted): return "The command was stopped before it started."
+        case .failure(.spawn(let error)): return "The command could not be started (error \(error))."
         }
-        defer { posix_spawn_file_actions_destroy(&actions) }
-        let prepared = [
-            posix_spawnattr_setflags(&attrs, Int16(POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_CLOEXEC_DEFAULT
-                                                  | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK)),
-            posix_spawnattr_setpgroup(&attrs, 0),          // new group, id = child pid
-            posix_spawnattr_setsigdefault(&attrs, &all),
-            posix_spawnattr_setsigmask(&attrs, &none),
-            posix_spawn_file_actions_addopen(&actions, 0, "/dev/null", O_RDONLY, 0),
-            posix_spawn_file_actions_addopen(&actions, 1, "/dev/null", O_WRONLY, 0),
-            posix_spawn_file_actions_addopen(&actions, 2, "/dev/null", O_WRONLY, 0),
-        ]
-        guard prepared.allSatisfy({ $0 == 0 }) else {
-            return "The command could not be prepared; nothing was run."
-        }
-        // Ruling 99: never spawn with this app's TCC grants; no fallback.
-        guard disclaim(&attrs) == 0 else { return disclaimUnavailableError }
 
-        var pid: pid_t = 0
-        let argv: [UnsafeMutablePointer<CChar>?] = [strdup("/bin/zsh"), strdup("-c"), strdup(command), nil]
-        defer { argv.forEach { free($0) } }
-        if Task.isCancelled || isHalted() { return "The command was stopped before it started." }
-        let spawned = posix_spawn(&pid, "/bin/zsh", &actions, &attrs, argv, environ)
-        guard spawned == 0 else { return "The command could not be started (error \(spawned))." }
-
-        let child = pid
         let killer = GroupKiller(pgid: child, grace: graceSeconds)
         let timer = DispatchWorkItem { killer.terminate(reason: .timeout) }
         DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: timer)
@@ -174,13 +136,7 @@ enum ShellRunner {
         // Observe the exit WITHOUT reaping (the pid, and so the group id, stay
         // reserved while the leader is a zombie).
         let info: siginfo_t = await withTaskCancellationHandler {
-            await withCheckedContinuation { (cont: CheckedContinuation<siginfo_t, Never>) in
-                DispatchQueue.global().async {
-                    var si = siginfo_t()
-                    while waitid(P_PID, id_t(child), &si, WEXITED | WNOWAIT) == -1 && errno == EINTR {}
-                    cont.resume(returning: si)
-                }
-            }
+            await DisclaimedSpawn.waitForExitWithoutReaping(child)
         } onCancel: {
             killer.terminate(reason: .cancelled)
         }
@@ -202,68 +158,6 @@ enum ShellRunner {
         return info.si_code == CLD_EXITED
             ? "The command exited with status \(info.si_status)."
             : "The command was terminated by a signal."
-    }
-
-    /// SIGTERM to the whole group on timeout/cancel. `finish()` runs after the
-    /// leader exited and before it is reaped: it waits out the rest of the
-    /// grace period (if a SIGTERM was sent) and sends the final SIGKILL, so no
-    /// signal is ever sent after the reap.
-    final class GroupKiller: @unchecked Sendable {
-        enum Reason { case timeout, cancelled }
-        private let lock = NSLock()
-        private let pgid: pid_t
-        private let grace: TimeInterval
-        private var termSentAt: Date?
-        private var storedReason: Reason?
-        private var reaped = false
-
-        init(pgid: pid_t, grace: TimeInterval) { self.pgid = pgid; self.grace = grace }
-
-        var reason: Reason? { lock.lock(); defer { lock.unlock() }; return storedReason }
-
-        func terminate(reason: Reason) {
-            lock.lock()
-            // After the reap the pgid may be reused: never signal it, and a
-            // timeout racing the leader's exit is not recorded as the reason.
-            guard !reaped else { lock.unlock(); return }
-            if storedReason == nil { storedReason = reason }
-            let first = termSentAt == nil
-            if first {
-                termSentAt = Date()
-                _ = Darwin.kill(-pgid, SIGTERM)       // under the lock: can't interleave with markReaped
-            }
-            lock.unlock()
-            guard first else { return }
-            // Z1: a group that ignores SIGTERM still dies after the grace period
-            // (its leader may never exit on its own, so `finish` would never run).
-            let (pgid, grace) = (self.pgid, self.grace)
-            DispatchQueue.global().asyncAfter(deadline: .now() + grace) { [weak self] in
-                guard let self else { return }
-                self.lock.lock()
-                if !self.reaped { _ = Darwin.kill(-pgid, SIGKILL) }
-                self.lock.unlock()
-            }
-        }
-
-        /// Called right before the leader is reaped: disarms the delayed kill.
-        func markReaped() {
-            lock.lock(); reaped = true; lock.unlock()
-        }
-
-        private var sentAt: Date? { lock.lock(); defer { lock.unlock() }; return termSentAt }
-
-        func finish() async {
-            if let sentAt {
-                let remaining = grace - Date().timeIntervalSince(sentAt)
-                if remaining > 0 {
-                    // Not cancellable: the group must get its SIGKILL.
-                    await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
-                        DispatchQueue.global().asyncAfter(deadline: .now() + remaining) { c.resume() }
-                    }
-                }
-            }
-            _ = Darwin.kill(-pgid, SIGKILL)
-        }
     }
 }
 #endif
