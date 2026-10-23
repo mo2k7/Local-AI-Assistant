@@ -1254,9 +1254,27 @@ actor ShellSession {
     static let configParseLimit = 262_144
     private static let remoteHeaderPattern = try? NSRegularExpression(
         pattern: #"^[ \t]*\[[ \t]*[Rr][Ee][Mm][Oo][Tt][Ee][ \t]+"([A-Za-z0-9][A-Za-z0-9._-]*)"[ \t]*\][ \t]*\z"#)
-    private static let urlKeyPattern = try? NSRegularExpression(pattern: #"(?s)^[ \t]*[Uu][Rr][Ll][ \t]*=[ \t]*[^ \t;#].*\z"#)
+    private static let urlKeyPattern = try? NSRegularExpression(
+        pattern: #"(?s)^[ \t]*([Uu][Rr][Ll]|[Pp][Uu][Ss][Hh][Uu][Rr][Ll])[ \t]*=[ \t]*([^ \t;#].*)\z"#)
+    private static let inlineCommentPattern = try? NSRegularExpression(pattern: #"[ \t]+[;#]"#)
 
-    /// Ruling 78f extension: the remotes a repository's config defines with a `url`, by a
+    /// A config value with an inline comment dropped and one plain `"…"` pair removed
+    /// (the backend's `command_parts._config_value`).
+    static func configValue(_ raw: String) -> String {
+        var value = raw
+        if let m = inlineCommentPattern?.firstMatch(in: raw, range: NSRange(raw.startIndex..., in: raw)),
+           let r = Range(m.range, in: raw) {
+            value = String(raw[..<r.lowerBound])
+        }
+        value = value.trimmingCharacters(in: CharacterSet(charactersIn: " \t"))
+        if value.count >= 2, value.hasPrefix("\""), value.hasSuffix("\""), !value.dropFirst().dropLast().contains("\"") {
+            value = String(value.dropFirst().dropLast())
+        }
+        return value
+    }
+
+    /// Rulings 78f extension and addendum 2: the remotes a config defines validly (a url;
+    /// every url/pushurl a network URL), by a
     /// bounded line parse identical to the backend's `command_parts.configured_remotes`
     /// (pinned by grant_rules.json "git_config_remotes"). It only ever under-reports: a
     /// continuation line, a NUL or an over-long text makes it empty (fail closed).
@@ -1265,7 +1283,7 @@ actor ShellSession {
         let lines = text.replacingOccurrences(of: "\r\n", with: "\n")
             .split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
         if lines.contains(where: { $0.hasSuffix("\\") }) { return [] }
-        var found = Set<String>()
+        var urls: [String: [(key: String, value: String)]] = [:]
         var current: String?
         for line in lines {
             let range = NSRange(line.startIndex..., in: line)
@@ -1275,11 +1293,15 @@ actor ShellSession {
                 } else {
                     current = nil
                 }
-            } else if let current, urlKeyPattern?.firstMatch(in: line, range: range) != nil {
-                found.insert(current)
+            } else if let current, let m = urlKeyPattern?.firstMatch(in: line, range: range),
+                      let k = Range(m.range(at: 1), in: line), let v = Range(m.range(at: 2), in: line) {
+                urls[current, default: []].append((String(line[k]).lowercased(), configValue(String(line[v]))))
             }
         }
-        return found
+        // Ruling 78f addendum 2: only a remote with a url, every url and pushurl network-safe.
+        return Set(urls.filter { _, entries in
+            entries.contains { $0.key == "url" } && entries.allSatisfy { gitRemoteSafe($0.value) }
+        }.keys)
     }
 
     /// `configuredRemotes` of the file at `path`, read bounded; empty when unreadable.
@@ -2176,7 +2198,7 @@ final class ConfigSnapshot: @unchecked Sendable {
              ("core", "symlinks"):
             return true
         case ("extensions", "partialclone"):
-            return remotes.contains(value)
+            return remotes.contains(value) || ShellSession.gitRemoteSafe(value)
         default:
             return false
         }
@@ -2191,10 +2213,34 @@ final class ConfigSnapshot: @unchecked Sendable {
               let entries = Self.entries(String(decoding: after, as: UTF8.self))
         else { return ShellSession.configResultRefusal }
         let before = Set(Self.entries(String(decoding: bytes, as: UTF8.self)) ?? [])
-        let remotes = Set(entries.filter { $0.section == "remote" }.compactMap(\.subsection))
-        for entry in entries where !before.contains(entry) && !Self.entryAllowed(entry, remotes: remotes) {
-            let isSubmoduleURL = entry.section == "submodule" && entry.key == "url"
-            return isSubmoduleURL ? ShellSession.submoduleURLRefusal : ShellSession.configResultRefusal
+        // Ruling 78f addendum 2: a remote is valid only with a url, and every url and pushurl
+        // of it a network URL (git reads any other name as a path).
+        var byRemote: [String: [Entry]] = [:]
+        for entry in entries where entry.section == "remote" {
+            if let name = entry.subsection { byRemote[name, default: []].append(entry) }
+        }
+        let valid = Set(byRemote.filter { _, list in
+            list.contains { $0.key == "url" }
+                && list.filter { $0.key == "url" || $0.key == "pushurl" }.allSatisfy { ShellSession.gitRemoteSafe($0.value ?? "") }
+        }.keys)
+        let touched = Set(entries.filter { !before.contains($0) && $0.section == "remote" }.compactMap(\.subsection))
+        if !touched.subtracting(valid).isEmpty { return ShellSession.configResultRefusal }
+        for entry in entries {
+            let isNew = !before.contains(entry)
+            if isNew, !Self.entryAllowed(entry, remotes: valid) {
+                let isSubmoduleURL = entry.section == "submodule" && entry.key == "url"
+                return isSubmoduleURL ? ShellSession.submoduleURLRefusal : ShellSession.configResultRefusal
+            }
+            // A branch's remote or the partial-clone remote must name `.`, a valid remote or a
+            // network URL, also when the run changed the remote it names.
+            let namesRemote = (entry.section == "branch" && entry.subsection != nil && entry.key == "remote")
+                || (entry.section == "extensions" && entry.subsection == nil && entry.key == "partialclone")
+            if namesRemote, isNew || touched.contains(entry.value ?? "") {
+                let value = entry.value ?? ""
+                if !(value == "." || valid.contains(value) || ShellSession.gitRemoteSafe(value)) {
+                    return ShellSession.configResultRefusal
+                }
+            }
         }
         return nil
     }

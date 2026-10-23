@@ -1166,7 +1166,7 @@
     ]
   },
   "git_config_remotes": {
-    "comment": "Ruling 78f extension: the bounded parse of a repository's .git/config that finds its configured remotes. A remote counts only from a header-only line [remote \"<name>\"] (name [A-Za-z0-9][A-Za-z0-9._-]*, section name any case) followed, before the next section header, by a url = <non-empty> line (key any case). Any line ending in a backslash, a NUL, or a file over 262144 bytes makes the result empty (fail closed: an unknown name then gets the network-URL check).",
+    "comment": "Ruling 78f extension: the bounded parse of a repository's .git/config that finds its configured remotes. A remote counts only from a header-only line [remote \"<name>\"] (name [A-Za-z0-9][A-Za-z0-9._-]*, section name any case) followed, before the next section header, by a url = <non-empty> line (key any case). Any line ending in a backslash, a NUL, or a file over 262144 bytes makes the result empty (fail closed: an unknown name then gets the network-URL check). Ruling 78f addendum 2: a remote counts only when it has at least one url and every url and pushurl it has is a network URL (the git_remote_argv rule); an inline ';'/'#' comment after a value is dropped.",
     "cases": [
       {
         "config": "[core]\n\tbare = false\n[remote \"origin\"]\n\turl = https://e.com/r.git\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n[branch \"main\"]\n\tremote = origin\n",
@@ -1233,6 +1233,30 @@
         "config": "[remote \"up.stream-2\"]\r\n\turl = ssh://git@h/r\r\n",
         "remotes": [
           "up.stream-2"
+        ]
+      },
+      {
+        "config": "[remote \"x\"]\n\tpromisor = true\n\tpartialclonefilter = blob:none\n",
+        "remotes": []
+      },
+      {
+        "config": "[remote \"l\"]\n\turl = /tmp/bare\n",
+        "remotes": []
+      },
+      {
+        "config": "[remote \"m\"]\n\turl = https://e.com/x\n\tpushurl = /tmp/bare\n",
+        "remotes": []
+      },
+      {
+        "config": "[remote \"q\"]\n\turl = \"https://e.com/q.git\"\n[remote \"f\"]\n\turl = file:///tmp/x\n",
+        "remotes": [
+          "q"
+        ]
+      },
+      {
+        "config": "[remote \"o\"]\n\turl = https://e.com/o # c\n\tpushurl = git@h:o.git\n",
+        "remotes": [
+          "o"
         ]
       }
     ]

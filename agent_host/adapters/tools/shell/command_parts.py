@@ -816,29 +816,40 @@ _REMOTE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 CONFIG_PARSE_LIMIT = 262_144
 _REMOTE_HEADER = re.compile(r'[ \t]*\[[ \t]*[Rr][Ee][Mm][Oo][Tt][Ee][ \t]+"([A-Za-z0-9][A-Za-z0-9._-]*)"'
                             r'[ \t]*\][ \t]*')
-_URL_KEY = re.compile(r"[ \t]*[Uu][Rr][Ll][ \t]*=[ \t]*[^ \t;#].*")
+_URL_KEY = re.compile(r"[ \t]*([Uu][Rr][Ll]|[Pp][Uu][Ss][Hh][Uu][Rr][Ll])[ \t]*=[ \t]*([^ \t;#].*)")
+
+
+def _config_value(raw: str) -> str:
+    """A config value with an inline ``;``/``#`` comment dropped and one plain ``"…"`` pair
+    removed (anything fancier stays as written, so it fails the URL check)."""
+    value = re.split(r"[ \t]+[;#]", raw, maxsplit=1)[0].strip(" \t")
+    if len(value) >= 2 and value[0] == value[-1] == '"' and '"' not in value[1:-1]:
+        value = value[1:-1]
+    return value
 
 
 def configured_remotes(text: str) -> frozenset[str]:
-    """Ruling 78f extension: the remotes a repository's config defines with a ``url``, by a
-    bounded line parse (the app's ``ShellSession.configuredRemotes`` is identical; pinned by
-    grant_rules.json "git_config_remotes"). It only ever under-reports: a header with a
-    key on the same line, a legacy ``[remote.x]`` header or an include adds nothing, and
-    a continuation line, a NUL or an over-long text makes it empty (fail closed)."""
+    """Rulings 78f extension and addendum 2: the remotes a repository's config defines
+    validly, by a bounded line parse (the app's ``ShellSession.configuredRemotes`` is
+    identical; pinned by grant_rules.json "git_config_remotes"): a remote counts only when
+    it has at least one ``url`` and every url and pushurl it has is a network URL. It only
+    ever under-reports: a continuation line, a NUL or an over-long text makes it empty."""
     if len(text.encode("utf-8", "surrogatepass")) > CONFIG_PARSE_LIMIT or "\x00" in text:
         return frozenset()
     lines = text.replace("\r\n", "\n").split("\n")
     if any(line.endswith("\\") for line in lines):
         return frozenset()
-    found: set[str] = set()
+    urls: dict[str, list[tuple[str, str]]] = {}
     current: str | None = None
     for line in lines:
         if line.lstrip(" \t").startswith("["):
             header = _REMOTE_HEADER.fullmatch(line)
             current = header.group(1) if header else None
-        elif current is not None and _URL_KEY.fullmatch(line):
-            found.add(current)
-    return frozenset(found)
+        elif current is not None and (key := _URL_KEY.fullmatch(line)):
+            urls.setdefault(current, []).append((key.group(1).lower(), _config_value(key.group(2))))
+    return frozenset(name for name, entries in urls.items()
+                     if any(k == "url" for k, _ in entries)
+                     and all(git_remote_safe(v) for _, v in entries))
 
 
 def configured_remotes_of(config_path: str) -> frozenset[str]:

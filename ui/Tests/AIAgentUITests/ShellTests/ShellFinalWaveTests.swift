@@ -760,6 +760,9 @@ struct ShellConfigResultTests {
         "[alias]\n\tst = !sh -c id\n", "[credential]\n\thelper = !touch /tmp/helper-ran\n",
         "[submodule \"s\"]\n\turl = ../local.git\n", "[core]\n\thooksPath = /tmp/hooks\n",
         "[filter \"f\"]\n\tclean = touch /tmp/filter-ran\n", "[remote \"origin\"]\n\tpushurl = file:///tmp/bare\n",
+        // Ruling 78f addendum 2: a url-less remote named by a branch (git reads it as a path).
+        "[remote \"x\"]\n\tpromisor = true\n[branch \"main\"]\n\tremote = x\n",
+        "[extensions]\n\tpartialclone = bare\n",
     ]
     static let writers: [[String]] = [
         ["git", "config", "user.name", "Someone"], ["git", "remote", "add", "up", "https://example.invalid/u.git"],
