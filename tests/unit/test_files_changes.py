@@ -276,3 +276,47 @@ async def test_trash_failure_never_hard_deletes(files, tmp_path, monkeypatch):
     result = await apply(files, plan["plan_id"])
     assert not result["output"]["ok"]
     assert source.read_text() == "safe"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["create_folder", "rename", "copy", "undo"])
+async def test_cancelled_queued_direct_change_cannot_mutate(files, tmp_path, action):
+    source = tmp_path / "original"
+    source.write_text("keep")
+    arguments = {
+        "create_folder": {"path": str(tmp_path / "new")},
+        "rename": {"path": str(source), "new_name": "new"},
+        "copy": {"path": str(source), "to": str(tmp_path / "new")},
+    }
+    if action == "undo":
+        changed = call(files, "rename", path=str(source), new_name="new")
+        arguments["undo"] = {"undo_token": changed["undo_token"]}
+    before = sorted((path.name, path.read_bytes()) for path in tmp_path.iterdir())
+    loop = asyncio.get_running_loop()
+    started, finished = asyncio.Event(), loop.create_future()
+
+    def worker(args):
+        loop.call_soon_threadsafe(started.set)
+        try:
+            result = files[1].execute("files", args)
+        except ToolExecutionError as exc:
+            result = exc
+        loop.call_soon_threadsafe(finished.set_result, result)
+
+    async def execute(args):
+        return await asyncio.to_thread(worker, args)
+
+    # The worker is started but cannot acquire the mutation lock until after Stop.
+    with files[0].changes.lock:
+        task = asyncio.create_task(files[0].execute_scoped(
+            {"action": action, **arguments[action]},
+            ctx=SimpleNamespace(request_approval=None, execute=execute),
+        ))
+        await asyncio.wait_for(started.wait(), 2)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    result = await asyncio.wait_for(finished, 2)
+    assert isinstance(result, ToolExecutionError), result
+    assert "cancelled" in str(result)
+    assert sorted((path.name, path.read_bytes()) for path in tmp_path.iterdir()) == before

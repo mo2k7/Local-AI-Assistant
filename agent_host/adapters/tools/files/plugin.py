@@ -26,7 +26,6 @@ from agent_host.contracts.types.result import Failure, Result, Success
 class _ApprovalPermit:
     plan_id: str
     digest: str
-    revoked: threading.Event
 
 
 class FilesPlugin:
@@ -51,6 +50,9 @@ class FilesPlugin:
         self.changes.engine._trash_override = lambda: self.trash_directory
         self._permit: ContextVar[_ApprovalPermit | None] = ContextVar(
             "files_approval", default=None
+        )
+        self._revoked: ContextVar[threading.Event | None] = ContextVar(
+            "files_execution_revoked", default=None
         )
         self.changes.engine._check_active = self._check_active
         self._validator = Draft7Validator(self.input_schema)
@@ -88,17 +90,18 @@ class FilesPlugin:
         return cls.action_class(arguments) == "read"
 
     def _check_active(self) -> None:
-        permit = self._permit.get()
-        if permit is not None and permit.revoked.is_set():
-            raise ValueError("File approval was cancelled")
+        revoked = self._revoked.get()
+        if revoked is not None and revoked.is_set():
+            raise ValueError("File operation was cancelled")
 
     async def execute_scoped(
         self, arguments: Mapping[str, Any], *, ctx: FileToolContext
     ) -> dict[str, Any]:
         """Ask on the original request task; execute through the injected ToolExecutor.
 
-        The permit is a server object, never a model argument. asyncio.to_thread
-        copies its context; it is revoked even when the worker outlives cancellation.
+        Approval and execution lifetime are separate server-owned capabilities.
+        asyncio.to_thread copies their context; every worker is revoked even when
+        it outlives coroutine cancellation, including direct changes and undo.
         """
         validated = self.validate(arguments)
         permit = None
@@ -111,17 +114,19 @@ class FilesPlugin:
             if ctx.request_approval is not None:
                 decision = await ctx.request_approval(request)
                 if decision == "once":
-                    permit = _ApprovalPermit(plan_id, digest, threading.Event())
+                    permit = _ApprovalPermit(plan_id, digest)
             if permit is None:
                 raise ToolExecutionError(
                     "File changes denied: owner approval required", error_type="permission"
                 )
         token = self._permit.set(permit)
+        revoked = threading.Event()
+        lifetime_token = self._revoked.set(revoked)
         try:
             return await ctx.execute(validated)
         finally:
-            if permit is not None:
-                permit.revoked.set()
+            revoked.set()
+            self._revoked.reset(lifetime_token)
             self._permit.reset(token)
 
     def execute(self, arguments: Mapping[str, Any]) -> Result[dict[str, Any]]:

@@ -42,6 +42,10 @@ This project implements a highly capable AI assistant that natively integrates w
    ```
 
 JavaScript extraction uses a fresh headless WebKit context through an authenticated SSRF proxy.
+Its retrieval client checks each URL before sending bounded, uncompressed responses to WebKit.
+HTTP redirects during rendering are refused because WebKit skips redirect interception;
+the tool returns static text with an explicit fallback note. The initial static fetch still
+supports vetted redirects. Renderer TLS verification is always enabled.
 The macOS network sandbox restricts browser connections to that proxy; if WebKit or
 the sandbox is unavailable, browsing returns static text with an explicit rendering note.
 No interactive app launch is required for the isolated renderer tests.

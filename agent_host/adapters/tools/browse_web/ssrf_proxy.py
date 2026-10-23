@@ -1,7 +1,7 @@
 """Ephemeral, authenticated HTTP/CONNECT proxy with vetted numeric-IP dialing.
 
-TLS stays end-to-end with WebKit. Tunnel bytes are capped here; the renderer
-counts individual HTTPS requests and limits methods before they enter TLS.
+TLS stays end-to-end with the renderer's HTTP client. Tunnel bytes are capped
+here; that client enforces per-URL policy and refuses redirects before fulfillment.
 """
 
 from __future__ import annotations
@@ -88,10 +88,15 @@ class SSRFProxy:
     async def __aexit__(self, *_: object) -> None:
         if self._server:
             self._server.close()
-            await self._server.wait_closed()
-        for task in self._tasks:
+            # Python 3.13 wait_closed waits for active clients too. Close idle
+            # browser connections before waiting, or failure cleanup deadlocks.
+            self._server.close_clients()
+        tasks = tuple(self._tasks)
+        for task in tasks:
             task.cancel()
-        await asyncio.gather(*self._tasks, return_exceptions=True)
+        await asyncio.gather(*tasks, return_exceptions=True)
+        if self._server:
+            await self._server.wait_closed()
 
     def deny(self, reason: str) -> None:
         if len(self.blocked) < 60:
@@ -183,7 +188,8 @@ class SSRFProxy:
                 ):
                     raise URLSecurityViolation("Invalid proxy request target")
                 host, port, ips = await self.check_url(url, policy=method != "CONNECT")
-                # CONNECT has no path; full URL policy runs in the browser route.
+                # CONNECT has no path; the credential-owning HTTP client checks
+                # each full URL and refuses redirects. WebKit has no credential.
                 # Never call open_connection with the hostname a second time.
                 remote, upstream = await asyncio.wait_for(self.connect(ips[0], port), 5)
                 assert upstream is not None

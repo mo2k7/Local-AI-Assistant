@@ -3843,7 +3843,7 @@ def _process_single_url(
             )
             rendered_wall, rendered_wall_reason = _detect_auth_or_paywall(
                 rendered.url,
-                fetch_result.get("status_code"),
+                rendered.status_code,
                 rendered.html,
                 compliance_policy,
             )
@@ -3862,6 +3862,8 @@ def _process_single_url(
             extracted = _extract_content_from_html(rendered.html, rendered.url)
             raw_body = rendered.html
             fetch_result["final_url"] = rendered.url
+            fetch_result["status_code"] = rendered.status_code
+            fetch_result["response_headers"] = rendered.response_headers
             fetch_result["redirect_chain"] = [
                 *fetch_result.get("redirect_chain", []),
                 *rendered.redirects,
@@ -4119,14 +4121,18 @@ def _process_single_url(
         output["published"] = extracted["published_at"]
 
     # Optionally include raw HTML for the agent to re-parse.
-    if include_raw_html and content_type in _EXTRACTABLE_CONTENT_TYPES:
+    if (
+        include_raw_html
+        and content_type in _EXTRACTABLE_CONTENT_TYPES
+        and crawler_directives.get("allow_excerpt", True)
+    ):
         raw_for_agent = _sanitize_raw_html_for_agent(raw_body)
         raw_for_agent, _raw_pii = _redact_pii_text(raw_for_agent, compliance_policy)
         output["raw_html"] = raw_for_agent
         output["raw_html_sanitized"] = True
 
     # Step 10: Cache the result, update circuit breaker, and record rate limit.
-    if use_cache and output["ok"]:
+    if use_cache and output["ok"] and crawler_directives.get("allow_archive", True):
         response_cache.put(url, output)
     circuit_breaker.record_success(hostname)
     rate_limiter.record(hostname)

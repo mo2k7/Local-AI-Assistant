@@ -43,7 +43,7 @@ def test_cut_at_paragraph_boundary():
     assert result["text"].split("\n\n")[-1] in [p.strip() for p in paragraphs]
 
 
-def process_html(monkeypatch, raw):
+def process_html(monkeypatch, raw, **overrides):
     monkeypatch.setattr(
         handler, "_resolve_and_validate_hostname", lambda *_, **__: ["93.184.216.34"]
     )
@@ -62,7 +62,7 @@ def process_html(monkeypatch, raw):
             "resolved_ips": ["93.184.216.34"],
         },
     )
-    return handler._process_single_url(
+    options = dict(
         url="https://example.com/page",
         timeout_seconds=5,
         follow_redirects=True,
@@ -74,6 +74,7 @@ def process_html(monkeypatch, raw):
         verify_ssl=True,
         **_infra(),
     )
+    return handler._process_single_url(**{**options, **overrides})
 
 
 def test_injection_scan_still_runs(monkeypatch):

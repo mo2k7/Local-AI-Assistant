@@ -13,17 +13,24 @@ def unavailable(kind: str, message: str) -> dict[str, Any]:
 
 def paginate(kind: str, text: str, arguments: dict[str, Any], *,
              tables: list[str] | None = None, pages: int | None = None,
-             next_page: int | None = None) -> dict[str, Any]:
+             next_page: int | None = None,
+             omissions: list[str] | None = None) -> dict[str, Any]:
     maximum = int(arguments.get("max_chars", 40000))
     offset = int(arguments.get("offset", 0))
     remaining = text[offset:]
     more_text = len(remaining) > maximum
     result: dict[str, Any] = {
         "kind": kind, "text": remaining[:maximum],
-        "truncated": more_text or next_page is not None,
+        "truncated": more_text or next_page is not None or bool(omissions),
     }
     if pages is not None:
         result["pages"] = pages
+    if omissions:
+        result["omissions"] = list(dict.fromkeys(omissions))
+        result["message"] = (
+            "Can't read this document completely within the table limits. "
+            "Some table content is omitted; export a smaller table or plain text."
+        )
     if tables:
         budget = maximum
         kept = []
@@ -44,12 +51,23 @@ def paginate(kind: str, text: str, arguments: dict[str, Any], *,
     return result
 
 
-def markdown_table(rows: list[list[Any]]) -> str:
+def markdown_table(rows: list[list[Any]], *, omissions: list[str] | None = None) -> str:
     if not rows:
         return ""
-    # Output and per-cell limits also bound huge spreadsheet dimensions.
-    escaped = [[str(cell if cell is not None else "").replace("|", "\\|")
-                .replace("\n", " ")[:4000] for cell in row[:50]] for row in rows[:200]]
+    def escape(cell: Any) -> str:
+        return str(cell if cell is not None else "").replace("|", "\\|").replace("\n", " ")
+
+    escaped = [[escape(cell) for cell in row[:50]] for row in rows[:200]]
+    # Probe one beyond each dimension in callers; disclose loss independently of
+    # character pagination so a small but wide table never claims completeness.
+    if omissions is not None:
+        if len(rows) > 200:
+            omissions.append("Table rows beyond 200 omitted")
+        if any(len(row) > 50 for row in rows):
+            omissions.append("Table columns beyond 50 omitted")
+        if any(len(cell) > 4000 for row in escaped for cell in row):
+            omissions.append("Table cell text beyond 4000 characters omitted")
+    escaped = [[cell[:4000] for cell in row] for row in escaped]
     header = escaped[0]
     lines = ["| " + " | ".join(header) + " |", "| " + " | ".join("---" for _ in header) + " |"]
     lines.extend("| " + " | ".join(row) + " |" for row in escaped[1:])

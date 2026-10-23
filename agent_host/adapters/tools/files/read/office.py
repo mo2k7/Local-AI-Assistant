@@ -15,6 +15,7 @@ def read_office(stream: BinaryIO, kind: str, arguments: dict[str, Any]) -> dict[
     stream.seek(0)
     page = int(arguments.get("page", 1))
     tables = []
+    omissions: list[str] = []
     if kind == "docx":
         from docx import Document
         document = Document(stream)
@@ -26,14 +27,14 @@ def read_office(stream: BinaryIO, kind: str, arguments: dict[str, Any]) -> dict[
         text = []
         for block in blocks[(page - 1) * 50:page * 50]:
             if hasattr(block, "rows"):
-                table = markdown_table([[cell.text for cell in row.cells[:50]]
-                                        for row in block.rows[:200]])
+                table = markdown_table([[cell.text for cell in row.cells[:51]]
+                                        for row in block.rows[:201]], omissions=omissions)
                 tables.append(table)
                 text.append(table)
             else:
                 text.append(block.text)
         return paginate(kind, "\n\n".join(text), arguments, tables=tables, pages=count,
-                        next_page=page + 1 if page < count else None)
+                        next_page=page + 1 if page < count else None, omissions=omissions)
     if kind == "xlsx":
         from openpyxl import load_workbook
         workbook = load_workbook(stream, read_only=True, data_only=True, keep_links=False)
@@ -44,11 +45,12 @@ def read_office(stream: BinaryIO, kind: str, arguments: dict[str, Any]) -> dict[
             if page > count:
                 return unavailable(kind, f"Page must be between 1 and {count}.")
             rows = list(worksheet.iter_rows(min_row=(page - 1) * 100 + 1, max_row=page * 100,
-                                           max_col=min(50, worksheet.max_column or 1),
+                                           max_col=min(51, worksheet.max_column or 1),
                                            values_only=True))
-            table = markdown_table([list(row) for row in rows])
+            table = markdown_table([list(row) for row in rows], omissions=omissions)
             result = paginate(kind, table, {**arguments, "sheet": sheet}, tables=[table],
-                              pages=count, next_page=page + 1 if page < count else None)
+                              pages=count, next_page=page + 1 if page < count else None,
+                              omissions=omissions)
             result["sheets"] = workbook.sheetnames[:100]
             return result
         finally:
@@ -63,9 +65,9 @@ def read_office(stream: BinaryIO, kind: str, arguments: dict[str, Any]) -> dict[
         if shape.has_text_frame:
             texts.append(shape.text)
         if shape.has_table:
-            table = markdown_table([[cell.text for cell in list(row.cells)[:50]]
-                                    for row in list(shape.table.rows)[:200]])
+            table = markdown_table([[cell.text for cell in list(row.cells)[:51]]
+                                    for row in list(shape.table.rows)[:201]], omissions=omissions)
             tables.append(table)
             texts.append(table)
     return paginate(kind, "\n\n".join(texts), arguments, tables=tables, pages=count,
-                    next_page=page + 1 if page < count else None)
+                    next_page=page + 1 if page < count else None, omissions=omissions)

@@ -165,3 +165,63 @@ def test_reader_subprocess_timeout_terminates_child():
             [sys.executable, "-c", "import time; time.sleep(30)"], timeout=0.1, max_output=100
         )
     assert time.monotonic() - started < 2
+
+
+@pytest.mark.parametrize("encoding", ["bz2", "bz2_codec", "zlib", "zip", "base64", "rot13"])
+def test_binary_encoding_aliases_rejected_before_decoder(reader, tmp_path, monkeypatch, encoding):
+    import codecs
+
+    path = tmp_path / "compressed.txt"
+    path.write_bytes(b"harmless fixture")
+    monkeypatch.setattr(
+        codecs, "getincrementaldecoder", lambda *_: pytest.fail("Unsafe decoder constructed")
+    )
+    result = reader.execute({"action": "read", "path": str(path), "encoding": encoding})
+    assert isinstance(result, Failure)
+    assert "Unsupported text encoding" in result.error.message
+
+
+def test_text_encoding_alias_continuation_is_canonical(reader, tmp_path):
+    path = tmp_path / "encoded.txt"
+    path.write_text("Café 😀 reader")
+    first = read(reader, path, encoding="UTF_8", max_chars=6)
+    assert first["encoding"] == "utf-8"
+    assert first["text"] + read(reader, path, **first["next"])["text"] == path.read_text()
+
+
+@pytest.mark.parametrize("kind,limit", [
+    ("docx", "rows"), ("docx", "columns"), ("docx", "cell"),
+    ("pptx", "rows"), ("pptx", "columns"), ("pptx", "cell"),
+    ("xlsx", "columns"), ("xlsx", "cell"),
+    ("xlsx", "cell_escaping"),
+])
+def test_office_dimension_limits_disclose_unread_content(reader, tmp_path, kind, limit):
+    rows, columns = (201 if limit == "rows" else 1), (51 if limit == "columns" else 1)
+    value = "x" * 4001 if limit == "cell" else "last cell"
+    if limit == "cell_escaping":
+        value = "|" * 2001
+    path = tmp_path / f"bounded.{kind}"
+    if kind == "docx":
+        from docx import Document
+        document = Document()
+        table = document.add_table(rows=rows, cols=columns)
+        table.cell(rows - 1, columns - 1).text = value
+        document.save(path)
+    elif kind == "pptx":
+        from pptx import Presentation
+        from pptx.util import Inches
+        document = Presentation()
+        slide = document.slides.add_slide(document.slide_layouts[6])
+        table = slide.shapes.add_table(rows, columns, 0, 0, Inches(8), Inches(4)).table
+        table.cell(rows - 1, columns - 1).text = value
+        document.save(path)
+    else:
+        from openpyxl import Workbook
+        document = Workbook()
+        document.active.cell(rows, columns, value)
+        document.save(path)
+        document.close()
+    result = read(reader, path, max_chars=200000)
+    assert result["truncated"], result
+    assert result["omissions"] and "completely" in result["message"]
+    assert any(limit.split("_")[0] in omission for omission in result["omissions"])

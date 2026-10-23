@@ -13,7 +13,7 @@ PUBLIC_IP = "93.184.216.34"
 
 
 @asynccontextmanager
-async def origin():
+async def origin(*, tls=None):
     hits = []
 
     async def serve(reader, writer):
@@ -23,9 +23,11 @@ async def origin():
             hits.append(path)
             if path == "/slow":
                 await asyncio.sleep(2)
-            if path == "/redirect":
+            if path in {"/redirect", "/redirect-script", "/redirect-public"}:
+                location = ("http://169.254.169.254/latest/meta-data/" if path == "/redirect"
+                            else "/never-fetch")
                 writer.write(
-                    b"HTTP/1.1 302 Found\r\nLocation: http://169.254.169.254/latest/meta-data/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    f"HTTP/1.1 302 Found\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".encode()
                 )
             else:
                 body = {
@@ -36,13 +38,22 @@ async def origin():
                     "/burst": '<html><body>Request budget fixture<script>for(let i=0;i<70;i++)fetch("/item?i="+i).catch(()=>{});</script></body></html>',
                     "/loop": "<html><body>Busy page<script>while(true){}</script></body></html>",
                     "/large": "x" * 20000,
+                    "/redirect-resource": '<html><body><script src="/redirect-script"></script>Redirect fixture</body></html>',
+                    "/header-only": "<html><body>Header-only restrictive report</body></html>",
+                    "/navigate": '<html><script>location.replace("/header-only")</script></html>',
+                    "/bypass": '<html><body>Bypass fixture<script>fetch("/unrouted").catch(()=>{});</script></body></html>',
                 }.get(path, "<html><body>Local test response</body></html>").encode()
+                if path == "/compressed":
+                    import gzip
+                    body = gzip.compress(body)
                 kind = b"application/javascript" if path == "/app.js" else b"text/html"
                 writer.write(
                     b"HTTP/1.1 200 OK\r\nContent-Type: "
                     + kind
                     + b"\r\nContent-Length: "
                     + str(len(body)).encode()
+                    + (b"\r\nX-Robots-Tag: nosnippet, noarchive" if path == "/header-only" else b"")
+                    + (b"\r\nContent-Encoding: gzip" if path == "/compressed" else b"")
                     + b"\r\nConnection: close\r\n\r\n"
                     + body
                 )
@@ -53,7 +64,7 @@ async def origin():
             writer.close()
             await writer.wait_closed()
 
-    server = await asyncio.start_server(serve, "127.0.0.1", 0)
+    server = await asyncio.start_server(serve, "127.0.0.1", 0, ssl=tls)
     port = server.sockets[0].getsockname()[1]
     dialed = []
 
@@ -299,8 +310,8 @@ def test_handler_renderer_rechecks_egress_policy(monkeypatch):
     assert checked and result["ok"] and result["render"]["error"] == "blocked"
 
 
-@pytest.mark.asyncio
-async def test_https_renderer_refuses_untrusted_certificate(tmp_path):
+@pytest.fixture
+def tls_pair(tmp_path):
     import datetime
     import ssl
     from cryptography import x509
@@ -333,6 +344,12 @@ async def test_https_renderer_refuses_untrusted_certificate(tmp_path):
     )
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.load_cert_chain(cert_path, key_path)
+    return context, ssl.create_default_context(cafile=cert_path)
+
+
+@pytest.mark.asyncio
+async def test_https_renderer_refuses_untrusted_certificate(tls_pair):
+    context, _ = tls_pair
     server = await asyncio.start_server(lambda _r, w: w.close(), "127.0.0.1", 0, ssl=context)
     port = server.sockets[0].getsockname()[1]
 
@@ -382,3 +399,136 @@ async def test_browser_script_cannot_outlive_render_deadline():
         with pytest.raises(RenderError):
             await render_page("http://public.test/loop", resolve=resolve, connect=dial, timeout=1.5)
         assert asyncio.get_running_loop().time() - start < 4
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", ["/redirect-public", "/redirect-resource"])
+@pytest.mark.parametrize("follow", [False, True])
+async def test_renderer_refuses_redirect_before_target_request(path, follow):
+    async with origin() as (resolve, dial, hits, _):
+        with pytest.raises(RenderError, match="redirect"):
+            await render_page("http://public.test" + path, resolve=resolve, connect=dial,
+                              follow_redirects=follow)
+    assert "/never-fetch" not in hits
+
+
+@pytest.mark.asyncio
+async def test_renderer_preserves_final_navigation_response_metadata():
+    async with origin() as (resolve, dial, hits, _):
+        result = await render_page("http://public.test/navigate", resolve=resolve, connect=dial)
+    assert "/header-only" in hits and result.url.endswith("/header-only")
+    assert result.status_code == 200
+    assert "nosnippet" in result.response_headers["x-robots-tag"]
+
+
+def test_handler_preserves_rendered_header_only_crawler_directives(monkeypatch):
+    from types import SimpleNamespace
+    from agent_host.adapters.tools.browse_web import handler
+    from tests.unit.test_browse_extract import process_html
+
+    rendered = SimpleNamespace(
+        html="<article>Restricted rendered-only report content.</article>",
+        url="https://example.com/report", requests=2, blocked=(), redirects=(),
+        status_code=200, response_headers={"x-robots-tag": "nosnippet, noarchive"},
+    )
+    monkeypatch.setattr(handler, "_render_for_extraction", lambda *_a, **_k: rendered)
+    result = process_html(monkeypatch, '<div id="root"></div>')
+    assert result["ok"] and not result["content"]
+    assert result["crawler_directives"]["allow_excerpt"] is False
+    assert result["crawler_directives"]["allow_archive"] is False
+
+
+def test_rendered_crawler_directives_prevent_raw_reuse_and_cache(monkeypatch):
+    from types import SimpleNamespace
+    from agent_host.adapters.tools.browse_web import handler
+    from tests.unit.test_browse_extract import process_html
+
+    rendered = SimpleNamespace(
+        html="<article>Restricted rendered-only report content.</article>",
+        url="https://example.com/report", requests=2, blocked=(), redirects=(),
+        status_code=200, response_headers={"x-robots-tag": "nosnippet, noarchive"},
+    )
+    monkeypatch.setattr(handler, "_render_for_extraction", lambda *_a, **_k: rendered)
+    stored = []
+    cache = SimpleNamespace(get=lambda *_: None, put=lambda *args: stored.append(args))
+    result = process_html(monkeypatch, '<div id="root"></div>', use_cache=True,
+                          include_raw_html=True, response_cache=cache)
+    assert not stored
+    assert not result["content"] and "raw_html" not in result
+
+
+@pytest.mark.asyncio
+async def test_proxy_shutdown_closes_idle_connections_before_waiting():
+    proxy = await SSRFProxy().__aenter__()
+    endpoint = urlsplit(proxy.url)
+    reader, writer = await asyncio.open_connection(endpoint.hostname, endpoint.port)
+    try:
+        await asyncio.wait_for(proxy.__aexit__(None, None, None), 0.5)
+        assert await asyncio.wait_for(reader.read(), 0.5) == b""
+    finally:
+        writer.close()
+        await writer.wait_closed()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", ["/redirect-public", "/redirect-resource"])
+async def test_https_redirects_never_reach_target(tls_pair, monkeypatch, path):
+    from agent_host.adapters.tools.browse_web import render
+
+    server_context, trusted_context = tls_pair
+    real_client = render.httpx.AsyncClient
+
+    def test_trusted_client(*args, **kwargs):
+        # Only this ephemeral test CA is trusted, with hostname verification on.
+        assert kwargs["verify"] is True and kwargs["trust_env"] is False
+        assert kwargs["follow_redirects"] is False
+        return real_client(*args, **{**kwargs, "verify": trusted_context})
+
+    monkeypatch.setattr(render.httpx, "AsyncClient", test_trusted_client)
+    async with origin(tls=server_context) as (resolve, dial, hits, _):
+        with pytest.raises(RenderError, match="redirect"):
+            await render_page("https://public.test" + path, resolve=resolve, connect=dial,
+                              follow_redirects=False)
+    assert "/never-fetch" not in hits
+
+
+@pytest.mark.asyncio
+async def test_unintercepted_browser_request_has_no_proxy_credential(monkeypatch):
+    from playwright.async_api import BrowserContext
+
+    register = BrowserContext.route
+
+    async def with_bypass(context, pattern, handler, **kwargs):
+        async def intercept(route):
+            if route.request.url.endswith("/unrouted"):
+                await route.continue_()  # Emulate a request WebKit fails to intercept.
+            else:
+                await handler(route)
+        await register(context, pattern, intercept, **kwargs)
+
+    monkeypatch.setattr(BrowserContext, "route", with_bypass)
+    async with origin() as (resolve, dial, hits, _):
+        result = await render_page("http://public.test/bypass", resolve=resolve, connect=dial)
+    assert "Bypass fixture" in result.html
+    assert hits == ["/bypass"]
+
+
+@pytest.mark.asyncio
+async def test_renderer_refuses_unrequested_content_compression():
+    async with origin() as (resolve, dial, hits, _):
+        with pytest.raises(RenderError):
+            await render_page("http://public.test/compressed", resolve=resolve, connect=dial)
+    assert hits == ["/compressed"]
+
+
+@pytest.mark.asyncio
+async def test_renderer_subresource_policy_runs_before_retrieval():
+    async def policy(url):
+        if url.endswith("/data.json"):
+            raise RenderError("Subresource denied by policy")
+
+    async with origin() as (resolve, dial, hits, _):
+        result = await render_page("http://public.test/", resolve=resolve, connect=dial,
+                                   policy_check=policy)
+    assert "/data.json" not in hits and "/app.js" in hits
+    assert any("denied by policy" in reason for reason in result.blocked)
