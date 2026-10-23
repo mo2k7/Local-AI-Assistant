@@ -22,9 +22,6 @@ SECRET_PATTERNS = [
     re.compile(r"password\s*[:=]", re.IGNORECASE),
 ]
 
-HIGH_RISK_TOOLS = {"apply_ops"}
-MEDIUM_RISK_TOOLS = {"open_item"}
-
 # Sensitive-folder path patterns (Siri Phase 1 §6.7).
 #
 # Shared contract: the iOS `TierResolver` in
@@ -114,11 +111,3 @@ def should_quarantine(flags: Iterable[str]) -> bool:
     flag_set = set(flags)
     return "prompt_injection_suspected" in flag_set
 
-
-def risk_tier_for_tool(tool_name: str) -> str:
-    """Classify tool execution risk tier."""
-    if tool_name in HIGH_RISK_TOOLS:
-        return "high"
-    if tool_name in MEDIUM_RISK_TOOLS:
-        return "medium"
-    return "low"

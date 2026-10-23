@@ -25,7 +25,8 @@ class DirectModeHandler:
             "## EXECUTION MODE\n\n"
             "Current mode: **DIRECT**.\n"
             "Execute tools when needed to complete the request safely.\n"
-            "Using `plan_ops` is optional in this mode.\n"
+            "Bulk changes, moves and deletion still use `files` action=propose, "
+            "then action=apply after the owner approves the plan.\n"
         )
 
     def filter_active_tools(
