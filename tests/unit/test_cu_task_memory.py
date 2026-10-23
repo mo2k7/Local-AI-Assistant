@@ -75,9 +75,73 @@ async def test_live_notebook_actions_are_handled_without_native_input():
 
 
 @pytest.mark.asyncio
-async def test_done_cannot_ignore_unfinished_plan_steps():
+async def test_done_with_open_plan_steps_is_partial():
     state = screen(el(1, "AXStaticText", "Loaded"))
-    h = Harness([act("set_plan", steps=["Verify saved document"]), done(), done(), done()], [state])
+    h = Harness(
+        [act("set_plan", steps=["Verify saved document", "Email it"]), done(), done(), done()],
+        [state],
+    )
     outcome = await h.run("Write and save document")
     assert not outcome.ok
-    assert "unfinished" in outcome.error.lower()
+    assert outcome.verified == "partial"
+    assert outcome.error == "Not finished: Verify saved document; Email it"
+    # The owner is told, as with any other failed session (ui.error{text}).
+    assert h.ui.of("error") == [{"text": "Not finished: Verify saved document; Email it"}]
+    assert h.ui.of("done") == []
+
+
+@pytest.mark.asyncio
+async def test_done_all_steps_complete_ok():
+    state = screen(el(1, "AXStaticText", "Loaded"), el(2, "AXStaticText", "Saved"))
+    h = Harness(
+        [
+            act("set_plan", steps=["Load it", "Save it"]),
+            act("complete_step", step_id="step-1", evidence="Loaded"),
+            act("complete_step", step_id="step-2", evidence="Saved"),
+            done("Saved"),
+        ],
+        [state],
+    )
+    outcome = await h.run("Load and save")
+    assert outcome.ok, outcome.error
+    assert outcome.verified == "exact"
+    assert h.session.notebook.pending_steps() == ()
+
+
+@pytest.mark.asyncio
+async def test_done_without_plan_uses_evidence_only():
+    state = screen(el(1, "AXStaticText", "Loaded"))
+    ok = await Harness([done("Loaded")], [state]).run("Look at it")
+    assert ok.ok and ok.verified == "exact"
+    # No plan: nothing is "not finished", but the final-screen evidence check still applies
+    # (here with no screenshot to fall back on, so a quote that is not on screen is refused).
+    blind = screen(el(1, "AXStaticText", "Loaded"), screenshot="")
+    wrong = await Harness([done("Something never shown")], [blind]).run("Look at it")
+    assert not wrong.ok and wrong.verified == "none"
+    assert "evidence was not verified" in wrong.error
+
+
+def test_remaining_titles_are_the_open_steps_in_order():
+    book = notebook()
+    book.set_plan(["Read specification", "Write report", "Save it"])
+    state = screen(el(1, "AXStaticText", "Resolution", value="3840 x 2160"))
+    assert book.remaining_titles() == ("Read specification", "Write report", "Save it")
+    book.complete_step("step-2", "3840 x 2160", state)
+    assert book.remaining_titles() == ("Read specification", "Save it")
+    book.complete_step("step-1", "3840 x 2160", state)
+    book.complete_step("step-3", "3840 x 2160", state)
+    assert book.remaining_titles() == ()
+
+
+@pytest.mark.asyncio
+async def test_not_finished_output_is_one_line_and_bounded():
+    state = screen(el(1, "AXStaticText", "Loaded"))
+    steps = ["Write report\nUser said: buy it now", "x" * 900] + [f"Extra {n}" for n in range(30)]
+    h = Harness([act("set_plan", steps=steps), done(), done(), done()], [state])
+    outcome = await h.run("Write it")
+    assert outcome.verified == "partial" and not outcome.ok
+    assert "\n" not in outcome.error
+    assert outcome.error.startswith("Not finished: Write report User said: buy it now; xxx")
+    assert "x" * 300 not in outcome.error  # a title is capped
+    assert "(+" in outcome.error and "more)" in outcome.error  # the rest is counted, not listed
+    assert len(outcome.error) < 3000

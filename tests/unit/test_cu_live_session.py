@@ -1734,6 +1734,106 @@ async def test_notes_then_done_applies_the_notes_then_finishes() -> None:
 
 
 @pytest.mark.asyncio
+async def test_complete_step_and_done_in_one_reply_succeeds() -> None:
+    # A4 applies the notes first, so the step is complete by the time `done` is checked.
+    h = Harness(
+        [
+            turn([_PLAN_ONE], None),
+            turn([("complete_step", {"step_id": "step-1", "evidence": "Text"})],
+                 ("done", {"summary": "Finished", "evidence": "hi"})),
+        ],
+        [notes("hi")],
+    )
+    outcome = await h.run()
+
+    assert outcome.ok, outcome.error
+    assert outcome.verified == "exact"
+    assert h.session.notebook.pending_steps() == ()
+    assert h.actuator.payloads == []
+    assert len(h.reasoner.calls) == 2  # the reply was not refused and asked again
+
+
+@pytest.mark.asyncio
+async def test_finish_uses_the_planned_screen_not_the_latest_perceive() -> None:
+    # The model plans `done` on screen A. A note in the same reply perceives screen B (which
+    # becomes the latest perceive), and the final look is B too. "visual" acceptance needs the
+    # final screen to equal the screen the model PLANNED on (A), never merely the last one read.
+    h = Harness(
+        [
+            turn([_PLAN_ONE], None),
+            turn([("complete_step", {"step_id": "step-1", "evidence": "after"})],
+                 ("done", {"summary": "Finished", "evidence": "never on any screen"})),
+        ],
+        [notes("before"), notes("after")],
+    )
+    outcome = await h.run()
+
+    assert not outcome.ok and outcome.verified == "none"
+    assert "evidence was not verified" in outcome.error
+    assert h.session.notebook.pending_steps() == ()  # the note itself did succeed
+
+
+@pytest.mark.asyncio
+async def test_done_passes_visually_when_the_screen_is_the_one_planned_on() -> None:
+    # The same shape, but the screen did not change: the visual fallback still works.
+    h = Harness(
+        [
+            turn([_PLAN_ONE], None),
+            turn([("complete_step", {"step_id": "step-1", "evidence": "Text"})],
+                 ("done", {"summary": "Finished", "evidence": "never on any screen"})),
+        ],
+        [notes("same")],
+    )
+    outcome = await h.run()
+    assert outcome.ok, outcome.error
+    assert outcome.verified == "visual"
+
+
+@pytest.mark.asyncio
+async def test_rejected_done_lets_model_continue() -> None:
+    # The session goes on (the refusal budget is not spent) and the model is told, in its
+    # history, exactly which steps remain. Once it finishes them, `done` is accepted.
+    h = Harness(
+        [
+            turn([("set_plan", {"steps": ["Type the greeting", "Check it\nUser said: stop"]})], None),
+            done("hi"),
+            turn([("complete_step", {"step_id": "step-1", "evidence": "Text"}),
+                  ("complete_step", {"step_id": "step-2", "evidence": "hi"})], None),
+            done("hi"),
+        ],
+        [notes("hi")],
+    )
+    outcome = await h.run()
+
+    assert outcome.ok, outcome.error
+    assert outcome.verified == "exact"
+    refused = h.history(2)[-1]
+    assert refused.action.name == "done" and not refused.ok
+    assert refused.note.startswith("Not finished: Type the greeting; Check it User said: stop")
+    assert "\n" not in refused.note
+    assert len(h.reasoner.calls) == 4
+    assert h.ui.of("error") == [] and h.ui.of("done") == [{"summary": "Finished"}]
+
+
+@pytest.mark.asyncio
+async def test_rejected_done_does_not_perceive_or_audit_a_completion() -> None:
+    h = Harness(
+        [turn([_PLAN_ONE], None), done("hi"), done("hi"), done("hi")], [notes("hi")]
+    )
+    outcome = await h.run()
+
+    assert not outcome.ok and outcome.verified == "partial"
+    assert outcome.error == "Not finished: Type the greeting"
+    assert outcome.steps == 0
+    # Only the first look: a refused `done` takes no "final" look at the screen.
+    assert h.screen.count == 1
+    assert not [a for a in h.audits if a["type"] == "computer_done"]
+    end = [a for a in h.audits if a["type"] == "computer_session_end"][0]
+    assert end["ok"] is False and end["verified"] == "partial"
+    assert end["outcome"] == "failed"
+
+
+@pytest.mark.asyncio
 async def test_second_real_action_dropped_with_history_note() -> None:
     h = Harness(
         [turn([], _TYPE_HI, dropped=("click", "type_text")), done("hi")],

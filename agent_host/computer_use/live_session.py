@@ -88,6 +88,9 @@ _EFFECT_CHECKED = frozenset({"click", "double_click", "right_click", "key"})
 _MAX_NOTE_CHARS = 300
 #: Ignored-call names listed in the history note; the rest are only counted.
 _MAX_IGNORED_NAMES = 8
+#: A refused ``done`` names at most this many open plan steps, each cut to this length.
+_MAX_LISTED_STEPS = 10
+_MAX_STEP_TITLE_CHARS = 160
 
 
 class _History(list[HistoryItem]):
@@ -106,14 +109,15 @@ class _History(list[HistoryItem]):
 
 @dataclass(frozen=True)
 class SessionOutcome:
-    """How a session ended. ``verified`` says how ``done`` was confirmed."""
+    """How a session ended. ``verified`` says how ``done`` was confirmed; ``"partial"`` is a
+    ``done`` refused because plan steps were still open (``error`` names them)."""
 
     ok: bool
     summary: str
     evidence: str
     steps: int
     error: str
-    verified: Literal["exact", "visual", "none"]
+    verified: Literal["exact", "visual", "partial", "none"]
     checkpoint_id: str = ""
 
 
@@ -213,6 +217,14 @@ class _UndoEntry:
 def _one_line(text: object, limit: int = _MAX_NOTE_CHARS) -> str:
     flat = " ".join(str(text).split())
     return flat if len(flat) <= limit else flat[:limit] + "…"
+
+
+def _not_finished_text(titles: Sequence[str]) -> str:
+    """``Not finished: <titles>``. Titles are the model's own text: one line each, capped,
+    and only the first few are listed (the rest are counted)."""
+    listed = "; ".join(_one_line(t, _MAX_STEP_TITLE_CHARS) for t in titles[:_MAX_LISTED_STEPS])
+    more = len(titles) - _MAX_LISTED_STEPS
+    return f"Not finished: {listed}" + (f" (+{more} more)" if more > 0 else "")
 
 
 def _centre(frame: tuple[float, float, float, float]) -> tuple[float, float]:
@@ -690,7 +702,7 @@ class LiveSession:
                     await self._restore_progress(task)
                 await self._save_progress()
                 outcome = await self._loop(task)
-                final = "done"
+                final = "done" if outcome.ok else "failed"  # a partial end is not a success
             except _Stopped:
                 self._governor.stop()
                 if self._abort_message is not None:
@@ -936,19 +948,28 @@ class LiveSession:
             if action.name == "done":
                 if self.controls.stopped:
                     raise _Stopped
-                if self.notebook is not None and self.notebook.pending_steps():
-                    self._refused_in_row += 1
-                    note = "Task has unfinished plan steps: " + ", ".join(self.notebook.pending_steps())
-                    self._history.append(HistoryItem(action, False, note))
-                    if self._refused_in_row >= self._policy.max_refused_in_row:
-                        raise _SessionFailed(note)
-                    continue
                 try:
-                    return await self._finish(action)
+                    outcome = await self._finish(action, state)
                 except _OwnerHold:
                     await self._hold_backoff()
                     state = None  # look again after the hold; the model confirms done
                     continue
+                if outcome.verified != "partial":
+                    return outcome
+                # Refused: plan steps are still open. The session goes on, and the model is
+                # told which, to finish them or to explain (ask_user). Only repeated refusals
+                # (the same budget as stale or denied proposals) end it with the partial result.
+                self._refused_in_row += 1
+                self._history.append(HistoryItem(
+                    action, False,
+                    f"{outcome.error} (done was refused). Complete these steps (complete_step "
+                    "needs a quote visible on the current screen), or use ask_user to tell the "
+                    "owner why they cannot be completed.",
+                ))
+                if self._refused_in_row >= self._policy.max_refused_in_row:
+                    self._emit_quietly("error", text=outcome.error)
+                    return outcome
+                continue
             if action.name == "ask_user":
                 try:
                     await self._ask_owner(action)
@@ -2382,20 +2403,35 @@ class LiveSession:
             PlannedAction(name="owner_undo", args={}, intent=f"undo {name}"), True, done_note))
         self._ui.emit("step", index=self._step, text=done_note, status="done")
 
-    async def _finish(self, action: PlannedAction) -> SessionOutcome:
-        """Accept ``done`` only with evidence and a final successful perceive."""
+    async def _finish(self, action: PlannedAction, planned: ScreenState) -> SessionOutcome:
+        """Accept ``done`` only when every plan step is complete, the evidence is on the
+        final screen, and that final perceive succeeded. ``planned`` is the screen the model
+        planned this ``done`` on (what the loop handed the reasoner); the "visual" fallback
+        compares the final screen with that one, never with whatever was perceived last.
+
+        With a plan and steps still open this returns ``ok=False`` / ``verified="partial"``
+        and the error ``Not finished: <open step titles>`` (no final look is needed); the
+        caller decides whether the session goes on. Each step was verified when
+        ``complete_step`` ran, so steps are not re-checked on the final screen: a task that
+        spans several apps can still finish.
+        """
         summary = str(action.args["summary"])
         evidence = str(action.args["evidence"])
+        remaining = self.notebook.remaining_titles() if self.notebook is not None else ()
+        if remaining:
+            return SessionOutcome(
+                ok=False, summary=summary, evidence=evidence, steps=self._executed,
+                error=_not_finished_text(remaining), verified="partial",
+            )
         if self._uncertain_action:
             raise _SessionFailed("Completion cannot be confirmed while an earlier action has an uncertain outcome")
-        planned = self._latest_state
         final = await self._perceive()
         if self.controls.stopped:
             raise _Stopped
         visible = [v for e in final.elements if not e.secure for v in (e.label, e.value) if v]
         visible.extend(v for v in (final.window_title, final.url) if v)
         exact = any(evidence in value for value in visible)
-        if not exact and (not final.screenshot_png_b64 or planned is None or final.fingerprint() != planned.fingerprint()):
+        if not exact and (not final.screenshot_png_b64 or final.fingerprint() != planned.fingerprint()):
             raise _SessionFailed("Completion evidence was not verified on the final screen; inspect remaining work")
         verified: Literal["exact", "visual"] = "exact" if exact else "visual"
         self._audit(

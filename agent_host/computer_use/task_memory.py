@@ -117,6 +117,10 @@ class TaskNotebook:
     def pending_steps(self) -> tuple[str, ...]:
         return tuple(k for k in self._steps if k not in self._completed)
 
+    def remaining_titles(self) -> tuple[str, ...]:
+        """The text of every step not yet complete, in plan order (untrusted model text)."""
+        return tuple(v for k, v in self._steps.items() if k not in self._completed)
+
     def snapshot(self) -> dict[str, object]:
         result: dict[str, object] = {
             "version": 1,
