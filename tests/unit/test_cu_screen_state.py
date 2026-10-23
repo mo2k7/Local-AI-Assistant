@@ -19,6 +19,7 @@ from typing import Any
 import pytest
 
 from agent_host.computer_use.screen_state import (
+    TRUNCATION_MARKER,
     Element,
     ScreenState,
     parse_element,
@@ -396,13 +397,13 @@ def test_model_text_limit_cuts_the_list_and_marks_it() -> None:
     text = state.to_model_text(limit=3, prioritize=False)
     lines = text.splitlines()
     assert lines[:3] == state.to_model_text().splitlines()[:3]
-    assert lines[-1] == "(element list truncated)"
+    assert lines[-1].startswith("(element list truncated: 3 of 11 shown")
     assert len(lines) == 4
 
     # Prioritized (the default): the focused text area survives the cut.
     prioritized = state.to_model_text(limit=3).splitlines()
     assert any(line.startswith("#7 AXTextArea") for line in prioritized[:3])
-    assert prioritized[-1] == "(element list truncated)"
+    assert prioritized[-1].startswith("(element list truncated: 3 of 11 shown")
     assert len(prioritized) == 4
 
     default = state.to_model_text()
@@ -431,7 +432,7 @@ def test_default_limit_is_200_and_prioritizing() -> None:
     text = state.to_model_text()
     assert len(_listed_ids(text)) == 200
     assert text == state.to_model_text(200, prioritize=True)
-    assert text.endswith("(element list truncated)")
+    assert text.splitlines()[-1].startswith("(element list truncated: 200 of 350 shown")
 
 
 def test_focused_and_actionable_kept_under_limit() -> None:
@@ -460,7 +461,7 @@ def test_focused_and_actionable_kept_under_limit() -> None:
     # remaining element in tree order, the window.
     text = state.to_model_text(limit=5)
     assert _listed_ids(text) == [1, 40, 41, 42, 43]
-    assert text.splitlines()[-1] == "(element list truncated)"
+    assert text.splitlines()[-1].startswith("(element list truncated: 5 of 14 shown")
     assert '#42 AXStaticText "Cursor here" [focused]' in text
 
     four = state.to_model_text(limit=4)
@@ -527,6 +528,86 @@ def test_everything_listed_in_tree_order_when_under_the_limit() -> None:
 def test_app_truncation_is_still_marked_when_everything_fits() -> None:
     state = make_state(tuple(_grid_elements(3)), truncated=True)
     assert state.to_model_text().endswith("(element list truncated)")
+
+
+def test_cut_listing_tells_model_how_many_and_how_to_see_more() -> None:
+    cut = make_state(tuple(_grid_elements(350)))
+    assert cut.to_model_text().splitlines()[-1] == (
+        "(element list truncated: 200 of 350 shown — scroll, use a selector, or x/y "
+        "for anything not listed)"
+    )
+    # The count follows the limit that was asked for.
+    assert "(element list truncated: 7 of 350 shown" in cut.to_model_text(limit=7)
+    assert "(element list truncated: 7 of 350 shown" in cut.to_model_text(7, prioritize=False)
+
+    # Cut by the limit AND truncated by the app: still the informative line (one marker).
+    both = make_state(tuple(_grid_elements(30)), truncated=True)
+    both_lines = both.to_model_text(limit=10).splitlines()
+    assert both_lines[-1].startswith("(element list truncated: 10 of 30 shown")
+    assert sum(line.startswith("(element list truncated") for line in both_lines) == 1
+
+    # Truncated by the app only, everything it sent is listed: the bare marker.
+    app_only = make_state(tuple(_grid_elements(3)), truncated=True)
+    assert app_only.to_model_text().splitlines()[-1] == TRUNCATION_MARKER
+
+    # Nothing cut: no marker at all.
+    whole = make_state(tuple(_grid_elements(3)))
+    assert "truncated" not in whole.to_model_text()
+
+
+def test_keep_ids_always_listed_in_tree_order_with_masking_unchanged() -> None:
+    quiet = make_element(
+        id=500, role="AXStaticText", label="", actions=(), frame=(0.0, 900.0, 5.0, 5.0)
+    )
+    secret = make_element(
+        id=501, role="AXSecureTextField", label="PIN", secure=True, value="1234",
+        actions=(), frame=(0.0, 900.0, 5.0, 5.0),
+    )
+    state = make_state((*_grid_elements(300), quiet, secret))
+    assert 500 not in _listed_ids(state.to_model_text())
+
+    text = state.to_model_text(keep_ids=[500, 501])
+    ids = _listed_ids(text)
+    assert len(ids) == 200 and ids == sorted(ids)  # still tree order
+    assert ids[-2:] == [500, 501]
+    assert '#501 AXSecureTextField "PIN" = "••••" [secure]' in text
+    assert "1234" not in text
+    # Wins over focus when the limit is tight, and works without prioritizing too.
+    focused = make_element(id=600, role="AXStaticText", label="c", actions=(), focused=True)
+    tight = make_state((*_grid_elements(10), focused, quiet))
+    assert _listed_ids(tight.to_model_text(limit=1, keep_ids=(500,))) == [500]
+    assert _listed_ids(tight.to_model_text(limit=2, prioritize=False, keep_ids=(500,))) == [1, 500]
+    # Ids that are not on the screen are ignored.
+    assert _listed_ids(tight.to_model_text(limit=1, keep_ids=(12345,))) == [600]
+
+
+def test_onscreen_text_beats_offscreen_empty_containers() -> None:
+    """After focus and actionable elements, on-screen elements that carry a label or a
+    value (static text content) outrank empty or off-screen ones."""
+    empty_groups = [
+        make_element(id=i, role="AXGroup", label="", actions=(), frame=(0.0, 0.0, 50.0, 50.0))
+        for i in range(1, 5)
+    ]
+    offscreen_text = [
+        make_element(
+            id=10 + i, role="AXStaticText", label=f"below {i}", actions=(),
+            frame=(0.0, 4000.0, 50.0, 10.0),
+        )
+        for i in range(3)
+    ]
+    onscreen_label = make_element(id=20, role="AXStaticText", label="Total due", actions=())
+    onscreen_value = make_element(
+        id=21, role="AXStaticText", label="", value="$42.00", actions=()
+    )
+    button = make_element(id=22, role="AXButton", label="Pay")
+    state = make_state(
+        (*empty_groups, *offscreen_text, onscreen_label, onscreen_value, button)
+    )
+    # The button first (actionable), then the two on-screen texts; not the empty groups
+    # and not the off-screen text, although those come earlier in tree order.
+    assert _listed_ids(state.to_model_text(limit=3)) == [20, 21, 22]
+    # Only then the rest, in tree order.
+    assert _listed_ids(state.to_model_text(limit=4)) == [1, 20, 21, 22]
 
 
 def test_guard_still_sees_unlisted_element() -> None:

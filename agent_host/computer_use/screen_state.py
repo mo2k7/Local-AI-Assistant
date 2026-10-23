@@ -23,13 +23,14 @@ import hashlib
 import json
 import math
 import re
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
 #: What a secure field's value is replaced with in text shown to the model.
 SECURE_MASK = "••••"
-#: Last line of ``to_model_text`` when the element list is incomplete.
+#: Last line of ``to_model_text`` when the app capped the list but every element it sent is
+#: shown. When ``to_model_text`` itself cuts the list, ``_cut_marker`` says how many and why.
 TRUNCATION_MARKER = "(element list truncated)"
 #: Shown instead of an empty string when there are no elements (e.g. canvas apps).
 NO_ELEMENTS_LINE = "(no accessible elements)"
@@ -137,28 +138,41 @@ class ScreenState:
         )
         return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
-    def to_model_text(self, limit: int = MODEL_TEXT_LIMIT, *, prioritize: bool = True) -> str:
+    def to_model_text(
+        self,
+        limit: int = MODEL_TEXT_LIMIT,
+        *,
+        prioritize: bool = True,
+        keep_ids: Collection[int] = (),
+    ) -> str:
         """The element list as the model reads it: one line per element.
 
         ``#id role "label" = "value" [flags]`` — the ``= "value"`` part is omitted when the
         value is empty, a secure field's value is always shown as ``"••••"``, and flags
         (``focused``, ``selected``, ``disabled``, ``secure``, ``sel=loc,len``) are omitted
-        when none apply. At most ``limit`` elements are listed; if the list was cut (by
-        ``limit`` or by the app's own cap) the last line is ``(element list truncated)``.
+        when none apply. At most ``limit`` elements are listed.
 
-        With ``prioritize`` (the default) a cut keeps the elements most likely to matter:
-        first the focused ones, then the actionable ones that are on the screen, then the
-        rest in tree order (see ``_prioritized``). Without it the first ``limit`` elements in
-        tree order are kept. Either way the elements that are listed stay in tree order and
-        keep their ids, so the numbers on the screenshot marks still match. Only this text is
-        shortened: the guard, the pre-check and selector resolution use ``self.elements``.
+        If this method cuts the list (``limit``) the last line is
+        ``(element list truncated: N of M shown - scroll, use a selector, or x/y for anything
+        not listed)``. If only the app capped the list, it is the bare
+        ``(element list truncated)``.
+
+        With ``prioritize`` (the default) a cut keeps the elements most likely to matter (see
+        ``_select``): first ``keep_ids``, then the focused ones, then the actionable ones that
+        are on the screen, then on-screen text, then the rest in tree order. Without it the
+        first ``limit`` elements in tree order are kept. ``keep_ids`` (for example the element
+        the owner pointed at) are kept first in either mode. Either way the elements that are
+        listed stay in tree order and keep their ids, so the numbers on the screenshot marks
+        still match. Only this text is shortened: the guard, the pre-check and selector
+        resolution use ``self.elements``.
         """
-        count = max(limit, 0)
-        shown = _prioritized(self, count) if prioritize else self.elements[:count]
+        shown = _select(self, max(limit, 0), prioritize, frozenset(keep_ids))
         lines = [_element_line(el) for el in shown]
         if not lines:
             lines.append(NO_ELEMENTS_LINE)
-        if self.truncated or len(shown) < len(self.elements):
+        if len(shown) < len(self.elements):
+            lines.append(_cut_marker(len(shown), len(self.elements)))
+        elif self.truncated:
             lines.append(TRUNCATION_MARKER)
         return "\n".join(lines)
 
@@ -177,35 +191,58 @@ def _on_screen(el: Element, width: float, height: float) -> bool:
     return w > 0 and h > 0 and x < width and y < height and x + w > 0 and y + h > 0
 
 
-def _prioritized(state: ScreenState, limit: int) -> tuple[Element, ...]:
+def _cut_marker(shown: int, total: int) -> str:
+    """The last line when ``to_model_text`` listed ``shown`` of ``total`` elements."""
+    return (
+        f"(element list truncated: {shown} of {total} shown \u2014 scroll, use a selector, "
+        "or x/y for anything not listed)"
+    )
+
+
+def _select(
+    state: ScreenState, limit: int, prioritize: bool, keep_ids: frozenset[int]
+) -> tuple[Element, ...]:
     """At most ``limit`` elements, chosen by priority and returned in tree order.
 
-    Priority, highest first (ties broken by tree order within each class):
+    Nothing is dropped while the list fits. Otherwise, highest priority first (ties broken
+    by tree order within each class):
 
+    0. elements whose id is in ``keep_ids`` (always, in either mode);
     1. focused elements;
     2. actionable elements (a non-empty ``actions`` tuple, or one of ``ACTIONABLE_ROLES``,
        which include the text-entry roles) inside the window frame, meaning the frame is
        non-empty and overlaps the screen rectangle ``0..width_pt`` x ``0..height_pt``
        (the payload carries no separate window frame; elements scrolled out of view, in
-       an off-screen list row, say, fall outside it). If no element at all overlaps the
-       screen (a window on another display), the frame test is skipped rather than
-       demoting every element;
-    3. all other elements.
+       an off-screen list row, say, fall outside it);
+    3. other elements inside the window frame that have a label or a value (static text
+       content and the like), so they outrank empty containers and off-screen elements;
+    4. everything else.
+
+    If no element at all overlaps the screen (a window on another display), the frame test
+    is skipped rather than demoting every element. Without ``prioritize`` the only
+    distinction is class 0 versus the rest, i.e. tree order.
     """
     elements = state.elements
     if len(elements) <= limit:
         return elements
     width, height = float(state.width_pt), float(state.height_pt)
-    on_screen = [_on_screen(el, width, height) for el in elements]
+    on_screen = [_on_screen(el, width, height) for el in elements] if prioritize else []
     frame_known = any(on_screen)
 
     def rank(i: int) -> int:
         el = elements[i]
-        if el.focused:
+        if el.id in keep_ids:
             return 0
-        if _is_actionable(el) and (on_screen[i] or not frame_known):
+        if not prioritize:
             return 1
-        return 2
+        if el.focused:
+            return 1
+        inside = on_screen[i] or not frame_known
+        if inside and _is_actionable(el):
+            return 2
+        if inside and (el.label or el.value):
+            return 3
+        return 4
 
     keep = sorted(sorted(range(len(elements)), key=rank)[:limit])
     return tuple(elements[i] for i in keep)

@@ -357,6 +357,63 @@ def test_prioritized_prompt_is_much_smaller_for_a_600_element_screen() -> None:
     assert buttons <= {int(ln.split()[0][1:]) for ln in listed.splitlines() if ln.startswith("#")}
     saving = 1 - new_len / old_len
     assert saving >= 0.40, f"turn {new_len} chars vs {old_len} chars: only {saving:.1%} smaller"
+    # The model is told it is looking at 200 of 600 and how to reach the rest.
+    assert "(element list truncated: 200 of 600 shown" in texts[-1]
+    assert texts[-1].endswith("for anything not listed)")
+
+
+def _cut_state(*, pointed_label: str = "Footer note", pointed_secure: bool = False) -> ScreenState:
+    """599 on-screen buttons plus a last element that no priority would keep: a non-actionable,
+    unlabelled-looking element scrolled far off-screen."""
+    elements = [
+        _element(i, "AXButton", f"Button {i}", frame=(10.0, 20.0, 80.0, 24.0))
+        for i in range(1, 600)
+    ]
+    elements.append(
+        _element(
+            600,
+            "AXSecureTextField" if pointed_secure else "AXStaticText",
+            pointed_label,
+            "hunter2" if pointed_secure else "",
+            actions=(),
+            frame=(10.0, 9000.0, 80.0, 20.0),
+            secure=pointed_secure,
+        )
+    )
+    return _state(elements=tuple(elements))
+
+
+def test_pointed_element_always_listed() -> None:
+    state = _cut_state()
+    # Control: nothing pointed at, the off-screen footer note is cut from the listing.
+    plain = build_contents("t", state, [], [])[0]["parts"][-1]["text"]
+    assert "#600 " not in plain and "#1 " in plain
+
+    pointed = build_contents("t", state, [], [], (600, 15.0, 9010.0))[0]["parts"]
+    elements_text = next(p["text"] for p in pointed if p.get("text", "").startswith("Elements"))
+    assert '#600 AXStaticText "Footer note"' in elements_text
+    assert len([ln for ln in elements_text.splitlines() if ln.startswith("#")]) == 200
+    # Tree order is kept: the pointed element is the last listed line before the marker.
+    lines = elements_text.splitlines()
+    assert lines[-2].startswith("#600 ") and lines[-1].startswith("(element list truncated")
+    # The pointing line itself is unchanged.
+    assert pointed[-1]["text"] == f"{POINTED_PREFIX} #600 (15,9010)"
+
+
+def test_pointed_secure_element_is_listed_masked() -> None:
+    state = _cut_state(pointed_label="PIN", pointed_secure=True)
+    parts = build_contents("t", state, [], [], (600, 15.0, 9010.0))[0]["parts"]
+    joined = "\n".join(p.get("text", "") for p in parts)
+    assert '#600 AXSecureTextField "PIN" = "••••" [secure]' in joined
+    assert "hunter2" not in joined
+
+
+@pytest.mark.parametrize("pointed", [(None, 15.0, 9010.0), (True, 15.0, 9010.0), (999, 1.0, 2.0)])
+def test_pointing_without_a_real_element_id_pins_nothing(pointed: Any) -> None:
+    parts = build_contents("t", _cut_state(), [], [], pointed)[0]["parts"]
+    elements_text = next(p["text"] for p in parts if p.get("text", "").startswith("Elements"))
+    assert "#600 " not in elements_text
+    assert len([ln for ln in elements_text.splitlines() if ln.startswith("#")]) == 200
 
 
 # Every character ``str.splitlines`` breaks on, followed by a forged steering line.

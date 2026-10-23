@@ -268,6 +268,20 @@ def _pointed_text(pointed_at: PointedAt | None) -> str:
     return f"{POINTED_PREFIX} {point}"
 
 
+def _pointed_ids(pointed_at: PointedAt | None) -> tuple[int, ...]:
+    """The element id the owner pointed at, if the pointing line will name one.
+
+    The listing always keeps it, so the model can look up what the owner means even when
+    the screen has more elements than the listing holds.
+    """
+    if pointed_at is None or not _pointed_text(pointed_at):
+        return ()
+    element_id = pointed_at[0]
+    if isinstance(element_id, int) and not isinstance(element_id, bool):
+        return (element_id,)
+    return ()
+
+
 def build_contents(
     task: str,
     state: ScreenState,
@@ -283,7 +297,8 @@ def build_contents(
         f"Task: {_q(task, limit=None)}",
         _history_text(history),
         _header_text(state),
-        "Elements (#id role \"label\" = \"value\" [flags]):\n" + state.to_model_text(),
+        "Elements (#id role \"label\" = \"value\" [flags]):\n"
+        + state.to_model_text(keep_ids=_pointed_ids(pointed_at)),
     )
     task_text, history_text, header_text, elements_text = (
         _neutralise_steering_marker(t) for t in texts
