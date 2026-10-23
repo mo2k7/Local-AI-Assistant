@@ -2628,6 +2628,13 @@ final class AppState: ObservableObject {
         guard let pending = pendingDestructiveToolCall else { return }
         pendingDestructiveToolCall = nil
         do {
+            if let approvalId = pending.approvalId {
+                try await ipcClient.confirmApproval(
+                    approvalId: approvalId, decision: approved ? "once" : "deny",
+                    ownerAuthenticated: false
+                )
+                return  // the tool reports the outcome; the turn continues
+            }
             try await ipcClient.confirmCurrentToolExecution(approved: approved)
             // A denied permission request doesn't end the turn: the backend
             // tells the model, which adapts and keeps streaming.
@@ -4303,8 +4310,10 @@ final class AppState: ObservableObject {
         // Tools whose PENDING card means the backend is blocked on tool.confirm.
         // request_permission is the model's T1+ attestation (answered by the
         // Mac backend, which waits for this prompt).
+        // Any tool may also ask for owner approval: its PENDING card carries `approval_id`.
         if let toolCall = currentToolCall,
-           toolCall.name == "apply_ops" || toolCall.name == "request_permission",
+           toolCall.name == "apply_ops" || toolCall.name == "request_permission"
+               || toolCall.isApprovalRequest,
            toolCall.status == .pending {
             pendingDestructiveToolCall = toolCall
         } else {

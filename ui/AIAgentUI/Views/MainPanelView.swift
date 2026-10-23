@@ -142,7 +142,9 @@ struct MainPanelView: View {
             }
         }
         .alert(
-            appState.pendingDestructiveToolCall?.name == "request_permission"
+            appState.pendingDestructiveToolCall?.isApprovalRequest == true
+                ? (appState.pendingDestructiveToolCall?.approvalTitle ?? "Approve?")
+                : appState.pendingDestructiveToolCall?.name == "request_permission"
                 ? "Allow This Tool?"
                 : "Approve Destructive Operation",
             isPresented: Binding(
@@ -167,7 +169,14 @@ struct MainPanelView: View {
                 }
             }
         } message: {
-            if let pending = appState.pendingDestructiveToolCall, pending.name == "request_permission" {
+            if let pending = appState.pendingDestructiveToolCall, pending.isApprovalRequest {
+                // Exact action, never shortened; reasons say why it needs approval.
+                let reasons = pending.approvalReasons
+                Text(
+                    pending.approvalDetail
+                        + (reasons.isEmpty ? "" : "\n\n" + reasons.map { "• \($0)" }.joined(separator: "\n"))
+                )
+            } else if let pending = appState.pendingDestructiveToolCall, pending.name == "request_permission" {
                 // The model's own words, shown verbatim (spec: purpose/consequence).
                 let tool = pending.arguments["tool"]?.displayValue ?? "a tool"
                 let action = pending.arguments["action"]?.displayValue ?? ""
