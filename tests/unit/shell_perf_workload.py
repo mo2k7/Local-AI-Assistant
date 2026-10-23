@@ -14,9 +14,12 @@ What it builds, all deterministic (fixed names, seeded random):
   logs, sample hooks), ``.venv`` (about 5k files, ``bin`` symlinks),
   ``node_modules`` (about 8k files, ``.bin`` symlinks, nested
   ``node_modules``), a ``src`` tree with ``__pycache__``, tests, docs, caches
-  and nested ``.env.example`` templates. It holds no sensitive names, so a
-  recursive search over it walks every entry (the worst case for a clean repo).
-* ``~/code/leaky``: a small repo with a deep ``.env`` (early exit).
+  and nested ``.env.example`` templates. Like a real repo it holds a certifi
+  CA bundle and a test certificate (``.pem`` files without private keys,
+  which Ruling 50 reads) but nothing sensitive, so a recursive search over it
+  walks every entry (the worst case for a clean repo).
+* ``~/code/leaky``: a small repo with a deep ``.env`` (early exit), a CA
+  certificate and a private key (``certs/server.key``).
 * ``~/project`` and ``~/secretproj``: the layout of the classifier unit tests,
   so the adversarial cases from those tests classify the same way here.
 
@@ -159,6 +162,19 @@ def _build_git(git: Path, rng: random.Random) -> None:
         _touch(git / "objects" / _hex(rng, 2) / _hex(rng, 38))
 
 
+_CERT = (
+    "-----BEGIN CERTIFICATE-----\n"
+    + "MIIFazCCA1OgAwIBAgIRAIIQz7DSQONZRGPgu2OCiwAwDQYJKoZIhvcNAQELBQAw\n" * 24
+    + "-----END CERTIFICATE-----\n"
+)
+
+
+def _ca_bundle(count: int) -> str:
+    """certifi's cacert.pem shape: comment headers and CA certificates only."""
+    return "".join(f"\n# Issuer: CN=Root CA {i} O=Example Trust\n# Subject: CN=Root CA {i}\n"
+                   f"# Label: \"Example Root {i}\"\n{_CERT}" for i in range(count))
+
+
 def _build_venv(venv: Path, rng: random.Random) -> None:
     _touch(venv / "pyvenv.cfg", "home = /opt/homebrew/opt/python@3.13/bin\n")
     _touch(venv / ".gitignore", "*\n")
@@ -170,6 +186,9 @@ def _build_venv(venv: Path, rng: random.Random) -> None:
     os.symlink("python3.13", venv / "bin" / "python3")
     os.symlink("python3.13", venv / "bin" / "python")
     site = venv / "lib" / "python3.13" / "site-packages"
+    _touch(site / "certifi" / "cacert.pem", _ca_bundle(140))  # ~250 KB, like certifi's
+    _touch(site / "certifi" / "core.py", "def where(): ...\n")
+    _touch(site / "certifi" / "__init__.py")
     _touch(site / "_virtualenv.py")
     _touch(site / "_virtualenv.pth")
     for package, modules in _VENV_PACKAGES:
@@ -205,6 +224,7 @@ def _build_node_modules(nm: Path, rng: random.Random) -> None:
             _touch(nested / "package.json", '{"name": "semver"}\n')
             for i in range(12):
                 _touch(nested / "functions" / f"f{i}.js")
+    _touch(nm / "jsdom" / "test" / "fixtures" / "cert.pem", _CERT)  # test CA, no key
     (nm / ".bin").mkdir()
     for name in _NODE_BINS:
         target = {"tsc": "typescript", "tsserver": "typescript"}.get(name, name)
@@ -306,6 +326,9 @@ def _build_leaky(leaky: Path) -> None:
         _touch(leaky / "src" / f"mod_{i}.py")
     _touch(leaky / "config" / ".env.example", "TOKEN=\n")
     _touch(leaky / "deploy" / "prod" / "us-east" / ".env", "TOKEN=x\n")
+    _touch(leaky / "certs" / "ca.pem", _CERT)
+    _touch(leaky / "certs" / "server.key", "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBg\n"
+           "-----END PRIVATE KEY-----\n")
     _touch(leaky / "README.md")
 
 

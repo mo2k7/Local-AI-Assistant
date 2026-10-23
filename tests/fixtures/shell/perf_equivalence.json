@@ -3947,10 +3947,8 @@
     "network": false,
     "offers_always": true,
     "outside_writes": [],
-    "read_only": false,
-    "reasons": [
-     "reads sensitive file"
-    ],
+    "read_only": true,
+    "reasons": [],
     "refusal": null,
     "sudo": false
    },
@@ -4060,6 +4058,186 @@
     "read_only": false,
     "reasons": [
      "unrecognized program 'dirname'"
+    ],
+    "refusal": null,
+    "sudo": false
+   },
+   "section": "typical"
+  },
+  {
+   "command": "cat .venv/lib/python3.13/site-packages/certifi/cacert.pem",
+   "cwd": "app",
+   "result": {
+    "confident": true,
+    "env_overrides": {},
+    "hardened_command": null,
+    "network": false,
+    "offers_always": true,
+    "outside_writes": [],
+    "read_only": true,
+    "reasons": [],
+    "refusal": null,
+    "sudo": false
+   },
+   "section": "typical"
+  },
+  {
+   "command": "grep -c BEGIN .venv/lib/python3.13/site-packages/certifi/cacert.pem",
+   "cwd": "app",
+   "result": {
+    "confident": true,
+    "env_overrides": {},
+    "hardened_command": null,
+    "network": false,
+    "offers_always": true,
+    "outside_writes": [],
+    "read_only": true,
+    "reasons": [],
+    "refusal": null,
+    "sudo": false
+   },
+   "section": "typical"
+  },
+  {
+   "command": "ls .venv/lib/python3.13/site-packages/certifi/*.pem",
+   "cwd": "app",
+   "result": {
+    "confident": true,
+    "env_overrides": {},
+    "hardened_command": null,
+    "network": false,
+    "offers_always": true,
+    "outside_writes": [],
+    "read_only": true,
+    "reasons": [],
+    "refusal": null,
+    "sudo": false
+   },
+   "section": "typical"
+  },
+  {
+   "command": "head -20 node_modules/jsdom/test/fixtures/cert.pem",
+   "cwd": "app",
+   "result": {
+    "confident": true,
+    "env_overrides": {},
+    "hardened_command": null,
+    "network": false,
+    "offers_always": true,
+    "outside_writes": [],
+    "read_only": true,
+    "reasons": [],
+    "refusal": null,
+    "sudo": false
+   },
+   "section": "typical"
+  },
+  {
+   "command": "python3 -c 'import certifi; print(certifi.where())'",
+   "cwd": "app",
+   "result": {
+    "confident": false,
+    "env_overrides": {},
+    "hardened_command": null,
+    "network": false,
+    "offers_always": true,
+    "outside_writes": [],
+    "read_only": false,
+    "reasons": [
+     "runs arbitrary code (python3)"
+    ],
+    "refusal": null,
+    "sudo": false
+   },
+   "section": "typical"
+  },
+  {
+   "command": "cat ~/code/leaky/certs/ca.pem",
+   "cwd": "app",
+   "result": {
+    "confident": true,
+    "env_overrides": {},
+    "hardened_command": null,
+    "network": false,
+    "offers_always": true,
+    "outside_writes": [],
+    "read_only": false,
+    "reasons": [
+     "reads sensitive file"
+    ],
+    "refusal": null,
+    "sudo": false
+   },
+   "section": "typical"
+  },
+  {
+   "command": "cat ~/code/leaky/certs/server.key",
+   "cwd": "app",
+   "result": {
+    "confident": true,
+    "env_overrides": {},
+    "hardened_command": null,
+    "network": false,
+    "offers_always": true,
+    "outside_writes": [],
+    "read_only": false,
+    "reasons": [
+     "reads sensitive file"
+    ],
+    "refusal": null,
+    "sudo": false
+   },
+   "section": "typical"
+  },
+  {
+   "command": "head ~/code/leaky/certs/*.pem",
+   "cwd": "app",
+   "result": {
+    "confident": true,
+    "env_overrides": {},
+    "hardened_command": null,
+    "network": false,
+    "offers_always": true,
+    "outside_writes": [],
+    "read_only": true,
+    "reasons": [],
+    "refusal": null,
+    "sudo": false
+   },
+   "section": "typical"
+  },
+  {
+   "command": "cat ~/code/leaky/certs/*",
+   "cwd": "app",
+   "result": {
+    "confident": true,
+    "env_overrides": {},
+    "hardened_command": null,
+    "network": false,
+    "offers_always": true,
+    "outside_writes": [],
+    "read_only": false,
+    "reasons": [
+     "reads sensitive file"
+    ],
+    "refusal": null,
+    "sudo": false
+   },
+   "section": "typical"
+  },
+  {
+   "command": "cat missing-cert.pem",
+   "cwd": "app",
+   "result": {
+    "confident": true,
+    "env_overrides": {},
+    "hardened_command": null,
+    "network": false,
+    "offers_always": true,
+    "outside_writes": [],
+    "read_only": false,
+    "reasons": [
+     "reads sensitive file"
     ],
     "refusal": null,
     "sudo": false
@@ -9590,6 +9768,40 @@
    "section": "walk"
   },
   {
+   "command": "rg -l CERTIFICATE .venv",
+   "cwd": "app",
+   "result": {
+    "confident": true,
+    "env_overrides": {},
+    "hardened_command": null,
+    "network": false,
+    "offers_always": true,
+    "outside_writes": [],
+    "read_only": true,
+    "reasons": [],
+    "refusal": null,
+    "sudo": false
+   },
+   "section": "walk"
+  },
+  {
+   "command": "grep -r BEGIN node_modules/jsdom",
+   "cwd": "app",
+   "result": {
+    "confident": true,
+    "env_overrides": {},
+    "hardened_command": null,
+    "network": false,
+    "offers_always": true,
+    "outside_writes": [],
+    "read_only": true,
+    "reasons": [],
+    "refusal": null,
+    "sudo": false
+   },
+   "section": "walk"
+  },
+  {
    "command": "rg -n handler src",
    "cwd": "app",
    "result": {
@@ -10024,6 +10236,42 @@
   },
   {
    "command": "grep -r TOKEN config",
+   "cwd": "leaky",
+   "result": {
+    "confident": true,
+    "env_overrides": {},
+    "hardened_command": null,
+    "network": false,
+    "offers_always": true,
+    "outside_writes": [],
+    "read_only": true,
+    "reasons": [],
+    "refusal": null,
+    "sudo": false
+   },
+   "section": "walk"
+  },
+  {
+   "command": "grep -rn BEGIN certs",
+   "cwd": "leaky",
+   "result": {
+    "confident": true,
+    "env_overrides": {},
+    "hardened_command": null,
+    "network": false,
+    "offers_always": true,
+    "outside_writes": [],
+    "read_only": false,
+    "reasons": [
+     "reads sensitive file"
+    ],
+    "refusal": null,
+    "sudo": false
+   },
+   "section": "walk"
+  },
+  {
+   "command": "rg -l CERTIFICATE src config",
    "cwd": "leaky",
    "result": {
     "confident": true,

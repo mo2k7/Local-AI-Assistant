@@ -31,6 +31,7 @@ import itertools
 import os
 import re
 import shlex
+import stat
 import time
 from collections import Counter
 from collections.abc import Callable, Iterator, Sequence
@@ -296,8 +297,16 @@ _SENSITIVE_TEXT_RE = re.compile(
     r"|(?:^|[/:=])\.(?:netrc|git-credentials|npmrc|pypirc)$"
     r"|credentials\.json"
     r"|(?:^|[/:=])id_(?:rsa|dsa|ecdsa|ed25519)"
-    r"|\.(?:pem|key|p12|pfx)$"
+    r"|\.(?:p12|pfx)$"
 )
+# Ruling 50: .pem and .key are not sensitive by name alone (CA bundles such as
+# certifi's cacert.pem are everywhere). Such a file is sensitive when its first
+# 4 KB can't be read as text or contain "PRIVATE KEY" (every PEM private-key
+# armour: PRIVATE, ENCRYPTED, RSA, EC, OPENSSH, PGP ... PRIVATE KEY). Read
+# failures, symlinks (O_NOFOLLOW) and non-regular files count as sensitive.
+_KEY_FILE_NAME_RE = re.compile(r"(?i)\.(?:pem|key)$")
+_KEY_HEAD_BYTES = 4096
+_PRIVATE_KEY_MARK = "PRIVATE KEY"
 # Ruling 32: env templates carry no secrets (exact basenames, any case).
 _ENV_TEMPLATE_RE = re.compile(r"(?i)(^|[/:=])\.env\.(?:example|sample|template|dist)(?=$|/)")
 
@@ -324,7 +333,7 @@ _SENSITIVE_ANYWHERE_RE = re.compile(
     rf"(?i)/(?:{_SENSITIVE_BODY}|(?<=library/)(?:keychains|cookies))"
     rf"|:(?:{_SENSITIVE_BODY})"
     rf"|=(?:{_SENSITIVE_BODY})"
-    r"|\.(?:keychain|(?:pem|key|p12|pfx)$|(?<=credentials\.)json)"
+    r"|\.(?:keychain|(?:p12|pfx)$|(?<=credentials\.)json)"
 )
 _ENV_TEMPLATE_HINT_RE = re.compile(r"(?i)\.env\.")
 _GLOB_LIMIT = 500
@@ -399,6 +408,7 @@ def _child_prefix(directory: str) -> str:
 def _store_has_sensitive_name(root: str, out_of_time: Callable[[], bool]) -> bool | None:
     """Name-only scan of a git object store (not charged to the entry budget).
 
+    Store entries are compressed blobs, so .pem/.key names count by name here.
     Returns None when the walk's time runs out.
     """
     for current, dirnames, filenames, _ in _walk(root):
@@ -406,9 +416,56 @@ def _store_has_sensitive_name(root: str, out_of_time: Callable[[], bool]) -> boo
             return None
         prefix = _child_prefix(current)
         for name in itertools.chain(dirnames, filenames):
-            if _sensitive_text(prefix + name):
+            full = prefix + name
+            if _sensitive_text(full) or _KEY_FILE_NAME_RE.search(full):
                 return True
     return False
+
+
+def _read_head(path: str) -> bytes | None:
+    """Up to _KEY_HEAD_BYTES of a regular file, without following a final symlink.
+
+    None when the file can't be opened or read, is a symlink (O_NOFOLLOW), or
+    isn't a regular file (O_NONBLOCK keeps a FIFO from blocking the open).
+    """
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | getattr(os, "O_CLOEXEC", 0)
+    try:
+        fd = os.open(path, flags)
+    except (OSError, ValueError):
+        return None
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return None
+        chunks: list[bytes] = []
+        size = 0
+        while size < _KEY_HEAD_BYTES:
+            chunk = os.read(fd, _KEY_HEAD_BYTES - size)
+            if not chunk:
+                break
+            chunks.append(chunk)
+            size += len(chunk)
+        return b"".join(chunks)
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+
+
+def _head_is_key_material(head: bytes) -> bool:
+    """False only for UTF-8 text without NUL bytes and without "PRIVATE KEY"."""
+    if b"\x00" in head:
+        return True
+    try:
+        text = head.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        # A multi-byte character cut by the read limit is still text.
+        if len(head) == _KEY_HEAD_BYTES and exc.start >= _KEY_HEAD_BYTES - 3 and (
+            exc.reason == "unexpected end of data"
+        ):
+            text = head[: exc.start].decode("utf-8")
+        else:
+            return True
+    return _PRIVATE_KEY_MARK in text
 
 
 class _ParseError(Exception):
@@ -720,7 +777,8 @@ class _Analysis:
         self.git_hardening: list[tuple[list[str], int, str]] = []
         self.eval_depth = 0
         self.hardened: str | None = None
-        self._walk_started: float | None = None  # first walk of this call
+        self._walk_started: float | None = None  # first walk or key read of this call
+        self._key_files: dict[str, bool] = {}  # Ruling 50 verdicts by path
 
     # -- recording ---------------------------------------------------------
 
@@ -806,7 +864,35 @@ class _Analysis:
                     self.outside.append(text)
 
     def _sensitive_path(self, path: Path) -> bool:
-        return _sensitive_text(str(path))
+        text = str(path)
+        return _sensitive_text(text) or (
+            bool(_KEY_FILE_NAME_RE.search(text)) and self._key_file_is_sensitive(text)
+        )
+
+    def _key_file_is_sensitive(self, path: str) -> bool:
+        """Ruling 50 for one .pem/.key path; the read counts against the walk time."""
+        verdict = self._key_files.get(path)
+        if verdict is not None:
+            return verdict
+        if self._out_of_time():
+            self.risky("took too long to check the files it reads", confident=False)
+            return True
+        head = _read_head(path)
+        verdict = self._key_files[path] = head is None or _head_is_key_material(head)
+        return verdict
+
+    def _unresolved_key_file_is_sensitive(self, candidate: str) -> bool:
+        """Ruling 50 on the word as written (a symlinked .pem is sensitive)."""
+        for variant in self._tilde_variants(candidate):
+            path = Path(variant)
+            bases: list[Path | None] = [None] if path.is_absolute() else list(self.cwds)
+            for base in bases:
+                if base is None and not path.is_absolute():
+                    return True  # unknown directory
+                full = path if base is None else base / path
+                if self._key_file_is_sensitive(str(full)):
+                    return True
+        return False
 
     def check_reads(self, tokens: Sequence[str], *, skip_written: bool = False) -> None:
         for token in tokens:
@@ -838,11 +924,22 @@ class _Analysis:
     def _candidate_is_sensitive(self, candidate: str) -> bool:
         if _sensitive_text(candidate):
             return True
+        # A glob word is never read as written: bash reads its matches, which
+        # _glob_is_sensitive checks one by one (a file literally named like the
+        # pattern is one of them). So the literal gets name checks only.
+        literal = not (_GLOB_CHARS & set(candidate))
+        if literal and _KEY_FILE_NAME_RE.search(candidate) and (
+            self._unresolved_key_file_is_sensitive(candidate)
+        ):
+            return True
         for variant in self._tilde_variants(candidate):
             if _GLOB_CHARS & set(variant) and self._glob_is_sensitive(variant):
                 return True
-        return any(p is not None and self._sensitive_path(p)
-                   for p in self._resolve_all(candidate))
+        check = self._sensitive_path if literal else self._sensitive_name
+        return any(p is not None and check(p) for p in self._resolve_all(candidate))
+
+    def _sensitive_name(self, path: Path) -> bool:
+        return _sensitive_text(str(path))
 
     def _glob_is_sensitive(self, pattern: str) -> bool:
         bases = [None] if os.path.isabs(pattern) else self.cwds
@@ -927,6 +1024,12 @@ class _Analysis:
                 full = prefix + name
                 if _sensitive_text(full):
                     return True
+                if _KEY_FILE_NAME_RE.search(name):
+                    if self._out_of_time():
+                        budget[0] = 0
+                        return False
+                    if self._key_file_is_sensitive(full):
+                        return True
                 if name in links:
                     target = self.resolve(Path(full))
                     if target is None or self._sensitive_path(target) or any(

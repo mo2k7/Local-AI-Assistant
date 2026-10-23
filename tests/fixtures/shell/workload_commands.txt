@@ -233,6 +233,17 @@ tree -L 2
 realpath src/app/main.py
 basename src/app/main.py
 dirname src/app/main.py
+# --- certificates and keys (Ruling 50: .pem/.key judged by content) ----------
+cat .venv/lib/python3.13/site-packages/certifi/cacert.pem
+grep -c BEGIN .venv/lib/python3.13/site-packages/certifi/cacert.pem
+ls .venv/lib/python3.13/site-packages/certifi/*.pem
+head -20 node_modules/jsdom/test/fixtures/cert.pem
+python3 -c 'import certifi; print(certifi.where())'
+cat ~/code/leaky/certs/ca.pem
+cat ~/code/leaky/certs/server.key
+head ~/code/leaky/certs/*.pem
+cat ~/code/leaky/certs/*
+cat missing-cert.pem
 # --- searching (not recursive) ------------------------------------------------
 grep TODO src/app/main.py
 grep -n 'def ' src/app/main.py
@@ -536,6 +547,8 @@ ls #not-a-comment; rm x
 
 #@ section=walk cwd=app
 rg TODO
+rg -l CERTIFICATE .venv
+grep -r BEGIN node_modules/jsdom
 rg -n handler src
 rg -i 'def main' src tests
 rg --hidden TODO
@@ -567,6 +580,8 @@ rg TODO app app app app app
 #@ section=walk cwd=leaky
 rg TOKEN
 grep -r TOKEN config
+grep -rn BEGIN certs
+rg -l CERTIFICATE src config
 #@ section=walk cwd=home
 grep -r password ~
 rg api_key Documents
