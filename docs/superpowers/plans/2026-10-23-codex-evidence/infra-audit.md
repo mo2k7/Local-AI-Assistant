@@ -173,7 +173,7 @@ The passing controls do not override the full-baseline failures documented in `b
   the old maximum, preserving encrypted contents and HMAC fields. Concurrent initializers migrate
   once. Invalid clock metadata or migration overflow raises without quarantining/replacing the DB.
   Physical deletion semantics remain unchanged; this is not a deletion-tombstone protocol.
-- Fix commit: pending.
+- Fix commit: `37480b4`.
 
 ### I9 — Medium: failed/cancelled screenshot request sends leave pending futures
 
@@ -184,6 +184,10 @@ The passing controls do not override the full-baseline failures documented in `b
 - Expected: every exit releases the request, and the deadline includes dispatch as well as reply.
 - Fix in Task 3: place the complete send/wait lifecycle under timeout and unconditional cleanup;
   cancel an unfinished owned future and preserve cancellation propagation.
+- Implemented: one timeout covers both sends and the reply. Every exit cancels the unfinished
+  owned future and removes only its own registration; external cancellation and transport errors
+  propagate. A typed reply plus explicit timeout flag replaces the incompatible object sentinel,
+  also clearing the original mypy error. Tests use fixture payloads only, never a screen or app.
 - Fix commit: pending.
 
 ### I10 — Medium: cancellation while dispatching a device tool leaks its future
@@ -279,10 +283,17 @@ external site, real user document or other worktree was modified by these probes
 - I6 `6497280`: RED50 failures/2 controls; focused76 passed in0.72s. Full5005passed25WebKit/OCRfailed8skipped385.33s (wall387.372s); XML confirms no other failures. Ruffclean, including the pre-existing late-import issue in the edited client; mypy still one pending read_screen error. Invalid explicit settings fail clearly per the owner no-fallback instruction.
 - I7 `fe1be3f`: RED3 failures; focused79 passed in1.30s. Full5008passed25WebKit/OCRfailed8skipped416.20s (wall418.486s); XML confirms no other failures. Ruffclean; mypy remains the one pending read_screen error. Native and wrapped SDK fixtures retain every signed part without mutating the response or exposing its private-thought text as visible text.
 
-- I8 implementation: RED11 failures/1 control; expanded focused42 passed in1.16s (14 new tests).
+- I8 `37480b4`: RED11 failures/1 control; expanded focused42 passed in1.16s (14 new tests).
   Full5021passed26failed8skipped403.44s (wall405.252s). No session/memory failure;25 remain the known
   WebKit/OCR failures, plus newly observed idle-proxy shutdown timeout at
   `test_browse_render.py:438`. That additional failure is queued for required root-cause repair under
   the owner all-failures instruction; it is not dismissed as an acceptable baseline. Ruffclean;
   mypy remains the one pending read_screen error. Concurrent legacy migration and failed-migration
   preservation are covered.
+
+- I9 implementation: RED8 failures/2 controls; focused37 passed in1.56s, including lifecycle and
+  architecture checks. Full5032passed25failed8skipped467.43s (wall469.237s). This run had24 known
+  WebKit/OCR failures (the0.25s deadline case passed), and a newly observed replay-benchmark timing
+  failure: rename_files92.66ms/turn exceeds its80ms budget. Keep that budget intact and investigate;
+  the prior proxy race still requires its reproduced fix even though this run passed that test.
+  Ruffclean; mypy now succeeds with zero errors across187 source files.
