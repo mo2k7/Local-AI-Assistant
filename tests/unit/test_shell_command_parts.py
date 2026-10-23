@@ -7,7 +7,10 @@ All hermetic: temp folders only, no subprocess except an injected runner.
 from __future__ import annotations
 
 import os
+import shlex
+import shutil
 import stat
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -448,6 +451,10 @@ def repo(home) -> Path:
     heads.mkdir(parents=True)
     (heads / "main").write_text("0" * 40 + "\n")
     (proj / ".git" / "refs" / "tags").mkdir()
+    remotes = proj / ".git" / "refs" / "remotes" / "origin"
+    remotes.mkdir(parents=True)
+    for name in ("x", "topic", "main"):
+        (remotes / name).write_text("0" * 40 + "\n")
     (proj / ".git" / "refs" / "tags" / "v1").write_text("0" * 40 + "\n")
     (proj / ".git" / "packed-refs").write_text(
         "# pack-refs with: peeled\n" + "1" * 40 + " refs/heads/packed\n")
@@ -463,11 +470,15 @@ def repo(home) -> Path:
     "git branch --track topic origin/topic", "git branch -t topic origin/topic",
     "git branch -u origin/main", "git branch --set-upstream-to=origin/main",
     "git branch --unset-upstream", "git branch --edit-description",
-    "git branch topic", "git branch topic origin/topic",
-    # checkout / switch: any branch creation, tracking, or remote-branch guessing
-    "git checkout -b topic", "git checkout -B topic origin/x", "git checkout --track origin/x",
-    "git checkout -t origin/x", "git checkout feature-only-on-remote",
-    "git switch -c topic", "git switch -C topic", "git switch --create topic",
+    # creation that configures tracking (Ruling 60c)
+    "git branch topic origin/topic", "git branch topic refs/remotes/origin/x",
+    "git branch topic remotes/origin/x", "git branch topic @{upstream}",
+    "git branch --track=direct topic main",
+    "git checkout -B topic origin/x", "git checkout -b topic origin/x",
+    "git checkout --track origin/x", "git checkout -t origin/x",
+    "git checkout feature-only-on-remote",
+    "git switch -c topic origin/x", "git switch -C topic -t main",
+    "git switch --create topic --track main",
     "git switch --track origin/x", "git switch feature-only-on-remote",
     # push / pull / fetch with upstream
     "git push -u origin topic", "git push --set-upstream origin topic",
@@ -475,9 +486,8 @@ def repo(home) -> Path:
     # remote edits
     "git remote add o https://x", "git remote rename o p", "git remote remove o",
     "git remote rm o", "git remote set-url o https://y", "git remote set-branches o main",
-    # maintenance / gc
-    "git gc", "git gc --auto", "git maintenance register", "git maintenance start",
-    "git maintenance unregister",
+    # maintenance (gc and unregister don't touch the repo config: verified with real git)
+    "git maintenance register", "git maintenance start",
 ])
 def test_ruling_60b_config_writers(repo, home, command):
     w = _writes(command, repo, home)
@@ -489,6 +499,13 @@ def test_ruling_60b_config_writers(repo, home, command):
     "git branch", "git branch -a", "git branch -vv", "git branch --list 'feat*'",
     "git branch -r", "git branch --contains HEAD", "git branch --merged main",
     "git branch --show-current",
+    # plain creation writes refs only (Ruling 60c)
+    "git branch topic", "git branch topic main", "git branch topic v1",
+    "git branch --no-track topic origin/x", "git branch topic HEAD~1",
+    "git checkout -b topic", "git checkout -B topic main",
+    "git checkout -b topic --no-track origin/x", "git checkout --no-track feature-only-on-remote",
+    "git switch -c topic", "git switch -C topic", "git switch --create topic main",
+    "git switch -c topic --no-track origin/x",
     "git checkout README.md", "git checkout -- README.md", "git checkout main",
     "git checkout packed", "git checkout v1", "git checkout HEAD~1", "git checkout abc1234",
     "git checkout --detach origin/x", "git checkout --no-guess feature-only-on-remote",
@@ -497,7 +514,110 @@ def test_ruling_60b_config_writers(repo, home, command):
     "git push origin topic", "git pull", "git fetch origin",
     "git remote", "git remote -v", "git remote show o", "git remote prune o",
     "git remote set-head o -a", "git remote get-url o",
-    "git tag v2", "git maintenance run",
+    "git tag v2", "git maintenance run", "git maintenance unregister", "git gc", "git gc --auto",
 ])
 def test_ruling_60b_non_writers(repo, home, command):
     assert _writes(command, repo, home).paths == (), command
+
+
+def test_autosetupmerge_always_makes_plain_creation_track(repo, home):
+    (repo / ".git" / "config").write_text("[branch]\n\tautoSetupMerge = always\n")
+    assert _writes("git branch topic", repo, home).paths == (str(repo / ".git" / "config"),)
+    assert _writes("git branch --no-track topic", repo, home).paths == ()
+
+
+def test_autosetupmerge_in_the_owners_global_config(repo, home):
+    (home / ".gitconfig").write_text("[branch]\n  autosetupmerge = inherit\n")
+    assert _writes("git switch -c topic", repo, home).configures
+
+
+# ---------------------------------------------------------------------------
+# Cross-check against real git: does the command rewrite .git/config?
+# ---------------------------------------------------------------------------
+
+_GIT = shutil.which("git")
+
+# (setup commands run first, the command under test, needs the config path?)
+_REAL_GIT_CASES: list[tuple[list[str], str, bool]] = [
+    ([], "git branch topic", False),
+    ([], "git branch topic main", False),
+    ([], "git branch --no-track topic origin/main", False),
+    ([], "git branch topic origin/main", True),
+    ([], "git branch -t topic main", True),
+    (["git branch topic"], "git branch -m topic topic2", True),  # no config section
+    (["git branch topic"], "git branch -c topic topic2", True),
+    (["git branch topic"], "git branch -d topic", True),
+    (["git branch topic"], "git branch -D topic", True),
+    (["git branch topic origin/main"], "git branch -d topic", True),
+    ([], "git branch -u origin/main main", True),
+    (["git branch -u origin/main main"], "git branch --unset-upstream main", True),
+    ([], "git checkout -q -b topic", False),
+    ([], "git checkout -q -b topic origin/main", True),
+    ([], "git checkout -q -b topic --no-track origin/main", False),
+    ([], "git checkout -q feature", True),  # guessed from origin/feature
+    ([], "git checkout -q main", False),
+    ([], "git switch -q -c topic", False),
+    ([], "git switch -q -c topic origin/main", True),
+    ([], "git switch -q feature", True),
+    ([], "git push -q -u origin main", True),
+    ([], "git push -q origin main", False),
+    ([], "git fetch -q --set-upstream origin main", True),
+    ([], "git fetch -q origin", False),
+    ([], "git remote add other ../up.git", True),
+    ([], "git remote set-url origin ../up.git", True),
+    ([], "git config user.name Me", True),
+    ([], "git config core.bare", False),
+    ([], "git gc -q", False),
+    ([], "git maintenance register", True),
+]
+
+
+def _git_env(tmp: Path) -> dict[str, str]:
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env.update(HOME=str(tmp), GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=str(tmp / "global"),
+               GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t", GIT_COMMITTER_NAME="t",
+               GIT_COMMITTER_EMAIL="t@t", GIT_TERMINAL_PROMPT="0")
+    return env
+
+
+def _real_repo(tmp: Path) -> tuple[Path, dict[str, str]]:
+    """A repo with a local bare `origin` that has main and feature (no network)."""
+    tmp.mkdir(parents=True, exist_ok=True)
+    env = _git_env(tmp)
+
+    def git(*args: str, cwd: Path) -> None:
+        subprocess.run([_GIT, *args], cwd=cwd, env=env, check=True, capture_output=True)
+
+    git("init", "-q", "--bare", "-b", "main", "up.git", cwd=tmp)
+    repo = tmp / "r"
+    git("init", "-q", "-b", "main", str(repo), cwd=tmp)
+    git("commit", "-q", "--allow-empty", "-m", "init", cwd=repo)
+    git("remote", "add", "origin", "../up.git", cwd=repo)
+    git("push", "-q", "origin", "main", "main:feature", cwd=repo)
+    git("fetch", "-q", "origin", cwd=repo)
+    return repo, env
+
+
+@pytest.mark.skipif(_GIT is None, reason="git not installed")
+@pytest.mark.parametrize("setup, command, expected", _REAL_GIT_CASES,
+                         ids=[c for _, c, _ in _REAL_GIT_CASES])
+def test_rules_match_real_git(tmp_path, setup, command, expected):
+    """Ruling 60c: the rules are checked against what git actually does: a rewrite of
+    .git/config (new inode or mtime), which the sandbox would deny."""
+    repo, env = _real_repo(tmp_path)
+    for step in setup:
+        subprocess.run(shlex.split(step), cwd=repo, env=env, check=True, capture_output=True)
+    cmds = simple_commands(command)
+    assert cmds is not None
+    # The rules judge the repo as it is before the command runs.
+    predicted = repo_creation_writes(cmds, cwd=repo, home=tmp_path)
+    config = repo / ".git" / "config"
+    before = os.stat(config)
+    os.utime(config, ns=(before.st_atime_ns, before.st_mtime_ns - 5_000_000_000))
+    before = os.stat(config)
+    done = subprocess.run(shlex.split(command), cwd=repo, env=env, capture_output=True)
+    assert done.returncode == 0, done.stderr
+    after = os.stat(config)
+    rewritten = (after.st_ino, after.st_mtime_ns) != (before.st_ino, before.st_mtime_ns)
+    assert rewritten is expected, f"git: {command} rewrote config={rewritten}"
+    assert bool(predicted.paths) is expected, f"rules: {command} → {predicted.paths}"
