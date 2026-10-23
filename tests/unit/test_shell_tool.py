@@ -318,12 +318,12 @@ async def test_every_sudo_cards_with_touch_id_and_k_flag(h: Harness):
 async def test_allow_store_hit_never_skips_sudo_open_or_outside_write(h: Harness):
     h.caps.add(CAP_SUDO_TOUCH_ID)
     outside_cmd = f"touch {h.outside / 'y'}"
-    for command in ("sudo ls", "open notes.txt", outside_cmd, "git init"):
+    for command in ("sudo ls", "open notes.txt", outside_cmd, "git init newrepo"):
         h.store.add(command)
-    for command in ("sudo ls", "open notes.txt", outside_cmd, "git init"):
+    for command in ("sudo ls", "open notes.txt", outside_cmd, "git init newrepo"):
         await h.run(command)
     assert [r.detail for r in h.approver.requests] == [
-        "sudo -k ls", "open notes.txt", outside_cmd, "git init",
+        "sudo -k ls", "open notes.txt", outside_cmd, "git init newrepo",
     ]
     assert h.app.runs[1]["allow_open"] is True
 
@@ -398,16 +398,28 @@ async def test_compound_sudo_refused_with_split_message(h: Harness):
 @pytest.mark.asyncio
 async def test_repo_creation_cards_with_dot_git_extra_write(h: Harness):
     """Rulings 48/57: git init/clone need an approved run re-allowing <dest>/.git."""
-    await h.run("git init")
+    # Ruling 77f: only one plain `git init <dir>` / `git clone <url> <dir>`, run as argv.
+    await h.run("git init newrepo")
     card = h.approver.requests[0]
     assert card.requires_owner_auth is True and card.offers_always is False
-    assert any(str(h.proj / ".git") in reason for reason in card.reasons)
-    # Ruling 77b: the new repository's config is named exactly too.
-    assert h.app.runs[0]["extra_write_paths"] == [str(h.proj / ".git"), str(h.proj / ".git" / "config")]
-    await h.run("git clone https://example.com/org/tool.git")
-    assert h.app.runs[1]["extra_write_paths"] == [str(h.proj / "tool" / ".git"),
-                                                 str(h.proj / "tool" / ".git" / "config")]
+    new = h.proj / "newrepo"
+    assert h.app.runs[0]["extra_write_paths"] == [str(new), str(new / ".git")]
+    assert h.app.runs[0]["git_argv"] == ["git", "init", str(new)]
+    await h.run("git clone --depth 1 https://example.com/org/tool.git tool")
+    assert h.app.runs[1]["extra_write_paths"] == [str(h.proj / "tool"), str(h.proj / "tool" / ".git")]
+    assert h.app.runs[1]["git_argv"] == ["git", "clone", "--depth", "1",
+                                         "https://example.com/org/tool.git", str(h.proj / "tool")]
     assert h.app.runs[1]["allow_network"] is True
+    # Anything else creating a repository gets no grant, and says how to get one.
+    for command in ("git init", "git init x && ln -s /tmp x/.git/hooks",
+                    "git clone --upload-pack=evil https://e.com/r.git y",
+                    "git clone ext::sh -c id z", "git -c core.hooksPath=/x init w",
+                    "git init --template=evil v", "git clone --bare https://e.com/r.git u"):
+        before = len(h.app.runs)
+        await h.run(command)
+        run = h.app.runs[before] if len(h.app.runs) > before else None
+        assert run is None or (run["git_argv"] == [] and not any(
+            p.endswith("/.git") for p in run["extra_write_paths"])), command
 
 
 @pytest.mark.asyncio
@@ -798,8 +810,9 @@ async def test_card_lists_at_most_a_dozen_paths(h: Harness):
     await h.run("git submodule update --init")
     card = h.approver.requests[0]
     listing = next(r for r in card.reasons if r.startswith("allows writes to:"))
-    assert listing.count(str(h.proj)) <= 12 and "more" in listing
-    assert len(h.app.runs[0]["extra_write_paths"]) == 52  # all of them are still re-allowed
+    assert listing.count(str(h.proj)) <= 12
+    # Ruling 77f: never a submodule's .git; the rest are still re-allowed.
+    assert not any(p.endswith("/.git") for p in h.app.runs[0]["extra_write_paths"])
 
 
 @pytest.mark.asyncio

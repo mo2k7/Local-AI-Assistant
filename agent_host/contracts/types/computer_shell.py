@@ -27,18 +27,25 @@ class ComputerShellRights:
     network: bool = False
     extra_write_paths: tuple[str, ...] = ()
     allow_open: bool = False
+    #: Ruling 77f: a single ``git init``/``git clone`` the app runs as this argv (no shell),
+    #: the only run that may create a ``.git``.
+    git_argv: tuple[str, ...] = ()
 
     @property
     def elevated(self) -> bool:
-        return self.network or bool(self.extra_write_paths) or self.allow_open
+        return (self.network or bool(self.extra_write_paths) or self.allow_open
+                or bool(self.git_argv))
 
     def to_payload(self) -> dict[str, Any]:
         """The ``rights`` object of a ``run_shell`` act and ``shell_rights`` of its card."""
-        return {
+        payload: dict[str, Any] = {
             "network": self.network,
             "extra_write_paths": list(self.extra_write_paths),
             "allow_open": self.allow_open,
         }
+        if self.git_argv:
+            payload["git_argv"] = list(self.git_argv)
+        return payload
 
 
 #: ``assess(command, cwd)``: the rights the command needs, or the refusal text for the

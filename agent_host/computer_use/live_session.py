@@ -37,6 +37,7 @@ from agent_host.computer_use.actions import (
     InvalidAction,
     PlannedAction,
     canonical_combo,
+    shell_git_argv_problem,
     shell_rights_problem,
     to_payload,
     validate_action,
@@ -2261,7 +2262,8 @@ class LiveSession:
                                 "command's uncertain result, so relative paths outside the "
                                 "allowed folders can't be checked. Use absolute paths, or run "
                                 "`pwd` first.")
-        problem = shell_rights_problem(verdict.extra_write_paths)
+        problem = shell_rights_problem(verdict.extra_write_paths) or shell_git_argv_problem(
+            verdict.git_argv)
         if problem is not None:  # Ruling 75b: never a card that can't show it all
             return action, f"Not run: {problem}"
         return replace(action, args={**action.args, "rights": verdict.to_payload()}), None

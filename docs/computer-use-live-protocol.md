@@ -882,7 +882,7 @@ refuses the act (nothing is done) when the element it resolves no longer has tha
 | `name`, `title` | `open_app`: app name. `focus_window`: app name and window title |
 | `url` | `navigate`: http or https URL with a host |
 | `command` | `run_shell`: the exact command line |
-| `rights` | `run_shell`: `{network, extra_write_paths, allow_open}`, the sandbox rights this run gets beyond the default profile (C19, R75); missing means none |
+| `rights` | `run_shell`: `{network, extra_write_paths, allow_open, git_argv?}`, the sandbox rights this run gets beyond the default profile (C19, R75); `git_argv` (R77f) only for a plain `git init`/`git clone`, which the app then runs as that argv without a shell; missing means none |
 | `ms` | `wait`: milliseconds |
 | `expect_to_role`, `expect_to_label` | Pre-check: the role and label `to_element_id` must still have |
 
@@ -1078,6 +1078,19 @@ archive or sync options (tar `--to-command`/`-I`/`--checkpoint-action`/…, rsyn
 `--rsync-path`, zip `-TT`/`--unzip-command`, any unambiguous prefix of those, or an option the
 classifier doesn't know, R77b/R77d); and a command the classifier fails on is never run. A
 missing `rights` (an older backend) means none.
+
+*Repositories (R77f).* Only one kind of run may create a `.git`: a single plain `git init
+[-q] [-b <branch>] <dir>` or `git clone [-q] [-b <branch>] [--depth <n>] [--single-branch]
+[-o <name>] <https-url or local repository inside the allowed folders> <dir>`, with nothing else
+in the command. Its rights carry `git_argv` (destination and local source absolute), which the
+card lists one argument per line under "Creates a repository, running git without a shell" and
+the latch binds with the command. The app runs it as argv under `sandbox-exec` with forced
+hardening (no hooks path, no fsmonitor, only https and in-root file transport, `--template=`,
+no submodule recursion), refuses it if the clone destination exists or the init `.git` exists,
+lets only that run create the `.git` entry (as a directory) and fill it, and afterwards checks the
+entry is a real directory inside the destination (moving it aside otherwise). Any other command
+that would create a repository gets no `.git` grant, and computer use refuses it with the form
+to use. A run that holds a write grant outside the allowed folders is never a background job.
 
 *Result report.* `computer.act_result.shell` `{cwd, exit_code, signal, duration_ms,
 truncated_bytes, timed_out, stopped, ran, git_quarantined}` says how a run that reached the shell

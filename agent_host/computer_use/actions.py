@@ -955,6 +955,21 @@ def shell_rights_problem(paths: Sequence[str]) -> str | None:
     return None
 
 
+#: Ruling 77f: a git init/clone argv shown in full on the card, one element per line.
+MAX_SHELL_GIT_ARGV = 16
+
+
+def shell_git_argv_problem(argv: Sequence[str]) -> str | None:
+    """Why a ``git_argv`` can't be put on a card (Ruling 77f), or ``None``."""
+    if len(argv) > MAX_SHELL_GIT_ARGV or any(
+        len(a.encode("utf-8")) > MAX_SHELL_PATH_BYTES or not a
+        or any(ch in "\t\n" or _hidden_in_command(ch) for ch in a) for a in argv
+    ):
+        return ("the git command is too long or has characters that can't be shown in full "
+                "on the approval card. Use a plain `git init <dir>` / `git clone <url> <dir>`.")
+    return None
+
+
 def _check_wait(name: str, args: Mapping[str, Any], state: ScreenState) -> _Result:
     if "ms" not in args:
         raise _fail(name, "'ms' is required")

@@ -359,17 +359,118 @@ def repo_creation_writes(
             continue
         if sub in _CREATING:
             creates = True
-            # Ruling 77b: a new repository's config is named exactly (the sandbox
-            # re-allows a protected path only when it is named; hooks/info never).
-            if sub in ("git init", "git clone"):  # a real .git folder (not a gitfile)
-                writes = [*writes,
-                          *(p / "config" for p in writes if p.name.lower() == ".git")]
         if any(p.name == "config" for p in writes):
             configures = True
         # Symlinks resolved, as the classifier does for its write paths (and the app does).
         paths.extend(os.path.realpath(p) for p in writes)
     return RepoWrites(tuple(dict.fromkeys(paths)), undetermined=undetermined, creates=creates,
                       configures=configures)
+
+
+#: Ruling 77f: the options a repository-creating run may carry (and the ones that take a
+#: value). Anything else (``--template``, ``-c``, ``--upload-pack``, ``--bare``,
+#: ``--separate-git-dir``, ``--recurse-submodules``, ...) gets no ``.git`` grant.
+_GIT_CREATION_OPTIONS: dict[str, tuple[frozenset[str], frozenset[str]]] = {
+    "init": (frozenset({"-q", "--quiet"}), frozenset({"-b", "--initial-branch"})),
+    "clone": (frozenset({"-q", "--quiet", "--single-branch"}),
+              frozenset({"-b", "--branch", "--depth", "-o", "--origin"})),
+}
+_SHELL_SYNTAX = frozenset(";&|<>()$`\n\r*?[]{}!#~\\\"'") - frozenset("~")
+GIT_CREATION_HINT = (
+    "creates a git repository in a form that can't get a repository grant: use one plain "
+    "`git init [-q] [-b <branch>] <dir>` or `git clone [-q] [-b <branch>] [--depth <n>] "
+    "[--single-branch] [-o <name>] <https-url or local repository> <dir>`, on its own"
+)
+
+
+@dataclass(frozen=True)
+class GitCreation:
+    """Ruling 77f: a single, simple ``git init <dir>`` / ``git clone <url> <dir>`` that may
+    get a ``.git`` grant. ``argv`` is what the app runs WITHOUT a shell (the destination
+    and a local source made absolute); ``dest`` the absolute destination."""
+
+    argv: tuple[str, ...]
+    dest: str
+    network: bool
+    clone: bool
+
+
+def git_creation(command: str, *, cwd: str | Path, roots: Sequence[Path],
+                 home: str | Path) -> GitCreation | str | None:
+    """The repository-creating run ``command`` is, or why it can't get a grant (a ``str``),
+    or None when it creates no repository at all."""
+    commands = simple_commands(command)
+    creating = any(
+        (argv := _git_argv(words)) is not None and any(a.lower() in ("init", "clone")
+                                                      for a in argv[1:2])
+        for words in (commands or [])
+    )
+    if not creating and not re.search(r"\bgit\b.*\b(init|clone)\b", command):
+        return None
+    if commands is None or len(commands) != 1 or set(command) & _SHELL_SYNTAX:
+        return GIT_CREATION_HINT
+    try:
+        words = shlex.split(command)
+    except ValueError:
+        return GIT_CREATION_HINT
+    if len(words) < 2 or words[0] != "git" or words[1] not in _GIT_CREATION_OPTIONS:
+        return GIT_CREATION_HINT
+    sub = words[1]
+    flags, valued = _GIT_CREATION_OPTIONS[sub]
+    options: list[str] = []
+    positionals: list[str] = []
+    i = 2
+    while i < len(words):
+        word = words[i]
+        name, eq, _ = word.partition("=")
+        if word in flags:
+            options.append(word)
+        elif name in valued and eq and name.startswith("--"):
+            options.append(word)
+        elif word in valued:
+            if i + 1 >= len(words) or words[i + 1].startswith("-"):
+                return GIT_CREATION_HINT
+            options += [word, words[i + 1]]
+            i += 1
+        elif word.startswith("-"):
+            return GIT_CREATION_HINT
+        else:
+            positionals.append(word)
+        i += 1
+    if len(positionals) != (2 if sub == "clone" else 1):
+        return GIT_CREATION_HINT
+    base, home_path = Path(cwd), Path(home)
+
+    def absolute(word: str) -> str:
+        if word == "~" or word.startswith("~/"):
+            word = str(home_path) + word[1:]
+        return os.path.normpath(word if os.path.isabs(word) else str(base / word))
+
+    dest = absolute(positionals[-1])
+    network = False
+    argv = ["git", sub, *options]
+    if sub == "clone":
+        url = positionals[0]
+        if url.startswith("https://") and "::" not in url:
+            network = True
+            argv.append(url)
+        else:
+            if url.startswith("file://"):
+                url = url[len("file://"):]
+            if "://" in url or "::" in url or (":" in url.split("/", 1)[0]):
+                return GIT_CREATION_HINT
+            source = os.path.realpath(absolute(url))
+            if not any(_inside(source, os.path.realpath(r)) for r in roots):
+                return ("clones a local repository from outside the allowed folders, so it "
+                        "can't get a repository grant")
+            argv.append(source)
+    argv.append(dest)
+    return GitCreation(argv=tuple(argv), dest=dest, network=network, clone=sub == "clone")
+
+
+def _inside(path: str, root: str) -> bool:
+    p, r = path.lower(), root.lower().rstrip("/")
+    return p == r or p.startswith(r + "/")
 
 
 def _cd(current: Path | None, args: Sequence[str], home: Path) -> Path | None:

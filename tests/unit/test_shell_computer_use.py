@@ -162,9 +162,23 @@ def test_tilde_is_expanded_for_git_and_tar(roots) -> None:
 
 def test_new_repositories_name_their_config_exactly(roots) -> None:
     home, project, outside = roots
+    # Ruling 77f: the grant is the new folder and its .git, for an argv run (no shell).
     rights = narrow(f"git init {outside}/repo", home, project)
     assert isinstance(rights, ComputerShellRights)
-    assert str(outside / "repo" / ".git" / "config") in rights.extra_write_paths
+    assert rights.extra_write_paths == (str(outside / "repo"), str(outside / "repo" / ".git"))
+    assert rights.git_argv == ("git", "init", str(outside / "repo"))
+    assert rights.to_payload()["git_argv"] == ["git", "init", str(outside / "repo")]
+    for command in (f"git init {outside}/a && ln -s /tmp {outside}/a/.git/hooks",
+                    "git clone ext::sh z", f"git clone --upload-pack=x https://e.com/r.git {outside}/b",
+                    f"git -c core.hooksPath=/x init {outside}/c", f"git init --template=evil {outside}/d"):
+        refusal = narrow(command, home, project)
+        assert isinstance(refusal, str), command
+    # A local clone source must be inside the allowed folders.
+    (project / "src").mkdir()
+    rights = narrow(f"git clone src {outside}/e", home, project)
+    assert isinstance(rights, ComputerShellRights) and not rights.network
+    assert rights.git_argv == ("git", "clone", str(project / "src"), str(outside / "e"))
+    assert isinstance(narrow(f"git clone {outside} {outside}/f", home, project), str)
 
 
 def test_firmlink_private_and_case_spellings_of_home_are_refused(roots) -> None:

@@ -63,6 +63,7 @@ cancelled or finished.
 | `allow_open` | bool | LaunchServices allowed for this run (an approved `open`, Ruling 27). |
 | `privileged` | bool | A sudo run. True if and only if `privileged_argv` is non-empty. |
 | `privileged_argv` | [string] | `["sudo", "-k", program, …args]`, or empty (Ruling 47). |
+| `git_argv` | [string] | Ruling 77f: `["git", "init"\|"clone", safe options…, (absolute local source or https URL,) absolute destination]` for the one kind of run that may create a `.git`, or empty. The app runs it WITHOUT a shell, as argv, still under `sandbox-exec`, with git resolved from the base PATH and forced hardening prepended (`-c core.hooksPath=/dev/null -c core.fsmonitor=false -c protocol.allow=never -c protocol.https.allow=always`, `-c protocol.file.allow=user` only for a local source inside `allowed_roots`, `--template=`, and `--no-recurse-submodules` for a clone). It re-validates the argv (only `-q`/`--quiet`, `-b`/`--initial-branch`; for a clone `-q`, `-b`/`--branch`, `--depth`, `--single-branch`, `-o`/`--origin`), refuses a clone whose destination exists or an init whose `.git` exists, and refuses `background`. `extra_write_paths` must name exactly the destination's `.git` (and the destination for a clone or a new folder). |
 | `env_overrides` | {string: string} | Environment variables for this run only. Apply every key; they win over the session environment. Sent only with a hardened read-only git command, and only the classifier's git hardening keys (`GIT_NO_LAZY_FETCH`, `GIT_LITERAL_PATHSPECS`, `GIT_GLOB_PATHSPECS`, `GIT_NOGLOB_PATHSPECS`) with single-line values of at most 4 KB. The app refuses a run with any other key or value (fail closed). |
 | `base_path` | string | The session's base PATH (Ruling 46). See below. |
 | `allowed_roots` | [string] | The folders the sandbox lets commands write. These are the same roots the backend classified against. |
@@ -94,6 +95,8 @@ shell can't write (not inside `allowed_roots` or a shared temp folder, except sa
   when `<dest>/.git/config` is named too (git init / clone name both). The shell's
   environment sets `GIT_TEMPLATE_DIR` to an empty folder the command can't write, so a
   new repository gets no template hooks or info files (Rulings 77, 77b);
+- refuse a `background` run that has `extra_write_paths` or `git_argv`: a grant must not
+  outlive the run it was approved for (Ruling 77f; a network-only run may be background);
 - refuse a run whose folder grant is or contains home, `/`, `/Users`, `/Volumes`,
   `/private`, `/Library`, `/System`, `/System/Volumes`, `/System/Volumes/Data`,
   `/Applications` or a denied subtree root (`~/.ssh`, `~/.config`, `~/Library`), telling

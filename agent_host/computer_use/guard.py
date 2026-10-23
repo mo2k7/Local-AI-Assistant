@@ -482,6 +482,7 @@ _MAX_COMMAND_IN_TEXT = 500
 
 SHELL_WRITES_HEADING = "Writes outside allowed folders (one path per line):"
 SHELL_RIGHTS_HEADING = "Rights for this run:"
+SHELL_GIT_ARGV_HEADING = "Creates a repository, running git without a shell (one argument per line):"
 
 
 def shell_rights_lines(rights: Any) -> list[str]:
@@ -499,6 +500,11 @@ def shell_rights_lines(rights: Any) -> list[str]:
         lines.extend(_visible(p) for p in paths)
     if rights.get("allow_open") is True:
         lines.append("Opens apps or files (open)")
+    argv = [str(a) for a in rights.get("git_argv") or []]
+    if argv:
+        # Ruling 77f: run as these arguments, no shell; one per line like the app shows.
+        lines.append(SHELL_GIT_ARGV_HEADING)
+        lines.extend(_visible(a) for a in argv)
     # M4: their own section, after the command.
     return [SHELL_RIGHTS_HEADING, *lines] if lines else []
 #: Typed or sent text shown on the card (R38); the full text is in ``full_what``.

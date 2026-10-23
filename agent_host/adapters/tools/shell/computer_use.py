@@ -20,7 +20,11 @@ from agent_host.adapters.tools.shell.classifier import (
     OPTION_PROGRAM_REASONS,
     classify,
 )
+import os
+
 from agent_host.adapters.tools.shell.command_parts import (
+    GitCreation,
+    git_creation,
     opens_app,
     repo_creation_writes,
     simple_commands,
@@ -59,7 +63,21 @@ def assess_for_computer_use(
         return ENV_REFUSAL
     commands = simple_commands(command) or []
     repo = repo_creation_writes(commands, cwd=cwd, home=home)
-    extra = tuple(dict.fromkeys([*assessment.outside_writes, *repo.paths]))
+    # Ruling 77f: `.git` only through one simple git init/clone run as argv.
+    paths = [p for p in repo.paths if os.path.basename(p).lower() != ".git"]
+    creation = git_creation(command, cwd=cwd, roots=list(allowed_roots), home=home)
+    if isinstance(creation, str):
+        return f"it {creation}, so nothing was run."
+    argv: tuple[str, ...] = ()
+    if isinstance(creation, GitCreation):
+        argv = creation.argv
+        git_dir = os.path.join(creation.dest, ".git")
+        paths += ([creation.dest, git_dir] if creation.clone or not os.path.lexists(creation.dest)
+                  else [git_dir])
+    extra = tuple(dict.fromkeys([*assessment.outside_writes, *paths]))
+    # A local clone needs no network (the app forbids every protocol but https/file).
+    network = creation.network if isinstance(creation, GitCreation) else assessment.network
     return ComputerShellRights(
-        network=assessment.network, extra_write_paths=extra, allow_open=opens_app(commands)
+        network=network, extra_write_paths=extra, allow_open=opens_app(commands),
+        git_argv=argv,
     )

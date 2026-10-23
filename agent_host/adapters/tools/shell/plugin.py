@@ -35,6 +35,7 @@ import contextlib
 import hashlib
 import importlib
 import logging
+import os
 import shlex
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
@@ -46,6 +47,8 @@ from agent_host.adapters.tools.shell.classifier import CommandAssessment, classi
 from agent_host.adapters.tools.shell.command_parts import (
     opens_app,
     program_candidates,
+    GitCreation,
+    git_creation,
     repo_creation_writes,
     simple_commands,
     sudo_argv,
@@ -102,6 +105,11 @@ AUDIT_FAILED_TEXT = (
 APP_TEXT_LIMIT = 2_000
 CARD_PATH_LIMIT = 12
 OPEN_REASON = "opens apps or files (LaunchServices is allowed for this run)"
+BACKGROUND_GRANT_REFUSAL = (
+    "Commands that write outside the allowed folders or create a repository can't run in the "
+    "background (Ruling 77f). Run it in the foreground, or keep the background job inside the "
+    "allowed folders."
+)
 BACKGROUND_REASON = "keeps running in the background until stopped or the chat ends"
 NO_OUTPUT_TEXT = "The app didn't return this command's output."
 OUTPUT_WITHHELD = (
@@ -158,6 +166,9 @@ class _Plan:
     reasons: list[str] = field(default_factory=list)
     extra_write_paths: list[str] = field(default_factory=list)
     privileged_argv: tuple[str, ...] = ()
+    # Ruling 77f: a single `git init`/`git clone` run as argv (no shell) with a .git grant.
+    git_argv: tuple[str, ...] = ()
+    git_network: bool = False  # the git_argv run needs the network (an https clone)
     allow_open: bool = False
     card_free: bool = False  # read-only + confident with nothing else needing a card
     never_always: bool = False  # never offer "Always allow", never skip via allow store
@@ -377,9 +388,11 @@ class ShellPlugin:
                     send_control=ctx.send_control,
                     client_connected=ctx.client_connected,
                     extra_write_paths=plan.extra_write_paths,
-                    allow_network=assessment.network,
+                    # A local git_argv clone needs no network (Ruling 77f).
+                    allow_network=plan.git_network if plan.git_argv else assessment.network,
                     allow_open=plan.allow_open,
                     privileged_argv=plan.privileged_argv,
+                    git_argv=plan.git_argv,
                     env_overrides=(dict(assessment.env_overrides)
                                    if assessment.hardened_command and not plan.privileged_argv
                                    else {}),
@@ -423,7 +436,21 @@ class ShellPlugin:
             plan.reasons.append("creates a git repository")
         if repo.configures:
             plan.reasons.append("changes git configuration (.git/config)")
-        plan.extra_write_paths = list(dict.fromkeys([*assessment.outside_writes, *repo.paths]))
+        # Ruling 77f: a `.git` grant only for one simple `git init <dir>` / `git clone <url>
+        # <dir>`, run as argv; every other run keeps only exact `.git/config` paths.
+        repo_paths = [p for p in repo.paths if os.path.basename(p).lower() != ".git"]
+        creation = git_creation(command, cwd=session.cwd, roots=self._roots, home=self._home)
+        if isinstance(creation, GitCreation) and not assessment.sudo:
+            plan.git_argv = creation.argv
+            plan.git_network = creation.network
+            git_dir = os.path.join(creation.dest, ".git")
+            repo_paths += [creation.dest, git_dir] if (
+                creation.clone or not os.path.lexists(creation.dest)) else [git_dir]
+        elif isinstance(creation, str):
+            plan.reasons.append(creation)
+        plan.extra_write_paths = list(dict.fromkeys([*assessment.outside_writes, *repo_paths]))
+        if background and (plan.extra_write_paths or plan.git_argv):
+            return BACKGROUND_GRANT_REFUSAL
         if plan.extra_write_paths:
             shown = plan.extra_write_paths[:CARD_PATH_LIMIT]
             more = len(plan.extra_write_paths) - len(shown)

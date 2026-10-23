@@ -84,7 +84,7 @@ async def test_run_sends_full_envelope_and_takes_output_from_done():
     assert payload == {
         "run_id": run_id, "session_id": "chat-1", "command": "git status", "timeout_s": 30,
         "background": False, "extra_write_paths": ["/x/.git"], "allow_network": True,
-        "allow_open": False, "privileged": False, "privileged_argv": [],
+        "allow_open": False, "privileged": False, "privileged_argv": [], "git_argv": [],
         "env_overrides": {"GIT_NO_LAZY_FETCH": "1"}, "base_path": "/usr/bin:/bin",
         "allowed_roots": ["/Users/me"], "home": "/Users/me", "cwd": "/Users/me",
     }
