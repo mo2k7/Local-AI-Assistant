@@ -25,6 +25,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from agent_host.adapters.tools.shell.classifier import (
+    is_broad_folder,
     _ASSIGN_RE,
     _ParseError,
     _scan,
@@ -447,6 +448,20 @@ def git_creation(command: str, *, cwd: str | Path, roots: Sequence[Path],
         return os.path.normpath(word if os.path.isabs(word) else str(base / word))
 
     dest = absolute(positionals[-1])
+    # Ruling 77g (M4/M5): the app's own checks, so no card is shown for a run it refuses.
+    if is_broad_folder(dest, home_path):
+        return ("creates a repository in your home folder, a system folder or a folder that "
+                "contains them, so it can't get a repository grant")
+    low = dest.lower()
+    home_low = str(home_path).lower().rstrip("/")
+    if low.startswith(home_low + "/"):
+        first = low[len(home_low) + 1:].split("/", 1)[0]
+        if first.startswith(".") or first == "library":
+            return "creates a repository inside a protected folder, so it can't get a grant"
+    if sub == "clone" and os.path.lexists(dest):
+        return "clones into a folder that already exists, so it can't get a repository grant"
+    if sub == "init" and os.path.lexists(os.path.join(dest, ".git")):
+        return "initialises a folder that already has a .git, so it can't get a repository grant"
     network = False
     argv = ["git", sub, *options]
     if sub == "clone":
@@ -466,6 +481,89 @@ def git_creation(command: str, *, cwd: str | Path, roots: Sequence[Path],
             argv.append(source)
     argv.append(dest)
     return GitCreation(argv=tuple(argv), dest=dest, network=network, clone=sub == "clone")
+
+
+#: Ruling 77g (J1): `git config` keys a grant may set: none of them can make git run a
+#: program. Section/key lowercased; ``<name>`` is any subsection.
+GIT_CONFIG_SAFE_KEYS = frozenset({
+    "user.name", "user.email", "init.defaultbranch", "pull.rebase", "pull.ff", "push.default",
+    "push.autosetupremote", "fetch.prune", "core.autocrlf", "core.eol", "merge.conflictstyle",
+    "rerere.enabled", "rebase.autostash", "diff.renames", "log.date",
+})
+GIT_CONFIG_SAFE_SUBSECTION_KEYS = {
+    "branch": frozenset({"remote", "merge", "rebase", "description"}),
+    "remote": frozenset({"url", "pushurl", "fetch", "prune", "tagopt"}),
+}
+GIT_CONFIG_UNSAFE_TEXT = (
+    "changes a git setting that can't be applied safely from here (it could make git run a "
+    "program), so it gets no grant. The owner can run it themselves."
+)
+GIT_CONFIG_FORM_TEXT = (
+    "changes git configuration in a form that can't get a grant: run that single git "
+    "command on its own (no `&&`, `;`, pipes, redirects or variables)"
+)
+#: Subcommands whose config writes are git's own, well-defined ones (Rulings 60/60b/60c).
+_GIT_CONFIG_WRITERS = frozenset({
+    "config", "remote", "branch", "checkout", "switch", "submodule", "sparse-checkout",
+    "fetch", "push", "pull", "maintenance",
+})
+
+
+def git_config_key_safe(key: str) -> bool:
+    """A `git config` key a grant may write (Ruling 77g); also the app's rule."""
+    parts = key.split(".")
+    if len(parts) < 2 or not all(parts):
+        return False
+    section, name = parts[0].lower(), parts[-1].lower()
+    if len(parts) == 2:
+        return f"{section}.{name}" in GIT_CONFIG_SAFE_KEYS or section == "color"
+    return name in GIT_CONFIG_SAFE_SUBSECTION_KEYS.get(section, frozenset()) or section == "color"
+
+
+@dataclass(frozen=True)
+class GitConfigRun:
+    """Ruling 77g: a single simple git command that writes an existing repository's
+    config, run as ``argv`` without a shell; ``paths`` are its exact config paths."""
+
+    argv: tuple[str, ...]
+    paths: tuple[str, ...]
+
+
+def git_config_run(command: str, config_paths: Sequence[str]) -> GitConfigRun | str:
+    """The argv run for a command whose classification needs ``config_paths`` (exact
+    ``<gitdir>/config`` paths), or why it gets no grant."""
+    commands = simple_commands(command)
+    if commands is None or len(commands) != 1 or set(command) & _SHELL_SYNTAX:
+        return GIT_CONFIG_FORM_TEXT
+    try:
+        words = shlex.split(command)
+    except ValueError:
+        return GIT_CONFIG_FORM_TEXT
+    if len(words) < 2 or words[0] != "git" or words[1] not in _GIT_CONFIG_WRITERS:
+        return GIT_CONFIG_FORM_TEXT
+    sub, rest = words[1], words[2:]
+    if sub == "config":
+        if any(w in ("--global", "--system", "--file", "-f", "--blob", "--worktree") or
+               w.startswith(("--file=", "--blob=")) for w in rest):
+            return GIT_CONFIG_UNSAFE_TEXT
+        args = [w for w in rest if not w.startswith("-")]
+        if args and args[0] in ("set", "unset", "get", "list", "rename-section",
+                                "remove-section", "edit"):
+            if args[0] in ("rename-section", "remove-section", "edit"):
+                return GIT_CONFIG_UNSAFE_TEXT
+            args = args[1:]
+        if any(w in ("-e", "--edit", "--rename-section", "--remove-section") for w in rest):
+            return GIT_CONFIG_UNSAFE_TEXT
+        if not args or not git_config_key_safe(args[0]):
+            return GIT_CONFIG_UNSAFE_TEXT
+        if any("::" in value for value in args[1:]):
+            return GIT_CONFIG_UNSAFE_TEXT
+    if sub == "remote" and any("::" in w for w in rest):
+        return "adds a remote with an ext:: or fd:: transport, which can run a program"
+    paths = tuple(p for p in config_paths if os.path.basename(p) == "config")
+    if not paths:
+        return GIT_CONFIG_FORM_TEXT
+    return GitConfigRun(argv=tuple(words), paths=paths)
 
 
 def _inside(path: str, root: str) -> bool:

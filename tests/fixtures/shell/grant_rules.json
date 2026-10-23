@@ -1,0 +1,24 @@
+{
+  "comment": "Ruling 77g (M5): the grant rules the backend (agent_host/adapters/tools/shell) and the app (ui/AIAgentUI/Services/Shell) must both apply. {home} is a test home folder.",
+  "broad_folders": {
+    "refused": ["/", "/Users", "/Volumes", "/private", "/Library", "/System", "/Applications",
+                "/System/Volumes", "/System/Volumes/Data", "/opt/homebrew", "/usr/local", "/usr",
+                "/opt", "/var", "/etc", "/bin", "/sbin", "/cores", "/private/var", "/private/etc",
+                "/private/tmp", "/SYSTEM/volumes/data", "/system/volumes/data/Users", "/USR/LOCAL",
+                "{home}", "{home}/.ssh", "{home}/.config", "{home}/Library", "/System/Volumes/Data{home}"],
+    "allowed": ["{home}/proj", "{home}/Desktop/out", "/Volumes/Data/backup", "/usr/local/share/x",
+                "/opt/homebrew/var/x", "/private/var/folders/x/y", "/Applications/Foo.app/Contents/x"]
+  },
+  "git_config_keys": {
+    "safe": ["user.name", "user.email", "init.defaultBranch", "pull.rebase", "pull.ff", "push.default",
+             "push.autoSetupRemote", "fetch.prune", "core.autocrlf", "core.eol", "merge.conflictStyle",
+             "rerere.enabled", "rebase.autoStash", "diff.renames", "log.date", "color.ui", "color.diff.meta",
+             "branch.main.remote", "branch.feature/x.merge", "branch.main.description", "remote.origin.url",
+             "remote.origin.pushurl", "remote.origin.fetch", "remote.origin.prune", "remote.origin.tagOpt"],
+    "unsafe": ["core.editor", "core.pager", "core.sshCommand", "core.fsmonitor", "core.hooksPath",
+               "core.ignorecase", "alias.x", "filter.lfs.clean", "diff.x.command", "diff.x.textconv",
+               "credential.helper", "gpg.program", "include.path", "includeIf.gitdir:/x.path",
+               "url.x.insteadOf", "sequence.editor", "merge.x.driver", "http.proxy", "user",
+               "branch.main.pushRemote", "remote.origin.uploadpack", "remote.origin.receivepack"]
+  }
+}

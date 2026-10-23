@@ -47,7 +47,9 @@ from agent_host.adapters.tools.shell.classifier import CommandAssessment, classi
 from agent_host.adapters.tools.shell.command_parts import (
     opens_app,
     program_candidates,
+    GitConfigRun,
     GitCreation,
+    git_config_run,
     git_creation,
     repo_creation_writes,
     simple_commands,
@@ -439,6 +441,17 @@ class ShellPlugin:
         # Ruling 77f: a `.git` grant only for one simple `git init <dir>` / `git clone <url>
         # <dir>`, run as argv; every other run keeps only exact `.git/config` paths.
         repo_paths = [p for p in repo.paths if os.path.basename(p).lower() != ".git"]
+        # Ruling 77g (J1): an existing repository's protected paths (its config) only for
+        # one simple git command run as argv with an allowlisted key.
+        if repo_paths:
+            config_run = git_config_run(command, repo_paths)
+            if isinstance(config_run, GitConfigRun) and not assessment.sudo:
+                plan.git_argv = config_run.argv
+                plan.git_network = assessment.network
+                repo_paths = list(config_run.paths)
+            else:
+                plan.reasons.append(str(config_run))
+                repo_paths = []
         creation = git_creation(command, cwd=session.cwd, roots=self._roots, home=self._home)
         if isinstance(creation, GitCreation) and not assessment.sudo:
             plan.git_argv = creation.argv

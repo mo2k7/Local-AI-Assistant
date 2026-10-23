@@ -24,6 +24,7 @@ import os
 
 from agent_host.adapters.tools.shell.command_parts import (
     GitCreation,
+    git_config_run,
     git_creation,
     opens_app,
     repo_creation_writes,
@@ -65,10 +66,15 @@ def assess_for_computer_use(
     repo = repo_creation_writes(commands, cwd=cwd, home=home)
     # Ruling 77f: `.git` only through one simple git init/clone run as argv.
     paths = [p for p in repo.paths if os.path.basename(p).lower() != ".git"]
+    argv: tuple[str, ...] = ()
+    if paths:  # Ruling 77g (J1): config writes only as one allowlisted git argv run
+        config_run = git_config_run(command, paths)
+        if isinstance(config_run, str):
+            return f"it {config_run}, so nothing was run."
+        argv, paths = config_run.argv, list(config_run.paths)
     creation = git_creation(command, cwd=cwd, roots=list(allowed_roots), home=home)
     if isinstance(creation, str):
         return f"it {creation}, so nothing was run."
-    argv: tuple[str, ...] = ()
     if isinstance(creation, GitCreation):
         argv = creation.argv
         git_dir = os.path.join(creation.dest, ".git")

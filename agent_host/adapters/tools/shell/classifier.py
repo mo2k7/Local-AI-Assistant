@@ -944,7 +944,10 @@ class _Resolver:
 #: Ruling 77: folders a write grant may never cover as a whole (equal to or containing
 #: one of them): a subtree grant there would reach home, the system or every volume.
 _REFUSED_GRANT_ROOTS = ("/", "/Users", "/Volumes", "/private", "/Library", "/System",
-                        "/Applications", "/System/Volumes", "/System/Volumes/Data")
+                        "/Applications", "/System/Volumes", "/System/Volumes/Data",
+                        # Ruling 77g (M3): program and system areas the owner runs from.
+                        "/opt/homebrew", "/usr/local", "/usr", "/opt", "/var", "/etc", "/bin",
+                        "/sbin", "/cores", "/private/var", "/private/etc", "/private/tmp")
 _DATA_VOLUME = "/system/volumes/data"
 
 
@@ -960,6 +963,19 @@ def _short_form(path: Path | str) -> str:
         if text == private or text.startswith(private + "/"):
             text = text[len("/private"):]
     return text
+
+
+def is_broad_folder(path: Path | str, home: Path | str) -> bool:
+    """Ruling 77/77g: ``path`` is (in any spelling) home, a refused root, a denied home
+    subtree, or a folder containing one. Pure path logic (shared with the app through
+    ``tests/fixtures/shell/grant_rules.json``)."""
+    home_path = Path(home)
+    roots = [*(Path(r) for r in _REFUSED_GRANT_ROOTS), home_path, home_path / ".ssh",
+             home_path / ".config", home_path / "Library"]
+    resolved = [Path(os.path.realpath(r)) for r in roots]
+    if str(path).lower().rstrip("/") in ("/system/volumes", _DATA_VOLUME):
+        return True
+    return any(_short_under(root, path) for root in [*roots, *resolved])
 
 
 def _short_under(path: Path | str, base: Path | str) -> bool:
@@ -1004,11 +1020,15 @@ _TAR_FLAG_LETTERS = frozenset("xcrutvzjJZaypPkmOShLlqwonUBWiK")
 TAR_EXEC_REASON = "runs a program from tar options"
 RSYNC_EXEC_REASON = "runs a program from rsync options (-e/--rsh/--rsync-path)"
 ZIP_EXEC_REASON = "runs a program from zip options (-TT/--unzip-command)"
+RSYNC_UNKNOWN_REASON = (
+    "uses rsync options the classifier doesn't analyse (they may run a program)")
+SSH_EXEC_REASON = "may run a program through ssh options (-o ProxyCommand/LocalCommand, -F, -S, -J)"
 TAR_UNKNOWN_REASON = "uses tar options the classifier doesn't analyse (they may run a program)"
 ZIP_UNKNOWN_REASON = "uses zip options the classifier doesn't analyse (they may run a program)"
 #: Ruling 77d: reasons computer use refuses (a program run from archive/sync options).
 OPTION_PROGRAM_REASONS = frozenset({TAR_EXEC_REASON, RSYNC_EXEC_REASON, ZIP_EXEC_REASON,
-                                    TAR_UNKNOWN_REASON, ZIP_UNKNOWN_REASON})
+                                    TAR_UNKNOWN_REASON, ZIP_UNKNOWN_REASON,
+                                    RSYNC_UNKNOWN_REASON, SSH_EXEC_REASON})
 # ENV_INJECTION_REASON (defined with the safe env set) is refused by computer use too.
 
 
@@ -1022,7 +1042,47 @@ def _long_option_names(option: str, names: frozenset[str]) -> bool:
     return any(full == name or full.startswith(name) for full in names)
 
 
-_RSYNC_EXEC_LONG = frozenset({"--rsh", "--rsync-path"})
+_RSYNC_EXEC_LONG = frozenset({"--rsh", "--rsync-path", "--daemon", "--config",
+                              "--remote-option"})
+#: Ruling 77g (M2): rsync is an allowlist like tar and zip.
+_RSYNC_KNOWN_LONG = frozenset({
+    "--archive", "--recursive", "--verbose", "--quiet", "--compress", "--delete",
+    "--delete-after", "--delete-excluded", "--dry-run", "--progress", "--exclude", "--include",
+    "--checksum", "--times", "--perms", "--links", "--human-readable", "--stats", "--partial",
+    "--update", "--itemize-changes", "--no-perms", "--no-owner", "--no-group", "--size-only",
+    "--ignore-existing", "--existing", "--backup", "--suffix", "--max-size", "--min-size",
+    "--bwlimit", "--timeout", "--hard-links", "--copy-links", "--safe-links", "--one-file-system",
+    "--relative", "--prune-empty-dirs", "--whole-file", "--inplace", "--append", "--sparse",
+    "--numeric-ids", "--omit-dir-times", "--no-times", "--info", "--modify-window",
+    "--exclude-from", "--include-from", "--files-from", "--from0", "--help", "--version",
+})
+_RSYNC_FLAG_LETTERS = frozenset("avrzqnPhcutlpogDHxRbkLKOmiEWSCI0123456789")
+#: ssh/scp/sftp ``-o`` keys that run a program.
+_SSH_EXEC_KEYS = frozenset({"proxycommand", "localcommand", "permitlocalcommand",
+                            "knownhostscommand", "proxyusefdpass", "remotecommand",
+                            "match"})
+
+
+def _ssh_exec_options(args: Sequence[str]) -> bool:
+    """Ruling 77g (M2): an ssh/scp/sftp option that can run a program: ``-o`` with an exec
+    key (also glued, ``-oProxyCommand=…``), ``-F`` (a config file), ``-S`` (scp: the ssh
+    program), ``-J`` (a jump host's ssh)."""
+    for i, arg in enumerate(args):
+        if not arg.startswith("-") or arg.startswith("--") or arg == "-":
+            continue
+        letters = arg[1:]
+        for j, ch in enumerate(letters):
+            if ch in "FSJ":
+                return True
+            if ch == "o":
+                value = letters[j + 1:] or (args[i + 1] if i + 1 < len(args) else "")
+                key = value.replace("=", " ").split(" ", 1)[0].strip().lower()
+                if key in _SSH_EXEC_KEYS:
+                    return True
+                break
+            if ch in "iPcDlLRWbBEeIpQw":
+                break  # takes a value: the rest of the token is that value
+    return False
 _ZIP_EXEC_LONG = frozenset({"--unzip-command"})
 _ZIP_KNOWN_LONG = frozenset({
     "--recurse-paths", "--quiet", "--verbose", "--junk-paths", "--exclude", "--include",
@@ -1172,13 +1232,7 @@ class _Analysis:
         or a denied home subtree (``~/.ssh``, ``~/.config``, ``~/Library``)."""
         if path.exists() and not path.is_dir():
             return False  # an existing file is granted exactly; a new path is a subtree
-        if str(path).lower() in ("/system/volumes", _DATA_VOLUME):
-            return True
-        roots = [Path(r) for r in _REFUSED_GRANT_ROOTS] + [
-            self.home, self.home / ".ssh", self.home / ".config", self.home / "Library"]
-        resolved = [self.resolve(r) or r for r in roots]
-        return any(_short_under(root, path) or _under(root, path, fold_case=True)
-                   for root in [*roots, *resolved])
+        return is_broad_folder(path, self.home)
 
     def write(self, token: str, *, argument: bool = True, folder_grant: bool = False) -> None:
         """Record a write. ``folder_grant``: the command writes unknown names inside
@@ -1721,10 +1775,16 @@ class _Analysis:
             self.tar(args)
         elif name == "unzip":
             self.unzip(args)
+        elif name in ("declare", "typeset", "readonly", "local") and any(
+            a.startswith("-") and not a.startswith("--") and set(a[1:]) & set("xg") for a in args
+        ):
+            # Ruling 77g (M1): exporting through another builtin is an env prefix too.
+            self.risky(ENV_INJECTION_REASON, confident=False)
         elif name == "export":
             self.risky("exports environment variables")
             names = [a for a in args if not a.startswith("-")]
-            if any(not _env_assignment_safe(a) for a in names):
+            if any(a.startswith("-") for a in args) or any(
+                    not _env_assignment_safe(a) for a in names):
                 self.risky(ENV_INJECTION_REASON, confident=False)
         elif name == "zip":
             self.zip(args)
@@ -1808,6 +1868,9 @@ class _Analysis:
     def ssh(self, args: list[str]) -> None:
         self.network = True
         self.risky("uses the network (ssh)")
+        if _ssh_exec_options(args):
+            self.risky(SSH_EXEC_REASON, confident=False)  # Ruling 77g (M2)
+            self.taint_cwd()
         positionals: list[str] = []
         flags: set[str] = set()
         i = 0
@@ -1837,7 +1900,10 @@ class _Analysis:
             arg = args[i]
             if arg in ("-S", "--split-string") or arg.startswith(("-S", "--split-string=")):
                 self.risky("runs a command string through env -S", confident=False)
+                self.risky(ENV_INJECTION_REASON, confident=False)  # Ruling 77g (M1)
                 return
+            if arg in ("-u", "--unset") or arg.startswith(("-u", "--unset=")) or arg == "-i":
+                self.risky(ENV_INJECTION_REASON, confident=False)  # Ruling 77g (M1)
             if arg in ("-u", "-P", "-C", "--unset", "--chdir"):
                 i += 2
                 continue
@@ -1988,6 +2054,9 @@ class _Analysis:
     def network_program(self, name: str, args: list[str]) -> None:
         self.network = True
         self.risky(f"uses the network ({name})")
+        if name == "sftp" and _ssh_exec_options(args):
+            self.risky(SSH_EXEC_REASON, confident=False)  # Ruling 77g (M2)
+            self.taint_cwd()
         if name == "curl":
             if any(a in ("-K", "--config") or a.startswith("--config=")
                    or (a.startswith("-") and not a.startswith("--") and "K" in a)
@@ -2010,12 +2079,25 @@ class _Analysis:
         elif name in ("scp", "rsync"):
             if name == "rsync" and any(
                 _long_option_names(a, _RSYNC_EXEC_LONG)
-                or (a.startswith("-") and not a.startswith("--") and "e" in a[1:])
+                or (a.startswith("-") and not a.startswith("--") and set(a[1:]) & set("eM"))
                 for a in args
             ):
                 self.risky(RSYNC_EXEC_REASON, confident=False)
                 self.taint_cwd()
-            positionals, _ = _split_args(args, frozenset({"-i", "-P", "-o", "-F", "-e"}))
+            if name == "rsync" and any(
+                (a.startswith("--") and a.split("=", 1)[0] not in _RSYNC_KNOWN_LONG
+                 and not _long_option_names(a, _RSYNC_EXEC_LONG))
+                or (a.startswith("-") and not a.startswith("--") and len(a) > 1
+                    and not set(a[1:]) <= _RSYNC_FLAG_LETTERS | set("eM"))
+                for a in args
+            ):
+                self.risky(RSYNC_UNKNOWN_REASON, confident=False)  # Ruling 77g (M2)
+                self.taint_cwd()
+            if name == "scp" and _ssh_exec_options(args):
+                self.risky(SSH_EXEC_REASON, confident=False)
+                self.taint_cwd()
+            positionals, _ = _split_args(args, frozenset({"-i", "-P", "-o", "-F", "-e", "-S", "-J",
+                                                          "-c", "-l", "-D", "-X"}))
             if len(positionals) >= 2 and ":" not in positionals[-1]:
                 sources = [p.split(":", 1)[-1] if ":" in p else p for p in positionals[:-1]]
                 self.write_into(positionals[-1], sources)

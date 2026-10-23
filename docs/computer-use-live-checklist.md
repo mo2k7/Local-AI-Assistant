@@ -183,6 +183,7 @@ Each of these **taints** the field (refused; accepted behaviour, fails closed):
 - **`run_shell`:**
   - it runs sandboxed (S7): writing outside the allowed folders or reaching the network fails unless the SHELL card listed that right ("Needs: network access", "Writes outside allowed folders (one path per line):" with every path on its own line) and you approved it with Touch ID after reading the details to the end; the next step's history shows the command's (redacted) output;
   - a long command is killed with its process group on Stop and on the kill switch;
+  - keyboard reading (Ruling 77c, M7): click into the card's details and press Page Down / space to the end on an elevated SHELL card. Record whether Allow arms (it fails closed if the scroll view never takes focus or the animated page scroll isn't attributed); the wheel or trackpad must arm it either way;
   - a child that daemonises (`setsid`, `nohup … &`, `open -a`) is **not** killed. This is a documented limit; confirm you understand it.
 - **Precise text edits:** `select_text` and `set_value` (undo) edit the exact range in TextEdit and Notes.
 

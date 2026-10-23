@@ -295,3 +295,119 @@ def test_environment_assignments_outside_the_safe_set_are_refused_in_cu(roots) -
         result = classify(command, cwd=project, allowed_roots=[home], home=home)
         assert ENV_INJECTION_REASON not in result.reasons, command
         assert isinstance(narrow(command, home, project), ComputerShellRights), command
+
+
+# --- Ruling 77g ----------------------------------------------------------------------------
+
+
+@pytest.fixture
+def repo_roots(tmp_path: Path) -> tuple[Path, Path, Path]:
+    tmp = tmp_path.resolve()
+    home = tmp / "home"
+    repo = home / "proj"
+    (repo / ".git").mkdir(parents=True)
+    (repo / ".git" / "config").write_text("[core]\n\tbare = false\n")
+    return home, repo, tmp / "outside"
+
+
+def test_config_writes_only_as_one_allowlisted_git_argv_run(repo_roots) -> None:
+    home, repo, _ = repo_roots
+    config = str(repo / ".git" / "config")
+
+    def cu(command: str) -> ComputerShellRights | str:
+        return assess_for_computer_use(command, cwd=str(repo), allowed_roots=[home], home=home)
+
+    rights = cu("git config user.name X")
+    assert isinstance(rights, ComputerShellRights)
+    assert rights.extra_write_paths == (config,) and rights.git_argv == ("git", "config",
+                                                                       "user.name", "X")
+    rights = cu("git remote add o https://example.com/r.git")
+    assert isinstance(rights, ComputerShellRights) and rights.git_argv[:3] == ("git", "remote", "add")
+    for command in ("git config core.editor vim && sh ./x.sh", "git config core.fsmonitor x",
+                    "git config core.hooksPath /tmp/h", "git config alias.x '!sh'",
+                    "git config filter.a.clean x", "git config diff.x.textconv y",
+                    "git config credential.helper x", "git config include.path x",
+                    "git config url.x.insteadOf y",
+                    "git remote add o ext::sh", "git remote set-url o fd::3",
+                    "git config remote.o.url ext::sh"):
+        assert isinstance(cu(command), str), command
+    # A global write gets no grant at all (~/.gitconfig stays protected).
+    rights = cu("git config --global user.name X")
+    assert isinstance(rights, str) or (not rights.extra_write_paths and not rights.git_argv)
+
+
+def test_chat_keeps_the_config_grant_only_for_the_argv_run(repo_roots) -> None:
+    from agent_host.adapters.tools.shell.command_parts import (
+        GitConfigRun,
+        git_config_key_safe,
+        git_config_run,
+    )
+
+    _, repo, _ = repo_roots
+    config = str(repo / ".git" / "config")
+    assert isinstance(git_config_run("git branch --set-upstream-to=o/main", [config]), GitConfigRun)
+    assert isinstance(git_config_run("git config user.email a@b; id", [config]), str)
+    for key, safe in (("user.name", True), ("branch.main.remote", True), ("remote.o.url", True),
+                      ("color.ui", True), ("core.editor", False), ("core.pager", False),
+                      ("sequence.editor", False), ("merge.x.driver", False),
+                      ("http.proxy", False), ("gpg.program", False)):
+        assert git_config_key_safe(key) is safe, key
+
+
+def test_env_exports_through_other_builtins_are_refused_in_cu(roots) -> None:
+    from agent_host.adapters.tools.shell.computer_use import ENV_REFUSAL
+
+    home, project, _ = roots
+    for command in ("declare -x TAR_OPTIONS=--to-command=sh; tar -xf a.tar",
+                    "typeset -x A=1; ls", "readonly -x A=1; ls", "local -x A=1",
+                    "export -n A", "env -S 'A=1 ls'", "env -u PATH ls"):
+        assert narrow(command, home, project) == ENV_REFUSAL, command
+
+
+def test_rsync_is_an_allowlist_and_ssh_exec_options_are_dynamic(roots) -> None:
+    from agent_host.adapters.tools.shell.computer_use import OPTION_PROGRAM_REFUSAL
+
+    home, project, _ = roots
+    for command in ("rsync --daemon --config=x.conf", "rsync -M--foo a b", "rsync --frob a b",
+                    "scp -S ./evil.sh a host:b", "scp -o ProxyCommand=id a host:b",
+                    "scp -oProxyCommand=id a host:b", "scp -F cfg a host:b",
+                    "ssh -o LocalCommand=id -o PermitLocalCommand=yes host true",
+                    "sftp -J jump host", "ssh -F cfg host true"):
+        assert narrow(command, home, project) == OPTION_PROGRAM_REFUSAL, command
+    rights = narrow("rsync -av --delete src/ backup", home, project)
+    assert isinstance(rights, ComputerShellRights)
+
+
+def test_more_refused_roots_and_repository_destinations(roots) -> None:
+    home, project, outside = roots
+    for path in ("/opt/homebrew", "/usr/local", "/usr", "/opt", "/var", "/etc", "/bin", "/sbin",
+                 "/Library", "/cores", "/private/var"):
+        result = narrow(f"tar -xf a.tar -C {path}", home, project)
+        assert isinstance(result, str), path
+    for command in ("git init ~", f"git init {home.parent}", "git clone https://e.com/r.git /usr/local",
+                    f"git clone https://e.com/r.git {home}/Library/x"):
+        assert isinstance(narrow(command, home, project), str), command
+    (outside / "existing").mkdir()
+    assert isinstance(narrow(f"git clone https://e.com/r.git {outside}/existing", home, project), str)
+
+
+
+def test_backend_applies_the_shared_grant_rules() -> None:
+    # Ruling 77g (M5): the same fixture drives the app's tests (GrantRulesFixtureTests.swift),
+    # so the backend never issues a grant the app refuses, and vice versa.
+    import json
+
+    from agent_host.adapters.tools.shell.classifier import is_broad_folder
+    from agent_host.adapters.tools.shell.command_parts import git_config_key_safe
+
+    rules = json.loads((Path(__file__).resolve().parents[1] / "fixtures" / "shell" /
+                        "grant_rules.json").read_text())
+    home = "/Users/fixture-home"
+    for path in rules["broad_folders"]["refused"]:
+        assert is_broad_folder(path.replace("{home}", home), home), path
+    for path in rules["broad_folders"]["allowed"]:
+        assert not is_broad_folder(path.replace("{home}", home), home), path
+    for key in rules["git_config_keys"]["safe"]:
+        assert git_config_key_safe(key), key
+    for key in rules["git_config_keys"]["unsafe"]:
+        assert not git_config_key_safe(key), key

@@ -1090,7 +1090,11 @@ no submodule recursion), refuses it if the clone destination exists or the init 
 lets only that run create the `.git` entry (as a directory) and fill it, and afterwards checks the
 entry is a real directory inside the destination (moving it aside otherwise). Any other command
 that would create a repository gets no `.git` grant, and computer use refuses it with the form
-to use. A run that holds a write grant outside the allowed folders is never a background job.
+to use. A run that holds a write grant outside the allowed folders is never a background job. An
+existing repository's config is written the same way (R77g): only a single git command with a
+safe setting gets it, as `git_argv`, and computer use refuses any other command that needs it
+(a compound such as `git config … && sh x.sh`, an unsafe key such as `core.fsmonitor`, or an
+`ext::`/`fd::` remote).
 
 *Result report.* `computer.act_result.shell` `{cwd, exit_code, signal, duration_ms,
 truncated_bytes, timed_out, stopped, ran, git_quarantined}` says how a run that reached the shell

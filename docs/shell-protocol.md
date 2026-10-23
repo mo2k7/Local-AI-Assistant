@@ -63,7 +63,7 @@ cancelled or finished.
 | `allow_open` | bool | LaunchServices allowed for this run (an approved `open`, Ruling 27). |
 | `privileged` | bool | A sudo run. True if and only if `privileged_argv` is non-empty. |
 | `privileged_argv` | [string] | `["sudo", "-k", program, …args]`, or empty (Ruling 47). |
-| `git_argv` | [string] | Ruling 77f: `["git", "init"\|"clone", safe options…, (absolute local source or https URL,) absolute destination]` for the one kind of run that may create a `.git`, or empty. The app runs it WITHOUT a shell, as argv, still under `sandbox-exec`, with git resolved from the base PATH and forced hardening prepended (`-c core.hooksPath=/dev/null -c core.fsmonitor=false -c protocol.allow=never -c protocol.https.allow=always`, `-c protocol.file.allow=user` only for a local source inside `allowed_roots`, `--template=`, and `--no-recurse-submodules` for a clone). It re-validates the argv (only `-q`/`--quiet`, `-b`/`--initial-branch`; for a clone `-q`, `-b`/`--branch`, `--depth`, `--single-branch`, `-o`/`--origin`), refuses a clone whose destination exists or an init whose `.git` exists, and refuses `background`. `extra_write_paths` must name exactly the destination's `.git` (and the destination for a clone or a new folder). |
+| `git_argv` | [string] | Ruling 77f: `["git", "init"\|"clone", safe options…, (absolute local source or https URL,) absolute destination]` for the one kind of run that may create a `.git`, or empty. The app runs it WITHOUT a shell, as argv, still under `sandbox-exec`, with git resolved from the base PATH and forced hardening prepended (`-c core.hooksPath=/dev/null -c core.fsmonitor=false -c protocol.allow=never -c protocol.https.allow=always`, `-c protocol.file.allow=user` only for a local source inside `allowed_roots`, `--template=`, and `--no-recurse-submodules` for a clone). It re-validates the argv (only `-q`/`--quiet`, `-b`/`--initial-branch`; for a clone `-q`, `-b`/`--branch`, `--depth`, `--single-branch`, `-o`/`--origin`), refuses a clone whose destination exists or an init whose `.git` exists, and refuses `background`. `extra_write_paths` must name exactly the destination's `.git` (and the destination for a clone or a new folder). Ruling 77g: an existing repository's protected `<gitdir>/config` is likewise written ONLY by one simple git command sent as `git_argv` (`config`, `remote`, `branch`, `checkout`, `switch`, `submodule`, `sparse-checkout`, `fetch`, `push`, `pull`, `maintenance`), run with `-c core.hooksPath=/dev/null -c core.fsmonitor=false -c protocol.ext.allow=never -c protocol.fd.allow=never`; a `git config` write must use a key from the shared allowlist (`tests/fixtures/shell/grant_rules.json`: `user.*`, `init.defaultBranch`, `pull.rebase`/`ff`, `push.default`/`autoSetupRemote`, `fetch.prune`, `core.autocrlf`/`eol`, `merge.conflictStyle`, `rerere.enabled`, `rebase.autoStash`, `diff.renames`, `log.date`, `color.*`, `branch.<n>.{remote,merge,rebase,description}`, `remote.<n>.{url,pushurl,fetch,prune,tagOpt}`), and no argument may contain `::` (`ext::`/`fd::`). Any other command needing that config gets no grant. |
 | `env_overrides` | {string: string} | Environment variables for this run only. Apply every key; they win over the session environment. Sent only with a hardened read-only git command, and only the classifier's git hardening keys (`GIT_NO_LAZY_FETCH`, `GIT_LITERAL_PATHSPECS`, `GIT_GLOB_PATHSPECS`, `GIT_NOGLOB_PATHSPECS`) with single-line values of at most 4 KB. The app refuses a run with any other key or value (fail closed). |
 | `base_path` | string | The session's base PATH (Ruling 46). See below. |
 | `allowed_roots` | [string] | The folders the sandbox lets commands write. These are the same roots the backend classified against. |
@@ -97,9 +97,17 @@ shell can't write (not inside `allowed_roots` or a shared temp folder, except sa
   new repository gets no template hooks or info files (Rulings 77, 77b);
 - refuse a `background` run that has `extra_write_paths` or `git_argv`: a grant must not
   outlive the run it was approved for (Ruling 77f; a network-only run may be background);
+- for a `git_argv` config run, allow `<gitdir>/config` and `<gitdir>/config.lock` only as
+  REGULAR FILES (never a symlink); no other run's profile re-allows any repository
+  auto-run file (Ruling 77g);
+- an exactly named protected home folder (e.g. `~/.aws`): its contents are writable for the
+  run but its entry can never be renamed, unlinked or replaced; an exactly named protected
+  file only as a regular file (Ruling 77g);
 - refuse a run whose folder grant is or contains home, `/`, `/Users`, `/Volumes`,
   `/private`, `/Library`, `/System`, `/System/Volumes`, `/System/Volumes/Data`,
-  `/Applications` or a denied subtree root (`~/.ssh`, `~/.config`, `~/Library`), telling
+  `/Applications`, `/opt/homebrew`, `/usr/local`, `/usr`, `/opt`, `/var`, `/etc`, `/bin`,
+  `/sbin`, `/cores` or a denied subtree root (the shared list in
+  `tests/fixtures/shell/grant_rules.json`, Ruling 77g) (`~/.ssh`, `~/.config`, `~/Library`), telling
   the model to name the specific files (Ruling 77); paths are compared case-folded with the
   `/System/Volumes/Data` firmlink and the `/private` forms of `/tmp`, `/var` and `/etc`
   removed, on both sides (Ruling 77b);
