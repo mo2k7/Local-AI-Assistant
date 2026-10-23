@@ -222,7 +222,7 @@ The SwiftUI frontend communicates with the Python backend over WebSocket using a
 | **Audit Integrity** | Hash-chain verification, encryption round-trips, tamper detection | `test_audit_logger_integrity.py`, `test_audit_encryption.py` |
 | **Config Security** | Secure-by-default validation, opt-in control enforcement | `test_config_security_defaults.py` |
 | **IPC Protocol** | Framing validation, auth enforcement, buffer limits | `test_ipc_framing_hardening.py`, `test_ipc_rate_limiting.py` |
-| **Files Protection** | Protected destinations, sensitive reads, card sanitizer | `test_files_protected_destinations.py`, `test_files_sensitive_read.py`, `test_files_card_sanitizer.py` |
+| **Files Protection** | Protected destinations, repo trees and per-entry run-time checks, cloud folders, sensitive reads, card sanitizer | `test_files_protected_destinations.py`, `test_files_repo_trees.py`, `test_files_cloud_folders.py`, `test_files_sensitive_read.py`, `test_files_card_sanitizer.py` |
 | **Golden/Snapshot** | Regression detection for tool output formats | `tests/golden/` |
 
 ---

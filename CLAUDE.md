@@ -50,9 +50,12 @@ The LLM is treated as an **untrusted principal**. Do not weaken these without ex
   a read grant never authorizes apply. `files` never writes the shell's protected paths without Touch ID (Ruling
   81a): direct (card-less) changes refuse `.git` internals outside the 77j allowlist, hooks, `.envrc`/`.direnv`,
   home dotfiles/dot-folders and `~/Library`; an apply touching one is high risk with owner_auth and covers exactly
-  the protected paths its card showed. The change engine re-checks every op at run time, fd-relative and without
-  following links; `files` never creates symlinks or a live git hook. `files read` of a sensitive path (the shell's
-  sensitive-read table, archive members included) asks on a card first (Ruling 81b).
+  the protected paths its card showed. A repo copied, moved or trashed whole is an ordinary folder; only its live
+  hooks (a hook name, not `*.sample`) need Touch ID (Ruling 83c). iCloud Drive and `~/Library/CloudStorage` are
+  ordinary files, not `~/Library` (Ruling 83e). The change engine re-checks every op at run time, and every entry
+  a tree copy or move writes (Ruling 83d), fd-relative and without following links; `files` never creates
+  symlinks or plants a live git hook. `files read` of a sensitive path (the shell's sensitive-read table, archive
+  members included) asks on a card first (Ruling 81b).
 - `shell`: every command is a fresh `bash -c` under `sandbox-exec` (writes only inside allowed roots; `.git`
   config/hooks, `.envrc`, home dotfiles and `~/Library` denied; network off; signals confined). Risky commands get an
   approval card; outside-root writes, protected `.git` paths and `sudo` need Touch ID (`sudo` runs as
