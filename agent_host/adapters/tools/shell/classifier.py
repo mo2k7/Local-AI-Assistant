@@ -197,7 +197,12 @@ _GIT_HISTORY_READS = frozenset({
 _GIT_HARDENING_GLOBALS = (
     "-c", "core.fsmonitor=", "-c", "core.hooksPath=/dev/null", "-c", "core.pager=cat",
     "-c", "gpg.program=false", "-c", "gpg.ssh.program=false", "-c", "gpg.x509.program=false",
-    "-c", "log.showSignature=false", "--no-optional-locks", "--no-pager",
+    "-c", "log.showSignature=false",
+    # Repo config that would move or rewrite the file headers the Ruling 59
+    # output filter reads (the matching options are never auto-approved).
+    "-c", "diff.srcPrefix=a/", "-c", "diff.dstPrefix=b/", "-c", "diff.noprefix=false",
+    "-c", "diff.mnemonicPrefix=false", "-c", "diff.relative=false",
+    "--no-optional-locks", "--no-pager",
 )
 # GIT_LITERAL_PATHSPECS=1 or GIT_NOGLOB_PATHSPECS=1 (exported earlier in the
 # session) would turn the Ruling 53 exclusions into literal paths, and
@@ -1177,6 +1182,24 @@ class _Analysis:
                     self.risky("searches a folder tree too large to check", confident=False)
                     return
 
+    def _git_path_exists(self, globals_: Sequence[str]) -> Callable[[str], bool]:
+        """Whether a word names an existing path where git runs (after any -C)."""
+        subdirs = [self._tilde_variants(globals_[k + 1])[0]
+                   for k in range(len(globals_) - 1) if globals_[k] == "-C"]
+        bases = []
+        for cwd in self.cwds:
+            if cwd is not None:
+                base = cwd
+                for sub in subdirs:
+                    base = base / sub
+                bases.append(base)
+
+        def exists(word: str) -> bool:
+            path = self._tilde_variants(word)[0]
+            return any(os.path.lexists(base / path) for base in bases)
+
+        return exists
+
     def _out_of_time(self) -> bool:
         """True once this call's walks have used up _WALK_SECONDS."""
         now = time.monotonic()
@@ -1295,9 +1318,8 @@ class _Analysis:
         Shape: ``git <hardening -c options> --no-pager <original globals> <sub>
         [--no-ext-diff --no-textconv for diff/show/log] <rest>
         [[--] <Ruling 53 exclusions> when it can print file contents]``.
-        ``git show`` revisions are peeled to commits (``REV^{commit}``) so a
-        blob id or a tag pointing at a blob can't print a file the
-        exclusions would have hidden.
+        diff and show revisions are peeled (_peel_revisions) so a blob or
+        tree id can't print files the exclusions would have hidden.
         """
         # shlex.join quotes every word; expand a leading ~ first, as bash did.
         words = [self._tilde_variants(w)[0] for w in words]
@@ -1314,9 +1336,9 @@ class _Analysis:
         diff_opts = ["--no-ext-diff", "--no-textconv"] if sub in _GIT_DIFF_READS else []
         rest = words[at + 1:]
         tail: list[str] = []
+        if sub in ("diff", "show") and "--no-index" not in rest:
+            rest = _peel_revisions(sub, rest, self._git_path_exists(words[1:at]))
         if _git_prints_content(sub, rest):
-            if sub == "show":
-                rest = _peel_show_revisions(rest)
             # Without "--", the exclusions still parse as pathspecs (git
             # recognises ":(" magic). A trailing option could take the next
             # word as its value, so then "--" goes first: it is the only word
@@ -1640,7 +1662,8 @@ class _Analysis:
         if unsafe_global:
             return
         if sub in _GIT_READ_ONLY:
-            reason = _git_content_read_problem(sub, rest, args[:i])
+            reason = _git_content_read_problem(sub, rest, args[:i],
+                                               self._git_path_exists(args[:i]))
             if reason:
                 self.risky(reason)
                 return
@@ -1837,7 +1860,9 @@ class _Analysis:
 _GIT_PATHSPEC_MODES = frozenset({"--literal-pathspecs", "--glob-pathspecs", "--noglob-pathspecs"})
 
 
-def _git_content_read_problem(sub: str, rest: Sequence[str], globals_: Sequence[str]) -> str:
+def _git_content_read_problem(
+    sub: str, rest: Sequence[str], globals_: Sequence[str], exists: Callable[[str], bool]
+) -> str:
     """Why a content-printing git read can't be auto-approved (empty if it can).
 
     Every word is scanned, not just those before "--": an option that takes a
@@ -1863,18 +1888,81 @@ def _git_content_read_problem(sub: str, rest: Sequence[str], globals_: Sequence[
         # can't run with the Ruling 53 exclusions.
         return ("git log -L or --follow with patches can't run with the exclusions that keep "
                 "sensitive files out of its output")
-    if sub == "diff" and any(
-        not w.startswith(("-", ":")) and w.partition(":")[2]
-        for w in _before_separator(words)
+    if sub == "diff" and "--no-index" not in names:
+        revisions = _git_revisions(words, exists)
+        if any(kind == "blob" for _, kind in revisions) and _rev_path_pair(
+            words, revisions
+        ) is None:
+            # A REV:folder diff prints paths relative to that folder, past the
+            # exclusions; only "A:p B:p" (rewritten to "A B -- p") is allowed.
+            return "git diff of REV:path words other than one path in two commits"
+    if any(n in _GIT_LAYOUT_OPTIONS or n.startswith("--output-indicator-") for n in names) or any(
+        w.startswith("-") and not w.startswith("--") and "z" in w[1:] for w in words
     ):
-        # REV:folder diffs print paths relative to that folder, past the
-        # exclusions (LIBRARY vs LIBRARY/Keychains).
-        return "git diff between REV:path folders can print files the exclusions can't hide"
-    if any(n in ("--line-prefix", "--graph") or n.startswith("--output-indicator-")
-           for n in names):
-        # These change where file headers start, which the output filter needs.
+        # These move or rewrite the file headers the output filter reads.
         return f"git {sub} output layout options hide file headers from the output filter"
     return ""
+
+
+# Options that move or rewrite file headers (the output filter needs them as
+# git prints them by default); -z (NUL-separated) is checked separately.
+_GIT_LAYOUT_OPTIONS = frozenset({
+    "--line-prefix", "--graph", "--src-prefix", "--dst-prefix", "--relative",
+})
+
+
+def _git_revisions(words: Sequence[str], exists: Callable[[str], bool]) -> list[tuple[int, str]]:
+    """(index, kind) of each revision word before "--" in a diff/show argument list.
+
+    kind is "commit" (a commit-ish, ranges included), "blob" (REV:path or
+    :path) or "root" (REV:, a root tree whose paths aren't rebased). Option
+    values are skipped, and so are words naming an existing path: git treats
+    a word that is both a revision and a path as ambiguous and refuses it.
+    """
+    out: list[tuple[int, str]] = []
+    value_next = False
+    for index, word in enumerate(words):
+        if word == "--":
+            break
+        if value_next:
+            value_next = False
+            continue
+        if word.startswith("-") and word != "-":
+            value_next = word in _GIT_VALUE_OPTIONS
+            continue
+        if not word or exists(word):
+            continue
+        if word.startswith(":/") or ":" not in word:
+            out.append((index, "commit"))  # :/message searches commit messages
+        elif word.endswith(":") and word.count(":") == 1:
+            out.append((index, "root"))
+        else:
+            out.append((index, "blob"))
+    return out
+
+
+def _rev_path_pair(
+    words: Sequence[str], revisions: Sequence[tuple[int, str]]
+) -> tuple[int, int, str, str, str] | None:
+    """(index A, index B, A, B, path) for "git diff A:path B:path", else None."""
+    if "--" in words or len(revisions) != 2 or any(k != "blob" for _, k in revisions):
+        return None
+    (i, _), (j, _) = revisions
+    (left, _, path), (right, _, other) = words[i].partition(":"), words[j].partition(":")
+    if not left or not right or path != other or not path:
+        return None
+    return i, j, left, right, path
+
+
+def _peel(word: str, kind: str) -> str:
+    """REV -> REV^{commit}, each side of a range (other kinds are left alone)."""
+    if kind != "commit":
+        return word
+    for sep in ("...", ".."):
+        if sep in word:
+            left, _, right = word.partition(sep)
+            return sep.join(f"{side}^{{commit}}" if side else side for side in (left, right))
+    return f"{word}^{{commit}}"
 
 
 def _before_separator(words: Sequence[str]) -> list[str]:
@@ -1898,25 +1986,26 @@ def _git_prints_content(sub: str, rest: Sequence[str]) -> bool:
     return False
 
 
-def _peel_show_revisions(rest: Sequence[str]) -> list[str]:
-    """Append ^{commit} to each revision before "--" (REV:path words are name-checked)."""
-    out: list[str] = []
-    paths = value_next = False
-    for arg in rest:
-        if arg == "--":
-            paths = True
-        if value_next or paths or arg.startswith("-") or ":" in arg or not arg:
-            value_next = not value_next and not paths and arg in _GIT_VALUE_OPTIONS
-            out.append(arg)
-            continue
-        for sep in ("...", ".."):
-            if sep in arg:
-                left, _, right = arg.partition(sep)
-                out.append(sep.join(f"{side}^{{commit}}" if side else side
-                                    for side in (left, right)))
-                break
-        else:
-            out.append(f"{arg}^{{commit}}")
+def _peel_revisions(
+    sub: str, rest: Sequence[str], exists: Callable[[str], bool]
+) -> list[str]:
+    """Peel diff/show revisions so a blob or tree id can't stand in for a commit.
+
+    A blob id (or a tag pointing at one) would print its content past the
+    pathspecs, and a tree id would print paths relative to that folder.
+    REV:path words are left alone: show prints one blob or a folder listing
+    (name-checked), and diff's only allowed form, "A:p B:p", is rewritten to
+    "A B -- p" so a folder's files print with their full paths.
+    """
+    revisions = _git_revisions(rest, exists)
+    pair = _rev_path_pair(rest, revisions) if sub == "diff" else None
+    if pair is not None:
+        i, j, left, right, path = pair
+        others = [w for k, w in enumerate(rest) if k not in (i, j)]
+        return [*others, _peel(left, "commit"), _peel(right, "commit"), "--", path]
+    out = list(rest)
+    for index, kind in revisions:
+        out[index] = _peel(rest[index], kind)
     return out
 
 

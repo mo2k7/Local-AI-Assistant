@@ -635,7 +635,9 @@ def test_fix1_write_reason_for_protected_paths(env: Env) -> None:
 # start programs; diff/show/log also get --no-ext-diff --no-textconv.
 G = ("git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat "
      "-c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false "
-     "-c log.showSignature=false --no-optional-locks --no-pager")
+     "-c log.showSignature=false -c diff.srcPrefix=a/ -c diff.dstPrefix=b/ "
+     "-c diff.noprefix=false -c diff.mnemonicPrefix=false -c diff.relative=false "
+     "--no-optional-locks --no-pager")
 D = "--no-ext-diff --no-textconv"
 # Ruling 53: content-printing reads end with the exclusions generated from
 # the sensitive-name table (their content is checked against real git below).
@@ -644,7 +646,7 @@ X = " ".join(shlex.quote(e) for e in classifier_mod._GIT_SENSITIVE_EXCLUDES)
 
 @pytest.mark.parametrize(("command", "hardened"), [
     ("git log --oneline -5", f"{G} log {D} --oneline -5"),
-    ("git diff HEAD~1", f"{G} diff {D} 'HEAD~1' {X}"),
+    ("git diff HEAD~1", f"{G} diff {D} 'HEAD~1^{{commit}}' {X}"),
     ("git show HEAD:README.md", f"{G} show {D} HEAD:README.md {X}"),
     ("git -C src log -- 'a b'", f"{G} -C src log {D} -- 'a b'"),
     ("git --no-pager diff", f"{G} diff {D} -- {X}"),
@@ -1150,9 +1152,9 @@ def test_r50_pem_reads_count_against_the_walk_time(env: Env,
     ("git show --stat abc123", f"{G} show {D} --stat 'abc123^{{commit}}' {X}"),
     ("git show v1..v2", f"{G} show {D} 'v1^{{commit}}..v2^{{commit}}' {X}"),
     ("git show HEAD -- src", f"{G} show {D} 'HEAD^{{commit}}' -- src {X}"),
-    ("git diff HEAD~2 HEAD", f"{G} diff {D} 'HEAD~2' HEAD {X}"),
+    ("git diff HEAD~2 HEAD", f"{G} diff {D} 'HEAD~2^{{commit}}' 'HEAD^{{commit}}' {X}"),
     ("git diff --cached", f"{G} diff {D} --cached -- {X}"),
-    ("git diff HEAD -I", f"{G} diff {D} HEAD -I -- {X}"),
+    ("git diff HEAD -I", f"{G} diff {D} 'HEAD^{{commit}}' -I -- {X}"),
     ("git diff -- a.txt", f"{G} diff {D} -- a.txt {X}"),
     # Name-only or message-only logs print no file contents: unchanged.
     ("git log --oneline --stat -5", f"{G} log {D} --oneline --stat -5"),
@@ -1499,18 +1501,30 @@ def test_fr2_full_diff_really_bypasses_pathspecs(
     assert "LEAK" in out
 
 
-@pytest.mark.parametrize("command", [
-    "git diff HEAD~1:LIBRARY HEAD:LIBRARY", "git diff HEAD~1:U/x/library HEAD:U/x/library",
-    "git diff HEAD~1:home/Library HEAD:home/Library -- Keychains", "git diff HEAD:src",
-    "git diff --stat HEAD~4:LIBRARY HEAD:LIBRARY",
+@pytest.mark.parametrize(("command", "hardened_args"), [
+    ("git diff HEAD~1:LIBRARY HEAD:LIBRARY", "'HEAD~1^{commit}' 'HEAD^{commit}' -- LIBRARY"),
+    ("git diff --stat HEAD~4:x HEAD:x", "--stat 'HEAD~4^{commit}' 'HEAD^{commit}' -- x"),
 ])
-def test_fr2_rebased_folder_diffs_are_not_read_only(env: Env, command: str) -> None:
+def test_fr3_rev_path_pairs_become_path_limited_commit_diffs(env: Env, command: str,
+                                                            hardened_args: str) -> None:
+    # "A:p B:p" -> "A B -- p": a folder's files then print with full paths,
+    # which the exclusions match (a REV:folder diff would rebase them).
     result = env.run(command)
-    assert not result.read_only, (command, result)
+    assert result.read_only and result.hardened_command is not None
+    assert f"{D} {hardened_args} {X}" in result.hardened_command, result.hardened_command
+
+
+@pytest.mark.parametrize("command", ["git diff HEAD~1:a.txt HEAD", "git diff HEAD :a.txt",
+                                     "git diff HEAD~1..HEAD HEAD:a.txt", "git diff :a.txt :b.txt",
+                                     "git diff HEAD:a.txt HEAD:b.txt", "git diff HEAD:x",
+                                     "git diff HEAD~1:x HEAD:x -- y"])
+def test_fr3_blob_and_commit_mixes_are_not_read_only(env: Env, command: str) -> None:
+    assert not env.run(command).read_only, command
 
 
 @pytest.mark.parametrize("command", ["git diff HEAD~2: HEAD:", "git show HEAD:src",
-                                     "git show HEAD:README.md", "git diff HEAD~1 -- a.txt"])
+                                     "git show HEAD:README.md", "git diff HEAD~1 -- a.txt",
+                                     "git diff -S foo:bar HEAD~1", "git diff -G a:b"])
 def test_fr2_root_trees_and_show_of_paths_stay_read_only(env: Env, command: str) -> None:
     assert env.run(command).read_only, command
 
@@ -1563,3 +1577,101 @@ def test_fr2_exported_pathspec_modes_are_overridden(
 def test_fr2_output_filter_is_set_for_content_reads(env: Env, command: str,
                                                     flag: str | None) -> None:
     assert env.run(command).output_filter == flag
+
+
+# ---------------------------------------------------------------------------
+# Fix round 3 (review): tree ids, header-moving options and config.
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def tree_repo(tmp_path: Path) -> tuple[Path, Path, dict[str, str], dict[str, str]]:
+    """History with LIBRARY/KEYCHAINS/x and .ſsh/config; returns tree ids too."""
+    home = tmp_path.resolve() / "home"
+    repo = home / "repo"
+    repo.mkdir(parents=True)
+    gitenv = {"PATH": os.environ.get("PATH", ""), "HOME": str(home),
+              "GIT_CONFIG_NOSYSTEM": "1", "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t",
+              "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
+
+    def git(*args: str) -> str:
+        return subprocess.run([_GIT or "git", *args], cwd=repo, env=gitenv, check=True,
+                              capture_output=True, text=True).stdout.strip()
+
+    git("init", "-q")
+    files = {"LIBRARY/KEYCHAINS/x": "SECRETKC", "LIBRARY/notes.txt": "PUBLICNOTES",
+             "README.md": "PUBLICREADME", ".ſsh/config": "SECRETLONGS", ".env": "SECRETENV"}
+    for version in ("1", "2"):
+        for path, text in files.items():
+            target = repo / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(f"{text}{version}\n")
+        git("add", "-A")
+        git("commit", "-qm", f"c{version}")
+    trees = {"t1": git("rev-parse", "HEAD~1:LIBRARY"), "t2": git("rev-parse", "HEAD:LIBRARY")}
+    return home, repo, gitenv, trees
+
+
+@pytest.mark.skipif(_GIT is None, reason="git not installed")
+@pytest.mark.parametrize("shape", [
+    "git diff {t1} {t2}", "git diff {t1}", "git diff --cached {t1}", "git diff HEAD~1 {t2}",
+    "git diff {t1}..{t2}", "git diff {t1}...{t2}", "git diff --merge-base {t1} {t2}",
+    "git diff {t1s} {t2s}", "git diff --stat {t1} {t2}", "git diff HEAD~1:LIBRARY HEAD:LIBRARY",
+    "git diff -R {t2} {t1}",
+])
+def test_fr3_tree_ids_print_nothing(
+    tree_repo: tuple[Path, Path, dict[str, str], dict[str, str]], shape: str,
+) -> None:
+    home, repo, gitenv, trees = tree_repo
+    command = shape.format(t1s=trees["t1"][:10], t2s=trees["t2"][:10], **trees)
+    out = _run_hardened(command, home, repo, gitenv)
+    assert "SECRET" not in out and "KEYCHAINS" not in out, (command, out)
+
+
+@pytest.mark.skipif(_GIT is None, reason="git not installed")
+@pytest.mark.parametrize(("command", "expect"), [
+    ("git diff HEAD~1 HEAD", "PUBLICREADME2"), ("git diff HEAD~1..HEAD", "PUBLICREADME2"),
+    ("git diff HEAD~1 README.md", "PUBLICREADME2"), ("git diff HEAD~1 -- README.md", "PUBLICREADME2"),
+    ("git diff HEAD~1:README.md HEAD:README.md", "PUBLICREADME2"),
+    ("git diff --merge-base HEAD~1 HEAD", "PUBLICREADME2"), ("git diff HEAD~1: HEAD:", "PUBLICREADME2"),
+])
+def test_fr3_ordinary_diffs_still_work(
+    tree_repo: tuple[Path, Path, dict[str, str], dict[str, str]], command: str, expect: str,
+) -> None:
+    from agent_host.adapters.tools.shell.git_output import filter_git_output
+
+    home, repo, gitenv, _ = tree_repo
+    out, _ = filter_git_output(_run_hardened(command, home, repo, gitenv))  # .ſsh: filter's job
+    assert "fatal" not in out and expect in out and "SECRET" not in out, (command, out)
+
+
+@pytest.mark.parametrize("command", [
+    "git log -p --src-prefix=old/", "git log -p --dst-prefix new/", "git show --src-prefix=x",
+    "git diff --relative", "git log -p --relative=LIBRARY", "git diff -z", "git log -p -z",
+    "git show -z", "git log -pz",
+])
+def test_fr3_header_moving_options_are_not_read_only(env: Env, command: str) -> None:
+    assert not env.run(command).read_only, command
+
+
+@pytest.mark.skipif(_GIT is None, reason="git not installed")
+@pytest.mark.parametrize("subdir", ["", "LIBRARY"])
+def test_fr3_repo_config_cannot_move_headers(
+    tree_repo: tuple[Path, Path, dict[str, str], dict[str, str]], subdir: str,
+) -> None:
+    from agent_host.adapters.tools.shell.git_output import filter_git_output
+
+    home, repo, gitenv, _ = tree_repo
+    for key, value in (("diff.srcPrefix", "SRC/"), ("diff.dstPrefix", "DST/"),
+                       ("diff.noprefix", "true"), ("diff.mnemonicPrefix", "true"),
+                       ("diff.relative", "true")):
+        subprocess.run([_GIT or "git", "config", key, value], cwd=repo, env=gitenv, check=True)
+    cwd = repo / subdir if subdir else repo
+    result = classify("git log -p", cwd=cwd, allowed_roots=[home], home=home)
+    assert result.hardened_command and result.output_filter == "git_sensitive"
+    raw = subprocess.run(["/bin/sh", "-c", result.hardened_command], cwd=cwd,
+                         env={**gitenv, **result.env_overrides}, capture_output=True,
+                         text=True).stdout
+    assert "diff --git a/" in raw  # the pinned default prefixes
+    filtered, _ = filter_git_output(raw)
+    assert "SECRET" not in filtered and "PUBLIC" in filtered, filtered
