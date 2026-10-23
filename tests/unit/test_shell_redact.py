@@ -186,3 +186,161 @@ def test_fix1_ansi_sequences_are_stripped() -> None:
 ])
 def test_fix1_generic_keys_no_false_positives(text: str) -> None:
     assert redact(text) == text
+
+
+# ---------------------------------------------------------------------------
+# Control-sequence stripping before redaction (Ruling 62h, review C M1/L1)
+# ---------------------------------------------------------------------------
+
+ESC = "\x1b"
+# Complete sequences: stripping them restores the text exactly.
+COMPLETE_ESCAPES = {
+    "csi_colour": f"{ESC}[1;31m",
+    "csi_reset": f"{ESC}[m",
+    "charset_g0_ascii": f"{ESC}(B",  # what `tput sgr0` emits
+    "charset_g1": f"{ESC})0",
+    "charset_g2": f"{ESC}*A",
+    "charset_g3": f"{ESC}+B",
+    "save_cursor": f"{ESC}7",
+    "restore_cursor": f"{ESC}8",
+    "keypad_app": f"{ESC}=",
+    "keypad_num": f"{ESC}>",
+    "reset": f"{ESC}c",
+    "osc_bel": f"{ESC}]0;my title\x07",
+    "osc_st": f"{ESC}]8;;https://example.com{ESC}\\",
+    "dcs": f"{ESC}P1$r0m{ESC}\\",
+    "csi_8bit": "\x9b33m",
+    "bell": "\x07",
+    "nul": "\x00",
+}
+SINGLE_LINE = [(n, r, g, e) for n, r, g, e in EXAMPLES if "\n" not in e and "\r" not in e]
+
+
+def _secret(regex: str, group: int, example: str) -> tuple[int, int]:
+    match = re.search(regex, example)
+    assert match is not None
+    return match.span(group)
+
+
+@pytest.mark.parametrize("escape", COMPLETE_ESCAPES.values(), ids=COMPLETE_ESCAPES.keys())
+def test_escape_directly_before_a_secret_never_stops_masking(escape: str) -> None:
+    for name, regex, group, example in EXAMPLES:
+        start, end = _secret(regex, group, example)
+        secret_text = example[start:end]
+        text = f"key list:\n{example[:start]}{escape}{example[start:]}\nafter"
+        out = redact(text)
+        assert secret_text not in out, (name, escape)
+        assert out == redact(f"key list:\n{example}\nafter"), (name, escape)
+
+
+@pytest.mark.parametrize("escape", COMPLETE_ESCAPES.values(), ids=COMPLETE_ESCAPES.keys())
+def test_escape_at_every_offset_inside_a_secret_is_masked(escape: str) -> None:
+    for name, regex, group, example in SINGLE_LINE:
+        start, end = _secret(regex, group, example)
+        plain = redact(f"x {example} y")
+        for cut in range(start + 1, end):
+            text = f"x {example[:cut]}{escape}{example[cut:]} y"
+            assert redact(text) == plain, (name, escape, cut)
+
+
+@pytest.mark.parametrize("opener", [f"{ESC}]0;title", f"{ESC}]", f"{ESC}]2;", "\x9d0;t"])
+def test_unterminated_osc_before_a_secret_hides_it(opener: str) -> None:
+    for name, regex, group, example in SINGLE_LINE:
+        start, end = _secret(regex, group, example)
+        out = redact(f"before\n{opener}{example}\nafter\n")
+        assert example[start:end] not in out, name
+        assert out == "before\n\nafter\n"
+
+
+def test_osc_split_inside_a_secret_and_its_remainder_are_masked() -> None:
+    secret = "sk-ant-api03-" + "FaKe0123456789abcdefXYZ" * 4 + "-FaKe012345"
+    for cut in range(1, len(secret)):
+        whole = f"run: {secret[:cut]}{ESC}]0;title\x07{secret[cut:]}\n"
+        assert redact(whole) == "run: [REDACTED:anthropic_api_key]\n", cut
+    # The drawer stream once dropped a partial OSC and left its remainder in the token.
+    leftover = f"run: {secret[:30]}tle\x07{secret[30:]}\n"
+    assert "[REDACTED:anthropic_api_key]" in redact(leftover)
+
+
+def test_unterminated_osc_is_bounded() -> None:
+    from agent_host.adapters.tools.shell.redact import OSC_UNTERMINATED_MAX, strip_controls
+
+    text = f"{ESC}]0;" + "A" * 5_000
+    assert strip_controls(text) == "A" * (5_000 + 2 - OSC_UNTERMINATED_MAX)
+    # A terminated one is dropped whole, however long (e.g. an OSC 8 link).
+    assert strip_controls(f"a{ESC}]8;;{'u' * 9_000}\x07b") == "ab"
+    # It never runs past the end of its line.
+    assert strip_controls(f"{ESC}]0;title\nnext line\n") == "\nnext line\n"
+
+
+def test_coloured_ls_output_reads_cleanly() -> None:
+    from agent_host.adapters.tools.shell.redact import strip_controls
+
+    ls = (f"{ESC}[1m{ESC}[36mdocs{ESC}[39;49m{ESC}[0m  {ESC}[31mrun.sh{ESC}[39;49m{ESC}[0m"
+          f"  notes.txt\n{ESC}[01;34msrc{ESC}[0m  {ESC}[01;32mbuild.sh{ESC}[0m\n")
+    assert strip_controls(ls) == "docs  run.sh  notes.txt\nsrc  build.sh\n"
+    assert redact(ls) == "docs  run.sh  notes.txt\nsrc  build.sh\n"
+
+
+def test_coloured_git_output_reads_cleanly() -> None:
+    from agent_host.adapters.tools.shell.redact import strip_controls
+
+    log = (f"{ESC}[33mcommit 3e9a7dc0b1f2a4c5d6e7f8091a2b3c4d5e6f7a8b{ESC}[m"
+           f"{ESC}[33m ({ESC}[m{ESC}[1;36mHEAD -> {ESC}[m{ESC}[1;32mmain{ESC}[m{ESC}[33m)"
+           f"{ESC}[m\nAuthor: Me <me@example.com>\n\n    fix it\n")
+    assert strip_controls(log) == (
+        "commit 3e9a7dc0b1f2a4c5d6e7f8091a2b3c4d5e6f7a8b (HEAD -> main)\n"
+        "Author: Me <me@example.com>\n\n    fix it\n")
+    diff = (f"{ESC}[1mdiff --git a/a.txt b/a.txt{ESC}[m\n{ESC}[36m@@ -1 +1 @@{ESC}[m\n"
+            f"{ESC}[31m-old{ESC}[m\n{ESC}[32m+new{ESC}[m\n")
+    assert strip_controls(diff) == "diff --git a/a.txt b/a.txt\n@@ -1 +1 @@\n-old\n+new\n"
+    # `tput sgr0` / less-style output: charset reset and keypad modes around text.
+    status = f"{ESC}[?1h{ESC}=On branch main{ESC}(B{ESC}[m\n{ESC}[?1l{ESC}>"
+    assert strip_controls(status) == "On branch main\n"
+
+
+def test_carriage_returns_are_normalised() -> None:
+    from agent_host.adapters.tools.shell.redact import strip_controls
+
+    assert strip_controls("a\r\nb\r\n") == "a\nb\n"
+    progress = "Downloading  10%\rDownloading  55%\rDownloading 100%\ndone\n"
+    assert strip_controls(progress) == "Downloading 100%\ndone\n"
+    assert strip_controls(f"{ESC}[2K\r 3/10{ESC}[2K\r10/10\r\n") == "10/10\n"
+    assert strip_controls("50%\r") == "50%"  # nothing overwrote it yet
+    assert strip_controls("\r\r\n") == "\n"
+    # An overwrite can only hide text, never reveal more of a secret.
+    secret = "ghp_" + "a" * 36
+    assert redact(f"token {secret}\rok\n") == "ok\n"
+
+
+def test_other_controls_are_removed_but_newline_and_tab_kept() -> None:
+    from agent_host.adapters.tools.shell.redact import strip_controls
+
+    assert strip_controls("a\x00b\x07c\x08d\x0be\x0cf\x7fg\x85h\tI\n") == "abcdefgh\tI\n"
+    assert strip_controls(f"lone{ESC}") == "lone"
+    assert strip_controls("\x9b1;31mred\x9b0m") == "red"
+
+
+def test_stripping_rejoins_nested_escapes() -> None:
+    from agent_host.adapters.tools.shell.redact import strip_controls
+
+    secret = "ghp_" + "a" * 36
+    # Removing ESC[31m leaves ESC(B, a new sequence: it must go as well.
+    assert strip_controls(f"x {ESC}{ESC}[31m(B{secret}") == f"x {secret}"
+    assert redact(f"x {ESC}{ESC}[31m(B{secret}") == "x [REDACTED:github_token]"
+
+
+def test_strip_is_idempotent_and_fast() -> None:
+    import time
+
+    from agent_host.adapters.tools.shell.redact import strip_controls
+
+    line = f"{ESC}[01;34mdir{ESC}[0m {ESC}]0;t\x07{ESC}(Bfile 50%\rdir file 100%\r\n"
+    big = line * 25_000  # ~1 MB
+    started = time.perf_counter()
+    once = strip_controls(big)
+    elapsed = time.perf_counter() - started
+    expected = "dir file 100%\n" * 25_000
+    assert once == expected, "wrong output"  # no 1 MB diff on failure
+    assert strip_controls(once) == once, "not idempotent"
+    assert elapsed < 2.0

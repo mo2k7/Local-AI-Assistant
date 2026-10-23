@@ -7,10 +7,15 @@ the match (or only capture ``group`` when given) is replaced with
 ones come first. The regexes avoid Python-only syntax (named groups,
 lookbehind) to stay portable to NSRegularExpression.
 
-Terminal escape sequences (ANSI CSI/OSC colour and title codes) are stripped
-before matching, because a colour code inside a value splits it into pieces no
-pattern matches; the returned text is the stripped, redacted text. The Swift
-side must strip the same sequences (``_ANSI_RE``) before applying the list.
+Terminal control sequences are stripped before matching (``strip_controls``,
+Ruling 62h): CSI, OSC and the other string sequences (also unterminated, up to
+a bound), charset designations (``ESC ( B``), every other two-character escape
+(``ESC 7``, ``ESC =``), and C0/C1 controls except ``\\n`` and ``\\t``; ``\\r\\n``
+becomes ``\\n`` and a ``\\r``-overwritten line keeps its final segment. A
+colour code or charset switch inside or right before a value would otherwise
+split it, or glue a letter to it, so no pattern matches. The returned text is
+the stripped, redacted text. The app strips the same classes before it
+redacts (docs/shell-protocol.md §3.2).
 
 Known gaps (best effort only): a secret wrapped across lines is masked only
 when its first line was masked (``redacted_continuation``) or it is a key body
@@ -129,12 +134,76 @@ def _load_patterns(path: Path) -> tuple[SecretPattern, ...]:
 
 PATTERNS: tuple[SecretPattern, ...] = _load_patterns(SECRETS_PATH)
 
-# CSI (ESC [ … final), OSC (ESC ] … BEL or ESC \\) and two-character escapes.
+#: How much of an unterminated OSC/DCS/SOS/PM/APC string is dropped (Ruling 62h). A
+#: terminated one (BEL or ST) is dropped whole, however long.
+OSC_UNTERMINATED_MAX = 2_048
+# A string sequence ends at BEL or ST; it is cut at CAN, SUB, a line end or the start of
+# another sequence (ESC, 8-bit introducers), so every scan stops there (linear time).
+_STRING_STOP = "\\x07\\x1b\\x18\\x1a\\n\\r\\x90\\x98\\x9b-\\x9f"
+
+# Terminal control sequences (ECMA-48), in the order they are tried at an ESC:
+# * CSI ``ESC [ params intermediates final``, and a partial CSI (no final byte);
+# * string sequences ``ESC ]`` (OSC), ``ESC P`` (DCS), ``ESC X`` (SOS), ``ESC ^`` (PM),
+#   ``ESC _`` (APC): up to BEL or ST, or, unterminated, up to a line end, the next ESC
+#   or ``OSC_UNTERMINATED_MAX`` characters;
+# * nF escapes ``ESC <0x20-0x2f>+ <0x30-0x7e>`` (charset designations ``ESC ( B``,
+#   ``ESC ) 0``, ``ESC * X``, ``ESC + X``, ``ESC # 8``…), and partial ones;
+# * every other two-character escape ``ESC <0x30-0x7e>`` (``ESC 7``/``ESC 8``,
+#   ``ESC =``/``ESC >``, ``ESC c``, ``ESC M``…);
+# * the 8-bit forms: CSI ``\x9b…`` and the string introducers ``\x90 \x98 \x9d \x9e \x9f``.
+# A lone ESC and every other C0/C1 control are removed afterwards (``_CONTROL_RE``).
 _ANSI_RE = re.compile(
-    r"\x1b\[[0-?]*[ -/]*[@-~]"  # CSI, e.g. colours
-    r"|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?"  # OSC, e.g. window title
-    r"|\x1b[@-Z\\^_]"  # other two-character escapes
+    r"\x1b\[[0-?]*[ -/]*[@-~]?"
+    rf"|\x1b[\]PX^_][^{_STRING_STOP}]*(?:\x07|\x1b\\|\x9c)"
+    rf"|\x1b[\]PX^_][^{_STRING_STOP}]{{0,{OSC_UNTERMINATED_MAX}}}"
+    r"|\x1b[ -/]+[0-~]?"
+    r"|\x1b[0-~]"
+    r"|\x9b[0-?]*[ -/]*[@-~]?"
+    rf"|[\x90\x98\x9d\x9e\x9f][^{_STRING_STOP}]*(?:\x07|\x1b\\|\x9c)"
+    rf"|[\x90\x98\x9d\x9e\x9f][^{_STRING_STOP}]{{0,{OSC_UNTERMINATED_MAX}}}"
 )
+_SEQUENCE_START_RE = re.compile(r"[\x1b\x90\x98\x9b\x9d-\x9f]")
+# C0 controls except \n and \t, DEL and C1 controls (after \r was normalised).
+_CONTROL_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+# A line holding a lone \r (a progress overwrite), after \r\n became \n.
+_CR_LINE_RE = re.compile(r"[^\n\r]*\r[^\n]*")
+_STRIP_PASSES = 8
+
+
+def _final_segment(match: re.Match[str]) -> str:
+    """A terminal shows the last write of a ``\\r``-overwritten line: keep the last
+    non-empty segment (a trailing ``\\r`` with nothing after it overwrites nothing)."""
+    for segment in reversed(match.group(0).split("\r")):
+        if segment:
+            return segment
+    return ""
+
+
+def strip_controls(text: str) -> str:
+    """Shell text without terminal control sequences (Ruling 62h).
+
+    1. Remove escape sequences (``_ANSI_RE``). Removing one can join an ESC left in
+       front of it with the text after it into a new sequence (``ESC ESC[m (B``), so
+       this repeats while one is left and something changed (at most
+       ``_STRIP_PASSES`` passes; what is left is removed as plain controls in step 3).
+    2. ``\\r\\n`` → ``\\n``; a line with a lone ``\\r`` keeps its final segment.
+    3. Remove every remaining C0 control but ``\\n`` and ``\\t``, DEL and C1 controls.
+
+    A secret with an escape right before or inside it is then contiguous again when
+    the patterns run. Each pass is linear in the text length.
+    """
+    if not _CONTROL_RE.search(text):
+        return text
+    for _ in range(_STRIP_PASSES):
+        if not _SEQUENCE_START_RE.search(text):
+            break
+        stripped = _ANSI_RE.sub("", text)
+        if stripped == text:
+            break
+        text = stripped
+    if "\r" in text:
+        text = _CR_LINE_RE.sub(_final_segment, text.replace("\r\n", "\n"))
+    return _CONTROL_RE.sub("", text)
 
 
 def _mask(pattern: SecretPattern, match: re.Match[str]) -> str:
@@ -181,9 +250,9 @@ def _sub_at_finder_hits(pattern: SecretPattern, finder: re.Pattern[str], text: s
 
 
 def redact(text: str) -> str:
-    """Strip terminal escape sequences, then mask every known secret pattern."""
-    if "\x1b" in text:  # every escape sequence starts with ESC
-        text = _ANSI_RE.sub("", text)
+    """Strip terminal control sequences (``strip_controls``), then mask every known
+    secret pattern."""
+    text = strip_controls(text)
     for pattern in PATTERNS:
         if pattern.finder is not None:
             text = _sub_at_finder_hits(pattern, pattern.finder, text)

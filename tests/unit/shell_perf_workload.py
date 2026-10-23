@@ -47,7 +47,7 @@ from pathlib import Path
 from agent_host.adapters.tools.shell import classifier as classifier_mod
 from agent_host.adapters.tools.shell.classifier import CommandAssessment, classify
 from agent_host.adapters.tools.shell.output import cap_output
-from agent_host.adapters.tools.shell.redact import redact
+from agent_host.adapters.tools.shell.redact import redact, strip_controls
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "shell"
 CORPUS_PATH = FIXTURES / "workload_commands.txt"
@@ -601,22 +601,17 @@ def fuzz_samples(count: int = 3000) -> list[str]:
     return out
 
 
-_REFERENCE_ANSI = (
-    r"\x1b\[[0-?]*[ -/]*[@-~]"
-    r"|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?"
-    r"|\x1b[@-Z\\^_]"
-)
-
-
 def reference_redact(text: str) -> str:
     """The original sequential algorithm, rebuilt from ``secrets.json`` as an oracle.
 
-    Independent of ``redact.py``: it compiles its own patterns and applies
-    them one at a time, in file order, exactly as the pre-optimisation code did.
+    Independent of ``redact.py``'s pattern code: it compiles its own patterns and applies
+    them one at a time, in file order, exactly as the pre-optimisation code did. Control
+    sequences are stripped with ``strip_controls`` first, the same step ``redact`` takes
+    (Ruling 62h; it has its own tests in test_shell_redact.py).
     """
     import re
 
-    text = re.sub(_REFERENCE_ANSI, "", text)
+    text = strip_controls(text)
     for entry in json.loads((FIXTURES / "secrets.json").read_text()):
         regex, group, tag = re.compile(entry["regex"]), int(entry.get("group", 0)), (
             f"[REDACTED:{entry['name']}]")
