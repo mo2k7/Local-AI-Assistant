@@ -82,3 +82,17 @@ def test_format_files_info_is_human_readable() -> None:
     }
     content, _ = _format_tool_execution_output("files", execution)
     assert content.startswith("pdf · 2.3 MB · modified ")
+
+
+def test_format_files_read_puts_tables_back_in_place() -> None:
+    execution = {
+        "tool": "files",
+        "ok": True,
+        "output": {
+            "kind": "docx", "truncated": False,
+            "text": "Intro\n\n[Table 1]\n\nOutro",
+            "tables": ["| A | B |\n| --- | --- |\n| 1 | 2 |"],
+        },
+    }
+    content, _ = _format_tool_execution_output("files", execution)
+    assert content == "Intro\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n\nOutro"

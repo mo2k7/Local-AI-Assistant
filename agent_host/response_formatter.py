@@ -381,6 +381,12 @@ def _format_files(output: dict[str, Any], execution: dict[str, object]) -> tuple
         content = "\n".join(lines)
     elif "text" in output:
         content = str(output.get("text") or output.get("message") or "No readable text found.")
+        tables = output.get("tables")
+        if isinstance(tables, list):
+            for number, table in enumerate(tables, 1):
+                marker = f"[Table {number}]"
+                content = (content.replace(marker, str(table), 1) if marker in content
+                           else f"{content}\n\n{table}")
         if output.get("truncated"):
             content += "\n\nMore content is available on the next page."
     elif "results" in output and "applied" not in output:

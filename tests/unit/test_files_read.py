@@ -45,10 +45,13 @@ def test_reads_each_document_type(reader, filename, expected):
 
 
 def test_office_tables_kept(reader):
-    for filename in ("sample.docx", "sample.xlsx", "sample.pptx"):
+    # Each table is sent once: docx/pptx in `tables` (marked in the text), xlsx as the text.
+    for filename in ("sample.docx", "sample.pptx"):
         result = read(reader, FIXTURES / filename)
-        assert "|" in "\n".join(result["tables"])
-        assert "Amount" in result["text"]
+        assert "|" in "\n".join(result["tables"]) and "Amount" in result["tables"][0]
+        assert "[Table 1]" in result["text"]
+    result = read(reader, FIXTURES / "sample.xlsx")
+    assert "|" in result["text"] and "Amount" in result["text"]
 
 
 def test_archive_listing_and_named_member(reader):

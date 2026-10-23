@@ -47,3 +47,62 @@ def test_compressed_bomb_is_refused(reader, tmp_path: Path) -> None:
     path.write_bytes(gzip.compress(b"0" * (64 * 1024 * 1024), compresslevel=9))
     result = _read(reader, path)
     assert "limit" in result["message"].lower() and result["text"] == ""
+
+
+def _quarterly_docx(path: Path) -> Path:
+    from docx import Document
+
+    document = Document()
+    document.add_heading("Q3 operating review", 1)
+    document.add_paragraph("Revenue grew in every region; details follow.")
+    table = document.add_table(rows=4, cols=3)
+    for row, values in enumerate([("Region", "Q2", "Q3"), ("EMEA", "1.2", "1.5"),
+                                  ("APAC", "0.9", "1.1"), ("AMER", "2.0", "2.4")]):
+        for column, value in enumerate(values):
+            table.cell(row, column).text = value
+    document.add_paragraph("Headcount stayed flat while support tickets fell 12%.")
+    document.save(path)
+    return path
+
+
+def test_docx_tables_are_sent_once_with_a_position_marker(reader, tmp_path: Path) -> None:
+    """Lane B files M8: each table was in both `text` and `tables` (2x payload)."""
+    result = _read(reader, _quarterly_docx(tmp_path / "review.docx"))
+    assert len(result["tables"]) == 1 and "| EMEA | 1.2 | 1.5 |" in result["tables"][0]
+    assert "EMEA" not in result["text"]
+    assert "[Table 1]" in result["text"]
+    text = result["text"]
+    assert text.index("Revenue grew") < text.index("[Table 1]") < text.index("Headcount")
+
+
+def test_xlsx_sheet_is_sent_once(reader, tmp_path: Path) -> None:
+    from openpyxl import Workbook
+
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.append(["Invoice", "Customer", "Amount"])
+    for index in range(1, 60):
+        sheet.append([f"INV-{index:04}", f"Customer {index}", index * 10.5])
+    path = tmp_path / "invoices.xlsx"
+    workbook.save(path)
+    result = _read(reader, path)
+    assert "| INV-0059 | Customer 59 | 619.5 |" in result["text"]
+    assert not result.get("tables")
+
+
+def test_pptx_tables_are_sent_once(reader, tmp_path: Path) -> None:
+    from pptx import Presentation
+    from pptx.util import Inches
+
+    deck = Presentation()
+    slide = deck.slides.add_slide(deck.slide_layouts[5])
+    slide.shapes.title.text = "Roadmap"
+    table = slide.shapes.add_table(3, 2, 0, Inches(2), Inches(6), Inches(2)).table
+    for row, values in enumerate([("Milestone", "Date"), ("Beta", "Nov"), ("GA", "Jan")]):
+        for column, value in enumerate(values):
+            table.cell(row, column).text = value
+    path = tmp_path / "roadmap.pptx"
+    deck.save(path)
+    result = _read(reader, path)
+    assert "| Beta | Nov |" in result["tables"][0]
+    assert "Beta" not in result["text"] and "Roadmap" in result["text"]
