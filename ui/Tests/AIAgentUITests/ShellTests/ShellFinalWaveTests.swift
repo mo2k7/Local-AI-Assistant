@@ -733,6 +733,19 @@ struct ShellRunEndTests {
         }
     }
 
+    /// Ruling 82e: the session reports the names (never values) of what it carries.
+    @Test func theSessionReportsCarriedNamesOnly() async throws {
+        let fx = try ShellFixture(); defer { fx.cleanup() }
+        let s = fx.session()
+        _ = await s.exec("export DATABASE_URL=postgres://secret@h/db FEATURE_FLAG=1")
+        let (_, echoed) = await s.exec("echo \"[$FEATURE_FLAG]\"")
+        let names = await s.carriedVariableNames()
+        #expect(echoed == "[1]\n", "\(echoed)")
+        #expect(names.contains("DATABASE_URL") && names.contains("FEATURE_FLAG"), "\(names)")
+        #expect(!names.joined().contains("secret"))
+        await s.terminate()
+    }
+
     /// M2: right after a Stop, the next command waits for the stopped one to be reaped.
     @Test func theNextCommandWaitsForAStoppedRunToBeReaped() async throws {
         let fx = try ShellFixture(); defer { fx.cleanup() }

@@ -224,6 +224,7 @@ starves them. The Settings RPCs (§3.5) and every other RPC stay at 30 per 10 s.
 | `duration_ms` | int ≥ 0 | |
 | `cwd` | string | The session cwd after the command. Absolute; anything else is ignored. The backend classifies the next command against it. |
 | `timed_out` / `stopped` | bool | `true` only when the JSON value is `true`. |
+| `carried` | [string], optional | Ruling 82e: the NAMES (never values) of the exported variables the session carries into its next default run (at most 128, identifier names only). An elevated run (network, outside writes, `open`) starts from a clean environment (Ruling 28): its card says when the command uses one of these names or an activated virtualenv (`VIRTUAL_ENV`), and its result's `hint` says that exports and the virtualenv don't apply, with the inline fix (`source .venv/bin/activate && …`, `FOO=1 cmd`). |
 | `signal` | int, optional | Ruling 76g: the signal that ended a timed-out or stopped run (15 SIGTERM, or 9 SIGKILL after the grace). The model's result carries it by name (`"signal": "SIGTERM"`) and the card summary shows it. |
 | `refused` | string or null | The app refused or ended the run, e.g. `"Interactive prompt detected"`. |
 | `truncated_bytes` | int ≥ 0 | Bytes the engine dropped past its own output cap. |

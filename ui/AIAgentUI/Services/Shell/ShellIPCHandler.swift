@@ -17,10 +17,13 @@ protocol ShellEngineSession: AnyObject, Sendable {
     func adoptWorkingDirectory(_ directory: String) async -> Bool
     /// Ruling 82f: the exit status a background job left when it ended, or nil.
     func jobExitCode(runId: String) -> Int32?
+    /// Ruling 82e: the names of the variables the session carries (never values).
+    func carriedVariableNames() async -> [String]
 }
 
 extension ShellEngineSession {
     func jobExitCode(runId: String) -> Int32? { nil }
+    func carriedVariableNames() async -> [String] { [] }
 }
 
 extension ShellSession: ShellEngineSession {}
@@ -306,6 +309,7 @@ final class ShellIPCHandler {
             }
         }
         let path = await engine.nextCommandPath()
+        let carried = await engine.carriedVariableNames()
         let logPath = request.background ? engine.backgroundJobs.job(runId: runId)?.logPath ?? result.logPath : nil
         let current = sessions[entry.config.sessionId] === entry
         if current {
@@ -313,7 +317,7 @@ final class ShellIPCHandler {
             entry.lastPath = path
         }
         finish(runId: runId, result: result, path: path, background: request.background, logPath: logPath,
-               epoch: runEpoch)
+               epoch: runEpoch, carried: carried)
         if request.background, result.backgroundPid != nil, current {
             await refreshJobs(entry)
             ensureJobsPolling()
@@ -368,7 +372,7 @@ final class ShellIPCHandler {
     }
 
     private func finish(runId: String, result: ShellRunResult, path: String?, background: Bool, logPath: String?,
-                        epoch runEpoch: Int) {
+                        epoch runEpoch: Int, carried: [String] = []) {
         runs[runId] = nil
         state.runFinished(runId: runId, exitCode: result.exitCode, durationMs: result.durationMs, cwd: result.cwd,
                           timedOut: result.timedOut, stopped: result.stopped, refused: result.refused,
@@ -380,8 +384,10 @@ final class ShellIPCHandler {
             "timed_out": String(result.timedOut),
         ])
         guard runEpoch == epoch else { return }   // that connection is gone
-        enqueue(.done(runId: runId, params: ShellWire.doneParams(runId: runId, result: result, path: path,
-                                                                  background: background, logPath: logPath)))
+        var params = ShellWire.doneParams(runId: runId, result: result, path: path, background: background,
+                                          logPath: logPath)
+        params["carried"] = carried                 // Ruling 82e: names only
+        enqueue(.done(runId: runId, params: params))
     }
 
     /// Stops a run (even one that hasn't reached the engine yet) or the

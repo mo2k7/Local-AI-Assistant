@@ -566,6 +566,11 @@ actor ShellSession {
     /// and in order, then the base PATH. The launch drops extras that don't
     /// exist yet, but the backend must see them all: one may appear later
     /// (Ruling 58 cards programs from writable folders).
+    /// Ruling 82e: the names (never values) of the variables the next default run carries.
+    func carriedVariableNames() async -> [String] {
+        Array(carriedEnv.keys.sorted().prefix(128))
+    }
+
     func nextCommandPath() -> String {
         carriedPathExtras.isEmpty ? basePath : (carriedPathExtras + [basePath]).joined(separator: ":")
     }

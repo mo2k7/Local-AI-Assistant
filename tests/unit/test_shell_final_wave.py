@@ -546,3 +546,29 @@ def test_git_blame_is_card_less_only_inside_roots_with_no_base_change(tmp_path) 
                     "git --git-dir=.git blame src/main.py", "git --work-tree=. blame src/main.py",
                     "GIT_DIR=.git git blame src/main.py", "GIT_WORK_TREE=. git blame src/main.py"):
         assert not card_free(command), command
+
+
+# --- Ruling 82e: elevated runs say exports and the venv don't carry ------------------------
+
+
+@pytest.mark.asyncio
+async def test_elevated_run_result_says_exports_and_venv_dont_carry(h: Harness) -> None:  # noqa: F811
+    from agent_host.adapters.tools.shell.plugin import CLEAN_ENV_NOTE
+
+    assert "source .venv/bin/activate &&" in CLEAN_ENV_NOTE and "FOO=1 cmd" in CLEAN_ENV_NOTE
+    result = await h.run("curl https://example.com")
+    assert CLEAN_ENV_NOTE in result["hint"]
+    plain = await h.run("ls -la")
+    assert CLEAN_ENV_NOTE not in plain.get("hint", "")
+
+
+@pytest.mark.asyncio
+async def test_card_hints_a_carried_variable_an_elevated_run_wont_have(h: Harness) -> None:  # noqa: F811
+    h.app.done = {"carried": ["DATABASE_URL", "VIRTUAL_ENV", "bad name"]}
+    await h.run("ls")                     # the app reports what the session carries
+    await h.run("npm run migrate -- --url \"$DATABASE_URL\"")
+    reasons = h.approver.requests[-1].reasons
+    assert any("$DATABASE_URL" in r and "clean environment" in r for r in reasons), reasons
+    assert any("virtualenv" in r for r in reasons), reasons
+    await h.run("rm notes.txt")           # not elevated: exports apply, no hint
+    assert not any("clean environment" in r for r in h.approver.requests[-1].reasons)

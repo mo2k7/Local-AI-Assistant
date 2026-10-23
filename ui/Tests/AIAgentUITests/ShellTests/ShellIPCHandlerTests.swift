@@ -296,6 +296,19 @@ struct ShellIPCHandlerTests {
         }
     }
 
+    /// Ruling 82e: shell.done carries the names (never values) of the carried variables.
+    @Test func doneCarriesTheCarriedVariableNames() async throws {
+        try await withBridge { h in
+            h.run("cv1", "export DATABASE_URL=postgres://pw@h/db")
+            _ = try await h.done("cv1")
+            h.run("cv2", "true")
+            let done = try await h.done("cv2")
+            let carried = done["carried"] as? [String] ?? []
+            #expect(carried.contains("DATABASE_URL"), "\(carried)")
+            #expect(!carried.joined().contains("pw@"))
+        }
+    }
+
     @Test func aJobThatExitsOnItsOwnLeavesTheList() async throws {
         try await withBridge { h in
             h.run("bg2", "sleep 1; exit 4", background: true)

@@ -36,6 +36,7 @@ import hashlib
 import importlib
 import logging
 import os
+import re
 import shlex
 import signal as _signal
 from collections import OrderedDict
@@ -136,6 +137,13 @@ APPROVAL_TIMEOUT_TEXT = ("The owner didn't answer in time; the command didn't ru
 STICKY_DENY_TEXT = ("The owner already denied this exact command during this request, so it "
                     "was not run and no new approval was asked. Don't retry it; adapt your plan "
                     "or tell the owner what you couldn't do.")
+#: Ruling 82e: elevated runs (network, outside writes, open) start from a clean
+#: environment (Ruling 28): the session's exported variables and virtualenv don't apply.
+CLEAN_ENV_NOTE = ("This command ran in a clean environment (network, outside-write and open "
+                  "runs do): exported variables and an activated virtualenv don't apply. Set "
+                  "them inline, e.g. `source .venv/bin/activate && pip install …` or "
+                  "`FOO=1 cmd`.")
+_VAR_USE = re.compile(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)")
 #: Ruling 82f: a background run with no live job when the app looked for it.
 BACKGROUND_EXITED_TEXT = ("The background command exited immediately with code {code}; "
                           "nothing is running. The end of its log:\n")
@@ -203,6 +211,7 @@ class _Plan:
     allow_open: bool = False
     card_free: bool = False  # read-only + confident with nothing else needing a card
     never_always: bool = False  # never offer "Always allow", never skip via allow store
+    elevated: bool = False  # Ruling 82e: runs from the clean environment (Ruling 28)
 
 
 class ShellPlugin:
@@ -462,8 +471,12 @@ class ShellPlugin:
                                  outcome_name="cancelled" if connected else "disconnected")
                 raise
             self._audit_done(command, outcome)
-            return self._result(outcome, self._assessment_filter(assessment),
-                                background=background)
+            result = self._result(outcome, self._assessment_filter(assessment),
+                                  background=background)
+            if plan.elevated and outcome.error is None and outcome.refused is None:
+                result["hint"] = (result["hint"] + "\n" + CLEAN_ENV_NOTE) if result.get("hint") \
+                    else CLEAN_ENV_NOTE
+            return result
 
     # ------------------------------------------------------------------ planning
 
@@ -551,6 +564,17 @@ class ShellPlugin:
         plan.allow_open = opens_app(commands)
         if plan.allow_open:
             plan.reasons.append(OPEN_REASON)
+        # Ruling 82e: an elevated run won't see the session's exported variables.
+        plan.elevated = (assessment.network or bool(plan.extra_write_paths) or plan.allow_open) \
+            and not plan.privileged_argv and not plan.git_argv
+        if plan.elevated and session.carried:
+            for name in dict.fromkeys(_VAR_USE.findall(command)):
+                if name in session.carried and name != "VIRTUAL_ENV":
+                    plan.reasons.append(f"uses ${name}, which this run won't have (it starts from "
+                                        "a clean environment)")
+            if "VIRTUAL_ENV" in session.carried:
+                plan.reasons.append("the activated virtualenv won't apply (this run starts "
+                                    "from a clean environment)")
         if timeout_s > CARD_FREE_TIMEOUT_S:
             plan.reasons.append(f"runs up to {_minutes(timeout_s)} min")
         if background:

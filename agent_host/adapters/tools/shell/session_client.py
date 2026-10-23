@@ -34,6 +34,7 @@ import asyncio
 import dataclasses
 import logging
 import os
+import re
 import time
 import uuid
 from collections import OrderedDict
@@ -54,6 +55,7 @@ MAX_JOBS_PER_SESSION = 50
 _MAX_PATH_CHARS = 65_536
 _MAX_CWD_CHARS = 4_096
 _CONTROL_SEND_TIMEOUT_S = 2.0
+_ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,127}")
 
 
 #: Ruling 76f: what the model gets when the app disconnects while a run is waiting.
@@ -165,6 +167,8 @@ class ShellSession:
     jobs: OrderedDict[str, ShellJob] = field(default_factory=OrderedDict)
     send_control: SendFn | None = None
     last_used: float = field(default_factory=time.monotonic)
+    # Ruling 82e: names (never values) of the variables the app's session carries.
+    carried: frozenset[str] = frozenset()
 
 
 @dataclass
@@ -437,6 +441,11 @@ class ShellSessionClient:
     ) -> None:
         if outcome.cwd and os.path.isabs(outcome.cwd):
             session.cwd = outcome.cwd
+        carried = params.get("carried")
+        if isinstance(carried, list):
+            session.carried = frozenset(
+                name for name in carried[:128]
+                if isinstance(name, str) and _ENV_NAME.fullmatch(name))
         reported_path = _text(params.get("path"), _MAX_PATH_CHARS)
         if reported_path is not None:
             session.path = reported_path
