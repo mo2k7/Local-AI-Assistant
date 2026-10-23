@@ -12,6 +12,11 @@ from typing import Any
 from agent_host.adapters.tools._path_security import normalize_user_path
 from agent_host.adapters.tools.files.operation_engine import FileOperationEngine
 from agent_host.adapters.tools.files.plan import FilePlanBuilder
+from agent_host.adapters.tools.files.protected import (
+    live_git_hook,
+    protected_destination,
+    strip_exec_bits,
+)
 from agent_host.adapters.tools.files.undo import UndoStore, fingerprint
 from agent_host.contracts.types.approval import ApprovalRequest
 from agent_host.contracts.types.result import Failure
@@ -29,10 +34,24 @@ def _display(value: Any) -> str:
 # A direct (unapproved) copy is bounded so it cannot fill the disk without review.
 DIRECT_COPY_MAX_BYTES = 256 * 1024 * 1024
 
+LIVE_HOOK_REFUSAL = (
+    "{path} would be a git hook that runs on the owner's next git command, so files "
+    "never writes it (a *.sample hook can't be renamed live either)"
+)
+PROTECTED_DIRECT_REFUSAL = (
+    "{path} is a protected location (git internals or hooks, ~/Library, home dotfiles or "
+    ".envrc): the owner's own tools run or load it later. Direct changes never write "
+    "there; use action=propose, then action=apply, which needs the owner's Touch ID"
+)
+
 
 class FileChanges:
-    def __init__(self, roots: Sequence[Path], *, plan_store: Any, operation_journal: Any = None):
+    def __init__(
+        self, roots: Sequence[Path], *, plan_store: Any, operation_journal: Any = None,
+        home: Path | None = None,
+    ):
         self.roots = tuple(roots)
+        self.home = (home if home is not None else Path.home()).expanduser().resolve()
         self.store = plan_store
         self.builder = FilePlanBuilder(plan_store=self.store, allowed_roots=roots)
         self.engine = FileOperationEngine(
@@ -78,6 +97,8 @@ class FileChanges:
                     destination = self.path(op["dest"], exists=False)
                     if destination == source or destination.is_relative_to(source):
                         raise ValueError("Destination cannot be the source or inside it")
+                    if live_git_hook(destination):
+                        raise ValueError(LIVE_HOOK_REFUSAL.format(path=destination))
                     snapshot[destination] = fingerprint(destination)
             active = set(self.store.list_plans())
             self.snapshots = {key: value for key, value in self.snapshots.items() if key in active}
@@ -114,21 +135,36 @@ class FileChanges:
             if plan is None:
                 raise ValueError("Unknown or expired plan_id")
             digest = hashlib.sha256(json.dumps(plan, sort_keys=True).encode()).hexdigest()
+            protected = self.protected_destinations(plan["ops"])
+            reasons = ["Apply the exact reviewed file-operation plan"]
+            reasons += [f"Writes a protected location: {_display(str(path))}"
+                        for path in protected]
             request = ApprovalRequest(
                 tool="files",
                 title="Apply file changes",
                 detail="\n".join(self.diff_lines(plan["ops"])),
-                reasons=("Apply the exact reviewed file-operation plan",),
+                reasons=tuple(reasons),
                 # Deletion and overwriting (the existing destination goes to the
-                # Trash) are the irreversible-looking changes.
-                risk="high" if any(
+                # Trash) are the irreversible-looking changes. Ruling 81a: a protected
+                # destination (auto-run paths) needs Touch ID, as in the shell.
+                risk="high" if protected or any(
                     op["op"] == "delete" or op.get("overwrite_policy") == "overwrite"
                     for op in plan["ops"]
                 ) else "medium",
                 offers_always=False,
-                requires_owner_auth=False,
+                requires_owner_auth=bool(protected),
             )
             return digest, request
+
+    def protected_destinations(self, ops: Sequence[Mapping[str, Any]]) -> list[Path]:
+        """Ruling 81a: the plan's destinations in the shell's protected-path table."""
+        found: list[Path] = []
+        for op in ops:
+            if op.get("dest"):
+                destination = self.path(str(op["dest"]), exists=False)
+                if protected_destination(destination, self.home) and destination not in found:
+                    found.append(destination)
+        return found
 
     def apply(self, arguments: Mapping[str, Any], *, approved_digest: str | None) -> dict[str, Any]:
         plan_id = str(arguments["plan_id"])
@@ -141,6 +177,11 @@ class FileChanges:
             self.path(str(path), exists=False)
             if fingerprint(path) != expected:
                 raise ValueError("Files changed after proposal; create and review a new plan")
+        plan = self.store.get_plan(plan_id) or {}
+        for op in plan.get("ops", []):
+            if op.get("dest") and live_git_hook(self.path(str(op["dest"]), exists=False)):
+                raise ValueError(LIVE_HOOK_REFUSAL.format(path=op["dest"]))
+        protected = self.protected_destinations(plan.get("ops", []))
         result = self.engine.execute(
             {
                 "plan_id": plan_id,
@@ -149,6 +190,10 @@ class FileChanges:
                 "idempotency_key": f"files:{plan_id}",
             }
         )
+        # Ruling 81a: never an exec bit on a protected destination (a copy keeps the
+        # source's mode), whatever the engine did with the rest of the plan.
+        for destination in protected:
+            strip_exec_bits(destination)
         if isinstance(result, Failure):
             raise ValueError(result.error.message)
         self.completed[plan_id] = copy.deepcopy(result.value)
@@ -188,9 +233,13 @@ class FileChanges:
             return self.reverse(str(arguments["undo_token"]))
         if action == "rename":
             source = self.item_path(str(arguments["path"]))
+            # Moving a protected item away is a change there too (the shell's sandbox
+            # denies renaming it), and undo would later put content back in its place.
+            self._refuse_protected(source)
         else:
             source = self.path(str(arguments["path"]), exists=action != "create_folder")
         if action == "create_folder":
+            self._refuse_protected(source)
             if source.exists() or not source.parent.is_dir():
                 raise ValueError("Folder already exists or its parent is missing")
             self.engine._journal({"phase": "before_mutation", "op": action, "path": str(source)})
@@ -214,6 +263,7 @@ class FileChanges:
             destination = self.path(str(source.with_name(name)), exists=False)
         else:
             destination = self.path(str(arguments["to"]), exists=False)
+        self._refuse_protected(destination)
         if destination.exists() or destination.is_symlink():
             raise ValueError("Destination already exists")
         if destination.is_relative_to(source) or not destination.parent.is_dir():
@@ -235,11 +285,17 @@ class FileChanges:
         token = self.undo.add(action, destination, source if action == "rename" else None)
         return {"ok": True, "path": str(destination), "undo_token": token}
 
+    def _refuse_protected(self, destination: Path) -> None:
+        """Ruling 81a: a direct change (no card) never writes a protected location."""
+        if live_git_hook(destination) or protected_destination(destination, self.home):
+            raise ValueError(PROTECTED_DIRECT_REFUSAL.format(path=_display(str(destination))))
+
     def reverse(self, token: str) -> dict[str, Any]:
         record = self.undo.get(token)
         current = self.item_path(str(record.path))
         if record.original is not None:
             original = self.path(str(record.original), exists=False)
+            self._refuse_protected(original)
             if original.exists() or original.is_symlink():
                 raise ValueError("Cannot undo: original path now contains another item")
             results: list[dict[str, Any]] = []

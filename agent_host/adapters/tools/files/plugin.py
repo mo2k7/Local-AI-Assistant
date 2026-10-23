@@ -118,10 +118,13 @@ class FilesPlugin:
         scanner: Scanner | None = None,
         search_scan_limit: int = 20000,
         operation_journal: Any = None,
+        home: Path | None = None,
     ):
         self.allowed_roots = tuple(root.expanduser().resolve() for root in allowed_roots)
+        self.home = (home if home is not None else Path.home()).expanduser().resolve()
         self.changes = FileChanges(
-            self.allowed_roots, plan_store=plan_store, operation_journal=operation_journal
+            self.allowed_roots, plan_store=plan_store, operation_journal=operation_journal,
+            home=self.home,
         )
         self.trash_directory = self.changes.engine._trash_directory()
         self.changes.engine._trash_override = lambda: self.trash_directory
