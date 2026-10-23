@@ -459,49 +459,42 @@ class AuditLogger:
         return True, "ok"
 
     def prune_older_than(self, *, days: int) -> int:
-        """Remove audit events older than the retention window."""
-        if days <= 0 or not self.log_path.exists():
+        """Archive a wholly expired segment without rewriting its history.
+
+        A mixed-age or unreadable segment is preserved in full. The return value
+        counts events removed from the *active* segment, not erased from disk.
+        Archives remain immutable forensic evidence; this operation does not
+        reclaim disk space or repair chains damaged by older versions.
+        """
+        if days <= 0:
             return 0
-        threshold = datetime.now(timezone.utc) - timedelta(days=days)
-        kept_lines: list[str] = []
-        removed = 0
-        try:
-            with open(self.log_path, "r", encoding="utf-8") as f:
-                for raw_line in f:
-                    line = raw_line.strip()
-                    if not line:
-                        continue
-                    try:
-                        decoded = (
-                            self._crypto_box.decrypt_text(line, aad=self._AUDIT_AAD)
-                            if self._crypto_box is not None
-                            else line
-                        )
-                        payload = json.loads(decoded)
-                        timestamp_raw = payload.get("timestamp")
-                        if timestamp_raw:
-                            event_time = datetime.fromisoformat(
-                                str(timestamp_raw).replace("Z", "+00:00")
-                            )
-                            if event_time.tzinfo is None:
-                                event_time = event_time.replace(tzinfo=timezone.utc)
-                            if event_time < threshold:
-                                removed += 1
-                                continue
-                    except Exception:
-                        # Preserve malformed lines for forensic review.
-                        pass
-                    kept_lines.append(raw_line)
-            if removed:
-                with open(self.log_path, "w", encoding="utf-8") as f:
-                    f.writelines(kept_lines)
-                self.log_path.chmod(0o600)
-                self._last_entry_hash = self._load_last_entry_hash()
-        except OSError as exc:
-            logger.warning("Failed pruning audit log retention window: %s", exc)
+        with self._write_lock:
+            threshold = datetime.now(timezone.utc) - timedelta(days=days)
+            expired = 0
+            try:
+                with open(self.log_path, "r", encoding="utf-8") as stream:
+                    for line in stream:
+                        if not line.strip():
+                            continue
+                        event = self._decode_event(line)
+                        timestamp = event.get("timestamp")
+                        if not isinstance(timestamp, str):
+                            return 0
+                        event_time = datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
+                        if event_time.tzinfo is None:
+                            event_time = event_time.replace(tzinfo=timezone.utc)
+                        if event_time >= threshold:
+                            return 0
+                        expired += 1
+                if expired and self.rotate_log(max_size_bytes=1) is not None:
+                    return expired
+            except FileNotFoundError:
+                return 0
+            except Exception:
+                # Failed decode/decrypt/read is evidence to keep, never to erase.
+                logger.warning("Preserving unreadable audit segment during retention")
             return 0
-        return removed
-    
+
     def get_log_size(self) -> int:
         """Get the size of the audit log file in bytes.
         

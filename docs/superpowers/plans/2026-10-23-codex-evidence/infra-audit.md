@@ -73,7 +73,7 @@ The passing controls do not override the full-baseline failures documented in `b
   serialized, and a new active segment has a defined independent chain start.
 - Fix in Task 3: collision-safe no-overwrite archive creation, writer synchronization and active
   tail reset. Test collision, subsequent append/verify, and failed rotation preservation.
-- Fix commit: pending.
+- Fix commit: `5f9116c` (unique, synchronized and flushed archival; active chain reset).
 
 ### I4 — High: startup cleanup selects backends belonging to another checkout
 
@@ -243,3 +243,4 @@ external site, real user document or other worktree was modified by these probes
 ## Task 3 verification log
 
 - I1 `4a6d465`: RED 9 failures/1 control; added tail RED 2 failures/11 passes; final focused 27 passed in 0.43 s. Full pytest: 4904 passed, 24 failed, 8 skipped, 484.81 s (wall487.465 s). XML comparison: no new failures; one missing-WebKit timing-related baseline failure passed on this run. Changed-file ruff clean; mypy exactly the original read_screen line49 error. Task 3 baseline gate remains unmet.
+- I3 `5f9116c`: RED6/6 failures; durability RED1/1; focused32 passed in0.46s. Full4911passed24baselinefailed8skipped470.95s (wall473.558s), XML confirms no new failures; changed-file ruff clean. No live crash/power-loss test; fault injection verifies ordering and preservation.
