@@ -31,6 +31,7 @@ from dataclasses import dataclass, replace
 from typing import Any, Literal, Protocol
 from urllib.parse import urlsplit
 
+from agent_host.computer_use.action_plan import type_step_problem
 from agent_host.computer_use.actions import (
     InvalidAction,
     PlannedAction,
@@ -987,6 +988,16 @@ class LiveSession:
                 if (state.bundle_id, state.window_title) != self._routine_surface:
                     raise InvalidAction("Routine stopped because the app or window changed")
                 action = validate_action(item["action"], {"intent": "Continue the approved task routine", **item["args"]}, state)
+                if action.name == "type_text":
+                    # Re-checked on the live screen: the field may have turned secure since
+                    # planning. Guard.check, the pre-check and the audit still run per step.
+                    if type_step_problem(action.args) is not None or _is_secure(
+                        _receiving_element(action, state)
+                    ):
+                        raise InvalidAction(
+                            "Routine stopped: typing into a secure field or multi-line text "
+                            "is never queued; plan this step separately"
+                        )
                 if self._guard.check(action, state) is not None:
                     raise InvalidAction("Routine stopped at an approval boundary; plan this step separately")
             except InvalidAction as exc:
