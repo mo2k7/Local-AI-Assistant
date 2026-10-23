@@ -17,15 +17,12 @@ import threading
 from datetime import datetime, timedelta, timezone
 from enum import Enum
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, TextIO
 
+from agent_host.contracts.types.errors import AuditLogError  # noqa: F401
 from agent_host.redaction import redact_value
 
 logger = logging.getLogger(__name__)
-
-
-# Canonical definition in contracts/types/errors.py; re-exported for backward compat.
-from agent_host.contracts.types.errors import AuditLogError  # noqa: F401
 
 
 class EventType(str, Enum):
@@ -372,15 +369,13 @@ class AuditLogger:
         
         try:
             with open(self.log_path, "r", encoding="utf-8") as f:
-                for line in f:
+                for index, line in enumerate(f, start=1):
                     line = line.strip()
                     if not line:
                         continue
 
                     try:
-                        if self._crypto_box is not None:
-                            line = self._crypto_box.decrypt_text(line, aad=self._AUDIT_AAD)
-                        event = json.loads(line)
+                        event = self._decode_event(line)
 
                         # Apply filter
                         if event_type_str and event.get("event") != event_type_str:
@@ -391,20 +386,48 @@ class AuditLogger:
                         # Apply limit
                         if limit and len(events) >= limit:
                             break
-                    except json.JSONDecodeError:
-                        logger.warning(f"Skipping malformed log line: {line[:50]}...")
-                    except Exception as exc:
-                        logger.warning("Skipping undecryptable log line: %s", exc)
-        except OSError as e:
-            logger.error(f"Failed to read audit log: {e}")
+                    except Exception:
+                        logger.warning("Skipping unreadable audit record at line %d", index)
+        except (OSError, UnicodeError):
+            logger.error("Failed to read audit log")
         
         return events
 
     def verify_integrity_chain(self) -> tuple[bool, str]:
-        """Verify append-only hash-chain integrity for audit events."""
-        events = self.read_events()
+        """Verify every record, failing closed without exposing damaged contents.
+
+        Unlike ``read_events``, verification must never silently discard a record.
+        Hold the writer lock so a local append cannot look like a truncated record.
+        Stream records to keep memory bounded by one record, not the whole file.
+        """
+        with self._write_lock:
+            try:
+                with open(self.log_path, "r", encoding="utf-8") as stream:
+                    return self._verify_records(stream)
+            except FileNotFoundError:
+                if self._last_entry_hash:
+                    return False, "Audit log is missing."
+                return True, "ok"
+            except (OSError, UnicodeError):
+                return False, "Unable to read audit log."
+
+    def _decode_event(self, line: str) -> Dict[str, Any]:
+        if self._crypto_box is not None:
+            line = self._crypto_box.decrypt_text(line, aad=self._AUDIT_AAD)
+        event = json.loads(line)
+        if not isinstance(event, dict):
+            raise ValueError("Audit record must be an object")
+        return event
+
+    def _verify_records(self, stream: TextIO) -> tuple[bool, str]:
         prev_hash = ""
-        for index, event in enumerate(events, start=1):
+        for index, line in enumerate(stream, start=1):
+            if not line.strip():
+                continue
+            try:
+                event = self._decode_event(line)
+            except Exception:
+                return False, f"Unreadable audit record at line {index}."
             integrity = event.get("integrity", {})
             if not isinstance(integrity, dict):
                 return False, f"Missing integrity payload at event #{index}."
@@ -417,11 +440,20 @@ class AuditLogger:
                 "event": event.get("event"),
                 "data": event.get("data"),
             }
-            payload_for_hash = json.dumps(event_copy, default=self._json_serializer, sort_keys=True)
-            expected = hashlib.sha256((prev_hash + "|" + payload_for_hash).encode("utf-8")).hexdigest()
+            try:
+                payload_for_hash = json.dumps(
+                    event_copy, default=self._json_serializer, sort_keys=True
+                )
+                expected = hashlib.sha256(
+                    (prev_hash + "|" + payload_for_hash).encode("utf-8")
+                ).hexdigest()
+            except (TypeError, ValueError, UnicodeError):
+                return False, f"Invalid audit payload at line {index}."
             if integrity.get("entry_hash") != expected:
                 return False, f"Entry hash mismatch at event #{index}."
             prev_hash = expected
+        if prev_hash != self._last_entry_hash:
+            return False, "Audit tail does not match the last known event."
         return True, "ok"
 
     def prune_older_than(self, *, days: int) -> int:
