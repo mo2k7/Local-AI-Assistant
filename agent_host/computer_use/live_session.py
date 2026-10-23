@@ -2162,7 +2162,12 @@ class LiveSession:
             except Interrupted:
                 raise _OwnerHold from None
         late = await self._perceive(want_image=False)
-        if not self._effect_changed(before, late, target, after):
+        # The receiver as it reads NOW: a tab or checkbox that selects a beat late shows only
+        # in its own flags (selection is not in the fingerprint), and the act result's
+        # ``after`` was read before it changed. Found again by role/label/position, since
+        # ids renumber; the early read stands when it can't be found.
+        late_after = (self._match(target, late) if target is not None else None) or after
+        if not self._effect_changed(before, late, target, late_after):
             return None
         return await self._perceive()
 

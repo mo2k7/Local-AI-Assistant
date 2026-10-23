@@ -2600,3 +2600,57 @@ def test_no_settle_after_a_bare_modifier_key(modifier: str) -> None:
     assert not h.session._settle_due(press, before, before, None, None)
     other = PlannedAction("key", {"combo": f"{modifier}+x"}, "a real shortcut")
     assert h.session._settle_due(other, before, before, None, None)
+
+
+# --- A11 (Ruling 43): settle polish --------------------------------------------------------
+
+
+def _tab(selected: bool) -> Element:
+    from dataclasses import replace
+
+    tab = el(3, "AXRadioButton", "Advanced", (500.0, 160.0, 80.0, 24.0))
+    return replace(tab, selected=selected, ancestry=("AXWindow", "AXTabGroup"))
+
+
+@pytest.mark.asyncio
+async def test_late_radio_tab_selection_suppresses_retry() -> None:
+    """A tab that selects a beat late shows only in its own flags (selection is not part of
+    the screen fingerprint), so the settle re-read must compare the receiver as it reads on
+    the late screen, not the act result's early read. Otherwise the blind radio-tab retry
+    clicks a tab that already took effect."""
+    unselected, selected = screen(_tab(False)), screen(_tab(True))
+    # initial, pre-check, post (nothing yet), settle read (tab now selected), full perceive
+    h = Harness([act("click", element_id=3), done("Advanced")],
+                [unselected, unselected, unselected, selected, selected],
+                results=[ok_result(after=_tab(False))], policy=_settle_policy())
+    outcome = await h.run()
+
+    assert outcome.ok, outcome.error
+    assert len(h.actuator.payloads) == 1  # no blind retry
+    item = h.history(1)[0]
+    assert item.ok and item.note == ""
+    assert h.screen.want_image[:5] == [True, False, True, False, True]
+    assert h.reasoner.calls[1]["state"].elements[0].selected
+    assert sum(h.session._recovery.failures.values()) == 0
+
+
+@pytest.mark.asyncio
+async def test_late_radio_tab_selection_without_an_after_read_also_counts() -> None:
+    unselected, selected = screen(_tab(False)), screen(_tab(True))
+    h = Harness([act("click", element_id=3), done("Advanced")],
+                [unselected, unselected, unselected, selected, selected],
+                results=[ok_result(after=None)], policy=_settle_policy())
+    assert (await h.run()).ok
+    assert len(h.actuator.payloads) == 1
+    assert h.history(1)[0].ok
+
+
+@pytest.mark.asyncio
+async def test_radio_tab_that_never_selects_is_still_retried_once() -> None:
+    unselected = screen(_tab(False))
+    h = Harness([act("click", element_id=3), done("Advanced")], [unselected],
+                results=[ok_result(after=_tab(False)), ok_result(after=_tab(False))],
+                policy=_settle_policy())
+    await h.run()
+    assert len(h.actuator.payloads) == 2  # the one retry the rule allows
+    assert "tried twice" in h.history(1)[0].note
