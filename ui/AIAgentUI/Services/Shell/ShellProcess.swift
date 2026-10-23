@@ -13,18 +13,13 @@ enum ShellLaunchError: Error, Equatable {
 /// spawned disclaimed, in its own session (pgid = sid = pid) with the PTY
 /// slave as its controlling terminal and fds 0–2.
 ///
-/// The bootstrap reads ONE line at a time from the terminal and evals it.
-/// The line is read inside a command substitution, so it never sits in a shell
-/// variable a command could print (it carries the run's end-marker nonce).
-/// Each line the session writes is `. '<control file>'; printf '<marker>' $?`:
-/// the command text itself never goes through the terminal, so a command that
-/// reads stdin can't swallow the end frame, a trailing `#` comment can't
-/// disable it, and long commands don't hit the terminal's line limit.
+/// The command is passed as the bash `-c` argument (never through the terminal),
+/// and ends by printing a hidden end-marker carrying its exit code (and, for a
+/// background run, the job's pid). The process exits when the command is done.
 ///
 /// Output is read from the PTY master on a private serial queue and handed to
 /// the attached `RunCollector`. A process source reports the shell's exit.
 final class ShellProcess: @unchecked Sendable {
-    static let bootstrap = #"while :; do eval "$(IFS= read -r l || l='exit 0'; printf '%s' "$l")"; done"#
 
     let pid: pid_t
     let ttyPath: String
@@ -49,13 +44,15 @@ final class ShellProcess: @unchecked Sendable {
 
     // MARK: Launch
 
-    /// The persistent sandboxed shell: `sandbox-exec -p <profile> /bin/bash … -c <bootstrap>`.
-    static func launch(environment: [String: String], workingDirectory: String?,
+    /// One sandboxed command: `sandbox-exec -p <profile> /bin/bash … -c <script>`
+    /// (Ruling 56: a FRESH process per command, so functions / aliases / shell
+    /// options never persist; the app carries cwd + filtered env between runs).
+    static func launch(script: String, environment: [String: String], workingDirectory: String?,
                        disclaim: @escaping DisclaimedSpawn.Disclaim,
                        profile: (String) -> String) -> Result<ShellProcess, ShellLaunchError> {
         guard let (master, slave, tty) = openTerminal() else { return .failure(.pty) }
         let arguments = ["/usr/bin/sandbox-exec", "-p", profile(tty),
-                         "/bin/bash", "--noprofile", "--norc", "-c", bootstrap]
+                         "/bin/bash", "--noprofile", "--norc", "-c", script]
         return finishLaunch(path: "/usr/bin/sandbox-exec", arguments: arguments, environment: environment,
                             workingDirectory: workingDirectory, master: master, slave: slave, tty: tty,
                             disclaim: disclaim)
@@ -202,27 +199,6 @@ final class ShellProcess: @unchecked Sendable {
         queue.async { if self.collector === collector { self.collector = nil } }
     }
 
-    /// Writes one frame line to the terminal. False when it can't be written.
-    /// The lock is released around the EAGAIN back-off (it only guards the fd,
-    /// and a non-blocking write must never stall the read side while sleeping).
-    func send(_ text: String) -> Bool {
-        let bytes = Array(text.utf8)
-        var offset = 0
-        var spins = 0
-        while offset < bytes.count {
-            let n: Int = lock.withLock {
-                guard masterFd >= 0 else { return -2 }
-                return bytes[offset...].withUnsafeBytes { Darwin.write(masterFd, $0.baseAddress, $0.count) }
-            }
-            if n == -2 { return false }
-            if n > 0 { offset += n; continue }
-            if n < 0 && errno == EINTR { continue }
-            if n < 0 && errno == EAGAIN && spins < 200 { spins += 1; usleep(5_000); continue }   // lock not held
-            return false
-        }
-        return true
-    }
-
     // MARK: Termination
 
     /// Kills the shell's process group and every descendant that left it
@@ -290,9 +266,9 @@ final class ShellProcess: @unchecked Sendable {
 /// Collects one run's output from the PTY, confined to the shell's queue.
 /// - finds the end frame `\n__AIA_END_<nonce>_<code>[_<pid>]__\n` (the nonce is
 ///   per run and never visible to the command), which is never forwarded;
-/// - forwards at most `cap` bytes to `forward` as redacted text, whole lines
-///   at a time (so a secret is never split across two chunks), and counts the
-///   rest in `truncated`;
+/// - forwards at most `cap` bytes to `forward` as redacted text, holding back a
+///   `holdBytes` overlap so a secret is never split across a flush boundary
+///   (I3), and counts the rest in `truncated`;
 /// - optionally detects an interactive prompt left waiting on the last line;
 /// - optionally captures the raw bytes (internal commands).
 final class RunCollector: @unchecked Sendable {
@@ -306,10 +282,22 @@ final class RunCollector: @unchecked Sendable {
 
     static let promptQuietSeconds: TimeInterval = 0.3
     static let captureLimit = 8 * 1_048_576
-    /// Raw bytes kept back on every non-final flush (I3): at least the longest
-    /// possible secret (with its prefix), so a secret spanning two reads is
-    /// redacted as a whole and never split across what the viewer sees.
-    static let holdBytes = ShellRedactor.maxSecretLength
+    /// Bytes kept back on every non-final flush (I3): large enough to cover a
+    /// realistic long token (an 8 KB JWT), so a secret spanning two reads is
+    /// redacted whole and never split across what the viewer sees.
+    static let holdBytes = 8192
+    /// Upper bound on the held tail: a secret-character run or a straddling
+    /// match longer than this is pathological (not a real token, which fits in
+    /// `holdBytes`) and is emitted rather than pinning the buffer. Keeping it
+    /// close to `holdBytes` also bounds the per-read work (I3 #4).
+    static let maxHoldBytes = 16_384
+    /// Only this many bytes on each side of the cut are scanned for a straddling
+    /// secret match, so per-read work is O(new + overlap) even under tiny reads;
+    /// a longer run is caught by the secret-character-run hold instead.
+    static let straddleWindow = 2048
+    /// A partial flush does real work only once at least this much is waiting
+    /// beyond the held overlap, so many tiny reads batch into one scan (I3 #4).
+    static let flushBatchBytes = 4096
     private static let displayTailLimit = 65_536
     private static let promptPattern = try! NSRegularExpression(
         pattern: #"(?i)password[^\n]*:\s*$|\[y/n\]|\(yes/no(/\[fingerprint\])?\)\?\s*$"#)
@@ -324,10 +312,16 @@ final class RunCollector: @unchecked Sendable {
     private var completion: ((End) -> Void)?
 
     private var pending: [UInt8] = []
-    private var holdBuffer: [UInt8] = []          // raw display bytes not yet emitted (I3 overlap)
+    // I3 display pipeline: only NEW bytes are decoded/ANSI-stripped per read; the
+    // already-stripped text waits in `heldText`, so per-read work is O(new).
+    private var heldText = ""                      // ANSI-stripped, not yet emitted
+    private var pendingUTF8: [UInt8] = []          // an incomplete trailing multi-byte char
+    private var ansiCarry = ""                     // an incomplete trailing escape sequence
     private var lastLine: [UInt8] = []
     private var generation = 0
     private var capReached = false
+    private var inKeyBlock = false                 // inside a private-key block (I3 #4)
+    private var bytesSinceFlush = 0                 // batches tiny reads (O(1) defer check)
     private(set) var forwarded = 0                 // raw display bytes accepted (<= cap)
     private(set) var truncated = 0
     private(set) var captured: [UInt8] = []
@@ -455,7 +449,15 @@ final class RunCollector: @unchecked Sendable {
         return .complete(code, extra)
     }
 
-    // MARK: Output
+    // MARK: Output (I3: streaming redaction)
+
+    /// Characters a secret can be made of; an unbroken run of them that reaches
+    /// the flush boundary is held whole, so a multi-part token (a long JWT) is
+    /// never emitted half-formed before the rest arrives.
+    private static func secretByte(_ b: UInt8) -> Bool {
+        (b >= 0x41 && b <= 0x5A) || (b >= 0x61 && b <= 0x7A) || (b >= 0x30 && b <= 0x39)
+            || b == 0x2E || b == 0x5F || b == 0x2D || b == 0x2B || b == 0x2F || b == 0x3D || b == 0x7E
+    }
 
     private func consume(_ bytes: ArraySlice<UInt8>) {
         guard !bytes.isEmpty else { return }
@@ -474,46 +476,111 @@ final class RunCollector: @unchecked Sendable {
         if capReached { truncated += bytes.count; return }      // nothing more is ever shown after the cap
         let accept = max(0, min(cap - forwarded, bytes.count))
         if accept > 0 {
-            holdBuffer.append(contentsOf: bytes.prefix(accept))
             forwarded += accept
+            // Decode only the NEW bytes (plus any carried incomplete char), then
+            // ANSI-strip (carrying a trailing incomplete escape); append to the
+            // already-processed held text. Nothing already held is re-scanned.
+            pendingUTF8.append(contentsOf: bytes.prefix(accept))
+            let validLen = Self.validUTF8PrefixLength(pendingUTF8)
+            let newText = String(decoding: pendingUTF8[0..<validLen], as: UTF8.self)
+            pendingUTF8.removeFirst(validLen)
+            appendStripped(newText)
+            bytesSinceFlush += accept
         }
         truncated += bytes.count - accept
         if accept < bytes.count { capReached = true }           // this read crossed the cap
         flush(capReached ? .cap : .partial)
     }
 
+    /// ANSI-strips `newText` (prepending any carried partial escape) and appends
+    /// the result to `heldText`, carrying a still-incomplete trailing escape.
+    private func appendStripped(_ newText: String) {
+        let stripped = redactor.stripAnsi(ansiCarry + newText)
+        if let esc = stripped.lastIndex(of: "\u{1b}"), stripped.distance(from: esc, to: stripped.endIndex) < 4096 {
+            heldText += stripped[..<esc]
+            ansiCarry = String(stripped[esc...])
+        } else {
+            heldText += stripped
+            ansiCarry = ""
+        }
+    }
+
     private enum FlushReason { case partial, cap, end }
 
-    /// Emits redacted output, holding back the last `holdBytes` raw bytes so a
-    /// secret spanning this flush and the next read is redacted as a whole
-    /// (I3). The flush point is pulled back further if a secret match straddles
-    /// it, so no partial secret is ever emitted.
-    /// - `.partial`: emit up to the held tail, keep the tail for next time.
-    /// - `.end`: the run is over, emit everything (nothing more will arrive).
-    /// - `.cap`: emit only the safe prefix, then DROP the held tail and count
-    ///   it as truncated, because it may be the start of a secret whose rest
-    ///   was cut off by the cap.
+    /// Emits redacted output, holding back a tail so no secret is ever split
+    /// across a flush (I3). The held tail is at least `holdBytes`; it is extended
+    /// so it never ends inside a secret match or an unbroken secret-character run
+    /// (a long JWT/token still being received), up to `maxHoldBytes`. Private-key
+    /// blocks are masked incrementally (one tag, then the body is dropped) so a
+    /// huge key never pins the buffer. `heldText` is already ANSI-stripped, so an
+    /// escape inside a token can't hide it. `.cap` drops the held tail and counts
+    /// it; `.end` emits everything remaining.
     private func flush(_ reason: FlushReason) {
-        guard forward != nil, !holdBuffer.isEmpty else { return }
-        let text = String(decoding: holdBuffer, as: UTF8.self)
-        let ns = text as NSString
-        var emitEnd = ns.length
-        if reason != .end {
-            emitEnd = safeCut(before: max(0, ns.length - Self.holdBytes), in: text, ns: ns)
-            if emitEnd <= 0 {
-                if reason == .cap { truncated += holdBuffer.count; holdBuffer.removeAll() }
+        guard forward != nil else { return }
+        if reason == .end { heldText += ansiCarry; ansiCarry = "" }   // nothing more will complete it
+
+        // Inside a private-key block: emit nothing for its body, drop up to and
+        // including the END line (or everything, if END hasn't arrived).
+        if inKeyBlock {
+            if let endRange = Self.rangeOf(ShellRedactor.keyBlockEnd, in: heldText) {
+                heldText = String((heldText as NSString).substring(from: endRange.location + endRange.length))
+                inKeyBlock = false
+            } else {
+                if reason == .cap { capFinish() }
                 return
             }
         }
-        let emitted = ns.substring(to: emitEnd)
-        let emittedBytes = emitted.utf8.count
-        if reason == .cap {
-            truncated += holdBuffer.count - emittedBytes          // drop the held tail
-            holdBuffer.removeAll()
-        } else {
-            holdBuffer.removeFirst(min(emittedBytes, holdBuffer.count))
+        guard !heldText.isEmpty else { if reason == .cap { capFinish() }; return }
+        // Batch tiny reads: a partial flush defers until enough is waiting beyond
+        // the overlap, so per-read work stays O(new) under 1-byte-at-a-time input.
+        // (A deferred key block is HELD, not leaked; it is masked on the next
+        // real flush.)
+        if reason == .partial, bytesSinceFlush < Self.flushBatchBytes { return }
+        bytesSinceFlush = 0
+
+        let ns = heldText as NSString
+        // At the cap nothing more will arrive, so only a trailing PARTIAL secret
+        // (up to one token, or an open long token) must be withheld — not the
+        // full streaming overlap, which would blank a small cap entirely.
+        let hold = reason == .cap ? min(Self.holdBytes, ShellRedactor.maxSecretLength) : Self.holdBytes
+        let emitEnd = reason == .end ? ns.length : emitBoundary(ns, minHold: hold)
+        // A key block that starts before the emit point is masked once here, and
+        // the body after BEGIN is dropped (bounds the buffer — I3 #4).
+        if let begin = Self.rangeOf(ShellRedactor.keyBlockBegin, in: heldText), begin.location < max(emitEnd, 1) {
+            let head = ns.substring(to: begin.location)
+            emit(redactor.redact(head) + redactor.mask(for: "private_key_block"))
+            let afterBegin = ns.substring(from: begin.location + begin.length)
+            if let end = Self.rangeOf(ShellRedactor.keyBlockEnd, in: afterBegin) {
+                heldText = (afterBegin as NSString).substring(from: end.location + end.length)
+                flush(reason)                          // process anything after the END line
+            } else {
+                inKeyBlock = true
+                heldText = ""                          // body dropped
+                if reason == .cap { capFinish() }
+            }
+            return
         }
-        let shown = redactor.redact(emitted)
+        if reason != .end, emitEnd <= 0 {
+            if reason == .cap { capFinish() }
+            return
+        }
+        let emitted = ns.substring(to: emitEnd)
+        if reason == .cap {
+            truncated += Array(ns.substring(from: emitEnd).utf8).count + pendingUTF8.count
+            heldText = ""; pendingUTF8 = []
+        } else {
+            heldText = ns.substring(from: emitEnd)
+        }
+        emit(redactor.redact(emitted))
+    }
+
+    /// Drops whatever is held at the cap and marks it truncated.
+    private func capFinish() {
+        truncated += Array(heldText.utf8).count + pendingUTF8.count
+        heldText = ""; pendingUTF8 = []
+    }
+
+    private func emit(_ shown: String) {
         guard !shown.isEmpty else { return }
         displayTail += shown
         if displayTail.utf8.count > Self.displayTailLimit {
@@ -522,19 +589,58 @@ final class RunCollector: @unchecked Sendable {
         forward?(shown)
     }
 
-    /// Pulls `end` back so it does not fall inside any secret match (the whole
-    /// match stays held for the next flush); in UTF-16 units over `ns`.
-    private func safeCut(before end: Int, in text: String, ns: NSString) -> Int {
-        guard end > 0 else { return 0 }
-        var cut = end
-        for rule in redactor.rules {
-            let matches = rule.regex.matches(in: text, range: NSRange(location: 0, length: ns.length))
-            for m in matches {
-                let r = m.range          // the whole match: never split, even if only a group is masked
-                if r.location < cut, r.location + r.length > cut { cut = min(cut, r.location) }
+    /// The UTF-16 offset to emit up to: `holdBytes` from the end, pulled back so
+    /// it never lands inside a secret match or an unbroken secret-character run,
+    /// but never holding more than `maxHoldBytes`. Works in UTF-16 units over the
+    /// bridged NSString (O(1) index access), so per-read work is bounded (I3 #4).
+    private func emitBoundary(_ ns: NSString, minHold: Int) -> Int {
+        let len = ns.length
+        if len <= minHold { return 0 }
+        var cut = len - minHold
+        // If the tail is an OPEN secret token (a long JWT still arriving), hold
+        // from its start — but only a real secret-prefix token, not ordinary
+        // output, so a flood is never pinned (O(window) regex, not a byte scan).
+        let scanFrom = max(0, cut - Self.maxHoldBytes)
+        if let start = redactor.incompleteSecretStart(in: ns, notBefore: scanFrom, end: len), start < cut {
+            cut = start
+        }
+        // Pull before any whole secret match straddling the cut, scanning only a
+        // bounded window around it (O(window) per read, not O(buffer)).
+        let winStart = max(0, cut - Self.straddleWindow)
+        let winLen = min(len, cut + Self.straddleWindow) - winStart
+        if winLen > 0 {
+            let window = ns.substring(with: NSRange(location: winStart, length: winLen))
+            for r in redactor.matchRanges(in: window) {
+                let start = winStart + r.location, end = start + r.length
+                if start < cut && end > cut { cut = min(cut, start) }
             }
         }
+        if len - cut > Self.maxHoldBytes { cut = max(cut, len - Self.maxHoldBytes) }
         return max(0, cut)
+    }
+
+    private static func isSecretUnit(_ u: unichar) -> Bool { u < 0x80 && secretByte(UInt8(u)) }
+
+    /// The length of the longest prefix of `bytes` that is complete valid UTF-8
+    /// (i.e. doesn't end in the middle of a multi-byte sequence).
+    static func validUTF8PrefixLength(_ bytes: [UInt8]) -> Int {
+        var i = bytes.count
+        var back = 0
+        while i > 0 && back < 4 {
+            let b = bytes[i - 1]
+            if b & 0x80 == 0 { return i }                 // ASCII byte: boundary
+            if b & 0xC0 == 0xC0 {                          // lead byte
+                let need = b >= 0xF0 ? 4 : (b >= 0xE0 ? 3 : 2)
+                return (back + 1 >= need) ? i : i - 1 - back
+            }
+            i -= 1; back += 1                              // continuation byte
+        }
+        return bytes.count
+    }
+
+    private static func rangeOf(_ regex: NSRegularExpression, in text: String) -> NSRange? {
+        let m = regex.firstMatch(in: text, range: NSRange(location: 0, length: (text as NSString).length))
+        return m.map { $0.range }
     }
 
     // MARK: Prompts

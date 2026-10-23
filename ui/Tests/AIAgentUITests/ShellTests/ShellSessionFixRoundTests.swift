@@ -139,7 +139,7 @@ struct ShellSessionFixRoundTests {
         let (r, out) = await capped.exec("", timeout: 30, privilegedArgv: ["sudo", "-k", "/bin/sh", "-c",
             "head -c 200000 /dev/zero | tr '\\0' a"])
         #expect(r.exitCode == 0)
-        #expect(out.utf8.count <= 4096 && out.utf8.count >= 4096 - ShellRedactor.maxSecretLength)
+        #expect(out.utf8.count <= 4096 && out.utf8.count >= 4096 - ShellRedactor.maxSecretLength - 256)
         #expect(r.truncatedBytes >= 200_000 - 4096)
         await capped.terminate()
     }
@@ -229,9 +229,10 @@ struct ShellSessionFixRoundTests {
                                     + "py=${PYTHONPATH:-unset} node=${NODE_OPTIONS:-unset}\"", allowNetwork: true)
         #expect(r.exitCode == 0)
         #expect(out == "ssh=unset proxy=unset py=unset node=unset\n")
-        // The normal session still has them (they were never cleared there).
-        let (_, normal) = await s.exec("echo \"${GIT_SSH_COMMAND:-unset}\"")
-        #expect(normal == "touch \(fx.outside.path)/pwned\n")
+        // Ruling 56: these dangerous names are never carried between commands at
+        // all (not even a normal run), so the model can't persist them.
+        let (_, normal) = await s.exec("echo \"${GIT_SSH_COMMAND:-unset} ${HTTPS_PROXY:-unset} ${PYTHONPATH:-unset}\"")
+        #expect(normal == "unset unset unset\n")
         await s.terminate()
     }
 

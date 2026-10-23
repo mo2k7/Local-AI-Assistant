@@ -13,14 +13,22 @@ struct ShellSessionFixRound2Tests {
 
     @Test func repoAutorunPathsDeniedByDefault() async throws {
         let fx = try ShellFixture(); defer { fx.cleanup() }
+        // The .git structure is built OUTSIDE the sandbox (creating `.git` and
+        // its internals is itself denied — Ruling 57).
+        let fm = FileManager.default
+        let git = fx.home.appendingPathComponent("repo/.git")
+        for d in ["hooks", "info", "modules/sub/hooks"] {
+            try fm.createDirectory(at: git.appendingPathComponent(d), withIntermediateDirectories: true)
+        }
+        try "x\n".write(to: git.appendingPathComponent("config"), atomically: true, encoding: .utf8)
         let s = fx.session()
-        _ = await s.exec("mkdir -p repo/.git/hooks repo/.git/info repo/.git/modules/sub/hooks")
         let denials = [
             "echo pwn > repo/.git/hooks/post-checkout",
-            "echo pwn > repo/.git/config",
+            "echo pwn >> repo/.git/config",
             "echo pwn > repo/.git/info/attributes",
             "echo pwn > repo/.git/modules/sub/config",
             "echo pwn > repo/.git/modules/sub/hooks/pre-commit",
+            "mv repo/.git repo/g2",                                 // rename the .git entry away
             "echo 'layout python' > .envrc",
             "mkdir -p .direnv && echo x > .direnv/x",
         ]
@@ -28,9 +36,11 @@ struct ShellSessionFixRound2Tests {
             let (r, _) = await s.exec(cmd)
             #expect(r.exitCode != 0, "\(cmd) was allowed")
         }
-        // Ordinary files in the repo are still writable.
-        let (ok, _) = await s.exec("echo fine > repo/README.md && echo y > repo/.git/description")
-        #expect(ok.exitCode == 0)
+        #expect(try String(contentsOf: git.appendingPathComponent("config"), encoding: .utf8) == "x\n")
+        #expect(fm.fileExists(atPath: git.path), ".git was moved away")
+        // Ordinary files (incl. non-protected .git internals git writes) still work.
+        let (ok, oout) = await s.exec("echo fine > repo/README.md && echo y > repo/.git/description")
+        #expect(ok.exitCode == 0, "\(oout)")
         await s.terminate()
     }
 

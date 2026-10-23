@@ -13,6 +13,10 @@ struct ShellRedactor: @unchecked Sendable {      // NSRegularExpression is immut
         let name: String
         let regex: NSRegularExpression
         let group: Int
+        /// A pattern that can match across many lines (`[\s\S]*`) — the
+        /// private-key blocks. Excluded from straddle checks and handled
+        /// incrementally by the collector, so a huge key never pins the buffer.
+        let isUnbounded: Bool
     }
 
     struct Sample: Sendable, Equatable {
@@ -77,7 +81,8 @@ struct ShellRedactor: @unchecked Sendable {      // NSRegularExpression is immut
             guard group >= 0, group <= regex.numberOfCaptureGroups else {
                 throw LoadError.malformed("group \(group) out of range for \(name)")
             }
-            rules.append(Rule(name: name, regex: regex, group: group))
+            rules.append(Rule(name: name, regex: regex, group: group,
+                              isUnbounded: source.contains(#"[\s\S]"#)))
             for example in (entry["examples"] as? [String]) ?? [] {
                 let ns = example as NSString
                 if let m = regex.firstMatch(in: example, range: NSRange(location: 0, length: ns.length)) {
@@ -99,12 +104,54 @@ struct ShellRedactor: @unchecked Sendable {      // NSRegularExpression is immut
     private static let ansi = try! NSRegularExpression(
         pattern: "\\x1b\\[[0-?]*[ -/]*[@-~]|\\x1b\\][^\\x07\\x1b]*(?:\\x07|\\x1b\\\\)?|\\x1b[@-Z\\\\^_]")
 
+    /// The private-key block markers (handled incrementally by the collector so
+    /// a huge key body never pins the redaction buffer — I3 #4).
+    static let keyBlockBegin = try! NSRegularExpression(pattern: "-----BEGIN [A-Z0-9 ]*PRIVATE KEY[A-Z ]*-----")
+    static let keyBlockEnd = try! NSRegularExpression(pattern: "-----END [A-Z0-9 ]*PRIVATE KEY[A-Z ]*-----")
+
+    /// Strips terminal escape sequences only (no masking).
+    func stripAnsi(_ text: String) -> String {
+        Self.ansi.stringByReplacingMatches(
+            in: text, range: NSRange(location: 0, length: (text as NSString).length), withTemplate: "")
+    }
+
     /// Strips terminal escape sequences, then masks every known secret.
     func redact(_ text: String) -> String {
-        var out = Self.ansi.stringByReplacingMatches(
-            in: text, range: NSRange(location: 0, length: (text as NSString).length), withTemplate: "")
+        var out = stripAnsi(text)
         for rule in rules { out = apply(rule, to: out) }
         return out
+    }
+
+    /// Matches an OPEN secret token: a distinctive secret-start prefix followed
+    /// by secret characters, with no terminating delimiter — i.e. a token still
+    /// being received (a long JWT split across reads). Used to hold such a tail
+    /// until the rest arrives, without holding ordinary output (I3 #2).
+    static let openSecretPrefix = try! NSRegularExpression(
+        pattern: #"(?:eyJ|sk-|gh[pousr]_|github_pat_|glpat-|A[KS]IA|AIza|ya29\.|xox[baprs]-|MII|b3Blbn|(?:sk|rk|pk)_(?:live|test)_)[A-Za-z0-9._~+/=\-]*$"#)
+
+    /// If the `[notBefore, end)` region of `text` ends with an open secret token,
+    /// returns that token's start offset (UTF-16); nil otherwise.
+    func incompleteSecretStart(in ns: NSString, notBefore: Int, end: Int) -> Int? {
+        guard end > notBefore else { return nil }
+        let range = NSRange(location: notBefore, length: end - notBefore)
+        guard let m = Self.openSecretPrefix.firstMatch(in: ns as String, range: range),
+              m.range.location + m.range.length == end else { return nil }
+        return m.range.location
+    }
+
+    /// The WHOLE-match ranges of every rule over `text` (NOT the capture group),
+    /// so the collector can keep a match from being split across a flush — but
+    /// excluding the unbounded key-block patterns, which are handled separately.
+    func matchRanges(in text: String) -> [NSRange] {
+        let ns = text as NSString
+        let full = NSRange(location: 0, length: ns.length)
+        var ranges: [NSRange] = []
+        for rule in rules where !rule.isUnbounded {
+            for m in rule.regex.matches(in: text, range: full) where m.range.length > 0 {
+                ranges.append(m.range)
+            }
+        }
+        return ranges
     }
 
     private func apply(_ rule: Rule, to text: String) -> String {

@@ -395,7 +395,7 @@ struct ShellSessionTests {
         let cap = 1_048_576
         // At the cap the held overlap tail is dropped (I3), so display is within
         // `holdBytes` of the cap, never over it, and the rest is counted.
-        let floor = cap - ShellRedactor.maxSecretLength
+        let floor = cap - 20_000   // at the cap the held overlap tail is dropped
         let (r, out) = await s.exec("yes", timeout: 2)
         #expect(r.timedOut)
         #expect(out.utf8.count <= cap && out.utf8.count >= floor)

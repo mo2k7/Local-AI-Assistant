@@ -56,17 +56,43 @@ enum SandboxProfile {
         "com.apple.sysmond",                      // I8: pgrep/process listing
     ]
 
-    /// C2 (Ruling 48): files the OWNER's own tools auto-execute from a repo or
-    /// directory — git hooks/config/info (incl. submodules) and direnv. Denied
-    /// as writes anywhere under the roots; `extraWritePaths` may re-allow one.
-    static let autorunDenyRegexes: [String] = [
-        #"/\.git/hooks(/|$)"#,
-        #"/\.git/config$"#,
-        #"/\.git/info(/|$)"#,
-        #"/\.git/modules/[^/]+/(hooks(/|$)|config$|info(/|$))"#,
-        #"/\.envrc$"#,
-        #"/\.direnv(/|$)"#,
-    ].map { "(regex \(quote($0)))" }
+    /// Expands an ASCII string into a case-insensitive SBPL regex fragment.
+    /// `(?i)` is NOT honoured by the sandbox's regex engine (it fails OPEN), and
+    /// the fs is case-insensitive (APFS), so `.GIT/config` would otherwise be a
+    /// write to the real `.git/config` that a lowercase pattern misses.
+    static func ci(_ s: String) -> String {
+        s.map { c -> String in
+            if c.isLetter, let lower = c.lowercased().first, let upper = c.uppercased().first, lower != upper {
+                return "[\(lower)\(upper)]"
+            }
+            return String(c)
+        }.joined()
+    }
+
+    /// C2 (Rulings 48, 57): files the OWNER's own tools auto-execute from a repo
+    /// or directory. Denied as writes anywhere under the roots (case-insensitive,
+    /// matching the kernel-resolved path):
+    /// - the `.git` entry ITSELF (`/\.git$`) — so it can't be created, renamed
+    ///   (source or dest), deleted, symlinked or replaced by a gitfile;
+    /// - `.git/{config,hooks,info,commondir,worktrees,modules}` at the top and
+    ///   `.git/modules/.../{…}` at any submodule depth (`.*` crosses `/`);
+    /// - `.envrc` / `.direnv` (direnv).
+    /// `extraWritePaths` (approved) may re-allow a specific one for one run.
+    /// Residual (documented): a bare repo dir NOT named `.git` is writable, but
+    /// the owner's git only runs it if something points at it — which is denied
+    /// — or the owner runs git inside it directly.
+    static var autorunDenyRegexes: [String] {
+        let g = ci("git")
+        let sub = ["config", "hooks", "info", "commondir", "worktrees", "modules"].map(ci).joined(separator: "|")
+        let subNested = ["config", "hooks", "info", "commondir", "worktrees"].map(ci).joined(separator: "|")
+        return [
+            #"/\."# + g + "$",
+            #"/\."# + g + "/(" + sub + ")(/|$)",
+            #"/\."# + g + "/" + ci("modules") + "/.*/(" + subNested + ")(/|$)",
+            #"/\."# + ci("envrc") + "$",
+            #"/\."# + ci("direnv") + "(/|$)",
+        ].map { "(regex \(quote($0)))" }
+    }
     /// Added only for an approved network run: DNS and TLS trust evaluation.
     static let networkMachServices = [
         "com.apple.dnssd.service",
