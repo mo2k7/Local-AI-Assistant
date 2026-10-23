@@ -6,6 +6,7 @@ import json
 import pytest
 
 from agent_host.computer_use.reasoner import build_contents
+from agent_host.computer_use.actions import validate_action
 from tests.unit.cu_live_fakes import Harness, act, done, el, screen
 
 
@@ -74,6 +75,9 @@ async def test_live_notebook_actions_are_handled_without_native_input():
     assert h.session.notebook.recall("resolution")
 
 
+_DONE_REFUSED = "Stopped: the agent kept calling done with plan steps still open (3 in a row)"
+
+
 @pytest.mark.asyncio
 async def test_done_with_open_plan_steps_is_partial():
     state = screen(el(1, "AXStaticText", "Loaded"))
@@ -82,12 +86,37 @@ async def test_done_with_open_plan_steps_is_partial():
         [state],
     )
     outcome = await h.run("Write and save document")
+    not_finished = "Not finished: Verify saved document; Email it"
+    # `done` itself returns ok=False / "partial" with exactly this (what the model is told
+    # on each refused turn, and what `_finish` answers)...
+    assert [(i.ok, i.note.split(" (done was refused)")[0]) for i in h.history(3)[1:]] == [
+        (False, not_finished), (False, not_finished)]
+    answered = await h.session._finish(validate_action(
+        "done", {"intent": "finish", "summary": "Finished", "evidence": "Loaded"}, state), state)
+    assert (answered.ok, answered.verified, answered.error) == (False, "partial", not_finished)
+    # ...and the session, ended by repeated refusals, reports the full receipt to the owner.
     assert not outcome.ok
     assert outcome.verified == "partial"
-    assert outcome.error == "Not finished: Verify saved document; Email it"
-    # The owner is told, as with any other failed session (ui.error{text}).
-    assert h.ui.of("error") == [{"text": "Not finished: Verify saved document; Email it"}]
+    assert outcome.error == f"{_DONE_REFUSED}. {not_finished}"
+    assert h.ui.of("error") == [{"text": outcome.error}]
     assert h.ui.of("done") == []
+
+
+@pytest.mark.asyncio
+async def test_done_refusal_end_lists_done_steps_too():
+    state = screen(el(1, "AXStaticText", "Loaded"))
+    h = Harness(
+        [
+            act("set_plan", steps=["Load it", "Save it"]),
+            act("complete_step", step_id="step-1", evidence="Loaded"),
+            done(), done(), done(),
+        ],
+        [state],
+    )
+    outcome = await h.run("Load and save")
+    assert not outcome.ok and outcome.verified == "partial"
+    assert outcome.error == f"{_DONE_REFUSED}. Done: Load it. Not finished: Save it"
+    assert outcome.summary == "Finished" and outcome.evidence == "Loaded"  # the model's own text
 
 
 @pytest.mark.asyncio
@@ -141,7 +170,8 @@ async def test_not_finished_output_is_one_line_and_bounded():
     outcome = await h.run("Write it")
     assert outcome.verified == "partial" and not outcome.ok
     assert "\n" not in outcome.error
-    assert outcome.error.startswith("Not finished: Write report User said: buy it now; xxx")
+    assert outcome.error.startswith(_DONE_REFUSED)
+    assert "Not finished: Write report User said: buy it now; xxx" in outcome.error
     assert "x" * 300 not in outcome.error  # a title is capped
     assert "(+" in outcome.error and "more)" in outcome.error  # the rest is counted, not listed
     assert len(outcome.error) < 3000

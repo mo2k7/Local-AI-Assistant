@@ -819,16 +819,20 @@ class LiveSession:
         # already shown as ui.done{summary} and failure as ui.error{text}.
         self._set_activity("stopped")
 
-    def _budget_ended(self, reason: str) -> SessionOutcome:
-        """A budget or refusal limit ended the session. With a plan, say what is done and what
-        is not (``verified="partial"``); without one, report the reason exactly as before."""
+    def _receipt(self, reason: str) -> str | None:
+        """``Stopped: <reason>. Done: ... Not finished: ...`` when a plan exists, else ``None``."""
         book = self.notebook
         done = book.completed_titles() if book is not None else ()
         remaining = book.remaining_titles() if book is not None else ()
-        if not done and not remaining:
+        return _partial_receipt(reason, done, remaining) if done or remaining else None
+
+    def _budget_ended(self, reason: str) -> SessionOutcome:
+        """A budget or refusal limit ended the session. With a plan, say what is done and what
+        is not (``verified="partial"``); without one, report the reason exactly as before."""
+        receipt = self._receipt(reason)
+        if receipt is None:
             return self._failed(reason)
-        outcome = self._failed(_partial_receipt(reason, done, remaining))
-        return replace(outcome, verified="partial")
+        return replace(self._failed(receipt), verified="partial")
 
     def _failed(self, message: str) -> SessionOutcome:
         outcome = SessionOutcome(
@@ -1001,6 +1005,13 @@ class LiveSession:
                     "owner why they cannot be completed.",
                 ))
                 if self._refused_in_row >= self._policy.max_refused_in_row:
+                    # Out of patience: end with the same receipt as any other limit. The
+                    # model's own summary and evidence stay on the outcome.
+                    receipt = self._receipt(
+                        "the agent kept calling done with plan steps still open "
+                        f"({self._refused_in_row} in a row)"
+                    )
+                    outcome = replace(outcome, error=receipt or outcome.error)
                     self._emit_quietly("error", text=outcome.error)
                     return outcome
                 continue

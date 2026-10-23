@@ -102,7 +102,8 @@ async def test_live_progress_survives_budget_and_resumes_without_grants(store):
     attach(again, store, result.checkpoint_id)
     resumed = await again.run("Read the document")
     assert not resumed.ok and resumed.verified == "partial"
-    assert resumed.error.startswith("Not finished: Finish reading")
+    assert "Not finished: Finish reading" in resumed.error
+    assert resumed.error.startswith("Stopped: the agent kept calling done")
     assert again.actuator.payloads == []
 
 

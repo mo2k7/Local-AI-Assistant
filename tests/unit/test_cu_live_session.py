@@ -1909,7 +1909,9 @@ async def test_rejected_done_does_not_perceive_or_audit_a_completion() -> None:
     outcome = await h.run()
 
     assert not outcome.ok and outcome.verified == "partial"
-    assert outcome.error == "Not finished: Type the greeting"
+    assert outcome.error == (
+        "Stopped: the agent kept calling done with plan steps still open (3 in a row). "
+        "Not finished: Type the greeting")
     assert outcome.steps == 0
     # Only the first look: a refused `done` takes no "final" look at the screen.
     assert h.screen.count == 1
