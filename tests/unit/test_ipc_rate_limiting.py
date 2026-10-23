@@ -118,3 +118,30 @@ def test_invalid_params_raises_value_error() -> None:
         _SlidingWindowRateLimiter(0, 10)
     with pytest.raises(ValueError):
         _SlidingWindowRateLimiter(5, 0)
+
+
+# ---------------------------------------------------------------------------
+# 9. The app's replies to a backend-started shell run are never rate limited
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("method", ["shell.output", "shell.done", "shell.stop", "shell.jobs"])
+def test_shell_run_replies_bypass_and_do_not_consume_the_window(method: str) -> None:
+    """W1 workload bug: a model running ~15 quick commands within 10 s pushed the app's
+    shell.output/shell.done replies past the 30-per-10 s window. The dropped shell.done
+    left the run waiting timeout_s + 15 s and the model was told it timed out although
+    the command had finished. These are answers to runs the BACKEND started (it checks
+    run, connection and seq itself), so they neither count nor get refused."""
+    limiter = _SlidingWindowRateLimiter(max_requests=2, window_seconds=10)
+    for _ in range(50):
+        assert limiter.check("c1", method) is True
+    assert limiter.check("c1", "prompt") is True
+    assert limiter.check("c1", "prompt") is True
+    assert limiter.check("c1", "prompt") is False
+    assert limiter.check("c1", method) is True
+
+
+def test_shell_settings_rpcs_stay_rate_limited() -> None:
+    limiter = _SlidingWindowRateLimiter(max_requests=1, window_seconds=10)
+    assert limiter.check("c1", "shell.allow_list") is True
+    assert limiter.check("c1", "shell.allow_remove") is False

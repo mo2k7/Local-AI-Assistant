@@ -122,6 +122,10 @@ is dropped when:
 - its `seq` is not greater than the last one;
 - it arrives after `shell.done`.
 
+The run messages (`shell.output`, `shell.done`, `shell.stop`, `shell.jobs`) answer runs
+the backend started, so the per-connection IPC rate limit (30 requests per 10 s by
+default) neither counts nor refuses them. The Settings RPCs (§3.5) stay limited.
+
 ### 3.1 `shell.output`
 
 `{run_id, text, seq?}`
