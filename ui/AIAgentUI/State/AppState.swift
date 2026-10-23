@@ -674,6 +674,8 @@ final class AppState: ObservableObject {
     /// Computer-Use OS-action agent: handles `computer.*` IPC lifecycle events
     /// (screen capture + pointer/keyboard/app/shell execution) on macOS.
     private var computerUseAgent: ComputerUseAgent?
+    /// S4b: runs the shell tool's commands (docs/shell-protocol.md).
+    private var shellIPCHandler: ShellIPCHandler?
     private var liveSessionGlue: LiveSessionGlue?
     private var systemEventRouter: SystemEventRouter?
     private var permissionsMissingObserver: NSObjectProtocol?
@@ -947,6 +949,11 @@ final class AppState: ObservableObject {
         // Computer-Use OS-action agent shares the existing IPCClient instance.
         let cuAgent = ComputerUseAgent(ipc: ipcClient)
         self.computerUseAgent = cuAgent
+        // S4b: the shell tool's bridge. It follows the connection itself, so a
+        // lost backend ends every shell session before any later event lands.
+        let shellHandler = ShellIPCHandler(ipc: ipcClient, state: .shared)
+        shellHandler.bindConnection(ipcClient.$isConnected.eraseToAnyPublisher())
+        self.shellIPCHandler = shellHandler
         // 13b-2: the live overlay (T12), owner-input monitor (T11) and
         // push-to-talk (T13a), bound to the agent's session lifecycle.
         cuAgent.overlayHitTester = LiveOverlayController.shared
@@ -3113,6 +3120,13 @@ final class AppState: ObservableObject {
     /// Returns true when `event` was one. (A seam: tests cannot build an AppState.)
     static func routeShellEvent(_ event: IPCSystemEvent, to shell: ShellState = .shared) -> Bool {
         guard event.domain == "shell" else { return false }
+        #if os(macOS)
+        // S4b: the shell IPC handler runs the command and drives the drawer.
+        if let handler = ShellIPCHandler.handler(for: shell) {
+            handler.handle(event)
+            return true
+        }
+        #endif
         shell.handle(event)
         return true
     }
