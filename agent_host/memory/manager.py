@@ -416,6 +416,10 @@ class MemoryManager:
         self._require_session_exists(session_id)
         return self.store.list_notes(session_id, limit=limit)
 
+    def reorder_notes(self, session_id: str, note_ids: list[str]) -> bool:
+        self._require_session_exists(session_id)
+        return self.store.reorder_notes(session_id, note_ids)
+
     def get_or_create_session_pad(self, session_id: str) -> dict[str, object]:
         self._require_session_exists(session_id)
         return self.store.get_or_create_session_pad(session_id)

@@ -227,7 +227,7 @@ The passing controls do not override the full-baseline failures documented in `b
   leaves capture retryable. Set the saved-state flag before sending the success status so a
   disconnected status sink cannot duplicate the stored note. Cancellation still propagates; an
   already-started synchronous write can finish, and the handler does not claim to roll it back.
-- Fix commit: pending.
+- Fix commit: `7efeb0c`.
 
 ### I12 — Medium: note reorder says it succeeded without changing display order
 
@@ -239,6 +239,11 @@ The passing controls do not override the full-baseline failures documented in `b
 - Expected: order is persisted atomically, with the default tab and pinning rules preserved.
 - Fix in Task 3: a store reorder operation updates tab_order in one transaction; preflight missing,
   deleted and duplicate IDs; reject partial work rather than returning success.
+- Implemented as one SQLite writer transaction, including the session revision/HMAC update.
+  Requests with missing, deleted or duplicate IDs, or contradictory pad/pin priority, have no
+  partial effect. Listed tabs move to the front of their existing priority group; unlisted tabs
+  retain their order. Content, pin flags, note timestamps and history are preserved. The handler
+  invokes the store once and does not fabricate timestamps or claim partial success.
 - Fix commit: pending.
 
 ### I13 — Medium: deleting a watched file during scanning kills hot reload
@@ -253,22 +258,45 @@ The passing controls do not override the full-baseline failures documented in `b
   watcher shutdown cannot abort the server's remaining cleanup.
 - Fix commit: pending.
 
-## Report-only constraint and environment findings
+## Owner-requested baseline failure repairs and dependency prerequisite
 
-**R1 — native OCR cannot finish in the required isolated environment.** Task 0's guarded native
-worker probes and two OCR test failures reproduce this; see `baseline.md`. Vision request execution
-stalls under the fake native home/read-denial profile (also with CPU selection), while imports
-complete promptly. Earlier testing exposed that the worker dropped CFFIXED_USER_HOME; the test
-fixture now guards that boundary. Production parser/process files are under
-`agent_host/adapters/tools/files/`, explicitly off-limits for Task 3. Proposed separate fix: propagate
-the native-home isolation contract to parser workers and provide a bounded, diagnosable native OCR
-failure/fallback. Do not allow owner-home access just to make the tests pass. Report only; no claim
-that the exact Espresso/ANE internal cause has been established.
+The owner's later instruction, "fix all failures as well no fallbacks", authorizes narrow root-cause
+repairs for the failing baseline beyond the earlier report-only code boundary. Privacy, offline
+execution, no app launch and the full-green gate still apply. No skip/xfail, weakened assertion or
+substitute output is accepted as a repair.
 
-The missing isolated WebKit binary is a dependency prerequisite, not a reproduced application bug.
-The full baseline remains 25 failed (23 WebKit-related, 2 OCR), 4890 passed, 8 skipped. Read-only
-copying the installed dependency from the owner's Library was requested as a specific exception;
-no answer or permission is inferred. The Task 3 green-baseline gate remains mandatory.
+**R1 — cold native OCR exceeds both the wall and temporary-file limits.** Two baseline tests fail
+under the required isolated native home. Controlled probes deny the real owner home, all network
+and securityd, and use the same accurate Vision OCR. With the original4MiB file limit, even90s wall
+fails with `TextRecognition.CRImageReaderError.unknownError`. With16MiB file limit, the actual
+worker returns the exact fixture text in47.539s cold and1.099s from a new process sharing that
+throwaway cache. CPU10/12s, RSS512MiB and returned-output4MiB limits remain unchanged. The original
+15s wall limit also cannot accommodate cold model compilation. Required repair: propagate the
+explicit native-home/preferences environment, allow bounded90s/16MiB initialization for image
+formats, keep every other parser's limits, and verify actual OCR text with no fallback. Production
+repair pending; earlier assumptions that native OCR is inherently incompatible with isolation
+are superseded by these measurements.
+
+**R2 — an accepted proxy socket can outlive shutdown.** The full I8 run reproduced an idle peer
+read timeout. A deterministic loopback probe pauses CPython3.13.16 acceptance before transport
+registration, closes the proxy, then resumes: the peer never receives EOF and the server emits an
+unraisable detach error. `Server.close_clients()` cannot close a transport not registered yet.
+A scratch implementation with synchronously owned accepted sockets and cancel/await cleanup passed
+12 lifecycle/protocol controls. Required production repair and permanent regressions are pending;
+no HTTP authentication, SSRF policy, address pinning or byte/request budget change is proposed.
+
+**R3 — intermittent replay benchmark timing budget failure.** Full runs observed rename_files
+92.66ms/turn and104.9ms/turn against80ms, plus send_form81.6ms/turn. The I11 full run passed the
+unchanged check. Profiling found substantial parser work under coverage and occasional large GC
+collections; no single root cause is established yet. A fixture traversal A/B preserved every
+semantic metric but still missed80ms, so it was not applied as a repair. Keep the threshold and
+coverage intact, retain the outliers, and verify the final baseline without diagnostic hooks.
+
+The isolated WebKit2370 binary is missing. This is a dependency prerequisite, not a reproduced
+application bug. The latest completed full run (I12) has25 failures:23 WebKit-related and2 OCR.
+Read-only copying the installed dependency from the owner's Library was requested as a specific
+exception; no answer or permission is inferred, and no Library access/copy has occurred. The
+Task3 green-baseline gate remains mandatory.
 
 ## Review coverage and negative results
 
@@ -321,7 +349,14 @@ external site, real user document or other worktree was modified by these probes
   full5040passed25failed499.00s is superseded. Ruffclean; mypy zero errors. The lifecycle repair covers
   both the standalone router and the actual inline mobile dispatch, with no local reexecution.
 
-- I11 pending commit: RED4 failures/1 control; focused30 passed in1.50s, including architecture
+- I11 `7efeb0c`: RED4 failures/1 control; focused30 passed in1.50s, including architecture
   checks. Full5051passed25knownWebKit/OCRfailed8skipped401.47s (wall403.442s); XML confirms no new
   failure category. The unchanged replay timing check passed on this run, but its earlier timing
   failures remain recorded and must be checked in the final full baseline. Ruffclean; mypy zero.
+
+- I12 pending commit: RED14 failures; a further pre-pad creation regression failed in the first
+  implementation and then passed after unique tab positions were fixed. Final focused69 passed
+  in3.80s (15 new tests), including memory/architecture controls. Full5066passed25knownWebKit/OCRfailed
+  8skipped497.37s (wall500.479s); XML confirms no new failure category and the unchanged benchmark
+  passed again. Ruffclean; mypy zero. Both note-write and session-metadata failure injection prove
+  rollback, including the global revision. No content/history rewrite or partial-success fallback.

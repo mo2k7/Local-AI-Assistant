@@ -1890,31 +1890,34 @@ class MemoryStore:
     def _touch_session(self, session_id: str) -> None:
         session_id = self._canonical_session_id(session_id)
         with self._db_connection() as conn:
-            revision = self._next_session_revision(conn)
-            now = time.time()
-            current = conn.execute(
-                "SELECT title, memory_mode FROM sessions WHERE session_id = ?",
-                (session_id,),
-            ).fetchone()
-            if current is None:
-                raise MemoryStoreError(f"Unknown session: {session_id}")
-            row_hmac = self._compute_session_hmac(
-                session_id=session_id,
-                title=current["title"],
-                memory_mode=current["memory_mode"],
-                updated_at=now,
-            )
-            result = conn.execute(
-                """
-                UPDATE sessions
-                SET updated_at = ?, last_activity = ?, row_hmac = ?,
-                    store_version = ?
-                WHERE session_id = ?
-                """,
-                (now, now, row_hmac, revision, session_id),
-            )
-            if result.rowcount <= 0:
-                raise MemoryStoreError(f"Unknown session: {session_id}")
+            self._touch_session_in_transaction(conn, session_id)
+
+    def _touch_session_in_transaction(self, conn: sqlite3.Connection, session_id: str) -> None:
+        revision = self._next_session_revision(conn)
+        now = time.time()
+        current = conn.execute(
+            "SELECT title, memory_mode FROM sessions WHERE session_id = ?",
+            (session_id,),
+        ).fetchone()
+        if current is None:
+            raise MemoryStoreError(f"Unknown session: {session_id}")
+        row_hmac = self._compute_session_hmac(
+            session_id=session_id,
+            title=current["title"],
+            memory_mode=current["memory_mode"],
+            updated_at=now,
+        )
+        result = conn.execute(
+            """
+            UPDATE sessions
+            SET updated_at = ?, last_activity = ?, row_hmac = ?,
+                store_version = ?
+            WHERE session_id = ?
+            """,
+            (now, now, row_hmac, revision, session_id),
+        )
+        if result.rowcount <= 0:
+            raise MemoryStoreError(f"Unknown session: {session_id}")
 
     # ------------------------------------------------------------------
     # notes CRUD
@@ -2153,6 +2156,57 @@ class MemoryStore:
             if note is not None:
                 notes.append(note)
         return notes
+
+    def reorder_notes(self, session_id: str, note_ids: list[str]) -> bool:
+        """Move listed tabs to the front of their priority group, atomically.
+
+        The session pad stays first, then pinned tabs, then ordinary tabs.
+        Unlisted tabs keep their relative order; content/history are untouched.
+        """
+        session_id = self._canonical_session_id(session_id)
+        if not note_ids or len(set(note_ids)) != len(note_ids):
+            return False
+        with self._db_connection() as conn:
+            # Resolve targets and write their order under the same writer lock.
+            conn.execute("BEGIN IMMEDIATE")
+            rows = conn.execute(
+                """
+                SELECT note_id, is_default_tab, is_pinned, tab_order
+                FROM notes WHERE session_id = ? AND is_deleted = 0
+                ORDER BY is_default_tab DESC, is_pinned DESC, tab_order ASC, updated_at DESC
+                """,
+                (session_id,),
+            ).fetchall()
+            by_id = {row["note_id"]: row for row in rows}
+            if any(note_id not in by_id for note_id in note_ids):
+                return False
+
+            def priority(row: sqlite3.Row) -> int:
+                return 0 if row["is_default_tab"] else (1 if row["is_pinned"] else 2)
+
+            requested = [by_id[note_id] for note_id in note_ids]
+            priorities = [priority(row) for row in requested]
+            if priorities != sorted(priorities):
+                return False
+            selected = set(note_ids)
+            remaining = [row for row in rows if row["note_id"] not in selected]
+            ordered = sorted([*requested, *remaining], key=priority)
+            changed = False
+            next_tab_order = 1
+            for row in ordered:
+                tab_order = 0 if row["is_default_tab"] else next_tab_order
+                if not row["is_default_tab"]:
+                    next_tab_order += 1
+                if row["tab_order"] == tab_order:
+                    continue
+                conn.execute(
+                    "UPDATE notes SET tab_order = ? WHERE session_id = ? AND note_id = ?",
+                    (tab_order, session_id, row["note_id"]),
+                )
+                changed = True
+            if changed:
+                self._touch_session_in_transaction(conn, session_id)
+        return True
 
     def get_note(self, session_id: str, note_id: str) -> dict[str, object] | None:
         """Get a single note by ID. Returns None if not found or deleted."""
