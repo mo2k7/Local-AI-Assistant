@@ -480,6 +480,9 @@ _MAX_LABEL_IN_TEXT = 80
 _MAX_COMMAND_IN_TEXT = 500
 
 
+SHELL_WRITES_HEADING = "Writes outside allowed folders (one path per line):"
+
+
 def shell_rights_lines(rights: Any) -> list[str]:
     """Ruling 75: what a run_shell needs beyond the default sandbox, one card line each
     (the app shows the same lines from the card's ``shell_rights``)."""
@@ -490,7 +493,9 @@ def shell_rights_lines(rights: Any) -> list[str]:
         lines.append("Needs: network access")
     paths = [str(p) for p in rights.get("extra_write_paths") or []]
     if paths:
-        lines.append("Writes outside allowed folders: " + ", ".join(_visible(p) for p in paths))
+        # Ruling 75b: one path per line, never joined (the app shows the same lines).
+        lines.append(SHELL_WRITES_HEADING)
+        lines.extend(_visible(p) for p in paths)
     if rights.get("allow_open") is True:
         lines.append("Opens apps or files (open)")
     return lines

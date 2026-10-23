@@ -181,7 +181,7 @@ Each of these **taints** the field (refused; accepted behaviour, fails closed):
   - in a text area, a Return that moves focus stops typing.
 - **`open_app`:** finds apps directly inside `/Applications`, one subfolder deep (Adobe-style), and in `~/Applications`, and refuses anything else.
 - **`run_shell`:**
-  - it runs sandboxed (S7): writing outside the allowed folders or reaching the network fails unless the SHELL card listed that right ("Needs: network access", "Writes outside allowed folders: …") and you approved it with Touch ID; the next step's history shows the command's (redacted) output;
+  - it runs sandboxed (S7): writing outside the allowed folders or reaching the network fails unless the SHELL card listed that right ("Needs: network access", "Writes outside allowed folders (one path per line):" with every path on its own line) and you approved it with Touch ID after reading the details to the end; the next step's history shows the command's (redacted) output;
   - a long command is killed with its process group on Stop and on the kill switch;
   - a child that daemonises (`setsid`, `nohup … &`, `open -a`) is **not** killed. This is a documented limit; confirm you understand it.
 - **Precise text edits:** `select_text` and `set_value` (undo) edit the exact range in TextEdit and Notes.

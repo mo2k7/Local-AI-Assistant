@@ -255,5 +255,6 @@ def test_run_shell_act_and_result_fixtures_are_the_doc_examples() -> None:
     text = doc_text()
     for needle in ("C19", "modelOutput", "4000 characters", "…[N chars omitted]…",
                    "never written to the audit log", "§3.2.1", "computer_shell_result",
-                   "Needs: network", "Writes outside allowed folders", "R28"):
+                   "Needs: network", "Writes outside allowed folders (one path per line):", "R28",
+                   "R75b"):
         assert needle in text, needle

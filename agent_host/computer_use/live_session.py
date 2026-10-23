@@ -37,6 +37,7 @@ from agent_host.computer_use.actions import (
     InvalidAction,
     PlannedAction,
     canonical_combo,
+    shell_rights_problem,
     to_payload,
     validate_action,
 )
@@ -2241,6 +2242,9 @@ class LiveSession:
             return action, f"Not run: {_one_line(verdict, 400)}"
         if not isinstance(verdict, ComputerShellRights):
             return action, "The command couldn't be analysed, so it was not run."
+        problem = shell_rights_problem(verdict.extra_write_paths)
+        if problem is not None:  # Ruling 75b: never a card that can't show it all
+            return action, f"Not run: {problem}"
         return replace(action, args={**action.args, "rights": verdict.to_payload()}), None
 
     def _audit_shell_result(self, action: PlannedAction, result: ActResult | None) -> None:

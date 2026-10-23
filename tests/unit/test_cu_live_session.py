@@ -3319,7 +3319,8 @@ async def test_run_shell_rights_reach_the_card_and_the_act() -> None:
     assert h.actuator.payloads[0]["rights"] == rights
     [verdict] = h.prompt.asked
     assert "Needs: network access" in verdict.full_what
-    assert "Writes outside allowed folders: /Volumes/Out/r.txt" in verdict.full_what
+    assert ("Writes outside allowed folders (one path per line):\n/Volumes/Out/r.txt"
+            in verdict.full_what)
     assert h.prompt.actions[0].args["rights"] == rights
 
 
@@ -3476,3 +3477,28 @@ async def test_scenario_network_command_shows_and_carries_its_rights(tmp_path: A
     [record] = audit.named("computer_shell_result")
     assert record["exit_code"] == 0 and record["duration_ms"] == 120
     assert command not in json.dumps(audit.events) and str(outside) not in json.dumps(audit.events)
+
+
+
+@pytest.mark.asyncio
+async def test_rights_too_large_or_unsafe_for_one_card_are_refused() -> None:
+    # Ruling 75b: the card must show every right the latch would cover, in full.
+    from agent_host.contracts.types.computer_shell import ComputerShellRights
+
+    many = tuple(f"/Volumes/Out/f{i}.txt" for i in range(9))
+    long = ("/Volumes/" + "x" * 520,)
+    total = tuple(f"/Volumes/{i}/" + "y" * 400 for i in range(6))
+    unsafe = ("/Volumes/Out/\u202etxt.exe", "/Volumes/Out/a\u200bb", "/Volumes/Out/a\u2028b",
+              "/Volumes/Out/a\tb", "/Volumes/\u0301combining")
+    for paths, needle in ((many, "too many"), (long, "too many"), (total, "too many"),
+                          *(((p,), "can't be approved") for p in unsafe)):
+        h = _rights_harness(lambda c, w, paths=paths: ComputerShellRights(extra_write_paths=paths))
+        await h.run()
+        assert h.actuator.payloads == [] and h.prompt.asked == [], paths
+        assert needle in _shell_entry(h).note, paths
+    # Eight plain paths fit and each is its own card line.
+    eight = tuple(f"/Volumes/Out/f{i}.txt" for i in range(8))
+    h = _rights_harness(lambda c, w: ComputerShellRights(extra_write_paths=eight))
+    assert (await h.run()).ok
+    lines = h.prompt.asked[0].full_what.splitlines()
+    assert lines[-8:] == list(eight) and ", " not in "\n".join(lines[1:])

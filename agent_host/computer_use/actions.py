@@ -20,7 +20,7 @@ import copy
 import math
 import re
 import unicodedata
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlsplit
@@ -919,6 +919,40 @@ def _hidden_in_command(ch: str) -> bool:
         # format (bidi, zero-width), unassigned, private use, surrogate
         or unicodedata.category(ch) in ("Cf", "Cn", "Co", "Cs")
     )
+
+
+#: Ruling 75b: a run_shell's rights must fit IN FULL on one approval card (one path per
+#: line); the app refuses anything larger (``ShellRunRights.maxPaths`` and friends).
+MAX_SHELL_WRITE_PATHS = 8
+MAX_SHELL_PATH_BYTES = 512
+MAX_SHELL_PATHS_TOTAL_BYTES = 2048
+
+
+def shell_path_acceptable(path: str) -> bool:
+    """Ruling 75b: an approvable outside-write path is absolute, at most 512 UTF-8 bytes,
+    has none of the characters a command may not contain, no tab or newline either, and no
+    path component that starts with a combining mark (the app checks the same)."""
+    if not path.startswith("/") or len(path.encode("utf-8")) > MAX_SHELL_PATH_BYTES:
+        return False
+    if any(ch in "\t\n" or _hidden_in_command(ch) for ch in path):
+        return False
+    return not any(part and unicodedata.category(part[0]).startswith("M")
+                   for part in path.split("/"))
+
+
+def shell_rights_problem(paths: Sequence[str]) -> str | None:
+    """Why these outside-write paths can't be put on a card (Ruling 75b), or ``None``."""
+    if (len(paths) > MAX_SHELL_WRITE_PATHS
+            or any(len(p.encode("utf-8")) > MAX_SHELL_PATH_BYTES for p in paths)
+            or sum(len(p.encode("utf-8")) for p in paths) > MAX_SHELL_PATHS_TOTAL_BYTES):
+        return (f"the command would write to too many or too long places outside the allowed "
+                f"folders to show in full on the approval card (at most "
+                f"{MAX_SHELL_WRITE_PATHS} paths, {MAX_SHELL_PATH_BYTES} bytes each, "
+                f"{MAX_SHELL_PATHS_TOTAL_BYTES} in all). Split it into smaller steps.")
+    if not all(shell_path_acceptable(p) for p in paths):
+        return ("a path the command writes outside the allowed folders has a control, format, "
+                "invisible or combining character, so it can't be approved. Use a plain path.")
+    return None
 
 
 def _check_wait(name: str, args: Mapping[str, Any], state: ScreenState) -> _Result:

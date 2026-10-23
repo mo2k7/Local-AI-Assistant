@@ -1051,13 +1051,19 @@ paths outside the allowed roots (its outside writes plus the protected `.git` pa
 repository-creating or config-writing git command needs, Rulings 48/57/60/60c/67) and
 LaunchServices for `open` become the action's `rights` `{network, extra_write_paths,
 allow_open}`. The SHELL card shows them as `shell_rights` (one line each: "Needs: network
-access", "Writes outside allowed folders: <paths>", "Opens apps or files (open)"), and the
+access", "Writes outside allowed folders (one path per line):" followed by each path verbatim on
+its own line, never joined, "Opens apps or files (open)"), and the
 owner's Touch ID approval latches the command bytes together with exactly that rights set: an
 act whose `rights` differ in any way (a flag, a path, their order) finds no approval and is
 refused. A run with any right is an elevated run for that one command (R28: the fixed base
 environment and the validated cwd, never the carried exports); the app validates each path as
 it does for a chat run (no symlink in a writable component, never into a protected folder) and
-refuses the run otherwise. A command that needs nothing extra sends `rights` with every flag
+refuses the run otherwise. The card shows exactly what the latch authorises (R75b): at most 8
+paths, each absolute, at most 512 bytes and 2 KB in all, with no control, format, bidi, invisible
+or separator character, no tab or newline and no path component starting with a combining mark;
+the backend refuses a larger or unsafe set before any card (the app refuses it too), the rights
+sit inside the card's scrolled details after the command, and Allow arms only once those details
+have been seen to their end (a shortened line keeps Allow disabled). A command that needs nothing extra sends `rights` with every flag
 off and runs in the default sandbox. What the chat shell refuses (interactive, full-screen,
 password or app-control commands) is refused before any card, with guidance for the model; so is
 `sudo`, which has no computer-use path; and a command the classifier fails on is never run. A
