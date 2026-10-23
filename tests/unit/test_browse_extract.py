@@ -128,3 +128,28 @@ def test_compact_tool_payload_uses_only_policy_filtered_content(monkeypatch):
     assert "content" not in output  # Do not send the article twice to the model.
     assert output["tables"] == [] and len(output["links_of_interest"]) <= 10
     assert output["content_trust_level"] == "untrusted_external_data"
+
+
+def test_tables_come_from_table_rows_not_dashes_in_code():
+    """Lane B browse M3: a header-less table was missed and a fenced code block with
+    '---' was reported as a table."""
+    from agent_host.adapters.tools.browse_web import content
+
+    html = (
+        "<html><body><article><h1>Prices</h1>"
+        "<p>Intro paragraph with enough words to count as text for extraction here.</p>"
+        "<table><tr><td>Plan</td><td>Price</td></tr><tr><td>Basic</td><td>$5</td></tr>"
+        "<tr><td>Pro</td><td>$9</td></tr></table>"
+        "<table><thead><tr><th>Name</th><th>Qty</th></tr></thead>"
+        "<tbody><tr><td>Apple</td><td>3</td></tr></tbody></table>"
+        "<pre><code>Header\n------\na | b\n--- | ---\n</code></pre>"
+        "<p>More words in another paragraph so the article is long enough to keep.</p>"
+        "<p>Setext heading below</p><p>A line\n---\nwith dashes</p>"
+        "</article></body></html>"
+    )
+    extracted = content._extract_content_from_html(html, "https://example.com/p")
+    tables = content.compact_fields(extracted["content"], "https://example.com/p")["tables"]
+    assert tables == [
+        "| Plan | Price |\n| --- | --- |\n| Basic | $5 |\n| Pro | $9 |",
+        "| Name | Qty |\n|---|---|\n| Apple | 3 |",
+    ]

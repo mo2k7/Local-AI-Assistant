@@ -365,11 +365,46 @@ def _markdown_table(table: Any) -> str:
     return "\n".join(lines)
 
 
+_TABLE_SEPARATOR = re.compile(r"^\|(?:\s*:?-{3,}:?\s*\|)+$")
+
+
+def markdown_tables(text: str) -> list[str]:
+    """Pipe tables in extracted Markdown: runs of 2+ `| … |` rows outside code fences.
+
+    Header-less HTML tables arrive without a separator row; one is added after the
+    first row so every returned table is valid Markdown.
+    """
+    tables: list[str] = []
+    rows: list[str] = []
+    fenced = False
+
+    def flush() -> None:
+        if len(rows) >= 2:
+            table = list(rows)
+            if not _TABLE_SEPARATOR.match(table[1].replace(" ", "")):
+                cells = table[0].strip("|").count("|") + 1
+                table.insert(1, "| " + " | ".join(["---"] * cells) + " |")
+            tables.append("\n".join(table))
+        rows.clear()
+
+    for line in text.splitlines():
+        stripped = line.strip()
+        if stripped.startswith(("```", "~~~")):
+            flush()
+            fenced = not fenced
+            continue
+        if not fenced and len(stripped) > 2 and stripped[0] == "|" and stripped[-1] == "|":
+            rows.append(stripped)
+        else:
+            flush()
+    flush()
+    return tables
+
+
 def compact_fields(text: str, url: str) -> dict[str, Any]:
     """Derive secondary fields from the same final, policy-filtered text."""
     text = compact_text(text)
-    tables = [block for block in text.split("\n\n")
-              if re.search(r"(?m)^\|?\s*:?-{3,}", block)]
+    tables = markdown_tables(text)
     links = []
     seen = set()
     for label, target in re.findall(r"(?<!!)\[([^]\n]{1,200})\]\(([^)\s]{1,2048})\)", text):
