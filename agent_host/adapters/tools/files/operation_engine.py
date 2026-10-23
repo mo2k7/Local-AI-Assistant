@@ -886,12 +886,7 @@ class FileOperationEngine:
         )
         resolved_dest.parent.mkdir(parents=True, exist_ok=True)
         if src_path.is_dir():
-            shutil.copytree(
-                str(src_path),
-                str(resolved_dest),
-                dirs_exist_ok=False,
-                symlinks=True,
-            )
+            _copy_tree_nofollow(src_path, resolved_dest)
         else:
             _copy_file_nofollow(src_path, resolved_dest)
         self._journal(
@@ -1034,17 +1029,43 @@ class FileOperationEngine:
 
 
 def _copy_file_nofollow(src: Path, dest: Path) -> None:
-    """``shutil.copy2`` for one file, but the destination is created atomically with
-    O_EXCL | O_NOFOLLOW: it is never written through a symlink, nor over an existing
+    """``shutil.copy2`` for one file, but neither end is followed if it is a symlink:
+    the source opens with O_NOFOLLOW and the destination is created atomically with
+    O_EXCL | O_NOFOLLOW, so it is never written through a link nor over an existing
     name (Ruling 81a, third addendum)."""
-    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
-    fd = os.open(dest, flags, 0o600)
+    cloexec = getattr(os, "O_CLOEXEC", 0)
+    source_fd = os.open(src, os.O_RDONLY | os.O_NOFOLLOW | cloexec)
     try:
-        with open(src, "rb") as source, os.fdopen(fd, "wb", closefd=False) as target:
-            shutil.copyfileobj(source, target, 1024 * 1024)
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | cloexec
+        fd = os.open(dest, flags, 0o600)
+        try:
+            with os.fdopen(source_fd, "rb", closefd=False) as source, \
+                    os.fdopen(fd, "wb", closefd=False) as target:
+                shutil.copyfileobj(source, target, 1024 * 1024)
+        finally:
+            os.close(fd)
     finally:
-        os.close(fd)
+        os.close(source_fd)
     shutil.copystat(src, dest, follow_symlinks=False)
+
+
+def _copy_tree_nofollow(src: Path, dest: Path) -> None:
+    """Copy a folder tree. Ruling 81a (fourth addendum): files never creates symlinks,
+    so a link met here (placed after the guard looked) stops the copy instead of being
+    followed or recreated."""
+    os.mkdir(dest)
+    for folder, directories, names in os.walk(src, followlinks=False):
+        base = Path(folder)
+        target_base = dest / base.relative_to(src)
+        for name in directories:
+            if (base / name).is_symlink():
+                raise _GuardStop(f"{base / name} is a symbolic link; files never copies links")
+            os.mkdir(target_base / name)
+        for name in names:
+            if (base / name).is_symlink():
+                raise _GuardStop(f"{base / name} is a symbolic link; files never copies links")
+            _copy_file_nofollow(base / name, target_base / name)
+        shutil.copystat(base, target_base, follow_symlinks=False)
 
 
 class _OpError(Exception):

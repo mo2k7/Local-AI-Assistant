@@ -392,62 +392,104 @@ def test_a_live_hook_anywhere_in_the_tree_is_refused(files, home: Path):
     assert not (home / "proj/kit").exists()
 
 
-def test_a_tree_with_a_symlink_is_protected_and_the_link_is_copied_as_a_link(files,
-                                                                           home: Path):
+@pytest.mark.parametrize("op", ["copy", "move"])
+@pytest.mark.parametrize("target", ["a.txt", ".zshrc", "proj/.git/hooks", "../outside"])
+def test_a_tree_holding_any_symlink_is_refused(files, home: Path, op: str, target: str):
+    """Ruling 81a (fourth addendum): files never creates symlinks, whatever they point at."""
     kit = home / "Downloads" / "linked"
     kit.mkdir()
     (kit / "a.txt").write_text("a")
-    (kit / "alias").symlink_to("a.txt")
-    plan, request = card(files, [{"op": "copy", "from": str(kit),
-                                  "to": str(home / "proj/linked")}])
-    assert request.requires_owner_auth and request.risk == "high"
-    result, _ = apply(files, plan["plan_id"])
-    assert result["output"]["ok"] and (home / "proj/linked/alias").is_symlink()
-    assert os.readlink(home / "proj/linked/alias") == "a.txt"
-
-
-@pytest.mark.parametrize("target", [".zshrc", "proj/.git/hooks", "../outside"])
-def test_a_link_pointing_at_a_protected_place_or_outside_is_never_placed(files, home: Path,
-                                                                        target: str):
-    kit = home / "Downloads" / "linked"
-    kit.mkdir()
-    (kit / "alias").symlink_to(home / target)
-    plan, _request = card(files, [{"op": "copy", "from": str(kit),
-                                   "to": str(home / "proj/linked")}])
-    result, _ = apply(files, plan["plan_id"])
-    assert not result["output"]["ok"]
-    assert not (home / "proj/linked/alias").is_symlink()
+    (kit / "alias").symlink_to(home / target if target != "a.txt" else "a.txt")
+    message = refused(files, "propose", ops=[
+        {"op": op, "from": str(kit), "to": str(home / "proj/linked")}])
+    assert message.endswith("This folder contains symbolic links; use the shell tool to copy it.")
+    assert not (home / "proj/linked").exists() and (kit / "alias").is_symlink()
 
 
 # --- Ruling 81a, third addendum: enforcement at run time, op by op ------------------------
 
 
 def test_op1_places_a_link_to_hooks_and_op2_writes_through_it(files, home: Path):
-    """op1 copies a link to .git/hooks; op2 writes pre-commit through it. Lexical checks
-    before the run can't see that; the engine's run-time check refuses op2."""
+    """op1 copies a link to .git/hooks; op2 writes pre-commit through it. files never
+    creates the link, so the plan is refused and the hook never exists."""
     hooks = home / "proj" / ".git" / "hooks"
-    link = home / "Downloads" / "hooklink"
-    link.symlink_to(hooks, target_is_directory=True)
     kit = home / "Downloads" / "kit2"
     kit.mkdir()
-    os.symlink(hooks, kit / "h")  # the tree holds a link: the card needs Touch ID
-    plan = call(files, "propose", ops=[
+    os.symlink(hooks, kit / "h")
+    message = refused(files, "propose", ops=[
         {"op": "copy", "from": str(kit), "to": str(home / "proj/kit2")},
+        {"op": "copy", "from": str(home / "Downloads/helper.sh"),
+         "to": str(home / "proj/kit2/h/pre-commit")},
+    ])
+    assert "symbolic links" in message
+    assert not (hooks / "pre-commit").exists()
+
+
+def test_a_link_that_appears_before_op2_runs_never_redirects_its_write(
+    files, home: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """The run-time boundary: the plan was checked and approved while proj/kit2/h was an
+    ordinary folder; by the time the engine runs, h is a link to .git/hooks (another
+    process, or an earlier op). The op writing pre-commit through it stops, every later op
+    stops too, and the hook never exists."""
+    hooks = home / "proj" / ".git" / "hooks"
+    (home / "proj" / "kit2" / "h").mkdir(parents=True)
+    plan = call(files, "propose", ops=[
         {"op": "copy", "from": str(home / "Downloads/helper.sh"),
          "to": str(home / "proj/kit2/h/pre-commit")},
         {"op": "copy", "from": str(home / "Downloads/agent.plist"),
          "to": str(home / "proj/after.plist")},
     ])
+    engine = files[0].changes.engine
+    run = engine.execute
+
+    def swap_then_run(arguments):
+        (home / "proj" / "kit2" / "h").rmdir()
+        os.symlink(hooks, home / "proj" / "kit2" / "h")
+        return run(arguments)
+
+    monkeypatch.setattr(engine, "execute", swap_then_run)
+    result, _seen = apply(files, plan["plan_id"])
+    output = result["output"]
+    assert not output["ok"] and not (hooks / "pre-commit").exists()
+    stopped = [row for row in output["results"] if row.get("stopped")]
+    assert stopped and stopped[0]["index"] == 0 and "hook" in stopped[0]["error"]
+    assert output["results"][-1].get("skipped") and "stopped at op 0" in \
+        output["results"][-1]["error"]
+    assert not (home / "proj/after.plist").exists()
+
+
+def test_approval_covers_exactly_the_protected_paths_on_the_card(
+    files, home: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Ruling 81a (fourth addendum): approve a plan showing protected path A; when the run
+    would touch protected path B instead, the op stops at B."""
+    (home / ".config").mkdir()
+    (home / ".ssh").mkdir()
+    (home / "proj" / "sub").mkdir()
+    plan = call(files, "propose", ops=[
+        {"op": "copy", "from": str(home / "Downloads/agent.plist"),
+         "to": str(home / ".config/a.plist")},
+        {"op": "copy", "from": str(home / "Downloads/helper.sh"),
+         "to": str(home / "proj/sub/b.sh")},
+    ])
+    engine = files[0].changes.engine
+    run = engine.execute
+
+    def swap_then_run(arguments):
+        (home / "proj" / "sub").rmdir()
+        os.symlink(home / ".ssh", home / "proj" / "sub")
+        return run(arguments)
+
+    monkeypatch.setattr(engine, "execute", swap_then_run)
     result, seen = apply(files, plan["plan_id"])
     assert seen[0].requires_owner_auth
+    assert any(".config/a.plist" in reason for reason in seen[0].reasons)
     output = result["output"]
-    assert not output["ok"]
-    assert not (hooks / "pre-commit").exists()
-    stopped = [row for row in output["results"] if row.get("stopped")]
-    assert stopped and ("hook" in stopped[0]["error"] or "protected" in stopped[0]["error"])
-    # Every later op is stopped too, and says why.
-    assert output["results"][-1].get("skipped")
-    assert not (home / "proj/after.plist").exists()
+    assert (home / ".config/a.plist").exists()          # A: on the card, approved
+    assert not (home / ".ssh/b.sh").exists()            # B: not on the card
+    [stop] = [row for row in output["results"] if row.get("stopped")]
+    assert stop["index"] == 1 and "did not show" in stop["error"]
 
 
 def test_a_dangling_link_at_the_destination_is_never_written_through(files, home: Path):
@@ -476,7 +518,8 @@ def test_a_symlinked_hooks_folder_is_refused(files, home: Path):
                                         target_is_directory=True)
     message = refused(files, "propose", ops=[
         {"op": "copy", "from": str(kit), "to": str(home / "proj/repo")}])
-    assert "hook" in message or "symlink" in message
+    assert "symbolic links" in message
+    assert not (home / "proj/repo").exists()
 
 
 def test_a_tree_with_a_git_folder_is_protected(files, home: Path):

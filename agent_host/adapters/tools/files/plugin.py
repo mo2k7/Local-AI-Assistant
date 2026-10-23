@@ -111,6 +111,7 @@ class _ApprovalPermit:
     plan_id: str
     digest: str
     owner_auth: bool = False  # the card required (and so got) the owner's Touch ID
+    protected_paths: frozenset[str] = frozenset()  # exactly what that card showed
 
 
 class FilesPlugin:
@@ -218,13 +219,14 @@ class FilesPlugin:
         if arguments.get("action") == "apply":
             plan_id = str(arguments["plan_id"])
             try:
-                digest, request = await asyncio.to_thread(self.changes.review, plan_id)
+                digest, request, shown = await asyncio.to_thread(
+                    self.changes.review_with_paths, plan_id)
             except ValueError as exc:
                 raise ToolExecutionError(str(exc), error_type="validation") from exc
             if ctx.request_approval is not None:
                 decision = await ctx.request_approval(request)
                 if decision == "once":
-                    permit = _ApprovalPermit(plan_id, digest, request.requires_owner_auth)
+                    permit = _ApprovalPermit(plan_id, digest, request.requires_owner_auth, shown)
             if permit is None:
                 raise ToolExecutionError(
                     "File changes denied: owner approval required", error_type="permission"
@@ -295,6 +297,8 @@ class FilesPlugin:
                             arguments,
                             approved_digest=permit.digest if permit and matches else None,
                             approved_owner_auth=bool(permit and matches and permit.owner_auth),
+                            approved_paths=(permit.protected_paths if permit and matches
+                                            else frozenset()),
                         ))
                     return Success(self.changes.direct(arguments))
             if arguments.get("action") == "find":
