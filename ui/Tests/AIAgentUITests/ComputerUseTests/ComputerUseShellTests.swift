@@ -106,7 +106,7 @@ struct ComputerUseShellTests {
         let report = try #require(r["shell"] as? [String: Any])
         #expect(report["exit_code"] as? Int == 0 && report["cwd"] as? String == shells.fixture.home.path)
         #expect(Set(report.keys) == ["cwd", "exit_code", "signal", "duration_ms", "truncated_bytes",
-                                     "timed_out", "stopped", "ran"])
+                                     "timed_out", "stopped", "ran", "git_quarantined"])
         #expect(report["ran"] as? Bool == true)
         // It ran in the computer-use session's own shell, keyed by its id.
         #expect(shells.sessions.map(\.id) == [shell.currentSessionId])

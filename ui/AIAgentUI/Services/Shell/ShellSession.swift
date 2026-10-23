@@ -51,6 +51,9 @@ struct ShellRunResult: Sendable, Equatable {
     var modelOutputTruncatedBytes: Int = 0
     /// The signal that ended the shell (B-M5); nil when it exited normally.
     var signal: Int32? = nil
+    /// Ruling 77e: new `.git` folders this run created that failed the post-run
+    /// check and were moved aside (`.git.quarantined-<timestamp>`).
+    var gitQuarantined: Int = 0
 }
 
 /// One chat's shell. Rulings 56 / 62a: NOT a persistent bash — each command
@@ -252,6 +255,8 @@ actor ShellSession {
         // model's filtered exported vars and cwd (Ruling 56). Either way it is
         // a FRESH `bash -c` process, so functions/aliases/options never persist.
         let elevated = r.allowNetwork || !resolvedExtra.isEmpty || r.allowOpen
+        // Ruling 77d/e: the `.git` folders this run may create (absent at the start).
+        let newGitDirs = resolvedExtra.filter { SandboxProfile.isGitDirectory($0) && !Self.lexists($0.path) }
         // F3 / Ruling 62c: resolve the cwd before spawning; if the carried one
         // no longer exists, fall back to the session start dir then home and
         // tell the model.
@@ -342,13 +347,19 @@ actor ShellSession {
 
         let hint = Self.commandHint(output: collector.modelOutput, command: r.command, cwd: newCwd, home: home,
                                     exitCode: exitCode)
+        // Ruling 77e: a new `.git` the run created must be a real, clean repository.
+        let quarantine = Self.quarantineUnsafeGitDirs(newGitDirs)
+        let notices = [notice] + quarantine.map { Optional($0) }
+        let combinedNotice = notices.compactMap { $0 }.joined(separator: "\n")
         return ShellRunResult(exitCode: exitCode, durationMs: Self.ms(since: started), cwd: newCwd,
                               timedOut: end == .timeout, stopped: end == .stopped || stoppedAfterLaunch,
                               refused: end == .prompt ? Self.promptRefusal : nil,
                               truncatedBytes: collector.truncated, hint: hint,
                               resolvedExtraWritePaths: resolvedExtra.map(\.path), backgroundPid: backgroundPid,
-                              notice: notice, modelOutput: collector.modelOutput,
-                              modelOutputTruncatedBytes: collector.modelOutputTruncatedBytes, signal: signal)
+                              notice: combinedNotice.isEmpty ? nil : combinedNotice,
+                              modelOutput: collector.modelOutput,
+                              modelOutputTruncatedBytes: collector.modelOutputTruncatedBytes, signal: signal,
+                              gitQuarantined: quarantine.count)
     }
 
     /// S4b hook: `env_overrides` are for their one run. A variable the report
@@ -525,6 +536,7 @@ actor ShellSession {
         guard Self.envNamePattern.firstMatch(
             in: name, range: NSRange(location: 0, length: (name as NSString).length)) != nil else { return false }
         if neverCarried.contains(name) { return false }
+        if archiveToolVariables.contains(name.uppercased()) { return false }
         let u = name.uppercased()
         if programVariables.contains(u) || u.hasPrefix("PKG_CONFIG") { return false }
         for suffix in ["LIB", "LIBS", "PATH", "PATHS", "_HOME", "HOME", "RC", "RCFILE", "OPTS", "OPTIONS",
@@ -536,7 +548,9 @@ actor ShellSession {
                        "PROFILE", "PROFILE_USER", "PROFILE_SITE",
                        // Final verification: names that pick a pager, browser, interpreter,
                        // password helper, diff program or interpreter version.
-                       "PAGER", "BROWSER", "PYTHON", "ASKPASS", "DIFF", "_VERSION", "_ENVIRONMENT", "_PROCESS_START"]
+                       "PAGER", "BROWSER", "PYTHON", "ASKPASS", "DIFF", "_VERSION", "_ENVIRONMENT", "_PROCESS_START",
+                       // Ruling 77e: names an archive / sync tool reads as options or a program.
+                       "RSH", "OPT"]
         where u.hasSuffix(suffix) { return false }
         if u.contains("_CONFIG") || u.contains("CONFIG_") { return false }
         for prefix in ["LD_", "DYLD_", "BASH", "ENV", "GIT_", "PYTHON", "PERL", "RUBY", "GEM_", "BUNDLE_",
@@ -717,6 +731,100 @@ actor ShellSession {
         try? FileManager.default.removeItem(at: sessionDir)
     }
 
+    // MARK: New repository check (Ruling 77e)
+
+    private static func lexists(_ path: String) -> Bool {
+        var st = stat()
+        return lstat(path, &st) == 0
+    }
+
+    /// Why a `.git` created under a grant is unsafe, or nil: it must be a real
+    /// directory (not a symlink, file or gitfile) whose real path is `<repo>/.git`,
+    /// with no hooks but git's `*.sample` files and no config key that runs a
+    /// program (core.hooksPath / fsmonitor / sshCommand, filter.*, diff.*.command,
+    /// *.textconv, include*).
+    static func gitDirProblem(_ git: URL) -> String? {
+        var st = stat()
+        guard lstat(git.path, &st) == 0 else { return nil }                  // not created: fine
+        guard (st.st_mode & S_IFMT) == S_IFDIR else { return "it is not a real folder" }
+        let repo = git.deletingLastPathComponent()
+        guard let real = SandboxProfile.canonicalPath(git.path),
+              let repoReal = SandboxProfile.canonicalPath(repo.path),
+              normalise(real) == normalise(repoReal + "/.git") else { return "it resolves outside its repository" }
+        let hooks = git.appendingPathComponent("hooks")
+        if lstat(hooks.path, &st) == 0 {
+            guard (st.st_mode & S_IFMT) == S_IFDIR else { return "its hooks entry is not a folder" }
+            let entries = (try? FileManager.default.contentsOfDirectory(atPath: hooks.path)) ?? ["?"]
+            if let hook = entries.first(where: { !$0.hasSuffix(".sample") }) { return "it has a hook (\(hook))" }
+            for entry in entries {
+                guard lstat(hooks.appendingPathComponent(entry).path, &st) == 0,
+                      (st.st_mode & S_IFMT) == S_IFREG else { return "a hook sample is not a plain file" }
+            }
+        }
+        let config = git.appendingPathComponent("config")
+        if lstat(config.path, &st) == 0 {
+            guard (st.st_mode & S_IFMT) == S_IFREG, st.st_size <= 1_048_576,
+                  let text = try? String(contentsOf: config, encoding: .utf8) else { return "its config can't be read" }
+            if let key = dangerousGitConfigKey(text) { return "its config sets \(key)" }
+        }
+        return nil
+    }
+
+    /// The first config key that makes git run a program, or nil.
+    static func dangerousGitConfigKey(_ text: String) -> String? {
+        var section = "", subsection = ""
+        for raw in text.split(whereSeparator: \.isNewline) {
+            let line = raw.trimmingCharacters(in: .whitespaces)
+            if line.isEmpty || line.hasPrefix("#") || line.hasPrefix(";") { continue }
+            if line.hasPrefix("[") {
+                let inner = line.dropFirst().prefix { $0 != "]" }
+                let parts = inner.split(separator: " ", maxSplits: 1)
+                let head = parts.first.map(String.init) ?? ""
+                if parts.count > 1 {
+                    section = head.lowercased()
+                    subsection = String(parts[1]).trimmingCharacters(in: CharacterSet(charactersIn: "\""))
+                } else if let dot = head.firstIndex(of: ".") {
+                    section = String(head[..<dot]).lowercased()
+                    subsection = String(head[head.index(after: dot)...])
+                } else {
+                    section = head.lowercased()
+                    subsection = ""
+                }
+                if section.hasPrefix("include") { return section }
+                if section == "filter" { return "filter.\(subsection)" }
+                continue
+            }
+            let key = line.split(separator: "=", maxSplits: 1).first.map {
+                $0.trimmingCharacters(in: .whitespaces).lowercased() } ?? ""
+            let full = subsection.isEmpty ? "\(section).\(key)" : "\(section).\(subsection).\(key)"
+            if section == "core", ["hookspath", "fsmonitor", "sshcommand"].contains(key) { return full }
+            if section == "diff", key == "command" { return full }
+            if key == "textconv" { return full }
+        }
+        return nil
+    }
+
+    /// Moves every unsafe new `.git` aside (app-side, inside its repository) and
+    /// returns one notice per folder moved (or that could not be moved).
+    static func quarantineUnsafeGitDirs(_ gits: [URL], now: Date = Date()) -> [String] {
+        var notices: [String] = []
+        for git in gits {
+            guard let problem = gitDirProblem(git) else { continue }
+            let stamp = Int(now.timeIntervalSince1970)
+            let target = git.deletingLastPathComponent().appendingPathComponent(".git.quarantined-\(stamp)")
+            do {
+                try FileManager.default.moveItem(at: git, to: target)
+                notices.append("The new repository's .git was moved to \(target.lastPathComponent) because \(problem); "
+                               + "nothing will run from it.")
+            } catch {
+                notices.append("The new repository's .git is unsafe (\(problem)) and could not be moved aside; "
+                               + "do not use it.")
+            }
+            DebugLogger.log("shell_git_quarantined", fields: ["moved": String(notices.last?.hasPrefix("The new") ?? false)])
+        }
+        return notices
+    }
+
     // MARK: Hints
 
     static let psHintText = "ps/top can't run in the sandbox (they are setuid). "
@@ -862,6 +970,11 @@ actor ShellSession {
 
     /// Variables never copied between shells (bash's own bookkeeping).
     static let neverCarried: Set<String> = ["PWD", "OLDPWD", "SHLVL", "_", "SHELLOPTS", "BASHOPTS", "BASHPID"]
+
+    /// Ruling 77e: variables archive and sync tools read as options or programs.
+    static let archiveToolVariables: Set<String> = [
+        "ZIP", "UNZIP", "ZIPOPT", "UNZIPOPT", "RSYNC_RSH", "RSYNC_CONNECT_PROG", "TAR_OPTIONS", "GZIP",
+        "BZIP2", "XZ_OPT", "ZSTD_CLEVEL"]
 
     // MARK: Privileged (sudo) — Rulings 26, 47
 

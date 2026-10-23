@@ -74,6 +74,7 @@ enum ShellWire {
         if let path, !path.isEmpty { params["path"] = path }
         let hint = [result.hint, result.notice].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n")
         if !hint.isEmpty { params["hint"] = hint }
+        if result.gitQuarantined > 0 { params["git_quarantined"] = result.gitQuarantined }   // Ruling 77e
         if background, let pid = result.backgroundPid {
             params["background_pid"] = Int(pid)
             if let logPath { params["log_path"] = logPath }

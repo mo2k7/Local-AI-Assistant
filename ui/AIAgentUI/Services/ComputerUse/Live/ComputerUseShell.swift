@@ -43,6 +43,8 @@ struct ShellRunReport: Sendable, Equatable {
     let stopped: Bool
     /// False when the engine refused the run before spawning anything (M7).
     let ran: Bool
+    /// Ruling 77e: new `.git` folders moved aside after the run.
+    let gitQuarantined: Int
 
     init(_ result: ShellRunResult) {
         cwd = result.cwd
@@ -53,12 +55,14 @@ struct ShellRunReport: Sendable, Equatable {
         timedOut = result.timedOut
         stopped = result.stopped
         ran = result.refused == nil || result.refused == ShellSession.promptRefusal
+        gitQuarantined = result.gitQuarantined
     }
 
     var wirePayload: [String: Any] {
         ["cwd": cwd, "exit_code": exitCode.map { Int($0) as Any } ?? NSNull(),
          "signal": signal.map { Int($0) as Any } ?? NSNull(), "duration_ms": durationMs,
-         "truncated_bytes": truncatedBytes, "timed_out": timedOut, "stopped": stopped, "ran": ran]
+         "truncated_bytes": truncatedBytes, "timed_out": timedOut, "stopped": stopped, "ran": ran,
+         "git_quarantined": gitQuarantined]
     }
 }
 
@@ -206,6 +210,10 @@ final class ComputerUseShell: @unchecked Sendable {
                            output: output, report: report)
         }
         if result.stopped { return .failed("The command was stopped.", output: output, report: report) }
+        if result.gitQuarantined > 0 {   // Ruling 77e: never "done" with an unsafe repository
+            return .failed("The command ran, but " + (result.notice ?? "a new repository was unsafe and was moved aside."),
+                           output: output, report: report)
+        }
         if let code = result.exitCode {
             if code == 0 { return LiveShellOutcome(error: nil, output: output, report: report) }
             let hint = result.hint.map { " " + $0 } ?? ""

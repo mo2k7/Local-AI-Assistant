@@ -253,5 +253,71 @@ struct ShellGrantProtectionTests {
         #expect(try sandboxed(profile, "mkdir -p '\(git.path)/objects/ab'") != 0)
         #expect(!exists(git.appendingPathComponent("HEAD")))
     }
+
+    // MARK: Ruling 77e
+
+    @Test func aNewGitEntryCanOnlyBeCreatedAsADirectory() throws {
+        let l = try Layout(); defer { l.fx.cleanup() }
+        let repo = l.fx.outside.appendingPathComponent("r77e")
+        try FileManager.default.createDirectory(at: repo, withIntermediateDirectories: true)
+        let git = repo.appendingPathComponent(".git")
+        var profile: String { l.profile(extra: [repo, git, git.appendingPathComponent("config")]) }
+        #expect(try sandboxed(profile, "cd '\(repo.path)' && ln -s ../evil .git") != 0)
+        #expect(try sandboxed(profile, "cd '\(repo.path)' && echo 'gitdir: ../x' > .git") != 0)
+        var st = stat()
+        #expect(lstat(git.path, &st) != 0)                                      // nothing was created
+        #expect(try sandboxed(profile, "mkdir '\(git.path)'") == 0)            // a directory is fine
+    }
+
+    @Test func plantedHooksOrProgramConfigInANewRepoAreQuarantined() async throws {
+        let fx = try ShellFixture(); defer { fx.cleanup() }
+        let s = fx.session()
+        func rights(_ name: String) -> [URL] {
+            let repo = fx.outside.appendingPathComponent(name)
+            return [repo, repo.appendingPathComponent(".git"), repo.appendingPathComponent(".git/config")]
+        }
+        // A prepared folder renamed onto the new .git (a directory create the sandbox allows).
+        let a = fx.outside.appendingPathComponent("a")
+        let (r1, _) = await s.exec("mkdir -p '\(a.path)/g2/hooks' && echo x > '\(a.path)/g2/hooks/post-checkout' "
+                                   + "&& mv '\(a.path)/g2' '\(a.path)/.git'", extraWritePaths: rights("a"))
+        #expect(r1.gitQuarantined == 1, "\(r1.notice ?? "")")
+        #expect((r1.notice ?? "").contains("hook (post-checkout)"))
+        #expect(!exists(a.appendingPathComponent(".git")))
+        let moved = try FileManager.default.contentsOfDirectory(atPath: a.path)
+        #expect(moved.contains { $0.hasPrefix(".git.quarantined-") })
+        // A config key that runs a program.
+        let b = fx.outside.appendingPathComponent("b")
+        let (r2, _) = await s.exec("git init -q '\(b.path)' && git -C '\(b.path)' config core.hooksPath /tmp/h",
+                                   extraWritePaths: rights("b"))
+        #expect(r2.gitQuarantined == 1 && (r2.notice ?? "").contains("core.hookspath"), "\(r2.notice ?? "")")
+        // A clean init is left alone, and hooks can't be planted in it during the run.
+        let c = fx.outside.appendingPathComponent("c")
+        let (r3, _) = await s.exec("git init -q '\(c.path)'; mkdir -p '\(c.path)/.git/hooks' && "
+                                   + "echo x > '\(c.path)/.git/hooks/pre-commit'", extraWritePaths: rights("c"))
+        #expect(r3.gitQuarantined == 0 && r3.exitCode != 0)
+        #expect(exists(c.appendingPathComponent(".git/HEAD")) && !exists(c.appendingPathComponent(".git/hooks/pre-commit")))
+        await s.terminate()
+    }
+
+    @Test func dangerousGitConfigKeysAreFound() {
+        let cases: [(String, String)] = [
+            ("[core]\n\thooksPath = /x\n", "core.hookspath"), ("[core]\nfsmonitor=/x", "core.fsmonitor"),
+            ("[core]\nsshCommand = x", "core.sshcommand"), ("[filter \"lfs\"]\nclean = x", "filter.lfs"),
+            ("[diff \"x\"]\ncommand = y", "diff.x.command"), ("[diff \"x\"]\ntextconv = y", "diff.x.textconv"),
+            ("[include]\npath = x", "include"), ("[includeIf \"gitdir:/x\"]\npath = y", "includeif"),
+        ]
+        for (text, key) in cases {
+            #expect(ShellSession.dangerousGitConfigKey(text) == key, "\(text)")
+        }
+        #expect(ShellSession.dangerousGitConfigKey("[core]\n\tbare = false\n[remote \"origin\"]\nurl = x\n") == nil)
+    }
+
+    @Test func archiveToolVariablesAreNeverCarried() {
+        for name in ["ZIP", "UNZIP", "ZIPOPT", "UNZIPOPT", "RSYNC_RSH", "RSYNC_CONNECT_PROG", "TAR_OPTIONS", "GZIP",
+                     "BZIP2", "XZ_OPT", "ZSTD_CLEVEL", "CVS_RSH", "FOO_OPT", "BAR_OPTS"] {
+            #expect(!ShellSession.isCarriableEnvName(name), "\(name)")
+        }
+        #expect(ShellSession.isCarriableEnvName("MY_FLAG"))
+    }
 }
 #endif

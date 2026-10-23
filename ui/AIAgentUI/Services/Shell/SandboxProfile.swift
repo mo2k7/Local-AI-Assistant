@@ -181,7 +181,11 @@ enum SandboxProfile {
                 let entries = newGitDirs.flatMap { allowFilters($0, directory: false) }
                 lines.append("(allow file-write* " + gitDirs.joined(separator: " ") + ")")
                 lines.append("(deny file-write* " + (entries + [gitEntryDenyRegex]).joined(separator: " ") + ")")
-                lines.append("(allow file-write-create " + entries.joined(separator: " ") + ")")
+                // Ruling 77e: the entry may only be created as a DIRECTORY (never a
+                // symlink, a file or a gitfile).
+                lines.append("(allow file-write-create " + entries.map {
+                    "(require-all \($0) (vnode-type DIRECTORY))"
+                }.joined(separator: " ") + ")")
                 lines.append("(deny file-write* " + gitChildDenyRegexes.joined(separator: " ") + ")")
             }
             let exact = protectedExtras.filter { !isGitDirectory($0) }.flatMap { allowFilters($0, directory: false) }
