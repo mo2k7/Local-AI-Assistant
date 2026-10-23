@@ -360,10 +360,10 @@ re-export, late `sys` imports in browse_web DNS/handler modules, the unused hand
 `drawbridge` import, and the logger statement preceding canonical error re-exports in
 `tool_parser.py`. Required fix: make the re-export explicit, move imports before executable
 statements, and remove the redundant import while preserving the imported client/policy types.
-Implemented with no added lint suppression or runtime fallback. Full-tree Ruff and mypy now
+Implemented with no added lint suppression or runtime fallback. Ruff across the plan baseline scope (`agent_host tests`) and mypy now
 pass. The strict full-suite check passes all import/behavior controls but exposes an
-independent 30s timeout in the R7 child-pytest regression; that timing failure is being
-investigated separately, with its original limit and resource assertions retained.
+independent 30s timeout in the R7 child-pytest regression; the child cleanup ownership is repaired separately in R10, with its original limit and
+resource assertions retained.
 
 **R9 — the headless workload harness does not bind its native home.** Its explicit launch
 environment includes a temporary `HOME` but omits the Foundation home/preference settings.
@@ -377,9 +377,21 @@ home and stream-cleanup checks pass; the full strict suite has only missing-WebK
 is the headless
 test driver, not a GUI application launch or a production shell-policy change.
 
+**R10 — the child pytest regression inherits cleanup of unrelated runs.** R8's full run
+exposes its30s subprocess guard. A diagnostic completes the actual two plugin checks in0.37s
+but takes24.137s overall; import profiling accounts for less than0.2s. The installed pytest
+allocates its default shared temporary root and registers old-run deletion at interpreter exit.
+A deterministic reproduction creates five synthetic earlier runs under a private temporary root:
+the child passes both async checks but deletes their evidence. The regression now passes a private
+`--basetemp` below its own test directory, preserving those sentinel files. The original30s guard,
+real plugin transition and strict resource assertions remain unchanged. The cleanup mechanism is
+confirmed; the original timeout's stack was not captured, so its exact time split is not claimed.
+Focused async-runner, coverage and architecture checks pass28/28. The full strict suite
+passes this regression in0.451s and has only the missing-browser failures.
+
 The isolated WebKit2370 binary is missing. This is a dependency prerequisite, not a reproduced
-application bug. The latest strict full run (R8) has22 WebKit-related failures and one child-pytest timeout
-in the R7 regression, with no resource warnings/errors.
+application bug. The latest strict full run (R10) has23 WebKit-related failures and no resource warnings/errors.
+The child-pytest regression passes in0.451s with the unchanged30s limit.
 SQLite, harness pipe and ambient event-loop leaks are repaired. OCR, proxy lifecycle and the unchanged replay timing checks remain green. Missing-browser timeout cases vary with process startup timing;
 a passing timeout case does not establish successful rendering.
 Read-only copying the installed dependency from the owner's Library was requested as a specific
@@ -511,10 +523,17 @@ external site, real user document or other worktree was modified by these probes
   confirms the test launch boundary's native home; it does not retroactively prove which paths
   earlier harness executions accessed.
 
-- R8 (commit recorded in the next checkpoint): full-tree Ruff RED5 import failures
+- R8 `9911432`: plan-scoped Ruff RED5 import failures
   (wall1.177s), green zero (wall0.647s); mypy zero across187 source files (wall2.498s).
   Full strict5097passed23failed8skipped629.73s (wall632.323s), no warnings/errors. XML
   attributes22 failures to the missing browser and one to the R7 child-pytest subprocess
   exceeding its30s guard. All other checks, including the replay benchmark and real shell
   workloads, pass. The unrelated child-runner timeout remains a separate repair; no lint
   ignore, test skip, assertion relaxation or runtime fallback was added.
+
+- R10 (commit recorded in the next checkpoint): synthetic old-run retention RED1 failed
+  in2.19s (wall4.007s); focused28 passed in4.87s (wall5.915s), including real async plugins,
+  coverage configuration and architecture. Full strict5097passed23missing-WebKit-failed8skipped
+  460.32s (wall462.000s), no warnings/errors. XML confirms only18 render and5 containment
+  failures, all in the unavailable-browser suites; the async regression takes0.451s. This
+  validates its private temporary-directory ownership without changing the30s guard.
