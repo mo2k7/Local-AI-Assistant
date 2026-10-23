@@ -1,7 +1,7 @@
 {
   "benchmark": "computer-use replay benchmark (Task A11)",
   "deterministic": true,
-  "host_seconds_to_run": 1.88,
+  "host_seconds_to_run": 1.83,
   "latency_model": {
     "model_base_s": 2.5,
     "model_jitter": 0.2,
@@ -84,9 +84,13 @@
         "image_captures_per_act": 1.182,
         "unread_image_captures": 1,
         "prompt_text_bytes": 105598,
-        "prompt_image_bytes": 1507572,
-        "prompt_bytes_per_call": 134431,
+        "prompt_text_bytes_per_call": 8800,
         "prompt_images": 12,
+        "prompt_image_formats": [
+          "image/jpeg 1440 x 900 pixels for 1440 x 900 points (pixels = points x 1)"
+        ],
+        "prompt_image_bytes_modelled": 1507572,
+        "prompt_image_bytes_per_call_modelled": 125631,
         "tree_nodes_max": 296,
         "elements_sent_avg": 57.5,
         "elements_listed_avg": 57.5,
@@ -106,7 +110,7 @@
         "act_s": 2.16,
         "settle_wait_s": 0.0,
         "agent_s_per_act": 4.56,
-        "host_ms_per_turn": 4.74
+        "host_ms_per_turn": 4.87
       },
       "baseline": {
         "scenario": "research_to_notes",
@@ -129,9 +133,13 @@
         "image_captures_per_act": 2.455,
         "unread_image_captures": 11,
         "prompt_text_bytes": 172573,
-        "prompt_image_bytes": 18662400,
-        "prompt_bytes_per_call": 941749,
+        "prompt_text_bytes_per_call": 8629,
         "prompt_images": 20,
+        "prompt_image_formats": [
+          "image/png 1920 x 1200 pixels for 1440 x 900 points (pixels = points x 1.33)"
+        ],
+        "prompt_image_bytes_modelled": 18662400,
+        "prompt_image_bytes_per_call_modelled": 933120,
         "tree_nodes_max": 296,
         "elements_sent_avg": 55.0,
         "elements_listed_avg": 55.0,
@@ -156,9 +164,10 @@
       "compare": {
         "model_calls_ratio": 0.6,
         "image_captures_ratio": 0.481,
-        "prompt_bytes_per_call_ratio": 0.143,
         "prompt_text_bytes_ratio": 0.612,
-        "prompt_image_bytes_ratio": 0.081,
+        "prompt_text_bytes_per_call_ratio": 1.02,
+        "prompt_images_ratio": 0.6,
+        "prompt_image_bytes_modelled_ratio": 0.081,
         "elements_listed_avg_ratio": 1.045,
         "agent_s_ratio": 0.32,
         "agent_s_same_thinking_ratio": 0.554,
@@ -196,9 +205,13 @@
         "image_captures_per_act": 1.5,
         "unread_image_captures": 4,
         "prompt_text_bytes": 121285,
-        "prompt_image_bytes": 588060,
-        "prompt_bytes_per_call": 141869,
+        "prompt_text_bytes_per_call": 24257,
         "prompt_images": 5,
+        "prompt_image_formats": [
+          "image/jpeg 1440 x 900 pixels for 1440 x 900 points (pixels = points x 1)"
+        ],
+        "prompt_image_bytes_modelled": 588060,
+        "prompt_image_bytes_per_call_modelled": 117612,
         "tree_nodes_max": 1511,
         "elements_sent_avg": 191.4,
         "elements_listed_avg": 191.0,
@@ -220,7 +233,7 @@
         "act_s": 2.28,
         "settle_wait_s": 0.3,
         "agent_s_per_act": 4.76,
-        "host_ms_per_turn": 12.29
+        "host_ms_per_turn": 12.67
       },
       "baseline": {
         "scenario": "send_form",
@@ -243,9 +256,13 @@
         "image_captures_per_act": 2.286,
         "unread_image_captures": 6,
         "prompt_text_bytes": 265537,
-        "prompt_image_bytes": 9408960,
-        "prompt_bytes_per_call": 879500,
+        "prompt_text_bytes_per_call": 24140,
         "prompt_images": 11,
+        "prompt_image_formats": [
+          "image/png 1920 x 1200 pixels for 1440 x 900 points (pixels = points x 1.33)"
+        ],
+        "prompt_image_bytes_modelled": 9408960,
+        "prompt_image_bytes_per_call_modelled": 855360,
         "tree_nodes_max": 1511,
         "elements_sent_avg": 192.3,
         "elements_listed_avg": 192.3,
@@ -267,14 +284,15 @@
         "act_s": 3.43,
         "settle_wait_s": 0.0,
         "agent_s_per_act": 14.01,
-        "host_ms_per_turn": 12.56
+        "host_ms_per_turn": 12.32
       },
       "compare": {
         "model_calls_ratio": 0.455,
         "image_captures_ratio": 0.562,
-        "prompt_bytes_per_call_ratio": 0.161,
         "prompt_text_bytes_ratio": 0.457,
-        "prompt_image_bytes_ratio": 0.062,
+        "prompt_text_bytes_per_call_ratio": 1.005,
+        "prompt_images_ratio": 0.455,
+        "prompt_image_bytes_modelled_ratio": 0.062,
         "elements_listed_avg_ratio": 0.993,
         "agent_s_ratio": 0.291,
         "agent_s_same_thinking_ratio": 0.49,
@@ -312,9 +330,13 @@
         "image_captures_per_act": 1.217,
         "unread_image_captures": 4,
         "prompt_text_bytes": 566987,
-        "prompt_image_bytes": 2309472,
-        "prompt_bytes_per_call": 119852,
+        "prompt_text_bytes_per_call": 23624,
         "prompt_images": 24,
+        "prompt_image_formats": [
+          "image/jpeg 1440 x 900 pixels for 1440 x 900 points (pixels = points x 1)"
+        ],
+        "prompt_image_bytes_modelled": 2309472,
+        "prompt_image_bytes_per_call_modelled": 96228,
         "tree_nodes_max": 1725,
         "elements_sent_avg": 242.0,
         "elements_listed_avg": 200.0,
@@ -341,7 +363,7 @@
         "act_s": 3.64,
         "settle_wait_s": 0.9,
         "agent_s_per_act": 4.98,
-        "host_ms_per_turn": 18.43
+        "host_ms_per_turn": 17.48
       },
       "baseline": {
         "scenario": "rename_files",
@@ -364,9 +386,13 @@
         "image_captures_per_act": 2.077,
         "unread_image_captures": 24,
         "prompt_text_bytes": 893305,
-        "prompt_image_bytes": 21695040,
-        "prompt_bytes_per_call": 728656,
+        "prompt_text_bytes_per_call": 28816,
         "prompt_images": 31,
+        "prompt_image_formats": [
+          "image/png 1920 x 1200 pixels for 1440 x 900 points (pixels = points x 1.33)"
+        ],
+        "prompt_image_bytes_modelled": 21695040,
+        "prompt_image_bytes_per_call_modelled": 699840,
         "tree_nodes_max": 1725,
         "elements_sent_avg": 241.4,
         "elements_listed_avg": 241.4,
@@ -393,14 +419,15 @@
         "act_s": 7.09,
         "settle_wait_s": 0.0,
         "agent_s_per_act": 10.43,
-        "host_ms_per_turn": 16.2
+        "host_ms_per_turn": 15.72
       },
       "compare": {
         "model_calls_ratio": 0.774,
         "image_captures_ratio": 0.519,
-        "prompt_bytes_per_call_ratio": 0.164,
         "prompt_text_bytes_ratio": 0.635,
-        "prompt_image_bytes_ratio": 0.106,
+        "prompt_text_bytes_per_call_ratio": 0.82,
+        "prompt_images_ratio": 0.774,
+        "prompt_image_bytes_modelled_ratio": 0.106,
         "elements_listed_avg_ratio": 0.829,
         "agent_s_ratio": 0.422,
         "agent_s_same_thinking_ratio": 0.699,
@@ -438,9 +465,13 @@
         "image_captures_per_act": 1.25,
         "unread_image_captures": 2,
         "prompt_text_bytes": 29449,
-        "prompt_image_bytes": 192456,
-        "prompt_bytes_per_call": 44381,
+        "prompt_text_bytes_per_call": 5890,
         "prompt_images": 3,
+        "prompt_image_formats": [
+          "image/jpeg 1440 x 900 pixels for 1440 x 900 points (pixels = points x 1)"
+        ],
+        "prompt_image_bytes_modelled": 192456,
+        "prompt_image_bytes_per_call_modelled": 38491,
         "tree_nodes_max": 16,
         "elements_sent_avg": 13.0,
         "elements_listed_avg": 13.0,
@@ -460,7 +491,7 @@
         "act_s": 0.6,
         "settle_wait_s": 0.3,
         "agent_s_per_act": 5.34,
-        "host_ms_per_turn": 1.88
+        "host_ms_per_turn": 1.99
       },
       "baseline": {
         "scenario": "edit_document",
@@ -483,9 +514,13 @@
         "image_captures_per_act": 2.4,
         "unread_image_captures": 3,
         "prompt_text_bytes": 52742,
-        "prompt_image_bytes": 4665600,
-        "prompt_bytes_per_call": 471834,
+        "prompt_text_bytes_per_call": 5274,
         "prompt_images": 10,
+        "prompt_image_formats": [
+          "image/png 1920 x 1200 pixels for 1440 x 900 points (pixels = points x 1.33)"
+        ],
+        "prompt_image_bytes_modelled": 4665600,
+        "prompt_image_bytes_per_call_modelled": 466560,
         "tree_nodes_max": 16,
         "elements_sent_avg": 13.0,
         "elements_listed_avg": 13.0,
@@ -505,14 +540,15 @@
         "act_s": 1.75,
         "settle_wait_s": 0.0,
         "agent_s_per_act": 15.81,
-        "host_ms_per_turn": 2.38
+        "host_ms_per_turn": 2.45
       },
       "compare": {
         "model_calls_ratio": 0.5,
         "image_captures_ratio": 0.417,
-        "prompt_bytes_per_call_ratio": 0.094,
         "prompt_text_bytes_ratio": 0.558,
-        "prompt_image_bytes_ratio": 0.041,
+        "prompt_text_bytes_per_call_ratio": 1.117,
+        "prompt_images_ratio": 0.3,
+        "prompt_image_bytes_modelled_ratio": 0.041,
         "elements_listed_avg_ratio": 1.0,
         "agent_s_ratio": 0.271,
         "agent_s_same_thinking_ratio": 0.49,
@@ -550,9 +586,13 @@
         "image_captures_per_act": 1.75,
         "unread_image_captures": 2,
         "prompt_text_bytes": 131048,
-        "prompt_image_bytes": 823284,
-        "prompt_bytes_per_call": 136333,
+        "prompt_text_bytes_per_call": 18721,
         "prompt_images": 7,
+        "prompt_image_formats": [
+          "image/jpeg 1440 x 900 pixels for 1440 x 900 points (pixels = points x 1)"
+        ],
+        "prompt_image_bytes_modelled": 823284,
+        "prompt_image_bytes_per_call_modelled": 117612,
         "tree_nodes_max": 1492,
         "elements_sent_avg": 152.9,
         "elements_listed_avg": 152.9,
@@ -572,7 +612,7 @@
         "act_s": 0.6,
         "settle_wait_s": 0.3,
         "agent_s_per_act": 7.95,
-        "host_ms_per_turn": 15.02
+        "host_ms_per_turn": 14.39
       },
       "baseline": {
         "scenario": "inbox_research",
@@ -595,9 +635,13 @@
         "image_captures_per_act": 2.6,
         "unread_image_captures": 5,
         "prompt_text_bytes": 218996,
-        "prompt_image_bytes": 10264320,
-        "prompt_bytes_per_call": 873610,
+        "prompt_text_bytes_per_call": 18250,
         "prompt_images": 12,
+        "prompt_image_formats": [
+          "image/png 1920 x 1200 pixels for 1440 x 900 points (pixels = points x 1.33)"
+        ],
+        "prompt_image_bytes_modelled": 10264320,
+        "prompt_image_bytes_per_call_modelled": 855360,
         "tree_nodes_max": 1492,
         "elements_sent_avg": 147.7,
         "elements_listed_avg": 147.7,
@@ -617,14 +661,15 @@
         "act_s": 1.75,
         "settle_wait_s": 0.0,
         "agent_s_per_act": 19.77,
-        "host_ms_per_turn": 8.59
+        "host_ms_per_turn": 8.57
       },
       "compare": {
         "model_calls_ratio": 0.583,
         "image_captures_ratio": 0.538,
-        "prompt_bytes_per_call_ratio": 0.156,
         "prompt_text_bytes_ratio": 0.598,
-        "prompt_image_bytes_ratio": 0.08,
+        "prompt_text_bytes_per_call_ratio": 1.026,
+        "prompt_images_ratio": 0.583,
+        "prompt_image_bytes_modelled_ratio": 0.08,
         "elements_listed_avg_ratio": 1.035,
         "agent_s_ratio": 0.322,
         "agent_s_same_thinking_ratio": 0.562,
@@ -662,9 +707,13 @@
         "image_captures_per_act": 1.5,
         "unread_image_captures": 2,
         "prompt_text_bytes": 89693,
-        "prompt_image_bytes": 898128,
-        "prompt_bytes_per_call": 141117,
+        "prompt_text_bytes_per_call": 12813,
         "prompt_images": 7,
+        "prompt_image_formats": [
+          "image/jpeg 1440 x 900 pixels for 1440 x 900 points (pixels = points x 1)"
+        ],
+        "prompt_image_bytes_modelled": 898128,
+        "prompt_image_bytes_per_call_modelled": 128304,
         "tree_nodes_max": 2026,
         "elements_sent_avg": 106.3,
         "elements_listed_avg": 106.3,
@@ -686,7 +735,7 @@
         "act_s": 2.0,
         "settle_wait_s": 0.0,
         "agent_s_per_act": 5.35,
-        "host_ms_per_turn": 9.42
+        "host_ms_per_turn": 9.22
       },
       "baseline": {
         "scenario": "review_pr",
@@ -709,9 +758,13 @@
         "image_captures_per_act": 3.0,
         "unread_image_captures": 7,
         "prompt_text_bytes": 168888,
-        "prompt_image_bytes": 12130560,
-        "prompt_bytes_per_call": 946111,
+        "prompt_text_bytes_per_call": 12991,
         "prompt_images": 13,
+        "prompt_image_formats": [
+          "image/png 1920 x 1200 pixels for 1440 x 900 points (pixels = points x 1.33)"
+        ],
+        "prompt_image_bytes_modelled": 12130560,
+        "prompt_image_bytes_per_call_modelled": 933120,
         "tree_nodes_max": 2026,
         "elements_sent_avg": 108.1,
         "elements_listed_avg": 108.1,
@@ -733,14 +786,15 @@
         "act_s": 2.0,
         "settle_wait_s": 0.0,
         "agent_s_per_act": 17.85,
-        "host_ms_per_turn": 12.43
+        "host_ms_per_turn": 11.61
       },
       "compare": {
         "model_calls_ratio": 0.538,
         "image_captures_ratio": 0.5,
-        "prompt_bytes_per_call_ratio": 0.149,
         "prompt_text_bytes_ratio": 0.531,
-        "prompt_image_bytes_ratio": 0.074,
+        "prompt_text_bytes_per_call_ratio": 0.986,
+        "prompt_images_ratio": 0.538,
+        "prompt_image_bytes_modelled_ratio": 0.074,
         "elements_listed_avg_ratio": 0.983,
         "agent_s_ratio": 0.299,
         "agent_s_same_thinking_ratio": 0.515,
@@ -778,9 +832,13 @@
         "image_captures_per_act": 1.75,
         "unread_image_captures": 2,
         "prompt_text_bytes": 15078,
-        "prompt_image_bytes": 374220,
-        "prompt_bytes_per_call": 77860,
+        "prompt_text_bytes_per_call": 3016,
         "prompt_images": 5,
+        "prompt_image_formats": [
+          "image/jpeg 1440 x 900 pixels for 1440 x 900 points (pixels = points x 1)"
+        ],
+        "prompt_image_bytes_modelled": 374220,
+        "prompt_image_bytes_per_call_modelled": 74844,
         "tree_nodes_max": 42,
         "elements_sent_avg": 30.8,
         "elements_listed_avg": 30.8,
@@ -800,7 +858,7 @@
         "act_s": 0.6,
         "settle_wait_s": 0.3,
         "agent_s_per_act": 5.77,
-        "host_ms_per_turn": 2.78
+        "host_ms_per_turn": 2.72
       },
       "baseline": {
         "scenario": "settings_tab",
@@ -823,9 +881,13 @@
         "image_captures_per_act": 2.8,
         "unread_image_captures": 7,
         "prompt_text_bytes": 24778,
-        "prompt_image_bytes": 4354560,
-        "prompt_bytes_per_call": 547417,
+        "prompt_text_bytes_per_call": 3097,
         "prompt_images": 8,
+        "prompt_image_formats": [
+          "image/png 1920 x 1200 pixels for 1440 x 900 points (pixels = points x 1.33)"
+        ],
+        "prompt_image_bytes_modelled": 4354560,
+        "prompt_image_bytes_per_call_modelled": 544320,
         "tree_nodes_max": 42,
         "elements_sent_avg": 30.5,
         "elements_listed_avg": 30.5,
@@ -845,14 +907,15 @@
         "act_s": 0.75,
         "settle_wait_s": 0.0,
         "agent_s_per_act": 13.42,
-        "host_ms_per_turn": 3.44
+        "host_ms_per_turn": 3.27
       },
       "compare": {
         "model_calls_ratio": 0.625,
         "image_captures_ratio": 0.5,
-        "prompt_bytes_per_call_ratio": 0.142,
         "prompt_text_bytes_ratio": 0.609,
-        "prompt_image_bytes_ratio": 0.086,
+        "prompt_text_bytes_per_call_ratio": 0.974,
+        "prompt_images_ratio": 0.625,
+        "prompt_image_bytes_modelled_ratio": 0.086,
         "elements_listed_avg_ratio": 1.01,
         "agent_s_ratio": 0.344,
         "agent_s_same_thinking_ratio": 0.613,
@@ -876,7 +939,8 @@
       "unread_image_captures": 17,
       "captured_image_bytes": 10891584,
       "prompt_text_bytes": 1059138,
-      "prompt_image_bytes": 6693192,
+      "prompt_images": 63,
+      "prompt_image_bytes_modelled": 6693192,
       "settle_reads": 7,
       "settle_late_effects": 7,
       "judged_no_effect": 0,
@@ -897,7 +961,7 @@
       "successes": 7,
       "false_completions": 0,
       "image_captures_per_act": 1.345,
-      "prompt_bytes_per_call": 119267,
+      "prompt_text_bytes_per_call": 16294,
       "agent_s_per_act": 5.2
     },
     "baseline": {
@@ -909,7 +973,8 @@
       "unread_image_captures": 63,
       "captured_image_bytes": 156245760,
       "prompt_text_bytes": 1796819,
-      "prompt_image_bytes": 81181440,
+      "prompt_images": 105,
+      "prompt_image_bytes_modelled": 81181440,
       "settle_reads": 0,
       "settle_late_effects": 0,
       "judged_no_effect": 6,
@@ -930,15 +995,16 @@
       "successes": 7,
       "false_completions": 0,
       "image_captures_per_act": 2.369,
-      "prompt_bytes_per_call": 790269,
+      "prompt_text_bytes_per_call": 17113,
       "agent_s_per_act": 13.51
     },
     "compare": {
       "model_calls_ratio": 0.619,
       "image_captures_ratio": 0.506,
-      "prompt_bytes_per_call_ratio": 0.151,
       "prompt_text_bytes_ratio": 0.589,
-      "prompt_image_bytes_ratio": 0.082,
+      "prompt_text_bytes_per_call_ratio": 0.952,
+      "prompt_images_ratio": 0.6,
+      "prompt_image_bytes_modelled_ratio": 0.082,
       "agent_s_ratio": 0.343,
       "agent_s_same_thinking_ratio": 0.588,
       "agent_s_per_act_ratio": 0.385,
@@ -956,7 +1022,7 @@
       "acts": 58,
       "image_captures": 78,
       "prompt_text_bytes": 1059138,
-      "prompt_image_bytes": 6693192,
+      "prompt_image_bytes_modelled": 6693192,
       "false_no_effect": 0,
       "blind_retries": 0,
       "agent_s": 301.59,
@@ -969,7 +1035,7 @@
           "acts": 58,
           "image_captures": 78,
           "prompt_text_bytes": 1059138,
-          "prompt_image_bytes": 6693192,
+          "prompt_image_bytes_modelled": 6693192,
           "false_no_effect": 0,
           "blind_retries": 0,
           "agent_s": 525.87,
@@ -980,7 +1046,7 @@
           "acts": 0,
           "image_captures": 0,
           "prompt_text_bytes": 0,
-          "prompt_image_bytes": 0,
+          "prompt_image_bytes_modelled": 0,
           "false_no_effect": 0,
           "blind_retries": 0,
           "agent_s": 224.28
@@ -992,7 +1058,7 @@
           "acts": 58,
           "image_captures": 161,
           "prompt_text_bytes": 1058898,
-          "prompt_image_bytes": 6821496,
+          "prompt_image_bytes_modelled": 6821496,
           "false_no_effect": 0,
           "blind_retries": 0,
           "agent_s": 330.87,
@@ -1003,7 +1069,7 @@
           "acts": 0,
           "image_captures": 83,
           "prompt_text_bytes": -240,
-          "prompt_image_bytes": 128304,
+          "prompt_image_bytes_modelled": 128304,
           "false_no_effect": 0,
           "blind_retries": 0,
           "agent_s": 29.28
@@ -1015,7 +1081,7 @@
           "acts": 58,
           "image_captures": 78,
           "prompt_text_bytes": 1059390,
-          "prompt_image_bytes": 48677760,
+          "prompt_image_bytes_modelled": 48677760,
           "false_no_effect": 0,
           "blind_retries": 0,
           "agent_s": 326.61,
@@ -1026,7 +1092,7 @@
           "acts": 0,
           "image_captures": 0,
           "prompt_text_bytes": 252,
-          "prompt_image_bytes": 41984568,
+          "prompt_image_bytes_modelled": 41984568,
           "false_no_effect": 0,
           "blind_retries": 0,
           "agent_s": 25.02
@@ -1038,7 +1104,7 @@
           "acts": 58,
           "image_captures": 97,
           "prompt_text_bytes": 1451764,
-          "prompt_image_bytes": 10082556,
+          "prompt_image_bytes_modelled": 10082556,
           "false_no_effect": 0,
           "blind_retries": 0,
           "agent_s": 411.31,
@@ -1049,7 +1115,7 @@
           "acts": 0,
           "image_captures": 19,
           "prompt_text_bytes": 392626,
-          "prompt_image_bytes": 3389364,
+          "prompt_image_bytes_modelled": 3389364,
           "false_no_effect": 0,
           "blind_retries": 0,
           "agent_s": 109.72
@@ -1061,7 +1127,7 @@
           "acts": 65,
           "image_captures": 78,
           "prompt_text_bytes": 1185273,
-          "prompt_image_bytes": 7281252,
+          "prompt_image_bytes_modelled": 7281252,
           "false_no_effect": 6,
           "blind_retries": 1,
           "agent_s": 325.5,
@@ -1072,7 +1138,7 @@
           "acts": 7,
           "image_captures": 0,
           "prompt_text_bytes": 126135,
-          "prompt_image_bytes": 588060,
+          "prompt_image_bytes_modelled": 588060,
           "false_no_effect": 6,
           "blind_retries": 1,
           "agent_s": 23.91
@@ -1084,7 +1150,7 @@
           "acts": 58,
           "image_captures": 78,
           "prompt_text_bytes": 1122332,
-          "prompt_image_bytes": 7056720,
+          "prompt_image_bytes_modelled": 7056720,
           "false_no_effect": 0,
           "blind_retries": 0,
           "agent_s": 312.32,
@@ -1095,7 +1161,7 @@
           "acts": 0,
           "image_captures": 0,
           "prompt_text_bytes": 63194,
-          "prompt_image_bytes": 363528,
+          "prompt_image_bytes_modelled": 363528,
           "false_no_effect": 0,
           "blind_retries": 0,
           "agent_s": 10.73
@@ -1107,7 +1173,7 @@
           "acts": 58,
           "image_captures": 78,
           "prompt_text_bytes": 1181684,
-          "prompt_image_bytes": 6693192,
+          "prompt_image_bytes_modelled": 6693192,
           "false_no_effect": 0,
           "blind_retries": 0,
           "agent_s": 304.09,
@@ -1118,7 +1184,7 @@
           "acts": 0,
           "image_captures": 0,
           "prompt_text_bytes": 122546,
-          "prompt_image_bytes": 0,
+          "prompt_image_bytes_modelled": 0,
           "false_no_effect": 0,
           "blind_retries": 0,
           "agent_s": 2.5
@@ -1185,5 +1251,5 @@
       "receipt": "Stopped: the agent kept calling done with plan steps still open (3 in a row). Done: \"Find the sentence\". Not finished: \"Replace it\"; \"Save the document\""
     }
   },
-  "host_seconds_total": 15.08
+  "host_seconds_total": 14.78
 }

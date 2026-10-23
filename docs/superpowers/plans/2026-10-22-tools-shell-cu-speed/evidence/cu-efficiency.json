@@ -5,7 +5,9 @@
     "image_captures": 16,
     "perceives": 16,
     "acts": 7,
-    "prompt_bytes_per_call": 879500,
+    "prompt_text_bytes_per_call": 24140,
+    "prompt_images": 11,
+    "prompt_image_bytes_per_call_modelled": 855360,
     "agent_s": 98.07
   },
   "after": {
@@ -13,8 +15,10 @@
     "image_captures": 9,
     "perceives": 17,
     "acts": 6,
-    "prompt_bytes_per_call": 141869,
+    "prompt_text_bytes_per_call": 24257,
+    "prompt_images": 5,
+    "prompt_image_bytes_per_call_modelled": 117612,
     "agent_s": 28.56
   },
-  "note": "Work counts are exact (the real session ran); seconds are the latency model's."
+  "note": "Counts and prompt text bytes are exact (the real session ran); image bytes are modelled from Latency.image_bytes (bytes per pixel), and seconds are the latency model's."
 }

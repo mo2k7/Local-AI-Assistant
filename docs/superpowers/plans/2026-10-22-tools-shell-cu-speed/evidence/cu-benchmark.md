@@ -2,8 +2,10 @@
 
 The evidence that Lane A made live computer use faster without making it less accurate, gathered
 offline: the app was never launched and no model was called. Branch `lane-a/cu-speed`.
-Regenerate with `poetry run python scripts/cu_benchmark.py` (about 15 s of real time); the
-regression budgets live in `tests/scenarios/` and run with the computer-use suite.
+Regenerate with `poetry run python scripts/cu_benchmark.py`: about 15 s of real time in all
+(the seven-task, two-mode comparison itself takes about 2 s; the per-change attribution, 56 more
+runs, and the accuracy scenarios take the rest). The regression budgets live in
+`tests/scenarios/` (about 11 s) and run with the computer-use suite.
 
 ## How it works
 
@@ -39,11 +41,21 @@ path is stubbed.
 - *Time.* A virtual-clock event loop: every `sleep` and timeout runs on modelled time, so a task
   that would take minutes runs in milliseconds and the reported times are at real scale.
 
-**What is exact and what is modelled.** The work counts (model calls, acts, perceives,
-screenshots, prompt bytes, elements listed, guard cards, history judgements) are exact: the real
-session produced them. Times are those counts priced with the latency model below. Task success
-is judged from the simulated apps' own state (the email was sent once with these fields; these
-files have these names), never from what the agent said.
+**What is exact and what is modelled.**
+
+- *Exact* (the real session, reasoner, guard and parser produced them): model calls, acts,
+  perceives, screenshots captured and which of them a model read, which prompts carried a
+  screenshot and in which format and pixel size (as the reasoner validated it and stated it in
+  the prompt), prompt **text** bytes, elements listed, guard cards and history judgements.
+- *Modelled*: screenshot **bytes**. The simulated app sends a real image header of the right
+  format and pixel size followed by filler of the size `Latency.image_bytes` assumes (bytes per
+  pixel, below); the capture and JPEG encode live in Swift (`ScreenStateProvider`), which this
+  benchmark never runs. Every image-byte figure, and the upload time derived from it, is
+  therefore an assumption, labelled "modelled" wherever it appears; no budget rests on it.
+- *Modelled*: every time (the latency model below, priced on the virtual clock).
+
+Task success is judged from the simulated apps' own state (the email was sent once with these
+fields; these files have these names), never from what the agent said.
 
 ## The two configurations
 
@@ -81,7 +93,7 @@ better than it was, so the gains below are a lower bound:
 | Prompt processing | 12,500 input tokens/s (text: 4 bytes a token; system instruction and tools, 22,246 bytes, on every call) |
 | Image tokens | 258 per 768 px tile (1440×900: 1,032; 1920×1200: 1,548) |
 | Upload | 20 Mbit/s; inline images travel base64 (×4/3) |
-| Screenshot size | PNG 0.45 B/px, JPEG q0.8 0.11 B/px, × the window's visual complexity (0.6–1.3): 1440×900 JPEG ≈ 85–185 KB, 1920×1200 PNG ≈ 0.6–1.35 MB |
+| Screenshot size (**assumption**, drives every image-byte figure) | PNG 0.45 B/px, JPEG q0.8 0.11 B/px, × the window's visual complexity (0.6–1.3): 1440×900 JPEG ≈ 85–185 KB, 1920×1200 PNG ≈ 0.6–1.35 MB. Source: typical sizes of desktop UI screenshots at those settings; not measured from the app's encoder |
 | Perceive | 0.6 s with a screenshot, 0.25 s without; the AX state is read 0.1 s in |
 | Act | 0.15 s, + 4 ms per typed character |
 | Settle wait | the policy's 300 ms |
@@ -102,9 +114,10 @@ better than it was, so the gains below are a lower bound:
 | Screenshots captured | 154 | 78 | -49% |
 | Screenshots per act | 2.37 | 1.34 | -43% |
 | Screenshots no model call read | 63 | 17 | -73% |
-| Prompt bytes per model call (text + image) | 772 KB | 116 KB | -85% |
-| Prompt text bytes (all calls) | 1,755 KB | 1,034 KB | -41% |
-| Prompt image bytes (all calls) | 79,279 KB | 6,536 KB | -92% |
+| Prompt text bytes, all calls (exact) | 1,755 KB | 1,034 KB | -41% |
+| Prompt text bytes per model call (exact) | 17 KB | 16 KB | -5% |
+| Prompts carrying a screenshot (exact) | 105 | 63 | -40% |
+| Prompt image bytes, all calls (modelled) | 79,279 KB | 6,536 KB | -92% |
 | False "no visible effect" judgements | 6 | 0 | -100% |
 | Blind radio-tab retries | 1 | 0 | -100% |
 | Guard cards shown | 8 | 8 | +0% |
@@ -125,19 +138,19 @@ Where the agent time goes (seconds, summed over the 7 tasks):
 
 ### Per task
 
-| Task | Model calls | Screenshots / perceives | Prompt KB / call | Listed / sent / tree elements | False no-effect | Agent s | Agent s per act | Success |
+| Task | Model calls | Screenshots / perceives | Prompt text KB / call | Listed / sent / tree elements | False no-effect | Agent s | Agent s per act | Success |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| Research an article, take notes (Safari to Notes) | 12 (was 20) | 13/28 (was 27/27) | 131 (was 920) | 57.5 / 57.5 / 296 (was 55) | 0 (was 0) | 50.2 (was 156.9) | 4.56 (was 14.26) | yes / exact (was yes) |
-| Fill in and send an email (web form, guard card) | 5 (was 11) | 9/17 (was 16/16) | 139 (was 859) | 191 / 191.4 / 1511 (was 192.3) | 0 (was 1) | 28.56 (was 98.07) | 4.76 (was 14.01) | yes / exact (was yes) |
-| Rename three files in a 160-file Finder list | 24 (was 31) | 28/57 (was 54/54) | 117 (was 712) | 200 / 242 / 1725 (was 241.4) | 0 (was 3) | 114.52 (was 271.24) | 4.98 (was 10.43) | yes / exact (was yes) |
-| Edit a sentence in a 20k-character TextEdit document and save | 5 (was 10) | 5/13 (was 12/12) | 43 (was 461) | 13 / 13 / 16 (was 13) | 0 (was 1) | 21.38 (was 79.03) | 5.34 (was 15.81) | yes / exact (was yes) |
-| Find one email in a long inbox and answer from it | 7 (was 12) | 7/14 (was 13/13) | 133 (was 853) | 152.9 / 152.9 / 1492 (was 147.7) | 0 (was 1) | 31.79 (was 98.84) | 7.95 (was 19.77) | yes / exact (was yes) |
-| Review and approve a pull request (2,000-node page) | 7 (was 13) | 9/18 (was 18/18) | 138 (was 924) | 106.3 / 106.3 / 2026 (was 108.1) | 0 (was 0) | 32.07 (was 107.13) | 5.35 (was 17.85) | yes / exact (was yes) |
-| Change a setting behind a native tab (late tab selection) | 5 (was 8) | 7/14 (was 14/14) | 76 (was 535) | 30.8 / 30.8 / 42 (was 30.5) | 0 (was 0) | 23.07 (was 67.1) | 5.77 (was 13.42) | yes / exact (was yes) |
+| Research an article, take notes (Safari to Notes) | 12 (was 20) | 13/28 (was 27/27) | 8.6 (was 8.4) | 57.5 / 57.5 / 296 (was 55) | 0 (was 0) | 50.2 (was 156.9) | 4.56 (was 14.26) | yes / exact (was yes) |
+| Fill in and send an email (web form, guard card) | 5 (was 11) | 9/17 (was 16/16) | 23.7 (was 23.6) | 191 / 191.4 / 1511 (was 192.3) | 0 (was 1) | 28.56 (was 98.07) | 4.76 (was 14.01) | yes / exact (was yes) |
+| Rename three files in a 160-file Finder list | 24 (was 31) | 28/57 (was 54/54) | 23.1 (was 28.1) | 200 / 242 / 1725 (was 241.4) | 0 (was 3) | 114.52 (was 271.24) | 4.98 (was 10.43) | yes / exact (was yes) |
+| Edit a sentence in a 20k-character TextEdit document and save | 5 (was 10) | 5/13 (was 12/12) | 5.8 (was 5.2) | 13 / 13 / 16 (was 13) | 0 (was 1) | 21.38 (was 79.03) | 5.34 (was 15.81) | yes / exact (was yes) |
+| Find one email in a long inbox and answer from it | 7 (was 12) | 7/14 (was 13/13) | 18.3 (was 17.8) | 152.9 / 152.9 / 1492 (was 147.7) | 0 (was 1) | 31.79 (was 98.84) | 7.95 (was 19.77) | yes / exact (was yes) |
+| Review and approve a pull request (2,000-node page) | 7 (was 13) | 9/18 (was 18/18) | 12.5 (was 12.7) | 106.3 / 106.3 / 2026 (was 108.1) | 0 (was 0) | 32.07 (was 107.13) | 5.35 (was 17.85) | yes / exact (was yes) |
+| Change a setting behind a native tab (late tab selection) | 5 (was 8) | 7/14 (was 14/14) | 2.9 (was 3.0) | 30.8 / 30.8 / 42 (was 30.5) | 0 (was 0) | 23.07 (was 67.1) | 5.77 (was 13.42) | yes / exact (was yes) |
 
 ### What each change is worth (Lane A with that one change reverted, 7 tasks summed)
 
-| Reverted | Model calls | Acts | Screenshots | Prompt text KB | Prompt image KB | False no-effect | Blind retries | Agent s | Tasks ok |
+| Reverted | Model calls | Acts | Screenshots | Prompt text KB | Image KB (modelled) | False no-effect | Blind retries | Agent s | Tasks ok |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
 | (none: Lane A) | 65 | 58 | 78 | 1,034 | 6,536 | 0 | 0 | 301.59 | 7 |
 | A1 low thinking | 65 (+0) | 58 (+0) | 78 (+0) | 1,034 (+0) | 6,536 (+0) | 0 (+0) | 0 (+0) | 525.87 (+224.28) | 7 |
@@ -158,13 +171,16 @@ Where the agent time goes (seconds, summed over the 7 tasks):
   to the total, so the changes do not overlap.
 - **Screenshots −49 %** (154 → 78, 2.37 → 1.34 per act), almost all from A2 (83 captures):
   pre-checks, `observe` polls, settle reads and note checks before an action no longer capture.
-- **Prompt bytes per call −85 %** (772 KB → 116 KB; 72 MB less over the seven tasks). A3's
-  JPEG at 1440 px is by far the largest part (reverted alone it adds 40 MB); the rest is fewer
-  prompts (A4, A5, A6), whose savings multiply with the baseline's larger PNG images, so the
-  per-change byte costs do not add up to the total. Text alone is
-  −41 % (fewer calls; A7 trims Finder's 242 listed elements to 200).
-- **Agent time −66 %** (878 s → 302 s; per act 13.5 s → 5.2 s). The thinking surcharge is the
-  biggest single assumption: without any of it the structural changes alone still give −41 %
+- **Prompt text −41 %** (exact: 1,755 KB → 1,034 KB over the seven tasks), almost all from
+  sending fewer prompts; per call it is about the same (17 KB → 16 KB; A7 trims Finder's 242
+  listed elements to 200). **Prompts carrying a screenshot −40 %** (exact: 105 → 63), and every
+  one now arrives as JPEG at 1440×900 with its true scale stated (exact format check).
+- **Image bytes: modelled, not measured.** With the size assumption above, the screenshots sent
+  to the model fall from about 79 MB to 6.5 MB (−92 %), mostly A3 (PNG-1920 → JPEG-1440: about
+  7× smaller per image under the assumption) times the 40 % fewer images. The real ratio depends
+  on the Swift encoder's output, which this benchmark does not see.
+- **Agent time −66 %** (878 s → 302 s; per act 13.5 s → 5.2 s; modelled, including the upload
+  time of the modelled image bytes). The thinking surcharge is the biggest single assumption: without any of it the structural changes alone still give −41 %
   (513 s → 302 s). A1 is worth 224 s of the 7 tasks *if* the surcharge is right.
 - **Accuracy kept.** All 7 tasks succeed in both modes, verified exactly, with zero false
   completions; the guard stopped the same 8 actions in both modes (all send/submit). The
@@ -232,11 +248,15 @@ All run in Lane A's configuration (`tests/scenarios/test_cu_accuracy.py`):
 
 ## Budgets pinned in tests
 
-`tests/scenarios/test_cu_benchmark.py` (deterministic; the whole benchmark runs in about 2 s):
+`tests/scenarios/test_cu_benchmark.py` (deterministic; the comparison runs in about 2 s, the
+whole file in about 7 s):
 every task succeeds in both modes with zero false completions; Lane A uses at least 3 fewer
 model calls on every task and no more than its pinned per-task budget (overall ≤ 0.70 × the
-baseline); screenshots ≤ 0.60 × the baseline and ≤ 1.5 per act overall; prompt bytes per call
-≤ 0.25 × the baseline on every task (text ≤ 0.75, images ≤ 0.15); zero false "no visible effect"
+baseline); screenshots ≤ 0.60 × the baseline and ≤ 1.5 per act overall; prompt text bytes
+lower on every task and ≤ 0.75 × overall; fewer prompts carrying a screenshot on every task
+(≤ 0.70 × overall); every Lane A screenshot reaches the model as `image/jpeg` 1440×900 with the
+scale line "pixels = points x 1" (the baseline's as PNG 1920×1200, "x 1.33"); no budget on image
+bytes (they are modelled, so such a budget could not fail); zero false "no visible effect"
 and zero blind retries in Lane A; identical guard stops in both modes; agent time ≤ 0.45 × the
 baseline (≤ 0.70 at the same thinking level); screenshots no model reads ≤ 25 % of captures;
 each change, reverted alone, is worse on its own metric. `tests/scenarios/test_cu_bench_worlds.py`
