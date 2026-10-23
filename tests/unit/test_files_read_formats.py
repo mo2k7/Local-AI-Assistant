@@ -171,3 +171,29 @@ def test_isolated_worker_still_reads_every_format(reader) -> None:
         result = _read(FilesPlugin(plan_store=InMemoryPlanStore(), allowed_roots=[fixtures]),
                        fixtures / name)
         assert expected.casefold() in result["text"].casefold(), (name, result)
+
+
+def test_repetitive_real_docx_is_not_mistaken_for_a_bomb(reader, tmp_path: Path) -> None:
+    """Lane B files M16: a 200x per-member ratio cap rejected real, repetitive Office
+    parts (this form's document.xml compresses ~260x)."""
+    import zipfile
+
+    from docx import Document
+
+    document = Document()
+    document.add_paragraph("Consent form")
+    for _ in range(20000):
+        document.add_paragraph("Signature line ____________________")
+    path = tmp_path / "form.docx"
+    document.save(path)
+    part = zipfile.ZipFile(path).getinfo("word/document.xml")
+    assert part.file_size / part.compress_size > 200
+    result = _read(reader, path)
+    assert "message" not in result or "completely" not in result["message"]
+    assert result["text"].startswith("Consent form")
+
+
+def test_zip_ratio_bomb_still_refused(reader) -> None:
+    fixtures = Path(__file__).parents[1] / "fixtures/files"
+    plugin = FilesPlugin(plan_store=InMemoryPlanStore(), allowed_roots=[fixtures])
+    assert "limit" in _read(plugin, fixtures / "bomb.zip")["message"].lower()

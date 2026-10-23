@@ -21,7 +21,14 @@ def safe_name(name: str) -> bool:
     return bool(name) and not path.is_absolute() and ".." not in path.parts and "\0" not in name
 
 
-def validate_zip(archive: zipfile.ZipFile) -> str | None:
+# Generic archives keep a tight per-member ratio. Office parts are repetitive XML
+# (identical paragraphs or cells compress ~250-1000x); they are still bounded by the
+# 10 MiB member and 50 MiB total limits and by the worker's memory cap.
+ARCHIVE_MAX_RATIO = 200
+OFFICE_MAX_RATIO = 2000
+
+
+def validate_zip(archive: zipfile.ZipFile, *, max_ratio: int = ARCHIVE_MAX_RATIO) -> str | None:
     items = archive.infolist()
     if len(items) > 10000 or sum(item.file_size for item in items) > MAX_EXPANDED:
         return "Archive expansion limit exceeded."
@@ -30,7 +37,7 @@ def validate_zip(archive: zipfile.ZipFile) -> str | None:
             return "This archive is password-protected."
         if not safe_name(item.filename) or stat.S_ISLNK(item.external_attr >> 16):
             return "Archive contains an unsafe member."
-        if item.file_size > MAX_MEMBER or item.file_size > max(1, item.compress_size) * 200:
+        if item.file_size > MAX_MEMBER or item.file_size > max(1, item.compress_size) * max_ratio:
             return "Archive member expansion limit exceeded."
     return None
 

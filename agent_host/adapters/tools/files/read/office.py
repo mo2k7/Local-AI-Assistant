@@ -3,13 +3,13 @@
 import zipfile
 from typing import Any, BinaryIO
 
-from agent_host.adapters.tools.files.read.archive import validate_zip
+from agent_host.adapters.tools.files.read.archive import OFFICE_MAX_RATIO, validate_zip
 from agent_host.adapters.tools.files.read.common import markdown_table, paginate, unavailable
 
 
 def read_office(stream: BinaryIO, kind: str, arguments: dict[str, Any]) -> dict[str, Any]:
     with zipfile.ZipFile(stream) as archive:
-        problem = validate_zip(archive)
+        problem = validate_zip(archive, max_ratio=OFFICE_MAX_RATIO)
         if problem:
             return unavailable(kind, problem)
     stream.seek(0)

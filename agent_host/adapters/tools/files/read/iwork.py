@@ -4,7 +4,7 @@ import io
 import zipfile
 from typing import Any, BinaryIO
 
-from agent_host.adapters.tools.files.read.archive import validate_zip
+from agent_host.adapters.tools.files.read.archive import OFFICE_MAX_RATIO, validate_zip
 from agent_host.adapters.tools.files.read.common import unavailable
 from agent_host.adapters.tools.files.read.fallback import read_fallback
 from agent_host.adapters.tools.files.read.image_ocr import read_image
@@ -14,7 +14,7 @@ from agent_host.adapters.tools.files.read.pdf import read_pdf
 def read_iwork(stream: BinaryIO, arguments: dict[str, Any]) -> dict[str, Any]:
     if zipfile.is_zipfile(stream):
         with zipfile.ZipFile(stream) as archive:
-            problem = validate_zip(archive)
+            problem = validate_zip(archive, max_ratio=OFFICE_MAX_RATIO)
             if problem:
                 return unavailable("iwork", problem)
             names = {name.lower(): name for name in archive.namelist()}
