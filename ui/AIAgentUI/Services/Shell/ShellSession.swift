@@ -188,6 +188,10 @@ actor ShellSession {
     private var backgroundExitHook: (@Sendable (String) async -> Void)?
 
     func setBackgroundExitHookForTesting(_ hook: (@Sendable (String) async -> Void)?) { backgroundExitHook = hook }
+    /// Ruling 78g test seam: runs after a git argv run's checks and before git starts (the
+    /// window a racing change to .gitmodules lands in). Nil in production.
+    private var gitArgvPreLaunchHook: (@Sendable (String) async -> Void)?
+    func setGitArgvPreLaunchHookForTesting(_ hook: (@Sendable (String) async -> Void)?) { gitArgvPreLaunchHook = hook }
     private var terminated = false
 
     init(sessionId: String, allowedRoots: [URL], home: URL, path: String,
@@ -1221,6 +1225,15 @@ actor ShellSession {
         return nil
     }
 
+    static let submoduleURLRefusal = "the submodule URLs aren't allowed; the git config was restored."
+
+    /// Ruling 78g addendum: a config run that copies submodule URLs into config.
+    static func writesSubmoduleURLs(_ argv: [String]) -> Bool {
+        guard argv.count >= 2, argv[1] == "submodule", case .success(let pos) = gitConfigPositionals(argv)
+        else { return argv.count >= 2 && argv[1] == "submodule" }
+        return ["init", "sync", "update"].contains(pos.first ?? "")
+    }
+
     /// Ruling 78f extension: the most of a .git/config the remote-name check reads.
     static let configParseLimit = 262_144
     private static let remoteHeaderPattern = try? NSRegularExpression(
@@ -1418,6 +1431,18 @@ actor ShellSession {
             case .failure(let message): return refuse(message)
             }
         }
+        // Ruling 78g addendum: a run that copies submodule URLs into config is judged by its
+        // RESULT. Snapshot each config (pinned dev/inode) before; validate after; restore.
+        var snapshots: [ConfigSnapshot] = []
+        if !creating, Self.writesSubmoduleURLs(r.gitArgv) {
+            for config in configWrites {
+                guard let snapshot = ConfigSnapshot.take(config.path) else {
+                    return refuse("The repository's git config can't be read safely; nothing was run.")
+                }
+                snapshots.append(snapshot)
+            }
+        }
+        if let hook = gitArgvPreLaunchHook { await hook(r.runId) }
         let (runCwd, _) = resolveWorkingDirectory()
         let gitDir = creation.map { URL(fileURLWithPath: SandboxProfile.canonicalPath($0.gitDir.path) ?? $0.gitDir.path) }
         let profile = profileMaker(extraWritePaths: resolvedExtra, allowNetwork: r.allowNetwork, allowOpen: false,
@@ -1448,6 +1473,14 @@ actor ShellSession {
             exitCode = status.flatMap(ShellProcess.exitCode(fromWaitStatus:))
             signal = status.flatMap(ShellProcess.signal(fromWaitStatus:))
         }
+        var refusedAfter: String?
+        for snapshot in snapshots where !snapshot.resultIsSafe() {
+            refusedAfter = Self.submoduleURLRefusal
+            if !snapshot.restore() {
+                refusedAfter = "the submodule URLs aren't allowed, and the git config could not be restored; "
+                    + "check .git/config before using this repository."
+            }
+        }
         // A cheap post-run assertion (no config parsing): the entry is a real
         // directory at <destination>/.git; otherwise it is moved aside.
         var notice: String?
@@ -1458,7 +1491,8 @@ actor ShellSession {
         }
         return ShellRunResult(exitCode: exitCode, durationMs: Self.ms(since: started), cwd: cwd,
                               timedOut: end == .timeout, stopped: end == .stopped,
-                              refused: end == .prompt ? Self.promptRefusal : nil, truncatedBytes: collector.truncated,
+                              refused: refusedAfter ?? (end == .prompt ? Self.promptRefusal : nil),
+                              truncatedBytes: collector.truncated,
                               resolvedExtraWritePaths: resolvedExtra.map(\.path), notice: notice,
                               modelOutput: collector.modelOutput,
                               modelOutputTruncatedBytes: collector.modelOutputTruncatedBytes, signal: signal,
@@ -1941,6 +1975,117 @@ final class JobLog: @unchecked Sendable {
         guard !closed else { return }
         closed = true
         Darwin.close(fd)
+    }
+}
+/// Ruling 78g addendum: the exact bytes of a repository's config before a run that copies
+/// submodule URLs into it (read pinned: no symlink, one link, the owner's; its dev/inode
+/// recorded). After the run the app parses the
+/// result itself (no shell, no git): every `submodule.*.url` and every remote url/pushurl
+/// the run added must be a network URL; otherwise (or when the file can't be parsed or was
+/// replaced) the snapshot is written back atomically (temp file in the same folder + rename).
+final class ConfigSnapshot: @unchecked Sendable {
+    let path: String
+    let bytes: [UInt8]
+    private let device: dev_t
+    private let inode: ino_t
+    private let mode: mode_t
+
+    private init(path: String, bytes: [UInt8], device: dev_t, inode: ino_t, mode: mode_t) {
+        self.path = path
+        self.bytes = bytes
+        self.device = device
+        self.inode = inode
+        self.mode = mode
+    }
+
+    static let limit = 1_048_576
+
+    /// Reads `path` without following a symlink: a regular, one-link file of this user.
+    private static func read(_ path: String) -> (bytes: [UInt8], st: stat)? {
+        let fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard fd >= 0 else { return nil }
+        defer { close(fd) }
+        var st = stat()
+        guard fstat(fd, &st) == 0, (st.st_mode & S_IFMT) == S_IFREG, st.st_nlink == 1, st.st_uid == getuid(),
+              Int(st.st_size) <= limit else { return nil }
+        var buffer = [UInt8](repeating: 0, count: Int(st.st_size))
+        let n = buffer.withUnsafeMutableBytes { Darwin.read(fd, $0.baseAddress, $0.count) }
+        return n == buffer.count ? (buffer, st) : nil
+    }
+
+    static func take(_ path: String) -> ConfigSnapshot? {
+        guard let (bytes, st) = read(path) else { return nil }
+        return ConfigSnapshot(path: path, bytes: bytes, device: st.st_dev, inode: st.st_ino, mode: st.st_mode & 0o777)
+    }
+
+    /// The URL-bearing entries (`section.key=value`, section lowercased) of a config text,
+    /// or nil when it can't be parsed with confidence.
+    static func urlEntries(_ text: String) -> [String]? {
+        var entries: [String] = []
+        var section: String?
+        for raw in text.replacingOccurrences(of: "\r\n", with: "\n").split(separator: "\n", omittingEmptySubsequences: false) {
+            let line = raw.trimmingCharacters(in: CharacterSet(charactersIn: " \t"))
+            if line.isEmpty || line.hasPrefix("#") || line.hasPrefix(";") { continue }
+            if raw.hasSuffix("\\") { return nil }
+            if line.hasPrefix("[") {
+                guard line.hasSuffix("]"), line.filter({ $0 == "]" }).count == 1 else { return nil }
+                let inner = line.dropFirst().dropLast().trimmingCharacters(in: .whitespaces)
+                let name = inner.split(whereSeparator: { $0 == " " || $0 == "\t" || $0 == "." }).first.map(String.init) ?? ""
+                section = name.lowercased() + "|" + inner
+                continue
+            }
+            let parts = line.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
+            let key = parts[0].trimmingCharacters(in: .whitespaces).lowercased()
+            guard key == "url" || key == "pushurl" else { continue }
+            guard let section else { return nil }
+            let kind = section.split(separator: "|").first.map(String.init) ?? ""
+            guard kind == "submodule" || kind == "remote" else { continue }
+            guard parts.count == 2 else { return nil }
+            var value = parts[1].trimmingCharacters(in: .whitespaces)
+            if value.contains("\"") {
+                guard value.count >= 2, value.hasPrefix("\""), value.hasSuffix("\""),
+                      !value.dropFirst().dropLast().contains("\""), !value.contains("\\") else { return nil }
+                value = String(value.dropFirst().dropLast())
+            } else if value.contains("#") || value.contains(";") {
+                return nil
+            }
+            entries.append(kind + "|" + section + "|" + key + "=" + value)
+        }
+        return entries
+    }
+
+    /// The config after the run is the same file, parses, and every submodule URL (and
+    /// every remote url/pushurl the run added) is a network URL.
+    func resultIsSafe() -> Bool {
+        // git itself replaces the file (config.lock + rename), so the inode may change; the
+        // result must still be a regular, one-link file of this user, read without
+        // following a symlink.
+        guard let (after, _) = Self.read(path) else { return false }
+        guard let entries = Self.urlEntries(String(decoding: after, as: UTF8.self)) else { return false }
+        let before = Set(Self.urlEntries(String(decoding: bytes, as: UTF8.self)) ?? [])
+        for entry in entries {
+            let value = String(entry.split(separator: "=", maxSplits: 1).last ?? "")
+            let isSubmodule = entry.hasPrefix("submodule|")
+            if !isSubmodule, before.contains(entry) { continue }     // the owner's own remote, unchanged
+            if !ShellSession.gitRemoteSafe(value) { return false }
+        }
+        return true
+    }
+
+    /// Writes the snapshot back atomically: a new file in the same folder, then rename over
+    /// the config (the rename replaces whatever entry is there; it never writes through it).
+    func restore() -> Bool {
+        let dir = (path as NSString).deletingLastPathComponent
+        let temp = dir + "/.config.aia-restore-" + UUID().uuidString
+        let fd = open(temp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, mode == 0 ? 0o644 : mode)
+        guard fd >= 0 else { return false }
+        let written = bytes.withUnsafeBytes { Darwin.write(fd, $0.baseAddress, $0.count) }
+        var st = stat()
+        let pinned = fstat(fd, &st) == 0 ? (st.st_dev, st.st_ino) : (0, 0)
+        close(fd)
+        guard written == bytes.count, rename(temp, path) == 0 else { unlink(temp); return false }
+        var now = stat()
+        return lstat(path, &now) == 0 && (now.st_dev, now.st_ino) == pinned
     }
 }
 #endif

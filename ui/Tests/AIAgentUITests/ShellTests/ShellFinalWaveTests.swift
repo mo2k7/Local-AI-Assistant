@@ -563,3 +563,90 @@ struct ShellRebaseExecWarningTests {
     }
 }
 #endif
+
+#if os(macOS)
+/// Ruling 78g addendum: a config run that copies submodule URLs is judged by its result.
+/// The app snapshots .git/config, parses the result itself, and restores the snapshot if
+/// any submodule URL isn't a network URL, whatever .gitmodules the checks saw.
+@Suite(.serialized)
+struct ShellSubmoduleResultTests {
+    /// A repository with a registered submodule whose committed .gitmodules URL is local.
+    private func repoWithLocalSubmodule(_ fx: ShellFixture) throws -> (repo: URL, config: URL) {
+        let repo = try makeRepo(at: fx.home.appendingPathComponent("proj/repo"))
+        let sub = try makeRepo(at: fx.home.appendingPathComponent("proj/subsrc"))
+        try runGit(["-c", "protocol.file.allow=always", "submodule", "add", "-q", sub.path, "mod"], in: repo)
+        try runGit(["commit", "-qm", "submodule"], in: repo)
+        // Forget what `submodule add` put in config, so `init` copies it again.
+        _ = try? runGit(["config", "--remove-section", "submodule.mod"], in: repo)
+        return (repo, repo.appendingPathComponent(".git/config"))
+    }
+
+    private func initRun(_ s: ShellSession, config: URL) async -> ShellRunResult {
+        var request = ShellRunRequest(runId: UUID().uuidString, command: "", timeout: 30, extraWritePaths: [config],
+                                      allowNetwork: false, background: false)
+        request.gitArgv = ["git", "submodule", "init"]
+        return await s.run(request) { _ in }
+    }
+
+    private func submoduleURLs(_ config: URL) -> String {
+        let text = (try? String(contentsOf: config, encoding: .utf8)) ?? ""
+        return text.split(separator: "\n").filter { $0.contains("url") }.joined(separator: "\n")
+    }
+
+    @Test func aMissingWorkingTreeGitmodulesWithALocalURLInHEADIsRestored() async throws {
+        let fx = try ShellFixture(); defer { fx.cleanup() }
+        let s = fx.session()
+        let (repo, config) = try repoWithLocalSubmodule(fx)
+        try FileManager.default.removeItem(at: repo.appendingPathComponent(".gitmodules"))   // git reads HEAD's
+        let before = try Data(contentsOf: config)
+        _ = await s.exec("cd '\(repo.path)'")
+        let r = await initRun(s, config: config)
+        #expect(r.refused == ShellSession.submoduleURLRefusal, "\(r)")
+        #expect(try Data(contentsOf: config) == before, "\(submoduleURLs(config))")
+        await s.terminate()
+    }
+
+    @Test func aLinkedWorktreesOwnGitmodulesIsJudgedByTheResult() async throws {
+        let fx = try ShellFixture(); defer { fx.cleanup() }
+        let s = fx.session()
+        let (repo, config) = try repoWithLocalSubmodule(fx)
+        // The main checkout's .gitmodules looks safe; the linked worktree (where the run is)
+        // keeps the committed local URL.
+        let wt = fx.home.appendingPathComponent("proj/wt")
+        try runGit(["worktree", "add", "-q", "-b", "side", wt.path], in: repo)
+        try "[submodule \"mod\"]\n\tpath = mod\n\turl = https://example.invalid/mod.git\n"
+            .write(to: repo.appendingPathComponent(".gitmodules"), atomically: true, encoding: .utf8)
+        let before = try Data(contentsOf: config)
+        _ = await s.exec("cd '\(wt.path)'")
+        let r = await initRun(s, config: config)
+        #expect(r.refused == ShellSession.submoduleURLRefusal, "\(r)")
+        #expect(try Data(contentsOf: config) == before, "\(submoduleURLs(config))")
+        await s.terminate()
+    }
+
+    @Test func aGitmodulesSwappedAfterTheCheckIsCaughtByTheResult() async throws {
+        let fx = try ShellFixture(); defer { fx.cleanup() }
+        let s = fx.session()
+        let (repo, config) = try repoWithLocalSubmodule(fx)
+        let modules = repo.appendingPathComponent(".gitmodules")
+        let unsafe = try String(contentsOf: modules, encoding: .utf8)
+        try "[submodule \"mod\"]\n\tpath = mod\n\turl = https://example.invalid/mod.git\n"
+            .write(to: modules, atomically: true, encoding: .utf8)
+        let before = try Data(contentsOf: config)
+        await s.setGitArgvPreLaunchHookForTesting { _ in
+            try? unsafe.write(to: modules, atomically: true, encoding: .utf8)          // the race
+        }
+        _ = await s.exec("cd '\(repo.path)'")
+        let r = await initRun(s, config: config)
+        #expect(r.refused == ShellSession.submoduleURLRefusal, "\(r)")
+        #expect(try Data(contentsOf: config) == before, "\(submoduleURLs(config))")
+        // Control: with a network URL that stays put, init records it.
+        await s.setGitArgvPreLaunchHookForTesting(nil)
+        try "[submodule \"mod\"]\n\tpath = mod\n\turl = https://example.invalid/mod.git\n"
+            .write(to: modules, atomically: true, encoding: .utf8)
+        let ok = await initRun(s, config: config)
+        #expect(ok.refused == nil && submoduleURLs(config).contains("https://example.invalid/mod.git"), "\(ok)")
+        await s.terminate()
+    }
+}
+#endif
