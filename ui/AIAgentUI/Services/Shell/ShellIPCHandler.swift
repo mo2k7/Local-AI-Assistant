@@ -379,7 +379,9 @@ final class ShellIPCHandler {
         runs[runId] = nil
         state.runFinished(runId: runId, exitCode: result.exitCode, durationMs: result.durationMs, cwd: result.cwd,
                           timedOut: result.timedOut, stopped: result.stopped, refused: result.refused,
-                          truncatedBytes: result.truncatedBytes)
+                          // Ruling 85e: the drawer is streamed every byte (82c); `truncatedBytes` counts
+                          // only what the model's head/tail capture left out, so it is not a drawer gap.
+                          truncatedBytes: 0)
         DebugLogger.log("shell_done", fields: [
             "run_id": runId, "exit_code": result.exitCode.map { String($0) } ?? "none",
             "duration_ms": String(result.durationMs), "output_chars": String(result.modelOutput.count),
