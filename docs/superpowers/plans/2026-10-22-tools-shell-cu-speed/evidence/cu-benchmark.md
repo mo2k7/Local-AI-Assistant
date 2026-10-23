@@ -303,9 +303,13 @@ whole file in about 5 s, 4.6 s measured):
 every task succeeds in both modes with zero false completions; Lane A uses at least 3 fewer
 model calls on every task and no more than its pinned per-task budget (overall ≤ 0.70 × the
 baseline); screenshots ≤ 0.47 × the baseline and ≤ 1.25 per act overall (A12 took them from
-0.506 and 1.345, so reverting either half of it fails these); `done`'s final look and every
-routine step with more queued take no screenshot on every task (and at least 4 such routine
-looks run, so the check is not vacuous); prompt text bytes lower on every task and ≤ 0.62 ×
+0.506 and 1.345 to 0.442 and 1.172; reverting its `done` half alone gives 0.487 and 1.293, which
+fails these, but reverting its routine half alone gives 0.461 and 1.224, which passes them);
+`done`'s final look and every routine step with more queued take no screenshot on every task
+(and at least 4 such routine looks run, so the check is not vacuous): this test
+(`test_done_and_routine_middle_steps_take_no_screenshot`) and the unread-screenshot budget
+below (`test_screenshots_no_model_reads_are_few`) each fail when either half is reverted alone,
+so they are what catches the routine half; prompt text bytes lower on every task and ≤ 0.62 ×
 overall (0.589 now; reverting A7 alone gives 0.658, which a test checks, and reverting A5 or A6
 alone also exceeds it); fewer prompts carrying a screenshot on every task
 (≤ 0.70 × overall); every Lane A screenshot reaches the model as `image/jpeg` 1440×900 with the
