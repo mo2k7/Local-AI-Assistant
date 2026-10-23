@@ -37,7 +37,7 @@ func toolResultFormatterRendersSearchFilesNoMatchPayloadClearly() {
 @Test
 func toolResultFormatterRendersBrowseWebWarningsCompactly() {
     let content = """
-    {"tool":"browse_web","ok":true,"output":{"final_url":"https://example.com/article","title":"Example Article","effective_browse_profile":"flexible","policy_warnings":["Access restriction warning: URL appears to require login.","Security attestation warning: stale"],"content":"Article body text."}}
+    {"tool":"browse_web","ok":true,"output":{"final_url":"https://example.com/article","title":"Example Article","effective_browse_profile":"flexible","policy_warnings":["Access restriction warning: URL appears to require login.","Security attestation warning: stale"],"text":"Article body text."}}
     """
 
     let normalized = ToolResultFormatter.normalizeContent(content)

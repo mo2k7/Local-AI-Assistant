@@ -169,7 +169,7 @@ class BrowseWebPlugin:
                 response_cache=self._response_cache,
                 incident_monitor=self._incident_monitor,
             )
-            return Success(output)
+            return Success(_compact_payload(output))
         except ToolExecutionError as exc:
             return Failure(AgentError(
                 code=ErrorCode.INTERNAL,
@@ -211,3 +211,21 @@ class BrowseWebPlugin:
                 message=f"Health check failed: {exc}",
                 source="browse_web",
             ))
+
+
+def _compact_payload(output: dict[str, Any]) -> dict[str, Any]:
+    """Keep diagnostics, but expose one bounded copy of policy-filtered page text."""
+    from agent_host.adapters.tools.browse_web.content import compact_fields
+
+    result = dict(output)
+    if isinstance(result.get("content"), str):
+        content = result.pop("content")
+        url = str(result.get("final_url", result.get("url", "")))
+        result.update(compact_fields(content, url))
+        result["content_truncated"] = bool(result.get("content_truncated")) or len(result["text"]) < len(content)
+        result["content_length_chars"] = len(result["text"])
+    for key in ("results", "followed_results"):
+        if isinstance(result.get(key), list):
+            result[key] = [_compact_payload(item) if isinstance(item, dict) else item
+                           for item in result[key]]
+    return result

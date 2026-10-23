@@ -573,7 +573,7 @@ def _format_browse_web(
     final_url = str(output.get("final_url", output.get("url", ""))).strip()
     title = str(output.get("title", "")).strip()
     profile = str(output.get("effective_browse_profile", "")).strip().lower()
-    content = str(output.get("content", "")).strip()
+    content = str(output.get("text", output.get("content", ""))).strip()
     content_type = str(output.get("content_type", "")).strip() or "unknown"
     warning_line = _compact_warning_line(output.get("policy_warnings"), limit=1)
 

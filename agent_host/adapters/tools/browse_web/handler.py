@@ -3980,6 +3980,9 @@ def _process_single_url(
         "request_id": request_id,
     }
 
+    if extracted.get("published_at"):
+        output["published"] = extracted["published_at"]
+
     # Optionally include raw HTML for the agent to re-parse.
     if include_raw_html and content_type in _EXTRACTABLE_CONTENT_TYPES:
         raw_for_agent = _sanitize_raw_html_for_agent(raw_body)

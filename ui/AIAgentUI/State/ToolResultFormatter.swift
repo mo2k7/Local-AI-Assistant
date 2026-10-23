@@ -340,7 +340,7 @@ enum ToolResultFormatter {
 
     private static func renderBrowseWeb(payload: [String: Any]) -> String? {
         let output = extractOutput(from: payload)
-        guard output["final_url"] != nil || output["url"] != nil || output["content"] != nil else {
+        guard output["final_url"] != nil || output["url"] != nil || output["content"] != nil || output["text"] != nil else {
             return nil
         }
 
@@ -352,7 +352,7 @@ enum ToolResultFormatter {
             .trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
         let profile = ((output["effective_browse_profile"] as? String)?
             .trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
-        let content = ((output["content"] as? String)?
+        let content = ((output["text"] as? String ?? output["content"] as? String)?
             .trimmingCharacters(in: .whitespacesAndNewlines)) ?? ""
         let contentType = ((output["content_type"] as? String)?
             .trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 } ?? "unknown"
