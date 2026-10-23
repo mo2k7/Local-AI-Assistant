@@ -1,0 +1,347 @@
+"""The backend's shell IPC client (S4a): one run = ``shell.run`` out, streamed
+``shell.output`` and one ``shell.done`` back. Fake app only (no real shell).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import re
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from agent_host.adapters.tools.shell.session_client import ShellSessionClient
+
+ADDR = "app-1"
+
+
+class FakeApp:
+    """Records what the backend sends; tests answer through the client's handlers."""
+
+    def __init__(self, deliver: bool = True) -> None:
+        self.events: list[tuple[str, dict[str, Any]]] = []
+        self.controls: list[tuple[str, dict[str, Any]]] = []
+        self.deliver = deliver
+        self.connected = True
+
+    async def send_event(self, action: str, payload: dict[str, Any]) -> bool:
+        self.events.append((action, payload))
+        return self.deliver
+
+    async def send_control(self, action: str, payload: dict[str, Any]) -> bool:
+        self.controls.append((action, payload))
+        return self.connected
+
+    def is_connected(self) -> bool:
+        return self.connected
+
+    def run_ids(self) -> list[str]:
+        return [p["run_id"] for a, p in self.events if a == "run"]
+
+
+def make_client(**kw: Any) -> ShellSessionClient:
+    defaults = dict(home="/Users/me", base_path="/usr/bin:/bin", allowed_roots=["/Users/me"],
+                    done_grace_s=0.2, stop_wait_s=0.2, background_start_s=0.2, poll_s=0.01)
+    defaults.update(kw)
+    return ShellSessionClient(**defaults)
+
+
+async def start_run(client: ShellSessionClient, app: FakeApp, session, **kw: Any):
+    args = dict(command="echo hi", timeout_s=5, background=False)
+    args.update(kw)
+    before = len(app.run_ids())
+    task = asyncio.create_task(client.run(
+        session, send_event=app.send_event, send_control=app.send_control,
+        client_connected=app.is_connected, **args,
+    ))
+    for _ in range(200):
+        if len(app.run_ids()) > before:
+            break
+        await asyncio.sleep(0.001)
+    return task, app.run_ids()[-1]
+
+
+def done(run_id: str, **kw: Any) -> dict[str, Any]:
+    payload = dict(run_id=run_id, exit_code=0, duration_ms=12, cwd="/Users/me/proj",
+                   timed_out=False, stopped=False, refused=None, truncated_bytes=0)
+    payload.update(kw)
+    return payload
+
+
+@pytest.mark.asyncio
+async def test_run_sends_full_envelope_and_collects_output_in_order():
+    client, app = make_client(), FakeApp()
+    session = client.session("chat-1", ADDR)
+    task, run_id = await start_run(
+        client, app, session, command="git status", timeout_s=30,
+        extra_write_paths=("/x/.git",), allow_network=True, allow_open=False,
+        privileged_argv=(), env_overrides={"GIT_NO_LAZY_FETCH": "1"},
+    )
+    action, payload = app.events[0]
+    assert action == "run"
+    assert payload == {
+        "run_id": run_id, "session_id": "chat-1", "command": "git status", "timeout_s": 30,
+        "background": False, "extra_write_paths": ["/x/.git"], "allow_network": True,
+        "allow_open": False, "privileged": False, "privileged_argv": [],
+        "env_overrides": {"GIT_NO_LAZY_FETCH": "1"}, "base_path": "/usr/bin:/bin",
+        "allowed_roots": ["/Users/me"], "home": "/Users/me", "cwd": "/Users/me",
+    }
+    assert client.handle_output(ADDR, {"run_id": run_id, "text": "a", "seq": 1})
+    assert client.handle_output(ADDR, {"run_id": run_id, "text": "b", "seq": 2})
+    assert client.handle_done(ADDR, done(run_id))
+    outcome = await task
+    assert outcome.output.text() == "ab"
+    assert outcome.exit_code == 0 and outcome.cwd == "/Users/me/proj"
+    assert session.cwd == "/Users/me/proj"  # carried for the next classification
+
+
+@pytest.mark.asyncio
+async def test_late_duplicate_and_foreign_messages_are_ignored():
+    client, app = make_client(), FakeApp()
+    session = client.session("chat-1", ADDR)
+    task, run_id = await start_run(client, app, session)
+    assert not client.handle_output("someone-else", {"run_id": run_id, "text": "evil"})
+    assert client.handle_output(ADDR, {"run_id": run_id, "text": "1", "seq": 1})
+    assert not client.handle_output(ADDR, {"run_id": run_id, "text": "1", "seq": 1})  # dup
+    assert not client.handle_output(ADDR, {"run_id": "nope", "text": "x"})
+    assert not client.handle_done("someone-else", done(run_id, exit_code=7))
+    assert client.handle_done(ADDR, done(run_id, exit_code=3))
+    assert not client.handle_done(ADDR, done(run_id, exit_code=9))  # duplicate done
+    assert not client.handle_output(ADDR, {"run_id": run_id, "text": "late"})
+    outcome = await task
+    assert outcome.exit_code == 3 and outcome.output.text() == "1"
+    # after the run, its id is unknown: nothing more is accepted
+    assert not client.handle_done(ADDR, done(run_id))
+
+
+@pytest.mark.asyncio
+async def test_output_is_bounded_head_and_tail():
+    client, app = make_client(output_keep_chars=10), FakeApp()
+    session = client.session("chat-1", ADDR)
+    task, run_id = await start_run(client, app, session)
+    for i in range(100):
+        client.handle_output(ADDR, {"run_id": run_id, "text": f"{i:03d}"})
+    client.handle_done(ADDR, done(run_id))
+    out = (await task).output
+    assert out.overflowed and out.total_chars == 300
+    assert out.head == "0000010020" and out.tail.endswith("099") and len(out.tail) <= 10
+
+
+@pytest.mark.asyncio
+async def test_undelivered_run_is_an_error_without_waiting():
+    client, app = make_client(), FakeApp(deliver=False)
+    session = client.session("chat-1", ADDR)
+    outcome = await client.run(session, command="ls", timeout_s=100, background=False,
+                               send_event=app.send_event, send_control=app.send_control,
+                               client_connected=app.is_connected)
+    assert outcome.error and "app" in outcome.error.lower()
+
+
+@pytest.mark.asyncio
+async def test_no_done_times_out_sends_stop_and_reports():
+    client, app = make_client(), FakeApp()
+    session = client.session("chat-1", ADDR)
+    outcome = await client.run(session, command="sleep 1e9", timeout_s=0.05, background=False,
+                               send_event=app.send_event, send_control=app.send_control,
+                               client_connected=app.is_connected)
+    assert outcome.timed_out and outcome.error
+    assert [a for a, _ in app.controls] == ["stop"]
+    assert app.controls[0][1]["run_id"] == app.run_ids()[0]
+
+
+@pytest.mark.asyncio
+async def test_done_after_stop_is_used():
+    client, app = make_client(stop_wait_s=2.0), FakeApp()
+    session = client.session("chat-1", ADDR)
+
+    async def answer_stop():
+        while not app.controls:
+            await asyncio.sleep(0.005)
+        client.handle_done(ADDR, done(app.run_ids()[0], exit_code=None, stopped=True))
+
+    outcome, _ = await asyncio.gather(
+        client.run(session, command="yes", timeout_s=0.05, background=False,
+                   send_event=app.send_event, send_control=app.send_control,
+                   client_connected=app.is_connected),
+        answer_stop(),
+    )
+    assert outcome.timed_out and outcome.stopped and outcome.exit_code is None
+    assert outcome.error is None
+
+
+@pytest.mark.asyncio
+async def test_disconnect_mid_run_is_an_error():
+    client, app = make_client(), FakeApp()
+    session = client.session("chat-1", ADDR)
+    task, _ = await start_run(client, app, session, timeout_s=60)
+    app.connected = False
+    outcome = await asyncio.wait_for(task, 2.0)
+    assert outcome.error and "disconnect" in outcome.error.lower()
+
+
+@pytest.mark.asyncio
+async def test_forget_client_fails_running_runs_and_drops_sessions():
+    client, app = make_client(), FakeApp()
+    session = client.session("chat-1", ADDR)
+    session.cwd = "/Users/me/elsewhere"
+    task, _ = await start_run(client, app, session, timeout_s=60)
+    client.forget_client(ADDR)
+    outcome = await asyncio.wait_for(task, 2.0)
+    assert outcome.error and "disconnect" in outcome.error.lower()
+    assert client.session("chat-1", ADDR).cwd == "/Users/me"  # fresh state after reconnect
+
+
+@pytest.mark.asyncio
+async def test_cancelling_the_prompt_stops_the_run():
+    client, app = make_client(), FakeApp()
+    session = client.session("chat-1", ADDR)
+    task, run_id = await start_run(client, app, session, timeout_s=60)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert app.controls == [("stop", {"run_id": run_id, "session_id": "chat-1"})]
+    assert not client.handle_output(ADDR, {"run_id": run_id, "text": "late"})
+
+
+@pytest.mark.asyncio
+async def test_end_session_sends_shell_end_and_fails_runs():
+    client, app = make_client(), FakeApp()
+    session = client.session("chat-1", ADDR)
+    task, _ = await start_run(client, app, session, timeout_s=60)
+    await client.end_session("chat-1")
+    outcome = await asyncio.wait_for(task, 2.0)
+    assert outcome.error and "ended" in outcome.error.lower()
+    assert ("end", {"session_id": "chat-1"}) in app.controls
+
+
+@pytest.mark.asyncio
+async def test_end_unknown_session_sends_nothing():
+    client = make_client()
+    await client.end_session("never-used")  # no error, nothing to send
+
+
+@pytest.mark.asyncio
+async def test_path_tracking_known_reported_and_unknown():
+    client, app = make_client(), FakeApp()
+    session = client.session("chat-1", ADDR)
+    assert session.path == "/usr/bin:/bin"  # fresh session: the base PATH we sent
+    task, run_id = await start_run(client, app, session, may_change_env=True)
+    client.handle_done(ADDR, done(run_id, path="/Users/me/proj/.venv/bin:/usr/bin:/bin"))
+    await task
+    assert session.path == "/Users/me/proj/.venv/bin:/usr/bin:/bin"
+    task, run_id = await start_run(client, app, session, may_change_env=True)
+    client.handle_done(ADDR, done(run_id))  # app didn't report PATH after a risky run
+    await task
+    assert session.path is None
+
+
+@pytest.mark.asyncio
+async def test_background_run_becomes_a_job_and_jobs_snapshot_updates_it():
+    client, app = make_client(), FakeApp()
+    session = client.session("chat-1", ADDR)
+    task, run_id = await start_run(client, app, session, command="npm run dev",
+                                   background=True)
+    client.handle_done(ADDR, done(run_id, exit_code=None, background_pid=4242,
+                                  log_path="/tmp/job.log"))
+    outcome = await task
+    assert outcome.background_pid == 4242
+    jobs = client.jobs(session)
+    assert jobs[0]["job_id"] == run_id and jobs[0]["running"] is True
+    assert jobs[0]["command"] == "npm run dev"
+    assert client.handle_jobs(ADDR, {"session_id": "chat-1",
+                                     "jobs": [{"run_id": run_id, "running": False,
+                                               "exit_code": 0}]})
+    assert client.jobs(session)[0]["running"] is False
+    assert client.jobs(session)[0]["exit_code"] == 0
+    assert not client.handle_jobs("someone-else", {"session_id": "chat-1", "jobs": []})
+
+
+@pytest.mark.asyncio
+async def test_stop_job_only_for_this_sessions_jobs():
+    client, app = make_client(), FakeApp()
+    session = client.session("chat-1", ADDR)
+    task, run_id = await start_run(client, app, session, background=True)
+    client.handle_done(ADDR, done(run_id, exit_code=None, background_pid=1))
+    await task
+    other = client.session("chat-2", ADDR)
+    assert await client.stop_job(other, run_id, app.send_control) is False
+    assert await client.stop_job(session, run_id, app.send_control) is True
+    assert app.controls[-1] == ("stop", {"run_id": run_id, "session_id": "chat-1"})
+
+
+@pytest.mark.asyncio
+async def test_session_lru_bound_ends_the_oldest():
+    client, app = make_client(max_sessions=2), FakeApp()
+    for sid in ("a", "b"):
+        s = client.session(sid, ADDR)
+        task, run_id = await start_run(client, app, s)
+        client.handle_done(ADDR, done(run_id))
+        await task
+    client.session("c", ADDR)
+    for _ in range(50):
+        if ("end", {"session_id": "a"}) in app.controls:
+            break
+        await asyncio.sleep(0.005)
+    assert ("end", {"session_id": "a"}) in app.controls
+
+
+@pytest.mark.asyncio
+async def test_malformed_done_fields_are_coerced_safely():
+    client, app = make_client(), FakeApp()
+    session = client.session("chat-1", ADDR)
+    task, run_id = await start_run(client, app, session)
+    client.handle_done(ADDR, {"run_id": run_id, "exit_code": True, "duration_ms": "x",
+                              "cwd": "relative/dir", "timed_out": "yes", "refused": 5,
+                              "truncated_bytes": -3})
+    outcome = await task
+    assert outcome.exit_code is None and outcome.duration_ms == 0
+    assert outcome.timed_out is False and outcome.refused is None
+    assert outcome.truncated_bytes == 0
+    assert session.cwd == "/Users/me"  # a relative cwd is never trusted
+
+
+@pytest.mark.asyncio
+async def test_session_owned_by_new_client_is_reset():
+    client = make_client()
+    s = client.session("chat-1", ADDR)
+    s.cwd = "/Users/me/x"
+    assert client.session("chat-1", "app-2").cwd == "/Users/me"
+
+
+# ---------------------------------------------------------------------------
+# docs/shell-protocol.md stays in sync with the wire
+# ---------------------------------------------------------------------------
+
+_DOC = Path(__file__).resolve().parents[2] / "docs" / "shell-protocol.md"
+
+
+def _table_fields(heading: str) -> list[str]:
+    text = _DOC.read_text(encoding="utf-8")
+    section = text.split(heading, 1)[1].split("\n#", 1)[0]
+    return re.findall(r"^\| `([a-z_]+)` \|", section, flags=re.MULTILINE)
+
+
+@pytest.mark.asyncio
+async def test_protocol_doc_lists_exactly_the_shell_run_fields():
+    client, app = make_client(), FakeApp()
+    session = client.session("chat-1", ADDR)
+    task, run_id = await start_run(client, app, session)
+    client.handle_done(ADDR, done(run_id))
+    await task
+    assert sorted(_table_fields("### 2.1 `shell.run`")) == sorted(app.events[0][1])
+
+
+def test_protocol_doc_lists_every_shell_done_field_the_backend_reads():
+    import inspect
+
+    from agent_host.adapters.tools.shell import session_client
+
+    source = inspect.getsource(session_client)
+    read = set(re.findall(r'params\.get\("([a-z_]+)"\)', source)) - {"run_id", "text", "seq",
+                                                                    "session_id", "jobs"}
+    documented = set(_table_fields("### 3.2 `shell.done`"))
+    header = _DOC.read_text(encoding="utf-8").split("### 3.2 `shell.done`", 1)[1]
+    signature = header.split("\n\n", 2)[1]
+    assert read <= documented | set(re.findall(r"([a-z_]+)\??[,}]", signature))
+    assert {"path", "hint", "background_pid", "log_path"} <= documented
