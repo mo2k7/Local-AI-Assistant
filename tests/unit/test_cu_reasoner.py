@@ -922,6 +922,31 @@ def _assert_planned_without_the_image(client: FakeClient, state: ScreenState) ->
     assert "Screenshot is" not in text  # no pixel size claimed for a dropped image
 
 
+def test_a_screenshot_is_decoded_once_per_perceive(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The session checks the image at the perceive (drop_unreadable_image) and the reasoner
+    # builds the prompt from the same string: one base64 decode, not three.
+    import agent_host.computer_use.reasoner as reasoner
+
+    real = base64.b64decode
+    calls: list[int] = []
+
+    def counting(data: Any, *args: Any, **kwargs: Any) -> bytes:
+        calls.append(len(data))
+        return real(data, *args, **kwargs)
+
+    monkeypatch.setattr(reasoner.base64, "b64decode", counting)
+    state = _image_state(_jpeg_of_size(1440, 900) + bytes(4096), "image/jpeg")
+    checked = drop_unreadable_image(state)
+    assert checked is state
+    contents = build_contents("t", checked, [], [])
+    assert any("inline_data" in p for p in contents[0]["parts"])
+    assert len(calls) == 1
+    # A different screenshot (a new perceive) is decoded afresh.
+    other = _image_state(_jpeg_of_size(1280, 720), "image/jpeg")
+    build_contents("t", drop_unreadable_image(other), [], [])
+    assert len(calls) == 2
+
+
 def test_drop_unreadable_image_marks_the_state() -> None:
     bad = ScreenState(**{**_state().__dict__, "screenshot_png_b64": "!!!not-base64!!!"})
     dropped = drop_unreadable_image(bad)

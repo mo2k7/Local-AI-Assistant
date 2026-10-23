@@ -739,6 +739,13 @@ def drop_unreadable_image(state: ScreenState) -> ScreenState:
     return state
 
 
+#: The last screenshot ``_image_bytes`` decoded, as ``(b64 string, mime, image)``. The
+#: session checks a screenshot at the perceive and the reasoner then renders the very same
+#: string, so it is decoded once. Matched by identity (the cache holds the string, so its id
+#: can't be reused) and the mime type; holds one image at most.
+_last_decoded: tuple[str, str, _Image] | None = None
+
+
 def _image_bytes(state: ScreenState) -> _Image | None:
     """The decoded, validated screenshot, or ``None`` when the app withheld it (empty string).
 
@@ -746,9 +753,13 @@ def _image_bytes(state: ScreenState) -> _Image | None:
     ``ValueError`` when it is present but not base64, its mime type is not one of
     ``IMAGE_MIMES``, its bytes are not that format, or its header holds no real size.
     """
+    global _last_decoded
     if not state.screenshot_png_b64:
         return None
     mime = state.screenshot_mime
+    last = _last_decoded
+    if last is not None and last[0] is state.screenshot_png_b64 and last[1] == mime:
+        return last[2]
     if mime not in IMAGE_MIMES:
         raise ValueError(f"screen_state: screenshot_mime {mime!r} is not one of {IMAGE_MIMES}")
     try:
@@ -762,7 +773,9 @@ def _image_bytes(state: ScreenState) -> _Image | None:
         width, height = image_size(data, mime)
     except ValueError as exc:
         raise ValueError(f"screen_state: screenshot_png_b64 is not a valid {mime} image") from exc
-    return _Image(data, mime, width, height)
+    image = _Image(data, mime, width, height)
+    _last_decoded = (state.screenshot_png_b64, mime, image)
+    return image
 
 
 # --- reply parsing ------------------------------------------------------------------------
