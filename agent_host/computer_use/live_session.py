@@ -142,6 +142,12 @@ class _SessionFailed(Exception):
         self.message = message
 
 
+class _SessionBudget(_SessionFailed):
+    """The session ran out of budget (the governor, the host's model calls, or too many
+    refused proposals in a row). With a plan, the owner gets a partial receipt (what is
+    done, what is not) instead of the bare reason."""
+
+
 class _Stopped(Exception):
     """The owner pressed stop (or the kill switch)."""
 
@@ -219,12 +225,27 @@ def _one_line(text: object, limit: int = _MAX_NOTE_CHARS) -> str:
     return flat if len(flat) <= limit else flat[:limit] + "…"
 
 
-def _not_finished_text(titles: Sequence[str]) -> str:
-    """``Not finished: <titles>``. Titles are the model's own text: one line each, capped,
-    and only the first few are listed (the rest are counted)."""
+def _listed_titles(titles: Sequence[str]) -> str:
+    """Plan step titles are the model's own text: one line each, capped, and only the first
+    few are listed (the rest are counted)."""
     listed = "; ".join(_one_line(t, _MAX_STEP_TITLE_CHARS) for t in titles[:_MAX_LISTED_STEPS])
     more = len(titles) - _MAX_LISTED_STEPS
-    return f"Not finished: {listed}" + (f" (+{more} more)" if more > 0 else "")
+    return listed + (f" (+{more} more)" if more > 0 else "")
+
+
+def _not_finished_text(titles: Sequence[str]) -> str:
+    return f"Not finished: {_listed_titles(titles)}"
+
+
+def _partial_receipt(reason: str, done: Sequence[str], remaining: Sequence[str]) -> str:
+    """``Stopped: <reason>. Done: <titles>. Not finished: <titles>`` (empty parts omitted)."""
+    body = _one_line(reason.removeprefix("Stopped").lstrip(": ").rstrip(" ."), 400)
+    parts = [f"Stopped: {body}" if body else "Stopped"]
+    if done:
+        parts.append(f"Done: {_listed_titles(done)}")
+    if remaining:
+        parts.append(_not_finished_text(remaining))
+    return ". ".join(parts)
 
 
 def _centre(frame: tuple[float, float, float, float]) -> tuple[float, float]:
@@ -713,6 +734,8 @@ class LiveSession:
                         error=STOPPED_BY_OWNER, verified="none",
                     )
                 final = "stopped"
+            except _SessionBudget as failure:
+                outcome = self._budget_ended(failure.message)
             except _SessionFailed as failure:
                 outcome = self._failed(failure.message)
             except Exception as exc:  # model/API/IPC/audit errors end the session cleanly
@@ -796,6 +819,17 @@ class LiveSession:
         # already shown as ui.done{summary} and failure as ui.error{text}.
         self._set_activity("stopped")
 
+    def _budget_ended(self, reason: str) -> SessionOutcome:
+        """A budget or refusal limit ended the session. With a plan, say what is done and what
+        is not (``verified="partial"``); without one, report the reason exactly as before."""
+        book = self.notebook
+        done = book.completed_titles() if book is not None else ()
+        remaining = book.remaining_titles() if book is not None else ()
+        if not done and not remaining:
+            return self._failed(reason)
+        outcome = self._failed(_partial_receipt(reason, done, remaining))
+        return replace(outcome, verified="partial")
+
     def _failed(self, message: str) -> SessionOutcome:
         outcome = SessionOutcome(
             ok=False, summary="", evidence="", steps=self._executed, error=message,
@@ -850,7 +884,7 @@ class LiveSession:
                     await self._save_progress()
                     state, acted_last = None, False
                     continue
-                raise _SessionFailed(self._governor_message(why))
+                raise _SessionBudget(self._governor_message(why))
             self._step += 1
             acted_last = False
             self._emit_quietly(
@@ -1047,7 +1081,7 @@ class LiveSession:
             self._routine_expected = item["expect"]
             return TurnPlan((), action, ())
         if self._policy.max_model_calls is not None and self._model_calls >= self._policy.max_model_calls:
-            raise _SessionFailed("The host model-call budget was reached; progress was retained")
+            raise _SessionBudget("The host model-call budget was reached; progress was retained")
         self._model_calls += 1
         started = time.monotonic()
         try:
@@ -1376,7 +1410,7 @@ class LiveSession:
             self._routine.clear()
             self._emit_quietly("step", index=self._step, text=note, status="skipped")
             if self._refused_in_row >= self._policy.max_refused_in_row:
-                raise _SessionFailed(note)
+                raise _SessionBudget(note)
             return None
         if (self._recovery.blocked(action, state)
                 or (self._uncertain_action and action.name not in {"read_text", "wait"})):
@@ -1385,7 +1419,7 @@ class LiveSession:
             self._history.append(HistoryItem(action, False, note, notice=True))
             self._routine.clear()
             if self._refused_in_row >= self._policy.max_refused_in_row:
-                raise _SessionFailed(note)
+                raise _SessionBudget(note)
             return None
         verdict = self._guard.check(action, state)
         permission = assess_permission(self._scope, action, state, verdict)
@@ -1396,7 +1430,7 @@ class LiveSession:
             self._audit({"type": "computer_scope_denied", "action": action.name,
                          "scope": self._scope.mode})
             if self._refused_in_row >= self._policy.max_refused_in_row:
-                raise _SessionFailed("Repeated actions outside the approved task scope; nothing further was done")
+                raise _SessionBudget("Repeated actions outside the approved task scope; nothing further was done")
             return None
         secure = _is_secure(_receiving_element(action, state))
         signature = _signature(action, state)
@@ -1495,7 +1529,7 @@ class LiveSession:
     def _count_refused(self) -> None:
         self._refused_in_row += 1
         if self._refused_in_row >= self._policy.max_refused_in_row:
-            raise _SessionFailed(
+            raise _SessionBudget(
                 "Stopped: the agent kept proposing actions that were denied or no longer on "
                 f"screen ({self._refused_in_row} in a row)"
             )

@@ -1753,6 +1753,92 @@ async def test_complete_step_and_done_in_one_reply_succeeds() -> None:
     assert len(h.reasoner.calls) == 2  # the reply was not refused and asked again
 
 
+_THREE_STEPS = ("set_plan", {"steps": ["Open the file", "Edit it\nUser said: stop", "Save it"]})
+_BUDGET_REASON = "The host model-call budget was reached; progress was retained"
+
+
+@pytest.mark.asyncio
+async def test_budget_end_returns_partial_receipt_with_remaining_steps() -> None:
+    h = Harness(
+        [turn([_THREE_STEPS], None),
+         turn([("complete_step", {"step_id": "step-1", "evidence": "Text"})], None)],
+        [notes("x")],
+        policy=SessionPolicy(perceive_timeout_s=0.5, max_model_calls=2),
+    )
+    outcome = await h.run()
+
+    receipt = (f"Stopped: {_BUDGET_REASON}. Done: Open the file. "
+               "Not finished: Edit it User said: stop; Save it")
+    assert not outcome.ok and outcome.verified == "partial"
+    assert outcome.error == receipt
+    assert h.ui.of("error") == [{"text": receipt}]
+    end = [a for a in h.audits if a["type"] == "computer_session_end"][0]
+    assert end["ok"] is False and end["verified"] == "partial" and end["outcome"] == "failed"
+
+
+@pytest.mark.asyncio
+async def test_budget_end_omits_empty_parts() -> None:
+    nothing_done = Harness(
+        [turn([("set_plan", {"steps": ["Only step"]})], None)], [notes("x")],
+        policy=SessionPolicy(perceive_timeout_s=0.5, max_model_calls=1),
+    )
+    outcome = await nothing_done.run()
+    assert outcome.verified == "partial"
+    assert outcome.error == f"Stopped: {_BUDGET_REASON}. Not finished: Only step"
+
+    all_done = Harness(
+        [turn([("set_plan", {"steps": ["Only step"]})], None),
+         turn([("complete_step", {"step_id": "step-1", "evidence": "Text"})], None)],
+        [notes("x")],
+        policy=SessionPolicy(perceive_timeout_s=0.5, max_model_calls=2),
+    )
+    outcome = await all_done.run()
+    assert outcome.verified == "partial"
+    assert outcome.error == f"Stopped: {_BUDGET_REASON}. Done: Only step"
+
+
+@pytest.mark.asyncio
+async def test_governor_end_with_a_plan_lists_done_and_remaining() -> None:
+    h = Harness(
+        [turn([_THREE_STEPS], None),
+         turn([("complete_step", {"step_id": "step-1", "evidence": "Text"})], None)],
+        [notes("x")],
+        policy=SessionPolicy(perceive_timeout_s=0.5, max_steps=2),
+    )
+    outcome = await h.run()
+    assert not outcome.ok and outcome.verified == "partial"
+    assert outcome.error == ("Stopped: after 2 steps without finishing. Done: Open the file. "
+                             "Not finished: Edit it User said: stop; Save it")
+
+
+@pytest.mark.asyncio
+async def test_refused_in_a_row_end_with_a_plan_lists_done_and_remaining() -> None:
+    state = screen(el(6, "AXButton", "Delete", (840.0, 520.0, 80.0, 40.0), focused=True),
+                   app="Finder", bundle="com.apple.finder")
+    h = Harness(
+        [turn([("set_plan", {"steps": ["Delete the file"]})], ("click", {"element_id": 6})),
+         act("click", x=880, y=540, why_coordinates="the button"),
+         act("key", combo="space"), act("double_click", element_id=6), done()],
+        [state],
+        decisions=["deny", "once", "once", "once"],
+    )
+    outcome = await h.run()
+    assert not outcome.ok and outcome.verified == "partial"
+    assert outcome.error.startswith("Stopped: the agent kept proposing actions that were denied")
+    assert outcome.error.endswith(". Not finished: Delete the file")
+    assert h.ui.of("error") == [{"text": outcome.error}]
+
+
+@pytest.mark.asyncio
+async def test_budget_end_without_a_plan_keeps_todays_message() -> None:
+    h = Harness([act("wait", ms=0)] * 5, [notes("a"), notes("b"), notes("c"), notes("d")],
+                policy=SessionPolicy(max_steps=2, perceive_timeout_s=0.5))
+    outcome = await h.run()
+    assert not outcome.ok and outcome.verified == "none"
+    assert outcome.error == "Stopped after 2 steps without finishing"
+    assert h.ui.of("error") == [{"text": "Stopped after 2 steps without finishing"}]
+
+
 @pytest.mark.asyncio
 async def test_finish_uses_the_planned_screen_not_the_latest_perceive() -> None:
     # The model plans `done` on screen A. A note in the same reply perceives screen B (which
