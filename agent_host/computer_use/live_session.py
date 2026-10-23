@@ -195,6 +195,8 @@ _NOT_SCREEN_RESOLVED = frozenset({"wait", "navigate", "open_app", "run_shell", "
 
 
 STOPPED_BY_OWNER = "Stopped by the owner"
+#: The plain audit reason for a session an unexpected exception ended (its text is hashed).
+UNEXPECTED_ERROR_REASON = "The session stopped on an unexpected error"
 #: Ruling 86: the app refuses an act whose perceive_id is no longer its latest screen.
 SCREEN_CHANGED_PREFIX = "screen changed since this action was planned"
 #: An ``act_result`` error with this prefix means the app can't tell whether the action
@@ -578,6 +580,8 @@ class LiveSession:
         self._pointed: tuple[float, float] | None = None
         self._owner_drives = 0
         self._abort_message: str | None = None
+        #: The type of an unexpected error that ended the session (audit: type only, M7).
+        self._error_type: str | None = None
         self._refused_in_row = 0
         # Refused ``done`` calls count on their own (denied or stale proposals have a counter of
         # their own): in a row without progress, and progress is a plan step newly completed
@@ -795,6 +799,7 @@ class LiveSession:
                 outcome = self._failed(failure.message)
             except Exception as exc:  # model/API/IPC/audit errors end the session cleanly
                 logger.warning("computer-use session failed: %s", exc, exc_info=True)
+                self._error_type = type(exc).__name__
                 outcome = self._failed(f"The session stopped: {_one_line(exc)}")
         except asyncio.CancelledError:
             final = "stopped"
@@ -866,7 +871,12 @@ class LiveSession:
             "error": outcome.error if outcome else "cancelled",
             "text": free_text,
         }
-        if outcome is not None and outcome.verified == "partial":
+        if outcome is not None and self._error_type is not None:
+            # An exception's message may carry screen, model or path text: it goes under
+            # "text" (hashed unless the owner opted in); the plain error is fixed + the type.
+            free_text["error"] = outcome.error
+            record["error"] = f"{UNEXPECTED_ERROR_REASON} ({self._error_type})"
+        elif outcome is not None and outcome.verified == "partial":
             # The receipt carries the model's own step titles: free text, so it goes under
             # "text" (hashed unless the owner opted in) and the plain error keeps ids and counts.
             free_text["error"] = outcome.error

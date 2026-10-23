@@ -625,6 +625,51 @@ def session_end(h: Harness) -> dict[str, Any]:
     return ends[0]
 
 
+def _plain(record: dict[str, Any]) -> str:
+    """Every audit field the log stores in the clear (``text`` is hashed unless opted in)."""
+    return json.dumps({k: v for k, v in record.items() if k != "text"}, default=str)
+
+
+@pytest.mark.asyncio
+async def test_exception_text_never_reaches_plain_audit_fields() -> None:
+    # Final review M7: an unexpected error's message may carry screen or model text, so the
+    # plain audit field keeps a fixed reason and the exception type; the message itself is
+    # only under the hashed ``text``.
+    secret = "SECRET-Ada-Lovelace-42 from the screen"
+
+    def explode(state: ScreenState) -> PlannedAction:
+        raise RuntimeError(secret)
+
+    h = Harness([explode], [notes("x")])
+    outcome = await h.run()
+    assert not outcome.ok
+    for record in h.audits:
+        assert secret not in _plain(record), record["type"]
+        assert "Ada-Lovelace" not in _plain(record), record["type"]
+    end = session_end(h)
+    assert end["error"] == "The session stopped on an unexpected error (RuntimeError)"
+    assert secret in end["text"]["error"]
+    assert secret in outcome.error  # the owner still sees what happened
+
+
+@pytest.mark.asyncio
+async def test_failed_act_audit_keeps_its_exception_text_out_of_plain_fields() -> None:
+    state = screen(el(3, "AXButton", "Bold", (500.0, 160.0, 48.0, 24.0)))
+    h = Harness([act("click", element_id=3), done()], [state])
+
+    def bad_audit(record: dict) -> None:
+        h.audits.append(record)
+        if record["type"] == "computer_action":
+            raise OSError("disk full at /Users/ada/Secret Project")
+
+    h.session._audit = bad_audit  # type: ignore[attr-defined]
+    outcome = await h.run()
+    assert not outcome.ok and h.actuator.payloads == []
+    end = session_end(h)
+    assert "Secret Project" not in _plain(end)
+    assert end["error"] == "The session stopped on an unexpected error (OSError)"
+
+
 @pytest.mark.asyncio
 async def test_p1_unguarded_point_click_is_reverified_on_the_fresh_screen() -> None:
     planned = screen(el(1, "AXGroup", "Canvas", (0.0, 0.0, 1440.0, 900.0)), app="Finder",
@@ -938,7 +983,9 @@ async def test_e6_failing_ui_emits_never_replace_the_outcome() -> None:
     outcome = await h.run()  # returns, never raises the emit error
     assert not outcome.ok and "ui closed on step" in outcome.error
     end = session_end(h)
-    assert end["error"] == outcome.error and end["error"] != "cancelled"
+    # The exception's text is under the hashed "text"; the plain field is fixed (M7).
+    assert end["text"]["error"] == outcome.error
+    assert end["error"] == "The session stopped on an unexpected error (RuntimeError)"
 
 
 @pytest.mark.asyncio
