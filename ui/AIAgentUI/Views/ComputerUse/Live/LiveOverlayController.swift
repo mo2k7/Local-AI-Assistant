@@ -518,11 +518,15 @@ final class LiveOverlayPanel: NSPanel {
                                          deltaY: event.scrollingDeltaY)
         }
         if event.type == .keyDown, let model = overlayModel {
-            // M1: a scrolling key (Page Down, space, arrows, Home/End) explains a
-            // what-box offset change like a wheel scroll; never while typing.
-            if Self.fieldEditorText(firstResponder) == nil {
-                model.noteRealScrollKey(timestamp: event.timestamp, keyCode: event.keyCode)
-            }
+            // M1 / Ruling 77c: a scrolling key explains a what-box offset change
+            // only when the what-box (or a descendant) has focus; the model also
+            // requires a provably real, owner-originated key and a bounded move.
+            let focused: Bool = {
+                guard let scroll = model.guardWhatScrollView, let responder = firstResponder as? NSView
+                else { return false }
+                return responder === scroll || responder.isDescendant(of: scroll)
+            }()
+            model.noteRealScrollKey(event, whatBoxFocused: focused)
             // F1 / F3: snapshot (whenever the field editor is first responder),
             // then the marker — the same helper as the key-equivalent path.
             let previous = model.beginRealKeyDispatch(event, fieldText: Self.fieldEditorText(firstResponder))

@@ -152,7 +152,8 @@ struct GuardCardView: View {
                 }
                 // End sentinel for the overflow indicator.
                 Color.clear.frame(height: 1)
-                    .background(ScrollElasticityFixer(elasticity: Self.whatBoxVerticalElasticity))
+                    .background(ScrollElasticityFixer(elasticity: Self.whatBoxVerticalElasticity,
+                                                      onScrollView: { [weak model] in model?.guardWhatScrollView = $0 }))
             }
             .background(GeometryReader { g in
                 let frame = g.frame(in: .named(Self.scrollSpace))
@@ -252,10 +253,13 @@ struct GuardCardView: View {
 /// direct "no bounce" for a scrollable ScrollView on macOS 14).
 private struct ScrollElasticityFixer: NSViewRepresentable {
     let elasticity: NSScrollView.Elasticity
+    /// Reports the enclosing scroll view (Ruling 77c: the keyboard-scroll focus check).
+    var onScrollView: ((NSScrollView) -> Void)? = nil
 
     /// Applies the elasticity as soon as it is inside a window (F7).
     final class FixerView: NSView {
         var elasticity: NSScrollView.Elasticity = .none
+        var onScrollView: ((NSScrollView) -> Void)?
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             apply()
@@ -271,7 +275,9 @@ private struct ScrollElasticityFixer: NSViewRepresentable {
             apply()
         }
         func apply() {
-            guard let scroll = enclosingScrollView, scroll.verticalScrollElasticity != elasticity else { return }
+            guard let scroll = enclosingScrollView else { return }
+            onScrollView?(scroll)
+            guard scroll.verticalScrollElasticity != elasticity else { return }
             scroll.verticalScrollElasticity = elasticity
         }
     }
@@ -279,11 +285,13 @@ private struct ScrollElasticityFixer: NSViewRepresentable {
     func makeNSView(context: Context) -> FixerView {
         let view = FixerView()
         view.elasticity = elasticity
+        view.onScrollView = onScrollView
         return view
     }
 
     func updateNSView(_ view: FixerView, context: Context) {
         view.elasticity = elasticity
+        view.onScrollView = onScrollView
         view.apply()
     }
 }

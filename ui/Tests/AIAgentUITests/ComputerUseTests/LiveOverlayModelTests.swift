@@ -3024,37 +3024,82 @@ private func shellRightsCard(_ model: LiveOverlayModel, command: String, rights:
     #expect(model.isAllowArmed)
 }
 
-@MainActor @Test func keyboardScrollingCountsAndZeroDeltaEventsAreIgnored() throws {
-    // Ruling 77 (M1): Page Down / space / arrows / End scroll the details too, and a
-    // trackpad's zero-delta end event never wipes the direction of the real scroll.
-    for key: UInt16 in [121, 49, 125, 119] {
-        let (model, _, clock) = makeModel()
-        shellRightsCard(model, command: (1...40).map { "echo \($0)" }.joined(separator: "\n"),
-                        rights: ["network": true, "extra_write_paths": [String](), "allow_open": false])
-        armPointerOnly(model, clock)
-        model.guardWhatGeometry(viewport: 180, content: 900, endMaxY: 900)
-        #expect(!model.isAllowArmed)
-        model.noteRealScrollKey(timestamp: clock.uptime, keyCode: key)
-        model.guardWhatGeometry(viewport: 180, content: 900, endMaxY: 180)
-        #expect(model.isAllowArmed, "key \(key)")
+/// A constructed (never posted) key event: hardware (`.hidSystemState`, pid 0),
+/// agent-tagged (the executor's private, tagged source) or posted by a process.
+private enum KeyOrigin { case hardware, agentTagged, posted }
+
+private func keyEvent(_ code: UInt16, uptime: TimeInterval, origin: KeyOrigin = .hardware) -> NSEvent? {
+    let source = origin == .agentTagged ? SyntheticEvents.makeSource() : CGEventSource(stateID: .hidSystemState)
+    guard let cg = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: true) else { return nil }
+    if origin != .agentTagged {
+        cg.setIntegerValueField(.eventSourceUnixProcessID, value: origin == .posted ? 4242 : 0)
     }
+    cg.timestamp = CGEventTimestamp(uptime * 1_000_000_000)
+    return NSEvent(cgEvent: cg)
+}
+
+@MainActor
+private func tallElevatedCard() -> (LiveOverlayModel, FakeClock) {
     let (model, _, clock) = makeModel()
-    let inBox = whatBox(model)
     shellRightsCard(model, command: (1...40).map { "echo \($0)" }.joined(separator: "\n"),
                     rights: ["network": true, "extra_write_paths": [String](), "allow_open": false])
     armPointerOnly(model, clock)
     model.guardWhatGeometry(viewport: 180, content: 900, endMaxY: 900)
+    return (model, clock)
+}
+
+@MainActor @Test func realFocusedPageDownsToTheEndArm() throws {
+    // Ruling 77c: provably real keys, the details focused, one page per press.
+    for key: UInt16 in [121, 49, 125] {                         // Page Down, space, down arrow
+        let (model, clock) = tallElevatedCard()
+        for endMaxY: CGFloat in [720, 540, 360, 180] {
+            #expect(!model.isAllowArmed)
+            model.noteRealScrollKey(try #require(keyEvent(key, uptime: clock.uptime)), whatBoxFocused: true)
+            model.guardWhatGeometry(viewport: 180, content: 900, endMaxY: endMaxY)
+        }
+        #expect(model.isAllowArmed, "key \(key)")
+    }
+}
+
+@MainActor @Test func syntheticTaggedOrPostedKeysNeverArm() throws {
+    for origin in [KeyOrigin.agentTagged, .posted] {
+        let (model, clock) = tallElevatedCard()
+        for endMaxY: CGFloat in [720, 540, 360, 180] {
+            model.noteRealScrollKey(try #require(keyEvent(121, uptime: clock.uptime, origin: origin)),
+                                    whatBoxFocused: true)
+            model.guardWhatGeometry(viewport: 180, content: 900, endMaxY: endMaxY)
+        }
+        #expect(!model.isAllowArmed, "\(origin)")
+    }
+}
+
+@MainActor @Test func realKeysWithFocusElsewhereNeverArm() throws {
+    let (model, clock) = tallElevatedCard()
+    for endMaxY: CGFloat in [720, 540, 360, 180] {
+        model.noteRealScrollKey(try #require(keyEvent(121, uptime: clock.uptime)), whatBoxFocused: false)
+        model.guardWhatGeometry(viewport: 180, content: 900, endMaxY: endMaxY)
+    }
+    #expect(!model.isAllowArmed)
+}
+
+@MainActor @Test func onePageDownThatJumpsSeveralPagesStaysPartial() throws {
+    let (model, clock) = tallElevatedCard()
+    model.noteRealScrollKey(try #require(keyEvent(121, uptime: clock.uptime)), whatBoxFocused: true)
+    model.guardWhatGeometry(viewport: 180, content: 900, endMaxY: 180)   // 4 pages for one press
+    #expect(!model.isAllowArmed)
+    // End (119) is a press too, still bounded to one page; an up key never explains a move down.
+    let (m2, c2) = tallElevatedCard()
+    m2.noteRealScrollKey(try #require(keyEvent(126, uptime: c2.uptime)), whatBoxFocused: true)
+    m2.guardWhatGeometry(viewport: 180, content: 900, endMaxY: 720)
+    #expect(!m2.isAllowArmed && m2.guardCard?.whatEndInView == false)
+}
+
+@MainActor @Test func trackpadZeroDeltaEndEventKeepsTheScrollDirection() throws {
+    // M1: a gesture's zero-delta end event never wipes the real scroll's direction.
+    let (model, clock) = tallElevatedCard()
+    let inBox = whatBox(model)
     model.noteRealScroll(timestamp: clock.uptime, location: inBox, deltaY: -40)
-    model.noteRealScroll(timestamp: clock.uptime, location: inBox, deltaY: 0)   // gesture end
+    model.noteRealScroll(timestamp: clock.uptime, location: inBox, deltaY: 0)
     model.guardWhatGeometry(viewport: 180, content: 900, endMaxY: 180)
     #expect(model.isAllowArmed)
-    // An up key never explains a move down.
-    let (m2, _, c2) = makeModel()
-    shellRightsCard(m2, command: (1...40).map { "echo \($0)" }.joined(separator: "\n"),
-                    rights: ["network": true, "extra_write_paths": [String](), "allow_open": false])
-    armPointerOnly(m2, c2)
-    m2.guardWhatGeometry(viewport: 180, content: 900, endMaxY: 900)
-    m2.noteRealScrollKey(timestamp: c2.uptime, keyCode: 126)
-    m2.guardWhatGeometry(viewport: 180, content: 900, endMaxY: 180)
-    #expect(!m2.isAllowArmed)
 }

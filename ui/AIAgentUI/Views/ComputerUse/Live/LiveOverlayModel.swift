@@ -463,6 +463,8 @@ final class LiveOverlayModel: ObservableObject {
     private var lastScrollDeltaY: CGFloat = 0
     /// The last real scroll came from a scrolling key (no pointer location).
     private var lastScrollFromKeyboard = false
+    /// Real scrolling key presses not yet spent on an offset change (77c).
+    private var keyScrollPresses = 0
     /// The guard card's what-box viewport, in protocol coordinates (reported by the view).
     var guardWhatViewportFrame: CGRect?
     /// The steer field's text changed without the owner typing (Ruling 79).
@@ -1127,26 +1129,42 @@ final class LiveOverlayModel: ObservableObject {
     static let scrollDownKeys: Set<UInt16> = [121, 49, 125, 119]
     static let scrollUpKeys: Set<UInt16> = [116, 126, 115]
 
-    /// A real (filtered, delivered) keyDown reached the overlay: a scrolling key
-    /// explains a matching offset change like a wheel scroll does.
-    func noteRealScrollKey(timestamp: TimeInterval, keyCode: UInt16) {
+    /// Ruling 77c: the test that a key event is provably real and owner-originated
+    /// (the approval-click bar). A seam for tests; production is the input filter.
+    var isApprovalEvent: (NSEvent) -> Bool = { LiveOverlayInputFilter.isApprovalEvent($0) }
+
+    /// A keyDown reached the overlay (Ruling 77c). A scrolling key counts toward
+    /// read-to-end ONLY when (a) it is provably real and owner-originated
+    /// (`isApprovalEvent`: never agent-tagged, synthetic or posted), (b) the
+    /// what-box scroll view (or a descendant) is first responder, and (c) each
+    /// press explains at most one viewport page of movement (`scrollExplains`).
+    func noteRealScrollKey(_ event: NSEvent, whatBoxFocused: Bool) {
+        guard event.type == .keyDown, whatBoxFocused, isApprovalEvent(event) else { return }
         let delta: CGFloat
-        if Self.scrollDownKeys.contains(keyCode) { delta = -1 }
-        else if Self.scrollUpKeys.contains(keyCode) { delta = 1 }
+        if Self.scrollDownKeys.contains(event.keyCode) { delta = -1 }
+        else if Self.scrollUpKeys.contains(event.keyCode) { delta = 1 }
         else { return }
-        lastRealScroll = timestamp
+        if !lastScrollFromKeyboard || (delta > 0) != (lastScrollDeltaY > 0) { keyScrollPresses = 0 }
+        lastRealScroll = event.timestamp
         lastScrollLocation = nil
         lastScrollDeltaY = delta
         lastScrollFromKeyboard = true
+        keyScrollPresses += 1
     }
+
+    /// The what-box's scroll view, reported by its view (77c: focus check).
+    weak var guardWhatScrollView: NSScrollView?
 
 
     /// V1: an offset change is the owner's only when the last real scroll was
     /// inside the what-box, recent, and the offset moved its way (a positive
     /// `scrollingDeltaY` reveals content above, so the end moves down).
-    private func scrollExplains(movedBy delta: CGFloat) -> Bool {
+    private func scrollExplains(movedBy delta: CGFloat, viewport: CGFloat) -> Bool {
         guard uptime() - lastRealScroll <= Self.realScrollWindow, lastScrollDeltaY != 0 else { return false }
-        if !lastScrollFromKeyboard {
+        if lastScrollFromKeyboard {
+            // 77c (c): at most one viewport page per key press not yet spent.
+            guard keyScrollPresses > 0, abs(delta) <= viewport * CGFloat(keyScrollPresses) + 0.5 else { return false }
+        } else {
             guard let location = lastScrollLocation, let box = guardWhatViewportFrame, box.contains(location)
             else { return false }
         }
@@ -1166,12 +1184,12 @@ final class LiveOverlayModel: ObservableObject {
             card.whatEndInView = false
         } else if geometry.fits {
             card.whatEndInView = true
-        } else if let previous, previous.isMeasured, abs(previous.content - content) > 0.5,
-                  !scrollExplains(movedBy: endMaxY - previous.endMaxY) {
+        } else if let previous, previous.isMeasured, abs(previous.content - content) > 0.5 {
             card.whatEndInView = false        // relaid out (new content height): read again
         } else if let previous, previous.isMeasured, abs(previous.endMaxY - endMaxY) > 0.5 {
-            let trusted = scrollExplains(movedBy: endMaxY - previous.endMaxY)
+            let trusted = scrollExplains(movedBy: endMaxY - previous.endMaxY, viewport: viewport)
             card.whatEndInView = trusted && geometry.endVisible
+            keyScrollPresses = 0              // each press explains one move, once
         } else {
             card.whatEndInView = card.whatEndInView && geometry.endVisible
         }
