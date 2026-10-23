@@ -2692,3 +2692,27 @@ async def test_settle_full_perceive_failure_after_a_late_change_still_counts_the
     assert h.history(1)[0].ok
     assert h.reasoner.calls[1]["state"] is changed
     assert h.screen.want_image[6] is True  # the next turn's own full perceive
+
+
+@pytest.mark.asyncio
+async def test_settle_seconds_in_end_of_session_metrics() -> None:
+    before, changed = _settle_screens()
+    quiet = Harness([act("click", element_id=3), done()], [before],
+                    policy=_settle_policy(settle_ms=60))
+    assert (await quiet.run()).ok
+    metrics = quiet.audits[-1]
+    assert metrics["type"] == "computer_session_end"
+    assert metrics["settle_reads"] == 1
+    assert metrics["settle_late_effects"] == 0
+    assert 0.06 <= metrics["settle_seconds"] < 1.0
+
+    late = Harness([act("click", element_id=3), done()], [before, before, before, changed],
+                   policy=_settle_policy(settle_ms=20))
+    assert (await late.run()).ok
+    assert late.audits[-1]["settle_reads"] == 1
+    assert late.audits[-1]["settle_late_effects"] == 1
+
+    off = Harness([act("click", element_id=3), done()], [before])
+    assert (await off.run()).ok
+    assert off.audits[-1]["settle_seconds"] == 0.0
+    assert off.audits[-1]["settle_reads"] == 0

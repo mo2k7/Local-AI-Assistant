@@ -526,6 +526,11 @@ class LiveSession:
         self._last_checkpoint: str | None = None
         self._last_perceived_at = 0.0
         self._reused_read_screens = 0
+        # Settle re-reads (A5): time spent waiting and looking again, how many were taken,
+        # and how many found a late effect (each one a false "no visible effect" avoided).
+        self._settle_seconds = 0.0
+        self._settle_reads = 0
+        self._settle_late_effects = 0
         self._recovery = RecoveryTracker(policy.max_refused_in_row)
         self._read_offsets: dict[tuple[str, ...], int] = {}
         self._governor = SafetyGovernor(policy)
@@ -835,6 +840,9 @@ class LiveSession:
             "action_seconds": round(self._action_seconds, 3),
             "checkpoint_writes": self._checkpoint_writes,
             "reused_read_screens": self._reused_read_screens,
+            "settle_seconds": round(self._settle_seconds, 3),
+            "settle_reads": self._settle_reads,
+            "settle_late_effects": self._settle_late_effects,
             "error": outcome.error if outcome else "cancelled",
             "text": free_text,
         }
@@ -2166,6 +2174,19 @@ class LiveSession:
             raise _Stopped
         if not self.controls.runnable:
             raise _OwnerHold
+        started = time.monotonic()
+        self._settle_reads += 1
+        try:
+            changed, late = await self._settle_wait_and_look(before, target, after)
+        finally:
+            self._settle_seconds += time.monotonic() - started
+        if changed:
+            self._settle_late_effects += 1
+        return changed, late
+
+    async def _settle_wait_and_look(
+        self, before: ScreenState, target: Element | None, after: Element | None
+    ) -> tuple[bool, ScreenState | None]:
         with self.controls.cancel_scope(PERCEIVE_INTERRUPTING) as scope:
             try:
                 await scope.run(asyncio.sleep(self._policy.settle_ms / 1000))
