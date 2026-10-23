@@ -426,7 +426,7 @@ longer listed are recorded as ended. This is what `action: "jobs"` reports to th
 |---|---|---|
 | No `shell.done` within `timeout_s + 15 s` (background: `30 s + 15 s`) | Sends `shell.stop` and waits 5 s more | A late `shell.done` is used, with `timed_out: true`. Otherwise `error` and `timed_out: true`. |
 | The prompt is cancelled | Sends `shell.stop` | Nothing: the prompt is gone. |
-| App disconnects mid-run | Drops the connection's sessions | `error: "The app disconnected…"`. |
+| App disconnects mid-run | Drops the connection's sessions; writes the `done` audit record with `outcome: "disconnected"` (Ruling 76f) | `error: "The app disconnected; the command's outcome is unknown."` |
 | Chat deleted mid-run | Sends `shell.end` | `error: "The chat ended…"`. |
 | `shell.run` not delivered | Nothing is waited for | `error: "The command was not sent…"`. |
 
@@ -530,7 +530,10 @@ Event `shell`, never the command text and never output:
   - `background`, `timeout_s`.
 - The decision record fails closed: if it can't be written, the command is not run and
   the model is told why. The `done` record is best effort.
-- `phase: "done"`. Fields: `run_id`, `command_sha256`, `exit_code`, `duration_ms`,
+- `phase: "done"`. Fields: `outcome` (`completed`, `timeout`, `stopped`, `refused`,
+  `error`, `disconnected` (Ruling 76f) or `cancelled` (M1: the prompt was cancelled while
+  the run was waiting; written best effort before the cancel goes on)), `run_id`,
+  `command_sha256`, `exit_code`, `duration_ms`,
   `timed_out`, `stopped`, `refused` (bool), `error` (bool), `output_returned` (bool:
   whether `shell.done.output` was valid), `output_chars`, `output_truncated_bytes`.
   Never the output text, raw or redacted.

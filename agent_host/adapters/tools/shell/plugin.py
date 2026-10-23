@@ -66,6 +66,7 @@ from agent_host.adapters.tools.shell.output import DEFAULT_OUTPUT_LIMIT, cap_out
 from agent_host.adapters.tools.shell.program_paths import programs_from_writable_dirs
 from agent_host.adapters.tools.shell.redact import redact
 from agent_host.adapters.tools.shell.session_client import (
+    DISCONNECTED_TEXT,
     CollectedOutput,
     RunOutcome,
     ShellSession,
@@ -323,7 +324,11 @@ class ShellPlugin:
             if (assessment.read_only and assessment.confident and not assessment.sudo
                     and assessment.refusal is None):
                 return PermissionClass(action_class="read_only", required=False)
-        return PermissionClass(action_class="risky", required=True)
+        # M3: the tool asks the owner on its own card for each risky command, so a
+        # request_permission alert (which can't show the command) adds nothing.
+        return PermissionClass(action_class="risky", required=True, deferred=True,
+                               note="The owner approves each risky command on its own card "
+                                    "when you run it.")
 
     # ------------------------------------------------------------------ actions
 
@@ -424,27 +429,37 @@ class ShellPlugin:
 
             # An owner-approved run has its own limit (timeout_s, up to 30 min), so it
             # doesn't count toward the prompt timeout; a card-less run does.
-            with (ctx.timeout_exempt() if carded else contextlib.nullcontext()):
-                outcome = await self._client.run(
-                    session,
-                    run_id=run_id,
-                    command=plan.executed,
-                    timeout_s=timeout_s,
-                    background=background,
-                    send_event=ctx.send_event,
-                    send_control=ctx.send_control,
-                    client_connected=ctx.client_connected,
-                    extra_write_paths=plan.extra_write_paths,
-                    # A local git_argv clone needs no network (Ruling 77f).
-                    allow_network=plan.git_network if plan.git_argv else assessment.network,
-                    allow_open=plan.allow_open,
-                    privileged_argv=plan.privileged_argv,
-                    git_argv=plan.git_argv,
-                    env_overrides=(dict(assessment.env_overrides)
-                                   if assessment.hardened_command and not plan.privileged_argv
-                                   else {}),
-                    may_change_env=not assessment.read_only,
-                )
+            try:
+                with (ctx.timeout_exempt() if carded else contextlib.nullcontext()):
+                    outcome = await self._client.run(
+                        session,
+                        run_id=run_id,
+                        command=plan.executed,
+                        timeout_s=timeout_s,
+                        background=background,
+                        send_event=ctx.send_event,
+                        send_control=ctx.send_control,
+                        client_connected=ctx.client_connected,
+                        extra_write_paths=plan.extra_write_paths,
+                        # A local git_argv clone needs no network (Ruling 77f).
+                        allow_network=plan.git_network if plan.git_argv else assessment.network,
+                        allow_open=plan.allow_open,
+                        privileged_argv=plan.privileged_argv,
+                        git_argv=plan.git_argv,
+                        env_overrides=(dict(assessment.env_overrides)
+                                       if assessment.hardened_command and not plan.privileged_argv
+                                       else {}),
+                        may_change_env=not assessment.read_only,
+                    )
+            except asyncio.CancelledError:
+                # M1 / Ruling 76f: the prompt went away mid-run (owner Stop, prompt timeout,
+                # disconnect): a best-effort done record, then the cancel goes on.
+                connected = True
+                with contextlib.suppress(Exception):
+                    connected = bool(ctx.client_connected())
+                self._audit_done(command, RunOutcome(run_id),
+                                 outcome_name="cancelled" if connected else "disconnected")
+                raise
             self._audit_done(command, outcome)
             return self._result(outcome, self._assessment_filter(assessment),
                                 background=background)
@@ -762,9 +777,25 @@ class ShellPlugin:
             "timeout_s": timeout_s,
         })
 
-    def _audit_done(self, command: str, outcome: RunOutcome) -> None:
+    @staticmethod
+    def _outcome_name(outcome: RunOutcome) -> str:
+        if outcome.error is not None and outcome.error.startswith(DISCONNECTED_TEXT):
+            return "disconnected"
+        if outcome.timed_out:
+            return "timeout"
+        if outcome.stopped:
+            return "stopped"
+        if outcome.refused is not None:
+            return "refused"
+        if outcome.error is not None:
+            return "error"
+        return "completed"
+
+    def _audit_done(self, command: str, outcome: RunOutcome, *,
+                    outcome_name: str | None = None) -> None:
         self._log({
             "phase": "done",
+            "outcome": outcome_name or self._outcome_name(outcome),
             "run_id": outcome.run_id,
             "command_sha256": _sha256(command),
             "exit_code": outcome.exit_code,

@@ -375,3 +375,68 @@ def test_submodule_init_gets_a_grant_only_for_network_urls(repo) -> None:
     (repo / ".gitmodules").unlink()
     (repo / ".gitmodules").hardlink_to(repo / "other")
     assert isinstance(git_config_run("git submodule init", [config]), str)
+
+
+# --- Ruling 76f, M1, M3: disconnects, cancels, request_permission --------------------------
+
+
+def _silent(h: Harness) -> None:
+    """The app takes the run and never answers."""
+    async def send_event(action, payload):
+        h.app.runs.append(payload)
+        return True
+    h.app.send_event = send_event  # type: ignore[method-assign]
+
+
+def _done_records(harness: Harness) -> list[dict]:
+    return [d for _, d in harness.audit if d.get("phase") == "done"]
+
+
+@pytest.mark.asyncio
+async def test_disconnect_mid_run_reports_an_unknown_outcome(h: Harness) -> None:  # noqa: F811
+    import asyncio
+
+    from agent_host.adapters.tools.shell.session_client import DISCONNECTED_TEXT
+
+    assert DISCONNECTED_TEXT == "The app disconnected; the command's outcome is unknown"
+    _silent(h)
+    task = asyncio.create_task(h.run("ls -la"))
+    while not h.app.runs:
+        await asyncio.sleep(0)
+    h.client.forget_client("app-1")
+    result = await task
+    assert result["ok"] is False and DISCONNECTED_TEXT in result["error"]
+    (done,) = _done_records(h)
+    assert done["outcome"] == "disconnected"
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_run_gets_a_done_record(h: Harness) -> None:  # noqa: F811
+    import asyncio
+
+    _silent(h)
+    task = asyncio.create_task(h.run("ls -la"))
+    while not h.app.runs:
+        await asyncio.sleep(0)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    (done,) = _done_records(h)
+    assert done["outcome"] == "cancelled" and done["run_id"] == h.app.runs[0]["run_id"]
+    assert [a for a, _ in h.app.controls] == ["stop"]
+
+
+@pytest.mark.asyncio
+async def test_done_records_carry_an_outcome(h: Harness) -> None:  # noqa: F811
+    await h.run("ls -la")
+    h.app.done = {"timed_out": True, "exit_code": None}
+    await h.run("ls -la")
+    assert [d["outcome"] for d in _done_records(h)] == ["completed", "timeout"]
+
+
+def test_shell_request_permission_is_deferred_to_the_card(h: Harness) -> None:  # noqa: F811
+    permission = h.plugin.permission_class({"resource": {"value": "rm notes.txt"}})
+    assert permission.deferred is True and permission.required is True
+    assert "own card" in permission.note
+    read_only = h.plugin.permission_class({"resource": {"value": "ls"}})
+    assert read_only.required is False

@@ -56,6 +56,10 @@ _MAX_CWD_CHARS = 4_096
 _CONTROL_SEND_TIMEOUT_S = 2.0
 
 
+#: Ruling 76f: what the model gets when the app disconnects while a run is waiting.
+DISCONNECTED_TEXT = "The app disconnected; the command's outcome is unknown"
+
+
 def new_run_id() -> str:
     return f"shell-{uuid.uuid4()}"
 
@@ -271,7 +275,7 @@ class ShellSessionClient:
         for sid in [s for s, v in self._sessions.items() if v.client_address == client_address]:
             self._sessions.pop(sid, None)
         self._abort_runs(lambda run: run.client_address == client_address,
-                         "The app disconnected while the command was running.")
+                         DISCONNECTED_TEXT + ".")
 
     def _abort_runs(self, match: Callable[[_Run], bool], message: str) -> None:
         for run in list(self._runs.values()):
@@ -370,7 +374,7 @@ class ShellSessionClient:
             if run.future.done():
                 return run.future.result()  # raises _RunAborted when aborted
             if not client_connected():
-                raise _RunAborted("The app disconnected while the command was running.")
+                raise _RunAborted(DISCONNECTED_TEXT + ".")
 
     async def _after_timeout(
         self, run: _Run, session: ShellSession, send_control: SendFn, timeout_s: float
