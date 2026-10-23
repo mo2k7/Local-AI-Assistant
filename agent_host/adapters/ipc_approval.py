@@ -20,7 +20,7 @@ from agent_host.contracts.types.approval import (
     ApprovalRequester,
     PermissionClass,
 )
-from agent_host.contracts.types.ipc_messages import ToolCallNotification, ToolCallStatus
+from agent_host.contracts.types.ipc_messages import ToolCallNotification
 
 logger = logging.getLogger(__name__)
 
@@ -53,7 +53,7 @@ class IPCApprovalPort:
             delivered = await self._bridge.send_request_message(
                 client=client,
                 request_id=request_id,
-                payload=ToolCallNotification.create(
+                payload=ToolCallNotification.approval_request(
                     request_id,
                     approval.tool,
                     {
@@ -65,7 +65,6 @@ class IPCApprovalPort:
                         "offers_always": approval.offers_always,
                         "requires_owner_auth": approval.requires_owner_auth,
                     },
-                    status=ToolCallStatus.PENDING,
                     result=approval.title,
                 ).to_bytes(),
                 require_in_flight=True,
