@@ -1,0 +1,166 @@
+#if os(macOS)
+import Darwin
+import Foundation
+
+/// Builds the `sandbox-exec` (SBPL) profile the chat shell runs under. The
+/// sandbox is the backstop that holds even when the command classifier
+/// misjudges a command.
+///
+/// Rule order matters: in SBPL a LATER matching rule wins. The profile is
+///  1. `(allow default)`: reads, exec, IPC (the shell must work normally);
+///  2. `(deny file-write*)`: no writes at all ...
+///  3. ... except `writeRoots`, the temporary folder, `/dev/null`, `/dev/tty`,
+///     the shell's own PTY and its already-open descriptors;
+///  4. `deniedWrites` are denied again (inside the roots too);
+///  5. `extraWritePaths` (approved by the owner) are re-allowed;
+///  6. `hardDeniedWrites` (the session's control folder) are denied last, so
+///     nothing can re-allow them;
+///  7. hardening: no Apple Events to other apps and no cfprefsd (whose daemon
+///     would otherwise write `defaults` on the shell's behalf, outside the
+///     sandbox);
+///  8. `(deny network*)` unless `allowNetwork`.
+///
+/// Every path is resolved to its real path (the kernel matches resolved
+/// paths: `/var` is `/private/var`) and escaped for an SBPL string literal, so
+/// a path with a quote or backslash can't break out of the profile.
+enum SandboxProfile {
+    /// The last path component that stands for "every top-level dot entry of
+    /// the parent folder" (`~/.zshrc`, `~/.ssh`, …) in `deniedWrites`.
+    static let dotEntriesComponent = ".*"
+
+    /// `<folder>/.*`: denies writes to every top-level dot entry of `folder`.
+    static func dotEntries(in folder: URL) -> URL {
+        folder.appendingPathComponent(dotEntriesComponent, isDirectory: false)
+    }
+
+    /// The owner's sensitive home paths: top-level dotfiles (shell profiles
+    /// included), `~/.ssh`, `~/.config` and `~/Library` (Keychains,
+    /// LaunchAgents, preferences).
+    static func defaultDeniedWrites(home: URL) -> [URL] {
+        [dotEntries(in: home),
+         home.appendingPathComponent(".ssh", isDirectory: true),
+         home.appendingPathComponent(".config", isDirectory: true),
+         home.appendingPathComponent("Library", isDirectory: true)]
+    }
+
+    static func make(writeRoots: [URL], deniedWrites: [URL], extraWritePaths: [URL], allowNetwork: Bool,
+                     tempDirectory: URL? = nil, ttyPath: String? = nil,
+                     hardDeniedWrites: [URL] = []) -> String {
+        var lines = ["(version 1)", "(allow default)", "(deny file-write*)"]
+
+        var allowed: [String] = []
+        for root in writeRoots { allowed += allowFilters(root, directory: true) }
+        let temp = tempDirectory ?? FileManager.default.temporaryDirectory
+        allowed += allowFilters(temp, directory: true)
+        for device in ["/dev/null", "/dev/tty", "/dev/stdout", "/dev/stderr"] {
+            allowed.append("(literal \(quote(device)))")
+        }
+        allowed.append("(regex #\"^/dev/fd/[0-9]+$\")")       // descriptors the shell already holds
+        if let ttyPath, ttyPath.hasPrefix("/dev/") {
+            allowed.append("(literal \(quote(canonicalPath(ttyPath) ?? ttyPath)))")
+        }
+        lines.append("(allow file-write* " + allowed.joined(separator: " ") + ")")
+
+        let denied = deniedWrites.flatMap(denyFilters)
+        if !denied.isEmpty { lines.append("(deny file-write* " + denied.joined(separator: " ") + ")") }
+
+        let extra = extraWritePaths.flatMap { allowFilters($0, directory: isDirectory($0)) }
+        if !extra.isEmpty { lines.append("(allow file-write* " + extra.joined(separator: " ") + ")") }
+
+        let hard = hardDeniedWrites.flatMap(denyFilters)
+        if !hard.isEmpty { lines.append("(deny file-write* " + hard.joined(separator: " ") + ")") }
+
+        lines.append("(deny appleevent-send)")
+        lines.append("(deny mach-lookup (global-name \"com.apple.cfprefsd.agent\") "
+                     + "(global-name \"com.apple.cfprefsd.daemon\"))")
+        if !allowNetwork { lines.append("(deny network*)") }
+        return lines.joined(separator: "\n") + "\n"
+    }
+
+    // MARK: Filters
+
+    /// Allow rules use the resolved path only (that is what the kernel checks).
+    /// A path whose real location can't be determined is not allowed at all.
+    private static func allowFilters(_ url: URL, directory: Bool) -> [String] {
+        guard url.isFileURL, let real = canonicalPath(url.path) else { return [] }
+        return [directory ? "(subpath \(quote(real)))" : "(literal \(quote(real)))"]
+    }
+
+    /// Deny rules cover the resolved path AND the path as given, so a symlink
+    /// in either never opens a hole.
+    private static func denyFilters(_ url: URL) -> [String] {
+        guard url.isFileURL else { return [] }
+        if url.lastPathComponent == dotEntriesComponent {
+            let parent = url.deletingLastPathComponent().path
+            return Set([canonicalPath(parent), lexical(parent)].compactMap { $0 }).sorted().map {
+                "(regex \(quote("^" + regexEscape($0 == "/" ? "" : $0) + "/\\.")))"
+            }
+        }
+        return Set([canonicalPath(url.path), lexical(url.path)].compactMap { $0 }).sorted().map {
+            "(subpath \(quote($0)))"
+        }
+    }
+
+    private static func isDirectory(_ url: URL) -> Bool {
+        var isDir: ObjCBool = false
+        return FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir) && isDir.boolValue
+    }
+
+    // MARK: Paths and escaping
+
+    /// An SBPL string literal: backslashes and double quotes escaped.
+    static func quote(_ s: String) -> String {
+        var out = "\""
+        for ch in s.unicodeScalars {
+            switch ch {
+            case "\\": out += "\\\\"
+            case "\"": out += "\\\""
+            default: out.unicodeScalars.append(ch)
+            }
+        }
+        return out + "\""
+    }
+
+    /// Escapes every regex metacharacter so the path matches literally.
+    static func regexEscape(_ s: String) -> String {
+        let meta = Set("\\^$.|?*+()[]{}")
+        var out = ""
+        for ch in s {
+            if meta.contains(ch) { out.append("\\") }
+            out.append(ch)
+        }
+        return out
+    }
+
+    private static func lexical(_ path: String) -> String? {
+        guard path.hasPrefix("/") else { return nil }
+        let standardized = (path as NSString).standardizingPath
+        return standardized.isEmpty ? nil : standardized
+    }
+
+    /// The real path: the longest existing prefix resolved with `realpath(3)`,
+    /// plus the components that don't exist yet. nil for a relative path, a
+    /// path with a NUL, or a not-yet-existing tail containing `.`/`..`.
+    static func canonicalPath(_ path: String) -> String? {
+        guard path.hasPrefix("/"), !path.utf8.contains(0) else { return nil }
+        var components = (path as NSString).pathComponents.filter { $0 != "/" }
+        var tail: [String] = []
+        while true {
+            let candidate = "/" + components.joined(separator: "/")
+            if let resolved = realpathString(candidate) {
+                if tail.contains(where: { $0 == "." || $0 == ".." }) { return nil }
+                let joined = ([resolved == "/" ? "" : resolved] + tail.reversed()).joined(separator: "/")
+                return joined.isEmpty ? "/" : joined
+            }
+            guard let last = components.popLast() else { return nil }
+            tail.append(last)
+        }
+    }
+
+    private static func realpathString(_ path: String) -> String? {
+        guard let resolved = realpath(path, nil) else { return nil }
+        defer { free(resolved) }
+        return String(cString: resolved)
+    }
+}
+#endif

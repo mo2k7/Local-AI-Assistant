@@ -35,7 +35,9 @@ let package = Package(
                 "App/AIAgent.entitlements"
             ],
             resources: [
-                .process("Resources/Assets.xcassets")
+                .process("Resources/Assets.xcassets"),
+                // Shell output secret patterns (shared with the backend's tests/fixtures/shell/secrets.json).
+                .copy("Services/Shell/Resources/secrets.json"),
             ],
             swiftSettings: [
                 .enableExperimentalFeature("StrictConcurrency=complete"),
