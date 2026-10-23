@@ -48,6 +48,21 @@ def sensitive_name(path: Path | str) -> bool:
     return _sensitive_text(str(path))
 
 
+def sensitive_member_name(member: object) -> bool:
+    """Ruling 81b (second addendum): ``sensitive_read``'s rules applied to an archive
+    member's path inside the archive: the sensitive names (dot-folders, credential
+    stores, ``.env*`` but not templates, keys), every ``.pem`` (its content isn't read
+    here), and the schema's tier-upgrade patterns, matched both as written and as if the
+    archive held a home folder (``~/<member>``). A name that can't be classified (not
+    text, empty, a NUL or another non-printable character) fails closed."""
+    if not isinstance(member, str) or not member.strip() or not member.isprintable():
+        return True
+    if _sensitive_text(member) or _PEM_NAME_RE.search(member.rstrip("/")):
+        return True
+    spellings = (member, "~/" + member.lstrip("/"))
+    return any(pattern.search(text) for pattern in _schema_patterns() for text in spellings)
+
+
 def sensitive_read(path: Path, home: Path) -> bool:
     """Reading ``path`` (resolved) needs the owner's card."""
     text = str(path)

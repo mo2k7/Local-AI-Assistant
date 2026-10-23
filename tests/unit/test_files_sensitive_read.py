@@ -203,3 +203,41 @@ def test_a_sensitive_archive_member_needs_the_card(files, home: Path):
     ordinary = asyncio.run(files[0].execute_scoped(
         {"action": "read", "path": str(archive), "member": "readme.txt"}, ctx=ctx))
     assert "hello" in ordinary["output"]["text"] and len(seen) == 1
+
+
+# --- Ruling 81b, second addendum: archive members get the same rules as files ------------
+
+
+@pytest.mark.parametrize("member", ["id_rsa", ".env", "certs/server.pem", ".ssh/config",
+                                    "backup/.env.production", "Library/x.txt",
+                                    "home/.aws/credentials"])
+def test_sensitive_member_names(member: str):
+    from agent_host.adapters.tools.files.sensitive import sensitive_member_name
+
+    assert sensitive_member_name(member), member
+
+
+@pytest.mark.parametrize("member", ["readme.txt", "docs/.env.example", "src/environment.py"])
+def test_ordinary_member_names(member: str):
+    from agent_host.adapters.tools.files.sensitive import sensitive_member_name
+
+    assert not sensitive_member_name(member), member
+
+
+@pytest.mark.parametrize("member", ["", None, 7, "a\x00b", "bad‮name"])
+def test_unclassifiable_member_names_fail_closed(member):
+    from agent_host.adapters.tools.files.sensitive import sensitive_member_name
+
+    assert sensitive_member_name(member)
+
+
+@pytest.mark.parametrize("member", ["id_rsa", ".env", "server.pem", ".ssh/config"])
+def test_reading_a_sensitive_member_needs_the_card(files, home: Path, member: str):
+    import zipfile
+
+    archive = home / "proj" / "bundle.zip"
+    with zipfile.ZipFile(archive, "w") as zipped:
+        zipped.writestr(member, "SECRET=1\n")
+    direct = files[0].execute({"action": "read", "path": str(archive), "member": member})
+    assert isinstance(direct, Failure) and direct.error.code == ErrorCode.PERMISSION
+    assert "SECRET" not in direct.error.message

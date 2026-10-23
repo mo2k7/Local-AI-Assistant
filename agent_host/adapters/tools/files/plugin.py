@@ -17,7 +17,7 @@ from agent_host.adapters.tools.files.changes import FileChanges
 from agent_host.adapters.tools._path_security import normalize_user_path
 from agent_host.adapters.tools.files.info import file_info
 from agent_host.adapters.tools.files.read import read_file
-from agent_host.adapters.tools.files.sensitive import sensitive_name, sensitive_read
+from agent_host.adapters.tools.files.sensitive import sensitive_member_name, sensitive_read
 from agent_host.contracts.ports.spotlight import SpotlightPort
 from agent_host.contracts.types.approval import ApprovalRequest, PermissionClass
 from agent_host.contracts.types.errors import (
@@ -245,7 +245,7 @@ class FilesPlugin:
         """The file, or the archive member asked for, is in the sensitive-read table."""
         member = arguments.get("member")
         return sensitive_read(path, self.home) or (
-            member is not None and sensitive_name(str(member)))
+            member is not None and sensitive_member_name(member))
 
     async def _approve_sensitive_read(
         self, arguments: Mapping[str, Any], ctx: FileToolContext
