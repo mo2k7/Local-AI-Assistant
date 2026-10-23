@@ -54,6 +54,8 @@ The old loop (Gemini's computer-use tool, a whole-screen screenshot, coordinate 
 6. **Audit**, then **act.** The app performs the action, preferring AX actions over synthetic events.
 7. **Post-check.** Check the observed result and any explicit expectation. A screen change alone is not proof that a document was saved. Only selection of a trusted native browser radio tab can receive one no-effect retry through the full pre-check; arbitrary buttons and uncertain writes are never replayed.
 
+   **Settle re-read.** After a `click`, `double_click`, `key` or `navigate` whose post-check screen looks unchanged, the session waits `SessionPolicy.settle_ms` (300 ms by default; `0` disables it) and looks once more without a screenshot. If that look differs, it takes one full perceive and treats the action as effective, so a late effect is not mistaken for "no visible effect" and no click is repeated; if not, the post-check result stands unchanged. It happens at most once per action, counts as agent time (not owner wait), and a stop, pause or take-over cuts the wait short (the action is then recorded as done but unverified). Keys with no visible effect by nature (`cmd+c`, `cmd+a`, a bare modifier) skip it. It is an extra observation only, never an act.
+
 **Python lane.** The backend modules are:
 
 | Module | Role |

@@ -2048,7 +2048,7 @@ async def test_late_change_counts_as_effect() -> None:
 @pytest.mark.asyncio
 async def test_late_change_on_a_key_replaces_the_no_visible_change_note() -> None:
     before, changed = _settle_screens()
-    h = Harness([act("key", combo="cmd+c"), done()], [before, before, before, changed],
+    h = Harness([act("key", combo="escape"), done()], [before, before, before, changed],
                 policy=_settle_policy())
     outcome = await h.run()
     assert outcome.ok, outcome.error
@@ -2076,7 +2076,7 @@ async def test_no_change_still_reports_no_effect() -> None:
 @pytest.mark.asyncio
 async def test_no_change_on_a_key_keeps_its_note() -> None:
     before, _ = _settle_screens()
-    h = Harness([act("key", combo="cmd+c"), done()], [before], policy=_settle_policy())
+    h = Harness([act("key", combo="escape"), done()], [before], policy=_settle_policy())
     await h.run()
     item = h.history(1)[0]
     assert item.ok and item.note == "No visible change on screen after the key press."
@@ -2108,7 +2108,7 @@ async def test_settle_once_per_action() -> None:
     [
         (act("click", element_id=3), True),
         (act("double_click", element_id=3), True),
-        (act("key", combo="cmd+c"), True),
+        (act("key", combo="escape"), True),
         (act("navigate", url="https://example.com/next"), True),
         (act("scroll", element_id=3, direction="down"), False),
         (act("type_text", element_id=3, text="x"), False),
@@ -2206,3 +2206,39 @@ async def test_settle_interrupted_by_take_over_leaves_the_click_unverified() -> 
     clicks = [i for i in h.history(1) if i.action.name == "click"]
     assert len(clicks) == 1 and not clicks[0].ok and "unverified" in clicks[0].note
     assert len(h.session._undo_stack) == 1  # recorded once, not again on the interruption
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("combo", "settles"),
+    [
+        ("cmd+c", False),
+        ("cmd+a", False),
+        ("command+c", False),  # an alias folds to the same canonical spelling
+        ("escape", True),  # it often closes a menu a beat later
+        ("cmd+s", True),
+        ("cmd+v", True),
+    ],
+)
+async def test_no_settle_after_copy_or_select_all(combo: str, settles: bool) -> None:
+    before, _ = _settle_screens()
+
+    async def perceives(settle_ms: int) -> list[bool]:
+        h = Harness([act("key", combo=combo), done()], [before], decisions=["once"],
+                    policy=_settle_policy(settle_ms=settle_ms))
+        await h.run()
+        assert len(h.actuator.payloads) == 1
+        return h.screen.want_image
+
+    plain, settled = await perceives(0), await perceives(20)
+    assert len(settled) - len(plain) == (1 if settles else 0)
+
+
+@pytest.mark.parametrize("modifier", ["cmd", "shift", "option", "ctrl", "fn"])
+def test_no_settle_after_a_bare_modifier_key(modifier: str) -> None:
+    before, _ = _settle_screens()
+    h = Harness([done()], [before], policy=_settle_policy())
+    press = PlannedAction("key", {"combo": modifier}, "hold a modifier")
+    assert not h.session._settle_due(press, before, before, None, None)
+    other = PlannedAction("key", {"combo": f"{modifier}+x"}, "a real shortcut")
+    assert h.session._settle_due(other, before, before, None, None)

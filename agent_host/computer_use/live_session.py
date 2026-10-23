@@ -66,7 +66,7 @@ from agent_host.computer_use.reasoner import (
     TurnPlan,
 )
 from agent_host.computer_use.screen_state import Element, ScreenState, is_container
-from agent_host.computer_use.types import SessionPolicy
+from agent_host.computer_use.types import NO_SETTLE_KEYS, SessionPolicy
 from agent_host.computer_use.permissions import assess_permission
 from agent_host.computer_use.task_memory import TaskNotebook
 from agent_host.computer_use.targets import expectation_met, resolve_selector
@@ -2008,8 +2008,12 @@ class LiveSession:
         """Whether an unchanged-looking screen after ``action`` earns its one settle re-read."""
         if self._policy.settle_ms <= 0 or action.name not in _SETTLE_CHECKED:
             return False
-        if action.name == "key" and action.args.get("combo") == "cmd+ctrl+f":
-            return False  # the fullscreen check reads the window's fullscreen state instead
+        if action.name == "key":
+            combo = canonical_combo(str(action.args.get("combo", "")))
+            if combo == "cmd+ctrl+f":
+                return False  # the fullscreen check reads the window's fullscreen state instead
+            if combo in NO_SETTLE_KEYS:
+                return False  # its effect is invisible to the AX fingerprint by nature
         if before.tier == "canvas" or after_state.tier == "canvas":
             return False  # a canvas app is checked from the screenshot only
         return not self._effect_changed(before, after_state, target, after)

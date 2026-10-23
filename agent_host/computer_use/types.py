@@ -22,6 +22,13 @@ def floored_act_timeout(seconds: float, default: float = DEFAULT_ACT_TIMEOUT_S) 
     return max(value, MIN_ACT_TIMEOUT_S)
 
 
+#: Key presses (canonical combo spelling, see ``actions.canonical_combo``) that never get the
+#: ``SessionPolicy.settle_ms`` re-read: their effect is invisible to the AX fingerprint by
+#: nature (copy, select all, a bare modifier), so waiting would only slow the loop. Escape is
+#: deliberately not here: it often closes a menu or sheet a beat later.
+NO_SETTLE_KEYS = frozenset({"cmd+c", "cmd+a", "cmd", "shift", "option", "ctrl", "fn"})
+
+
 @dataclass
 class SessionPolicy:
     # No default step cap; trusted callers can still request a finite budget.
@@ -44,7 +51,7 @@ class SessionPolicy:
     max_refused_in_row: int = 3          # stale / previously-denied proposals in a row
     # After a click, double_click, key or navigate that left the screen unchanged: wait this
     # long, look once more (text only), and only then call it "no visible effect". Agent
-    # time, not owner wait. 0 turns the settle re-read off.
+    # time, not owner wait. 0 turns the settle re-read off. Keys in NO_SETTLE_KEYS skip it.
     settle_ms: int = 300
 
     @classmethod
