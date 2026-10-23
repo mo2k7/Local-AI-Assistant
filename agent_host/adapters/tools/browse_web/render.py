@@ -39,7 +39,7 @@ class RenderError(AdapterError):
 
 # Containment of page egress (honest scope): every HTTP(S) request is routed and
 # fetched by our proxy-authenticated client, the browser itself holds no proxy
-# credential (unrouted traffic fails closed with 407), and WebSockets are refused by
+# credential (unrouted traffic fails closed with a challenge-free 403), and WebSockets are refused by
 # route. `sandbox-exec` wraps only the launcher's own process tree: WebKit's
 # networking and web-content XPC services are started by launchd and are NOT
 # confined by it. So APIs that open sockets directly (WebRTC/STUN/TURN, WebTransport,

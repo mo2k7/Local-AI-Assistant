@@ -168,8 +168,11 @@ class SSRFProxy:
                 if not hmac.compare_digest(
                     headers.get("proxy-authorization", ""), self.authorization
                 ):
+                    # 403 without a challenge, never 407 + Proxy-Authenticate: WebKit answers
+                    # a challenge by showing the owner a system proxy-password dialog. Only the
+                    # retrieval client holds the credential, and it sends it pre-emptively.
                     writer.write(
-                        b'HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm="render"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n'
+                        b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
                     )
                     replied = True
                     await writer.drain()

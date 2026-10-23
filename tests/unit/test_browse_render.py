@@ -192,7 +192,12 @@ async def test_proxy_refuses_post_and_unauthenticated_requests():
         reader, writer = await asyncio.open_connection(endpoint.hostname, endpoint.port)
         writer.write(b"GET http://public.test/ HTTP/1.1\r\nHost: public.test\r\n\r\n")
         await writer.drain()
-        assert (await reader.read()).startswith(b"HTTP/1.1 407")
+        reply = await reader.read()
+        # Refused without a challenge: a 407 with Proxy-Authenticate makes WebKit/CFNetwork
+        # pop a system "Proxy Authentication Required" password dialog on the owner's desktop.
+        assert reply.startswith(b"HTTP/1.1 403")
+        assert b"proxy-authenticate" not in reply.lower()
+        assert b" 407 " not in reply
         writer.close()
         await writer.wait_closed()
 
