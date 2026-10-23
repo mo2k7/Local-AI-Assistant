@@ -21,6 +21,8 @@ import os
 import re
 import shlex
 import stat
+import subprocess
+import tempfile
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -814,61 +816,85 @@ _REMOTE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 
 #: Ruling 78f extension: the most of a .git/config the remote-name check reads.
 CONFIG_PARSE_LIMIT = 262_144
-_REMOTE_HEADER = re.compile(r'[ \t]*\[[ \t]*[Rr][Ee][Mm][Oo][Tt][Ee][ \t]+"([A-Za-z0-9][A-Za-z0-9._-]*)"'
-                            r'[ \t]*\][ \t]*')
-_URL_KEY = re.compile(r"[ \t]*([Uu][Rr][Ll]|[Pp][Uu][Ss][Hh][Uu][Rr][Ll])[ \t]*=[ \t]*([^ \t;#].*)")
+#: Ruling 78f addendum 4: git's own config parser, run as argv on a private copy.
+GIT_PROGRAM = "/usr/bin/git"
+_FAIL_CLOSED_PREFIXES = ("include.", "includeif.", "url.")
 
 
-#: Ruling 78f addendum 3: a `[url "…"]` (or legacy `[url.…]`) section header.
-_URL_SECTION = re.compile(r"[ \t]*\[[ \t]*[Uu][Rr][Ll][ \t.\"\]]")
+def git_config_pairs(data: bytes) -> list[tuple[str, str | None]] | None:
+    """Ruling 78f addendum 4: the ``(key, value)`` pairs git itself reads from ``data`` (a
+    config file's bytes), or None when git can't parse it. The bytes are written to a
+    private temp copy and parsed with ``git config --file <copy> --no-includes --null
+    --list`` (argv, no shell; only GIT_CONFIG_NOSYSTEM, GIT_CONFIG_GLOBAL=/dev/null and a
+    private HOME), which reads that one file and runs no hook or fsmonitor. A bare boolean
+    key has the value None. The app's ``ShellSession.gitConfigPairs`` is identical."""
+    if len(data) > CONFIG_PARSE_LIMIT:
+        return None
+    with tempfile.TemporaryDirectory(prefix="aia-gitconfig-") as folder:
+        copy = os.path.join(folder, "config")
+        fd = os.open(copy, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+        env = {"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null", "HOME": folder,
+               "PATH": "/usr/bin:/bin"}
+        try:
+            done = subprocess.run(
+                [GIT_PROGRAM, "config", "--file", copy, "--no-includes", "--null", "--list"],
+                capture_output=True, env=env, timeout=10, cwd=folder, check=False)
+        except (OSError, subprocess.SubprocessError):
+            return None
+    if done.returncode != 0:
+        return None
+    raw = done.stdout
+    if raw and not raw.endswith(b"\0"):
+        return None
+    pairs: list[tuple[str, str | None]] = []
+    for item in raw.split(b"\0")[:-1] if raw else []:
+        try:
+            text = item.decode("utf-8")
+        except UnicodeDecodeError:
+            return None
+        key, newline, value = text.partition("\n")
+        if not key or "\x00" in key:
+            return None
+        pairs.append((key, value if newline else None))
+    return pairs
 
 
-def _config_value(raw: str) -> str:
-    """A config value with an inline ``;``/``#`` comment dropped and one plain ``"…"`` pair
-    removed (anything fancier stays as written, so it fails the URL check)."""
-    value = re.split(r"[ \t]+[;#]", raw, maxsplit=1)[0].strip(" \t")
-    if len(value) >= 2 and value[0] == value[-1] == '"' and '"' not in value[1:-1]:
-        value = value[1:-1]
-    return value
+def remotes_from_pairs(pairs: list[tuple[str, str | None]] | None) -> frozenset[str]:
+    """Rulings 78f addenda 2-4: the valid remotes of a parsed config: a remote counts only
+    when it has a url and every url and pushurl it has is a network URL. Any include,
+    includeIf or url (insteadOf) key, or a config git can't parse, counts none."""
+    if pairs is None or any(k.lower().startswith(_FAIL_CLOSED_PREFIXES) for k, _ in pairs):
+        return frozenset()
+    urls: dict[str, list[tuple[str, str | None]]] = {}
+    for key, value in pairs:
+        section, _, rest = key.partition(".")
+        name, dot, leaf = rest.rpartition(".")
+        if section.lower() == "remote" and dot and leaf.lower() in ("url", "pushurl"):
+            urls.setdefault(name, []).append((leaf.lower(), value))
+    return frozenset(
+        name for name, entries in urls.items()
+        if _REMOTE_NAME.fullmatch(name) and any(k == "url" for k, _ in entries)
+        and all(v is not None and git_remote_safe(v) for _, v in entries))
 
 
 def configured_remotes(text: str) -> frozenset[str]:
-    """Rulings 78f extension and addendum 2: the remotes a repository's config defines
-    validly, by a bounded line parse (the app's ``ShellSession.configuredRemotes`` is
-    identical; pinned by grant_rules.json "git_config_remotes"): a remote counts only when
-    it has at least one ``url`` and every url and pushurl it has is a network URL. It only
-    ever under-reports: a continuation line, a NUL or an over-long text makes it empty."""
-    if len(text.encode("utf-8", "surrogatepass")) > CONFIG_PARSE_LIMIT or "\x00" in text:
+    """The valid remotes a config text defines, judged by git's own parser (pinned by
+    grant_rules.json "git_config_remotes"; the app's ``ShellSession.configuredRemotes``)."""
+    data = text.encode("utf-8", "surrogatepass")
+    if b"\0" in data:
         return frozenset()
-    lines = text.replace("\r\n", "\n").split("\n")
-    if any(line.endswith("\\") for line in lines):
-        return frozenset()
-    if any(_URL_SECTION.match(line) for line in lines):
-        return frozenset()  # Ruling 78f addendum 3: insteadOf could rewrite any URL
-    urls: dict[str, list[tuple[str, str]]] = {}
-    current: str | None = None
-    for line in lines:
-        if line.lstrip(" \t").startswith("["):
-            header = _REMOTE_HEADER.fullmatch(line)
-            current = header.group(1) if header else None
-        elif current is not None and (key := _URL_KEY.fullmatch(line)):
-            urls.setdefault(current, []).append((key.group(1).lower(), _config_value(key.group(2))))
-    return frozenset(name for name, entries in urls.items()
-                     if any(k == "url" for k, _ in entries)
-                     and all(git_remote_safe(v) for _, v in entries))
+    return remotes_from_pairs(git_config_pairs(data))
 
 
 def configured_remotes_of(config_path: str) -> frozenset[str]:
-    """``configured_remotes`` of the file at ``config_path`` (read bounded, never followed
-    past ``CONFIG_PARSE_LIMIT``); empty when it can't be read."""
-    try:
-        with open(config_path, "rb") as handle:
-            data = handle.read(CONFIG_PARSE_LIMIT + 1)
-    except OSError:
+    """``configured_remotes`` of the file at ``config_path``, read as an untouched file (no
+    symlink, one link, the owner's, bounded); empty when it can't be read so."""
+    data = read_untouched_file(config_path, CONFIG_PARSE_LIMIT)
+    if data is None or b"\0" in data:
         return frozenset()
-    if len(data) > CONFIG_PARSE_LIMIT:
-        return frozenset()
-    return configured_remotes(data.decode("utf-8", "replace"))
+    return remotes_from_pairs(git_config_pairs(data))
 
 
 def git_remote_safe(word: str, *, name_ok: bool = False,

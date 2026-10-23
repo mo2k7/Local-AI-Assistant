@@ -1166,7 +1166,7 @@
     ]
   },
   "git_config_remotes": {
-    "comment": "Ruling 78f extension: the bounded parse of a repository's .git/config that finds its configured remotes. A remote counts only from a header-only line [remote \"<name>\"] (name [A-Za-z0-9][A-Za-z0-9._-]*, section name any case) followed, before the next section header, by a url = <non-empty> line (key any case). Any line ending in a backslash, a NUL, or a file over 262144 bytes makes the result empty (fail closed: an unknown name then gets the network-URL check). Ruling 78f addendum 2: a remote counts only when it has at least one url and every url and pushurl it has is a network URL (the git_remote_argv rule); an inline ';'/'#' comment after a value is dropped. Ruling 78f addendum 3: a repository config with ANY [url \"…\"] section (insteadOf/pushInsteadOf can rewrite a safe URL into a local path) counts no remote at all, so remote-name slots fall back to the URL check.",
+    "comment": "Rulings 78f extension and addenda 2-4: the configured remotes of a repository config, judged by GIT'S OWN parser: the bytes are copied to a private temp file and read with `/usr/bin/git config --file <copy> --no-includes --null --list` (argv, no shell; env GIT_CONFIG_NOSYSTEM=1, GIT_CONFIG_GLOBAL=/dev/null, a private HOME). A remote counts only when it has a url and every url and pushurl it has is a network URL. Any include., includeif. or url. key (insteadOf can rewrite a safe URL), a NUL, a file over 262144 bytes, or a config git can't parse counts no remote at all (fail closed: remote-name slots then fall back to the URL check).",
     "cases": [
       {
         "config": "[core]\n\tbare = false\n[remote \"origin\"]\n\turl = https://e.com/r.git\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n[branch \"main\"]\n\tremote = origin\n",
@@ -1191,7 +1191,9 @@
       },
       {
         "config": "[remote \"x\"] url = https://e.com/x\n",
-        "remotes": []
+        "remotes": [
+          "x"
+        ]
       },
       {
         "config": "[remote \"x\"]\n\turl =\n",
@@ -1199,7 +1201,9 @@
       },
       {
         "config": "[remote.foo]\n\turl = https://e.com/x\n",
-        "remotes": []
+        "remotes": [
+          "foo"
+        ]
       },
       {
         "config": "[remote \"o\"]\n\t# url = https://e.com/x\n\t; url = https://e.com/y\n",
@@ -1221,9 +1225,7 @@
       },
       {
         "config": "[include]\n\tpath = other.cfg\n[remote \"origin\"]\n\turl = https://e.com/r ; note\n",
-        "remotes": [
-          "origin"
-        ]
+        "remotes": []
       },
       {
         "config": "[remote \"o\"]\n\turl = https://e.com/y\u0000\n",
@@ -1276,6 +1278,53 @@
         "remotes": [
           "origin"
         ]
+      },
+      {
+        "config": "[remote \"o\"]\r\n\turl = https://e.com/r\r\n",
+        "note": "CRLF",
+        "remotes": [
+          "o"
+        ]
+      },
+      {
+        "config": "[remote \"o\"]\n\turl = https://e.com/r\rfile:///tmp/x\n",
+        "note": "bare CR inside a value",
+        "remotes": []
+      },
+      {
+        "config": "[remote \"o\"]\n\turl = https://e.com/r\n\tpushurl\u000b= /tmp/bare\n",
+        "note": "vertical tab before =",
+        "remotes": []
+      },
+      {
+        "config": "[remote \"o\"]\n\turl = https://e.com/r\n[include]\n\tpath = /tmp/evil.cfg\n",
+        "note": "include",
+        "remotes": []
+      },
+      {
+        "config": "[includeIf \"gitdir:/\"]\n\tpath = /tmp/evil.cfg\n[remote \"o\"]\n\turl = https://e.com/r\n",
+        "note": "includeIf",
+        "remotes": []
+      },
+      {
+        "config": "[remote \"o\"]\n\turl = https://github.com/o/r\n[  url   \"/tmp/x\"  ]\n\tinsteadOf=https://github.com/\n",
+        "note": "url with odd spacing",
+        "remotes": []
+      },
+      {
+        "config": "[url \"/tmp/x\"]insteadOf=https://github.com/\n[remote \"o\"]\n\turl = https://github.com/o/r\n",
+        "note": "url header with key on the same line",
+        "remotes": []
+      },
+      {
+        "config": "[remote \"o\"\n\turl = https://e.com/r\n",
+        "note": "unparseable header",
+        "remotes": []
+      },
+      {
+        "config": "[remote \"o\"]\n\turl = \"https://e.com/r\n",
+        "note": "unterminated quote",
+        "remotes": []
       }
     ]
   },

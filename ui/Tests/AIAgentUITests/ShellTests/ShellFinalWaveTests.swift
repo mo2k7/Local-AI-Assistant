@@ -829,15 +829,15 @@ struct ShellConfigResultTests {
         await s.terminate()
     }
 
-    @Test func theConfigParserRefusesWhatItCantReadWithConfidence() {
-        #expect(ConfigSnapshot.entries("[core]\n\tbare = false\n[remote \"o\"]\n\turl = \"https://e.com/r\" ; c\n")?
-            .last?.value == "https://e.com/r")
-        #expect(ConfigSnapshot.entries("[core]\n\tx = a\\\n\tb\n") == nil)                 // continuation
-        #expect(ConfigSnapshot.entries("[core] fsmonitor = x\n") == nil)                     // key after header
-        #expect(ConfigSnapshot.entries("[core]\n\tx = \"open\n") == nil)                     // unterminated quote
-        #expect(ConfigSnapshot.entries("[branch \"a\\\"b\"]\n\tdescription = \"line\\nnext\"\n")?.first?.value
+    /// Ruling 78f addendum 4: the result check reads the config with git's own parser.
+    @Test func theResultIsParsedByGitItself() {
+        let parsed = ConfigSnapshot.entries(Array("[core]\n\tbare = false\n[remote \"O\"]\n\turl = \"https://e.com/r\" ; c\n"
+            .utf8))
+        #expect(parsed?.last == ConfigSnapshot.Entry(section: "remote", subsection: "O", key: "url", value: "https://e.com/r"))
+        #expect(ConfigSnapshot.entries(Array("[core]\n\tx = a\\\n\tb\n".utf8))?.first?.value == "a\tb")   // continuation
+        #expect(ConfigSnapshot.entries(Array("[remote \"o\"\n\turl = x\n".utf8)) == nil)               // unparseable
+        #expect(ConfigSnapshot.entries(Array("[branch \"a\\\"b\"]\n\tdescription = \"line\\nnext\"\n".utf8))?.first?.value
                 == "line\nnext")
-        #expect(ConfigSnapshot.entries("url = x\n") == nil)                                  // no section
     }
 }
 #endif

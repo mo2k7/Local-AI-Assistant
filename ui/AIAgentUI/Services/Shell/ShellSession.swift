@@ -1257,70 +1257,91 @@ actor ShellSession {
 
     /// Ruling 78f extension: the most of a .git/config the remote-name check reads.
     static let configParseLimit = 262_144
-    private static let remoteHeaderPattern = try? NSRegularExpression(
-        pattern: #"^[ \t]*\[[ \t]*[Rr][Ee][Mm][Oo][Tt][Ee][ \t]+"([A-Za-z0-9][A-Za-z0-9._-]*)"[ \t]*\][ \t]*\z"#)
-    private static let urlKeyPattern = try? NSRegularExpression(
-        pattern: #"(?s)^[ \t]*([Uu][Rr][Ll]|[Pp][Uu][Ss][Hh][Uu][Rr][Ll])[ \t]*=[ \t]*([^ \t;#].*)\z"#)
-    private static let inlineCommentPattern = try? NSRegularExpression(pattern: #"[ \t]+[;#]"#)
-    private static let urlSectionPattern = try? NSRegularExpression(pattern: #"^[ \t]*\[[ \t]*[Uu][Rr][Ll][ \t."\]]"#)
+    /// Ruling 78f addendum 4: git's own config parser, run as argv on a private copy.
+    static let gitProgram = "/usr/bin/git"
 
-    /// A config value with an inline comment dropped and one plain `"…"` pair removed
-    /// (the backend's `command_parts._config_value`).
-    static func configValue(_ raw: String) -> String {
-        var value = raw
-        if let m = inlineCommentPattern?.firstMatch(in: raw, range: NSRange(raw.startIndex..., in: raw)),
-           let r = Range(m.range, in: raw) {
-            value = String(raw[..<r.lowerBound])
+    /// Ruling 78f addendum 4: the `(key, value)` pairs git itself reads from `data` (a config
+    /// file's bytes), or nil when git can't parse them. The bytes go to a private temp copy
+    /// read with `git config --file <copy> --no-includes --null --list` (argv, no shell;
+    /// env: GIT_CONFIG_NOSYSTEM=1, GIT_CONFIG_GLOBAL=/dev/null, a private HOME, a fixed
+    /// PATH), which reads that one file and runs no hook or fsmonitor. A bare boolean key has
+    /// the value nil. Identical to the backend's `command_parts.git_config_pairs`.
+    static func gitConfigPairs(_ data: [UInt8]) -> [(key: String, value: String?)]? {
+        guard data.count <= configParseLimit, !data.contains(0) else { return nil }
+        let folder = FileManager.default.temporaryDirectory
+            .appendingPathComponent("aia-gitconfig-\(UUID().uuidString)", isDirectory: true)
+        guard (try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false,
+                                                       attributes: [.posixPermissions: 0o700])) != nil
+        else { return nil }
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let copy = folder.appendingPathComponent("config").path
+        let fd = open(copy, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        guard fd >= 0 else { return nil }
+        let written = data.withUnsafeBytes { Darwin.write(fd, $0.baseAddress, $0.count) }
+        close(fd)
+        guard written == data.count else { return nil }
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: gitProgram)
+        process.arguments = ["config", "--file", copy, "--no-includes", "--null", "--list"]
+        process.environment = ["GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null", "HOME": folder.path,
+                               "PATH": "/usr/bin:/bin"]
+        process.currentDirectoryURL = folder
+        let out = Pipe()
+        process.standardOutput = out
+        process.standardError = FileHandle.nullDevice
+        process.standardInput = FileHandle.nullDevice
+        guard (try? process.run()) != nil else { return nil }
+        let raw = [UInt8](out.fileHandleForReading.readDataToEndOfFile())
+        process.waitUntilExit()
+        guard process.terminationStatus == 0, raw.isEmpty || raw.last == 0 else { return nil }
+        var pairs: [(key: String, value: String?)] = []
+        for item in raw.split(separator: 0, omittingEmptySubsequences: false).dropLast() {
+            guard let text = String(validatingUTF8: item.map { CChar(bitPattern: $0) } + [0]) else { return nil }
+            if let newline = text.firstIndex(of: "\n") {
+                pairs.append((String(text[..<newline]), String(text[text.index(after: newline)...])))
+            } else {
+                pairs.append((text, nil))
+            }
+            if pairs.last?.key.isEmpty == true { return nil }
         }
-        value = value.trimmingCharacters(in: CharacterSet(charactersIn: " \t"))
-        if value.count >= 2, value.hasPrefix("\""), value.hasSuffix("\""), !value.dropFirst().dropLast().contains("\"") {
-            value = String(value.dropFirst().dropLast())
-        }
-        return value
+        return pairs
     }
 
-    /// Rulings 78f extension and addendum 2: the remotes a config defines validly (a url;
-    /// every url/pushurl a network URL), by a
-    /// bounded line parse identical to the backend's `command_parts.configured_remotes`
-    /// (pinned by grant_rules.json "git_config_remotes"). It only ever under-reports: a
-    /// continuation line, a NUL or an over-long text makes it empty (fail closed).
-    static func configuredRemotes(_ text: String) -> Set<String> {
-        guard text.utf8.count <= configParseLimit, !text.utf8.contains(0) else { return [] }
-        let lines = text.replacingOccurrences(of: "\r\n", with: "\n")
-            .split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
-        if lines.contains(where: { $0.hasSuffix("\\") }) { return [] }
-        // Ruling 78f addendum 3: any `[url "…"]` section (insteadOf) could rewrite a safe URL.
-        if lines.contains(where: { line in
-            urlSectionPattern?.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)) != nil
-        }) { return [] }
-        var urls: [String: [(key: String, value: String)]] = [:]
-        var current: String?
-        for line in lines {
-            let range = NSRange(line.startIndex..., in: line)
-            if line.drop(while: { $0 == " " || $0 == "\t" }).hasPrefix("[") {
-                if let m = remoteHeaderPattern?.firstMatch(in: line, range: range), let r = Range(m.range(at: 1), in: line) {
-                    current = String(line[r])
-                } else {
-                    current = nil
-                }
-            } else if let current, let m = urlKeyPattern?.firstMatch(in: line, range: range),
-                      let k = Range(m.range(at: 1), in: line), let v = Range(m.range(at: 2), in: line) {
-                urls[current, default: []].append((String(line[k]).lowercased(), configValue(String(line[v]))))
-            }
+    /// Rulings 78f addenda 2-4: the valid remotes of a parsed config (a url; every url and
+    /// pushurl a network URL). Any include, includeIf or url (insteadOf) key, or a config
+    /// git can't parse, counts none (the backend's `command_parts.remotes_from_pairs`).
+    static func remotes(fromPairs pairs: [(key: String, value: String?)]?) -> Set<String> {
+        guard let pairs, !pairs.contains(where: { pair in
+            let k = pair.key.lowercased()
+            return k.hasPrefix("include.") || k.hasPrefix("includeif.") || k.hasPrefix("url.")
+        }) else { return [] }
+        var urls: [String: [(key: String, value: String?)]] = [:]
+        for (key, value) in pairs {
+            guard let firstDot = key.firstIndex(of: "."), let lastDot = key.lastIndex(of: "."), firstDot < lastDot,
+                  key[..<firstDot].lowercased() == "remote" else { continue }
+            let leaf = key[key.index(after: lastDot)...].lowercased()
+            guard leaf == "url" || leaf == "pushurl" else { continue }
+            urls[String(key[key.index(after: firstDot)..<lastDot]), default: []].append((leaf, value))
         }
-        // Ruling 78f addendum 2: only a remote with a url, every url and pushurl network-safe.
-        return Set(urls.filter { _, entries in
-            entries.contains { $0.key == "url" } && entries.allSatisfy { gitRemoteSafe($0.value) }
+        return Set(urls.filter { name, entries in
+            remoteNamePattern?.firstMatch(in: name, range: NSRange(name.startIndex..., in: name)) != nil
+                && entries.contains { $0.key == "url" }
+                && entries.allSatisfy { $0.value.map { gitRemoteSafe($0) } ?? false }
         }.keys)
     }
 
-    /// `configuredRemotes` of the file at `path`, read bounded; empty when unreadable.
+    /// The valid remotes a config text defines, judged by git's own parser (pinned by
+    /// grant_rules.json "git_config_remotes").
+    static func configuredRemotes(_ text: String) -> Set<String> {
+        remotes(fromPairs: gitConfigPairs(Array(text.utf8)))
+    }
+
+    /// `configuredRemotes` of the file at `path`, read as an untouched file (no symlink, one
+    /// link, the owner's, bounded); empty when it can't be read so.
     static func configuredRemotes(ofConfig path: String) -> Set<String> {
-        guard let handle = FileHandle(forReadingAtPath: path) else { return [] }
-        defer { try? handle.close() }
-        guard let data = try? handle.read(upToCount: configParseLimit + 1), data.count <= configParseLimit
+        guard let bytes = readUntouchedFile(path, limit: configParseLimit + 1), bytes.count <= configParseLimit
         else { return [] }
-        return configuredRemotes(String(decoding: data, as: UTF8.self))
+        return remotes(fromPairs: gitConfigPairs(bytes))
     }
 
     static let gitConfigRefusal = "This git configuration change was refused: only one plain git command with a "
@@ -2081,99 +2102,19 @@ final class ConfigSnapshot: @unchecked Sendable {
         let value: String?             // nil: a bare boolean key
     }
 
-    /// Every entry of a config text, or nil when it can't be parsed with confidence (a
-    /// continuation line, an unterminated quote, an unknown escape, text after a header).
-    static func entries(_ text: String) -> [Entry]? {
+    /// Ruling 78f addendum 4: every entry of a config, as git itself parses it (a private
+    /// copy, `git config --file … --no-includes --null --list`); nil when git can't.
+    static func entries(_ bytes: [UInt8]) -> [Entry]? {
+        guard let pairs = ShellSession.gitConfigPairs(bytes) else { return nil }
         var out: [Entry] = []
-        var section: (name: String, sub: String?)?
-        for raw in text.replacingOccurrences(of: "\r\n", with: "\n").split(separator: "\n", omittingEmptySubsequences: false) {
-            var line = Substring(raw).drop(while: { $0 == " " || $0 == "\t" })
-            if line.isEmpty || line.hasPrefix("#") || line.hasPrefix(";") { continue }
-            if line.hasPrefix("[") {
-                guard let header = parseHeader(&line) else { return nil }
-                section = header
-                let rest = line.drop(while: { $0 == " " || $0 == "\t" })
-                guard rest.isEmpty || rest.hasPrefix("#") || rest.hasPrefix(";") else { return nil }
-                continue
-            }
-            guard let current = section else { return nil }
-            let name = line.prefix(while: { $0.isLetter || $0.isNumber || $0 == "-" })
-            guard let first = name.first, first.isLetter, name.allSatisfy(\.isASCII) else { return nil }
-            var rest = line.dropFirst(name.count).drop(while: { $0 == " " || $0 == "\t" })
-            var value: String?
-            if rest.hasPrefix("=") {
-                rest = rest.dropFirst()
-                guard let parsed = parseValue(rest) else { return nil }
-                value = parsed
-            } else if !(rest.isEmpty || rest.hasPrefix("#") || rest.hasPrefix(";")) {
-                return nil
-            }
-            out.append(Entry(section: current.name, subsection: current.sub, key: name.lowercased(), value: value))
+        for (key, value) in pairs {
+            guard let firstDot = key.firstIndex(of: "."), let lastDot = key.lastIndex(of: ".") else { return nil }
+            let section = key[..<firstDot].lowercased()
+            let leaf = key[key.index(after: lastDot)...].lowercased()
+            let sub = firstDot < lastDot ? String(key[key.index(after: firstDot)..<lastDot]) : nil
+            out.append(Entry(section: section, subsection: sub, key: leaf, value: value))
         }
         return out
-    }
-
-    private static func parseHeader(_ line: inout Substring) -> (name: String, sub: String?)? {
-        line = line.dropFirst()
-        let name = line.prefix(while: { $0.isLetter || $0.isNumber || $0 == "-" || $0 == "." })
-        guard !name.isEmpty, name.allSatisfy(\.isASCII) else { return nil }
-        line = line.dropFirst(name.count)
-        if line.hasPrefix("]") {
-            line = line.dropFirst()
-            let parts = name.split(separator: ".", maxSplits: 1, omittingEmptySubsequences: false)
-            guard parts.allSatisfy({ !$0.isEmpty }) else { return nil }
-            return (parts[0].lowercased(), parts.count == 2 ? parts[1].lowercased() : nil)
-        }
-        guard !name.contains("."), line.first == " " || line.first == "\t" else { return nil }
-        line = line.drop(while: { $0 == " " || $0 == "\t" })
-        guard line.hasPrefix("\"") else { return nil }
-        line = line.dropFirst()
-        var sub = ""
-        while let c = line.first {
-            line = line.dropFirst()
-            if c == "\"" {
-                guard line.hasPrefix("]") else { return nil }
-                line = line.dropFirst()
-                return (name.lowercased(), sub)
-            }
-            if c == "\\" {
-                guard let next = line.first else { return nil }
-                sub.append(next)
-                line = line.dropFirst()
-            } else {
-                sub.append(c)
-            }
-        }
-        return nil
-    }
-
-    private static func parseValue(_ text: Substring) -> String? {
-        var out = ""
-        var quoted = false
-        var pendingSpace = ""
-        var rest = text.drop(while: { $0 == " " || $0 == "\t" })
-        while let c = rest.first {
-            rest = rest.dropFirst()
-            if !quoted, c == "#" || c == ";" { break }
-            if c == "\"" { quoted.toggle(); out += pendingSpace; pendingSpace = ""; continue }
-            if c == "\\" {
-                guard let next = rest.first else { return nil }               // a continuation line
-                rest = rest.dropFirst()
-                switch next {
-                case "\\", "\"": out += pendingSpace + String(next)
-                case "n": out += pendingSpace + "\n"
-                case "t": out += pendingSpace + "\t"
-                case "b": out += pendingSpace + "\u{08}"
-                default: return nil
-                }
-                pendingSpace = ""
-                continue
-            }
-            if !quoted, c == " " || c == "\t" { pendingSpace.append(c); continue }
-            out += pendingSpace + String(c)
-            pendingSpace = ""
-        }
-        return quoted ? nil : out
     }
 
     /// A new config entry a granted config run may leave: an allowlisted key (the 77g safe
@@ -2219,10 +2160,9 @@ final class ConfigSnapshot: @unchecked Sendable {
     /// not present, identically, before) must be allowed (`entryAllowed`).
     func resultProblem() -> String? {
         // git itself replaces the file (config.lock + rename), so the inode may change.
-        guard let (after, _) = Self.read(path),
-              let entries = Self.entries(String(decoding: after, as: UTF8.self))
+        guard let (after, _) = Self.read(path), let entries = Self.entries(after)
         else { return ShellSession.configResultRefusal }
-        let before = Set(Self.entries(String(decoding: bytes, as: UTF8.self)) ?? [])
+        let before = Set(Self.entries(bytes) ?? [])
         // Ruling 78f addendum 2: a remote is valid only with a url, and every url and pushurl
         // of it a network URL (git reads any other name as a path).
         var byRemote: [String: [Entry]] = [:]
@@ -2234,7 +2174,10 @@ final class ConfigSnapshot: @unchecked Sendable {
                 && list.filter { $0.key == "url" || $0.key == "pushurl" }.allSatisfy { ShellSession.gitRemoteSafe($0.value ?? "") }
         }.keys)
         // Ruling 78f addendum 3: no `[url "…"]` (insteadOf / pushInsteadOf) in the result at all.
-        if entries.contains(where: { $0.section == "url" }) { return ShellSession.configResultRefusal }
+        // (addendum 4: also include / includeIf, which pull in other files)
+        if entries.contains(where: { ["url", "include", "includeif"].contains($0.section) }) {
+            return ShellSession.configResultRefusal
+        }
         let touched = Set(entries.filter { !before.contains($0) && $0.section == "remote" }.compactMap(\.subsection))
         if !touched.subtracting(valid).isEmpty { return ShellSession.configResultRefusal }
         for entry in entries {
