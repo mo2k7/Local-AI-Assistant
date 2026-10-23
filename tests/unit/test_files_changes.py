@@ -153,9 +153,11 @@ def test_plan_mode_plan_step_uses_files_propose():
 
 def test_action_class_read_vs_apply(files):
     plugin = files[0]
-    assert plugin.action_class({"action": "read"}) != plugin.action_class({"action": "apply"})
-    assert plugin.skips_permission({"action": "find"})
-    assert not plugin.skips_permission({"action": "apply"})
+    read = plugin.permission_class({"action": "read"})
+    apply = plugin.permission_class({"action": "apply"})
+    assert read.action_class != apply.action_class
+    assert not plugin.permission_class({"action": "find"}).required
+    assert apply.required and apply.deferred
 
 
 def test_undo_refuses_to_overwrite_later_user_changes(files, tmp_path):

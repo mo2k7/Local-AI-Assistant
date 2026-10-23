@@ -516,12 +516,6 @@ async def run_server(
     approval_port, approval_responses, permission_classifier = build_approval_wiring(
         ipc_bridge, pending_tool_confirmations, timeout_s=confirmation_timeout_seconds
     )
-    from agent_host.adapters.tools.files import FilesPlugin
-    from agent_host.contracts.types.approval import PermissionClass
-
-    permission_classifier.register("files", lambda req: PermissionClass(
-        action_class=FilesPlugin.action_class(req), required=not FilesPlugin.skips_permission(req)
-    ))
 
     orchestrator = PromptOrchestrator(
         gemini_client=gemini_client,

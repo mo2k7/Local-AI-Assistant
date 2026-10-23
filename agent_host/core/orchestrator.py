@@ -286,8 +286,9 @@ class PromptOrchestrator:
             except Exception as exc:
                 logger.warning("permission audit failed (request %s): %s", request_id, exc)
 
+        permission = self._permission_class(target, arguments)
         if (target in self._destructive_tool_names or target in ALWAYS_CONFIRM_TOOL_NAMES
-                or (target == "files" and arguments.get("action") == "apply"
+                or (permission.deferred
                     and getattr(self, "_approval_port", None) is not None)):
             _audit("deferred_to_execution_gate")
             return {
@@ -308,7 +309,6 @@ class PromptOrchestrator:
             _audit("not_required")
             return {"granted": True, "note": f"`{target}` is read-only (T0); no permission needed."}
 
-        permission = self._permission_class(target, arguments)
         if not permission.required:
             _audit("not_required")
             return {"granted": True, "note": f"This `{target}` action needs no permission."}

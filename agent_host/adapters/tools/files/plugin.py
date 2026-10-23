@@ -1,6 +1,7 @@
 """Unified file tool. Mutations are added behind owner approval in B6."""
 
 import asyncio
+import re
 import threading
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -17,9 +18,44 @@ from agent_host.adapters.tools._path_security import normalize_user_path
 from agent_host.adapters.tools.files.info import file_info
 from agent_host.adapters.tools.files.read import read_file
 from agent_host.contracts.ports.spotlight import SpotlightPort
+from agent_host.contracts.types.approval import PermissionClass
 from agent_host.contracts.types.errors import AgentError, ErrorCode, ToolExecutionError
 from agent_host.contracts.types.tool_context import FileToolContext
 from agent_host.contracts.types.result import Failure, Result, Success
+
+
+# request_permission verbs (free text). Checked in this order: apply-gated, direct
+# change, read. Anything else is unknown and gets an ordinary permission card.
+_APPLY_GATED_VERBS = frozenset({
+    "apply", "move", "delete", "trash", "remove", "organize", "organise", "overwrite",
+    "replace", "sort", "tidy", "clean", "cleanup", "bulk",
+})
+_DIRECT_CHANGE_VERBS = frozenset({
+    "create", "make", "write", "rename", "copy", "duplicate", "undo", "save", "edit",
+    "modify", "update", "add",
+})
+_READ_VERBS = frozenset({
+    "read", "find", "search", "list", "info", "view", "open", "inspect", "look", "locate",
+    "show", "preview", "examine", "check", "get", "browse", "scan", "summarize",
+    "summarise", "propose", "plan",
+})
+_ALL_VERBS = _APPLY_GATED_VERBS | _DIRECT_CHANGE_VERBS | _READ_VERBS
+
+
+def _verb_words(phrase: str) -> set[str]:
+    """Lower-case words of a verb phrase, with simple -s/-ing/-ed forms folded."""
+    words: set[str] = set()
+    for word in re.findall(r"[a-z]+", phrase.casefold()):
+        words.add(word)
+        for suffix in ("ing", "ed", "es", "s"):
+            if word.endswith(suffix) and len(word) > len(suffix) + 2:
+                stem = word[: -len(suffix)]
+                words.update({stem, stem + "e"})
+                if len(stem) > 2 and stem[-1] == stem[-2]:
+                    words.add(stem[:-1])  # "copying" ok; "dropped" -> "drop"
+                if stem.endswith("i"):
+                    words.add(stem[:-1] + "y")  # "copies" -> "copy"
+    return words & _ALL_VERBS
 
 
 @dataclass(frozen=True)
@@ -76,18 +112,22 @@ class FilesPlugin:
             raise ToolExecutionError(f"{location}: {errors[0].message}", error_type="validation")
         return dict(arguments)
 
-    @staticmethod
-    def action_class(arguments: Mapping[str, Any]) -> str:
-        action = str(arguments.get("action", ""))
-        if action in {"find", "read", "info", "propose"}:
-            return "read"
-        if action in {"create_folder", "rename", "copy", "undo"}:
-            return "change"
-        return "apply"
-
     @classmethod
-    def skips_permission(cls, arguments: Mapping[str, Any]) -> bool:
-        return cls.action_class(arguments) == "read"
+    def permission_class(cls, request: Mapping[str, Any]) -> PermissionClass:
+        """Classify a ``request_permission`` verb (free text, e.g. "Read the PDF").
+
+        Read verbs need no card. Verbs that can only run through propose/apply defer
+        to the exact-plan apply card (never asked twice). Direct changes share one
+        ``files:change`` grant. Unknown verbs get an ordinary card of their own class.
+        """
+        words = _verb_words(str(request.get("action", "")))
+        if words & _APPLY_GATED_VERBS:
+            return PermissionClass("change", required=True, deferred=True)
+        if words & _DIRECT_CHANGE_VERBS:
+            return PermissionClass("change", required=True)
+        if words & _READ_VERBS:
+            return PermissionClass("read", required=False)
+        return PermissionClass("other", required=True)
 
     def _check_active(self) -> None:
         revoked = self._revoked.get()

@@ -42,10 +42,13 @@ class PermissionClass:
 
     ``action_class`` scopes a session grant (a grant for ``files.read`` never covers
     ``files.apply``); ``required=False`` means no permission prompt is needed at all.
+    ``deferred=True`` means the tool asks the owner itself, on its own approval card,
+    when it runs: ``request_permission`` is answered without a card and stores no grant.
     """
 
     action_class: str = "default"
     required: bool = True
+    deferred: bool = False
 
 
 def grant_key(tool: str, permission: PermissionClass) -> str:
