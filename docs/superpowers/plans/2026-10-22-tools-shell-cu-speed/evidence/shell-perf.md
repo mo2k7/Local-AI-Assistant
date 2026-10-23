@@ -15,7 +15,7 @@ noise (walks 3.5x to 5x, redact 1 MB 3.2x to 4.7x).
 ## Workload
 
 - **Corpus:** `tests/fixtures/shell/workload_commands.txt`, 877 commands in
-  three sections.
+  three sections (897 after Rulings 49-50, see the end).
   - **typical (514):** git status/log/diff/show/branch in many forms; ls,
     find, grep, cat, head, tail, wc, du, df and ps; python, node, npm, pip,
     poetry, brew and curl; writes; compound pipelines, redirections, cd
@@ -89,3 +89,54 @@ every commit.
   equivalence tests.
 - **Reverts:** run against the pre-optimisation code, the walk budgets
   (488 and 556 ms) and the redact budget (345 ms) fail.
+
+## Follow-up: Rulings 49 and 50 (intended behaviour changes)
+
+### What changed
+
+- **Ruling 49 (`f4f2257`):** the walk now stops at 60,000 entries (was
+  20,000) or after 300 ms of wall-clock time per `classify()` call,
+  whichever comes first. The result is the same as the old cap: not
+  read-only, not confident, "too large to check". The clock is checked per
+  directory and every 256 entries, the git object-store scan honours it,
+  and `.pem` reads count against it.
+- **Ruling 50, as corrected (`e0ebe3c`, then `5bdf8ce`):**
+  - `.key`, `.p12`, `.pfx` and `id_*` stay sensitive by name.
+  - A `.pem` file is not sensitive only when the whole file is UTF-8 made
+    solely of CERTIFICATE, TRUSTED CERTIFICATE or X509 CRL armour blocks
+    plus blank and `#` comment lines. The file must be at most 512 KB
+    (certifi's real `cacert.pem` is 271 KB; checking it takes 1.1 ms).
+    Everything else fails closed.
+  - Git history reads (`diff`, `show`, `log`, `blame`, `grep` and others)
+    judge path names only.
+
+### Workload changes
+
+The workload now holds a ~250 KB certifi bundle in `.venv`, a test
+certificate in `node_modules`, and a certificate plus a private key in the
+leaky repo. The corpus has 897 commands.
+
+Against the pre-rulings code on this workload, 19 classifications change,
+all intended:
+- CA-only `.pem` reads and every recursive search over the repo become
+  read-only. Before, the certifi bundle made every repo-wide `rg` or
+  `grep -r` risky.
+- The over-60k case now reports "too large to check".
+
+### Re-measured
+
+Medians of three runs at load average 6 to 7.
+
+| Metric | P1 after | After Rulings 49-50 |
+|---|---|---|
+| classify typical (p50 / p95) | 0.175 / 0.313 ms | 0.179 / 0.330 ms |
+| walk app repo, warm p50 (now validates the 250 KB CA bundle) | 57 ms | 59 ms |
+| walk app repo, cold | 59 ms | 61 ms |
+| `rg` node_modules, warm p50 | 24 ms | 25 ms |
+| walk ~40k-entry node_modules (new, `test_shell_walk_limits.py`) | n/a | ~88 ms (inside the 300 ms cap) |
+| redact 1 MB, p50 | 70 ms | 70 ms |
+| cap_output 10 MB, p50 | 0.015 ms | 0.015 ms |
+
+The budgets are unchanged and still pass with and without coverage.
+Coverage tracing makes the repo walk about 2x slower now (118 ms), because
+the line-by-line `.pem` check is traced.
