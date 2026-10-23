@@ -1086,6 +1086,8 @@ def git_dir_write_allowed(path: Path | str) -> bool:
     text = apfs_fold(str(path))
     if not _GIT_INSIDE_FOLDED_RE.search(text):
         return True
+    if text.endswith(".git"):  # a git folder's entry, even inside an allowlisted folder
+        return False
     return bool(_GIT_ALLOW_RE.search(text)) and not _GIT_INNER_DENY_RE.search(text)
 
 

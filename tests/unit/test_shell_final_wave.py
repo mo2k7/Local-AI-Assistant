@@ -331,3 +331,15 @@ def test_apfs_fold_matches_the_names_apfs_treats_as_equal() -> None:
     assert apfs_fold("alternateſ") == "alternates" and apfs_fold("HEAD.locK") == "head.lock"
     assert apfs_fold("ﬁle") == "file" and apfs_fold("Straße") == "strasse"
     assert apfs_fold(".gİt") != ".git" and apfs_fold(".gıt") != ".git"
+
+
+def test_backend_agrees_with_the_differential_corpus() -> None:
+    # The app's twin: GrantRulesFixtureTests.appAgreesWithTheDifferentialCorpus.
+    from agent_host.adapters.tools.shell.classifier import git_dir_write_allowed
+    from agent_host.adapters.tools.shell.command_text import command_text_problem
+
+    corpus = json.loads((FIXTURES / "differential_corpus.json").read_text())
+    for path, allowed in corpus["git_dir_write_allowed"]:
+        assert git_dir_write_allowed(path) is allowed, path
+    for text, ok in corpus["command_text_ok"]:
+        assert (command_text_problem(text) is None) is ok, repr(text)

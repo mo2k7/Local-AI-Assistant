@@ -82,6 +82,26 @@ private func fixturePathDirs() throws -> [String] {
     }
 }
 
+/// Rulings 81f/82a: the backend-generated differential corpus (paths with ASCII case and
+/// APFS-folding letters; command texts with every refused and allowed invisible class).
+@Test func appAgreesWithTheDifferentialCorpus() throws {
+    let url = URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent().deletingLastPathComponent()
+        .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        .appendingPathComponent("tests/fixtures/shell/differential_corpus.json")
+    let corpus = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+    var disagreements: [String] = []
+    for case let pair as [Any] in try #require(corpus["git_dir_write_allowed"] as? [Any]) {
+        guard let path = pair[0] as? String, let expected = pair[1] as? Bool else { continue }
+        if SandboxProfile.gitDirWriteAllowed(path) != expected { disagreements.append(path) }
+    }
+    for case let pair as [Any] in try #require(corpus["command_text_ok"] as? [Any]) {
+        guard let text = pair[0] as? String, let expected = pair[1] as? Bool else { continue }
+        if (ShellCommandText.problem(text) == nil) != expected { disagreements.append(text.debugDescription) }
+    }
+    #expect(disagreements.isEmpty, "\(disagreements.count): \(disagreements.prefix(10))")
+}
+
 /// Ruling 82a: the shared command-text rule (backend twin: test_shell_final_wave.py).
 @Test func appAppliesTheSharedCommandTextRule() throws {
     let cases = try #require(try rules()["command_text"] as? [String: Any])
