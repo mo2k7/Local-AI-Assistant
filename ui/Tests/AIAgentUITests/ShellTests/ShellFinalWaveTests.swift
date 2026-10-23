@@ -236,11 +236,11 @@ struct ShellBackgroundJobReportTests {
         let fx = try ShellFixture(); defer { fx.cleanup() }
         let s = fx.session()
         let runId = UUID().uuidString
-        let (r, _) = await s.exec("sleep 0.6; exit 3", background: true, runId: runId)
+        let (r, _) = await s.exec("sleep 2; exit 3", background: true, runId: runId)
         #expect(r.backgroundPid != nil && !r.backgroundExited, "\(r)")
         let params = ShellWire.doneParams(runId: runId, result: r, path: "/usr/bin", background: true, logPath: nil)
         #expect(params["exit_code"] is NSNull && params["log_path"] is String)
-        let deadline = Date().addingTimeInterval(5)
+        let deadline = Date().addingTimeInterval(8)
         while s.backgroundJobs.job(runId: runId) != nil || s.jobExitCode(runId: runId) == nil, Date() < deadline {
             try await Task.sleep(nanoseconds: 100_000_000)
             _ = s.backgroundJobs.list()
@@ -706,6 +706,33 @@ struct ShellRunEndTests {
         await s.terminate()
     }
 
+    /// M2 addendum: a stop or a terminate that lands while the next run waits for the reap
+    /// is honoured: nothing is spawned.
+    @Test func aStopOrTerminateDuringTheReapWaitSpawnsNothing() async throws {
+        for terminate in [false, true] {
+            let fx = try ShellFixture(); defer { fx.cleanup() }
+            let s = fx.session(graceSeconds: 1.5)
+            let marker = fx.home.appendingPathComponent("SPAWNED")
+            let firstId = UUID().uuidString, nextId = UUID().uuidString
+            async let first = s.exec("trap '' TERM; sleep 30", timeout: 60, runId: firstId)
+            try await Task.sleep(nanoseconds: 400_000_000)
+            await s.stop(runId: firstId)
+            async let next = s.exec("touch '\(marker.path)'", runId: nextId)
+            try await Task.sleep(nanoseconds: 300_000_000)                 // `next` is waiting now
+            if terminate { await s.terminate() } else { await s.stop(runId: nextId) }
+            let (r, _) = await next
+            if terminate {
+                #expect(r.refused != nil && r.exitCode == nil, "\(r)")
+            } else {
+                #expect(r.stopped && r.refused == nil && r.exitCode == nil, "\(r)")
+            }
+            _ = await first
+            try await Task.sleep(nanoseconds: 300_000_000)
+            #expect(!FileManager.default.fileExists(atPath: marker.path), "a process was spawned (terminate: \(terminate))")
+            await s.terminate()
+        }
+    }
+
     /// M2: right after a Stop, the next command waits for the stopped one to be reaped.
     @Test func theNextCommandWaitsForAStoppedRunToBeReaped() async throws {
         let fx = try ShellFixture(); defer { fx.cleanup() }
@@ -718,6 +745,80 @@ struct ShellRunEndTests {
         #expect(next.refused == nil && out == "next\n", "\(next)")
         #expect(await first.0.stopped)
         await s.terminate()
+    }
+}
+#endif
+
+#if os(macOS)
+/// Ruling 78g addendum 2: EVERY granted config run is judged by its result. For each
+/// writer verb, the run leaves an unsafe URL or a forbidden key behind (planted while it
+/// runs) and the app restores the config snapshot.
+@Suite(.serialized)
+struct ShellConfigResultTests {
+    static let plants = [
+        "[core]\n\tfsmonitor = touch /tmp/fsmonitor-ran\n", "[remote \"evil\"]\n\turl = /tmp/bare\n",
+        "[alias]\n\tst = !sh -c id\n", "[credential]\n\thelper = !touch /tmp/helper-ran\n",
+        "[submodule \"s\"]\n\turl = ../local.git\n", "[core]\n\thooksPath = /tmp/hooks\n",
+        "[filter \"f\"]\n\tclean = touch /tmp/filter-ran\n", "[remote \"origin\"]\n\tpushurl = file:///tmp/bare\n",
+    ]
+    static let writers: [[String]] = [
+        ["git", "config", "user.name", "Someone"], ["git", "remote", "add", "up", "https://example.invalid/u.git"],
+        ["git", "remote", "set-url", "origin", "https://example.invalid/o2.git"], ["git", "remote", "rename", "origin", "o3"],
+        ["git", "remote", "remove", "origin"], ["git", "branch", "--set-upstream-to", "origin/main"],
+        ["git", "branch", "-m", "main", "trunk"], ["git", "checkout", "-q", "-b", "feat", "--track", "origin/main"],
+        ["git", "switch", "-q", "-c", "feat2", "--track", "origin/main"], ["git", "submodule", "init"],
+        ["git", "submodule", "sync"], ["git", "submodule", "set-url", "mod", "https://example.invalid/m.git"],
+        ["git", "submodule", "deinit", "--all"], ["git", "fetch", "--set-upstream", "origin", "main"],
+        ["git", "push", "-u", "origin", "main"], ["git", "pull", "--set-upstream", "origin", "main"],
+    ]
+
+    @Test func everyWriterVerbHasItsResultChecked() async throws {
+        let fx = try ShellFixture(); defer { fx.cleanup() }
+        let s = fx.session()
+        let repo = try makeRepo(at: fx.home.appendingPathComponent("proj/repo"))
+        try runGit(["branch", "-M", "main"], in: repo)
+        try runGit(["remote", "add", "origin", "https://example.invalid/r.git"], in: repo)
+        try runGit(["update-ref", "refs/remotes/origin/main", "HEAD"], in: repo)
+        let config = repo.appendingPathComponent(".git/config")
+        _ = await s.exec("cd '\(repo.path)'")
+        for (index, argv) in Self.writers.enumerated() {
+            let before = try Data(contentsOf: config)
+            let plant = Self.plants[index % Self.plants.count]
+            await s.setGitArgvPreLaunchHookForTesting { _ in
+                guard let handle = FileHandle(forWritingAtPath: config.path) else { return }
+                handle.seekToEndOfFile()
+                handle.write(Data(plant.utf8))
+                try? handle.close()
+            }
+            var request = ShellRunRequest(runId: UUID().uuidString, command: "", timeout: 30, extraWritePaths: [config],
+                                          allowNetwork: false, background: false)
+            request.gitArgv = argv
+            let r = await s.run(request) { _ in }
+            // Refused by the result check (not earlier: the plant only happens once the run starts).
+            #expect([ShellSession.configResultRefusal, ShellSession.submoduleURLRefusal].contains(r.refused ?? ""),
+                    "\(argv): \(r)")
+            #expect(try Data(contentsOf: config) == before, "\(argv) left: \(plant)")
+        }
+        // Control: an ordinary change with nothing planted stays.
+        await s.setGitArgvPreLaunchHookForTesting(nil)
+        var request = ShellRunRequest(runId: UUID().uuidString, command: "", timeout: 30, extraWritePaths: [config],
+                                      allowNetwork: false, background: false)
+        request.gitArgv = ["git", "config", "user.name", "Kept"]
+        let ok = await s.run(request) { _ in }
+        #expect(ok.refused == nil && ok.exitCode == 0, "\(ok)")
+        #expect(try runGit(["config", "user.name"], in: repo).contains("Kept"))
+        await s.terminate()
+    }
+
+    @Test func theConfigParserRefusesWhatItCantReadWithConfidence() {
+        #expect(ConfigSnapshot.entries("[core]\n\tbare = false\n[remote \"o\"]\n\turl = \"https://e.com/r\" ; c\n")?
+            .last?.value == "https://e.com/r")
+        #expect(ConfigSnapshot.entries("[core]\n\tx = a\\\n\tb\n") == nil)                 // continuation
+        #expect(ConfigSnapshot.entries("[core] fsmonitor = x\n") == nil)                     // key after header
+        #expect(ConfigSnapshot.entries("[core]\n\tx = \"open\n") == nil)                     // unterminated quote
+        #expect(ConfigSnapshot.entries("[branch \"a\\\"b\"]\n\tdescription = \"line\\nnext\"\n")?.first?.value
+                == "line\nnext")
+        #expect(ConfigSnapshot.entries("url = x\n") == nil)                                  // no section
     }
 }
 #endif

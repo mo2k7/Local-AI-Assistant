@@ -239,9 +239,20 @@ actor ShellSession {
         }
         // M2: a run that was just stopped may still be in its SIGTERM→SIGKILL grace; wait
         // for it to be reaped (up to the grace plus a little) before refusing.
+        // The wait is a suspension point: a stop for this run lands in `pendingStops` (it is
+        // not the active run) and a terminate sets `terminated`, so every pre-spawn check is
+        // made again, in the same order, before anything starts (M2 addendum).
         if activeRunId != nil {
             let deadline = Date().addingTimeInterval(graceSeconds + 0.5)
-            while activeRunId != nil, Date() < deadline { try? await Task.sleep(nanoseconds: 50_000_000) }
+            while activeRunId != nil, !terminated, !pendingStops.contains(r.runId), Date() < deadline {
+                try? await Task.sleep(nanoseconds: 50_000_000)
+            }
+            if terminated { return refuse("The shell session has ended.") }
+            if let index = pendingStops.firstIndex(of: r.runId) {
+                pendingStops.remove(at: index)
+                return ShellRunResult(exitCode: nil, durationMs: Self.ms(since: started), cwd: lastCwd, timedOut: false,
+                                      stopped: true, refused: nil, truncatedBytes: 0)
+            }
         }
         guard activeRunId == nil else {
             return refuse("Another command is still running in this shell; try again in a few seconds.")
@@ -1235,13 +1246,9 @@ actor ShellSession {
     }
 
     static let submoduleURLRefusal = "the submodule URLs aren't allowed; the git config was restored."
-
-    /// Ruling 78g addendum: a config run that copies submodule URLs into config.
-    static func writesSubmoduleURLs(_ argv: [String]) -> Bool {
-        guard argv.count >= 2, argv[1] == "submodule", case .success(let pos) = gitConfigPositionals(argv)
-        else { return argv.count >= 2 && argv[1] == "submodule" }
-        return ["init", "sync", "update"].contains(pos.first ?? "")
-    }
+    /// Ruling 78g addendum 2: a new config entry that isn't an allowed key with a safe value.
+    static let configResultRefusal = "the run left a git setting or remote URL that isn't allowed; "
+        + "the git config was restored."
 
     /// Ruling 78f extension: the most of a .git/config the remote-name check reads.
     static let configParseLimit = 262_144
@@ -1440,10 +1447,11 @@ actor ShellSession {
             case .failure(let message): return refuse(message)
             }
         }
-        // Ruling 78g addendum: a run that copies submodule URLs into config is judged by its
-        // RESULT. Snapshot each config (pinned dev/inode) before; validate after; restore.
+        // Ruling 78g addenda: every granted config run is judged by its RESULT. Snapshot each
+        // config before; after the run parse it ourselves; restore the snapshot when a new
+        // entry isn't an allowed key with a safe value.
         var snapshots: [ConfigSnapshot] = []
-        if !creating, Self.writesSubmoduleURLs(r.gitArgv) {
+        if !creating {
             for config in configWrites {
                 guard let snapshot = ConfigSnapshot.take(config.path) else {
                     return refuse("The repository's git config can't be read safely; nothing was run.")
@@ -1483,8 +1491,9 @@ actor ShellSession {
         }
         signal = status.flatMap(ShellProcess.signal(fromWaitStatus:))           // Ruling 76g
         var refusedAfter: String?
-        for snapshot in snapshots where !snapshot.resultIsSafe() {
-            refusedAfter = Self.submoduleURLRefusal
+        for snapshot in snapshots {
+            guard let problem = snapshot.resultProblem() else { continue }
+            refusedAfter = problem
             if !snapshot.restore() {
                 refusedAfter = "the submodule URLs aren't allowed, and the git config could not be restored; "
                     + "check .git/config before using this repository."
@@ -2032,58 +2041,162 @@ final class ConfigSnapshot: @unchecked Sendable {
         return ConfigSnapshot(path: path, bytes: bytes, device: st.st_dev, inode: st.st_ino, mode: st.st_mode & 0o777)
     }
 
-    /// The URL-bearing entries (`section.key=value`, section lowercased) of a config text,
-    /// or nil when it can't be parsed with confidence.
-    static func urlEntries(_ text: String) -> [String]? {
-        var entries: [String] = []
-        var section: String?
-        for raw in text.replacingOccurrences(of: "\r\n", with: "\n").split(separator: "\n", omittingEmptySubsequences: false) {
-            let line = raw.trimmingCharacters(in: CharacterSet(charactersIn: " \t"))
-            if line.isEmpty || line.hasPrefix("#") || line.hasPrefix(";") { continue }
-            if raw.hasSuffix("\\") { return nil }
-            if line.hasPrefix("[") {
-                guard line.hasSuffix("]"), line.filter({ $0 == "]" }).count == 1 else { return nil }
-                let inner = line.dropFirst().dropLast().trimmingCharacters(in: .whitespaces)
-                let name = inner.split(whereSeparator: { $0 == " " || $0 == "\t" || $0 == "." }).first.map(String.init) ?? ""
-                section = name.lowercased() + "|" + inner
-                continue
-            }
-            let parts = line.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
-            let key = parts[0].trimmingCharacters(in: .whitespaces).lowercased()
-            guard key == "url" || key == "pushurl" else { continue }
-            guard let section else { return nil }
-            let kind = section.split(separator: "|").first.map(String.init) ?? ""
-            guard kind == "submodule" || kind == "remote" else { continue }
-            guard parts.count == 2 else { return nil }
-            var value = parts[1].trimmingCharacters(in: .whitespaces)
-            if value.contains("\"") {
-                guard value.count >= 2, value.hasPrefix("\""), value.hasSuffix("\""),
-                      !value.dropFirst().dropLast().contains("\""), !value.contains("\\") else { return nil }
-                value = String(value.dropFirst().dropLast())
-            } else if value.contains("#") || value.contains(";") {
-                return nil
-            }
-            entries.append(kind + "|" + section + "|" + key + "=" + value)
-        }
-        return entries
+    /// One `section[.subsection].key = value` of a config file.
+    struct Entry: Hashable {
+        let section: String            // lowercased
+        let subsection: String?        // case kept (the legacy `[a.b]` form is lowercased)
+        let key: String                // lowercased
+        let value: String?             // nil: a bare boolean key
     }
 
-    /// The config after the run is the same file, parses, and every submodule URL (and
-    /// every remote url/pushurl the run added) is a network URL.
-    func resultIsSafe() -> Bool {
-        // git itself replaces the file (config.lock + rename), so the inode may change; the
-        // result must still be a regular, one-link file of this user, read without
-        // following a symlink.
-        guard let (after, _) = Self.read(path) else { return false }
-        guard let entries = Self.urlEntries(String(decoding: after, as: UTF8.self)) else { return false }
-        let before = Set(Self.urlEntries(String(decoding: bytes, as: UTF8.self)) ?? [])
-        for entry in entries {
-            let value = String(entry.split(separator: "=", maxSplits: 1).last ?? "")
-            let isSubmodule = entry.hasPrefix("submodule|")
-            if !isSubmodule, before.contains(entry) { continue }     // the owner's own remote, unchanged
-            if !ShellSession.gitRemoteSafe(value) { return false }
+    /// Every entry of a config text, or nil when it can't be parsed with confidence (a
+    /// continuation line, an unterminated quote, an unknown escape, text after a header).
+    static func entries(_ text: String) -> [Entry]? {
+        var out: [Entry] = []
+        var section: (name: String, sub: String?)?
+        for raw in text.replacingOccurrences(of: "\r\n", with: "\n").split(separator: "\n", omittingEmptySubsequences: false) {
+            var line = Substring(raw).drop(while: { $0 == " " || $0 == "\t" })
+            if line.isEmpty || line.hasPrefix("#") || line.hasPrefix(";") { continue }
+            if line.hasPrefix("[") {
+                guard let header = parseHeader(&line) else { return nil }
+                section = header
+                let rest = line.drop(while: { $0 == " " || $0 == "\t" })
+                guard rest.isEmpty || rest.hasPrefix("#") || rest.hasPrefix(";") else { return nil }
+                continue
+            }
+            guard let current = section else { return nil }
+            let name = line.prefix(while: { $0.isLetter || $0.isNumber || $0 == "-" })
+            guard let first = name.first, first.isLetter, name.allSatisfy(\.isASCII) else { return nil }
+            var rest = line.dropFirst(name.count).drop(while: { $0 == " " || $0 == "\t" })
+            var value: String?
+            if rest.hasPrefix("=") {
+                rest = rest.dropFirst()
+                guard let parsed = parseValue(rest) else { return nil }
+                value = parsed
+            } else if !(rest.isEmpty || rest.hasPrefix("#") || rest.hasPrefix(";")) {
+                return nil
+            }
+            out.append(Entry(section: current.name, subsection: current.sub, key: name.lowercased(), value: value))
         }
-        return true
+        return out
+    }
+
+    private static func parseHeader(_ line: inout Substring) -> (name: String, sub: String?)? {
+        line = line.dropFirst()
+        let name = line.prefix(while: { $0.isLetter || $0.isNumber || $0 == "-" || $0 == "." })
+        guard !name.isEmpty, name.allSatisfy(\.isASCII) else { return nil }
+        line = line.dropFirst(name.count)
+        if line.hasPrefix("]") {
+            line = line.dropFirst()
+            let parts = name.split(separator: ".", maxSplits: 1, omittingEmptySubsequences: false)
+            guard parts.allSatisfy({ !$0.isEmpty }) else { return nil }
+            return (parts[0].lowercased(), parts.count == 2 ? parts[1].lowercased() : nil)
+        }
+        guard !name.contains("."), line.first == " " || line.first == "\t" else { return nil }
+        line = line.drop(while: { $0 == " " || $0 == "\t" })
+        guard line.hasPrefix("\"") else { return nil }
+        line = line.dropFirst()
+        var sub = ""
+        while let c = line.first {
+            line = line.dropFirst()
+            if c == "\"" {
+                guard line.hasPrefix("]") else { return nil }
+                line = line.dropFirst()
+                return (name.lowercased(), sub)
+            }
+            if c == "\\" {
+                guard let next = line.first else { return nil }
+                sub.append(next)
+                line = line.dropFirst()
+            } else {
+                sub.append(c)
+            }
+        }
+        return nil
+    }
+
+    private static func parseValue(_ text: Substring) -> String? {
+        var out = ""
+        var quoted = false
+        var pendingSpace = ""
+        var rest = text.drop(while: { $0 == " " || $0 == "\t" })
+        while let c = rest.first {
+            rest = rest.dropFirst()
+            if !quoted, c == "#" || c == ";" { break }
+            if c == "\"" { quoted.toggle(); out += pendingSpace; pendingSpace = ""; continue }
+            if c == "\\" {
+                guard let next = rest.first else { return nil }               // a continuation line
+                rest = rest.dropFirst()
+                switch next {
+                case "\\", "\"": out += pendingSpace + String(next)
+                case "n": out += pendingSpace + "\n"
+                case "t": out += pendingSpace + "\t"
+                case "b": out += pendingSpace + "\u{08}"
+                default: return nil
+                }
+                pendingSpace = ""
+                continue
+            }
+            if !quoted, c == " " || c == "\t" { pendingSpace.append(c); continue }
+            out += pendingSpace + String(c)
+            pendingSpace = ""
+        }
+        return quoted ? nil : out
+    }
+
+    /// A new config entry a granted config run may leave: an allowlisted key (the 77g safe
+    /// keys, plus what git itself writes for submodules, partial clones and the repository
+    /// format) with a safe value (remote and submodule URLs network-only; a branch's remote
+    /// a configured remote, `.` or a network URL; no `!` submodule update command).
+    static func entryAllowed(_ e: Entry, remotes: Set<String>) -> Bool {
+        let value = e.value ?? "true"
+        if (e.section == "remote" || e.section == "submodule"), e.subsection != nil, e.key == "url" || e.key == "pushurl" {
+            return ShellSession.gitRemoteSafe(value)
+        }
+        if e.section == "branch", e.subsection != nil, e.key == "remote" {
+            return value == "." || remotes.contains(value) || ShellSession.gitRemoteSafe(value)
+        }
+        if let sub = e.subsection {
+            if ShellSession.gitConfigKeySafe(e.section + "." + sub + "." + e.key) { return true }
+            switch (e.section, e.key) {
+            case ("submodule", "active"), ("submodule", "branch"), ("submodule", "fetchrecursesubmodules"),
+                 ("submodule", "ignore"), ("submodule", "shallow"), ("remote", "promisor"),
+                 ("remote", "partialclonefilter"):
+                return true
+            case ("submodule", "update"):
+                return !value.hasPrefix("!")
+            default:
+                return false
+            }
+        }
+        if ShellSession.gitConfigKeySafe(e.section + "." + e.key) { return true }
+        switch (e.section, e.key) {
+        case ("core", "repositoryformatversion"), ("core", "filemode"), ("core", "bare"),
+             ("core", "logallrefupdates"), ("core", "ignorecase"), ("core", "precomposeunicode"),
+             ("core", "symlinks"):
+            return true
+        case ("extensions", "partialclone"):
+            return remotes.contains(value)
+        default:
+            return false
+        }
+    }
+
+    /// Why the config after the run must be restored, or nil when it may stay: it must be a
+    /// regular one-link file of this user that parses, and every entry the run added (one
+    /// not present, identically, before) must be allowed (`entryAllowed`).
+    func resultProblem() -> String? {
+        // git itself replaces the file (config.lock + rename), so the inode may change.
+        guard let (after, _) = Self.read(path),
+              let entries = Self.entries(String(decoding: after, as: UTF8.self))
+        else { return ShellSession.configResultRefusal }
+        let before = Set(Self.entries(String(decoding: bytes, as: UTF8.self)) ?? [])
+        let remotes = Set(entries.filter { $0.section == "remote" }.compactMap(\.subsection))
+        for entry in entries where !before.contains(entry) && !Self.entryAllowed(entry, remotes: remotes) {
+            let isSubmoduleURL = entry.section == "submodule" && entry.key == "url"
+            return isSubmoduleURL ? ShellSession.submoduleURLRefusal : ShellSession.configResultRefusal
+        }
+        return nil
     }
 
     /// Writes the snapshot back atomically: a new file in the same folder, then rename over
