@@ -7741,16 +7741,19 @@
    "command": "tar -czf /tmp/backup.tgz src",
    "cwd": "app",
    "result": {
-    "confident": false,
+    "confident": true,
     "env_overrides": {},
     "hardened_command": null,
     "network": false,
-    "offers_always": true,
+    "offers_always": false,
     "output_filter": null,
-    "outside_writes": [],
+    "outside_writes": [
+     "/private/tmp/backup.tgz"
+    ],
     "read_only": false,
     "reasons": [
-     "unrecognized program 'tar'"
+     "creates an archive",
+     "writes outside the allowed folders"
     ],
     "refusal": null,
     "sudo": false
@@ -7761,7 +7764,7 @@
    "command": "unzip archive.zip",
    "cwd": "app",
    "result": {
-    "confident": false,
+    "confident": true,
     "env_overrides": {},
     "hardened_command": null,
     "network": false,
@@ -7770,7 +7773,7 @@
     "outside_writes": [],
     "read_only": false,
     "reasons": [
-     "unrecognized program 'unzip'"
+     "extracts an archive"
     ],
     "refusal": null,
     "sudo": false
@@ -7781,7 +7784,7 @@
    "command": "zip -r out.zip src",
    "cwd": "app",
    "result": {
-    "confident": false,
+    "confident": true,
     "env_overrides": {},
     "hardened_command": null,
     "network": false,
@@ -7790,7 +7793,7 @@
     "outside_writes": [],
     "read_only": false,
     "reasons": [
-     "unrecognized program 'zip'"
+     "creates an archive"
     ],
     "refusal": null,
     "sudo": false
@@ -17809,7 +17812,7 @@
     "offers_always": false,
     "output_filter": null,
     "outside_writes": [
-     "/private/tmp/x"
+     "/private/tmp/x/.env"
     ],
     "read_only": false,
     "reasons": [

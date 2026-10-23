@@ -151,17 +151,19 @@ def _writes(command: str, cwd: Path, home: Path):
 
 def test_git_init_writes_dot_git_in_cwd_or_dir(home):
     proj = home / "proj"
-    assert _writes("git init", proj, home).paths == (str(proj / ".git"),)
+    # Ruling 77b: a new repository's config is named exactly too.
+    assert _writes("git init", proj, home).paths == (str(proj / ".git"), str(proj / ".git/config"))
     assert _writes("git init -b main newrepo", proj, home).paths == (
-        str(proj / "newrepo" / ".git"),
+        str(proj / "newrepo" / ".git"), str(proj / "newrepo" / ".git" / "config"),
     )
-    assert _writes("git -C sub init", proj, home).paths == (str(proj / "sub" / ".git"),)
+    assert _writes("git -C sub init", proj, home).paths == (
+        str(proj / "sub" / ".git"), str(proj / "sub" / ".git" / "config"))
 
 
 def test_git_init_after_literal_cd(home):
     proj = home / "proj"
     w = _writes("mkdir app && cd app && git init", proj, home)
-    assert w.paths == (str(proj / "app" / ".git"),)
+    assert w.paths == (str(proj / "app" / ".git"), str(proj / "app" / ".git" / "config"))
     assert w.undetermined is None
 
 
@@ -173,10 +175,10 @@ def test_git_init_after_unknown_cd_is_undetermined(home):
 def test_git_clone_destination(home):
     proj = home / "proj"
     assert _writes("git clone https://example.com/org/tool.git", proj, home).paths == (
-        str(proj / "tool" / ".git"),
+        str(proj / "tool" / ".git"), str(proj / "tool" / ".git" / "config"),
     )
     assert _writes("git clone --depth 1 git@host:org/tool.git dest", proj, home).paths == (
-        str(proj / "dest" / ".git"),
+        str(proj / "dest" / ".git"), str(proj / "dest" / ".git" / "config"),
     )
     assert _writes("git clone --bare https://e.com/r.git", proj, home).paths == ()
 

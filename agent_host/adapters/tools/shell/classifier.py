@@ -928,7 +928,28 @@ class _Resolver:
 #: Ruling 77: folders a write grant may never cover as a whole (equal to or containing
 #: one of them): a subtree grant there would reach home, the system or every volume.
 _REFUSED_GRANT_ROOTS = ("/", "/Users", "/Volumes", "/private", "/Library", "/System",
-                        "/Applications")
+                        "/Applications", "/System/Volumes", "/System/Volumes/Data")
+_DATA_VOLUME = "/system/volumes/data"
+
+
+def _short_form(path: Path | str) -> str:
+    """Ruling 77b: one comparable spelling of a path: case-folded (APFS), without the
+    ``/System/Volumes/Data`` firmlink prefix and with ``/private/{tmp,var,etc}`` short."""
+    text = str(path).lower()
+    if text == _DATA_VOLUME:
+        text = "/"
+    elif text.startswith(_DATA_VOLUME + "/"):
+        text = text[len(_DATA_VOLUME):]
+    for private in ("/private/tmp", "/private/var", "/private/etc"):
+        if text == private or text.startswith(private + "/"):
+            text = text[len("/private"):]
+    return text
+
+
+def _short_under(path: Path | str, base: Path | str) -> bool:
+    """``path`` is ``base`` or inside it, both in their short forms."""
+    p, b = _short_form(path), _short_form(base).rstrip("/")
+    return p == b or p.startswith(b + "/") or b == ""
 #: Ruling 77: dest writers whose existing-directory destination gets one exact path per
 #: source (``<dir>/<basename(src)>``), never the directory.
 _DEST_WRITERS = frozenset({"cp", "mv", "ln", "install"})
@@ -943,6 +964,50 @@ PROTECTED_GRANT_REFUSAL = (
     "it would extract or clone into {path}, a protected folder, so it can't be approved. "
     "Use a new folder or one inside your allowed folders."
 )
+
+
+#: Ruling 77b: tar options that run a program (GNU tar and bsdtar).
+_TAR_EXEC_LONG = frozenset({
+    "--to-command", "--checkpoint-action", "--use-compress-program", "--rsh-command",
+    "--info-script", "--new-volume-script", "--rmt-command", "--index-file",
+})
+_TAR_KNOWN_LONG = frozenset({
+    "--extract", "--get", "--create", "--append", "--update", "--list", "--file",
+    "--directory", "--gzip", "--gunzip", "--bzip2", "--xz", "--lzma", "--zstd", "--compress",
+    "--auto-compress", "--verbose", "--exclude", "--exclude-from", "--files-from",
+    "--strip-components", "--keep-old-files", "--keep-newer-files", "--no-same-owner",
+    "--no-same-permissions", "--preserve-permissions", "--same-permissions", "--totals",
+    "--wildcards", "--no-wildcards", "--anchored", "--to-stdout", "--overwrite",
+    "--no-overwrite-dir", "--unlink-first", "--one-file-system", "--dereference",
+    "--numeric-owner", "--owner", "--group", "--mode", "--mtime", "--sort", "--format",
+    "--options", "--include", "--null", "--no-recursion", "--recursion", "--transform",
+    "--show-transformed-names", "--ignore-failed-read", "--quiet", "--help", "--version",
+})
+_TAR_VALUE_LETTERS = frozenset("fCTXbsIF")
+_TAR_FLAG_LETTERS = frozenset("xcrutvzjJZaypPkmOShLlqwonUBWiK")
+TAR_EXEC_REASON = "runs a program from tar options"
+RSYNC_EXEC_REASON = "runs a program from rsync options (-e/--rsh/--rsync-path)"
+ZIP_EXEC_REASON = "runs a program from zip options (-TT/--unzip-command)"
+
+
+def _tar_short_exec(letters: str) -> bool:
+    """A bundled short tar option names -I (compress program) or -F (volume script)."""
+    for ch in letters:
+        if ch in "IF":
+            return True
+        if ch in _TAR_VALUE_LETTERS:
+            return False
+    return False
+
+
+def _tar_short_known(letters: str) -> bool:
+    """Every letter of a bundled short tar option is a known one (a value letter ends it)."""
+    for ch in letters:
+        if ch in _TAR_VALUE_LETTERS:
+            return True
+        if ch not in _TAR_FLAG_LETTERS:
+            return False
+    return True
 
 
 def _under(path: Path, base: Path, *, fold_case: bool) -> bool:
@@ -1054,20 +1119,26 @@ class _Analysis:
         return cached
 
     def _is_protected_home(self, path: Path) -> bool:
-        if not _under(path, self.home, fold_case=True) or len(str(path)) <= len(str(self.home)):
+        # Ruling 77b: compared in the short form, so a firmlink, /private or case
+        # spelling of home can't step around the check.
+        p, h = _short_form(path), _short_form(self.home).rstrip("/")
+        if not p.startswith(h + "/"):
             return False
-        first = str(path)[len(str(self.home)) + 1:].split("/", 1)[0]
-        return first.startswith(".") or first.lower() == "library"
+        first = p[len(h) + 1:].split("/", 1)[0]
+        return first.startswith(".") or first == "library"
 
     def _broad_folder(self, path: Path) -> bool:
         """Ruling 77: an existing folder that is or contains home, a refused system root
         or a denied home subtree (``~/.ssh``, ``~/.config``, ``~/Library``)."""
-        if not path.is_dir():
-            return False
+        if path.exists() and not path.is_dir():
+            return False  # an existing file is granted exactly; a new path is a subtree
+        if str(path).lower() in ("/system/volumes", _DATA_VOLUME):
+            return True
         roots = [Path(r) for r in _REFUSED_GRANT_ROOTS] + [
             self.home, self.home / ".ssh", self.home / ".config", self.home / "Library"]
         resolved = [self.resolve(r) or r for r in roots]
-        return any(_under(root, path, fold_case=True) for root in [*roots, *resolved])
+        return any(_short_under(root, path) or _under(root, path, fold_case=True)
+                   for root in [*roots, *resolved])
 
     def write(self, token: str, *, argument: bool = True, folder_grant: bool = False) -> None:
         """Record a write. ``folder_grant``: the command writes unknown names inside
@@ -1610,6 +1681,8 @@ class _Analysis:
             self.tar(args)
         elif name == "unzip":
             self.unzip(args)
+        elif name == "zip":
+            self.zip(args)
         elif name == "kill":
             self.risky("sends signals to processes")
         elif name == "dd":
@@ -1889,6 +1962,13 @@ class _Analysis:
             for target in targets or ["."]:
                 self.write(target)
         elif name in ("scp", "rsync"):
+            if name == "rsync" and any(
+                a in ("-e", "--rsh", "--rsync-path") or a.startswith(("--rsh=", "--rsync-path="))
+                or (a.startswith("-") and not a.startswith("--") and "e" in a[1:])
+                for a in args
+            ):
+                self.risky(RSYNC_EXEC_REASON, confident=False)
+                self.taint_cwd()
             positionals, _ = _split_args(args, frozenset({"-i", "-P", "-o", "-F", "-e"}))
             if len(positionals) >= 2 and ":" not in positionals[-1]:
                 sources = [p.split(":", 1)[-1] if ":" in p else p for p in positionals[:-1]]
@@ -1938,6 +2018,20 @@ class _Analysis:
         tokens = list(args)
         if tokens and not tokens[0].startswith("-"):
             tokens[0] = "-" + tokens[0]  # old-style bundled letters: `tar xzf a.tgz`
+        # Ruling 77b: options that run a program are dynamic code; unknown ones taint.
+        exec_long = {o for o in (a.split("=", 1)[0] for a in tokens if a.startswith("--"))
+                     if o in _TAR_EXEC_LONG}
+        if exec_long or any(a.startswith("-") and not a.startswith("--")
+                            and _tar_short_exec(a[1:]) for a in tokens):
+            self.risky(TAR_EXEC_REASON, confident=False)
+            self.taint_cwd()
+        unknown_long = [a.split("=", 1)[0] for a in tokens if a.startswith("--")
+                        and a.split("=", 1)[0] not in _TAR_KNOWN_LONG | _TAR_EXEC_LONG]
+        unknown_short = [a for a in tokens if a.startswith("-") and not a.startswith("--")
+                         and not _tar_short_known(a[1:])]
+        if unknown_long or unknown_short:
+            self.risky("uses tar options the classifier doesn't analyse", confident=False)
+            self.taint_cwd()
         extract = create = False
         directories: list[str] = []
         archives: list[str] = []
@@ -1983,6 +2077,19 @@ class _Analysis:
                     self.write(target)
         else:
             self.risky("runs tar in a mode the classifier doesn't analyse", confident=False)
+
+    def zip(self, args: list[str]) -> None:
+        """``zip archive files…`` writes the archive; ``-TT``/``--unzip-command`` run a
+        program (Ruling 77b)."""
+        self.risky("creates an archive")
+        if any(a in ("-TT", "--unzip-command") or a.startswith("--unzip-command=")
+               for a in args):
+            self.risky(ZIP_EXEC_REASON, confident=False)
+            self.taint_cwd()
+        positionals, _ = _split_args(args, frozenset({"-TT", "--unzip-command", "-b", "-n",
+                                                      "-t", "-tt", "-x", "-i", "-P"}))
+        if positionals:
+            self.write(positionals[0])
 
     def unzip(self, args: list[str]) -> None:
         self.risky("extracts an archive")

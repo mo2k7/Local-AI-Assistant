@@ -359,6 +359,11 @@ def repo_creation_writes(
             continue
         if sub in _CREATING:
             creates = True
+            # Ruling 77b: a new repository's config is named exactly (the sandbox
+            # re-allows a protected path only when it is named; hooks/info never).
+            if sub in ("git init", "git clone"):  # a real .git folder (not a gitfile)
+                writes = [*writes,
+                          *(p / "config" for p in writes if p.name.lower() == ".git")]
         if any(p.name == "config" for p in writes):
             configures = True
         # Symlinks resolved, as the classifier does for its write paths (and the app does).

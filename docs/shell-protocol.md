@@ -84,11 +84,19 @@ shell can't write (not inside `allowed_roots` or a shared temp folder, except sa
   and dot-folders, `~/.ssh`, `~/.config`, `~/Library`, `.git` and its
   config/hooks/info/commondir/worktrees/modules, `.envrc`/`.direnv`), so a grant never
   re-opens anything protected beneath it; an entry that is itself protected and named
-  exactly (`<gitdir>/config`, a new `<dest>/.git`, `~/.zshrc`) is re-allowed alone after
-  that (Ruling 77);
+  exactly (`<gitdir>/config`, `~/.zshrc`) is re-allowed alone and exactly (a literal,
+  never a subtree), except a new repository's `<dest>/.git`, whose entry and children are
+  re-allowed and whose auto-run children (`config`, `hooks`, `info`, `commondir`,
+  `worktrees`, `modules`, nested modules) are then denied again, `config` writable only
+  when `<dest>/.git/config` is named too (git init / clone name both). The shell's
+  environment sets `GIT_TEMPLATE_DIR` to an empty folder the command can't write, so a
+  new repository gets no template hooks or info files (Rulings 77, 77b);
 - refuse a run whose folder grant is or contains home, `/`, `/Users`, `/Volumes`,
-  `/private`, `/Library`, `/System`, `/Applications` or a denied subtree root (`~/.ssh`,
-  `~/.config`, `~/Library`), telling the model to name the specific files (Ruling 77);
+  `/private`, `/Library`, `/System`, `/System/Volumes`, `/System/Volumes/Data`,
+  `/Applications` or a denied subtree root (`~/.ssh`, `~/.config`, `~/Library`), telling
+  the model to name the specific files (Ruling 77); paths are compared case-folded with the
+  `/System/Volumes/Data` firmlink and the `/private` forms of `/tmp`, `/var` and `/etc`
+  removed, on both sides (Ruling 77b);
 - for a privileged run: require `privileged_argv[:2] == ["sudo", "-k"]`, ignore
   `command`, and exec `/usr/bin/sudo -k -- privileged_argv[2:]` directly. No shell, no
   sandbox (sudo can't exec under it), a clean environment plus the cwd, the session's

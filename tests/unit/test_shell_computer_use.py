@@ -155,3 +155,74 @@ def test_tilde_is_expanded_for_git_and_tar(roots) -> None:
     rights = narrow("tar -xf a.tar -C ~/Downloads", home, project)
     assert isinstance(rights, ComputerShellRights)
     assert rights.extra_write_paths == (str(home / "Downloads"),)
+
+
+# --- Ruling 77b: firmlink spellings; programs run from archive / sync options --------------
+
+
+def test_new_repositories_name_their_config_exactly(roots) -> None:
+    home, project, outside = roots
+    rights = narrow(f"git init {outside}/repo", home, project)
+    assert isinstance(rights, ComputerShellRights)
+    assert str(outside / "repo" / ".git" / "config") in rights.extra_write_paths
+
+
+def test_firmlink_private_and_case_spellings_of_home_are_refused(roots) -> None:
+    home, project, _ = roots
+    short = str(home).removeprefix("/private")
+    for spelling in ("/System/Volumes/Data" + str(home), "/system/volumes/DATA" + str(home),
+                     "/System/Volumes/Data" + short.upper(), str(home).upper(),
+                     "/System/Volumes/Data", "/System/Volumes"):
+        refusal = narrow(f"tar -xf a.tar -C {spelling}", home, project)
+        assert isinstance(refusal, str) and "Name the specific files" in refusal, spelling
+
+
+def test_firmlink_spelling_of_a_home_dotfile_is_still_protected(roots) -> None:
+    from agent_host.adapters.tools.shell.classifier import classify
+
+    home, project, _ = roots
+    for spelling in ("/System/Volumes/Data" + str(home) + "/.zshrc", str(home).upper() + "/.ZSHRC"):
+        result = classify(f"touch {spelling}", cwd=project, allowed_roots=[home], home=home)
+        assert result.outside_writes, spelling   # protected even inside the allowed root
+
+
+def test_programs_run_from_archive_and_sync_options_are_dynamic_code(roots) -> None:
+    from agent_host.adapters.tools.shell.classifier import (
+        RSYNC_EXEC_REASON,
+        TAR_EXEC_REASON,
+        ZIP_EXEC_REASON,
+        classify,
+    )
+
+    home, project, _ = roots
+    cases = {
+        "tar -xf a.tar --to-command='sh -c id'": TAR_EXEC_REASON,
+        "tar -cf a.tar --checkpoint=1 --checkpoint-action=exec=id src": TAR_EXEC_REASON,
+        "tar -I 'sh -c id' -xf a.tar": TAR_EXEC_REASON,
+        "tar -xIsh -f a.tar": TAR_EXEC_REASON,
+        "tar --use-compress-program=id -xf a.tar": TAR_EXEC_REASON,
+        "tar -xf a.tar --rsh-command=/tmp/x": TAR_EXEC_REASON,
+        "tar -cF ./script.sh -f a.tar src": TAR_EXEC_REASON,
+        "tar --info-script=x -cf a.tar src": TAR_EXEC_REASON,
+        "tar --new-volume-script=x -cf a.tar src": TAR_EXEC_REASON,
+        "rsync -e 'sh -c id' a b": RSYNC_EXEC_REASON,
+        "rsync --rsh=x a b": RSYNC_EXEC_REASON,
+        "rsync --rsync-path='sh -c id' a b": RSYNC_EXEC_REASON,
+        "rsync -avze ssh a b": RSYNC_EXEC_REASON,
+        "zip -TT 'sh -c id' a.zip f": ZIP_EXEC_REASON,
+        "zip --unzip-command=x a.zip f": ZIP_EXEC_REASON,
+    }
+    for command, reason in cases.items():
+        result = classify(command, cwd=project, allowed_roots=[home], home=home)
+        assert reason in result.reasons and not result.confident, command
+
+
+def test_unknown_tar_options_taint_but_known_ones_do_not(roots) -> None:
+    from agent_host.adapters.tools.shell.classifier import classify
+
+    home, project, _ = roots
+    plain = classify("tar -xzf a.tgz -C out", cwd=project, allowed_roots=[home], home=home)
+    assert plain.confident
+    for command in ("tar --frobnicate -xf a.tar", "tar -xQf a.tar"):
+        result = classify(command, cwd=project, allowed_roots=[home], home=home)
+        assert not result.confident, command

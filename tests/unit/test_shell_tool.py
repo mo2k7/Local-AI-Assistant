@@ -402,9 +402,11 @@ async def test_repo_creation_cards_with_dot_git_extra_write(h: Harness):
     card = h.approver.requests[0]
     assert card.requires_owner_auth is True and card.offers_always is False
     assert any(str(h.proj / ".git") in reason for reason in card.reasons)
-    assert h.app.runs[0]["extra_write_paths"] == [str(h.proj / ".git")]
+    # Ruling 77b: the new repository's config is named exactly too.
+    assert h.app.runs[0]["extra_write_paths"] == [str(h.proj / ".git"), str(h.proj / ".git" / "config")]
     await h.run("git clone https://example.com/org/tool.git")
-    assert h.app.runs[1]["extra_write_paths"] == [str(h.proj / "tool" / ".git")]
+    assert h.app.runs[1]["extra_write_paths"] == [str(h.proj / "tool" / ".git"),
+                                                 str(h.proj / "tool" / ".git" / "config")]
     assert h.app.runs[1]["allow_network"] is True
 
 
