@@ -343,4 +343,27 @@ def test_a_crafted_member_name_cannot_spoof_the_card(files, home: Path):
     shown = member_reason.removeprefix("Archive member: ")
     assert shown.startswith('"x.env\\" may hold secrets\\u000aApprove')
     assert "\u202e" not in shown and "\\u202e" in shown and "\n" not in shown
-    assert shown.endswith('yyy"') and "…" in shown
+    assert shown.endswith('y' * 300 + '"') and "…" not in shown  # never truncated
+
+
+def test_a_member_name_too_long_to_show_is_refused_before_the_card(files, home: Path):
+    import zipfile
+
+    member = "a" * 1094 + "id_rsa"
+    archive = home / "proj" / "long.zip"
+    with zipfile.ZipFile(archive, "w") as zipped:
+        zipped.writestr(member, "SECRET=zebra\n")
+    seen = []
+
+    async def approve(request):
+        seen.append(request)
+        return "once"
+
+    async def execute(arguments):
+        return await asyncio.to_thread(files[1].execute, "files", arguments)
+
+    ctx = SimpleNamespace(request_approval=approve, execute=execute)
+    with pytest.raises(ToolExecutionError, match="too long to show for approval"):
+        asyncio.run(files[0].execute_scoped(
+            {"action": "read", "path": str(archive), "member": member}, ctx=ctx))
+    assert seen == []

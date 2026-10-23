@@ -21,22 +21,27 @@ from agent_host.contracts.types.approval import ApprovalRequest
 from agent_host.contracts.types.result import Failure
 
 
-#: Ruling 81b (fifth addendum): long values keep their head and their tail (the
-#: basename) on a card: the first and last this many characters, "…" between.
-DISPLAY_KEEP = 100
+#: Ruling 81b (sixth addendum): a card never truncates a value; one longer than this
+#: once escaped refuses the op before any card.
+CARD_VALUE_MAX = 1024
+CARD_VALUE_TOO_LONG = "This path is too long to show for approval; rename or move it first."
 _ESCAPED_CATEGORIES = frozenset({"Cc", "Cf", "Zl", "Zp"})
+
+
+class CardValueTooLong(ValueError):
+    """A value too long to show in full on an approval card."""
+
+    def __init__(self) -> None:
+        super().__init__(CARD_VALUE_TOO_LONG)
 
 
 def _display(value: Any) -> str:
     """THE sanitizer for untrusted text on any `files` card (and in its messages): a
     quoted value in which every control, format (bidi overrides and isolates included,
     zero-width, BOM), line- or paragraph-separator character is shown as visible
-    ``\\uXXXX`` text, never hidden or stripped; ``"`` and ``\\`` are escaped. A
-    value longer than 2 x DISPLAY_KEEP + 1 characters is cut in the middle, so its
-    basename stays visible."""
+    ``\\uXXXX`` text, never hidden or stripped; ``"`` and ``\\`` are escaped. Never
+    truncated (the UI wraps); see ``_card_value`` for the length limit on cards."""
     text = "null" if value is None else str(value)
-    if len(text) > 2 * DISPLAY_KEEP + 1:
-        text = text[:DISPLAY_KEEP] + "…" + text[-DISPLAY_KEEP:]
     out = []
     for ch in text:
         if ch in '"\\':
@@ -47,6 +52,16 @@ def _display(value: Any) -> str:
         else:
             out.append(ch)
     return '"' + "".join(out) + '"' if value is not None else "null"
+
+
+def _card_value(value: Any) -> str:
+    """``_display`` for a value shown on an approval card, in full; a value longer than
+    CARD_VALUE_MAX once escaped refuses the op before the card (Ruling 81b, sixth
+    addendum)."""
+    shown = _display(value)
+    if len(shown) > CARD_VALUE_MAX:
+        raise CardValueTooLong()
+    return shown
 
 
 # A direct (unapproved) copy is bounded so it cannot fill the disk without review.
@@ -199,8 +214,8 @@ class FileChanges:
     def diff_lines(ops: list[dict[str, Any]]) -> list[str]:
         lines = []
         for op in ops:
-            source = _display(op["src"])
-            destination = _display(op.get("dest"))
+            source = _card_value(op["src"])
+            destination = _card_value(op.get("dest"))
             if op["op"] == "delete":
                 lines.append(f"DELETE {source} → Trash")
             else:
@@ -222,12 +237,12 @@ class FileChanges:
             digest = hashlib.sha256(json.dumps(plan, sort_keys=True).encode()).hexdigest()
             protected, _refusals, paths = self.assess(plan["ops"])
             reasons = ["Apply the exact reviewed file-operation plan"]
-            reasons += [f"Changes a protected location: {_display(item)}"
+            reasons += [f"Changes a protected location: {_card_value(item)}"
                         for item in protected[:10]]
             if len(protected) > 10:
                 reasons.append(f"…and {len(protected) - 10} more protected paths")
             secrets = self.sensitive_sources(plan["ops"])
-            reasons += [f"Copies or moves a file that may hold secrets: {_display(item)}"
+            reasons += [f"Copies or moves a file that may hold secrets: {_card_value(item)}"
                         for item in secrets[:10]]
             if len(secrets) > 10:
                 reasons.append(f"…and {len(secrets) - 10} more files that may hold secrets")

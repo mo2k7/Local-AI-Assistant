@@ -13,7 +13,12 @@ from pathlib import Path
 from typing import Any
 
 from agent_host.adapters.tools.files.find import FileFinder, Scanner
-from agent_host.adapters.tools.files.changes import FileChanges, _display
+from agent_host.adapters.tools.files.changes import (
+    CardValueTooLong,
+    FileChanges,
+    _card_value,
+    _display,
+)
 from agent_host.adapters.tools._path_security import normalize_user_path
 from agent_host.adapters.tools.files.info import file_info
 from agent_host.adapters.tools.files.read import read_file
@@ -279,19 +284,24 @@ class FilesPlugin:
     ) -> None:
         """Ruling 81b (third and fourth addenda): the card for a sensitive archive member,
         built from the structured fields the reader reported: the archive's resolved
-        path, always shown, and the member's normalized name as quoted, cleaned data."""
+        path and the member's name, each in full as quoted, escaped data (Ruling 81b, sixth
+        addendum: never truncated; a value too long to show refuses before the card)."""
         decision = None
         if ctx.request_approval is not None:
-            decision = await ctx.request_approval(ApprovalRequest(
-                tool="files",
-                title="Read a sensitive file",
-                detail=_display(str(path)),
-                reasons=("reads sensitive file (keys, tokens or credentials)",
-                         f"Archive member: {_display(member)}"),
-                risk="medium",
-                offers_always=False,
-                requires_owner_auth=False,
-            ))
+            try:
+                request = ApprovalRequest(
+                    tool="files",
+                    title="Read a sensitive file",
+                    detail=_card_value(str(path)),
+                    reasons=("reads sensitive file (keys, tokens or credentials)",
+                             f"Archive member: {_card_value(member)}"),
+                    risk="medium",
+                    offers_always=False,
+                    requires_owner_auth=False,
+                )
+            except CardValueTooLong as exc:
+                raise ToolExecutionError(str(exc), error_type="validation") from exc
+            decision = await ctx.request_approval(request)
         if decision != "once":
             raise ToolExecutionError(refusal, error_type="permission")
 
@@ -317,15 +327,19 @@ class FilesPlugin:
             return None
         decision = None
         if ctx.request_approval is not None:
-            decision = await ctx.request_approval(ApprovalRequest(
-                tool="files",
-                title="Read a sensitive file",
-                detail=_display(str(path)),
-                reasons=("reads sensitive file (keys, tokens or credentials)",),
-                risk="medium",
-                offers_always=False,
-                requires_owner_auth=False,
-            ))
+            try:
+                request = ApprovalRequest(
+                    tool="files",
+                    title="Read a sensitive file",
+                    detail=_card_value(str(path)),
+                    reasons=("reads sensitive file (keys, tokens or credentials)",),
+                    risk="medium",
+                    offers_always=False,
+                    requires_owner_auth=False,
+                )
+            except CardValueTooLong as exc:
+                raise ToolExecutionError(str(exc), error_type="validation") from exc
+            decision = await ctx.request_approval(request)
         if decision != "once":
             raise ToolExecutionError(
                 SENSITIVE_READ_REFUSAL.format(path=_display(str(path))), error_type="permission"

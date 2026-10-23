@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from agent_host.adapters.tools.files.changes import _display
+from agent_host.adapters.tools.files.changes import CardValueTooLong, _card_value, _display
 
 FILES_PACKAGE = Path(__file__).parents[2] / "agent_host" / "adapters" / "tools" / "files"
 
@@ -27,11 +27,19 @@ def test_untrusted_text_is_escaped_not_hidden(raw: str, expected: str) -> None:
     assert _display(raw) == expected
 
 
-def test_a_long_name_is_cut_in_the_middle_and_keeps_its_basename() -> None:
-    name = "/Users/me/" + "a" * 500 + "/id_rsa"
-    shown = _display(name)
-    assert shown.startswith('"/Users/me/aaa') and shown.endswith('aaaa/id_rsa"')
-    assert "…" in shown and len(shown) == 2 + 100 + 1 + 100
+def test_a_500_character_name_ending_in_id_rsa_is_shown_in_full() -> None:
+    name = "/Users/me/" + "a" * 483 + "/id_rsa"
+    assert len(name) == 500
+    shown = _card_value(name)
+    assert shown == f'"{name}"' and "…" not in shown
+
+
+def test_a_1100_character_name_is_refused_before_the_card() -> None:
+    with pytest.raises(CardValueTooLong, match="too long to show for approval"):
+        _card_value("x" * 1094 + "id_rsa")
+    # Escaping counts: 200 controls become 1,200 characters.
+    with pytest.raises(CardValueTooLong):
+        _card_value("\u202e" * 200)
 
 
 def _card_functions() -> list[tuple[str, ast.FunctionDef | ast.AsyncFunctionDef]]:
@@ -48,14 +56,14 @@ def _card_functions() -> list[tuple[str, ast.FunctionDef | ast.AsyncFunctionDef]
 
 
 def _is_display_call(node: ast.AST) -> bool:
-    return isinstance(node, ast.Call) and getattr(node.func, "id", "") == "_display"
+    return isinstance(node, ast.Call) and getattr(node.func, "id", "") == "_card_value"
 
 
 def test_every_card_string_goes_through_the_sanitizer() -> None:
     """A grep over the files package: in every function that builds an ApprovalRequest,
-    each value interpolated into an f-string is either `_display(...)` or a count
-    (`len(...)` arithmetic), and `detail` is `_display(...)` or the plan's diff lines
-    (built with `_display`)."""
+    each value interpolated into an f-string is either `_card_value(...)` (the one
+    sanitizer, with the card length limit) or a count (`len(...)` arithmetic), and
+    `detail` is `_card_value(...)` or the plan's diff lines (built with `_card_value`)."""
     functions = _card_functions()
     assert len(functions) >= 3
     for where, function in functions:
