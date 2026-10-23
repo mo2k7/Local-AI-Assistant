@@ -925,6 +925,26 @@ class _Resolver:
             return resolved
 
 
+#: Ruling 77: folders a write grant may never cover as a whole (equal to or containing
+#: one of them): a subtree grant there would reach home, the system or every volume.
+_REFUSED_GRANT_ROOTS = ("/", "/Users", "/Volumes", "/private", "/Library", "/System",
+                        "/Applications")
+#: Ruling 77: dest writers whose existing-directory destination gets one exact path per
+#: source (``<dir>/<basename(src)>``), never the directory.
+_DEST_WRITERS = frozenset({"cp", "mv", "ln", "install"})
+#: At most this many expanded sources become exact paths; more fall back to a folder.
+_MAX_DEST_SOURCES = 8
+BROAD_GRANT_REFUSAL = (
+    "it would need write access to all of {path}, which is or contains your home folder, a "
+    "system folder or a protected folder, so it can't be approved. Name the specific files "
+    "instead (for example `cp a.txt ~/a.txt`), or work inside your allowed folders."
+)
+PROTECTED_GRANT_REFUSAL = (
+    "it would extract or clone into {path}, a protected folder, so it can't be approved. "
+    "Use a new folder or one inside your allowed folders."
+)
+
+
 def _under(path: Path, base: Path, *, fold_case: bool) -> bool:
     p, b = str(path), str(base).rstrip("/")
     if fold_case:
@@ -1039,7 +1059,20 @@ class _Analysis:
         first = str(path)[len(str(self.home)) + 1:].split("/", 1)[0]
         return first.startswith(".") or first.lower() == "library"
 
-    def write(self, token: str, *, argument: bool = True) -> None:
+    def _broad_folder(self, path: Path) -> bool:
+        """Ruling 77: an existing folder that is or contains home, a refused system root
+        or a denied home subtree (``~/.ssh``, ``~/.config``, ``~/Library``)."""
+        if not path.is_dir():
+            return False
+        roots = [Path(r) for r in _REFUSED_GRANT_ROOTS] + [
+            self.home, self.home / ".ssh", self.home / ".config", self.home / "Library"]
+        resolved = [self.resolve(r) or r for r in roots]
+        return any(_under(root, path, fold_case=True) for root in [*roots, *resolved])
+
+    def write(self, token: str, *, argument: bool = True, folder_grant: bool = False) -> None:
+        """Record a write. ``folder_grant``: the command writes unknown names inside
+        ``token`` (extract, clone, contents copy), so an existing protected folder there
+        is refused (Ruling 77)."""
         if argument:
             self.seg_written[token] += 1
         for path in self._resolve_all(token):
@@ -1052,9 +1085,57 @@ class _Analysis:
             if protected:
                 self.protected_write = True
             if not inside or protected:
+                if self._broad_folder(path):
+                    self.refuse(BROAD_GRANT_REFUSAL.format(path=path))
+                    continue
+                if folder_grant and protected and path.is_dir():
+                    self.refuse(PROTECTED_GRANT_REFUSAL.format(path=path))
+                    continue
                 text = str(path)
                 if text not in self.outside:
                     self.outside.append(text)
+
+    def _existing_dir(self, token: str) -> bool:
+        """``token`` resolves (in some spelling and cwd) to an existing folder."""
+        return any(p is not None and p.is_dir()
+                   for p in self._resolve_all(token.rstrip("/") or "/"))
+
+    def _sources(self, sources: Sequence[str]) -> list[str] | None:
+        """The source words with globs expanded (in the one known cwd), or None when a
+        name can't be worked out (contents copy ``src/``, an unknown cwd, too many)."""
+        out: list[str] = []
+        for src in sources:
+            if src.endswith("/") or src in (".", ".."):
+                return None  # the contents of src land in the folder: names unknown
+            if _GLOB_CHARS & set(src):
+                known = [c for c in self.cwds if c is not None]
+                if len(known) != 1 or None in self.cwds:
+                    return None
+                base = known[0]
+                matches = sorted(glob.glob(src if Path(src).is_absolute() else str(base / src)))
+                if not matches:
+                    return None
+                out.extend(os.path.basename(m) for m in matches)
+            else:
+                out.append(os.path.basename(src))
+        if not out or len(out) > _MAX_DEST_SOURCES or any(n in ("", ".", "..") for n in out):
+            return None
+        return out
+
+    def write_into(self, dest: str, sources: Sequence[str], *, is_dir: bool = False) -> None:
+        """Ruling 77, least privilege: a copy / move / link / install into an existing
+        folder writes ``<dest>/<basename(src)>`` per source, never the folder itself."""
+        if (is_dir or self._existing_dir(dest)) and sources:
+            names = self._sources(sources)
+            if names is not None:
+                base = dest.rstrip("/")
+                for name in names:
+                    self.write(f"{base}/{name}" if base else f"/{name}", argument=False)
+                self.seg_written[dest] += 1
+                return
+            self.write(dest, folder_grant=True)
+            return
+        self.write(dest)
 
     def _sensitive_path(self, path: Path) -> bool:
         text = str(path)
@@ -1525,6 +1606,10 @@ class _Analysis:
             self.network_program(name, args)
         elif name in _WRITERS:
             self.writer(name, args)
+        elif name in ("tar", "bsdtar", "gtar"):
+            self.tar(args)
+        elif name == "unzip":
+            self.unzip(args)
         elif name == "kill":
             self.risky("sends signals to processes")
         elif name == "dd":
@@ -1716,7 +1801,7 @@ class _Analysis:
             self.network = True
             self.risky(f"uses the network (git {low})")
             if low == "clone" and len(rest_positionals) >= 2:
-                self.write(rest_positionals[-1])
+                self.write(rest_positionals[-1], folder_grant=True)
             return
         if unsafe_global:
             return
@@ -1806,7 +1891,8 @@ class _Analysis:
         elif name in ("scp", "rsync"):
             positionals, _ = _split_args(args, frozenset({"-i", "-P", "-o", "-F", "-e"}))
             if len(positionals) >= 2 and ":" not in positionals[-1]:
-                self.write(positionals[-1])
+                sources = [p.split(":", 1)[-1] if ":" in p else p for p in positionals[:-1]]
+                self.write_into(positionals[-1], sources)
 
     def writer(self, name: str, args: list[str]) -> None:
         reason, mode, value_opts = _WRITERS[name]
@@ -1818,6 +1904,23 @@ class _Analysis:
         self.risky(reason)
         positionals, values = _split_args(args, value_opts)
         targets = [v for opt, v in values if opt in ("-t", "--target-directory")]
+        if (name in _DEST_WRITERS and mode != "all") or name == "mv":
+            # Ruling 77: name the exact destination of each source.
+            no_target_dir = any(a in ("-T", "--no-target-directory") for a in args)
+            if targets:
+                dest, sources, is_dir = targets[-1], positionals, True
+            elif len(positionals) >= 2:
+                dest, sources, is_dir = positionals[-1], positionals[:-1], False
+            else:
+                dest, sources, is_dir = ".", positionals, True
+            if name == "mv":
+                for src in sources:  # moving removes the source
+                    self.write(src)
+            if no_target_dir:
+                self.write(dest)
+            else:
+                self.write_into(dest, sources, is_dir=is_dir)
+            return
         if mode == "all":
             targets += positionals
         elif mode == "last":
@@ -1827,6 +1930,65 @@ class _Analysis:
             targets += positionals[1:]
         for target in targets:
             self.write(target)
+
+    def tar(self, args: list[str]) -> None:
+        """Ruling 77: ``tar -x`` writes unknown names into ``-C dir`` (or the cwd): a
+        folder grant, refused for a broad or protected folder; ``-c``/``-r``/``-u`` write
+        the ``-f`` archive."""
+        tokens = list(args)
+        if tokens and not tokens[0].startswith("-"):
+            tokens[0] = "-" + tokens[0]  # old-style bundled letters: `tar xzf a.tgz`
+        extract = create = False
+        directories: list[str] = []
+        archives: list[str] = []
+        i = 0
+        while i < len(tokens):
+            arg = tokens[i]
+            if arg.startswith("--"):
+                name, has_value, value = arg.partition("=")
+                if name in ("--extract", "--get"):
+                    extract = True
+                elif name in ("--create", "--append", "--update"):
+                    create = True
+                elif name in ("--directory", "--file"):
+                    if not has_value and i + 1 < len(tokens):
+                        i += 1
+                        value = tokens[i]
+                    (directories if name == "--directory" else archives).append(value)
+            elif arg.startswith("-") and len(arg) > 1:
+                letters = arg[1:]
+                for j, ch in enumerate(letters):
+                    if ch == "x":
+                        extract = True
+                    elif ch in "cru":
+                        create = True
+                    elif ch in "fCTXbs":
+                        value = letters[j + 1:]
+                        if not value and i + 1 < len(tokens):
+                            i += 1
+                            value = tokens[i]
+                        if ch == "f":
+                            archives.append(value)
+                        elif ch == "C":
+                            directories.append(value)
+                        break
+            i += 1
+        if extract:
+            self.risky("extracts an archive")
+            self.write(directories[-1] if directories else ".", folder_grant=True)
+        elif create:
+            self.risky("creates an archive")
+            for target in archives or ["."]:
+                if target and target != "-":
+                    self.write(target)
+        else:
+            self.risky("runs tar in a mode the classifier doesn't analyse", confident=False)
+
+    def unzip(self, args: list[str]) -> None:
+        self.risky("extracts an archive")
+        _, values = _split_args(args, frozenset({"-d", "-x", "-P"}))
+        directories = [v for o, v in values if o == "-d"]
+        self.write(directories[-1] if directories else ".", folder_grant=True)
 
     def cd(self, args: list[str]) -> None:
         positionals = [a for a in args if a == "-" or not a.startswith("-")]

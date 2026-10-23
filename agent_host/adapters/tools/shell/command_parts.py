@@ -346,7 +346,9 @@ def repo_creation_writes(
         argv = _git_argv(words)
         if argv is None:
             continue
-        found = _git_writes(argv[1:], current, Path(home))
+        # Ruling 77 (M6): `git init ~/x` / `git -C ~/repo …` name home, as bash expands them.
+        args = [str(home) + w[1:] if w == "~" or w.startswith("~/") else w for w in argv[1:]]
+        found = _git_writes(args, current, Path(home))
         if found is None:
             continue
         sub, writes = found

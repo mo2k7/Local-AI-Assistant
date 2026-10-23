@@ -79,3 +79,79 @@ def test_rights_payload_shape() -> None:
     assert rights.to_payload() == {"network": True, "extra_write_paths": ["/x"],
                                    "allow_open": False}
     assert rights.elevated
+
+
+# --- Ruling 77: least privilege, and never a grant that covers home or the system ---------
+
+
+def narrow(command: str, home: Path, cwd: Path) -> ComputerShellRights | str:
+    """Only the project is allowed: home is outside, as for most owners."""
+    return assess_for_computer_use(command, cwd=str(cwd), allowed_roots=[cwd], home=home)
+
+
+def test_copy_into_an_existing_folder_names_each_destination_file(roots) -> None:
+    home, project, outside = roots
+    (project / "a.txt").write_text("a")
+    (project / "b.txt").write_text("b")
+    for command, expected in (
+        ("cp a.txt ~/", [home / "a.txt"]),
+        ("cp a.txt ~", [home / "a.txt"]),
+        (f"cp a.txt b.txt {outside}", [outside / "a.txt", outside / "b.txt"]),
+        (f"cp *.txt {outside}/", [outside / "a.txt", outside / "b.txt"]),
+        (f"cp -t {outside} a.txt", [outside / "a.txt"]),
+        (f"install -m 644 a.txt {outside}", [outside / "a.txt"]),
+        (f"ln -s {project}/a.txt {outside}", [outside / "a.txt"]),
+        (f"rsync -a a.txt {outside}/", [outside / "a.txt"]),
+    ):
+        rights = narrow(command, home, project)
+        assert isinstance(rights, ComputerShellRights), (command, rights)
+        assert sorted(rights.extra_write_paths) == sorted(map(str, expected)), command
+
+
+def test_mv_into_an_existing_folder_names_the_destination_and_the_source(roots) -> None:
+    home, project, outside = roots
+    (outside / "r.txt").write_text("r")
+    rights = narrow(f"mv {outside}/r.txt ~/", home, project)
+    assert isinstance(rights, ComputerShellRights)
+    assert set(rights.extra_write_paths) == {str(outside / "r.txt"), str(home / "r.txt")}
+
+
+def test_grants_covering_home_or_the_system_are_refused(roots) -> None:
+    home, project, _ = roots
+    (project / "a.tar").write_text("")
+    for command in ("tar -xf a.tar -C ~", "tar xf a.tar --directory=/", "unzip a.zip -d /Users",
+                    "rsync -a src/ ~/", "touch ~", "cp -r src/ /Volumes",
+                    "git clone https://example.com/r.git /Applications"):
+        refusal = narrow(command, home, project)
+        assert isinstance(refusal, str), (command, refusal)
+        assert "Name the specific files" in refusal or "protected folder" in refusal, command
+
+
+def test_extract_or_clone_into_a_protected_folder_is_refused(roots) -> None:
+    home, project, _ = roots
+    (home / ".oh-my-zsh").mkdir()
+    for command in ("tar -xf a.tar -C ~/.oh-my-zsh", "unzip a.zip -d ~/.oh-my-zsh"):
+        refusal = narrow(command, home, project)
+        assert isinstance(refusal, str) and "protected folder" in refusal, command
+
+
+def test_extract_or_clone_into_a_new_or_plain_folder_keeps_a_folder_grant(roots) -> None:
+    home, project, outside = roots
+    for command, path in ((f"tar -xzf a.tgz -C {outside}", outside),
+                          (f"unzip a.zip -d {outside}/new", outside / "new"),
+                          (f"git clone https://example.com/r.git {outside}/r", outside / "r")):
+        rights = narrow(command, home, project)
+        assert isinstance(rights, ComputerShellRights), (command, rights)
+        assert str(path) in rights.extra_write_paths, command
+
+
+def test_tilde_is_expanded_for_git_and_tar(roots) -> None:
+    home, project, _ = roots
+    rights = narrow("git init ~/newrepo", home, project)
+    assert isinstance(rights, ComputerShellRights)
+    assert str(home / "newrepo" / ".git") in rights.extra_write_paths
+    assert not any("/~/" in p for p in rights.extra_write_paths)
+    (home / "Downloads").mkdir()
+    rights = narrow("tar -xf a.tar -C ~/Downloads", home, project)
+    assert isinstance(rights, ComputerShellRights)
+    assert rights.extra_write_paths == (str(home / "Downloads"),)
