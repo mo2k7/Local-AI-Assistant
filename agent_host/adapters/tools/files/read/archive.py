@@ -1,10 +1,14 @@
 """Archive inspection only: never extract members onto the filesystem."""
 
+import bz2
+import gzip
 import io
+import lzma
 import stat
 import tarfile
 import zipfile
 from pathlib import PurePosixPath
+from collections.abc import Callable
 from typing import Any, BinaryIO
 
 from agent_host.adapters.tools.files.read.common import (
@@ -49,6 +53,10 @@ def read_archive(stream: BinaryIO, arguments: dict[str, Any]) -> dict[str, Any]:
                 return unavailable("archive", "Member is a directory.")
             return member_text(archive.read(info), arguments)
     stream.seek(0)
+    if not _is_tar(stream):
+        stream.seek(0)
+        return _single_file(stream, arguments)
+    stream.seek(0)
     rows = []
     expanded = 0
     with tarfile.open(fileobj=stream, mode="r|*") as archive:
@@ -70,10 +78,43 @@ def read_archive(stream: BinaryIO, arguments: dict[str, Any]) -> dict[str, Any]:
     return paginate("archive", "\n".join(rows), arguments)
 
 
+_DECOMPRESSORS: dict[bytes, Callable[[BinaryIO], io.BufferedIOBase]] = {
+    b"\x1f\x8b": lambda raw: gzip.GzipFile(fileobj=raw, mode="rb"),
+    b"BZh": lambda raw: bz2.BZ2File(raw, mode="rb"),
+    b"\xfd7zXZ\x00": lambda raw: lzma.LZMAFile(raw, mode="rb"),
+}
+
+
+def _is_tar(stream: BinaryIO) -> bool:
+    try:
+        with tarfile.open(fileobj=stream, mode="r|*") as archive:
+            archive.next()
+        return True
+    except (tarfile.TarError, EOFError, OSError, lzma.LZMAError):
+        return False
+
+
+def _single_file(stream: BinaryIO, arguments: dict[str, Any]) -> dict[str, Any]:
+    """One compressed file (log.txt.gz, data.csv.bz2, dump.json.xz), never written out."""
+    if arguments.get("member") is not None:
+        return unavailable("archive", "This compressed file holds one file; omit `member`.")
+    head = stream.read(6)
+    stream.seek(0)
+    opener = next((open_ for magic, open_ in _DECOMPRESSORS.items() if head.startswith(magic)),
+                  None)
+    if opener is None:
+        return unavailable("archive", "Can't read this compressed format.")
+    with opener(stream) as decompressed:
+        raw = decompressed.read(MAX_MEMBER + 1)
+    if len(raw) > MAX_MEMBER:
+        return unavailable("archive", "Archive member expansion limit exceeded.")
+    return member_text(raw, arguments)
+
+
 def member_text(raw: bytes, arguments: dict[str, Any]) -> dict[str, Any]:
     from agent_host.adapters.tools.files.read.text import read_text
     result = read_text(io.BytesIO(raw), arguments)
     result["kind"] = "archive"
-    if "next" in result:
-        result["next"]["member"] = arguments.get("member")
+    if "next" in result and arguments.get("member") is not None:
+        result["next"]["member"] = arguments["member"]
     return result
