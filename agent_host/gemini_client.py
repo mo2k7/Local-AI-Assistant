@@ -31,6 +31,26 @@ from agent_host.contracts.types.errors import (  # noqa: F401
 
 # Names ``GeminiClient._resolve_thinking_level`` understands (anything else maps to HIGH).
 _THINKING_LEVEL_NAMES = frozenset({"minimal", "low", "medium", "high"})
+#: Invalid ``AI_AGENT_CU_THINKING_LEVEL`` values already warned about (once each, not per step).
+_WARNED_CU_THINKING_LEVELS: set[str] = set()
+#: Longest part of an invalid env value echoed in that warning.
+_MAX_ECHOED_ENV_CHARS = 32
+
+
+def _warn_invalid_cu_thinking_level(value: str) -> None:
+    """Say once per value that ``AI_AGENT_CU_THINKING_LEVEL`` is invalid; never log a long
+    value verbatim (only its first characters and its length)."""
+    if value in _WARNED_CU_THINKING_LEVELS:
+        return
+    if len(_WARNED_CU_THINKING_LEVELS) < 16:  # bounded: an env value rarely changes
+        _WARNED_CU_THINKING_LEVELS.add(value)
+    shown = value[:_MAX_ECHOED_ENV_CHARS]
+    if len(value) > _MAX_ECHOED_ENV_CHARS:
+        shown += f"...(+{len(value) - _MAX_ECHOED_ENV_CHARS} chars)"
+    logger.warning(
+        "AI_AGENT_CU_THINKING_LEVEL=%r is not one of %s; using 'low'",
+        shown, ", ".join(sorted(_THINKING_LEVEL_NAMES)),
+    )
 
 
 class GeminiClient:
@@ -758,6 +778,7 @@ class GeminiClient:
         if major >= 3:
             level_name = os.environ.get("AI_AGENT_CU_THINKING_LEVEL", "low").strip().lower()
             if level_name not in _THINKING_LEVEL_NAMES:
+                _warn_invalid_cu_thinking_level(level_name)
                 level_name = "low"  # a typo must not fall back to the slow HIGH default
             return types.ThinkingConfig(
                 include_thoughts=False,

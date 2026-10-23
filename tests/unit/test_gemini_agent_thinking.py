@@ -88,6 +88,37 @@ def test_agent_thinking_off_unknown_level_stays_fast(monkeypatch: pytest.MonkeyP
     assert thinking is not None and thinking.thinking_level == types.ThinkingLevel.LOW
 
 
+def test_invalid_level_warns_once_with_a_capped_value(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    # Final review M8: a typo is not silent, but it is said once (not on every step), and a
+    # long value is never logged verbatim.
+    import agent_host.gemini_client as gemini_client
+
+    monkeypatch.setattr(gemini_client, "_WARNED_CU_THINKING_LEVELS", set())
+    long_value = "turbo" + "x" * 500
+    monkeypatch.setenv("AI_AGENT_CU_THINKING_LEVEL", long_value)
+    with caplog.at_level("WARNING", logger="agent_host.gemini_client"):
+        for _ in range(3):
+            _, thinking = _thinking_for(GEMINI3, deep_think=False)
+            assert thinking is not None and thinking.thinking_level == types.ThinkingLevel.LOW
+    warnings = [r for r in caplog.records if "AI_AGENT_CU_THINKING_LEVEL" in r.getMessage()]
+    assert len(warnings) == 1
+    message = warnings[0].getMessage()
+    assert long_value not in message and "x" * 100 not in message
+    assert "turbo" in message and "low" in message
+    assert len(message) < 300
+
+
+def test_valid_level_does_not_warn(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setenv("AI_AGENT_CU_THINKING_LEVEL", "minimal")
+    with caplog.at_level("WARNING", logger="agent_host.gemini_client"):
+        _thinking_for(GEMINI3, deep_think=False)
+    assert not [r for r in caplog.records if "AI_AGENT_CU_THINKING_LEVEL" in r.getMessage()]
+
+
 def test_agent_thinking_high_when_on() -> None:
     client = _bare_client([])
     expected = client._build_thinking_config(model_name=GEMINI3, deep_think=True)
