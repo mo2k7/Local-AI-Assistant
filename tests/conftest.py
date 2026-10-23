@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
+import pwd
 import sys
 from pathlib import Path
 
@@ -114,6 +116,30 @@ def isolate_writable_state(monkeypatch: pytest.MonkeyPatch, tmp_path_factory) ->
     monkeypatch.setenv("PYTHON_DOTENV_DISABLED", "1")
 
     state_dir = tmp_path_factory.mktemp("isolated-state")
+    # Native Foundation ignores HOME. The document worker's production env
+    # whitelist also drops CFFIXED_USER_HOME, so retain it only in this test
+    # harness and enforce the boundary even if a framework ignores the flag.
+    from agent_host.adapters.tools.files import process as file_process
+
+    native_home = state_dir / "native-home"
+    native_home.mkdir()
+    monkeypatch.setenv("CFFIXED_USER_HOME", str(native_home))
+    monkeypatch.setattr(
+        file_process, "_WORKER_ENVIRONMENT",
+        tuple(dict.fromkeys((*file_process._WORKER_ENVIRONMENT, "CFFIXED_USER_HOME"))),
+    )
+    owner_home = pwd.getpwuid(os.getuid()).pw_dir
+    # realpath of the allowed interpreter needs metadata for its ancestors,
+    # but no directory listing or file contents outside the worktree.
+    ancestors = " ".join(f"(literal {json.dumps(str(p))})" for p in REPO_ROOT.parents)
+    monkeypatch.setattr(
+        file_process, "_NO_NETWORK_PROFILE",
+        '(version 1)(allow default)(deny network*)'
+        f'(deny file* (subpath {json.dumps(owner_home)}))'
+        f'(allow file-read* (subpath {json.dumps(str(REPO_ROOT))}))'
+        f'(allow file-read-metadata {ancestors})'
+        '(deny mach-lookup (global-name "com.apple.securityd"))',
+    )
     monkeypatch.setattr(
         "agent_host.adapters.tools.files.operation_engine.FileOperationEngine._trash_directory",
         staticmethod(lambda: state_dir / "Trash"),

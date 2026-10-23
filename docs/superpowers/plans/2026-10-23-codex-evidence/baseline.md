@@ -1,0 +1,137 @@
+# Task 0 baseline — 2026-10-23
+
+Status: **baseline collected; not green**. Every requested baseline command has run.
+Task 0 records the failures; it does not approve an exception to the full-green gate after Task 3.
+The full Python suite has unresolved environment failures, so no later gate is represented as passed.
+
+## Checkout and isolation
+
+- Worktree: `/Users/muhammadabdullah/Developer/ai-agent-codex-audit`.
+- Branch: `codex/infra-audit`; initial clean HEAD: `f2bab3938d9b5ac80c4da87fe8df13a641483d69`.
+- Solo execution. The owner's later permission to merge applies to Task 4's integration merge
+  into this branch. No push, application launch, or merge has occurred.
+- `.venv` was absent. Installed Python packages were copied read-only from the integration
+  worktree, then `env -u VIRTUAL_ENV -u CONDA_PREFIX poetry install` completed offline with
+  “No dependencies to install or update”. Swift dependency checkouts were likewise copied
+  read-only into `.build/codex`; package resolution and updates were disabled.
+- Checks use a temporary HOME/CFFIXED_USER_HOME, worktree-local Poetry/Swift/Playwright caches,
+  disabled dotenv/keyring, unset inherited virtualenv/provider variables, and offline pip.
+  Existing test fixtures replace production Keychain access. Only local fixture origins are used.
+- Build/install and direct OCR probes additionally use `sandbox-exec` restrictions. Test suites
+  cannot use an outer sandbox because their real shell-engine tests themselves invoke
+  `sandbox-exec` (macOS rejects nesting).
+- The first Python run used Python 3.13.9 inherited through PATH. The venv has since been rebuilt
+  with `/opt/homebrew/bin/python3.13` (3.13.16), preserving the installed offline dependencies.
+  OCR reproduces with both runtimes. The full suite was repeated with this interpreter and the native-home guard;
+  its result is the acceptance baseline below.
+- One preflight test repair changes `defaultsWriteCannotEscapeThroughCfprefsd` from actual
+  preferences writes/deletes to a compiled Mach-service lookup probe. Its unsandboxed control
+  establishes that the service exists; the real shell sandbox must deny lookup. It sends no
+  preferences request and cannot change the owner's preferences, even on regression.
+- A second preflight repair retains `CFFIXED_USER_HOME` in document-parser **test** subprocesses,
+  points it at a per-test temporary home, denies access to the owner's home except read access
+  to this worktree and ancestor directory metadata, and denies securityd lookup. Production
+  `files/` code is unchanged. The regression test first resolved `/Users/muhammadabdullah`
+  instead of its temporary home, then passed with the test guard.
+- Initial OCR runs did not prove isolation: the production worker drops `CFFIXED_USER_HOME`,
+  and Foundation resolves the real home despite `HOME`. The exact native cache accesses of
+  those earlier runs were not traced. Their passing results are excluded from isolated
+  acceptance evidence. Subsequent parser probes/tests enforce the home boundary with SBPL.
+
+The command wrapper and complete logs are retained locally in
+`.superpowers/sdd/2026-10-23-codex-terminal-upgrade/`. All durations below are measured,
+not estimates. The wrapper records actual child exit codes in adjacent JSON files.
+
+## Required commands and observed results
+
+Python commands use `env -u VIRTUAL_ENV -u CONDA_PREFIX poetry run`.
+Swift commands use `--package-path ui --scratch-path .build/codex`, with local cache/config/security
+paths and `--skip-update --disable-automatic-resolution`. The build adds `--disable-sandbox`
+for SwiftPM manifest evaluation inside the outer offline sandbox; the shell engine still uses
+its production sandbox in all real-engine tests.
+
+| Check | Exit | Observed result | Wall seconds |
+| --- | ---: | --- | ---: |
+| `pytest --junitxml=<scratch>/baseline-pytest.xml` | 1 | 4,890 passed, 24 failed, 8 skipped; 11 warnings; suite 479.80 s | 482.578 |
+| `mypy agent_host` | 1 | Exactly 1 pre-existing error; 187 files checked | 9.338 |
+| `ruff check agent_host tests` | 1 | 7 pre-existing errors listed below | 0.873 |
+| `swift build` | 0 | Successful build; reported build time 41.94 s | 48.832 |
+| `swift test` | 1 | 954 tests, exactly 8 expected AX issues; execution 40.827 s | 159.557 |
+| `pytest -m e2e_shell --junitxml=<scratch>/baseline-shell-e2e.xml` | 0 | 45 passed, 4,877 deselected; suite 36.34 s | 62.312 |
+| `python scripts/shell_workload_report.py --out docs/superpowers/plans/2026-10-23-codex-evidence/baseline-workload.md` | 0 | Independent 45/45 pass, no skips; suite 26.26 s | 50.142 |
+| `swift test --filter defaultsWriteCannotEscapeThroughCfprefsd` | 0 | Repaired isolation test including positive control: 1/1 pass | 47.220 |
+| Workload report repeated on Python 3.13.16 | 0 | 45/45 passed, no skips; suite 25.79 s | 27.172 |
+| Native-home regression + both reader test files, with the home guard | 1 | 51 passed, 2 OCR failures; suite 46.69 s | 47.759 |
+| Full pytest repeated on Python 3.13.16 with native-home guard | 1 | 4,890 passed, 25 failed, 8 skipped; 12 warnings; suite 467.52 s | 469.926 |
+| Mypy repeated on Python 3.13.16 | 1 | Same one baseline error | 1.781 |
+| Ruff repeated on Python 3.13.16 | 1 | Same seven baseline errors | 0.645 |
+
+The full Swift run's eight issues are only in `AXElementMapTests`, at lines 135, 191, 232, 280,
+309, 329, 370 and 411: the headless host has no accessibility window. Opt-in Keychain/live-AX tests
+remain disabled. This is automated/headless evidence, not a live application validation.
+
+The expected mypy error is `agent_host/adapters/tools/read_screen/handler.py:49`:
+an `object` is incompatible with `dict[str, Any] | None`.
+
+Existing full-tree ruff findings:
+
+- `browse_web/__init__.py:1`: F401 implicit re-export.
+- `browse_web/dns.py:213`: E402 late import.
+- `browse_web/handler.py:61`: E402 late import; line 66: F401 `drawbridge`.
+- `audit_logger.py:28`, `gemini_client.py:25`, `tool_parser.py:15`: E402 late re-export imports.
+
+No Python production file has been changed. The two changed Python test files pass ruff.
+`main.py` has 1,395 lines. Architecture tests passed
+within the full Python run.
+
+## Python failures and pending environment decisions
+
+Twenty-three failures in the final isolated run are in `test_browse_render.py` and `test_browse_render_containment.py`.
+Their common cause is the missing Playwright WebKit executable in the isolated browser cache:
+`webkit-2370/pw_run.sh`. No browser download was attempted. No browser copy was found in the
+integration, Lane B, integration-trial, workload or shell worktrees. A narrowly scoped request
+to copy the installed dependency read-only from the owner's Library cache is pending; the plan's
+explicit `~/Library` prohibition remains in force until answered.
+
+Two failures are the PNG OCR cases:
+
+- `tests/unit/test_files_read.py::test_reads_each_document_type[sample.png-READER]`
+- `tests/unit/test_files_read_formats.py::test_isolated_worker_still_reads_every_format`
+
+They return empty text after the reader's parser time limit. A diagnostic with a fake HOME,
+real-Library access denied, and all network denied imports Foundation/Quartz/Vision successfully
+in less than 0.7 s, then reaches the limit in `image_ocr.py:33` (`performRequests_error_`).
+Both Python 3.13.9 and 3.13.16 reproduce it. A native sample shows active Espresso/ANE model
+compilation, rather than waiting in a Python import. Giving the guarded diagnostic 60 seconds
+still timed out; explicit CPU-device selection also failed to complete within 15 seconds.
+The ordinary tests briefly passed after switching runtimes, but the worker's dropped native-home
+override made that evidence unsuitable. With the isolation repair, both OCR tests fail again
+and the other 51 selected checks pass. This is not an application fix or an approved baseline
+exception; the isolated full-suite rerun confirms the same two OCR failures.
+
+## Shell performance baseline
+
+The generated [full workload report](baseline-workload.md) contains per-test timings and
+recorded behavior, including known queued upstream fixes. Its Python 3.13.16 run measured:
+
+| Measure | Median | p95 / maximum |
+| --- | ---: | ---: |
+| Cardless round trip, 50 commands | 35.0 ms | p95 37.2 ms |
+| Engine duration | 29.0 ms | p95 32.0 ms |
+| Round trip minus engine | 5.6 ms | p95 6.3 ms |
+| Classifier, 200-command corpus sample | 0.272 ms CPU | p95 0.592 ms CPU |
+| 1 MB output to model text, 3 runs | 0.534 s | max 0.536 s |
+
+Backend CPU: 5.26 ms per cardless run; headless Swift harness CPU: 3.8 ms per run.
+Forty commands in one prompt completed in 1.14 s with every reply delivered.
+Harness teardown found **zero leftover processes**. The
+[initial Python 3.13.9 report](baseline-workload-initial.md) is retained separately.
+
+Host: Apple M2 Pro, macOS 27.2 (26B118), Apple Swift 6.4, Apple Git 2.54.0.
+The refreshed suite collected 4,923 tests including the new native-home regression.
+The 23 browser failures include one containment assertion that passed in the initial run;
+with the executable missing it has no valid browser evidence. No failures are waived.
+
+Task 0 interpretation: its actions are to run and record the baseline. Those actions are complete.
+The expected green result is unmet. Report-only Tasks 1 and 2 can investigate without changing
+production behavior; Task 3's explicit full-green gate must not be crossed until resolved.

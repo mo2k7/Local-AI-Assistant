@@ -72,13 +72,13 @@ work are copied into Global Constraints below.
 
 **Files:** Create: `docs/superpowers/plans/2026-10-23-codex-evidence/baseline.md`
 
-- [ ] **Step 1:** Install/verify the venv (Global Constraints). Run the full pytest, mypy, ruff on
+- [x] **Step 1:** Install/verify the venv (Global Constraints). Run the full pytest, mypy, ruff on
   `agent_host tests`, `swift build`, full `swift test`, and `pytest -m e2e_shell`.
   Expected: pytest green; mypy 1 error; Swift failures = AX baseline only; e2e_shell green.
-- [ ] **Step 2:** Record exact counts, durations and the e2e_shell performance numbers
+- [x] **Step 2:** Record exact counts, durations and the e2e_shell performance numbers
   (`env -u VIRTUAL_ENV -u CONDA_PREFIX poetry run python scripts/shell_workload_report.py`) in
   `baseline.md`. These are the numbers every later task must not regress.
-- [ ] **Step 3:** Commit.
+- [x] **Step 3:** Commit.
 
 ## Phase 1 — Review and audit (evidence first)
 

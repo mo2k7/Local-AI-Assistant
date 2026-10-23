@@ -265,31 +265,37 @@ struct ShellSessionTests {
 
     @Test func defaultsWriteCannotEscapeThroughCfprefsd() async throws {
         let fx = try ShellFixture(); defer { fx.cleanup() }
-        let domain = "com.aiagent.shelltests.\(UUID().uuidString.prefix(8))"
-        let realPlist = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/Preferences/\(domain).plist")
-        defer {
-            let p = Process()
-            p.executableURL = URL(fileURLWithPath: "/usr/bin/defaults")
-            p.arguments = ["delete", domain]
-            p.standardError = FileHandle.nullDevice
-            try? p.run(); p.waitUntilExit()
-            try? FileManager.default.removeItem(at: realPlist)
+        // Check the actual service capability without sending a preferences request.
+        // Even a regression must never read, write or delete the owner's preferences.
+        let source = fx.home.appendingPathComponent("lookup.c")
+        let binary = fx.home.appendingPathComponent("lookup")
+        try """
+        #include <servers/bootstrap.h>
+        #include <mach/mach.h>
+        int main(void) {
+            mach_port_t service = MACH_PORT_NULL;
+            kern_return_t result = bootstrap_look_up(bootstrap_port,
+                "com.apple.cfprefsd.agent", &service);
+            if (result == KERN_SUCCESS) {
+                mach_port_deallocate(mach_task_self(), service);
+                return 0;
+            }
+            return 77;
         }
-        // The session's HOME is the fake one, but cfprefsd writes the real user's
-        // preferences: it must not be reachable from the sandbox.
+        """.write(to: source, atomically: true, encoding: .utf8)
+        let compiler = Process()
+        compiler.executableURL = URL(fileURLWithPath: "/usr/bin/clang")
+        compiler.arguments = [source.path, "-o", binary.path]
+        try compiler.run(); compiler.waitUntilExit()
+        try #require(compiler.terminationStatus == 0)
+        let control = Process()
+        control.executableURL = binary
+        try control.run(); control.waitUntilExit()
+        try #require(control.terminationStatus == 0, "The preferences service must exist for this denial test")
         let s = fx.session()
-        let (ran, _) = await s.exec("HOME='\(FileManager.default.homeDirectoryForCurrentUser.path)' defaults write \(domain) k pwned")
-        #expect(ran.refused == nil && ran.exitCode != nil)
-        let check = Process()
-        let pipe = Pipe()
-        check.executableURL = URL(fileURLWithPath: "/usr/bin/defaults")
-        check.arguments = ["read", domain, "k"]
-        check.standardOutput = pipe
-        check.standardError = FileHandle.nullDevice
-        try check.run(); check.waitUntilExit()
-        let value = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-        #expect(!value.contains("pwned"))
+        let (ran, _) = await s.exec("'\(binary.path)'")
+        #expect(ran.refused == nil)
+        #expect(ran.exitCode == 77)
         await s.terminate()
     }
 
