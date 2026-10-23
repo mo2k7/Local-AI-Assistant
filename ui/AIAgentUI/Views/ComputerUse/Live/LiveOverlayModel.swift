@@ -1139,7 +1139,8 @@ final class LiveOverlayModel: ObservableObject {
         }
         // Ruling 88b: a down away from where the last real move ended means the
         // cursor was moved without an event — refuse this click, reset arming.
-        if !onGuardCard, let location, let last = lastRealEnd,
+        // This applies on the guard card too: a pointer teleported onto Allow must not approve.
+        if let location, let last = lastRealEnd,
            hypot(location.x - last.x, location.y - last.y) > Self.warpTolerance {
             guardSyntheticPointerMove()
             warpLockout = true
@@ -1170,7 +1171,7 @@ final class LiveOverlayModel: ObservableObject {
             setRejection(Self.clickRejectedNote)
             return false
         }
-        if !armedCard && (down.warped || warpLockout) {
+        if down.warped || warpLockout {
             // R5: name the region the click was on.
             setRejection(armedCard || down.onGuardCard ? Self.pointerMovedNote : Self.pointerMovedControlNote)
             return false

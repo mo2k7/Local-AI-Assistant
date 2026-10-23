@@ -1243,7 +1243,12 @@ class LiveSession:
             return None
         decision: Decision | Literal["denied_before"] | None = None
         if verdict is not None:
-            decision = "task" if permission.preapproved else await self._decide(verdict, action, secure=secure)
+            if permission.preapproved:
+                # Granted by the owner-approved scope, not a card: still audited.
+                self._audit_guard(verdict, "task", preallowed=True, secure=secure, scope=True)
+                decision = "task"
+            else:
+                decision = await self._decide(verdict, action, secure=secure)
             if decision not in ("once", "task"):
                 self._denied_signatures.append(signature)
                 self._denial_memory.add(signature)
@@ -1348,7 +1353,8 @@ class LiveSession:
         return decision
 
     def _audit_guard(
-        self, verdict: GuardVerdict, decision: str, *, preallowed: bool, secure: bool = False
+        self, verdict: GuardVerdict, decision: str, *, preallowed: bool, secure: bool = False,
+        scope: bool = False,
     ) -> None:
         record: dict[str, Any] = {
             "type": "computer_guard",
@@ -1357,6 +1363,8 @@ class LiveSession:
             "decision": decision,
             "preallowed": preallowed,
         }
+        if scope:
+            record["scope"] = True
         if _bare_category(verdict.category.value, secure) is not None:
             record["credential"] = True  # Ruling 83: no card text or label, not even hashed
         else:
