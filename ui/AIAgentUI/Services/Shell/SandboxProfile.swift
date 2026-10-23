@@ -170,16 +170,57 @@ enum SandboxProfile {
     /// `objects` and `objects/info` entries themselves (so a prepared folder holding an
     /// alternates file can't be renamed into place).
     static var gitInnerDenySources: [String] {
+        gitObjectsDenySources + gitConfigLikeSources + [gitInfoDirSource, gitNonASCIISource]
+    }
+
+    /// Alternates files and the `objects` / `objects/info` entries themselves.
+    static var gitObjectsDenySources: [String] {
         let objects = gitBlanketSource + gitSubfolderSource + ci("objects")
         return [objects + "/" + ci("info") + "/(" + ci("alternates") + "|" + ci("http-alternates") + ")$",
                 objects + "(/" + ci("info") + ")?$"]
     }
 
-    /// The deny filters that follow every allowlist allow: the inner denies, and no
-    /// symlink created anywhere under a `.git` (git never makes one there).
+    /// 78b addendum: what git reads as configuration or runs, at ANY depth under a git
+    /// folder (so no allowlisted folder, e.g. `modules/m/refs/x/`, can be dressed up as a
+    /// git folder a planted gitfile points at): `config`, `config.worktree`, `commondir`,
+    /// `gitdir` and anything in or named `hooks`.
+    static var gitConfigLikeSources: [String] {
+        let anyDepth = gitBlanketSource + "(.*/)?"
+        return [anyDepth + "(" + ["config", "config.worktree", "commondir", "gitdir"].map { ci(regexEscape($0)) }
+                    .joined(separator: "|") + ")$",
+                anyDepth + ci("hooks") + "(/|$)"]
+    }
+
+    /// 78b addendum: anything in or named `info` at any depth (the git folder's own info:
+    /// attributes, exclude, sparse-checkout); `objects/info` is re-allowed after it.
+    static var gitInfoDirSource: String { gitBlanketSource + "(.*/)?" + ci("info") + "(/|$)" }
+
+    /// 81f addendum: no name with a non-ASCII byte anywhere under a git folder, so a name
+    /// APFS folds onto a protected one (`alternateſ`, `conﬁg`, `hooKs`) can never be made.
+    static var gitNonASCIISource: String { gitBlanketSource + ".*[^ -~]" }
+
+    /// What git writes in `objects/info` (packs, commit-graph, commit-graphs/…), re-allowed
+    /// after the `info` deny; alternates and the config-like names are denied again after.
+    static var gitObjectsInfoSource: String {
+        gitBlanketSource + gitSubfolderSource + ci("objects") + "/" + ci("info") + "/([^/]+|"
+            + ci("commit-graphs") + "/[^/]+)$"
+    }
+
     static var gitInnerDenyFilters: [String] {
         gitInnerDenySources.map { "(regex \(quote($0)))" }
             + ["(require-all (regex \(quote(gitBlanketSource))) (vnode-type SYMLINK))"]
+    }
+
+    /// Denied again after the `objects/info` re-allow.
+    static var gitSecondDenyFilters: [String] {
+        (gitObjectsDenySources + gitConfigLikeSources + [gitNonASCIISource]).map { "(regex \(quote($0)))" }
+            + ["(require-all (regex \(quote(gitBlanketSource))) (vnode-type SYMLINK))"]
+    }
+
+    static func gitObjectsInfoRule(areas: [String]) -> String? {
+        guard !areas.isEmpty else { return nil }
+        return "(allow file-write* (require-all (require-any " + areas.joined(separator: " ")
+            + ") (regex \(quote(gitObjectsInfoSource)))))"
     }
 
     /// The allowlist, re-allowed only inside `areas` (subpath filters of writable folders).
@@ -195,13 +236,28 @@ enum SandboxProfile {
     /// patterns as the profile; the backend's `classifier.git_dir_write_allowed` twin is
     /// pinned by tests/fixtures/shell/grant_rules.json).
     static func gitDirWriteAllowed(_ rawPath: String) -> Bool {
+        // 81f addendum: a non-ASCII name under a git folder is denied as written (the
+        // profile sees the raw bytes); everything else is judged APFS-folded.
+        let rawRange = NSRange(rawPath.startIndex..., in: rawPath)
+        if gitNonASCIIPattern?.firstMatch(in: rawPath, range: rawRange) != nil { return false }
         let path = apfsFold(rawPath)                     // Ruling 81f
         let range = NSRange(path.startIndex..., in: path)
         func matches(_ regex: NSRegularExpression?) -> Bool { regex?.firstMatch(in: path, range: range) != nil }
         if matches(gitEntryPattern) { return false }
         guard matches(gitBlanketPattern) else { return true }
-        return gitAllowPatterns.contains(where: matches) && !gitInnerDenyPatterns.contains(where: matches)
+        // The profile's rules in order (a later match wins).
+        var allowed = gitAllowPatterns.contains(where: matches)
+        if gitInnerDenyPatterns.contains(where: matches) { allowed = false }
+        if matches(gitObjectsInfoPattern) { allowed = true }
+        if gitSecondDenyPatterns.contains(where: matches) { allowed = false }
+        return allowed
     }
+
+    private static let gitNonASCIIPattern = try? NSRegularExpression(pattern: gitNonASCIISource,
+                                                                     options: [.dotMatchesLineSeparators])
+    private static let gitObjectsInfoPattern = try? NSRegularExpression(pattern: gitObjectsInfoSource)
+    private static let gitSecondDenyPatterns: [NSRegularExpression?] =
+        (gitObjectsDenySources + gitConfigLikeSources).map { try? NSRegularExpression(pattern: $0) }
 
     private static let gitEntryPattern = try? NSRegularExpression(pattern: gitEntrySource)
     private static let gitBlanketPattern = try? NSRegularExpression(pattern: gitBlanketSource)
@@ -275,6 +331,8 @@ enum SandboxProfile {
             lines.append("(deny file-write* " + (denied + [gitBlanket]).joined(separator: " ") + ")")
             if let allow = Self.gitAllowRule(areas: areas) { lines.append(allow) }
             lines.append("(deny file-write* " + (denied + Self.gitInnerDenyFilters).joined(separator: " ") + ")")
+            if let info = Self.gitObjectsInfoRule(areas: areas) { lines.append(info) }
+            lines.append("(deny file-write* " + (denied + Self.gitSecondDenyFilters).joined(separator: " ") + ")")
         }
         gitWork(in: areas)
 
@@ -307,11 +365,14 @@ enum SandboxProfile {
             if !gitDirs.isEmpty {
                 let entries = newGitDirs.flatMap { allowFilters($0, directory: false) }
                 if let allow = Self.gitAllowRule(areas: gitDirs) { lines.append(allow) }
+                lines.append("(deny file-write* " + Self.gitInnerDenyFilters.joined(separator: " ") + ")")
+                if let info = Self.gitObjectsInfoRule(areas: gitDirs) { lines.append(info) }
+                lines.append("(deny file-write* " + Self.gitSecondDenyFilters.joined(separator: " ") + ")")
+                // The new repository's own top-level config (and its lock), regular files only.
                 let configs = newGitDirs.flatMap { git in
                     ["config", "config.lock"].flatMap { allowFilters(git.appendingPathComponent($0), directory: false) }
                 }.map { "(require-all \($0) (vnode-type REGULAR-FILE))" }
                 lines.append("(allow file-write* " + configs.joined(separator: " ") + ")")
-                lines.append("(deny file-write* " + Self.gitInnerDenyFilters.joined(separator: " ") + ")")
                 // git init makes `objects` and `objects/info` (created as directories only).
                 let objectDirs = newGitDirs.flatMap { git in
                     ["objects", "objects/info"].flatMap { allowFilters(git.appendingPathComponent($0), directory: false) }

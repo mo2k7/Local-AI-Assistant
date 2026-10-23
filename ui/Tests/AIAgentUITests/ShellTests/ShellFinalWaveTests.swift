@@ -406,6 +406,54 @@ struct ShellGitFolderTests {
         await s.terminate()
     }
 
+    /// 78b/81f addenda: config-like names at any depth, names APFS folds onto protected
+    /// ones, and gitfiles in a worktree or submodule checkout all fail with EPERM.
+    @Test func foldedNamesDeepConfigAndGitfilesAreDenied() async throws {
+        let fx = try ShellFixture(); defer { fx.cleanup() }
+        let s = fx.session()
+        let repo = try makeRepo(at: fx.home.appendingPathComponent("proj/repo"))
+        let wt = fx.home.appendingPathComponent("proj/wt")
+        try runGit(["worktree", "add", "-q", "-b", "feature", wt.path], in: repo)
+        let sub = try makeRepo(at: fx.home.appendingPathComponent("proj/subsrc"))
+        try runGit(["-c", "protocol.file.allow=always", "submodule", "add", "-q", sub.path, "mod"], in: repo)
+        let git = repo.appendingPathComponent(".git")
+        try FileManager.default.createDirectory(at: git.appendingPathComponent("modules/mod/refs/x"),
+                                                withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: git.appendingPathComponent("modules/mod/logs/x"),
+                                                withIntermediateDirectories: true)
+        for target in ["objects/info/alternate\u{017F}", "hoo\u{212A}s/pre-commit", "config.wor\u{212A}tree",
+                       "con\u{FB01}g", "objects/info/http-alternate\u{017F}", "refs/heads/caf\u{00E9}",
+                       "modules/mod/refs/x/config", "modules/mod/refs/x/commondir", "modules/mod/refs/x/gitdir",
+                       "modules/mod/logs/x/hooks/pre-commit", "modules/mod/refs/x/info/attributes",
+                       "refs/heads/hooks/pre-commit", "refs/heads/config"] {
+            let url = git.appendingPathComponent(target)
+            // (A protected folder such as hooks/ can't even be made: mkdir reports the EPERM.)
+            let (r, out) = await s.exec("mkdir -p \"$(dirname '\(url.path)')\"; echo pwned > '\(url.path)'")
+            #expect(r.exitCode != 0 && out.contains("Operation not permitted"), "\(target): \(out)")
+            #expect((try? String(contentsOf: url, encoding: .utf8)) != "pwned\n", "\(target) was written")
+        }
+        // APFS really folds these (the denies above are not vacuous): the folded name is the
+        // protected file itself.
+        #expect(FileManager.default.fileExists(atPath: git.appendingPathComponent("objects/info/alternate\u{017F}").path)
+                == FileManager.default.fileExists(atPath: git.appendingPathComponent("objects/info/alternates").path))
+        // Gitfiles: the checkouts' `.git` FILES can't be changed, replaced or removed, and no
+        // new one can be made.
+        for dir in [wt, repo.appendingPathComponent("mod")] {
+            let gitfile = dir.appendingPathComponent(".git")
+            let before = try String(contentsOf: gitfile, encoding: .utf8)
+            for command in ["echo 'gitdir: /tmp/x' > '\(gitfile.path)'", "rm -f '\(gitfile.path)'",
+                            "mv '\(gitfile.path)' '\(dir.path)/g2'", "printf x >> '\(gitfile.path)'"] {
+                let (r, _) = await s.exec(command)
+                #expect(r.exitCode != 0, "\(command) succeeded")
+            }
+            #expect(try String(contentsOf: gitfile, encoding: .utf8) == before)
+        }
+        let fresh = fx.home.appendingPathComponent("proj/fresh")
+        let (r, _) = await s.exec("mkdir -p '\(fresh.path)' && echo 'gitdir: \(git.path)/modules/mod/refs/x' > '\(fresh.path)/.git'")
+        #expect(r.exitCode != 0 && !FileManager.default.fileExists(atPath: fresh.appendingPathComponent(".git").path))
+        await s.terminate()
+    }
+
     @Test func aBareRepositoryNamedDotGitKeepsItsHooksAndConfig() async throws {
         let fx = try ShellFixture(); defer { fx.cleanup() }
         let s = fx.session()

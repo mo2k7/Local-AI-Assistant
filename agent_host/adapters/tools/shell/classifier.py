@@ -1074,8 +1074,18 @@ _GIT_ALLOW_RE = re.compile(
     + r"|bisect_[a-z_]+|index\.stash\.[0-9]+|next-index-[0-9]+)(?:\.lock)?$)", re.ASCII)
 #: Inside ``objects``: alternates files, and the objects / objects/info entries themselves
 #: (so a prepared folder can't be renamed into place with an alternates file inside).
-_GIT_INNER_DENY_RE = re.compile(
+_GIT_OBJECTS_DENY_RE = re.compile(
     r"\.git/" + _GIT_SUB + r"objects(?:/info(?:/(?:alternates|http-alternates))?)?$", re.ASCII)
+#: 78b addendum: what git reads as configuration or runs, at ANY depth under a git folder,
+#: so no allowlisted folder can be dressed up as a git folder a planted gitfile points at.
+_GIT_CONFIG_LIKE_RE = re.compile(
+    r"\.git/(?:.*/)?(?:(?:config|config\.worktree|commondir|gitdir)$|hooks(?:/|$))", re.ASCII)
+_GIT_INFO_DIR_RE = re.compile(r"\.git/(?:.*/)?info(?:/|$)", re.ASCII)
+#: What git writes in objects/info, re-allowed after the info deny (never alternates).
+_GIT_OBJECTS_INFO_RE = re.compile(
+    r"\.git/" + _GIT_SUB + r"objects/info/(?:[^/]+|commit-graphs/[^/]+)$", re.ASCII)
+#: 81f addendum: no name with a non-ASCII byte under a git folder, judged as written.
+_GIT_NON_ASCII_RE = re.compile(r"\.[gG][iI][tT]/.*[^ -~]", re.DOTALL)
 _GIT_INSIDE_FOLDED_RE = re.compile(r"\.git(?:/|$)", re.ASCII)
 
 
@@ -1083,12 +1093,23 @@ def git_dir_write_allowed(path: Path | str) -> bool:
     """Rulings 77j, 78b, 81f: False for a path inside any git folder (a component ending in
     ``.git``; or the entry itself) that ordinary git work doesn't write; True for
     allowlisted ones and for paths outside any git folder. Compared APFS-folded."""
+    if _GIT_NON_ASCII_RE.search(str(path)):
+        return False
     text = apfs_fold(str(path))
     if not _GIT_INSIDE_FOLDED_RE.search(text):
         return True
     if text.endswith(".git"):  # a git folder's entry, even inside an allowlisted folder
         return False
-    return bool(_GIT_ALLOW_RE.search(text)) and not _GIT_INNER_DENY_RE.search(text)
+    # The app's profile rules in order (a later match wins).
+    allowed = bool(_GIT_ALLOW_RE.search(text))
+    if _GIT_OBJECTS_DENY_RE.search(text) or _GIT_CONFIG_LIKE_RE.search(text) or _GIT_INFO_DIR_RE.search(
+            text):
+        allowed = False
+    if _GIT_OBJECTS_INFO_RE.search(text):
+        allowed = True
+    if _GIT_OBJECTS_DENY_RE.search(text) or _GIT_CONFIG_LIKE_RE.search(text):
+        allowed = False
+    return allowed
 
 
 def inside_git_dir(path: Path | str) -> bool:

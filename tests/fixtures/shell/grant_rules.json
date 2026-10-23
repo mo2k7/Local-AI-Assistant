@@ -521,7 +521,7 @@
     ]
   },
   "git_internal_paths": {
-    "comment": "Rulings 77j, 78b and 81f: paths inside a git folder. A git folder is ANY path component ending in '.git' (a working copy's .git and bare repositories named proj.git), plus, inside it, a linked worktree's worktrees/<n>/ and a submodule's modules/**/ (the same allowlist again). A run may write only 'writable' ones, and only inside a writable folder; every other path under such a folder stays denied ('protected'; config, config.worktree, commondir, gitdir and hooks always). Paths are compared folded the way APFS folds names ('fold': ſ→s, K→k, ß/ẞ→ss, ﬀ/ﬁ/ﬂ/ﬃ/ﬄ/ﬅ/ﬆ; İ and ı don't fold to i). 'bases' are the git folders every relative case is checked under.",
+    "comment": "Rulings 77j, 78b and 81f: paths inside a git folder. A git folder is ANY path component ending in '.git' (a working copy's .git and bare repositories named proj.git), plus, inside it, a linked worktree's worktrees/<n>/ and a submodule's modules/**/ (the same allowlist again). A run may write only 'writable' ones, and only inside a writable folder; every other path under such a folder stays denied ('protected'; config, config.worktree, commondir, gitdir and hooks always). Paths are compared folded the way APFS folds names ('fold': ſ→s, K→k, ß/ẞ→ss, ﬀ/ﬁ/ﬂ/ﬃ/ﬄ/ﬅ/ﬆ; İ and ı don't fold to i). 'bases' are the git folders every relative case is checked under. Addenda: config, config.worktree, commondir, gitdir and anything in or named hooks or info are denied at ANY depth under a git folder (objects/info's own files are re-allowed: packs, commit-graph, commit-graphs/*; never alternates), and any name with a non-ASCII byte under a git folder is denied as written (so no name APFS folds onto a protected one can be made; non-ASCII ref names fail).",
     "writable": [
       "index",
       "index.lock",
@@ -592,10 +592,15 @@
       "modules/m/refs/heads/main",
       "modules/a/b/HEAD",
       "modules/a/modules/c/objects/ab/cd",
-      "objects/info/alternateſs",
-      "refſ/x",
       "HEAD.locK",
-      "HEAD"
+      "HEAD",
+      "objects/info/commit-graph",
+      "objects/info/commit-graphs/graph-2.graph",
+      "objects/info/packs",
+      "modules/m/objects/info/packs",
+      "refs/heads/configure",
+      "refs/heads/hook",
+      "logs/refs/heads/information"
     ],
     "protected": [
       "config",
@@ -659,7 +664,24 @@
       "Objects/Info/ALTERNATEſ",
       "hookſ/pre-commit",
       "conﬁg",
-      "worktrees/w/objects/info/alternates"
+      "worktrees/w/objects/info/alternates",
+      "objects/info/alternateſs",
+      "refſ/x",
+      "refs/heads/config",
+      "refs/heads/hooks/x",
+      "logs/refs/heads/info/x",
+      "modules/m/refs/x/config",
+      "modules/m/refs/x/commondir",
+      "modules/m/refs/x/gitdir",
+      "modules/m/logs/x/hooks/pre-commit",
+      "modules/m/refs/x/info/exclude",
+      "refs/heads/café",
+      "refs/tags/v‐x",
+      "objects/ab/é",
+      "worktrees/w/refs/config.worktree",
+      "conFiG",
+      "Hooks",
+      "INFO/x"
     ],
     "bases": [
       "/Users/x/proj/.git/",
@@ -1283,5 +1305,82 @@
         "a\u0000"
       ]
     }
+  },
+  "gitmodules": {
+    "comment": "Ruling 78g: before `git submodule init`/`sync` (which copy .gitmodules URLs into .git/config) gets a config grant, both sides parse the repository's .gitmodules (at most 65536 bytes, read without following a symlink and only as a regular one-link file of the owner) and every url must be a network URL (the git_remote_argv rule). Unparseable (a continuation line, a NUL, a header with text after it, an include section, a quoted value that isn't one plain \"...\", an inline comment in a url value, any other line) or unsafe means no grant. No .gitmodules: nothing is copied, the grant stands.",
+    "cases": [
+      {
+        "text": "[submodule \"lib\"]\n\tpath = lib\n\turl = https://github.com/o/lib.git\n",
+        "ok": true
+      },
+      {
+        "text": "[submodule \"a\"]\n\tpath = a\n\turl = git@github.com:o/a.git\n[submodule \"b\"]\n\tpath = b\n\tURL = ssh://git@h/b.git\n\tbranch = main\n",
+        "ok": true
+      },
+      {
+        "text": "# comment\n; another\n\n[submodule \"q\"]\n\turl = \"https://e.com/q.git\"\n",
+        "ok": true
+      },
+      {
+        "text": "[submodule \"x\"]\n\tpath = x\n\tshallow\n\turl=https://e.com/x\n",
+        "ok": true
+      },
+      {
+        "text": "",
+        "ok": true
+      },
+      {
+        "text": "[submodule \"l\"]\n\turl = ../lib.git\n",
+        "ok": false
+      },
+      {
+        "text": "[submodule \"l\"]\n\turl = /Users/me/bare\n",
+        "ok": false
+      },
+      {
+        "text": "[submodule \"l\"]\n\turl = file:///Users/me/bare\n",
+        "ok": false
+      },
+      {
+        "text": "[submodule \"l\"]\n\turl = ext::sh -c touch% /tmp/x\n",
+        "ok": false
+      },
+      {
+        "text": "[submodule \"l\"]\n\turl = https://e.com/l.git\n[submodule \"m\"]\n\turl = bare\n",
+        "ok": false
+      },
+      {
+        "text": "[submodule \"l\"]\n\turl = https://e.com/\\\n\t../x\n",
+        "ok": false
+      },
+      {
+        "text": "[submodule \"l\"] url = https://e.com/l.git\n",
+        "ok": false
+      },
+      {
+        "text": "[include]\n\tpath = other\n",
+        "ok": false
+      },
+      {
+        "text": "[submodule \"l\"]\n\turl = \"https://e.com/a\" \"b\"\n",
+        "ok": false
+      },
+      {
+        "text": "[submodule \"l\"]\n\turl = https://e.com/l.git ; ../x\n",
+        "ok": false
+      },
+      {
+        "text": "[submodule \"l\"]\n\turl = https://e.com/l.git\u0000\n",
+        "ok": false
+      },
+      {
+        "text": "[submodule \"l\"]\n\tthis is not a key\n",
+        "ok": false
+      },
+      {
+        "text": "[submodule \"l\"]\n\turl =\n",
+        "ok": false
+      }
+    ]
   }
 }
