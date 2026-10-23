@@ -2,13 +2,29 @@ import Foundation
 import Testing
 @testable import AIAgentApp
 
+/// Waits (bounded) until the coordinator has flushed at least once, then a further quiet
+/// period, so a second, unwanted flush would also be observed. Frame intervals here are
+/// far longer than the gap between two `enqueue` hops even on a loaded machine, so the
+/// assertions test coalescing rather than scheduler timing.
+@MainActor
+private func waitForFlushes(
+    _ count: () -> Int, deadline: Duration = .seconds(3), quiet: Duration = .milliseconds(300)
+) async {
+    let clock = ContinuousClock()
+    let end = clock.now + deadline
+    while count() == 0 && clock.now < end {
+        try? await Task.sleep(for: .milliseconds(10))
+    }
+    try? await Task.sleep(for: quiet)
+}
+
 @Test
 @MainActor
 func streamingRenderCoordinatorCoalescesRapidUpdatesIntoSingleFlush() async {
     let coordinator = StreamingRenderCoordinator(
-        frameIntervalNanoseconds: 5_000_000,
-        heavyFrameIntervalNanoseconds: 10_000_000,
-        saturatedFrameIntervalNanoseconds: 15_000_000
+        frameIntervalNanoseconds: 150_000_000,
+        heavyFrameIntervalNanoseconds: 200_000_000,
+        saturatedFrameIntervalNanoseconds: 250_000_000
     )
     var applied: [(delta: String, finalText: String?, done: Bool)] = []
     let rowID = UUID()
@@ -30,7 +46,7 @@ func streamingRenderCoordinatorCoalescesRapidUpdatesIntoSingleFlush() async {
         applied.append((delta, finalText, done))
     }
 
-    try? await Task.sleep(nanoseconds: 40_000_000)
+    await waitForFlushes { applied.count }
 
     #expect(applied.count == 1)
     #expect(applied.first?.delta == "Hello")
@@ -71,9 +87,9 @@ func streamingRenderCoordinatorPrefersLongestSnapshotUnderReordering() async {
     // the LONGEST snapshot (== newest, since the server's accumulated text grows
     // monotonically) so a stale, shorter snapshot can never clobber a newer one.
     let coordinator = StreamingRenderCoordinator(
-        frameIntervalNanoseconds: 5_000_000,
-        heavyFrameIntervalNanoseconds: 10_000_000,
-        saturatedFrameIntervalNanoseconds: 15_000_000
+        frameIntervalNanoseconds: 150_000_000,
+        heavyFrameIntervalNanoseconds: 200_000_000,
+        saturatedFrameIntervalNanoseconds: 250_000_000
     )
     var applied: [(delta: String, finalText: String?, done: Bool)] = []
     let rowID = UUID()
@@ -86,7 +102,7 @@ func streamingRenderCoordinatorPrefersLongestSnapshotUnderReordering() async {
         rowID: rowID, delta: "", finalText: "Hello", isDone: false
     ) { delta, finalText, done in applied.append((delta, finalText, done)) }
 
-    try? await Task.sleep(nanoseconds: 40_000_000)
+    await waitForFlushes { applied.count }
 
     #expect(applied.count == 1)
     #expect(applied.first?.finalText == "Hello, world")
