@@ -928,8 +928,12 @@ capture, the mark annotation and the image/base64 encoding, and replies with `sc
 flags as a full perceive would: only the pixels are missing. A missing `want_image` means `true`, and
 only a JSON `false` turns the image off (a full perceive is the default and the safe reading). The backend sends it
 only where nothing reads the image: the pre-action check (it compares app, exact window title, host,
-targets and the guard verdict, all from elements) and `observe` polls (an expectation reads elements,
-never pixels). The model plans on, and completion is verified against, a full perceive, except a `read_text` continuation screen
+targets and the guard verdict, all from elements), `observe` polls (an expectation reads elements,
+never pixels), the settle re-read (A5) and a `complete_step` note's evidence check when an action
+follows in the same reply (A4). An action with no screen target (`open_app`, `navigate`, `wait`,
+`run_shell`, `focus_window`) that follows such a note looks once more, text only, so it is stamped
+with the app's latest `perceive_id` (C11), and is sent only if the app, window title and host are
+still the ones it was planned on. The model plans on, and completion is verified against, a full perceive, except a `read_text` continuation screen
 (it reuses the pre-check's image-less one and continues the read from the element list): an `observe`
 ends on one, and a pre-check that refuses to act is followed by exactly one full perceive before the
 model re-plans. The pre-check still looks at the screen afresh before every act; only its capture is
