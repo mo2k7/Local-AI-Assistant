@@ -1101,6 +1101,68 @@ actor ShellSession {
         return nil
     }
 
+    /// Ruling 78g: the most of a .gitmodules either side reads.
+    static let gitmodulesLimit = 65_536
+    static let gitmodulesRefusal = "This git submodule command was refused: .gitmodules has a URL that isn't a "
+        + "network URL (https://, ssh:// or user@host:path) or can't be read safely; nothing was run."
+    private static let gitmodulesKeyPattern = try? NSRegularExpression(pattern: "^[A-Za-z][A-Za-z0-9-]*\\z")
+
+    /// Ruling 78g: why a .gitmodules can't be copied into config; nil when every URL is a
+    /// network URL. Identical to the backend's `command_parts.gitmodules_problem` (pinned by
+    /// grant_rules.json "gitmodules").
+    static func gitmodulesProblem(_ text: String) -> String? {
+        guard text.utf8.count <= gitmodulesLimit, !text.utf8.contains(0) else { return gitmodulesRefusal }
+        let blank: (Character) -> Bool = { $0 == " " || $0 == "\t" }
+        for raw in text.replacingOccurrences(of: "\r\n", with: "\n")
+            .split(separator: "\n", omittingEmptySubsequences: false).map(String.init) {
+            let line = String(raw.drop(while: blank).reversed().drop(while: blank).reversed())
+            if line.isEmpty || line.hasPrefix("#") || line.hasPrefix(";") { continue }
+            if raw.hasSuffix("\\") { return gitmodulesRefusal }
+            if line.hasPrefix("[") {
+                let inner = line.dropFirst().drop(while: blank).lowercased()
+                if !line.hasSuffix("]") || line.filter({ $0 == "]" }).count != 1 || inner.hasPrefix("include") {
+                    return gitmodulesRefusal
+                }
+                continue
+            }
+            let parts = line.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
+            let key = String(parts[0].drop(while: blank).reversed().drop(while: blank).reversed())
+            guard gitmodulesKeyPattern?.firstMatch(in: key, range: NSRange(key.startIndex..., in: key)) != nil
+            else { return gitmodulesRefusal }
+            guard key.lowercased() == "url" else { continue }
+            guard parts.count == 2 else { return gitmodulesRefusal }
+            var value = String(parts[1].drop(while: blank).reversed().drop(while: blank).reversed())
+            guard !value.isEmpty else { return gitmodulesRefusal }
+            if value.contains("\"") {
+                guard value.count >= 2, value.hasPrefix("\""), value.hasSuffix("\""),
+                      !value.dropFirst().dropLast().contains("\""), !value.contains("\\")
+                else { return gitmodulesRefusal }
+                value = String(value.dropFirst().dropLast())
+            } else if value.contains("#") || value.contains(";") {
+                return gitmodulesRefusal
+            }
+            if !gitRemoteSafe(value) { return gitmodulesRefusal }
+        }
+        return nil
+    }
+
+    /// Ruling 78g: for `git submodule init`/`sync`, every .gitmodules URL must be safe (read
+    /// only as an untouched regular file: no symlink, one link, the owner's).
+    static func gitmodulesCheck(_ argv: [String], configs: [URL]) -> String? {
+        guard argv.count >= 2, argv[1] == "submodule", case .success(let pos) = gitConfigPositionals(argv),
+              let verb = pos.first, verb == "init" || verb == "sync" else { return nil }
+        for config in configs {
+            let gitDir = config.deletingLastPathComponent()
+            guard gitDir.lastPathComponent == ".git" else { return gitmodulesRefusal }
+            let path = gitDir.deletingLastPathComponent().appendingPathComponent(".gitmodules").path
+            guard lexists(path) else { continue }
+            guard let bytes = readUntouchedFile(path, limit: gitmodulesLimit + 1), bytes.count <= gitmodulesLimit,
+                  gitmodulesProblem(String(decoding: bytes, as: UTF8.self)) == nil
+            else { return gitmodulesRefusal }
+        }
+        return nil
+    }
+
     /// Ruling 78f extension: the most of a .git/config the remote-name check reads.
     static let configParseLimit = 262_144
     private static let remoteHeaderPattern = try? NSRegularExpression(
@@ -1181,6 +1243,7 @@ actor ShellSession {
         let sets = configs.map { Self.configuredRemotes(ofConfig: $0.path) }
         let remotes = sets.dropFirst().reduce(sets.first ?? []) { $0.intersection($1) }
         if let problem = Self.gitRemoteProblem(argv, remotes: remotes) { return .failure(problem) }
+        if let problem = Self.gitmodulesCheck(argv, configs: configs) { return .failure(problem) }
         guard let git = basePath.split(separator: ":").map({ String($0) + "/git" })
             .first(where: { FileManager.default.isExecutableFile(atPath: $0) })
         else { return .failure("git was not found on the shell's PATH; nothing was run.") }

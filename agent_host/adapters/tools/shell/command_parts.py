@@ -906,6 +906,93 @@ def git_remote_problem(argv: Sequence[str], *, remotes: frozenset[str] = frozens
     return None
 
 
+#: Ruling 78g: the most of a .gitmodules the classifier reads.
+GITMODULES_LIMIT = 65_536
+GITMODULES_TEXT = (
+    "runs git submodule init/sync, which copies the URLs in .gitmodules into the repository's "
+    "config, and .gitmodules has a URL that isn't a network URL (https://, ssh:// or "
+    "user@host:path) or can't be read safely, so it gets no grant; the owner can run it"
+)
+_GITMODULES_KEY = re.compile(r"[A-Za-z][A-Za-z0-9-]*")
+
+
+def gitmodules_problem(text: str) -> str | None:
+    """Ruling 78g: why a .gitmodules can't be copied into config (an unparseable line or a
+    URL that isn't a network URL); None when every URL is safe. Identical to the app's
+    ``ShellSession.gitmodulesProblem`` (pinned by grant_rules.json "gitmodules")."""
+    if len(text.encode("utf-8", "surrogatepass")) > GITMODULES_LIMIT or "\x00" in text:
+        return GITMODULES_TEXT
+    for raw in text.replace("\r\n", "\n").split("\n"):
+        line = raw.strip(" \t")
+        if not line or line[0] in "#;":
+            continue
+        if raw.endswith("\\"):
+            return GITMODULES_TEXT
+        if line.startswith("["):
+            if not line.endswith("]") or line.count("]") != 1 or line[1:].lstrip(" \t").lower().startswith(
+                    "include"):
+                return GITMODULES_TEXT
+            continue
+        key, eq, value = line.partition("=")
+        key = key.strip(" \t")
+        if not _GITMODULES_KEY.fullmatch(key):
+            return GITMODULES_TEXT
+        if key.lower() != "url":
+            continue
+        value = value.strip(" \t")
+        if not eq or not value:
+            return GITMODULES_TEXT
+        if '"' in value:
+            if len(value) < 2 or value[0] != '"' or value[-1] != '"' or '"' in value[1:-1] \
+                    or "\\" in value:
+                return GITMODULES_TEXT
+            value = value[1:-1]
+        elif "#" in value or ";" in value:
+            return GITMODULES_TEXT
+        if not git_remote_safe(value):
+            return GITMODULES_TEXT
+    return None
+
+
+def read_untouched_file(path: str, limit: int) -> bytes | None:
+    """A file a sandboxed run could have touched, read only when it is (without following a
+    symlink) a regular file of this user with one link; None otherwise (missing included).
+    Over ``limit`` bytes also gives None."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or st.st_uid != os.getuid():
+            return None
+        data = os.read(fd, limit + 1)
+        return None if len(data) > limit else data
+    finally:
+        os.close(fd)
+
+
+def _gitmodules_check(words: Sequence[str], config_paths: Sequence[str]) -> str | None:
+    """Ruling 78g: for `git submodule init`/`sync`, every .gitmodules URL must be safe."""
+    parsed = _git_config_positionals(words)
+    if not isinstance(parsed, list) or words[1] != "submodule" or parsed[:1] not in (["init"], ["sync"]):
+        return None
+    for config in config_paths:
+        git_dir = os.path.dirname(config)
+        if os.path.basename(git_dir) != ".git":
+            return GITMODULES_TEXT
+        gitmodules = os.path.join(os.path.dirname(git_dir), ".gitmodules")
+        if not os.path.lexists(gitmodules):
+            continue  # nothing to copy
+        data = read_untouched_file(gitmodules, GITMODULES_LIMIT)
+        if data is None:
+            return GITMODULES_TEXT
+        problem = gitmodules_problem(data.decode("utf-8", "replace"))
+        if problem is not None:
+            return problem
+    return None
+
+
 def git_config_run(
     command: str, config_paths: Sequence[str], *, roots: Sequence[Path | str] = ()
 ) -> GitConfigRun | str:
@@ -927,7 +1014,7 @@ def git_config_run(
         return GIT_CONFIG_FORM_TEXT
     # Ruling 78f extension: a remote name counts only when the repository configures it.
     remotes = frozenset.intersection(*(configured_remotes_of(p) for p in paths))
-    problem = git_remote_problem(words, remotes=remotes)
+    problem = git_remote_problem(words, remotes=remotes) or _gitmodules_check(words, paths)
     if problem is not None:
         return problem
     return GitConfigRun(argv=tuple(words), paths=paths)

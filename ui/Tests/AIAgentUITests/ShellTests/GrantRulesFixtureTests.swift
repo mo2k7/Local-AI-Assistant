@@ -102,6 +102,16 @@ private func fixturePathDirs() throws -> [String] {
     #expect(disagreements.isEmpty, "\(disagreements.count): \(disagreements.prefix(10))")
 }
 
+/// Ruling 78g: the shared .gitmodules rule (backend twin: test_shell_final_wave.py).
+@Test func appAppliesTheSharedGitmodulesRule() throws {
+    let section = try #require(try rules()["gitmodules"] as? [String: Any])
+    for case let item as [String: Any] in try #require(section["cases"] as? [Any]) {
+        let text = try #require(item["text"] as? String)
+        let ok = try #require(item["ok"] as? Bool)
+        #expect((ShellSession.gitmodulesProblem(text) == nil) == ok, "\(text.debugDescription)")
+    }
+}
+
 /// Ruling 82a: the shared command-text rule (backend twin: test_shell_final_wave.py).
 @Test func appAppliesTheSharedCommandTextRule() throws {
     let cases = try #require(try rules()["command_text"] as? [String: Any])

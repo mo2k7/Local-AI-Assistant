@@ -84,6 +84,41 @@ struct ShellRemoteRuleTests {
         await s.terminate()
     }
 
+    /// Ruling 78g: `git submodule init` runs (with its config grant) only when every
+    /// .gitmodules URL is a network URL; a local URL, a symlinked or hard-linked .gitmodules
+    /// is refused and nothing is copied into config.
+    @Test func submoduleInitOnlyCopiesNetworkURLs() async throws {
+        let fx = try ShellFixture(); defer { fx.cleanup() }
+        let s = fx.session()
+        let repo = try makeRepo(at: fx.home.appendingPathComponent("proj/repo"))
+        let config = repo.appendingPathComponent(".git/config")
+        _ = await s.exec("cd '\(repo.path)'")
+        func initRun() async -> ShellRunResult {
+            var request = ShellRunRequest(runId: UUID().uuidString, command: "", timeout: 30,
+                                          extraWritePaths: [config], allowNetwork: false, background: false)
+            request.gitArgv = ["git", "submodule", "init"]
+            return await s.run(request) { _ in }
+        }
+        let modules = repo.appendingPathComponent(".gitmodules")
+        try "[submodule \"lib\"]\n\tpath = lib\n\turl = ../bare\n".write(to: modules, atomically: true, encoding: .utf8)
+        #expect(await initRun().refused != nil)
+        let other = repo.appendingPathComponent("other")
+        try "[submodule \"lib\"]\n\tpath = lib\n\turl = https://example.invalid/lib.git\n"
+            .write(to: other, atomically: true, encoding: .utf8)
+        try FileManager.default.removeItem(at: modules)
+        try FileManager.default.createSymbolicLink(at: modules, withDestinationURL: other)
+        #expect(await initRun().refused != nil, "a symlinked .gitmodules was read")
+        try FileManager.default.removeItem(at: modules)
+        try FileManager.default.linkItem(at: other, to: modules)
+        #expect(await initRun().refused != nil, "a hard-linked .gitmodules was read")
+        #expect(!((try? String(contentsOf: config, encoding: .utf8)) ?? "").contains("submodule"))
+        try FileManager.default.removeItem(at: modules)
+        try FileManager.default.copyItem(at: other, to: modules)
+        let ok = await initRun()
+        #expect(ok.refused == nil, "\(ok)")
+        await s.terminate()
+    }
+
     /// A configured remote (the owner's own) is still fine as a name.
     @Test func aConfiguredRemoteNameStillGetsTheConfigRun() async throws {
         let fx = try ShellFixture(); defer { fx.cleanup() }

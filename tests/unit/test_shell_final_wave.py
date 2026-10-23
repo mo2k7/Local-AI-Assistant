@@ -343,3 +343,35 @@ def test_backend_agrees_with_the_differential_corpus() -> None:
         assert git_dir_write_allowed(path) is allowed, path
     for text, ok in corpus["command_text_ok"]:
         assert (command_text_problem(text) is None) is ok, repr(text)
+
+
+# --- Ruling 78g: submodule init/sync only when every .gitmodules URL is a network URL ------
+
+
+def test_gitmodules_rule_matches_the_shared_fixture() -> None:
+    from agent_host.adapters.tools.shell.command_parts import gitmodules_problem
+
+    for case in _rules()["gitmodules"]["cases"]:
+        assert (gitmodules_problem(case["text"]) is None) is case["ok"], case["text"]
+
+
+def test_submodule_init_gets_a_grant_only_for_network_urls(repo) -> None:
+    from agent_host.adapters.tools.shell.command_parts import git_config_run
+
+    home, repo = repo
+    config = str(repo / ".git" / "config")
+    for command in ("git submodule init", "git submodule sync", "git submodule init lib"):
+        assert not isinstance(git_config_run(command, [config]), str), command  # no .gitmodules
+    (repo / ".gitmodules").write_text('[submodule "lib"]\n\tpath = lib\n\turl = ../lib.git\n')
+    for command in ("git submodule init", "git submodule sync", "git submodule init lib"):
+        assert isinstance(git_config_run(command, [config]), str), command
+    (repo / ".gitmodules").write_text('[submodule "lib"]\n\tpath = lib\n\turl = https://e.com/lib.git\n')
+    assert not isinstance(git_config_run("git submodule init", [config]), str)
+    # A .gitmodules that is a symlink or a hard link to another file is never read.
+    (repo / ".gitmodules").unlink()
+    (repo / "other").write_text('[submodule "lib"]\n\turl = https://e.com/lib.git\n')
+    (repo / ".gitmodules").symlink_to(repo / "other")
+    assert isinstance(git_config_run("git submodule init", [config]), str)
+    (repo / ".gitmodules").unlink()
+    (repo / ".gitmodules").hardlink_to(repo / "other")
+    assert isinstance(git_config_run("git submodule init", [config]), str)
