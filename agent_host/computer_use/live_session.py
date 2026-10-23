@@ -64,6 +64,7 @@ from agent_host.computer_use.reasoner import (
     HistoryItem,
     InvalidTurn,
     TurnPlan,
+    _q,  # the one quoting helper for model-written text (cap, JSON-quote, one line)
 )
 from agent_host.computer_use.screen_state import Element, ScreenState, is_container
 from agent_host.computer_use.types import NO_SETTLE_KEYS, SessionPolicy
@@ -91,6 +92,9 @@ _SETTLE_CHECKED = frozenset({"click", "double_click", "key", "navigate"})
 _MAX_NOTE_CHARS = 300
 #: Ignored-call names listed in the history note; the rest are only counted.
 _MAX_IGNORED_NAMES = 8
+#: A refused ``done`` names at most this many open plan steps, each cut to this length.
+_MAX_LISTED_STEPS = 10
+_MAX_STEP_TITLE_CHARS = 160
 
 
 class _History(list[HistoryItem]):
@@ -109,14 +113,15 @@ class _History(list[HistoryItem]):
 
 @dataclass(frozen=True)
 class SessionOutcome:
-    """How a session ended. ``verified`` says how ``done`` was confirmed."""
+    """How a session ended. ``verified`` says how ``done`` was confirmed; ``"partial"`` is a
+    ``done`` refused because plan steps were still open (``error`` names them)."""
 
     ok: bool
     summary: str
     evidence: str
     steps: int
     error: str
-    verified: Literal["exact", "visual", "none"]
+    verified: Literal["exact", "visual", "partial", "none"]
     checkpoint_id: str = ""
 
 
@@ -139,6 +144,12 @@ class _SessionFailed(Exception):
     def __init__(self, message: str) -> None:
         super().__init__(message)
         self.message = message
+
+
+class _SessionBudget(_SessionFailed):
+    """The session ran out of budget (the governor, the host's model calls, or too many
+    refused proposals in a row). With a plan, the owner gets a partial receipt (what is
+    done, what is not) instead of the bare reason."""
 
 
 class _Stopped(Exception):
@@ -216,6 +227,49 @@ class _UndoEntry:
 def _one_line(text: object, limit: int = _MAX_NOTE_CHARS) -> str:
     flat = " ".join(str(text).split())
     return flat if len(flat) <= limit else flat[:limit] + "…"
+
+
+def _listed_titles(titles: Sequence[str]) -> str:
+    """Plan step titles are the model's own text: one line each, capped, JSON-quoted (so a
+    title can't pass for part of the receipt), and only the first few are listed (the rest
+    are counted)."""
+    listed = "; ".join(_q(_one_line(t, _MAX_STEP_TITLE_CHARS)) for t in titles[:_MAX_LISTED_STEPS])
+    more = len(titles) - _MAX_LISTED_STEPS
+    return listed + (f" (+{more} more)" if more > 0 else "")
+
+
+def _not_finished_text(titles: Sequence[str]) -> str:
+    return f"Not finished: {_listed_titles(titles)}"
+
+
+def _stopped_part(reason: str) -> str:
+    body = _one_line(reason.removeprefix("Stopped").lstrip(": ").rstrip(" ."), 400)
+    return f"Stopped: {body}" if body else "Stopped"
+
+
+def _audit_receipt(reason: str, done: int, pending_ids: Sequence[str]) -> str:
+    """The receipt with no model-written text: the reason (host wording), a count of done
+    steps, and the open steps' ids and count. This is what the audit log's plain ``error``
+    carries; the full receipt goes under ``text`` and is hashed."""
+    parts = [_stopped_part(reason)]
+    if done:
+        parts.append(f"Done: {done} step{'s' if done != 1 else ''}")
+    if pending_ids:
+        ids = ", ".join(pending_ids[:_MAX_LISTED_STEPS])
+        more = len(pending_ids) - _MAX_LISTED_STEPS
+        count = f"{len(pending_ids)} step{'s' if len(pending_ids) != 1 else ''}"
+        parts.append(f"Not finished: {count} ({ids}{f' +{more} more' if more > 0 else ''})")
+    return ". ".join(parts)
+
+
+def _partial_receipt(reason: str, done: Sequence[str], remaining: Sequence[str]) -> str:
+    """``Stopped: <reason>. Done: <titles>. Not finished: <titles>`` (empty parts omitted)."""
+    parts = [_stopped_part(reason)]
+    if done:
+        parts.append(f"Done: {_listed_titles(done)}")
+    if remaining:
+        parts.append(_not_finished_text(remaining))
+    return ". ".join(parts)
 
 
 def _centre(frame: tuple[float, float, float, float]) -> tuple[float, float]:
@@ -500,6 +554,12 @@ class LiveSession:
         self._owner_drives = 0
         self._abort_message: str | None = None
         self._refused_in_row = 0
+        # Refused ``done`` calls count on their own (denied or stale proposals have a counter of
+        # their own): in a row without progress, and progress is a plan step newly completed
+        # or any act executed since the last refused done.
+        self._refused_dones = 0
+        self._refused_done_progress: tuple[int, int] = (0, 0)
+        self._partial_reason: str | None = None  # why a partial end stopped (for the audit)
         self._ran = False
         self.controls = SessionControls(on_change=self._publish_state, on_steer=self._on_steer)
 
@@ -693,7 +753,7 @@ class LiveSession:
                     await self._restore_progress(task)
                 await self._save_progress()
                 outcome = await self._loop(task)
-                final = "done"
+                final = "done" if outcome.ok else "failed"  # a partial end is not a success
             except _Stopped:
                 self._governor.stop()
                 if self._abort_message is not None:
@@ -704,6 +764,8 @@ class LiveSession:
                         error=STOPPED_BY_OWNER, verified="none",
                     )
                 final = "stopped"
+            except _SessionBudget as failure:
+                outcome = self._budget_ended(failure.message)
             except _SessionFailed as failure:
                 outcome = self._failed(failure.message)
             except Exception as exc:  # model/API/IPC/audit errors end the session cleanly
@@ -755,6 +817,10 @@ class LiveSession:
         self._saved_progress = True
 
     def _end_of_session(self, outcome: SessionOutcome | None, final: str) -> None:
+        free_text = {
+            "summary": outcome.summary if outcome else "",
+            "evidence": outcome.evidence if outcome else "",
+        }
         record = {
             "type": "computer_session_end",
             "outcome": final,  # done / failed / stopped (audit only; the UI sees "stopped")
@@ -770,11 +836,18 @@ class LiveSession:
             "checkpoint_writes": self._checkpoint_writes,
             "reused_read_screens": self._reused_read_screens,
             "error": outcome.error if outcome else "cancelled",
-            "text": {
-                "summary": outcome.summary if outcome else "",
-                "evidence": outcome.evidence if outcome else "",
-            },
+            "text": free_text,
         }
+        if outcome is not None and outcome.verified == "partial":
+            # The receipt carries the model's own step titles: free text, so it goes under
+            # "text" (hashed unless the owner opted in) and the plain error keeps ids and counts.
+            free_text["error"] = outcome.error
+            book = self.notebook
+            record["error"] = _audit_receipt(
+                self._partial_reason or "",
+                len(book.completed_titles()) if book is not None else 0,
+                book.pending_steps() if book is not None else (),
+            )
         try:
             self._audit(record)
         except Exception:  # the outcome stands; never mask it with an audit failure
@@ -786,6 +859,22 @@ class LiveSession:
         # Protocol C8 (Ruling 56): the session always ends in state "stopped"; success was
         # already shown as ui.done{summary} and failure as ui.error{text}.
         self._set_activity("stopped")
+
+    def _receipt(self, reason: str) -> str | None:
+        """``Stopped: <reason>. Done: ... Not finished: ...`` when a plan exists, else ``None``."""
+        book = self.notebook
+        done = book.completed_titles() if book is not None else ()
+        remaining = book.remaining_titles() if book is not None else ()
+        return _partial_receipt(reason, done, remaining) if done or remaining else None
+
+    def _budget_ended(self, reason: str) -> SessionOutcome:
+        """A budget or refusal limit ended the session. With a plan, say what is done and what
+        is not (``verified="partial"``); without one, report the reason exactly as before."""
+        receipt = self._receipt(reason)
+        if receipt is None:
+            return self._failed(reason)
+        self._partial_reason = reason
+        return replace(self._failed(receipt), verified="partial")
 
     def _failed(self, message: str) -> SessionOutcome:
         outcome = SessionOutcome(
@@ -841,7 +930,7 @@ class LiveSession:
                     await self._save_progress()
                     state, acted_last = None, False
                     continue
-                raise _SessionFailed(self._governor_message(why))
+                raise _SessionBudget(self._governor_message(why))
             self._step += 1
             acted_last = False
             self._emit_quietly(
@@ -939,19 +1028,46 @@ class LiveSession:
             if action.name == "done":
                 if self.controls.stopped:
                     raise _Stopped
-                if self.notebook is not None and self.notebook.pending_steps():
-                    self._refused_in_row += 1
-                    note = "Task has unfinished plan steps: " + ", ".join(self.notebook.pending_steps())
-                    self._history.append(HistoryItem(action, False, note))
-                    if self._refused_in_row >= self._policy.max_refused_in_row:
-                        raise _SessionFailed(note)
-                    continue
                 try:
-                    return await self._finish(action)
+                    outcome = await self._finish(action, state)
                 except _OwnerHold:
                     await self._hold_backoff()
                     state = None  # look again after the hold; the model confirms done
                     continue
+                if outcome.verified != "partial":
+                    return outcome
+                # Refused: plan steps are still open. The session goes on, and the model is
+                # told which, to finish them or to explain (ask_user). Repeated refusals with
+                # no progress between them (own counter: a step newly completed, or an act
+                # executed) end it with the partial receipt.
+                progress = (
+                    self._executed,
+                    len(self.notebook.completed_titles()) if self.notebook is not None else 0,
+                )
+                if progress != self._refused_done_progress:
+                    self._refused_dones = 0
+                self._refused_done_progress = progress
+                self._refused_dones += 1
+                # The instruction comes first: the model's view of a note is cut at a fixed
+                # length, and it is the long list of titles that should be cut, not the hint.
+                self._history.append(HistoryItem(
+                    action, False,
+                    "done was refused. Complete the open steps (complete_step needs a quote "
+                    "visible on the current screen), or use ask_user to tell the owner why they "
+                    f"cannot be completed. {outcome.error}",
+                ))
+                if self._refused_dones >= self._policy.max_refused_in_row:
+                    # Out of patience: end with the same receipt as any other limit. The
+                    # model's own summary and evidence stay on the outcome.
+                    reason = (
+                        "the agent kept calling done with plan steps still open "
+                        f"({self._refused_dones} in a row)"
+                    )
+                    self._partial_reason = reason
+                    outcome = replace(outcome, error=self._receipt(reason) or outcome.error)
+                    self._emit_quietly("error", text=outcome.error)
+                    return outcome
+                continue
             if action.name == "ask_user":
                 try:
                     await self._ask_owner(action)
@@ -1029,7 +1145,7 @@ class LiveSession:
             self._routine_expected = item["expect"]
             return TurnPlan((), action, ())
         if self._policy.max_model_calls is not None and self._model_calls >= self._policy.max_model_calls:
-            raise _SessionFailed("The host model-call budget was reached; progress was retained")
+            raise _SessionBudget("The host model-call budget was reached; progress was retained")
         self._model_calls += 1
         started = time.monotonic()
         try:
@@ -1366,7 +1482,7 @@ class LiveSession:
             self._routine.clear()
             self._emit_quietly("step", index=self._step, text=note, status="skipped")
             if self._refused_in_row >= self._policy.max_refused_in_row:
-                raise _SessionFailed(note)
+                raise _SessionBudget(note)
             return None
         if (self._recovery.blocked(action, state)
                 or (self._uncertain_action and action.name not in {"read_text", "wait"})):
@@ -1375,7 +1491,7 @@ class LiveSession:
             self._history.append(HistoryItem(action, False, note, notice=True))
             self._routine.clear()
             if self._refused_in_row >= self._policy.max_refused_in_row:
-                raise _SessionFailed(note)
+                raise _SessionBudget(note)
             return None
         verdict = self._guard.check(action, state)
         permission = assess_permission(self._scope, action, state, verdict)
@@ -1386,7 +1502,7 @@ class LiveSession:
             self._audit({"type": "computer_scope_denied", "action": action.name,
                          "scope": self._scope.mode})
             if self._refused_in_row >= self._policy.max_refused_in_row:
-                raise _SessionFailed("Repeated actions outside the approved task scope; nothing further was done")
+                raise _SessionBudget("Repeated actions outside the approved task scope; nothing further was done")
             return None
         secure = _is_secure(_receiving_element(action, state))
         signature = _signature(action, state)
@@ -1485,7 +1601,7 @@ class LiveSession:
     def _count_refused(self) -> None:
         self._refused_in_row += 1
         if self._refused_in_row >= self._policy.max_refused_in_row:
-            raise _SessionFailed(
+            raise _SessionBudget(
                 "Stopped: the agent kept proposing actions that were denied or no longer on "
                 f"screen ({self._refused_in_row} in a row)"
             )
@@ -2454,20 +2570,35 @@ class LiveSession:
             PlannedAction(name="owner_undo", args={}, intent=f"undo {name}"), True, done_note))
         self._ui.emit("step", index=self._step, text=done_note, status="done")
 
-    async def _finish(self, action: PlannedAction) -> SessionOutcome:
-        """Accept ``done`` only with evidence and a final successful perceive."""
+    async def _finish(self, action: PlannedAction, planned: ScreenState) -> SessionOutcome:
+        """Accept ``done`` only when every plan step is complete, the evidence is on the
+        final screen, and that final perceive succeeded. ``planned`` is the screen the model
+        planned this ``done`` on (what the loop handed the reasoner); the "visual" fallback
+        compares the final screen with that one, never with whatever was perceived last.
+
+        With a plan and steps still open this returns ``ok=False`` / ``verified="partial"``
+        and the error ``Not finished: <open step titles>`` (no final look is needed); the
+        caller decides whether the session goes on. Each step was verified when
+        ``complete_step`` ran, so steps are not re-checked on the final screen: a task that
+        spans several apps can still finish.
+        """
         summary = str(action.args["summary"])
         evidence = str(action.args["evidence"])
+        remaining = self.notebook.remaining_titles() if self.notebook is not None else ()
+        if remaining:
+            return SessionOutcome(
+                ok=False, summary=summary, evidence=evidence, steps=self._executed,
+                error=_not_finished_text(remaining), verified="partial",
+            )
         if self._uncertain_action:
             raise _SessionFailed("Completion cannot be confirmed while an earlier action has an uncertain outcome")
-        planned = self._latest_state
         final = await self._perceive()
         if self.controls.stopped:
             raise _Stopped
         visible = [v for e in final.elements if not e.secure for v in (e.label, e.value) if v]
         visible.extend(v for v in (final.window_title, final.url) if v)
         exact = any(evidence in value for value in visible)
-        if not exact and (not final.screenshot_png_b64 or planned is None or final.fingerprint() != planned.fingerprint()):
+        if not exact and (not final.screenshot_png_b64 or final.fingerprint() != planned.fingerprint()):
             raise _SessionFailed("Completion evidence was not verified on the final screen; inspect remaining work")
         verified: Literal["exact", "visual"] = "exact" if exact else "visual"
         self._audit(
