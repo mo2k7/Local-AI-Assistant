@@ -1473,5 +1473,25 @@
         "ok": false
       }
     ]
+  },
+  "home_protected": {
+    "comment": "Ruling 83e: home paths a write is protected for (the classifier's _is_protected_home): top-level home dot entries and ~/Library, EXCEPT inside ~/Library/Mobile Documents and ~/Library/CloudStorage (iCloud Drive and file providers hold the owner's documents and nothing there runs automatically). The .git, sensitive-name and PEM rules still apply inside them.",
+    "protected": [
+      "{home}/.zshrc",
+      "{home}/.ssh/config",
+      "{home}/Library",
+      "{home}/Library/LaunchAgents/x.plist",
+      "{home}/Library/Mobile Documents",
+      "{home}/Library/CloudStorage",
+      "{home}/library/mobile documents",
+      "{home}/Library/Keychains/login.keychain-db"
+    ],
+    "allowed": [
+      "{home}/Library/Mobile Documents/com~apple~CloudDocs/report.docx",
+      "{home}/Library/CloudStorage/Dropbox/notes.txt",
+      "{home}/LIBRARY/Mobile Documents/com~apple~CloudDocs/x",
+      "{home}/Documents/a.txt",
+      "{home}/proj/.env"
+    ]
   }
 }

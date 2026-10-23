@@ -572,3 +572,36 @@ async def test_card_hints_a_carried_variable_an_elevated_run_wont_have(h: Harnes
     assert any("virtualenv" in r for r in reasons), reasons
     await h.run("rm notes.txt")           # not elevated: exports apply, no hint
     assert not any("clean environment" in r for r in h.approver.requests[-1].reasons)
+
+
+# --- Ruling 83e: iCloud Drive and file-provider folders are ordinary user folders ---------
+
+
+def test_icloud_and_cloud_storage_are_not_protected_home(tmp_path) -> None:
+    from agent_host.adapters.tools.shell.classifier import _Analysis, _Resolver
+
+    home = tmp_path.resolve() / "home"
+    home.mkdir()
+    analyzer = _Analysis(home, [home / "proj"], home, _Resolver())
+    cases = _rules()["home_protected"]
+    for path in cases["protected"]:
+        assert analyzer._is_protected_home(Path(path.replace("{home}", str(home)))), path
+    for path in cases["allowed"]:
+        assert not analyzer._is_protected_home(Path(path.replace("{home}", str(home)))), path
+
+
+def test_a_write_into_icloud_drive_is_an_ordinary_outside_write(tmp_path) -> None:
+    from agent_host.adapters.tools.shell.classifier import classify
+
+    home = tmp_path.resolve() / "home"
+    docs = home / "Library" / "Mobile Documents" / "com~apple~CloudDocs"
+    docs.mkdir(parents=True)
+    (home / "proj").mkdir()
+    r = classify(f"cp notes.txt '{docs}/notes.txt'", cwd=home / "proj", allowed_roots=[home / "proj"],
+                 home=home)
+    assert r.refusal is None and r.outside_writes == (str(docs / "notes.txt"),), r
+    agents = home / "Library" / "LaunchAgents"
+    agents.mkdir(parents=True)
+    r = classify(f"cp x.plist '{agents}/x.plist'", cwd=home / "proj", allowed_roots=[home / "proj"],
+                 home=home)
+    assert "writes a protected file" in " ".join(r.reasons) or r.refusal or r.outside_writes, r

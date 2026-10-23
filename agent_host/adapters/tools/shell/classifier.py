@@ -1465,8 +1465,14 @@ class _Analysis:
         p, h = _short_form(path), _short_form(self.home).rstrip("/")
         if not p.startswith(h + "/"):
             return False
-        first = p[len(h) + 1:].split("/", 1)[0]
-        return first.startswith(".") or first == "library"
+        parts = p[len(h) + 1:].split("/")
+        # Ruling 83e: iCloud Drive and file-provider folders hold the owner's documents and
+        # nothing in them runs automatically: inside them a write is an ordinary one (the
+        # .git and sensitive-name rules still apply).
+        if (len(parts) > 2 and parts[0] == "library"
+                and parts[1] in ("mobile documents", "cloudstorage")):
+            return False
+        return parts[0].startswith(".") or parts[0] == "library"
 
     def _broad_folder(self, path: Path) -> bool:
         """Ruling 77: an existing folder that is or contains home, a refused system root
