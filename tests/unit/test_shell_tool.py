@@ -1010,3 +1010,19 @@ async def test_done_output_cr_overwrites_and_long_osc_never_reveal_secrets(h: Ha
     for secret in ("abcdefghijklmnopqrstuvwxyz0123", _ANTHROPIC, _OPENAI):
         assert not [secret[i:i + 8] for i in range(len(secret) - 7) if secret[i:i + 8] in out]
     assert out.endswith("[control sequence removed]\nlast line\n")
+
+
+def test_schema_description_says_when_exported_variables_carry_over():
+    """Only commands with no network, outside writes or `open` keep exported variables, and
+    the model must set variables inside any other command (the description once said all
+    exports carried over)."""
+    schema = json.loads(
+        (Path(__file__).resolve().parents[2] / "schemas" / "shell.json").read_text("utf-8")
+    )
+    description = schema["description"]
+    assert (
+        "Exported variables carry over to commands that need no network, outside writes or "
+        "`open`; such commands start from a clean environment (set variables inside the "
+        "command, e.g. `source .venv/bin/activate && pip install …`)."
+    ) in description
+    assert "`cd` and exported variables carry over" not in description
