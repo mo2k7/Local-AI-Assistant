@@ -177,6 +177,8 @@ are denied.
 - It must be the mouse-up being dispatched right now, matching a real mouse-down on the same live card. Valid requests offer **Allow once**, **Allow for this task** where supported, and **Deny** immediately. There is no hover, dwell or scroll-to-unlock requirement (owner-directed simplification, 2026-10-21).
 - The keyboard never approves, and voice never approves.
 - Moving the pointer, scrolling, or calling an Accessibility action never approves anything. If the card moves or changes during a click, that click is invalidated.
+- A warp of the pointer (it moved without a real event) refuses the next click, on the card too, until a real move enters the card or a control from outside (R80/R88b/R98).
+- Actions granted by an owner-approved task `scope` skip the card but still write a `computer_guard` audit record (`scope: true`). In research scope, Enter in a page's search field keeps its card, because pages choose their own AX roles.
 
 **What the card shows:**
 

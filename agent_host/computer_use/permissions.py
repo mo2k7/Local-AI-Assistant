@@ -115,8 +115,11 @@ def assess_permission(
         return PermissionDecision(search and verdict is None)
     if action.name == "key":
         combo = str(action.args.get("combo", ""))
+        # A page chooses its own AX roles, so a "search field" may be a comment or
+        # post box: submitting it keeps the guard card. Searches can instead
+        # navigate to a search URL on an allowed host.
         if search and combo in {"return", "enter", "keypad_enter"}:
-            return PermissionDecision(True, preapproved=True)
+            return PermissionDecision(True)
         return PermissionDecision(combo in _NAVIGATION_KEYS and verdict is None)
     if action.name in {"scroll", "read_text", "select_text"}:
         return PermissionDecision(verdict is None)

@@ -140,6 +140,25 @@ async def test_live_scope_preapproved_navigation_still_audits_before_act():
     assert h.prompt.asked == []
     kinds = [kind for kind, _ in h.log.events]
     assert kinds.index("audit") < kinds.index("act")
+    # The scope grant replaces the card, not the guard record.
+    guards = [r for r in h.audits if r.get("type") == "computer_guard"]
+    assert [(g["category"], g["decision"], g.get("scope")) for g in guards] == [
+        ("send_submit", "task", True)
+    ]
+
+
+def test_research_search_field_submit_keeps_the_guard_card():
+    # Page content picks its own AX role, so "AXSearchField" is not proof of a search box.
+    state = screen(
+        el(1, "AXSearchField", "Search", focused=True),
+        app="Safari",
+        bundle="com.apple.Safari",
+        url="https://www.example.com",
+    )
+    decision = assess(
+        {"mode": "research", "hosts": ["www.example.com"]}, "key", {"combo": "return"}, state
+    )
+    assert decision.allowed and not decision.preapproved
 
 
 @pytest.mark.parametrize(

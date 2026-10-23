@@ -1847,17 +1847,29 @@ private func cmdKey(_ keyCode: CGKeyCode, tagged: Bool = false,
     #expect(armedContinuous)
 }
 
-@MainActor @Test func directOwnerClickDoesNotDependOnPriorPointerLocation() throws {
+@MainActor @Test func teleportedPointerCannotApproveUntilRealEntryOntoCard() throws {
     let (model, recorder, clock) = makeModel()
     model.apply(kind: "guard", payload: guardPayload())
     let card = CGRect(x: 600, y: 600, width: 420, height: 240)
     model.realPointerMoved(start: CGPoint(x: 500, y: 500), end: CGPoint(x: 590, y: 700), card: card)
+    // Starts away from the last real end: the cursor was warped onto the card.
     model.realPointerMoved(start: CGPoint(x: 700, y: 700), end: CGPoint(x: 705, y: 700), card: card)
     recorder.nextEventNumber += 1
-    let n = recorder.nextEventNumber
-    model.noteMouseDown(try #require(mouseEvent(.leftMouseDown, number: n, at: clock.uptime)),
+    let warped = recorder.nextEventNumber
+    model.noteMouseDown(try #require(mouseEvent(.leftMouseDown, number: warped, at: clock.uptime)),
                         onGuardCard: true, at: CGPoint(x: 850, y: 800))
-    realUp(model, recorder, n) { model.guardChoice("once") }
+    realUp(model, recorder, warped) { model.guardChoice("once") }
+    #expect(recorder.guards.isEmpty)
+    #expect(model.rejectionNote != nil)
+
+    // A real move from outside onto the card clears the lockout; a direct click then approves.
+    model.realPointerMoved(start: CGPoint(x: 850, y: 800), end: CGPoint(x: 560, y: 800), card: card)
+    model.realPointerMoved(start: CGPoint(x: 560, y: 800), end: CGPoint(x: 850, y: 800), card: card)
+    recorder.nextEventNumber += 1
+    let real = recorder.nextEventNumber
+    model.noteMouseDown(try #require(mouseEvent(.leftMouseDown, number: real, at: clock.uptime)),
+                        onGuardCard: true, at: CGPoint(x: 850, y: 800))
+    realUp(model, recorder, real) { model.guardChoice("once") }
     #expect(recorder.guards.count == 1)
     #expect(model.rejectionNote == nil)
 }
