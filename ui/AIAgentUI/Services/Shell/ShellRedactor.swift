@@ -548,24 +548,31 @@ struct ShellRedactor: @unchecked Sendable {      // NSRegularExpression is immut
         return (out, omitted)
     }
 
-    /// Where a head cut mid-line ends: after its last line break; a >16 KiB last line keeps
-    /// all but its last token.
-    static func byteCutEnd(_ bytes: [UInt8]) -> Int {
-        if let lastBreak = bytes.lastIndex(where: { $0 == 0x0A || $0 == 0x0D }), bytes.count - lastBreak - 1 <= 16_384 {
-            return lastBreak + 1
-        }
-        if bytes.count <= 16_384 { return 0 }
-        return (bytes.lastIndex(where: { $0 == 0x20 || $0 == 0x09 || $0 == 0x0A || $0 == 0x0D }) ?? -1) + 1
+    /// A byte that can be part of a secret token (`A-Z a-z 0-9 _ - + / = . ~ : @`, or any
+    /// non-ASCII byte); anything else ends a token.
+    private static func isTokenByte(_ b: UInt8) -> Bool {
+        b >= 0x80 || (0x30...0x39).contains(b) || (0x41...0x5A).contains(b) || (0x61...0x7A).contains(b)
+            || "_-+/=.~:@".utf8.contains(b)
     }
 
-    /// Where a tail cut mid-line starts: after its first line break; a >16 KiB first line
-    /// loses only its first token.
+    /// Where a head cut mid-line ends: after its last line break when that is within the
+    /// last 16 KiB; otherwise after the last token boundary there (a long minified line
+    /// loses only its cut token), or 16 KiB before the end when there is none.
+    static func byteCutEnd(_ bytes: [UInt8]) -> Int {
+        let floor = max(0, bytes.count - 16_384)
+        if let lastBreak = bytes[floor...].lastIndex(where: { $0 == 0x0A || $0 == 0x0D }) { return lastBreak + 1 }
+        if floor == 0, bytes.count <= 16_384, !bytes.contains(where: { !isTokenByte($0) }) { return 0 }
+        if let boundary = bytes[floor...].lastIndex(where: { !isTokenByte($0) }) { return boundary + 1 }
+        return floor
+    }
+
+    /// Where a tail cut mid-line starts: after its first line break when that is within the
+    /// first 16 KiB; otherwise after the first token boundary there, or 16 KiB in.
     static func byteCutStart(_ bytes: [UInt8]) -> Int {
-        if let firstBreak = bytes.firstIndex(where: { $0 == 0x0A || $0 == 0x0D }), firstBreak <= 16_384 {
-            return firstBreak + 1
-        }
-        if bytes.count <= 16_384 { return bytes.count }
-        return (bytes.firstIndex(where: { $0 == 0x20 || $0 == 0x09 || $0 == 0x0A || $0 == 0x0D }) ?? (bytes.count - 1)) + 1
+        let ceiling = min(bytes.count, 16_384)
+        if let firstBreak = bytes[..<ceiling].firstIndex(where: { $0 == 0x0A || $0 == 0x0D }) { return firstBreak + 1 }
+        if let boundary = bytes[..<ceiling].firstIndex(where: { !isTokenByte($0) }) { return boundary + 1 }
+        return ceiling
     }
 
     /// Where the incomplete last line of a capped output starts (that line is

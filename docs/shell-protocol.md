@@ -178,8 +178,13 @@ is dropped when:
 - it arrives after `shell.done`.
 
 The run messages (`shell.output`, `shell.done`, `shell.stop`, `shell.jobs`) answer runs
-the backend started, so the per-connection IPC rate limit (30 requests per 10 s by
-default) neither counts nor refuses them. The Settings RPCs (§3.5) stay limited.
+the backend started, so they don't count against the per-connection IPC rate limit (30
+requests per 10 s by default). Rulings 76h/76i: they (and computer use's `screen_state` /
+`act_result` replies) have their own high-capacity bucket instead, 2,000 per 10 s per
+connection; a flood beyond it is dropped without stalling valid runs, and a message for an
+unknown run or with a stale `seq` is still dropped cheaply. The owner's `tool.confirm`,
+`computer.control` and `computer.stop` are protected separately, so a reply flood never
+starves them. The Settings RPCs (§3.5) and every other RPC stay at 30 per 10 s.
 
 ### 3.1 `shell.output`
 
@@ -219,7 +224,7 @@ default) neither counts nor refuses them. The Settings RPCs (§3.5) stay limited
 | `hint` | string | E.g. the TCC hint for `Operation not permitted` under Desktop, Documents or Downloads. |
 | `git_quarantined` | int, optional | Ruling 77e: new `.git` folders the run created that failed the post-run check (not a real directory inside its repository, a hook other than git's `*.sample` files, or a config key that runs a program) and that the app moved aside to `.git.quarantined-<timestamp>`; the notice is in `hint`. Audited as a count. |
 | `background_pid` | int | Background runs: the job's pid. Absent when no job was found (below). |
-| `log_path` | string | Background runs: where the job's output goes. Ruling 82f: sent for EVERY background run, also when the job is already gone. |
+| `log_path` | string | Background runs: where the job's output goes. Ruling 82f: sent for EVERY background run, also when the job is already gone. The app creates the log itself (`O_CREAT|O_EXCL|O_NOFOLLOW`, mode 0600) and hands it to the job as fd 4; it reads the log only through the descriptor it kept, and only while the path still names that file (same dev/inode, one link, the owner's uid, a regular file). Otherwise the model gets `[the job's log was replaced; not shown]` and nothing is read (82f addendum). |
 | `background_exited` | bool, optional | Ruling 82f: the background job had already exited when the app looked for it. `exit_code` is then the job's own (from its status file; null if it left none) and `output` ends with the redacted tail of its log. The backend reports `ok: false`, "The background command exited immediately with code N", and records no job (S4b: a background run without `background_pid` is never listed as running). |
 
 Only the first `shell.done` for a waiting run counts. Malformed fields are coerced

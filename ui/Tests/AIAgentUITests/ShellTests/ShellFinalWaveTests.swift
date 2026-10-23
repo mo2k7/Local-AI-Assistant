@@ -166,6 +166,37 @@ struct ShellBackgroundJobReportTests {
         await s.terminate()
     }
 
+    /// Ruling 82f addendum: the app never reads a log the job replaced. The job swaps its
+    /// log for a hard link to a file outside the roots and exits at once: nothing from that
+    /// file reaches the model, and the fixed "replaced" text is shown instead.
+    @Test func aLogReplacedByAHardLinkToASecretIsNeverRead() async throws {
+        let fx = try ShellFixture(); defer { fx.cleanup() }
+        let s = fx.session()
+        // A private file the job can name (inside the roots, so the sandbox allows the link).
+        let secret = fx.home.appendingPathComponent("private/secret.txt")
+        try FileManager.default.createDirectory(at: secret.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try "OUTSIDE-SECRET-82f-7d1e0c55\n".write(to: secret, atomically: true, encoding: .utf8)
+        let runId = "hl-\(UUID().uuidString)"
+        let log = "\"$TMPDIR\"job-\(runId).log"
+        for (index, swap) in ["rm -f \(log); ln '\(secret.path)' \(log)",
+                              "rm -f \(log); ln -s '\(secret.path)' \(log)"].enumerated() {
+            let id = runId + "-\(index)"
+            let (r, _) = await s.exec(swap.replacingOccurrences(of: runId, with: id) + "; echo before-exit; exit 3",
+                                      background: true, runId: id)
+            #expect(r.backgroundExited, "\(r)")
+            #expect(!r.modelOutput.contains("OUTSIDE-SECRET"), "\(r.modelOutput)")
+            #expect(r.modelOutput.contains("the job's log was replaced; not shown"), "\(r.modelOutput)")
+        }
+        // The hard link really was made (the secret now has two names), so a path-based
+        // read would have shown it.
+        var st = stat()
+        #expect(lstat(secret.path, &st) == 0 && st.st_nlink == 2, "the hard link was not created")
+        // Control: an untouched log is read.
+        let (ok, _) = await s.exec("echo plain-log-line; exit 4", background: true)
+        #expect(ok.backgroundExited && ok.exitCode == 4 && ok.modelOutput.contains("plain-log-line"), "\(ok)")
+        await s.terminate()
+    }
+
     @Test func aRunningJobHasALogPathAndLaterReportsItsExitCode() async throws {
         let fx = try ShellFixture(); defer { fx.cleanup() }
         let s = fx.session()

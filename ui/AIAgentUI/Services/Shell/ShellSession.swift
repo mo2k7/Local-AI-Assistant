@@ -302,12 +302,26 @@ actor ShellSession {
         // on fd 3. The command can tamper with it — that only steers the NEXT
         // command's cwd/env, which are re-validated — but it can't forge the end
         // of the run or a job pid (no in-band marker).
-        guard let report = StateReportPipe() else { return refuse("The shell could not start (pipe).") }
+        // Ruling 82f addendum: a background job's log is created and opened by the app
+        // (never followed, never pre-existing) and handed to the job as fd 4; the app reads
+        // it only through the fd it keeps, after checking the path is still that file.
+        var jobLog: JobLog?
+        if r.background {
+            guard let log = JobLog.create(at: logURL(for: r.runId).path) else {
+                return refuse("The background job's log file could not be created; nothing was run.")
+            }
+            jobLog = log
+        }
+        guard let report = StateReportPipe() else { jobLog?.close(); return refuse("The shell could not start (pipe).") }
         let profile = profileMaker(extraWritePaths: resolvedExtra, allowNetwork: r.allowNetwork,
                                    allowOpen: r.allowOpen)
         let launched = ShellProcess.launch(script: script, environment: env, workingDirectory: cwd,
-                                           childFd3: report.childFd, disclaim: disclaim, profile: profile)
+                                           childFd3: report.childFd, childFd4: jobLog?.fd, disclaim: disclaim,
+                                           profile: profile)
         report.closeChildEnd()
+        if let jobLog {
+            if case .success = launched { keepJobLog(jobLog, runId: r.runId) } else { jobLog.close() }
+        }
         let process: ShellProcess
         switch launched {
         case .success(let p): process = p
@@ -387,7 +401,10 @@ actor ShellSession {
         lastCwd = newCwd
 
         var modelOutput = collector.modelOutput
-        if backgroundExited { modelOutput += Self.logTail(logURL(for: r.runId)) }
+        if backgroundExited {
+            modelOutput += jobLogs[r.runId]?.tail(limit: Self.logTailBytes) ?? JobLog.replacedText
+            dropJobLog(r.runId)
+        }
         let hint = Self.commandHint(output: modelOutput, command: r.command, cwd: newCwd, home: home,
                                     exitCode: exitCode)
         var result = ShellRunResult(exitCode: exitCode, durationMs: Self.ms(since: started), cwd: newCwd,
@@ -416,34 +433,39 @@ actor ShellSession {
         return Int32(String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines))
     }
 
-    /// The redacted end of a job log (Ruling 82f): the last `logTailBytes`, its cut first
-    /// line dropped, one redaction pass (the model text's own pipeline).
-    static func logTail(_ log: URL) -> String {
-        guard let data = readRegularFile(log.path, limit: logTailBytes, tail: true), !data.bytes.isEmpty else { return "" }
-        var bytes = data.bytes
-        if data.cut, let newline = bytes.firstIndex(of: 0x0A) { bytes.removeSubrange(...newline) }
-        let (text, _) = ShellRedactor.shared.modelText(raw: bytes, truncatedBytes: 0)
-        return (data.cut ? "…\n" : "") + text
+    /// Ruling 82f: the app-held logs of this session's background jobs (bounded).
+    private var jobLogs: [String: JobLog] = [:]
+    private var jobLogOrder: [String] = []
+    static let maxHeldJobLogs = 64
+
+    private func keepJobLog(_ log: JobLog, runId: String) {
+        jobLogs[runId] = log
+        jobLogOrder.append(runId)
+        while jobLogOrder.count > Self.maxHeldJobLogs { dropJobLog(jobLogOrder[0]) }
     }
 
-    /// A regular file's first (or last) `limit` bytes, opened without following a symlink.
-    private static func readRegularFile(_ path: String, limit: Int, tail: Bool = false) -> (bytes: [UInt8], cut: Bool)? {
-        let fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
+    private func dropJobLog(_ runId: String) {
+        jobLogs.removeValue(forKey: runId)?.close()
+        jobLogOrder.removeAll { $0 == runId }
+    }
+
+    /// Ruling 82f addendum: a file a sandboxed run could have touched is read only when it
+    /// is, without following a symlink, a regular file of this user with one link (never a
+    /// hard link to someone else's file); nil otherwise.
+    static func readUntouchedFile(_ path: String, limit: Int) -> [UInt8]? {
+        let fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
         guard fd >= 0 else { return nil }
         defer { close(fd) }
         var st = stat()
-        guard fstat(fd, &st) == 0, (st.st_mode & S_IFMT) == S_IFREG else { return nil }
-        let size = Int(st.st_size)
-        let start = tail ? max(0, size - limit) : 0
-        guard lseek(fd, off_t(start), SEEK_SET) >= 0 else { return nil }
-        var buffer = [UInt8](repeating: 0, count: min(limit, max(size - start, 0)))
+        guard fstat(fd, &st) == 0, (st.st_mode & S_IFMT) == S_IFREG, st.st_nlink == 1, st.st_uid == getuid()
+        else { return nil }
+        var buffer = [UInt8](repeating: 0, count: max(0, min(limit, Int(st.st_size))))
         let n = buffer.withUnsafeMutableBytes { Darwin.read(fd, $0.baseAddress, $0.count) }
-        guard n >= 0 else { return nil }
-        return (Array(buffer.prefix(n)), start > 0)
+        return n >= 0 ? Array(buffer.prefix(n)) : nil
     }
 
     private static func readRegularFile(_ path: String, limit: Int) -> Data? {
-        readRegularFile(path, limit: limit, tail: false).map { Data($0.bytes) }
+        readUntouchedFile(path, limit: limit).map { Data($0) }
     }
 
     /// S4b hook: `env_overrides` are for their one run. A variable the report
@@ -557,7 +579,7 @@ actor ShellSession {
             return Self.startupScript + "\n" + trap
                 + "__aia_c=\(Self.quoted(r.command))\n"
                 + "( trap \"builtin printf %d \\$? > \(status)\" EXIT; trap '' HUP; eval \"$__aia_c\" ) </dev/null "
-                + "> \(Self.quoted(logURL(for: r.runId).path)) 2>&1 3>&- &\n"
+                + ">&4 2>&1 3>&- 4>&- &\n"
                 + "unset __aia_c\n"
         }
         return Self.startupScript + "\n" + trap + r.command + "\n"
@@ -893,6 +915,7 @@ actor ShellSession {
         if let running { running.process.queue.async { running.collector.finish(.stopped) } }
         await backgroundJobs.stopAll(grace: graceSeconds)
         if let running { await running.process.terminate(grace: graceSeconds, keepGroups: []) }
+        for runId in Array(jobLogs.keys) { dropJobLog(runId) }
         try? FileManager.default.removeItem(at: sessionDir)
     }
 
@@ -1729,6 +1752,74 @@ private final class CollectorBox: @unchecked Sendable {
     var collector: RunCollector? {
         get { lock.withLock { stored } }
         set { lock.withLock { stored = newValue } }
+    }
+}
+/// Ruling 82f addendum: a background job's log, created by the app (O_CREAT|O_EXCL|
+/// O_NOFOLLOW, mode 0600, appended to) and handed to the job as fd 4. The app keeps the
+/// fd and the file's (dev, inode); it reads the log only through that fd, and only while
+/// the path is still that same file with one link, owned by this user and regular. A
+/// sandboxed run that replaced it (e.g. with a hard link to a secret) gets nothing read.
+final class JobLog: @unchecked Sendable {
+    static let replacedText = "[the job's log was replaced; not shown]\n"
+
+    let path: String
+    let fd: Int32
+    private let device: dev_t
+    private let inode: ino_t
+    private let lock = NSLock()
+    private var closed = false
+
+    private init(path: String, fd: Int32, device: dev_t, inode: ino_t) {
+        self.path = path
+        self.fd = fd
+        self.device = device
+        self.inode = inode
+    }
+
+    static func create(at path: String) -> JobLog? {
+        let opened = open(path, O_RDWR | O_APPEND | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        guard opened >= 0 else { return nil }
+        // Kept above the child's fixed descriptors (0-4), so the spawn's dup of the
+        // state-report pipe onto fd 3 can never overwrite it before it is dup'd onto fd 4.
+        let fd = fcntl(opened, F_DUPFD_CLOEXEC, 10)
+        Darwin.close(opened)
+        guard fd >= 0 else { unlink(path); return nil }
+        var st = stat()
+        guard fstat(fd, &st) == 0 else { Darwin.close(fd); return nil }
+        return JobLog(path: path, fd: fd, device: st.st_dev, inode: st.st_ino)
+    }
+
+    /// The path still names the file this log was created as (and nothing else links it).
+    var isIntact: Bool {
+        var st = stat()
+        guard lstat(path, &st) == 0 else { return false }
+        return st.st_dev == device && st.st_ino == inode && st.st_nlink == 1 && st.st_uid == getuid()
+            && (st.st_mode & S_IFMT) == S_IFREG
+    }
+
+    /// The redacted end of the log (its last `limit` bytes, a cut first line dropped), or
+    /// the fixed "replaced" text when the path no longer names this file.
+    func tail(limit: Int) -> String {
+        lock.lock(); defer { lock.unlock() }
+        guard !closed, isIntact else { return Self.replacedText }
+        var st = stat()
+        guard fstat(fd, &st) == 0 else { return Self.replacedText }
+        let size = Int(st.st_size)
+        let start = max(0, size - limit)
+        var buffer = [UInt8](repeating: 0, count: size - start)
+        let n = buffer.withUnsafeMutableBytes { pread(fd, $0.baseAddress, $0.count, off_t(start)) }
+        guard n > 0 else { return "" }
+        var bytes = Array(buffer.prefix(n))
+        if start > 0, let newline = bytes.firstIndex(of: 0x0A) { bytes.removeSubrange(...newline) }
+        let (text, _) = ShellRedactor.shared.modelText(raw: bytes, truncatedBytes: 0)
+        return (start > 0 ? "…\n" : "") + text
+    }
+
+    func close() {
+        lock.lock(); defer { lock.unlock() }
+        guard !closed else { return }
+        closed = true
+        Darwin.close(fd)
     }
 }
 #endif
