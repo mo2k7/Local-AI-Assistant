@@ -1021,8 +1021,8 @@ def test_schema_description_says_when_exported_variables_carry_over():
     )
     description = schema["description"]
     assert (
-        "Exported variables carry over to commands that need no network, outside writes or "
-        "`open`; such commands start from a clean environment (set variables inside the "
-        "command, e.g. `source .venv/bin/activate && pip install …`)."
+        "Exported variables carry over to the next command, except that commands needing "
+        "network, outside writes or `open` start from a clean environment (set variables "
+        "inside the command, e.g. `source .venv/bin/activate && pip install …`)."
     ) in description
     assert "`cd` and exported variables carry over" not in description
