@@ -1262,6 +1262,7 @@ actor ShellSession {
     private static let urlKeyPattern = try? NSRegularExpression(
         pattern: #"(?s)^[ \t]*([Uu][Rr][Ll]|[Pp][Uu][Ss][Hh][Uu][Rr][Ll])[ \t]*=[ \t]*([^ \t;#].*)\z"#)
     private static let inlineCommentPattern = try? NSRegularExpression(pattern: #"[ \t]+[;#]"#)
+    private static let urlSectionPattern = try? NSRegularExpression(pattern: #"^[ \t]*\[[ \t]*[Uu][Rr][Ll][ \t."\]]"#)
 
     /// A config value with an inline comment dropped and one plain `"…"` pair removed
     /// (the backend's `command_parts._config_value`).
@@ -1288,6 +1289,10 @@ actor ShellSession {
         let lines = text.replacingOccurrences(of: "\r\n", with: "\n")
             .split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
         if lines.contains(where: { $0.hasSuffix("\\") }) { return [] }
+        // Ruling 78f addendum 3: any `[url "…"]` section (insteadOf) could rewrite a safe URL.
+        if lines.contains(where: { line in
+            urlSectionPattern?.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)) != nil
+        }) { return [] }
         var urls: [String: [(key: String, value: String)]] = [:]
         var current: String?
         for line in lines {
@@ -2228,6 +2233,8 @@ final class ConfigSnapshot: @unchecked Sendable {
             list.contains { $0.key == "url" }
                 && list.filter { $0.key == "url" || $0.key == "pushurl" }.allSatisfy { ShellSession.gitRemoteSafe($0.value ?? "") }
         }.keys)
+        // Ruling 78f addendum 3: no `[url "…"]` (insteadOf / pushInsteadOf) in the result at all.
+        if entries.contains(where: { $0.section == "url" }) { return ShellSession.configResultRefusal }
         let touched = Set(entries.filter { !before.contains($0) && $0.section == "remote" }.compactMap(\.subsection))
         if !touched.subtracting(valid).isEmpty { return ShellSession.configResultRefusal }
         for entry in entries {

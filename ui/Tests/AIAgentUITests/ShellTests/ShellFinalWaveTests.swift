@@ -776,6 +776,9 @@ struct ShellConfigResultTests {
         // Ruling 78f addendum 2: a url-less remote named by a branch (git reads it as a path).
         "[remote \"x\"]\n\tpromisor = true\n[branch \"main\"]\n\tremote = x\n",
         "[extensions]\n\tpartialclone = bare\n",
+        // Ruling 78f addendum 3: insteadOf rewrites a safe URL into a local path.
+        "[url \"/tmp/x\"]\n\tinsteadOf = https://github.com/\n",
+        "[url \"/tmp/x/\"]\n\tpushInsteadOf = https://example.invalid/\n",
     ]
     static let writers: [[String]] = [
         ["git", "config", "user.name", "Someone"], ["git", "remote", "add", "up", "https://example.invalid/u.git"],

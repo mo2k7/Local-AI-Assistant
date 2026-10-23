@@ -819,6 +819,10 @@ _REMOTE_HEADER = re.compile(r'[ \t]*\[[ \t]*[Rr][Ee][Mm][Oo][Tt][Ee][ \t]+"([A-Z
 _URL_KEY = re.compile(r"[ \t]*([Uu][Rr][Ll]|[Pp][Uu][Ss][Hh][Uu][Rr][Ll])[ \t]*=[ \t]*([^ \t;#].*)")
 
 
+#: Ruling 78f addendum 3: a `[url "…"]` (or legacy `[url.…]`) section header.
+_URL_SECTION = re.compile(r"[ \t]*\[[ \t]*[Uu][Rr][Ll][ \t.\"\]]")
+
+
 def _config_value(raw: str) -> str:
     """A config value with an inline ``;``/``#`` comment dropped and one plain ``"…"`` pair
     removed (anything fancier stays as written, so it fails the URL check)."""
@@ -839,6 +843,8 @@ def configured_remotes(text: str) -> frozenset[str]:
     lines = text.replace("\r\n", "\n").split("\n")
     if any(line.endswith("\\") for line in lines):
         return frozenset()
+    if any(_URL_SECTION.match(line) for line in lines):
+        return frozenset()  # Ruling 78f addendum 3: insteadOf could rewrite any URL
     urls: dict[str, list[tuple[str, str]]] = {}
     current: str | None = None
     for line in lines:

@@ -1166,7 +1166,7 @@
     ]
   },
   "git_config_remotes": {
-    "comment": "Ruling 78f extension: the bounded parse of a repository's .git/config that finds its configured remotes. A remote counts only from a header-only line [remote \"<name>\"] (name [A-Za-z0-9][A-Za-z0-9._-]*, section name any case) followed, before the next section header, by a url = <non-empty> line (key any case). Any line ending in a backslash, a NUL, or a file over 262144 bytes makes the result empty (fail closed: an unknown name then gets the network-URL check). Ruling 78f addendum 2: a remote counts only when it has at least one url and every url and pushurl it has is a network URL (the git_remote_argv rule); an inline ';'/'#' comment after a value is dropped.",
+    "comment": "Ruling 78f extension: the bounded parse of a repository's .git/config that finds its configured remotes. A remote counts only from a header-only line [remote \"<name>\"] (name [A-Za-z0-9][A-Za-z0-9._-]*, section name any case) followed, before the next section header, by a url = <non-empty> line (key any case). Any line ending in a backslash, a NUL, or a file over 262144 bytes makes the result empty (fail closed: an unknown name then gets the network-URL check). Ruling 78f addendum 2: a remote counts only when it has at least one url and every url and pushurl it has is a network URL (the git_remote_argv rule); an inline ';'/'#' comment after a value is dropped. Ruling 78f addendum 3: a repository config with ANY [url \"…\"] section (insteadOf/pushInsteadOf can rewrite a safe URL into a local path) counts no remote at all, so remote-name slots fall back to the URL check.",
     "cases": [
       {
         "config": "[core]\n\tbare = false\n[remote \"origin\"]\n\turl = https://e.com/r.git\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n[branch \"main\"]\n\tremote = origin\n",
@@ -1257,6 +1257,24 @@
         "config": "[remote \"o\"]\n\turl = https://e.com/o # c\n\tpushurl = git@h:o.git\n",
         "remotes": [
           "o"
+        ]
+      },
+      {
+        "config": "[remote \"origin\"]\n\turl = https://github.com/o/r.git\n[url \"/tmp/x\"]\n\tinsteadOf = https://github.com/\n",
+        "remotes": []
+      },
+      {
+        "config": "[URL \"/tmp/x/\"]\n\tpushInsteadOf = git@github.com:\n[remote \"origin\"]\n\turl = git@github.com:o/r.git\n",
+        "remotes": []
+      },
+      {
+        "config": "[url.foo]\n\tinsteadOf = bar\n[remote \"origin\"]\n\turl = https://e.com/r\n",
+        "remotes": []
+      },
+      {
+        "config": "[remote \"origin\"]\n\turl = https://e.com/r\n[urls]\n\tx = y\n",
+        "remotes": [
+          "origin"
         ]
       }
     ]
