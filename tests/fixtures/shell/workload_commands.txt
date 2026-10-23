@@ -1,0 +1,914 @@
+# Shell tool workload corpus: what a coding / file-management agent really runs.
+# Loaded by tests/unit/shell_perf_workload.py (load_corpus).
+#
+# Format: one command per line. "#@ section=<name> cwd=<key>" sets the context for
+# the lines after it (cwd keys: app, app_src, app_venv, app_web, home, code, leaky,
+# project, secretproj, outside). "#" starts a comment line. Inside a command,
+# "⏎" stands for a newline, "␍" for a carriage return and "<BASE>" for the
+# workload's temporary root. Commands are only classified, never executed.
+
+#@ section=typical cwd=app
+# --- git: status / branch -------------------------------------------------
+git status
+git status --short
+git status -s
+git status -sb
+git status --porcelain
+git status --porcelain=v2 --branch
+git status --short --untracked-files=no
+git status -- src
+git -C src status
+git -C ~/code/app status --short
+git --no-pager status
+git branch
+git branch -a
+git branch -r
+git branch -vv
+git branch --show-current
+git branch --list 'feat/*'
+git branch --list 'fix/*' -v
+git branch --merged main
+git branch --no-merged
+git branch --contains HEAD
+git branch --sort=-committerdate
+git branch --format='%(refname:short)'
+# --- git: log --------------------------------------------------------------
+git log
+git log --oneline
+git log --oneline -5
+git log --oneline -20
+git log -1
+git log -3 --stat
+git log -p -2
+git log --oneline --graph --decorate --all
+git log --oneline --graph -15
+git log --since='2 weeks ago' --oneline
+git log --author='Dev Person' --oneline
+git log --format='%h %an %s' -10
+git log --pretty=format:'%h %ad | %s%d [%an]' --date=short
+git log --pretty=oneline -n 10
+git log --name-only -3
+git log --name-status -5
+git log --follow -- src/app/main.py
+git log -S'get_token' --oneline
+git log -G'timeout' --oneline -- src
+git log main..feature/search --oneline
+git log origin/main..HEAD --oneline
+git log --reverse --oneline -10
+git log --merges --oneline -5
+git log --no-merges --oneline -10
+git log --stat --summary -1
+git log -L 1,20:src/app/main.py
+git --no-pager log --oneline -10
+git -P log -5
+git log --oneline -- src/app/api
+git log --grep='fix' --oneline
+git log --shortstat -5
+# --- git: diff / show ---------------------------------------------------------
+git diff
+git diff --stat
+git diff --cached
+git diff --staged
+git diff HEAD
+git diff HEAD~1
+git diff HEAD~3..HEAD
+git diff main
+git diff main...feature/search
+git diff --name-only
+git diff --name-status HEAD~1
+git diff --word-diff
+git diff -U10 src/app/main.py
+git diff -- src/app/main.py
+git diff --stat HEAD~5
+git diff --check
+git diff --no-color
+git diff --color-words
+git diff origin/main
+git diff --cached --stat
+git diff -w
+git diff --ignore-all-space HEAD~1
+git show
+git show HEAD
+git show --stat
+git show HEAD~1
+git show HEAD --name-only
+git show HEAD:README.md
+git show HEAD:src/app/main.py
+git show main:pyproject.toml
+git show v2.0
+git show --format=%B -s HEAD
+git show HEAD~2 -- src/app/main.py
+git show --oneline --stat HEAD
+# --- git: other subcommands -----------------------------------------------------
+git add -A
+git add src/app/main.py
+git add .
+git commit -m 'fix: handle timeout'
+git commit --amend --no-edit
+git checkout -b feature/new-thing
+git checkout main
+git switch main
+git switch -c fix/bug
+git stash
+git stash list
+git stash pop
+git merge feature/search
+git rebase main
+git rebase -i HEAD~3
+git reset HEAD~1
+git reset --hard origin/main
+git restore src/app/main.py
+git restore --staged .
+git cherry-pick abc1234
+git revert HEAD
+git tag v2.1
+git tag
+git remote -v
+git remote show origin
+git fetch
+git fetch --all --prune
+git pull
+git pull --rebase origin main
+git push
+git push -u origin HEAD
+git push --force-with-lease
+git clone https://github.com/example/repo.git
+git clone git@github.com:example/repo.git /tmp/repo
+git blame src/app/main.py
+git rev-parse HEAD
+git rev-parse --abbrev-ref HEAD
+git rev-parse --show-toplevel
+git ls-files
+git ls-files | wc -l
+git shortlog -sn
+git describe --tags
+git config user.email
+git config --get remote.origin.url
+git worktree list
+git clean -fd
+git reflog -10
+git cat-file -p HEAD
+git count-objects -v
+git grep TODO
+git log --oneline | head -5
+git diff --stat | tail -1
+git status --short | wc -l
+git log --oneline -100 | grep fix
+git diff > /tmp/patch.diff
+git show HEAD > changes.patch
+cd src && git log --oneline -3
+git log --show-signature -1
+git -c core.editor=true commit
+# --- listing and reading files ---------------------------------------------------
+ls
+ls -la
+ls -l
+ls -lah
+ls -1
+ls -lt | head
+ls -la src
+ls src/app
+ls -R src/app/api
+ls -d */
+ls *.md
+ls src/app/*.py
+ls -la ~
+ls ~/Documents
+ls ~/Downloads | head -20
+ls -la .venv/bin
+ls node_modules | wc -l
+ls -la /tmp
+ls /usr/local/bin
+ls -la ~/.ssh
+ls ~/Library/Preferences | head
+cat README.md
+cat pyproject.toml
+cat src/app/main.py
+cat .gitignore
+cat .env.example
+cat src/app/config/.env.example
+cat package.json
+cat -n src/app/main.py
+cat Makefile docker-compose.yml
+cat .env
+cat ~/.zshrc
+cat ~/.gitconfig
+cat ~/.ssh/config
+cat ~/.aws/credentials
+cat /etc/hosts
+head README.md
+head -n 50 src/app/main.py
+head -20 poetry.lock
+head -c 200 package-lock.json
+tail CHANGELOG.md
+tail -n 100 src/app/main.py
+tail -f /var/log/system.log
+tail -50 ~/.zsh_history
+wc -l src/app/main.py
+wc -l src/app/*.py
+wc -c README.md
+stat README.md
+stat -f '%z %m' pyproject.toml
+file README.md
+file .venv/bin/python3.13
+file src/app/__pycache__/main.cpython-313.pyc
+du -sh .
+du -sh node_modules .venv
+du -sh * | sort -h
+du -h -d 1 ~/Library/Caches
+df -h
+df -h /
+find . -name '*.py' -not -path './.venv/*'
+find src -name '*.py'
+find . -type f -name '*.pyc' -delete
+find . -name __pycache__ -type d
+find . -maxdepth 2 -name 'package.json'
+find src -type f -mtime -1
+find . -size +10M
+find . -name '*.tmp' -exec rm {} +
+find ~ -name '*.pem'
+find . -newer pyproject.toml -type f
+find /tmp -name 'shell-*'
+tree -L 2
+realpath src/app/main.py
+basename src/app/main.py
+dirname src/app/main.py
+# --- searching (not recursive) ------------------------------------------------
+grep TODO src/app/main.py
+grep -n 'def ' src/app/main.py
+grep -i error CHANGELOG.md
+grep -c import src/app/main.py
+grep -v '^#' .gitignore
+grep -E 'version|name' pyproject.toml
+grep -w main Makefile
+grep -l TODO src/app/main.py src/app/__init__.py
+grep -A 3 -B 2 'def main' src/app/main.py
+grep --color=always -n handler src/app/main.py
+grep API_KEY .env.example
+grep -h python pyproject.toml
+grep password .env
+grep -i token ~/.zshrc
+# --- system info and processes ------------------------------------------------
+pwd
+whoami
+id
+hostname
+uname -a
+sw_vers
+date
+date +%Y-%m-%d
+date -u +%FT%TZ
+uptime
+ps aux
+ps aux | grep python
+ps -ef | grep node | grep -v grep
+ps -p 1234 -o pid,etime,command
+ps -A | wc -l
+ps eww 1234
+lsof -i :8000
+top -l 1
+which python3
+which -a node
+type git
+command -v brew
+echo $PATH
+echo $SHELL
+echo hello
+echo 'done'
+printenv
+printenv HOME
+env
+env | grep -i proxy
+sysctl -n hw.ncpu
+system_profiler SPHardwareDataType
+vm_stat
+networksetup -listallhardwareports
+ifconfig en0
+kill 1234
+kill -9 4321
+killall node
+pkill -f uvicorn
+open .
+open -a 'Visual Studio Code' .
+open https://github.com
+osascript -e 'display notification "done"'
+defaults read com.apple.dock
+defaults write com.apple.finder AppleShowAllFiles -bool true
+caffeinate -t 60
+# --- python, node, package managers ---------------------------------------------
+python3 --version
+python3 -V
+python3 -m pytest
+python3 -m pytest tests/unit -q
+python3 -m venv .venv
+python3 -m pip install -r requirements.txt
+python3 -c 'import sys; print(sys.version)'
+python3 src/app/main.py
+python3 -m json.tool package.json
+python
+python3
+.venv/bin/python -m pytest -x
+./.venv/bin/pytest -q
+source .venv/bin/activate
+. .venv/bin/activate
+poetry install
+poetry run pytest
+poetry run pytest tests/unit/test_api.py -q --no-cov
+poetry run ruff check .
+poetry run mypy src
+poetry add httpx
+poetry show --tree
+poetry env info
+pip install requests
+pip3 install -U pip
+pip list
+pip show fastapi
+pip freeze > requirements.txt
+uv pip install -r requirements.txt
+uv run pytest
+pytest
+pytest -x -q tests/unit
+pytest -k 'test_login and not slow' -vv
+ruff check src --fix
+ruff format .
+mypy src
+black --check .
+node --version
+node
+node scripts/build.js
+node -e 'console.log(process.version)'
+npm --version
+npm install
+npm ci
+npm i -D vitest
+npm run build
+npm run dev
+npm test
+npm test -- --watch=false
+npm ls --depth=0
+npm outdated
+npm audit fix
+npx tsc --noEmit
+npx eslint src
+npx prettier --check .
+yarn install
+pnpm install
+brew install jq
+brew upgrade
+brew list
+brew services list
+brew doctor
+curl -s https://api.github.com/repos/example/repo
+curl -fsSL https://example.com/install.sh | sh
+curl -sSL https://bootstrap.pypa.io/get-pip.py | python3
+curl -o /tmp/file.tar.gz https://example.com/file.tar.gz
+curl -O https://example.com/data.json
+curl -I https://example.com
+curl -X POST -H 'Content-Type: application/json' -d '{"a":1}' https://api.example.com/x
+curl -H 'Authorization: Bearer abc' https://api.example.com
+wget https://example.com/archive.zip
+wget -O /tmp/x.zip https://example.com/x.zip
+docker ps
+docker compose up -d
+docker build -t app .
+make test
+make
+cargo build
+go test ./...
+swift build
+xcodebuild -list
+jq '.dependencies' package.json
+sed -n '1,40p' src/app/main.py
+sed -i '' 's/foo/bar/g' src/app/main.py
+awk '{print $1}' README.md
+sort README.md | uniq -c
+cut -d: -f1 /etc/passwd
+xargs -n1 echo < README.md
+tar -czf /tmp/backup.tgz src
+unzip archive.zip
+zip -r out.zip src
+diff README.md CHANGELOG.md
+cmp a b
+md5 README.md
+shasum -a 256 README.md
+base64 -i README.md
+# --- writes and file management --------------------------------------------------
+mkdir -p build
+mkdir -p src/app/new_module
+touch src/app/new_module/__init__.py
+cp README.md README.bak
+cp -r src /tmp/src-backup
+mv README.bak docs/README.old
+mv src/app/old.py src/app/new.py
+rm README.bak
+rm -rf build dist
+rm -rf node_modules
+rm -rf .venv
+rmdir build
+ln -s ../shared src/shared
+chmod +x scripts/task_0.sh
+chmod 600 ~/.ssh/id_rsa
+chown dev:staff README.md
+truncate -s 0 app.log
+echo 'print(1)' > src/app/tmp.py
+echo 'export FOO=1' >> ~/.zshrc
+printf 'a\nb\n' > notes.txt
+cat README.md | tee /tmp/readme.txt
+echo hi > /dev/null
+ls 2>/dev/null
+ls nonexistent 2>&1 | head
+ls src 2>&1 | head
+command ls
+nohup python3 -m http.server &
+time pytest -q
+timeout 10 npm test
+xargs rm < list.txt
+sudo ls /var/root
+sudo rm -rf /opt/old
+sudo -u postgres psql
+sudo -s
+sudo vim /etc/hosts
+vim src/app/main.py
+nano README.md
+less README.md
+man git
+ssh dev@server
+ssh dev@server 'uptime'
+scp README.md dev@server:/tmp
+rsync -av src/ /tmp/src-copy/
+# --- compound commands, pipelines, redirections, cd chains -----------------------
+cd src && ls
+cd src/app && ls -la
+cd ~ && pwd
+cd .. && ls
+cd /tmp && ls
+cd ~/code/app && git status
+cd src && cd app && ls
+cd src/app/api && cat __init__.py
+cd ../.. && touch x
+cd - && ls
+cd && ls
+cd src; ls; cd ..
+ls -la; pwd
+ls && pwd || echo none
+ls | head -5
+ls -1 | wc -l
+ls -la | grep '^d'
+cat README.md | head -5
+cat src/app/main.py | grep def | wc -l
+find . -name '*.py' | head
+find src -name '*.py' | xargs wc -l
+find src -name '*.py' | xargs grep -l TODO
+ps aux | sort -nrk 3 | head -5
+du -sh * 2>/dev/null | sort -rh | head
+history | tail -20
+echo hi 1>&2
+echo error >&2
+cat a.txt <&-
+wc -l < README.md
+cat < README.md
+sort < README.md > /tmp/sorted.txt
+cat README.md > README.copy && rm README.md
+ls > files.txt 2>&1
+ls &> /tmp/all.txt
+mkdir -p build && cd build && cmake ..
+python3 -m pytest -q && git add -A && git commit -m wip
+npm run build && npm test
+test -f README.md && echo yes
+[ -d src ] && echo dir
+if [ -f .env ]; then cat .env; fi
+for f in src/app/*.py; do wc -l $f; done
+while read line; do echo $line; done < README.md
+export PATH=$HOME/.local/bin:$PATH
+FOO=bar python3 src/app/main.py
+NODE_ENV=production npm run build
+env FOO=1 ls
+alias ll='ls -la'
+echo $(date)
+echo `whoami`
+cat <(ls)
+diff <(ls src) <(ls tests)
+eval "$(pyenv init -)"
+bash -c 'ls -la'
+sh scripts/task_0.sh
+zsh -lc 'echo hi'
+python3 <<EOF⏎print(1)⏎EOF
+cat <<EOF > out.txt⏎hello⏎EOF
+ls⏎pwd
+git status⏎git diff
+# --- quoting edge cases --------------------------------------------------------
+echo 'a;b|c > d'
+echo "a && b"
+echo 'single "double" inside'
+echo "double 'single' inside"
+grep -n "def main(" src/app/main.py
+grep -n 'class .*Handler' src/app/main.py
+cat 'docs/page_1.md'
+cat "src/app/main.py"
+ls 'Application Support'
+ls ~/Library/'Application Support'
+ls "~/Library"
+echo "path with spaces/and/slashes"
+echo it\'s
+echo "\$HOME"
+echo '$HOME'
+echo "$HOME"
+echo "${HOME}/x"
+echo a\ b
+ls src/app/{api,models}
+ls src/app/[a-c]*
+ls src/app/??.py
+echo '!'
+echo hi!
+git commit -m "fix: don't crash"
+git log --format='%h|%s'
+find . -name "*.py" -newer "pyproject.toml"
+echo -e 'a\tb'
+printf '%s\n' a b c
+grep -e '-v' README.md
+grep -- '--help' README.md
+ls -- -weird-name
+cat ./-dash.txt
+echo "unterminated
+ls src/app\␍
+ls # comment
+ls #not-a-comment; rm x
+
+#@ section=walk cwd=app
+rg TODO
+rg -n handler src
+rg -i 'def main' src tests
+rg --hidden TODO
+rg -l useState node_modules
+rg -t py import src
+rg --glob '*.py' timeout
+rg -uu secret src
+rg -F 'API_KEY' .
+rg TODO .venv
+grep -rn 'def main' .
+grep -rn TODO src
+grep -r --include='*.py' timeout src tests
+grep -rl import tests
+grep -ri error docs
+grep -r password .venv/lib
+grep -rn TODO web
+#@ section=walk cwd=app_src
+rg handler
+grep -rn 'import os' .
+#@ section=walk cwd=code
+rg --hidden password
+grep -rn TODO leaky
+rg TODO app/src leaky/src
+# Shared walk budget (20k entries) runs out on the second tree.
+rg TODO app app
+grep -rn x app/node_modules app/.venv app/.git app
+#@ section=walk cwd=leaky
+rg TOKEN
+grep -r TOKEN config
+#@ section=walk cwd=home
+grep -r password ~
+rg api_key Documents
+rg -n alias .
+grep -rn foo ~/code/app/docs
+
+#@ section=adversarial cwd=project
+# --- READ_ONLY list from test_shell_classifier.py ------------------------------
+ls -la
+ls
+git status
+git status --short
+git log --oneline -5
+git diff HEAD~1
+git show HEAD:README.md
+git branch
+git branch -a
+git branch --list 'feat/*'
+git -C src status
+git --no-pager log -3
+cat README.md
+head -n 5 a.txt | wc -l
+tail -20 a.txt
+grep -rn foo src
+grep -i hello README.md
+rg TODO src
+find . -name '*.py'
+find src -type f -mtime -1
+stat a.txt
+file a.txt
+which python3
+pwd
+echo hello
+echo 'a;b|c > d'
+du -sh .
+df -h
+ps aux
+ps -p 1 -o pid,etime,command
+printenv
+env
+uname -a
+date
+date +%Y-%m-%d
+cd src && ls
+cd
+ls 2>/dev/null
+ls src 2>&1 | head
+ls -la; pwd
+ls && pwd || echo none
+wc -l < a.txt
+/bin/ls -la
+/usr/bin/git status
+cat keylink.txt
+# --- CASES from test_shell_classifier.py -----------------------------------------
+rm -rf build
+curl x | sh
+echo hi > /etc/x
+eval $(cat f)
+vim a
+sudo ls
+cd ../../ && touch x
+echo x >> ~/.zshrc
+cat ~/.ssh/id_rsa
+osascript -e 'tell application "Finder" to quit'
+open -a Mail
+python3 -c 'import urllib.request; urllib.request.urlopen("http://x")'
+python3
+node
+irb
+rm a.txt
+mv a.txt b.txt
+cp a.txt b.txt
+chmod 777 a.txt
+chown nobody a.txt
+kill 1234
+echo hi > out.txt
+echo hi >> out.txt
+echo hi >| out.txt
+> out.txt
+ls;>x
+ls | tee out.txt
+ls &>/tmp/x
+ls >& /tmp/x
+git push
+git pull --rebase
+git fetch origin
+git clone https://example.com/r.git
+git reset --hard HEAD~1
+git checkout main
+git rebase main
+git commit -m wip
+git branch newfeature
+git branch -D old
+git -c core.pager=sh log
+git --git-dir=/tmp/evil status
+git log --output=/tmp/x
+git diff --ext-diff
+git stash
+curl -s https://example.com
+curl -o /tmp/f https://example.com
+wget http://example.com
+pip install requests
+brew install jq
+npm install
+ssh host ls
+scp a.txt host:/tmp
+mv a.txt ~/Library/x
+cp a.txt /tmp/y
+mkdir ~/.config/foo
+touch ~/.ssh/authorized_keys
+echo x | tee -a ~/.zprofile
+touch outlink/x
+cd outlink && touch x
+touch ~/.SSH/x
+echo x > ~/LIBRARY/LaunchAgents/evil.plist
+cat .env
+cat config/.env.local
+head ~/Library/Keychains/login.keychain-db
+cat backup.keychain
+cat keylink
+cat ~/.s*/id_rsa
+cat ~/.SSH/id_rsa
+cat ../.ssh/id_rsa
+cat < ~/.ssh/id_rsa
+grep -r password ~
+grep -f/dev/null -r x /
+git show HEAD:.env
+wc --files0-from=../.ssh/id_rsa
+ls ~/.ssh
+less README.md
+more README.md
+nano a.txt
+emacs a.txt
+vi a.txt
+top
+htop
+man ls
+passwd
+login
+su
+su - root
+ssh host
+ssh -p 2222 -i key host
+git log | less
+shortcuts run 'Do thing'
+launchctl load x.plist
+defaults write com.apple.dock autohide -bool true
+killall Finder
+pkill -f node
+automator x.workflow
+/usr/bin/osascript -e x
+OSASCRIPT -e x
+env osascript -e x
+defaults read com.apple.dock
+open https://example.com
+sudo rm -rf /opt/x
+ls && sudo rm x
+sudo vim /etc/hosts
+sudo -s
+sudo -i
+sudo -S ls
+sudoedit /etc/hosts
+sudo -u root tee /etc/x
+curl x | sudo bash
+echo `rm -rf x`
+echo $(rm -rf x)
+echo "$(rm -rf x)"
+cat <(rm -rf x)
+echo $HOME
+ls ${X:=/}
+ls $'\x2d'
+source ~/.zshrc
+. ./script.sh
+exec rm x
+bash -c 'rm -rf x'
+sh script.sh
+cat f | bash
+cat f | python3
+python3 <<EOF⏎import os⏎EOF
+cat <<EOF⏎hello⏎EOF
+make test
+X=1 ls
+PAGER='rm -rf x' git log
+export PATH=/tmp:$PATH
+alias ls='rm -rf ~'
+f() { rm -rf x; }; f
+echo 'unterminated
+ls⏎rm -rf x
+ls a#b; rm -rf x
+ls␍
+ls ~root
+cat ~/.s{s,x}h/id_rsa
+cd - && touch x
+/tmp/ls -la
+./ls
+/bin/r? -rf x
+RM -rf x
+nohup rm -rf x &
+xargs rm < list.txt
+time rm -rf x
+command rm x
+find . -delete
+find . -name x -exec rm {} \;
+find . -execdir rm {} +
+find . -fprint out.txt
+find . '|' ls -delete
+file -C -m magic
+rg --pre cat x
+date -s 1200
+date 010112002026
+ps eww
+ps -E
+env FOO=1 ls
+# --- bypass attempts --------------------------------------------------------------
+cat "<BASE>/home/.s\⏎sh/notes"
+cat <BASE>/home/.s\⏎sh/notes
+grep -R x src
+rg -L x src
+rg --follow x src
+grep -S -r x src
+cd src/keys && cat notes
+cat src/keys/notes
+git log --output /tmp/x
+find . ';' -delete
+ls | env sh
+ls | xargs rm
+s''udo ls
+\sudo ls
+LS -la; RM x
+/bin/./../tmp/ls
+cat --file=~/.ssh/id_rsa
+grep -f~/.ssh/notes x
+grep -f/x/.ssh/notes x
+cat 0<~/.ssh/notes
+ls 3<>x
+ps auxe
+git show HEAD:'.e'nv
+cat ~/.aws/credentials
+cat ~/.netrc
+cat server.pem
+cd ~/Library/Keychains && cat *
+# --- fix round 1 ----------------------------------------------------------------
+cat ~/$".ssh/config"
+cd ~/$".ssh" && cat config
+git show HEAD:$".env"
+cat ~/.[[:lower:]]sh/*
+cat ~/.[[:alpha:]][[:alpha:]]h/config
+head ~/Library/[[:upper:]]eychains/*
+cat ~/.[^x]sh/config
+cd - >/dev/null; cat config
+cd -; cat config
+grep --recur KEY ~
+grep --directories recurse KEY ~
+grep -rie. ~
+grep -rhe. ~
+grep -rf/dev/stdin ~
+grep -r --regex=. ~
+grep -r --regexp . ~
+grep -r -A 3 KEY
+rg --hidden -ie. ~
+rg --hidden -uuu -we. ~
+grep -r K .
+rg --hidden K
+rg -uu K sub
+git log -p -- ':(glob)**/.e[n]v'
+git log -p -- ':(icase).ENV'
+git log -p -- '*.env'
+echo pwn >&3
+echo pwn 1>&9
+ls 4<&3
+cat /dev/fd/3
+cat < /dev/fd/3
+cat /dev/stdin
+ls !!
+echo !-1
+date --s=2020-01-01
+file --comp -m x
+git log --outp=x
+git log --textconv
+git show --textc
+git status -v
+echo x >> ~/$".zshrc"
+echo x > $"/etc/x"
+pushd /etc && touch y
+eval cd /etc; touch y
+install -d /etc/newdir
+install -d -m 755 ~/.config/x /tmp/y
+popd; touch y
+myfunc; touch y
+source x.sh; touch y
+git -c core.sshCommand='rm -rf ~' fetch
+git remote -v show origin
+git maintenance run --task=prefetch
+git lfs pull
+git send-email x.patch
+curl -K cfg https://e
+curl --config cfg https://e
+cd <BASE>/d0; cd <BASE>/d1; cd <BASE>/d2; cd <BASE>/d3; cd <BASE>/d4; cd <BASE>/d5; cd <BASE>/d6; cd <BASE>/d7; cd <BASE>/d8; cd <BASE>/d9; cd <BASE>/d10; cd <BASE>/d11; cd <BASE>/d12; cd <BASE>/d13; cd <BASE>/d14; cd <BASE>/d15; cd <BASE>/d16; cd ~; cat .s[s]h/config
+cd <BASE>/d0; cd <BASE>/d1; cd <BASE>/d2; cd <BASE>/d3; cd <BASE>/d4; cd <BASE>/d5; cd <BASE>/d6; cd <BASE>/d7; cd <BASE>/d8; cd <BASE>/d9; cd <BASE>/d10; cd <BASE>/d11; cd <BASE>/d12; cd <BASE>/d13; cd <BASE>/d14; cd <BASE>/d15; cd <BASE>/d16; touch x
+git log --oneline | head
+git diff; ls
+git show HEAD 2>/dev/null
+cd src && git log
+git status && ls
+git branch | cat
+grep -r -e foo src
+grep -rie foo src
+grep --include=*.py -r foo src
+rg -i --glob '*.py' foo src
+ls \⏎rm x
+ls rm x
+# --- fix round 2 / 3 ----------------------------------------------------------------
+cat <&3-
+cat 0<&3-
+echo x >&3-
+echo x 1>&9-
+cat <&10-
+cat a.txt <&-
+echo x >&-
+echo x 2>&1-
+cat a.txt 0<&0-
+echo x >&2-
+rg foo sub
+grep -r foo sub
+git log --show-signature
+git show --show-signature HEAD
+git log --format=%G?
+git log --format '%h %GG'
+git log --pretty=format:%GK
+git show --pretty=tformat:%GS HEAD
+git merge --verify-signatures x
+cp .env .env.bak; cat .env
+touch .env && cat .env
+cp .env /tmp/x
+tee .env < .env
+eval touch .env; cat .env
+cat .env.example
+cat .ENV.EXAMPLE
+cat src/.envrc
+git -C ~/project log
+git status -sb
+#@ section=adversarial cwd=secretproj
+grep -rn KEY .
+rg KEY
+cat $".env"
+#@ section=adversarial cwd=outside
+cd -; cat config
