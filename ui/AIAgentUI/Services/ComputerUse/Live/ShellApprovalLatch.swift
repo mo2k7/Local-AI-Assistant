@@ -81,17 +81,10 @@ final class ShellApprovalLatch: @unchecked Sendable {
     }
 }
 
-/// Runs one approved command line in its OWN process group, so a timeout, Stop
-/// or task cancellation can kill the whole tree (`kill(-pgid, …)`): SIGTERM,
-/// then SIGKILL after `graceSeconds`. The child gets only /dev/null on fds 0–2
-/// (`POSIX_SPAWN_CLOEXEC_DEFAULT`: no app descriptor is inherited), default
-/// signal dispositions and an empty signal mask. The leader's exit is observed
-/// with `waitid(…WNOWAIT)` and it is reaped only after the group was killed, so
-/// a group signal can never hit a reused pid. Output is discarded. Returns nil
-/// on exit status 0, else a sentence for the model.
-///
-/// Known limit (docs at T14): children that call setsid, double-fork, or are
-/// started through `open` / `launchctl` leave the group and are not killed.
+/// What is left of computer use's first shell runner: since S7 every
+/// `run_shell` runs in the chat shell's sandboxed engine (`ComputerUseShell` →
+/// `ShellSession`), so this only names the shared approval note, the
+/// fail-closed disclaim error and the spawn seams (`DisclaimedSpawn`).
 enum ShellRunner {
     // MARK: Ruling 99 — no inherited TCC grants (shared with ShellSession: DisclaimedSpawn)
 
@@ -108,56 +101,5 @@ enum ShellRunner {
 
     /// The real disclaim: -1 when the symbol is missing (fail closed).
     static let systemDisclaim: Disclaim = DisclaimedSpawn.systemDisclaim
-
-    static func run(_ command: String, timeout: TimeInterval = 60, graceSeconds: TimeInterval = 2,
-                    isHalted: @Sendable () -> Bool = { false },
-                    disclaim: Disclaim = systemDisclaim) async -> String? {
-        guard ShellApprovalLatch.isAcceptableCommand(command) else {
-            return "The command contains control characters; nothing was run."
-        }
-        if Task.isCancelled || isHalted() { return "The command was stopped before it started." }
-
-        let spawned = DisclaimedSpawn.spawn(path: "/bin/zsh", arguments: ["/bin/zsh", "-c", command],
-                                            environment: nil, stdio: .devNull, disclaim: disclaim,
-                                            shouldAbort: { Task.isCancelled || isHalted() })
-        let child: pid_t
-        switch spawned {
-        case .success(let pid): child = pid
-        case .failure(.prepare): return "The command could not be prepared; nothing was run."
-        case .failure(.disclaim): return disclaimUnavailableError
-        case .failure(.aborted): return "The command was stopped before it started."
-        case .failure(.spawn(let error)): return "The command could not be started (error \(error))."
-        }
-
-        let killer = GroupKiller(pgid: child, grace: graceSeconds)
-        let timer = DispatchWorkItem { killer.terminate(reason: .timeout) }
-        DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: timer)
-
-        // Observe the exit WITHOUT reaping (the pid, and so the group id, stay
-        // reserved while the leader is a zombie).
-        let info: siginfo_t = await withTaskCancellationHandler {
-            await DisclaimedSpawn.waitForExitWithoutReaping(child)
-        } onCancel: {
-            killer.terminate(reason: .cancelled)
-        }
-        timer.cancel()
-        // Kill whatever the command left behind in its group, then reap. The
-        // delayed SIGKILL is disarmed BEFORE the reap, so it can never hit a
-        // reused pid group.
-        await killer.finish()
-        killer.markReaped()
-        var status: Int32 = 0
-        while waitpid(child, &status, 0) == -1 && errno == EINTR {}
-
-        switch killer.reason {
-        case .timeout?: return "The command did not finish within \(Int(timeout)) seconds and was stopped."
-        case .cancelled?: return "The command was stopped."
-        default: break
-        }
-        if info.si_code == CLD_EXITED && info.si_status == 0 { return nil }
-        return info.si_code == CLD_EXITED
-            ? "The command exited with status \(info.si_status)."
-            : "The command was terminated by a signal."
-    }
 }
 #endif

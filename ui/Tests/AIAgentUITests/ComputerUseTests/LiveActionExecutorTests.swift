@@ -150,7 +150,7 @@ struct FakeScene {
         ex.activate = { pid, _ in system.add("activate:\(pid)"); return true }
         ex.openURL = { url, _ in system.add("open:\(url.absoluteString)"); return true }
         ex.openApp = { name, _ in system.add("app:\(name)"); return nil }
-        ex.runShell = { cmd, _ in system.add("shell:\(cmd)"); return nil }
+        ex.runShell = { run, _ in system.add("shell:\(run.command)"); return .ok }
         ex.sleep = { ms in system.add("sleep:\(ms)") }
         ex.screen = { CGRect(x: 0, y: 0, width: 1440, height: 900) }
         ex.windowOwner = { _ in 4242 }      // the fake target's window is on top everywhere
@@ -160,7 +160,7 @@ struct FakeScene {
         ex.topWindowIsOurs = { _, _, _ in false }
         ex.shellLatch = latch
         ex.halt = halt                      // never the process-wide halt in tests
-        ex.runShell = { [system] cmd, _ in system.add("shell:\(cmd)"); return nil }
+        ex.runShell = { [system] run, _ in system.add("shell:\(run.command)"); return .ok }
         return ex
     }
 
@@ -722,7 +722,7 @@ struct LiveActionExecutorAXTests {
         ex.activate = { _, _ in true }      // never activates anything
         ex.openURL = { _, _ in false }
         ex.openApp = { _, _ in "disabled in tests" }
-        ex.runShell = { _, _ in "disabled in tests" }
+        ex.runShell = { _, _ in .failed("disabled in tests") }
         return ex
     }
 

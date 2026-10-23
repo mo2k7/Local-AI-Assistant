@@ -250,46 +250,8 @@ private func keyDowns(_ p: RecordingPoster) -> [CGEvent] { p.events.filter { $0.
     #expect(scene.system.all.count == 2)
 }
 
-@Test func runShellTimeoutKillsProcessGroup() async throws {
-    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("ShellGroup-\(UUID().uuidString)")
-    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-    defer { try? FileManager.default.removeItem(at: dir) }
-    let pidFile = dir.appendingPathComponent("child.pid").path
-    // A grandchild sleep that would outlive a plain kill of the shell.
-    let result = await ShellRunner.run("sleep 30 & echo $! > '\(pidFile)'; wait", timeout: 0.5, graceSeconds: 0.5)
-    #expect(result != nil)                                     // timed out: reported as a failure
-    let text = try String(contentsOfFile: pidFile, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
-    let child = try #require(pid_t(text))
-    var gone = false
-    for _ in 0..<40 {
-        if kill(child, 0) != 0 && errno == ESRCH { gone = true; break }
-        try await Task.sleep(nanoseconds: 50_000_000)
-    }
-    #expect(gone, "child \(child) survived the process-group kill")
-}
-
-@Test func runShellCancellationKillsProcessGroup() async throws {
-    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("ShellCancel-\(UUID().uuidString)")
-    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-    defer { try? FileManager.default.removeItem(at: dir) }
-    let pidFile = dir.appendingPathComponent("child.pid").path
-    let task = Task { await ShellRunner.run("sleep 30 & echo $! > '\(pidFile)'; wait", timeout: 60, graceSeconds: 0.5) }
-    var text = ""
-    for _ in 0..<40 where text.isEmpty {
-        try await Task.sleep(nanoseconds: 50_000_000)
-        text = ((try? String(contentsOfFile: pidFile, encoding: .utf8)) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-    task.cancel()
-    let result = await task.value
-    #expect(result != nil)
-    let child = try #require(pid_t(text))
-    var gone = false
-    for _ in 0..<40 {
-        if kill(child, 0) != 0 && errno == ESRCH { gone = true; break }
-        try await Task.sleep(nanoseconds: 50_000_000)
-    }
-    #expect(gone)
-}
+// The timeout / cancellation process-group kills of a run_shell are pinned
+// against the real engine in ComputerUseShellTests (S7).
 
 // MARK: I8 — off main, cancellable, capped
 

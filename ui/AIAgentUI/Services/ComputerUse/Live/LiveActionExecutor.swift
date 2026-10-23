@@ -154,9 +154,11 @@ struct LiveActionExecutor: Sendable {
         await LiveActionExecutor.launchApp(named: name, isHalted: isHalted)
     }
     var findApp: @Sendable (String) -> pid_t? = { name in LiveActionExecutor.runningApp(named: name) }
-    /// Runs an approved command (process group, 60 s limit); nil on success.
-    var runShell: @Sendable (String, @escaping HaltCheck) async -> String? = { cmd, isHalted in
-        await ShellRunner.run(cmd, timeout: LiveActionExecutor.shellTimeout(), isHalted: isHalted)
+    /// Runs an approved command (S7): in this computer-use session's sandboxed
+    /// `ShellSession` (`ComputerUseShell.shared`), within the 60 s cap / the
+    /// act's expiry. The outcome's `output` is the run's model text.
+    var runShell: @Sendable (LiveShellRun, @escaping HaltCheck) async -> LiveShellOutcome = { run, isHalted in
+        await ComputerUseShell.shared.run(run, isHalted: isHalted)
     }
     /// K2: the stop flag every injection point checks (`.shared` in the app).
     var halt: LiveHalt = .shared
@@ -196,6 +198,8 @@ struct LiveActionExecutor: Sendable {
     @TaskLocal static var actEpoch: Int?
     /// The act's `expires_at_ms` (Ruling 84).
     @TaskLocal static var actExpiryMs: Double?
+    /// The act's `shell` sandbox (S7, protocol C19); nil when missing or invalid.
+    @TaskLocal static var actShell: ComputerUseShell.Sandbox?
 
     static let expiredError = "expired — nothing was done"
 
@@ -329,13 +333,16 @@ struct LiveActionExecutor: Sendable {
         }
         // Ruling 81: ids are resolved against the registry as it was when
         // this act started; a perceive adopted meanwhile makes them stale.
+        let sandbox = request.type == "run_shell" ? ComputerUseShell.Sandbox.parse(payload["shell"]) : nil
         let outcome = await Self.$actExpiryMs.withValue(expiry) {
-            await Self.$actEpoch.withValue(epoch) {
-                await run(request, registry: registry)
+            await Self.$actShell.withValue(sandbox) {
+                await Self.$actEpoch.withValue(epoch) {
+                    await run(request, registry: registry)
+                }
             }
         }
         return Self.result(opId, outcome.outcome, used: outcome.used, after: outcome.after,
-                           typedChars: outcome.typedChars, document: outcome.document)
+                           typedChars: outcome.typedChars, document: outcome.document, output: outcome.output)
     }
 
     // MARK: Outcome
@@ -361,10 +368,13 @@ struct LiveActionExecutor: Sendable {
         var after: LiveElement?
         var typedChars: Int?
         var document: [String: Any]?
+        /// S7: a `run_shell`'s model text, whenever the command ran.
+        var output: String?
     }
 
     static func result(_ opId: String, _ outcome: Outcome, used: String, after: LiveElement? = nil,
-                       typedChars: Int? = nil, document: [String: Any]? = nil) -> [String: Any] {
+                       typedChars: Int? = nil, document: [String: Any]? = nil,
+                       output: String? = nil) -> [String: Any] {
         let ok: Bool, error: String, pre: Precheck
         switch outcome {
         case let .done(p): ok = true; error = ""; pre = p
@@ -383,6 +393,9 @@ struct LiveActionExecutor: Sendable {
         // (Return/Tab included), on every partial type_text reply.
         if let typedChars { payload["typed_chars"] = typedChars }
         if ok, let document { payload["document"] = document }
+        // S7 (C19): the run's model text (`ShellRunResult.modelOutput`, one
+        // redaction pass), on success and failure alike once the command ran.
+        if let output { payload["output"] = output }
         return payload
     }
 
@@ -556,11 +569,16 @@ struct LiveActionExecutor: Sendable {
                 return RunResult(outcome: .refused("This command was not approved by the owner on screen; nothing was run.",
                                                    .neutral), used: "ax")
             }
-            if let err = await runShell(command, haltCheck) {
+            // S7: the chat shell's engine, sandbox and checks; the latch and the
+            // 60 s cap / act expiry (Ruling 111) are unchanged.
+            let shell = await runShell(LiveShellRun(command: command, sandbox: Self.actShell,
+                                                    timeout: Self.shellTimeout()), haltCheck)
+            if let err = shell.error {
                 // Killed at the act's expiry (Ruling 111): say so, not "timed out".
-                return RunResult(outcome: .failed(expired ? Self.shellExpiredError : err, .neutral), used: "ax")
+                return RunResult(outcome: .failed(expired ? Self.shellExpiredError : err, .neutral), used: "ax",
+                                 output: shell.output)
             }
-            return RunResult(outcome: .done(.neutral), used: "ax")
+            return RunResult(outcome: .done(.neutral), used: "ax", output: shell.output ?? "")
         case "wait":
             do { try await sleep(r.ms ?? 0) } catch {
                 return RunResult(outcome: .failed("Stopped while waiting.", .neutral), used: "ax")

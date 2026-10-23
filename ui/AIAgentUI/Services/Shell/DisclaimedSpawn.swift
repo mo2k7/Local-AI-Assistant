@@ -2,8 +2,8 @@
 import Darwin
 import Foundation
 
-/// The safe launch shared by computer use's `ShellRunner` and the chat
-/// `ShellSession`:
+/// The safe launch of the shell engine (`ShellSession`, which also runs
+/// computer use's `run_shell` since S7):
 /// - the child is its OWN TCC-responsible process (Ruling 99: it never
 ///   inherits this app's Accessibility / Screen Recording / Input Monitoring
 ///   grants; no fallback when the disclaim is unavailable);

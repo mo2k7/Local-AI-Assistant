@@ -162,8 +162,7 @@ private func tokenScanViolationsIn(_ text: String) -> [String] {
         let r = await scene.executor().perform(act(["type": "run_shell", "command": bad]), registry: scene.registry)
         #expect(!ok(r))
         #expect(scene.system.all.isEmpty)
-        let err = await ShellRunner.run(bad, timeout: 5)
-        #expect(err != nil)
+        #expect(try await computerShellRefuses(bad))     // the engine refuses it too (S7)
     }
     for good in ["ls -la", "printf 'a\\tb'\necho done", "echo\tx"] {
         #expect(ShellApprovalLatch.isAcceptableCommand(good), "\(good.debugDescription)")
@@ -195,8 +194,7 @@ private func tokenScanViolationsIn(_ text: String) -> [String] {
     let r = await scene.executor().perform(act(["type": "run_shell", "command": command]), registry: scene.registry)
     #expect(!ok(r))
     #expect(scene.system.all.isEmpty)
-    let err = await ShellRunner.run(command, timeout: 5)
-    #expect(err != nil)
+    #expect(try await computerShellRefuses(command))
 }
 
 // MARK: Ruling 78 — default-ignorable, unassigned, private-use, Mongolian FVS
@@ -219,7 +217,7 @@ private func tokenScanViolationsIn(_ text: String) -> [String] {
     let r = await scene.executor().perform(act(["type": "run_shell", "command": command]), registry: scene.registry)
     #expect(!ok(r))
     #expect(scene.system.all.isEmpty)
-    #expect(await ShellRunner.run(command, timeout: 5) != nil)
+    #expect(try await computerShellRefuses(command))
 }
 
 @Test func runShellAllowsNonEnglishFilenames() {
@@ -238,10 +236,6 @@ private func tokenScanViolationsIn(_ text: String) -> [String] {
 // MARK: X3 — no inherited file descriptors
 
 @Test func runShellDoesNotInheritAppFileDescriptors() async throws {
-    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("ShellFD-\(UUID().uuidString)")
-    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-    defer { try? FileManager.default.removeItem(at: dir) }
-    let out = dir.appendingPathComponent("fds.txt").path
     // No O_CLOEXEC on purpose, and moved to a high number so it can't collide
     // with the descriptor `ls` opens for /dev/fd itself.
     let opened = open("/dev/null", O_RDONLY)
@@ -249,15 +243,18 @@ private func tokenScanViolationsIn(_ text: String) -> [String] {
     close(opened)
     #expect(leaked >= 200)
     defer { close(leaked) }
-    let err = await ShellRunner.run("ls /dev/fd > '\(out)'", timeout: 10)
-    #expect(err == nil, "\(err ?? "")")
-    let listed = try String(contentsOfFile: out, encoding: .utf8)
-        .split(whereSeparator: \.isNewline).compactMap { Int32($0) }
-    #expect(!listed.isEmpty)
+    // S7: run_shell runs in the chat shell's engine.
+    let shells = try FixtureShells()
+    let r = await shells.shell().run(LiveShellRun(command: "ls -1 /dev/fd", sandbox: shells.sandbox, timeout: 10),
+                                     isHalted: { false })
+    await shells.cleanup()
+    #expect(r.error == nil, "\(r.error ?? "")")
+    let listed = (r.output ?? "").split(whereSeparator: \.isNewline).compactMap { Int32($0) }
+    #expect(!listed.isEmpty, "\((r.output ?? "").debugDescription)")
     #expect(!listed.contains(leaked), "child inherited fd \(leaked): \(listed)")
-    // Only what a clean `/bin/zsh -c 'ls /dev/fd'` shows by itself: 0–2 plus
-    // the two descriptors zsh/ls open on their own (3 and 4 on macOS).
-    #expect(Set(listed).isSubset(of: [0, 1, 2, 3, 4]), "unexpected descriptors in the child: \(listed)")
+    // Only the terminal (0–2), the engine's state-report pipe (3) and what
+    // bash/ls open on their own.
+    #expect(listed.allSatisfy { $0 < 10 }, "unexpected descriptors in the child: \(listed)")
 }
 
 // MARK: X4/X5 — layout after activation, with the combo's modifiers
@@ -422,13 +419,17 @@ private func waitGone(_ pid: pid_t) async -> Bool {
 
 @Test func runShellKillsGroupWhoseLeaderIgnoresSigterm() async throws {
     for variant in ["timeout", "cancel"] {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("ShellTERM-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let pidFile = dir.appendingPathComponent("pid").path
+        // S7: run_shell runs in the chat shell's engine.
+        let shells = try FixtureShells()
+        let shellRunner = shells.shell(graceSeconds: 0.5)
+        let pidFile = shells.fixture.home.appendingPathComponent("pid").path
         let cmd = "trap '' TERM; echo $$ > '\(pidFile)'; while true; do sleep 0.1; done"
         let started = Date()
-        let task = Task { await ShellRunner.run(cmd, timeout: variant == "timeout" ? 0.5 : 60, graceSeconds: 0.5) }
+        let sandbox = shells.sandbox
+        let task = Task {
+            await shellRunner.run(LiveShellRun(command: cmd, sandbox: sandbox, timeout: variant == "timeout" ? 0.5 : 60),
+                                  isHalted: { false })
+        }
         if variant == "cancel" {
             for _ in 0..<40 where !FileManager.default.fileExists(atPath: pidFile) {
                 try await Task.sleep(nanoseconds: 25_000_000)
@@ -438,7 +439,7 @@ private func waitGone(_ pid: pid_t) async -> Bool {
         }
         let result = await task.value
         let elapsed = Date().timeIntervalSince(started)
-        #expect(result != nil, "\(variant)")
+        #expect(result.error != nil, "\(variant)")
         // Generous: a leader that was never killed would never return at all. The bound only
         // rules out "not escalated"; it must not measure scheduler speed (load 45 → 3.2 s).
         let limit = 10.0
@@ -446,6 +447,7 @@ private func waitGone(_ pid: pid_t) async -> Bool {
         let text = (try? String(contentsOfFile: pidFile, encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines)
         let shell = try #require(text.flatMap { pid_t($0) }, "\(variant)")
         #expect(await waitGone(shell), "\(variant): shell \(shell) survived")
+        await shells.cleanup()
     }
 }
 

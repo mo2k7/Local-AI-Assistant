@@ -56,7 +56,7 @@ private func actEvent(_ op: String, _ action: [String: Any]) -> IPCSystemEvent {
     let halt = ex.halt
     let seen = Calls()
     ex.runShell = { _, isHalted in
-        seen.add("before:\(isHalted())"); halt.halt(); seen.add("after:\(isHalted())"); return nil
+        seen.add("before:\(isHalted())"); halt.halt(); seen.add("after:\(isHalted())"); return .ok
     }
     _ = await ex.perform(act(["type": "run_shell", "command": "echo hi"]), registry: scene.registry)
     #expect(seen.all == ["before:false", "after:true"])

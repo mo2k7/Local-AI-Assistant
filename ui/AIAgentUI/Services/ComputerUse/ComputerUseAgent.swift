@@ -65,7 +65,8 @@ final class NoopLiveUISink: LiveUISink {
 /// Perception and actions run off the main actor. At most one act runs at a
 /// time; a perceive may run beside it but its new ids are adopted into the
 /// registry only after the act finished (Ruling 20: one id space). Approved
-/// shell commands are forgotten on every stop. Nothing here starts the
+/// shell commands are forgotten, and the session's shell (S7) is ended, on
+/// every stop. Nothing here starts the
 /// microphone: voice is push-to-talk only (T13b-2).
 @MainActor
 final class ComputerUseAgent {
@@ -74,6 +75,8 @@ final class ComputerUseAgent {
     private var executor: LiveActionExecutor
     private let registry: ElementRegistry
     private let latch: ShellApprovalLatch
+    /// S7: this computer-use session's sandboxed shell, ended on every stop.
+    private let computerShell: ComputerUseShell
     private let permissions: @MainActor () -> (accessibility: Bool, screenRecording: Bool)
     /// Shows the task approval panel; `respond` is called on the main actor.
     private let presentPanel: @MainActor (ComputerUseApprovalRequest, @escaping @MainActor (Bool) -> Void) -> Void
@@ -135,6 +138,7 @@ final class ComputerUseAgent {
         executor: LiveActionExecutor = LiveActionExecutor(),
         registry: ElementRegistry = .shared,
         latch: ShellApprovalLatch = .shared,
+        computerShell: ComputerUseShell = .shared,
         startHalted: Bool = true,
         permissions: @escaping @MainActor () -> (accessibility: Bool, screenRecording: Bool) = {
             // Screen Recording via the app's ScreenCaptureKit probe (the cached
@@ -151,6 +155,7 @@ final class ComputerUseAgent {
         self.executor = executor
         self.registry = registry
         self.latch = latch
+        self.computerShell = computerShell
         self.halted = startHalted
         self.permissions = permissions
         self.presentPanel = presentApproval
@@ -414,6 +419,9 @@ final class ComputerUseAgent {
         executor.halt.halt()
         cancelInFlight()
         latch.clearAll()
+        // S7: the session's shell ends with it (its run and process groups are
+        // killed); the next task gets a fresh one.
+        computerShell.endSession()
         denyPendingApprovals()
     }
 

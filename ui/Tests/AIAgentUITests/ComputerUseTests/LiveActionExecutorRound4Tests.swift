@@ -187,7 +187,7 @@ private func typedChars(_ r: [String: Any]) -> Int? { r["typed_chars"] as? Int }
     ex.now = { clock.now() }
     let seen = Calls()
     ex.runShell = { _, isHalted in
-        seen.add("before:\(isHalted())"); clock.advance(3600); seen.add("after:\(isHalted())"); return nil
+        seen.add("before:\(isHalted())"); clock.advance(3600); seen.add("after:\(isHalted())"); return .ok
     }
     let expiry = clock.now().timeIntervalSince1970 * 1000 + 60_000
     _ = await ex.perform(expiring(["type": "run_shell", "command": "echo hi"], at: expiry), registry: scene.registry)
