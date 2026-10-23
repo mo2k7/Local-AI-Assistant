@@ -223,3 +223,25 @@ names (pinned in a test): `en.keys.json`, `monkey.keyboard.js`,
 
 `filter_git_output` is applied by S4a to hardened git content reads. It
 filters 1 MB in about 37 ms, and a pathological 1 MB header in about 52 ms.
+
+## Review fix round 3 (`0825467`, `0159383`)
+
+### End-to-end cost
+
+The benchmark is `git log -p` on the reviewer's repo: 1.72 MB of output,
+medians, load average about 3.5.
+
+| Step | Time | vs plain |
+|---|---|---|
+| plain `git log -p` | 62 ms | 1.00x |
+| hardened command (23 exclusions, pinned config) | 126 ms | 2.04x |
+| output filter, no sensitive file (round 2: 67 ms) | 31 ms | +0.50x |
+| hardened command + filter | 157 ms | 2.55x |
+| output filter with one sensitive file (precise pass) | 79 ms | |
+
+### Filter fast path
+
+One check runs over all header-like lines (a cheap superset of the exact
+name check). If nothing could be sensitive, the output is returned as is;
+otherwise the output is cut at headers and only extended headers are read.
+A differential test checks the fast path against the line-by-line filter.
