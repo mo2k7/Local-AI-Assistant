@@ -31,7 +31,7 @@ def _sensitive_gate(entry: str, arguments: dict[str, Any]) -> dict[str, Any] | N
 
     if arguments.get(SENSITIVE_MEMBER_OK) is True or not sensitive_member_name(entry):
         return None
-    shown = normalize_member_name(entry) or repr(entry)
+    shown = normalize_member_name(entry) or entry  # cleaned for display by the card
     return {"kind": "archive", "text": "", "sensitive_member": shown,
             "message": "This member may hold secrets; reading it needs the owner's approval."}
 

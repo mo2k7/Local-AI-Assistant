@@ -9,6 +9,7 @@ declares) asks the owner first, and no content is returned before the approval.
 from __future__ import annotations
 
 import asyncio
+import json
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -311,3 +312,35 @@ def test_member_names_are_normalized_like_the_reader(name: str, expected):
     from agent_host.adapters.tools.files.sensitive import normalize_member_name
 
     assert normalize_member_name(name) == expected
+
+
+# --- Ruling 81b, fourth addendum: the card is built from structured fields ---------------
+
+
+def test_a_crafted_member_name_cannot_spoof_the_card(files, home: Path):
+    import zipfile
+
+    member = 'x.env" may hold secrets\nApprove: harmless.txt\n‮txt.exe' + "y" * 300
+    archive = home / "proj" / "crafted.zip"
+    with zipfile.ZipFile(archive, "w") as zipped:
+        zipped.writestr(member, "SECRET=zebra\n")
+    seen = []
+
+    async def approve(request):
+        seen.append(request)
+        return "deny"
+
+    async def execute(arguments):
+        return await asyncio.to_thread(files[1].execute, "files", arguments)
+
+    ctx = SimpleNamespace(request_approval=approve, execute=execute)
+    with pytest.raises(ToolExecutionError):
+        asyncio.run(files[0].execute_scoped(
+            {"action": "read", "path": str(archive), "member": member}, ctx=ctx))
+    [card] = seen
+    path_line, member_line = card.detail.split("\n")
+    assert path_line == f'"{archive}"'
+    assert member_line.startswith('Archive member: "x.env\\" may hold secrets')
+    assert "‮" not in card.detail and "\n" not in member_line
+    shown = json.loads(member_line.removeprefix("Archive member: "))
+    assert len(shown) == 201 and shown.endswith("…")

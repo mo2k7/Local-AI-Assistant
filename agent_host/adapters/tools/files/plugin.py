@@ -95,6 +95,13 @@ _ACTIONS = frozenset({
 })
 
 
+def _display_path(path: Path) -> str:
+    """A path on a card, with format characters escaped (as on the apply card)."""
+    from agent_host.adapters.tools.files.changes import _display
+
+    return _display(str(path))
+
+
 def _describe(exc: BaseException) -> str:
     if isinstance(exc, OSError) and exc.strerror:
         return f"{exc.strerror}: {exc.filename}" if exc.filename else exc.strerror
@@ -111,6 +118,31 @@ SENSITIVE_MEMBER_REFUSAL = (
     "The archive member {member} in {path} may hold secrets (keys, tokens or credentials), "
     "so reading it needs the owner's approval on a card, which was not given."
 )
+
+
+# Ruling 82a's command-text rule (tests/fixtures/shell/grant_rules.json "command_text"),
+# used here for display: C0 controls (tab and LF included: a card line stays one line),
+# DEL, C1 controls, bidi controls and the Unicode line/paragraph separators.
+_UNSAFE_DISPLAY_RE = re.compile(
+    "[\x00-\x1f\x7f\x80-\x9f\u200e\u200f\u202a-\u202e\u2066-\u2069\u2028\u2029]")
+_MEMBER_DISPLAY_MAX = 200
+
+
+def _member_for_card(name: str) -> str:
+    """An archive member name as quoted data on a card: unsafe characters removed,
+    capped at 200 characters with an ellipsis (Ruling 81b, fourth addendum)."""
+    text = _UNSAFE_DISPLAY_RE.sub("", name)
+    if len(text) > _MEMBER_DISPLAY_MAX:
+        text = text[:_MEMBER_DISPLAY_MAX] + "…"
+    return json.dumps(text, ensure_ascii=False)
+
+
+@dataclass
+class _SensitiveMember:
+    """Filled by ``execute`` (in the worker thread) when the archive reader refused a
+    sensitive entry: the card is built from these fields, never from error text."""
+    path: Path | None = None
+    member: str | None = None
 
 
 @dataclass(frozen=True)
@@ -154,6 +186,9 @@ class FilesPlugin:
         self._validator = Draft7Validator(self.input_schema)
         self._read_permit: ContextVar[Path | None] = ContextVar(
             "files_sensitive_read", default=None
+        )
+        self._member_hold: ContextVar[_SensitiveMember | None] = ContextVar(
+            "files_sensitive_member", default=None
         )
         self.finder = FileFinder(
             self.allowed_roots, spotlight=spotlight, scanner=scanner, scan_limit=search_scan_limit,
@@ -240,6 +275,8 @@ class FilesPlugin:
                 )
         token = self._permit.set(permit)
         read_token = self._read_permit.set(read_permit)
+        hold = _SensitiveMember()
+        hold_token = self._member_hold.set(hold)
         revoked = threading.Event()
         lifetime_token = self._revoked.set(revoked)
         try:
@@ -249,32 +286,30 @@ class FilesPlugin:
                 # Ruling 81b (third addendum): the reader found that the archive entry
                 # it resolved is sensitive. Ask on the card, then read it once more.
                 if (arguments.get("action") != "read" or read_permit is not None
-                        or not str(exc).startswith("The archive member ")):
+                        or hold.path is None or hold.member is None):
                     raise
-                approved = await self._approve_sensitive_member(arguments, ctx, str(exc))
-                self._read_permit.set(approved)
+                await self._approve_sensitive_member(hold.path, hold.member, ctx, str(exc))
+                self._read_permit.set(hold.path)
                 return await ctx.execute(validated)
         finally:
+            self._member_hold.reset(hold_token)
             revoked.set()
             self._revoked.reset(lifetime_token)
             self._read_permit.reset(read_token)
             self._permit.reset(token)
 
     async def _approve_sensitive_member(
-        self, arguments: Mapping[str, Any], ctx: FileToolContext, refusal: str
-    ) -> Path:
-        checked = normalize_user_path(
-            str(arguments.get("path", "")), allowed_roots=self.allowed_roots, must_exist=True
-        )
-        if isinstance(checked, Failure):
-            raise ToolExecutionError(refusal, error_type="permission")
+        self, path: Path, member: str, ctx: FileToolContext, refusal: str
+    ) -> None:
+        """Ruling 81b (third and fourth addenda): the card for a sensitive archive member,
+        built from the structured fields the reader reported: the archive's resolved
+        path, always shown, and the member's normalized name as quoted, cleaned data."""
         decision = None
         if ctx.request_approval is not None:
             decision = await ctx.request_approval(ApprovalRequest(
                 tool="files",
                 title="Read a sensitive file",
-                detail=refusal.split(" may hold secrets", 1)[0].removeprefix(
-                    "The archive member "),
+                detail=f"{_display_path(path)}\nArchive member: {_member_for_card(member)}",
                 reasons=("reads sensitive file (keys, tokens or credentials)",),
                 risk="medium",
                 offers_always=False,
@@ -282,7 +317,6 @@ class FilesPlugin:
             ))
         if decision != "once":
             raise ToolExecutionError(refusal, error_type="permission")
-        return checked.value
 
     def _read_is_sensitive(self, path: Path, arguments: Mapping[str, Any]) -> bool:
         """The file itself is in the sensitive-read table. (An archive member is judged
@@ -393,10 +427,14 @@ class FilesPlugin:
                 if isinstance(content.get("next"), dict):  # never echoed to the model
                     content["next"].pop(SENSITIVE_MEMBER_OK, None)
                 if content.get("sensitive_member"):
+                    hold = self._member_hold.get()
+                    if hold is not None:
+                        hold.path = checked.value
+                        hold.member = str(content["sensitive_member"])
                     return Failure(AgentError(
                         ErrorCode.PERMISSION,
                         SENSITIVE_MEMBER_REFUSAL.format(
-                            member=json.dumps(str(content["sensitive_member"])),
+                            member=_member_for_card(str(content["sensitive_member"])),
                             path=checked.value),
                         source="files",
                     ))
