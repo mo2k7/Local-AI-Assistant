@@ -1134,25 +1134,42 @@ def _rsync_remote_shell_dynamic(args: Sequence[str]) -> bool:
             words = shlex.split(shell)
         except ValueError:
             return True
-        if not words or os.path.basename(words[0]) != "ssh" or "/" in words[0]:
-            return True
-        if _ssh_family_dynamic("ssh", words[1:]):
-            return True
-        if any(not w.startswith("-") for w in words[1:]) and not _ssh_options_then_values(words[1:]):
+        if not words or not _is_system_ssh(words[0]) or not _ssh_options_only(words[1:]):
             return True
     return False
 
 
-def _ssh_options_then_values(words: Sequence[str]) -> bool:
-    """The words are only options and their values (no host or command in ``-e``)."""
-    _, valued = SSH_FAMILY_OPTIONS["ssh"]
+def _is_system_ssh(word: str) -> bool:
+    """``ssh``, or an absolute path that resolves to the system ``/usr/bin/ssh``."""
+    if word == "ssh":
+        return True
+    return word.startswith("/") and os.path.realpath(word) == "/usr/bin/ssh"
+
+
+def _ssh_options_only(words: Sequence[str]) -> bool:
+    """Ruling 77i addendum: ``words`` are ONLY allowlisted ssh options and their values:
+    no ``--``, no host, no command, no positional word at all."""
+    flags, valued = SSH_FAMILY_OPTIONS["ssh"]
     i = 0
     while i < len(words):
         word = words[i]
-        if not word.startswith("-"):
+        if not word.startswith("-") or word in ("-", "--") or word.startswith("--"):
             return False
-        if word[-1] in valued and len(word) == 2:
-            i += 1
+        letters = word[1:]
+        for j, ch in enumerate(letters):
+            if ch in flags:
+                continue
+            if ch not in valued:
+                return False
+            value = letters[j + 1:]
+            if not value:
+                i += 1
+                if i >= len(words):
+                    return False
+                value = words[i]
+            if ch == "o" and _ssh_option_key(value) not in _SSH_SAFE_KEYS:
+                return False
+            break
         i += 1
     return True
 

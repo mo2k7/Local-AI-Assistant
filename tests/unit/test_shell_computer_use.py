@@ -520,3 +520,18 @@ def test_review_examples_for_scp_sftp_and_rsync_remote_shells(roots) -> None:
                     "rsync --rsh='ssh -o Port=2222' a host:b", "scp -P 2222 -q a host:b",
                     "sftp -P 2222 host"):
         assert isinstance(narrow(command, home, project), ComputerShellRights), command
+
+
+
+def test_rsync_remote_shell_is_only_ssh_with_allowlisted_options(roots) -> None:
+    # Ruling 77i addendum.
+    from agent_host.adapters.tools.shell.classifier import _rsync_remote_shell_dynamic
+
+    for shell in ("ssh -- -oProxyCommand=x", "ssh -p 22 --", "ssh host", "ssh -p 22 host id",
+                  "ssh -p", "/tmp/ssh -p 22", "./ssh", "ssh -o", "ssh -oProxyCommand=x",
+                  "ssh -o 'Include x'", "ssh -F cfg", "sh -c id", ""):
+        assert _rsync_remote_shell_dynamic(["-e", shell, "a", "h:b"]), shell
+        assert _rsync_remote_shell_dynamic([f"--rsh={shell}", "a", "h:b"]), shell
+    for shell in ("ssh", "ssh -p 22", "ssh -p22 -q", "ssh -o Port=2222 -o BatchMode=yes",
+                  "/usr/bin/ssh -p 22"):
+        assert not _rsync_remote_shell_dynamic(["-e", shell, "a", "h:b"]), shell
