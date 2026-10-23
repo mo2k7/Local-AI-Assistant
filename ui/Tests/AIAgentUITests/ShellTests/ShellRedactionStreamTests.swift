@@ -6,6 +6,8 @@ import Testing
 // I3: the streaming redaction engine. Each case feeds RunCollector directly so a
 // secret split across reads, invalid UTF-8, a long multi-part token, an ANSI
 // escape at the cut, and floods are all handled without a leak or a stall.
+// (Fix round 5 / L2: the cases live in a suite named ShellRedactionStream… so
+// the `Shell` test filter selects them; timing is CPU time + linearity.)
 
 private final class Sink: @unchecked Sendable {
     let lock = NSLock(); var text = ""; var bytes = 0
@@ -15,15 +17,24 @@ private final class Sink: @unchecked Sendable {
     var out: String { lock.withLock { text } }
 }
 
+/// Feeds the chunks with no pauses; returns the drawer text and the CPU time
+/// the calling thread spent (`queue.sync` runs the block on this thread).
 private func run(_ chunks: [[UInt8]], cap: Int = 1 << 30) -> (Sink, Double) {
     let queue = DispatchQueue(label: "aiagent.shell.redstream.test")
     let sink = Sink()
     let c = RunCollector(cap: cap, forward: sink.handler,
-                         detectPrompts: false, queue: queue) { _ in }
-    let t0 = Date()
-    queue.sync { for ch in chunks { c.ingest(ch[...]) }; c.finish(.exited) }
-    return (sink, Date().timeIntervalSince(t0))
+                         detectPrompts: false, queue: queue, clock: ManualClock()) { _ in }
+    var dt = 0.0
+    queue.sync {
+        let t0 = threadCPUSeconds()
+        for ch in chunks { c.ingest(ch[...]) }
+        c.finish(.exited)
+        dt = threadCPUSeconds() - t0
+    }
+    return (sink, dt)
 }
+
+@Suite struct ShellRedactionStreamTests {
 
 /// Invalid UTF-8 bytes right before a secret must not shift it so masking drops
 /// the first characters (I3 #1).
@@ -84,7 +95,13 @@ private func run(_ chunks: [[UInt8]], cap: Int = 1 << 30) -> (Sink, Double) {
     let (sink, dt) = run(chunks)
     #expect(!sink.out.contains("b3BlbnNzaC1rZXktdjEAAAAA"), "key body leaked")
     #expect(sink.out.contains("[REDACTED:private_key_block]"))
-    #expect(dt < 3, "stalled: \(dt)s")                         // debug build; release is far faster
+    // A minors: CPU time of this thread (not wall clock) and a linearity ratio:
+    // twice the flood costs about twice as much (a quadratic stall would be 4x).
+    var doubled = chunks
+    for _ in 0..<75 { doubled.append([UInt8](repeating: UInt8(ascii: "x"), count: 16384)) }
+    let (_, dt2) = run(doubled)
+    #expect(dt2 / max(dt, 1e-3) < 3.2, "not linear: \(dt)s vs \(dt2)s")
+    #expect(dt < 6, "stalled: \(dt)s CPU")
 }
 
 /// A 1 MB flood of random printable bytes (realistic reads) is processed well
@@ -98,37 +115,36 @@ private func run(_ chunks: [[UInt8]], cap: Int = 1 << 30) -> (Sink, Double) {
         chunks.append(ch)
     }
     let (_, dt) = run(chunks)
-    #expect(dt < 2, "slow: \(dt)s")
+    let (_, dt2) = run(chunks + chunks)
+    #expect(dt2 / max(dt, 1e-3) < 3.2, "not linear: \(dt)s vs \(dt2)s")
+    #expect(dt < 4, "slow: \(dt)s CPU")
+}
 }
 #endif
 
 // MARK: Fix round 4 (F6–F9)
 
 #if os(macOS)
-private func liveCollector(_ sink: Sink, queue: DispatchQueue) -> RunCollector {
-    RunCollector(cap: 1 << 30, forward: sink.handler, detectPrompts: false, queue: queue) { _ in }
-}
-
+@Suite struct ShellRedactionStreamRound4Tests {
 /// F6: a complete line, and an unterminated tail that can't be a secret
-/// prefix, are shown within 150 ms without more output arriving.
-@Test func heldOutputIsFlushedOnATimer() async throws {
-    let queue = DispatchQueue(label: "aiagent.shell.timed.test")
-    let sink = Sink()
-    let c = liveCollector(sink, queue: queue)
-    queue.async { c.ingest(Array("first line\n".utf8)[...]) }
-    try await Task.sleep(nanoseconds: 200_000_000)
-    #expect(sink.out == "first line\n")
-    queue.async { c.ingest(Array("progress 45% ".utf8)[...]) }
-    try await Task.sleep(nanoseconds: 200_000_000)
-    #expect(sink.out == "first line\nprogress 45% ")
-    // An open secret prefix is held (not shown at 200 ms) and then emitted
-    // redacted after at most ~1 s.
-    queue.async { c.ingest(Array("key sk-ant-FaKe0123456789abcdefXYZ".utf8)[...]) }
-    try await Task.sleep(nanoseconds: 200_000_000)
-    #expect(!sink.out.contains("sk-ant"))
-    try await Task.sleep(nanoseconds: 1_200_000_000)
-    #expect(sink.out.contains("key [REDACTED:anthropic_api_key]"), "\(sink.out)")
-    queue.sync { c.finish(.exited) }
+/// prefix, are shown within 120 ms without more output arriving (simulated
+/// clock). An open secret held past 1 s is masked WHOLE (I5, round 5), never
+/// shown as a redacted fragment plus a raw rest.
+@Test func heldOutputIsFlushedOnATimer() {
+    let p = StreamProbe()
+    p.run([StreamStep(bytes: Array("first line\n".utf8), pauseAfter: 0.13)], finish: false)
+    #expect(p.drawer == "first line\n")
+    p.run([StreamStep(bytes: Array("progress 45% ".utf8), pauseAfter: 0.13)], finish: false)
+    #expect(p.drawer == "first line\nprogress 45% ")
+    p.run([StreamStep(bytes: Array("key sk-ant-FaKe0123456789abcdefXYZ".utf8), pauseAfter: 0.2)], finish: false)
+    #expect(!p.drawer.contains("sk-ant"))
+    p.advance(by: 1.0)
+    #expect(p.drawer.contains("key [REDACTED:partial_secret]"), "\(p.drawer)")
+    // Its continuation is swallowed up to the next delimiter.
+    p.run([StreamStep(bytes: Array("MoreOfTheToken next\n".utf8))])
+    #expect(!p.drawer.contains("MoreOfTheToken"), "\(p.drawer)")
+    #expect(p.drawer.hasSuffix(" next\n"), "\(p.drawer)")
+    #expect(p.model == "first line\nprogress 45% key [REDACTED:anthropic_api_key] next\n", "\(p.model)")
 }
 
 /// F7: a private-key block with no END line: the body is dropped, and normal
@@ -144,7 +160,7 @@ private func liveCollector(_ sink: Sink, queue: DispatchQueue) -> RunCollector {
     #expect(sink.out.contains("[REDACTED:private_key_block]"))
     #expect(sink.out.contains("hello world 0\n"))
     #expect(sink.out.contains("hello world 69999\n"))
-    #expect(dt < 3, "slow: \(dt)s")
+    #expect(dt < 6, "slow: \(dt)s CPU")
 }
 
 /// F8: an incomplete UTF-8 sequence at the end of a run is shown as U+FFFD.
@@ -154,15 +170,18 @@ private func liveCollector(_ sink: Sink, queue: DispatchQueue) -> RunCollector {
 }
 
 /// F9: a single token longer than the hold bound: no crash, linear time, and
-/// its start is masked (the tail past the bound is the documented residual).
+/// (round 5, fail closed) the whole token is masked — its tail past the bound
+/// is swallowed, not shown.
 @Test func overlongTokenIsBoundedAndStartMasked() {
     let token = "sk-ant-" + String(repeating: "A", count: 40_000)
-    let bytes = Array(("x " + token).utf8)
+    let bytes = Array(("x " + token + " after\n").utf8)
     var chunks: [[UInt8]] = []
     stride(from: 0, to: bytes.count, by: 4096).forEach { chunks.append(Array(bytes[$0..<min($0 + 4096, bytes.count)])) }
     let (sink, dt) = run(chunks)
-    #expect(!sink.out.contains(String(token.prefix(1024))))
-    #expect(sink.out.contains("[REDACTED:anthropic_api_key]"))
-    #expect(dt < 2, "slow: \(dt)s")
+    #expect(!sink.out.contains("AAAAAAAAAA"), "\(sink.out.prefix(80))")
+    #expect(sink.out.contains("[REDACTED:"))
+    #expect(sink.out.hasSuffix(" after\n"))
+    #expect(dt < 4, "slow: \(dt)s CPU")
+}
 }
 #endif
