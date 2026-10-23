@@ -398,3 +398,32 @@ async def test_request_permission_classifies_in_the_chats_cwd(harness) -> None:
         assert answer["granted"] is True and "needs no permission" in answer["note"]
     finally:
         await _stop(run_task)
+
+
+@pytest.mark.anyio
+async def test_permission_rule_runs_off_the_event_loop(harness) -> None:
+    """N7: the orchestrator calls the request_permission rule through asyncio.to_thread,
+    with the chat's session id added."""
+    import threading
+
+    run_task, server, client, session_id = await _start(harness)
+    try:
+        orchestrator = server.handlers["prompt"].__self__._orchestrator
+        seen: list[tuple[str, Any]] = []
+        original = orchestrator._permission_class
+
+        def spy(tool, arguments):
+            seen.append((threading.current_thread().name, arguments.get("session_id")))
+            return original(tool, arguments)
+
+        orchestrator._permission_class = spy
+        args = {"tool": "shell", "action": "List", "scope": "single",
+                "resource": {"kind": "composite", "value": "ls"},
+                "purpose": "x" * 20, "consequence": "y" * 10}
+        answer = await orchestrator._handle_permission_request(
+            arguments=args, request_id="rp-2", session_id=session_id, client=client)
+        assert answer["granted"] is True
+        assert seen and seen[0][0] != threading.main_thread().name
+        assert seen[0][1] == session_id
+    finally:
+        await _stop(run_task)

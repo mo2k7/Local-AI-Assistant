@@ -453,7 +453,7 @@ def repo(home) -> Path:
     (proj / ".git" / "refs" / "tags").mkdir()
     remotes = proj / ".git" / "refs" / "remotes" / "origin"
     remotes.mkdir(parents=True)
-    for name in ("x", "topic", "main"):
+    for name in ("x", "topic", "main", "feature-only-on-remote"):
         (remotes / name).write_text("0" * 40 + "\n")
     (proj / ".git" / "refs" / "tags" / "v1").write_text("0" * 40 + "\n")
     (proj / ".git" / "packed-refs").write_text(
@@ -527,8 +527,10 @@ def test_autosetupmerge_always_makes_plain_creation_track(repo, home):
 
 
 def test_autosetupmerge_in_the_owners_global_config(repo, home):
-    (home / ".gitconfig").write_text("[branch]\n  autosetupmerge = inherit\n")
+    (home / ".gitconfig").write_text("[branch]\n  autosetupmerge = always\n")
     assert _writes("git switch -c topic", repo, home).configures
+    (repo / ".git" / "config").write_text("[branch]\n\tautoSetupMerge = false\n")
+    assert not _writes("git switch -c topic", repo, home).configures  # the repo wins
 
 
 # ---------------------------------------------------------------------------
@@ -536,6 +538,8 @@ def test_autosetupmerge_in_the_owners_global_config(repo, home):
 # ---------------------------------------------------------------------------
 
 _GIT = shutil.which("git")
+
+_SUB = ["git submodule add -q ../subsrc sm", "git commit -qm sm"]
 
 # (setup commands run first, the command under test, needs the config path?)
 _REAL_GIT_CASES: list[tuple[list[str], str, bool]] = [
@@ -569,6 +573,40 @@ _REAL_GIT_CASES: list[tuple[list[str], str, bool]] = [
     ([], "git config core.bare", False),
     ([], "git gc -q", False),
     ([], "git maintenance register", True),
+    # Ruling 67 (N1): the guess needs a remote branch of that name
+    ([], "git checkout -q origin/feature", False),  # detached
+    (["rm f.txt"], "git checkout f.txt", False),  # restores a deleted file
+    (["rm -r d"], "git checkout d", False),
+    # N2: more config writers
+    (_SUB, "git submodule sync", True),
+    (_SUB, "git submodule deinit -f sm", True),
+    (_SUB, "git submodule set-url sm ../subsrc", True),
+    (_SUB, "git submodule set-branch -b main sm", False),
+    ([], "git config -f .git/config x.y z", True),
+    ([], "git config --file=.git/config x.y z", True),
+    ([], "git config -f other.cfg x.y z", False),
+    ([], "git -C d config -f ../.git/config x.y z", True),
+    ([], "git fetch -q --filter=blob:none origin", True),
+    ([], "git fetch -q --refetch origin", False),
+    ([], "git sparse-checkout init", True),
+    ([], "git sparse-checkout set d", True),
+    (["git sparse-checkout set d"], "git sparse-checkout reapply", False),
+    (["git sparse-checkout set d"], "git sparse-checkout disable", False),
+    ([], "git -c branch.autoSetupMerge=always branch topic main", True),
+    ([], "git -c branch.autoSetupMerge=false branch topic origin/main", False),
+    ([], "git -c user.name=x branch topic main", False),
+    # N3: --track=inherit and autoSetupMerge modes
+    ([], "git branch --track=inherit topic main", False),  # main has no upstream
+    (["git branch -u origin/main main"], "git branch --track=inherit topic main", True),
+    ([], "git branch --track=inherit topic origin/main", False),
+    ([], "git checkout -q -b x --track=inherit main", False),
+    (["git config branch.autoSetupMerge false"], "git branch topic origin/main", False),
+    (["git config branch.autoSetupMerge simple"], "git branch topic origin/main", False),
+    (["git config branch.autoSetupMerge simple"], "git branch feature origin/feature", True),
+    (["git config branch.autoSetupMerge inherit"], "git branch topic main", False),
+    (["git config branch.autoSetupMerge inherit", "git branch -u origin/main main"],
+     "git branch topic main", True),
+    (["git config branch.autoSetupMerge always"], "git branch topic", True),
 ]
 
 
@@ -588,10 +626,17 @@ def _real_repo(tmp: Path) -> tuple[Path, dict[str, str]]:
     def git(*args: str, cwd: Path) -> None:
         subprocess.run([_GIT, *args], cwd=cwd, env=env, check=True, capture_output=True)
 
+    (tmp / "global").write_text('[protocol "file"]\n\tallow = always\n')
     git("init", "-q", "--bare", "-b", "main", "up.git", cwd=tmp)
+    git("init", "-q", "-b", "main", "subsrc", cwd=tmp)
+    git("commit", "-q", "--allow-empty", "-m", "s", cwd=tmp / "subsrc")
     repo = tmp / "r"
     git("init", "-q", "-b", "main", str(repo), cwd=tmp)
-    git("commit", "-q", "--allow-empty", "-m", "init", cwd=repo)
+    (repo / "f.txt").write_text("x\n")
+    (repo / "d").mkdir()
+    (repo / "d" / "g.txt").write_text("y\n")
+    git("add", ".", cwd=repo)
+    git("commit", "-q", "-m", "init", cwd=repo)
     git("remote", "add", "origin", "../up.git", cwd=repo)
     git("push", "-q", "origin", "main", "main:feature", cwd=repo)
     git("fetch", "-q", "origin", cwd=repo)
@@ -606,11 +651,12 @@ def test_rules_match_real_git(tmp_path, setup, command, expected):
     .git/config (new inode or mtime), which the sandbox would deny."""
     repo, env = _real_repo(tmp_path)
     for step in setup:
-        subprocess.run(shlex.split(step), cwd=repo, env=env, check=True, capture_output=True)
+        subprocess.run(step, shell=True, cwd=repo, env=env, check=True, capture_output=True)
     cmds = simple_commands(command)
     assert cmds is not None
     # The rules judge the repo as it is before the command runs.
     predicted = repo_creation_writes(cmds, cwd=repo, home=tmp_path)
+    config_path = os.path.realpath(repo / ".git" / "config")
     config = repo / ".git" / "config"
     before = os.stat(config)
     os.utime(config, ns=(before.st_atime_ns, before.st_mtime_ns - 5_000_000_000))
@@ -620,4 +666,85 @@ def test_rules_match_real_git(tmp_path, setup, command, expected):
     after = os.stat(config)
     rewritten = (after.st_ino, after.st_mtime_ns) != (before.st_ino, before.st_mtime_ns)
     assert rewritten is expected, f"git: {command} rewrote config={rewritten}"
-    assert bool(predicted.paths) is expected, f"rules: {command} → {predicted.paths}"
+    assert (config_path in predicted.paths) is expected, f"rules: {command} → {predicted.paths}"
+
+
+# ---------------------------------------------------------------------------
+# Ruling 67 (N1-N4) on the fake repo
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("command", [
+    "git checkout origin/x",            # detached HEAD on a remote-tracking branch
+    "git checkout deleted-file.py",     # restoring a deleted file: no such remote branch
+    "git switch nowhere",               # no remote has it: git fails on its own
+])
+def test_guess_needs_a_remote_branch_of_that_name(repo, home, command):
+    assert _writes(command, repo, home).paths == ()
+
+
+def test_guess_from_packed_remote_refs(repo, home):
+    (repo / ".git" / "packed-refs").write_text(
+        "# pack-refs\n" + "2" * 40 + " refs/remotes/upstream/packed-only\n")
+    assert _writes("git checkout packed-only", repo, home).configures
+
+
+@pytest.mark.parametrize("command, kinds", [
+    ("git submodule sync", {"config"}), ("git submodule deinit -f sm", {"config"}),
+    ("git submodule set-url sm x", {"config"}), ("git submodule set-branch -b main sm", set()),
+    ("git config -f .git/config a.b c", {"config"}), ("git config --file .git/config a.b c",
+                                                     {"config"}),
+    ("git config -f other.cfg a.b c", set()), ("git config -f .git/config a.b", set()),
+    ("git fetch --filter=blob:none origin", {"config"}), ("git fetch --refetch origin", set()),
+    ("git sparse-checkout init", {"config", "info"}), ("git sparse-checkout set d",
+                                                       {"config", "info"}),
+    ("git sparse-checkout add e", {"info"}), ("git sparse-checkout reapply", set()),
+    ("git sparse-checkout disable", set()),
+    ("git -c branch.autoSetupMerge=always branch t main", {"config"}),
+    ("git -c branch.autosetupmerge=false branch t origin/x", set()),
+    ("git -c user.name=x branch t main", set()),
+])
+def test_ruling_67_missed_writers(repo, home, command, kinds):
+    expected = {str(repo / ".git" / kind) for kind in kinds}
+    assert set(_writes(command, repo, home).paths) == expected
+
+
+def test_track_inherit_needs_an_upstream_to_copy(repo, home):
+    assert _writes("git branch --track=inherit t main", repo, home).paths == ()
+    (repo / ".git" / "config").write_text(
+        '[branch "main"]\n\tremote = origin\n\tmerge = refs/heads/main\n')
+    assert _writes("git branch --track=inherit t main", repo, home).configures
+    assert not _writes("git branch --track=inherit t origin/x", repo, home).configures
+
+
+@pytest.mark.parametrize("mode, command, expected", [
+    ("false", "git branch t origin/x", False),
+    ("simple", "git branch t origin/x", False),
+    ("simple", "git branch x origin/x", True),
+    ("inherit", "git branch t main", False),
+    ("always", "git branch t main", True),
+    ("true", "git branch t origin/x", True),
+])
+def test_autosetupmerge_modes(repo, home, mode, command, expected):
+    (repo / ".git" / "config").write_text(f"[branch]\n\tautoSetupMerge = {mode}\n")
+    assert _writes(command, repo, home).configures is expected
+
+
+def test_sparse_checkout_in_a_linked_worktree_uses_its_own_info(home):
+    main = _repo(home / "proj")
+    admin = main / ".git" / "worktrees" / "wt"
+    admin.mkdir(parents=True)
+    (admin / "commondir").write_text("../..\n")
+    wt = home / "wt"
+    wt.mkdir()
+    (wt / ".git").write_text(f"gitdir: {admin}\n")
+    w = _writes("git sparse-checkout set d", wt, home)
+    assert set(w.paths) == {str(main / ".git" / "config"), str(admin / "info")}
+
+
+def test_unknown_cwd_is_undetermined_without_paths(repo, home):
+    """N4: no refusal: the caller cards the command without the protected paths."""
+    w = _writes('cd "$D" && git checkout main && git init', repo, home)
+    assert w.paths == () and w.undetermined == "git checkout"
+    later = _writes('cd "$D" && git status; cd /tmp && git status', repo, home)
+    assert later.undetermined is None

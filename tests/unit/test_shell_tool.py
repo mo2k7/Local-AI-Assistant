@@ -396,10 +396,14 @@ async def test_repo_creation_cards_with_dot_git_extra_write(h: Harness):
 
 
 @pytest.mark.asyncio
-async def test_repo_creation_with_unknown_destination_is_refused(h: Harness):
+async def test_unknown_repository_gets_an_ordinary_card_not_a_refusal(h: Harness):
+    """Ruling 67 (N4): the sandbox keeps the protected git files blocked."""
     result = await h.run('cd "$DEST" && git init')
-    assert result["ok"] is False and "git init" in result["output"]
-    assert h.app.runs == [] and h.approver.requests == []
+    card = h.approver.requests[0]
+    assert card.requires_owner_auth is False
+    assert any("can't tell which repository `git init` changes" in r for r in card.reasons)
+    assert h.app.runs[0]["extra_write_paths"] == []
+    assert result["ok"] is True
 
 
 @pytest.mark.asyncio

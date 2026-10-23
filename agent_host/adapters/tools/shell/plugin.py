@@ -411,12 +411,9 @@ class ShellPlugin:
 
         repo = repo_creation_writes(commands, cwd=session.cwd, home=self._home)
         if repo.undetermined:
-            return (
-                f"`{repo.undetermined}` writes protected git files (a new repository's "
-                "`.git` or the repository's git config), and the approval must name them, "
-                "but they can't be worked out here. Run it as its own command with literal "
-                "paths (no variables), after a plain `cd` if needed."
-            )
+            plan.reasons.append(
+                f"can't tell which repository `{repo.undetermined}` changes, so the "
+                "protected git files it may write stay blocked")
         if repo.creates:
             plan.reasons.append("creates a git repository")
         if repo.configures:
@@ -451,6 +448,7 @@ class ShellPlugin:
             assessment.read_only and assessment.confident and not assessment.sudo
             and not plan.extra_write_paths and not flagged and not path_unknown
             and timeout_s <= CARD_FREE_TIMEOUT_S and not background and not plan.allow_open
+            and not repo.undetermined
         )
         plan.never_always = (
             not assessment.offers_always or assessment.sudo or bool(plan.extra_write_paths)
