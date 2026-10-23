@@ -199,6 +199,8 @@ _NOT_SCREEN_RESOLVED = frozenset({"wait", "navigate", "open_app", "run_shell", "
 
 
 STOPPED_BY_OWNER = "Stopped by the owner"
+#: M9: a folder that can't exist, to tell whether a command's rights depend on the cwd.
+_UNKNOWN_CWD = "/nonexistent-computer-use-cwd"
 #: The plain audit reason for a session an unexpected exception ended (its text is hashed).
 UNEXPECTED_ERROR_REASON = "The session stopped on an unexpected error"
 #: Ruling 86: the app refuses an act whose perceive_id is no longer its latest screen.
@@ -539,6 +541,9 @@ class LiveSession:
         #: shell's working directory (reported back by the app) is what it classifies from.
         self._shell_assess = shell_context.assess if shell_context is not None else None
         self._shell_cwd = shell_context.home if shell_context is not None else ""
+        #: M9: an uncertain run_shell may have changed the folder; until the app reports
+        #: it again, rights that depend on the folder (relative outside paths) are refused.
+        self._shell_cwd_uncertain = False
         self._checkpoint_id = uuid.uuid4().hex if checkpoints is not None else ""
         self._in_flight = False
         self._uncertain_action = False
@@ -2030,6 +2035,7 @@ class LiveSession:
         except _ActUnknown as unknown:
             if action.name == "run_shell":
                 self._audit_shell_result(action, None)
+                self._shell_cwd_uncertain = True
             self._uncertain_action = True
             self._recovery.record(action, state, ok=False, unknown=True)
             self._routine.clear()
@@ -2051,6 +2057,7 @@ class LiveSession:
             self._audit_shell_result(action, result)
             if result.shell is not None:
                 self._shell_cwd = result.shell.cwd  # the next command is classified from it
+                self._shell_cwd_uncertain = False
         if self.controls.stopped:  # the act returned; halt before anything else
             note = "Done just before the owner stopped the session." if result.ok else (
                 f"The action failed: {_one_line(result.error, 200)}"
@@ -2242,6 +2249,18 @@ class LiveSession:
             return action, f"Not run: {_one_line(verdict, 400)}"
         if not isinstance(verdict, ComputerShellRights):
             return action, "The command couldn't be analysed, so it was not run."
+        if self._shell_cwd_uncertain and verdict.extra_write_paths:
+            # M9: classify again from a folder that can't exist; different rights mean
+            # they depend on the (unknown) current folder.
+            try:
+                probe = await asyncio.to_thread(self._shell_assess, command, _UNKNOWN_CWD)
+            except Exception:
+                probe = None
+            if probe != verdict:
+                return action, ("Not run: the shell's current folder is unknown after the last "
+                                "command's uncertain result, so relative paths outside the "
+                                "allowed folders can't be checked. Use absolute paths, or run "
+                                "`pwd` first.")
         problem = shell_rights_problem(verdict.extra_write_paths)
         if problem is not None:  # Ruling 75b: never a card that can't show it all
             return action, f"Not run: {problem}"
@@ -2257,7 +2276,7 @@ class LiveSession:
             "type": "computer_shell_result",
             "step": self._step,
             "outcome": "unknown" if result is None else ("ok" if result.ok else "failed"),
-            "ran": report is not None,
+            "ran": report is not None and report.ran,
             "exit_code": report.exit_code if report else None,
             "signal": report.signal if report else None,
             "duration_ms": report.duration_ms if report else None,

@@ -3502,3 +3502,79 @@ async def test_rights_too_large_or_unsafe_for_one_card_are_refused() -> None:
     assert (await h.run()).ok
     lines = h.prompt.asked[0].full_what.splitlines()
     assert lines[-8:] == list(eight) and ", " not in "\n".join(lines[1:])
+
+
+
+@pytest.mark.asyncio
+async def test_engine_refusal_before_spawn_is_audited_as_not_ran() -> None:
+    # Ruling 77 (M7).
+    from agent_host.computer_use.ports import ShellRunReport
+    from agent_host.contracts.types.computer_shell import ComputerShellRights
+
+    report = ShellRunReport(cwd="/Users/me", exit_code=None, signal=None, duration_ms=0,
+                            truncated_bytes=0, timed_out=False, stopped=False, ran=False)
+    refused = ActResult(ok=False, error="approved path resolves elsewhere", used="ax",
+                        precheck={"found": True}, after=None, output="", shell=report)
+    h = _rights_harness(lambda c, w: ComputerShellRights(), results=[refused])
+    await h.run()
+    [record] = [r for r in h.audits if r["type"] == "computer_shell_result"]
+    assert record["ran"] is False and record["outcome"] == "failed"
+
+
+@pytest.mark.asyncio
+async def test_after_an_unknown_outcome_cwd_dependent_rights_are_refused() -> None:
+    # Ruling 77 (M9): the folder may have moved; a relative outside path can't be checked.
+    from agent_host.computer_use.ports import ShellRunReport
+    from agent_host.contracts.types.computer_shell import ComputerShellRights
+
+    def assess(command: str, cwd: str) -> Any:
+        if command.startswith("touch ../"):           # relative: depends on the folder
+            return ComputerShellRights(extra_write_paths=(cwd.rsplit("/", 1)[0] + "/x",))
+        if command.startswith("touch /"):
+            return ComputerShellRights(extra_write_paths=(command.split()[1],))
+        return ComputerShellRights()
+
+    report = ShellRunReport(cwd="/Users/me", exit_code=0, signal=None, duration_ms=1,
+                            truncated_bytes=0, timed_out=False, stopped=False)
+    known = ActResult(ok=True, error="", used="ax", precheck={"found": True}, after=None,
+                      output="", shell=report)
+
+    class Actuator(FakeActuator):
+        async def act(self, payload: dict, *, perceive_id: int | None = None) -> ActResult:
+            if payload.get("command") == "cd sub":
+                self.payloads.append(payload)
+                await asyncio.sleep(3600)  # never answers: the outcome is unknown
+            return await super().act(payload, perceive_id=perceive_id)
+
+    h = _rights_harness(assess, results=[known, known, known],
+                        steps=[act("run_shell", command="cd sub"),
+                               act("run_shell", command="touch ../x"),
+                               act("run_shell", command="touch /Volumes/Out/x"),
+                               act("run_shell", command="pwd"),
+                               act("run_shell", command="touch ../x"),
+                               done("Build finished")])
+    actuator = Actuator([known, known, known])
+    h.actuator = actuator
+    h.session._actuator = actuator
+    h.prompt.decisions = ["once"] * 5
+    h.session._policy = SessionPolicy(perceive_timeout_s=0.5, settle_ms=0,
+                                      shell_act_timeout_s=3.0)
+    await asyncio.wait_for(h.session.run("t"), timeout=30)
+    notes = [i.note for i in h.reasoner.calls[-1]["history"] if i.action.name == "run_shell"]
+    assert any("current folder is unknown" in n for n in notes), notes
+    assert [p["command"] for p in actuator.payloads] == ["cd sub"]
+    # The check itself: only rights that depend on the folder are refused, and a
+    # report from the app (e.g. after `pwd`) makes the folder known again.
+    session = h.session
+    session._shell_cwd_uncertain = True
+    relative = PlannedAction("run_shell", {"command": "touch ../x"}, "x")
+    absolute = PlannedAction("run_shell", {"command": "touch /Volumes/Out/x"}, "x")
+    _, refusal = await session._shell_rights(relative)
+    assert refusal is not None and "current folder is unknown" in refusal
+    checked, refusal = await session._shell_rights(absolute)
+    assert refusal is None and checked.args["rights"]["extra_write_paths"] == ["/Volumes/Out/x"]
+    _, refusal = await session._shell_rights(PlannedAction("run_shell", {"command": "pwd"}, "x"))
+    assert refusal is None
+    session._shell_cwd_uncertain = False
+    _, refusal = await session._shell_rights(relative)
+    assert refusal is None

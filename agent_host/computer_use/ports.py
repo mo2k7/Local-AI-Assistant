@@ -57,6 +57,8 @@ class ShellRunReport:
     truncated_bytes: int
     timed_out: bool
     stopped: bool
+    #: False when the engine refused the run before spawning anything (M7).
+    ran: bool = True
 
 
 def _report_int(raw: Mapping[str, Any], key: str, *, optional: bool) -> int | None:
@@ -78,8 +80,9 @@ def shell_report_from_payload(raw: Any) -> ShellRunReport:
     if not isinstance(cwd, str) or not cwd.startswith("/") or "\x00" in cwd or len(cwd) > 4096:
         raise ValueError("act_result: 'shell.cwd' must be an absolute path")
     flags = {key: raw.get(key, False) for key in ("timed_out", "stopped")}
+    flags["ran"] = raw.get("ran", True)
     if not all(isinstance(value, bool) for value in flags.values()):
-        raise ValueError("act_result: 'shell.timed_out' and 'shell.stopped' must be booleans")
+        raise ValueError("act_result: 'shell.timed_out', 'stopped' and 'ran' must be booleans")
     duration = _report_int(raw, "duration_ms", optional=False)
     truncated = _report_int(raw, "truncated_bytes", optional=False)
     assert duration is not None and truncated is not None
@@ -89,6 +92,7 @@ def shell_report_from_payload(raw: Any) -> ShellRunReport:
         cwd=cwd, exit_code=_report_int(raw, "exit_code", optional=True),
         signal=_report_int(raw, "signal", optional=True), duration_ms=duration,
         truncated_bytes=truncated, timed_out=flags["timed_out"], stopped=flags["stopped"],
+        ran=flags["ran"],
     )
 
 

@@ -481,6 +481,7 @@ _MAX_COMMAND_IN_TEXT = 500
 
 
 SHELL_WRITES_HEADING = "Writes outside allowed folders (one path per line):"
+SHELL_RIGHTS_HEADING = "Rights for this run:"
 
 
 def shell_rights_lines(rights: Any) -> list[str]:
@@ -498,7 +499,8 @@ def shell_rights_lines(rights: Any) -> list[str]:
         lines.extend(_visible(p) for p in paths)
     if rights.get("allow_open") is True:
         lines.append("Opens apps or files (open)")
-    return lines
+    # M4: their own section, after the command.
+    return [SHELL_RIGHTS_HEADING, *lines] if lines else []
 #: Typed or sent text shown on the card (R38); the full text is in ``full_what``.
 _MAX_SENT_TEXT = 200
 

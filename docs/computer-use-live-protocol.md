@@ -619,7 +619,8 @@ app's one redaction pass already masked the key):
     "duration_ms": 412,
     "truncated_bytes": 0,
     "timed_out": false,
-    "stopped": false
+    "stopped": false,
+    "ran": true
   }
 }
 ```
@@ -1063,15 +1064,23 @@ paths, each absolute, at most 512 bytes and 2 KB in all, with no control, format
 or separator character, no tab or newline and no path component starting with a combining mark;
 the backend refuses a larger or unsafe set before any card (the app refuses it too), the rights
 sit inside the card's scrolled details after the command, and Allow arms only once those details
-have been seen to their end (a shortened line keeps Allow disabled). A command that needs nothing extra sends `rights` with every flag
+have been seen to their end (a shortened line keeps Allow disabled). The app shows the rights
+in their own section, "Rights for this run", below a divider after the command (never part of
+the command text); details that fit count as read, a relayout that makes them scrollable needs
+reading again, and a real wheel/trackpad scroll or a scrolling key (Page Down, space, arrows,
+End) counts, while a zero-delta gesture-end event is ignored. A `run_shell` approval covers one
+run: the app never offers or accepts "Allow for this task" on a shell card (R77). A command that needs nothing extra sends `rights` with every flag
 off and runs in the default sandbox. What the chat shell refuses (interactive, full-screen,
 password or app-control commands) is refused before any card, with guidance for the model; so is
 `sudo`, which has no computer-use path; and a command the classifier fails on is never run. A
 missing `rights` (an older backend) means none.
 
 *Result report.* `computer.act_result.shell` `{cwd, exit_code, signal, duration_ms,
-truncated_bytes, timed_out, stopped}` says how a run that reached the shell engine ended (absent
-otherwise). After every `run_shell` act the backend writes a `computer_shell_result` audit
+truncated_bytes, timed_out, stopped, ran}` says how a run that reached the shell engine ended
+(absent otherwise); `ran` is false when the engine refused it before spawning anything (a
+missing `ran` means true). After an act whose outcome is unknown the backend no longer knows
+the shell's folder: until a report arrives, a command whose rights depend on the folder
+(relative paths outside the allowed folders) is refused with a hint to use absolute paths. After every `run_shell` act the backend writes a `computer_shell_result` audit
 record: the outcome, exit status or signal, duration, output byte count and a truncated flag,
 with the command only under `text` (hashed unless the owner opted in); never the output.
 
