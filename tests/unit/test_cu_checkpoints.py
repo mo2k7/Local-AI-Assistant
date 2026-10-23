@@ -90,7 +90,7 @@ async def test_live_progress_survives_budget_and_resumes_without_grants(store):
     h = Harness(
         [act("set_plan", steps=["Finish reading"]), done()],
         [screen()],
-        policy=SessionPolicy(max_model_calls=1),
+        policy=SessionPolicy(settle_ms=0, max_model_calls=1),
     )
     attach(h, store)
     result = await h.run("Read the document")

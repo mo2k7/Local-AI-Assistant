@@ -225,6 +225,14 @@ class FakeGuardPrompt:
         return self.decisions.pop(0) if self.decisions else "deny"
 
 
+def harness_policy(**overrides: Any) -> SessionPolicy:
+    """The policy every harness session runs with unless a test passes its own: a short
+    perceive timeout and NO settle re-read (``settle_ms=0``), so a test whose click leaves the
+    screen unchanged doesn't sleep 300 ms. Settle tests opt in explicitly (``settle_ms=...``);
+    the product default stays ``SessionPolicy().settle_ms`` (300)."""
+    return SessionPolicy(**{"perceive_timeout_s": 0.5, "settle_ms": 0, **overrides})
+
+
 class Harness:
     def __init__(
         self,
@@ -253,7 +261,7 @@ class Harness:
             self.guard,
             self.prompt,
             self.audit,
-            policy or SessionPolicy(perceive_timeout_s=0.5),
+            policy or harness_policy(),
         )
 
     def audit(self, record: dict) -> None:

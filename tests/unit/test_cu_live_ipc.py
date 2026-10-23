@@ -241,8 +241,8 @@ class Model:
         return self.replies.pop(0)
 
 
-POLICY = SessionPolicy(perceive_timeout_s=1.0, act_timeout_s=1.0, reasoner_timeout_s=5.0,
-                       ask_timeout_s=2.0)
+POLICY = SessionPolicy(settle_ms=0, perceive_timeout_s=1.0, act_timeout_s=1.0,
+                       reasoner_timeout_s=5.0, ask_timeout_s=2.0)
 
 
 def make(model: Model, *, config: Any = None, policy: SessionPolicy = POLICY):
@@ -506,8 +506,8 @@ async def test_task_scope_for_a_once_only_card_is_a_denial() -> None:
 @pytest.mark.asyncio
 async def test_late_replies_are_dropped_and_audited() -> None:
     model = Model([BLOCK])  # keeps the session (and its owner) alive
-    infra, app, audit, client = make(model, policy=SessionPolicy(perceive_timeout_s=0.05,
-                                                                act_timeout_s=1.0))
+    infra, app, audit, client = make(model, policy=SessionPolicy(
+        settle_ms=0, perceive_timeout_s=0.05, act_timeout_s=1.0))
     late: list[str] = []
 
     def perceive(op_id: str, n: int) -> dict | None:
@@ -798,7 +798,7 @@ async def test_card_registered_after_a_stop_is_denied_unsent() -> None:
 async def test_timed_out_act_is_never_delivered_later() -> None:
     model = Model([call("click", intent="Align", element_id=6), BLOCK])
     infra, app, audit, client = make(
-        model, policy=SessionPolicy(perceive_timeout_s=1.0, act_timeout_s=0.3,
+        model, policy=SessionPolicy(settle_ms=0, perceive_timeout_s=1.0, act_timeout_s=0.3,
                                     reasoner_timeout_s=5.0, ask_timeout_s=2.0))
     # The transport stalls on the outline before the act, past the floored act wait (3 s).
     app.stall = ("outline", 3.6)
@@ -1026,7 +1026,7 @@ def _secure_textedit(op_id: str, n: int, *, focused: bool = False) -> dict:
 @pytest.mark.asyncio
 async def test_overflow_abort_delivers_no_queued_act() -> None:
     model = Model([call("click", intent="Align", element_id=6), BLOCK])
-    infra, app, audit, client = make(model, policy=SessionPolicy(
+    infra, app, audit, client = make(model, policy=SessionPolicy(settle_ms=0,
         perceive_timeout_s=1.0, act_timeout_s=5.0, reasoner_timeout_s=5.0, ask_timeout_s=2.0))
     app.stall = ("outline", 0.6)  # the transport stalls; step + act queue behind it
     task = asyncio.create_task(run(infra, client))
@@ -1043,7 +1043,7 @@ async def test_overflow_abort_delivers_no_queued_act() -> None:
 @pytest.mark.asyncio
 async def test_abort_still_emits_stopped() -> None:
     model = Model([call("click", intent="Align", element_id=6), BLOCK])
-    infra, app, audit, client = make(model, policy=SessionPolicy(
+    infra, app, audit, client = make(model, policy=SessionPolicy(settle_ms=0,
         perceive_timeout_s=1.0, act_timeout_s=5.0, reasoner_timeout_s=5.0, ask_timeout_s=2.0))
     app.stall = ("outline", 0.6)
     task = asyncio.create_task(run(infra, client))
@@ -1100,7 +1100,7 @@ async def test_act_payload_carries_expiry_before_timeout() -> None:
     import time as _time
 
     model = Model(list(TYPE_THEN_DONE))
-    infra, app, audit, client = make(model, policy=SessionPolicy(
+    infra, app, audit, client = make(model, policy=SessionPolicy(settle_ms=0,
         perceive_timeout_s=1.0, act_timeout_s=15.0, reasoner_timeout_s=5.0, ask_timeout_s=2.0))
     typed_app(app)
     before = int(_time.time() * 1000)
@@ -1116,7 +1116,7 @@ async def test_timed_out_act_after_the_write_carries_its_expiry() -> None:
     import time as _time
 
     model = Model([call("click", intent="Align", element_id=6), BLOCK])
-    infra, app, audit, client = make(model, policy=SessionPolicy(
+    infra, app, audit, client = make(model, policy=SessionPolicy(settle_ms=0,
         perceive_timeout_s=1.0, act_timeout_s=3.2, reasoner_timeout_s=5.0, ask_timeout_s=2.0))
     app.stall_after = ("act", 4.0)  # written, then the transport stalls past the timeout
     app.on_act = lambda action: None
@@ -1135,7 +1135,7 @@ async def test_timed_out_act_after_the_write_carries_its_expiry() -> None:
 @pytest.mark.asyncio
 async def test_start_during_inflight_act_says_finishing() -> None:
     model = Model([call("click", intent="Align", element_id=6), BLOCK])
-    infra, app, audit, client = make(model, policy=SessionPolicy(
+    infra, app, audit, client = make(model, policy=SessionPolicy(settle_ms=0,
         perceive_timeout_s=1.0, act_timeout_s=3.0, reasoner_timeout_s=5.0, ask_timeout_s=2.0))
     app.on_act = lambda action: None  # the act is in flight (the app hasn't answered)
     task = asyncio.create_task(run(infra, client))
@@ -1360,7 +1360,7 @@ async def test_run_shell_uses_shell_act_timeout_and_expiry() -> None:
 
     # The session waits as long as the app may still run the command (60 s, not 15 s).
     model = Model([call("run_shell", intent="Wait", command="sleep 20"), BLOCK])
-    infra, app, audit, client = make(model, policy=SessionPolicy(
+    infra, app, audit, client = make(model, policy=SessionPolicy(settle_ms=0,
         perceive_timeout_s=1.0, act_timeout_s=1.0, reasoner_timeout_s=5.0, ask_timeout_s=2.0,
         shell_act_timeout_s=60.0))
     app.on_guard = lambda card: (True, "once")

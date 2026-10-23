@@ -179,7 +179,7 @@ async def test_recovery_still_stops_a_model_that_insists_on_the_same_cycle():
 @pytest.mark.asyncio
 async def test_fullscreen_recovery_cannot_extend_host_step_budget():
     h = cycle_harness([act("key", combo="cmd+ctrl+f"), act("click", element_id=1)],
-                      policy=SessionPolicy(max_steps=1))
+                      policy=SessionPolicy(settle_ms=0, max_steps=1))
     outcome = await h.run()
     assert not outcome.ok
     assert len(h.actuator.payloads) == 1
@@ -212,7 +212,7 @@ async def test_cycle_recovery_cannot_reset_model_call_budget():
         act("key", combo="cmd+ctrl+f"),
         *[step for _ in range(4) for step in (act("click", element_id=1),
                                             act("key", combo="escape"))],
-    ], policy=SessionPolicy(max_model_calls=6))
+    ], policy=SessionPolicy(settle_ms=0, max_model_calls=6))
     outcome = await h.run()
     assert not outcome.ok
     assert "model-call budget" in outcome.error

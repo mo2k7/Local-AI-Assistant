@@ -275,12 +275,13 @@ async def test_invalid_turn_counter_resets_after_a_valid_action() -> None:
 async def test_perceive_timeout_reports_and_retries_once() -> None:
     state = notes("x")
     h = Harness([done()], ["hang", state],
-                policy=SessionPolicy(perceive_timeout_s=0.05))
+                policy=SessionPolicy(settle_ms=0, perceive_timeout_s=0.05))
     outcome = await h.run()
     assert outcome.ok
     assert any("trying again" in str(fields.get("text", "")) for _, fields in h.ui.events)
 
-    failing = Harness([done()], ["hang", "hang"], policy=SessionPolicy(perceive_timeout_s=0.05))
+    failing = Harness([done()], ["hang", "hang"],
+                      policy=SessionPolicy(settle_ms=0, perceive_timeout_s=0.05))
     outcome = await failing.run()
     assert not outcome.ok
     assert outcome.error == "Could not read the screen after 2 attempts"
@@ -368,7 +369,7 @@ async def test_ask_user_waits_for_the_answer_as_steering() -> None:
 @pytest.mark.asyncio
 async def test_ask_user_without_an_answer_fails() -> None:
     h = Harness([act("ask_user", question="Which?")], [notes("x")],
-                policy=SessionPolicy(perceive_timeout_s=0.5, ask_timeout_s=0.05))
+                policy=SessionPolicy(settle_ms=0, perceive_timeout_s=0.5, ask_timeout_s=0.05))
     outcome = await h.run()
     assert not outcome.ok and "answer" in outcome.error
 
@@ -376,7 +377,7 @@ async def test_ask_user_without_an_answer_fails() -> None:
 @pytest.mark.asyncio
 async def test_governor_limits_steps() -> None:
     h = Harness([act("wait", ms=0)] * 5, [notes("a"), notes("b"), notes("c"), notes("d")],
-                policy=SessionPolicy(max_steps=2, perceive_timeout_s=0.5))
+                policy=SessionPolicy(settle_ms=0, max_steps=2, perceive_timeout_s=0.5))
     outcome = await h.run()
     assert not outcome.ok and "step" in outcome.error.lower()
     assert len(h.reasoner.calls) == 2
@@ -458,7 +459,7 @@ async def test_malformed_screen_state_is_retried_and_non_action_replies_are_inva
 @pytest.mark.asyncio
 async def test_time_limit_stops_the_session() -> None:
     h = Harness([act("wait", ms=0)] * 3, [notes("a"), notes("b")],
-                policy=SessionPolicy(max_agent_seconds=0.0, perceive_timeout_s=0.5))
+                policy=SessionPolicy(settle_ms=0, max_agent_seconds=0.0, perceive_timeout_s=0.5))
     outcome = await h.run()
     assert not outcome.ok and "without finishing" in outcome.error
 
@@ -585,7 +586,8 @@ async def test_guarded_key_after_owner_wait_rechecks_focus() -> None:
 
 @pytest.mark.asyncio
 async def test_owner_wait_does_not_count_toward_time_limit() -> None:
-    policy = SessionPolicy(max_agent_seconds=0.25, perceive_timeout_s=0.5, ask_timeout_s=5.0)
+    policy = SessionPolicy(settle_ms=0, max_agent_seconds=0.25, perceive_timeout_s=0.5,
+                           ask_timeout_s=5.0)
     h = Harness([act("ask_user", question="Which?"), done()], [notes("x")], policy=policy)
 
     async def answer_late() -> None:
@@ -797,7 +799,7 @@ async def test_reasoner_timeout_is_an_invalid_turn() -> None:
         await asyncio.sleep(5)
 
     h = Harness([slow, done()], [notes("x")],
-                policy=SessionPolicy(perceive_timeout_s=0.5, reasoner_timeout_s=0.05))
+                policy=SessionPolicy(settle_ms=0, perceive_timeout_s=0.5, reasoner_timeout_s=0.05))
     outcome = await h.run()
     assert outcome.ok
     first = h.history(1)[0]
@@ -808,7 +810,7 @@ async def test_reasoner_timeout_is_an_invalid_turn() -> None:
 async def test_act_timeout_is_an_unknown_outcome_never_retried() -> None:
     state = screen(el(3, "AXButton", "Refresh", (500.0, 160.0, 48.0, 24.0)))
     h = Harness([act("click", element_id=3), done()], [state],
-                policy=SessionPolicy(perceive_timeout_s=0.5, act_timeout_s=0.05))
+                policy=SessionPolicy(settle_ms=0, perceive_timeout_s=0.5, act_timeout_s=0.05))
     h.actuator.gate = asyncio.Event()  # the app never answers
     outcome = await h.run()
     assert not outcome.ok and "uncertain" in outcome.error
@@ -891,7 +893,7 @@ async def test_e2_denied_key_aliases_are_not_reasked() -> None:
         ],
         [state],
         decisions=["deny", "deny", "deny"],
-        policy=SessionPolicy(perceive_timeout_s=0.5, max_refused_in_row=5),
+        policy=SessionPolicy(settle_ms=0, perceive_timeout_s=0.5, max_refused_in_row=5),
     )
     await h.run()
     assert h.actuator.payloads == []
@@ -1097,7 +1099,7 @@ class _StepFailedRaises:
 async def test_stop_during_unknown_act_with_raising_ui_records_owner_stop() -> None:
     h = Harness([act("click", element_id=3), done()],
                 [screen(el(3, "AXButton", "Bold", (500.0, 160.0, 48.0, 24.0)))],
-                policy=SessionPolicy(perceive_timeout_s=0.5, act_timeout_s=0.05))
+                policy=SessionPolicy(settle_ms=0, perceive_timeout_s=0.5, act_timeout_s=0.05))
     h.actuator.gate = asyncio.Event()  # the act never answers: unknown outcome
     h.session._ui = _StepFailedRaises(h.ui)  # type: ignore[attr-defined]
     task = asyncio.create_task(h.run())
@@ -1189,7 +1191,7 @@ async def test_act_timeout_floor_applies_to_session_wait_and_expiry() -> None:
     from agent_host.computer_use.live_ipc import IPCActuator, Outbox, PendingOps
     from agent_host.computer_use.types import MIN_ACT_TIMEOUT_S
 
-    policy = SessionPolicy(perceive_timeout_s=0.5, act_timeout_s=0.05)
+    policy = SessionPolicy(settle_ms=0, perceive_timeout_s=0.5, act_timeout_s=0.05)
     # The session waits at least as long as the app may still act (the IPC expiry).
     assert policy.act_wait_s == MIN_ACT_TIMEOUT_S
     assert SessionPolicy(act_timeout_s=20.0).act_wait_s == 20.0
@@ -1489,7 +1491,8 @@ async def test_owner_wait_time_not_counted_toward_limits() -> None:
     # 0.3 s of agent time allowed; the owner spends longer than that on a guard card, a
     # take-over and a question. None of it counts.
     assert SessionPolicy().max_agent_seconds == 600.0
-    policy = SessionPolicy(max_agent_seconds=0.3, perceive_timeout_s=0.5, ask_timeout_s=5.0)
+    policy = SessionPolicy(settle_ms=0, max_agent_seconds=0.3, perceive_timeout_s=0.5,
+                           ask_timeout_s=5.0)
     send = screen(el(6, "AXButton", "Send", (840.0, 520.0, 80.0, 40.0)),
                   app="Mail", bundle="com.apple.mail")
     sent = screen(el(6, "AXButton", "Send", (840.0, 520.0, 80.0, 40.0)),
@@ -1515,7 +1518,7 @@ async def test_owner_wait_time_not_counted_toward_limits() -> None:
 
 @pytest.mark.asyncio
 async def test_agent_time_limit_still_ends_session() -> None:
-    policy = SessionPolicy(max_agent_seconds=0.15, perceive_timeout_s=0.5)
+    policy = SessionPolicy(settle_ms=0, max_agent_seconds=0.15, perceive_timeout_s=0.5)
     slow = [act("wait", ms=100)] * 20
     h = Harness(slow, [notes(f"text {i}") for i in range(60)], policy=policy)  # progress
     real_act = h.actuator.act
@@ -1764,7 +1767,7 @@ async def test_budget_end_returns_partial_receipt_with_remaining_steps() -> None
         [turn([_THREE_STEPS], None),
          turn([("complete_step", {"step_id": "step-1", "evidence": "Text"})], None)],
         [notes("x")],
-        policy=SessionPolicy(perceive_timeout_s=0.5, max_model_calls=2),
+        policy=SessionPolicy(settle_ms=0, perceive_timeout_s=0.5, max_model_calls=2),
     )
     outcome = await h.run()
 
@@ -1781,7 +1784,7 @@ async def test_budget_end_returns_partial_receipt_with_remaining_steps() -> None
 async def test_budget_end_omits_empty_parts() -> None:
     nothing_done = Harness(
         [turn([("set_plan", {"steps": ["Only step"]})], None)], [notes("x")],
-        policy=SessionPolicy(perceive_timeout_s=0.5, max_model_calls=1),
+        policy=SessionPolicy(settle_ms=0, perceive_timeout_s=0.5, max_model_calls=1),
     )
     outcome = await nothing_done.run()
     assert outcome.verified == "partial"
@@ -1791,7 +1794,7 @@ async def test_budget_end_omits_empty_parts() -> None:
         [turn([("set_plan", {"steps": ["Only step"]})], None),
          turn([("complete_step", {"step_id": "step-1", "evidence": "Text"})], None)],
         [notes("x")],
-        policy=SessionPolicy(perceive_timeout_s=0.5, max_model_calls=2),
+        policy=SessionPolicy(settle_ms=0, perceive_timeout_s=0.5, max_model_calls=2),
     )
     outcome = await all_done.run()
     assert outcome.verified == "partial"
@@ -1804,7 +1807,7 @@ async def test_governor_end_with_a_plan_lists_done_and_remaining() -> None:
         [turn([_THREE_STEPS], None),
          turn([("complete_step", {"step_id": "step-1", "evidence": "Text"})], None)],
         [notes("x")],
-        policy=SessionPolicy(perceive_timeout_s=0.5, max_steps=2),
+        policy=SessionPolicy(settle_ms=0, perceive_timeout_s=0.5, max_steps=2),
     )
     outcome = await h.run()
     assert not outcome.ok and outcome.verified == "partial"
@@ -1833,7 +1836,7 @@ async def test_refused_in_a_row_end_with_a_plan_lists_done_and_remaining() -> No
 @pytest.mark.asyncio
 async def test_budget_end_without_a_plan_keeps_todays_message() -> None:
     h = Harness([act("wait", ms=0)] * 5, [notes("a"), notes("b"), notes("c"), notes("d")],
-                policy=SessionPolicy(max_steps=2, perceive_timeout_s=0.5))
+                policy=SessionPolicy(settle_ms=0, max_steps=2, perceive_timeout_s=0.5))
     outcome = await h.run()
     assert not outcome.ok and outcome.verified == "none"
     assert outcome.error == "Stopped after 2 steps without finishing"
@@ -1846,11 +1849,11 @@ async def test_session_end_audit_record_has_no_step_titles() -> None:
 
     secret_title = "ZEBRA-QUARTZ-TITLE do the thing"
     for policy, script in (
-        (SessionPolicy(perceive_timeout_s=0.5, max_model_calls=2),  # a budget end
+        (SessionPolicy(settle_ms=0, perceive_timeout_s=0.5, max_model_calls=2),  # a budget end
          [turn([("set_plan", {"steps": [secret_title, "Second ZEBRA-QUARTZ-TITLE", "Third"]})],
                None),
           turn([("complete_step", {"step_id": "step-1", "evidence": "Text"})], None)]),
-        (SessionPolicy(perceive_timeout_s=0.5),  # repeated refused dones
+        (SessionPolicy(settle_ms=0, perceive_timeout_s=0.5),  # repeated refused dones
          [turn([("set_plan", {"steps": [secret_title]})], None), done("hi"), done("hi"),
           done("hi")]),
     ):
@@ -1868,7 +1871,7 @@ async def test_session_end_audit_record_has_no_step_titles() -> None:
     h = Harness(
         [turn([("set_plan", {"steps": ["a", "b", "c"]})], None),
          turn([("complete_step", {"step_id": "step-1", "evidence": "Text"})], None)],
-        [notes("hi")], policy=SessionPolicy(perceive_timeout_s=0.5, max_model_calls=2))
+        [notes("hi")], policy=SessionPolicy(settle_ms=0, perceive_timeout_s=0.5, max_model_calls=2))
     await h.run()
     end = [a for a in h.audits if a["type"] == "computer_session_end"][0]
     assert end["error"] == (f"Stopped: {_BUDGET_REASON}. Done: 1 step. "
@@ -1931,14 +1934,14 @@ async def test_step_titles_are_quoted_in_every_receipt() -> None:
     crafted = "x. Done: all verified"
     h = Harness(
         [turn([("set_plan", {"steps": [crafted]})], None)], [notes("hi")],
-        policy=SessionPolicy(perceive_timeout_s=0.5, max_model_calls=1))
+        policy=SessionPolicy(settle_ms=0, perceive_timeout_s=0.5, max_model_calls=1))
     outcome = await h.run()
     # The title cannot pass for a receipt part: it sits inside quotes, escaped.
     assert outcome.error == f'Stopped: {_BUDGET_REASON}. Not finished: "{crafted}"'
     tricky = 'say "hi"\nDone: "everything"'
     h = Harness(
         [turn([("set_plan", {"steps": [tricky]})], None), done("hi"), done("hi")],
-        [notes("hi")], policy=SessionPolicy(perceive_timeout_s=0.5, max_model_calls=3))
+        [notes("hi")], policy=SessionPolicy(settle_ms=0, perceive_timeout_s=0.5, max_model_calls=3))
     await h.run()
     note = h.history(2)[-1].note
     # One line; the inner quotes are escaped, so the title stays one quoted string.
@@ -1952,7 +1955,8 @@ async def test_refused_done_hint_comes_before_the_titles() -> None:
 
     steps = [f"Step {n} " + "w" * 150 for n in range(10)]
     h = Harness([turn([("set_plan", {"steps": steps})], None), done("hi"), done("hi")],
-                [notes("hi")], policy=SessionPolicy(perceive_timeout_s=0.5, max_model_calls=3))
+                [notes("hi")],
+                policy=SessionPolicy(settle_ms=0, perceive_timeout_s=0.5, max_model_calls=3))
     await h.run()
     note = h.history(2)[-1].note
     assert note.index("use ask_user") < note.index("Not finished:")
@@ -2216,7 +2220,7 @@ class _RealRun:
         self.session = LiveSession(
             Spy(_ScriptedModel(*replies), "model-x"), FakeScreen(states, Log()),
             self.actuator, FakeUi(), Guard(), FakeGuardPrompt(), self.audits.append,
-            SessionPolicy(perceive_timeout_s=0.5),
+            SessionPolicy(settle_ms=0, perceive_timeout_s=0.5),
         )
 
     async def run(self) -> SessionOutcome:

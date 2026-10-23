@@ -721,7 +721,8 @@ async def _run_path(path: str) -> Harness:
         h = Harness([done()], [notes("x")])
         await h.run()
     elif path == "failed":
-        h = Harness([done()], ["hang", "hang"], policy=SessionPolicy(perceive_timeout_s=0.02))
+        h = Harness([done()], ["hang", "hang"],
+                    policy=SessionPolicy(settle_ms=0, perceive_timeout_s=0.02))
         await h.run()
     elif path in ("stop", "pause", "take_over"):
         blocker = Blocker()
@@ -860,10 +861,10 @@ async def test_guarded_undo_is_cancelled_when_the_screen_changed_during_the_card
     other = screen(el(3, "AXButton", "Clear", (500.0, 160.0, 48.0, 24.0)), app="Notes",
                    bundle="com.apple.Notes")
     blocker = Blocker()
-    # start, pre-check, post, settle (looks unchanged) | undo look (Terminal) | after the
-    # card: another app
+    # start, pre-check, post (the harness takes no settle re-read) | undo look (Terminal) |
+    # after the card: another app
     h = Harness([act("click", element_id=3), blocker, done()],
-                [term, term, cleared, cleared, cleared, other], decisions=["once"])
+                [term, term, cleared, cleared, other], decisions=["once"])
     run = asyncio.create_task(h.run())
     await blocker.started.wait()
     h.session.controls.undo()
@@ -906,7 +907,7 @@ async def test_ask_resolved_emitted_on_answer_timeout_and_cancel() -> None:
     assert h.ui.of("ask_resolved") == [{"ask_id": ask_id, "reason": "answered"}]
 
     h = Harness([act("ask_user", question="Which?")], [notes("x")],
-                policy=SessionPolicy(perceive_timeout_s=0.5, ask_timeout_s=0.05))
+                policy=SessionPolicy(settle_ms=0, perceive_timeout_s=0.5, ask_timeout_s=0.05))
     await h.run()
     assert [f["reason"] for f in h.ui.of("ask_resolved")] == ["timeout"]
 
@@ -1350,7 +1351,7 @@ async def test_take_over_during_perceive_does_not_fail_session() -> None:
     from agent_host.computer_use.ports import PerceptionError
 
     h = Harness([done()], ["hang", PerceptionError(OWNER_HOLD_PERCEIVE), notes("x")],
-                policy=SessionPolicy(perceive_timeout_s=0.5))
+                policy=SessionPolicy(settle_ms=0, perceive_timeout_s=0.5))
 
     async def owner() -> None:
         await asyncio.sleep(0.1)
@@ -1374,7 +1375,7 @@ async def test_take_over_during_precheck_resumes_after_hand_back() -> None:
     h = Harness(
         [act("click", element_id=3), act("click", element_id=3), done()],
         [state, "hang", state, state, pressed],
-        policy=SessionPolicy(perceive_timeout_s=0.5),
+        policy=SessionPolicy(settle_ms=0, perceive_timeout_s=0.5),
     )
 
     async def owner() -> None:
@@ -1419,7 +1420,7 @@ async def test_take_over_during_post_act_perceive_records_done_unverified() -> N
     state = screen(el(3, "AXButton", "Bold", (500.0, 160.0, 48.0, 24.0)))
     pressed = screen(el(3, "AXButton", "Bold", (500.0, 160.0, 48.0, 24.0)), title="Untitled")
     h = Harness([act("click", element_id=3), done()], [state, state, "hang", pressed],
-                policy=SessionPolicy(perceive_timeout_s=0.5))
+                policy=SessionPolicy(settle_ms=0, perceive_timeout_s=0.5))
 
     async def owner() -> None:
         await h.actuator.started.wait()
