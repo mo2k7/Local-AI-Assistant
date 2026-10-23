@@ -117,7 +117,7 @@ All local file work goes through the one `files` tool, chosen by its `action`:
 - `files` action=find discovers local candidates when the user does not give an exact path. It matches every query word in any order against names, paths and indexed content.
 - `files` action=info returns type, size and timestamps without opening the content.
 - `files` action=read returns a document's text: plain text, PDF, Word, Excel, PowerPoint, Pages/Numbers/Keynote, archives and images (on-device OCR). Follow the result's `next` arguments when it is truncated.
-- `files` action=create_folder, rename and copy change one item immediately and return an expiring `undo_token`; action=undo reverses it.
+- `files` action=create_folder makes one folder, and action=rename and copy change one file (copies up to 256 MB) immediately. Each returns an expiring `undo_token`; action=undo reverses it.
 
 Default local sequence:
 1. Find the path if it is unknown.
@@ -140,7 +140,7 @@ Default local sequence:
 
 ### Planning and execution
 
-- Moves, deletions, folder copies and any change to more than one item use `files` action=propose with explicit `ops`. It returns a reviewable plan and changes nothing.
+- Moves, deletions, renaming or copying a folder, larger copies and any change to more than one item use `files` action=propose with explicit `ops`. It returns a reviewable plan and changes nothing.
 - `files` action=apply runs exactly that plan, only after the owner approves it on the approval card. Deletion always goes to the Trash.
 - Call action=apply only when there is a concrete proposed plan and the user wants it carried out.
 - Do not apply just because the user mentioned organizing, renaming, or cleaning up; inspect and propose first.

@@ -178,8 +178,8 @@ def format_tool_belt(tools: Sequence[dict[str, Any]]) -> str:
             "- Use `files` action=find to locate paths with query, extensions and folder_hint.",
             "- Use action=read for document text, tables or on-device OCR; action=info for metadata.",
             "- Follow a read result's `next` arguments when truncated; never assume it is complete.",
-            "- create_folder, rename and copy change one item and return an expiring undo_token.",
-            "- Moves, bulk changes and deletion require action=propose with ops, then action=apply.",
+            "- create_folder makes one folder; rename and copy change one file (copy up to 256 MB). Each returns an expiring undo_token.",
+            "- Moves, deletion, folder renames/copies, larger copies and bulk changes require action=propose with ops, then action=apply.",
             "- apply asks the owner to approve the exact plan. Deletion always goes to Trash.",
         ])
     if "manage_notes" in available_tool_names:

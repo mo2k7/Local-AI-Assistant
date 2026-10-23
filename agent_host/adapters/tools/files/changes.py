@@ -16,6 +16,10 @@ from agent_host.contracts.types.approval import ApprovalRequest
 from agent_host.contracts.types.result import Failure
 
 
+# A direct (unapproved) copy is bounded so it cannot fill the disk without review.
+DIRECT_COPY_MAX_BYTES = 256 * 1024 * 1024
+
+
 class FileChanges:
     def __init__(self, roots: Sequence[Path], *, plan_store: Any, operation_journal: Any = None):
         self.roots = tuple(roots)
@@ -137,11 +141,40 @@ class FileChanges:
             self.completed.pop(next(iter(self.completed)))
         return result.value
 
+    def item_path(self, raw: str) -> Path:
+        """An existing item itself: a symlink stays the link, never its target."""
+        lexical = Path(raw).expanduser()
+        if lexical.is_symlink():
+            result = normalize_user_path(
+                raw, allowed_roots=self.roots, must_exist=False,
+                operate_on_symlink_path=True, check_target_root=False,
+            )
+            if isinstance(result, Failure):
+                raise ValueError(result.error.message)
+            if result.value in self.roots:
+                raise ValueError("The allowed root itself cannot be changed")
+            return result.value
+        return self.path(raw)
+
+    @staticmethod
+    def _single_file(source: Path, action: str) -> None:
+        """Direct changes touch one regular file; folders need a reviewed plan."""
+        if source.is_dir():  # Also true for a symlink to a folder.
+            raise ValueError(
+                f"Direct {action} changes one file only; to {action} a folder, use "
+                "action=propose with the op, then action=apply after the owner approves it"
+            )
+        if not source.is_symlink() and not source.is_file():
+            raise ValueError(f"Direct {action} needs a regular file")
+
     def direct(self, arguments: Mapping[str, Any]) -> dict[str, Any]:
         action = str(arguments["action"])
         if action == "undo":
             return self.reverse(str(arguments["undo_token"]))
-        source = self.path(str(arguments["path"]), exists=action != "create_folder")
+        if action == "rename":
+            source = self.item_path(str(arguments["path"]))
+        else:
+            source = self.path(str(arguments["path"]), exists=action != "create_folder")
         if action == "create_folder":
             if source.exists() or not source.parent.is_dir():
                 raise ValueError("Folder already exists or its parent is missing")
@@ -150,7 +183,15 @@ class FileChanges:
             token = self.undo.add(action, source)
             self.engine._journal({"phase": "after_mutation", "op": action, "path": str(source)})
             return {"ok": True, "path": str(source), "undo_token": token}
-        fingerprint(source)  # Refuse oversized trees before changing anything.
+        self._single_file(source, action)
+        if action == "copy":
+            size = source.stat().st_size
+            if size > DIRECT_COPY_MAX_BYTES:
+                raise ValueError(
+                    f"Direct copy is limited to {DIRECT_COPY_MAX_BYTES // 1024**2} MB "
+                    f"(this file is {size / 1024**2:.0f} MB); use action=propose with a "
+                    "copy op, then action=apply after the owner approves it"
+                )
         if action == "rename":
             name = str(arguments["new_name"])
             if name in {"", ".", ".."} or "/" in name or "\\" in name or "\0" in name:
@@ -181,7 +222,7 @@ class FileChanges:
 
     def reverse(self, token: str) -> dict[str, Any]:
         record = self.undo.get(token)
-        current = self.path(str(record.path))
+        current = self.item_path(str(record.path))
         if record.original is not None:
             original = self.path(str(record.original), exists=False)
             if original.exists() or original.is_symlink():

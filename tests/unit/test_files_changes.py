@@ -257,11 +257,15 @@ def test_undo_expires_after_one_hour(files, tmp_path, monkeypatch):
     assert (tmp_path / "new").is_dir()
 
 
-def test_copy_preserves_external_symlink_without_reading(files, tmp_path):
+@pytest.mark.asyncio
+async def test_copy_preserves_external_symlink_without_reading(files, tmp_path):
     directory = tmp_path / "source"
     directory.mkdir()
     (directory / "external").symlink_to("/etc/passwd")
-    call(files, "copy", path=str(directory), to=str(tmp_path / "copy"))
+    plan = call(files, "propose", ops=[
+        {"op": "copy", "from": str(directory), "to": str(tmp_path / "copy")}
+    ])
+    await apply(files, plan["plan_id"])
     assert (tmp_path / "copy/external").is_symlink()
 
 
