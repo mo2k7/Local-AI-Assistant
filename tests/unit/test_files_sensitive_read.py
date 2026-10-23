@@ -9,7 +9,6 @@ declares) asks the owner first, and no content is returned before the approval.
 from __future__ import annotations
 
 import asyncio
-import json
 from pathlib import Path
 from types import SimpleNamespace
 
