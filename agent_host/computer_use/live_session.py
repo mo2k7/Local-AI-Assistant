@@ -2002,18 +2002,24 @@ class LiveSession:
                 self._undo_entry(action, receiver, category, state, left)
             )
         ok, note = self._post_check(action, state, post, receiver, result.after)
+        look_again = False  # the effect showed late, but its full screen could not be read
         if self._settle_due(action, state, post, receiver, result.after):
             # Nothing changed yet: look once more before saying so. This is an extra
-            # observation, never an act, so the post-check above stands if it shows nothing.
+            # observation, never an act, so the post-check above stands if it shows nothing
+            # (or if the look itself fails).
             try:
-                late = await self._settle_reread(state, receiver, result.after)
+                changed, late = await self._settle_reread(state, receiver, result.after)
             except (_OwnerHold, _Stopped):
                 self._done_unverified(
                     action, receiver, category, state, result.after, record_undo=False
                 )
                 return None
-            if late is not None:
-                post, ok, note = late, True, ""  # it did something; plan on the full screen
+            if changed:
+                ok, note = True, ""  # it did something
+                if late is not None:
+                    post = late  # plan on the full late screen
+                else:
+                    look_again = True  # the next turn's own perceive (and its failure rules)
         if (
             not ok and action.name == "click" and not guarded and post.tier == "ax"
             and receiver is not None and receiver.role == "AXRadioButton"
@@ -2073,7 +2079,7 @@ class LiveSession:
         )
         if exhausted:
             raise _SessionFailed("The same action failed repeatedly; progress was retained instead of repeating it")
-        return post
+        return None if look_again else post
 
     def _post_check(
         self,
@@ -2144,12 +2150,16 @@ class LiveSession:
 
     async def _settle_reread(
         self, before: ScreenState, target: Element | None, after: Element | None
-    ) -> ScreenState | None:
+    ) -> tuple[bool, ScreenState | None]:
         """Wait ``settle_ms``, then look once more, text only (no screenshot).
 
-        Returns the full screen (one more perceive, with the image) if that look differs
-        from ``before``, otherwise ``None``. The wait is agent time, not owner wait. It is
-        cut short by whatever cuts a perceive short: a stop, pause or take-over (raised as
+        Returns ``(changed, screen)``: whether that look differs from ``before`` and, if it
+        does, the full screen (one more perceive, with the image) to plan on. The look is
+        an extra observation, so a perceive that fails here is not session-fatal: a failed
+        text look is ``(False, None)`` (the first post-check stands) and a failed full look
+        after a change is ``(True, None)`` (the next turn perceives afresh, with the normal
+        failure handling). The wait is agent time, not owner wait. It is cut short by
+        whatever cuts a perceive short: a stop, pause or take-over (raised as
         ``_OwnerHold``, or ``_Stopped`` once stopped).
         """
         if self.controls.stopped:
@@ -2161,15 +2171,27 @@ class LiveSession:
                 await scope.run(asyncio.sleep(self._policy.settle_ms / 1000))
             except Interrupted:
                 raise _OwnerHold from None
-        late = await self._perceive(want_image=False)
+        late = await self._settle_look(want_image=False)
+        if late is None:
+            return False, None
         # The receiver as it reads NOW: a tab or checkbox that selects a beat late shows only
         # in its own flags (selection is not in the fingerprint), and the act result's
         # ``after`` was read before it changed. Found again by role/label/position, since
         # ids renumber; the early read stands when it can't be found.
         late_after = (self._match(target, late) if target is not None else None) or after
         if not self._effect_changed(before, late, target, late_after):
+            return False, None
+        return True, await self._settle_look(want_image=True)
+
+    async def _settle_look(self, *, want_image: bool) -> ScreenState | None:
+        """One settle perceive; ``None`` when the screen could not be read (both attempts)."""
+        try:
+            return await self._perceive(want_image=want_image)
+        except _SessionFailed as failure:
+            if failure.message != PERCEIVE_FAILED:
+                raise
+            logger.warning("computer-use: settle re-read failed; keeping the first post-check")
             return None
-        return await self._perceive()
 
     async def _typed_part_way(
         self, action: PlannedAction, state: ScreenState, receiver: Element | None,

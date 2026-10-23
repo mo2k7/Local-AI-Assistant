@@ -2654,3 +2654,41 @@ async def test_radio_tab_that_never_selects_is_still_retried_once() -> None:
     await h.run()
     assert len(h.actuator.payloads) == 2  # the one retry the rule allows
     assert "tried twice" in h.history(1)[0].note
+
+
+@pytest.mark.asyncio
+async def test_settle_perceive_failure_keeps_first_post_check() -> None:
+    """The settle re-read is an extra look: if it cannot read the screen, the first
+    post-check stands and the session goes on (the next turn's own perceive applies the
+    normal failure handling)."""
+    before, _ = _settle_screens()
+    broken = PerceptionError("AX tree unavailable")
+    # initial, pre-check, post, settle read fails twice (one retry), then the next turn
+    h = Harness([act("click", element_id=3), done()],
+                [before, before, before, broken, broken, before], policy=_settle_policy())
+    outcome = await h.run()
+
+    assert outcome.ok, outcome.error
+    assert len(h.actuator.payloads) == 1
+    item = h.history(1)[0]
+    assert not item.ok and item.note == "The action had no visible effect."
+    assert h.screen.want_image[3:5] == [False, False]  # the two settle attempts, text only
+    assert h.reasoner.calls[1]["state"] is before
+
+
+@pytest.mark.asyncio
+async def test_settle_full_perceive_failure_after_a_late_change_still_counts_the_effect() -> None:
+    before, changed = _settle_screens()
+    broken = PerceptionError("AX tree unavailable")
+    # the settle read sees the change; the full look that follows fails twice; the next
+    # turn perceives afresh and plans on that
+    h = Harness([act("click", element_id=3), done()],
+                [before, before, before, changed, broken, broken, changed],
+                policy=_settle_policy())
+    outcome = await h.run()
+
+    assert outcome.ok, outcome.error
+    assert len(h.actuator.payloads) == 1
+    assert h.history(1)[0].ok
+    assert h.reasoner.calls[1]["state"] is changed
+    assert h.screen.want_image[6] is True  # the next turn's own full perceive
