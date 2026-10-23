@@ -24,7 +24,7 @@ def format_tool_execution_output(
     """Build user-facing content + concise summary for executed tools.
 
     Args:
-        tool_name: The canonical tool name (e.g. ``search_files``).
+        tool_name: The canonical tool name (e.g. ``files``).
         execution: The full execution dict returned by ``ToolExecutor.execute``.
 
     Returns:
@@ -185,7 +185,7 @@ def _compact_warning_line(warnings: object, *, limit: int = 1) -> str:
 # Per-tool formatters
 # ---------------------------------------------------------------------------
 
-def _format_search_files(
+def _format_file_matches(
     output: dict[str, object],
     execution: dict[str, object],
 ) -> tuple[str, str]:
@@ -261,208 +261,7 @@ def _format_search_files(
     return content, summary
 
 
-def _format_get_metadata(
-    output: dict[str, object],
-    execution: dict[str, object],
-) -> tuple[str, str]:
-    items = output.get("items")
-    if not isinstance(items, list) or not items:
-        return "No metadata available.", "No metadata available."
-
-    sections: list[str] = [f"**File Metadata** for {len(items)} path(s):\n"]
-    for item in items:
-        if not isinstance(item, dict):
-            continue
-        path = str(item.get("path", "")).strip() or "—"
-        exists = "Yes" if item.get("exists") else "No"
-        is_file = item.get("is_file")
-        is_dir = item.get("is_dir")
-        ftype = "File" if is_file else ("Directory" if is_dir else "—")
-        size = _human_size(item.get("size_bytes"))
-        created = _ts_to_str(item.get("created_at"))
-        modified = _ts_to_str(item.get("modified_at"))
-        perms = str(item.get("permissions_octal", "—"))
-        error = str(item.get("error", "")).strip()
-
-        # Generate clickable file:// link
-        path_obj = Path(path).expanduser()
-        if not path_obj.is_absolute():
-            path_obj = (Path.cwd() / path_obj).resolve(strict=False)
-        else:
-            path_obj = path_obj.resolve(strict=False)
-        try:
-            file_uri = path_obj.as_uri()
-        except ValueError:
-            file_uri = ""
-
-        path_display = path
-        label = path_obj.name or path
-        if file_uri and exists == "Yes":
-            sections.append(f"### [{label}]({file_uri})")
-        else:
-            sections.append(f"### `{path_display}`")
-
-        sections.append("")
-        sections.append("| Property | Value |")
-        sections.append("|----------|-------|")
-        sections.append(f"| Path | `{path}` |")
-        sections.append(f"| Exists | {exists} |")
-        if exists == "Yes":
-            sections.append(f"| Type | {ftype} |")
-            sections.append(f"| Size | {size} |")
-            sections.append(f"| Created | {created} |")
-            sections.append(f"| Modified | {modified} |")
-            sections.append(f"| Permissions | {perms} |")
-        if error:
-            sections.append(f"| Error | {error} |")
-        sections.append("")
-
-    content = "\n".join(sections).rstrip()
-    return content, content[:1200]
-
-
-def _format_read_text(
-    output: dict[str, object],
-    execution: dict[str, object],
-) -> tuple[str, str]:
-    path = str(output.get("path", "")).strip() or "unknown"
-    text_content = str(output.get("content", ""))
-    byte_range = output.get("byte_range")
-    range_str = ""
-    if isinstance(byte_range, list) and len(byte_range) == 2:
-        range_str = f" (bytes {byte_range[0]}–{byte_range[1]})"
-
-    # Generate clickable link
-    path_obj = Path(path).expanduser().resolve(strict=False)
-    try:
-        file_uri = path_obj.as_uri()
-        path_link = f"[{path_obj.name}]({file_uri})"
-    except ValueError:
-        path_link = f"`{path}`"
-
-    lines = [
-        f"**File Content**: {path_link}{range_str}",
-        "",
-        "```",
-        text_content,
-        "```",
-    ]
-    content = "\n".join(lines)
-    summary = content[:1200]
-    return content, summary
-
-
-def _format_extract_content(
-    output: dict[str, object],
-    execution: dict[str, object],
-) -> tuple[str, str]:
-    mode = str(output.get("mode", "text")).strip()
-    path = str(output.get("path", "")).strip() or "unknown"
-    text_content = str(output.get("content", ""))
-    line_count = output.get("line_count")
-    warning = str(output.get("warning", "")).strip()
-    extraction_method = str(output.get("extraction_method", "")).strip()
-
-    ext = Path(path).suffix.lstrip(".") if path != "unknown" else ""
-    lang_hint = ext if ext else ""
-
-    # Generate clickable link
-    path_obj = Path(path).expanduser().resolve(strict=False)
-    try:
-        file_uri = path_obj.as_uri()
-        path_link = f"[{path_obj.name}]({file_uri})"
-    except ValueError:
-        path_link = f"`{path}`"
-
-    header = f"**Extracted Content** (mode: {mode}): {path_link}"
-    if extraction_method:
-        header += f" via {extraction_method}"
-    if isinstance(line_count, int):
-        header += f"\nLines: {line_count}"
-    if warning:
-        header += f"\n⚠️ {warning}"
-
-    lines = [
-        header,
-        "",
-        f"```{lang_hint}",
-        text_content,
-        "```",
-    ]
-    content = "\n".join(lines)
-    return content, content[:1200]
-
-
-def _format_plan_ops(
-    output: dict[str, object],
-    execution: dict[str, object],
-) -> tuple[str, str]:
-    plan_id = str(output.get("plan_id", execution.get("plan_id", ""))).strip()
-    ops = output.get("ops")
-    if not isinstance(ops, list):
-        ops = []
-    issues = output.get("issues")
-    if not isinstance(issues, list):
-        issues = []
-    planner = output.get("planner")
-    complexity = output.get("complexity")
-    privacy = output.get("privacy")
-
-    lines = [f"**Operation Plan** `{plan_id}`", ""]
-    lines.append("| # | Op | Source | Destination | Policy | Valid |")
-    lines.append("|---|-----|--------|-------------|--------|-------|")
-    for idx, op in enumerate(ops):
-        if not isinstance(op, dict):
-            continue
-        op_kind = str(op.get("op", "—"))
-        src = str(op.get("src", "—"))
-        dest = str(op.get("dest") or "—")
-        overwrite_policy = str(op.get("overwrite_policy", "fail"))
-        valid = "✅" if op.get("valid") else "❌"
-        lines.append(
-            f"| {idx + 1} | {op_kind} | {src} | {dest} | {overwrite_policy} | {valid} |"
-        )
-
-    lines.append("")
-    if isinstance(planner, dict):
-        lines.append(
-            "Planner: "
-            f"{planner.get('engine', 'unknown')} "
-            f"{planner.get('engine_version', '')} "
-            f"(status: {planner.get('status', 'unknown')})"
-        )
-    if isinstance(complexity, dict):
-        lines.append(
-            "Complexity: "
-            f"{complexity.get('level', 'unknown')} "
-            f"(score: {complexity.get('score', 'n/a')}, strategy: {complexity.get('strategy', 'n/a')})"
-        )
-    if isinstance(privacy, dict):
-        lines.append(
-            "Privacy: "
-            f"path_data_sent_to_unified_planning={privacy.get('path_data_sent_to_unified_planning')} "
-            f"network_disabled_during_planning={privacy.get('network_disabled_during_planning')} "
-            f"boundary_payload_mode={privacy.get('boundary_payload_mode')} "
-            f"policy_version={privacy.get('policy_version')} "
-            f"planner_security_locked={privacy.get('planner_security_locked')} "
-            f"policy_attestation_verified={privacy.get('policy_attestation_verified')} "
-            f"package_hash_verified={privacy.get('package_hash_verified')} "
-            f"package_hash_pinned={privacy.get('package_hash_pinned')} "
-            f"package_hash_auto_rotate_enabled={privacy.get('package_hash_auto_rotate_enabled')}"
-        )
-    lines.append("")
-    if issues:
-        lines.append("Issues:")
-        for issue in issues:
-            lines.append(f"- {issue}")
-    else:
-        lines.append("Issues: none")
-
-    content = "\n".join(lines)
-    return content, content[:1200]
-
-
-def _format_apply_ops(
+def _format_file_apply(
     output: dict[str, object],
     execution: dict[str, object],
 ) -> tuple[str, str]:
@@ -523,49 +322,6 @@ def _format_apply_ops(
     return content, content[:1200]
 
 
-def _format_open_item(
-    output: dict[str, object],
-    execution: dict[str, object],
-) -> tuple[str, str]:
-    path = str(output.get("path", "")).strip() or "unknown"
-    ok = execution.get("ok", output.get("ok", False))
-    application = str(output.get("application", "")).strip()
-    icon = "✅" if ok else "❌"
-
-    path_obj = Path(path).expanduser().resolve(strict=False)
-    try:
-        file_uri = path_obj.as_uri()
-        path_link = f"[{path_obj.name}]({file_uri})"
-    except ValueError:
-        path_link = f"`{path}`"
-
-    if application:
-        content = f"{icon} Opened {path_link} with **{application}**"
-    else:
-        content = f"{icon} Opened {path_link}"
-    return content, content
-
-
-
-
-
-def _format_create_directory(
-    output: dict[str, object],
-    execution: dict[str, object],
-) -> tuple[str, str]:
-    path = str(output.get("path", "")).strip() or "unknown"
-    ok = execution.get("ok", output.get("ok", False))
-    already_existed = output.get("already_existed", False)
-    icon = "✅" if ok else "❌"
-    if already_existed:
-        content = f"{icon} Directory already exists: `{path}`"
-    else:
-        content = f"{icon} Created directory: `{path}`"
-    return content, content
-
-
-
-
 def _format_browse_web(
     output: dict[str, object],
     execution: dict[str, object],
@@ -613,50 +369,6 @@ def _format_browse_web(
     return rendered, summary[:1200]
 
 
-def _format_planner(
-    output: dict[str, object],
-    execution: dict[str, object],
-) -> tuple[str, str]:
-    mode = str(output.get("mode", "")).strip() or "unknown"
-    goal = str(output.get("goal", "")).strip()
-    lines = [f"**Planner** (`{mode}`)"]
-    if goal:
-        lines.append(f"Goal: {goal}")
-
-    if "plan_id" in output:
-        lines.append(f"Plan ID: `{output.get('plan_id')}`")
-
-    complexity = output.get("complexity")
-    if isinstance(complexity, dict):
-        lines.append(
-            "Complexity: "
-            f"{complexity.get('level', 'unknown')} "
-            f"(score: {complexity.get('score', 'n/a')}, strategy: {complexity.get('strategy', 'n/a')})"
-        )
-    privacy = output.get("privacy")
-    if isinstance(privacy, dict):
-        lines.append(
-            "Privacy: "
-            f"path_data_sent_to_unified_planning={privacy.get('path_data_sent_to_unified_planning')} "
-            f"network_disabled_during_planning={privacy.get('network_disabled_during_planning')} "
-            f"boundary_payload_mode={privacy.get('boundary_payload_mode')} "
-            f"policy_version={privacy.get('policy_version')} "
-            f"planner_security_locked={privacy.get('planner_security_locked')} "
-            f"policy_attestation_verified={privacy.get('policy_attestation_verified')} "
-            f"package_hash_verified={privacy.get('package_hash_verified')} "
-            f"package_hash_pinned={privacy.get('package_hash_pinned')} "
-            f"package_hash_auto_rotate_enabled={privacy.get('package_hash_auto_rotate_enabled')}"
-        )
-
-    issues = output.get("issues")
-    if isinstance(issues, list) and issues:
-        lines.append("Issues:")
-        for issue in issues:
-            lines.append(f"- {issue}")
-    content = "\n".join(lines)
-    return content, content[:1200]
-
-
 # ---------------------------------------------------------------------------
 # Dispatcher table
 # ---------------------------------------------------------------------------
@@ -672,18 +384,21 @@ def _format_files(output: dict[str, Any], execution: dict[str, object]) -> tuple
         if output.get("truncated"):
             content += "\n\nMore content is available on the next page."
     elif "results" in output and "applied" not in output:
-        content, _ = _format_search_files({"matches": output["results"]}, execution)
+        content, _ = _format_file_matches({"matches": output["results"]}, execution)
         notes = output.get("notes", [])
         if isinstance(notes, list) and notes:
             content += "\n\n" + "\n".join(str(note) for note in notes)
     elif "applied" in output:
-        return _format_apply_ops(output, execution)
+        return _format_file_apply(output, execution)
     elif "undo_token" in output:
         content = f"Done: `{output.get('path', '')}`\n\nUndo token: `{output['undo_token']}` (1 hour)."
     elif "undone" in output:
         content = f"Undid the {output['undone']} change."
     elif "size" in output:
-        content = f"{output.get('kind', 'File')} · {output['size']} bytes"
+        content = (
+            f"{output.get('kind', 'File')} · {_human_size(output['size'])}"
+            f" · modified {_ts_to_str(output.get('modified'))}"
+        )
     else:
         return _format_unknown_tool("files", execution)
     return content, content[:1200]

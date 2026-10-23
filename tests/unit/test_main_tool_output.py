@@ -72,3 +72,13 @@ def test_format_apply_ops_output_accepts_non_integer_indexes() -> None:
     assert "**Operations Applied** — plan `plan-123`" in content
     assert "?. ❌ **move** `/tmp/a.txt` — Invalid path" in content
     assert summary
+
+
+def test_format_files_info_is_human_readable() -> None:
+    execution = {
+        "tool": "files",
+        "ok": True,
+        "output": {"kind": "pdf", "size": 2_400_000, "modified": 0, "created": 0, "uti": None},
+    }
+    content, _ = _format_tool_execution_output("files", execution)
+    assert content.startswith("pdf · 2.3 MB · modified ")
