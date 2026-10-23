@@ -114,6 +114,25 @@ struct GuardCardView: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(7)
+                // Rulings 75b/77 (M4): the rights this run gets, in their own section
+                // after the command and inside the same scroll box (read to the end
+                // before Allow arms), one path per line.
+                if !card.shellRightsLines.isEmpty {
+                    Divider().padding(.horizontal, 7)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(verbatim: GuardCard.rightsHeading)
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundStyle(LiveOverlayPalette.deepRed)
+                        ForEach(Array(card.shellRightsLines.enumerated()), id: \.offset) { _, line in
+                            Text(verbatim: line)
+                                .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                                .foregroundStyle(LiveOverlayPalette.deepRed)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(7)
+                }
                 // Non-ASCII details remain readable in the same scroll box.
                 if !card.nonAsciiScalars.isEmpty {
                     VStack(alignment: .leading, spacing: 1) {

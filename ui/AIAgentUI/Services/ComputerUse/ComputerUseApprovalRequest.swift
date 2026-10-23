@@ -77,7 +77,7 @@ struct ComputerUseApprovalRequest: Sendable, Equatable, Identifiable {
     var summaryLabel: String {
         if isTask { return "Task" }
         switch actionType {
-        case "run_shell": return "Command (runs in zsh exactly as shown)"
+        case "run_shell": return "Command (runs in the sandboxed shell exactly as shown)"
         case "type_text": return "Text to type"
         case "navigate": return "URL"
         default: return "Action (\(actionType.isEmpty ? "unknown" : actionType))"

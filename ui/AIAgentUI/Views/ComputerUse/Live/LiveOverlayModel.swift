@@ -155,8 +155,10 @@ struct GuardCard: Equatable {
     var pointerEnteredAt: Date?
     /// Where the last real move ended (inside the card?), to spot warps (Ruling 80).
     var lastRealInside: Bool?
-    /// Whether the owner scrolled the end of `what` into view (or it all fits).
-    /// Layout metadata only; this never gates the decision buttons.
+    /// Whether the owner scrolled the end of the details into view (or they all
+    /// fit). SECURITY-RELEVANT since Ruling 75b: an elevated `run_shell` card
+    /// (extra rights) arms Allow only while this is true, so the owner has seen
+    /// every right. For other cards it only drives the overflow indicator.
     var whatEndInView = false
     /// Last measured what-box geometry (nil until measured).
     var whatGeometry: WhatGeometry?
@@ -174,6 +176,9 @@ struct GuardCard: Equatable {
     var authPending = false
 
     var isLive: Bool { !answered && !expired }
+
+    /// The heading of a run_shell card's rights section (M4).
+    static let rightsHeading = "Rights for this run"
 
     /// Ruling 99: SHELL cards say the command runs without our permissions.
     var permissionNote: String? { category == "shell" ? ShellRunner.permissionNote : nil }
@@ -456,6 +461,8 @@ final class LiveOverlayModel: ObservableObject {
     private var lastRealScroll: TimeInterval = -1_000
     private var lastScrollLocation: CGPoint?
     private var lastScrollDeltaY: CGFloat = 0
+    /// The last real scroll came from a scrolling key (no pointer location).
+    private var lastScrollFromKeyboard = false
     /// The guard card's what-box viewport, in protocol coordinates (reported by the view).
     var guardWhatViewportFrame: CGRect?
     /// The steer field's text changed without the owner typing (Ruling 79).
@@ -879,14 +886,14 @@ final class LiveOverlayModel: ObservableObject {
         // reads them in the same scrolled region as the command.
         let rights = isRunShell ? ShellRunRights.parse(p["shell_rights"]) : ShellRunRights.none
         let rightsLines = (rights ?? .none).cardLines
-        let commandText = isRunShell ? (shellCommand ?? (p["what"] as? String ?? "")) : (p["what"] as? String ?? "")
-        let rawWhat = rightsLines.isEmpty ? commandText
-            : commandText + "\n\n" + rightsLines.joined(separator: "\n")
+        // M4: the rights are their own section ("Rights for this run", below a
+        // divider, after the command), never part of the model's command text.
+        let rawWhat = isRunShell ? (shellCommand ?? (p["what"] as? String ?? "")) : (p["what"] as? String ?? "")
         let safeWhat = GuardText.sanitizeStrict(rawWhat, maxScalars: 20_000)
         // Every rights line must survive sanitizing unchanged: a shortened or
         // altered line would show less than the latch authorises.
         let safeLines = rightsLines.map { GuardText.sanitizeStrict($0, maxScalars: 2_000) }
-        let rightsShownExactly = safeLines == rightsLines && safeWhat.hasSuffix(rightsLines.joined(separator: "\n"))
+        let rightsShownExactly = safeLines == rightsLines
         let display = GuardText.display(safeWhat)
         let flagged = (p["what_truncated"] as? Bool) == true
             || (p["what_truncated"] as? NSNumber).map { LivePayload.isBool($0) && $0.boolValue } == true
@@ -898,7 +905,8 @@ final class LiveOverlayModel: ObservableObject {
             whatIsEmpty: safeWhat.allSatisfy(\.isWhitespace),
             whatTruncated: flagged || GuardText.looksTruncated(safeWhat) || !rightsShownExactly,
             why: GuardText.sanitizeStrict(p["why"] as? String ?? "", maxScalars: 300),
-            buttons: buttons,
+            // M5: a run_shell approval covers one run: never "Allow for this task".
+            buttons: isRunShell ? buttons.filter { $0 != "task" } : buttons,
             timeoutSeconds: timeout,
             frame: LivePayload.frame(p["frame"]),
             shownAt: now(),
@@ -914,7 +922,7 @@ final class LiveOverlayModel: ObservableObject {
         card.shellRights = rights ?? .none
         card.shellRightsLines = safeLines
         if card.category == "shell" {
-            let summary = GuardCard.nonAsciiSummary(rawWhat)   // the command and every path
+            let summary = GuardCard.nonAsciiSummary(([rawWhat] + rightsLines).joined(separator: "\n"))
             card.nonAsciiScalars = summary.entries
             card.nonAsciiMore = summary.more
         }
@@ -1105,9 +1113,31 @@ final class LiveOverlayModel: ObservableObject {
 
     /// A real (filtered, delivered) scroll reached the overlay (C3′).
     func noteRealScroll(timestamp: TimeInterval, location: CGPoint, deltaY: CGFloat) {
+        // A trackpad's zero-delta end / momentum-end event moves nothing: it
+        // must not wipe the direction of the real scroll before it (M1).
+        guard deltaY != 0 else { return }
         lastRealScroll = timestamp
         lastScrollLocation = location
         lastScrollDeltaY = deltaY
+        lastScrollFromKeyboard = false
+    }
+
+    /// Keys that scroll the focused details: Page Down, space, down arrow, End
+    /// reveal content below; Page Up, up arrow, Home content above (M1).
+    static let scrollDownKeys: Set<UInt16> = [121, 49, 125, 119]
+    static let scrollUpKeys: Set<UInt16> = [116, 126, 115]
+
+    /// A real (filtered, delivered) keyDown reached the overlay: a scrolling key
+    /// explains a matching offset change like a wheel scroll does.
+    func noteRealScrollKey(timestamp: TimeInterval, keyCode: UInt16) {
+        let delta: CGFloat
+        if Self.scrollDownKeys.contains(keyCode) { delta = -1 }
+        else if Self.scrollUpKeys.contains(keyCode) { delta = 1 }
+        else { return }
+        lastRealScroll = timestamp
+        lastScrollLocation = nil
+        lastScrollDeltaY = delta
+        lastScrollFromKeyboard = true
     }
 
 
@@ -1115,15 +1145,18 @@ final class LiveOverlayModel: ObservableObject {
     /// inside the what-box, recent, and the offset moved its way (a positive
     /// `scrollingDeltaY` reveals content above, so the end moves down).
     private func scrollExplains(movedBy delta: CGFloat) -> Bool {
-        guard uptime() - lastRealScroll <= Self.realScrollWindow,
-              let location = lastScrollLocation, let box = guardWhatViewportFrame,
-              box.contains(location), lastScrollDeltaY != 0
-        else { return false }
+        guard uptime() - lastRealScroll <= Self.realScrollWindow, lastScrollDeltaY != 0 else { return false }
+        if !lastScrollFromKeyboard {
+            guard let location = lastScrollLocation, let box = guardWhatViewportFrame, box.contains(location)
+            else { return false }
+        }
         return (delta > 0) == (lastScrollDeltaY > 0)
     }
 
-    /// Track detail geometry and owner scrolling for the overflow indicator.
-    /// Measurement and scrolling do not enable or disable valid decisions.
+    /// Track detail geometry and owner scrolling. For most cards this only drives
+    /// the overflow indicator; for an elevated `run_shell` card it GATES Allow
+    /// (Rulings 75b, 77): only a fit, or a real scroll to the end, sets
+    /// `whatEndInView`, and a relayout that changes the content needs reading again.
     func guardWhatGeometry(viewport: CGFloat, content: CGFloat, endMaxY: CGFloat) {
         guard var card = guardCard else { return }
         let geometry = WhatGeometry(viewport: viewport, content: content, endMaxY: endMaxY)
@@ -1133,6 +1166,9 @@ final class LiveOverlayModel: ObservableObject {
             card.whatEndInView = false
         } else if geometry.fits {
             card.whatEndInView = true
+        } else if let previous, previous.isMeasured, abs(previous.content - content) > 0.5,
+                  !scrollExplains(movedBy: endMaxY - previous.endMaxY) {
+            card.whatEndInView = false        // relaid out (new content height): read again
         } else if let previous, previous.isMeasured, abs(previous.endMaxY - endMaxY) > 0.5 {
             let trusted = scrollExplains(movedBy: endMaxY - previous.endMaxY)
             card.whatEndInView = trusted && geometry.endVisible
@@ -1406,7 +1442,7 @@ final class LiveOverlayModel: ObservableObject {
             // success branch ever creates a token or approves a command; if the
             // latch refuses (unacceptable characters), nothing is sent.
             guard let command = card.rawShellCommand,
-                  shellLatch.approve(command, rights: card.shellRights, scope: scope == "task" ? .task : .once,
+                  shellLatch.approve(command, rights: card.shellRights, scope: .once,   // M5: one run
                                      token: OverlayApprovalToken())
             else {
                 setRejection(Self.shellNotApprovedNote)

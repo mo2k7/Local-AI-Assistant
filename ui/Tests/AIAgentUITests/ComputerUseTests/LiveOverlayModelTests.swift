@@ -2449,7 +2449,7 @@ private let noRange = NSRange(location: NSNotFound, length: 0)
 // MARK: - 13b-2: the SHELL approval chain (R55b + Ruling 100)
 
 @MainActor @Test func shellAllowRunsAuthThenLatchThenResolve() throws {
-    for scope in ["once", "task"] {
+    for scope in ["once"] {
         let (model, recorder, clock) = makeModel()
         let auth = ManualAuth()
         model.ownerAuth = auth
@@ -2938,10 +2938,11 @@ private func shellRightsCard(_ model: LiveOverlayModel, command: String, rights:
                     rights: ["network": true, "extra_write_paths": paths, "allow_open": false])
     let card = try #require(model.guardCard)
     #expect(card.shellRightsLines == ["Needs: network access", ShellRunRights.writesHeading] + paths)
-    // In the scrolled details, after the command: N paths, N lines, equal to the latch's paths.
-    let lines = card.what.components(separatedBy: "\n")
-    let start = try #require(lines.firstIndex(of: ShellRunRights.writesHeading))
-    #expect(Array(lines[(start + 1)...]) == card.shellRights.extraWritePaths)
+    // Their own section (M4), never mixed into the model's command text: N paths, N
+    // lines, equal to the latch's paths.
+    let start = try #require(card.shellRightsLines.firstIndex(of: ShellRunRights.writesHeading))
+    #expect(Array(card.shellRightsLines[(start + 1)...]) == card.shellRights.extraWritePaths)
+    #expect(card.what == "cp x '/Volumes/Out/a, b.txt'")
     #expect(card.shellRights.extraWritePaths == paths)
     #expect(!card.whatTruncated)
 }
@@ -2988,4 +2989,72 @@ private func shellRightsCard(_ model: LiveOverlayModel, command: String, rights:
     // Eight plain paths within the caps are fine.
     let eight = (0..<8).map { "/Volumes/Out/f\($0).txt" }
     #expect(ShellRunRights.parse(["extra_write_paths": eight])?.extraWritePaths == eight)
+}
+
+@MainActor @Test func shellCardNeverOffersOrAcceptsTaskScope() throws {
+    // Ruling 77 (M5): a run_shell approval covers one run; "Allow for this task" is
+    // never offered on a shell card, even if a payload lists it.
+    let (model, recorder, clock) = makeModel()
+    model.ownerAuth = ManualAuth()
+    let latch = ShellApprovalLatch()
+    model.shellLatch = latch
+    var payload = guardPayload(category: "shell", buttons: ["deny", "once", "task"], what: "ls")
+    payload["action"] = "run_shell"
+    payload["command"] = "ls"
+    model.apply(kind: "guard", payload: payload)
+    #expect(model.guardCard?.buttons == ["deny", "once"])
+    armAndClick(model, recorder, clock, "task")
+    #expect(recorder.guards.isEmpty && !latch.consume("ls"))
+}
+
+@MainActor @Test func shortElevatedShellCardArmsWithoutScrollingAndARelayoutDisarms() throws {
+    // Ruling 77 (M2): details that fit count as read; a relayout that makes them
+    // scrollable needs reading to the end again.
+    let (model, _, clock) = makeModel()
+    let inBox = whatBox(model)
+    shellRightsCard(model, command: "curl -s https://example.com",
+                    rights: ["network": true, "extra_write_paths": [String](), "allow_open": false])
+    armPointerOnly(model, clock)
+    model.guardWhatGeometry(viewport: 120, content: 80, endMaxY: 80)
+    #expect(model.isAllowArmed)
+    model.guardWhatGeometry(viewport: 120, content: 400, endMaxY: 400)   // relayout: now taller
+    #expect(!model.isAllowArmed)
+    model.noteRealScroll(timestamp: clock.uptime, location: inBox, deltaY: -40)
+    model.guardWhatGeometry(viewport: 120, content: 400, endMaxY: 120)
+    #expect(model.isAllowArmed)
+}
+
+@MainActor @Test func keyboardScrollingCountsAndZeroDeltaEventsAreIgnored() throws {
+    // Ruling 77 (M1): Page Down / space / arrows / End scroll the details too, and a
+    // trackpad's zero-delta end event never wipes the direction of the real scroll.
+    for key: UInt16 in [121, 49, 125, 119] {
+        let (model, _, clock) = makeModel()
+        shellRightsCard(model, command: (1...40).map { "echo \($0)" }.joined(separator: "\n"),
+                        rights: ["network": true, "extra_write_paths": [String](), "allow_open": false])
+        armPointerOnly(model, clock)
+        model.guardWhatGeometry(viewport: 180, content: 900, endMaxY: 900)
+        #expect(!model.isAllowArmed)
+        model.noteRealScrollKey(timestamp: clock.uptime, keyCode: key)
+        model.guardWhatGeometry(viewport: 180, content: 900, endMaxY: 180)
+        #expect(model.isAllowArmed, "key \(key)")
+    }
+    let (model, _, clock) = makeModel()
+    let inBox = whatBox(model)
+    shellRightsCard(model, command: (1...40).map { "echo \($0)" }.joined(separator: "\n"),
+                    rights: ["network": true, "extra_write_paths": [String](), "allow_open": false])
+    armPointerOnly(model, clock)
+    model.guardWhatGeometry(viewport: 180, content: 900, endMaxY: 900)
+    model.noteRealScroll(timestamp: clock.uptime, location: inBox, deltaY: -40)
+    model.noteRealScroll(timestamp: clock.uptime, location: inBox, deltaY: 0)   // gesture end
+    model.guardWhatGeometry(viewport: 180, content: 900, endMaxY: 180)
+    #expect(model.isAllowArmed)
+    // An up key never explains a move down.
+    let (m2, _, c2) = makeModel()
+    shellRightsCard(m2, command: (1...40).map { "echo \($0)" }.joined(separator: "\n"),
+                    rights: ["network": true, "extra_write_paths": [String](), "allow_open": false])
+    armPointerOnly(m2, c2)
+    m2.guardWhatGeometry(viewport: 180, content: 900, endMaxY: 900)
+    m2.noteRealScrollKey(timestamp: c2.uptime, keyCode: 126)
+    m2.guardWhatGeometry(viewport: 180, content: 900, endMaxY: 180)
+    #expect(!m2.isAllowArmed)
 }

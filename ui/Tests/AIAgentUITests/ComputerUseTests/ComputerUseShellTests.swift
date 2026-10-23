@@ -106,7 +106,8 @@ struct ComputerUseShellTests {
         let report = try #require(r["shell"] as? [String: Any])
         #expect(report["exit_code"] as? Int == 0 && report["cwd"] as? String == shells.fixture.home.path)
         #expect(Set(report.keys) == ["cwd", "exit_code", "signal", "duration_ms", "truncated_bytes",
-                                     "timed_out", "stopped"])
+                                     "timed_out", "stopped", "ran"])
+        #expect(report["ran"] as? Bool == true)
         // It ran in the computer-use session's own shell, keyed by its id.
         #expect(shells.sessions.map(\.id) == [shell.currentSessionId])
         await shells.cleanup()
@@ -121,7 +122,7 @@ struct ComputerUseShellTests {
         // Nothing approved, then a different command approved: refused, nothing runs,
         // no shell is even started, and the reply carries no output.
         for approve in [nil, "touch other"] as [String?] {
-            if let approve { approveThroughOverlay(scene.latch, approve, scope: .task) }
+            if let approve { approveThroughOverlay(scene.latch, approve, scope: .once) }
             let r = await executor(scene, shell).perform(shellAct(command, sandbox: shells.sandboxPayload),
                                                          registry: scene.registry)
             #expect(!ok(r))
@@ -514,7 +515,7 @@ struct ComputerUseShellTests {
             (rights(), rights(open: true)),                     // open added
         ]
         for c in cases {
-            approveThroughOverlay(scene.latch, command, scope: .task, rights: c.approved)
+            approveThroughOverlay(scene.latch, command, scope: .once, rights: c.approved)
             let r = await executor(scene, shell).perform(shellAct(command, sandbox: shells.sandboxPayload,
                                                                   rights: c.sent), registry: scene.registry)
             #expect(!ok(r))
@@ -596,7 +597,7 @@ struct ComputerUseShellTests {
         let shells = try FixtureShells()
         let scene = FakeScene()
         let command = "true"
-        approveThroughOverlay(scene.latch, command, scope: .task)
+        for _ in 0..<5 { approveThroughOverlay(scene.latch, command, scope: .once) }
         let nine: [String: Any] = ["extra_write_paths": (0..<9).map { "/Volumes/Out/f\($0).txt" }]
         let r = await executor(scene, shells.shell()).perform(
             shellAct(command, sandbox: shells.sandboxPayload, rights: nine), registry: scene.registry)
@@ -608,6 +609,16 @@ struct ComputerUseShellTests {
             #expect(!ok(r2) && errorText(r2).contains("combining character"), "\(errorText(r2))")
         }
         await shells.cleanup()
+    }
+
+    @Test func preSpawnRefusalReportsNotRan() {
+        // Ruling 77 (M7).
+        let refused = ShellRunResult(exitCode: nil, durationMs: 0, cwd: "/", timedOut: false, stopped: false,
+                                     refused: "approved path resolves elsewhere", truncatedBytes: 0)
+        #expect(ShellRunReport(refused).ran == false)
+        let prompt = ShellRunResult(exitCode: nil, durationMs: 5, cwd: "/", timedOut: false, stopped: false,
+                                    refused: ShellSession.promptRefusal, truncatedBytes: 0)
+        #expect(ShellRunReport(prompt).ran == true)
     }
 }
 #endif

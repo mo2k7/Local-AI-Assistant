@@ -68,7 +68,7 @@ private func keyDowns(_ events: [CGEvent]) -> [CGEvent] { events.filter { $0.typ
     let nfc = "echo caf\u{E9}"            // é precomposed
     let nfd = "echo cafe\u{301}"          // e + combining acute: == nfc as Swift Strings
     #expect(nfc == nfd)
-    #expect(approveThroughOverlay(latch, nfc, scope: .task))
+    #expect(approveThroughOverlay(latch, nfc, scope: .once))
     #expect(!latch.consume(nfd))
     #expect(latch.consume(nfc))
 }

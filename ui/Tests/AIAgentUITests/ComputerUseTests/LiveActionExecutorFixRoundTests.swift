@@ -221,7 +221,7 @@ private func keyDowns(_ p: RecordingPoster) -> [CGEvent] { p.events.filter { $0.
     #expect(!ok(r))
     #expect(scene.system.all.isEmpty)
     // An approval for a different command doesn't count.
-    approveThroughOverlay(scene.latch, "ls -la", scope: .task)
+    approveThroughOverlay(scene.latch, "ls -la", scope: .once)
     let r2 = await scene.executor().perform(act(["type": "run_shell", "command": "ls"]), registry: scene.registry)
     #expect(!ok(r2))
     #expect(scene.system.all.isEmpty)
@@ -239,7 +239,8 @@ private func keyDowns(_ p: RecordingPoster) -> [CGEvent] { p.events.filter { $0.
 
 @Test @MainActor func runShellTaskLatchClearedOnStop() async throws {
     let scene = FakeScene()
-    approveThroughOverlay(scene.latch, "echo hi", scope: .task)
+    // M5: shell cards approve once; one approval per run, all forgotten on clearAll.
+    for _ in 0..<3 { approveThroughOverlay(scene.latch, "echo hi", scope: .once) }
     for _ in 0..<2 {
         let r = await scene.executor().perform(act(["type": "run_shell", "command": "echo hi"]), registry: scene.registry)
         #expect(ok(r))

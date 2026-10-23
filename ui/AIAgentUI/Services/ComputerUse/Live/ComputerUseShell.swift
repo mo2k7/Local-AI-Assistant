@@ -41,6 +41,8 @@ struct ShellRunReport: Sendable, Equatable {
     let truncatedBytes: Int
     let timedOut: Bool
     let stopped: Bool
+    /// False when the engine refused the run before spawning anything (M7).
+    let ran: Bool
 
     init(_ result: ShellRunResult) {
         cwd = result.cwd
@@ -50,12 +52,13 @@ struct ShellRunReport: Sendable, Equatable {
         truncatedBytes = max(result.truncatedBytes, 0) + max(result.modelOutputTruncatedBytes, 0)
         timedOut = result.timedOut
         stopped = result.stopped
+        ran = result.refused == nil || result.refused == ShellSession.promptRefusal
     }
 
     var wirePayload: [String: Any] {
         ["cwd": cwd, "exit_code": exitCode.map { Int($0) as Any } ?? NSNull(),
          "signal": signal.map { Int($0) as Any } ?? NSNull(), "duration_ms": durationMs,
-         "truncated_bytes": truncatedBytes, "timed_out": timedOut, "stopped": stopped]
+         "truncated_bytes": truncatedBytes, "timed_out": timedOut, "stopped": stopped, "ran": ran]
     }
 }
 

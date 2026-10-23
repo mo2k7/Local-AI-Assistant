@@ -197,7 +197,7 @@ final class HaltingClock: @unchecked Sendable {
     let waitEnded = ThreadLog()
     executor.sleep = { ms in defer { waitEnded.mark("ended") }; try await Task.sleep(nanoseconds: UInt64(ms) * 1_000_000) }
     let latch = ShellApprovalLatch()
-    approveThroughOverlay(latch, "ls", scope: .task)
+    approveThroughOverlay(latch, "ls", scope: .once)
     let agent = ComputerUseAgent(ipc: ipc, provider: fakeAgentProvider(), executor: executor,
                                  registry: scene.registry, latch: latch, startHalted: false)
     agent.uiSink = RecordingUISink()
