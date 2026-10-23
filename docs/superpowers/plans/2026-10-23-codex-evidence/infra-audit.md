@@ -1,0 +1,241 @@
+# Task 2 — infrastructure audit
+
+Reviewed base: `7234a02ca41cf13cd9f6c0d138a5a10351c0c0b0` on `codex/infra-audit`.
+This is a focused reliability review across the requested areas, not a claim that every line or
+every possible security failure has been audited. No production code changed in Task 2.
+
+## Evidence and boundaries
+
+Probes: `/tmp/codex-review/infra/test_findings.py`. They assert the required behavior and deliberately
+fail on the reviewed revision. Final run: **17 failed, 2 passed in 1.32 s**, wall **2.258 s**, exit 1.
+All 17 failures were inspected: they reproduce the 13 findings below. The two controls verify an
+intact encrypted audit chain and whole-reply Plan Mode approval matching. Initial probe setup errors
+(an incorrect MemoryMode enum name) were corrected before the accepted run.
+
+Reproduction command, from the assigned worktree:
+
+```sh
+/opt/homebrew/bin/python3.13 .superpowers/sdd/2026-10-23-codex-terminal-upgrade/run_check.py task2-probes-final-all env -u VIRTUAL_ENV -u CONDA_PREFIX poetry run python -m pytest /tmp/codex-review/infra/test_findings.py --confcutdir=/tmp/codex-review/infra -p tests.conftest --no-cov -q --tb=short --junitxml=/tmp/codex-review/infra/results-final-all.xml
+```
+
+The wrapper supplies a temporary HOME and CFFIXED_USER_HOME, no real API credentials, no external
+dependency resolution, and the worktree's isolated environment. Databases and logs use pytest temp
+directories and random fixture keys; no Keychain call is needed. Gemini construction is stubbed
+before any SDK client can contact a service. The startup probe executes only copied, unchanged
+process-selection functions with a fake `ps`; it never starts an app or signals a real process.
+
+Existing controls: **116 passed in 8.10 s**, wall **9.170 s**, exit 0. Files: IPC framing/regression
+flows, memory store/manager/session/history regressions, startup reliability, hot reload, Gemini
+privacy, and all architecture rules. Log: `.superpowers/sdd/2026-10-23-codex-terminal-upgrade/task2-existing-controls.log`;
+XML: `/tmp/codex-review/infra/existing-controls.xml`.
+The passing controls do not override the full-baseline failures documented in `baseline.md`.
+
+## Findings, in fix order
+
+### I1 — High: audit verification reports unreadable history as valid
+
+- Location: `agent_host/audit_logger.py:344`, `:403`.
+- Reproduce: `test_audit_damage_must_fail_verification` (three cases). Append malformed JSON to a
+  valid log; or read encrypted records with a different fixture key; or append a JSON array.
+- Observed: malformed and wrong-key logs return `(True, "ok")`; the array raises AttributeError.
+  `verify_integrity_chain` calls the tolerant display reader, which silently skips damaged records.
+- Expected: verification fails closed on any unreadable/non-object record or read failure and gives
+  a bounded diagnostic without copying audit contents into ordinary logs.
+- Impact: a damaged final record or entirely undecryptable file can receive a false integrity pass.
+  This is a verifier defect, not proof of keyed cryptographic protection against rewriting an entire
+  log. This revision uses `sha256-chain-v1` with optional AES-GCM encryption.
+- Fix in Task 3: separate strict streaming verification from best-effort display reads; validate
+  record shape and contain decode/decrypt/I/O errors. Keep existing event bytes unchanged.
+- Fix commit: pending.
+
+### I2 — High: retention rewrites and breaks a valid audit chain
+
+- Location: `agent_host/audit_logger.py:427–473`; constructor `:132` invokes retention automatically.
+- Reproduce: `test_retention_keeps_a_verifiable_history`: append a valid old event then a current
+  event; verify; prune 30 days; verify again.
+- Observed: valid before pruning, `Hash-chain mismatch at event #1` afterward. The current event
+  still references the removed event. The active file is rewritten with mode `w` without the writer
+  lock, also exposing concurrent appends to loss.
+- Expected: maintenance preserves immutable audit history and verifiable segment boundaries.
+- Fix in Task 3: never remove individual records from an existing chain. Preserve mixed-age
+  segments; archive a wholly expired segment unchanged under the same lock as writes. Explicitly
+  document that this archives history rather than reclaiming its bytes; do not silently rehash or
+  erase old events to obtain a green verifier.
+- Fix commit: pending.
+
+### I3 — High: same-second rotations overwrite an earlier audit archive
+
+- Location: `agent_host/audit_logger.py:481–512`.
+- Reproduce: `test_rotations_preserve_both_archives`: freeze the timestamp; write/rotate, then
+  write/rotate again with a small threshold.
+- Observed: both rotations choose the same path and POSIX rename replaces the first archive.
+- Expected: each archive remains byte-for-byte intact; rotation and concurrent writing are
+  serialized, and a new active segment has a defined independent chain start.
+- Fix in Task 3: collision-safe no-overwrite archive creation, writer synchronization and active
+  tail reset. Test collision, subsequent append/verify, and failed rotation preservation.
+- Fix commit: pending.
+
+### I4 — High: startup cleanup selects backends belonging to another checkout
+
+- Location: `scripts/start_latest_app.sh:249–263`, `:292–312`, `:319` onward.
+- Reproduce: `test_startup_cleanup_does_not_select_another_checkout`: feed the actual selection
+  functions a fake process `99991 /tmp/unrelated-project/.venv/bin/python -m agent_host.main --server`.
+- Observed: PID 99991 enters the termination list despite a different PROJECT_ROOT. Global matches
+  include `-m agent_host.main` and `AIAgentApp`, followed by child/process-group collection.
+- Expected: starting one checkout never stops an unrelated checkout or its work.
+- Fix in Task 3: require evidence of checkout/run ownership before adding any process; remove broad
+  global name matching and do not expand a proven process into an unproven shared process group.
+  Validate with stubbed process inventories and kill recording, never a live app.
+- Fix commit: pending.
+
+### I5 — High: concurrent note appends acknowledge success while losing one addition
+
+- Location: `agent_host/adapters/tools/manage_notes/handler.py:128–165`;
+  `agent_host/memory/store.py:2104`.
+- Reproduce: `test_note_appends_do_not_overwrite_each_other`: two creates targeting the same note,
+  with a barrier after both actual SQLite reads and before their updates.
+- Observed: both return `ok=True`; final content contains the original and just one addition.
+- Expected: both additions survive, or an explicit conflict is returned. A deleted target must
+  return a clear unsuccessful result, not `updated['title']` on None.
+- Fix in Task 3: put append/read/version/write in one SQLite write transaction behind a memory
+  operation; retain encrypted versions and deletion semantics. Do not use an event-loop-only lock
+  that fails to protect other threads or store instances.
+- Fix commit: pending.
+
+### I6 — High: Gemini timeout settings are interpreted 1,000 times too short
+
+- Location: `agent_host/gemini_client.py:93–118`, `:168–173`.
+- Reproduce: `test_gemini_timeout_has_seconds_semantics` with 180 and 0.25 seconds, capturing client
+  options without constructing a real SDK client.
+- Observed: 180 becomes `HttpOptions(timeout=180)` = 180 milliseconds; 0.25 raises Pydantic
+  ValidationError because the SDK accepts integer milliseconds.
+- Local dependency evidence: installed `google/genai/types.py:1927–1928` documents milliseconds;
+  `_api_client.py:219` divides the value by 1000 for the transport. No internet lookup was needed.
+- Expected: 180 seconds becomes 180000 milliseconds; valid fractional seconds work; invalid and
+  non-finite values safely fall back instead of crashing startup.
+- Fix in Task 3: validate finite positive seconds and convert once at the SDK boundary, covering
+  both configured timeout variables and both client modes.
+- Fix commit: pending.
+
+### I7 — High: mixed text/tool responses lose Gemini continuation metadata
+
+- Location: `agent_host/gemini_client.py:997–1024`; consumer
+  `agent_host/core/orchestrator.py:477–486` (read only).
+- Reproduce: `test_text_plus_function_preserves_thought_signature`: real SDK response object with
+  text plus a function-call part carrying a fixture thought_signature.
+- Observed: text and function call are parsed, but `model_content` is None because content capture
+  is inside the no-text fallback. The orchestrator therefore reconstructs the call without the
+  original signature.
+- Expected: preserve the full model content regardless of whether `.text` succeeds.
+- Fix in Task 3: capture/coerce candidate content independently from text fallback. Keep tests for
+  tool-only and wrapped SDK objects; do not modify the off-limits orchestrator.
+- Limit: signature loss is reproduced locally; no live API rejection was attempted.
+- Fix commit: pending.
+
+### I8 — Medium: a global delta cursor compares unrelated per-session counters
+
+- Location: `agent_host/memory/store.py:882–894`, `:1008–1039`, other version increments;
+  `ui/AIAgentUI/State/AppState.swift:3302–3315` (consumer).
+- Reproduce: `test_session_delta_includes_new_and_less_active_sessions`: rename one session five
+  times, obtain the cursor, create another session, then request changes since that cursor.
+- Observed: the new session is absent. Each session starts at 1 and increments independently, but
+  the client treats the highest value as a database-wide cursor and returns after the delta fetch.
+- Expected: a change in any session must sort after the cursor from previous changes.
+- Fix in Task 3: use a transactional global monotonically increasing revision for session changes,
+  preserving HMAC verification and migration compatibility. Cover interleaved sessions, pagination,
+  restart and deletion of the highest-version session so cursors cannot move backward.
+- Fix commit: pending.
+
+### I9 — Medium: failed/cancelled screenshot request sends leave pending futures
+
+- Location: `agent_host/adapters/tools/read_screen/handler.py:36–51`.
+- Reproduce: `test_capture_send_failure_releases_future`, disconnect and cancellation variants.
+- Observed: `pending_screen_captures` retains the request/future after the task exits. Both sends
+  occur before the cleanup try/finally and before the 30-second timeout begins.
+- Expected: every exit releases the request, and the deadline includes dispatch as well as reply.
+- Fix in Task 3: place the complete send/wait lifecycle under timeout and unconditional cleanup;
+  cancel an unfinished owned future and preserve cancellation propagation.
+- Fix commit: pending.
+
+### I10 — Medium: cancellation while dispatching a device tool leaks its future
+
+- Location: `agent_host/ipc/device_tool_router.py:114–156`.
+- Reproduce: `test_device_send_cancellation_releases_future` cancels while the send callback waits.
+- Observed: a pending proxy remains; the first try catches Exception, not cancellation. Its send
+  is also outside the configured proxy deadline.
+- Expected: pending state is cleaned on every exit, even during dispatch; Stop remains cancellation.
+- Fix in Task 3: one lifecycle try/finally and deadline around send plus reply, cancel unfinished
+  futures, and propagate CancelledError rather than turning owner cancellation into normal success.
+- Fix commit: pending.
+
+### I11 — Medium: Teacher Mode runs synchronous note storage on the asyncio loop
+
+- Location: `agent_host/adapters/modes/teacher/handler.py:110–115`; active hook callers in
+  `agent_host/core/orchestrator.py:1281`, `:1389`, `:2483`, `:2498`, `:2551`, `:2568` (read only).
+- Reproduce: `test_teacher_storage_keeps_the_event_loop_responsive`: recording fixture store takes
+  150 ms and records the thread executing create_note.
+- Observed: database work executes on the event-loop thread. Real SQLite contention can therefore
+  stall other chats, IPC replies, and Stop for the duration of storage.
+- Expected: storage runs off the event loop; note-captured state is set only after success.
+- Fix in Task 3: offload the synchronous call, retain status/error reporting, verify cancellation and
+  success/failure behavior with a gate-controlled storage double.
+- Fix commit: pending.
+
+### I12 — Medium: note reorder says it succeeded without changing display order
+
+- Location: `agent_host/adapters/tools/manage_notes/handler.py:248–266`;
+  `agent_host/memory/store.py:2073–2078`.
+- Reproduce: `test_note_reorder_changes_the_display_order`: create tabs A/B and request B/A.
+- Observed: success message, but list_notes still returns A/B. The handler changes timestamps,
+  while the store sorts by tab_order before timestamp.
+- Expected: order is persisted atomically, with the default tab and pinning rules preserved.
+- Fix in Task 3: a store reorder operation updates tab_order in one transaction; preflight missing,
+  deleted and duplicate IDs; reject partial work rather than returning success.
+- Fix commit: pending.
+
+### I13 — Medium: deleting a watched file during scanning kills hot reload
+
+- Location: `agent_host/ipc/hot_reload.py:133–148`, `:219–235`, `:265–274`.
+- Reproduce: `test_hot_reload_tolerates_a_file_deleted_during_scan`: actual temp file is removed
+  between the directory inventory and FileState.from_path.
+- Observed: uncaught FileNotFoundError. In the watch loop this terminates the background task;
+  stop() later re-raises its exception, potentially interrupting subsequent shutdown cleanup.
+- Expected: normal editor deletion/rename races are tolerated and later changes are still observed.
+- Fix in Task 3: treat vanished files as deletions, contain recoverable per-file errors, and ensure
+  watcher shutdown cannot abort the server's remaining cleanup.
+- Fix commit: pending.
+
+## Report-only constraint and environment findings
+
+**R1 — native OCR cannot finish in the required isolated environment.** Task 0's guarded native
+worker probes and two OCR test failures reproduce this; see `baseline.md`. Vision request execution
+stalls under the fake native home/read-denial profile (also with CPU selection), while imports
+complete promptly. Earlier testing exposed that the worker dropped CFFIXED_USER_HOME; the test
+fixture now guards that boundary. Production parser/process files are under
+`agent_host/adapters/tools/files/`, explicitly off-limits for Task 3. Proposed separate fix: propagate
+the native-home isolation contract to parser workers and provide a bounded, diagnosable native OCR
+failure/fallback. Do not allow owner-home access just to make the tests pass. Report only; no claim
+that the exact Espresso/ANE internal cause has been established.
+
+The missing isolated WebKit binary is a dependency prerequisite, not a reproduced application bug.
+The full baseline remains 25 failed (23 WebKit-related, 2 OCR), 4890 passed, 8 skipped. Read-only
+copying the installed dependency from the owner's Library was requested as a specific exception;
+no answer or permission is inferred. The Task 3 green-baseline gate remains mandatory.
+
+## Review coverage and negative results
+
+| Area | Work performed and limits |
+| --- | --- |
+| IPC | Reviewed server connection/auth/framing/dispatch/disconnect paths, proxy router and streaming lifecycle; hot-reload lifecycle fully read. Existing framing/regression controls pass. Rate limiter is off limits; queued terminal rate-limit fixes were not re-reported. |
+| Audit | Full logger and adapter read; strict/tolerant parsing, rotation, retention, writer locking and encrypted fixture probes. No production audit data or master key was read. |
+| Memory | Reviewed SQLite connection/repair boundaries, session lifecycle/versioning, note read/update/order/version paths, manager threading and embedding cache behavior. Real temp SQLite probes reproduced I5/I8/I12. CryptoBox and embedding service read; not a cryptographic implementation audit. |
+| Modes | Direct/Plan/Teacher handlers read; Plan clarification/approval/alignment helpers and orchestrator call sites inspected. Whole-reply approval control passes; no state-machine bypass established. |
+| Gemini | Init/privacy/timeout, sync/async retry, response conversion and continuation metadata reviewed against the installed SDK. No paid or live request, catalog lookup or external network call. |
+| Startup | Composition wiring, main startup/shutdown/task cancellation, run_backend/dev_env/daemon scripts and restart process selection inspected. Startup helper tests pass; selection-only probe confirms I4. `start_latest_app.sh` is under scripts/, not at the repository root named in the plan. No launcher was executed. |
+| Swift state | Separate ChatState/ConnectionState/UIThemeState and conversation buffering inspected; AppState startup/reconnect/session delta/history token checks reviewed. Backend fixture confirms the cursor defect used by the UI. No live SwiftUI/AX behavior was claimed. |
+| Swift IPC | SocketManager connection generations, parser reset, timeout, continuation cleanup and TLS delegate read; IPCClient pending RPC registration/failure/timeout paths inspected. No independently reproduced Swift-only defect is asserted. |
+| Chat views | MessageListView lifecycle/scroll tasks, ResponseBubble parse cancellation/result guards, input/content composition reviewed. Not a visual or frame-time evaluation. |
+
+The StateReportPipe FD-reuse hypothesis from Task 1 remains unconfirmed and is not an infrastructure
+finding. No source was changed merely because it looked suspicious. No app, daemon, Keychain,
+external site, real user document or other worktree was modified by these probes.

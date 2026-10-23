@@ -120,11 +120,11 @@ approval → apply state machine must not be short-circuited), `agent_host/gemin
 `ui/AIAgentUI/State/` (keep `AppState`/`ChatState`/`ConnectionState`/`UIThemeState` isolated),
 `IPCClient`, `SocketManager`, chat views.
 
-- [ ] **Step 1:** For each area look for: crashes/hangs on error paths, unbounded memory/queues,
+- [x] **Step 1:** For each area look for: crashes/hangs on error paths, unbounded memory/queues,
   blocking I/O on the event loop, reconnect/restart bugs, races, resource leaks (tasks, files,
   processes), slow startup, N+1 work, missing timeouts, swallowed exceptions, audit-chain integrity.
-- [ ] **Step 2:** Reproduce each finding (failing test or probe). No finding without a reproduction.
-- [ ] **Step 3:** Write the report (severity, reproduction, file:line, fix proposal, "fix in Task 3"
+- [x] **Step 2:** Reproduce each finding (failing test or probe). No finding without a reproduction.
+- [x] **Step 3:** Write the report (severity, reproduction, file:line, fix proposal, "fix in Task 3"
   or "report only" — report only for files listed as off-limits in Task 3). Commit.
 
 ## Phase 2 — Infrastructure fixes
