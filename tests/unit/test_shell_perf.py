@@ -366,6 +366,11 @@ BUDGET_WALK_REPO_WARM_MEDIAN = 200.0  # measured 58-70
 # line coloured grep output) took 72-73 ms before Ruling 62h.
 BUDGET_REDACT_1MB_MEDIAN = 300.0  # measured 250-260
 BUDGET_CAP_OUTPUT_10MB_MEDIAN = 0.1  # measured 0.015-0.016
+# The budgets are CPU time of this thread (time.thread_time), not wall clock: the
+# work is single-threaded, and a loaded machine (load average 40+ seen on the dev host)
+# would otherwise fail them without any regression.
+CPU_CLOCK = time.thread_time
+LINEARITY_MAX_RATIO = 2.6
 # Coverage tracing (the default `poetry run pytest`) slows these paths by
 # 1.0-1.8x (measured), so traced runs get twice the budget.
 TRACED_SLOWDOWN = 2.0
@@ -392,9 +397,9 @@ def test_budget_classify_typical_command_p95(workload: Workload) -> None:
     samples: list[float] = []
     for _ in range(5):
         for entry in typical:
-            start = time.perf_counter()
+            start = CPU_CLOCK()
             run_entry(workload, entry)
-            samples.append(time.perf_counter() - start)
+            samples.append(CPU_CLOCK() - start)
     p95 = stats(samples).p95
     budget = _budget(BUDGET_CLASSIFY_TYPICAL_P95)
     _report("classify typical p95", p95, budget)
@@ -404,8 +409,8 @@ def test_budget_classify_typical_command_p95(workload: Workload) -> None:
 @perf
 def test_budget_recursive_walk_over_realistic_repo(workload: Workload) -> None:
     entry = CorpusEntry("walk", "app", "rg TODO")
-    cold = stats(timed(lambda: run_entry(workload, entry), 1)).max
-    warm = stats(timed(lambda: run_entry(workload, entry), 7)).p50
+    cold = stats(timed(lambda: run_entry(workload, entry), 1, CPU_CLOCK)).max
+    warm = stats(timed(lambda: run_entry(workload, entry), 7, CPU_CLOCK)).p50
     assert run_entry(workload, entry).read_only  # the whole 15k-entry tree was walked
     _report("walk repo cold", cold, _budget(BUDGET_WALK_REPO_COLD))
     _report("walk repo warm median", warm, _budget(BUDGET_WALK_REPO_WARM_MEDIAN))
@@ -416,14 +421,27 @@ def test_budget_recursive_walk_over_realistic_repo(workload: Workload) -> None:
 @perf
 def test_budget_redact_1mb_of_mixed_output() -> None:
     big = mixed_output()
-    median = stats(timed(lambda: redact(big), 5)).p50
+    median = stats(timed(lambda: redact(big), 5, CPU_CLOCK)).p50
     _report("redact 1 MB median", median, _budget(BUDGET_REDACT_1MB_MEDIAN))
     assert median < _budget(BUDGET_REDACT_1MB_MEDIAN)
 
 
 @perf
+def test_redact_time_grows_linearly() -> None:
+    """2 MB costs at most 2.6x of 1 MB (CPU time, medians): a quadratic regression
+    fails this even when the absolute numbers drift with the machine."""
+    one = mixed_output()
+    two = mixed_output(2 << 20)
+    one_ms = stats(timed(lambda: redact(one), 5, CPU_CLOCK)).p50
+    two_ms = stats(timed(lambda: redact(two), 5, CPU_CLOCK)).p50
+    print(f"\n[shell-perf] redact 2 MB / 1 MB: {two_ms / one_ms:.2f}x "
+          f"(max {LINEARITY_MAX_RATIO}x)")
+    assert two_ms <= LINEARITY_MAX_RATIO * one_ms
+
+
+@perf
 def test_budget_cap_output_10mb() -> None:
     huge = mixed_output(10 * (1 << 20))
-    median = stats(timed(lambda: cap_output(huge), 51)).p50
+    median = stats(timed(lambda: cap_output(huge), 51, CPU_CLOCK)).p50
     _report("cap_output 10 MB median", median, _budget(BUDGET_CAP_OUTPUT_10MB_MEDIAN))
     assert median < _budget(BUDGET_CAP_OUTPUT_10MB_MEDIAN)

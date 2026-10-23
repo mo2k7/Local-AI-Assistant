@@ -671,12 +671,15 @@ def stats(samples_s: list[float]) -> Stats:
     return Stats(p50=statistics.median(ms), p95=p95, max=ms[-1], n=len(ms))
 
 
-def timed(fn: Callable[[], object], iterations: int) -> list[float]:
+def timed(fn: Callable[[], object], iterations: int,
+          clock: Callable[[], float] = time.perf_counter) -> list[float]:
+    """Seconds per call by ``clock`` (wall clock by default; the budget tests pass
+    ``time.thread_time`` so other load on the machine doesn't count)."""
     out = []
     for _ in range(iterations):
-        start = time.perf_counter()
+        start = clock()
         fn()
-        out.append(time.perf_counter() - start)
+        out.append(clock() - start)
     return out
 
 
