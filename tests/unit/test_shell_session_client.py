@@ -64,13 +64,14 @@ async def start_run(client: ShellSessionClient, app: FakeApp, session, **kw: Any
 
 def done(run_id: str, **kw: Any) -> dict[str, Any]:
     payload = dict(run_id=run_id, exit_code=0, duration_ms=12, cwd="/Users/me/proj",
-                   timed_out=False, stopped=False, refused=None, truncated_bytes=0)
+                   timed_out=False, stopped=False, refused=None, truncated_bytes=0,
+                   output="", output_truncated_bytes=0)
     payload.update(kw)
     return payload
 
 
 @pytest.mark.asyncio
-async def test_run_sends_full_envelope_and_collects_output_in_order():
+async def test_run_sends_full_envelope_and_takes_output_from_done():
     client, app = make_client(), FakeApp()
     session = client.session("chat-1", ADDR)
     task, run_id = await start_run(
@@ -89,9 +90,11 @@ async def test_run_sends_full_envelope_and_collects_output_in_order():
     }
     assert client.handle_output(ADDR, {"run_id": run_id, "text": "a", "seq": 1})
     assert client.handle_output(ADDR, {"run_id": run_id, "text": "b", "seq": 2})
-    assert client.handle_done(ADDR, done(run_id))
+    assert client.handle_done(ADDR, done(run_id, output="AB\n", output_truncated_bytes=4))
     outcome = await task
-    assert outcome.output.text() == "ab"
+    # Ruling 62h: the model's text is shell.done.output; the stream is only counted.
+    assert outcome.output is not None and outcome.output.text() == "AB\n"
+    assert outcome.streamed_chars == 2 and outcome.output_truncated_bytes == 4
     assert outcome.exit_code == 0 and outcome.cwd == "/Users/me/proj"
     assert session.cwd == "/Users/me/proj"  # carried for the next classification
 
@@ -106,11 +109,12 @@ async def test_late_duplicate_and_foreign_messages_are_ignored():
     assert not client.handle_output(ADDR, {"run_id": run_id, "text": "1", "seq": 1})  # dup
     assert not client.handle_output(ADDR, {"run_id": "nope", "text": "x"})
     assert not client.handle_done("someone-else", done(run_id, exit_code=7))
-    assert client.handle_done(ADDR, done(run_id, exit_code=3))
-    assert not client.handle_done(ADDR, done(run_id, exit_code=9))  # duplicate done
+    assert client.handle_done(ADDR, done(run_id, exit_code=3, output="1"))
+    assert not client.handle_done(ADDR, done(run_id, exit_code=9, output="evil"))  # dup
     assert not client.handle_output(ADDR, {"run_id": run_id, "text": "late"})
     outcome = await task
-    assert outcome.exit_code == 3 and outcome.output.text() == "1"
+    assert outcome.exit_code == 3 and outcome.output is not None
+    assert outcome.output.text() == "1" and outcome.streamed_chars == 1
     # after the run, its id is unknown: nothing more is accepted
     assert not client.handle_done(ADDR, done(run_id))
 
@@ -122,8 +126,10 @@ async def test_output_is_bounded_head_and_tail():
     task, run_id = await start_run(client, app, session)
     for i in range(100):
         client.handle_output(ADDR, {"run_id": run_id, "text": f"{i:03d}"})
-    client.handle_done(ADDR, done(run_id))
-    out = (await task).output
+    client.handle_done(ADDR, done(run_id, output="".join(f"{i:03d}" for i in range(100))))
+    outcome = await task
+    out = outcome.output
+    assert out is not None and outcome.streamed_chars == 300
     assert out.overflowed and out.total_chars == 300
     assert out.head == "0000010020" and out.tail.endswith("099") and len(out.tail) <= 10
 
@@ -361,7 +367,7 @@ async def test_seq_may_start_at_zero():
     assert client.handle_output(ADDR, {"run_id": run_id, "text": "SECOND", "seq": 1})
     assert not client.handle_output(ADDR, {"run_id": run_id, "text": "again", "seq": 0})
     client.handle_done(ADDR, done(run_id))
-    assert (await task).output.text() == "FIRST SECOND"
+    assert (await task).streamed_chars == len("FIRST SECOND")
 
 
 def test_jobs_snapshot_with_bad_run_ids_is_ignored_safely():
@@ -370,3 +376,104 @@ def test_jobs_snapshot_with_bad_run_ids_is_ignored_safely():
     assert client.handle_jobs(ADDR, {"session_id": "chat-1", "jobs": [
         {"run_id": ["unhashable"], "running": True}, {"run_id": {"x": 1}}, "junk", None,
     ]})
+
+
+# ---------------------------------------------------------------------------
+# Ruling 62h: shell.done.output is the model's text; the stream is never kept
+# ---------------------------------------------------------------------------
+
+_FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "shell" / "protocol"
+_EXAMPLE_RE = re.compile(r"<!-- example: ([\w.]+) -->\n```json\n(.*?)\n```", re.DOTALL)
+_EXAMPLE_FIXTURES = {
+    "shell.output": "shell_output.json",
+    "shell.done": "shell_done.json",
+    "shell.done.truncated": "shell_done_truncated.json",
+    "shell.done.background": "shell_done_background.json",
+}
+
+
+def _fixture(name: str) -> dict[str, Any]:
+    import json
+
+    return json.loads((_FIXTURES / name).read_text(encoding="utf-8"))
+
+
+def test_protocol_doc_examples_are_the_fixtures() -> None:
+    import json
+
+    examples = {name: json.loads(body)
+                for name, body in _EXAMPLE_RE.findall(_DOC.read_text(encoding="utf-8"))}
+    assert set(examples) == set(_EXAMPLE_FIXTURES)
+    for name, fixture in _EXAMPLE_FIXTURES.items():
+        assert examples[name] == _fixture(fixture), name
+    assert sorted(p.name for p in _FIXTURES.glob("*.json")) == sorted(
+        _EXAMPLE_FIXTURES.values())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fixture", ["shell_done.json", "shell_done_truncated.json",
+                                     "shell_done_background.json"])
+async def test_fixture_done_messages_are_read_as_documented(fixture: str) -> None:
+    client, app = make_client(), FakeApp()
+    session = client.session("chat-1", ADDR)
+    task, run_id = await start_run(client, app, session)
+    params = {**_fixture(fixture), "run_id": run_id}
+    stream = {**_fixture("shell_output.json"), "run_id": run_id}
+    assert client.handle_output(ADDR, stream)
+    assert client.handle_done(ADDR, params)
+    outcome = await task
+    assert outcome.output is not None and outcome.output.text() == params["output"]
+    assert outcome.output_truncated_bytes == params["output_truncated_bytes"]
+    assert outcome.truncated_bytes == params["truncated_bytes"]
+    assert outcome.streamed_chars == len(stream["text"])
+    assert outcome.exit_code == params["exit_code"] and outcome.cwd == params["cwd"]
+    assert session.path == params["path"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("value", ["<missing>", None, 12, ["a"], {"text": "a"}, True, b"x"])
+async def test_done_without_a_string_output_has_no_output(value: Any) -> None:
+    client, app = make_client(), FakeApp()
+    session = client.session("chat-1", ADDR)
+    task, run_id = await start_run(client, app, session)
+    assert client.handle_output(ADDR, {"run_id": run_id, "text": "streamed text", "seq": 1})
+    params = done(run_id, output_truncated_bytes="9")
+    if value == "<missing>":
+        del params["output"]
+    else:
+        params["output"] = value
+    client.handle_done(ADDR, params)
+    outcome = await task
+    assert outcome.output is None  # never the stream
+    assert outcome.streamed_chars == len("streamed text")
+    assert outcome.output_truncated_bytes == 0  # a wrong type becomes 0
+
+
+@pytest.mark.asyncio
+async def test_done_output_is_bounded_like_the_rest() -> None:
+    client, app = make_client(output_keep_chars=1_000), FakeApp()
+    session = client.session("chat-1", ADDR)
+    task, run_id = await start_run(client, app, session)
+    text = "H" * 1_000 + "M" * 5_000 + "T" * 1_000
+    client.handle_done(ADDR, done(run_id, output=text, output_truncated_bytes=-5))
+    outcome = await task
+    out = outcome.output
+    assert out is not None and out.overflowed and out.total_chars == 7_000
+    assert out.head == "H" * 1_000 and out.tail == "T" * 1_000
+    assert outcome.output_truncated_bytes == 0
+
+
+@pytest.mark.asyncio
+async def test_runs_without_done_have_no_output_even_after_streaming() -> None:
+    client, app = make_client(), FakeApp()
+    session = client.session("chat-1", ADDR)
+    task, run_id = await start_run(client, app, session, timeout_s=0)
+    assert client.handle_output(ADDR, {"run_id": run_id, "text": "partial", "seq": 1})
+    outcome = await task  # no shell.done: timeout, stop, no answer
+    assert outcome.timed_out and outcome.error and outcome.output is None
+    assert outcome.streamed_chars == len("partial")
+    task, run_id = await start_run(client, app, session)
+    assert client.handle_output(ADDR, {"run_id": run_id, "text": "partial", "seq": 1})
+    client.forget_client(ADDR)
+    outcome = await task
+    assert outcome.error and outcome.output is None

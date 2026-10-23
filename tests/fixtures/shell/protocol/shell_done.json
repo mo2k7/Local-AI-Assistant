@@ -1,0 +1,13 @@
+{
+  "run_id": "shell-0b7c1f6e-3d2a-4c55-9e1b-7a8f2d4c6e10",
+  "exit_code": 0,
+  "duration_ms": 41,
+  "cwd": "/Users/me/proj",
+  "timed_out": false,
+  "stopped": false,
+  "refused": null,
+  "truncated_bytes": 0,
+  "output": "README.md\nnotes.txt\nOPENAI_API_KEY=[REDACTED:openai_api_key]\n",
+  "output_truncated_bytes": 0,
+  "path": "/usr/bin:/bin:/usr/sbin:/sbin"
+}

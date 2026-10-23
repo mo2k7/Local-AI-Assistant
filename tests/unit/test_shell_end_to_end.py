@@ -168,12 +168,19 @@ async def _prompt(server, client, session_id, rid, **params):
     ), client)
 
 
-class _App:
-    """Answers each shell.run (by run_id) once, like the S4b handler will."""
+_NO_OUTPUT = object()
 
-    def __init__(self, server, client, *, output="hello\n", exit_code=0) -> None:
+
+class _App:
+    """Answers each shell.run (by run_id) once, like the S4b handler will: the drawer
+    stream (``stream``, default ``output``), then shell.done whose ``output`` is the
+    app's one redaction pass (Ruling 62h). ``output=_NO_OUTPUT`` omits the field."""
+
+    def __init__(self, server, client, *, output="hello\n", exit_code=0,
+                 stream=None) -> None:
         self.server, self.client = server, client
         self.output, self.exit_code = output, exit_code
+        self.stream = output if stream is None else stream
         self.answered: set[str] = set()
         self._task = asyncio.create_task(self._loop())
 
@@ -188,13 +195,17 @@ class _App:
                 n += 1
                 await self.server.handlers["shell.output"](IncomingRequest(
                     id=f"o{n}", method="shell.output",
-                    params={"run_id": rid, "text": self.output, "seq": 1}), self.client)
+                    params={"run_id": rid, "text": self.stream, "seq": 1}), self.client)
+                done = {"run_id": rid, "exit_code": self.exit_code, "duration_ms": 7,
+                        "cwd": run["cwd"], "timed_out": False, "stopped": False,
+                        "refused": None, "truncated_bytes": 0,
+                        "output": self.output, "output_truncated_bytes": 0,
+                        "path": run["base_path"]}
+                if self.output is _NO_OUTPUT:
+                    del done["output"]
                 await self.server.handlers["shell.done"](IncomingRequest(
                     id=f"d{n}", method="shell.done",
-                    params={"run_id": rid, "exit_code": self.exit_code, "duration_ms": 7,
-                            "cwd": run["cwd"], "timed_out": False, "stopped": False,
-                            "refused": None, "truncated_bytes": 0,
-                            "path": run["base_path"]}), self.client)
+                    params=done), self.client)
             await asyncio.sleep(0.005)
 
     def close(self) -> None:
@@ -426,4 +437,45 @@ async def test_permission_rule_runs_off_the_event_loop(harness) -> None:
         assert seen and seen[0][0] != threading.main_thread().name
         assert seen[0][1] == session_id
     finally:
+        await _stop(run_task)
+
+
+_LEAKED = "sk-ant-api03-" + "FaKe0123456789abcdefXYZ" * 4 + "-FaKe012345"
+
+
+@pytest.mark.anyio
+async def test_model_text_is_done_output_not_the_leaky_stream(harness) -> None:
+    """Ruling 62h on the real wiring: the drawer stream leaked a token; the model's
+    function response carries only shell.done.output."""
+    _ScriptedModel.script = [_call({"action": "run", "command": "ls -la"})]
+    run_task, server, client, session_id = await _start(harness)
+    app = _App(server, client, stream="KEY=" + _LEAKED + "\n",
+               output="KEY=[REDACTED:anthropic_api_key]\n")
+    try:
+        await _prompt(server, client, session_id, "req-env")
+        await _wait_until(lambda: _complete(client, "req-env"), what="request complete")
+        response = _shell_responses()[-1]
+        assert response["output"] == "KEY=[REDACTED:anthropic_api_key]\n"
+        assert _LEAKED not in json.dumps(_shell_responses())
+        assert _LEAKED not in json.dumps(client.sent)  # nor on any card
+    finally:
+        app.close()
+        await _stop(run_task)
+
+
+@pytest.mark.anyio
+async def test_done_without_output_fails_closed_end_to_end(harness) -> None:
+    _ScriptedModel.script = [_call({"action": "run", "command": "ls"})]
+    run_task, server, client, session_id = await _start(harness)
+    app = _App(server, client, stream="drawer " + _LEAKED + "\n", output=_NO_OUTPUT,
+               exit_code=0)
+    try:
+        await _prompt(server, client, session_id, "req-none")
+        await _wait_until(lambda: _complete(client, "req-none"), what="request complete")
+        response = _shell_responses()[-1]
+        assert response["output"] == ("The app didn't return this command's output. "
+                                      "Exit status: 0.")
+        assert _LEAKED not in json.dumps(_shell_responses())
+    finally:
+        app.close()
         await _stop(run_task)

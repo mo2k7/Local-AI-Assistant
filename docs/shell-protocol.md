@@ -84,7 +84,8 @@ shell can't write (not inside `allowed_roots` or a shared temp folder, except sa
   sandbox (sudo can't exec under it), a clean environment plus the cwd, the session's
   timeout, output caps and redaction (Ruling 26);
 - apply every `env_overrides` key to that run;
-- send `shell.output` chunks and then exactly one `shell.done` for this `run_id`.
+- send `shell.output` chunks (the drawer's live view) and then exactly one `shell.done`
+  for this `run_id`, carrying `output`: the model's text (§3.2, Ruling 62h).
 
 ### 2.2 `shell.stop`
 
@@ -118,14 +119,26 @@ is dropped when:
 ### 3.1 `shell.output`
 
 `{run_id, text, seq?}`
-- `text` is an already-redacted chunk, in order.
+- `text` is an already-redacted chunk, in order. It is the drawer's best-effort live
+  view only.
 - `seq`, when given, is a strictly increasing integer per run. It may start at 0 or 1; a chunk whose `seq` is not greater than the last one is dropped.
-- The backend keeps the first and the last 200,000 characters per run, plus a total
-  count. Everything in between is dropped as it arrives.
+- The backend checks each chunk (run, connection, `seq`) and counts its characters. It
+  never keeps chunk text and **never builds the model's text from chunks** (Ruling 62h):
+  a miss in the streaming redaction stays on screen and can't reach the model. The
+  model's text is `shell.done.output` (§3.2).
+
+<!-- example: shell.output -->
+```json
+{
+  "run_id": "shell-0b7c1f6e-3d2a-4c55-9e1b-7a8f2d4c6e10",
+  "text": "README.md\nnotes.txt\n",
+  "seq": 1
+}
+```
 
 ### 3.2 `shell.done`
 
-`{run_id, exit_code, duration_ms, cwd, timed_out, stopped, refused, truncated_bytes, path?, hint?, background_pid?, log_path?}`
+`{run_id, exit_code, duration_ms, cwd, timed_out, stopped, refused, truncated_bytes, output, output_truncated_bytes, path?, hint?, background_pid?, log_path?}`
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -135,6 +148,8 @@ is dropped when:
 | `timed_out` / `stopped` | bool | `true` only when the JSON value is `true`. |
 | `refused` | string or null | The app refused or ended the run, e.g. `"Interactive prompt detected"`. |
 | `truncated_bytes` | int ≥ 0 | Bytes the engine dropped past its own output cap. |
+| `output` | string | **Required (Ruling 62h).** The model's text: the app's one redaction pass over the run's **raw** captured output, made at the end of the run (below). Never built from the drawer stream. `""` when the command printed nothing. |
+| `output_truncated_bytes` | int ≥ 0 | Raw bytes the app left out of `output` (past the output cap). |
 | `path` | string | **Required from S4b.** The PATH the session will use for its next command. If it is missing after a command that could change the environment, the backend treats the PATH as unknown, and every read-only command then needs a card (Ruling 58). |
 | `hint` | string | E.g. the TCC hint for `Operation not permitted` under Desktop, Documents or Downloads. |
 | `background_pid` | int | Background runs: the job's pid. |
@@ -142,6 +157,121 @@ is dropped when:
 
 Only the first `shell.done` for a waiting run counts. Malformed fields are coerced
 safely: a wrong type becomes null, `0` or `false`.
+
+**How the app makes `output`** (Ruling 62h). It keeps the run's raw output, bounded by
+the engine's output cap, and at the end of the run:
+1. decodes it once as UTF-8 (invalid bytes become U+FFFD);
+2. strips terminal control sequences and runs the full redactor once over the whole
+   text (`secrets.json`, no streaming state), in the order of §3.2.1: a lone `\r`
+   overwrite is collapsed only after masking (Ruling 62i);
+3. adds its truncation markers after redaction.
+
+**What the backend does with it.** It accepts `output` only when it is a JSON string.
+It keeps the first and the last 200,000 characters of it, plus a total count (the middle
+is dropped). It then strips control sequences and redacts again and caps it (§6). If
+`shell.done` has no `output`, or `output` is not a string, the model gets exactly
+`The app didn't return this command's output. Exit status: <n|none>.` and no output.
+The backend never falls back to the stream.
+
+<!-- example: shell.done -->
+```json
+{
+  "run_id": "shell-0b7c1f6e-3d2a-4c55-9e1b-7a8f2d4c6e10",
+  "exit_code": 0,
+  "duration_ms": 41,
+  "cwd": "/Users/me/proj",
+  "timed_out": false,
+  "stopped": false,
+  "refused": null,
+  "truncated_bytes": 0,
+  "output": "README.md\nnotes.txt\nOPENAI_API_KEY=[REDACTED:openai_api_key]\n",
+  "output_truncated_bytes": 0,
+  "path": "/usr/bin:/bin:/usr/sbin:/sbin"
+}
+```
+
+After an output cap (the marker text is the app's own):
+
+<!-- example: shell.done.truncated -->
+```json
+{
+  "run_id": "shell-5e9d2c41-8a7b-4f3e-b0c6-1d2e3f4a5b6c",
+  "exit_code": 0,
+  "duration_ms": 812,
+  "cwd": "/Users/me/proj",
+  "timed_out": false,
+  "stopped": false,
+  "refused": null,
+  "truncated_bytes": 734003,
+  "output": "line 1\nline 2\n…[734003 bytes not captured]…\n",
+  "output_truncated_bytes": 734003,
+  "path": "/usr/bin:/bin:/usr/sbin:/sbin"
+}
+```
+
+A background run (`output` is what was printed before the job started, often empty):
+
+<!-- example: shell.done.background -->
+```json
+{
+  "run_id": "shell-9a1b2c3d-4e5f-4a6b-8c7d-0e1f2a3b4c5d",
+  "exit_code": null,
+  "duration_ms": 18,
+  "cwd": "/Users/me/proj",
+  "timed_out": false,
+  "stopped": false,
+  "refused": null,
+  "truncated_bytes": 0,
+  "output": "",
+  "output_truncated_bytes": 0,
+  "path": "/usr/bin:/bin:/usr/sbin:/sbin",
+  "background_pid": 48211,
+  "log_path": "/Users/me/Library/Caches/com.aiagent.AIAgentApp/shell/jobs/shell-9a1b2c3d.log"
+}
+```
+
+#### 3.2.1 Control sequences and redaction (Rulings 62h, 62i)
+
+Both sides strip these before redaction (backend: `redact.redact`, which also handles
+`refused`, `hint` and `error` text). An escape right before or inside a token would
+otherwise split it, or glue a letter to it, and no pattern would match.
+
+| Removed | Form |
+|---|---|
+| CSI | `ESC [` parameters, intermediates, final byte; also partial (no final byte) |
+| OSC, DCS, SOS, PM, APC | `ESC ]`, `ESC P`, `ESC X`, `ESC ^`, `ESC _` up to BEL or ST (`ESC \`). Its **whole line** becomes `[control sequence removed]` when it is unterminated (cut by CR, LF, CAN, SUB, ESC or an 8-bit introducer, or the end of the text), longer than 2,048 characters, or inside a word (a visible character right before it and right after it) |
+| Charset designations and other nF escapes | `ESC ( X`, `ESC ) X`, `ESC * X`, `ESC + X`, `ESC # 8`…: `ESC`, bytes 0x20–0x2F, one byte 0x30–0x7E; also partial |
+| Other two-character escapes | `ESC 7`/`ESC 8`, `ESC =`/`ESC >`, `ESC c`, `ESC M`…: `ESC` and one byte 0x30–0x7E |
+| 8-bit forms | CSI `0x9B…`; strings introduced by `0x90`, `0x98`, `0x9D`, `0x9E`, `0x9F` (same rules as above) |
+| Controls | Every C0 control except `\n`, `\t` and `\r`, DEL and C1 controls (a lone ESC included) |
+
+Removing a sequence can join an ESC left in front of it with the text after it into a
+new sequence, so the escape pass repeats while one is left (at most 8 passes). Then
+`\r\n` becomes `\n`. Stripping never changes the number of lines.
+
+The order (backend `redact`, Ruling 62i):
+1. **Lines whose secret a sequence touched.** The patterns also run on lenient views
+   of every line that holds a removed sequence: the sequence dropped but its final
+   byte kept when it is a letter (`ESC [` took the token's first letter), and, for a
+   sequence right after a visible character, all but its `ESC`, all but its first two
+   characters, or what follows a CSI's parameters (`sk ESC ( -ant`: the escape took
+   `-a`). When a secret found there has a removed sequence inside its masked part, or
+   the view kept a letter or a separator of it from a sequence, that whole line
+   becomes `[REDACTED:<pattern>]`.
+2. Strip as above. A lone `\r` stays for now.
+3. **Every pattern**, in file order. Across a lone `\r` each one also runs on two
+   views: `\r` removed (a token cut by `\r` is whole again) and `\r` read as a line
+   break (an overwritten `-----BEGIN … PRIVATE KEY-----`, `Bearer ` or
+   `AWS_SECRET_ACCESS_KEY=` still anchors the value after it). A match is masked in
+   the text itself.
+4. **Then** each `\r`-overwritten line keeps its last non-empty segment, as a terminal
+   shows it. Masking first means an overwrite can never hide a secret's anchor.
+
+Residual: a malformed escape inside a token whose parameters took the token's digits
+(`ESC [1;` before `234…`), or two different malformed escapes in one token, can still
+leave an exact-length token (an AWS key id, a Google API key) unmatched; a randomized
+test of 20,000 such tokens leaves under 1% partly visible. Complete escapes, `\r`
+overwrites and over-long or unterminated strings leave none.
 
 ### 3.3 `shell.stop` (from the app)
 
@@ -228,16 +358,21 @@ The model's call is:
 ```json
 {"ok": bool, "exit_code": int|null, "duration_ms": int, "cwd": string, "output": string,
  "timed_out": bool, "stopped": bool,
- "refused"?: string, "error"?: string, "truncated_bytes"?: int, "hint"?: string,
+ "refused"?: string, "error"?: string, "truncated_bytes"?: int,
+ "output_truncated_bytes"?: int, "hint"?: string,
  "sensitive_sections_omitted"?: int, "background"?: true, "job_id"?: string, "log_path"?: string}
 ```
 
-How `output` is built:
-1. If the assessment has `output_filter == "git_sensitive"` (Ruling 59),
-   `filter_git_output` runs first, and its omitted count is reported. If the filter is
-   unavailable, the output is withheld.
-2. Then `redact()`.
-3. Then `cap_output(30_000)`: head plus tail around an omitted-characters marker.
+How `output` is built (Ruling 62h):
+1. The source is `shell.done.output` only, never the streamed chunks. Without it (no
+   `shell.done`, or one without a valid `output`), `output` is exactly
+   `The app didn't return this command's output. Exit status: <n|none>.`
+2. If the assessment has `output_filter == "git_sensitive"` (Ruling 59),
+   `filter_git_output` runs (it reads past colour codes itself), and its omitted count
+   is reported. If the filter is unavailable, the output is withheld.
+3. Then `redact()`: control sequences stripped and every secret masked (§3.2.1).
+4. Then `cap_output(30_000)`: head plus tail around an omitted-characters marker. If the
+   200,000-character bound cut the middle, the two kept ends are redacted on their own.
 
 App-supplied text (`refused`, `hint`, `error`) is redacted and capped at 2,000 characters
 before it reaches the model or the card summary.
@@ -260,7 +395,9 @@ Event `shell`, never the command text and never output:
 - The decision record fails closed: if it can't be written, the command is not run and
   the model is told why. The `done` record is best effort.
 - `phase: "done"`. Fields: `run_id`, `command_sha256`, `exit_code`, `duration_ms`,
-  `timed_out`, `stopped`, `refused` (bool), `error` (bool).
+  `timed_out`, `stopped`, `refused` (bool), `error` (bool), `output_returned` (bool:
+  whether `shell.done.output` was valid), `output_chars`, `output_truncated_bytes`.
+  Never the output text, raw or redacted.
 
 Outside the tool, the audit logger's `log_tool_call`, `log_validation_fail` and
 `log_error` (the CLI one-shot path) replace a `shell` command argument with

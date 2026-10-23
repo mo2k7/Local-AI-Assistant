@@ -19,8 +19,13 @@ Robustness rules:
   re-raises.
 * Messages for unknown or finished runs, from another connection, with a repeated
   ``seq`` or after ``shell.done`` are ignored.
-* Output kept per run is bounded: the first and the last ``output_keep_chars``
-  characters and a total count; the middle is dropped as it arrives.
+* The model's text comes only from ``shell.done.output``: the app's one redaction pass
+  over the run's raw output (Ruling 62h). Streamed ``shell.output`` chunks are the
+  drawer's best-effort live view; they are checked (run, connection, ``seq``) and
+  counted, never kept, so they can't reach the model. A ``shell.done`` without a valid
+  ``output`` string leaves the outcome without output (the plugin fails closed).
+* The ``output`` kept per run is bounded: its first and last ``output_keep_chars``
+  characters and a total count.
 """
 
 from __future__ import annotations
@@ -110,7 +115,9 @@ class RunOutcome:
     """How one run ended, from the app's ``shell.done`` (or the backend's own failure)."""
 
     run_id: str
-    output: CollectedOutput
+    # The app's redacted model text (shell.done ``output``), bounded; None when no valid
+    # ``output`` arrived (no shell.done, or one without the field). Never the stream.
+    output: CollectedOutput | None = None
     exit_code: int | None = None
     duration_ms: int = 0
     cwd: str = ""
@@ -118,6 +125,8 @@ class RunOutcome:
     stopped: bool = False
     refused: str | None = None
     truncated_bytes: int = 0
+    output_truncated_bytes: int = 0  # raw bytes the app left out of ``output``
+    streamed_chars: int = 0  # characters of accepted shell.output chunks (count only)
     hint: str | None = None
     background_pid: int | None = None
     log_path: str | None = None
@@ -155,7 +164,7 @@ class _Run:
     session_id: str
     client_address: str
     future: asyncio.Future[dict[str, Any]]
-    output: CollectedOutput
+    streamed_chars: int = 0  # the drawer stream is counted, never kept (Ruling 62h)
     last_seq: int = -1  # seq is a strictly increasing integer from 0 (or 1)
     owner_stopped: bool = False
 
@@ -292,10 +301,9 @@ class ShellSessionClient:
         run_id = run_id or new_run_id()
         session.send_control = send_control
         session.last_used = time.monotonic()
-        output = CollectedOutput(keep=self._keep)
         run = _Run(run_id=run_id, session_id=session.session_id,
                    client_address=session.client_address,
-                   future=asyncio.get_running_loop().create_future(), output=output)
+                   future=asyncio.get_running_loop().create_future())
         payload: dict[str, Any] = {
             "run_id": run_id,
             "session_id": session.session_id,
@@ -316,7 +324,7 @@ class ShellSessionClient:
         self._runs[run_id] = run
         try:
             if not await send_event("run", payload):
-                return RunOutcome(run_id, output, error=(
+                return RunOutcome(run_id, error=(
                     "The command was not sent: the app is not connected or this request "
                     "is no longer active."))
             wait_s = (self._background_start_s if background else timeout_s)
@@ -324,7 +332,8 @@ class ShellSessionClient:
                 params = await self._await_done(run, wait_s + self._done_grace_s,
                                                 client_connected)
             except _RunAborted as exc:
-                return RunOutcome(run_id, output, error=str(exc), stopped=True)
+                return RunOutcome(run_id, error=str(exc), stopped=True,
+                                  streamed_chars=run.streamed_chars)
             except asyncio.TimeoutError:
                 return await self._after_timeout(run, session, send_control, timeout_s)
             except asyncio.CancelledError:
@@ -337,7 +346,6 @@ class ShellSessionClient:
             return outcome
         finally:
             self._runs.pop(run_id, None)
-            output.finish()
 
     async def _await_done(
         self, run: _Run, wait_s: float, client_connected: Callable[[], bool]
@@ -362,7 +370,8 @@ class ShellSessionClient:
         try:
             params = await asyncio.wait_for(asyncio.shield(run.future), self._stop_wait_s)
         except (asyncio.TimeoutError, _RunAborted):
-            return RunOutcome(run.run_id, run.output, timed_out=True, stopped=True, error=(
+            return RunOutcome(run.run_id, timed_out=True, stopped=True,
+                              streamed_chars=run.streamed_chars, error=(
                 f"The app did not report the end of the command within {timeout_s:g} s "
                 "(plus a grace period); it was asked to stop it."))
         return dataclasses.replace(self._outcome(run, params), timed_out=True)
@@ -376,12 +385,20 @@ class ShellSessionClient:
             logger.info("shell.%s not delivered: %s", action, exc)
             return False
 
-    @staticmethod
-    def _outcome(run: _Run, params: Mapping[str, Any]) -> RunOutcome:
+    def _done_output(self, value: Any) -> CollectedOutput | None:
+        """``shell.done.output``: a string, kept within the per-run bound; else None."""
+        if not isinstance(value, str):
+            return None
+        output = CollectedOutput(keep=self._keep)
+        output.append(value)
+        output.finish()
+        return output
+
+    def _outcome(self, run: _Run, params: Mapping[str, Any]) -> RunOutcome:
         refused = _text(params.get("refused"))
         return RunOutcome(
             run_id=run.run_id,
-            output=run.output,
+            output=self._done_output(params.get("output")),
             exit_code=_int(params.get("exit_code")),
             duration_ms=max(0, _int(params.get("duration_ms"), 0) or 0),
             cwd=_text(params.get("cwd"), _MAX_CWD_CHARS) or "",
@@ -389,6 +406,8 @@ class ShellSessionClient:
             stopped=_flag(params.get("stopped")) or run.owner_stopped,
             refused=refused,
             truncated_bytes=max(0, _int(params.get("truncated_bytes"), 0) or 0),
+            output_truncated_bytes=max(0, _int(params.get("output_truncated_bytes"), 0) or 0),
+            streamed_chars=run.streamed_chars,
             hint=_text(params.get("hint")),
             background_pid=_int(params.get("background_pid")),
             log_path=_text(params.get("log_path")),
@@ -440,7 +459,9 @@ class ShellSessionClient:
         return run
 
     def handle_output(self, client_address: str, params: Mapping[str, Any]) -> bool:
-        """``shell.output {run_id, text, seq?}``. True when the chunk was accepted."""
+        """``shell.output {run_id, text, seq?}``: the drawer's live view. True when the
+        chunk was accepted. Only its length is recorded; its text never reaches the model
+        (Ruling 62h: the model's text is ``shell.done.output``)."""
         run = self._owned_run(client_address, params)
         text = params.get("text")
         if run is None or not isinstance(text, str):
@@ -450,7 +471,7 @@ class ShellSessionClient:
             if seq <= run.last_seq:
                 return False
             run.last_seq = seq
-        run.output.append(text)
+        run.streamed_chars += len(text)
         return True
 
     def handle_done(self, client_address: str, params: Mapping[str, Any]) -> bool:

@@ -27,6 +27,7 @@ from agent_host.adapters.tools.shell.plugin import (
     SUDO_SETUP_REASON,
     ShellPlugin,
 )
+from agent_host.adapters.tools.shell.redact import strip_controls
 from agent_host.adapters.tools.shell.session_client import ShellSessionClient
 from agent_host.contracts.types.approval import ApprovalRequest
 from agent_host.contracts.types.domain import ExecutionMode
@@ -43,13 +44,21 @@ KEY = b"k" * 32
 
 
 class FakeApp:
-    """Answers every shell.run through the client's app-side handlers."""
+    """Answers every shell.run through the client's app-side handlers, like the S4b
+    handler: the drawer stream (``shell.output`` chunks), then ``shell.done`` with
+    ``output``, the app's one redaction pass over the raw output (Ruling 62h).
+
+    ``output`` is what ``shell.done.output`` carries (a secret in it stands for a miss of
+    the app's redaction). ``stream`` (default: the same text) is what the drawer chunks
+    carry, split into reads of ``chunk`` characters (default: one read)."""
 
     def __init__(self, client: ShellSessionClient) -> None:
         self.client = client
         self.runs: list[dict[str, Any]] = []
         self.controls: list[tuple[str, dict[str, Any]]] = []
         self.output = "ok\n"
+        self.stream: str | None = None
+        self.chunk = 0
         self.done: dict[str, Any] = {}
 
     async def send_event(self, action: str, payload: dict[str, Any]) -> bool:
@@ -59,11 +68,15 @@ class FakeApp:
         return True
 
     def _answer(self, run_id: str) -> None:
-        if self.output:
-            self.client.handle_output(ADDR, {"run_id": run_id, "text": self.output, "seq": 1})
+        stream = self.output if self.stream is None else self.stream
+        size = self.chunk or max(1, len(stream))
+        for seq, start in enumerate(range(0, len(stream), size), start=1):
+            self.client.handle_output(
+                ADDR, {"run_id": run_id, "text": stream[start:start + size], "seq": seq})
         # A compliant app (S4b) reports the PATH it ran with after every command.
         fields = dict(run_id=run_id, exit_code=0, duration_ms=5, cwd=self.client_cwd(),
                       timed_out=False, stopped=False, refused=None, truncated_bytes=0,
+                      output=self.output, output_truncated_bytes=0,
                       path="/usr/bin:/bin:/usr/sbin:/sbin")
         fields.update(self.done)
         self.client.handle_done(ADDR, fields)
@@ -799,3 +812,186 @@ async def test_push_set_upstream_cards_with_config_path_and_network(h: Harness):
     await h.run("git push origin topic")  # no upstream: no config write, no Touch ID
     assert h.approver.requests[1].requires_owner_auth is False
     assert h.app.runs[1]["extra_write_paths"] == []
+
+
+# ---------------------------------------------------------------------------
+# Ruling 62h: the model's text is shell.done.output, never the drawer stream
+# ---------------------------------------------------------------------------
+
+_OPENAI = "sk-proj-" + "V52D1pjFnf0mwM4dwrAjQx7Lk9" * 2
+_ANTHROPIC = "sk-ant-api03-" + "FaKe0123456789abcdefXYZ" * 4 + "-FaKe012345"
+_PEM_BODY = [
+    "Proc-Type: 4,ENCRYPTED",
+    "DEK-Info: AES-128-CBC,8D1E2F3A4B5C6D7E8F9A0B1C2D3E4F50",
+    "",
+    "MIIEpAIBAAKCAQEAuF4kQ2k6c9cX1mY0b7oQwZ8e3n2r5t1y9u8i7o6p5a4s3d2f",
+    "1g0h9j8k7l6z5x4c3v2b1n0mQWERTYUIOPASDFGHJKLZXCVBNM1234567890abcd",
+]
+_ESC = "\x1b"
+
+
+@pytest.mark.asyncio
+async def test_stream_leaks_never_reach_the_model_when_done_output_is_clean(h: Harness):
+    """The drawer stream missed secrets in every way review C measured (a raw remainder
+    after a mask, encrypted-PEM body lines, a raw prefix split over reads); the app's
+    one pass over the raw output is correct. The model sees only the clean text."""
+    leaky_stream = (
+        "env:\nOPENAI_API_KEY=[REDACTED:openai_api_key]" + _OPENAI[12:] + "\n"
+        "-----BEGIN RSA PRIVATE KEY-----\n" + "\n".join(_PEM_BODY) + "\n"
+        "-----END RSA PRIVATE KEY-----\n"
+        "token " + _ANTHROPIC + "\n"
+    )
+    clean = ("env:\nOPENAI_API_KEY=[REDACTED:openai_api_key]\n"
+             "[REDACTED:private_key_block]\ntoken [REDACTED:anthropic_api_key]\n")
+    h.app.stream, h.app.chunk, h.app.output = leaky_stream, 7, clean
+    result = await h.run("cat .env key.pem")
+    assert result["ok"] is True and result["output"] == clean
+    for leaked in (_OPENAI[12:], _ANTHROPIC, *[line for line in _PEM_BODY if line]):
+        assert leaked not in result["output"]
+    blob = json.dumps(h.audit)
+    assert _OPENAI[12:] not in blob and "token" not in blob  # no output in the audit
+    done = [d for e, d in h.audit if d.get("phase") == "done"][-1]
+    assert done["output_returned"] is True and done["output_chars"] == len(clean)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("missing", ["absent", None, 42, ["chunk"]])
+async def test_no_done_output_fails_closed_with_the_exit_status(h: Harness, missing: Any):
+    h.app.stream = "visible in the drawer " + _ANTHROPIC + "\n"
+    h.app.done = {"exit_code": 3}
+    if missing == "absent":
+        h.app.output = ""
+        original = h.app._answer
+
+        def answer_without_output(run_id: str) -> None:
+            h.client.handle_output(ADDR, {"run_id": run_id, "text": h.app.stream, "seq": 1})
+            h.client.handle_done(ADDR, {"run_id": run_id, "exit_code": 3, "duration_ms": 5,
+                                        "cwd": h.app.client_cwd(), "timed_out": False,
+                                        "stopped": False, "refused": None,
+                                        "truncated_bytes": 0, "path": "/usr/bin:/bin"})
+
+        h.app._answer = answer_without_output  # type: ignore[method-assign]
+    else:
+        h.app.done["output"] = missing
+    try:
+        result = await h.run("ls")
+    finally:
+        if missing == "absent":
+            h.app._answer = original  # type: ignore[method-assign]
+    assert result["output"] == ("The app didn't return this command's output. "
+                                "Exit status: 3.")
+    assert result["exit_code"] == 3 and result["ok"] is False
+    assert "drawer" not in json.dumps(result) and _ANTHROPIC not in json.dumps(result)
+    done = [d for e, d in h.audit if d.get("phase") == "done"][-1]
+    assert done["output_returned"] is False and done["output_chars"] == 0
+
+
+@pytest.mark.asyncio
+async def test_no_done_at_all_fails_closed_without_the_stream(h: Harness):
+    async def stream_only(action: str, payload: dict[str, Any]) -> bool:
+        h.app.runs.append(payload)
+        h.client.handle_output(ADDR, {"run_id": payload["run_id"],
+                                      "text": "partial " + _OPENAI, "seq": 1})
+        return True  # and never a shell.done
+
+    result = await h.call({"action": "run", "command": "ls", "timeout_s": 1},
+                          send_event=stream_only)
+    assert result["timed_out"] is True and result["exit_code"] is None
+    assert result["output"] == ("The app didn't return this command's output. "
+                                "Exit status: none.")
+    assert "partial" not in json.dumps(result)
+
+
+@pytest.mark.asyncio
+async def test_done_output_with_escapes_around_secrets_is_masked(h: Harness):
+    """A redaction miss in the app (an escape before or inside the token): the
+    backend's strip + redact still masks it."""
+    h.app.stream = "drawer only\n"
+    h.app.output = (
+        f"a {_ESC}(B{_ANTHROPIC}\n"
+        f"b {_ESC}7{_OPENAI}{_ESC}8\n"
+        f"c {_ANTHROPIC[:25]}{_ESC}]0;title\x07{_ANTHROPIC[25:]}\n"
+        f"d {_ESC}]0;title{_OPENAI}\n"
+        f"e {_ANTHROPIC[:40]}{_ESC}[31m{_ANTHROPIC[40:]}{_ESC}[m\n"
+    )
+    result = await h.run("printenv")
+    out = result["output"]
+    assert _ESC not in out and "\x07" not in out
+    for secret in (_ANTHROPIC, _OPENAI):
+        for i in range(0, len(secret) - 12):
+            assert secret[i:i + 12] not in out, (secret[:10], i)
+    rows = out.split("\n")
+    assert len(rows) == 6 and rows[-1] == ""
+    # Each line is masked in place, or whole when the escape touched the secret (62i).
+    for row in rows[:-1]:
+        assert "[REDACTED:" in row or row == "[control sequence removed]", row
+    assert rows[0] == "a [REDACTED:anthropic_api_key]"
+
+
+@pytest.mark.asyncio
+async def test_coloured_output_reaches_the_model_cleanly(h: Harness):
+    h.app.output = (f"{_ESC}[1;34msrc{_ESC}[0m  {_ESC}[1;32mbuild.sh{_ESC}[0m  README.md\r\n"
+                    f"Downloading 10%\rDownloading 100%\r\n{_ESC}(B{_ESC}[mdone\n")
+    result = await h.run("ls --color=always")
+    assert result["output"] == "src  build.sh  README.md\nDownloading 100%\ndone\n"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("size", [29_999, 30_001, 199_999, 200_000, 400_000, 400_001,
+                                  1_048_576])
+async def test_large_done_output_near_the_caps(h: Harness, size: int):
+    head = "first " + _ANTHROPIC + "\n"
+    tail = "last " + _OPENAI + "\n"
+    filler_len = size - len(head) - len(tail)
+    filler = (f"{_ESC}[32mok{_ESC}[0m line\n" * (filler_len // 20 + 1))[:filler_len]
+    h.app.output = head + filler + tail
+    h.app.stream = "drawer\n"
+    h.app.done = {"output_truncated_bytes": 7_340 if size > 1_000_000 else 0,
+                  "truncated_bytes": 7_340 if size > 1_000_000 else 0}
+    result = await h.run("cat big.log")
+    out = result["output"]
+    assert len(out) <= 30_000
+    assert out.startswith("first [REDACTED:anthropic_api_key]\n")
+    assert out.endswith("last [REDACTED:openai_api_key]\n")
+    assert _ANTHROPIC not in out and _OPENAI not in out and _ESC not in out
+    if len(strip_controls(h.app.output)) > 30_000:  # the model cap counts stripped text
+        assert "chars omitted]…" in out
+    if size > 1_000_000:
+        assert result["output_truncated_bytes"] == 7_340
+    else:
+        assert "output_truncated_bytes" not in result
+
+
+@pytest.mark.asyncio
+async def test_git_filter_gets_done_output_and_the_model_text_is_stripped(h: Harness):
+    """The filter gets shell.done.output (it reads past colour codes itself); redact,
+    which strips control sequences first, runs on what it keeps (Rulings 59, 62h/62i)."""
+    seen: list[str] = []
+
+    def fake_filter(text: str) -> tuple[str, int]:
+        seen.append(text)
+        return text, 0
+
+    h.plugin.configure(output_filters={"git_sensitive": fake_filter})
+    h.plugin._assessment_filter = lambda a: "git_sensitive"  # type: ignore[method-assign]
+    h.app.output = f"{_ESC}[1mdiff --git a/x b/x{_ESC}[m\n+new\r\n"
+    h.app.stream = "stream text\n"
+    result = await h.run("git diff")
+    assert seen == [h.app.output]
+    assert result["output"] == "diff --git a/x b/x\n+new\n"
+
+
+@pytest.mark.asyncio
+async def test_done_output_cr_overwrites_and_long_osc_never_reveal_secrets(h: Harness):
+    """Ruling 62i through the plugin: a header overwritten by \\r still anchors its value,
+    a token cut by \\r is masked whole, and an OSC over the bound drops its line."""
+    h.app.output = (
+        "Authorization: Bearer \rabcdefghijklmnopqrstuvwxyz0123\n"
+        f"key {_ANTHROPIC[:30]}\r{_ANTHROPIC[30:]}\n"
+        f"x {_ESC}]0;{'A' * 3_000}{_OPENAI}\nlast line\n"
+    )
+    result = await h.run("cat log")
+    out = result["output"]
+    for secret in ("abcdefghijklmnopqrstuvwxyz0123", _ANTHROPIC, _OPENAI):
+        assert not [secret[i:i + 8] for i in range(len(secret) - 7) if secret[i:i + 8] in out]
+    assert out.endswith("[control sequence removed]\nlast line\n")

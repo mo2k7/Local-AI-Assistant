@@ -16,10 +16,14 @@ The model is an untrusted principal. For every ``run`` this plugin:
    folders, runs longer than 120 s or in the background; otherwise an inline approval
    card (Touch ID for sudo and outside writes, which are never "always allowed");
 6. audits the decision (command SHA-256, never the text; no record, no run), sends
-   ``shell.run`` to the app,
-   collects the streamed output, and audits the end (exit code, duration);
-7. returns ``{exit_code, duration_ms, cwd, output, timed_out, stopped}`` to the model,
-   with the output filtered (Ruling 59), redacted and capped at 30,000 characters.
+   ``shell.run`` to the app, waits for ``shell.done``, and audits the end (exit code,
+   duration; never output);
+7. returns ``{exit_code, duration_ms, cwd, output, timed_out, stopped}`` to the model.
+   ``output`` is built only from ``shell.done.output``, the app's one redaction pass over
+   the raw output (Ruling 62h), never from the streamed drawer chunks: filtered
+   (Ruling 59), stripped of control sequences and redacted again (Rulings 62h/62i), and
+   capped at 30,000 characters. Without a valid ``shell.done.output`` the model gets a fixed message and
+   the exit status, never the stream.
 
 Wire contract: docs/shell-protocol.md.
 """
@@ -99,6 +103,7 @@ APP_TEXT_LIMIT = 2_000
 CARD_PATH_LIMIT = 12
 OPEN_REASON = "opens apps or files (LaunchServices is allowed for this run)"
 BACKGROUND_REASON = "keeps running in the background until stopped or the chat ends"
+NO_OUTPUT_TEXT = "The app didn't return this command's output."
 OUTPUT_WITHHELD = (
     "[output withheld: the filter that hides sensitive files from this git command's "
     "output isn't available]"
@@ -496,38 +501,52 @@ class ShellPlugin:
             return _load_git_output_filter()
         return None
 
+    @staticmethod
+    def _no_output_text(outcome: RunOutcome) -> str:
+        """Fail closed (Ruling 62h): no ``shell.done.output``, so no output at all."""
+        if outcome.exit_code is None:
+            return f"{NO_OUTPUT_TEXT} Exit status: none."
+        return f"{NO_OUTPUT_TEXT} Exit status: {outcome.exit_code}."
+
     def _model_output(
         self, output: CollectedOutput, filter_name: str | None
     ) -> tuple[str, int | None]:
-        """Filter (Ruling 59) → redact → cap, keeping head and tail when it overflowed."""
+        """``shell.done.output`` → filter (Ruling 59) → ``redact`` (which strips control
+        sequences first, Rulings 62h/62i) → cap, keeping head and tail when it overflowed
+        the per-run bound.
+
+        The app already stripped and redacted this text once; both run again here so a
+        miss on either side alone never reaches the model."""
         limit = MODEL_OUTPUT_LIMIT
+        overflowed = output.overflowed
+        # Whole when it fit; after an overflow the two kept ends are not contiguous.
+        head = output.head if overflowed else output.text()
         if filter_name is not None:
             fn = self._filter_fn(filter_name)
             if fn is None:
                 return OUTPUT_WITHHELD, None
             # Section filtering needs the start of every section: after an overflow only
             # the head (a true prefix of the output) is filtered and shown.
-            source = output.head if output.overflowed else output.text()
             try:
-                filtered, omitted = fn(source)
+                filtered, omitted = fn(head)
             except Exception as exc:
                 logger.warning("shell output filter %s failed: %s", filter_name, exc)
                 return OUTPUT_WITHHELD, None
             if not isinstance(filtered, str):
                 return OUTPUT_WITHHELD, None
             count = omitted if isinstance(omitted, int) and not isinstance(omitted, bool) else 0
-            if not output.overflowed:
+            if not overflowed:
                 return cap_output(redact(filtered), limit), count
             note = (f"\n…[output cut here: {output.total_chars - len(output.head)} more "
                     "characters not shown]…")
             return cap_output(redact(filtered), limit - len(note)) + note, count
-        if not output.overflowed:
-            return cap_output(redact(output.text()), limit), None
+        if not overflowed:
+            return cap_output(redact(head), limit), None
         # The middle was dropped as it arrived. Redact each kept end on its own; a secret
         # cut at a buffer edge lies far outside the part shown (the buffers are larger).
         marker_room = len(f"\n…[{output.total_chars} chars omitted]…\n")
         keep = max(0, (limit - marker_room) // 2)
-        head = redact(output.head)[:keep]
+        head = redact(head)[:keep]
         tail_text = redact(output.tail)
         tail = tail_text[len(tail_text) - keep:] if keep else ""
         omitted_chars = max(0, output.total_chars - len(head) - len(tail))
@@ -536,7 +555,10 @@ class ShellPlugin:
     def _result(
         self, outcome: RunOutcome, filter_name: str | None, *, background: bool
     ) -> dict[str, Any]:
-        text, sections = self._model_output(outcome.output, filter_name)
+        if outcome.output is None:
+            text, sections = self._no_output_text(outcome), None
+        else:
+            text, sections = self._model_output(outcome.output, filter_name)
         if background:
             ok = outcome.error is None and outcome.refused is None
         else:
@@ -558,6 +580,8 @@ class ShellPlugin:
             result["error"] = _app_text(outcome.error)
         if outcome.truncated_bytes:
             result["truncated_bytes"] = outcome.truncated_bytes
+        if outcome.output_truncated_bytes:
+            result["output_truncated_bytes"] = outcome.output_truncated_bytes
         if outcome.hint:
             result["hint"] = _app_text(outcome.hint)
         if sections is not None:
@@ -637,4 +661,8 @@ class ShellPlugin:
             "stopped": outcome.stopped,
             "refused": outcome.refused is not None,
             "error": outcome.error is not None,
+            # Whether the app returned shell.done.output; its size, never its text.
+            "output_returned": outcome.output is not None,
+            "output_chars": outcome.output.total_chars if outcome.output is not None else 0,
+            "output_truncated_bytes": outcome.output_truncated_bytes,
         })

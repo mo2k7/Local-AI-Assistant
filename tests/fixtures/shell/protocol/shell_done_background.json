@@ -1,0 +1,15 @@
+{
+  "run_id": "shell-9a1b2c3d-4e5f-4a6b-8c7d-0e1f2a3b4c5d",
+  "exit_code": null,
+  "duration_ms": 18,
+  "cwd": "/Users/me/proj",
+  "timed_out": false,
+  "stopped": false,
+  "refused": null,
+  "truncated_bytes": 0,
+  "output": "",
+  "output_truncated_bytes": 0,
+  "path": "/usr/bin:/bin:/usr/sbin:/sbin",
+  "background_pid": 48211,
+  "log_path": "/Users/me/Library/Caches/com.aiagent.AIAgentApp/shell/jobs/shell-9a1b2c3d.log"
+}

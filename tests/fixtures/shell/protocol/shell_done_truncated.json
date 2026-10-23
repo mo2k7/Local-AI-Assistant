@@ -1,0 +1,13 @@
+{
+  "run_id": "shell-5e9d2c41-8a7b-4f3e-b0c6-1d2e3f4a5b6c",
+  "exit_code": 0,
+  "duration_ms": 812,
+  "cwd": "/Users/me/proj",
+  "timed_out": false,
+  "stopped": false,
+  "refused": null,
+  "truncated_bytes": 734003,
+  "output": "line 1\nline 2\n…[734003 bytes not captured]…\n",
+  "output_truncated_bytes": 734003,
+  "path": "/usr/bin:/bin:/usr/sbin:/sbin"
+}
