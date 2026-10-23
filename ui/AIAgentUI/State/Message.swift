@@ -93,6 +93,28 @@ struct ToolCall: Identifiable, Equatable, Sendable {
     var argumentsSummary: String {
         arguments.map { "\($0.key): \($0.value.displayValue)" }.joined(separator: ", ")
     }
+
+    // MARK: Owner approval (a PENDING card that carries `approval_id`)
+
+    var approvalId: String? {
+        if case .string(let id)? = arguments["approval_id"], id.hasPrefix("approval-") { return id }
+        return nil
+    }
+
+    var isApprovalRequest: Bool { approvalId != nil }
+
+    private func approvalText(_ key: String) -> String {
+        if case .string(let text)? = arguments[key] { return text }
+        return ""
+    }
+
+    var approvalTitle: String { approvalText("title") }
+    var approvalDetail: String { approvalText("detail") }
+
+    var approvalReasons: [String] {
+        guard case .array(let items)? = arguments["reasons"] else { return [] }
+        return items.compactMap { if case .string(let s) = $0 { return s } else { return nil } }
+    }
 }
 
 /// Status of a tool call execution

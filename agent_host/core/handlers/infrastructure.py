@@ -137,8 +137,11 @@ class InfrastructureHandlers:
         # Injected path normalizer (avoids core→adapter import)
         normalize_path_fn: Any = None,
         computer_checkpoints: ComputerCheckpoints | None = None,
+        # Owner-approval answers (T0), shared by reference with IPCApprovalPort.
+        approval_responses: dict[str, tuple[str, bool]] | None = None,
         # The background preload task — set after construction
     ):
+        self._approval_responses = approval_responses
         self._runtime = runtime
         self._orchestrator = orchestrator
         self._tool_executor = tool_executor
@@ -711,6 +714,24 @@ class InfrastructureHandlers:
                 )
                 await client.send(StatusUpdate.complete(request.id).to_bytes())
                 return
+
+        approval_responses: dict[str, tuple[str, bool]] | None = getattr(
+            self, "_approval_responses", None
+        )
+        if approval_responses is not None and target_request_id.startswith("approval-"):
+            # Owner approval (T0): the richer answer travels beside the yes/no.
+            decision = request.params.get("decision", "once" if approved_value else "deny")
+            owner_authenticated = request.params.get("owner_authenticated") is True
+            if decision not in ("once", "always", "deny"):
+                await client.send(
+                    ErrorMessage.invalid_request(
+                        request.id, "decision must be 'once', 'always' or 'deny'"
+                    ).to_bytes()
+                )
+                await client.send(StatusUpdate.complete(request.id).to_bytes())
+                return
+            if not pending_future.done():
+                approval_responses[target_request_id] = (str(decision), owner_authenticated)
 
         if not pending_future.done():
             if target_request_id in guard_scopes:

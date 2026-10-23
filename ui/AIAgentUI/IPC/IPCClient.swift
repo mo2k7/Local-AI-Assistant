@@ -911,6 +911,21 @@ final class IPCClient: ObservableObject {
         )
     }
     
+    /// Answers a tool's owner-approval card (`approval_id` from its PENDING card).
+    /// `decision` is "once", "always" or "deny"; `ownerAuthenticated` only after
+    /// Touch ID or the login password succeeded for this card.
+    func confirmApproval(approvalId: String, decision: String, ownerAuthenticated: Bool) async throws {
+        _ = try await sendRPC(
+            method: "tool.confirm",
+            params: [
+                "request_id": AnyCodable(approvalId),
+                "approved": AnyCodable(decision != "deny"),
+                "decision": AnyCodable(decision),
+                "owner_authenticated": AnyCodable(ownerAuthenticated),
+            ]
+        )
+    }
+
     /// Sends a screen capture response back to the backend.
     func sendScreenCapture(
         requestId: String,

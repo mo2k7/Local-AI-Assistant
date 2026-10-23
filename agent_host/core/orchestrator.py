@@ -19,6 +19,7 @@ from google.genai import types
 
 from agent_host.contracts.types.domain import ExecutionMode
 from agent_host.contracts.types.computer_scope import ComputerTaskRequest
+from agent_host.contracts.types.approval import ApprovalRequester, PermissionClass, grant_key
 from agent_host.core.reliability import exempt_from_prompt_timeout
 from agent_host.contracts.types.tool_context import (
     ImageToolContext,
@@ -164,7 +165,13 @@ class PromptOrchestrator:
         resolve_note_id: Any,
         # Exception class defined inside run_server()
         request_timeout_error_cls: type[BaseException],
+        # Owner approvals + per-action request_permission classes (T0). Optional so
+        # tests that build an orchestrator without them keep the old behaviour.
+        approval_port: Any = None,
+        permission_classifier: Any = None,
     ) -> None:
+        self._approval_port = approval_port
+        self._permission_classifier = permission_classifier
         # Services
         self._gemini_client = gemini_client
         self._memory_manager = memory_manager
@@ -238,9 +245,25 @@ class PromptOrchestrator:
         # ``_pending_tool_confirmations`` (answered by ``tool.confirm``); this
         # index lets the kill switch / computer.stop / disconnect deny them.
         self._computer_use_task_approvals: dict[str, str] = {}
-        # request_permission grants: session_id → tool names the user allowed
-        # for the rest of that session (insertion-ordered for LRU eviction).
+        # request_permission grants: session_id → grant keys the user allowed for the
+        # rest of that session (insertion-ordered for LRU eviction). A key is the tool
+        # name, or "tool:action_class" when the tool classifies its actions (T0).
         self._session_permission_grants: dict[str, set[str]] = {}
+
+    def approval_requester(self, *, client: Any, request_id: str) -> ApprovalRequester | None:
+        """Owner-approval function for tools in this prompt, or None if not wired."""
+        if self._approval_port is None:
+            return None
+        requester: ApprovalRequester = self._approval_port.requester(
+            client=client, request_id=request_id
+        )
+        return requester
+
+    def _permission_class(self, tool: str, arguments: dict[str, Any]) -> PermissionClass:
+        if self._permission_classifier is None:
+            return PermissionClass()
+        permission: PermissionClass = self._permission_classifier.classify(tool, arguments)
+        return permission
 
     async def _handle_permission_request(
         self,
@@ -293,8 +316,14 @@ class PromptOrchestrator:
             _audit("not_required")
             return {"granted": True, "note": f"`{target}` is read-only (T0); no permission needed."}
 
+        permission = self._permission_class(target, arguments)
+        if not permission.required:
+            _audit("not_required")
+            return {"granted": True, "note": f"This `{target}` action needs no permission."}
+        key = grant_key(target, permission)
+
         granted_tools = self._session_permission_grants.get(session_id)
-        if granted_tools is not None and target in granted_tools:
+        if granted_tools is not None and key in granted_tools:
             _audit("session_grant_reused")
             return {"granted": True, "note": f"Already allowed for this session: `{target}`."}
 
@@ -334,7 +363,7 @@ class PromptOrchestrator:
 
         if approved is True:
             grants = self._session_permission_grants.pop(session_id, set())
-            grants.add(target)
+            grants.add(key)
             self._session_permission_grants[session_id] = grants  # most recent last
             while len(self._session_permission_grants) > _PERMISSION_GRANT_MAX_SESSIONS:
                 self._session_permission_grants.pop(next(iter(self._session_permission_grants)))

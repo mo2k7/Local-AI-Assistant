@@ -521,6 +521,11 @@ async def run_server(
     # Prompt orchestrator
     # ------------------------------------------------------------------
     from agent_host.core.orchestrator import PromptOrchestrator
+    from agent_host.composition import build_approval_wiring
+
+    approval_port, approval_responses, permission_classifier = build_approval_wiring(
+        ipc_bridge, pending_tool_confirmations, timeout_s=confirmation_timeout_seconds
+    )
 
     orchestrator = PromptOrchestrator(
         gemini_client=gemini_client,
@@ -572,6 +577,8 @@ async def run_server(
         broadcast_session_refresh=runtime.broadcast_session_refresh,
         resolve_note_id=runtime.resolve_note_id,
         request_timeout_error_cls=RuntimeServices.RequestTimeoutError,
+        approval_port=approval_port,
+        permission_classifier=permission_classifier,
     )
 
     # ------------------------------------------------------------------
@@ -640,6 +647,7 @@ async def run_server(
         plan_mode_nlp_state=plan_mode_nlp_state,
         normalize_path_fn=normalize_user_path,
         computer_checkpoints=computer_checkpoints,
+        approval_responses=approval_responses,
     )
 
     # ------------------------------------------------------------------

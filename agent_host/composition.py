@@ -161,3 +161,17 @@ def _build_async_plugins() -> dict[str, Any]:
         async_plugins[plugin.name] = plugin
 
     return async_plugins
+
+
+def build_approval_wiring(
+    ipc_bridge: Any, pending_tool_confirmations: dict, *, timeout_s: float
+) -> tuple[Any, dict[str, tuple[str, bool]], Any]:
+    """Owner approvals (T0): the port, its shared answer table and the per-action
+    request_permission classifier. Tools register their classes on the classifier."""
+    from agent_host.adapters.ipc_approval import IPCApprovalPort, PluginPermissionClassifier
+
+    approval_responses: dict[str, tuple[str, bool]] = {}
+    port = IPCApprovalPort(
+        ipc_bridge, pending_tool_confirmations, approval_responses, timeout_s=timeout_s
+    )
+    return port, approval_responses, PluginPermissionClassifier()
