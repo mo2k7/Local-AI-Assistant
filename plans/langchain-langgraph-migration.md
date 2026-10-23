@@ -1,6 +1,10 @@
 # LangChain + LangGraph Migration Plan
 
-**Status:** Draft
+> **Historical.** LangChain, LangGraph and the unified-planning planner were removed in
+> Lane B (2026-10-22). This plan describes an execution path that no longer exists; it is
+> kept only as a record.
+
+**Status:** Historical (superseded; was Draft)
 **Created:** 2026-04-05
 **Scope:** Full backend orchestration migration from custom architecture to LangChain/LangGraph
 **Risk Level:** High (core orchestration rewrite)
