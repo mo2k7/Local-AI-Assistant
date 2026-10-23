@@ -1117,6 +1117,11 @@ def inside_git_dir(path: Path | str) -> bool:
     return bool(_GIT_INSIDE_FOLDED_RE.search(apfs_fold(str(path))))
 
 
+#: Ruling 81d: the clock the recursive-walk time cap reads (a test seam: the equivalence
+#: test freezes it so a loaded machine can't trip the cap and change a result).
+_walk_clock: Callable[[], float] = time.monotonic
+
+
 def _short_under(path: Path | str, base: Path | str) -> bool:
     """``path`` is ``base`` or inside it, both in their short forms."""
     p, b = _short_form(path), _short_form(base).rstrip("/")
@@ -1753,7 +1758,7 @@ class _Analysis:
 
     def _out_of_time(self) -> bool:
         """True once this call's walks have used up _WALK_SECONDS."""
-        now = time.monotonic()
+        now = _walk_clock()
         if self._walk_started is None:
             self._walk_started = now
         return now - self._walk_started > _WALK_SECONDS
