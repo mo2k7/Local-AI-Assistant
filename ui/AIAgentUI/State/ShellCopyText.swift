@@ -31,20 +31,28 @@ enum ShellCopyText {
     /// A CSI parameter run longer than this is not one; its bytes after the cap stay as text.
     private static let maxCSIParameterBytes = 64
 
+    /// `sanitized`, computed on a background thread so even a huge output never stalls the UI.
+    /// The caller puts the result on the pasteboard back on the main actor.
+    static func sanitizedOffMain(_ raw: String) async -> String {
+        await Task.detached(priority: .userInitiated) { sanitized(raw) }.value
+    }
+
     static func sanitized(_ raw: String) -> String {
         let scalars = Array(raw.unicodeScalars)
-        var committed = String.UnicodeScalarView()
-        var line = String.UnicodeScalarView()
+        // Strings, appended to a piece at a time (amortised O(1)): never `append(contentsOf:)` on a
+        // `UnicodeScalarView`, which is O(n) per call and made this quadratic.
+        var committed = ""
+        var line = ""
         var pendingCR = false
         var index = 0
 
         /// Appends text to the line. A pending `\r` returns to the start of the line first.
         func append(_ scalar: Unicode.Scalar) {
             if pendingCR {
-                line = String.UnicodeScalarView()
+                line.removeAll(keepingCapacity: true)
                 pendingCR = false
             }
-            ApprovalDisplayText.append(scalar, to: &line)
+            ApprovalDisplayText.append(scalar, to: &line.unicodeScalars)
         }
 
         while index < scalars.count {
@@ -58,9 +66,9 @@ enum ShellCopyText {
                 index = endOfString(scalars, from: index + 1)
             case 0x0A:
                 pendingCR = false
-                committed.append(contentsOf: line)
+                committed.append(line)
                 committed.append("\n")
-                line = String.UnicodeScalarView()
+                line.removeAll(keepingCapacity: true)
                 index += 1
             case 0x0D:
                 pendingCR = true
@@ -71,12 +79,16 @@ enum ShellCopyText {
             case 0x00...0x1F, 0x7F...0x9F:                   // every other control character
                 index += 1
             default:
-                append(scalar)
+                if scalar.value < 0x7F, !pendingCR {                 // printable ASCII: the common case
+                    line.unicodeScalars.append(scalar)
+                } else {
+                    append(scalar)
+                }
                 index += 1
             }
         }
-        committed.append(contentsOf: line)
-        return String(committed)
+        committed.append(line)
+        return committed
     }
 
     // MARK: Sequences

@@ -109,15 +109,31 @@ enum ApprovalDisplayText {
 
     /// Appends `scalar`, or its `⟨U+XXXX⟩` escape when it must not be drawn as is. The
     /// one place the rule lives, so incremental callers (the terminal drawer) cannot drift.
+    ///
+    /// Scalar by scalar on purpose: `UnicodeScalarView.append(contentsOf:)` costs O(n) in the
+    /// size of the view on every call, which made escaping a long run of invisible characters
+    /// quadratic.
     static func append(_ scalar: Unicode.Scalar, to out: inout String.UnicodeScalarView) {
         guard needsEscape(scalar) else {
             out.append(scalar)
             return
         }
-        let hex = String(scalar.value, radix: 16, uppercase: true)
-        out.append(contentsOf: "⟨U+".unicodeScalars)
-        if hex.utf8.count < 4 { out.append(contentsOf: String(repeating: "0", count: 4 - hex.utf8.count).unicodeScalars) }
-        out.append(contentsOf: hex.unicodeScalars)
+        let value = scalar.value
+        var digits = 4                                  // at least four hex digits, like %04X
+        var rest = value >> 16
+        while rest != 0 {
+            digits += 1
+            rest >>= 4
+        }
+        out.append("⟨")
+        out.append("U")
+        out.append("+")
+        var shift = (digits - 1) * 4
+        while shift >= 0 {
+            let nibble = UInt8((value >> UInt32(shift)) & 0xF)
+            out.append(Unicode.Scalar(nibble < 10 ? 0x30 + nibble : 0x37 + nibble))   // 0-9, A-F
+            shift -= 4
+        }
         out.append("⟩")
     }
 

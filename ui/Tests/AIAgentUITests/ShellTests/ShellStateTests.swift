@@ -516,7 +516,8 @@ private func makeState(_ recorder: StopRecorder, clock: FakeClock = FakeClock(),
             .deletingLastPathComponent().deletingLastPathComponent()      // …/ui
             .appendingPathComponent("AIAgentUI/Views/Shell/TerminalDrawerView.swift")
         let source = try String(contentsOf: url, encoding: .utf8)
-        #expect(source.contains("Self.copy(run.copyText)"))
+        #expect(source.contains("await ShellCopyText.sanitizedOffMain("))     // off the main actor
+        #expect(source.contains("Self.copy(text)"))
         #expect(source.contains("Button(\"Copy output\")"))
         #expect(!source.contains("copy(run.output"))
         #expect(!source.contains("strippingSGR"))

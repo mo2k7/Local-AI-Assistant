@@ -240,7 +240,13 @@ struct TerminalRunView: View {
                 Spacer(minLength: 0)
                 if !run.output.isEmpty {
                     Button("Copy output") {
-                        Self.copy(run.copyText)
+                        // Sanitised off the main actor (a huge output must not stall the UI), then
+                        // put on the pasteboard back here. Only the sanitised text is ever copied.
+                        let output = run.output
+                        Task {
+                            let text = await ShellCopyText.sanitizedOffMain(output)
+                            Self.copy(text)
+                        }
                     }
                     .buttonStyle(.plain)
                     .font(.caption2)

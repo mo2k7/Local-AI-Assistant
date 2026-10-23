@@ -140,7 +140,9 @@ struct ShellDisplayBuffer: Equatable, Sendable {
         sequence = .none
         sequenceText = ""
         appendEscaped("\u{1B}")
-        current.unicodeScalars.append(contentsOf: pending.unicodeScalars.dropFirst())   // printable ASCII
+        for scalar in pending.unicodeScalars.dropFirst() {                // printable ASCII
+            current.unicodeScalars.append(scalar)
+        }
         spillIfTooLong()
     }
 
