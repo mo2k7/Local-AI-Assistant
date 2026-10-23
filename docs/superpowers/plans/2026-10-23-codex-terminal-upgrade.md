@@ -91,21 +91,21 @@ Read `agent_host/adapters/tools/shell/*`, `ui/AIAgentUI/Services/Shell/*`, `docs
 the tests in `tests/unit/test_shell_*.py`, `tests/integration/shell_workload/`,
 `ui/Tests/AIAgentUITests/ShellTests/`, and `CLAUDE.md`.
 
-- [ ] **Step 1:** Measure (with scripts you keep under `/tmp/codex-review/terminal/`): per-command
+- [x] **Step 1:** Measure (with scripts you keep under `/tmp/codex-review/terminal/`): per-command
   overhead (card-less round trip p50/p95 over 100 runs via the workload harness), first-command latency
   of a new chat, classifier cost on the corpus, redaction cost for 1/10 MB, background-job status lag.
-- [ ] **Step 2:** Exercise realistic workflows through the harness: `python3 -m venv` + `pip install -e .`
+- [x] **Step 2:** Exercise realistic workflows through the harness: `python3 -m venv` + `pip install -e .`
   of a local fixture package (network off → expect a clear refusal/hint), `make`, `npm test` on a local
   fixture (no network), `swift build` of a tiny package, `git` flows (branch/commit/rebase
   non-interactive), progress-bar output, non-UTF-8 output, deleted cwd, concurrent chats, 30 commands in
   one prompt, Stop mid-run, backend restart mid-run.
-- [ ] **Step 3:** Write findings ranked by impact (speed / reliability / model accuracy / UX / security),
+- [x] **Step 3:** Write findings ranked by impact (speed / reliability / model accuracy / UX / security),
   each with: reproduction, observed vs expected, file:line, proposed change, and which later task in
   this plan covers it (or "new task needed"). Known and already queued by Claude — do not re-report:
   Rulings 76b–76i (git blame card-less, sticky deny per prompt, dev-server loopback bind on approved
   network runs, disconnect result, timeout signal, computer-use replies vs the 30/10 s limit, separate
   rate-limit bucket), stale "running" status for background runs that end without a job, Ruling 77g.
-- [ ] **Step 4:** Commit.
+- [x] **Step 4:** Commit.
 
 ### Task 2: Infrastructure audit (report)
 

@@ -1,0 +1,214 @@
+# Task 1 — terminal review, 2026-10-23
+
+Reviewed state: `fd5e5041a89a73ca23ad2edc5e950c61179bbc68`, before the Task 4 integration merge.
+This task changes documentation only. Findings below are reproduced, not static suspicions.
+The baseline remains non-green for the environment reasons in [baseline.md](baseline.md).
+
+## Method and limits
+
+Read the complete Python and Swift production shell modules, their resource rules, CLAUDE.md,
+and both protocol documents. Reviewed the Python/Swift test inventories and relevant regression
+bodies, and the complete real-engine workload harness. This is a focused engineering review,
+not a claim that every possible security bypass or every test body was independently audited.
+
+Probes and raw results are in `/tmp/codex-review/terminal/`. `test_review.py` uses the real backend,
+classifier, approval protocol, shell plugin, WebSocket IPC and headless Swift shell engine. Only
+model turns and owner responses are scripted. Concurrent-chat testing additionally injects two
+transport events into the real Swift handler; it does not test concurrent Gemini turns.
+
+Final probe run: **8 passed, 0 skipped, 42.98 s** (44.140 s including the command wrapper).
+The passing probes validate recording and lifecycle behavior; they deliberately record the
+product failures listed below instead of asserting that those failures have already been fixed.
+Final teardown: harness exit 0, **zero leftover processes**, no refused app RPCs.
+
+Reproduction command, from this checkout, through the Task 0 environment wrapper:
+
+```text
+SHELL_WORKLOAD_METRICS=/tmp/codex-review/terminal/teardown-final.json
+  poetry run python -m pytest /tmp/codex-review/terminal/test_review.py
+  --confcutdir=/tmp/codex-review/terminal -p tests.conftest
+  -p tests.integration.shell_workload.conftest --no-cov -q
+  --junitxml=/tmp/codex-review/terminal/probes-final.xml
+```
+
+The actual shell command uses `env -u VIRTUAL_ENV -u CONDA_PREFIX`; the wrapper sets the
+fake home, local caches and offline environment described in baseline.md.
+
+**Isolation correction:** the initial ordinary harness SwiftPM invocation resolved real-Library
+paths despite fake HOME. Its native reads were not traced, so that run is not accepted as proof
+of home isolation. No app was launched. Subsequent probes compile a temporary copy of the real
+harness with only two additional terminal sandbox restrictions: deny the owner's entire home
+and deny all networking. The headless process also gets CFFIXED_USER_HOME. The production
+profile is unchanged. `isolation.py` preserves the exact added rules and compilation command.
+All fixture data is temporary. Network approval card behavior is observed, but this stricter
+probe never grants a terminal process network access. This is not external-network validation.
+
+## Measurements
+
+| Measurement | Samples | Median | p95 / maximum |
+| --- | ---: | ---: | ---: |
+| Cardless `pwd` model round trip | 100 | 25.05 ms | p95 26.07 ms |
+| Engine duration | 100 | 20 ms | p95 21 ms |
+| Round trip minus engine | 100 | 5.06 ms | p95 5.65 ms |
+| First command in a new chat | 5 | 27.38 ms | p95 29.44 ms |
+| Classifier, entire checked-in corpus | 897 | 0.327 ms thread CPU | p95 0.822 ms; max 300.43 ms |
+| Python redaction, mixed 1 MiB | 3 | 375.06 ms thread CPU | max 377.12 ms |
+| Python redaction, mixed 10 MiB | 3 | 3,433.14 ms thread CPU | max 3,452.54 ms |
+
+The classifier maximum reaches its deliberate bounded filesystem-walk budget; it is not a
+median classification cost. Redaction timing is the pure Python pipeline without coverage,
+not the end-to-end 1 MiB workload metric in Task 0. Different commands/coverage settings mean
+these results must not be represented as an optimization over Task 0.
+
+A background job's final timestamp-to-`running=false` observation took **1,005.79 ms** in the
+final sample (1,066.46 ms in the preceding sample). This includes process exit and polling;
+it is not an exact kernel-exit timestamp. Owner Stop-to-done took **2.35 ms** for a run stopped
+immediately after dispatch; teardown proves cleanup, not that every long-lived child dies in 2 ms.
+Thirty commands in one prompt completed in **0.767 s**, all replies ordered, zero cards.
+Two independent one-second engine sessions completed together in about **1.05 s** and kept
+separate working directories. Backend restart, reconnect and two fresh `pwd` responses completed
+in **0.212 s**; the existing chat honestly restarted at fake HOME.
+
+## Workflow observations
+
+| Workflow | Observed result |
+| --- | --- |
+| `python3 -m venv .venv` | Exit 0; real venv created inside allowed project |
+| Local `pip install --no-index -e .`, dependency-free package | Exit 0; no network; pip disables its unwritable home cache with a warning |
+| Editable package with an unavailable fixture dependency | Exit 1; clear `No matching distribution` error; no shell-specific network/cache hint |
+| `make` | Local fixture target succeeds |
+| `npm test` | Real Node test runner succeeds, one test; npm offline/audit/update switches prevent external work |
+| Tiny `swift build` | Fails; see T4 below |
+| Git init, branch, add, commit, checkout, non-interactive rebase | All succeed through normal cards; init uses the exact protected-argv path; fixtures only |
+| ANSI/carriage-return progress | Model receives `build 100%` followed by `done`, no terminal controls |
+| Non-UTF-8 bytes | Replacement characters followed by intact `ok`; no crash |
+| Deleted cwd | Falls back to fake HOME with an explicit notice |
+| Concurrent chats | Real handler/engine keeps cwd/output separate; commands overlap |
+| 30 commands in one prompt | 30 successful replies, in order |
+| Stop mid-run | `stopped=true`; no process survives teardown |
+| Backend restart mid-run | In-flight work terminates; reconnect works; next command reports fresh cwd |
+
+The dependency-free pip result is intentional: a fully local install need not fail merely because
+network is off. A separate missing-dependency fixture exercises the failure case. The 100 latency
+samples use two 50-command prompts to respect the existing tool-chain-depth guard. The required
+30-command scenario has its own probe.
+
+## Reproduced findings, ranked by practical impact
+
+### T1 — High model-accuracy impact: all buried errors disappear
+
+- Reproduction: `test_07_buried_errors`, `buried_errors.json`: a 50,000-line, 2,699,936-byte log
+  containing `src/a.c:17`, `src/b.c:29`, `src/c.c:41` errors at lines 10,001/20,001/30,001,
+  returned through a real `cat build.log` run.
+- Expected: the model can identify all three compiler errors and retrieve omitted details.
+- Observed: **zero of three errors** in model text. The engine reports 1,651,385 bytes omitted
+  from done output. Changing only the final 30,000-character display cap cannot recover this data.
+- Locations: `ui/AIAgentUI/Services/Shell/RunCollector.swift:162`, `:184`;
+  `agent_host/adapters/tools/shell/session_client.py:65`;
+  `agent_host/adapters/tools/shell/plugin.py:570`.
+- Proposed change: preserve diagnostic content with bounded capture before irreversible truncation;
+  retain the one-pass redacted done-output boundary, then select errors/context and offer bounded
+  redacted output retrieval. Never use drawer chunks as model text or join disconnected raw spans.
+- Covered by **Tasks 6 and 8**, validated by Task 12. Their implementation must include the Swift
+  capture boundary, not just the Python selector.
+
+### T2 — Medium reliability impact: prompt detection stops after the output cap
+
+- Reproduction: `test_03_prompt_after_cap`, `prompt_after_cap.json`: Python writes a newline,
+  `Password: `, flushes and waits on stdin. Compare zero preceding bytes with 1,100,000 `x` bytes.
+- Expected: both runs promptly refuse an unsupported interactive prompt.
+- Observed: the small run reports `Interactive prompt detected` around 0.4 s; the large run
+  reports only its two-second timeout, with no prompt refusal. At the normal timeout this can
+  waste 120 seconds; an approved longer timeout can waste more.
+- Location: `ui/AIAgentUI/Services/Shell/RunCollector.swift:162` and `:171`: cap branches return
+  before `schedulePromptCheck()` at line 177, despite updating the bounded last-line buffer.
+- Proposed change: keep prompt detection independent of output retention/forwarding, including
+  the chunk that first crosses the cap, and retain generation checks and Stop precedence.
+- **New task needed → Task 5.** Regression: prompt before/at/after cap and ordinary noisy output.
+  This concerns the interactive-program refusal boundary; it grants no extra privilege.
+
+### T3 — Medium resource impact: completed output remains alive until its original timeout
+
+- Reproduction: `retention.py` compiles the real engine with a temporary weak-reference observer
+  in RunCollector's initializer; all other execution logic is unchanged. Eight completed 64 KiB
+  output runs use a five-second timeout, then the session is terminated.
+- Expected: collectors can be released when their completed results are released.
+- Observed: `finished_runs=8 retained_after_termination=8`; only after the original deadlines:
+  `retained_after_timeout_deadlines=0`. `retention/result.log` records the result; exit 0.
+- Location: `ui/AIAgentUI/Services/Shell/ShellSession.swift:1052`: the delayed timeout closure
+  captures `collector` strongly. The collector retains raw output, redacted model output and
+  forwarding state even though its completion has been cleared.
+- Proposed change: make the deadline callback weak or explicitly cancellable, while preserving
+  a strong owner for active runs and the cancellation path. Add a weak-lifetime regression and
+  real long-timeout/Stop tests. No claim of permanent leakage or exfiltration is made.
+- **New task needed → Task 5.** Important before increasing retained output in Tasks 6/8.
+
+### T4 — Medium workflow/UX impact: ordinary Swift builds have no supported failure guidance
+
+- Reproduction: `test_02_workflows`, `workflows.json`, a dependency-free package with one
+  `print` statement. Default `swift build --package-path tiny-swift` exits 1. Explicit local
+  cache/config/security/scratch paths plus `--disable-sandbox` also exit 1; the native build
+  system variant fails too. All runs still use the terminal's outer production sandbox.
+- Expected: a supported local build succeeds, or the result identifies the sandbox/toolchain
+  limitation and a safe supported invocation.
+- Observed: default invocation cannot create xcrun's shared temp cache, reports inaccessible
+  SwiftPM home caches, then `sandbox_apply: Operation not permitted` for its nested sandbox.
+  Local-path variants progress further but fail writing/reading build manifest/output-map files.
+  No terminal hint explains the limitation. Root cause of the latter build-system failure is
+  **not yet isolated**; it is not asserted to be solely a cache problem.
+- Locations: `ui/AIAgentUI/Services/Shell/ShellSession.swift:965` (fixed child environment),
+  `ui/AIAgentUI/Services/Shell/SandboxProfile.swift:139` (write/service policy),
+  `ShellSession.swift:953` (existing hints are TCC-specific).
+- Proposed change: reproduce against the merged engine/toolchain; test exact temp/cache mappings
+  and a documented nested-sandbox-compatible invocation, preserving the shell sandbox. If this
+  host/toolchain cannot support the build safely, return a precise limitation rather than broaden
+  unrelated paths or services. Keep the default engine sandbox enabled.
+- Cache portion: **Task 10**. Remaining safe build compatibility/guidance: **new task needed →
+  Task 5**, unless upstream already resolves it. No proposed permission expansion is approved here.
+
+### T5 — Medium service observability gap: ended jobs have no result status
+
+- Reproduction: `test_04_job_lag_and_stop`, `job_and_stop.json`: start a finite background
+  Python job, wait for its exit, then poll `jobs` through the model tool.
+- Expected: an ended job exposes exit code/signal and usable log/readiness information.
+- Observed: the job correctly becomes `running=false`, but `exit_code` remains null and the
+  result only gives its raw log path. This is **not** the excluded stale-running finding.
+- Locations: `agent_host/adapters/tools/shell/session_client.py:136`;
+  `ui/AIAgentUI/Services/Shell/BackgroundJobs.swift:15`;
+  `ui/AIAgentUI/Services/Shell/ShellIPCHandler.swift:450`.
+- Proposed change: preserve exit metadata and expose bounded, redacted logs/readiness through
+  the existing model-text boundary. Covered by **Task 9**.
+
+### T6 — Low UX/performance gap: local pip disables the default cache
+
+- Reproduction: both editable-install probes, with network explicitly off.
+- Expected: package operations use a writable, bounded-purpose cache, without misleading warnings.
+- Observed: pip warns that fake `~/Library/Caches/pip` is unwritable and disables caching. The
+  dependency-free package still installs; the unavailable dependency fails clearly. There is no
+  additional engine hint about requesting an approved network run or using a local wheel.
+- Locations: `ShellSession.swift:965`; `SandboxProfile.swift:48`.
+- Proposed change: exact-purpose tool caches, immutable against carried exports, and targeted
+  guidance for unavailable dependencies. Covered by **Tasks 10 and 11**. A missing package alone
+  does not prove that a network request was blocked.
+
+## Investigated but not reported as defects
+
+A StateReportPipe descriptor-reuse hypothesis did **not** reproduce on this host. The old writer
+received EPIPE after cancellation; the replacement pipe retained all 25 bytes. See `pipe_race.swift`
+and the scratch `task1-pipe.log`. No race finding or fix is justified by that probe.
+
+Initial probe failures from chain-depth assumptions, initial cwd assumptions, differing monotonic
+clock bases between Python versions, and reset fixture auth/master-key values were corrected in
+the probes. They are not product findings. No queued Ruling 76b–76i, stale-running-status or 77g
+finding is duplicated here. Every T1–T6 item must be rechecked after Task 4 before changing code.
+
+## Fix tracking
+
+| Finding | Planned task | Status / commit |
+| --- | --- | --- |
+| T1 | 6, 8, 12 | Reproduced; pending merge and implementation |
+| T2 | 5 | Reproduced; pending merge and regression/fix |
+| T3 | 5 | Reproduced; pending merge and regression/fix |
+| T4 | 5, 10 | Reproduced; remaining build-system cause requires investigation |
+| T5 | 9 | Reproduced; pending merge and implementation |
+| T6 | 10, 11 | Reproduced; pending merge and implementation |
