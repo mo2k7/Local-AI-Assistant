@@ -190,6 +190,10 @@ keep every existing test green, and update `docs/shell-protocol.md` (and its fix
   minimal fix → full suite → commit (one per finding). Security-relevant fixes are listed explicitly in
   `terminal-review.md` with their commit ids.
 
+- [x] T2: prompt checks before/at/after the capture cap; RED/GREEN and full suites.
+- [ ] T3: release completed collectors before their original deadline.
+- [ ] T4: safe Swift toolchain compatibility and precise failure guidance.
+
 ### Task 6: Error-preserving truncation for model text
 
 **Files:** Modify `agent_host/adapters/tools/shell/output.py`; Test `tests/unit/test_shell_output_select.py`

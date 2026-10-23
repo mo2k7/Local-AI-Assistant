@@ -156,6 +156,9 @@ final class RunCollector: @unchecked Sendable {
                 if lastLine.count > 1024 { lastLine.removeFirst(lastLine.count - 1024) }
             }
         }
+        // Prompt refusal is a process-lifecycle decision, independent of output
+        // retention. Check even the read that crosses the cap and every later read.
+        if detectPrompts { schedulePromptCheck() }
         if capture, captured.count < Self.captureLimit {
             captured.append(contentsOf: bytes.prefix(Self.captureLimit - captured.count))
         }
@@ -174,7 +177,6 @@ final class RunCollector: @unchecked Sendable {
             return
         }
         if unflushed >= Self.flushBatchUnits { flush(.partial) } else { armTimer() }
-        if detectPrompts { schedulePromptCheck() }
     }
 
     func finish(_ end: End) {

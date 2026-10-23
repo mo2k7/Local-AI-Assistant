@@ -198,3 +198,22 @@ def test_secret_mixed_output_at_scale(world, outdir, chat) -> None:
         assert marker not in out
     assert "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY" not in out
     world.record("secrets", "1MB_mixed_round_trip_s", round(elapsed, 3))
+
+
+def test_password_prompt_after_capture_cap_refuses_without_timeout(world, outdir) -> None:
+    """Timing is measured in this sequential real-engine suite, not concurrent Swift tests."""
+    script = outdir / "prompt-after-cap.py"
+    script.write_text(
+        'import sys\n'
+        'sys.stdout.write("noise line\\n" * 110000 + "Password: ")\n'
+        'sys.stdout.flush()\n'
+        'sys.stdin.readline()\n'
+    )
+    chat = world.app.new_chat()
+    run_one(world.app, chat, f"cd {outdir}")
+    turn = run_one(world.app, chat, "python3 prompt-after-cap.py", timeout_s=3,
+                   owner=[("once", False)])
+    result = turn.response
+    assert result.get("refused") == "Interactive prompt detected"
+    assert result["timed_out"] is False
+    assert result["duration_ms"] < 2_000

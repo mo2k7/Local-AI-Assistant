@@ -242,3 +242,28 @@ output window (`05d5f42`). Other queued76-series behavior is not assumed complet
 it was listed in the old plan: the current workload still records denial retry behavior and
 cards git blame; complex missions will assert the required behavior directly. No new claim that
 those excluded Task1 findings were independently discovered is made.
+
+## Task 5 repairs
+
+### T2: prompt refusal beyond the capture cap (security boundary)
+
+Permanent collector regressions cover prompts before, across and after the cap,
+completed/noisy lines invalidating a pending prompt, and Stop winning. The original
+engine failed three cap-boundary cases. The real-engine workload additionally prints
+1.1 MB then waits at `Password:`; the original code timed out at3.223s with no refusal.
+The fix schedules the bounded last-line check before either cap-related early return.
+Generation checks, weak timer ownership and Stop precedence are unchanged.
+
+An initial Swift real-engine timing assertion also included concurrency/return-delivery
+cost from hundreds of other Swift tests (the refusal itself was correct). An attempted
+first-output measurement still included result delivery. The strict two-second timing
+assertion was moved, not removed or loosened, into the sequential backend-to-real-engine
+pytest workload; the collector checks remain in Swift. Both failed measurements and the
+new workload's RED run remain in `task5-t2-*` raw evidence. Final gate results follow.
+
+T2 final verification: the real 1.1MB prompt workload passes the unchanged2s budget
+(`task5-t2-e2e-green`,1 passed,26.57s including harness compilation). Full Swift runs
+984 tests in33.880s, with exactly the8 expected AX issues (wall73.963s). Full strict
+Python passes5,391 tests,8 existing skips,zero failures/errors/warnings in487.60s
+(wall489.420s);83% coverage. Changed-file Ruff and `git diff --check` pass. T2 is fixed;
+its commit id will be recorded in the next finding's evidence commit.
