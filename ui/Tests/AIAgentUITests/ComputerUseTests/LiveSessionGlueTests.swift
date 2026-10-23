@@ -74,6 +74,10 @@ final class GlueWorld {
     var secureInput = false
     var cursor = CGPoint(x: 40, y: 40)
     var clock: TimeInterval = 0
+    /// A10: what the guard notifier posted (nothing real is ever posted), and
+    /// whether the app counts as frontmost.
+    private(set) var notifications: [(title: String, body: String, sound: Bool)] = []
+    var appFrontmost = true
 
     init(executor: ((FakeScene) -> LiveActionExecutor)? = nil) {
         let scene = FakeScene()
@@ -108,7 +112,9 @@ final class GlueWorld {
             },
             startsKeyMonitors: false,
             cursorLocation: { [unowned self] in self.cursor },
-            uptime: { [unowned self] in self.clock })
+            uptime: { [unowned self] in self.clock },
+            guardPost: { [unowned self] title, body, sound in notifications.append((title, body, sound)) },
+            isAppFrontmost: { [unowned self] in self.appFrontmost })
     }
 
     /// The owner approves a task: the live session starts.

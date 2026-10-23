@@ -1,0 +1,129 @@
+#if os(macOS)
+import AppKit
+import Foundation
+import UserNotifications
+
+/// A10: tells the owner a guard card is waiting when they are not looking.
+///
+/// The notification is only a nudge. It carries no action buttons and never
+/// approves, denies or answers anything: the card is approved solely by the
+/// owner's provably real click on the overlay (plus Touch ID / password for the
+/// high-risk categories), unchanged. Its text never carries card detail: the
+/// body is the card's category title, and credential, shell and secure cards say
+/// only "Approval needed". The agent's own words (`what`, `why`, `command`, the
+/// raw category string) are never used.
+///
+/// The notifier decides whether to post (`isOwnerAway`, injected so tests are
+/// deterministic) and posts at most once per card (`post`, injected; the
+/// production closure is `livePost`).
+@MainActor
+final class GuardNotifier {
+    typealias Post = (_ title: String, _ body: String, _ sound: Bool) -> Void
+
+    /// The owner counts as away after this long without any real input of theirs.
+    static let awayAfter: TimeInterval = 30
+    static let title = "AI Agent is waiting for you"
+    static let genericBody = "Approval needed"
+    /// Categories whose notification says nothing about the card.
+    static let detaillessCategories: Set<String> = ["credential", "shell", "secure"]
+    /// The only categories whose own title may be shown; anything else is the
+    /// agent's text and falls back to `genericBody`.
+    static let titledCategories: Set<String> = [
+        "delete", "send_submit", "purchase", "unknown", "settings", "discard_unsaved", "permission",
+    ]
+    /// Remember this many posted card ids (one post per card; a card lives ~60 s).
+    private static let rememberedCards = 64
+
+    private let post: Post
+    private let isOwnerAway: () -> Bool
+    private var postedOrder: [String] = []
+    private var posted: Set<String> = []
+
+    init(post: @escaping Post, isOwnerAway: @escaping () -> Bool) {
+        self.post = post
+        self.isOwnerAway = isOwnerAway
+    }
+
+    /// A guard card is on screen. Posts when the owner is away and this card has
+    /// not been posted before; returns whether it posted.
+    @discardableResult
+    func cardShown(guardId: String, category: String) -> Bool {
+        guard !guardId.isEmpty, !posted.contains(guardId), isOwnerAway() else { return false }
+        posted.insert(guardId)
+        postedOrder.append(guardId)
+        if postedOrder.count > Self.rememberedCards { posted.remove(postedOrder.removeFirst()) }
+        post(Self.title, Self.body(forCategory: category), true)
+        return true
+    }
+
+    /// The category title for a known, detailed category; `genericBody` for
+    /// credential, shell, secure and anything unrecognised.
+    static func body(forCategory category: String) -> String {
+        let normalized = GuardCard.normalizedCategory(category)
+        guard !detaillessCategories.contains(normalized), titledCategories.contains(normalized) else {
+            return genericBody
+        }
+        return GuardCard.title(forCategory: normalized)
+    }
+}
+
+// MARK: Production (UNUserNotificationCenter)
+
+extension GuardNotifier {
+    /// Marks the guard notification so the delegate can recognise a click on it.
+    nonisolated static let notificationCategory = "com.aiagent.computeruse.guard"
+
+    /// Posts through `UNUserNotificationCenter` (authorization is requested by
+    /// `PermissionsManager`). A no-op outside an app bundle (tests, the
+    /// SwiftPM test runner), where `UNUserNotificationCenter.current()` traps.
+    static let livePost: Post = { title, body, sound in
+        guard Bundle.main.bundleURL.pathExtension == "app" else { return }
+        GuardNotificationResponder.shared.install()
+        let content = UNMutableNotificationContent()
+        content.title = title
+        content.body = body
+        content.sound = sound ? .default : nil
+        content.categoryIdentifier = notificationCategory
+        // No userInfo, no actions: nothing in the notification can answer the card.
+        let request = UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)
+        UNUserNotificationCenter.current().add(request) { _ in }
+    }
+}
+
+/// Shows the guard notification even while the app is frontmost, and brings the
+/// overlay forward when it is clicked. It never activates the app (that would
+/// pull focus off the app the agent is driving) and never answers the card.
+@MainActor
+final class GuardNotificationResponder: NSObject, UNUserNotificationCenterDelegate {
+    static let shared = GuardNotificationResponder()
+
+    /// Brings the live overlay forward, only while a card is still waiting.
+    var bringOverlayForward: @MainActor () -> Void = {
+        let overlay = LiveOverlayController.shared
+        if overlay.model.guardCard != nil { overlay.show() }
+    }
+
+    private var installed = false
+
+    /// Becomes the notification center's delegate (idempotent).
+    func install() {
+        guard !installed else { return }
+        installed = true
+        UNUserNotificationCenter.current().delegate = self
+    }
+
+    nonisolated func userNotificationCenter(
+        _ center: UNUserNotificationCenter, willPresent notification: UNNotification
+    ) async -> UNNotificationPresentationOptions {
+        [.banner, .list, .sound]
+    }
+
+    nonisolated func userNotificationCenter(
+        _ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse
+    ) async {
+        guard response.notification.request.content.categoryIdentifier == GuardNotifier.notificationCategory,
+              response.actionIdentifier == UNNotificationDefaultActionIdentifier else { return }
+        await MainActor.run { self.bringOverlayForward() }
+    }
+}
+#endif
