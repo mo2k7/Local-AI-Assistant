@@ -518,3 +518,40 @@ async def test_spa_history_change_preserves_hydrated_document_and_headers(method
     assert result.status_code == 200
     assert "nosnippet" in result.response_headers["x-robots-tag"]
     assert "noarchive" in result.response_headers["x-robots-tag"]
+
+
+def _pii_warning(result):
+    return next(
+        (w for w in result.get("content_warnings", []) + result.get("warnings", [])
+         if "PII redaction" in w),
+        "",
+    )
+
+
+ARTICLE_WITH_EMAIL = (
+    "<html><body><article><h1>Contact page</h1>"
+    + "<p>Our support team answers questions about orders and returns. </p>" * 6
+    + "<p>Write to help.desk@example.org for anything else.</p></article></body></html>"
+)
+
+
+def test_static_page_pii_is_counted_once_per_location(monkeypatch):
+    """Lane B browse M4: the raw body was scanned twice (original + itself)."""
+    from tests.unit.test_browse_extract import process_html
+
+    result = process_html(monkeypatch, ARTICLE_WITH_EMAIL)
+    assert result["ok"] and result["render"] == {"used": False}
+    assert "email=2" in _pii_warning(result), result  # content once + raw body once
+
+
+def test_rendered_page_pii_in_both_bodies_is_not_double_counted(monkeypatch):
+    from agent_host.adapters.tools.browse_web import handler
+    from agent_host.adapters.tools.browse_web.render import RenderedPage
+    from tests.unit.test_browse_extract import process_html
+
+    rendered = RenderedPage(ARTICLE_WITH_EMAIL, "https://example.com/page", 1, ())
+    monkeypatch.setattr(handler, "_render_for_extraction", lambda *_a, **_k: rendered)
+    shell = '<div id="root"></div><noscript>Enable JavaScript. help.desk@example.org</noscript>'
+    result = process_html(monkeypatch, shell)
+    assert result["ok"] and result["render"]["used"]
+    assert "email=2" in _pii_warning(result), result

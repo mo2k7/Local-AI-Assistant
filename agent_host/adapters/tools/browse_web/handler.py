@@ -3975,7 +3975,13 @@ def _process_single_url(
         if field_counters:
             pii_locations.add(field_name)
 
-    _raw_body_redacted, raw_body_pii = _redact_pii_text(original_raw_body + "\n" + raw_body, compliance_policy)
+    # Scan the fetched body and, when rendered, the hydrated DOM; PII present in both
+    # is one occurrence (per-label maximum), not two.
+    _raw_body_redacted, raw_body_pii = _redact_pii_text(raw_body, compliance_policy)
+    if original_raw_body is not raw_body and original_raw_body != raw_body:
+        _original_redacted, original_pii = _redact_pii_text(original_raw_body, compliance_policy)
+        for key, count in original_pii.items():
+            raw_body_pii[key] = max(raw_body_pii.get(key, 0), count)
     for key, count in raw_body_pii.items():
         pii_counters[key] = pii_counters.get(key, 0) + count
     if raw_body_pii:
