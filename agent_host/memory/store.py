@@ -670,6 +670,67 @@ class MemoryStore:
         )
         if not has_required_tables or not has_required_columns:
             raise MemoryStoreError("Failed to initialize memory database schema")
+        self._ensure_session_change_clock(conn, exists="session_change_clock" in verify_existing)
+
+    def _ensure_session_change_clock(self, conn: sqlite3.Connection, *, exists: bool) -> None:
+        """Migrate local counters once, without invalidating an existing client cursor."""
+        try:
+            if exists:
+                self._read_session_revision(conn)
+                return
+            with conn:
+                conn.execute("BEGIN IMMEDIATE")
+                # Another store may have migrated while this connection waited.
+                if conn.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type = 'table' "
+                    "AND name = 'session_change_clock'"
+                ).fetchone() is not None:
+                    self._read_session_revision(conn)
+                    return
+                conn.execute(
+                    "CREATE TABLE session_change_clock ("
+                    "id INTEGER PRIMARY KEY CHECK (id = 1), "
+                    "value INTEGER NOT NULL CHECK (typeof(value) = 'integer' AND value >= 0))"
+                )
+                prior = int(
+                    conn.execute("SELECT COALESCE(MAX(store_version), 0) FROM sessions").fetchone()[0]
+                )
+                rows = conn.execute(
+                    "SELECT session_id FROM sessions ORDER BY created_at, session_id"
+                ).fetchall()
+                # Every legacy row must be visible above every legacy cursor,
+                # including tied counters split across a small page boundary.
+                for offset, row in enumerate(rows, start=1):
+                    conn.execute(
+                        "UPDATE sessions SET store_version = ? WHERE session_id = ?",
+                        (prior + offset, row["session_id"]),
+                    )
+                conn.execute(
+                    "INSERT INTO session_change_clock (id, value) VALUES (1, ?)",
+                    (prior + len(rows),),
+                )
+        except (sqlite3.DatabaseError, TypeError, ValueError, OverflowError) as exc:
+            # Clock damage must never enter the generic database-rebuild path.
+            raise MemoryStoreError("Cannot initialize session revision clock") from exc
+
+    @staticmethod
+    def _session_revision_value(row: sqlite3.Row | None) -> int:
+        value = row["value"] if row is not None else None
+        if not isinstance(value, int) or value < 0:
+            raise MemoryStoreError("Invalid session revision clock")
+        return value
+
+    def _read_session_revision(self, conn: sqlite3.Connection) -> int:
+        row = conn.execute("SELECT value FROM session_change_clock WHERE id = 1").fetchone()
+        return self._session_revision_value(row)
+
+    def _next_session_revision(self, conn: sqlite3.Connection) -> int:
+        # This write takes the SQLite transaction lock before callers read the
+        # session fields used to calculate its HMAC and update its metadata.
+        row = conn.execute(
+            "UPDATE session_change_clock SET value = value + 1 WHERE id = 1 RETURNING value"
+        ).fetchone()
+        return self._session_revision_value(row)
 
     def _init_db(self) -> None:
         self._with_repair(
@@ -741,8 +802,9 @@ class MemoryStore:
         fallback = MemoryMode.ON
         if session_id:
             try:
-                now = time.time()
                 with self._db_connection() as conn:
+                    revision = self._next_session_revision(conn)
+                    now = time.time()
                     title_row = conn.execute(
                         "SELECT title FROM sessions WHERE session_id = ?",
                         (session_id,),
@@ -758,10 +820,10 @@ class MemoryStore:
                         """
                         UPDATE sessions
                         SET memory_mode = ?, updated_at = ?, last_activity = ?,
-                            row_hmac = ?, store_version = store_version + 1
+                            row_hmac = ?, store_version = ?
                         WHERE session_id = ?
                         """,
-                        (fallback.value, now, now, row_hmac, session_id),
+                        (fallback.value, now, now, row_hmac, revision, session_id),
                     )
 
             except sqlite3.Error as exc:
@@ -872,15 +934,16 @@ class MemoryStore:
         wrapped_dek: str,
         wrap_nonce: str,
         row_hmac: str = "",
-    ) -> None:
+    ) -> int:
         session_id = self._canonical_session_id(session_id)
         with self._db_connection() as conn:
+            revision = self._next_session_revision(conn)
             conn.execute(
                 """
                 INSERT INTO sessions (
                     session_id, title, memory_mode, created_at, updated_at, last_activity,
                     status, wrapped_dek, wrap_nonce, row_hmac, store_version
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(session_id) DO UPDATE SET
                     title=excluded.title,
                     memory_mode=excluded.memory_mode,
@@ -891,7 +954,7 @@ class MemoryStore:
                     wrapped_dek=excluded.wrapped_dek,
                     wrap_nonce=excluded.wrap_nonce,
                     row_hmac=excluded.row_hmac,
-                    store_version=sessions.store_version + 1
+                    store_version=excluded.store_version
                 """,
                 (
                     session_id,
@@ -904,8 +967,10 @@ class MemoryStore:
                     wrapped_dek,
                     wrap_nonce,
                     row_hmac,
+                    revision,
                 ),
             )
+        return revision
 
     # ------------------------------------------------------------------
     # session lifecycle
@@ -921,7 +986,7 @@ class MemoryStore:
             memory_mode=memory_mode.value,
             updated_at=now,
         )
-        self._upsert_session(
+        revision = self._upsert_session(
             session_id=session_id,
             title=title,
             memory_mode=memory_mode.value,
@@ -941,6 +1006,7 @@ class MemoryStore:
             updated_at=now,
             last_activity=now,
             status="active",
+            store_version=revision,
         )
 
     _RE_SESSION_SEQ = re.compile(r"^session_(\d+)_")
@@ -1032,17 +1098,15 @@ class MemoryStore:
         return records, max_ver
 
     def max_store_version(self) -> int:
-        """Return the current maximum store_version across all sessions."""
+        """Return the last allocated revision, including after sessions are deleted."""
         with self._db_connection() as conn:
-            row = conn.execute(
-                "SELECT COALESCE(MAX(store_version), 0) AS mv FROM sessions"
-            ).fetchone()
-        return int(row["mv"]) if row else 0
+            return self._read_session_revision(conn)
 
     def set_session_mode(self, session_id: str, mode: MemoryMode) -> None:
         session_id = self._canonical_session_id(session_id)
-        now = time.time()
         with self._db_connection() as conn:
+            revision = self._next_session_revision(conn)
+            now = time.time()
             current = conn.execute(
                 "SELECT title FROM sessions WHERE session_id = ?",
                 (session_id,),
@@ -1059,10 +1123,10 @@ class MemoryStore:
                 """
                 UPDATE sessions
                 SET memory_mode = ?, updated_at = ?, last_activity = ?, row_hmac = ?,
-                    store_version = store_version + 1
+                    store_version = ?
                 WHERE session_id = ?
                 """,
-                (mode.value, now, now, row_hmac, session_id),
+                (mode.value, now, now, row_hmac, revision, session_id),
             )
             affected = result.rowcount
         if affected <= 0:
@@ -1074,8 +1138,9 @@ class MemoryStore:
         if not normalized:
             raise MemoryStoreError("Session title cannot be empty")
 
-        now = time.time()
         with self._db_connection() as conn:
+            revision = self._next_session_revision(conn)
+            now = time.time()
             current = conn.execute(
                 "SELECT memory_mode FROM sessions WHERE session_id = ?",
                 (session_id,),
@@ -1092,10 +1157,10 @@ class MemoryStore:
                 """
                 UPDATE sessions
                 SET title = ?, updated_at = ?, last_activity = ?, row_hmac = ?,
-                    store_version = store_version + 1
+                    store_version = ?
                 WHERE session_id = ?
                 """,
-                (normalized, now, now, row_hmac, session_id),
+                (normalized, now, now, row_hmac, revision, session_id),
             )
             affected = result.rowcount
         if affected <= 0:
@@ -1824,8 +1889,9 @@ class MemoryStore:
 
     def _touch_session(self, session_id: str) -> None:
         session_id = self._canonical_session_id(session_id)
-        now = time.time()
         with self._db_connection() as conn:
+            revision = self._next_session_revision(conn)
+            now = time.time()
             current = conn.execute(
                 "SELECT title, memory_mode FROM sessions WHERE session_id = ?",
                 (session_id,),
@@ -1842,10 +1908,10 @@ class MemoryStore:
                 """
                 UPDATE sessions
                 SET updated_at = ?, last_activity = ?, row_hmac = ?,
-                    store_version = store_version + 1
+                    store_version = ?
                 WHERE session_id = ?
                 """,
-                (now, now, row_hmac, session_id),
+                (now, now, row_hmac, revision, session_id),
             )
             if result.rowcount <= 0:
                 raise MemoryStoreError(f"Unknown session: {session_id}")

@@ -153,7 +153,7 @@ The passing controls do not override the full-baseline failures documented in `b
   including all tool parts and their signatures. SDK content retains object identity; wrapped content
   is validated with the existing SDK conversion. The original response is not mutated. The text
   property is read once, and private thought text remains excluded in the real SDK fixture.
-- Fix commit: pending.
+- Fix commit: `fe1be3f`.
 
 ### I8 — Medium: a global delta cursor compares unrelated per-session counters
 
@@ -167,6 +167,12 @@ The passing controls do not override the full-baseline failures documented in `b
 - Fix in Task 3: use a transactional global monotonically increasing revision for session changes,
   preserving HMAC verification and migration compatibility. Cover interleaved sessions, pagination,
   restart and deletion of the highest-version session so cursors cannot move backward.
+- Implemented: a persistent SQLite revision clock allocates a unique revision in the same write
+  transaction before reading/updating each session. Creation returns its actual revision; deleting
+  all sessions never rewinds the clock. Legacy rows migrate atomically to distinct revisions above
+  the old maximum, preserving encrypted contents and HMAC fields. Concurrent initializers migrate
+  once. Invalid clock metadata or migration overflow raises without quarantining/replacing the DB.
+  Physical deletion semantics remain unchanged; this is not a deletion-tombstone protocol.
 - Fix commit: pending.
 
 ### I9 — Medium: failed/cancelled screenshot request sends leave pending futures
@@ -271,4 +277,12 @@ external site, real user document or other worktree was modified by these probes
 - I4 `bbe9468`: final added RED8 failures/16 controls after initial ownership and cache reproductions; focused28 passed in1.34s. Final full4944passed25failed8skipped389.94s (wall391.759s). All failures remain in WebKit/OCR suites; the 0.25s timeout case now reaches the missing-WebKit error before its deadline, accounting for the fluctuating failure count. Ruffclean, all three edited shell scripts pass bash syntax checks. No app or real OS process was launched/signalled by the startup regression probes.
 - I5 `c48a7d4`: RED8 failures (lost append and deleted-target crash, plus missing atomic API); final focused65 passed in4.73s, including architecture checks. Full4953passed25WebKit/OCRfailed8skipped478.38s (wall505.807s); XML confirms no other failure categories. Ruffclean; mypy still has the original read_screen assignment error, now scheduled for repair under the owner all-failures instruction. One encryption assertion initially assumed bytes rather than the actual JSON string storage; corrected to test plaintext absence in the stored string.
 - I6 `6497280`: RED50 failures/2 controls; focused76 passed in0.72s. Full5005passed25WebKit/OCRfailed8skipped385.33s (wall387.372s); XML confirms no other failures. Ruffclean, including the pre-existing late-import issue in the edited client; mypy still one pending read_screen error. Invalid explicit settings fail clearly per the owner no-fallback instruction.
-- I7 implementation: RED3 failures; focused79 passed in1.30s. Full5008passed25WebKit/OCRfailed8skipped416.20s (wall418.486s); XML confirms no other failures. Ruffclean; mypy remains the one pending read_screen error. Native and wrapped SDK fixtures retain every signed part without mutating the response or exposing its private-thought text as visible text.
+- I7 `fe1be3f`: RED3 failures; focused79 passed in1.30s. Full5008passed25WebKit/OCRfailed8skipped416.20s (wall418.486s); XML confirms no other failures. Ruffclean; mypy remains the one pending read_screen error. Native and wrapped SDK fixtures retain every signed part without mutating the response or exposing its private-thought text as visible text.
+
+- I8 implementation: RED11 failures/1 control; expanded focused42 passed in1.16s (14 new tests).
+  Full5021passed26failed8skipped403.44s (wall405.252s). No session/memory failure;25 remain the known
+  WebKit/OCR failures, plus newly observed idle-proxy shutdown timeout at
+  `test_browse_render.py:438`. That additional failure is queued for required root-cause repair under
+  the owner all-failures instruction; it is not dismissed as an acceptable baseline. Ruffclean;
+  mypy remains the one pending read_screen error. Concurrent legacy migration and failed-migration
+  preservation are covered.
