@@ -62,6 +62,10 @@ class FileOperationEngine:
         self._operation_journal = operation_journal
         self._trash_override: Callable[[], Path] | None = None
         self._check_active: Callable[[], None] | None = None
+        # Ruling 81a (third addendum): called right before every mutation with
+        # (op kind, source, destination actually written, overwrite?); raises
+        # _GuardStop to refuse the op and every later op.
+        self._write_guard: Callable[[str, Path, Path | None, bool], None] | None = None
 
     # ------------------------------------------------------------------
     # ToolPlugin protocol
@@ -409,6 +413,7 @@ class FileOperationEngine:
         applied = 0
         skipped = 0
         stop_processing = False
+        stop_reason = "Skipped because stop_on_error=true after prior failure"
         hard_delete_enabled = False
 
         for index, op in enumerate(ops):
@@ -426,7 +431,7 @@ class FileOperationEngine:
                         "index": operation_index,
                         "ok": False,
                         "skipped": True,
-                        "error": ("Skipped because stop_on_error=true after prior failure"),
+                        "error": stop_reason,
                     }
                 )
                 continue
@@ -582,6 +587,26 @@ class FileOperationEngine:
                 else:
                     raise _OpError(f"Unsupported operation kind: {op_kind}")
 
+            except _GuardStop as stop_exc:
+                failures += 1
+                results.append(
+                    {
+                        "index": operation_index,
+                        "op": op_kind,
+                        "ok": False,
+                        "stopped": True,
+                        "src": str(src_path),
+                        "dest": str(dest_path) if dest_path else None,
+                        "error": str(stop_exc),
+                        "error_type": "permission",
+                        "retryable": False,
+                    }
+                )
+                stop_processing = True
+                stop_reason = (
+                    f"Skipped: the plan stopped at op {operation_index} ({stop_exc})"
+                )
+
             except _OpError as op_exc:
                 failures += 1
                 results.append(
@@ -645,6 +670,10 @@ class FileOperationEngine:
     # Per-op execution helpers
     # ------------------------------------------------------------------
 
+    def _guard(self, op_kind: str, src: Path, dest: Path | None, overwrite: bool) -> None:
+        if self._write_guard is not None:
+            self._write_guard(op_kind, src, dest, overwrite)
+
     def _apply_move_rename(
         self,
         *,
@@ -689,6 +718,9 @@ class FileOperationEngine:
                 }
             )
             return
+
+        self._guard(op_kind, src_path, resolved_dest,
+                    bool(destination_conflict and overwrite_policy_raw == "overwrite"))
 
         if destination_conflict and overwrite_policy_raw == "overwrite":
             try:
@@ -811,6 +843,9 @@ class FileOperationEngine:
             )
             return
 
+        self._guard("copy", src_path, resolved_dest,
+                    bool(destination_conflict and overwrite_policy_raw == "overwrite"))
+
         if destination_conflict and overwrite_policy_raw == "overwrite":
             try:
                 self._journal(
@@ -858,7 +893,7 @@ class FileOperationEngine:
                 symlinks=True,
             )
         else:
-            shutil.copy2(str(src_path), str(resolved_dest))
+            _copy_file_nofollow(src_path, resolved_dest)
         self._journal(
             {
                 "phase": "after_mutation",
@@ -930,6 +965,8 @@ class FileOperationEngine:
             )
             return True
 
+        self._guard("delete", src_path, None, False)
+
         # Soft delete (trash).
         try:
             self._journal(
@@ -996,6 +1033,20 @@ class FileOperationEngine:
 # ---------------------------------------------------------------------------
 
 
+def _copy_file_nofollow(src: Path, dest: Path) -> None:
+    """``shutil.copy2`` for one file, but the destination is created atomically with
+    O_EXCL | O_NOFOLLOW: it is never written through a symlink, nor over an existing
+    name (Ruling 81a, third addendum)."""
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
+    fd = os.open(dest, flags, 0o600)
+    try:
+        with open(src, "rb") as source, os.fdopen(fd, "wb", closefd=False) as target:
+            shutil.copyfileobj(source, target, 1024 * 1024)
+    finally:
+        os.close(fd)
+    shutil.copystat(src, dest, follow_symlinks=False)
+
+
 class _OpError(Exception):
     """Operation-level error raised inside per-op helpers.
 
@@ -1013,3 +1064,10 @@ class _OpError(Exception):
         super().__init__(message)
         self.error_type = error_type
         self.retryable = retryable
+
+
+class _GuardStop(_OpError, ValueError):
+    """A run-time protected-path refusal: stops this op and every later op."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message, error_type="permission")

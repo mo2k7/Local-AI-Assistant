@@ -397,13 +397,75 @@ def test_a_tree_with_a_symlink_is_protected_and_the_link_is_copied_as_a_link(fil
     kit = home / "Downloads" / "linked"
     kit.mkdir()
     (kit / "a.txt").write_text("a")
-    (kit / "alias").symlink_to(home / ".zshrc")
+    (kit / "alias").symlink_to("a.txt")
     plan, request = card(files, [{"op": "copy", "from": str(kit),
                                   "to": str(home / "proj/linked")}])
     assert request.requires_owner_auth and request.risk == "high"
     result, _ = apply(files, plan["plan_id"])
     assert result["output"]["ok"] and (home / "proj/linked/alias").is_symlink()
-    assert not (home / ".zshrc").exists()  # never followed or written through
+    assert os.readlink(home / "proj/linked/alias") == "a.txt"
+
+
+@pytest.mark.parametrize("target", [".zshrc", "proj/.git/hooks", "../outside"])
+def test_a_link_pointing_at_a_protected_place_or_outside_is_never_placed(files, home: Path,
+                                                                        target: str):
+    kit = home / "Downloads" / "linked"
+    kit.mkdir()
+    (kit / "alias").symlink_to(home / target)
+    plan, _request = card(files, [{"op": "copy", "from": str(kit),
+                                   "to": str(home / "proj/linked")}])
+    result, _ = apply(files, plan["plan_id"])
+    assert not result["output"]["ok"]
+    assert not (home / "proj/linked/alias").is_symlink()
+
+
+# --- Ruling 81a, third addendum: enforcement at run time, op by op ------------------------
+
+
+def test_op1_places_a_link_to_hooks_and_op2_writes_through_it(files, home: Path):
+    """op1 copies a link to .git/hooks; op2 writes pre-commit through it. Lexical checks
+    before the run can't see that; the engine's run-time check refuses op2."""
+    hooks = home / "proj" / ".git" / "hooks"
+    link = home / "Downloads" / "hooklink"
+    link.symlink_to(hooks, target_is_directory=True)
+    kit = home / "Downloads" / "kit2"
+    kit.mkdir()
+    os.symlink(hooks, kit / "h")  # the tree holds a link: the card needs Touch ID
+    plan = call(files, "propose", ops=[
+        {"op": "copy", "from": str(kit), "to": str(home / "proj/kit2")},
+        {"op": "copy", "from": str(home / "Downloads/helper.sh"),
+         "to": str(home / "proj/kit2/h/pre-commit")},
+        {"op": "copy", "from": str(home / "Downloads/agent.plist"),
+         "to": str(home / "proj/after.plist")},
+    ])
+    result, seen = apply(files, plan["plan_id"])
+    assert seen[0].requires_owner_auth
+    output = result["output"]
+    assert not output["ok"]
+    assert not (hooks / "pre-commit").exists()
+    stopped = [row for row in output["results"] if row.get("stopped")]
+    assert stopped and ("hook" in stopped[0]["error"] or "protected" in stopped[0]["error"])
+    # Every later op is stopped too, and says why.
+    assert output["results"][-1].get("skipped")
+    assert not (home / "proj/after.plist").exists()
+
+
+def test_a_dangling_link_at_the_destination_is_never_written_through(files, home: Path):
+    """The plan was checked while the destination did not exist; by run time a dangling
+    link points it at a hook. The write is refused (no follow on the final component)."""
+    notes = home / "proj" / "n.txt"
+    notes.write_text("x")
+    destination = home / "proj" / "out.txt"
+    plan = call(files, "propose", ops=[{"op": "copy", "from": str(notes),
+                                        "to": str(destination)}])
+    os.symlink(home / "proj/.git/hooks/post-checkout", destination)
+    try:
+        result, _ = apply(files, plan["plan_id"])
+    except ToolExecutionError:
+        pass  # refused before the run (the destination changed after the card)
+    else:
+        assert not result["output"]["ok"]
+    assert not (home / "proj/.git/hooks/post-checkout").exists()
 
 
 def test_a_symlinked_hooks_folder_is_refused(files, home: Path):

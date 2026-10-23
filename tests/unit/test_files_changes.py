@@ -258,7 +258,9 @@ def test_undo_expires_after_one_hour(files, tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_copy_preserves_external_symlink_without_reading(files, tmp_path):
+async def test_copy_never_places_a_link_pointing_outside_the_roots(files, tmp_path):
+    """Ruling 81a (third addendum): a copied link is never followed, and a link whose
+    target resolves outside the allowed folders is not created at all."""
     directory = tmp_path / "source"
     directory.mkdir()
     (directory / "external").symlink_to("/etc/passwd")
@@ -266,7 +268,7 @@ async def test_copy_preserves_external_symlink_without_reading(files, tmp_path):
         {"op": "copy", "from": str(directory), "to": str(tmp_path / "copy")}
     ])
     await apply(files, plan["plan_id"])
-    assert (tmp_path / "copy/external").is_symlink()
+    assert not (tmp_path / "copy/external").is_symlink()
 
 
 @pytest.mark.asyncio

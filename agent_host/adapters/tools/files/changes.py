@@ -10,8 +10,8 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from agent_host.adapters.tools._path_security import normalize_user_path
-from agent_host.adapters.tools.files.operation_engine import FileOperationEngine
+from agent_host.adapters.tools._path_security import normalize_user_path, path_within_roots
+from agent_host.adapters.tools.files.operation_engine import FileOperationEngine, _GuardStop
 from agent_host.adapters.tools.files.plan import FilePlanBuilder
 from agent_host.adapters.tools.files import protected as _protected
 from agent_host.adapters.tools.files.protected import live_git_hook
@@ -104,6 +104,9 @@ class FileChanges:
             plan_store=self.store, allowed_roots=roots, operation_journal=operation_journal
         )
         self.undo = UndoStore()
+        # Ruling 81a (third addendum): the engine asks before every single mutation.
+        self._approved_owner_auth = False
+        self.engine._write_guard = self._runtime_guard
         self.lock = threading.RLock()
         self.snapshots: dict[str, dict[Path, tuple | None]] = {}
         self.completed: dict[str, dict[str, Any]] = {}
@@ -303,6 +306,73 @@ class FileChanges:
                     refusals.append(RENAME_POLICY_REFUSAL)
         return protected, list(dict.fromkeys(refusals))
 
+    def _runtime_guard(self, op_kind: str, src: Path, dest: Path | None,
+                       overwrite: bool) -> None:
+        """Ruling 81a (third addendum), the security boundary: right before the engine
+        changes anything, judge the paths as they resolve NOW (the parent folder
+        realpath'd, the final name not followed), so a link an earlier op of the same
+        plan placed can't redirect a write. The plan-level walk only picks the card.
+
+        Raises ``_GuardStop`` (this op and every later op stop) for a live git hook, a
+        symlink at the destination, a placed link pointing into a protected place or
+        outside the allowed folders, or a protected path the plan was not approved for
+        with Touch ID.
+        """
+        approved = self._approved_owner_auth
+
+        def real(path: Path) -> Path:
+            return Path(os.path.realpath(path.parent)) / path.name
+
+        def stop(message: str) -> None:
+            raise _GuardStop(message)
+
+        def judge(path: Path, *, created: bool) -> None:
+            if not path_within_roots(path, self.roots):
+                stop(f"{_display(str(path))} resolves outside the allowed folders")
+            if created and live_git_hook(path):
+                stop(LIVE_HOOK_REFUSAL.format(path=_display(str(path))))
+            if not approved and self._is_protected(path):
+                stop(f"{_display(str(path))} is a protected location and this plan was not "
+                     "approved with Touch ID")
+
+        if dest is not None:
+            written = real(dest)
+            judge(written, created=True)
+            if os.path.islink(written) and not overwrite:
+                stop(f"{_display(str(written))} is a symlink; files never writes through one")
+            entries = _tree(src)
+            if entries is None:
+                if not approved:
+                    stop(f"{_display(str(src))}: {_TOO_MANY}")
+                entries = []
+            for relative, link in entries:
+                target = _under(written, relative)
+                judge(target, created=True)
+                if link:
+                    pointed = os.readlink(_under(src, relative))
+                    lands = Path(os.path.realpath(
+                        pointed if os.path.isabs(pointed) else target.parent / pointed))
+                    # A copy CREATES the link (refused outside the roots too); a move or
+                    # rename only relocates an existing one.
+                    outside = op_kind == "copy" and not path_within_roots(lands, self.roots)
+                    if outside or live_git_hook(lands) or self._is_protected(lands):
+                        stop(f"{_display(str(target))} would be a symlink into a protected "
+                             "location or outside the allowed folders")
+            if overwrite and (written.exists() or written.is_symlink()):
+                existing = _tree(written)
+                if existing is None and not approved:
+                    stop(f"{_display(str(written))}: {_TOO_MANY}")
+                for relative, _link in existing or []:
+                    judge(_under(written, relative), created=False)
+        if op_kind in ("move", "rename", "delete"):
+            source = real(src)
+            judge(source, created=False)
+            removed = _tree(src)
+            if removed is None and not approved:
+                stop(f"{_display(str(src))}: {_TOO_MANY}")
+            for relative, _link in removed or []:
+                judge(_under(source, relative), created=False)
+
     def _strip_protected_exec_bits(self, destination: Path) -> None:
         """Ruling 81a: no exec bit on any protected path at or under ``destination``
         (a copy or move keeps the source's mode); other files keep theirs."""
@@ -354,14 +424,18 @@ class FileChanges:
                     destinations.append(written)
                 except ValueError:
                     pass
-        result = self.engine.execute(
-            {
-                "plan_id": plan_id,
-                "verify_after": arguments.get("verify_after", True),
-                "stop_on_error": arguments.get("stop_on_error", False),
-                "idempotency_key": f"files:{plan_id}",
-            }
-        )
+        self._approved_owner_auth = approved_owner_auth
+        try:
+            result = self.engine.execute(
+                {
+                    "plan_id": plan_id,
+                    "verify_after": arguments.get("verify_after", True),
+                    "stop_on_error": arguments.get("stop_on_error", False),
+                    "idempotency_key": f"files:{plan_id}",
+                }
+            )
+        finally:
+            self._approved_owner_auth = False
         # Ruling 81a: never an exec bit on a protected destination (a copy keeps the
         # source's mode), whatever the engine did with the rest of the plan.
         if not isinstance(result, Failure):
