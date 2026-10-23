@@ -21,6 +21,7 @@ Security principles embedded in the design:
 
 from __future__ import annotations
 
+import asyncio
 import concurrent.futures
 import copy
 import hashlib
@@ -41,6 +42,7 @@ from pathlib import Path
 from typing import Any, Callable, Mapping
 from urllib.parse import quote_plus, unquote, urljoin, urlparse
 
+from agent_host.adapters.tools.browse_web.search_merge import merge_rankings, query_engines
 from agent_host.tools.executor import ToolExecutionError
 from agent_host.observability import get_request_context
 
@@ -2509,16 +2511,19 @@ def _execute_search_query(
     engines_tried: list[str] = []
     engine_errors: list[dict[str, str]] = []
     discovery_sources_used: set[str] = set()
-    all_candidates: list[dict[str, Any]] = []
     search_started = time.perf_counter()
 
-    for engine in engines:
+    def query_engine(engine: str) -> dict[str, Any]:
+        engine_errors: list[dict[str, str]] = []
+        discovery_sources_used: set[str] = set()
+        all_candidates: list[dict[str, Any]] = []
+        outcome = {"errors": engine_errors, "sources": discovery_sources_used,
+                   "candidates": all_candidates}
         template = _SEARCH_ENGINES.get(engine)
         if not template:
             logger.warning("Unknown search engine '%s', skipping.", engine)
-            continue
+            return outcome
 
-        engines_tried.append(engine)
         search_url = template.format(query=quote_plus(query))
         hostname = (urlparse(search_url).hostname or "").lower()
 
@@ -2531,7 +2536,7 @@ def _execute_search_query(
                 "engine": engine, "error": rate_msg,
                 "error_class": "self_rate_limited",
             })
-            continue
+            return outcome
 
         # Circuit breaker.
         cb_ok, cb_msg = circuit_breaker.allow_request(hostname)
@@ -2540,34 +2545,16 @@ def _execute_search_query(
                 "engine": engine, "error": cb_msg,
                 "error_class": "circuit_breaker_open",
             })
-            continue
+            return outcome
 
         # Cache check — return cached structured results if available.
         if use_cache:
             cached = response_cache.get(search_url)
             if cached is not None and cached.get("_search_results"):
                 cached_results = cached["_search_results"]
-                return {
-                    "ok": True,
-                    "retrieval_mode": "unified_web_search",
-                    "search_query": query,
-                    "search_engine_used": engine,
-                    "engines_tried": engines_tried,
-                    "discovery_sources_used": ["search_engine_cache"],
-                    "search_results": cached_results,
-                    "candidate_count": len(cached_results),
-                    "result_count": len(cached_results),
-                    "from_cache": True,
-                    "effective_browse_profile": browse_profile,
-                    "compliance_policy_version": policy_version,
-                    "failure_chain": [],
-                    "search_quality": {
-                        "results_parsed": len(cached_results),
-                        "fallback_to_raw": False,
-                        "engine_cascade_used": len(engines_tried) > 1,
-                        "query_as_sent": query,
-                    },
-                }
+                outcome["candidates"] = cached_results
+                outcome["sources"] = ["search_engine_cache"]
+                return outcome
 
         # Robots.txt.
         if respect_robots_txt:
@@ -2582,12 +2569,12 @@ def _execute_search_query(
                     "error": f"robots.txt disallows: {robots_info}",
                     "error_class": "robots_txt_blocked",
                 })
-                continue
+                return outcome
 
         # --- Fetch the search page ---
         fetch_kwargs: dict[str, Any] = {
             "url": search_url,
-            "timeout_seconds": timeout_seconds,
+            "timeout_seconds": min(6, timeout_seconds),
             "max_redirects": max_redirects,
             "follow_redirects": follow_redirects,
             "custom_headers": custom_headers,
@@ -2603,7 +2590,7 @@ def _execute_search_query(
                 "error_class": "fetch_exception",
             })
             circuit_breaker.record_failure(hostname)
-            continue
+            return outcome
 
         if not fetch_result.get("ok"):
             engine_errors.append({
@@ -2612,7 +2599,7 @@ def _execute_search_query(
                 "error_class": fetch_result.get("error_class", "fetch_failed"),
             })
             circuit_breaker.record_failure(hostname)
-            continue
+            return outcome
 
         # Successful fetch — record rate limit and circuit breaker.
         rate_limiter.record(hostname)
@@ -2637,7 +2624,18 @@ def _execute_search_query(
                 "error_class": "parse_empty",
             })
 
-    ranked_candidates = _merge_ranked_candidates(query, all_candidates)
+        if use_cache and all_candidates:
+            response_cache.put(search_url, {"_search_results": all_candidates})
+        return outcome
+
+    engines_tried = list(dict.fromkeys(engine for engine in engines if engine in _SEARCH_ENGINES))
+    outcomes = asyncio.run(query_engines(engines_tried, query_engine))
+    rankings = []
+    for outcome in outcomes:
+        rankings.append(outcome["candidates"])
+        engine_errors.extend(outcome["errors"])
+        discovery_sources_used.update(outcome["sources"])
+    ranked_candidates = merge_rankings(rankings)
     if ranked_candidates and use_cache:
         response_cache.put(
             f"search:{query.lower()}:{','.join(engines_tried)}",
@@ -2663,7 +2661,7 @@ def _execute_search_query(
         )
         if supplemental:
             discovery_sources_used.update({"feed_discovery", "sitemap_discovery"})
-            ranked_candidates = _merge_ranked_candidates(query, ranked_candidates + supplemental)
+            ranked_candidates = merge_rankings([*rankings, supplemental])
 
     if not ranked_candidates:
         search_time_ms = round((time.perf_counter() - search_started) * 1000, 1)
@@ -2734,7 +2732,8 @@ def _execute_search_query(
         "ok": True,
         "retrieval_mode": "unified_web_search",
         "search_query": query,
-        "search_engine_used": engines_tried[0] if engines_tried else "",
+        "search_engine_used": next((engine for engine, outcome in zip(engines_tried, outcomes)
+                                    if outcome["candidates"]), ""),
         "engines_tried": engines_tried,
         "discovery_sources_used": sorted(discovery_sources_used),
         "search_results": search_results,
@@ -2743,7 +2742,9 @@ def _execute_search_query(
         "search_time_ms": search_time_ms,
         "effective_browse_profile": browse_profile,
         "compliance_policy_version": policy_version,
-        "from_cache": False,
+        "from_cache": bool(outcomes) and all(
+            "search_engine_cache" in outcome["sources"] for outcome in outcomes
+        ),
         "engine_errors": engine_errors,
         "failure_chain": engine_errors,
         "followed_results": followed_results,
