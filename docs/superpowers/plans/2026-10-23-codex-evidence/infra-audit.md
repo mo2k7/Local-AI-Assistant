@@ -188,7 +188,7 @@ The passing controls do not override the full-baseline failures documented in `b
   owned future and removes only its own registration; external cancellation and transport errors
   propagate. A typed reply plus explicit timeout flag replaces the incompatible object sentinel,
   also clearing the original mypy error. Tests use fixture payloads only, never a screen or app.
-- Fix commit: pending.
+- Fix commit: `8287543`.
 
 ### I10 — Medium: cancellation while dispatching a device tool leaks its future
 
@@ -199,6 +199,17 @@ The passing controls do not override the full-baseline failures documented in `b
 - Expected: pending state is cleaned on every exit, even during dispatch; Stop remains cancellation.
 - Fix in Task 3: one lifecycle try/finally and deadline around send plus reply, cancel unfinished
   futures, and propagate CancelledError rather than turning owner cancellation into normal success.
+- Implemented: the configured deadline covers dispatch and reply, with unconditional owned-future
+  cleanup for send errors, reply errors, timeout and cancellation. Stop propagates as CancelledError.
+  A failed device operation never reexecutes on the local machine. Replies arriving during dispatch
+  remain valid; late replies after timeout are rejected.
+- Active-path follow-through: this checkout does not instantiate DeviceToolRouter. The actual mobile
+  branch duplicates its lifecycle in `core/orchestrator.py:2300`. Local IPC tests reproduced the
+  same five failures there (cancel during send/reply, send failure, deadline during send/reply),
+  with a successful wire reply as control. The owner later requested all failures repaired; the
+  matching lifecycle correction is therefore applied narrowly to that branch as well, overriding
+  its earlier report-only scope for this defect. No routing fallback or adapter import was added.
+  Tests use a scripted model, loopback IPC and temporary encrypted stores, never the GUI app.
 - Fix commit: pending.
 
 ### I11 — Medium: Teacher Mode runs synchronous note storage on the asyncio loop
@@ -291,9 +302,17 @@ external site, real user document or other worktree was modified by these probes
   mypy remains the one pending read_screen error. Concurrent legacy migration and failed-migration
   preservation are covered.
 
-- I9 implementation: RED8 failures/2 controls; focused37 passed in1.56s, including lifecycle and
+- I9 `8287543`: RED8 failures/2 controls; focused37 passed in1.56s, including lifecycle and
   architecture checks. Full5032passed25failed8skipped467.43s (wall469.237s). This run had24 known
   WebKit/OCR failures (the0.25s deadline case passed), and a newly observed replay-benchmark timing
   failure: rename_files92.66ms/turn exceeds its80ms budget. Keep that budget intact and investigate;
   the prior proxy race still requires its reproduced fix even though this run passed that test.
   Ruffclean; mypy now succeeds with zero errors across187 source files.
+
+- I10 implementation: router RED5/3 controls; actual prompt-path RED5/1 control; final focused49
+  passed in6.46s, including local IPC and architecture checks. Final full5046passed25failed8skipped
+  446.52s (wall448.959s):24 known WebKit/OCR failures plus the replay timing failure. A temporary
+  observer measured GC/CPU timings without changing assertions, budgets, coverage or GC settings;
+  its evidence is diagnostic, and the final baseline must also pass without it. Earlier router-only
+  full5040passed25failed499.00s is superseded. Ruffclean; mypy zero errors. The lifecycle repair covers
+  both the standalone router and the actual inline mobile dispatch, with no local reexecution.
