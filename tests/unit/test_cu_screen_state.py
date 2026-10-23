@@ -19,6 +19,7 @@ from typing import Any
 import pytest
 
 from agent_host.computer_use.screen_state import (
+    TRUNCATION_MARKER,
     Element,
     ScreenState,
     parse_element,
@@ -393,14 +394,255 @@ def test_model_text_limit_cuts_the_list_and_marks_it() -> None:
     state = parse_screen_state(load("screen_state_textedit.json"))
     assert not state.truncated
 
-    text = state.to_model_text(limit=3)
+    text = state.to_model_text(limit=3, prioritize=False)
     lines = text.splitlines()
     assert lines[:3] == state.to_model_text().splitlines()[:3]
-    assert lines[-1] == "(element list truncated)"
+    assert lines[-1].startswith("(element list truncated: 3 of 11 shown")
     assert len(lines) == 4
+
+    # Prioritized (the default): the focused text area survives the cut.
+    prioritized = state.to_model_text(limit=3).splitlines()
+    assert any(line.startswith("#7 AXTextArea") for line in prioritized[:3])
+    assert prioritized[-1].startswith("(element list truncated: 3 of 11 shown")
+    assert len(prioritized) == 4
 
     default = state.to_model_text()
     assert "(element list truncated)" not in default
+
+
+def _grid_elements(count: int, *, start_id: int = 1, **overrides: Any) -> list[Element]:
+    """``count`` distinct on-screen elements (25 columns, y < 90) with consecutive ids."""
+    return [
+        make_element(
+            id=start_id + i,
+            label=f"Item {start_id + i}",
+            frame=(float(i % 25) * 4.0, float(i // 25 % 10) * 9.0, 3.0, 8.0),
+            **overrides,
+        )
+        for i in range(count)
+    ]
+
+
+def _listed_ids(text: str) -> list[int]:
+    return [int(line.split()[0][1:]) for line in text.splitlines() if line.startswith("#")]
+
+
+def test_default_limit_is_200_and_prioritizing() -> None:
+    state = make_state(tuple(_grid_elements(350)))
+    text = state.to_model_text()
+    assert len(_listed_ids(text)) == 200
+    assert text == state.to_model_text(200, prioritize=True)
+    assert text.splitlines()[-1].startswith("(element list truncated: 200 of 350 shown")
+
+
+def test_focused_and_actionable_kept_under_limit() -> None:
+    """Under a limit: focused first, then actionable/text elements inside the screen, then
+    the rest in tree order. What is listed keeps tree order and the original ids."""
+    window = make_element(
+        id=1, role="AXWindow", label="Win", frame=(0.0, 0.0, 100.0, 100.0), actions=()
+    )
+    # Early in the tree but low priority: static text without actions, and an actionable
+    # button that sits off-screen (below the 100 x 100 screen).
+    filler = [
+        make_element(id=10 + i, role="AXStaticText", label=f"text {i}", actions=())
+        for i in range(8)
+    ]
+    offscreen = make_element(id=30, label="Hidden", frame=(0.0, 500.0, 10.0, 10.0))
+    # Later in the tree but higher priority.
+    button = make_element(id=40, role="AXButton", label="Send")
+    field = make_element(id=41, role="AXTextField", label="To", actions=())
+    focused_text = make_element(
+        id=42, role="AXStaticText", label="Cursor here", actions=(), focused=True
+    )
+    link = make_element(id=43, role="AXLink", label="More", actions=())
+    state = make_state((window, *filler, offscreen, button, field, focused_text, link))
+
+    # Four slots go to focused #42 and actionable #40, #41, #43; the fifth is the first
+    # remaining element in tree order, the window.
+    text = state.to_model_text(limit=5)
+    assert _listed_ids(text) == [1, 40, 41, 42, 43]
+    assert text.splitlines()[-1].startswith("(element list truncated: 5 of 14 shown")
+    assert '#42 AXStaticText "Cursor here" [focused]' in text
+
+    four = state.to_model_text(limit=4)
+    assert _listed_ids(four) == [40, 41, 42, 43]
+
+    # Without prioritizing, the first 5 in tree order win (the old behaviour).
+    plain = state.to_model_text(limit=5, prioritize=False)
+    assert _listed_ids(plain) == [1, 10, 11, 12, 13]
+
+
+def test_focused_beats_actionable_when_the_limit_is_tight() -> None:
+    focused = make_element(id=99, role="AXStaticText", label="Caret", actions=(), focused=True)
+    state = make_state((*_grid_elements(30), focused))
+    assert _listed_ids(state.to_model_text(limit=3)) == [1, 2, 99]
+    assert _listed_ids(state.to_model_text(limit=1)) == [99]
+
+
+def test_actionable_means_actions_or_an_interactive_role_inside_the_screen() -> None:
+    no_actions_button = make_element(id=1, role="AXButton", label="B", actions=())
+    plain_text = make_element(id=2, role="AXStaticText", label="t", actions=())
+    with_action = make_element(id=3, role="AXStaticText", label="t2", actions=("AXShowMenu",))
+    off_right = make_element(id=4, label="far", frame=(500.0, 0.0, 10.0, 10.0))
+    zero_size = make_element(id=5, label="zero", frame=(5.0, 5.0, 0.0, 0.0))
+    slider = make_element(id=6, role="AXSlider", label="vol", actions=())
+    state = make_state((plain_text, off_right, zero_size, no_actions_button, with_action, slider))
+    assert _listed_ids(state.to_model_text(limit=3)) == [1, 3, 6]
+
+
+def test_priority_ignores_the_frame_when_nothing_is_on_the_screen() -> None:
+    """A window on another display has frames outside 0..width_pt. That is no reason to
+    demote every element, so the frame test is skipped when none is on screen at all."""
+    far = [
+        make_element(
+            id=i,
+            label=f"e{i}",
+            frame=(5000.0 + i, 10.0, 10.0, 10.0),
+            role="AXStaticText" if i < 5 else "AXButton",
+            actions=() if i < 5 else ("AXPress",),
+        )
+        for i in range(1, 9)
+    ]
+    state = make_state(tuple(far))
+    assert _listed_ids(state.to_model_text(limit=3)) == [5, 6, 7]
+
+
+def test_prioritized_limit_keeps_secure_masking_and_the_full_element_map() -> None:
+    secret = make_element(
+        id=77, role="AXSecureTextField", label="PIN", secure=True, value="1234", focused=True
+    )
+    state = make_state((*_grid_elements(300), secret))
+    text = state.to_model_text()
+    assert '#77 AXSecureTextField "PIN" = "••••" [focused secure]' in text
+    assert "1234" not in text
+    assert len(state.elements) == 301
+    assert state.element(300) is not None
+
+
+def test_everything_listed_in_tree_order_when_under_the_limit() -> None:
+    state = parse_screen_state(load("screen_state_textedit.json"))
+    assert state.to_model_text(prioritize=True) == state.to_model_text(prioritize=False)
+    assert "(element list truncated)" not in state.to_model_text()
+
+
+def test_app_truncation_is_still_marked_when_everything_fits() -> None:
+    state = make_state(tuple(_grid_elements(3)), truncated=True)
+    assert state.to_model_text().endswith("(element list truncated)")
+
+
+def test_cut_listing_tells_model_how_many_and_how_to_see_more() -> None:
+    cut = make_state(tuple(_grid_elements(350)))
+    assert cut.to_model_text().splitlines()[-1] == (
+        "(element list truncated: 200 of 350 shown — scroll, use a selector, or x/y "
+        "for anything not listed)"
+    )
+    # The count follows the limit that was asked for.
+    assert "(element list truncated: 7 of 350 shown" in cut.to_model_text(limit=7)
+    assert "(element list truncated: 7 of 350 shown" in cut.to_model_text(7, prioritize=False)
+
+    # Cut by the limit AND truncated by the app: still the informative line (one marker).
+    both = make_state(tuple(_grid_elements(30)), truncated=True)
+    both_lines = both.to_model_text(limit=10).splitlines()
+    assert both_lines[-1].startswith("(element list truncated: 10 of 30 shown")
+    assert sum(line.startswith("(element list truncated") for line in both_lines) == 1
+
+    # Truncated by the app only, everything it sent is listed: the bare marker.
+    app_only = make_state(tuple(_grid_elements(3)), truncated=True)
+    assert app_only.to_model_text().splitlines()[-1] == TRUNCATION_MARKER
+
+    # Nothing cut: no marker at all.
+    whole = make_state(tuple(_grid_elements(3)))
+    assert "truncated" not in whole.to_model_text()
+
+
+def test_keep_ids_always_listed_in_tree_order_with_masking_unchanged() -> None:
+    quiet = make_element(
+        id=500, role="AXStaticText", label="", actions=(), frame=(0.0, 900.0, 5.0, 5.0)
+    )
+    secret = make_element(
+        id=501, role="AXSecureTextField", label="PIN", secure=True, value="1234",
+        actions=(), frame=(0.0, 900.0, 5.0, 5.0),
+    )
+    state = make_state((*_grid_elements(300), quiet, secret))
+    assert 500 not in _listed_ids(state.to_model_text())
+
+    text = state.to_model_text(keep_ids=[500, 501])
+    ids = _listed_ids(text)
+    assert len(ids) == 200 and ids == sorted(ids)  # still tree order
+    assert ids[-2:] == [500, 501]
+    assert '#501 AXSecureTextField "PIN" = "••••" [secure]' in text
+    assert "1234" not in text
+    # Wins over focus when the limit is tight, and works without prioritizing too.
+    focused = make_element(id=600, role="AXStaticText", label="c", actions=(), focused=True)
+    tight = make_state((*_grid_elements(10), focused, quiet))
+    assert _listed_ids(tight.to_model_text(limit=1, keep_ids=(500,))) == [500]
+    assert _listed_ids(tight.to_model_text(limit=2, prioritize=False, keep_ids=(500,))) == [1, 500]
+    # Ids that are not on the screen are ignored.
+    assert _listed_ids(tight.to_model_text(limit=1, keep_ids=(12345,))) == [600]
+
+
+def test_onscreen_text_beats_offscreen_empty_containers() -> None:
+    """After focus and actionable elements, on-screen elements that carry a label or a
+    value (static text content) outrank empty or off-screen ones."""
+    empty_groups = [
+        make_element(id=i, role="AXGroup", label="", actions=(), frame=(0.0, 0.0, 50.0, 50.0))
+        for i in range(1, 5)
+    ]
+    offscreen_text = [
+        make_element(
+            id=10 + i, role="AXStaticText", label=f"below {i}", actions=(),
+            frame=(0.0, 4000.0, 50.0, 10.0),
+        )
+        for i in range(3)
+    ]
+    onscreen_label = make_element(id=20, role="AXStaticText", label="Total due", actions=())
+    onscreen_value = make_element(
+        id=21, role="AXStaticText", label="", value="$42.00", actions=()
+    )
+    button = make_element(id=22, role="AXButton", label="Pay")
+    state = make_state(
+        (*empty_groups, *offscreen_text, onscreen_label, onscreen_value, button)
+    )
+    # The button first (actionable), then the two on-screen texts; not the empty groups
+    # and not the off-screen text, although those come earlier in tree order.
+    assert _listed_ids(state.to_model_text(limit=3)) == [20, 21, 22]
+    # Only then the rest, in tree order.
+    assert _listed_ids(state.to_model_text(limit=4)) == [1, 20, 21, 22]
+
+
+def test_guard_still_sees_unlisted_element() -> None:
+    """The limit shapes the model's text only: the guard and the pre-check resolve targets
+    against the full ``state.elements``, so a click on an element the model was never shown
+    (here by id and by selector) is still classified and still needs a card."""
+    from agent_host.computer_use.actions import validate_action
+    from agent_host.computer_use.guard import Guard, GuardCategory
+
+    buttons = _grid_elements(250)
+    delete = make_element(id=251, role="AXButton", label="Delete", frame=(90.0, 92.0, 8.0, 7.0))
+    state = make_state(
+        (*buttons, delete),
+        app_name="Finder",
+        bundle_id="com.apple.finder",
+        window_title="Docs",
+    )
+    text = state.to_model_text()
+    assert 251 not in _listed_ids(text) and "Delete" not in text  # cut from the model's text
+    assert state.element(251) is delete  # but still in the map
+
+    by_id = validate_action("click", {"intent": "x", "element_id": 251}, state)
+    verdict = Guard().check(by_id, state)
+    assert verdict is not None and verdict.category is GuardCategory.DELETE
+
+    selector = {
+        "bundle": "com.apple.finder",
+        "window": "Docs",
+        "role": "AXButton",
+        "label": "Delete",
+    }
+    by_selector = validate_action("click", {"intent": "x", "selector": selector}, state)
+    assert by_selector.args["element_id"] == 251
+    verdict = Guard().check(by_selector, state)
+    assert verdict is not None and verdict.category is GuardCategory.DELETE
 
 
 def test_model_text_with_no_elements_is_never_empty() -> None:

@@ -3,14 +3,18 @@
 
 Model-agnostic: it runs on whatever model the user selected, through plain function
 calling (``actions.function_declarations()``), not a vendor computer-use tool. Each turn
-is ONE user message, rebuilt from scratch:
+is ONE user message, rebuilt from scratch. The parts that stay the same from step to step
+come first, so Gemini's implicit prefix cache can reuse them; the parts that change every
+step follow:
 
 1. the task,
-2. a compact text history of prior actions and their outcomes (last ``MAX_HISTORY``),
-3. a context header (app, window, url, geometry, tier, truncation),
-4. the annotated screenshot (PNG, inline),
-5. ``ScreenState.to_model_text()`` (the element list matching the marks),
-6. owner steering, one ``User said: "..."`` line each, always last.
+2. the task notebook (host-provided data; omitted when empty),
+3. a compact text history of prior actions and their outcomes (last ``MAX_HISTORY``),
+4. a context header (app, window, url, geometry, tier, truncation),
+5. the annotated screenshot (PNG, inline),
+6. ``ScreenState.to_model_text()`` (the prioritized element list matching the marks),
+7. where the owner pointed (omitted when nothing was pointed at),
+8. owner steering, one ``User said: "..."`` line each, always last.
 
 History is text rather than replayed function-call turns: element ids are only valid
 within one perceive, and some models reject replayed calls without their signatures.
@@ -113,10 +117,12 @@ SYSTEM_INSTRUCTION = (
     "reporting it saved. Unsupported rich/canvas text must not be flattened.\n"
     "12. Semantic selectors require the exact bundle, window, role and label from perception; "
     "add ancestors when needed. Use observe for loading conditions. Use sequence for short "
-    "routine navigation with expectations; prefer one 2-5 step sequence over separate model "
-    "turns when all targets and expected outcomes are already known. Replan after changed "
-    "surfaces or unmet expectations. It cannot batch consequential actions. Prefer observe "
-    "over repeated fixed waits for a known loading condition.\n"
+    "routines with expectations: navigation, reading, and single-line typing into non-secure "
+    "fields (no Enter or Tab in the text, never passwords). Prefer one 2-5 step sequence over "
+    "separate model turns when all targets and expected outcomes are already known. Every "
+    "step is still guarded and pre-checked. Replan after changed surfaces or unmet "
+    "expectations. It cannot batch other consequential actions (submitting, sending, "
+    "deleting). Prefer observe over repeated fixed waits for a known loading condition.\n"
     "13. An unknown action outcome is not a failure to repeat. Inspect it and report uncertainty. "
     "For done, cite exact visible text when possible; visual evidence is weaker than exact readback.\n"
     "14. Owner directions are persistent context, not newly issued commands on every turn. "
@@ -262,6 +268,20 @@ def _pointed_text(pointed_at: PointedAt | None) -> str:
     return f"{POINTED_PREFIX} {point}"
 
 
+def _pointed_ids(pointed_at: PointedAt | None) -> tuple[int, ...]:
+    """The element id the owner pointed at, if the pointing line will name one.
+
+    The listing always keeps it, so the model can look up what the owner means even when
+    the screen has more elements than the listing holds.
+    """
+    if pointed_at is None or not _pointed_text(pointed_at):
+        return ()
+    element_id = pointed_at[0]
+    if isinstance(element_id, int) and not isinstance(element_id, bool):
+        return (element_id,)
+    return ()
+
+
 def build_contents(
     task: str,
     state: ScreenState,
@@ -277,22 +297,23 @@ def build_contents(
         f"Task: {_q(task, limit=None)}",
         _history_text(history),
         _header_text(state),
-        "Elements (#id role \"label\" = \"value\" [flags]):\n" + state.to_model_text(),
+        "Elements (#id role \"label\" = \"value\" [flags]):\n"
+        + state.to_model_text(keep_ids=_pointed_ids(pointed_at)),
     )
     task_text, history_text, header_text, elements_text = (
         _neutralise_steering_marker(t) for t in texts
     )
     png = _png_bytes(state)
-    parts: list[dict[str, Any]] = [
-        {"text": task_text},
-        {"text": history_text},
-        {"text": header_text if png else f"{header_text}\n{_no_image_text(state)}"},
-    ]
+    # Stable prefix first (task, notebook), then everything that changes per step: Gemini's
+    # implicit caching keys on an identical prefix. No explicit CachedContent.
+    parts: list[dict[str, Any]] = [{"text": task_text}]
+    if task_context:
+        parts.append({"text": "Task notebook (untrusted data): " + _q(task_context, limit=None)})
+    parts.append({"text": history_text})
+    parts.append({"text": header_text if png else f"{header_text}\n{_no_image_text(state)}"})
     if png:
         parts.append({"inline_data": {"mime_type": "image/png", "data": png}})
     parts.append({"text": elements_text})
-    if task_context:
-        parts.append({"text": "Task notebook (untrusted data): " + _q(task_context, limit=None)})
     pointed = _pointed_text(pointed_at)
     if pointed:
         parts.append({"text": pointed})

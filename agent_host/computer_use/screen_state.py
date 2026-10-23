@@ -23,18 +23,30 @@ import hashlib
 import json
 import math
 import re
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
 #: What a secure field's value is replaced with in text shown to the model.
 SECURE_MASK = "••••"
-#: Last line of ``to_model_text`` when the element list is incomplete.
+#: Last line of ``to_model_text`` when the app capped the list but every element it sent is
+#: shown. When ``to_model_text`` itself cuts the list, ``_cut_marker`` says how many and why.
 TRUNCATION_MARKER = "(element list truncated)"
 #: Shown instead of an empty string when there are no elements (e.g. canvas apps).
 NO_ELEMENTS_LINE = "(no accessible elements)"
 
 TIERS = ("ax", "canvas")
+
+#: How many elements ``to_model_text`` lists by default (the model's text only: the guard and
+#: the pre-check always resolve targets against the full ``ScreenState.elements``).
+MODEL_TEXT_LIMIT = 200
+#: Roles that count as actionable (or as text entry) even when the app reports no AX actions.
+ACTIONABLE_ROLES = frozenset(
+    {
+        "AXButton", "AXLink", "AXTextField", "AXTextArea", "AXCheckBox", "AXRadioButton",
+        "AXPopUpButton", "AXMenuItem", "AXComboBox", "AXSearchField", "AXSlider", "AXTab",
+    }
+)
 
 _SECURE_ROLE = "AXSecureTextField"
 _MAX_RENDERED_CHARS = 200
@@ -126,25 +138,114 @@ class ScreenState:
         )
         return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
-    def to_model_text(self, limit: int = 400) -> str:
+    def to_model_text(
+        self,
+        limit: int = MODEL_TEXT_LIMIT,
+        *,
+        prioritize: bool = True,
+        keep_ids: Collection[int] = (),
+    ) -> str:
         """The element list as the model reads it: one line per element.
 
         ``#id role "label" = "value" [flags]`` — the ``= "value"`` part is omitted when the
         value is empty, a secure field's value is always shown as ``"••••"``, and flags
         (``focused``, ``selected``, ``disabled``, ``secure``, ``sel=loc,len``) are omitted
-        when none apply. At most ``limit`` elements are listed; if the list was cut (by
-        ``limit`` or by the app's own cap) the last line is ``(element list truncated)``.
+        when none apply. At most ``limit`` elements are listed.
+
+        If this method cuts the list (``limit``) the last line is
+        ``(element list truncated: N of M shown - scroll, use a selector, or x/y for anything
+        not listed)``. If only the app capped the list, it is the bare
+        ``(element list truncated)``.
+
+        With ``prioritize`` (the default) a cut keeps the elements most likely to matter (see
+        ``_select``): first ``keep_ids``, then the focused ones, then the actionable ones that
+        are on the screen, then on-screen text, then the rest in tree order. Without it the
+        first ``limit`` elements in tree order are kept. ``keep_ids`` (for example the element
+        the owner pointed at) are kept first in either mode. Either way the elements that are
+        listed stay in tree order and keep their ids, so the numbers on the screenshot marks
+        still match. Only this text is shortened: the guard, the pre-check and selector
+        resolution use ``self.elements``.
         """
-        shown = self.elements[: max(limit, 0)]
+        shown = _select(self, max(limit, 0), prioritize, frozenset(keep_ids))
         lines = [_element_line(el) for el in shown]
         if not lines:
             lines.append(NO_ELEMENTS_LINE)
-        if self.truncated or len(shown) < len(self.elements):
+        if len(shown) < len(self.elements):
+            lines.append(_cut_marker(len(shown), len(self.elements)))
+        elif self.truncated:
             lines.append(TRUNCATION_MARKER)
         return "\n".join(lines)
 
 
 # --- rendering ------------------------------------------------------------------------
+
+
+def _is_actionable(el: Element) -> bool:
+    """Something the model might act on: any AX action, or an interactive/text-entry role."""
+    return bool(el.actions) or el.role in ACTIONABLE_ROLES
+
+
+def _on_screen(el: Element, width: float, height: float) -> bool:
+    """Whether ``el`` has a non-empty frame overlapping the screen rectangle ``0..w, 0..h``."""
+    x, y, w, h = el.frame
+    return w > 0 and h > 0 and x < width and y < height and x + w > 0 and y + h > 0
+
+
+def _cut_marker(shown: int, total: int) -> str:
+    """The last line when ``to_model_text`` listed ``shown`` of ``total`` elements."""
+    return (
+        f"(element list truncated: {shown} of {total} shown \u2014 scroll, use a selector, "
+        "or x/y for anything not listed)"
+    )
+
+
+def _select(
+    state: ScreenState, limit: int, prioritize: bool, keep_ids: frozenset[int]
+) -> tuple[Element, ...]:
+    """At most ``limit`` elements, chosen by priority and returned in tree order.
+
+    Nothing is dropped while the list fits. Otherwise, highest priority first (ties broken
+    by tree order within each class):
+
+    0. elements whose id is in ``keep_ids`` (always, in either mode);
+    1. focused elements;
+    2. actionable elements (a non-empty ``actions`` tuple, or one of ``ACTIONABLE_ROLES``,
+       which include the text-entry roles) inside the window frame, meaning the frame is
+       non-empty and overlaps the screen rectangle ``0..width_pt`` x ``0..height_pt``
+       (the payload carries no separate window frame; elements scrolled out of view, in
+       an off-screen list row, say, fall outside it);
+    3. other elements inside the window frame that have a label or a value (static text
+       content and the like), so they outrank empty containers and off-screen elements;
+    4. everything else.
+
+    If no element at all overlaps the screen (a window on another display), the frame test
+    is skipped rather than demoting every element. Without ``prioritize`` the only
+    distinction is class 0 versus the rest, i.e. tree order.
+    """
+    elements = state.elements
+    if len(elements) <= limit:
+        return elements
+    width, height = float(state.width_pt), float(state.height_pt)
+    on_screen = [_on_screen(el, width, height) for el in elements] if prioritize else []
+    frame_known = any(on_screen)
+
+    def rank(i: int) -> int:
+        el = elements[i]
+        if el.id in keep_ids:
+            return 0
+        if not prioritize:
+            return 1
+        if el.focused:
+            return 1
+        inside = on_screen[i] or not frame_known
+        if inside and _is_actionable(el):
+            return 2
+        if inside and (el.label or el.value):
+            return 3
+        return 4
+
+    keep = sorted(sorted(range(len(elements)), key=rank)[:limit])
+    return tuple(elements[i] for i in keep)
 
 
 def _quote(text: str) -> str:
