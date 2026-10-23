@@ -502,11 +502,6 @@ GIT_CONFIG_FORM_TEXT = (
     "changes git configuration in a form that can't get a grant: run that single git "
     "command on its own (no `&&`, `;`, pipes, redirects or variables)"
 )
-#: Subcommands whose config writes are git's own, well-defined ones (Rulings 60/60b/60c).
-_GIT_CONFIG_WRITERS = frozenset({
-    "config", "remote", "branch", "checkout", "switch", "submodule", "sparse-checkout",
-    "fetch", "push", "pull", "maintenance",
-})
 
 
 def git_config_key_safe(key: str) -> bool:
@@ -529,9 +524,111 @@ class GitConfigRun:
     paths: tuple[str, ...]
 
 
+@dataclass(frozen=True)
+class _GitArgvTable:
+    """Ruling 77h: the exact argv a config-writing git subcommand may take. ``verbs``
+    (when set) must be the first positional; ``valued`` options take the next word or
+    ``--opt=value``; ``eq_only`` options are allowed only as ``--opt=value``."""
+
+    flags: frozenset[str]
+    valued: frozenset[str] = frozenset()
+    eq_only: frozenset[str] = frozenset()
+    verbs: frozenset[str] | None = None
+    verb_optional: bool = False
+    max_positionals: int = 4
+
+
+#: Ruling 77h: identical in the app (ShellSession.gitConfigTables); a cross-language fixture
+#: (tests/fixtures/shell/grant_rules.json "git_config_argv") pins both. Deliberately absent:
+#: --receive-pack, --upload-pack, -u for fetch/pull, --exec, -c/--config, --template,
+#: submodule foreach/update/add, --recurse-submodules, --upload-archive, --file/--global.
+GIT_CONFIG_TABLES: dict[str, _GitArgvTable] = {
+    "config": _GitArgvTable(
+        flags=frozenset({"--local", "--add", "--replace-all", "--unset", "--unset-all", "--bool",
+                         "--int", "--bool-or-int", "--all", "--append"}),
+        valued=frozenset({"--type", "--comment", "--value"}),
+        verbs=frozenset({"set", "unset"}), verb_optional=True, max_positionals=4),
+    "remote": _GitArgvTable(
+        flags=frozenset({"--tags", "--no-tags", "--push", "--add", "--delete", "-a", "--auto",
+                         "-d"}),
+        valued=frozenset({"-t", "--track", "-m", "--master"}),
+        verbs=frozenset({"add", "set-url", "rename", "remove", "rm", "set-branches", "set-head"}),
+        max_positionals=5),
+    "branch": _GitArgvTable(
+        flags=frozenset({"-m", "-M", "-c", "-C", "-d", "-D", "--delete", "--move", "--copy",
+                         "--force", "-f", "--unset-upstream", "--edit-description", "-t",
+                         "--track", "--no-track", "-q", "--quiet"}),
+        valued=frozenset({"-u", "--set-upstream-to"}), eq_only=frozenset({"--track"}),
+        max_positionals=2),
+    "checkout": _GitArgvTable(
+        flags=frozenset({"-t", "--track", "--no-track", "-q", "--quiet"}),
+        valued=frozenset({"-b", "-B"}), eq_only=frozenset({"--track"}), max_positionals=1),
+    "switch": _GitArgvTable(
+        flags=frozenset({"-t", "--track", "--no-track", "-q", "--quiet", "--guess",
+                         "--no-guess"}),
+        valued=frozenset({"-c", "-C", "--create", "--force-create"}),
+        eq_only=frozenset({"--track"}), max_positionals=1),
+    "submodule": _GitArgvTable(
+        flags=frozenset({"-q", "--quiet", "-f", "--force", "--all"}),
+        verbs=frozenset({"init", "sync", "deinit", "set-url"}), max_positionals=8),
+    "sparse-checkout": _GitArgvTable(
+        flags=frozenset({"--cone", "--no-cone", "--sparse-index", "--no-sparse-index"}),
+        verbs=frozenset({"init", "set", "add"}), max_positionals=16),
+    "fetch": _GitArgvTable(
+        flags=frozenset({"-q", "--quiet", "--prune", "-p", "--tags", "--no-tags",
+                         "--set-upstream"}),
+        valued=frozenset({"--filter", "--depth"}), max_positionals=4),
+    "push": _GitArgvTable(
+        flags=frozenset({"-u", "--set-upstream", "-q", "--quiet", "--tags", "--dry-run", "-n"}),
+        max_positionals=4),
+    "pull": _GitArgvTable(
+        flags=frozenset({"--set-upstream", "-q", "--quiet", "--rebase", "--no-rebase",
+                         "--ff-only", "--ff", "--no-ff"}),
+        max_positionals=3),
+}
+
+
+def git_config_argv_problem(argv: Sequence[str]) -> str | None:
+    """Ruling 77h: why ``argv`` is not exactly a table-allowed config-writing git command
+    (the app's ``ShellSession.gitConfigArgvProblem`` applies the same rules)."""
+    if len(argv) < 2 or argv[0] != "git" or argv[1] not in GIT_CONFIG_TABLES:
+        return GIT_CONFIG_FORM_TEXT
+    if any(not a or "::" in a or "\n" in a or "\t" in a for a in argv):
+        return GIT_CONFIG_UNSAFE_TEXT
+    table = GIT_CONFIG_TABLES[argv[1]]
+    positionals: list[str] = []
+    i = 2
+    while i < len(argv):
+        word = argv[i]
+        name, eq, _ = word.partition("=")
+        if word in table.flags:
+            pass
+        elif eq and name.startswith("--") and (name in table.valued or name in table.eq_only):
+            pass
+        elif word in table.valued:
+            if i + 1 >= len(argv) or argv[i + 1].startswith("-"):
+                return GIT_CONFIG_FORM_TEXT
+            i += 1
+        elif word.startswith("-"):
+            return GIT_CONFIG_FORM_TEXT
+        else:
+            positionals.append(word)
+        i += 1
+    if len(positionals) > table.max_positionals:
+        return GIT_CONFIG_FORM_TEXT
+    if table.verbs is not None:
+        if positionals and positionals[0] in table.verbs:
+            positionals = positionals[1:]
+        elif not table.verb_optional:
+            return GIT_CONFIG_FORM_TEXT
+    if argv[1] == "config" and (not positionals or not git_config_key_safe(positionals[0])):
+        return GIT_CONFIG_UNSAFE_TEXT
+    return None
+
+
 def git_config_run(command: str, config_paths: Sequence[str]) -> GitConfigRun | str:
     """The argv run for a command whose classification needs ``config_paths`` (exact
-    ``<gitdir>/config`` paths), or why it gets no grant."""
+    ``<gitdir>/config`` paths), or why it gets no grant (Rulings 77g, 77h)."""
     commands = simple_commands(command)
     if commands is None or len(commands) != 1 or set(command) & _SHELL_SYNTAX:
         return GIT_CONFIG_FORM_TEXT
@@ -539,27 +636,9 @@ def git_config_run(command: str, config_paths: Sequence[str]) -> GitConfigRun | 
         words = shlex.split(command)
     except ValueError:
         return GIT_CONFIG_FORM_TEXT
-    if len(words) < 2 or words[0] != "git" or words[1] not in _GIT_CONFIG_WRITERS:
-        return GIT_CONFIG_FORM_TEXT
-    sub, rest = words[1], words[2:]
-    if sub == "config":
-        if any(w in ("--global", "--system", "--file", "-f", "--blob", "--worktree") or
-               w.startswith(("--file=", "--blob=")) for w in rest):
-            return GIT_CONFIG_UNSAFE_TEXT
-        args = [w for w in rest if not w.startswith("-")]
-        if args and args[0] in ("set", "unset", "get", "list", "rename-section",
-                                "remove-section", "edit"):
-            if args[0] in ("rename-section", "remove-section", "edit"):
-                return GIT_CONFIG_UNSAFE_TEXT
-            args = args[1:]
-        if any(w in ("-e", "--edit", "--rename-section", "--remove-section") for w in rest):
-            return GIT_CONFIG_UNSAFE_TEXT
-        if not args or not git_config_key_safe(args[0]):
-            return GIT_CONFIG_UNSAFE_TEXT
-        if any("::" in value for value in args[1:]):
-            return GIT_CONFIG_UNSAFE_TEXT
-    if sub == "remote" and any("::" in w for w in rest):
-        return "adds a remote with an ext:: or fd:: transport, which can run a program"
+    problem = git_config_argv_problem(words)
+    if problem is not None:
+        return problem
     paths = tuple(p for p in config_paths if os.path.basename(p) == "config")
     if not paths:
         return GIT_CONFIG_FORM_TEXT

@@ -809,10 +809,10 @@ async def test_card_lists_at_most_a_dozen_paths(h: Harness):
         f'[submodule "m{i}"]\n\tpath = mods/m{i}\n' for i in range(50)))
     await h.run("git submodule update --init")
     card = h.approver.requests[0]
-    listing = next(r for r in card.reasons if r.startswith("allows writes to:"))
-    assert listing.count(str(h.proj)) <= 12
-    # Ruling 77f: never a submodule's .git; the rest are still re-allowed.
-    assert not any(p.endswith("/.git") for p in h.app.runs[0]["extra_write_paths"])
+    # Rulings 77f/77h: `submodule update` is not a table-allowed config writer, so it gets no
+    # grant at all (and never a submodule's .git); the card says how to get one.
+    assert any("can't get a grant" in r for r in card.reasons)
+    assert h.app.runs[0]["extra_write_paths"] == [] and h.app.runs[0]["git_argv"] == []
 
 
 @pytest.mark.asyncio

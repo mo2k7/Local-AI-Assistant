@@ -411,3 +411,78 @@ def test_backend_applies_the_shared_grant_rules() -> None:
         assert git_config_key_safe(key), key
     for key in rules["git_config_keys"]["unsafe"]:
         assert not git_config_key_safe(key), key
+
+
+
+def _rules() -> dict:
+    import json
+
+    return json.loads((Path(__file__).resolve().parents[1] / "fixtures" / "shell" /
+                       "grant_rules.json").read_text())
+
+
+def test_backend_config_argv_tables_match_the_shared_fixture() -> None:
+    # Ruling 77h: the same cases run against the app (GrantRulesFixtureTests.swift).
+    from agent_host.adapters.tools.shell.command_parts import git_config_argv_problem
+
+    cases = _rules()["git_config_argv"]
+    for argv in cases["accepted"]:
+        assert git_config_argv_problem(argv) is None, argv
+    for argv in cases["refused"]:
+        assert git_config_argv_problem(argv) is not None, argv
+
+
+def test_fuzzed_config_argv_never_grants_an_option_outside_the_table() -> None:
+    import random
+
+    from agent_host.adapters.tools.shell.command_parts import (
+        GIT_CONFIG_TABLES,
+        git_config_argv_problem,
+    )
+
+    rng = random.Random(77)
+    hostile = ["--upload-pack", "--upload-pack=x", "--receive-pack=x", "--exec=x", "-c", "--config",
+               "--template=x", "--recurse-submodules", "--upload-archive", "-u", "--file=x", "-f",
+               "--global", "foreach", "update", "-x", "--", "-ufoo", "--unknown", "ext::x"]
+    for _ in range(4000):
+        sub = rng.choice(sorted(GIT_CONFIG_TABLES))
+        table = GIT_CONFIG_TABLES[sub]
+        pool = sorted(table.flags | table.valued) + [f"{o}=v" for o in sorted(table.valued |
+                                                                             table.eq_only)]
+        pool += hostile + ["user.name", "origin", "main", "x", "https://e.com/r.git"]
+        pool += sorted(table.verbs or [])
+        argv = ["git", sub] + [rng.choice(pool) for _ in range(rng.randint(0, 6))]
+        if git_config_argv_problem(argv) is not None:
+            continue
+        i = 2
+        while i < len(argv):
+            word = argv[i]
+            name = word.split("=", 1)[0]
+            if word.startswith("-"):
+                assert word in table.flags or name in table.valued or name in table.eq_only, argv
+                if word in table.valued:
+                    i += 1
+            i += 1
+        assert not any("::" in a for a in argv), argv
+
+
+def test_ssh_option_keys_are_an_allowlist(roots) -> None:
+    from agent_host.adapters.tools.shell.classifier import SSH_EXEC_REASON, classify
+    from agent_host.adapters.tools.shell.computer_use import OPTION_PROGRAM_REFUSAL
+
+    home, project, _ = roots
+    for command in ("ssh -o PKCS11Provider=/x.dylib host true", "ssh -o 'Include x' host true",
+                    "ssh -o ProxyJump=j host true", "ssh -o IdentityAgent=/s host true",
+                    "ssh -o ControlPath=/s host true", "ssh -o ControlMaster=yes host true",
+                    "ssh -o UserKnownHostsFile=/x host true", "ssh -o SecurityKeyProvider=x h t",
+                    "ssh -o 'KnownHostsCommand id' host true", "ssh -oLocalCommand=id host true",
+                    "ssh -o	ProxyCommand=id host true", "ssh -I lib.dylib host true",
+                    "scp -o ProxyCommand=id a h:b", "sftp -o ProxyCommand=id h",
+                    "rsync -e 'ssh -o Port=22' a h:b"):
+        result = classify(command, cwd=project, allowed_roots=[home], home=home)
+        assert not result.confident, command
+        assert narrow(command, home, project) == OPTION_PROGRAM_REFUSAL, command
+    for command in ("ssh -o Port=2222 -o BatchMode=yes host true",
+                    "ssh -o 'ConnectTimeout 5' -p 22 host true", "scp -o User=me a host:b"):
+        result = classify(command, cwd=project, allowed_roots=[home], home=home)
+        assert SSH_EXEC_REASON not in result.reasons, command

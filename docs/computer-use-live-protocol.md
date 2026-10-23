@@ -1094,7 +1094,10 @@ to use. A run that holds a write grant outside the allowed folders is never a ba
 existing repository's config is written the same way (R77g): only a single git command with a
 safe setting gets it, as `git_argv`, and computer use refuses any other command that needs it
 (a compound such as `git config … && sh x.sh`, an unsafe key such as `core.fsmonitor`, or an
-`ext::`/`fd::` remote).
+`ext::`/`fd::` remote, or any option outside the subcommand's exact table, R77h). ssh, scp and sftp
+`-o` keys are an allowlist (Port, User, ConnectTimeout, BatchMode, StrictHostKeyChecking,
+Compression, ServerAlive*, LogLevel, ConnectionAttempts); any other key, and `-F`, `-S`, `-I`, `-J`,
+is treated as running a program and refused (R77h).
 
 *Result report.* `computer.act_result.shell` `{cwd, exit_code, signal, duration_ms,
 truncated_bytes, timed_out, stopped, ran, git_quarantined}` says how a run that reached the shell

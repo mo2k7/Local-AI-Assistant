@@ -1058,31 +1058,49 @@ _RSYNC_KNOWN_LONG = frozenset({
 })
 _RSYNC_FLAG_LETTERS = frozenset("avrzqnPhcutlpogDHxRbkLKOmiEWSCI0123456789")
 #: ssh/scp/sftp ``-o`` keys that run a program.
-_SSH_EXEC_KEYS = frozenset({"proxycommand", "localcommand", "permitlocalcommand",
-                            "knownhostscommand", "proxyusefdpass", "remotecommand",
-                            "match"})
+#: Ruling 77h: the only ssh ``-o`` keys that keep confidence (none runs a program or names
+#: a file); every other key (ProxyCommand, LocalCommand, PermitLocalCommand,
+#: KnownHostsCommand, PKCS11Provider, SecurityKeyProvider, Include, Match, ProxyJump,
+#: IdentityAgent, ControlPath/Master, UserKnownHostsFile, ...) is dynamic code.
+_SSH_SAFE_KEYS = frozenset({
+    "port", "user", "connecttimeout", "batchmode", "stricthostkeychecking", "compression",
+    "serveraliveinterval", "serveralivecountmax", "loglevel", "connectionattempts",
+})
+#: ssh/scp/sftp short options that take a value; -F/-S/-I/-J are exec-capable.
+_SSH_VALUE_LETTERS = frozenset("bcDEeFiIJLlmOopPQRSWw")
+_SSH_EXEC_LETTERS = frozenset("FSIJ")
+
+
+def _ssh_option_key(value: str) -> str:
+    """The ``-o`` key: split on any whitespace or ``=``."""
+    return re.split(r"[\s=]", value.strip(), maxsplit=1)[0].lower()
 
 
 def _ssh_exec_options(args: Sequence[str]) -> bool:
-    """Ruling 77g (M2): an ssh/scp/sftp option that can run a program: ``-o`` with an exec
-    key (also glued, ``-oProxyCommand=…``), ``-F`` (a config file), ``-S`` (scp: the ssh
-    program), ``-J`` (a jump host's ssh)."""
-    for i, arg in enumerate(args):
+    """Ruling 77g/77h: an ssh/scp/sftp option that can run a program: ``-o`` with a key
+    outside the safe set (also glued, ``-oProxyCommand=…``), ``-F``, ``-S``, ``-I``, ``-J``."""
+    i = 0
+    while i < len(args):
+        arg = args[i]
         if not arg.startswith("-") or arg.startswith("--") or arg == "-":
+            i += 1
             continue
         letters = arg[1:]
         for j, ch in enumerate(letters):
-            if ch in "FSJ":
+            if ch in _SSH_EXEC_LETTERS:
                 return True
-            if ch == "o":
-                value = letters[j + 1:] or (args[i + 1] if i + 1 < len(args) else "")
-                key = value.replace("=", " ").split(" ", 1)[0].strip().lower()
-                if key in _SSH_EXEC_KEYS:
+            if ch in _SSH_VALUE_LETTERS:
+                value = letters[j + 1:]
+                if not value:
+                    i += 1
+                    value = args[i] if i < len(args) else ""
+                if ch == "o" and _ssh_option_key(value) not in _SSH_SAFE_KEYS:
                     return True
                 break
-            if ch in "iPcDlLRWbBEeIpQw":
-                break  # takes a value: the rest of the token is that value
+        i += 1
     return False
+
+
 _ZIP_EXEC_LONG = frozenset({"--unzip-command"})
 _ZIP_KNOWN_LONG = frozenset({
     "--recurse-paths", "--quiet", "--verbose", "--junk-paths", "--exclude", "--include",
