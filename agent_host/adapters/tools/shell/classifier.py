@@ -1861,7 +1861,9 @@ class _Analysis:
             else:
                 words, at, sub = self.git_hardening[0]
                 self.hardened = self._harden_git(words, at, sub)
-                self.hardened_prints_content = _git_prints_content(sub, words[at + 1:])
+                # Ruling 76b: blame prints file content, so the output filter applies.
+                self.hardened_prints_content = (_git_prints_content(sub, words[at + 1:])
+                                                or sub == "blame")
                 if self.hardened is None:  # git_read_only parsed it, so never expected
                     self.risky(f"git {sub} arguments can't be rebuilt safely")
 
@@ -1890,6 +1892,11 @@ class _Analysis:
             k += 1
         rest = words[at + 1:]
         head = [words[0], *_GIT_HARDENING_GLOBALS, *original_globals, sub]
+        if sub == "blame":  # Ruling 76b: rebuilt from its parsed parts
+            blame = _git_blame_args(rest)
+            if isinstance(blame, str):
+                return None
+            return shlex.join([*head, *blame[0], "--", blame[1]])
         if sub not in _GIT_DIFF_READS:
             return shlex.join([*head, *rest])
         parsed = _git_rev_args(sub, rest, self._git_path_exists(words[1:at]),
@@ -2246,6 +2253,13 @@ class _Analysis:
                 return
             # words[0] is the program, so the subcommand sits at words[i + 1].
             self.git_read_only(sub, rest, words, i + 1, depth, self._git_path_exists(args[:i]))
+            return
+        if sub == "blame":  # Ruling 76b: one path, allowlisted options, card-less
+            parsed_blame = _git_blame_args(rest)
+            if isinstance(parsed_blame, str):
+                self.risky(parsed_blame)
+            elif depth == 0:
+                self.git_hardening.append((words, i + 1, sub))
             return
         if low in _GIT_MUTATING:
             self.risky(f"changes git history or working tree (git {low})")
@@ -2906,6 +2920,43 @@ def _git_rev_args(
         revisions = [_peel_revision(left), _peel_revision(right)]
         paths_first = [path if relative else f":(top){path}"]
     return _GitRevArgs(tuple(options), tuple(revisions), tuple(paths_first + pathspecs))
+
+
+#: Ruling 76b: the git blame options a card-less blame may carry (none reads a file,
+#: runs a program or names a revision).
+_GIT_BLAME_FLAGS = frozenset({"-w", "-M", "-C", "-e", "-s", "-l", "-n", "-f", "-t", "-c", "-p",
+                              "--porcelain", "--line-porcelain", "--show-email", "--show-name",
+                              "--show-number", "--root", "--minimal"})
+_GIT_BLAME_RANGE = re.compile(r"[0-9]{1,9}(?:,[+-]?[0-9]{1,9})?")
+_GIT_BLAME_DATE = re.compile(r"--date=[a-z-]{1,20}")
+
+
+def _git_blame_args(rest: Sequence[str]) -> tuple[list[str], str] | str:
+    """Ruling 76b: ``(options, path)`` of a ``git blame`` that may run without a card (one
+    working-tree path, allowlisted options), else the reason it needs one."""
+    options: list[str] = []
+    paths: list[str] = []
+    after_dashes = False
+    i = 0
+    while i < len(rest):
+        word = rest[i]
+        if after_dashes or not word.startswith("-"):
+            paths.append(word)
+        elif word == "--":
+            after_dashes = True
+        elif word in _GIT_BLAME_FLAGS or _GIT_BLAME_DATE.fullmatch(word):
+            options.append(word)
+        elif word == "-L" and i + 1 < len(rest) and _GIT_BLAME_RANGE.fullmatch(rest[i + 1]):
+            options += [word, rest[i + 1]]
+            i += 1
+        elif word.startswith("-L") and _GIT_BLAME_RANGE.fullmatch(word[2:]):
+            options.append(word)
+        else:
+            return "runs git blame"
+        i += 1
+    if len(paths) != 1 or not paths[0] or _GLOB_CHARS & set(paths[0]) or ":(" in paths[0]:
+        return "runs git blame"
+    return options, paths[0]
 
 
 def _git_prints_content(sub: str, rest: Sequence[str]) -> bool:

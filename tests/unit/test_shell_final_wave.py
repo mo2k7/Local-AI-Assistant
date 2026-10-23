@@ -459,3 +459,28 @@ async def test_timeout_results_report_the_signal(h: Harness) -> None:  # noqa: F
     assert "SIGTERM" in result["summary"]
     h.app.done = {"timed_out": True, "exit_code": None, "signal": 9}
     assert (await h.run("ls -la"))["signal"] == "SIGKILL"
+
+
+# --- Ruling 76b: git blame <path> is a card-less read --------------------------------------
+
+
+def test_git_blame_of_a_path_is_a_card_less_hardened_read(tmp_path) -> None:
+    from agent_host.adapters.tools.shell.classifier import classify
+
+    root = tmp_path.resolve()
+    _git("init", "-q", cwd=root)
+    (root / "a.py").write_text("x\n")
+    (root / "config").mkdir()
+    (root / "config" / ".env").write_text("K=v\n")
+    for command in ("git blame a.py", "git blame -L 1,5 a.py", "git blame -w -M -- a.py",
+                    "git blame --date=short a.py"):
+        r = classify(command, cwd=root, allowed_roots=[root], home=root)
+        assert r.read_only and r.confident and r.refusal is None, (command, r.reasons)
+        assert r.output_filter == "git_sensitive", command
+        assert r.hardened_command and "core.hooksPath=/dev/null" in r.hardened_command, command
+        assert r.hardened_command.endswith("-- a.py"), r.hardened_command
+    for command in ("git blame config/.env", "git blame -S revs.txt a.py", "git blame HEAD a.py",
+                    "git blame --contents x a.py", "git blame '*.py'", "git blame",
+                    "git blame --ignore-revs-file f a.py", "git blame -L 'x' a.py"):
+        r = classify(command, cwd=root, allowed_roots=[root], home=root)
+        assert not (r.read_only and r.confident), command
