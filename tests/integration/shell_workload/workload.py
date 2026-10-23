@@ -23,6 +23,7 @@ import threading
 import time
 import uuid
 from collections.abc import Callable
+from contextlib import ExitStack
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import SimpleNamespace
@@ -275,12 +276,16 @@ class HarnessApp:
         self.cond = threading.Condition()
         self._write_lock = threading.Lock()
         self._stderr = open(log_path, "wb")  # noqa: SIM115 - closed in close()
-        self.proc = subprocess.Popen(
-            [str(binary), "--url", f"ws://127.0.0.1:{port}", "--token", token,
-             "--protocol", PROTOCOL_VERSION],
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self._stderr, env=env,
-            start_new_session=True,
-        )
+        try:
+            self.proc = subprocess.Popen(
+                [str(binary), "--url", f"ws://127.0.0.1:{port}", "--token", token,
+                 "--protocol", PROTOCOL_VERSION],
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self._stderr, env=env,
+                start_new_session=True,
+            )
+        except BaseException:
+            self._stderr.close()
+            raise
         self._reader = threading.Thread(target=self._read, name="harness-reader", daemon=True)
         self._reader.start()
 
@@ -464,18 +469,22 @@ class HarnessApp:
         )
 
     def close(self, timeout: float = 25.0) -> int | None:
-        if self.proc.poll() is None:
-            try:
-                self.op({"op": "quit"})
-            except (BrokenPipeError, OSError):
-                pass
-            try:
-                self.proc.wait(timeout)
-            except subprocess.TimeoutExpired:
-                os.killpg(self.proc.pid, signal.SIGKILL)
-                self.proc.wait(5)
-        self._reader.join(timeout=5)
-        self._stderr.close()
+        with ExitStack() as resources:
+            resources.callback(self._stderr.close)
+            for pipe in (self.proc.stdin, self.proc.stdout):
+                if pipe is not None:
+                    resources.callback(pipe.close)
+            if self.proc.poll() is None:
+                try:
+                    self.op({"op": "quit"})
+                except (BrokenPipeError, OSError):
+                    pass
+                try:
+                    self.proc.wait(timeout)
+                except subprocess.TimeoutExpired:
+                    os.killpg(self.proc.pid, signal.SIGKILL)
+                    self.proc.wait(5)
+            self._reader.join(timeout=5)
         return self.proc.returncode
 
 

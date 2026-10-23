@@ -332,8 +332,10 @@ test-only native file sandbox to browser workers. Repair pending.
 **R6 — the shell workload harness leaves its subprocess pipes open.** The stricter R4 run
 exposes unclosed stdin/stdout when the shared harness fixture is released. Three focused real
 temporary Python-worker tests fail: clean exit, already-exited child, and failed spawn leaking
-the separately opened stderr log. Required fix: explicit ownership of both pipes and the log;
-preserve process/reader cleanup and surface failures. No GUI app is used by these probes.
+the separately opened stderr log. Both pipes now close after process/reader shutdown, all three
+streams have cleanup ownership, and failed spawn closes the log before propagating the error.
+All three regressions pass with resource/unraisable warnings treated as errors; the strict full
+run also confirms the pipe warnings are gone. No GUI app is used by these probes.
 
 **R7 — mixed async test runners lose an implicitly created event loop.** A minimal transition
 from one pytest-asyncio test to one AnyIO test reproduces an unclosed event loop and both of its
@@ -344,9 +346,9 @@ test session begins with no implicit ambient loop and verify real plugin transit
 Repair pending; no warning suppression or application event-loop changes are proposed.
 
 The isolated WebKit2370 binary is missing. This is a dependency prerequisite, not a reproduced
-application bug. The last ordinary full run (R3) has22 WebKit-related failures. The stricter R4 full run has
-23 WebKit-related failures plus the two fixture cleanup errors above; the architecture assertion
-itself did not fail. OCR, proxy lifecycle and the unchanged replay timing checks remain green. Missing-browser timeout cases vary with process startup timing;
+application bug. The last ordinary full run (R3) has22 WebKit-related failures. The latest stricter full run
+(R6) has23 WebKit-related failures plus the R7 event-loop finalizer; the architecture assertion
+itself did not fail. SQLite and harness pipe leaks are repaired. OCR, proxy lifecycle and the unchanged replay timing checks remain green. Missing-browser timeout cases vary with process startup timing;
 a passing timeout case does not establish successful rendering.
 Read-only copying the installed dependency from the owner's Library was requested as a specific
 exception; no answer or permission is inferred, and no Library access/copy has occurred. The
@@ -440,10 +442,16 @@ external site, real user document or other worktree was modified by these probes
   non-browser failure, and source line coverage remains82%. Changed-file ruff clean. No benchmark
   threshold, functional assertion, coverage scope or application source was changed.
 
-- R4 (commit ID recorded in the next report update): strict diagnostic RED46 passed/20 teardown
+- R4 `2bb0eac`: strict diagnostic RED46 passed/20 teardown
   errors in2.52s; the same check after13 explicit connection closes passes46/46 in2.36s
   (wall26.177s). Changed-file ruff clean. Full with resource/unraisable warnings as errors:
   5085passed24failed8skipped1error480.44s (wall482.271s). The23 browser failures are the missing
   dependency; the remaining failure/error are R6/R7 cleanup warnings, not functional or
   architecture assertion failures. None of the36 prior SQLite warnings recurs. Those newly
   exposed owners are scheduled for separate fixes; the full-green gate remains unmet.
+
+- R6 (commit ID recorded in the next report update): RED3 failed in0.64s (wall1.342s); focused3
+  passed with strict resource/unraisable handling in0.53s (wall1.21s). Ruff clean. Full strict:
+  5089passed24failed8skipped462.56s (wall464.378s). XML confirms23 browser-dependency failures and
+  only the known R7 event-loop finalizer. The first computer-use integration test, previously
+  interrupted by harness pipe finalizers, now passes. No SQLite or Popen stream warning recurs.

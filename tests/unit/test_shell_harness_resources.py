@@ -1,0 +1,82 @@
+"""Real fixture subprocesses must release pipes as well as the child process."""
+
+import builtins
+import os
+import sys
+
+import pytest
+
+from tests.integration.shell_workload import workload
+
+
+@pytest.mark.parametrize("already_exited", [False, True])
+def test_harness_close_releases_both_pipes(tmp_path, already_exited):
+    executable = tmp_path / "fixture-worker"
+    body = (
+        "pass\n"
+        if already_exited
+        else (
+            "import json, sys\n"
+            "for line in sys.stdin:\n"
+            "    if json.loads(line).get('op') == 'quit':\n"
+            "        break\n"
+        )
+    )
+    executable.write_text(f"#!{sys.executable}\n" + body)
+    executable.chmod(0o700)
+    app = workload.HarnessApp(
+        executable,
+        port=1,
+        token="fixture-token",
+        owner=workload.Owner(),
+        log_path=tmp_path / "stderr.log",
+        env={
+            key: value
+            for key, value in os.environ.items()
+            if key
+            in {"PATH", "HOME", "TMPDIR", "CFFIXED_USER_HOME", "__CFPREFERENCES_AVOID_DAEMON"}
+        },
+    )
+    try:
+        if already_exited:
+            app.proc.wait(timeout=5)
+        assert app.close(timeout=5) == 0
+        assert app.proc.stdin.closed
+        assert app.proc.stdout.closed
+        assert app._stderr.closed
+        assert not app._reader.is_alive()
+        assert app.close(timeout=5) == 0
+    finally:
+        app.close(timeout=5)
+        # Keep the RED version safe: assertions happen before this cleanup.
+        app.proc.stdin.close()
+        app.proc.stdout.close()
+
+
+def test_failed_harness_launch_closes_its_log(tmp_path, monkeypatch):
+    opened = []
+
+    def recording_open(*args, **kwargs):
+        handle = builtins.open(*args, **kwargs)
+        opened.append(handle)
+        return handle
+
+    def failed_launch(*_args, **_kwargs):
+        raise OSError("fixture spawn failure")
+
+    monkeypatch.setattr(workload, "open", recording_open, raising=False)
+    monkeypatch.setattr(workload.subprocess, "Popen", failed_launch)
+    try:
+        with pytest.raises(OSError, match="fixture spawn failure"):
+            workload.HarnessApp(
+                tmp_path / "unused",
+                port=1,
+                token="fixture-token",
+                env={},
+                owner=workload.Owner(),
+                log_path=tmp_path / "stderr.log",
+            )
+        assert opened and all(handle.closed for handle in opened)
+    finally:
+        for handle in opened:
+            handle.close()
