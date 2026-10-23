@@ -107,6 +107,9 @@ enum SandboxProfile {
 
     static var gitChildDenyRegexes: [String] { gitChildRegexSources.map { "(regex \(quote($0)))" } }
 
+    /// Every `.git` entry itself (any case).
+    static var gitEntryDenyRegex: String { "(regex \(quote(#"/\."# + ci("git") + "$")))" }
+
     /// The path's last component is `.git` (any case).
     static func isGitDirectory(_ url: URL) -> Bool {
         (canonicalPath(url.path) ?? url.path).split(separator: "/").last?.lowercased() == ".git"
@@ -151,9 +154,11 @@ enum SandboxProfile {
 
         // extraWritePaths (approved, per run) may re-allow a specific denied
         // path — e.g. `<repo>/.git/config` for one `git remote add`.
-        let extra = extraWritePaths.flatMap { allowFilters($0, directory: isGrantFolder($0)) }
-        if !extra.isEmpty {
-            lines.append("(allow file-write* " + extra.joined(separator: " ") + ")")
+        // A `.git` is never granted here: only a NEW one, below (Ruling 77d).
+        let extra = extraWritePaths.filter { !isGitDirectory($0) }
+            .flatMap { allowFilters($0, directory: isGrantFolder($0)) }
+        if !extraWritePaths.isEmpty {
+            if !extra.isEmpty { lines.append("(allow file-write* " + extra.joined(separator: " ") + ")") }
             // Ruling 77: a grant never re-opens anything protected beneath it …
             lines.append("(deny file-write* " + denied.joined(separator: " ") + ")")
             // … unless that exact protected path is the one the owner approved
@@ -162,10 +167,21 @@ enum SandboxProfile {
             // 48/57): its entry and children are re-allowed, then the auto-run
             // children (config, hooks, info, commondir, worktrees, modules, nested
             // modules) are denied again; `.git/config` itself only when named.
+            // Ruling 77d: only a `.git` that does NOT exist when the run starts gets
+            // that grant (an existing repository never needs one: only its exact
+            // `.git/config`, Rulings 60/67), and its ENTRY may only be created, never
+            // unlinked, renamed or replaced (the Ruling 57 `mv .git g2 … mv g2 .git`
+            // attack).
             let protectedExtras = extraWritePaths.filter { isProtected($0, deniedWrites: deniedWrites) }
-            let gitDirs = protectedExtras.filter(isGitDirectory).flatMap { allowFilters($0, directory: true) }
+            let newGitDirs = protectedExtras.filter {
+                isGitDirectory($0) && !FileManager.default.fileExists(atPath: $0.path)
+            }
+            let gitDirs = newGitDirs.flatMap { allowFilters($0, directory: true) }
             if !gitDirs.isEmpty {
+                let entries = newGitDirs.flatMap { allowFilters($0, directory: false) }
                 lines.append("(allow file-write* " + gitDirs.joined(separator: " ") + ")")
+                lines.append("(deny file-write* " + (entries + [gitEntryDenyRegex]).joined(separator: " ") + ")")
+                lines.append("(allow file-write-create " + entries.joined(separator: " ") + ")")
                 lines.append("(deny file-write* " + gitChildDenyRegexes.joined(separator: " ") + ")")
             }
             let exact = protectedExtras.filter { !isGitDirectory($0) }.flatMap { allowFilters($0, directory: false) }

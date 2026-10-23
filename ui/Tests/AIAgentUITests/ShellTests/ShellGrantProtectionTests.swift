@@ -46,8 +46,9 @@ struct ShellGrantProtectionTests {
         }
 
         func profile(extra: [URL]) -> String {
+            // The session's own temp folder (not the system one, which holds the fixture).
             SandboxProfile.make(writeRoots: [root], deniedWrites: SandboxProfile.defaultDeniedWrites(home: home),
-                                extraWritePaths: extra, allowNetwork: false)
+                                extraWritePaths: extra, allowNetwork: false, tempDirectory: fx.tempRoot)
         }
     }
 
@@ -211,6 +212,46 @@ struct ShellGrantProtectionTests {
         #expect(r2.exitCode != 0)
         #expect(!exists(git.appendingPathComponent("hooks/pre-commit")))
         await s.terminate()
+    }
+
+    /// Ruling 77d: under an approved `git init` grant the `.git` entry can be created
+    /// but never renamed, unlinked or replaced: the Ruling 57 rename attack fails
+    /// at every step, and plain git init still works.
+    @Test func gitDirRenameAttackFailsUnderAnApprovedGitInitGrant() throws {
+        let l = try Layout(); defer { l.fx.cleanup() }
+        let repo = l.fx.outside.appendingPathComponent("attack")
+        let git = repo.appendingPathComponent(".git")
+        // The engine builds the profile at each run's start, as here.
+        var profile: String { l.profile(extra: [repo, git, git.appendingPathComponent("config")]) }
+        let r = repo.path
+        #expect(try sandboxed(profile, "cd '\(l.fx.outside.path)' && /usr/bin/git init -q --template= attack") == 0)
+        #expect(exists(git.appendingPathComponent("HEAD")))
+        // 1. Move the new .git away: refused (the entry can't be renamed).
+        #expect(try sandboxed(profile, "mv '\(r)/.git' '\(r)/g2'") != 0)
+        #expect(exists(git) && !exists(repo.appendingPathComponent("g2")))
+        // 2. So there is no g2 to plant hooks/config in.
+        #expect(try sandboxed(profile, "echo x > '\(r)/g2/hooks/pre-commit'") != 0)
+        // Nor can the entry be deleted to make room (its ordinary contents, like any
+        // repository's inside a granted folder, may be) …
+        #expect(try sandboxed(profile, "rm -rf '\(r)/.git'") != 0)
+        #expect(exists(git))
+        // 3. … or replaced by a prepared folder (rename(2) onto the entry) or a symlink.
+        #expect(try sandboxed(profile, "mkdir -p '\(r)/g2/hooks' && echo x > '\(r)/g2/hooks/pre-commit' && "
+                              + "/usr/bin/perl -e 'rename(\"\(r)/g2\", \"\(r)/.git\") or exit 1'") != 0)
+        _ = try sandboxed(profile, "ln -sfn /tmp '\(r)/.git'")
+        let values = try git.resourceValues(forKeys: [.isSymbolicLinkKey, .isDirectoryKey])
+        #expect(values.isDirectory == true && values.isSymbolicLink != true)
+        #expect(!exists(git.appendingPathComponent("hooks/pre-commit")))
+    }
+
+    /// Ruling 77d: a `.git` that already exists gets no subtree grant at all.
+    @Test func anExistingGitDirGetsNoGrant() throws {
+        let l = try Layout(); defer { l.fx.cleanup() }
+        let git = l.home.appendingPathComponent("repo/.git")              // exists (Layout)
+        let profile = l.profile(extra: [git])
+        #expect(try sandboxed(profile, "echo ref > '\(git.path)/HEAD'") != 0)
+        #expect(try sandboxed(profile, "mkdir -p '\(git.path)/objects/ab'") != 0)
+        #expect(!exists(git.appendingPathComponent("HEAD")))
     }
 }
 #endif
