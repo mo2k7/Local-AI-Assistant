@@ -3110,6 +3110,11 @@ final class AppState: ObservableObject {
     }
 
     private func handleSystemEvent(_ event: IPCSystemEvent) async {
+        // Shell tool events (shell.run / stop / end) drive the terminal drawer's own state.
+        if event.domain == "shell" {
+            ShellState.shared.handle(event)
+            return
+        }
         if let seq = event.seq {
             guard seq > lastLifecycleSeq else { return }
             lastLifecycleSeq = seq

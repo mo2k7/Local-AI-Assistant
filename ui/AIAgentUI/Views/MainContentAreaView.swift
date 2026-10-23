@@ -21,6 +21,16 @@ struct MainContentAreaView: View {
     @State private var documentWrapper: DocumentURLWrapper?
     
     var body: some View {
+        VStack(spacing: 0) {
+            mainContent
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            // Bottom drawer for the shell tool. It observes only ShellState, so a
+            // command streaming output never re-renders the chat above it.
+            TerminalDrawerView(state: .shared)
+        }
+    }
+
+    private var mainContent: some View {
         Group {
             if appState.isSessionHistoryLoading {
                 SessionHistoryLoadingView()
