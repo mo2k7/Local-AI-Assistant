@@ -303,19 +303,24 @@ identical. The installed coverage library supports Python3.13 `sys.monitoring` f
 existing line coverage; branch/dynamic-context options are not currently enabled. Required fix:
 configure that supported low-overhead engine, prove the actual collector is selected and make an
 unsupported-core fallback fail visibly. Do not alter timing thresholds, code validation or coverage
-scope. Configuration change and full validation pending. Raw comparison retained in scratch
+scope. The supported engine is configured, and unsupported-core warnings now raise before tests
+can run with a substitute collector. Both regression tests and all20 existing benchmark tests pass;
+the unchanged benchmark also passes in the full suite. Raw comparison retained in scratch
 `coverage-core-comparison.json` and `task3-benchmark-core-probe.log`.
 
 **R4 — diagnostic SQLite test fixtures leave connections open.** The I12 full run emitted36
 warnings. A focused run forcing collection at each test teardown and treating resource/unraisable
 warnings as errors produced29 passed/12 teardown errors, all in the new note-reorder and session
 revision fixtures. A SQLite connection context commits/rolls back but does not close the handle.
-Required fixture cleanup is explicit close ownership around those transaction contexts, followed
-by the same strict check; no warning suppression or production behavior change is planned.
+Expanding the same strict probe to the older cursor-sync and session-HMAC fixtures produced
+46 passed/20 teardown errors in2.52s. Thirteen transaction contexts across these four files own
+unclosed handles. Required fixture cleanup is explicit close ownership around those transaction
+contexts, followed by the same strict check; no warning suppression or production behavior change
+is planned.
 
 The isolated WebKit2370 binary is missing. This is a dependency prerequisite, not a reproduced
-application bug. The latest completed full run (R2) has23 failures:22 WebKit-related and1 replay timing; OCR and
-proxy lifecycle checks are green. Missing-browser timeout cases vary with process startup timing;
+application bug. The latest completed full run (R3) has22 failures, all WebKit-related; OCR, proxy lifecycle and
+the unchanged replay timing checks are green. Missing-browser timeout cases vary with process startup timing;
 a passing timeout case does not establish successful rendering.
 Read-only copying the installed dependency from the owner's Library was requested as a specific
 exception; no answer or permission is inferred, and no Library access/copy has occurred. The
@@ -397,8 +402,14 @@ external site, real user document or other worktree was modified by these probes
   that production preserves the native-home settings. Cold compilation adds real work to the suite;
   no cache from the owner's Library or substitute OCR output was used.
 
-- R2 (commit ID recorded in the next report update): RED5 failures, including the idle peer EOF
+- R2 `3bc565e`: RED5 failures, including the idle peer EOF
   timeout; focused39 passed in1.60s (wall23.35s), with resource/unraisable warnings elevated to
   errors. Full5085passed23failed8skipped36warnings595.36s (wall597.049s):22 missing-WebKit cases and
   the known replay timing failure (rename_files105.03ms/turn against80ms). No proxy regression or
   new failure category; changed-file ruff clean and mypy zero. Loopback fixtures only.
+
+- R3 (commit ID recorded in the next report update): RED2 configuration failures in2.94s
+  (wall3.607s); focused22 passed in7.73s (wall29.381s), including all20 unchanged benchmark tests.
+  Full5088passed22missing-WebKit-failed8skipped36warnings481.48s (wall490.198s). XML confirms no
+  non-browser failure, and source line coverage remains82%. Changed-file ruff clean. No benchmark
+  threshold, functional assertion, coverage scope or application source was changed.

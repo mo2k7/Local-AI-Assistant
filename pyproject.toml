@@ -50,3 +50,9 @@ follow_imports = "skip"
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-v --cov=agent_host --cov-report=term-missing"
+# An unsupported monitoring configuration must stop before coverage changes engines.
+filterwarnings = ["error:Can't use core=sysmon:coverage.exceptions.CoverageWarning"]
+
+[tool.coverage.run]
+# Python 3.13 line coverage with lower overhead for the unchanged replay timing budget.
+core = "sysmon"
