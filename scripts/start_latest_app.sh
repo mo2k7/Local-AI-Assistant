@@ -601,7 +601,7 @@ _poetry_env_check() {
   local rc=0
   (
     cd "${PROJECT_ROOT}" \
-      && _run_with_timeout "${PY_ENV_CHECK_TIMEOUT_S}" "${RUNTIME_PYTHON}" -c "import importlib; [importlib.import_module(name) for name in ('agent_host','google.genai','jsonschema','dotenv','cryptography','unified_planning','bs4','websockets','pypdf')]"
+      && _run_with_timeout "${PY_ENV_CHECK_TIMEOUT_S}" "${RUNTIME_PYTHON}" -c "import importlib; [importlib.import_module(name) for name in ('agent_host','google.genai','jsonschema','dotenv','cryptography','bs4','websockets','pypdf','trafilatura','playwright','docx','openpyxl','pptx','charset_normalizer','httpx')]"
   ) >/dev/null 2>&1 || rc=$?
   [[ "${rc}" -eq 0 ]] && return 0
   [[ "${rc}" -eq "${TIMED_OUT_RC}" ]] && return 2
