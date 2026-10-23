@@ -85,8 +85,10 @@ shell can't write (not inside `allowed_roots` or a shared temp folder, except sa
   config/hooks/info/commondir/worktrees/modules, `.envrc`/`.direnv`), so a grant never
   re-opens anything protected beneath it; an entry that is itself protected and named
   exactly (`<gitdir>/config`, `~/.zshrc`) is re-allowed alone and exactly (a literal,
-  never a subtree), except a new repository's `<dest>/.git`, whose entry and children are
-  re-allowed and whose auto-run children (`config`, `hooks`, `info`, `commondir`,
+  never a subtree), except a new repository's `<dest>/.git` that does not exist when the
+  run starts (an existing `.git` gets no grant at all, only an exact `.git/config`): its
+  children are re-allowed, its entry may only be created (never unlinked, renamed or
+  replaced: Ruling 77d), and its auto-run children (`config`, `hooks`, `info`, `commondir`,
   `worktrees`, `modules`, nested modules) are then denied again, `config` writable only
   when `<dest>/.git/config` is named too (git init / clone name both). The shell's
   environment sets `GIT_TEMPLATE_DIR` to an empty folder the command can't write, so a

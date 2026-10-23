@@ -1072,7 +1072,10 @@ End) counts, while a zero-delta gesture-end event is ignored. A `run_shell` appr
 run: the app never offers or accepts "Allow for this task" on a shell card (R77). A command that needs nothing extra sends `rights` with every flag
 off and runs in the default sandbox. What the chat shell refuses (interactive, full-screen,
 password or app-control commands) is refused before any card, with guidance for the model; so is
-`sudo`, which has no computer-use path; and a command the classifier fails on is never run. A
+`sudo`, which has no computer-use path; so is a command that may run a program through
+archive or sync options (tar `--to-command`/`-I`/`--checkpoint-action`/…, rsync `-e`/`--rsh`/
+`--rsync-path`, zip `-TT`/`--unzip-command`, any unambiguous prefix of those, or an option the
+classifier doesn't know, R77b/R77d); and a command the classifier fails on is never run. A
 missing `rights` (an older backend) means none.
 
 *Result report.* `computer.act_result.shell` `{cwd, exit_code, signal, duration_ms,

@@ -226,3 +226,26 @@ def test_unknown_tar_options_taint_but_known_ones_do_not(roots) -> None:
     for command in ("tar --frobnicate -xf a.tar", "tar -xQf a.tar"):
         result = classify(command, cwd=project, allowed_roots=[home], home=home)
         assert not result.confident, command
+
+
+def test_exec_options_are_recognised_by_unambiguous_prefix(roots) -> None:
+    # Ruling 77d: getopt_long accepts prefixes; zip is an allowlist like tar.
+    from agent_host.adapters.tools.shell.classifier import (
+        OPTION_PROGRAM_REASONS,
+        classify,
+    )
+    from agent_host.adapters.tools.shell.computer_use import OPTION_PROGRAM_REFUSAL
+
+    home, project, _ = roots
+    for command in ("zip --unz=x a.zip f", "zip --unzip-c=x a.zip f", "zip -TTx a.zip f",
+                    "zip --frobnicate a.zip f", "zip -Q a.zip f",
+                    "rsync --rs=x a b", "rsync --rsync-p=x a b", "rsync --rsh x a b",
+                    "tar --to-c=id -xf a.tar", "tar --checkpoint-a=exec=id -cf a.tar s",
+                    "tar --use-compress=x -xf a.tar", "tar --info-s=x -cf a.tar s"):
+        result = classify(command, cwd=project, allowed_roots=[home], home=home)
+        assert OPTION_PROGRAM_REASONS & set(result.reasons) and not result.confident, command
+        assert narrow(command, home, project) == OPTION_PROGRAM_REFUSAL, command
+    for command in ("zip -r out.zip src", "zip -9 -q out.zip f", "tar -xzf a.tgz",
+                    "rsync -av a b"):
+        result = classify(command, cwd=project, allowed_roots=[home], home=home)
+        assert not OPTION_PROGRAM_REASONS & set(result.reasons), command

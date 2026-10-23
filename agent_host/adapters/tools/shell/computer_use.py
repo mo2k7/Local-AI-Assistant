@@ -15,7 +15,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from pathlib import Path
 
-from agent_host.adapters.tools.shell.classifier import classify
+from agent_host.adapters.tools.shell.classifier import OPTION_PROGRAM_REASONS, classify
 from agent_host.adapters.tools.shell.command_parts import (
     opens_app,
     repo_creation_writes,
@@ -23,6 +23,11 @@ from agent_host.adapters.tools.shell.command_parts import (
 )
 from agent_host.contracts.types.computer_shell import ComputerShellRights
 
+OPTION_PROGRAM_REFUSAL = (
+    "it may run a program through archive or sync options (tar --to-command / -I / "
+    "--checkpoint-action, rsync -e / --rsh / --rsync-path, zip -TT / --unzip-command, or "
+    "options the shell can't analyse), so nothing was run. Use plain options."
+)
 SUDO_REFUSAL = (
     "sudo can't run in computer use, so nothing was run. Use the chat's shell tool for "
     "commands that need root (the owner approves them there with Touch ID), or do the step "
@@ -39,6 +44,8 @@ def assess_for_computer_use(
         return assessment.refusal
     if assessment.sudo:
         return SUDO_REFUSAL
+    if OPTION_PROGRAM_REASONS & set(assessment.reasons):
+        return OPTION_PROGRAM_REFUSAL
     commands = simple_commands(command) or []
     repo = repo_creation_writes(commands, cwd=cwd, home=home)
     extra = tuple(dict.fromkeys([*assessment.outside_writes, *repo.paths]))

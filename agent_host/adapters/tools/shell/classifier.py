@@ -988,6 +988,33 @@ _TAR_FLAG_LETTERS = frozenset("xcrutvzjJZaypPkmOShLlqwonUBWiK")
 TAR_EXEC_REASON = "runs a program from tar options"
 RSYNC_EXEC_REASON = "runs a program from rsync options (-e/--rsh/--rsync-path)"
 ZIP_EXEC_REASON = "runs a program from zip options (-TT/--unzip-command)"
+TAR_UNKNOWN_REASON = "uses tar options the classifier doesn't analyse (they may run a program)"
+ZIP_UNKNOWN_REASON = "uses zip options the classifier doesn't analyse (they may run a program)"
+#: Ruling 77d: reasons computer use refuses (a program run from archive/sync options).
+OPTION_PROGRAM_REASONS = frozenset({TAR_EXEC_REASON, RSYNC_EXEC_REASON, ZIP_EXEC_REASON,
+                                    TAR_UNKNOWN_REASON, ZIP_UNKNOWN_REASON})
+
+
+def _long_option_names(option: str, names: frozenset[str]) -> bool:
+    """Ruling 77d: getopt_long accepts an unambiguous PREFIX of a long option, so
+    ``--unz`` is ``--unzip-command``. True when ``option`` (``=value`` dropped) is one of
+    ``names`` or a prefix of one (at least one letter after ``--``)."""
+    name = option.split("=", 1)[0]
+    if not name.startswith("--") or len(name) < 3:
+        return False
+    return any(full == name or full.startswith(name) for full in names)
+
+
+_RSYNC_EXEC_LONG = frozenset({"--rsh", "--rsync-path"})
+_ZIP_EXEC_LONG = frozenset({"--unzip-command"})
+_ZIP_KNOWN_LONG = frozenset({
+    "--recurse-paths", "--quiet", "--verbose", "--junk-paths", "--exclude", "--include",
+    "--move", "--update", "--freshen", "--delete", "--test", "--symlinks", "--no-extra",
+    "--compression-method", "--suffixes", "--names-stdin", "--filesync", "--latest-time",
+    "--copy-entries", "--grow", "--help", "--version", "--quiet",
+})
+_ZIP_FLAG_LETTERS = frozenset("rqvjmufdDyXlTzAJSo0123456789gk$@w")
+_ZIP_VALUE_OPTS = frozenset({"-x", "-i", "-b", "-n", "-t", "-tt", "-P", "-Z", "-s", "-O"})
 
 
 def _tar_short_exec(letters: str) -> bool:
@@ -1963,7 +1990,7 @@ class _Analysis:
                 self.write(target)
         elif name in ("scp", "rsync"):
             if name == "rsync" and any(
-                a in ("-e", "--rsh", "--rsync-path") or a.startswith(("--rsh=", "--rsync-path="))
+                _long_option_names(a, _RSYNC_EXEC_LONG)
                 or (a.startswith("-") and not a.startswith("--") and "e" in a[1:])
                 for a in args
             ):
@@ -2019,18 +2046,18 @@ class _Analysis:
         if tokens and not tokens[0].startswith("-"):
             tokens[0] = "-" + tokens[0]  # old-style bundled letters: `tar xzf a.tgz`
         # Ruling 77b: options that run a program are dynamic code; unknown ones taint.
-        exec_long = {o for o in (a.split("=", 1)[0] for a in tokens if a.startswith("--"))
-                     if o in _TAR_EXEC_LONG}
+        exec_long = {a for a in tokens if _long_option_names(a, _TAR_EXEC_LONG)}
         if exec_long or any(a.startswith("-") and not a.startswith("--")
                             and _tar_short_exec(a[1:]) for a in tokens):
             self.risky(TAR_EXEC_REASON, confident=False)
             self.taint_cwd()
         unknown_long = [a.split("=", 1)[0] for a in tokens if a.startswith("--")
-                        and a.split("=", 1)[0] not in _TAR_KNOWN_LONG | _TAR_EXEC_LONG]
+                        and a.split("=", 1)[0] not in _TAR_KNOWN_LONG
+                        and not _long_option_names(a, _TAR_EXEC_LONG)]
         unknown_short = [a for a in tokens if a.startswith("-") and not a.startswith("--")
                          and not _tar_short_known(a[1:])]
         if unknown_long or unknown_short:
-            self.risky("uses tar options the classifier doesn't analyse", confident=False)
+            self.risky(TAR_UNKNOWN_REASON, confident=False)
             self.taint_cwd()
         extract = create = False
         directories: list[str] = []
@@ -2082,12 +2109,19 @@ class _Analysis:
         """``zip archive files…`` writes the archive; ``-TT``/``--unzip-command`` run a
         program (Ruling 77b)."""
         self.risky("creates an archive")
-        if any(a in ("-TT", "--unzip-command") or a.startswith("--unzip-command=")
-               for a in args):
+        if any(a.startswith("-TT") or _long_option_names(a, _ZIP_EXEC_LONG) for a in args):
             self.risky(ZIP_EXEC_REASON, confident=False)
             self.taint_cwd()
-        positionals, _ = _split_args(args, frozenset({"-TT", "--unzip-command", "-b", "-n",
-                                                      "-t", "-tt", "-x", "-i", "-P"}))
+        # Ruling 77d: an allowlist; anything else may run a program and taints.
+        unknown = [a for a in args if a.startswith("-") and a != "-" and not a.startswith("-TT")
+                   and not (a.startswith("--") and (a.split("=", 1)[0] in _ZIP_KNOWN_LONG
+                                                    or _long_option_names(a, _ZIP_EXEC_LONG)))
+                   and not (not a.startswith("--") and (a in _ZIP_VALUE_OPTS
+                                                        or set(a[1:]) <= _ZIP_FLAG_LETTERS))]
+        if unknown:
+            self.risky(ZIP_UNKNOWN_REASON, confident=False)
+            self.taint_cwd()
+        positionals, _ = _split_args(args, frozenset({"-TT", "--unzip-command", *_ZIP_VALUE_OPTS}))
         if positionals:
             self.write(positionals[0])
 
