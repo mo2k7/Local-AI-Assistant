@@ -345,3 +345,28 @@ def test_protocol_doc_lists_every_shell_done_field_the_backend_reads():
     signature = header.split("\n\n", 2)[1]
     assert read <= documented | set(re.findall(r"([a-z_]+)\??[,}]", signature))
     assert {"path", "hint", "background_pid", "log_path"} <= documented
+
+
+# ---------------------------------------------------------------------------
+# Fix round 1 (M2, M3)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_seq_may_start_at_zero():
+    client, app = make_client(), FakeApp()
+    session = client.session("chat-1", ADDR)
+    task, run_id = await start_run(client, app, session)
+    assert client.handle_output(ADDR, {"run_id": run_id, "text": "FIRST ", "seq": 0})
+    assert client.handle_output(ADDR, {"run_id": run_id, "text": "SECOND", "seq": 1})
+    assert not client.handle_output(ADDR, {"run_id": run_id, "text": "again", "seq": 0})
+    client.handle_done(ADDR, done(run_id))
+    assert (await task).output.text() == "FIRST SECOND"
+
+
+def test_jobs_snapshot_with_bad_run_ids_is_ignored_safely():
+    client = make_client()
+    client.session("chat-1", ADDR)
+    assert client.handle_jobs(ADDR, {"session_id": "chat-1", "jobs": [
+        {"run_id": ["unhashable"], "running": True}, {"run_id": {"x": 1}}, "junk", None,
+    ]})

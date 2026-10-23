@@ -156,7 +156,7 @@ class _Run:
     client_address: str
     future: asyncio.Future[dict[str, Any]]
     output: CollectedOutput
-    last_seq: int = 0
+    last_seq: int = -1  # seq is a strictly increasing integer from 0 (or 1)
     owner_stopped: bool = False
 
 
@@ -221,6 +221,10 @@ class ShellSessionClient:
         self._sessions.move_to_end(session_id)
         self._evict(keep=session_id)
         return fresh
+
+    def existing_session(self, session_id: str) -> ShellSession | None:
+        """The chat's shell state if it exists (never creates one)."""
+        return self._sessions.get(session_id)
 
     def _evict(self, *, keep: str) -> None:
         """End the least recently used chats beyond the bound (never a busy one, never
@@ -479,10 +483,11 @@ class ShellSessionClient:
         for item in listed:
             if not isinstance(item, Mapping):
                 continue
-            job = session.jobs.get(item.get("run_id"))  # type: ignore[arg-type]
-            if job is None:
+            run_id = item.get("run_id")
+            if not isinstance(run_id, str) or run_id not in session.jobs:
                 continue
-            seen.add(str(item.get("run_id")))
+            job = session.jobs[run_id]
+            seen.add(run_id)
             job.running = item.get("running") is not False
             job.exit_code = _int(item.get("exit_code"), job.exit_code)
         for job_id, job in session.jobs.items():
