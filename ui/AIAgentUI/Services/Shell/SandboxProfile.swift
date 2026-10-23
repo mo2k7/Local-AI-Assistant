@@ -1,0 +1,262 @@
+#if os(macOS)
+import Darwin
+import Foundation
+
+/// Builds the `sandbox-exec` (SBPL) profile the chat shell runs under. The
+/// sandbox is the backstop that holds even when the command classifier
+/// misjudges a command.
+///
+/// Rule order matters: in SBPL a LATER matching rule wins. The profile is
+///  1. `(allow default)`: reads, exec, IPC (the shell must work normally);
+///  2. `(deny file-write*)`: no writes at all ...
+///  3. ... except `writeRoots`, the temporary folder, `/dev/null`, `/dev/tty`,
+///     the shell's own PTY and its already-open descriptors;
+///  4. `deniedWrites` (sensitive home paths) AND the repo/dir files the owner's
+///     own tools auto-execute (`.git/hooks`, `.git/config`, `.envrc`, …; C2)
+///     are denied again, inside the roots too;
+///  5. `extraWritePaths` (approved by the owner) are re-allowed;
+///  6. `hardDeniedWrites` (the session's control folder) are denied last, so
+///     nothing can re-allow them;
+///  7. no other terminal is read/write-able, only the shell's own pty (I5);
+///  8. no signalling outside this sandbox (I4) and no Apple Events;
+///  9. `(deny mach-lookup)` with an allowlist of only the services the tools
+///     need — so cfprefsd, LaunchServices, securityd, the pasteboard,
+///     nsurlsessiond and launchd stay out of reach (Ruling 29);
+/// 10. `(deny network*)` unless `allowNetwork`.
+///
+/// Every path is resolved to its real path (the kernel matches resolved
+/// paths: `/var` is `/private/var`) and escaped for an SBPL string literal, so
+/// a path with a quote or backslash can't break out of the profile.
+enum SandboxProfile {
+    /// The last path component that stands for "every top-level dot entry of
+    /// the parent folder" (`~/.zshrc`, `~/.ssh`, …) in `deniedWrites`.
+    static let dotEntriesComponent = ".*"
+
+    /// `<folder>/.*`: denies writes to every top-level dot entry of `folder`.
+    static func dotEntries(in folder: URL) -> URL {
+        folder.appendingPathComponent(dotEntriesComponent, isDirectory: false)
+    }
+
+    /// The owner's sensitive home paths: top-level dotfiles (shell profiles
+    /// included), `~/.ssh`, `~/.config` and `~/Library` (Keychains,
+    /// LaunchAgents, preferences).
+    static func defaultDeniedWrites(home: URL) -> [URL] {
+        [dotEntries(in: home),
+         home.appendingPathComponent(".ssh", isDirectory: true),
+         home.appendingPathComponent(".config", isDirectory: true),
+         home.appendingPathComponent("Library", isDirectory: true)]
+    }
+
+    /// Mach services bash and the standard CLI tools need. Derived empirically
+    /// (ShellMachLookupTests): with everything else denied, `ls -l`, `whoami`
+    /// and `id` need user/group name resolution; the rest work with none.
+    static let baseMachServices = [
+        "com.apple.system.opendirectoryd.libinfo",
+        "com.apple.system.opendirectoryd.membership",
+        "com.apple.sysmond",                      // I8: pgrep/process listing
+    ]
+
+    /// Expands an ASCII string into a case-insensitive SBPL regex fragment.
+    /// `(?i)` is NOT honoured by the sandbox's regex engine (it fails OPEN), and
+    /// the fs is case-insensitive (APFS), so `.GIT/config` would otherwise be a
+    /// write to the real `.git/config` that a lowercase pattern misses.
+    static func ci(_ s: String) -> String {
+        s.map { c -> String in
+            if c.isLetter, let lower = c.lowercased().first, let upper = c.uppercased().first, lower != upper {
+                return "[\(lower)\(upper)]"
+            }
+            return String(c)
+        }.joined()
+    }
+
+    /// C2 (Rulings 48, 57): files the OWNER's own tools auto-execute from a repo
+    /// or directory. Denied as writes anywhere under the roots (case-insensitive,
+    /// matching the kernel-resolved path):
+    /// - the `.git` entry ITSELF (`/\.git$`) — so it can't be created, renamed
+    ///   (source or dest), deleted, symlinked or replaced by a gitfile;
+    /// - `.git/{config,hooks,info,commondir,worktrees,modules}` at the top and
+    ///   `.git/modules/.../{…}` at any submodule depth (`.*` crosses `/`);
+    /// - `.envrc` / `.direnv` (direnv).
+    /// `extraWritePaths` (approved) may re-allow a specific one for one run.
+    /// Residual (documented): a bare repo dir NOT named `.git` is writable, but
+    /// the owner's git only runs it if something points at it — which is denied
+    /// — or the owner runs git inside it directly.
+    static var autorunDenyRegexes: [String] {
+        let g = ci("git")
+        let sub = ["config", "hooks", "info", "commondir", "worktrees", "modules"].map(ci).joined(separator: "|")
+        let subNested = ["config", "hooks", "info", "commondir", "worktrees"].map(ci).joined(separator: "|")
+        return [
+            #"/\."# + g + "$",
+            #"/\."# + g + "/(" + sub + ")(/|$)",
+            #"/\."# + g + "/" + ci("modules") + "/.*/(" + subNested + ")(/|$)",
+            #"/\."# + ci("envrc") + "$",
+            #"/\."# + ci("direnv") + "(/|$)",
+        ].map { "(regex \(quote($0)))" }
+    }
+    /// Added only for an approved network run: DNS and TLS trust evaluation.
+    static let networkMachServices = [
+        "com.apple.dnssd.service",
+        "com.apple.trustd",
+        "com.apple.trustd.agent",
+    ]
+    /// Added only for an approved `open` run (Ruling 27): LaunchServices.
+    static let launchServicesMachServices = [
+        "com.apple.coreservices.launchservicesd",
+        "com.apple.coreservices.quarantine-resolver",
+    ]
+    static let launchServicesMachRegex = #"^com\.apple\.lsd\."#
+
+    static func make(writeRoots: [URL], deniedWrites: [URL], extraWritePaths: [URL], allowNetwork: Bool,
+                     allowOpen: Bool = false, tempDirectory: URL? = nil, ttyPath: String? = nil,
+                     hardDeniedWrites: [URL] = []) -> String {
+        var lines = ["(version 1)", "(allow default)", "(deny file-write*)"]
+
+        var allowed: [String] = []
+        for root in writeRoots { allowed += allowFilters(root, directory: true) }
+        let temp = tempDirectory ?? FileManager.default.temporaryDirectory
+        allowed += allowFilters(temp, directory: true)
+        for device in ["/dev/null", "/dev/tty", "/dev/stdout", "/dev/stderr"] {
+            allowed.append("(literal \(quote(device)))")
+        }
+        allowed.append("(regex #\"^/dev/fd/[0-9]+$\")")       // descriptors the shell already holds
+        if let ttyPath, ttyPath.hasPrefix("/dev/") {
+            allowed.append("(literal \(quote(canonicalPath(ttyPath) ?? ttyPath)))")
+        }
+        lines.append("(allow file-write* " + allowed.joined(separator: " ") + ")")
+
+        // Sensitive home paths plus (C2, Ruling 48) the repo/dir files the
+        // OWNER's unsandboxed tools auto-execute — git hooks and config, and
+        // direnv — anywhere under the roots. The regex matches the path the
+        // kernel checks (already resolved), so a symlink can't dodge it.
+        let denied = deniedWrites.flatMap(denyFilters) + Self.autorunDenyRegexes
+        lines.append("(deny file-write* " + denied.joined(separator: " ") + ")")
+
+        // extraWritePaths (approved, per run) may re-allow a specific denied
+        // path — e.g. `<repo>/.git/config` for one `git remote add`.
+        let extra = extraWritePaths.flatMap { allowFilters($0, directory: isDirectory($0)) }
+        if !extra.isEmpty { lines.append("(allow file-write* " + extra.joined(separator: " ") + ")") }
+
+        let hard = hardDeniedWrites.flatMap(denyFilters)
+        if !hard.isEmpty { lines.append("(deny file-write* " + hard.joined(separator: " ") + ")") }
+
+        // I5: no other terminal is readable or writable (keystroke theft), only
+        // the shell's own pty.
+        let ownTty = ttyPath.flatMap { $0.hasPrefix("/dev/") ? (canonicalPath($0) ?? $0) : nil }
+        lines.append("(deny file-read* (regex #\"^/dev/ttys[0-9]+$\") (literal \"/dev/ptmx\"))")
+        lines.append("(deny file-write* (regex #\"^/dev/ttys[0-9]+$\") (literal \"/dev/ptmx\"))")
+        if let ownTty {
+            lines.append("(allow file-read* (literal \(quote(ownTty))))")
+            lines.append("(allow file-write* (literal \(quote(ownTty))))")
+        }
+
+        // I4: no signalling processes outside this sandbox (e.g. `kill -9 -1`);
+        // in-shell kills of the session's own jobs still work.
+        lines.append("(deny signal)")
+        lines.append("(allow signal (target same-sandbox))")
+
+        lines.append("(deny appleevent-send)")
+
+        // Ruling 29: deny all mach-lookups, then allow only the services the
+        // tools need. This keeps LaunchServices/lsd (unless `open` is
+        // approved), cfprefsd (defaults), securityd / SecurityServer
+        // (Keychain), nsurlsessiond, the pasteboard and launchd job
+        // submission out of reach by default — later rules win in SBPL.
+        lines.append("(deny mach-lookup)")
+        var machGlobal = Self.baseMachServices
+        if allowNetwork { machGlobal += Self.networkMachServices }
+        if allowOpen { machGlobal += Self.launchServicesMachServices }
+        var machAllow = machGlobal.map { "(global-name \(quote($0)))" }
+        if allowOpen { machAllow.append("(global-name-regex \(quote(Self.launchServicesMachRegex)))") }
+        lines.append("(allow mach-lookup " + machAllow.joined(separator: " ") + ")")
+
+        if !allowNetwork { lines.append("(deny network*)") }
+        return lines.joined(separator: "\n") + "\n"
+    }
+
+    // MARK: Filters
+
+    /// Allow rules use the resolved path only (that is what the kernel checks).
+    /// A path whose real location can't be determined is not allowed at all.
+    private static func allowFilters(_ url: URL, directory: Bool) -> [String] {
+        guard url.isFileURL, let real = canonicalPath(url.path) else { return [] }
+        return [directory ? "(subpath \(quote(real)))" : "(literal \(quote(real)))"]
+    }
+
+    /// Deny rules cover the resolved path AND the path as given, so a symlink
+    /// in either never opens a hole.
+    private static func denyFilters(_ url: URL) -> [String] {
+        guard url.isFileURL else { return [] }
+        if url.lastPathComponent == dotEntriesComponent {
+            let parent = url.deletingLastPathComponent().path
+            return Set([canonicalPath(parent), lexical(parent)].compactMap { $0 }).sorted().map {
+                "(regex \(quote("^" + regexEscape($0 == "/" ? "" : $0) + "/\\.")))"
+            }
+        }
+        return Set([canonicalPath(url.path), lexical(url.path)].compactMap { $0 }).sorted().map {
+            "(subpath \(quote($0)))"
+        }
+    }
+
+    private static func isDirectory(_ url: URL) -> Bool {
+        var isDir: ObjCBool = false
+        return FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir) && isDir.boolValue
+    }
+
+    // MARK: Paths and escaping
+
+    /// An SBPL string literal: backslashes and double quotes escaped.
+    static func quote(_ s: String) -> String {
+        var out = "\""
+        for ch in s.unicodeScalars {
+            switch ch {
+            case "\\": out += "\\\\"
+            case "\"": out += "\\\""
+            default: out.unicodeScalars.append(ch)
+            }
+        }
+        return out + "\""
+    }
+
+    /// Escapes every regex metacharacter so the path matches literally.
+    static func regexEscape(_ s: String) -> String {
+        let meta = Set("\\^$.|?*+()[]{}")
+        var out = ""
+        for ch in s {
+            if meta.contains(ch) { out.append("\\") }
+            out.append(ch)
+        }
+        return out
+    }
+
+    private static func lexical(_ path: String) -> String? {
+        guard path.hasPrefix("/") else { return nil }
+        let standardized = (path as NSString).standardizingPath
+        return standardized.isEmpty ? nil : standardized
+    }
+
+    /// The real path: the longest existing prefix resolved with `realpath(3)`,
+    /// plus the components that don't exist yet. nil for a relative path, a
+    /// path with a NUL, or a not-yet-existing tail containing `.`/`..`.
+    static func canonicalPath(_ path: String) -> String? {
+        guard path.hasPrefix("/"), !path.utf8.contains(0) else { return nil }
+        var components = (path as NSString).pathComponents.filter { $0 != "/" }
+        var tail: [String] = []
+        while true {
+            let candidate = "/" + components.joined(separator: "/")
+            if let resolved = realpathString(candidate) {
+                if tail.contains(where: { $0 == "." || $0 == ".." }) { return nil }
+                let joined = ([resolved == "/" ? "" : resolved] + tail.reversed()).joined(separator: "/")
+                return joined.isEmpty ? "/" : joined
+            }
+            guard let last = components.popLast() else { return nil }
+            tail.append(last)
+        }
+    }
+
+    private static func realpathString(_ path: String) -> String? {
+        guard let resolved = realpath(path, nil) else { return nil }
+        defer { free(resolved) }
+        return String(cString: resolved)
+    }
+}
+#endif

@@ -86,6 +86,33 @@ final class TierResolverTests: XCTestCase {
         XCTAssertEqual(tier, .t3)
     }
 
+    // MARK: - The shell tool (S4b)
+
+    func test_shell_isT2_withPerActionClasses() {
+        let fallback = DefaultSchemaLoader()                         // no schemas dir: the built-in map
+        XCTAssertEqual(fallback.defaultTier(for: "shell"), .t2)
+        XCTAssertEqual(fallback.defaultTier(for: "shell.read_only"), .t2)   // never below the tool
+        XCTAssertEqual(fallback.defaultTier(for: "shell.risky"), .t2)
+        // schemas/shell.json agrees with the fallback.
+        let schemas = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("schemas")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: schemas.appendingPathComponent("shell.json").path))
+        XCTAssertEqual(DefaultSchemaLoader(schemasDirectory: schemas).defaultTier(for: "shell"), .t2)
+    }
+
+    func test_shell_resolvesToT2_onFirstAndLaterUse() async {
+        let resolver = TierResolver(grantStore: grantStore, schemaLoader: DefaultSchemaLoader(),
+                                    sessionTracker: tracker)
+        let session = UUID()
+        let args: [String: Any] = ["action": "run", "command": "ls"]
+        let first = await resolver.resolveTier(tool: "shell", args: args, sessionID: session)
+        let later = await resolver.resolveTier(tool: "shell", args: args, sessionID: session)
+        XCTAssertEqual(first, .t2)
+        XCTAssertEqual(later, .t2)
+    }
+
     func test_defaultTier_fallsBackToT2_whenMissing() async {
         let loader = MapSchemaLoader(tiers: [:], rules: [:])
         let resolver = TierResolver(

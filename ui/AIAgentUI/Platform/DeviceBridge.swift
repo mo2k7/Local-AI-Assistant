@@ -34,8 +34,20 @@ struct DeviceBridgeManifest: Codable, Equatable {
     let capabilities: [DeviceCapability]
     let supportedTools: [String]
 
+    /// What `device.register` reports. On macOS this adds the shell tool's
+    /// capabilities (`shell`, and `shell.sudo_touch_id` when Touch ID for sudo
+    /// is set up), read fresh on every registration.
     var capabilityNames: [String] {
-        capabilities.map(\.rawValue).sorted()
+        #if os(macOS)
+        return capabilityNames(shell: ShellCapabilities.current())
+        #else
+        return capabilityNames(shell: [])
+        #endif
+    }
+
+    /// The registered names with the given shell capabilities added.
+    func capabilityNames(shell: [String]) -> [String] {
+        Array(Set(capabilities.map(\.rawValue) + shell)).sorted()
     }
 
     @MainActor

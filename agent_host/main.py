@@ -511,7 +511,7 @@ async def run_server(
     # Prompt orchestrator
     # ------------------------------------------------------------------
     from agent_host.core.orchestrator import PromptOrchestrator
-    from agent_host.composition import build_approval_wiring
+    from agent_host.composition import build_approval_wiring, register_shell
 
     approval_port, approval_responses, permission_classifier = build_approval_wiring(
         ipc_bridge, pending_tool_confirmations, timeout_s=confirmation_timeout_seconds
@@ -806,6 +806,8 @@ async def run_server(
     # `computer_use` tool call and answers the model with the real outcome —
     # the delegation marker must never reach the model (ambition doc §7).
     orchestrator.set_computer_use_launcher(infra.run_computer_session)
+    register_shell(server, config, memory_manager, audit_logger, event_bus, _async_plugins,
+                   permission_classifier, plan_mode_allowed_tools, infra.handle_client_disconnect)
     server.register_handler("device.register", infra.handle_device_register)
     server.register_handler("tool.execute_response", infra.handle_tool_execute_response)
     server.register_handler("ping", infra.handle_ping)

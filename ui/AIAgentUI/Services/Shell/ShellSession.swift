@@ -1,0 +1,1043 @@
+#if os(macOS)
+import Darwin
+import Foundation
+
+struct ShellRunRequest: Sendable {
+    let runId: String
+    let command: String
+    let timeout: TimeInterval
+    let extraWritePaths: [URL]
+    let allowNetwork: Bool
+    let background: Bool
+    /// Wire `allow_open`: re-allows LaunchServices for this one run (`open`).
+    var allowOpen: Bool = false
+    /// Wire `privileged_argv`: a one-shot `sudo -k …` run OUTSIDE the sandbox,
+    /// passed as an ARGV (not a shell string) so no `;`/`|`/`$()`/newline tail
+    /// can run unsandboxed. Empty means a normal run. argv[0] must be `sudo`,
+    /// argv[1] `-k` (Rulings 26, 47).
+    var privilegedArgv: [String] = []
+    var privileged: Bool { !privilegedArgv.isEmpty }
+    /// Wire `env_overrides` (S4b hook): set for this one run, winning over the
+    /// session environment. Not used by a privileged run.
+    var envOverrides: [String: String] = [:]
+}
+
+struct ShellRunResult: Sendable, Equatable {
+    let exitCode: Int32?
+    let durationMs: Int
+    let cwd: String
+    let timedOut: Bool
+    let stopped: Bool
+    let refused: String?
+    let truncatedBytes: Int
+    /// Set when a failure looks like macOS privacy protection (TCC) on
+    /// Desktop, Documents, Downloads or iCloud Drive.
+    var hint: String? = nil
+    /// The resolved (realpath) form of each approved `extraWritePaths` entry
+    /// that was allowed for this run (I7); empty for a refused or normal run.
+    var resolvedExtraWritePaths: [String] = []
+    /// The background job's pid (a live member of its process group) for
+    /// `background` runs.
+    var backgroundPid: Int32? = nil
+    /// A one-line note for the model about a recovered condition, e.g. the
+    /// previous working directory no longer existing (F3 / Ruling 62c).
+    var notice: String? = nil
+    /// The model's text for this run (Ruling 62h): ONE redaction pass over the
+    /// raw output (up to the cap), never derived from the drawer stream. The
+    /// backend sends it as `shell.done.output`.
+    var modelOutput: String = ""
+    /// Bytes not in `modelOutput`: past the cap, plus a dropped incomplete last
+    /// line (`shell.done.output_truncated_bytes`).
+    var modelOutputTruncatedBytes: Int = 0
+    /// The signal that ended the shell (B-M5); nil when it exited normally.
+    var signal: Int32? = nil
+}
+
+/// One chat's shell. Rulings 56 / 62a: NOT a persistent bash — each command
+/// runs in a FRESH `/bin/bash --noprofile --norc -c` on a PTY under
+/// `sandbox-exec`, and the session carries only the cwd and the model's
+/// filtered exported variables between commands (a "persistent cwd + env", not
+/// a persistent process). So no function, alias or shell option a command
+/// defines can survive to hijack the next one.
+///
+/// Ruling 62a: there is NO in-band end marker. The run ends when the bash
+/// process EXITS (its exit status comes from `waitpid`, which a command can't
+/// forge); background jobs are discovered from the OS (the live members of the
+/// run's process group after the shell exits), never from text the command
+/// printed; and the post-command cwd + exports are returned over an app-private
+/// pipe (fd 3) written by an EXIT trap. A command can tamper with that report,
+/// but it only steers the NEXT command's cwd/env, which are re-validated: a
+/// malformed, oversized or missing report, or one naming a directory that no
+/// longer exists, keeps the previous cwd/env (F3 falls back if the cwd is gone).
+///
+/// Ruling 62b: a carried variable is kept only if its name passes a default-deny
+/// FAMILY filter (code-loading, config/home/dir, tool-behaviour and shell/libc
+/// families are dropped) and its value is within a per-variable / total cap; an
+/// activated virtualenv / conda prefix is carried (validated) with its `bin` on
+/// PATH.
+///
+/// - The default sandbox allows every read EXCEPT other terminals (I5), writes
+///   only inside `allowedRoots`, the session's `$TMPDIR` and its own pty,
+///   denies the owner's sensitive home paths (top-level dotfiles, `~/.ssh`,
+///   `~/.config`, `~/Library`) and the repo/dir files the owner's own tools
+///   auto-execute (`.git/hooks`, `.git/config`, `.envrc`, …; C2) even inside
+///   the roots, denies network, signals outside the sandbox, Apple Events and
+///   every mach service except the few the tools need.
+/// - A run with `extraWritePaths`, `allowNetwork` or `allowOpen` gets its own
+///   shell under an extended profile, for that one run. Ruling 28: it starts
+///   from the session's FIXED clean environment plus the cwd only — NO exported
+///   variables are carried in, so nothing the model set earlier can steer it.
+///   Ruling 62d: only its (validated) cwd is carried back, never its exports.
+/// - The environment is exactly PATH, HOME, TMPDIR, LANG and TERM=dumb, plus
+///   the non-interactive / git hardening (PAGER, NO_COLOR, GIT_*), set fresh for
+///   each `bash -c`; functions, aliases and shell options never carry (new
+///   process each time), so nothing a prior command left can hijack the next.
+/// - Output is capped at `outputCap` bytes per run (the rest is counted). The
+///   model's text (`ShellRunResult.modelOutput`) is one redaction pass over the
+///   raw output (Ruling 62h); the drawer stream is a best-effort, fail-closed
+///   live view (`RunCollector`).
+/// - A timeout or Stop sends SIGTERM to the shell's group and to descendants
+///   that left it, SIGKILL after `graceSeconds`; the next command runs in the
+///   carried cwd (or a fallback if it is gone).
+/// - A password or confirmation prompt left waiting stops the run.
+/// - Background runs leave their work in the shell's own process group; the app
+///   discovers it from the OS after the shell exits and tracks it in
+///   `backgroundJobs` (group verified against recorded identities before any
+///   signal — Ruling 62g); `terminate()` kills them all.
+/// - A privileged (`sudo -k …`) run goes through `runPrivileged`: it is an
+///   argv (not a shell string) exec'd OUTSIDE the sandbox on its own pty.
+///
+/// Known gaps (documented): a process that double-forks (its parent exits), or
+/// a background process that leaves the group (`setsid` / `setpgid`) before
+/// the app has recorded it, escapes the kill — including one started by an
+/// ELEVATED run, which then keeps that run's extra sandbox rights; it is still
+/// sandboxed, and if it keeps fd 3 open the state report is read best-effort
+/// (bounded, never blocking the run). A member recorded before it left the
+/// group is still signalled by identity. The setsid-after-registration case is
+/// covered; setsid-before-registration is not. Carried env (Ruling 62f) only
+/// ever reaches default-profile runs, so a variable the family filter misses
+/// can only run code with rights the model already has.
+actor ShellSession {
+    nonisolated let sessionId: String
+    nonisolated let backgroundJobs = BackgroundJobs()
+
+    static let promptRefusal = "Interactive prompt detected"
+    static let tccHintText = "macOS privacy protection may be blocking the shell from Desktop, Documents, "
+        + "Downloads or iCloud Drive. The shell runs without this app's permissions; allow access for bash "
+        + "in System Settings > Privacy & Security, or work in another folder."
+    static let maxTimeout: TimeInterval = 30 * 60
+
+    private let allowedRoots: [URL]
+    private let home: URL
+    private let basePath: String
+    private let graceSeconds: TimeInterval
+    private let outputCap: Int
+    private let disclaim: DisclaimedSpawn.Disclaim
+    /// Test seam (Ruling 47): the program the privileged argv is exec'd as.
+    /// Production is `/usr/bin/sudo`; a test substitutes a harmless stand-in
+    /// (e.g. `/bin/echo`) to prove the argv reaches it with no shell.
+    private let privilegedProgram: String
+    private let sessionDir: URL
+    private let controlDir: URL
+    private let tempDir: URL
+    private let externalDiffScript: URL
+
+    private var lastCwd: String
+    /// The session's starting directory — the fallback when the carried cwd no
+    /// longer exists (F3 / Ruling 62c).
+    private let startDir: String
+    /// A notice to surface on the NEXT run's result (e.g. a cwd fallback).
+    private var pendingNotice: String?
+    /// Ruling 56: the only state carried between commands besides cwd — the
+    /// exported variables the model set, already filtered (dangerous names and
+    /// the hardened base names dropped). PATH extras are carried separately.
+    private var carriedEnv: [String: String] = [:]
+    private var carriedPathExtras: [String] = []
+    private var activeRunId: String?
+    private var active: (runId: String, process: ShellProcess, collector: RunCollector)?
+    private var stopRequested = false
+    /// S4b hook (M-1): stops for runs that haven't started yet, oldest first
+    /// (bounded). Such a run never starts.
+    private var pendingStops: [String] = []
+    static let maxPendingStops = 256
+    /// S4b test seam: runs after a background run's shell has exited and before
+    /// its job is registered (the window a late stop can land in). Nil in
+    /// production.
+    private var backgroundExitHook: (@Sendable (String) async -> Void)?
+
+    func setBackgroundExitHookForTesting(_ hook: (@Sendable (String) async -> Void)?) { backgroundExitHook = hook }
+    private var terminated = false
+
+    init(sessionId: String, allowedRoots: [URL], home: URL, path: String,
+         tempRoot: URL = FileManager.default.temporaryDirectory, graceSeconds: TimeInterval = 2,
+         outputCap: Int = 1_048_576, disclaim: @escaping DisclaimedSpawn.Disclaim = DisclaimedSpawn.systemDisclaim,
+         privilegedProgram: String = "/usr/bin/sudo") {
+        self.privilegedProgram = privilegedProgram
+        self.sessionId = sessionId
+        self.allowedRoots = allowedRoots
+        self.home = home
+        self.basePath = path
+        self.graceSeconds = graceSeconds
+        self.outputCap = outputCap
+        self.disclaim = disclaim
+        let safeId = String(sessionId.unicodeScalars.map { CharacterSet.alphanumerics.contains($0) ? Character($0) : "-" }
+            .prefix(40))
+        sessionDir = tempRoot.appendingPathComponent("aia-shell-\(safeId)-\(UUID().uuidString.prefix(8))", isDirectory: true)
+        controlDir = sessionDir.appendingPathComponent("ctrl", isDirectory: true)
+        tempDir = sessionDir.appendingPathComponent("tmp", isDirectory: true)
+        externalDiffScript = controlDir.appendingPathComponent("git-external-diff.sh")
+        let fm = FileManager.default
+        for dir in [sessionDir, controlDir, tempDir] {
+            try? fm.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        }
+        fm.createFile(atPath: externalDiffScript.path, contents: Data(Self.externalDiffSource.utf8),
+                      attributes: [.posixPermissions: 0o500])
+        lastCwd = fm.fileExists(atPath: home.path) ? home.path : (allowedRoots.first?.path ?? "/")
+        startDir = lastCwd
+    }
+
+    // MARK: Public API
+
+    func run(_ r: ShellRunRequest, onOutput: @escaping @Sendable (String) -> Void) async -> ShellRunResult {
+        let started = Date()
+        func refuse(_ message: String) -> ShellRunResult {
+            ShellRunResult(exitCode: nil, durationMs: Self.ms(since: started), cwd: lastCwd, timedOut: false,
+                           stopped: false, refused: message, truncatedBytes: 0)
+        }
+        if terminated { return refuse("The shell session has ended.") }
+        if let index = pendingStops.firstIndex(of: r.runId) {
+            pendingStops.remove(at: index)
+            return ShellRunResult(exitCode: nil, durationMs: Self.ms(since: started), cwd: lastCwd, timedOut: false,
+                                  stopped: true, refused: nil, truncatedBytes: 0)
+        }
+        guard activeRunId == nil else { return refuse("Another command is still running in this shell.") }
+
+        // A privileged run is an argv, not a command string, and bypasses the
+        // persistent shell entirely — route it before the command-string guards.
+        if r.privileged {
+            activeRunId = r.runId
+            stopRequested = false
+            defer { activeRunId = nil; active = nil }
+            return await runPrivileged(r, started: started, onOutput: onOutput)
+        }
+
+        guard ShellApprovalLatch.isAcceptableCommand(r.command) else {
+            return refuse("The command contains control characters; nothing was run.")
+        }
+        guard !r.command.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return refuse("The command is empty; nothing was run.")
+        }
+        activeRunId = r.runId
+        stopRequested = false
+        defer { activeRunId = nil; active = nil }
+
+        // I7: an approved extra-write path must not have been redirected since
+        // approval by a symlink the sandbox itself could have planted, and must
+        // not re-open a denied path unless that exact denied path was named.
+        var resolvedExtra: [URL] = []
+        for extra in r.extraWritePaths {
+            switch validateExtraWritePath(extra) {
+            case .success(let resolved): resolvedExtra.append(resolved)
+            case .failure(let message): return refuse(message)
+            }
+        }
+
+        // An elevated run (network, outside-write or `open`) starts from the
+        // FIXED clean env only (Ruling 28); a normal run also carries the
+        // model's filtered exported vars and cwd (Ruling 56). Either way it is
+        // a FRESH `bash -c` process, so functions/aliases/options never persist.
+        let elevated = r.allowNetwork || !resolvedExtra.isEmpty || r.allowOpen
+        // F3 / Ruling 62c: resolve the cwd before spawning; if the carried one
+        // no longer exists, fall back to the session start dir then home and
+        // tell the model.
+        let (cwd, cwdNotice) = resolveWorkingDirectory()
+        let env = commandEnvironment(elevated: elevated).merging(r.envOverrides) { _, override in override }
+        let script = framedScript(r)
+        let notice = [pendingNotice, cwdNotice].compactMap { $0 }.first
+        pendingNotice = nil
+
+        if stopRequested || terminated {
+            return ShellRunResult(exitCode: nil, durationMs: Self.ms(since: started), cwd: cwd, timedOut: false,
+                                  stopped: true, refused: nil, truncatedBytes: 0, notice: notice)
+        }
+
+        // Ruling 62a: an app-private pipe carries the post-command cwd + exports
+        // on fd 3. The command can tamper with it — that only steers the NEXT
+        // command's cwd/env, which are re-validated — but it can't forge the end
+        // of the run or a job pid (no in-band marker).
+        guard let report = StateReportPipe() else { return refuse("The shell could not start (pipe).") }
+        let profile = profileMaker(extraWritePaths: resolvedExtra, allowNetwork: r.allowNetwork,
+                                   allowOpen: r.allowOpen)
+        let launched = ShellProcess.launch(script: script, environment: env, workingDirectory: cwd,
+                                           childFd3: report.childFd, disclaim: disclaim, profile: profile)
+        report.closeChildEnd()
+        let process: ShellProcess
+        switch launched {
+        case .success(let p): process = p
+        case .failure(.disclaim): report.cancel(); return refuse(ShellRunner.disclaimUnavailableError)
+        case .failure(.pty): report.cancel(); return refuse("The shell could not start: no terminal is available.")
+        case .failure(.spawn(let e)): report.cancel(); return refuse("The shell could not start (error \(e)).")
+        }
+
+        let timeout = r.timeout.isFinite ? min(max(r.timeout, 0.1), Self.maxTimeout) : Self.maxTimeout
+        let (end, collector) = await perform(in: process, timeout: timeout, runId: r.runId,
+                                             cap: outputCap, forward: onOutput, capture: false, detectPrompts: true)
+
+        var exitCode: Int32?
+        var signal: Int32?
+        var backgroundPid: Int32?
+        var stoppedAfterLaunch = false
+        var newCwd = cwd
+        if r.background, end == .exited {
+            // F1 / Ruling 62a: the job is discovered from the OS, never from text
+            // the command printed. Reap the shell WITHOUT killing its group, then
+            // register the live group members that outlived it (its own process
+            // group — the backgrounded subshell shares it).
+            let status = await process.reapOnly()
+            exitCode = status.flatMap(ShellProcess.exitCode(fromWaitStatus:))
+            signal = status.flatMap(ShellProcess.signal(fromWaitStatus:))
+            if let hook = backgroundExitHook { await hook(r.runId) }
+            let members = ProcessTree.liveGroupMembers(pgid: process.pid, excluding: process.pid)
+            if let rep = members.first {
+                backgroundPid = rep.pid
+                // Ruling 62g: record the shell's identity (taken at launch,
+                // before the reap) and every member, so a later signal can
+                // prove the group is still this job's.
+                backgroundJobs.add(BackgroundJobs.Job(
+                    runId: r.runId, pid: rep.pid, pgid: process.pid, command: r.command, startedAt: started,
+                    logPath: logURL(for: r.runId).path, identity: rep, leader: process.leaderIdentity),
+                    members: members)
+                // S4b hook (M-1): a stop that came in once the shell had
+                // already exited (so it couldn't end the run) kills the job now.
+                if stopRequested {
+                    await backgroundJobs.stop(runId: r.runId, grace: graceSeconds)
+                    backgroundPid = nil
+                    stoppedAfterLaunch = true
+                }
+            }
+        } else {
+            if end != .exited { newCwd = ProcessTree.workingDirectory(of: process.pid) ?? cwd }
+            let status = await process.terminate(grace: end == .exited ? 0 : graceSeconds,
+                                                 keepGroups: backgroundJobs.groupIds)
+            if end == .exited {
+                exitCode = status.flatMap(ShellProcess.exitCode(fromWaitStatus:))
+                signal = status.flatMap(ShellProcess.signal(fromWaitStatus:))
+            }
+        }
+
+        // Adopt the post-command cwd + exports only from a well-formed report
+        // whose cwd still exists; otherwise keep the previous cwd/env (a forged,
+        // truncated, oversized or missing report changes nothing). Elevated runs
+        // (Ruling 62d) adopt only the cwd, never the env.
+        if let state = report.read(), let adopted = adoptableCwd(state.cwd) {
+            newCwd = adopted
+            if !elevated { updateCarried(from: withoutOverrides(state.env, r.envOverrides)) }
+        }
+        lastCwd = newCwd
+
+        let hint = Self.commandHint(output: collector.modelOutput, command: r.command, cwd: newCwd, home: home,
+                                    exitCode: exitCode)
+        return ShellRunResult(exitCode: exitCode, durationMs: Self.ms(since: started), cwd: newCwd,
+                              timedOut: end == .timeout, stopped: end == .stopped || stoppedAfterLaunch,
+                              refused: end == .prompt ? Self.promptRefusal : nil,
+                              truncatedBytes: collector.truncated, hint: hint,
+                              resolvedExtraWritePaths: resolvedExtra.map(\.path), backgroundPid: backgroundPid,
+                              notice: notice, modelOutput: collector.modelOutput,
+                              modelOutputTruncatedBytes: collector.modelOutputTruncatedBytes, signal: signal)
+    }
+
+    /// S4b hook: `env_overrides` are for their one run. A variable the report
+    /// still shows with its override value goes back to what the session
+    /// carried before (nothing, if it carried none), so it never sticks.
+    private func withoutOverrides(_ exported: [String: String], _ overrides: [String: String]) -> [String: String] {
+        var env = exported
+        for (key, value) in overrides where env[key] == value {
+            env[key] = key == "PATH" ? nextCommandPath() : carriedEnv[key]
+        }
+        return env
+    }
+
+    /// S4b hook (I-1): every PATH entry the next default-profile command's
+    /// PATH is built from (`shell.done.path`): the carried extras, unfiltered
+    /// and in order, then the base PATH. The launch drops extras that don't
+    /// exist yet, but the backend must see them all: one may appear later
+    /// (Ruling 58 cards programs from writable folders).
+    func nextCommandPath() -> String {
+        carriedPathExtras.isEmpty ? basePath : (carriedPathExtras + [basePath]).joined(separator: ":")
+    }
+
+    /// S4b hook (M-5): start this (fresh) session in `directory` instead of
+    /// home. Only an absolute, usable directory with no `.`/`..` components is
+    /// taken; false otherwise (the cwd is unchanged).
+    func adoptWorkingDirectory(_ directory: String) -> Bool {
+        guard let usable = adoptableCwd(directory) else { return false }
+        lastCwd = usable
+        return true
+    }
+
+    // MARK: cwd resolution (F3 / Ruling 62c)
+
+    /// The directory the next command runs in: the carried cwd if it still
+    /// exists and is a readable directory, else the session start dir, else
+    /// home, else `/`. Returns a notice when it had to fall back.
+    private func resolveWorkingDirectory() -> (String, String?) {
+        if Self.isUsableDirectory(lastCwd) { return (lastCwd, nil) }
+        for fallback in [startDir, home.path] where Self.isUsableDirectory(fallback) {
+            lastCwd = fallback
+            return (fallback, "The previous working directory no longer exists; now in \(fallback).")
+        }
+        lastCwd = "/"
+        return ("/", "The previous working directory no longer exists; now in /.")
+    }
+
+    /// The report's cwd, if it is an ABSOLUTE usable directory with no `.` /
+    /// `..` components (B-M2: a relative one would resolve against the app's
+    /// own cwd); else nil → keep the previous cwd.
+    private func adoptableCwd(_ cwd: String) -> String? {
+        guard cwd.hasPrefix("/"),
+              !cwd.split(separator: "/").contains(where: { $0 == "." || $0 == ".." }) else { return nil }
+        return Self.isUsableDirectory(cwd) ? cwd : nil
+    }
+
+    private static func isUsableDirectory(_ path: String) -> Bool {
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: path, isDirectory: &isDir), isDir.boolValue else { return false }
+        return access(path, R_OK | X_OK) == 0
+    }
+
+    // MARK: Fresh-process execution (Ruling 56)
+
+    /// The sandbox profile builder for a run.
+    private func profileMaker(extraWritePaths: [URL], allowNetwork: Bool,
+                              allowOpen: Bool) -> (String) -> String {
+        let (roots, home, temp, control) = (allowedRoots, self.home, tempDir, controlDir)
+        return { tty in
+            SandboxProfile.make(writeRoots: roots, deniedWrites: SandboxProfile.defaultDeniedWrites(home: home),
+                                extraWritePaths: extraWritePaths, allowNetwork: allowNetwork, allowOpen: allowOpen,
+                                tempDirectory: temp, ttyPath: tty, hardDeniedWrites: [control])
+        }
+    }
+
+    /// The hardened base env + (for a normal run) the carried filtered vars and
+    /// PATH extras. The base always wins on a name conflict.
+    private func commandEnvironment(elevated: Bool) -> [String: String] {
+        var env = environment
+        if !elevated {
+            for (key, value) in carriedEnv where env[key] == nil { env[key] = value }
+            if !carriedPathExtras.isEmpty {
+                let existing = carriedPathExtras.filter { FileManager.default.fileExists(atPath: $0) }
+                if !existing.isEmpty { env["PATH"] = (existing + [basePath]).joined(separator: ":") }
+            }
+        }
+        return env
+    }
+
+    /// The `-c` script (Ruling 62a: no in-band marker). Hardening runs, then an
+    /// EXIT trap writes the post-command cwd + exports to the app-private fd 3,
+    /// then the command runs. The run ends when this bash process EXITS; its
+    /// exit status comes from `waitpid`, so the command can't forge it. A
+    /// background command is launched into THIS shell's process group (so the
+    /// app can find it from the OS after the shell exits — F1) with fd 3 closed
+    /// so it never holds the report pipe open.
+    private func framedScript(_ r: ShellRunRequest) -> String {
+        // The report: a magic header, then `NAME=VALUE\0` for every exported
+        // variable (the cwd is `PWD`) — all on fd 3. Written by the EXIT trap so
+        // it reflects the final cwd/env and can't be ended early. B-M3: the env
+        // comes from `/usr/bin/env -0` by absolute path (no function can shadow
+        // it, and there is no word splitting, so `IFS` or a function named
+        // `printf`/`compgen` can't corrupt it).
+        let report = "{ builtin printf '\(Self.reportMagic)\\0'; /usr/bin/env -0; } >&3 2>/dev/null"
+        let trap = "trap \(Self.quoted(report)) EXIT\n"
+        if r.background {
+            return Self.startupScript + "\n" + trap
+                + "__aia_c=\(Self.quoted(r.command))\n"
+                + "( trap - EXIT; trap '' HUP; eval \"$__aia_c\" ) </dev/null "
+                + "> \(Self.quoted(logURL(for: r.runId).path)) 2>&1 3>&- &\n"
+                + "unset __aia_c\n"
+        }
+        return Self.startupScript + "\n" + trap + r.command + "\n"
+    }
+
+    /// Magic header that begins a well-formed state report; a report without it
+    /// (garbage a command wrote to fd 3) is ignored.
+    static let reportMagic = "AIA1"
+
+    /// Updates the carried env from a command's exported vars (Ruling 62b):
+    /// default-deny by family — a variable is kept only if its name is carriable
+    /// and its value is within the per-variable cap, with a total budget. PATH
+    /// is reduced to directories the command added that still exist, and an
+    /// activated virtualenv / conda prefix is carried (validated) so
+    /// `source .venv/bin/activate` keeps working.
+    private func updateCarried(from exported: [String: String]) {
+        var carried: [String: String] = [:]
+        var total = 0
+        // VIRTUAL_ENV / CONDA_PREFIX are handled (validated) below, never here.
+        for (key, value) in exported where Self.isCarriableEnvName(key) && !Self.venvNames.contains(key) {
+            guard value.utf8.count <= Self.maxEnvValueBytes else { continue }
+            if total + value.utf8.count > Self.maxEnvTotalBytes { continue }
+            total += value.utf8.count
+            carried[key] = value
+        }
+        var pathExtras: [String] = []
+        // Venv / conda: carry the prefix only when it is a real environment, and
+        // put its bin on PATH. These names are otherwise dropped by the family
+        // filter (they end in `_ENV` / `_PREFIX` → fine) so handle them here.
+        for key in Self.venvNames {
+            guard let prefix = exported[key], Self.isVirtualEnv(prefix) else { continue }
+            carried[key] = prefix
+            pathExtras.append(prefix + "/bin")
+        }
+        carriedEnv = carried
+        let baseDirs = Set(basePath.split(separator: ":").map(String.init))
+        if let path = exported["PATH"] {
+            pathExtras += path.split(separator: ":").map(String.init)
+                .filter { !$0.isEmpty && !baseDirs.contains($0) }
+        }
+        var seen = Set<String>()
+        carriedPathExtras = pathExtras.filter { seen.insert($0).inserted }
+    }
+
+    static let maxEnvValueBytes = 32 * 1024
+    static let maxEnvTotalBytes = 256 * 1024
+    static let venvNames = ["VIRTUAL_ENV", "CONDA_PREFIX"]
+
+    /// A directory that looks like a Python virtualenv / conda prefix: it exists
+    /// and contains `bin/python*` (Ruling 62b).
+    static func isVirtualEnv(_ path: String) -> Bool {
+        guard path.hasPrefix("/") else { return false }
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: path, isDirectory: &isDir), isDir.boolValue else { return false }
+        let bin = path + "/bin"
+        guard let entries = try? FileManager.default.contentsOfDirectory(atPath: bin) else { return false }
+        return entries.contains { $0 == "python" || $0.hasPrefix("python") }
+    }
+
+    /// Ruling 62b: default-deny by FAMILY. A carried variable is kept only if its
+    /// name is a plain identifier (≤128 chars) AND does not match any risky
+    /// family — names that load code, point at config/home/dirs, change tool
+    /// behaviour, or are shell/libc internals. Everything unknown is dropped.
+    static func isCarriableEnvName(_ name: String) -> Bool {
+        guard Self.envNamePattern.firstMatch(
+            in: name, range: NSRange(location: 0, length: (name as NSString).length)) != nil else { return false }
+        if neverCarried.contains(name) { return false }
+        let u = name.uppercased()
+        if programVariables.contains(u) || u.hasPrefix("PKG_CONFIG") { return false }
+        for suffix in ["LIB", "LIBS", "PATH", "PATHS", "_HOME", "HOME", "RC", "RCFILE", "OPTS", "OPTIONS",
+                       "FLAGS", "ARGS", "_SHELL", "SHELL", "PRELOAD", "CONFIG", "DIR", "DIRS",
+                       // Ruling 62f: names that select a program or load code.
+                       "_LIBRARY", "LIBRARY", "INIT", "RUNTIME", "_WRAPPER", "WRAPPER", "_EXEC", "EXEC", "_EXE",
+                       "_PROGRAM", "PROGRAM", "_COMMAND", "COMMAND", "_CMD", "CMD", "_BIN", "_BINARY",
+                       "_INTERPRETER", "_TOOL", "LAUNCHER", "EDITOR", "EDIT", "INPUTS", "HOOKS", "HOOK",
+                       "PROFILE", "PROFILE_USER", "PROFILE_SITE",
+                       // Final verification: names that pick a pager, browser, interpreter,
+                       // password helper, diff program or interpreter version.
+                       "PAGER", "BROWSER", "PYTHON", "ASKPASS", "DIFF", "_VERSION", "_ENVIRONMENT", "_PROCESS_START"]
+        where u.hasSuffix(suffix) { return false }
+        if u.contains("_CONFIG") || u.contains("CONFIG_") { return false }
+        for prefix in ["LD_", "DYLD_", "BASH", "ENV", "GIT_", "PYTHON", "PERL", "RUBY", "GEM_", "BUNDLE_",
+                       "NODE_", "NPM_", "YARN_", "PNPM_", "PIP_", "CARGO_", "RUSTUP_", "GO", "JAVA_", "JDK_",
+                       "MAVEN", "GRADLE", "CLASSPATH", "LESS", "PAGER", "MANPAGER", "EDITOR", "VISUAL", "XDG_",
+                       "ZDOTDIR", "INPUTRC", "TERMINFO", "TERMCAP", "MAN", "MAKE", "CC", "CXX", "CPP", "CFLAGS",
+                       "LDFLAGS", "SSL_", "CURL", "REQUESTS_", "HTTP", "HTTPS", "FTP", "ALL_PROXY", "NO_PROXY",
+                       "SSH_", "GPG", "GNUPG", "TZ", "LC_", "LANG", "HOME", "TMPDIR", "PS1", "PS2", "PS3", "PS4",
+                       "PROMPT", "IFS", "CDPATH", "GLOBIGNORE", "HIST", "SHELLOPTS", "BASHOPTS", "POSIXLY",
+                       "MALLOC", "OBJC_", "__CF", "CFFIXED", "DISPLAY", "LUA", "OPENSSL", "AUTH", "KUBE",
+                       "AWS_SHARED", "AWS_CONFIG", "DOCKER_", "TERM",
+                       // Ruling 62f (+ verifier B's list): tool / interpreter families.
+                       "UV_", "TK_", "TCL_", "RUSTC", "RUST", "SWIFT", "VIM", "EXINIT", "GVIM", "EMACS", "CMAKE",
+                       "SDKROOT", "TOOLCHAINS", "BROWSER", "R_PROFILE", "R_ENVIRON", "TEX", "DOTNET", "CONDA_",
+                       "TMOUT", "SVN_", "FZF_", "MAKE", "PKG_CONFIG"]
+        where u.hasPrefix(prefix) { return false }
+        if u == "ENV" || u == "TERM" { return false }
+        return true
+    }
+
+    private static let envNamePattern = try! NSRegularExpression(pattern: "^[A-Za-z_][A-Za-z0-9_]{0,127}$")
+
+    /// Ruling 62f: make's implicit program variables and other bare tool names
+    /// (`make clean` runs `$(RM)`, a build runs `$(CC)`, …).
+    static let programVariables: Set<String> = [
+        "AR", "AS", "LD", "NM", "RM", "CC", "CXX", "CPP", "FC", "F77", "STRIP", "RANLIB", "OBJCOPY", "OBJDUMP",
+        "LEX", "YACC", "M4", "MAKE", "INSTALL", "PC", "CO", "GET", "MAKEINFO", "TEX", "WEAVE", "TANGLE", "CWEAVE",
+        "CTANGLE", "TEXI2DVI", "LINT", "GPERF", "BISON", "FLEX", "SED", "AWK", "SHELL", "PERL", "PYTHON", "RUBY",
+        "NODE", "JAVA", "GO", "CARGO", "SUDO", "SSH", "SCP", "RSYNC", "GIT", "CURL", "WGET", "TAR", "ZIP", "UNZIP"]
+
+    // MARK: Extra write path validation (I7)
+
+    /// Validates an approved extra-write path and returns the VALIDATED resolved
+    /// URL (passed straight to the sandbox — no re-resolution, closing the
+    /// TOCTOU window). Refused when:
+    /// - any component of the as-written path that lies inside a writable root
+    ///   is a symlink (one the sandbox could have planted since approval) —
+    ///   checked on the normalised path so a case variant or `/private` spelling
+    ///   can't skip the walk (APFS is case-insensitive);
+    /// - the resolved path lands under a denied subtree (home dotfiles, `~/.ssh`,
+    ///   `~/Library`, `.git/…`, …) without naming exactly that denied path.
+    private func validateExtraWritePath(_ url: URL) -> Outcome<URL> {
+        guard url.isFileURL else { return .failure("approved path is not a file path") }
+        let lexical = url.standardizedFileURL.path
+        guard lexical.hasPrefix("/") else { return .failure("approved path is not absolute") }
+
+        // Walk every component of the as-written path; the first one inside a
+        // WRITABLE location (an allowed root OR the session tempDir — F4) that
+        // is a symlink is a refusal. Comparison is normalised (realpath of the
+        // resolvable prefix, case-folded, /private stripped).
+        let walkRoots = allowedRoots + [tempDir]
+        var prefix = ""
+        var sawSymlink = false
+        for component in lexical.split(separator: "/") {
+            prefix += "/" + component
+            if Self.pathIsInsideAnyRoot(prefix, roots: walkRoots), isSymlink(prefix) { sawSymlink = true; break }
+        }
+        let resolved = SandboxProfile.canonicalPath(lexical).map { URL(fileURLWithPath: $0) } ?? url.standardizedFileURL
+        let resolvedPath = resolved.path
+        // A symlink in any writable component, OR any divergence between the
+        // resolved and as-written paths (after normalising the known system
+        // symlinks /tmp,/var,/etc → /private/…), means the approved spelling is
+        // not where the write would land (F4 / I7).
+        if sawSymlink || Self.normalise(resolvedPath) != Self.normalise(lexical) {
+            return .failure("approved path resolves elsewhere")
+        }
+        // A home dotfile/dotfolder: allow naming EXACTLY one top-level dot entry
+        // (`~/.zshrc`), but refuse anything BELOW a home dot-directory
+        // (`~/.gnupg/gpg.conf`) — the owner named the file, not the directory
+        // the sandbox protects (F4).
+        let r = Self.normalise(resolvedPath)
+        if let h = SandboxProfile.canonicalPath(home.path).map(Self.normalise), r.hasPrefix(h + "/.") {
+            let rest = r.dropFirst(h.count + 1)                      // ".zshrc" or ".gnupg/gpg.conf"
+            if rest.contains("/") { return .failure("approved path resolves into a protected folder") }
+        }
+        // Never re-open a concrete denied subtree (~/.ssh, ~/.config, ~/Library)
+        // unless the request names exactly it.
+        for denied in deniedResolvedPaths() {
+            let d = Self.normalise(denied)
+            if r == d { continue }                                   // the exact denied path: allowed per the ruling
+            if r.hasPrefix(d + "/") { return .failure("approved path resolves into a protected folder") }
+        }
+        return .success(resolved)
+    }
+
+    /// Resolved concrete denied subtrees (the named directories; the home
+    /// dotfile family is handled separately in the caller).
+    private func deniedResolvedPaths() -> [String] {
+        SandboxProfile.defaultDeniedWrites(home: home)
+            .filter { $0.lastPathComponent != SandboxProfile.dotEntriesComponent }
+            .compactMap { SandboxProfile.canonicalPath($0.path) }
+    }
+
+    private func isSymlink(_ path: String) -> Bool {
+        var st = stat()
+        return lstat(path, &st) == 0 && (st.st_mode & S_IFMT) == S_IFLNK
+    }
+
+    /// True if `path` is strictly inside one of `roots` (case-insensitive,
+    /// `/private` normalised), using the ROOTS' realpaths.
+    private static func pathIsInsideAnyRoot(_ path: String, roots: [URL]) -> Bool {
+        let p = normalise(path)
+        for root in roots {
+            guard let r = SandboxProfile.canonicalPath(root.path) else { continue }
+            let rn = normalise(r)
+            if p != rn && p.hasPrefix(rn + "/") { return true }
+        }
+        return false
+    }
+
+    /// Case-folds and strips the `/private` prefix macOS adds to `/tmp`, `/var`,
+    /// `/etc`, so two spellings of the same path compare equal (APFS).
+    static func normalise(_ path: String) -> String {
+        var p = path
+        for sys in ["/private/tmp", "/private/var", "/private/etc"] where p == sys || p.hasPrefix(sys + "/") {
+            p = String(p.dropFirst("/private".count))
+        }
+        return p.lowercased()
+    }
+
+    /// Stops the foreground run with this id, or the background job it started.
+    /// S4b hook (M-1): a stop for a run that hasn't started yet is remembered,
+    /// and that run never starts; one that lands after a background run's shell
+    /// exited kills the job as soon as it is registered.
+    func stop(runId: String) async {
+        if activeRunId == runId {
+            stopRequested = true
+            if let active, active.runId == runId { active.process.queue.async { active.collector.finish(.stopped) } }
+            return
+        }
+        if backgroundJobs.job(runId: runId) != nil {
+            await backgroundJobs.stop(runId: runId, grace: graceSeconds)
+            return
+        }
+        pendingStops.append(runId)
+        if pendingStops.count > Self.maxPendingStops { pendingStops.removeFirst() }
+    }
+
+    /// Ends the session: kills the foreground run and every background job;
+    /// later runs are refused.
+    func terminate() async {
+        guard !terminated else { return }
+        terminated = true
+        stopRequested = true
+        let running = active
+        if let running { running.process.queue.async { running.collector.finish(.stopped) } }
+        await backgroundJobs.stopAll(grace: graceSeconds)
+        if let running { await running.process.terminate(grace: graceSeconds, keepGroups: []) }
+        try? FileManager.default.removeItem(at: sessionDir)
+    }
+
+    // MARK: Hints
+
+    static let psHintText = "ps/top can't run in the sandbox (they are setuid). "
+        + "Use `pgrep -lf <name>` or other ps-free alternatives."
+
+    /// A hint for a failed run: the setuid ps/top hint (I8) takes priority over
+    /// the TCC hint, since those two tools can never run in the sandbox.
+    static func commandHint(output: String, command: String, cwd: String, home: URL, exitCode: Int32?) -> String? {
+        if let ps = psHint(output: output, command: command, exitCode: exitCode) { return ps }
+        return tccHint(output: output, command: command, cwd: cwd, home: home, exitCode: exitCode)
+    }
+
+    /// `ps`/`top` are setuid, so exec fails with the sandbox's `Operation not
+    /// permitted`; point the model at `pgrep` instead.
+    static func psHint(output: String, command: String, exitCode: Int32?) -> String? {
+        guard let exitCode, exitCode != 0, output.contains("Operation not permitted") else { return nil }
+        // Match `ps`/`top`/`/bin/ps`/`/usr/bin/top` as the first word of any
+        // command or pipeline segment (`ps aux | head` still hints).
+        for segment in command.split(whereSeparator: { "|;&\n".contains($0) }) {
+            guard let word = segment.split(whereSeparator: { $0 == " " || $0 == "\t" }).first else { continue }
+            let name = word.split(separator: "/").last.map(String.init) ?? String(word)
+            if name == "ps" || name == "top" { return psHintText }
+        }
+        return nil
+    }
+
+    static func tccHint(output: String, command: String, cwd: String, home: URL, exitCode: Int32?) -> String? {
+        guard let exitCode, exitCode != 0, output.contains("Operation not permitted") else { return nil }
+        let names = ["Desktop", "Documents", "Downloads", "Library/Mobile Documents"]
+        let absolute = names.map { home.appendingPathComponent($0).path }
+        let spelled = names.flatMap { ["~/\($0)", "$HOME/\($0)", "${HOME}/\($0)"] }
+        let mentioned = absolute.contains { p in
+            output.contains(p) || command.contains(p) || cwd == p || cwd.hasPrefix(p + "/")
+        } || spelled.contains { command.contains($0) }
+        return mentioned ? tccHintText : nil
+    }
+
+    // MARK: Shells
+
+    private enum Outcome<T> { case success(T), failure(String) }
+
+    /// The shell's whole environment (nothing is inherited from the app).
+    private nonisolated var environment: [String: String] {
+        var env = ["PATH": basePath,
+                   "HOME": home.path,
+                   "TMPDIR": tempDir.path + "/",
+                   "LANG": ProcessInfo.processInfo.environment["LANG"].flatMap { $0.isEmpty ? nil : $0 } ?? "en_US.UTF-8",
+                   "TERM": "dumb"]
+        env.merge(Self.nonInteractiveEnvironment(externalDiff: externalDiffScript.path)) { _, new in new }
+        return env
+    }
+
+    /// Ruling 20a's `diff.external` override. An empty value makes `git diff`
+    /// fail ("cannot run : No such file or directory", git 2.54), so it names
+    /// this trusted script instead: it lives in the control folder (never
+    /// writable from the sandbox) and prints a plain unified diff of the two
+    /// files git hands an external diff.
+    static let externalDiffSource = """
+        #!/bin/sh
+        # git external diff: path old-file old-hex old-mode new-file new-hex new-mode [...]
+        [ "$#" -ge 7 ] || exit 0
+        /usr/bin/diff -u --label "a/$1" --label "b/$1" "$2" "$5"
+        exit 0
+
+        """
+
+    /// Runs at the top of every fresh `bash -c` (cheap in a non-interactive
+    /// shell): no history expansion (`!!` stays literal), no surprising glob
+    /// options, no inherited aliases. Functions/aliases can't persist anyway
+    /// because each command is a new process (Ruling 56).
+    static let startupScript = """
+        set +H; set +o history
+        for __aia_o in extglob globstar dotglob nullglob failglob; do shopt -u "$__aia_o" 2>/dev/null; done
+        unset __aia_o; unalias -a 2>/dev/null
+        export HISTFILE=/dev/null
+        """
+
+    /// Ruling 17: no pager or credential prompt can take over the terminal.
+    /// Ruling 20a: a repository's own config can't make a "read-only" git
+    /// command run code (GIT_CONFIG_COUNT entries take command-line precedence
+    /// over repository config, git >= 2.31).
+    static func nonInteractiveEnvironment(externalDiff: String) -> [String: String] { [
+        "PAGER": "cat",
+        "GIT_PAGER": "cat",
+        "GIT_TERMINAL_PROMPT": "0",
+        "NO_COLOR": "1",              // no ANSI colour on the PTY (TERM=dumb too)
+        "CLICOLOR": "0",
+        "GREP_COLORS": "",
+        // Ruling 33.1: the empty tree, so a worktree .gitattributes can't bind
+        // filter.<name>.clean drivers git status/diff would run (git >= 2.40).
+        "GIT_ATTR_SOURCE": "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+        // Ruling 36: ignore the system gitattributes, never lazy-fetch from a
+        // promisor remote, and read no attributes file.
+        "GIT_ATTR_NOSYSTEM": "1",
+        "GIT_NO_LAZY_FETCH": "1",
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_CONFIG_COUNT": "9",
+        "GIT_CONFIG_KEY_0": "core.fsmonitor", "GIT_CONFIG_VALUE_0": "false",
+        "GIT_CONFIG_KEY_1": "core.pager", "GIT_CONFIG_VALUE_1": "cat",
+        "GIT_CONFIG_KEY_2": "diff.external", "GIT_CONFIG_VALUE_2": quoted(externalDiff),
+        "GIT_CONFIG_KEY_3": "core.hooksPath", "GIT_CONFIG_VALUE_3": "/dev/null",
+        // Ruling 31: signed-commit verification can't launch a repo-configured
+        // gpg/ssh/x509 program.
+        "GIT_CONFIG_KEY_4": "gpg.program", "GIT_CONFIG_VALUE_4": "false",
+        "GIT_CONFIG_KEY_5": "gpg.ssh.program", "GIT_CONFIG_VALUE_5": "false",
+        "GIT_CONFIG_KEY_6": "gpg.x509.program", "GIT_CONFIG_VALUE_6": "false",
+        "GIT_CONFIG_KEY_7": "log.showSignature", "GIT_CONFIG_VALUE_7": "false",
+        "GIT_CONFIG_KEY_8": "core.attributesFile", "GIT_CONFIG_VALUE_8": "/dev/null",
+    ] }
+
+    // MARK: Running
+
+    /// Runs one process to completion: attach the collector, arm the timeout,
+    /// wait for the process to exit (Ruling 62a: the end of the run is the bash
+    /// process exiting, not any text it printed).
+    private func perform(in process: ShellProcess, timeout: TimeInterval,
+                         runId: String?, cap: Int, forward: (@Sendable (String) -> Void)?, capture: Bool,
+                         detectPrompts: Bool) async -> (RunCollector.End, RunCollector) {
+        let box = CollectorBox()
+        let end: RunCollector.End = await withTaskCancellationHandler {
+            await withCheckedContinuation { (cont: CheckedContinuation<RunCollector.End, Never>) in
+                let collector = RunCollector(cap: cap, forward: forward, capture: capture,
+                                             detectPrompts: detectPrompts, queue: process.queue) { end in
+                    cont.resume(returning: end)
+                }
+                box.collector = collector
+                if let runId { active = (runId, process, collector) }
+                process.attach(collector)
+                process.queue.asyncAfter(deadline: .now() + timeout) { collector.finish(.timeout) }
+            }
+        } onCancel: {
+            if let collector = box.collector { process.queue.async { collector.finish(.stopped) } }
+        }
+        let collector = box.collector!
+        process.detach(collector)
+        // Make sure every byte the collector forwarded is delivered before returning.
+        await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in process.queue.async { c.resume() } }
+        return (end, collector)
+    }
+
+    // MARK: Carrying state between shells
+
+    /// Variables never copied between shells (bash's own bookkeeping).
+    static let neverCarried: Set<String> = ["PWD", "OLDPWD", "SHLVL", "_", "SHELLOPTS", "BASHOPTS", "BASHPID"]
+
+    // MARK: Privileged (sudo) — Rulings 26, 47
+
+    static let privilegedRefusal = "privileged run requires sudo -k"
+    /// PATH for a privileged (sudo) child: fixed, never the session's PATH, so
+    /// neither sudo nor its target is found through a model-planted directory.
+    static let privilegedPath = "/usr/bin:/bin:/usr/sbin:/sbin"
+
+    /// A one-shot `sudo -k …` run OUTSIDE the sandbox (sudo can't run under
+    /// sandbox-exec, and pam_tid / sudo must reach the terminal to
+    /// authenticate). The command is an ARGV, not a shell string: `/usr/bin/sudo`
+    /// is exec'd DIRECTLY (no shell) with `["-k", "--"] + argv[2...]`, so no
+    /// shell metacharacter or newline in any element can run anything else. It
+    /// runs in its own process group on its OWN PTY, with a fixed PATH and the
+    /// session's current cwd, and the same timeout, kill, cap, redaction and
+    /// prompt detection. The persistent sandboxed session is untouched.
+    private func runPrivileged(_ r: ShellRunRequest,
+                               started: Date,
+                               onOutput: @escaping @Sendable (String) -> Void) async -> ShellRunResult {
+        func result(exitCode: Int32?, end: RunCollector.End, cwd: String, truncated: Int,
+                    collector: RunCollector? = nil, signal: Int32? = nil) -> ShellRunResult {
+            ShellRunResult(exitCode: exitCode, durationMs: Self.ms(since: started), cwd: cwd,
+                           timedOut: end == .timeout, stopped: end == .stopped,
+                           refused: end == .prompt ? Self.promptRefusal : nil, truncatedBytes: truncated,
+                           modelOutput: collector?.modelOutput ?? "",
+                           modelOutputTruncatedBytes: collector?.modelOutputTruncatedBytes ?? 0, signal: signal)
+        }
+        let cwd = lastCwd
+        func refuse(_ message: String) -> ShellRunResult {
+            ShellRunResult(exitCode: nil, durationMs: Self.ms(since: started), cwd: cwd, timedOut: false,
+                           stopped: false, refused: message, truncatedBytes: 0)
+        }
+        let argv = r.privilegedArgv
+        // The gate: exactly `sudo -k …`, and no element may carry a NUL or
+        // newline (which could smuggle a second line into sudo's own parsing).
+        guard argv.count >= 3, argv[0] == "sudo", argv[1] == "-k" else {
+            return refuse(Self.privilegedRefusal)
+        }
+        guard argv.allSatisfy({ !$0.utf8.contains(0) && !$0.contains("\n") && !$0.contains("\r") }) else {
+            return refuse("privileged argv contains a control character; nothing was run.")
+        }
+        var env = environment
+        env["PATH"] = Self.privilegedPath
+        // Exec the program directly (no shell): argv[0] names it as "sudo".
+        let arguments = [privilegedProgram, "-k", "--"] + argv.dropFirst(2)
+        let launched = ShellProcess.launchRaw(arguments: arguments, environment: env,
+                                              workingDirectory: cwd, disclaim: disclaim)
+        let process: ShellProcess
+        switch launched {
+        case .success(let p): process = p
+        case .failure(.disclaim):
+            return ShellRunResult(exitCode: nil, durationMs: Self.ms(since: started), cwd: cwd, timedOut: false,
+                                  stopped: false, refused: ShellRunner.disclaimUnavailableError, truncatedBytes: 0)
+        case .failure:
+            return ShellRunResult(exitCode: nil, durationMs: Self.ms(since: started), cwd: cwd, timedOut: false,
+                                  stopped: false, refused: "The privileged command could not start.",
+                                  truncatedBytes: 0)
+        }
+        if stopRequested || terminated {
+            await process.terminate(grace: 0, keepGroups: [])
+            return result(exitCode: nil, end: .stopped, cwd: cwd, truncated: 0)
+        }
+        let timeout = r.timeout.isFinite ? min(max(r.timeout, 0.1), Self.maxTimeout) : Self.maxTimeout
+        let (end, collector) = await perform(in: process, timeout: timeout,
+                                             runId: r.runId, cap: outputCap, forward: onOutput, capture: false,
+                                             detectPrompts: true)
+        var exitCode: Int32?
+        var signal: Int32?
+        if end == .exited {
+            let status = await process.terminate(grace: 0, keepGroups: [])
+            exitCode = status.flatMap(ShellProcess.exitCode(fromWaitStatus:))
+            signal = status.flatMap(ShellProcess.signal(fromWaitStatus:))
+        } else {
+            await process.terminate(grace: graceSeconds, keepGroups: [])
+        }
+        return result(exitCode: exitCode, end: end, cwd: cwd, truncated: collector.truncated,
+                      collector: collector, signal: signal)
+    }
+
+    // MARK: Helpers
+
+    private func logURL(for runId: String) -> URL {
+        let safe = String(runId.unicodeScalars.map { CharacterSet.alphanumerics.contains($0) ? Character($0) : "-" }
+            .prefix(64))
+        return tempDir.appendingPathComponent("job-\(safe).log")
+    }
+
+    static func quoted(_ s: String) -> String { "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'" }
+
+    private static func ms(since start: Date) -> Int { Int(Date().timeIntervalSince(start) * 1000) }
+}
+
+/// The app-private pipe that carries one command's post-run state report on
+/// the child's fd 3 (Ruling 62a). The child (bash) inherits the write end as
+/// fd 3; the app holds the read end and drains it on a background queue so a
+/// large report never blocks the shell's EXIT-trap write. A command CAN write
+/// junk to fd 3, but the report is re-validated (magic header + a usable cwd)
+/// and only ever steers the NEXT command's cwd/env — it can't end the run.
+final class StateReportPipe: @unchecked Sendable {
+    struct State { let cwd: String; let env: [String: String] }
+
+    static let readCap = 256 * 1024
+
+    private let readEnd: Int32
+    private var writeEnd: Int32
+    private let lock = NSLock()
+    private var buffer = [UInt8]()
+    /// More than `readCap` arrived: the report is discarded (B-M1).
+    private var overflowed = false
+    private let done = DispatchSemaphore(value: 0)
+    private var finished = false
+
+    init?() {
+        var fds: [Int32] = [0, 0]
+        guard pipe(&fds) == 0 else { return nil }
+        readEnd = fds[0]
+        writeEnd = fds[1]
+        _ = fcntl(readEnd, F_SETFD, FD_CLOEXEC)
+        _ = fcntl(writeEnd, F_SETFD, FD_CLOEXEC)
+        let (fd, cap) = (readEnd, Self.readCap)
+        DispatchQueue.global().async { [weak self] in
+            var chunk = [UInt8](repeating: 0, count: 16_384)
+            while true {
+                let n = chunk.withUnsafeMutableBytes { Darwin.read(fd, $0.baseAddress, $0.count) }
+                if n > 0 {
+                    self?.append(chunk[0..<n], cap: cap)
+                } else if n == 0 {
+                    break
+                } else if errno == EINTR {
+                    continue
+                } else {
+                    break
+                }
+            }
+            self?.done.signal()
+        }
+    }
+
+    /// The fd to hand the child as fd 3.
+    var childFd: Int32 { writeEnd }
+
+    private func append(_ bytes: ArraySlice<UInt8>, cap: Int) {
+        lock.withLock {
+            if buffer.count + bytes.count > cap { overflowed = true }
+            if buffer.count < cap { buffer.append(contentsOf: bytes.prefix(cap - buffer.count)) }
+        }
+    }
+
+    /// Closes the parent's copy of the write end after the spawn, so the pipe
+    /// reaches EOF once the child (and anything holding fd 3) closes it.
+    func closeChildEnd() {
+        lock.withLock { if writeEnd >= 0 { close(writeEnd); writeEnd = -1 } }
+    }
+
+    /// Reads the drained report, waiting briefly for the reader to finish. nil
+    /// when the report is absent, oversized (B-M1: never a truncated one),
+    /// lacks the magic header, or is otherwise unusable; the caller then keeps
+    /// the previous cwd/env.
+    func read() -> State? {
+        closeChildEnd()
+        // Wait for EOF (the usual case); a lingering fd-3 holder (a double-forked
+        // daemon) never closes it, so cap the wait and take what was buffered.
+        _ = done.wait(timeout: .now() + 0.3)
+        let (data, over) = lock.withLock { (buffer, overflowed) }
+        cancel()
+        return over ? nil : Self.parse(data)
+    }
+
+    func cancel() {
+        lock.withLock {
+            if finished { return }
+            finished = true
+            if writeEnd >= 0 { close(writeEnd); writeEnd = -1 }
+            close(readEnd)
+        }
+    }
+
+    /// Parses `AIA1\0(<NAME>=<value>\0)*` (`/usr/bin/env -0` after the
+    /// header). Requires the magic header and a `PWD` entry (the cwd); keeps
+    /// only identifier-named variables.
+    static func parse(_ data: [UInt8]) -> State? {
+        guard data.count <= readCap else { return nil }
+        let fields = data.split(separator: 0, omittingEmptySubsequences: false)
+        guard let first = fields.first, String(decoding: first, as: UTF8.self) == ShellSession.reportMagic else { return nil }
+        var env: [String: String] = [:]
+        var cwd: String?
+        for field in fields.dropFirst() where !field.isEmpty {
+            guard let eq = field.firstIndex(of: UInt8(ascii: "=")) else { continue }
+            let name = String(decoding: field[field.startIndex..<eq], as: UTF8.self)
+            let value = String(decoding: field[(eq + 1)...], as: UTF8.self)
+            if name == "PWD" { cwd = value; continue }
+            if isIdentifier(name) { env[name] = value }
+        }
+        guard let cwd, !cwd.isEmpty else { return nil }
+        return State(cwd: cwd, env: env)
+    }
+
+    private static func isIdentifier(_ s: String) -> Bool {
+        guard let first = s.unicodeScalars.first, first == "_" || (first.isASCII && first.properties.isAlphabetic)
+        else { return false }
+        return s.unicodeScalars.allSatisfy { $0 == "_" || ($0.isASCII && ($0.properties.isAlphabetic || ("0"..."9").contains($0))) }
+    }
+}
+
+/// Hands the collector created inside the continuation to the cancel handler.
+private final class CollectorBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: RunCollector?
+    var collector: RunCollector? {
+        get { lock.withLock { stored } }
+        set { lock.withLock { stored = newValue } }
+    }
+}
+#endif

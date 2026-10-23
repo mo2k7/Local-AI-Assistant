@@ -21,6 +21,19 @@ struct MainContentAreaView: View {
     @State private var documentWrapper: DocumentURLWrapper?
     
     var body: some View {
+        GeometryReader { proxy in
+            VStack(spacing: 0) {
+                mainContent
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                // Bottom drawer for the shell tool. It observes only ShellState, so a
+                // command streaming output never re-renders the chat above it. Its body
+                // takes at most 40% of this area.
+                TerminalDrawerView(state: .shared, availableHeight: proxy.size.height)
+            }
+        }
+    }
+
+    private var mainContent: some View {
         Group {
             if appState.isSessionHistoryLoading {
                 SessionHistoryLoadingView()
@@ -42,6 +55,7 @@ struct MainContentAreaView: View {
                     status: chatState.status,
                     statusDetail: chatState.statusDetail,
                     activeToolCall: chatState.currentToolCall,
+                    approvalResponder: appState.approvalResponder,
                     browseNotice: chatState.activeBrowsePolicyNotice,
                     isCancellationInFlight: chatState.isCancellationInFlight,
                     onLoadOlderMessages: {

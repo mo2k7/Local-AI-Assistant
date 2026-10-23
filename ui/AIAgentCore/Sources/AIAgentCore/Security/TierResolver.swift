@@ -75,6 +75,13 @@ public final class DefaultSchemaLoader: SchemaLoader, @unchecked Sendable {
         "manage_notes.create": .t1,
         "manage_notes.update": .t2,
         "manage_notes.delete": .t3,
+        // The shell tool (schemas/shell.json): T2. The backend splits it by its
+        // T0 action class (`shell:read_only` / `shell:risky` grants) and cards
+        // risky runs itself; nothing here composes those keys today, so both
+        // stay at T2 and can never lower the tool's tier.
+        "shell": .t2,
+        "shell.read_only": .t2,
+        "shell.risky": .t2,
     ]
 
     /// Fallback upgrade rules — mirrors the JSON schema contents for tools

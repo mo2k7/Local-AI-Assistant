@@ -561,6 +561,12 @@ final class AppState: ObservableObject {
         set { ChatState.shared.pendingDestructiveToolCall = newValue }
     }
 
+    /// Whether the one-time "Touch ID for sudo" setup sheet is up.
+    var isSudoSetupSheetPresented: Bool {
+        get { ChatState.shared.isSudoSetupSheetPresented }
+        set { ChatState.shared.isSudoSetupSheetPresented = newValue }
+    }
+
     /// Whether a live cancel request is waiting for backend acknowledgement.
     var isCancellationInFlight: Bool {
         get { ChatState.shared.isCancellationInFlight }
@@ -660,10 +666,15 @@ final class AppState: ObservableObject {
     /// IPC client for backend communication
     private let ipcClient: IPCClient
 
+    /// Decides when the one-time "Touch ID for sudo" setup sheet may appear.
+    let sudoSetupPolicy = SudoSetupPromptPolicy()
+
     #if os(macOS)
     /// Computer-Use OS-action agent: handles `computer.*` IPC lifecycle events
     /// (screen capture + pointer/keyboard/app/shell execution) on macOS.
     private var computerUseAgent: ComputerUseAgent?
+    /// S4b: runs the shell tool's commands (docs/shell-protocol.md).
+    private var shellIPCHandler: ShellIPCHandler?
     private var liveSessionGlue: LiveSessionGlue?
     private var systemEventRouter: SystemEventRouter?
     private var permissionsMissingObserver: NSObjectProtocol?
@@ -937,6 +948,11 @@ final class AppState: ObservableObject {
         // Computer-Use OS-action agent shares the existing IPCClient instance.
         let cuAgent = ComputerUseAgent(ipc: ipcClient)
         self.computerUseAgent = cuAgent
+        // S4b: the shell tool's bridge. It follows the connection itself, so a
+        // lost backend ends every shell session before any later event lands.
+        let shellHandler = ShellIPCHandler(ipc: ipcClient, state: .shared)
+        shellHandler.bindConnection(ipcClient.$isConnected.eraseToAnyPublisher())
+        self.shellIPCHandler = shellHandler
         // 13b-2: the live overlay (T12), owner-input monitor (T11) and
         // push-to-talk (T13a), bound to the agent's session lifecycle.
         cuAgent.overlayHitTester = LiveOverlayController.shared
@@ -2619,13 +2635,6 @@ final class AppState: ObservableObject {
         guard let pending = pendingDestructiveToolCall else { return }
         pendingDestructiveToolCall = nil
         do {
-            if let approvalId = pending.approvalId {
-                try await ipcClient.confirmApproval(
-                    approvalId: approvalId, decision: approved ? "once" : "deny",
-                    ownerAuthenticated: false
-                )
-                return  // the tool reports the outcome; the turn continues
-            }
             try await ipcClient.confirmCurrentToolExecution(approved: approved)
             // A denied permission request doesn't end the turn: the backend
             // tells the model, which adapts and keeps streaming.
@@ -2646,6 +2655,12 @@ final class AppState: ObservableObject {
     func dismissDestructiveToolConfirmation() {
         pendingDestructiveToolCall = nil
     }
+
+    /// Where inline approval cards send the owner's answer (the card never sees the IPC client).
+    var approvalResponder: any ApprovalResponding { ipcClient }
+
+    /// Backing service for the settings list of always-allowed shell commands.
+    var shellAllowListService: any ShellAllowListing { ipcClient }
 
     /// Handles a screen capture request from the backend.
     /// Automatically captures the screen via ScreenCaptureService and sends the result back.
@@ -3069,7 +3084,24 @@ final class AppState: ObservableObject {
         lastRealtimeRefreshAt = Date()
     }
 
+    /// Shell tool events (shell.run / stop / end) drive the terminal drawer's own state.
+    /// Returns true when `event` was one. (A seam: tests cannot build an AppState.)
+    static func routeShellEvent(_ event: IPCSystemEvent, to shell: ShellState = .shared) -> Bool {
+        guard event.domain == "shell" else { return false }
+        #if os(macOS)
+        // S4b: the shell IPC handler runs the command and drives the drawer.
+        if let handler = ShellIPCHandler.handler(for: shell) {
+            handler.handle(event)
+            return true
+        }
+        #endif
+        shell.handle(event)
+        return true
+    }
+
     private func handleSystemEvent(_ event: IPCSystemEvent) async {
+        // Before the lifecycle `seq` guard: shell events have their own state and ordering.
+        if Self.routeShellEvent(event) { return }
         if let seq = event.seq {
             guard seq > lastLifecycleSeq else { return }
             lastLifecycleSeq = seq
@@ -4272,15 +4304,17 @@ final class AppState: ObservableObject {
 
         // Tools whose PENDING card means the backend is blocked on tool.confirm.
         // request_permission is the model's T1+ attestation (answered by the
-        // Mac backend, which waits for this prompt).
-        // Any tool may also ask for owner approval: its PENDING card carries `approval_id`.
-        if let toolCall = currentToolCall,
-           toolCall.name == "request_permission"
-               || toolCall.isApprovalRequest,
-           toolCall.status == .pending {
+        // Mac backend, which waits for this prompt). Both keep the alert.
+        // Any tool may also ask for owner approval: its PENDING card carries `approval_id`
+        // and is answered by the inline chat card (MessageListView), not by this alert.
+        if let toolCall = currentToolCall, ApprovalRouting.route(for: toolCall) == .alert {
             pendingDestructiveToolCall = toolCall
         } else {
             pendingDestructiveToolCall = nil
+        }
+
+        if let toolCall = currentToolCall, sudoSetupPolicy.shouldPresent(for: toolCall) {
+            isSudoSetupSheetPresented = true
         }
 
         updateBrowsePolicyNotice(from: currentToolCall)

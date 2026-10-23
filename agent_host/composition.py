@@ -5,6 +5,8 @@ closed on any plugin init or health problem."""
 
 from __future__ import annotations
 
+import os
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -86,9 +88,11 @@ def _build_async_plugins() -> dict[str, Any]:
     """Build async tool plugins and fail closed on duplicate or broken plugins."""
     from agent_host.adapters.tools.manage_notes import ManageNotesPlugin
     from agent_host.adapters.tools.read_screen import ReadScreenPlugin
+    from agent_host.adapters.tools.shell.plugin import ShellPlugin
 
     async_plugins: dict[str, Any] = {}
-    for plugin_cls in (ManageNotesPlugin, ReadScreenPlugin):
+    # ShellPlugin is wired later by register_shell (it needs the server and the stores).
+    for plugin_cls in (ManageNotesPlugin, ReadScreenPlugin, ShellPlugin):
         try:
             plugin = plugin_cls()
         except Exception as exc:
@@ -117,3 +121,77 @@ def build_approval_wiring(
     classifier = PluginPermissionClassifier()
     classifier.register("files", FilesPlugin.permission_class)
     return port, approval_responses, classifier
+
+
+def register_shell(
+    server: Any,
+    config: Config,
+    memory_manager: Any,
+    audit_logger: Any,
+    event_bus: Any,
+    async_plugins: dict[str, Any],
+    permission_classifier: Any,
+    plan_mode_allowed_tools: set[str],
+    disconnect_handler: Any,
+    *,
+    developer_bin: Callable[[], str | None] | None = None,
+    owner_path: str | None = None,
+) -> Any:
+    """Wire the ``shell`` tool (S4a, docs/shell-protocol.md) and return its IPC handlers.
+
+    - configures the async plugin with the session client, the allow store (keyed by a
+      purpose key derived from the memory master key), the allowed roots and the audit log;
+    - computes the session base PATH once (Ruling 46);
+    - registers the per-action request_permission classes and adds ``shell`` to Plan
+      Mode's tools (the plugin itself allows only read-only commands there);
+    - registers ``shell.output``/``done``/``stop``/``jobs`` and the Settings RPCs
+      ``shell.allow_list``/``allow_remove``;
+    - ends a chat's shell when the chat is deleted, and forgets a connection's shells
+      when it disconnects (then runs ``disconnect_handler``).
+    """
+    from agent_host.adapters.tools.shell.allow_store import ExactCommandAllowStore
+    from agent_host.adapters.tools.shell.ipc_handlers import ShellIPCHandlers
+    from agent_host.adapters.tools.shell.program_paths import build_base_path, developer_bin_dir
+    from agent_host.adapters.tools.shell.session_client import ShellSessionClient
+
+    plugin = async_plugins.get("shell")
+    if plugin is None:
+        raise RuntimeError("Required async plugin 'shell' is not registered")
+    home = Path.home().resolve(strict=False)
+    roots = list(dict.fromkeys(
+        root.expanduser().resolve(strict=False) for root in config.allowed_roots
+    ))
+    base_path = build_base_path(
+        os.environ.get("PATH", "") if owner_path is None else owner_path,
+        developer_bin=(developer_bin or developer_bin_dir)(),
+        roots=roots,
+        home=home,
+    )
+    allow_store = None
+    key_source = getattr(getattr(memory_manager, "store", None), "shell_allow_key", None)
+    if callable(key_source):
+        allow_store = ExactCommandAllowStore(
+            config.memory_root.parent / "shell" / "allow.bin", key_source()
+        )
+    client = ShellSessionClient(
+        home=str(home), base_path=base_path, allowed_roots=[str(root) for root in roots]
+    )
+
+    def audit(event: str, data: dict[str, Any]) -> None:
+        audit_logger.log_event(event, data)
+
+    plugin.configure(client=client, allow_store=allow_store, allowed_roots=roots, home=home,
+                     audit=audit)
+    permission_classifier.register("shell", plugin.permission_class)
+    plan_mode_allowed_tools.add("shell")
+
+    handlers = ShellIPCHandlers(client, allow_store)
+    server.register_handler("shell.output", handlers.handle_output)
+    server.register_handler("shell.done", handlers.handle_done)
+    server.register_handler("shell.stop", handlers.handle_app_stop)
+    server.register_handler("shell.jobs", handlers.handle_jobs)
+    server.register_handler("shell.allow_list", handlers.handle_allow_list)
+    server.register_handler("shell.allow_remove", handlers.handle_allow_remove)
+    event_bus.subscribe("session.deleted", handlers.on_session_deleted)
+    server.set_disconnect_handler(handlers.wrap_disconnect(disconnect_handler))
+    return handlers

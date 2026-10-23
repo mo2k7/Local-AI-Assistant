@@ -130,8 +130,9 @@ private func tokenScanViolationsIn(_ text: String) -> [String] {
         .deletingLastPathComponent().deletingLastPathComponent()
         .deletingLastPathComponent().deletingLastPathComponent()      // …/ui
         .appendingPathComponent("AIAgentUI")
-    // 13b-2: only the overlay model (where the token lives). The latch file
-    // is scanned too, minus its one disclaim bit-cast (Ruling 99).
+    // 13b-2: only the overlay model (where the token lives). The shared spawn
+    // helper is scanned too, minus its one disclaim bit-cast (Ruling 99; it
+    // moved there from the latch file with Task S3).
     let allowed: Set<String> = ["Views/ComputerUse/Live/LiveOverlayModel.swift"]
     let files = try #require(FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil))
     var offenders: [String] = []
@@ -139,7 +140,7 @@ private func tokenScanViolationsIn(_ text: String) -> [String] {
     for case let url as URL in files where url.pathExtension == "swift" {
         scanned += 1
         var text = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
-        if url.lastPathComponent == "ShellApprovalLatch.swift" {
+        if url.lastPathComponent == "DisclaimedSpawn.swift" {
             text = text.replacingOccurrences(of: "unsafeBitCast(symbol, to: DisclaimFunction.self)", with: "")
         }
         let rel = url.path.replacingOccurrences(of: root.path + "/", with: "")
@@ -438,7 +439,9 @@ private func waitGone(_ pid: pid_t) async -> Bool {
         let result = await task.value
         let elapsed = Date().timeIntervalSince(started)
         #expect(result != nil, "\(variant)")
-        let limit = 3.0
+        // Generous: a leader that was never killed would never return at all. The bound only
+        // rules out "not escalated"; it must not measure scheduler speed (load 45 → 3.2 s).
+        let limit = 10.0
         #expect(elapsed < limit, "\(variant): run took \(elapsed)s")
         let text = (try? String(contentsOfFile: pidFile, encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines)
         let shell = try #require(text.flatMap { pid_t($0) }, "\(variant)")

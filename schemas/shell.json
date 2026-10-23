@@ -1,0 +1,42 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "shell",
+  "title": "shell",
+  "description": "Run a bash command on the user's Mac in a sandboxed, non-interactive shell (one per chat; `cd` and exported variables carry over). Read-only commands (ls, cat, grep, git status/log/diff, …) run at once; anything else shows the user an approval card first. Writes are limited to the user's allowed folders; network use, writes elsewhere and sudo (Touch ID, one simple command) need explicit approval. Editors, pagers, full-screen programs and password prompts are not supported, and apps are controlled with computer_use, not osascript. Returns exit_code, duration_ms, cwd, output (secrets masked, at most 30,000 characters), timed_out and stopped. action=jobs lists background jobs; action=stop stops one.",
+  "type": "object",
+  "properties": {
+    "action": {
+      "type": "string",
+      "enum": ["run", "jobs", "stop"],
+      "description": "run a command, list background jobs (jobs), or stop a background job (stop)."
+    },
+    "command": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 8000,
+      "description": "For action=run: the exact bash command line to run."
+    },
+    "timeout_s": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 1800,
+      "description": "For action=run: seconds before the command is stopped (default 120). More than 120 always needs the user's approval."
+    },
+    "background": {
+      "type": "boolean",
+      "description": "For action=run: start a long-running process (a server, a watcher) as a background job and return at once. It runs until stopped or the chat ends."
+    },
+    "job_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200,
+      "description": "For action=stop: the job_id from a background run or from action=jobs."
+    }
+  },
+  "required": ["action"],
+  "additionalProperties": false,
+  "security": {
+    "tier": "T2",
+    "note": "Tier is per action: read-only, confident commands (action class read_only) skip request_permission; everything else (risky) requires it and also shows the shell's own approval card. sudo and writes outside the allowed folders require Touch ID and are never always-allowed."
+  }
+}

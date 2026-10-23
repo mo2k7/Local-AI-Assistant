@@ -36,6 +36,8 @@ struct MessageListView: View {
     let status: AgentStatus
     let statusDetail: String
     let activeToolCall: ToolCall?
+    /// Where an inline approval card sends the owner's answer.
+    let approvalResponder: any ApprovalResponding
     let browseNotice: BrowsePolicyNotice?
     let isCancellationInFlight: Bool
     let onLoadOlderMessages: () async -> Void
@@ -112,6 +114,13 @@ struct MessageListView: View {
                                     )
                             )
                         }
+                        // Owner approval: answered here, in the conversation.
+                        if let request = pendingApprovalRequest {
+                            ApprovalCardHost(request: request, responder: approvalResponder)
+                                .id(request.approvalId)
+                                .padding(.top, 12)
+                                .transition(.opacity)
+                        }
                         Color.clear
                             .frame(height: 1)
                             .background(
@@ -171,6 +180,11 @@ struct MessageListView: View {
                     guard isPinnedToBottom else { return }
                     scheduleScrollToBottom(animated: false)
                 }
+                .onChange(of: pendingApprovalRequest?.approvalId) { _, newValue in
+                    // A card that needs the owner must be on screen.
+                    guard newValue != nil else { return }
+                    scheduleScrollToBottom(animated: true)
+                }
                 .onChange(of: liveResponseSignature) { _, _ in
                     guard shouldStickToBottomForLiveUpdates else { return }
                     scheduleScrollToBottom(animated: false)
@@ -198,6 +212,15 @@ struct MessageListView: View {
 
     private var isStreaming: Bool {
         rows.last?.isStreaming == true
+    }
+
+    /// The PENDING owner approval, if the live tool call is one. A response being
+    /// cancelled no longer waits for an answer, so its card goes away at once.
+    private var pendingApprovalRequest: ApprovalCardModel.Request? {
+        guard !isCancellationInFlight,
+              let call = activeToolCall, ApprovalRouting.route(for: call) == .inlineCard
+        else { return nil }
+        return ApprovalCardModel.Request(toolCall: call)
     }
 
     private var shouldStickToBottomForLiveUpdates: Bool {

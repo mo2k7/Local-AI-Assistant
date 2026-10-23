@@ -42,7 +42,13 @@ _SCRUBBED_ENV_NAMES = frozenset(
 )
 
 
+# Test-harness switches, not app settings: they must survive the scrub.
+_KEPT_ENV_NAMES = frozenset({"AI_AGENT_SKIP_PERF"})
+
+
 def _is_scrubbed_env_name(name: str) -> bool:
+    if name in _KEPT_ENV_NAMES:
+        return False
     return name.startswith(_SCRUBBED_ENV_PREFIXES) or name in _SCRUBBED_ENV_NAMES
 
 

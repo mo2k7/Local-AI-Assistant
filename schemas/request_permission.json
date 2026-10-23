@@ -20,7 +20,8 @@
         "read_screen",
         "manage_notes",
         "computer_use",
-        "files"
+        "files",
+        "shell"
       ],
       "description": "Tool name that will be invoked after the user approves."
     },

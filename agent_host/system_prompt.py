@@ -202,6 +202,14 @@ def format_tool_belt(tools: Sequence[dict[str, Any]]) -> str:
         lines.append(
             "- Use `read_screen` only when the user refers to visible screen content like 'this page', 'this site', or 'what's on screen'. Do not replace it with web search."
         )
+    if "shell" in available_tool_names:
+        lines.extend(
+            [
+                "- Use `shell` for terminal work on the Mac: inspecting folders, files and repositories (ls, cat, grep, git status/log/diff), building, testing and installing. Read-only commands run immediately; anything else shows the user an approval card, so run one clear command at a time and say what it is for.",
+                "- `shell` is non-interactive: never start editors, pagers, full-screen programs or anything that asks for a password. Use `sudo` only when root is truly needed, as one simple command (no pipes, `;`, `&&` or redirections); the user approves each sudo command with Touch ID. Long-running servers or watchers go in `background: true`; check them with `action: \"jobs\"` and end them with `action: \"stop\"`.",
+                "- Prefer `shell` over `computer_use` for anything a terminal command can do; use `computer_use` to operate app windows. If `shell` reports that the user denied a command, don't retry it.",
+            ]
+        )
     if "computer_use" in available_tool_names:
         lines.extend(
             [

@@ -13,8 +13,9 @@ by the composition root.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 from dataclasses import dataclass
-from typing import Any, Awaitable, Callable
+from typing import Any, Awaitable, Callable, ContextManager
 
 from agent_host.contracts.types.approval import ApprovalRequester
 
@@ -66,3 +67,29 @@ class FileToolContext:
 
     request_approval: ApprovalRequester | None
     execute: Callable[[dict[str, Any]], Awaitable[dict[str, Any]]]
+
+
+@dataclass
+class ShellToolContext:
+    """Request-scoped context for the ``shell`` tool (S4a, Ruling 2).
+
+    Built by the orchestrator per tool call. ``send_event`` delivers a ``shell``-domain
+    lifecycle event to the requesting app only while this prompt is in flight
+    (``shell.run``); ``send_control`` delivers even after the prompt was cancelled
+    (``shell.stop`` / ``shell.end``). See docs/shell-protocol.md.
+    """
+
+    request_id: str
+    session_id: str
+    client_address: str
+    execution_mode: Any  # ExecutionMode
+    # The orchestrator's approval_requester(client=…, request_id=…); None ⇒ fail closed.
+    request_approval: ApprovalRequester | None
+    send_event: Callable[[str, dict[str, Any]], Awaitable[bool]]
+    send_control: Callable[[str, dict[str, Any]], Awaitable[bool]]
+    client_connected: Callable[[], bool]
+    # device.register capabilities of the requesting app ("shell", "shell.sudo_touch_id").
+    client_capabilities: frozenset[str] = frozenset()
+    # Time inside this context doesn't count toward the prompt timeout (owner approvals
+    # and owner-approved runs, which have their own limits).
+    timeout_exempt: Callable[[], ContextManager[Any]] = contextlib.nullcontext
