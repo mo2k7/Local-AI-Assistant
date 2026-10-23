@@ -79,7 +79,7 @@ enum ApprovalRouting {
     enum Route: Equatable {
         /// An owner approval: the inline chat card.
         case inlineCard
-        /// `apply_ops` / `request_permission`: the legacy alert.
+        /// `request_permission`: the legacy alert.
         case alert
         case none
     }
@@ -88,7 +88,7 @@ enum ApprovalRouting {
         guard toolCall.status == .pending else { return .none }
         // Approval wins: the backend waits on `approval_id`, whatever the tool is called.
         if toolCall.isApprovalRequest { return .inlineCard }
-        if toolCall.name == "apply_ops" || toolCall.name == "request_permission" { return .alert }
+        if toolCall.name == "request_permission" { return .alert }
         return .none
     }
 }
