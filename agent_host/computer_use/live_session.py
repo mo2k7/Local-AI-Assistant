@@ -66,7 +66,7 @@ from agent_host.computer_use.reasoner import (
     TurnPlan,
 )
 from agent_host.computer_use.screen_state import Element, ScreenState, is_container
-from agent_host.computer_use.types import SessionPolicy
+from agent_host.computer_use.types import NO_SETTLE_KEYS, SessionPolicy
 from agent_host.computer_use.permissions import assess_permission
 from agent_host.computer_use.task_memory import TaskNotebook
 from agent_host.computer_use.targets import expectation_met, resolve_selector
@@ -85,6 +85,9 @@ _FREE_TEXT_FIELDS = ("text", "command", "match", "url", "expect_label", "expect_
 _DECISIONS = frozenset({"deny", "timeout", "once", "task"})
 #: Actions whose effect is checked by a change on screen (retry: single clicks only).
 _EFFECT_CHECKED = frozenset({"click", "double_click", "right_click", "key"})
+#: Actions whose unchanged-looking screen earns one settle re-read (``SessionPolicy.settle_ms``)
+#: before it is called "no visible effect": the effect of these often lands a beat late.
+_SETTLE_CHECKED = frozenset({"click", "double_click", "key", "navigate"})
 _MAX_NOTE_CHARS = 300
 #: Ignored-call names listed in the history note; the rest are only counted.
 _MAX_IGNORED_NAMES = 8
@@ -1883,6 +1886,18 @@ class LiveSession:
                 self._undo_entry(action, receiver, category, state, left)
             )
         ok, note = self._post_check(action, state, post, receiver, result.after)
+        if self._settle_due(action, state, post, receiver, result.after):
+            # Nothing changed yet: look once more before saying so. This is an extra
+            # observation, never an act, so the post-check above stands if it shows nothing.
+            try:
+                late = await self._settle_reread(state, receiver, result.after)
+            except (_OwnerHold, _Stopped):
+                self._done_unverified(
+                    action, receiver, category, state, result.after, record_undo=False
+                )
+                return None
+            if late is not None:
+                post, ok, note = late, True, ""  # it did something; plan on the full screen
         if (
             not ok and action.name == "click" and not guarded and post.tier == "ax"
             and receiver is not None and receiver.role == "AXRadioButton"
@@ -1974,18 +1989,66 @@ class LiveSession:
         if before.tier == "canvas" or after_state.tier == "canvas":
             return True, "Done; this app is checked from the screenshot only."
         if action.name in _EFFECT_CHECKED:
-            changed = after_state.fingerprint() != before.fingerprint() or (
-                target is not None
-                and after is not None
-                and (after.value, after.focused, after.selected, after.enabled)
-                != (target.value, target.focused, target.selected, target.enabled)
-            )
-            if not changed:
+            if not self._effect_changed(before, after_state, target, after):
                 if action.name == "key":
                     # Many keys (copy, escape, modifiers) change nothing visible by nature.
                     return True, "No visible change on screen after the key press."
                 return False, "The action had no visible effect."
         return True, ""
+
+    @staticmethod
+    def _effect_changed(
+        before: ScreenState, after_state: ScreenState, target: Element | None,
+        after: Element | None,
+    ) -> bool:
+        """Whether the screen (or the acted-on element) differs from before the action."""
+        return after_state.fingerprint() != before.fingerprint() or (
+            target is not None
+            and after is not None
+            and (after.value, after.focused, after.selected, after.enabled)
+            != (target.value, target.focused, target.selected, target.enabled)
+        )
+
+    def _settle_due(
+        self, action: PlannedAction, before: ScreenState, after_state: ScreenState,
+        target: Element | None, after: Element | None,
+    ) -> bool:
+        """Whether an unchanged-looking screen after ``action`` earns its one settle re-read."""
+        if self._policy.settle_ms <= 0 or action.name not in _SETTLE_CHECKED:
+            return False
+        if action.name == "key":
+            combo = canonical_combo(str(action.args.get("combo", "")))
+            if combo == "cmd+ctrl+f":
+                return False  # the fullscreen check reads the window's fullscreen state instead
+            if combo in NO_SETTLE_KEYS:
+                return False  # its effect is invisible to the AX fingerprint by nature
+        if before.tier == "canvas" or after_state.tier == "canvas":
+            return False  # a canvas app is checked from the screenshot only
+        return not self._effect_changed(before, after_state, target, after)
+
+    async def _settle_reread(
+        self, before: ScreenState, target: Element | None, after: Element | None
+    ) -> ScreenState | None:
+        """Wait ``settle_ms``, then look once more, text only (no screenshot).
+
+        Returns the full screen (one more perceive, with the image) if that look differs
+        from ``before``, otherwise ``None``. The wait is agent time, not owner wait. It is
+        cut short by whatever cuts a perceive short: a stop, pause or take-over (raised as
+        ``_OwnerHold``, or ``_Stopped`` once stopped).
+        """
+        if self.controls.stopped:
+            raise _Stopped
+        if not self.controls.runnable:
+            raise _OwnerHold
+        with self.controls.cancel_scope(PERCEIVE_INTERRUPTING) as scope:
+            try:
+                await scope.run(asyncio.sleep(self._policy.settle_ms / 1000))
+            except Interrupted:
+                raise _OwnerHold from None
+        late = await self._perceive(want_image=False)
+        if not self._effect_changed(before, late, target, after):
+            return None
+        return await self._perceive()
 
     async def _typed_part_way(
         self, action: PlannedAction, state: ScreenState, receiver: Element | None,
@@ -2022,12 +2085,13 @@ class LiveSession:
 
     def _done_unverified(
         self, action: PlannedAction, receiver: Element | None, category: str | None,
-        state: ScreenState, after: Element | None,
+        state: ScreenState, after: Element | None, *, record_undo: bool = True,
     ) -> None:
         """Ruling 110: the app performed the act, but the owner took over before the
         result could be checked. Record it as done-but-unverified (and undoable), then
-        let the session wait for the hand-back and look again."""
-        if action.name in _UNDO_TRACKED:
+        let the session wait for the hand-back and look again. ``record_undo=False`` when
+        the caller already recorded the undo entry (the settle re-read was interrupted)."""
+        if record_undo and action.name in _UNDO_TRACKED:
             self._undo_stack.append(self._undo_entry(action, receiver, category, state, after))
         self._history.append(HistoryItem(
             action, False,

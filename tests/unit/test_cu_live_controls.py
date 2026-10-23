@@ -860,9 +860,10 @@ async def test_guarded_undo_is_cancelled_when_the_screen_changed_during_the_card
     other = screen(el(3, "AXButton", "Clear", (500.0, 160.0, 48.0, 24.0)), app="Notes",
                    bundle="com.apple.Notes")
     blocker = Blocker()
-    # start, pre-check, post | undo look (Terminal) | after the card: another app
+    # start, pre-check, post, settle (looks unchanged) | undo look (Terminal) | after the
+    # card: another app
     h = Harness([act("click", element_id=3), blocker, done()],
-                [term, term, cleared, cleared, other], decisions=["once"])
+                [term, term, cleared, cleared, cleared, other], decisions=["once"])
     run = asyncio.create_task(h.run())
     await blocker.started.wait()
     h.session.controls.undo()
