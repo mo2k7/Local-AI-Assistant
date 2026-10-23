@@ -428,17 +428,36 @@ def _neutralise_steering_marker(text: str) -> str:
     )
 
 
+def _withheld(text: Any) -> str:
+    size = f", {len(text)} chars" if isinstance(text, str) else ""
+    return f"[text withheld{size}]"
+
+
+def _withhold_step_text(step: Any) -> Any:
+    """A routine step with the text of a typing step withheld (``{action, args, expect}``)."""
+    if not isinstance(step, dict) or step.get("action") not in _TYPED_TEXT_ACTIONS:
+        return step
+    step_args = step.get("args")
+    if not isinstance(step_args, dict) or "text" not in step_args:
+        return step
+    return {**step, "args": {**step_args, "text": _withheld(step_args["text"])}}
+
+
 def _history_args(item: HistoryItem) -> dict[str, Any]:
     """The action's arguments as shown in history.
 
     Typed text is shown (the model rebuilds its working memory from history each turn),
-    except when the session marked it as going into a secure field or a credential.
+    except when the session marked it as going into a secure field or a credential. A
+    ``sequence`` plan line always withholds every step's text: those steps were never
+    classified against a screen (each is classified when it executes, as its own entry).
     """
-    args = {k: v for k, v in item.action.args.items() if k != "why_coordinates"}
-    if item.text_withheld and item.action.name in _TYPED_TEXT_ACTIONS and "text" in args:
-        text = args["text"]
-        size = f", {len(text)} chars" if isinstance(text, str) else ""
-        args["text"] = f"[text withheld{size}]"
+    action = item.action
+    args = {k: v for k, v in action.args.items() if k != "why_coordinates"}
+    if item.text_withheld and action.name in _TYPED_TEXT_ACTIONS and "text" in args:
+        args["text"] = _withheld(args["text"])
+    steps = args.get("steps")
+    if action.name == "sequence" and isinstance(steps, list):
+        args["steps"] = [_withhold_step_text(step) for step in steps]
     return args
 
 

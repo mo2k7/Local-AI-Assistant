@@ -1158,3 +1158,29 @@ def test_different_refused_actions_not_folded() -> None:
     assert lines[0].startswith("1-2. click") and "(×2)" in lines[0]
     assert lines[1].startswith("3. click") and '"Close"' in lines[1] and "×" not in lines[1]
     assert lines[2].startswith("4-5. key") and "(×2)" in lines[2]
+
+
+def test_sequence_plan_line_withholds_step_text() -> None:
+    secret = "hunter2-correct-horse"
+    expect = {"bundle": "com.apple.mail", "window": "New Message"}
+    plan = PlannedAction(
+        "sequence",
+        {"steps": [
+            {"action": "type_text",
+             "args": {"selector": {"role": "AXTextField", "label": "Name"},
+                      "text": secret, "mode": "insert"},
+             "expect": expect},
+            {"action": "key", "args": {"combo": "tab"}, "expect": expect},
+        ]},
+        "Fill the form",
+    )
+    # Never classified against a screen, so withheld whatever the flag says.
+    for flagged in (False, True):
+        history = [HistoryItem(plan, False, "Use individual actions in step mode",
+                               text_withheld=flagged)]
+        client = FakeClient([_call_response("wait", {"intent": "x", "ms": 100})])
+        _run(Reasoner(client, MODEL), history=history)
+        assert secret not in json.dumps(client.calls[0]["contents"], default=str)
+        (line,) = _history_lines(history)
+        assert "[text withheld, 21 chars]" in line
+        assert '"label": "Name"' in line and '"combo": "tab"' in line and '"insert"' in line
