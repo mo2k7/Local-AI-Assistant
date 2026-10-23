@@ -132,7 +132,7 @@ struct StatusPill_Previews: PreviewProvider {
     static var previews: some View {
         VStack(alignment: .leading, spacing: 10) {
             StatusPill(kind: .thinking, elapsed: 1.2)
-            StatusPill(kind: .tool, label: "search_files", elapsed: 2.3)
+            StatusPill(kind: .tool, label: "files", elapsed: 2.3)
             StatusPill(kind: .streaming)
             StatusPill(kind: .error, label: "Network failed")
             StatusPill(kind: .complete, elapsed: 4.7)

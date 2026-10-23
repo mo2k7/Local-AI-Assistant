@@ -363,7 +363,7 @@ struct ToolCallCardPreview: View {
         VStack(spacing: ThemeConstants.spacingL) {
             // Pending tool call
             ToolCallCard(toolCall: ToolCall(
-                name: "search_files",
+                name: "files",
                 arguments: [
                     "query": .string("Python files"),
                     "path_filter": .string("Documents")
@@ -373,7 +373,7 @@ struct ToolCallCardPreview: View {
             
             // Executing tool call
             ToolCallCard(toolCall: ToolCall(
-                name: "get_metadata",
+                name: "files",
                 arguments: [
                     "path": .string("/Users/test/file.py"),
                     "include_hash": .bool(true)
@@ -383,7 +383,7 @@ struct ToolCallCardPreview: View {
             
             // Successful tool call
             ToolCallCard(toolCall: ToolCall(
-                name: "read_text",
+                name: "files",
                 arguments: [
                     "path": .string("/Users/test/config.json"),
                     "max_bytes": .int(1024)
@@ -394,7 +394,7 @@ struct ToolCallCardPreview: View {
             
             // Failed tool call
             ToolCallCard(toolCall: ToolCall(
-                name: "open_item",
+                name: "files",
                 arguments: [
                     "path": .string("/nonexistent/file.txt")
                 ],
@@ -407,7 +407,7 @@ struct ToolCallCardPreview: View {
             // Active tool call view
             ActiveToolCallView(
                 toolCall: ToolCall(
-                    name: "search_files",
+                    name: "files",
                     arguments: [
                         "query": .string("*.py"),
                         "scope": .string("user_documents")

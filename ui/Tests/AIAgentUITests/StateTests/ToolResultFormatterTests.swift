@@ -50,3 +50,15 @@ func toolResultFormatterRendersBrowseWebWarningsCompactly() {
     #expect(normalized.contains("Caution: Access restriction warning: URL appears to require login. (+1 more)"))
     #expect(normalized.contains("Article body text."))
 }
+
+@Test
+func toolResultFormatterPlacesOfficeTablesAtTheirMarkers() {
+    let content = """
+    {"tool":"files","ok":true,"output":{"kind":"docx","truncated":true,"text":"Intro\\n\\n[Table 1]\\n\\n[Table 2, continued]","tables":["| A |\\n| --- |\\n| 1 |","| B |\\n| --- |\\n| 9 |"]}}
+    """
+
+    let normalized = ToolResultFormatter.normalizeContent(content)
+
+    #expect(normalized.hasPrefix("Intro\n\n| A |\n| --- |\n| 1 |\n\n| B |\n| --- |\n| 9 |"))
+    #expect(!normalized.contains("[Table"))
+}

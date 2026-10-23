@@ -565,7 +565,7 @@ struct StatusIndicatorPreview: View {
             Group {
                 StatusIndicator(status: .connecting)
                 StatusIndicator(status: .thinking)
-                StatusIndicator(status: .callingTool(toolName: "search_files"))
+                StatusIndicator(status: .callingTool(toolName: "files"))
                 StatusIndicator(status: .streaming)
                 StatusIndicator(status: .error(message: "Connection lost"))
                 StatusIndicator(status: .complete)

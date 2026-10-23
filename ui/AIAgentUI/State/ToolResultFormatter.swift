@@ -28,8 +28,8 @@ enum ToolResultFormatter {
         case "browse_web":
             return renderBrowseWeb(payload: payload) ?? content
         default:
-            // Try search_files heuristic for untagged payloads
-            if let rendered = renderSearchFiles(payload: payload) {
+            // Try the file-match heuristic for untagged payloads
+            if let rendered = renderFileMatches(payload: payload) {
                 return rendered
             }
             return content
@@ -42,14 +42,15 @@ enum ToolResultFormatter {
             return lines.map { "- " + $0 }.joined(separator: "\n")
         }
         if let text = output["text"] as? String {
-            let body = text.isEmpty ? (output["message"] as? String ?? "No readable text found.") : text
+            var body = text.isEmpty ? (output["message"] as? String ?? "No readable text found.") : text
+            body = placeTables(output["tables"] as? [String] ?? [], in: body)
             return body + ((output["truncated"] as? Bool == true) ? "\n\nMore content is available." : "")
         }
-        if output["applied"] != nil { return renderApplyOps(payload: payload) }
+        if output["applied"] != nil { return renderFileApply(payload: payload) }
         if let rows = output["results"] as? [[String: Any]] {
             var compatible = output
             compatible["matches"] = rows
-            let body = renderSearchFiles(payload: ["output": compatible]) ?? "No files found."
+            let body = renderFileMatches(payload: ["output": compatible]) ?? "No files found."
             let notes = output["notes"] as? [String] ?? []
             return ([body] + notes).joined(separator: "\n")
         }
@@ -65,9 +66,24 @@ enum ToolResultFormatter {
         return nil
     }
 
-    // MARK: - search_files
+    /// Office reads send each table once, marked in the text as `[Table N]` or
+    /// `[Table N, continued]`; put each table back at its marker, in order.
+    static func placeTables(_ tables: [String], in text: String) -> String {
+        var result = text
+        for table in tables {
+            if let range = result.range(of: #"\[Table \d+(, continued)?\]"#,
+                                        options: .regularExpression) {
+                result.replaceSubrange(range, with: table)
+            } else {
+                result += "\n\n" + table
+            }
+        }
+        return result
+    }
 
-    private static func renderSearchFiles(payload: [String: Any]) -> String? {
+    // MARK: - files find
+
+    private static func renderFileMatches(payload: [String: Any]) -> String? {
         var output = payload["output"] as? [String: Any]
         if output == nil, let outputText = payload["output"] as? String {
             output = decodeJSONObject(from: outputText)
@@ -76,13 +92,6 @@ enum ToolResultFormatter {
             output = payload
         }
 
-        let toolName = (payload["tool"] as? String)?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .lowercased()
-
-        guard toolName == "search_files" || output != nil else {
-            return nil
-        }
         guard let data = output else {
             return nil
         }
@@ -151,114 +160,9 @@ enum ToolResultFormatter {
         return lines.joined(separator: "\n")
     }
 
-    // MARK: - get_metadata
+    // MARK: - files apply
 
-    private static func renderGetMetadata(payload: [String: Any]) -> String? {
-        let output = extractOutput(from: payload)
-        guard let items = output["items"] as? [[String: Any]], !items.isEmpty else {
-            return nil
-        }
-
-        var lines: [String] = ["**File Metadata** for \(items.count) path(s):\n"]
-        for item in items {
-            let path = (item["path"] as? String) ?? "—"
-            let exists = (item["exists"] as? Bool) == true
-            let isFile = (item["is_file"] as? Bool) == true
-            let isDir = (item["is_dir"] as? Bool) == true
-            let ftype = isFile ? "File" : (isDir ? "Directory" : "—")
-            let size = humanSize(item["size_bytes"])
-            let created = tsToStr(item["created_at"])
-            let modified = tsToStr(item["modified_at"])
-            let perms = (item["permissions_octal"] as? String) ?? "—"
-            let error = (item["error"] as? String) ?? ""
-
-            lines.append("| Property | Value |")
-            lines.append("|----------|-------|")
-            lines.append("| Path | \(path) |")
-            lines.append("| Exists | \(exists ? "Yes" : "No") |")
-            if exists {
-                lines.append("| Type | \(ftype) |")
-                lines.append("| Size | \(size) |")
-                lines.append("| Created | \(created) |")
-                lines.append("| Modified | \(modified) |")
-                lines.append("| Permissions | \(perms) |")
-            }
-            if !error.isEmpty {
-                lines.append("| Error | \(error) |")
-            }
-            lines.append("")
-        }
-        return lines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
-    // MARK: - read_text
-
-    private static func renderReadText(payload: [String: Any]) -> String? {
-        let output = extractOutput(from: payload)
-        let path = (output["path"] as? String) ?? "unknown"
-        let content = (output["content"] as? String) ?? ""
-        let byteRange = output["byte_range"] as? [Int]
-        var rangeStr = ""
-        if let br = byteRange, br.count == 2 {
-            rangeStr = " (bytes \(br[0])–\(br[1]))"
-        }
-        return "**File Content**: `\(path)`\(rangeStr)\n\n```\n\(content)\n```"
-    }
-
-    // MARK: - extract_content
-
-    private static func renderExtractContent(payload: [String: Any]) -> String? {
-        let output = extractOutput(from: payload)
-        let mode = (output["mode"] as? String) ?? "text"
-        let path = (output["path"] as? String) ?? "unknown"
-        let content = (output["content"] as? String) ?? ""
-        let lineCount = output["line_count"] as? Int
-        let warning = (output["warning"] as? String) ?? ""
-
-        let ext = URL(fileURLWithPath: path).pathExtension
-        var header = "**Extracted Content** (mode: \(mode)): `\(path)`"
-        if let lc = lineCount {
-            header += "\nLines: \(lc)"
-        }
-        if !warning.isEmpty {
-            header += "\n⚠️ \(warning)"
-        }
-        return "\(header)\n\n```\(ext)\n\(content)\n```"
-    }
-
-    // MARK: - plan_ops
-
-    private static func renderPlanOps(payload: [String: Any]) -> String? {
-        let output = extractOutput(from: payload)
-        let planId = (output["plan_id"] as? String) ?? (payload["plan_id"] as? String) ?? ""
-        guard let ops = output["ops"] as? [[String: Any]] else { return nil }
-        let issues = (output["issues"] as? [String]) ?? []
-
-        var lines: [String] = ["**Operation Plan** `\(planId)`", ""]
-        lines.append("| # | Op | Source | Destination | Valid |")
-        lines.append("|---|-----|--------|-------------|-------|")
-        for (idx, op) in ops.enumerated() {
-            let opKind = (op["op"] as? String) ?? "—"
-            let src = (op["src"] as? String) ?? "—"
-            let dest = (op["dest"] as? String) ?? "—"
-            let valid = (op["valid"] as? Bool) == true ? "✅" : "❌"
-            lines.append("| \(idx + 1) | \(opKind) | \(src) | \(dest) | \(valid) |")
-        }
-        lines.append("")
-        if issues.isEmpty {
-            lines.append("Issues: none")
-        } else {
-            lines.append("Issues:")
-            for issue in issues {
-                lines.append("- \(issue)")
-            }
-        }
-        return lines.joined(separator: "\n")
-    }
-
-    // MARK: - apply_ops
-
-    private static func renderApplyOps(payload: [String: Any]) -> String? {
+    private static func renderFileApply(payload: [String: Any]) -> String? {
         let planId = (payload["plan_id"] as? String) ?? ""
         let applied = (payload["applied"] as? Int) ?? 0
         let failed = (payload["failed"] as? Int) ?? 0
@@ -291,16 +195,6 @@ enum ToolResultFormatter {
             }
         }
         return lines.joined(separator: "\n")
-    }
-
-    // MARK: - open_item
-
-    private static func renderOpenItem(payload: [String: Any]) -> String? {
-        let output = extractOutput(from: payload)
-        let path = (output["path"] as? String) ?? "unknown"
-        let ok = (payload["ok"] as? Bool) ?? (output["ok"] as? Bool) ?? false
-        let icon = ok ? "✅" : "❌"
-        return "\(icon) Opened `\(path)`"
     }
 
     // MARK: - run_automation
@@ -447,13 +341,5 @@ enum ToolResultFormatter {
             }
         }
         return String(format: "%.1f PB", size / 1024.0)
-    }
-
-    private static func tsToStr(_ value: Any?) -> String {
-        guard let ts = value as? Double else { return "—" }
-        let date = Date(timeIntervalSince1970: ts)
-        let formatter = DateFormatter()
-        formatter.dateFormat = "yyyy-MM-dd HH:mm"
-        return formatter.string(from: date)
     }
 }

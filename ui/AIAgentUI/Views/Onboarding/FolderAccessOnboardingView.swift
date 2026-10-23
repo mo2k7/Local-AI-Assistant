@@ -376,7 +376,7 @@ struct FolderAccessOnboardingView: View {
         let consequence = "If denied: AI Agent would have to ask again before reading anything from this folder."
         do {
             let reason = try PermissionReason(
-                tool: "search_files",
+                tool: "files",
                 action: "Read",
                 resource: .folder(url.path),
                 purpose: purpose,

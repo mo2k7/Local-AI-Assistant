@@ -203,13 +203,13 @@ struct ToggleArrowPreview: View {
             // Tool call headers
             VStack(alignment: .leading, spacing: ThemeConstants.spacingS) {
                 ToolCallHeader(
-                    toolName: "search_files",
+                    toolName: "files",
                     status: .pending,
                     isExpanded: $isExpanded3
                 )
                 
                 ToolCallHeader(
-                    toolName: "get_metadata",
+                    toolName: "files",
                     status: .executing,
                     isExpanded: $isExpanded4
                 )

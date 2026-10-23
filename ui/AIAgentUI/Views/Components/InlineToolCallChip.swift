@@ -142,18 +142,18 @@ struct InlineToolCallChip_Previews: PreviewProvider {
     static var previews: some View {
         VStack(spacing: 12) {
             InlineToolCallChip(toolCall: ToolCall(
-                name: "search_files",
+                name: "files",
                 arguments: ["query": .string("*.py")],
                 status: .executing
             ))
             InlineToolCallChip(toolCall: ToolCall(
-                name: "read_text",
+                name: "files",
                 arguments: ["path": .string("/Users/test/file.py")],
                 status: .success,
                 result: "File read successfully"
             ))
             InlineToolCallChip(toolCall: ToolCall(
-                name: "open_item",
+                name: "files",
                 arguments: ["path": .string("/bad/path")],
                 status: .failed,
                 error: "File not found"

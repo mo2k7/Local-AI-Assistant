@@ -81,7 +81,7 @@ struct PermissionCard: View {
     let sessionID: UUID
 
     /// Optional item count for bulk destructive ops (applied only when
-    /// tier == .t3 / .t4 and the tool supports bulk — see `apply_ops`).
+    /// tier == .t3 / .t4 and the tool supports bulk — see `files` apply).
     let itemCount: Int?
 
     /// Optional affected-paths list shown on T4 cards.
