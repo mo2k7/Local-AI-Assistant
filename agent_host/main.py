@@ -757,7 +757,6 @@ async def run_server(
                 "notes.create",
                 "notes.update",
                 "notes.delete",
-                "notes.get_image",
                 "notes.list_versions",
                 "system.session_events",
                 "system.notes_events",
@@ -827,7 +826,6 @@ async def run_server(
     server.register_handler("notes.create", notes_uc.handle_create)
     server.register_handler("notes.update", notes_uc.handle_update)
     server.register_handler("notes.delete", notes_uc.handle_delete)
-    server.register_handler("notes.get_image", notes_uc.handle_get_image)
     server.register_handler("notes.list_versions", notes_uc.handle_list_versions)
     server.register_handler("reload", handle_reload)
     server.register_handler("version", handle_version)

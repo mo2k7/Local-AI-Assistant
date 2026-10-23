@@ -6,9 +6,9 @@ All closure dependencies are injected via the constructor.
 
 from __future__ import annotations
 
-import base64
 import json
 import logging
+import re
 from typing import Any, Callable, Awaitable
 
 from agent_host.core.services.prompt_service import (
@@ -19,6 +19,21 @@ from agent_host.contracts.types.ipc_messages import ErrorMessage, IncomingReques
 from agent_host.contracts.ports.client_connection import ClientConnectionPort as ClientConnection
 
 logger = logging.getLogger(__name__)
+
+# Image generation was retired; older notes may still embed `note-image://` links,
+# which no client can show. They are hidden when notes are listed (stored data stays).
+_NOTE_IMAGE_MARKER = re.compile(r"\n?!\[[^\]]*\]\(note-image://[^)]+\)")
+
+
+def _without_image_markers(notes: Any) -> Any:
+    if not isinstance(notes, list):
+        return notes
+    cleaned = []
+    for note in notes:
+        if isinstance(note, dict) and isinstance(note.get("content"), str):
+            note = {**note, "content": _NOTE_IMAGE_MARKER.sub("", note["content"])}
+        cleaned.append(note)
+    return cleaned
 
 
 class NotesUseCases:
@@ -73,7 +88,9 @@ class NotesUseCases:
                 ).to_bytes()
             )
             return
-        await client.send(ResultMessage.create(request.id, json.dumps(notes)).to_bytes())
+        await client.send(
+            ResultMessage.create(request.id, json.dumps(_without_image_markers(notes))).to_bytes()
+        )
 
     # ------------------------------------------------------------------
     # notes.create
@@ -311,51 +328,6 @@ class NotesUseCases:
                         "note_id": normalized_note_id,
                     },
                 ))
-
-    # ------------------------------------------------------------------
-    # notes.get_image
-    # ------------------------------------------------------------------
-
-    async def handle_get_image(self, request: IncomingRequest, client: ClientConnection) -> None:
-        """Return a single note image's data (base64-encoded) by image_id."""
-        session_id = _normalize_session_id(request.params.get("session_id"), fallback="")
-        image_id = request.params.get("image_id")
-        if not session_id or not isinstance(image_id, str) or not image_id.strip():
-            await client.send(
-                ErrorMessage.invalid_request(request.id, "Missing session_id or image_id").to_bytes()
-            )
-            return
-        try:
-            img = await self._run_blocking(
-                label="db.get_note_image",
-                timeout_seconds=self._db_timeout,
-                func=self._memory.get_note_image,
-                args=(session_id, image_id.strip()),
-                request_id=request.id,
-                method=request.method,
-            )
-        except Exception as exc:
-            await client.send(
-                ErrorMessage.invalid_request(
-                    request.id, _format_exception_message(exc, fallback="Failed to get note image"),
-                ).to_bytes()
-            )
-            return
-        if img is None:
-            await client.send(
-                ErrorMessage.invalid_request(request.id, f"Image not found: {image_id}").to_bytes()
-            )
-            return
-        result = {
-            "image_id": img["image_id"],
-            "note_id": img["note_id"],
-            "image_data": base64.b64encode(img["image_data"]).decode("ascii"),
-            "mime_type": img["mime_type"],
-            "width": img["width"],
-            "height": img["height"],
-            "alt_text": img["alt_text"],
-        }
-        await client.send(ResultMessage.create(request.id, json.dumps(result)).to_bytes())
 
     # ------------------------------------------------------------------
     # notes.list_versions

@@ -365,7 +365,6 @@ final class IPCClient: ObservableObject {
         "notes.create",
         "notes.update",
         "notes.delete",
-        "notes.get_image",
         "notes.list_versions",
         "system.session_events",
         "system.notes_events",
