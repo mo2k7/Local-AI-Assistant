@@ -153,8 +153,6 @@ class TestSpecificTiers:
         # Schema filename is create_directory.json; spec alias is create_dir.
         assert self._tier("create_directory.json") == "T2"
 
-    def test_generate_image_is_T1(self) -> None:
-        assert self._tier("generate_image.json") == "T1"
 
 
 class TestApplyOpsUpgradeRules:

@@ -77,8 +77,6 @@ public final class DefaultSchemaLoader: SchemaLoader, @unchecked Sendable {
         "open_item": .t2,
         "create_dir": .t2,
         "create_directory": .t2,
-        "gen_image": .t1,
-        "generate_image": .t1,
         "manage_notes": .t1,       // create baseline; actions upgrade dynamically
         "manage_notes.read": .t0,
         "manage_notes.create": .t1,

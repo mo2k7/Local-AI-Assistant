@@ -191,7 +191,8 @@ class TimeoutBudget:
     tool_timeout_seconds: float
     db_timeout_seconds: float
     confirmation_timeout_seconds: float
-    image_timeout_seconds: float
+    # Retained until Lane A removes the image-only constructor argument.
+    image_timeout_seconds: float = 180.0
     started_at: float = field(default_factory=time.monotonic)
 
     def elapsed_seconds(self) -> float:
@@ -212,8 +213,6 @@ class TimeoutBudget:
             return min(float(self.db_timeout_seconds), self.remaining_prompt_seconds())
         if phase == "confirmation":
             return min(float(self.confirmation_timeout_seconds), self.remaining_prompt_seconds())
-        if phase == "image":
-            return min(float(self.image_timeout_seconds), self.remaining_prompt_seconds())
         return self.remaining_prompt_seconds()
 
 

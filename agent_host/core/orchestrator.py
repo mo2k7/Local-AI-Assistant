@@ -12,7 +12,6 @@ import contextlib
 import hashlib
 import logging
 import time
-from pathlib import Path
 from typing import Any, Callable, Optional
 
 from google.genai import types
@@ -22,7 +21,6 @@ from agent_host.contracts.types.computer_scope import ComputerTaskRequest
 from agent_host.contracts.types.approval import ApprovalRequester, PermissionClass, grant_key
 from agent_host.core.reliability import exempt_from_prompt_timeout
 from agent_host.contracts.types.tool_context import (
-    ImageToolContext,
     NoteToolContext,
     ScreenToolContext,
 )
@@ -90,7 +88,6 @@ _COMPUTER_USE_TIMEOUT_TEXT = (
 # once per session per tool.
 _PERMISSION_TOOL_ALIASES: dict[str, str] = {
     "create_dir": "create_directory",
-    "gen_image": "generate_image",
 }
 _PERMISSION_GRANT_MAX_SESSIONS = 512
 
@@ -143,9 +140,6 @@ class PromptOrchestrator:
         confirmation_timeout_seconds: float,
         db_timeout_seconds: float,
         model_timeout_seconds: float,
-        image_timeout_seconds: float,
-        image_output_root: Path,
-        image_model_override: str | None,
         deep_think_model_timeout_multiplier: float,
         teacher_model_timeout_multiplier: float,
         continuation_model_timeout_multiplier: float,
@@ -210,9 +204,6 @@ class PromptOrchestrator:
         self._confirmation_timeout_seconds = confirmation_timeout_seconds
         self._db_timeout_seconds = db_timeout_seconds
         self._model_timeout_seconds = model_timeout_seconds
-        self._image_timeout_seconds = image_timeout_seconds
-        self._image_output_root = image_output_root
-        self._image_model_override = image_model_override
         self._deep_think_model_timeout_multiplier = deep_think_model_timeout_multiplier
         self._teacher_model_timeout_multiplier = teacher_model_timeout_multiplier
         self._continuation_model_timeout_multiplier = continuation_model_timeout_multiplier
@@ -1582,7 +1573,6 @@ class PromptOrchestrator:
                         "read_screen": "Reading screen contents...",
                         "computer_use": "Driving the computer...",
                         "manage_notes": "Managing your notes...",
-                        "generate_image": "Generating an image...",
                         "browse_web": "Fetching live web sources...",
                     }
                     _phase = _tool_phase_labels.get(
@@ -2179,35 +2169,17 @@ class PromptOrchestrator:
                 if tool_call.name in NOTE_TOOL_NAMES:
                     note_execution: dict[str, object]
                     try:
-                        if tool_call.name == "generate_image":
-                            _note_ctx: NoteToolContext = ImageToolContext(
-                                session_id=session_id,
-                                memory_manager=self._memory_manager,
-                                db_timeout_seconds=self._db_timeout_seconds,
-                                request_id=request_id,
-                                method=request.method,
-                                execution_mode=execution_mode,
-                                resolved_user_prompt=resolved_user_prompt,
-                                run_blocking=self._run_blocking,
-                                resolve_note_id=self._resolve_note_id,
-                                gemini_client=self._gemini_client,
-                                image_output_root=self._image_output_root,
-                                image_timeout_seconds=self._image_timeout_seconds,
-                                image_model_override=self._image_model_override,
-                                config_allowed_roots=list(self._config.allowed_roots),
-                            )
-                        else:
-                            _note_ctx = NoteToolContext(
-                                session_id=session_id,
-                                memory_manager=self._memory_manager,
-                                db_timeout_seconds=self._db_timeout_seconds,
-                                request_id=request_id,
-                                method=request.method,
-                                execution_mode=execution_mode,
-                                resolved_user_prompt=resolved_user_prompt,
-                                run_blocking=self._run_blocking,
-                                resolve_note_id=self._resolve_note_id,
-                            )
+                        _note_ctx = NoteToolContext(
+                            session_id=session_id,
+                            memory_manager=self._memory_manager,
+                            db_timeout_seconds=self._db_timeout_seconds,
+                            request_id=request_id,
+                            method=request.method,
+                            execution_mode=execution_mode,
+                            resolved_user_prompt=resolved_user_prompt,
+                            run_blocking=self._run_blocking,
+                            resolve_note_id=self._resolve_note_id,
+                        )
                         _note_plugin = self._async_plugins.get(tool_call.name)
                         if _note_plugin is None:
                             raise RuntimeError(f"No async plugin for tool: {tool_call.name}")

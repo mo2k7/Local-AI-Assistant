@@ -79,17 +79,7 @@ class TestGeminiAdapter:
         assert result == [{"name": "m1"}]
         mock.list_models.assert_called_once_with(filter_action="generateContent")
 
-    def test_resolve_image_model_delegates(self):
-        adapter, mock = self._make()
-        mock.resolve_image_model.return_value = "imagen-3"
-        assert adapter.resolve_image_model(quality_tier="hd") == "imagen-3"
 
-    def test_generate_image_delegates(self):
-        adapter, mock = self._make()
-        mock.generate_image.return_value = [{"data": b"img"}]
-        result = adapter.generate_image(prompt="cat", num_images=2)
-        assert len(result) == 1
-        mock.generate_image.assert_called_once()
 
     def test_model_name_property(self):
         adapter, _ = self._make()

@@ -65,7 +65,6 @@ class AgentConfigurable(TypedDict, total=False):
     # Per-request tool contexts (built fresh each invocation)
     # ------------------------------------------------------------------
     note_tool_ctx: Any  # NoteToolContext -- wired with session, memory_manager, closures
-    image_tool_ctx: Any  # ImageToolContext -- extends NoteToolContext with Gemini image config
     screen_tool_ctx: Any  # ScreenToolContext -- IPC-delegated screen capture wiring
 
     # ------------------------------------------------------------------
@@ -89,7 +88,6 @@ class AgentConfigurable(TypedDict, total=False):
     model_timeout_seconds: float  # Base timeout for model.generate_content
     tool_timeout_seconds: float  # Timeout for synchronous tool execution
     confirmation_timeout_seconds: float  # Timeout for destructive-tool user confirmation
-    image_timeout_seconds: float  # Timeout for image generation operations
     db_timeout_seconds: float  # Timeout for database / memory-manager operations
     prompt_timeout_seconds: float  # Overall prompt-level timeout budget
 

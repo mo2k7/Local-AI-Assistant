@@ -330,7 +330,6 @@ final class AgentLiveActivityManager {
         case "read_document":      return "Reading doc"
         case "browse_web":         return "Browsing"
         case "manage_notes":       return "Notes"
-        case "generate_image":     return "Generating image"
         case "create_directory":   return "Creating folder"
         case "grant_folder_access": return "Folder access"
         default:                   return name.replacingOccurrences(of: "_", with: " ").capitalized

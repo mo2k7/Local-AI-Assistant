@@ -564,66 +564,6 @@ def _format_create_directory(
     return content, content
 
 
-def _format_generate_image(
-    output: dict[str, object],
-    execution: dict[str, object],
-) -> tuple[str, str]:
-    model = str(output.get("model", "")).strip() or "unknown"
-    summary = str(output.get("summary", "")).strip()
-    raw_images = output.get("images")
-    images = raw_images if isinstance(raw_images, list) else []
-
-    lines: list[str] = [f"**Image Generation** — model `{model}`"]
-    if summary:
-        lines.append(summary)
-
-    if not images:
-        lines.append("No saved images were returned.")
-        content = "\n".join(lines)
-        return content, content
-
-    lines.append("")
-    lines.append(f"Generated {len(images)} image(s):")
-    for index, image in enumerate(images[:12], start=1):
-        if not isinstance(image, dict):
-            lines.append(f"- {index}. (invalid image record)")
-            continue
-        path = str(image.get("path", "")).strip()
-        mime = str(image.get("mime_type", "")).strip() or "unknown"
-        width = int(image.get("width", 0) or 0)
-        height = int(image.get("height", 0) or 0)
-        dims = f"{width}x{height}" if width > 0 and height > 0 else "unknown size"
-
-        path_display = path or "unknown-path"
-        try:
-            path_obj = Path(path_display).expanduser()
-            if not path_obj.is_absolute():
-                path_obj = (Path.cwd() / path_obj).resolve(strict=False)
-            else:
-                path_obj = path_obj.resolve(strict=False)
-            file_uri = path_obj.as_uri()
-            path_display = str(path_obj)
-            path_link = f"[{path_obj.name or path_display}]({file_uri})"
-        except Exception:
-            path_link = f"`{path_display}`"
-
-        embedded = bool(image.get("note_embedded"))
-        embed_text = "embedded in note" if embedded else "saved to file"
-        lines.append(f"- {index}. {path_link} — {dims}, {mime}, {embed_text}")
-
-    if len(images) > 12:
-        lines.append(f"- ... {len(images) - 12} additional image(s) omitted")
-
-    warnings = output.get("warnings")
-    if isinstance(warnings, list) and warnings:
-        lines.append("")
-        lines.append("Warnings:")
-        for warning in warnings:
-            lines.append(f"- {warning}")
-
-    content = "\n".join(lines)
-    summary_text = "\n".join(lines[:8])
-    return content, summary_text
 
 
 def _format_browse_web(
@@ -734,6 +674,5 @@ _FORMATTERS: dict[
     "apply_ops": _format_apply_ops,
     "open_item": _format_open_item,
     "create_directory": _format_create_directory,
-    "generate_image": _format_generate_image,
     "browse_web": _format_browse_web,
 }

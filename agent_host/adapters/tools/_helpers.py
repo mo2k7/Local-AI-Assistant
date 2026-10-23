@@ -7,8 +7,6 @@ per-tool handler modules without circular imports.
 from __future__ import annotations
 
 import re
-import time
-import uuid
 from pathlib import Path
 
 
@@ -67,44 +65,13 @@ def _path_within_any_root(path: Path, roots: list[Path]) -> bool:
 
 
 # ---------------------------------------------------------------------------
-# Image output helpers
+# Note helpers
 # ---------------------------------------------------------------------------
 
-def _default_image_file_extension(mime_type: str) -> str:
-    return ".jpg" if mime_type.strip().lower() == "image/jpeg" else ".png"
 
 
-def _sanitize_image_filename_fragment(raw: str, *, default: str) -> str:
-    collapsed = re.sub(r"\s+", "-", raw.strip().lower())
-    sanitized = re.sub(r"[^a-z0-9._-]+", "", collapsed).strip("._-")
-    if not sanitized:
-        return default
-    return sanitized[:48]
 
 
-def _build_default_image_output_path(
-    *,
-    image_output_root: Path,
-    session_id: str,
-    prompt: str,
-    image_index: int,
-    output_mime_type: str,
-) -> Path:
-    date_segment = time.strftime("%Y/%m/%d")
-    session_segment = _sanitize_image_filename_fragment(session_id, default="session")
-    stem_fragment = _sanitize_image_filename_fragment(prompt[:80], default="image")
-    timestamp = time.strftime("%Y%m%d-%H%M%S")
-    unique = uuid.uuid4().hex[:8]
-    stem = f"{timestamp}-{stem_fragment}-{unique}"
-    if image_index > 0:
-        stem = f"{stem}-{image_index + 1:02d}"
-    extension = _default_image_file_extension(output_mime_type)
-    return (
-        image_output_root
-        / session_segment
-        / date_segment
-        / f"{stem}{extension}"
-    )
 
 
 # ---------------------------------------------------------------------------

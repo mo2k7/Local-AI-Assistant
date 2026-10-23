@@ -69,7 +69,7 @@ class TestBuildLangchainTools:
     def test_wraps_note_plugins(self):
         note_plugins = {
             "manage_notes": _make_async_note_plugin("manage_notes"),
-            "generate_image": _make_async_note_plugin("generate_image"),
+            "other_note": _make_async_note_plugin("other_note"),
         }
         tools = build_langchain_tools(
             sync_plugins=[],

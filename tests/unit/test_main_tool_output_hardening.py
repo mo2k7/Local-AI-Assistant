@@ -133,47 +133,8 @@ def test_format_unknown_tool_fallback_is_readable_not_raw_json() -> None:
     assert summary
 
 
-def test_format_generate_image_output_lists_saved_images() -> None:
-    execution = {
-        "tool": "generate_image",
-        "ok": True,
-        "output": {
-            "summary": "Generated 1 image(s) with model 'imagen-4.0-fast-generate-001'.",
-            "model": "imagen-4.0-fast-generate-001",
-            "images": [
-                {
-                    "path": "/tmp/generated/cat.png",
-                    "mime_type": "image/png",
-                    "width": 1024,
-                    "height": 1024,
-                    "sha256": "abc",
-                    "note_embedded": False,
-                }
-            ],
-        },
-    }
-
-    content, summary = _format_tool_execution_output("generate_image", execution)
-
-    assert "**Image Generation**" in content
-    assert "Generated 1 image(s):" in content
-    assert "[cat.png](file://" in content
-    assert "generated/cat.png" in content
-    assert "1024x1024" in content
-    assert summary
 
 
-def test_format_generate_image_output_handles_empty_payload() -> None:
-    execution = {
-        "tool": "generate_image",
-        "ok": True,
-        "output": {"model": "imagen-4.0-generate-001", "images": []},
-    }
-
-    content, summary = _format_tool_execution_output("generate_image", execution)
-
-    assert "No saved images were returned." in content
-    assert content == summary
 
 
 def test_format_browse_web_output_compacts_policy_warnings() -> None:

@@ -131,14 +131,6 @@ async def _running_server(
                 return configured
             return "gemini-test"
 
-        def resolve_image_model(
-            self,
-            requested_model: str | None = None,
-            *,
-            require_generation: bool = False,
-        ) -> str:
-            del require_generation
-            return self.resolve_text_model(requested_model)
 
         def send_continuation(self, **kwargs: object) -> dict[str, object]:
             base_impl = getattr(gemini_client_cls, "send_continuation", None)

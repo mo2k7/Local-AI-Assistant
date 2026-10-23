@@ -649,7 +649,6 @@ final class AppState: ObservableObject {
     @Published private(set) var isNotesLoading: Bool = false
 
     /// In-memory cache for note images (image_id → platform image).
-    var noteImageCache: [String: PlatformImage] = [:]
 
     /// Whether the Siri tip banner has been dismissed.
     @Published var hasShownSiriTip: Bool = UserDefaults.standard.bool(forKey: "hasShownSiriTip") {
@@ -2043,7 +2042,6 @@ final class AppState: ObservableObject {
             clearMessages()
             if previousSessionId != item.sessionId {
                 notes.removeAll()
-                noteImageCache.removeAll()
                 if isNotesPanelVisible {
                     loadNotes()
                 }
@@ -2078,7 +2076,6 @@ final class AppState: ObservableObject {
             clearMessages()
             if previousSessionId != item.sessionId {
                 notes.removeAll()
-                noteImageCache.removeAll()
                 if isNotesPanelVisible {
                     loadNotes()
                 }
@@ -2300,7 +2297,6 @@ final class AppState: ObservableObject {
                 invalidateInFlightResponseState(resetStatus: true)
                 clearMessages()
                 notes.removeAll()
-                noteImageCache.removeAll()
             }
 
             let deleted = await IOSSessionStore.shared.deleteSession(sessionId)
@@ -2381,7 +2377,6 @@ final class AppState: ObservableObject {
             invalidateInFlightResponseState(resetStatus: true)
             clearMessages()
             notes.removeAll()
-            noteImageCache.removeAll()
             activeSessionTitle = "Deleting..."
             status = .thinking
             statusDetail = "Deleting session..."
@@ -2394,7 +2389,6 @@ final class AppState: ObservableObject {
             if wasActiveSession {
                 activeSessionId = ""
                 notes.removeAll()
-                noteImageCache.removeAll()
             }
 
             sessions.removeAll { $0.sessionId == sessionId }
@@ -2445,7 +2439,6 @@ final class AppState: ObservableObject {
                 invalidateInFlightResponseState(resetStatus: true)
                 clearMessages()
                 notes.removeAll()
-                noteImageCache.removeAll()
             }
 
             let result = await IOSSessionStore.shared.deleteSessions(uniqueIds)
@@ -2539,7 +2532,6 @@ final class AppState: ObservableObject {
             invalidateInFlightResponseState(resetStatus: true)
             clearMessages()
             notes.removeAll()
-            noteImageCache.removeAll()
             activeSessionTitle = "Deleting..."
             status = .thinking
             statusDetail = "Deleting \(unique.count) sessions..."
@@ -2554,7 +2546,6 @@ final class AppState: ObservableObject {
             if activeWasDeleted {
                 activeSessionId = ""
                 notes.removeAll()
-                noteImageCache.removeAll()
             } else if activeIncluded {
                 // Active session was requested but failed to delete — restore
                 activeSessionId = savedActiveSessionId
@@ -2947,29 +2938,6 @@ final class AppState: ObservableObject {
         }
     }
 
-    /// Fetches a note image by ID, returning a cached or freshly-fetched platform image.
-    func fetchNoteImage(imageId: String) async -> PlatformImage? {
-        if let cached = noteImageCache[imageId] { return cached }
-        let sessionId = activeSessionId
-        guard !sessionId.isEmpty, isConnected else { return nil }
-        do {
-            let ipcImage = try await ipcClient.getNoteImage(sessionId: sessionId, imageId: imageId)
-            guard let data = Data(base64Encoded: ipcImage.imageData),
-                  let image = PlatformImage(data: data) else {
-                DebugLogger.log("note_image_decode_error", fields: ["image_id": imageId])
-                return nil
-            }
-            noteImageCache[imageId] = image
-            return image
-        } catch {
-            DebugLogger.log("note_image_fetch_error", fields: [
-                "image_id": imageId,
-                "error": error.localizedDescription,
-            ])
-            return nil
-        }
-    }
-
     /// Fetches the version history for a note.
     func fetchNoteVersions(noteId: String) async -> [IPCNoteVersion] {
         let sessionId = activeSessionId
@@ -3112,7 +3080,6 @@ final class AppState: ObservableObject {
             let eventSessionId = sessionIdFromSystemPayload(event.payload)
             if event.action == "deleted", eventSessionId == activeSessionId {
                 notes.removeAll()
-                noteImageCache.removeAll()
                 clearMessages()
             }
             scheduleRealtimeRefresh(includeNotes: false)
@@ -3358,7 +3325,6 @@ final class AppState: ObservableObject {
                 )
                 if switchedSession {
                     notes.removeAll()
-                    noteImageCache.removeAll()
                 }
                 await loadSessionMessages(for: restored.sessionId)
                 if switchedSession && isNotesPanelVisible {
@@ -3376,7 +3342,6 @@ final class AppState: ObservableObject {
                 )
                 if switchedSession {
                     notes.removeAll()
-                    noteImageCache.removeAll()
                 }
                 await loadSessionMessages(for: first.sessionId)
                 if switchedSession && isNotesPanelVisible {
@@ -3393,7 +3358,6 @@ final class AppState: ObservableObject {
                 }
                 activeSessionTitle = "No Session"
                 notes.removeAll()
-                noteImageCache.removeAll()
                 if !messageRows.isEmpty {
                     clearMessages()
                 }
@@ -3422,7 +3386,6 @@ final class AppState: ObservableObject {
             )
             clearMessages()
             notes.removeAll()
-            noteImageCache.removeAll()
             if isNotesPanelVisible {
                 loadNotes()
             }
@@ -4335,7 +4298,6 @@ final class AppState: ObservableObject {
                 "format_note",
                 "merge_notes",
                 "reorder_notes",
-                "generate_image",
                 "generate_quiz",
                 "summarize_note",
             ]

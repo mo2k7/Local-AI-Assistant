@@ -26,7 +26,6 @@ from agent_host.contracts.types.domain import ExecutionMode, MemoryMode
 from agent_host.contracts.types.ipc_messages import ErrorMessage, StatusUpdate, SystemMessage
 from agent_host.contracts.types.result import Failure
 from agent_host.contracts.types.tool_context import (
-    ImageToolContext,
     NoteToolContext,
     ScreenToolContext,
 )
@@ -92,7 +91,7 @@ def build_langgraph_agent(
         sync_plugins=[tool_executor.get(name) for name in tool_executor.list_plugins()],
         note_plugins={
             name: plugin for name, plugin in async_plugins.items()
-            if name in ("manage_notes", "generate_image")
+            if name == "manage_notes"
         },
         screen_plugin=async_plugins.get("read_screen"),
     )
@@ -147,9 +146,6 @@ def create_langgraph_prompt_handler(
     prompt_timeout_seconds: float,
     prompt_timeout_max_seconds: float,
     confirmation_timeout_seconds: float,
-    image_timeout_seconds: float,
-    image_output_root: Any,
-    image_model_override: Any,
     deep_think_model_timeout_multiplier: float,
     teacher_model_timeout_multiplier: float,
     continuation_model_timeout_multiplier: float,
@@ -398,7 +394,6 @@ def create_langgraph_prompt_handler(
                 tool_timeout_seconds=tool_timeout_seconds,
                 db_timeout_seconds=db_timeout_seconds,
                 confirmation_timeout_seconds=confirmation_timeout_seconds,
-                image_timeout_seconds=image_timeout_seconds,
             )
 
             if request_id in active_prompt_tasks and not active_prompt_tasks[request_id].done():
@@ -444,22 +439,6 @@ def create_langgraph_prompt_handler(
                 resolved_user_prompt=resolved_user_prompt,
                 run_blocking=runtime.run_blocking_with_timeout,
                 resolve_note_id=runtime.resolve_note_id,
-            )
-            image_tool_ctx = ImageToolContext(
-                session_id=session_id,
-                memory_manager=memory_manager,
-                db_timeout_seconds=db_timeout_seconds,
-                request_id=request_id,
-                method=request.method,
-                execution_mode=execution_mode,
-                resolved_user_prompt=resolved_user_prompt,
-                run_blocking=runtime.run_blocking_with_timeout,
-                resolve_note_id=runtime.resolve_note_id,
-                gemini_client=gemini_client,
-                image_output_root=image_output_root,
-                image_timeout_seconds=image_timeout_seconds,
-                image_model_override=image_model_override,
-                config_allowed_roots=list(config.allowed_roots),
             )
             screen_tool_ctx = ScreenToolContext(
                 request_id=request_id,
@@ -562,7 +541,6 @@ def create_langgraph_prompt_handler(
                     "base_system_instruction": base_system_instruction,
                     "mode_handler": mode_handler,
                     "note_tool_ctx": note_tool_ctx,
-                    "image_tool_ctx": image_tool_ctx,
                     "screen_tool_ctx": screen_tool_ctx,
                     # Tool safeguards: the same pipeline as the live path
                     # (see adapters/langchain/graph/tool_pipeline.py).
@@ -577,7 +555,6 @@ def create_langgraph_prompt_handler(
                     "model_timeout_seconds": effective_model_timeout,
                     "tool_timeout_seconds": tool_timeout_seconds,
                     "confirmation_timeout_seconds": confirmation_timeout_seconds,
-                    "image_timeout_seconds": image_timeout_seconds,
                     "db_timeout_seconds": db_timeout_seconds,
                     "prompt_timeout_seconds": timeout_budget.prompt_timeout_seconds,
                     "timeout_budget": timeout_budget,

@@ -11,7 +11,7 @@ Usage example::
 
     tools = build_langchain_tools(
         sync_plugins=[search_plugin, browse_plugin, ...],
-        note_plugins={"manage_notes": notes_plugin, "generate_image": image_plugin},
+        note_plugins={"manage_notes": notes_plugin},
         screen_plugin=screen_plugin,
     )
     # Pass ``tools`` to LangGraph's ToolNode or bind to the model.
@@ -55,8 +55,8 @@ def build_langchain_tools(
         ``PlannerPlugin``, ``PlanOpsPlugin``, ``ApplyOpsPlugin``,
         ``OpenItemPlugin``, ``CreateDirectoryPlugin``).
     note_plugins:
-        A mapping of tool name to async note/image plugin instance.
-        Expected keys are ``"manage_notes"`` and ``"generate_image"``,
+        A mapping of tool name to async note plugin instance.
+        The supported note tool is ``"manage_notes"``,
         though any ``AsyncNoteToolPlugin``-compatible plugin is accepted.
     screen_plugin:
         An optional ``AsyncScreenToolPlugin`` instance (``ReadScreenPlugin``).

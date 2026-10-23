@@ -13,8 +13,7 @@ by the composition root.
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass, field
-from pathlib import Path
+from dataclasses import dataclass
 from typing import Any, Awaitable, Callable
 
 
@@ -37,19 +36,6 @@ class NoteToolContext:
     resolve_note_id: Callable[..., Awaitable[str | None]]
 
 
-@dataclass
-class ImageToolContext(NoteToolContext):
-    """Extended context for the ``generate_image`` tool.
-
-    Inherits all :class:`NoteToolContext` fields and adds image-generation
-    specifics.
-    """
-
-    gemini_client: Any = None  # GeminiClient instance
-    image_output_root: Path = field(default_factory=lambda: Path("."))
-    image_timeout_seconds: float = 60.0
-    image_model_override: str | None = None
-    config_allowed_roots: list[Path] = field(default_factory=list)
 
 
 @dataclass

@@ -22,7 +22,7 @@ untrusted principal, so nothing it asks for reaches a plugin directly:
    - ``computer_use`` goes to the injected ``computer_use_launcher`` (the
      same launcher the orchestrator uses).  It never goes to the plugin,
      and it never reports success that did not happen.
-   - Async context plugins (``manage_notes``, ``generate_image``,
+   - Async context plugins (``manage_notes``,
      ``read_screen``) are dispatched with their per-request context object.
    - Everything else goes through ``ToolExecutor.execute``.  That covers
      plugin ``validate``, rate limiting, the circuit breaker and
@@ -64,7 +64,6 @@ COMPUTER_USE_TOOL = "computer_use"
 
 ASYNC_CONTEXT_KEYS: dict[str, str] = {
     "manage_notes": "note_tool_ctx",
-    "generate_image": "image_tool_ctx",
     "read_screen": "screen_tool_ctx",
 }
 """Async plugins dispatched with a per-request context object, mapped to the

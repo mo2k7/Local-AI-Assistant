@@ -52,7 +52,6 @@ func siriToolDisplayName(_ name: String) -> String {
     case "read_document":      return "Reading document"
     case "browse_web":         return "Browsing web"
     case "manage_notes":       return "Managing notes"
-    case "generate_image":     return "Generating image"
     case "open_item":          return "Opening item"
     case "read_screen":        return "Reading screen"
     case "create_directory":   return "Creating directory"

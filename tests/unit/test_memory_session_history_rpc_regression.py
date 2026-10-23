@@ -69,12 +69,6 @@ def _continuation_ready_client(client_cls: type) -> type:
                 "resolve_text_model",
                 lambda self, requested_model=None: requested_model or getattr(self, "model_name", "gemini-test"),
             )
-        if not hasattr(client_cls, "resolve_image_model"):
-            setattr(
-                client_cls,
-                "resolve_image_model",
-                lambda self, requested_model=None: requested_model or getattr(self, "model_name", "gemini-test"),
-            )
         if not hasattr(client_cls, "_supports_native_deep_think"):
             setattr(
                 client_cls,

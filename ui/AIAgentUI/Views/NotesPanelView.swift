@@ -481,9 +481,6 @@ struct NotesPanelView: View {
                     VStack(alignment: .leading, spacing: ThemeConstants.spacingM) {
                         NoteMarkdownView(
                             blocks: renderedBlocks,
-                            imageFetcher: { imageId in
-                                await appState.fetchNoteImage(imageId: imageId)
-                            },
                             noteType: activeNote.noteType,
                             onNoteTapped: { prefix in
                                 guard let match = appState.notes.first(where: { $0.id.hasPrefix(prefix) }) else { return }

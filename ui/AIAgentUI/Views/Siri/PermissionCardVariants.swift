@@ -572,7 +572,6 @@ fileprivate func toolIcon(for tool: String) -> String {
     case "browse_web":         return "globe"
     case "manage_notes":       return "note.text"
     case "apply_ops":          return "wand.and.stars"
-    case "gen_image":          return "photo"
     case "create_dir":         return "folder.badge.plus"
     case "open_item":          return "arrow.up.forward.app"
     case "read_screen":        return "rectangle.on.rectangle"

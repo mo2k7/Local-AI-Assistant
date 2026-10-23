@@ -264,35 +264,7 @@ class TestAsyncNoteToolAdapter:
         assert parsed["code"] == "internal"
         assert "explosion" in parsed["message"]
 
-    @pytest.mark.asyncio
-    async def test_image_tool_uses_image_context(self):
-        """generate_image plugin should extract image_tool_ctx, not note_tool_ctx."""
-        plugin = FakeAsyncNotePlugin(
-            name="generate_image",
-            description="Generate an image",
-            execute_result=Success({"image_url": "http://example.com/img.png"}),
-        )
-        adapter = AsyncNoteToolAdapter.from_plugin(plugin)
-        result = await adapter._arun(
-            prompt="a cat",
-            config={"configurable": {"image_tool_ctx": "image_ctx"}},
-        )
-        parsed = json.loads(result)
-        assert parsed == {"image_url": "http://example.com/img.png"}
-        assert plugin._received_ctx == "image_ctx"
 
-    @pytest.mark.asyncio
-    async def test_image_tool_missing_image_context(self):
-        """generate_image without image_tool_ctx should return configuration error."""
-        plugin = FakeAsyncNotePlugin(name="generate_image")
-        adapter = AsyncNoteToolAdapter.from_plugin(plugin)
-        result = await adapter._arun(
-            config={"configurable": {"note_tool_ctx": "wrong_ctx"}},
-        )
-        parsed = json.loads(result)
-        assert parsed["error"] is True
-        assert parsed["code"] == "configuration"
-        assert "image_tool_ctx" in parsed["message"]
 
     @pytest.mark.asyncio
     async def test_arun_plugin_none(self):

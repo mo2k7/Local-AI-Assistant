@@ -60,7 +60,6 @@ public struct ToolAllowlist: Codable, Sendable, Equatable {
         "apply_ops",
         "open_item",
         "create_dir",
-        "gen_image",
         "manage_notes",
         "metadata",
         "plan_ops",

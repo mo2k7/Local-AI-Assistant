@@ -1,7 +1,7 @@
 """LangChain BaseTool adapters for async tool plugins (notes, images, screen).
 
 Async tool plugins in this project require per-request context objects
-(``NoteToolContext``, ``ImageToolContext``, ``ScreenToolContext``) that
+(``NoteToolContext``, ``ScreenToolContext``) that
 are not available at construction time.  In a LangGraph agent, these
 contexts are threaded through via the ``config["configurable"]`` dict
 that LangGraph passes to every tool invocation.
@@ -12,7 +12,6 @@ a JSON string for the LLM.
 
 Context keys used in ``config["configurable"]``:
 - ``note_tool_ctx``   -> ``NoteToolContext`` (for manage_notes)
-- ``image_tool_ctx``  -> ``ImageToolContext`` (for generate_image)
 - ``screen_tool_ctx`` -> ``ScreenToolContext`` (for read_screen)
 """
 
@@ -183,12 +182,8 @@ def _extract_context(kwargs: dict[str, Any], context_key: str) -> Any | None:
 class AsyncNoteToolAdapter(BaseTool):
     """LangChain ``BaseTool`` wrapper around an ``AsyncNoteToolPlugin``.
 
-    Used for both ``manage_notes`` (which receives ``NoteToolContext``)
-    and ``generate_image`` (which receives ``ImageToolContext``).  The
-    adapter determines the correct context key based on the plugin name:
-
-    - ``generate_image``  -> ``image_tool_ctx``
-    - all other note tools -> ``note_tool_ctx``
+    Used for ``manage_notes`` (which receives ``NoteToolContext``)
+    using the ``note_tool_ctx`` configuration key.
 
     The context is extracted from ``config["configurable"]`` which
     LangGraph threads through every tool invocation.
@@ -240,8 +235,7 @@ class AsyncNoteToolAdapter(BaseTool):
     async def _arun(self, **kwargs: Any) -> str:
         """Execute the wrapped async plugin with context from LangGraph config.
 
-        Extracts the appropriate context (``NoteToolContext`` or
-        ``ImageToolContext``) from the LangGraph ``config["configurable"]``
+        Extracts the appropriate context (``NoteToolContext``) from the LangGraph ``config["configurable"]``
         dict, then delegates to ``plugin.execute(arguments, ctx=ctx)``.
 
         Returns
@@ -252,12 +246,7 @@ class AsyncNoteToolAdapter(BaseTool):
         if self.plugin is None:
             return _make_error_json("internal", "Plugin not configured")
 
-        # Determine context key based on plugin name
-        plugin_name = getattr(self.plugin, "name", "") or self.name
-        if plugin_name == "generate_image":
-            context_key = "image_tool_ctx"
-        else:
-            context_key = "note_tool_ctx"
+        context_key = "note_tool_ctx"
 
         ctx = _extract_context(kwargs, context_key)
         if ctx is None:

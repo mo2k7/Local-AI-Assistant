@@ -119,29 +119,17 @@ class TestGeminiAdapterBoundary:
         with pytest.raises(AdapterError):
             adapter.list_models()
 
-    def test_unknown_exception_wrapped_resolve_image_model(self, _import_deps):
-        GeminiAdapter, *_ = _import_deps
-        mock = _make_mock(resolve_image_model=AttributeError("oops"))
-        adapter = GeminiAdapter(mock)
-        with pytest.raises(AdapterError):
-            adapter.resolve_image_model()
 
-    def test_unknown_exception_wrapped_generate_image(self, _import_deps):
-        GeminiAdapter, *_ = _import_deps
-        mock = _make_mock(generate_image=MemoryError("oom"))
-        adapter = GeminiAdapter(mock)
-        with pytest.raises(AdapterError):
-            adapter.generate_image(prompt="a cat")
 
     # --- Cause preserved ---
 
     def test_adapter_error_preserves_cause(self, _import_deps):
         GeminiAdapter, *_ = _import_deps
         original = RuntimeError("underlying boom")
-        mock = _make_mock(generate_image=original)
+        mock = _make_mock(send_prompt_with_tools=original)
         adapter = GeminiAdapter(mock)
         with pytest.raises(AdapterError) as exc_info:
-            adapter.generate_image(prompt="test")
+            adapter.send_prompt_with_tools("test", [])
         assert exc_info.value.cause is original
         assert exc_info.value.__cause__ is original  # PEP 3134 chain
 

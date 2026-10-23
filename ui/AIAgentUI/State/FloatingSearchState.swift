@@ -45,7 +45,6 @@ struct FloatingToolCall: Identifiable {
         case "read_document":     return "doc.text.fill"
         case "browse_web":        return "globe"
         case "manage_notes":      return "note.text"
-        case "generate_image":    return "photo.fill"
         case "create_directory":  return "folder.fill.badge.plus"
         case "grant_folder_access": return "folder.badge.gearshape"
         default:                  return "gearshape.fill"

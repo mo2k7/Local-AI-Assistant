@@ -145,11 +145,10 @@ def _build_strict_tool_executor(
 def _build_async_plugins() -> dict[str, Any]:
     """Build async tool plugins and fail closed on duplicate or broken plugins."""
     from agent_host.adapters.tools.manage_notes import ManageNotesPlugin
-    from agent_host.adapters.tools.generate_image import GenerateImagePlugin
     from agent_host.adapters.tools.read_screen import ReadScreenPlugin
 
     async_plugins: dict[str, Any] = {}
-    for plugin_cls in (ManageNotesPlugin, GenerateImagePlugin, ReadScreenPlugin):
+    for plugin_cls in (ManageNotesPlugin, ReadScreenPlugin):
         try:
             plugin = plugin_cls()
         except Exception as exc:

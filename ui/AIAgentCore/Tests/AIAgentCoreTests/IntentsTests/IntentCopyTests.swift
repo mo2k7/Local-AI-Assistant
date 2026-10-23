@@ -82,7 +82,6 @@ final class IntentCopyTests: XCTestCase {
 
     func test_header_apply_ops_and_other_known_tools() {
         XCTAssertEqual(IntentCopy.header(toolName: "apply_ops",   eventKind: .toolStart), "Applying changes…")
-        XCTAssertEqual(IntentCopy.header(toolName: "gen_image",   eventKind: .toolStart), "Generating an image…")
         XCTAssertEqual(IntentCopy.header(toolName: "create_dir",  eventKind: .toolStart), "Creating a folder…")
         XCTAssertEqual(IntentCopy.header(toolName: "open_item",   eventKind: .toolStart), "Opening…")
         XCTAssertEqual(IntentCopy.header(toolName: "read_screen", eventKind: .toolStart), "Reading the screen…")
@@ -120,10 +119,10 @@ final class IntentCopyTests: XCTestCase {
 
     // MARK: actionVerb (§10.2)
 
-    func test_actionVerb_forAll12Tools_returnsMeaningfulVerb() {
+    func test_actionVerb_forSupportedTools_returnsMeaningfulVerb() {
         let tools = [
             "search_files", "read_document", "browse_web", "manage_notes",
-            "apply_ops", "gen_image", "create_dir", "open_item",
+            "apply_ops", "create_dir", "open_item",
             "read_screen", "metadata", "plan_ops", "planner"
         ]
         for tool in tools {
@@ -139,7 +138,6 @@ final class IntentCopyTests: XCTestCase {
         XCTAssertEqual(IntentCopy.actionVerb(tool: "browse_web"),    "browsing the web")
         XCTAssertEqual(IntentCopy.actionVerb(tool: "manage_notes"),  "working with your notes")
         XCTAssertEqual(IntentCopy.actionVerb(tool: "apply_ops"),     "applying changes")
-        XCTAssertEqual(IntentCopy.actionVerb(tool: "gen_image"),     "generating the image")
         XCTAssertEqual(IntentCopy.actionVerb(tool: "create_dir"),    "creating the folder")
         XCTAssertEqual(IntentCopy.actionVerb(tool: "open_item"),     "opening")
         XCTAssertEqual(IntentCopy.actionVerb(tool: "read_screen"),   "reading the screen")
@@ -169,12 +167,6 @@ final class IntentCopyTests: XCTestCase {
         )
     }
 
-    func test_actionButton_gen_image_t1_returnsEmpty() {
-        XCTAssertEqual(
-            IntentCopy.actionButton(tool: "gen_image", action: "Generate", tier: "t1"),
-            ""
-        )
-    }
 
     func test_actionButton_apply_ops_t3_withCount() {
         XCTAssertEqual(

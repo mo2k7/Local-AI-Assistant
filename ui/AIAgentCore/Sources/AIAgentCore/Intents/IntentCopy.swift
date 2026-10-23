@@ -170,8 +170,6 @@ public enum IntentCopy {
             }
         case "apply_ops":
             return "Applying changes…"
-        case "gen_image":
-            return "Generating an image…"
         case "create_dir":
             return "Creating a folder…"
         case "open_item":
@@ -202,7 +200,6 @@ public enum IntentCopy {
         case "browse_web":     return "browsing the web"
         case "manage_notes":   return "working with your notes"
         case "apply_ops":      return "applying changes"
-        case "gen_image":      return "generating the image"
         case "create_dir":     return "creating the folder"
         case "open_item":      return "opening"
         case "read_screen":    return "reading the screen"
@@ -226,7 +223,7 @@ public enum IntentCopy {
     ///   - itemCount: Optional count used by bulk-destructive tooling
     ///     (`apply_ops`). Only applied when `count > 1`.
     /// - Returns: The button label, or the empty string when no button should
-    ///   be rendered (T0 auto, T1 notice-only banner, `gen_image` T1).
+    ///   be rendered (T0 auto, T1 notice-only banner).
     public static func actionButton(
         tool: String,
         action: String,
@@ -251,8 +248,6 @@ public enum IntentCopy {
             return "Capture screen"
         case "browse_web":
             return "Visit site"
-        case "gen_image":
-            return "" // T1 banner only, no button (spec §7.7)
         default:
             return action.isEmpty ? "Allow" : action
         }

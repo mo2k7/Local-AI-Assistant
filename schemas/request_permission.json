@@ -25,7 +25,6 @@
         "create_dir",
         "create_directory",
         "gen_image",
-        "generate_image",
         "manage_notes",
         "metadata",
         "plan_ops",

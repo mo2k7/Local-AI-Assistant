@@ -433,7 +433,6 @@ async def run_server(
         "read_document",
         "read_screen",
         "manage_notes",
-        "generate_image",
         "browse_web",
         # Attestation only (asks the user; executes nothing) — needed so T1+
         # tools allowed in Plan Mode can follow the permission protocol.
@@ -442,12 +441,6 @@ async def run_server(
     confirmation_timeout_seconds = 60.0
     db_timeout_seconds = _safe_env_float("AI_AGENT_DB_TIMEOUT_SECONDS", 20.0)
     model_timeout_seconds = _safe_env_float("AI_AGENT_MODEL_TIMEOUT_SECONDS", 180.0)
-    image_timeout_seconds = max(
-        1.0,
-        _safe_env_float("AI_AGENT_IMAGE_TIMEOUT_SECONDS", config.image_timeout_seconds),
-    )
-    image_output_root = config.image_output_root.expanduser().resolve(strict=False)
-    image_model_override = config.image_model_override
     deep_think_model_timeout_multiplier = _safe_env_float(
         "AI_AGENT_DEEP_THINK_MODEL_TIMEOUT_MULTIPLIER",
         1.25,
@@ -557,9 +550,6 @@ async def run_server(
         confirmation_timeout_seconds=confirmation_timeout_seconds,
         db_timeout_seconds=db_timeout_seconds,
         model_timeout_seconds=model_timeout_seconds,
-        image_timeout_seconds=image_timeout_seconds,
-        image_output_root=image_output_root,
-        image_model_override=image_model_override,
         deep_think_model_timeout_multiplier=deep_think_model_timeout_multiplier,
         teacher_model_timeout_multiplier=teacher_model_timeout_multiplier,
         continuation_model_timeout_multiplier=continuation_model_timeout_multiplier,
@@ -856,9 +846,6 @@ async def run_server(
             prompt_timeout_seconds=prompt_timeout_seconds,
             prompt_timeout_max_seconds=prompt_timeout_max_seconds,
             confirmation_timeout_seconds=confirmation_timeout_seconds,
-            image_timeout_seconds=image_timeout_seconds,
-            image_output_root=image_output_root,
-            image_model_override=image_model_override,
             deep_think_model_timeout_multiplier=deep_think_model_timeout_multiplier,
             teacher_model_timeout_multiplier=teacher_model_timeout_multiplier,
             continuation_model_timeout_multiplier=continuation_model_timeout_multiplier,

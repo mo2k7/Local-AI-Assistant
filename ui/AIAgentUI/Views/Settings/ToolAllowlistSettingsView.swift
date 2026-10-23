@@ -162,15 +162,6 @@ private struct ToolAllowlistSection {
             ]
         ),
         ToolAllowlistSection(
-            tier: .t1,
-            headerLabel: "Notice (T1)",
-            footerLabel: "Shown as a banner while running. Non-blocking.",
-            tools: [
-                .init(tool: "gen_image", displayName: "Generate image",
-                      subtitle: "Creates images in your Photos library.")
-            ]
-        ),
-        ToolAllowlistSection(
             tier: .t2,
             headerLabel: "Confirm (T2)",
             footerLabel: "Requires [Allow] before running.",

@@ -115,7 +115,6 @@ def isolate_writable_state(monkeypatch: pytest.MonkeyPatch, tmp_path_factory) ->
     )
     monkeypatch.setenv("AI_AGENT_MEMORY_ROOT", str(state_dir / "memory"))
     monkeypatch.setenv("AI_AGENT_AUDIT_LOG_PATH", str(state_dir / "audit" / "audit.log"))
-    monkeypatch.setenv("AI_AGENT_IMAGE_OUTPUT_ROOT", str(state_dir / "images"))
     monkeypatch.setenv("AI_AGENT_ARTIFACT_DIR", str(state_dir / "artifacts"))
 
     # Second guard: neuter the already-imported ``load_dotenv`` reference in

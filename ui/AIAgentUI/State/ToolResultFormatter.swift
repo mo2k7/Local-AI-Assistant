@@ -37,8 +37,6 @@ enum ToolResultFormatter {
             return renderOpenItem(payload: payload) ?? content
         case "run_automation":
             return renderRunAutomation(payload: payload) ?? content
-        case "generate_image":
-            return renderGenerateImage(payload: payload) ?? content
         case "browse_web":
             return renderBrowseWeb(payload: payload) ?? content
         default:
@@ -317,55 +315,6 @@ enum ToolResultFormatter {
         }
         if !stderr.isEmpty {
             lines.append(contentsOf: ["", "**stderr**:", "```", stderr, "```"])
-        }
-        return lines.joined(separator: "\n")
-    }
-
-    // MARK: - generate_image
-
-    private static func renderGenerateImage(payload: [String: Any]) -> String? {
-        let output = extractOutput(from: payload)
-        guard output["images"] != nil || output["model"] != nil || output["summary"] != nil else {
-            return nil
-        }
-
-        let model = ((output["model"] as? String)?
-            .trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 } ?? "unknown"
-        let summary = ((output["summary"] as? String)?
-            .trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
-        let images = output["images"] as? [[String: Any]] ?? []
-
-        var lines: [String] = ["**Image Generation** — model `\(model)`"]
-        if let summary {
-            lines.append(summary)
-        }
-
-        if images.isEmpty {
-            lines.append("No saved images were returned.")
-            return lines.joined(separator: "\n")
-        }
-
-        lines.append("")
-        lines.append("Generated \(images.count) image(s):")
-
-        for (index, image) in images.prefix(12).enumerated() {
-            let path = ((image["path"] as? String)?
-                .trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 } ?? "unknown-path"
-            let mime = ((image["mime_type"] as? String)?
-                .trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 } ?? "unknown"
-            let width = image["width"] as? Int ?? 0
-            let height = image["height"] as? Int ?? 0
-            let dims = (width > 0 && height > 0) ? "\(width)x\(height)" : "unknown size"
-            let embedded = (image["note_embedded"] as? Bool) == true
-            let embedText = embedded ? "embedded in note" : "saved to file"
-
-            let url = URL(fileURLWithPath: path)
-            let name = url.lastPathComponent.isEmpty ? path : url.lastPathComponent
-            let link = "[\(name)](\(url.absoluteString))"
-            lines.append("- \(index + 1). \(link) — \(dims), \(mime), \(embedText)")
-        }
-        if images.count > 12 {
-            lines.append("- ... \(images.count - 12) additional image(s) omitted")
         }
         return lines.joined(separator: "\n")
     }
