@@ -86,6 +86,10 @@ class CommandAssessment:
     hardened_command: str | None = None
     # Environment S4 sets when executing hardened_command (empty otherwise).
     env_overrides: dict[str, str] = field(default_factory=dict)
+    # Filter S4a applies to the output before redaction and capping (Ruling
+    # 59): "git_sensitive" (git_output.filter_git_output) for hardened git
+    # reads that can print file contents, else None.
+    output_filter: str | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -195,9 +199,12 @@ _GIT_HARDENING_GLOBALS = (
     "-c", "gpg.program=false", "-c", "gpg.ssh.program=false", "-c", "gpg.x509.program=false",
     "-c", "log.showSignature=false", "--no-optional-locks", "--no-pager",
 )
-# GIT_LITERAL_PATHSPECS=1 (exported earlier in the session) would turn the
-# Ruling 53 exclusions below into literal paths, so it is pinned off.
-_GIT_HARDENING_ENV = {"GIT_NO_LAZY_FETCH": "1", "GIT_LITERAL_PATHSPECS": "0"}
+# GIT_LITERAL_PATHSPECS=1 or GIT_NOGLOB_PATHSPECS=1 (exported earlier in the
+# session) would turn the Ruling 53 exclusions into literal paths, and
+# GIT_GLOB_PATHSPECS=1 would stop their "*" from matching "/", so all three
+# are pinned off.
+_GIT_HARDENING_ENV = {"GIT_NO_LAZY_FETCH": "1", "GIT_LITERAL_PATHSPECS": "0",
+                      "GIT_GLOB_PATHSPECS": "0", "GIT_NOGLOB_PATHSPECS": "0"}
 # Ruling 53: name checks can't see what `git log -p`, `git show <commit>`,
 # `git diff A B` or a directory pathspec print from history, so every
 # auto-approved git read that can print file contents gets exclusion
@@ -226,10 +233,11 @@ _GIT_SHOW_REF_SETS = frozenset({
     "--all", "--tags", "--branches", "--remotes", "--glob", "--exclude", "--exclude-hidden",
     "--stdin", "--alternate-refs", "--reflog", "--bisect", "--indexed-objects",
 })
-# git show options that take the next word as their value, measured with git
-# 2.54 (the word after each was a blob id; none printed it). Their values are
-# not revisions, so they are not peeled. Any other word is.
-_GIT_SHOW_VALUE_OPTIONS = frozenset({
+# git show/log/diff options that take the next word as their value, measured
+# with git 2.54 (the word after each was a blob id; none printed it). Their
+# values are not revisions, so they are not peeled; and one followed by "--"
+# takes the "--" as its value, so then "--" is no separator (Ruling 55).
+_GIT_VALUE_OPTIONS = frozenset({
     "-n", "--max-count", "--skip", "--since", "--after", "--until", "--before", "--author",
     "--committer", "--grep", "--grep-reflog", "--min-age", "--max-age", "-S", "-G", "-I", "-O",
     "--date", "--encoding", "--decorate-refs", "--decorate-refs-exclude", "--diff-filter",
@@ -346,23 +354,51 @@ _GLOB_CHARS = frozenset("*?[")
 #   last       start + T + end           the last name is T
 #   substring  T anywhere
 #   suffix     T + end
-_SENSITIVE_NAMES: tuple[tuple[str, str], ...] = (
-    ("component", ".ssh"), ("component", ".aws"), ("component", ".gcp"),
-    ("component", ".gnupg"), ("component", ".docker"), ("component", ".kube"),
-    ("component", ".config"),
-    ("prefix", ".env"),
-    ("substring", "library/keychains"), ("substring", ".keychain"),
-    ("substring", "library/cookies"),
-    ("last", ".netrc"), ("last", ".git-credentials"), ("last", ".npmrc"), ("last", ".pypirc"),
-    ("substring", "credentials.json"),
-    ("prefix", "id_rsa"), ("prefix", "id_dsa"), ("prefix", "id_ecdsa"), ("prefix", "id_ed25519"),
-    ("suffix", ".key"), ("suffix", ".p12"), ("suffix", ".pfx"),
+#
+# Each row also lists the git pathspecs (Ruling 53) that exclude every path its
+# regex matches. They use git's default pathspec matching, where "*" and "?"
+# also match "/", so "*X*" covers X as a file or folder name at any depth;
+# rows may share a pattern (a character class standing for several names).
+# git spends about 2 ms per pattern per `git log -p` on a 10k-file repo, so
+# the forms are chosen for few patterns: test_shell_classifier.py checks with
+# git itself that no path the regex matches escapes them, and lists the few
+# ordinary names they also hide.
+_NAME_TABLE: tuple[tuple[str, str, tuple[str, ...]], ...] = (
+    ("component", ".ssh", ("*.ssh*",)),
+    ("component", ".aws", ("*.aws*",)),
+    ("component", ".gcp", ("*.gcp*",)),
+    ("component", ".gnupg", ("*.gnupg*",)),
+    ("component", ".docker", ("*.docker", "*.docker?", "*.docker/*")),  # not .dockerignore
+    ("component", ".kube", ("*.kube*",)),
+    # Exact, so webpack.config.js and web.config stay visible.
+    ("component", ".config", (".config", ".config?*", "*[/:=].config", "*[/:=].config?*")),
+    ("prefix", ".env", (".env*", "*[/:=].env*")),
+    ("substring", "library/keychains", ("*library/[kc][eo][yo]*",)),
+    ("substring", ".keychain", ("*.key*",)),
+    ("substring", "library/cookies", ("*library/[kc][eo][yo]*",)),
+    ("last", ".netrc", ("*.n[ep][tm]rc*",)),
+    ("last", ".git-credentials", ("*.git-credentials*",)),
+    ("last", ".npmrc", ("*.n[ep][tm]rc*",)),
+    ("last", ".pypirc", ("*.pypirc*",)),
+    ("substring", "credentials.json", ("*credentials.json*",)),
+    ("prefix", "id_rsa", ("*id_[rde][sdc]*",)),
+    ("prefix", "id_dsa", ("*id_[rde][sdc]*",)),
+    ("prefix", "id_ecdsa", ("*id_[rde][sdc]*",)),
+    ("prefix", "id_ed25519", ("*id_[rde][sdc]*",)),
+    ("suffix", ".key", ("*.key*",)),
+    ("suffix", ".p12", ("*.p[1f][2x]*",)),
+    ("suffix", ".pfx", ("*.p[1f][2x]*",)),
 )
 # Names that count by name only when reading git history (Ruling 50: in the
 # working tree a .pem is judged by its content).
-_HISTORY_ONLY_NAMES: tuple[tuple[str, str], ...] = (("suffix", ".pem"),)
+_HISTORY_ONLY_TABLE: tuple[tuple[str, str, tuple[str, ...]], ...] = (
+    ("suffix", ".pem", ("*.pem*",)),
+)
+_SENSITIVE_NAMES = tuple((kind, text) for kind, text, _ in _NAME_TABLE)
+_HISTORY_ONLY_NAMES = tuple((kind, text) for kind, text, _ in _HISTORY_ONLY_TABLE)
 _NAME_ANCHORED = frozenset({"component", "prefix", "last"})
-_NAME_TAILS = {"component": "(?:/|$)", "prefix": "", "last": "$", "substring": "", "suffix": "$"}
+_NAME_TAILS = {"component": "(?:/|$)", "prefix": "", "last": "$", "substring": "", "suffix": "$",
+               "suffix_or_folder": "(?:/|$)"}
 
 
 def _name_regex(kind: str, text: str) -> str:
@@ -416,33 +452,6 @@ def _factor(alternatives: Sequence[str]) -> str:
                     for head, rests in groups.items())
 
 
-def _glob_escape(text: str) -> str:
-    """Escape git wildmatch metacharacters (* ? [ ] and backslash)."""
-    return re.sub(r"([*?\[\]\\])", r"\\\1", text)
-
-
-def _exclusion_globs(kind: str, text: str) -> list[str]:
-    """Glob pathspecs covering every path the kind's regex matches (and more).
-
-    Each name gets a file form and a folder form (``**/X`` and ``**/X/**``),
-    since a sensitive name may be a folder; anchored kinds also match after
-    ":" or "=" in a name; and "$" matches before a final newline, so ended
-    kinds get a newline form. Glob ``*`` never crosses "/".
-    """
-    t = _glob_escape(text)
-    names = {
-        "component": [t, f"*[:=]{t}"],
-        "prefix": [f"{t}*", f"*[:=]{t}*"],
-        "last": [t, f"*[:=]{t}"],
-        "substring": [f"*{t}*"],
-        "suffix": [f"*{t}"],
-    }[kind]
-    globs = [f"**/{n}" for n in names] + [f"**/{n}/**" for n in names]
-    if _NAME_TAILS[kind].endswith("$)") or _NAME_TAILS[kind] == "$":
-        globs += [f"**/{n}\n" for n in names]
-    return globs
-
-
 _SENSITIVE_TEXT_RE = re.compile(
     "(?i)" + "|".join(_name_regex(kind, text) for kind, text in _SENSITIVE_NAMES)
 )
@@ -462,20 +471,29 @@ _PEM_BODY_RE = re.compile(r"[A-Za-z0-9+/=]+")
 # Ruling 32: env templates carry no secrets (exact basenames, any case).
 _ENV_TEMPLATE_RE = re.compile(r"(?i)(^|[/:=])\.env\.(?:example|sample|template|dist)(?=$|/)")
 
-# Ruling 32: env templates carry no secrets (exact basenames, any case).
-_ENV_TEMPLATE_RE = re.compile(r"(?i)(^|[/:=])\.env\.(?:example|sample|template|dist)(?=$|/)")
-
 # Hot-path form of the two regexes above (the walk checks every entry of a
 # tree); test_shell_perf.py checks it against _SENSITIVE_TEXT_RE. The template
 # substitution runs only when the text contains ".env." (every template match
 # does, so skipping it otherwise returns the same text).
 _SENSITIVE_AT_START_RE, _SENSITIVE_ANYWHERE_RE = _fast_name_regexes(_SENSITIVE_NAMES)
-# Ruling 53 exclusions (see _GIT_HARDENING_ENV), from the same table.
-_GIT_SENSITIVE_EXCLUDES = tuple(
-    f":(top,exclude,glob,icase){glob}"
+# Ruling 59: names in git output (diff headers, ---/+++ lines), from the same
+# table plus .pem. git_output turns whitespace into "/" first (a path may end
+# at a space or tab, or start after one with --no-prefix), so a name may end
+# at "/" as well as at the end (the folder of a file). Python's case folding
+# catches .ſsh even where git's ASCII-only icase can't.
+_OUTPUT_NAMES = tuple(
+    ("component" if kind == "last" else "suffix_or_folder" if kind == "suffix" else kind, text)
     for kind, text in _SENSITIVE_NAMES + _HISTORY_ONLY_NAMES
-    for glob in _exclusion_globs(kind, text)
 )
+_OUTPUT_NAME_RE = re.compile("(?i)" + "|".join(_name_regex(k, t) for k, t in _OUTPUT_NAMES))
+_OUTPUT_AT_START_RE, _OUTPUT_ANYWHERE_RE = _fast_name_regexes(_OUTPUT_NAMES)
+# Ruling 53 exclusions (see _GIT_HARDENING_ENV), from the same table, in
+# table order without repeats.
+_GIT_SENSITIVE_EXCLUDES = tuple(dict.fromkeys(
+    f":(top,exclude,icase){pattern}"
+    for _, _, patterns in _NAME_TABLE + _HISTORY_ONLY_TABLE
+    for pattern in patterns
+))
 _ENV_TEMPLATE_HINT_RE = re.compile(r"(?i)\.env\.")
 _GLOB_LIMIT = 500
 # Ruling 49: a recursive search walks at most this many entries and spends at
@@ -933,6 +951,7 @@ class _Analysis:
         self.git_hardening: list[tuple[list[str], int, str]] = []
         self.eval_depth = 0
         self.hardened: str | None = None
+        self.hardened_prints_content = False
         self._walk_started: float | None = None  # first walk or key read of this call
         self._pem_files: dict[str, bool] = {}  # Ruling 50 verdicts by path
 
@@ -971,6 +990,7 @@ class _Analysis:
             offers_always=offers_always,
             hardened_command=hardened,
             env_overrides=dict(_GIT_HARDENING_ENV) if hardened else {},
+            output_filter="git_sensitive" if hardened and self.hardened_prints_content else None,
         )
 
     # -- paths ---------------------------------------------------------------
@@ -1267,6 +1287,7 @@ class _Analysis:
             else:
                 words, at, sub = self.git_hardening[0]
                 self.hardened = self._harden_git(words, at, sub)
+                self.hardened_prints_content = _git_prints_content(sub, words[at + 1:])
 
     def _harden_git(self, words: list[str], at: int, sub: str) -> str:
         """The git command S4 executes instead of the raw text.
@@ -1619,23 +1640,9 @@ class _Analysis:
         if unsafe_global:
             return
         if sub in _GIT_READ_ONLY:
-            if "--literal-pathspecs" in args[:i] and _git_prints_content(sub, rest):
-                self.risky("git --literal-pathspecs would disable the exclusions that keep "
-                           "sensitive files out of its output")
-                return
-            options = rest[:rest.index("--")] if "--" in rest else rest
-            if sub == "show" and any(o.split("=", 1)[0] in _GIT_SHOW_REF_SETS for o in options):
-                # Pathspecs don't filter blob objects, and a ref can point at one.
-                self.risky("git show over a set of refs can print files the exclusions "
-                           "can't hide")
-                return
-            if sub == "log" and _git_prints_content(sub, rest) and any(
-                o == "--follow" or o.startswith("-L") for o in options
-            ):
-                # git refuses -L, and --follow with more than one pathspec, so
-                # these can't run with the Ruling 53 exclusions: they get a card.
-                self.risky("git log -L or --follow with patches can't run with the exclusions "
-                           "that keep sensitive files out of its output")
+            reason = _git_content_read_problem(sub, rest, args[:i])
+            if reason:
+                self.risky(reason)
                 return
             # words[0] is the program, so the subcommand sits at words[i + 1].
             self.git_read_only(sub, rest, words, i + 1, depth)
@@ -1827,6 +1834,53 @@ class _Analysis:
         self.check_recursive_reads(positionals + ([] if paths else ["."]))
 
 
+_GIT_PATHSPEC_MODES = frozenset({"--literal-pathspecs", "--glob-pathspecs", "--noglob-pathspecs"})
+
+
+def _git_content_read_problem(sub: str, rest: Sequence[str], globals_: Sequence[str]) -> str:
+    """Why a content-printing git read can't be auto-approved (empty if it can).
+
+    Every word is scanned, not just those before "--": an option that takes a
+    value swallows a following "--" in git (Ruling 55).
+    """
+    if sub not in ("diff", "show", "log") or not _git_prints_content(sub, rest):
+        return ""
+    words = list(rest)
+    names = [w.split("=", 1)[0] for w in words]
+    if any(g in _GIT_PATHSPEC_MODES for g in globals_):
+        return ("git pathspec modes (--literal/--glob/--noglob-pathspecs) would disable the "
+                "exclusions that keep sensitive files out of its output")
+    if any(w in _GIT_VALUE_OPTIONS and nxt == "--" for w, nxt in zip(words, words[1:])):
+        return f"git {sub} has an option that takes \"--\" as its value"
+    if "--full-diff" in names:
+        # Pathspecs then only choose commits: every file of them is printed.
+        return f"git {sub} --full-diff prints files the exclusions can't hide"
+    if sub == "show" and any(n in _GIT_SHOW_REF_SETS for n in names):
+        # Pathspecs don't filter blob objects, and a ref can point at one.
+        return "git show over a set of refs can print files the exclusions can't hide"
+    if sub == "log" and any(w == "--follow" or w.startswith("-L") for w in words):
+        # git refuses -L, and --follow with more than one pathspec, so these
+        # can't run with the Ruling 53 exclusions.
+        return ("git log -L or --follow with patches can't run with the exclusions that keep "
+                "sensitive files out of its output")
+    if sub == "diff" and any(
+        not w.startswith(("-", ":")) and w.partition(":")[2]
+        for w in _before_separator(words)
+    ):
+        # REV:folder diffs print paths relative to that folder, past the
+        # exclusions (LIBRARY vs LIBRARY/Keychains).
+        return "git diff between REV:path folders can print files the exclusions can't hide"
+    if any(n in ("--line-prefix", "--graph") or n.startswith("--output-indicator-")
+           for n in names):
+        # These change where file headers start, which the output filter needs.
+        return f"git {sub} output layout options hide file headers from the output filter"
+    return ""
+
+
+def _before_separator(words: Sequence[str]) -> list[str]:
+    return list(words[:list(words).index("--")]) if "--" in words else list(words)
+
+
 def _git_prints_content(sub: str, rest: Sequence[str]) -> bool:
     """True when a read-only git subcommand can print file contents (Ruling 53)."""
     if sub in ("diff", "show"):
@@ -1852,7 +1906,7 @@ def _peel_show_revisions(rest: Sequence[str]) -> list[str]:
         if arg == "--":
             paths = True
         if value_next or paths or arg.startswith("-") or ":" in arg or not arg:
-            value_next = not value_next and not paths and arg in _GIT_SHOW_VALUE_OPTIONS
+            value_next = not value_next and not paths and arg in _GIT_VALUE_OPTIONS
             out.append(arg)
             continue
         for sep in ("...", ".."):
