@@ -165,6 +165,20 @@ class _OwnerHold(_Superseded):
     app answered ``owner_hold:``). An interruption: wait, then look again."""
 
 
+class _ObserveFirst(Exception):
+    """``done`` was planned on an image-less screen (the reused ``read_text`` one) and only
+    the "visual" fallback could pass it: the model never saw that screen's pixels, so it is
+    refused (the session goes on) and the next turn plans on a full perceive."""
+
+
+#: The history note for an ``_ObserveFirst`` refusal.
+OBSERVE_FIRST_NOTE = (
+    "done was refused: the evidence is not in the screen's text, and this turn had no "
+    "screenshot, so the result can't be confirmed by sight. The next turn shows a fresh "
+    "screenshot: observe it first, then call done with evidence quoted from the screen."
+)
+
+
 class _ActUnknown(Exception):
     """The app did not answer an ``act`` in time (or could not tell, or the owner took
     over while it ran): its outcome is unknown."""
@@ -1055,6 +1069,10 @@ class LiveSession:
                 except _OwnerHold:
                     await self._hold_backoff()
                     state = None  # look again after the hold; the model confirms done
+                    continue
+                except _ObserveFirst:
+                    self._history.append(HistoryItem(action, False, OBSERVE_FIRST_NOTE))
+                    state = None  # the next turn plans on a full perceive (with an image)
                     continue
                 if outcome.verified != "partial":
                     return outcome
@@ -2692,7 +2710,9 @@ class LiveSession:
         planned this ``done`` on (what the loop handed the reasoner); the "visual" fallback
         compares the final screen with that one, never with whatever was perceived last.
         The final look asks for no screenshot (nothing reads its pixels); only a "visual"
-        acceptance takes one more, full, perceive (it requires a final screenshot to exist).
+        acceptance takes one more, full, perceive (it requires a final screenshot to exist),
+        and only when ``planned`` carried a screenshot: the model must have seen it.
+        Planned on the image-less read screen, that case raises ``_ObserveFirst``.
 
         With a plan and steps still open this returns ``ok=False`` / ``verified="partial"``
         and the error ``Not finished: <open step titles>`` (no final look is needed); the
@@ -2719,6 +2739,13 @@ class LiveSession:
         if self.controls.stopped:
             raise _Stopped
         exact = self._evidence_shown(evidence, final)
+        if not exact and not planned.screenshot_png_b64:
+            # "visual" means the model saw the screen it says shows the result; this turn
+            # it saw none. On the reused read screen (and only when the fallback was the
+            # way left), refuse and let it look; a withheld image (C15) fails as before.
+            if planned.image_omitted and final.fingerprint() == planned.fingerprint():
+                raise _ObserveFirst
+            raise _SessionFailed("Completion evidence was not verified on the final screen; inspect remaining work")
         if not exact and final.fingerprint() == planned.fingerprint():
             final = await self._perceive()
             if self.controls.stopped:

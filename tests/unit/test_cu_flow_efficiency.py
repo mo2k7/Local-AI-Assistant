@@ -267,6 +267,35 @@ async def test_reasoner_timeout_on_the_reused_read_screen_replans_on_a_full_perc
     assert replanned_on.screenshot_png_b64 and not replanned_on.image_omitted
 
 
+@pytest.mark.asyncio
+async def test_done_planned_on_the_image_less_read_screen_cannot_pass_visual():
+    # Final review M1: "visual" means the model saw the screen it says shows the result.
+    # A done planned on the image-less read screen is refused with an observe-first hint
+    # (not a session failure); the next turn plans on a full perceive and may pass it.
+    h = _read_then(done("never on any screen"), done("never on any screen"))
+    outcome = await h.run()
+    assert (outcome.ok, outcome.verified) == (True, "visual"), outcome.error
+    assert len(h.reasoner.calls) == 3
+    refused = h.history(2)[-1]
+    assert refused.action.name == "done" and not refused.ok
+    assert "observe" in refused.note and "screenshot" in refused.note
+    planned_on = h.reasoner.calls[2]["state"]
+    assert planned_on.screenshot_png_b64 and not planned_on.image_omitted
+    assert [r["verified"] for r in h.audits if r["type"] == "computer_done"] == ["visual"]
+
+
+@pytest.mark.asyncio
+async def test_done_planned_on_a_withheld_screenshot_cannot_pass_visual():
+    # The app withheld the planned screen's image (C15): the model saw no pixels, so the
+    # visual fallback never applies, even if the final full look has a screenshot.
+    blind = replace(notes("same"), screenshot_png_b64="")
+    h = Harness([done("never on any screen")], [blind, blind, notes("same")])
+    outcome = await h.run()
+    assert not outcome.ok and outcome.verified == "none"
+    assert "evidence was not verified" in outcome.error
+    assert not any(r["type"] == "computer_done" for r in h.audits)
+    assert h.screen.want_image == [True, False]  # no full look for a fallback that can't pass
+
 
 # --- A12: no screenshot that nothing reads ----------------------------------------------
 #
