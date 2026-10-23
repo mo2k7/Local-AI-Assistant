@@ -1514,16 +1514,19 @@
    "cwd": "app",
    "result": {
     "confident": true,
-    "env_overrides": {},
-    "hardened_command": null,
+    "env_overrides": {
+     "GIT_GLOB_PATHSPECS": "0",
+     "GIT_LITERAL_PATHSPECS": "0",
+     "GIT_NOGLOB_PATHSPECS": "0",
+     "GIT_NO_LAZY_FETCH": "1"
+    },
+    "hardened_command": "git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false -c log.showSignature=false -c diff.srcPrefix=a/ -c diff.dstPrefix=b/ -c diff.noprefix=false -c diff.mnemonicPrefix=false -c diff.relative=false --no-optional-locks --no-pager diff --no-ext-diff --no-textconv -U10 --end-of-options -- src/app/main.py ':(top,exclude,icase)*.ssh*' ':(top,exclude,icase)*.aws*' ':(top,exclude,icase)*.gcp*' ':(top,exclude,icase)*.gnupg*' ':(top,exclude,icase)*.docker' ':(top,exclude,icase)*.docker?' ':(top,exclude,icase)*.docker/*' ':(top,exclude,icase)*.kube*' ':(top,exclude,icase).config' ':(top,exclude,icase).config?*' ':(top,exclude,icase)*[/:=].config' ':(top,exclude,icase)*[/:=].config?*' ':(top,exclude,icase).env*' ':(top,exclude,icase)*[/:=].env*' ':(top,exclude,icase)*library/[kc][eo][yo]*' ':(top,exclude,icase)*.key*' ':(top,exclude,icase)*.n[ep][tm]rc*' ':(top,exclude,icase)*.git-credentials*' ':(top,exclude,icase)*.pypirc*' ':(top,exclude,icase)*credentials.json*' ':(top,exclude,icase)*id_[rde][sdc]*' ':(top,exclude,icase)*.p[1f][2x]*' ':(top,exclude,icase)*.pem*'",
     "network": false,
     "offers_always": true,
-    "output_filter": null,
+    "output_filter": "git_sensitive",
     "outside_writes": [],
-    "read_only": false,
-    "reasons": [
-     "git word 'src/app/main.py' is both a revision and an existing path; put paths after --"
-    ],
+    "read_only": true,
+    "reasons": [],
     "refusal": null,
     "sudo": false
    },

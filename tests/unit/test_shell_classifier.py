@@ -1165,6 +1165,7 @@ def test_r50_pem_reads_count_against_the_walk_time(env: Env,
     ("git log --name-only --format=%h -n 3", f"{G} log {D} --name-only --format=%h -n3 {E} --"),
 ])
 def test_r53_content_reads_get_exclusions(env: Env, command: str, hardened: str) -> None:
+    _git_init(env.project)
     result = env.run(command)
     assert result.read_only, (command, result)
     assert result.hardened_command == hardened
@@ -1722,6 +1723,15 @@ def r64_repo(tmp_path: Path) -> tuple[Path, Path, dict[str, str], dict[str, str]
     return home, repo, gitenv, ids
 
 
+def _git_init(path: Path) -> None:
+    """Make path a repo (Ruling 64b looks refs up there; no repo means a card)."""
+    if _GIT is None:
+        pytest.skip("git not installed")
+    subprocess.run([_GIT, "init", "-q", "-b", "main"], cwd=path, check=True,
+                   capture_output=True, env={"PATH": os.environ.get("PATH", ""),
+                                             "HOME": str(path), "GIT_CONFIG_NOSYSTEM": "1"})
+
+
 def _plant(repo: Path, ids: dict[str, str]) -> None:
     """Untracked files named like the tree ids and their forms (the reviewer's EXIST=1)."""
     s1, s2 = ids["S1"], ids["S2"]
@@ -1881,10 +1891,17 @@ def test_fr4_ordinary_use_runs_with_real_git(
     ("git log -p -- a.txt", "-p --end-of-options -- a.txt {X}"),
     ("git diff -- --no-index", "--end-of-options -- --no-index {X}"),
     ("git log -p certs/", "-p --end-of-options -- certs/ {X}"),
+    # Ruling 64b: unambiguous existing paths move after the "--".
+    ("git diff README.md", "--end-of-options -- README.md {X}"),
+    ("git log -p src", "-p --end-of-options -- src {X}"),
+    ("git diff HEAD~1 README.md -R", "-R --end-of-options 'HEAD~1^{{commit}}' -- README.md {X}"),
+    ("git diff -U10 src/a.py", "-U10 --end-of-options -- src/a.py {X}"),
 ])
 def test_fr4_hardened_commands_are_rebuilt_canonically(env: Env, command: str,
                                                        hardened_tail: str) -> None:
     (env.project / "certs").mkdir()
+    (env.project / "src" / "a.py").write_text("a\n")
+    _git_init(env.project)
     result = env.run(command)
     assert result.read_only and result.hardened_command, (command, result.reasons)
     sub = command.split()[1]
@@ -1892,8 +1909,6 @@ def test_fr4_hardened_commands_are_rebuilt_canonically(env: Env, command: str,
 
 
 @pytest.mark.parametrize(("command", "why"), [
-    ("git diff HEAD~1 README.md -R", "both a revision"),  # rule 4: README.md is a valid ref name
-    ("git log -p src", "both a revision"), ("git diff README.md", "both a revision"),
     ("git diff certs/ HEAD", "after a path"),
     ("git diff HEAD@{1}", "revision form"), ("git diff 'HEAD^{tree}'", "revision form"),
     ("git diff 'HEAD^{/fix}'", "revision form"), ("git show HEAD:./a.txt", "relative"),
@@ -1902,11 +1917,12 @@ def test_fr4_hardened_commands_are_rebuilt_canonically(env: Env, command: str,
     ("git log -p --end-of-options HEAD", "--end-of-options"), ("git log --stdin -p", "--stdin"),
     ("git log --oneline --stdin", "--stdin"), ("git log --oneline --grep -- x", "\"--\""),
     ("git log -S '' -p", "empty value"), ("git diff -", "revision form"),
-    ("git diff ..", ""), ("git diff HEAD~1 --no-index", "--no-index"),
+    ("git diff ..", "both a revision"), ("git diff HEAD~1 --no-index", "--no-index"),
     ("git diff HEAD~1:a.txt HEAD:a.txt certs/", "REV:path"),
 ])
 def test_fr4_other_revision_syntax_gets_a_card(env: Env, command: str, why: str) -> None:
     (env.project / "certs").mkdir()
+    _git_init(env.project)
     result = env.run(command)
     if not why:  # pathspecs: after "--", or a non-revision word naming a path
         assert result.read_only, (command, result.reasons)
@@ -1962,3 +1978,90 @@ def test_fr4_random_revision_words_never_leak(
         approved += 1
         assert "SECRET" not in out, (command, cwd, result.hardened_command, out)
     assert approved >= 20  # the property is exercised, not vacuous
+
+
+# ---------------------------------------------------------------------------
+# Ruling 64b: without "--", an existing path is a pathspec unless it is
+# ambiguous (hex-like, revision characters, or the name of an existing ref).
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.skipif(_GIT is None, reason="git not installed")
+@pytest.mark.parametrize(("command", "expect"), [
+    ("git diff README.md", "+PUBLICREADME3"), ("git log -p OTHER", "PUBLICOTHER2"),
+    ("git diff HEAD~1 README.md -R", "-PUBLICREADME3"),
+    ("git diff -U10 OTHER/notes.txt", "+PUBLICOTHER3"), ("git log --oneline LIBRARY", "c2"),
+    ("git show HEAD OTHER", "PUBLICOTHER2"),
+])
+def test_fr4b_unambiguous_paths_run_as_pathspecs(
+    r64_repo: tuple[Path, Path, dict[str, str], dict[str, str]], command: str, expect: str,
+) -> None:
+    home, repo, gitenv, _ = r64_repo
+    (repo / "README.md").write_text("PUBLICREADME3\n")
+    (repo / "OTHER" / "notes.txt").write_text("PUBLICOTHER3\n")
+    result, out = _filtered_run(command, home, repo, gitenv)
+    assert out is not None, (command, result.reasons)
+    assert result.hardened_command and shlex.split(result.hardened_command).count("--") == 1
+    assert "fatal" not in out and "SECRET" not in out and expect in out, (command, out)
+
+
+@pytest.mark.skipif(_GIT is None, reason="git not installed")
+@pytest.mark.parametrize("name", ["main", "feature", "v1", "origin/main", "HEAD", "ORIG_HEAD",
+                                  "@", "MY_PSEUDO",
+                                  "a~1", "x^", "y@z", "c:d", "e{f}", "g..h", "abcd", "ABCDEF12"])
+def test_fr4b_ambiguous_paths_get_a_card(
+    r64_repo: tuple[Path, Path, dict[str, str], dict[str, str]], name: str,
+) -> None:
+    home, repo, gitenv, _ = r64_repo
+    subprocess.run([_GIT or "git", "tag", "v1"], cwd=repo, env=gitenv, check=True)
+    subprocess.run([_GIT or "git", "update-ref", "refs/remotes/origin/main", "HEAD"], cwd=repo,
+                   env=gitenv, check=True)
+    (repo / ".git" / "MY_PSEUDO").write_text("0" * 40 + "\n")  # a $GIT_DIR pseudoref
+    target = repo / name
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("x\n")
+    for command in (f"git diff {shlex.quote(name)}", f"git log -p {shlex.quote(name)}"):
+        result = classify(command, cwd=repo, allowed_roots=[home], home=home)
+        assert not result.read_only, (command, result.hardened_command)
+        assert any("both a revision" in r for r in result.reasons), result.reasons
+    # With "--" the same word is plainly a pathspec.
+    assert classify(f"git diff -- {shlex.quote(name)}", cwd=repo, allowed_roots=[home],
+                    home=home).read_only
+
+
+@pytest.mark.skipif(_GIT is None, reason="git not installed")
+def test_fr4b_packed_and_worktree_refs_are_found(
+    r64_repo: tuple[Path, Path, dict[str, str], dict[str, str]],
+) -> None:
+    home, repo, gitenv, _ = r64_repo
+    subprocess.run([_GIT or "git", "pack-refs", "--all"], cwd=repo, env=gitenv, check=True)
+    assert not (repo / ".git" / "refs" / "heads" / "feature").exists()
+    (repo / "feature").write_text("x\n")
+    assert not classify("git diff feature", cwd=repo, allowed_roots=[home], home=home).read_only
+    linked = home / "linked"
+    subprocess.run([_GIT or "git", "worktree", "add", "-q", str(linked), "HEAD~1"], cwd=repo,
+                   env=gitenv, check=True)
+    (linked / "main").write_text("x\n")
+    (linked / "README.md").write_text("changed\n")
+    assert not classify("git diff main", cwd=linked, allowed_roots=[home], home=home).read_only
+    assert classify("git diff README.md", cwd=linked, allowed_roots=[home], home=home).read_only
+
+
+def test_fr4b_no_repo_or_unknown_cwd_fails_closed(env: Env) -> None:
+    # env.project is not a repo: refs can't be checked, so a bare path is a card.
+    result = env.run("git diff README.md")
+    assert not result.read_only and any("both a revision" in r for r in result.reasons)
+    assert env.run("git diff -- README.md").read_only
+
+
+@pytest.mark.skipif(_GIT is None, reason="git not installed")
+def test_fr4b_planted_tree_id_files_stay_closed(
+    r64_repo: tuple[Path, Path, dict[str, str], dict[str, str]],
+) -> None:
+    home, repo, gitenv, ids = r64_repo
+    _plant(repo, ids)
+    for shape in ("git diff S1", "git diff T1 T2", "git diff S1 T2 -R", "git show S1",
+                  "git log -p T1", "git diff S1:", "git diff HEAD~1:KEYCHAINS HEAD:KEYCHAINS S1"):
+        command = _r64(shape, ids)
+        result, out = _filtered_run(command, home, repo, gitenv)
+        assert out is None, (command, result.hardened_command)

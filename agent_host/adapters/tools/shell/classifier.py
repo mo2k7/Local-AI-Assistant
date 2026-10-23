@@ -1204,6 +1204,53 @@ class _Analysis:
 
         return exists
 
+    def _git_bases(self, globals_: Sequence[str]) -> list[Path] | None:
+        """The folders git runs in (cwd plus any -C), or None if one is unknown."""
+        subdirs = [self._tilde_variants(globals_[k + 1])[0]
+                   for k in range(len(globals_) - 1) if globals_[k] == "-C"]
+        bases = []
+        for cwd in self.cwds:
+            if cwd is None:
+                return None
+            base = cwd
+            for sub in subdirs:
+                base = base / sub
+            bases.append(base)
+        return bases
+
+    def _git_ref_lookup(self, globals_: Sequence[str]) -> Callable[[str], bool]:
+        """Whether a word names a ref of the repo git runs in (Ruling 64b).
+
+        Checks what git's revision lookup tries: HEAD, @ and pseudorefs, and
+        refs/<w>, refs/tags/<w>, refs/heads/<w>, refs/remotes/<w> and
+        refs/remotes/<w>/HEAD, loose (in the common dir of a linked
+        worktree too) or in packed-refs, and all-caps names with a file in
+        the git dir (pseudorefs). Fails closed: when the repo can't be
+        found or read (or uses reftable), every word counts as a ref.
+        """
+        bases = self._git_bases(globals_)
+        stores = [_git_common_dir(base) for base in bases] if bases else [None]
+
+        def names_ref(word: str) -> bool:
+            if _SPECIAL_HEAD_RE.match(word):
+                return True
+            candidates = (f"refs/{word}", f"refs/tags/{word}", f"refs/heads/{word}",
+                          f"refs/remotes/{word}", f"refs/remotes/{word}/HEAD")
+            for store in stores:
+                if store is None:
+                    return True
+                git_dir, common, packed = store
+                if _PSEUDO_REF_RE.match(word) and (os.path.lexists(git_dir / word)
+                                                   or os.path.lexists(common / word)):
+                    return True
+                if any(os.path.lexists(common / c) for c in candidates):
+                    return True
+                if packed & {c.casefold() for c in candidates}:
+                    return True
+            return False
+
+        return names_ref
+
     def _out_of_time(self) -> bool:
         """True once this call's walks have used up _WALK_SECONDS."""
         now = time.monotonic()
@@ -1345,7 +1392,8 @@ class _Analysis:
         head = [words[0], *_GIT_HARDENING_GLOBALS, *original_globals, sub]
         if sub not in _GIT_DIFF_READS:
             return shlex.join([*head, *rest])
-        parsed = _git_rev_args(sub, rest, self._git_path_exists(words[1:at]))
+        parsed = _git_rev_args(sub, rest, self._git_path_exists(words[1:at]),
+                               self._git_ref_lookup(words[1:at]))
         if isinstance(parsed, str):
             return None
         tail = list(_GIT_SENSITIVE_EXCLUDES) if _git_prints_content(sub, rest) else []
@@ -1721,7 +1769,7 @@ class _Analysis:
                        confident=False)
             return
         if sub in _GIT_DIFF_READS:
-            parsed = _git_rev_args(sub, rest, exists)
+            parsed = _git_rev_args(sub, rest, exists, self._git_ref_lookup(words[1:sub_at]))
             if isinstance(parsed, str):
                 self.risky(parsed)
                 return
@@ -1990,6 +2038,16 @@ def _bundle_takes_value(word: str) -> bool:
     return False
 
 
+# Ruling 64b: an existing path given without "--" that could also be read as
+# a revision (an object id or revision syntax) gets a card; refs are checked
+# by _Analysis._git_ref_lookup.
+_AMBIGUOUS_PATH_RE = re.compile(r"^[0-9a-fA-F]{4,64}$|[~^:@{}]|\.\.")
+# HEAD, @ and the special heads (FETCH_HEAD, ORIG_HEAD ...) are always refs;
+# other all-caps names are refs when $GIT_DIR holds a file of that name.
+_SPECIAL_HEAD_RE = re.compile(r"^(?:@|[A-Z_]*HEAD|AUTO_MERGE)$")
+_PSEUDO_REF_RE = re.compile(r"^[A-Z_]+$")
+
+
 @dataclass(frozen=True)
 class _GitRevArgs:
     """diff/show/log arguments as the canonical rebuild emits them (Ruling 64)."""
@@ -1999,8 +2057,48 @@ class _GitRevArgs:
     pathspecs: tuple[str, ...]
 
 
+def _git_common_dir(base: Path) -> tuple[Path, Path, frozenset[str]] | None:
+    """(git dir, common dir, casefolded packed ref names) of the repo holding base.
+
+    None when no repo is found or its refs can't be read (fail closed).
+    """
+    try:
+        current = base.resolve()
+        for folder in (current, *current.parents):
+            dot = folder / ".git"
+            if dot.is_dir():
+                git_dir = dot
+            elif dot.is_file():
+                text = dot.read_text(encoding="utf-8", errors="replace").strip()
+                if not text.startswith("gitdir:"):
+                    return None
+                git_dir = (folder / text[len("gitdir:"):].strip()).resolve()
+            else:
+                continue
+            common = git_dir
+            if (git_dir / "commondir").is_file():
+                pointer = (git_dir / "commondir").read_text(encoding="utf-8").strip()
+                common = (git_dir / pointer).resolve()
+            if (common / "reftable").exists() or (git_dir / "reftable").exists():
+                return None
+            packed: set[str] = set()
+            packed_file = common / "packed-refs"
+            if packed_file.exists():
+                with packed_file.open(encoding="utf-8", errors="replace") as fh:
+                    for line in fh:
+                        if line[:1] in ("#", "^"):
+                            continue
+                        _, _, name = line.rstrip("\n").partition(" ")
+                        packed.add(name.casefold())
+            return git_dir, common, frozenset(packed)
+    except OSError:
+        return None
+    return None
+
+
 def _git_rev_args(
-    sub: str, rest: Sequence[str], exists: Callable[[str], bool]
+    sub: str, rest: Sequence[str], exists: Callable[[str], bool],
+    names_ref: Callable[[str], bool],
 ) -> _GitRevArgs | str:
     """Split diff/show/log arguments into options, revisions and pathspecs.
 
@@ -2017,9 +2115,11 @@ def _git_rev_args(
     * With the user's "--": every word before it must be a revision under
       _revision_ok (or, for show, REV:path) and every word after it is a
       pathspec.
-    * Without "--": a revision (or REV:path) that names an existing path is
-      ambiguous and gets a card; any other word naming an existing path is a pathspec (it
-      moves after the "--"); anything else gets a card.
+    * Without "--" (Ruling 64b): a word naming an existing path is a
+      pathspec (it moves after the "--", as git itself reads a non-revision
+      path) unless it is ambiguous: hex-like, containing ``~^:@{}`` or
+      ``..``, or naming an existing ref (``names_ref``); then it gets a
+      card. Any other word must be a revision, else it gets a card.
     * REV:path: show peels it to ``REV^{commit}:path`` (relative paths get a
       card: the name check can't see where they point); diff allows only
       ``A:p B:p``, rewritten to ``A^{commit} B^{commit} -- :(top)p`` (``./p``
@@ -2064,15 +2164,18 @@ def _git_rev_args(
     for word in positionals:
         is_path = not dashdash and exists(word)
         rev, colon, path = word.partition(":")
-        if is_path and (_revision_ok(word) or (colon and _single_revision_ok(rev))):
-            return (f"git word {word!r} is both a revision and an existing path; "
-                    "put paths after --")
+        if is_path:
+            if _AMBIGUOUS_PATH_RE.search(word) or names_ref(word):
+                return (f"git word {word!r} is both a revision and an existing path; "
+                        "put paths after --")
+            paths_first.append(word)
+            continue
         if _revision_ok(word):
             if paths_first:
                 return f"git {sub} revision {word!r} after a path; put paths after --"
             revisions.append(_peel_revision(word))
             continue
-        if colon and sub in ("diff", "show") and not is_path:
+        if colon and sub in ("diff", "show"):
             if not _single_revision_ok(rev) or not path:
                 return f"git {sub} {word!r} is not a revision form that can run without a card"
             if paths_first:
@@ -2084,9 +2187,6 @@ def _git_rev_args(
                 revisions.append(f"{rev}^{{commit}}:{path}")
             else:
                 rev_paths.append((rev, path))
-            continue
-        if is_path:
-            paths_first.append(word)
             continue
         return f"git {sub} {word!r} is not a revision form that can run without a card"
 
