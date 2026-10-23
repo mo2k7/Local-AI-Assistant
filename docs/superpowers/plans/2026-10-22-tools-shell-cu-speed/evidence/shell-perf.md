@@ -163,3 +163,35 @@ blob id or a tag pointing at a blob, and ordinary files still showed.
 **Effect on the corpus and timing.** No classification's read-only result
 changed. 40 corpus hardened commands changed shape. Performance is
 unchanged: the change only builds strings.
+
+## Review fix round 1 (`cc9899d`, `aa4098d`)
+
+### What changed
+
+- **One table for names and exclusions.** A single `_SENSITIVE_NAMES` table
+  now generates the name regex, its fast form and 106 git exclusion
+  pathspecs, covering file and folder forms, `:`/`=` contexts and
+  trailing-newline forms. The old list missed folder and substring shapes.
+  The generated regex equals the old definition on 150k paths.
+- **`git show` over ref sets** (`--all`, `--tags`, …) is no longer
+  auto-approved.
+- **`git log -L`, and `--follow` with patches,** get a card, because git
+  refuses them with the exclusions.
+- **`git show` option values** (measured with git 2.54) are not peeled.
+- **`~/…` `.pem` words** are content-checked after expansion.
+- **Huge folders:** the walk polls its clock while listing a single folder.
+
+### Performance
+
+Factoring the generated regex by leading token keeps the walk at the
+hand-written speed: 17 ms of regex time over the 15k workload paths, and a
+64 ms full repo walk at load average 3 (the earlier 59 ms walk was measured
+before `.pem` content checks existed).
+
+### Snapshot
+
+Two intended changes:
+- `git log -L 1,20:src/app/main.py` now gets a card.
+- `cat ~/code/leaky/certs/ca.pem` is now read-only.
+
+In addition, 39 hardened commands carry the longer exclusion list.
