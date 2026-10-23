@@ -106,9 +106,13 @@ struct ShellSessionFixRound2Tests {
     @Test func canSignalOwnBackgroundJob() async throws {
         let fx = try ShellFixture(); defer { fx.cleanup() }
         let s = fx.session(graceSeconds: 0.5)
-        let (r, out) = await s.exec("sleep 30 & echo $!; kill -TERM $!; sleep 0.3; kill -0 $! 2>/dev/null && echo ALIVE || echo GONE")
+        // `wait` reaps the signalled child (avoiding a zombie that `kill -0`
+        // would still see) and returns 128+signum when it was terminated.
+        let (r, out) = await s.exec("sleep 30 & p=$!; kill -TERM $p; wait $p 2>/dev/null; "
+                                    + "rc=$?; kill -0 $p 2>/dev/null && echo ALIVE || echo \"GONE rc=$rc\"")
         #expect(r.exitCode == 0)
         #expect(out.contains("GONE"), "could not signal an in-sandbox child: \(out)")
+        #expect(out.contains("rc=143"), "child was not terminated by SIGTERM: \(out)")   // 128 + SIGTERM(15)
         await s.terminate()
     }
 

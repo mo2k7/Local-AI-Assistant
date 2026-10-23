@@ -323,10 +323,12 @@ struct ShellSessionTests {
         #expect(out.contains("carried=unset"))
         #expect(out.contains("path=\(ShellFixture.path)\n"))
         #expect(r.cwd == fx.home.appendingPathComponent("sub").path)
-        // Back on the default profile, with the elevated run's cwd and exports.
-        let (after, aout) = await s.exec("\(connect); echo \"back=$BACK\"; pwd")
+        // Back on the default profile. Ruling 62d (F5): an elevated run never
+        // modifies the carried env — its `export BACK=out` is NOT carried — but
+        // its cwd change IS carried.
+        let (after, aout) = await s.exec("\(connect); echo \"back=${BACK:-unset}\"; pwd")
         #expect(!aout.contains("CONNECTED"))
-        #expect(aout.contains("back=out"))
+        #expect(aout.contains("back=unset"))
         #expect(aout.contains(fx.home.appendingPathComponent("sub").path))
         #expect(after.cwd == fx.home.appendingPathComponent("sub").path)
         await s.terminate()
@@ -444,7 +446,7 @@ struct ShellSessionTests {
         #expect(job.runId == "bg-1")
         #expect(job.command == "sleep 30")
         #expect(kill(job.pid, 0) == 0)
-        #expect(getpgid(job.pid) == job.pid)                  // its own group
+        #expect(getpgid(job.pid) == job.pgid)                 // the run's own group
         // A foreground timeout leaves the job alone.
         let (fg, _) = await s.exec("sleep 10", timeout: 0.5)
         #expect(fg.timedOut)

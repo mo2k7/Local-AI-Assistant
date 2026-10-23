@@ -48,14 +48,14 @@ final class ShellProcess: @unchecked Sendable {
     /// (Ruling 56: a FRESH process per command, so functions / aliases / shell
     /// options never persist; the app carries cwd + filtered env between runs).
     static func launch(script: String, environment: [String: String], workingDirectory: String?,
-                       disclaim: @escaping DisclaimedSpawn.Disclaim,
+                       childFd3: Int32? = nil, disclaim: @escaping DisclaimedSpawn.Disclaim,
                        profile: (String) -> String) -> Result<ShellProcess, ShellLaunchError> {
         guard let (master, slave, tty) = openTerminal() else { return .failure(.pty) }
         let arguments = ["/usr/bin/sandbox-exec", "-p", profile(tty),
                          "/bin/bash", "--noprofile", "--norc", "-c", script]
         return finishLaunch(path: "/usr/bin/sandbox-exec", arguments: arguments, environment: environment,
                             workingDirectory: workingDirectory, master: master, slave: slave, tty: tty,
-                            disclaim: disclaim)
+                            childFd3: childFd3, disclaim: disclaim)
     }
 
     /// A one-shot child on its own PTY, NOT under sandbox-exec and with no
@@ -106,13 +106,13 @@ final class ShellProcess: @unchecked Sendable {
 
     private static func finishLaunch(path: String, arguments: [String], environment: [String: String],
                                      workingDirectory: String?, master: Int32, slave: Int32, tty: String,
-                                     disclaim: @escaping DisclaimedSpawn.Disclaim)
+                                     childFd3: Int32? = nil, disclaim: @escaping DisclaimedSpawn.Disclaim)
         -> Result<ShellProcess, ShellLaunchError> {
         defer { close(slave) }          // after the spawn: the child holds its own copy by then
         let env = environment.map { "\($0.key)=\($0.value)" }.sorted()
         let spawned = DisclaimedSpawn.spawn(path: path, arguments: arguments, environment: env,
                                             stdio: .terminal(path: tty), workingDirectory: workingDirectory,
-                                            disclaim: disclaim)
+                                            childFd3: childFd3, disclaim: disclaim)
         switch spawned {
         case .success(let pid):
             let process = ShellProcess(pid: pid, master: master, ttyPath: tty)
@@ -180,8 +180,11 @@ final class ShellProcess: @unchecked Sendable {
     }
 
     private func readEnded() {
-        readSource?.cancel()                              // a closed terminal is always readable: stop polling
-        collector?.finish(.eof)
+        // A closed terminal is always readable: stop polling. The run does NOT
+        // end here — end of command is the process exiting (Ruling 62a), so a
+        // command that closes its stdio (`exec >/dev/null`) and keeps working is
+        // not cut short. The exit source finishes the collector.
+        readSource?.cancel()
     }
 
     // MARK: Runs
@@ -247,6 +250,32 @@ final class ShellProcess: @unchecked Sendable {
         return await task.value
     }
 
+    /// Reaps the shell WITHOUT signalling its process group, then closes the
+    /// terminal (F1 / Ruling 62a: a background run leaves its own process group
+    /// alive so the app can register the job from the OS). Idempotent.
+    @discardableResult
+    func reapOnly() async -> Int32? {
+        let task: Task<Int32?, Never> = lock.withLock {
+            if let termination { return termination }
+            let pid = self.pid
+            let created = Task { () -> Int32? in
+                let status = await withCheckedContinuation { (c: CheckedContinuation<Int32?, Never>) in
+                    DispatchQueue.global().async {
+                        var status: Int32 = 0
+                        var r: pid_t
+                        repeat { r = waitpid(pid, &status, 0) } while r == -1 && errno == EINTR
+                        c.resume(returning: r == pid ? status : nil)
+                    }
+                }
+                self.closeTerminal()
+                return status
+            }
+            termination = created
+            return created
+        }
+        return await task.value
+    }
+
     private func closeTerminal() {
         let (read, exit) = lock.withLock { (readSource, exitSource) }
         exit?.cancel()
@@ -264,20 +293,29 @@ final class ShellProcess: @unchecked Sendable {
 }
 
 /// Collects one run's output from the PTY, confined to the shell's queue.
-/// - finds the end frame `\n__AIA_END_<nonce>_<code>[_<pid>]__\n` (the nonce is
-///   per run and never visible to the command), which is never forwarded;
+/// Ruling 62a removed the in-band end marker: a command no longer prints
+/// anything the app parses, so a command can't forge the end of the run or a
+/// job pid. The run ends when the bash process exits (`.exited`), on a
+/// timeout/Stop, or on a detected prompt — all driven by `ShellProcess`.
 /// - forwards at most `cap` bytes to `forward` as redacted text, holding back a
 ///   `holdBytes` overlap so a secret is never split across a flush boundary
 ///   (I3), and counts the rest in `truncated`;
+/// - time-based flush (F6 / Ruling 62e): held text that can't be an open secret
+///   prefix is emitted within `idleFlushSeconds`, so dev-server / progress
+///   output is visible promptly; an open secret prefix (a token still arriving,
+///   or a `key:`/`KEY=` awaiting its value) is held until it completes or
+///   `maxOpenHoldSeconds`, then emitted redacted best-effort;
 /// - optionally detects an interactive prompt left waiting on the last line;
 /// - optionally captures the raw bytes (internal commands).
 final class RunCollector: @unchecked Sendable {
     enum End: Equatable {
-        case marker(code: Int32, extra: Int32?)
-        case eof
+        case exited                 // the bash process exited (the normal end)
         case timeout
         case stopped
         case prompt
+        /// Back-compat spelling for the process-exit end used by call sites /
+        /// tests written before Ruling 62a renamed it.
+        static var eof: End { .exited }
     }
 
     static let promptQuietSeconds: TimeInterval = 0.3
@@ -298,11 +336,15 @@ final class RunCollector: @unchecked Sendable {
     /// A partial flush does real work only once at least this much is waiting
     /// beyond the held overlap, so many tiny reads batch into one scan (I3 #4).
     static let flushBatchBytes = 4096
+    /// F6: held output that is NOT an open secret prefix is shown this soon after
+    /// it arrives, even if nothing more comes (dev servers, `tail -f`, progress).
+    static let idleFlushSeconds: TimeInterval = 0.12
+    /// F6: the longest an open secret prefix is held before being emitted
+    /// redacted best-effort (so a stuck partial token can't blank output).
+    static let maxOpenHoldSeconds: TimeInterval = 1.0
     private static let displayTailLimit = 65_536
     private static let promptPattern = try! NSRegularExpression(
         pattern: #"(?i)password[^\n]*:\s*$|\[y/n\]|\(yes/no(/\[fingerprint\])?\)\?\s*$"#)
-
-    private let prefix: [UInt8]
     private let cap: Int
     private let forward: (@Sendable (String) -> Void)?
     private let capture: Bool
@@ -311,25 +353,24 @@ final class RunCollector: @unchecked Sendable {
     private let redactor: ShellRedactor
     private var completion: ((End) -> Void)?
 
-    private var pending: [UInt8] = []
     // I3 display pipeline: only NEW bytes are decoded/ANSI-stripped per read; the
     // already-stripped text waits in `heldText`, so per-read work is O(new).
     private var heldText = ""                      // ANSI-stripped, not yet emitted
+    private var heldSince: Date?                   // when the current held tail first formed (F6)
     private var pendingUTF8: [UInt8] = []          // an incomplete trailing multi-byte char
     private var ansiCarry = ""                     // an incomplete trailing escape sequence
     private var lastLine: [UInt8] = []
     private var generation = 0
     private var capReached = false
-    private var inKeyBlock = false                 // inside a private-key block (I3 #4)
+    private var inKeyBlock = false                 // inside a private-key block (I3 #4 / F7)
     private var bytesSinceFlush = 0                 // batches tiny reads (O(1) defer check)
     private(set) var forwarded = 0                 // raw display bytes accepted (<= cap)
     private(set) var truncated = 0
     private(set) var captured: [UInt8] = []
     private(set) var displayTail = ""
 
-    init(nonce: String, cap: Int, forward: (@Sendable (String) -> Void)?, capture: Bool, detectPrompts: Bool,
+    init(cap: Int, forward: (@Sendable (String) -> Void)?, capture: Bool = false, detectPrompts: Bool,
          queue: DispatchQueue, redactor: ShellRedactor = .shared, completion: @escaping (End) -> Void) {
-        self.prefix = Array("\n__AIA_END_\(nonce)_".utf8)
         self.cap = cap
         self.forward = forward
         self.capture = capture
@@ -339,114 +380,21 @@ final class RunCollector: @unchecked Sendable {
         self.completion = completion
     }
 
-    static func frame(nonce: String) -> String { "__AIA_END_\(nonce)_" }
-
     func ingest(_ bytes: ArraySlice<UInt8>) {
         guard completion != nil else { return }
         generation += 1
-        pending.append(contentsOf: bytes)
-        scan()
-        if completion != nil && detectPrompts { schedulePromptCheck() }
+        consume(bytes)
+        if completion != nil {
+            if detectPrompts { schedulePromptCheck() }
+            scheduleIdleFlush()
+        }
     }
 
     func finish(_ end: End) {
         guard let completion else { return }
         self.completion = nil
-        if case .marker = end {} else {
-            consume(pending[...])
-            pending.removeAll()
-        }
         flush(.end)
         completion(end)
-    }
-
-    // MARK: Frame scanning
-
-    private enum MarkerParse { case complete(Int32, Int32?), incomplete, invalid }
-
-    private func scan() {
-        while completion != nil {
-            if let start = indexOfPrefix() {
-                consume(pending[..<start])
-                pending.removeFirst(start)
-                switch parseMarker() {
-                case .complete(let code, let extra):
-                    pending.removeAll()                    // nothing after the frame belongs to this run
-                    finish(.marker(code: code, extra: extra))
-                    return
-                case .incomplete:
-                    return
-                case .invalid:
-                    consume(pending[..<1])
-                    pending.removeFirst(1)
-                }
-            } else {
-                let keep = partialPrefixLength()
-                consume(pending[..<(pending.count - keep)])
-                pending.removeFirst(pending.count - keep)
-                return
-            }
-        }
-    }
-
-    private func indexOfPrefix() -> Int? {
-        guard pending.count >= prefix.count else { return nil }
-        var i = 0
-        let last = pending.count - prefix.count
-        while i <= last {
-            guard let nl = pending[i...last].firstIndex(of: 0x0A) else { return nil }
-            if pending[nl..<(nl + prefix.count)].elementsEqual(prefix) { return nl }
-            i = nl + 1
-        }
-        return nil
-    }
-
-    /// The longest tail of `pending` that could still grow into the prefix.
-    private func partialPrefixLength() -> Int {
-        let maxLen = min(prefix.count - 1, pending.count)
-        var len = maxLen
-        while len > 0 {
-            if pending[(pending.count - len)...].elementsEqual(prefix[..<len]) { return len }
-            len -= 1
-        }
-        return 0
-    }
-
-    /// `pending` starts with the prefix; reads `-?digits(_digits)?__\n`.
-    private func parseMarker() -> MarkerParse {
-        var i = prefix.count
-        func number() -> (Int32?, Bool) {          // (value, ranOut)
-            var negative = false
-            if i < pending.count, pending[i] == UInt8(ascii: "-") { negative = true; i += 1 }
-            var value: Int64 = 0
-            var digits = 0
-            while i < pending.count, (UInt8(ascii: "0")...UInt8(ascii: "9")).contains(pending[i]) {
-                value = value * 10 + Int64(pending[i] - UInt8(ascii: "0"))
-                digits += 1; i += 1
-                if digits > 10 { return (nil, false) }
-            }
-            if i >= pending.count { return (nil, true) }
-            guard digits > 0, value <= Int64(Int32.max) else { return (nil, false) }
-            return (Int32(negative ? -value : value), false)
-        }
-        let (code, ranOut) = number()
-        if ranOut { return .incomplete }
-        guard let code else { return .invalid }
-        var extra: Int32?
-        if pending[i] == UInt8(ascii: "_"), i + 1 < pending.count, pending[i + 1] != UInt8(ascii: "_") {
-            i += 1
-            let (value, out) = number()
-            if out { return .incomplete }
-            guard let value else { return .invalid }
-            extra = value
-        }
-        let tail: [UInt8] = Array("__\n".utf8)
-        for expected in tail {
-            if i >= pending.count { return .incomplete }
-            guard pending[i] == expected else { return .invalid }
-            i += 1
-        }
-        return .complete(code, extra)
     }
 
     // MARK: Output (I3: streaming redaction)
@@ -489,6 +437,7 @@ final class RunCollector: @unchecked Sendable {
         }
         truncated += bytes.count - accept
         if accept < bytes.count { capReached = true }           // this read crossed the cap
+        if heldSince == nil, !heldText.isEmpty { heldSince = Date() }
         flush(capReached ? .cap : .partial)
     }
 
@@ -505,60 +454,90 @@ final class RunCollector: @unchecked Sendable {
         }
     }
 
-    private enum FlushReason { case partial, cap, end }
+    private enum FlushReason { case partial, idle, cap, end }
+
+    /// F6: a timer-driven flush of held output that nothing is completing. Runs
+    /// `idleFlushSeconds` after the latest read, so a complete line or an
+    /// unterminated non-secret tail (progress bars, prompts) is shown promptly
+    /// even when no more bytes come.
+    private func scheduleIdleFlush() {
+        scheduleIdleFlush(after: Self.idleFlushSeconds, seen: generation)
+    }
+
+    /// (Re)arms an idle flush. When an idle flush leaves an OPEN secret tail
+    /// held, it arms another so the `maxOpenHoldSeconds` best-effort emit still
+    /// fires even if no more output arrives.
+    private func scheduleIdleFlush(after: TimeInterval, seen: Int) {
+        queue.asyncAfter(deadline: .now() + after) { [weak self] in
+            guard let self, self.completion != nil, self.generation == seen else { return }
+            let before = self.heldText
+            self.flush(.idle)
+            if self.completion != nil, !self.heldText.isEmpty {
+                self.scheduleIdleFlush(after: Self.idleFlushSeconds, seen: seen)   // open tail remains
+            }
+            _ = before
+        }
+    }
 
     /// Emits redacted output, holding back a tail so no secret is ever split
-    /// across a flush (I3). The held tail is at least `holdBytes`; it is extended
-    /// so it never ends inside a secret match or an unbroken secret-character run
-    /// (a long JWT/token still being received), up to `maxHoldBytes`. Private-key
-    /// blocks are masked incrementally (one tag, then the body is dropped) so a
-    /// huge key never pins the buffer. `heldText` is already ANSI-stripped, so an
-    /// escape inside a token can't hide it. `.cap` drops the held tail and counts
-    /// it; `.end` emits everything remaining.
+    /// across a flush (I3). On a streaming (`.partial`) flush the tail is at
+    /// least `holdBytes`, extended so it never ends inside a secret match or an
+    /// unbroken secret-character run (a long JWT still arriving), up to
+    /// `maxHoldBytes`. An `.idle` flush (F6) holds back only a trailing OPEN
+    /// secret (a token prefix, or a `key:`/`KEY=` awaiting its value) so held
+    /// output is shown within `idleFlushSeconds`; an open tail held longer than
+    /// `maxOpenHoldSeconds` is emitted redacted best-effort. Private-key blocks
+    /// are masked incrementally (one tag, then the body dropped, resuming at the
+    /// first non-body line — F7) so a huge or unterminated key never pins the
+    /// buffer. `heldText` is already ANSI-stripped, so an escape inside a token
+    /// can't hide it. `.cap` drops the held tail and counts it; `.end` emits
+    /// everything remaining, decoding any incomplete trailing UTF-8 as U+FFFD (F8).
     private func flush(_ reason: FlushReason) {
         guard forward != nil else { return }
-        if reason == .end { heldText += ansiCarry; ansiCarry = "" }   // nothing more will complete it
+        if reason == .end {
+            heldText += ansiCarry; ansiCarry = ""                 // nothing more will complete it
+            if !pendingUTF8.isEmpty {                             // F8: incomplete trailing char → U+FFFD
+                heldText += String(decoding: pendingUTF8, as: UTF8.self); pendingUTF8 = []
+            }
+        }
 
-        // Inside a private-key block: emit nothing for its body, drop up to and
-        // including the END line (or everything, if END hasn't arrived).
+        // Inside a private-key block (F7): drop base64-ish body lines and resume
+        // normal output at the first non-body line (or after the END line).
         if inKeyBlock {
-            if let endRange = Self.rangeOf(ShellRedactor.keyBlockEnd, in: heldText) {
-                heldText = String((heldText as NSString).substring(from: endRange.location + endRange.length))
-                inKeyBlock = false
-            } else {
+            drainKeyBlock(final: reason == .end)
+            if inKeyBlock {                                       // still buffering the body
                 if reason == .cap { capFinish() }
                 return
             }
         }
-        guard !heldText.isEmpty else { if reason == .cap { capFinish() }; return }
-        // Batch tiny reads: a partial flush defers until enough is waiting beyond
-        // the overlap, so per-read work stays O(new) under 1-byte-at-a-time input.
-        // (A deferred key block is HELD, not leaked; it is masked on the next
-        // real flush.)
+        guard !heldText.isEmpty else { heldSince = nil; if reason == .cap { capFinish() }; return }
+        // Batch tiny reads: a streaming flush defers until enough is waiting
+        // beyond the overlap, so per-read work stays O(new) under 1-byte reads.
+        // (A deferred key block is HELD, not leaked; masked on the next flush.)
         if reason == .partial, bytesSinceFlush < Self.flushBatchBytes { return }
-        bytesSinceFlush = 0
+        if reason != .idle { bytesSinceFlush = 0 }
 
         let ns = heldText as NSString
+        // A key block that starts anywhere in the held text is masked once here;
+        // the body after BEGIN is dropped (bounds the buffer — I3 #4 / F7).
+        if let begin = Self.rangeOf(ShellRedactor.keyBlockBegin, in: heldText) {
+            let head = ns.substring(to: begin.location)
+            emit(redactor.redact(head) + redactor.mask(for: "private_key_block"))
+            heldText = ns.substring(from: begin.location + begin.length)
+            inKeyBlock = true
+            heldSince = Date()
+            flush(reason)                                         // drain the body / resume after it
+            return
+        }
         // At the cap nothing more will arrive, so only a trailing PARTIAL secret
         // (up to one token, or an open long token) must be withheld — not the
         // full streaming overlap, which would blank a small cap entirely.
-        let hold = reason == .cap ? min(Self.holdBytes, ShellRedactor.maxSecretLength) : Self.holdBytes
-        let emitEnd = reason == .end ? ns.length : emitBoundary(ns, minHold: hold)
-        // A key block that starts before the emit point is masked once here, and
-        // the body after BEGIN is dropped (bounds the buffer — I3 #4).
-        if let begin = Self.rangeOf(ShellRedactor.keyBlockBegin, in: heldText), begin.location < max(emitEnd, 1) {
-            let head = ns.substring(to: begin.location)
-            emit(redactor.redact(head) + redactor.mask(for: "private_key_block"))
-            let afterBegin = ns.substring(from: begin.location + begin.length)
-            if let end = Self.rangeOf(ShellRedactor.keyBlockEnd, in: afterBegin) {
-                heldText = (afterBegin as NSString).substring(from: end.location + end.length)
-                flush(reason)                          // process anything after the END line
-            } else {
-                inKeyBlock = true
-                heldText = ""                          // body dropped
-                if reason == .cap { capFinish() }
-            }
-            return
+        let emitEnd: Int
+        switch reason {
+        case .end: emitEnd = ns.length
+        case .cap: emitEnd = emitBoundary(ns, minHold: min(Self.holdBytes, ShellRedactor.maxSecretLength))
+        case .idle: emitEnd = idleBoundary(ns)
+        case .partial: emitEnd = emitBoundary(ns, minHold: Self.holdBytes)
         }
         if reason != .end, emitEnd <= 0 {
             if reason == .cap { capFinish() }
@@ -567,17 +546,77 @@ final class RunCollector: @unchecked Sendable {
         let emitted = ns.substring(to: emitEnd)
         if reason == .cap {
             truncated += Array(ns.substring(from: emitEnd).utf8).count + pendingUTF8.count
-            heldText = ""; pendingUTF8 = []
+            heldText = ""; pendingUTF8 = []; heldSince = nil
         } else {
             heldText = ns.substring(from: emitEnd)
+            heldSince = heldText.isEmpty ? nil : (heldSince ?? Date())
         }
         emit(redactor.redact(emitted))
+    }
+
+    /// F7: consume held text while inside a private-key block — drop each
+    /// base64-ish body line, stop (resume normal output) at the first line that
+    /// is NOT key body, and clear the block at an END line. Bounded per call:
+    /// each line is examined once and removed. A partial final line is dropped
+    /// only when `final` (end of run) or when it is unambiguously body.
+    private func drainKeyBlock(final: Bool) {
+        while inKeyBlock, !heldText.isEmpty {
+            let ns = heldText as NSString
+            if let end = Self.rangeOf(ShellRedactor.keyBlockEnd, in: heldText) {
+                heldText = ns.substring(from: end.location + end.length)
+                inKeyBlock = false
+                return
+            }
+            let nl = ns.range(of: "\n")
+            if nl.location == NSNotFound {
+                // No complete line yet. If what we have still looks like body,
+                // keep waiting; otherwise (or at end of run) resume here.
+                if final { heldText = ""; inKeyBlock = false }
+                else if Self.looksLikeKeyBody(ns as String) { return }   // wait for more
+                else { inKeyBlock = false }
+                return
+            }
+            let line = ns.substring(to: nl.location)
+            if Self.looksLikeKeyBody(line) {
+                heldText = ns.substring(from: nl.location + nl.length)   // drop the body line
+            } else {
+                inKeyBlock = false                                       // resume at this line
+                return
+            }
+        }
+    }
+
+    /// A private-key body line: base64/PEM content or a PEM header, possibly
+    /// surrounded by whitespace. Anything else ends the block (F7).
+    private static func looksLikeKeyBody(_ line: String) -> Bool {
+        let t = line.trimmingCharacters(in: .whitespaces)
+        if t.isEmpty { return true }
+        if t.hasSuffix(":") { return true }                              // Proc-Type:, DEK-Info:, Comment:
+        return t.unicodeScalars.allSatisfy {
+            ("A"..."Z").contains($0) || ("a"..."z").contains($0) || ("0"..."9").contains($0)
+                || $0 == "+" || $0 == "/" || $0 == "=" || $0 == "\r"
+        }
     }
 
     /// Drops whatever is held at the cap and marks it truncated.
     private func capFinish() {
         truncated += Array(heldText.utf8).count + pendingUTF8.count
-        heldText = ""; pendingUTF8 = []
+        heldText = ""; pendingUTF8 = []; heldSince = nil
+    }
+
+    /// F6: the UTF-16 offset to emit up to on an idle (latency) flush — hold back
+    /// only a trailing OPEN secret: a token still arriving (`incompleteSecretStart`)
+    /// or a `key:`/`KEY=` whose value hasn't come yet. An open tail held longer
+    /// than `maxOpenHoldSeconds` is emitted anyway (redacted best-effort), so a
+    /// stuck partial can't blank output forever.
+    private func idleBoundary(_ ns: NSString) -> Int {
+        let len = ns.length
+        var hold = len
+        let scanFrom = max(0, len - Self.maxHoldBytes)
+        if let start = redactor.incompleteSecretStart(in: ns, notBefore: scanFrom, end: len) { hold = min(hold, start) }
+        if hold >= len { return len }                             // nothing open: show it all
+        if let since = heldSince, Date().timeIntervalSince(since) >= Self.maxOpenHoldSeconds { return len }
+        return hold
     }
 
     private func emit(_ shown: String) {

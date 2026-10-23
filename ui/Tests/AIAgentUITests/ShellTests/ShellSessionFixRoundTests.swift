@@ -305,8 +305,8 @@ private final class CollectBox: @unchecked Sendable {
 }
 
 private func collectorFeeding(_ box: CollectBox, cap: Int = 1 << 20, queue: DispatchQueue) -> RunCollector {
-    RunCollector(nonce: "never-emitted-nonce", cap: cap, forward: box.handler,
-                 capture: false, detectPrompts: false, queue: queue) { _ in }
+    RunCollector(cap: cap, forward: box.handler,
+                 detectPrompts: false, queue: queue) { _ in }
 }
 
 /// A token split across the forced flush of a long whitespace-free line is
@@ -327,7 +327,7 @@ private func collectorFeeding(_ box: CollectBox, cap: Int = 1 << 20, queue: Disp
     second.append(0x0A)
     queue.sync { collector.ingest(first[...]) }
     queue.sync { collector.ingest(second[...]) }
-    queue.sync { collector.finish(.eof) }
+    queue.sync { collector.finish(.exited) }
     let out = box.out
     #expect(!out.contains(token), "token leaked across the flush boundary")
     // Exact output: the whitespace-free run and the `/` survive intact, the
@@ -350,7 +350,7 @@ private func collectorFeeding(_ box: CollectBox, cap: Int = 1 << 20, queue: Disp
         let cut = bytes.count - probe.utf8.count - 1
         queue.sync { collector.ingest(bytes[..<cut]) }
         queue.sync { collector.ingest(bytes[cut...]) }
-        queue.sync { collector.finish(.eof) }
+        queue.sync { collector.finish(.exited) }
         #expect(!box.out.contains(probe), "\(lead) value leaked: \(box.out.suffix(60))")
         #expect(box.out.contains("[REDACTED:"))
     }
@@ -362,15 +362,15 @@ private func collectorFeeding(_ box: CollectBox, cap: Int = 1 << 20, queue: Disp
     let queue = DispatchQueue(label: "aiagent.shell.redactcap.test")
     let box = CollectBox()
     var ended = false
-    let collector = RunCollector(nonce: "never", cap: 1000, forward: box.handler,
-                                 capture: false, detectPrompts: false, queue: queue) { _ in ended = true }
+    let collector = RunCollector(cap: 1000, forward: box.handler,
+                                 detectPrompts: false, queue: queue) { _ in ended = true }
     // 990 'x', then a token straddling the 1000-byte cap.
     var bytes = [UInt8](repeating: UInt8(ascii: "x"), count: 990)
     bytes.append(contentsOf: Array("sk-ant-FaKe0123456789abcdefXYZ".utf8))
     queue.sync { collector.ingest(bytes[...]) }
     // More output after the cap must be ignored entirely.
     queue.sync { collector.ingest(Array("yyyyyyyyyy".utf8)[...]) }
-    queue.sync { collector.finish(.eof) }
+    queue.sync { collector.finish(.exited) }
     _ = ended
     let out = box.out
     #expect(!out.contains("sk-ant-FaKe0123456789abcdefXYZ"), "secret prefix shown at cap")

@@ -9,11 +9,23 @@ import Foundation
 final class BackgroundJobs: @unchecked Sendable {
     struct Job: Sendable, Equatable {
         let runId: String
-        let pid: pid_t                 // = its process group id
+        let pid: pid_t                 // a live member of the job's process group
+        let pgid: pid_t                // the process group to signal (kill -pgid)
         let command: String
         let startedAt: Date
         let logPath: String
         let identity: ProcessTree.Identity?
+
+        init(runId: String, pid: pid_t, pgid: pid_t? = nil, command: String, startedAt: Date,
+             logPath: String, identity: ProcessTree.Identity?) {
+            self.runId = runId
+            self.pid = pid
+            self.pgid = pgid ?? pid
+            self.command = command
+            self.startedAt = startedAt
+            self.logPath = logPath
+            self.identity = identity
+        }
     }
 
     private let lock = NSLock()
@@ -40,7 +52,7 @@ final class BackgroundJobs: @unchecked Sendable {
     /// Process group ids of every tracked job (alive or not).
     var groupIds: Set<pid_t> {
         lock.lock(); defer { lock.unlock() }
-        return Set(jobs.map(\.pid))
+        return Set(jobs.map(\.pgid))
     }
 
     /// SIGTERM to the job's group (and anything it started that left the
@@ -70,30 +82,29 @@ final class BackgroundJobs: @unchecked Sendable {
 
     static func groupAlive(_ job: Job) -> Bool {
         if let identity = job.identity, ProcessTree.isAlive(identity) { return true }
-        return Darwin.kill(-job.pid, 0) == 0
+        return ProcessTree.groupHasLiveMembers(job.pgid)
     }
 
-    /// The leader is the observed process, or it is gone but members of its
-    /// group remain (a pid is never reused while it is a live group's id).
+    /// Safe to signal the group while its observed member is still that process,
+    /// or members of the group remain (a pgid is not reused while a live group
+    /// holds it).
     private static func safeToSignalGroup(_ job: Job) -> Bool {
-        if let identity = job.identity, let now = ProcessTree.identity(of: job.pid) {
-            return now.startSeconds == identity.startSeconds && now.startMicroseconds == identity.startMicroseconds
-        }
-        return Darwin.kill(-job.pid, 0) == 0
+        if let identity = job.identity, ProcessTree.isAlive(identity) { return true }
+        return ProcessTree.groupHasLiveMembers(job.pgid)
     }
 
     private static func kill(_ job: Job, grace: TimeInterval) async {
         let strays = ProcessTree.StraySet()
-        strays.refresh(under: job.pid, keepGroups: [])
-        if safeToSignalGroup(job) { _ = Darwin.kill(-job.pid, SIGTERM) }
+        strays.refresh(under: job.pgid, keepGroups: [])
+        if safeToSignalGroup(job) { _ = Darwin.kill(-job.pgid, SIGTERM) }
         strays.signalAll(SIGTERM)
         let deadline = Date().addingTimeInterval(grace)
         while Date() < deadline, groupAlive(job) || strays.anyAlive() {
-            strays.refresh(under: job.pid, keepGroups: [])       // catch strays spawned during the grace
+            strays.refresh(under: job.pgid, keepGroups: [])       // catch strays spawned during the grace
             try? await Task.sleep(nanoseconds: 50_000_000)
         }
-        strays.refresh(under: job.pid, keepGroups: [])
-        if safeToSignalGroup(job) { _ = Darwin.kill(-job.pid, SIGKILL) }
+        strays.refresh(under: job.pgid, keepGroups: [])
+        if safeToSignalGroup(job) { _ = Darwin.kill(-job.pgid, SIGKILL) }
         strays.signalAll(SIGKILL)
     }
 }

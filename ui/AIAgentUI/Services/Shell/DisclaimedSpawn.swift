@@ -56,9 +56,12 @@ enum DisclaimedSpawn {
 
     /// Spawns `path` with `arguments` (argv[0] included). `environment` nil
     /// inherits this process's environment. `shouldAbort` is checked after the
-    /// disclaim, immediately before the spawn.
+    /// disclaim, immediately before the spawn. `childFd3` (if given) duplicates
+    /// a parent fd onto the child's fd 3 — the app-private state-report pipe
+    /// (Ruling 62a); with `POSIX_SPAWN_CLOEXEC_DEFAULT` it is the ONLY extra fd
+    /// the child inherits.
     static func spawn(path: String, arguments: [String], environment: [String]?, stdio: Stdio,
-                      workingDirectory: String? = nil, disclaim: Disclaim,
+                      workingDirectory: String? = nil, childFd3: Int32? = nil, disclaim: Disclaim,
                       shouldAbort: () -> Bool = { false }) -> Result<pid_t, Failure> {
         var attrs: posix_spawnattr_t?
         guard posix_spawnattr_init(&attrs) == 0 else { return .failure(.prepare) }
@@ -98,6 +101,16 @@ enum DisclaimedSpawn {
                 posix_spawn_file_actions_adddup2(&actions, 0, 1),
                 posix_spawn_file_actions_adddup2(&actions, 0, 2),
             ]
+        }
+        if let childFd3 {
+            // Dup the state-report pipe onto fd 3. If it is already fd 3 we must
+            // clear the close-on-exec bit (CLOEXEC_DEFAULT would otherwise shut
+            // it); a dup2 to a different number re-opens it without CLOEXEC.
+            if childFd3 == 3 {
+                prepared.append(posix_spawn_file_actions_addinherit_np(&actions, 3))
+            } else {
+                prepared.append(posix_spawn_file_actions_adddup2(&actions, childFd3, 3))
+            }
         }
         if let workingDirectory {
             prepared.append(posix_spawn_file_actions_addchdir_np(&actions, workingDirectory))
@@ -306,6 +319,34 @@ enum ProcessTree {
     static func signal(_ id: Identity, _ sig: Int32) -> Bool {
         guard isAlive(id) else { return false }
         return Darwin.kill(id.pid, sig) == 0
+    }
+
+    /// The live (non-zombie) members of process group `pgid`, excluding
+    /// `excluding` (the group leader). Identities carry the start time, so a
+    /// later signal can't reach a reused pid. Used to discover a background job
+    /// from the OS after its launching shell exits (F1 / Ruling 62a) — never
+    /// from anything the command printed.
+    static func liveGroupMembers(pgid: pid_t, excluding: pid_t) -> [Identity] {
+        var result: [(id: Identity, ppid: pid_t)] = []
+        for pid in listPids(filter: UInt32(PROC_PGRP_ONLY), arg: UInt32(pgid)) where pid > 0 && pid != excluding {
+            var info = proc_bsdinfo()
+            let size = Int32(MemoryLayout<proc_bsdinfo>.stride)
+            guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size, info.pbi_status != UInt32(SZOMB),
+                  pid_t(info.pbi_pgid) == pgid else { continue }
+            result.append((Identity(pid: pid, pgid: pid_t(info.pbi_pgid),
+                                    startSeconds: info.pbi_start_tvsec, startMicroseconds: info.pbi_start_tvusec),
+                           pid_t(info.pbi_ppid)))
+        }
+        let members = Set(result.map(\.id.pid))
+        // The subtree root(s) of the group come first: a process whose parent is
+        // no longer a group member (reparented to launchd once the launching
+        // shell was reaped) — that is the backgrounded command, which persists,
+        // not its transient pipeline helpers. Deterministic representative.
+        return result.sorted { a, b in
+            let ar = !members.contains(a.ppid), br = !members.contains(b.ppid)
+            if ar != br { return ar }
+            return a.id.pid < b.id.pid
+        }.map(\.id)
     }
 
     /// True while some process other than a zombie is in process group `pgid`.
