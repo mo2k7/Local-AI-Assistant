@@ -571,10 +571,6 @@ struct ShellRunPayload {
     let cwd: String?
     let run: ShellRunRequest
 
-    /// The backend's `sudo_argv` rule: one simple command, no shell syntax.
-    static let forbiddenPrivilegedCharacters = CharacterSet(charactersIn: "|;&<>()$`*?[]{}~!#\\")
-        .union(.controlCharacters)
-        .union(CharacterSet(charactersIn: "\u{7F}"))
 
     static func parse(_ payload: [String: Any]) -> Result<ShellRunPayload, Refusal> {
         func refuse(_ message: String) -> Result<ShellRunPayload, Refusal> {
@@ -651,6 +647,7 @@ struct ShellRunPayload {
         run.privilegedArgv = argv
         run.envOverrides = env
         run.gitArgv = gitArgv
+        run.sharedTextRule = true      // Ruling 82a: the backend carded it under the same rule
         return .success(ShellRunPayload(sessionId: sessionId, allowedRoots: roots, home: home, basePath: basePath,
                                         cwd: payload["cwd"] as? String, run: run))
     }
@@ -674,8 +671,10 @@ struct ShellRunPayload {
         guard argv.count >= 3, argv[0] == "sudo", argv[1] == "-k" else {
             return "a privileged run must be [\"sudo\", \"-k\", program, …]"
         }
-        for element in argv where element.unicodeScalars.contains(where: forbiddenPrivilegedCharacters.contains) {
-            return "a privileged argument contains shell syntax or a control character"
+        // Ruling 82a: the backend's `sudo_argv` rule (no shell syntax, tab or line break)
+        // plus the shared command-text rule, so an approved sudo is never refused here.
+        for element in argv {
+            if let problem = ShellCommandText.sudoElementProblem(element) { return problem }
         }
         let program = argv[2]
         if program.isEmpty || program.hasPrefix("-") { return "a privileged run can't pass sudo options" }

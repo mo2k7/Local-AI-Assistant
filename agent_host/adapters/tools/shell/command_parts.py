@@ -43,8 +43,11 @@ _WRAPPERS = frozenset({
 })
 
 # A sudo command reaches the app as argv and is executed with no shell, so nothing a
-# shell would expand or interpret may appear in it (Ruling 47).
-_SUDO_FORBIDDEN = re.compile(r"[|;&<>()$`*?\[\]{}~!#\\\n\r\t\x00-\x08\x0b-\x1f\x7f]")
+# shell would expand or interpret may appear in it (Ruling 47), nor (Ruling 82a, the
+# app's rule) a C1 control, a bidi control or a line/paragraph separator.
+_SUDO_FORBIDDEN = re.compile(
+    "[|;&<>()$`*?\\[\\]{}~!#\\\\\n\r\t\x00-\x08\x0b-\x1f\x7f-\x9f"
+    "\u200e\u200f\u202a-\u202e\u2066-\u2069\u2028\u2029]")
 SUDO_SPLIT_REFUSAL = (
     "sudo runs only one simple command, executed directly without a shell: no pipes, "
     "';', '&&', '||', '&', redirections, $ or backtick substitutions, globs, '~', "

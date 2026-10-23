@@ -1163,5 +1163,74 @@
         ]
       }
     ]
+  },
+  "command_text": {
+    "comment": "Ruling 82a: one command-text rule, applied by the backend before any card (and by the app before it runs anything). CRLF is first normalised to LF ('normalised'). Refused: C0 controls except tab and LF (so a bare CR), DEL, C1 controls, bidi controls (U+200E/200F, U+202A-202E, U+2066-2069) and U+2028/2029. Everything else is allowed, including ZWJ U+200D and the variation selectors U+FE00-FE0F of emoji. A sudo argv element takes the same rule, plus no tab or LF and no shell syntax ('sudo_elements').",
+    "accepted": [
+      "git commit -m 'feat: ✨ add ❤️'",
+      "echo 'Done ✔️'",
+      "echo 'dev 👨‍💻'",
+      "echo 'plain ✅'",
+      "printf 'a\\tb'",
+      "echo a\techo",
+      "echo a\necho b",
+      "echo 'café 日本'",
+      "echo ︎",
+      "ls"
+    ],
+    "refused": [
+      "echo \u0000",
+      "echo \u0007",
+      "echo \u001b[31mred",
+      "echo ",
+      "echo ",
+      "echo 31m",
+      "echo ‎",
+      "echo ‏",
+      "echo ‪",
+      "echo ‮",
+      "echo ⁦",
+      "echo ⁩",
+      "echo  ",
+      "echo  ",
+      "echo a\rb",
+      "echo a\r",
+      "\recho a"
+    ],
+    "normalised": [
+      [
+        "echo a\r\necho b\r\n",
+        "echo a\necho b\n"
+      ],
+      [
+        "cat <<'EOF'\r\nline\r\nEOF\r\n",
+        "cat <<'EOF'\nline\nEOF\n"
+      ],
+      [
+        "echo a",
+        "echo a"
+      ]
+    ],
+    "sudo_elements": {
+      "accepted": [
+        "café",
+        "✔️",
+        "dev👨‍💻",
+        "/usr/bin/true"
+      ],
+      "refused": [
+        "a",
+        "a‎",
+        "a‮",
+        "a\tb",
+        "a\nb",
+        "a\rb",
+        "a",
+        "a ",
+        "a;b",
+        "$(x)",
+        "a\u0000"
+      ]
+    }
   }
 }

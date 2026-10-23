@@ -20,6 +20,34 @@ private func plantBareRepo(_ bare: URL, marker: URL) throws {
     }
 }
 
+/// A chat run (`shell.run`), checked with the shared character rule.
+private func chatExec(_ s: ShellSession, _ command: String) async -> ShellRunResult {
+    var request = ShellRunRequest(runId: UUID().uuidString, command: command, timeout: 20, extraWritePaths: [],
+                                  allowNetwork: false, background: false)
+    request.sharedTextRule = true
+    return await s.run(request) { _ in }
+}
+
+/// Ruling 82a: emoji forms run; invisible controls never do (the backend's own rule).
+@Test func emojiCommandsRunAndInvisibleControlsAreRefused() async throws {
+    let fx = try ShellFixture(); defer { fx.cleanup() }
+    let s = fx.session()
+    for command in ["echo 'Done \u{2714}\u{FE0F}'", "echo 'dev \u{1F468}\u{200D}\u{1F4BB}'",
+                    "echo 'feat: \u{2728} add \u{2764}\u{FE0F}'"] {
+        let r = await chatExec(s, command)
+        #expect(r.refused == nil && r.exitCode == 0, "\(command): \(r)")
+        #expect(r.modelOutput.unicodeScalars.contains { $0 == "\u{FE0F}" || $0 == "\u{200D}" }, "\(r.modelOutput)")
+    }
+    for command in ["echo \u{202E}x", "echo a\rb", "echo \u{85}", "echo \u{2028}"] {
+        let r = await chatExec(s, command)
+        #expect(r.refused != nil && r.exitCode == nil, "\(command.debugDescription) ran")
+        #expect(!s_isLatchText(r.refused))
+    }
+    await s.terminate()
+}
+
+private func s_isLatchText(_ text: String?) -> Bool { text == "The command contains control characters; nothing was run." }
+
 @Suite(.serialized)
 struct ShellRemoteRuleTests {
     /// Ruling 78f extension (F1a): `git push -u bare main` names a planted local bare repo by

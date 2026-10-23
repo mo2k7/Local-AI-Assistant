@@ -44,6 +44,10 @@ from typing import Any
 
 from agent_host.adapters.tools.shell.allow_store import _normalize
 from agent_host.adapters.tools.shell.classifier import CommandAssessment, classify
+from agent_host.adapters.tools.shell.command_text import (
+    command_text_problem,
+    normalise_newlines,
+)
 from agent_host.adapters.tools.shell.command_parts import (
     opens_app,
     program_candidates,
@@ -325,7 +329,9 @@ class ShellPlugin:
         raw = arguments.get("command")
         if not isinstance(raw, str) or not _normalize(raw):
             return _failure("run needs a non-empty command.")
-        command = _normalize(raw)
+        # Ruling 82a: CRLF → LF, then the shared character rule, before any card.
+        command = _normalize(normalise_newlines(raw))
+        text_problem = command_text_problem(command)
         timeout_s = arguments.get("timeout_s", DEFAULT_TIMEOUT_S)
         if (isinstance(timeout_s, bool) or not isinstance(timeout_s, int)
                 or not 1 <= timeout_s <= MAX_TIMEOUT_S):
@@ -334,6 +340,9 @@ class ShellPlugin:
         if CAP_SHELL not in ctx.client_capabilities:
             self._audit_decision(ctx, command, None, "no_engine", None)
             return _failure(NO_ENGINE_TEXT)
+        if text_problem is not None:
+            self._audit_decision(ctx, command, None, "refused", None)
+            return _failure(text_problem, refused=text_problem)
 
         session = self._session(ctx)
         async with session.lock:

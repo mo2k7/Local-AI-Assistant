@@ -82,6 +82,27 @@ private func fixturePathDirs() throws -> [String] {
     }
 }
 
+/// Ruling 82a: the shared command-text rule (backend twin: test_shell_final_wave.py).
+@Test func appAppliesTheSharedCommandTextRule() throws {
+    let cases = try #require(try rules()["command_text"] as? [String: Any])
+    for text in try #require(cases["accepted"] as? [String]) {
+        #expect(ShellCommandText.problem(ShellCommandText.normaliseNewlines(text)) == nil, "\(text.debugDescription)")
+    }
+    for text in try #require(cases["refused"] as? [String]) {
+        #expect(ShellCommandText.problem(ShellCommandText.normaliseNewlines(text)) != nil, "\(text.debugDescription)")
+    }
+    for pair in try #require(cases["normalised"] as? [[String]]) {
+        #expect(ShellCommandText.normaliseNewlines(pair[0]) == pair[1])
+    }
+    let sudo = try #require(cases["sudo_elements"] as? [String: [String]])
+    for element in sudo["accepted"] ?? [] {
+        #expect(ShellRunPayload.privilegedProblem(["sudo", "-k", "/bin/echo", element]) == nil, "\(element.debugDescription)")
+    }
+    for element in sudo["refused"] ?? [] {
+        #expect(ShellRunPayload.privilegedProblem(["sudo", "-k", "/bin/echo", element]) != nil, "\(element.debugDescription)")
+    }
+}
+
 /// Ruling 78f extension: the bounded .git/config parse that finds configured remotes.
 @Test func appParsesConfiguredRemotesLikeTheBackend() throws {
     let section = try #require(try rules()["git_config_remotes"] as? [String: Any])

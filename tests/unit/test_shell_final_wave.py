@@ -15,6 +15,7 @@ import pytest
 
 from agent_host.adapters.tools.shell.computer_use import assess_for_computer_use
 from agent_host.contracts.types.computer_shell import ComputerShellRights
+from tests.unit.test_shell_tool import Harness, h  # noqa: F401  (the plugin harness fixture)
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "shell"
 ROOT = "/Users/fixture-home/proj"
@@ -132,3 +133,54 @@ def test_local_clone_only_from_a_dot_git_backed_repo(tmp_path) -> None:
         assert result.argv[-2] == f"{proj}/work/.git", result.argv
     https = git_creation("git clone https://e.com/r.git cl", cwd=proj, roots=[home], home=home)
     assert isinstance(https, GitCreation) and https.network
+
+
+# --- Ruling 82a: one command-text rule, refused by the backend before any card ------------
+
+
+def test_command_text_rule_matches_the_shared_fixture() -> None:
+    from agent_host.adapters.tools.shell.command_text import (
+        command_text_problem,
+        normalise_newlines,
+        sudo_element_problem,
+    )
+
+    cases = _rules()["command_text"]
+    for text in cases["accepted"]:
+        assert command_text_problem(normalise_newlines(text)) is None, repr(text)
+    for text in cases["refused"]:
+        assert command_text_problem(normalise_newlines(text)) is not None, repr(text)
+    for raw, expected in cases["normalised"]:
+        assert normalise_newlines(raw) == expected
+        assert command_text_problem(expected) is None
+    for element in cases["sudo_elements"]["accepted"]:
+        assert sudo_element_problem(element) is None, repr(element)
+    for element in cases["sudo_elements"]["refused"]:
+        assert sudo_element_problem(element) is not None, repr(element)
+
+
+def test_command_text_refusal_names_the_character() -> None:
+    from agent_host.adapters.tools.shell.command_text import command_text_problem
+
+    assert "U+202E" in (command_text_problem("echo ‮") or "")
+    assert "carriage return" in (command_text_problem("echo a\rb") or "")
+
+
+@pytest.mark.asyncio
+async def test_backend_refuses_invisible_controls_before_any_card(h: Harness) -> None:  # noqa: F811
+    for command in ("echo \u202ehi", "echo a\rb", "echo \u0085", "sudo ls \u200e"):
+        result = await h.run(command)
+        assert result["ok"] is False and "refused" in result, command
+    assert h.approver.requests == [] and h.app.runs == []
+    decisions = [d["decision"] for e, d in h.audit if d.get("phase") == "decision"]
+    assert decisions == ["refused"] * 4
+
+
+@pytest.mark.asyncio
+async def test_emoji_and_crlf_commands_reach_the_card_and_the_app(h: Harness) -> None:  # noqa: F811
+    await h.run("git commit -m 'feat: \u2728 add \u2764\ufe0f'")
+    assert h.approver.requests[0].detail == "git commit -m 'feat: \u2728 add \u2764\ufe0f'"
+    assert h.app.runs[0]["command"] == "git commit -m 'feat: \u2728 add \u2764\ufe0f'"
+    result = await h.run("echo 'dev \U0001F468\u200d\U0001F4BB'\r\necho done\r\n")
+    assert result["ok"] is True
+    assert h.app.runs[-1]["command"] == "echo 'dev \U0001F468\u200d\U0001F4BB'\necho done"

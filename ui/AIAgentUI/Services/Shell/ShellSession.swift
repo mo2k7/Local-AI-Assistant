@@ -23,6 +23,11 @@ struct ShellRunRequest: Sendable {
     /// Wire `git_argv` (Ruling 77f): the one kind of run that may create a `.git`,
     /// a plain `git init`/`git clone` run as argv (no shell). Empty: a normal run.
     var gitArgv: [String] = []
+    /// Ruling 82a: a chat run (`shell.run`) is checked with the backend's shared
+    /// character rule (`ShellCommandText`), which allows emoji joiners and variation
+    /// selectors. Any other caller (computer use's latch-approved runs) keeps the
+    /// latch's stricter rule (`ShellApprovalLatch.isAcceptableCommand`).
+    var sharedTextRule = false
 }
 
 struct ShellRunResult: Sendable, Equatable {
@@ -242,7 +247,11 @@ actor ShellSession {
             return await runPrivileged(r, started: started, onOutput: onOutput)
         }
 
-        guard ShellApprovalLatch.isAcceptableCommand(r.command) else {
+        // Ruling 82a: a chat run gets the backend's own character rule (emoji joiners and
+        // variation selectors are fine), so an approved command is never refused here.
+        if r.sharedTextRule {
+            if let problem = ShellCommandText.problem(r.command) { return refuse(problem) }
+        } else if !ShellApprovalLatch.isAcceptableCommand(r.command) {
             return refuse("The command contains control characters; nothing was run.")
         }
         guard !r.command.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
@@ -1466,7 +1475,8 @@ actor ShellSession {
         guard argv.count >= 3, argv[0] == "sudo", argv[1] == "-k" else {
             return refuse(Self.privilegedRefusal)
         }
-        guard argv.allSatisfy({ !$0.utf8.contains(0) && !$0.contains("\n") && !$0.contains("\r") }) else {
+        guard argv.allSatisfy({ !$0.utf8.contains(0) && !$0.unicodeScalars.contains("\n")
+                                && !$0.unicodeScalars.contains("\r") }) else {
             return refuse("privileged argv contains a control character; nothing was run.")
         }
         var env = environment
