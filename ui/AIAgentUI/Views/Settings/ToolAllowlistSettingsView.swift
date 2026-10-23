@@ -35,8 +35,13 @@ struct ToolAllowlistSettingsView: View {
 
     @State private var confirmReset: Bool = false
 
-    init(store: ToolAllowlistStore = .shared) {
+    /// When set, the list also shows the shell commands the owner chose
+    /// "Always allow" for, each with a Revoke button.
+    private let shellAllowList: (any ShellAllowListing)?
+
+    init(store: ToolAllowlistStore = .shared, shellAllowList: (any ShellAllowListing)? = nil) {
         self.store = store
+        self.shellAllowList = shellAllowList
     }
 
     var body: some View {
@@ -69,6 +74,17 @@ struct ToolAllowlistSettingsView: View {
                     }
                 } footer: {
                     Text(section.footerLabel)
+                        .font(.footnote)
+                }
+            }
+
+            if let shellAllowList {
+                Section {
+                    ShellAllowListRows(service: shellAllowList)
+                } header: {
+                    Text("Always-allowed shell commands")
+                } footer: {
+                    Text("Each entry matches one exact command. Revoking asks again next time.")
                         .font(.footnote)
                 }
             }

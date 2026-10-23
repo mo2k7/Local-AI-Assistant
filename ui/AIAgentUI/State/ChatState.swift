@@ -39,6 +39,9 @@ final class ChatState: ObservableObject {
     /// Pending destructive tool call awaiting explicit user confirmation.
     @Published var pendingDestructiveToolCall: ToolCall?
 
+    /// Whether the one-time "Touch ID for sudo" setup sheet is up.
+    @Published var isSudoSetupSheetPresented: Bool = false
+
     /// Whether a live cancel request is waiting for backend acknowledgement.
     @Published var isCancellationInFlight: Bool = false
 

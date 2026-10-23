@@ -42,6 +42,7 @@ struct MainContentAreaView: View {
                     status: chatState.status,
                     statusDetail: chatState.statusDetail,
                     activeToolCall: chatState.currentToolCall,
+                    approvalResponder: appState.approvalResponder,
                     browseNotice: chatState.activeBrowsePolicyNotice,
                     isCancellationInFlight: chatState.isCancellationInFlight,
                     onLoadOlderMessages: {
