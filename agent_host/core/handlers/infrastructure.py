@@ -45,6 +45,11 @@ from agent_host.redaction import redact_value
 
 logger = logging.getLogger(__name__)
 
+# Tools the app cannot work without. Startup diagnostics fail (and the app refuses
+# to start) when one is missing, so every name must match a registered plugin
+# (tests/unit/test_core_tools_registered.py checks the real composition).
+CORE_TOOLS: tuple[str, ...] = ("files", "browse_web")
+
 
 def _audit_text_fields(
     prefix: str,
@@ -1457,9 +1462,8 @@ class InfrastructureHandlers:
 
         # 3. Check Tools Readiness
         try:
-            core_tools = ["search_files", "browse_web"]
             registered_tools = self._tool_executor.list_plugins()
-            missing_tools = [t for t in core_tools if t not in registered_tools]
+            missing_tools = [t for t in CORE_TOOLS if t not in registered_tools]
             if not missing_tools:
                 diagnostics["tools_ready"] = True
             else:
