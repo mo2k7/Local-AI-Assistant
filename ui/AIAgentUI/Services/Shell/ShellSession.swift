@@ -784,11 +784,85 @@ actor ShellSession {
         "branch": ["remote", "merge", "rebase", "description"],
         "remote": ["url", "pushurl", "fetch", "prune", "tagopt"],
     ]
-    /// Git subcommands whose config writes are git's own (Rulings 60/60b/60c).
-    static let gitConfigWriters: Set<String> = [
-        "config", "remote", "branch", "checkout", "switch", "submodule", "sparse-checkout", "fetch", "push",
-        "pull", "maintenance",
+    /// Ruling 77h: the exact argv a config-writing git subcommand may take (identical to the
+    /// backend's `command_parts.GIT_CONFIG_TABLES`; pinned by tests/fixtures/shell/grant_rules.json).
+    struct GitArgvTable {
+        let flags: Set<String>
+        var valued: Set<String> = []
+        var eqOnly: Set<String> = []
+        var verbs: Set<String>? = nil
+        var verbOptional = false
+        var maxPositionals = 4
+    }
+
+    static let gitConfigTables: [String: GitArgvTable] = [
+        "config": GitArgvTable(
+            flags: ["--local", "--add", "--replace-all", "--unset", "--unset-all", "--bool", "--int", "--bool-or-int",
+                    "--all", "--append"],
+            valued: ["--type", "--comment", "--value"], verbs: ["set", "unset"], verbOptional: true, maxPositionals: 4),
+        "remote": GitArgvTable(
+            flags: ["--tags", "--no-tags", "--push", "--add", "--delete", "-a", "--auto", "-d"],
+            valued: ["-t", "--track", "-m", "--master"],
+            verbs: ["add", "set-url", "rename", "remove", "rm", "set-branches", "set-head"], maxPositionals: 5),
+        "branch": GitArgvTable(
+            flags: ["-m", "-M", "-c", "-C", "-d", "-D", "--delete", "--move", "--copy", "--force", "-f",
+                    "--unset-upstream", "--edit-description", "-t", "--track", "--no-track", "-q", "--quiet"],
+            valued: ["-u", "--set-upstream-to"], eqOnly: ["--track"], maxPositionals: 2),
+        "checkout": GitArgvTable(flags: ["-t", "--track", "--no-track", "-q", "--quiet"], valued: ["-b", "-B"],
+                                 eqOnly: ["--track"], maxPositionals: 1),
+        "switch": GitArgvTable(flags: ["-t", "--track", "--no-track", "-q", "--quiet", "--guess", "--no-guess"],
+                               valued: ["-c", "-C", "--create", "--force-create"], eqOnly: ["--track"],
+                               maxPositionals: 1),
+        "submodule": GitArgvTable(flags: ["-q", "--quiet", "-f", "--force", "--all"],
+                                  verbs: ["init", "sync", "deinit", "set-url"], maxPositionals: 8),
+        "sparse-checkout": GitArgvTable(flags: ["--cone", "--no-cone", "--sparse-index", "--no-sparse-index"],
+                                        verbs: ["init", "set", "add"], maxPositionals: 16),
+        "fetch": GitArgvTable(flags: ["-q", "--quiet", "--prune", "-p", "--tags", "--no-tags", "--set-upstream"],
+                              valued: ["--filter", "--depth"], maxPositionals: 4),
+        "push": GitArgvTable(flags: ["-u", "--set-upstream", "-q", "--quiet", "--tags", "--dry-run", "-n"],
+                             maxPositionals: 4),
+        "pull": GitArgvTable(flags: ["--set-upstream", "-q", "--quiet", "--rebase", "--no-rebase", "--ff-only", "--ff",
+                                     "--no-ff"], maxPositionals: 3),
     ]
+
+    /// Ruling 77h: nil when `argv` is exactly a table-allowed config-writing git
+    /// command (with a safe key for `git config`), else why not.
+    static func gitConfigArgvProblem(_ argv: [String]) -> String? {
+        guard argv.count >= 2, argv[0] == "git", let table = gitConfigTables[argv[1]] else { return gitConfigRefusal }
+        guard argv.allSatisfy({ !$0.isEmpty && !$0.contains("::") && !$0.contains("\n") && !$0.contains("\t")
+            && $0.utf8.count <= 4096 && ShellApprovalLatch.isAcceptableCommand($0) })
+        else { return gitConfigRefusal }
+        var positionals: [String] = []
+        var i = 2
+        while i < argv.count {
+            let word = argv[i]
+            let parts = word.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
+            let name = String(parts[0])
+            if table.flags.contains(word) {
+            } else if parts.count == 2, name.hasPrefix("--"), table.valued.contains(name) || table.eqOnly.contains(name) {
+            } else if table.valued.contains(word) {
+                guard i + 1 < argv.count, !argv[i + 1].hasPrefix("-") else { return gitConfigRefusal }
+                i += 1
+            } else if word.hasPrefix("-") {
+                return gitConfigRefusal
+            } else {
+                positionals.append(word)
+            }
+            i += 1
+        }
+        guard positionals.count <= table.maxPositionals else { return gitConfigRefusal }
+        if let verbs = table.verbs {
+            if let first = positionals.first, verbs.contains(first) {
+                positionals.removeFirst()
+            } else if !table.verbOptional {
+                return gitConfigRefusal
+            }
+        }
+        if argv[1] == "config" {
+            guard let key = positionals.first, gitConfigKeySafe(key) else { return gitConfigRefusal }
+        }
+        return nil
+    }
     static let gitConfigRefusal = "This git configuration change was refused: only one plain git command with a "
         + "safe setting can write a repository's config here; nothing was run."
 
@@ -810,21 +884,8 @@ actor ShellSession {
     /// app execs (git from the base PATH, forced hardening first).
     private func gitConfigPlan(_ r: ShellRunRequest) -> Outcome<GitConfigPlan> {
         let argv = r.gitArgv
-        guard (2...32).contains(argv.count), argv[0] == "git", Self.gitConfigWriters.contains(argv[1]),
-              argv.allSatisfy({ !$0.isEmpty && $0.utf8.count <= 4096 && ShellApprovalLatch.isAcceptableCommand($0)
-                  && !$0.contains("\n") && !$0.contains("\t") && !$0.contains("::") })
-        else { return .failure(Self.gitConfigRefusal) }
-        if argv[1] == "config" {
-            let rest = Array(argv.dropFirst(2))
-            let forbidden: Set<String> = ["--global", "--system", "--file", "-f", "--blob", "--worktree", "-e", "--edit",
-                                          "--rename-section", "--remove-section", "rename-section", "remove-section",
-                                          "edit"]
-            guard !rest.contains(where: { forbidden.contains($0) || $0.hasPrefix("--file=") || $0.hasPrefix("--blob=") })
-            else { return .failure(Self.gitConfigRefusal) }
-            var args = rest.filter { !$0.hasPrefix("-") }
-            if let first = args.first, ["set", "unset", "get", "list"].contains(first) { args.removeFirst() }
-            guard let key = args.first, Self.gitConfigKeySafe(key) else { return .failure(Self.gitConfigRefusal) }
-        }
+        guard argv.count <= 32 else { return .failure(Self.gitConfigRefusal) }
+        if let problem = Self.gitConfigArgvProblem(argv) { return .failure(problem) }
         // Only exact `<gitdir>/config` paths of a real repository.
         var configs: [URL] = []
         for path in r.extraWritePaths {
