@@ -1,5 +1,6 @@
 """Expiring undo records bound to the exact filesystem state after a change."""
 
+import hashlib
 import os
 import stat
 import time
@@ -17,34 +18,52 @@ class UndoRecord:
     expires: float
 
 
+# Finder writes these into any folder it shows; they never carry owner data.
+_IGNORED_NAMES = frozenset({".DS_Store"})
+# Bounds the time one snapshot can take (a walk of ~200k entries is ~2 s).
+FINGERPRINT_MAX_ENTRIES = 200_000
+
+
 def fingerprint(path: Path) -> tuple | None:
+    """Identity of a file or tree: the root's own row plus a digest of every entry.
+
+    Each entry contributes its relative path, device, inode, type and, for non-folders,
+    size, mtime and ctime (symlinks: their target text). Folder times are left out:
+    they change whenever Finder writes .DS_Store, which is ignored; adding, removing,
+    renaming or editing anything inside still changes the digest. The value stays a
+    few hundred bytes for any tree size.
+    """
     if not path.exists() and not path.is_symlink():
         return None
-    rows = []
+    digest = hashlib.sha256()
+    count = 0
 
-    def capture(item: Path) -> None:
+    def row(item: Path, relative: str) -> tuple:
         data = item.lstat()
-        rows.append(
-            (
-                str(item.relative_to(path)) if item != path else ".",
-                data.st_dev,
-                data.st_ino,
-                data.st_mode,
-                data.st_size,
-                data.st_mtime_ns,
-                data.st_ctime_ns,
-                os.readlink(item) if stat.S_ISLNK(data.st_mode) else "",
-            )
+        folder = stat.S_ISDIR(data.st_mode)
+        return (
+            relative, data.st_dev, data.st_ino, stat.S_IFMT(data.st_mode),
+            stat.S_IMODE(data.st_mode),
+            0 if folder else data.st_size,
+            0 if folder else data.st_mtime_ns,
+            0 if folder else data.st_ctime_ns,
+            os.readlink(item) if stat.S_ISLNK(data.st_mode) else "",
         )
-        if len(rows) > 5000:
-            raise ValueError("Directory exceeds the 5000-item change/undo limit")
 
-    capture(path)
+    root = row(path, ".")
     if path.is_dir() and not path.is_symlink():
         for current, directories, files in os.walk(path, followlinks=False):
-            for name in sorted(directories + files):
-                capture(Path(current) / name)
-    return tuple(sorted(rows))
+            directories.sort()
+            base = Path(current)
+            for name in sorted(directories + [f for f in files if f not in _IGNORED_NAMES]):
+                count += 1
+                if count > FINGERPRINT_MAX_ENTRIES:
+                    raise ValueError(
+                        f"Folder exceeds the {FINGERPRINT_MAX_ENTRIES}-item change limit"
+                    )
+                item = base / name
+                digest.update(repr(row(item, str(item.relative_to(path)))).encode())
+    return (root, count, digest.hexdigest())
 
 
 class UndoStore:
