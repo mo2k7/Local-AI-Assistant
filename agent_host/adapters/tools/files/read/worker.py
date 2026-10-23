@@ -5,14 +5,17 @@ import os
 import resource
 import sys
 
-from agent_host.adapters.tools.files.read.common import unavailable
+from agent_host.adapters.tools.files.read.common import IMAGE_TYPES, unavailable
 
 
 def main() -> None:
     # Applied before importing document libraries. No parser failure reaches the host.
     resource.setrlimit(resource.RLIMIT_CPU, (10, 12))
-    resource.setrlimit(resource.RLIMIT_FSIZE, (4 * 1024**2, 4 * 1024**2))
     kind = sys.argv[2]
+    # Accurate Vision OCR compiles a local model on first use. Keep the temporary
+    # file budget bounded; other formats retain their original 4 MiB limit.
+    file_limit = (16 if kind in IMAGE_TYPES else 4) * 1024**2
+    resource.setrlimit(resource.RLIMIT_FSIZE, (file_limit, file_limit))
     arguments = json.loads(sys.stdin.read(65536))
     try:
         with os.fdopen(int(sys.argv[1]), "rb") as stream:
@@ -25,7 +28,7 @@ def main() -> None:
             elif kind in {"pages", "numbers", "key"}:
                 from agent_host.adapters.tools.files.read.iwork import read_iwork
                 result = read_iwork(stream, arguments)
-            elif kind in {"png", "jpg", "jpeg", "heic", "tiff", "tif", "bmp", "webp", "gif"}:
+            elif kind in IMAGE_TYPES:
                 from agent_host.adapters.tools.files.read.image_ocr import read_image
                 result = read_image(stream, arguments)
             elif kind in {"zip", "tar", "gz", "tgz", "bz2", "xz"}:

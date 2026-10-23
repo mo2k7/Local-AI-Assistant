@@ -116,18 +116,14 @@ def isolate_writable_state(monkeypatch: pytest.MonkeyPatch, tmp_path_factory) ->
     monkeypatch.setenv("PYTHON_DOTENV_DISABLED", "1")
 
     state_dir = tmp_path_factory.mktemp("isolated-state")
-    # Native Foundation ignores HOME. The document worker's production env
-    # whitelist also drops CFFIXED_USER_HOME, so retain it only in this test
-    # harness and enforce the boundary even if a framework ignores the flag.
+    # Native frameworks must use the same throwaway home as parser processes.
+    # The production worker allowlist preserves these explicit isolation settings.
     from agent_host.adapters.tools.files import process as file_process
 
     native_home = state_dir / "native-home"
     native_home.mkdir()
     monkeypatch.setenv("CFFIXED_USER_HOME", str(native_home))
-    monkeypatch.setattr(
-        file_process, "_WORKER_ENVIRONMENT",
-        tuple(dict.fromkeys((*file_process._WORKER_ENVIRONMENT, "CFFIXED_USER_HOME"))),
-    )
+    monkeypatch.setenv("__CFPREFERENCES_AVOID_DAEMON", "1")
     owner_home = pwd.getpwuid(os.getuid()).pw_dir
     # realpath of the allowed interpreter needs metadata for its ancestors,
     # but no directory listing or file contents outside the worktree.

@@ -260,7 +260,7 @@ The passing controls do not override the full-baseline failures documented in `b
   deleted once; a vanished new file is ignored. Other per-file OS errors are logged and retried
   without discarding prior state. Shutdown logs a failed watch task and clears its reference so
   subsequent server cleanup can continue. No module reload or running app was invoked by these tests.
-- Fix commit: pending.
+- Fix commit: `7b05a45`.
 
 ## Owner-requested baseline failure repairs and dependency prerequisite
 
@@ -277,8 +277,7 @@ worker returns the exact fixture text in47.539s cold and1.099s from a new proces
 throwaway cache. CPU10/12s, RSS512MiB and returned-output4MiB limits remain unchanged. The original
 15s wall limit also cannot accommodate cold model compilation. Required repair: propagate the
 explicit native-home/preferences environment, allow bounded90s/16MiB initialization for image
-formats, keep every other parser's limits, and verify actual OCR text with no fallback. Production
-repair pending; earlier assumptions that native OCR is inherently incompatible with isolation
+formats, keep every other parser's limits, and verify actual OCR text with no fallback. Implementation now passes six focused regressions, including real cold/warm OCR; both original reader failures also pass in the full suite. Commit ID is recorded below. Earlier assumptions that native OCR is inherently incompatible with isolation
 are superseded by these measurements.
 
 **R2 — an accepted proxy socket can outlive shutdown.** The full I8 run reproduced an idle peer
@@ -289,12 +288,19 @@ A scratch implementation with synchronously owned accepted sockets and cancel/aw
 12 lifecycle/protocol controls. Required production repair and permanent regressions are pending;
 no HTTP authentication, SSRF policy, address pinning or byte/request budget change is proposed.
 
-**R3 — intermittent replay benchmark timing budget failure.** Full runs observed rename_files
-92.66ms/turn and104.9ms/turn against80ms, plus send_form81.6ms/turn. The I11 full run passed the
-unchanged check. Profiling found substantial parser work under coverage and occasional large GC
-collections; no single root cause is established yet. A fixture traversal A/B preserved every
-semantic metric but still missed80ms, so it was not applied as a repair. Keep the threshold and
-coverage intact, retain the outliers, and verify the final baseline without diagnostic hooks.
+**R3 — coverage instrumentation inflates the replay benchmark's wall-time budget.** Full runs
+observed rename_files92.66–104.9ms/turn against80ms and send_form81.6ms/turn; later runs alternated
+pass/fail. Neither iterative fixture traversal nor bounded parser/fingerprint caches met the budget,
+so none was applied. A controlled CTracer/SysMonitor/CTracer/SysMonitor comparison then ran the
+unchanged seven-scenario benchmark with coverage enabled throughout. CTracer rename timings were
+96.62/81.40ms; SysMonitor48.38/24.56ms. Both engines recorded exactly the same2089 executed source
+lines, with zero missing/extra lines in either repeat, and every non-host benchmark metric was
+identical. The installed coverage library supports Python3.13 `sys.monitoring` for this project's
+existing line coverage; branch/dynamic-context options are not currently enabled. Required fix:
+configure that supported low-overhead engine, prove the actual collector is selected and make an
+unsupported-core fallback fail visibly. Do not alter timing thresholds, code validation or coverage
+scope. Configuration change and full validation pending. Raw comparison retained in scratch
+`coverage-core-comparison.json` and `task3-benchmark-core-probe.log`.
 
 **R4 — diagnostic SQLite test fixtures leave connections open.** The I12 full run emitted36
 warnings. A focused run forcing collection at each test teardown and treating resource/unraisable
@@ -304,7 +310,7 @@ Required fixture cleanup is explicit close ownership around those transaction co
 by the same strict check; no warning suppression or production behavior change is planned.
 
 The isolated WebKit2370 binary is missing. This is a dependency prerequisite, not a reproduced
-application bug. The latest completed full run (I13) has25 failures:22 WebKit-related,2 OCR and1 replay timing.
+application bug. The latest completed full run (R1) has24 failures:23 WebKit-related and1 replay timing; OCR is green.
 Read-only copying the installed dependency from the owner's Library was requested as a specific
 exception; no answer or permission is inferred, and no Library access/copy has occurred. The
 Task3 green-baseline gate remains mandatory.
@@ -372,7 +378,15 @@ external site, real user document or other worktree was modified by these probes
   passed again. Ruffclean; mypy zero. Both note-write and session-metadata failure injection prove
   rollback, including the global revision. No content/history rewrite or partial-success fallback.
 
-- I13 pending commit: RED6 failures; focused32 passed in2.03s, including scanning and architecture
+- I13 `7b05a45`: RED6 failures; focused32 passed in2.03s, including scanning and architecture
   controls. Full5072passed25failed8skipped582.45s (wall584.705s):24 known WebKit/OCR failures plus the
-  recurring replay timing failure. No hot-reload failure. Ruffclean; mypy zero. No running app or
+  recurring replay timing failure (rename_files94.55ms/turn against80ms). No hot-reload failure. Ruffclean; mypy zero. No running app or
   module reload used; real temporary-file race and task-lifecycle checks only.
+
+- R1 pending commit: RED4 failures/2 non-image controls in17.47s; focused6 passed in49.64s,
+  with exact real fixture text from cold and warm workers. Full5079passed24failed8skipped657.81s
+  (wall659.858s):23 missing-WebKit-related failures and1 known replay timing failure. Both original
+  OCR failures and all new OCR checks pass. Ruffclean; mypy zero. Native home, output, CPU, memory
+  and no-network controls remain explicit; the temporary test-only env override is removed now
+  that production preserves the native-home settings. Cold compilation adds real work to the suite;
+  no cache from the owner's Library or substitute OCR output was used.
