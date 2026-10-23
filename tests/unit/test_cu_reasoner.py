@@ -756,8 +756,7 @@ def test_untrusted_strings_are_capped_at_500_chars() -> None:
     long = "A" * 1200
     state = _state(window_title=long, url=long, app_name=long, bundle_id=long)
     history = [
-        # (typed text is withheld from history, so a shell command stands in for a long arg)
-        HistoryItem(PlannedAction("run_shell", {"command": long}, long), True, long)
+        HistoryItem(PlannedAction("type_text", {"text": long, "mode": "insert"}, long), True, long)
     ]
     _run(Reasoner(client, MODEL), state, history=history, task=long)
     joined = "\n".join(_texts(client.calls[0]["contents"]))
@@ -941,29 +940,58 @@ def test_real_actions_never_folded() -> None:
     assert not any("×" in ln for ln in lines)
 
 
-def test_typed_text_never_in_history() -> None:
+def test_typed_text_shown_in_history_for_plain_fields() -> None:
+    body = "Hello Sam,\nthe report is attached"
+    history = [
+        HistoryItem(
+            PlannedAction("type_text", {"element_id": 1, "text": body, "mode": "insert"},
+                          "Write the mail", "AXTextArea", "Body"),
+            True, "",
+        ),
+    ]
+    lines = _history_lines(history)
+    # Quoted onto the one line (the newline is escaped), so the model can rebuild what it typed.
+    assert len(lines) == 1
+    assert "Hello Sam,\\nthe report is attached" in lines[0]
+    assert "withheld" not in lines[0]
+
+
+def test_secure_field_text_withheld_in_history() -> None:
     secret = "hunter2-correct-horse"
     history = [
         HistoryItem(
             PlannedAction("type_text", {"element_id": 1, "text": secret, "mode": "insert"},
-                          "Type the password", "AXSecureTextField", "Password"),
-            True, "",
+                          "Type the password", "AXTextField", "Password"),
+            True, "", text_withheld=True,
         ),
         HistoryItem(
             PlannedAction("edit_text", {"element_id": 2, "revision": 3, "match": "old",
                                         "text": secret}, "Fix it", "AXTextArea", "Body"),
-            True, "",
-        ),
-        HistoryItem(
-            PlannedAction("sequence", {"steps": [
-                {"action": "type_text", "args": {"text": secret}}]}, "Routine"),
-            True, "",
+            True, "", text_withheld=True,
         ),
     ]
     client = FakeClient([_call_response("wait", {"intent": "x", "ms": 100})])
     _run(Reasoner(client, MODEL), history=history)
-    sent = json.dumps(client.calls[0]["contents"], default=str)
-    assert secret not in sent
+    assert secret not in json.dumps(client.calls[0]["contents"], default=str)
     lines = _history_lines(history)
-    assert "21 chars" in lines[0] and '"Password"' in lines[0]
-    assert "21 chars" in lines[1] and '"match": "old"' in lines[1]
+    assert "[text withheld, 21 chars]" in lines[0] and '"Password"' in lines[0]
+    assert "[text withheld, 21 chars]" in lines[1] and '"match": "old"' in lines[1]
+
+
+def test_different_refused_actions_not_folded() -> None:
+    note = "No input sent: this action would repeat the detected navigation cycle."
+    menu = PlannedAction("click", {"element_id": 1}, "Open", "AXButton", "Menu")
+    other = PlannedAction("click", {"element_id": 2}, "Open", "AXButton", "Close")
+    key = PlannedAction("key", {"combo": "escape"}, "Close")
+    history = [
+        HistoryItem(menu, False, note, notice=True),
+        HistoryItem(menu, False, note, notice=True),
+        HistoryItem(other, False, note, notice=True),   # same note, different target
+        HistoryItem(key, False, note, notice=True),     # same note, different action
+        HistoryItem(key, False, note, notice=True),
+    ]
+    lines = _history_lines(history)
+    assert len(lines) == 3
+    assert lines[0].startswith("1-2. click") and "(×2)" in lines[0]
+    assert lines[1].startswith("3. click") and '"Close"' in lines[1] and "×" not in lines[1]
+    assert lines[2].startswith("4-5. key") and "(×2)" in lines[2]

@@ -46,7 +46,7 @@ from agent_host.computer_use.screen_state import ScreenState
 MAX_HISTORY = 25
 #: Name of the history entry that tells the model its reply was not a valid action.
 INVALID_REPLY = "invalid_reply"
-#: Actions whose ``text`` is typed into the owner's apps: never rendered back in history.
+#: Actions whose ``text`` is typed into the owner's apps (withheld from history for secrets).
 _TYPED_TEXT_ACTIONS = frozenset({"type_text", "edit_text"})
 #: Marks an owner steering line. Only ``build_contents`` emits lines starting with it.
 STEERING_PREFIX = "User said:"
@@ -163,12 +163,16 @@ class HistoryItem:
 
     ``notice`` marks a refusal or system note (nothing was sent to the app), so a run of
     identical ones renders as a single line with a count. Executed actions never set it.
+
+    ``text_withheld`` is set by the session when the typed text went (or was meant to go)
+    into a secure field or was classified a credential: history then shows only its length.
     """
 
     action: PlannedAction
     ok: bool
     note: str
     notice: bool = False
+    text_withheld: bool = False
 
 
 class UnsupportedModelError(ValueError):
@@ -403,34 +407,18 @@ def _neutralise_steering_marker(text: str) -> str:
     )
 
 
-def _history_args(action: PlannedAction) -> dict[str, Any]:
-    """The action's arguments as shown in history: typed text is withheld, only its length.
+def _history_args(item: HistoryItem) -> dict[str, Any]:
+    """The action's arguments as shown in history.
 
-    The text went into the owner's app (a password field, a mail body); the model sees the
-    result on the next screen, and history is re-sent every turn.
+    Typed text is shown (the model rebuilds its working memory from history each turn),
+    except when the session marked it as going into a secure field or a credential.
     """
-    args = {k: v for k, v in action.args.items() if k != "why_coordinates"}
-    if action.name in _TYPED_TEXT_ACTIONS and "text" in args:
-        args["text"] = _withheld(args["text"])
-    steps = args.get("steps")
-    if action.name == "sequence" and isinstance(steps, list):
-        args["steps"] = [_withhold_step_text(step) for step in steps]
+    args = {k: v for k, v in item.action.args.items() if k != "why_coordinates"}
+    if item.text_withheld and item.action.name in _TYPED_TEXT_ACTIONS and "text" in args:
+        text = args["text"]
+        size = f", {len(text)} chars" if isinstance(text, str) else ""
+        args["text"] = f"[text withheld{size}]"
     return args
-
-
-def _withheld(text: Any) -> str:
-    size = f", {len(text)} chars" if isinstance(text, str) else ""
-    return f"[text withheld{size}]"
-
-
-def _withhold_step_text(step: Any) -> Any:
-    """A routine step with the text of a typing action withheld (``{action, args, ...}``)."""
-    if not isinstance(step, dict) or step.get("action") not in _TYPED_TEXT_ACTIONS:
-        return step
-    step_args = step.get("args")
-    if not isinstance(step_args, dict) or "text" not in step_args:
-        return step
-    return {**step, "args": {**step_args, "text": _withheld(step_args["text"])}}
 
 
 def _target_text(role: str, label: str) -> str:
@@ -438,16 +426,18 @@ def _target_text(role: str, label: str) -> str:
     return " ".join(_q(part) for part in (role, label) if part)
 
 
-def _fold_key(item: HistoryItem) -> str | None:
+def _fold_key(item: HistoryItem) -> tuple[str, ...] | None:
     """What a run of consecutive entries must share to fold into one line (None: never).
 
-    Invalid replies fold whatever their reason; refusal notices fold when the note text is
-    identical. Executed actions have no key, so each stays its own line.
+    Invalid replies fold whatever their reason. Refusal notices fold only when the note
+    text, the action and its target role/label are all the same, so different refused
+    actions stay visible. Executed actions have no key: each stays its own line.
     """
     if item.action.name == INVALID_REPLY:
-        return INVALID_REPLY
+        return (INVALID_REPLY,)
     if item.notice and item.note:
-        return f"notice:{item.note}"
+        action = item.action
+        return ("notice", item.note, action.name, action.expect_role, action.expect_label)
     return None
 
 
@@ -456,7 +446,7 @@ def _history_text(history: Sequence[HistoryItem]) -> str:
         return "Steps so far: none yet."
     # (first step number, last step number, last entry, entries folded into this line)
     groups: list[tuple[int, int, HistoryItem, int]] = []
-    previous_key: str | None = None
+    previous_key: tuple[str, ...] | None = None
     for number, item in enumerate(history, start=1):
         key = _fold_key(item)
         if key is not None and key == previous_key:
@@ -476,7 +466,7 @@ def _history_text(history: Sequence[HistoryItem]) -> str:
             line = f"{label}. (invalid reply) -> failed"
         else:
             action = item.action
-            line = f"{label}. {_action_name(action.name)} {_json(_history_args(action))}"
+            line = f"{label}. {_action_name(action.name)} {_json(_history_args(item))}"
             if target := _target_text(action.expect_role, action.expect_label):
                 line += f" target={target}"
             if destination := _target_text(action.expect_to_role, action.expect_to_label):

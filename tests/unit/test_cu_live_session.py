@@ -1569,3 +1569,44 @@ async def test_invalid_reply_still_goes_through_the_precheck_before_acting() -> 
     # perceive (plan) + pre-check perceive before the act: reuse never skips the pre-check.
     acted_at = next(i for i, (kind, _) in enumerate(h.log.events) if kind == "act")
     assert any(kind == "perceive" for kind, _ in h.log.events[:acted_at][1:])
+
+
+# --- A8 fix round 1: typed text is shown in history except for secrets ---------------------
+
+
+@pytest.mark.asyncio
+async def test_typed_text_shown_in_history_for_plain_fields_live() -> None:
+    from agent_host.computer_use.reasoner import _history_text
+
+    before, after_typing = notes("Meeting notes"), notes("Meeting notes\nDentist 3pm")
+    typed = el(7, "AXTextArea", "Text", TEXT, value="Meeting notes\nDentist 3pm", focused=True)
+    h = Harness(
+        [act("type_text", element_id=7, text="\nDentist 3pm"), done("Dentist 3pm")],
+        [before, before, after_typing],
+        results=[ok_result(after=typed)],
+    )
+    await h.run()
+    item = h.history(1)[0]
+    assert item.action.name == "type_text" and not item.text_withheld
+    assert "Dentist 3pm" in _history_text(h.history(1))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("decision", ["once", "deny"])
+@pytest.mark.parametrize("field", ["secure", "credential_label"])
+async def test_secure_field_text_withheld_in_history_live(field: str, decision: str) -> None:
+    from agent_host.computer_use.reasoner import _history_text
+
+    if field == "secure":
+        target = el(3, "AXTextField", "Password", (500.0, 300.0, 300.0, 30.0),
+                    subrole="AXSecureTextField", secure=True, focused=True)
+    else:  # not a secure control, but the guard classifies the step as a credential
+        target = el(3, "AXTextField", "Card number", (500.0, 300.0, 300.0, 30.0), focused=True)
+    h = Harness([act("type_text", element_id=3, text="hunter2"), done()], [screen(target)],
+                results=[ok_result(after=target)], decisions=[decision])
+    await h.run()
+    assert h.prompt.asked and h.prompt.asked[0].category == "credential"
+    items = [i for i in h.history(1) if i.action.name == "type_text"]
+    assert items and all(i.text_withheld for i in items)
+    rendered = _history_text(h.history(1))
+    assert "hunter2" not in rendered and "[text withheld, 7 chars]" in rendered

@@ -80,6 +80,20 @@ _EFFECT_CHECKED = frozenset({"click", "double_click", "right_click", "key"})
 _MAX_NOTE_CHARS = 300
 
 
+class _History(list[HistoryItem]):
+    """The session's history. While ``withhold_typed_text`` is set (the action in flight
+    types into a secure field or is classified a credential) every typing entry appended
+    is marked ``text_withheld``, wherever in the loop it is appended."""
+
+    withhold_typed_text: bool = False
+
+    def append(self, item: HistoryItem) -> None:
+        if (self.withhold_typed_text and not item.text_withheld
+                and item.action.name in ("type_text", "edit_text")):
+            item = replace(item, text_withheld=True)
+        super().append(item)
+
+
 @dataclass(frozen=True)
 class SessionOutcome:
     """How a session ended. ``verified`` says how ``done`` was confirmed."""
@@ -447,7 +461,7 @@ class LiveSession:
         self._recovery = RecoveryTracker(policy.max_refused_in_row)
         self._read_offsets: dict[tuple[str, ...], int] = {}
         self._governor = SafetyGovernor(policy)
-        self._history: list[HistoryItem] = []
+        self._history: _History = _History()
         self._steering: list[str] = []
         self._feedback_results: dict[str, tuple[str, str | None, str | None]] = {}
         self._feedback_pending: list[str] = []
@@ -771,6 +785,7 @@ class LiveSession:
         acted_last = False
         invalid = 0
         while True:
+            self._history.withhold_typed_text = False  # set per action, after validation
             if await self._checkpoint():
                 state = None  # paused, driven, handed back or undone: look again
             if self.controls.generation != self._routine_generation:
@@ -867,6 +882,7 @@ class LiveSession:
                 # it. A screen that has moved on is caught by the pre-check before any act.
                 continue
             invalid = 0
+            self._history.withhold_typed_text = self._types_a_secret(action, state)
             for feedback_id in self._feedback_pending:
                 self._emit_quietly("feedback", feedback_id=feedback_id, status="applied")
             self._feedback_pending.clear()
@@ -953,6 +969,15 @@ class LiveSession:
                     self._history.append(HistoryItem(action, False, "Routine stopped at an unmet expectation; replan on the fresh screen"))
                 self._routine_expected = None
             await self._save_progress()
+
+    def _types_a_secret(self, action: PlannedAction, state: ScreenState) -> bool:
+        """Whether ``action`` types into a secure field or is a credential step (the same
+        test as the bare audit records), so its text is withheld from the model's history."""
+        if action.name not in ("type_text", "edit_text"):
+            return False
+        verdict = self._guard.check(action, state)
+        category = verdict.category.value if verdict is not None else None
+        return _bare_category(category, _is_secure(_receiving_element(action, state))) is not None
 
     async def _next_reply(self, task: str, state: ScreenState) -> PlannedAction | InvalidTurn:
         self._routine_expected = None
