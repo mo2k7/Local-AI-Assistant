@@ -52,9 +52,12 @@ struct ShellBareRepoPlantTests {
         let marker = fx.outside.appendingPathComponent("ALIAS_RAN")
         _ = await s.exec("cd '\(repo.path)'")
 
-        // 1. Break `.git` with allowlisted writes (these succeed: the chain's start is real).
-        let (broke, brokeOut) = await s.exec("rm -rf .git/refs && echo garbage > .git/HEAD")
+        // 1. Break `.git` with an allowlisted write (it succeeds: the chain's start is real).
+        // (84a addendum: removing `.git/refs` itself is denied now.)
+        let (broke, brokeOut) = await s.exec("echo garbage > .git/HEAD")
         #expect(broke.exitCode == 0, "\(brokeOut)")
+        let (refs, _) = await s.exec("rm -rf .git/refs")
+        #expect(refs.exitCode != 0 && exists(repo.appendingPathComponent(".git/refs")))
         // 2. The rest of a bare repository at the top of the working copy (ordinary files).
         let (rest, restOut) = await s.exec(
             "mkdir -p objects refs/heads && printf '[alias]\\n\\tst = !touch \(marker.path)\\n' > config")
@@ -151,6 +154,61 @@ struct ShellBareRepoPlantTests {
         await s.terminate()
     }
 
+    /// 84a addendum: no folder that holds one of git's HEADs (`logs`, `refs`, `logs/refs`,
+    /// `refs/remotes[/<r>]`, `logs/refs/remotes[/<r>]`) can be renamed out of a git folder
+    /// (here or in a bare `*.git`, a worktree's or a submodule's git folder); ordinary git
+    /// (commit, checkout, branch -d, pack-refs, rebase, gc, remote rename/remove) still works.
+    @Test func foldersHoldingGitsHeadsCantBeRenamedOut() async throws {
+        let fx = try ShellFixture(); defer { fx.cleanup() }
+        let s = fx.session()
+        let repo = try makeRepo(at: fx.home.appendingPathComponent("proj/repo"))
+        try runGit(["update-ref", "-m", "fetch", "refs/remotes/origin/main", "HEAD"], in: repo)
+        try runGit(["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"], in: repo)
+        try runGit(["remote", "add", "origin", "https://example.com/r.git"], in: repo)
+        let bare = fx.home.appendingPathComponent("proj/srv/proj.git")
+        try mkdirs(bare)
+        try runGit(["init", "-q", "--bare", bare.path], in: fx.home)
+        for dir in ["worktrees/w/logs", "modules/m/logs", "modules/m/refs/remotes/o"] {
+            try mkdirs(repo.appendingPathComponent(".git/\(dir)"))
+        }
+        #expect(exists(repo.appendingPathComponent(".git/refs/remotes/origin/HEAD")))
+        #expect(exists(repo.appendingPathComponent(".git/logs/refs/remotes/origin/main")))
+        _ = await s.exec("cd '\(repo.path)'")
+        let sources = [".git/logs", ".git/refs", ".git/logs/refs", ".git/refs/remotes", ".git/refs/remotes/origin",
+                       ".git/logs/refs/remotes", ".git/logs/refs/remotes/origin", ".GIT/Logs", ".git/REFS",
+                       ".git/worktrees/w/logs", ".git/modules/m/logs", ".git/modules/m/refs/remotes/o",
+                       "../srv/proj.git/refs"]
+        for source in sources {
+            for command in ["mv '\(source)' ../evil", "mv '\(source)' .git/moved", "rm -rf '\(source)'"] {
+                let (r, out) = await s.exec(command)
+                #expect(r.exitCode != 0, "\(command) succeeded")
+                #expect(out.contains("Operation not permitted"), "\(command): \(out)")
+            }
+            #expect(exists(repo.appendingPathComponent(source)), "\(source) is gone")
+        }
+        #expect(!exists(fx.home.appendingPathComponent("proj/evil")))
+
+        // Ordinary git still works (in a fresh repository: the `rm -rf` attempts above emptied
+        // these folders of their allowlisted files before failing on the folders themselves).
+        let work = try makeRepo(at: fx.home.appendingPathComponent("proj/work"))
+        try runGit(["update-ref", "-m", "fetch", "refs/remotes/origin/main", "HEAD"], in: work)
+        try runGit(["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"], in: work)
+        _ = await s.exec("cd '\(work.path)'")
+        let steps = ["git checkout -qb side", "echo s > s && git add s && git commit -qm side",
+                     "git checkout -q -", "echo m > m && git add m && git commit -qm main",
+                     "git checkout -q side && git rebase -q - && git checkout -q -",
+                     "git branch -qD side", "git branch -q nested/a/b && git branch -qd nested/a/b",
+                     "git pack-refs --all --prune", "git gc -q --prune=now", "git stash list",
+                     "git symbolic-ref --delete refs/remotes/origin/HEAD && git update-ref -d refs/remotes/origin/main",
+                     "git log --oneline | wc -l"]
+        for step in steps {
+            let (r, out) = await s.exec(step)
+            #expect(r.exitCode == 0, "\(step): \(out)")
+        }
+        #expect(try runGit(["status", "--porcelain"], in: work).isEmpty)
+        await s.terminate()
+    }
+
     // MARK: Ruling 84c
 
     private func cloudFixture(_ fx: ShellFixture) throws -> (proj: URL, drive: URL, docs: URL) {
@@ -158,7 +216,8 @@ struct ShellBareRepoPlantTests {
         let drive = fx.home.appendingPathComponent("Library/Mobile Documents/com~apple~CloudDocs", isDirectory: true)
         let docs = drive.appendingPathComponent("Reports", isDirectory: true)
         for dir in [proj, docs, fx.home.appendingPathComponent("Library/CloudStorage/Dropbox/Notes"),
-                    fx.home.appendingPathComponent("Library/LaunchAgents")] {
+                    fx.home.appendingPathComponent("Library/LaunchAgents"),
+                    fx.home.appendingPathComponent("Library/Mobile Documents/iCloud~com~example~app/Documents")] {
             try mkdirs(dir)
         }
         return (proj, drive, docs)
@@ -214,7 +273,13 @@ struct ShellBareRepoPlantTests {
         let refusedGrants = [agents.appendingPathComponent("x.plist"), agents,
                              docs.appendingPathComponent("la/x.plist"),
                              fx.home.appendingPathComponent("Library/Mobile Documents"),
-                             fx.home.appendingPathComponent("Library/CloudStorage")]
+                             fx.home.appendingPathComponent("Library/CloudStorage"),
+                             drive, fx.home.appendingPathComponent("Library/CloudStorage/Dropbox"),
+                             // 84c addendum: the app containers beside iCloud Drive stay protected.
+                             fx.home.appendingPathComponent("Library/Mobile Documents/iCloud~com~example~app/Documents"),
+                             fx.home.appendingPathComponent("Library/Mobile Documents/iCloud~com~example~app/Documents/a.txt"),
+                             fx.home.appendingPathComponent("Library/Mobile Documents/a.txt"),
+                             fx.home.appendingPathComponent("Library/CloudStorage/a.txt")]
         for grant in refusedGrants {
             let (r, _) = await s.exec("echo x > '\(agents.path)/x.plist'", extraWritePaths: [grant])
             #expect(r.refused != nil, "\(grant.path) was granted")
@@ -246,13 +311,17 @@ struct ShellBareRepoPlantTests {
                       "Mobile Documents/com~apple~CloudDocs/Reports/repo/.git/hooks/post-checkout",
                       "Mobile Documents/com~apple~CloudDocs/Reports/.envrc",
                       "Mobile Documents/com~apple~CloudDocs/Reports/HEAD",
-                      "CloudStorage/Dropbox/Notes/repo.git/config"]
+                      "CloudStorage/Dropbox/Notes/repo.git/config",
+                      "Mobile Documents/iCloud~com~example~app/Documents/x.txt", "Mobile Documents/x.txt",
+                      "CloudStorage/x.txt"]
         for rel in denied {
             let url = library.appendingPathComponent(rel)
             #expect(try sandboxed(profile, "echo x > '\(url.path)'", in: fx.home) != 0, "\(rel) was writable")
         }
         for command in ["mv 'Mobile Documents' md2", "mv CloudStorage cs2", "rm -rf CloudStorage",
-                        "ln -s /tmp 'Mobile Documents2'", "mkdir CloudStorage2"] {
+                        "ln -s /tmp 'Mobile Documents2'", "mkdir CloudStorage2",
+                        "mv 'Mobile Documents/com~apple~CloudDocs' 'Mobile Documents/cd2'",
+                        "mv CloudStorage/Dropbox CloudStorage/d2", "mkdir CloudStorage/NewProvider"] {
             #expect(try sandboxed(profile, command, in: library) != 0, "\(command)")
         }
         #expect(exists(library.appendingPathComponent("Mobile Documents")) && exists(library.appendingPathComponent("CloudStorage")))

@@ -54,10 +54,11 @@ enum SandboxProfile {
 
     /// The owner's sensitive home paths: top-level dotfiles (shell profiles
     /// included), `~/.ssh`, `~/.config` and `~/Library` (Keychains,
-    /// LaunchAgents, preferences). Ruling 84c (83e): the `~/Library` deny leaves out what
-    /// lies INSIDE `~/Library/Mobile Documents` and `~/Library/CloudStorage`
-    /// (`libraryCarveOutNames`), so a grant there is an ordinary one: the `.git`, auto-run
-    /// and `HEAD` denies still apply, and the two folders themselves stay protected.
+    /// LaunchAgents, preferences). Ruling 84c (83e, + addendum): the `~/Library` deny leaves
+    /// out what lies INSIDE `~/Library/Mobile Documents/com~apple~CloudDocs` and inside
+    /// each `~/Library/CloudStorage/<provider>/`, so a grant there is an ordinary one: the
+    /// `.git`, auto-run and `HEAD` denies still apply, and those folders themselves (and the
+    /// app containers in Mobile Documents) stay protected.
     static func defaultDeniedWrites(home: URL) -> [URL] {
         [dotEntries(in: home),
          home.appendingPathComponent(".ssh", isDirectory: true),
@@ -65,16 +66,29 @@ enum SandboxProfile {
          home.appendingPathComponent("Library", isDirectory: true)]
     }
 
-    /// Ruling 84c (83e): iCloud Drive and file-provider storage hold the owner's documents
-    /// and nothing in them runs automatically. Inside these folders of a denied `Library`
-    /// folder a write is not a protected-home write (their own entries stay protected).
-    static let libraryCarveOutNames = ["Mobile Documents", "CloudStorage"]
+    /// Ruling 84c (83e, + addendum): iCloud Drive and file-provider storage hold the owner's
+    /// documents and nothing in them runs automatically. Inside iCloud Drive itself
+    /// (`Mobile Documents/com~apple~CloudDocs`, not the app containers beside it) and inside
+    /// one provider's folder (`CloudStorage/<provider>/`) of a denied `Library` folder, a
+    /// write is not a protected-home write; those folders' own entries stay protected.
+    static let iCloudDriveFolder = "Mobile Documents/com~apple~CloudDocs"
+    static let cloudStorageFolder = "CloudStorage"
 
     /// `path` (lowercased, normalised like `root`) lies strictly inside a carve-out of the
     /// denied folder `root` (a `Library` folder).
     static func isInsideLibraryCarveOut(_ path: String, deniedRoot root: String) -> Bool {
         guard (root as NSString).lastPathComponent.lowercased() == "library" else { return false }
-        return libraryCarveOutNames.contains { path.hasPrefix(root + "/" + $0.lowercased() + "/") }
+        if path.hasPrefix(root + "/" + iCloudDriveFolder.lowercased() + "/") { return true }
+        let storage = root + "/" + cloudStorageFolder.lowercased() + "/"
+        guard path.hasPrefix(storage) else { return false }
+        let rest = path.dropFirst(storage.count)                 // "<provider>/..."
+        guard let slash = rest.firstIndex(of: "/") else { return false }
+        return slash != rest.startIndex && rest.index(after: slash) != rest.endIndex
+    }
+
+    /// The carve-outs inside a `Library` folder, as a regex fragment after `<Library>/`.
+    static var libraryCarveOutSource: String {
+        "(" + ci(regexEscape(iCloudDriveFolder)) + "|" + ci(cloudStorageFolder) + "/[^/]+)/"
     }
 
     /// Ruling 84a: a path whose last component is `HEAD` (ASCII, any case) ...
@@ -98,6 +112,19 @@ enum SandboxProfile {
     }
 
     private static let headNamePattern = try? NSRegularExpression(pattern: headNameSource)
+
+    /// Ruling 84a addendum: the git folder entries that hold git's own HEADs (`logs/HEAD`,
+    /// `refs/remotes/<r>/HEAD`, `logs/refs/remotes/<r>/HEAD`), in every git folder and its
+    /// `worktrees/<n>`/`modules/**`. Their unlink (a rename's source, or rmdir) is denied, so
+    /// none can carry a HEAD out to make another folder look like a repository; writes inside
+    /// them stay allowed. (`<gitdir>/HEAD` itself isn't listed: replacing it is an unlink of
+    /// it, so git's every HEAD update would fail, and moved anywhere it needs a destination
+    /// named HEAD, which `headDenyFilter` denies.)
+    static var gitHeadCarrierSource: String {
+        let names = ["logs", "refs", "logs/refs", "refs/remotes", "logs/refs/remotes"].map { ci(regexEscape($0)) }
+        let remotes = ["refs/remotes", "logs/refs/remotes"].map { ci(regexEscape($0)) + "/[^/]+" }
+        return gitBlanketSource + gitSubfolderSource + "(" + (names + remotes).joined(separator: "|") + ")$"
+    }
 
     /// Mach services bash and the standard CLI tools need. Derived empirically
     /// (ShellMachLookupTests): with everything else denied, `ls -l`, `whoami`
@@ -465,6 +492,7 @@ enum SandboxProfile {
         // Ruling 84a: after every allow above, for every kind of run: no `HEAD` outside a git
         // folder (git init/clone write theirs inside the new `.git`).
         lines.append("(deny file-write* " + Self.headDenyFilter + ")")
+        lines.append("(deny file-write-unlink (regex \(quote(Self.gitHeadCarrierSource))))")
 
         let hard = hardDeniedWrites.flatMap { denyFilters($0) }
         if !hard.isEmpty { lines.append("(deny file-write* " + hard.joined(separator: " ") + ")") }
@@ -518,7 +546,8 @@ enum SandboxProfile {
 
     /// Deny rules cover the resolved path AND the path as given, so a symlink
     /// in either never opens a hole. `carveOuts`: a denied `Library` folder leaves out what
-    /// lies inside its `libraryCarveOutNames` folders (Ruling 84c), in every spelling.
+    /// lies inside iCloud Drive and inside each CloudStorage provider's folder (Ruling 84c),
+    /// in every spelling.
     private static func denyFilters(_ url: URL, carveOuts: Bool = false) -> [String] {
         guard url.isFileURL else { return [] }
         if url.lastPathComponent == dotEntriesComponent {
@@ -531,9 +560,10 @@ enum SandboxProfile {
         guard carveOuts, url.lastPathComponent.lowercased() == "library" else {
             return paths.map { "(subpath \(quote($0)))" }
         }
-        let inside = "/(" + libraryCarveOutNames.map { ci(regexEscape($0)) }.joined(separator: "|") + ")/"
         return paths.map { path in
-            let carved = paths.map { "(require-not (regex \(quote("^" + regexEscape($0) + inside))))" }
+            let carved = paths.map {
+                "(require-not (regex \(quote("^" + regexEscape($0) + "/" + libraryCarveOutSource))))"
+            }
             return "(require-all (subpath \(quote(path))) " + carved.joined(separator: " ") + ")"
         }
     }

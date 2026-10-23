@@ -131,3 +131,48 @@ def test_a_write_into_cloud_storage_is_an_ordinary_grant(tmp_path, folder) -> No
         r = classify(f"cp a.txt '{docs}/repo/{target}'", cwd=home / "proj",
                      allowed_roots=[home / "proj"], home=home)
         assert any(reason in x for x in r.reasons) and r.outside_writes == (), (target, r)
+
+
+# --- Ruling 84a addendum: nothing moves out of a git folder --------------------------------
+
+
+@pytest.mark.parametrize("command", [
+    "mv .git/logs evil", "mv .git/refs evil", "mv .git/logs/refs evil",
+    "mv .git/refs/remotes/origin evil", "mv .GIT/Logs evil", "mv .git/refs/heads/x ../other/x",
+    "mv -t evil .git/logs", "mv .git/HEAD notes",
+])
+def test_a_move_out_of_a_git_folder_is_refused(world, command) -> None:
+    from agent_host.adapters.tools.shell.classifier import GIT_MOVE_OUT_REFUSAL
+
+    home, proj = world
+    (proj / "evil").mkdir()
+    r = classify(command, cwd=proj, allowed_roots=[proj], home=home)
+    assert r.refusal is not None and r.refusal.startswith(GIT_MOVE_OUT_REFUSAL.split("{")[0]), r
+
+
+@pytest.mark.parametrize("command", [
+    "mv .git/refs/heads/a .git/refs/heads/b", "mv notes.txt other.txt", "mv src/a.txt docs/",
+])
+def test_moves_within_or_outside_git_folders_are_not_refused_for_it(world, command) -> None:
+    home, proj = world
+    r = classify(command, cwd=proj, allowed_roots=[proj], home=home)
+    assert r.refusal is None or "out of a repository" not in r.refusal, r
+
+
+# --- Ruling 84c addendum: only iCloud Drive itself and inside a provider's folder ------------
+
+
+@pytest.mark.parametrize("rel", [
+    "Mobile Documents/iCloud~com~example~app/Documents/a.txt",
+    "Mobile Documents/com~apple~TextEdit/Documents/a.rtf",
+    "Mobile Documents/a.txt",
+    "CloudStorage/a.txt",
+])
+def test_app_containers_beside_icloud_drive_stay_protected(tmp_path, rel) -> None:
+    home = tmp_path.resolve() / "home"
+    target = home / "Library" / rel
+    target.parent.mkdir(parents=True)
+    (home / "proj").mkdir()
+    r = classify(f"cp a.txt '{target}'", cwd=home / "proj", allowed_roots=[home / "proj"],
+                 home=home)
+    assert "writes a protected file" in r.reasons, r

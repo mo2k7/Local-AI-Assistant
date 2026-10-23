@@ -1475,7 +1475,7 @@
     ]
   },
   "home_protected": {
-    "comment": "Ruling 83e: home paths a write is protected for (the classifier's _is_protected_home): top-level home dot entries and ~/Library, EXCEPT inside ~/Library/Mobile Documents and ~/Library/CloudStorage (iCloud Drive and file providers hold the owner's documents and nothing there runs automatically). The .git, sensitive-name and PEM rules still apply inside them.",
+    "comment": "Rulings 83e and 84c (+ addendum): home paths a write is protected for (the classifier's _is_protected_home; the app's SandboxProfile.isProtected): top-level home dot entries and ~/Library, EXCEPT inside ~/Library/Mobile Documents/com~apple~CloudDocs (iCloud Drive) and inside one provider's folder ~/Library/CloudStorage/<provider>/ (iCloud Drive and file providers hold the owner's documents and nothing there runs automatically). Those folders themselves, and the app containers beside iCloud Drive in Mobile Documents, stay protected. The .git, sensitive-name and PEM rules still apply inside them.",
     "protected": [
       "{home}/.zshrc",
       "{home}/.ssh/config",
@@ -1484,12 +1484,20 @@
       "{home}/Library/Mobile Documents",
       "{home}/Library/CloudStorage",
       "{home}/library/mobile documents",
-      "{home}/Library/Keychains/login.keychain-db"
+      "{home}/Library/Keychains/login.keychain-db",
+      "{home}/Library/Mobile Documents/com~apple~CloudDocs",
+      "{home}/Library/Mobile Documents/x.txt",
+      "{home}/Library/Mobile Documents/iCloud~com~example~app/Documents/x.txt",
+      "{home}/Library/Mobile Documents/com~apple~TextEdit/Documents/x.rtf",
+      "{home}/Library/CloudStorage/Dropbox",
+      "{home}/Library/CloudStorage/x.txt"
     ],
     "allowed": [
       "{home}/Library/Mobile Documents/com~apple~CloudDocs/report.docx",
       "{home}/Library/CloudStorage/Dropbox/notes.txt",
       "{home}/LIBRARY/Mobile Documents/com~apple~CloudDocs/x",
+      "{home}/Library/Mobile Documents/COM~APPLE~CLOUDDOCS/Reports/a.txt",
+      "{home}/Library/CloudStorage/GoogleDrive-me@example.com/My Drive/a.txt",
       "{home}/Documents/a.txt",
       "{home}/proj/.env"
     ]

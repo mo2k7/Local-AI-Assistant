@@ -122,19 +122,31 @@ shell can't write (not inside `allowed_roots` or a shared temp folder, except sa
   such a path: its classifier gives the reason "creates or changes a file named HEAD outside
   a .git folder …" and no grant, and computer use refuses it before running. Shared rule:
   `grant_rules.json` `head_name_paths` (`classifier.head_write_denied` /
-  `SandboxProfile.headWriteDenied`). Owner recommendation: `git config --global
-  safe.bareRepository explicit`, git's own defence against this class;
+  `SandboxProfile.headWriteDenied`). 84a addendum (the rename route): a folder renamed out
+  of a git folder can carry one of git's own HEADs without any path ending in `HEAD` being
+  written, so the profile also denies the unlink (a rename's source, or `rmdir`) of `logs`,
+  `refs`, `logs/refs`, `refs/remotes`, `logs/refs/remotes`, `refs/remotes/<r>` and
+  `logs/refs/remotes/<r>` in every git folder (and its `worktrees/<n>`/`modules/**`); writes
+  inside them stay allowed, and git tolerates the empty folder an `update-ref -d` can leave.
+  `<gitdir>/HEAD` itself is not on that list: replacing it (git's lockfile rename) is an
+  unlink of it, so the deny would break every checkout, and moved anywhere it needs a
+  destination named `HEAD`, which is denied. The backend refuses an `mv` whose source is
+  inside a git folder (not a git folder's own entry) and whose destination is outside one
+  ("it would move … out of a repository's .git folder …"). Owner recommendation: `git
+  config --global safe.bareRepository explicit`, git's own defence against this class;
 - grant an `extra_write_paths` entry that is a folder, or doesn't exist yet, as a subtree
   and an existing file exactly, then emit the protected-path denies and the `.git`
   allowlist again (home dotfiles and dot-folders, `~/.ssh`, `~/.config`, `~/Library`,
   the `.git` entry and everything in it but the allowlist, `.envrc`/`.direnv`), so a
-  grant never re-opens anything protected beneath it. Ruling 84c (83e): the `~/Library`
-  deny leaves out what lies INSIDE `~/Library/Mobile Documents` (iCloud Drive) and
-  `~/Library/CloudStorage` (file providers), in every spelling, so a grant there (a
-  folder or an exact file, after the same resolved-path and symlink checks) is an ordinary
-  one: the `.git`, auto-run (`.envrc`/`.direnv`) and `HEAD` denies still apply there, the
-  two folders' own entries stay protected (no grant of either folder, no rename or
-  removal), and the rest of `~/Library` (`LaunchAgents`, `Preferences`, …) stays denied.
+  grant never re-opens anything protected beneath it. Ruling 84c (83e, + addendum): the
+  `~/Library` deny leaves out what lies INSIDE `~/Library/Mobile Documents/com~apple~CloudDocs`
+  (iCloud Drive) and inside each provider's folder `~/Library/CloudStorage/<provider>/`
+  (file providers), in every spelling, so a grant there (a folder or an exact file, after
+  the same resolved-path and symlink checks) is an ordinary one: the `.git`, auto-run
+  (`.envrc`/`.direnv`) and `HEAD` denies still apply there. Those folders' own entries stay
+  protected (no grant of them, no rename or removal), as do the app containers beside iCloud
+  Drive in `Mobile Documents` (`iCloud~com~…`, `com~apple~TextEdit`, …) and the rest of
+  `~/Library` (`LaunchAgents`, `Preferences`, …).
   The backend's classifier treats the same paths as ordinary writes (`grant_rules.json`
   `home_protected`, checked on both sides); refuse any entry inside a `.git`
   (or a `.git` itself) except in a `git_argv` run; an exactly named protected FILE

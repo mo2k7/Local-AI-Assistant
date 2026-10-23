@@ -1167,6 +1167,13 @@ PROTECTED_GRANT_REFUSAL = (
     "an exact file instead (such as ~/.zshrc), or use a new folder or one inside your "
     "allowed folders."
 )
+#: Ruling 84a addendum: a folder moved out of a git folder can carry git's HEAD (logs/, refs/,
+#: refs/remotes/<r>/) and make the folder it lands in look like a repository.
+GIT_MOVE_OUT_REFUSAL = (
+    "it would move {path} out of a repository's .git folder (an entry from there can carry "
+    "git's HEAD and make another folder look like a repository), so it can't be approved. "
+    "Use git commands for repository changes."
+)
 PROGRAM_FOLDER_REFUSAL = (
     "it would write {path}, inside a system or program folder (programs the owner runs live "
     "there), so it can't be approved. Work inside your allowed folders instead."
@@ -1495,11 +1502,14 @@ class _Analysis:
         if not p.startswith(h + "/"):
             return False
         parts = p[len(h) + 1:].split("/")
-        # Ruling 83e: iCloud Drive and file-provider folders hold the owner's documents and
-        # nothing in them runs automatically: inside them a write is an ordinary one (the
+        # Rulings 83e/84c (+ addendum): iCloud Drive and file-provider folders hold the owner's
+        # documents and nothing in them runs automatically: inside iCloud Drive itself
+        # (Mobile Documents/com~apple~CloudDocs, not the apps' containers beside it) and
+        # inside one provider's folder under CloudStorage a write is an ordinary one (the
         # .git and sensitive-name rules still apply).
-        if (len(parts) > 2 and parts[0] == "library"
-                and parts[1] in ("mobile documents", "cloudstorage")):
+        if len(parts) > 3 and parts[0] == "library" and (
+                (parts[1] == "mobile documents" and parts[2] == "com~apple~clouddocs")
+                or parts[1] == "cloudstorage"):
             return False
         return parts[0].startswith(".") or parts[0] == "library"
 
@@ -2443,6 +2453,16 @@ class _Analysis:
             else:
                 dest, sources, is_dir = ".", positionals, True
             if name == "mv":
+                # Ruling 84a addendum: nothing moves out of a git folder (a git folder's own
+                # entry is the .git rule's: the sandbox never renames it).
+                dests = [p for p in self._resolve_all(dest) if p is not None]
+                for src in sources:
+                    for path in self._resolve_all(src):
+                        if (path is not None and inside_git_dir(path)
+                                and not apfs_fold(str(path)).endswith(".git")
+                                and any(not inside_git_dir(d) for d in dests)):
+                            self.refuse(GIT_MOVE_OUT_REFUSAL.format(path=path))
+                            return
                 for src in sources:  # moving removes the source
                     self.write(src)
             if no_target_dir:
