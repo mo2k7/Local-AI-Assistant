@@ -42,6 +42,10 @@ class SessionPolicy:
     # One run_shell act (Ruling 111); the app kills the command at the act's expiry.
     shell_act_timeout_s: float = DEFAULT_SHELL_ACT_TIMEOUT_S
     max_refused_in_row: int = 3          # stale / previously-denied proposals in a row
+    # After a click, double_click, key or navigate that left the screen unchanged: wait this
+    # long, look once more (text only), and only then call it "no visible effect". Agent
+    # time, not owner wait. 0 turns the settle re-read off.
+    settle_ms: int = 300
 
     @classmethod
     def from_environment(cls) -> "SessionPolicy":

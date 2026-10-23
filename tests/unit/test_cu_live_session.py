@@ -210,8 +210,8 @@ async def test_audit_happens_before_act() -> None:
     typed = el(7, "AXTextArea", "Text", TEXT, value="ab", focused=True)
     h = Harness(
         [act("type_text", element_id=7, text="b"), act("key", combo="cmd+s"), done()],
-        # start, pre-check, post | key pre-check, post | final
-        [state, state, notes("ab"), notes("ab"), notes("ab"),
+        # start, pre-check, post | key pre-check, post, settle | final
+        [state, state, notes("ab"), notes("ab"), notes("ab"), notes("ab"),
          screen(el(7, "AXTextArea", "Text", TEXT, value="ab"), title="Saved")],
         results=[ok_result(after=typed), ok_result()],
         decisions=["once"],
@@ -2008,3 +2008,201 @@ async def test_ignored_note_says_why_an_invalid_call_was_ignored() -> None:
     assert run.histories[1][0].note == (
         "Only the first action ran; ignored: "
         "click (invalid: element #99 is not in the current element list), key")
+
+
+# --- A5: a settle re-read before "no visible effect" -------------------------------------
+
+
+def _settle_screens() -> tuple[ScreenState, ScreenState]:
+    button = el(3, "AXButton", "Refresh", (500.0, 160.0, 48.0, 24.0))
+    return screen(button), screen(button, title="Untitled - Refreshed")
+
+
+def _settle_policy(**overrides: Any) -> SessionPolicy:
+    return SessionPolicy(perceive_timeout_s=0.5, settle_ms=overrides.pop("settle_ms", 20),
+                         **overrides)
+
+
+def test_settle_default_is_300_ms() -> None:
+    assert SessionPolicy().settle_ms == 300
+
+
+@pytest.mark.asyncio
+async def test_late_change_counts_as_effect() -> None:
+    before, changed = _settle_screens()
+    # initial, pre-check, post (nothing yet), settle read (changed), full perceive.
+    h = Harness([act("click", element_id=3), done()], [before, before, before, changed],
+                policy=_settle_policy())
+    outcome = await h.run()
+
+    assert outcome.ok, outcome.error
+    assert len(h.actuator.payloads) == 1  # never clicked again
+    item = h.history(1)[0]
+    assert item.ok and item.note == ""
+    # The settle read is text only; the change is then taken in full.
+    assert h.screen.want_image[:5] == [True, False, True, False, True]
+    assert h.reasoner.calls[1]["state"] is changed  # planned on the full late state
+    assert sum(h.session._recovery.failures.values()) == 0
+
+
+@pytest.mark.asyncio
+async def test_late_change_on_a_key_replaces_the_no_visible_change_note() -> None:
+    before, changed = _settle_screens()
+    h = Harness([act("key", combo="cmd+c"), done()], [before, before, before, changed],
+                policy=_settle_policy())
+    outcome = await h.run()
+    assert outcome.ok, outcome.error
+    item = h.history(1)[0]
+    assert item.ok and item.note == ""
+    assert h.reasoner.calls[1]["state"] is changed
+
+
+@pytest.mark.asyncio
+async def test_no_change_still_reports_no_effect() -> None:
+    before, _ = _settle_screens()
+    h = Harness([act("click", element_id=3), done()], [before], policy=_settle_policy())
+    outcome = await h.run()
+
+    assert outcome.ok, outcome.error
+    assert len(h.actuator.payloads) == 1
+    item = h.history(1)[0]
+    assert not item.ok and item.note == "The action had no visible effect."
+    # Initial, pre-check, post, then the one settle read.
+    assert h.screen.want_image[:4] == [True, False, True, False]
+    # The "no visible effect" accounting is the one it always was: one failure, recorded.
+    assert sum(h.session._recovery.failures.values()) == 1
+
+
+@pytest.mark.asyncio
+async def test_no_change_on_a_key_keeps_its_note() -> None:
+    before, _ = _settle_screens()
+    h = Harness([act("key", combo="cmd+c"), done()], [before], policy=_settle_policy())
+    await h.run()
+    item = h.history(1)[0]
+    assert item.ok and item.note == "No visible change on screen after the key press."
+
+
+@pytest.mark.asyncio
+async def test_settle_once_per_action() -> None:
+    before, changed = _settle_screens()
+    third = screen(el(3, "AXButton", "Refresh", (500.0, 160.0, 48.0, 24.0)),
+                   title="Untitled - Again")
+    # Nothing changes: exactly one settle read, not a poll.
+    quiet = Harness([act("click", element_id=3), done()], [before], policy=_settle_policy())
+    await quiet.run()
+    assert quiet.screen.want_image[:5].count(False) == 2  # the pre-check and the settle
+    assert quiet.screen.want_image[3] is False  # the settle ...
+    assert quiet.screen.want_image[4] is True  # ... then the plan's own screen, no second one
+
+    # The screen keeps changing: still one settle read, then one full perceive.
+    busy = Harness([act("click", element_id=3), done()],
+                   [before, before, before, changed, third], policy=_settle_policy())
+    await busy.run()
+    assert busy.screen.want_image[:6] == [True, False, True, False, True, True]
+    assert busy.screen.want_image[3:5] == [False, True]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("step", "settles"),
+    [
+        (act("click", element_id=3), True),
+        (act("double_click", element_id=3), True),
+        (act("key", combo="cmd+c"), True),
+        (act("navigate", url="https://example.com/next"), True),
+        (act("scroll", element_id=3, direction="down"), False),
+        (act("type_text", element_id=3, text="x"), False),
+    ],
+)
+async def test_settle_only_after_click_double_click_key_and_navigate(
+    step: Any, settles: bool
+) -> None:
+    field = el(3, "AXTextField", "Search", (500.0, 160.0, 200.0, 24.0), focused=True)
+    before = screen(field, app="Safari", bundle="com.apple.Safari", url="https://example.com/")
+
+    async def perceives(settle_ms: int) -> list[bool]:
+        h = Harness([step, done()], [before], decisions=["once"],
+                    policy=_settle_policy(settle_ms=settle_ms))
+        await h.run()
+        assert len(h.actuator.payloads) == 1
+        return h.screen.want_image
+
+    plain, settled = await perceives(0), await perceives(20)
+    # An unchanged screen costs one more text-only perceive, and only for these actions.
+    assert len(settled) - len(plain) == (1 if settles else 0)
+    assert settled.count(False) - plain.count(False) == (1 if settles else 0)
+    assert settled.count(True) == plain.count(True)
+
+
+@pytest.mark.asyncio
+async def test_no_settle_on_a_canvas_app_or_with_settle_off() -> None:
+    canvas = screen(app="Figma", bundle="com.figma.Desktop", tier="canvas")
+    seen: list[list[bool]] = []
+    for settle_ms in (0, 20):
+        c = Harness([act("click", x=600, y=400, why_coordinates="canvas app"), done()],
+                    [canvas], decisions=["once"], policy=_settle_policy(settle_ms=settle_ms))
+        await c.run()
+        seen.append(c.screen.want_image)
+    assert seen[0] == seen[1]  # the post-check does not judge a canvas, so nothing to settle
+
+    before, _ = _settle_screens()
+    off = Harness([act("click", element_id=3), done()], [before],
+                  policy=_settle_policy(settle_ms=0))
+    await off.run()
+    assert off.screen.want_image[3:4] == [True]
+    assert "no visible effect" in off.history(1)[0].note
+
+
+@pytest.mark.asyncio
+async def test_settle_not_counted_as_owner_wait() -> None:
+    before, _ = _settle_screens()
+    h = Harness([act("click", element_id=3), done()], [before],
+                policy=_settle_policy(settle_ms=150))
+    outcome = await h.run()
+    assert outcome.ok, outcome.error
+    assert h.session._owner_wait == 0.0
+
+    # It is agent time: it counts against the agent-time limit like any other work.
+    limited = Harness([act("click", element_id=3), done()], [before],
+                      policy=_settle_policy(settle_ms=300, max_agent_seconds=0.1))
+    result = await limited.run()
+    assert not result.ok and "agent time" in result.error
+    assert limited.session._owner_wait == 0.0
+
+
+@pytest.mark.asyncio
+async def test_settle_interrupted_by_stop() -> None:
+    before, _ = _settle_screens()
+    h = Harness([act("click", element_id=3), done()], [before],
+                policy=_settle_policy(settle_ms=5000))
+    task = asyncio.create_task(h.run())
+    while h.screen.count < 3:  # initial, pre-check, post: now in the settle wait
+        await asyncio.sleep(0.005)
+    await asyncio.sleep(0.05)
+    started = asyncio.get_running_loop().time()
+    h.session.controls.stop()
+    outcome = await task
+    assert asyncio.get_running_loop().time() - started < 1.0
+    assert outcome.error == "Stopped by the owner"
+    assert h.screen.count == 3  # no settle read after the stop
+
+
+@pytest.mark.asyncio
+async def test_settle_interrupted_by_take_over_leaves_the_click_unverified() -> None:
+    before, _ = _settle_screens()
+    h = Harness([act("click", element_id=3), done()], [before],
+                policy=_settle_policy(settle_ms=5000))
+    task = asyncio.create_task(h.run())
+    while h.screen.count < 3:
+        await asyncio.sleep(0.005)
+    await asyncio.sleep(0.05)
+    started = asyncio.get_running_loop().time()
+    h.session.controls.take_over()
+    await asyncio.sleep(0.05)
+    h.session.controls.hand_back()
+    outcome = await task
+    assert asyncio.get_running_loop().time() - started < 3.0
+    assert outcome.ok, outcome.error
+    clicks = [i for i in h.history(1) if i.action.name == "click"]
+    assert len(clicks) == 1 and not clicks[0].ok and "unverified" in clicks[0].note
+    assert len(h.session._undo_stack) == 1  # recorded once, not again on the interruption
