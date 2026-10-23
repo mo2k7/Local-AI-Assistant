@@ -328,7 +328,10 @@ Semantic selectors contain exact bundle, window title, role, label and optional 
 They must resolve uniquely on fresh state. `observe` waits up to ten seconds for an explicit
 condition without another model call. `sequence` queues 2–5 navigation/read steps, each with a
 fresh selector and expectation; owner input, a guard boundary, mismatch or uncertainty discards
-the remainder. Neither feature changes the selected model or its thinking level.
+the remainder. A queued `type_text` fills one form field per step (mode `insert` or `replace_all`
+only, text with no newline, return or tab, and never a secure field); every step still goes
+through `Guard.check`, the permission check, the fresh pre-check and audit-before-act.
+Neither feature changes the selected model or its thinking level.
 
 `save_progress: true` explicitly requests local encrypted checkpoints in initial approval.
 They contain the task notebook, scope and denial identities, but no screenshots, native handles,

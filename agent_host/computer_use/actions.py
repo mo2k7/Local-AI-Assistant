@@ -399,9 +399,9 @@ _DECLARATIONS: tuple[dict[str, Any], ...] = (
     _decl("observe", "Wait for an exact visible state, without another planning call or any input.",
           {"expect": {"type": "object", "properties": {k: {"type": "string"} for k in ("bundle", "window", "url", "text", "role", "label", "fullscreen")}},
            "timeout_ms": {"type": "integer"}}, ("expect",)),
-    _decl("sequence", "Plan 2–5 navigation/read steps with semantic selectors and an exact expectation after each. No writes, submit keys or approvals can be batched. The queue is discarded at any uncertainty.",
+    _decl("sequence", "Plan 2–5 navigation/read/form-typing steps with semantic selectors and an exact expectation after each. type_text steps may only insert or replace_all single-line text (no newline, return or tab) in a nonsecure field, so a form can be filled in one call. No submit keys or approvals can be batched. The queue is discarded at any uncertainty.",
           {"steps": {"type": "array", "items": {"type": "object", "properties": {
-              "action": {"type": "string", "enum": ["click", "scroll", "read_text", "key"]},
+              "action": {"type": "string", "enum": ["click", "scroll", "read_text", "key", "type_text"]},
               "args": {"type": "object"}, "expect": {"type": "object"}}}}}, ("steps",)),
 )
 
@@ -424,6 +424,8 @@ for _declaration in _DECLARATIONS:
                 "direction": {"type": "string", "enum": ["up", "down", "left", "right"]},
                 "amount": {"type": "integer"},
                 "offset": {"type": "integer"}, "length": {"type": "integer"},
+                "text": {"type": "string", "description": "type_text only: single-line text; no newline, return or tab."},
+                "mode": {"type": "string", "enum": ["insert", "replace_all"], "description": "type_text only (default insert)."},
             }, "additionalProperties": False,
         }
         _steps["items"]["properties"]["expect"] = {
@@ -949,16 +951,26 @@ def _check_observe(name: str, args: Mapping[str, Any]) -> _Result:
     return {"expect": expected, "timeout_ms": timeout}, None
 
 
-def _check_sequence(name: str, args: Mapping[str, Any]) -> _Result:
+def _check_sequence(name: str, args: Mapping[str, Any], state: ScreenState) -> _Result:
     try:
-        return {"steps": validate_plan(args.get("steps"))}, None
+        steps = validate_plan(args.get("steps"))
     except ValueError as exc:
         raise _fail(name, str(exc)) from exc
+    for step in steps:
+        if step["action"] != "type_text":
+            continue
+        try:
+            field = resolve_selector(step["args"]["selector"], state)
+        except ValueError:
+            continue  # not on this screen yet: each step is re-resolved and re-checked live
+        if field.secure or "AXSecureTextField" in (field.role, field.subrole):
+            raise _fail(name, "a secure field can never be typed into from a queued routine")
+    return {"steps": steps}, None
 
 
 _CHECKERS = {
     "observe": lambda n, a, s: _check_observe(n, a),
-    "sequence": lambda n, a, s: _check_sequence(n, a),
+    "sequence": _check_sequence,
     "read_text": _check_document,
     "edit_text": _check_document,
     "click": _check_pointer,
