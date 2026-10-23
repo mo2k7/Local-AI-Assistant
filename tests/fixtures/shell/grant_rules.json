@@ -631,7 +631,7 @@
     ]
   },
   "git_remote_argv": {
-    "comment": "Ruling 77j (M1): remote URLs a config run may record: https://, ssh://, user@host:path, and file:// or absolute local paths inside an allowed folder {root}; a remote NAME where git takes a repository (fetch/push/pull, branch.<n>.remote). Anything else gets no grant.",
+    "comment": "Rulings 77j (M1) and 78f (+ extension): a remote a config run records (remote add/set-url, remote.<n>.url/pushurl, submodule set-url) must be a network URL: https://, ssh:// or user@host:path. Local paths and file:// are refused. A remote-name slot (push -u <r>, fetch/pull --set-upstream <r>, branch.<b>.remote) takes only a remote already configured in the run's repo ('configured_remotes', read from its .git/config with the bounded parse pinned by 'git_config_remotes'); any other word gets the same network-URL check. Anything else gets no grant.",
     "accepted": [
       [
         "git",
@@ -655,20 +655,6 @@
         "add",
         "gh",
         "git@github.com:o/r.git"
-      ],
-      [
-        "git",
-        "remote",
-        "add",
-        "local",
-        "{root}/other.git"
-      ],
-      [
-        "git",
-        "remote",
-        "add",
-        "local",
-        "file://{root}/other.git"
       ],
       [
         "git",
@@ -762,6 +748,32 @@
         "branch",
         "-u",
         "origin/main"
+      ],
+      [
+        "git",
+        "config",
+        "branch.main.remote",
+        "upstream"
+      ],
+      [
+        "git",
+        "push",
+        "--set-upstream",
+        "upstream",
+        "main"
+      ],
+      [
+        "git",
+        "fetch",
+        "--set-upstream",
+        "origin",
+        "main"
+      ],
+      [
+        "git",
+        "config",
+        "branch.dev.remote",
+        "https://example.com/r.git"
       ]
     ],
     "refused": [
@@ -965,7 +977,191 @@
         "--set-upstream",
         "git://h/r",
         "main"
+      ],
+      [
+        "git",
+        "remote",
+        "add",
+        "local",
+        "{root}/other.git"
+      ],
+      [
+        "git",
+        "remote",
+        "add",
+        "local",
+        "file://{root}/other.git"
+      ],
+      [
+        "git",
+        "push",
+        "-u",
+        "bare",
+        "main"
+      ],
+      [
+        "git",
+        "push",
+        "--set-upstream",
+        "Origin",
+        "main"
+      ],
+      [
+        "git",
+        "fetch",
+        "--set-upstream",
+        "bare",
+        "main"
+      ],
+      [
+        "git",
+        "pull",
+        "--set-upstream",
+        "bare",
+        "main"
+      ],
+      [
+        "git",
+        "config",
+        "branch.main.remote",
+        "bare"
+      ],
+      [
+        "git",
+        "config",
+        "set",
+        "branch.main.remote",
+        "local"
+      ],
+      [
+        "git",
+        "remote",
+        "set-url",
+        "origin",
+        "{root}/x.git"
+      ],
+      [
+        "git",
+        "remote",
+        "set-url",
+        "origin",
+        "file://{root}/x.git"
+      ],
+      [
+        "git",
+        "config",
+        "remote.origin.url",
+        "file://{root}/x"
+      ],
+      [
+        "git",
+        "config",
+        "remote.origin.pushurl",
+        "{root}/x"
+      ],
+      [
+        "git",
+        "submodule",
+        "set-url",
+        "s",
+        "{root}/x"
+      ],
+      [
+        "git",
+        "push",
+        "-u",
+        "{root}/bare",
+        "main"
+      ],
+      [
+        "git",
+        "push",
+        "-u",
+        "file://{root}/bare",
+        "main"
+      ],
+      [
+        "git",
+        "config",
+        "branch.main.remote",
+        "{root}/bare"
       ]
+    ],
+    "configured_remotes": [
+      "origin",
+      "upstream"
+    ]
+  },
+  "git_config_remotes": {
+    "comment": "Ruling 78f extension: the bounded parse of a repository's .git/config that finds its configured remotes. A remote counts only from a header-only line [remote \"<name>\"] (name [A-Za-z0-9][A-Za-z0-9._-]*, section name any case) followed, before the next section header, by a url = <non-empty> line (key any case). Any line ending in a backslash, a NUL, or a file over 262144 bytes makes the result empty (fail closed: an unknown name then gets the network-URL check).",
+    "cases": [
+      {
+        "config": "[core]\n\tbare = false\n[remote \"origin\"]\n\turl = https://e.com/r.git\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n[branch \"main\"]\n\tremote = origin\n",
+        "remotes": [
+          "origin"
+        ]
+      },
+      {
+        "config": "[remote \"bare\"]\n\tfetch = +refs/heads/*:refs/remotes/bare/*\n",
+        "remotes": []
+      },
+      {
+        "config": "[remote \"a\"]\n\tURL = https://e.com/a\n[Remote \"b\"]\n  Url=git@h:b\n",
+        "remotes": [
+          "a",
+          "b"
+        ]
+      },
+      {
+        "config": "[remote \"a\"]\n\turl = https://e.com/a\n\tfetch = x \\\n[remote \"b\"]\n\turl = /tmp/b\n",
+        "remotes": []
+      },
+      {
+        "config": "[remote \"x\"] url = https://e.com/x\n",
+        "remotes": []
+      },
+      {
+        "config": "[remote \"x\"]\n\turl =\n",
+        "remotes": []
+      },
+      {
+        "config": "[remote.foo]\n\turl = https://e.com/x\n",
+        "remotes": []
+      },
+      {
+        "config": "[remote \"o\"]\n\t# url = https://e.com/x\n\t; url = https://e.com/y\n",
+        "remotes": []
+      },
+      {
+        "config": "[remote \"a b\"]\n\turl = https://e.com/x\n[remote \"o\\\"x\"]\n\turl = https://e.com/y\n",
+        "remotes": []
+      },
+      {
+        "config": "[remote \"o\"]\n\tfetch = x\n[remote \"o\"]\n\turl = https://e.com/y\n",
+        "remotes": [
+          "o"
+        ]
+      },
+      {
+        "config": "[remote \"o\"]\n[core]\n\turl = https://e.com/y\n",
+        "remotes": []
+      },
+      {
+        "config": "[include]\n\tpath = other.cfg\n[remote \"origin\"]\n\turl = https://e.com/r ; note\n",
+        "remotes": [
+          "origin"
+        ]
+      },
+      {
+        "config": "[remote \"o\"]\n\turl = https://e.com/y\u0000\n",
+        "remotes": []
+      },
+      {
+        "config": "[remote \"up.stream-2\"]\r\n\turl = ssh://git@h/r\r\n",
+        "remotes": [
+          "up.stream-2"
+        ]
+      }
     ]
   }
 }

@@ -69,14 +69,26 @@ private func fixturePathDirs() throws -> [String] {
     #expect(!SandboxProfile.gitDirWriteAllowed("/Users/x/proj/.git"))
 }
 
-/// Ruling 77j (M1): remote URLs a config run may record.
+/// Rulings 77j (M1) and 78f (+ extension): recorded remotes are network URLs; a remote-name
+/// slot takes only a configured remote.
 @Test func appAppliesTheSharedRemoteURLRules() throws {
     let cases = try #require(try rules()["git_remote_argv"] as? [String: Any])
+    let remotes = Set(try #require(cases["configured_remotes"] as? [String]))
     for argv in try #require(cases["accepted"] as? [[String]]) {
-        #expect(ShellSession.gitRemoteProblem(argv.map(fill), roots: [fixtureRoot]) == nil, "\(argv)")
+        #expect(ShellSession.gitRemoteProblem(argv.map(fill), remotes: remotes) == nil, "\(argv)")
     }
     for argv in try #require(cases["refused"] as? [[String]]) {
-        #expect(ShellSession.gitRemoteProblem(argv.map(fill), roots: [fixtureRoot]) != nil, "\(argv)")
+        #expect(ShellSession.gitRemoteProblem(argv.map(fill), remotes: remotes) != nil, "\(argv)")
+    }
+}
+
+/// Ruling 78f extension: the bounded .git/config parse that finds configured remotes.
+@Test func appParsesConfiguredRemotesLikeTheBackend() throws {
+    let section = try #require(try rules()["git_config_remotes"] as? [String: Any])
+    for case let item as [String: Any] in try #require(section["cases"] as? [Any]) {
+        let config = try #require(item["config"] as? String)
+        let remotes = Set(try #require(item["remotes"] as? [String]))
+        #expect(ShellSession.configuredRemotes(config) == remotes, "\(config)")
     }
 }
 

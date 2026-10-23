@@ -1,0 +1,119 @@
+#if os(macOS)
+import Darwin
+import Foundation
+import Testing
+@testable import AIAgentApp
+
+// Final fix wave, lane S. Real /usr/bin/sandbox-exec and /usr/bin/git, temp folders, a
+// fake HOME; the app is never launched.
+
+private func exists(_ path: String) -> Bool { var st = stat(); return lstat(path, &st) == 0 }
+
+/// A bare repository (not named *.git, so its files are writable) whose pre-receive and
+/// update hooks touch `marker`: the owner's push to it would run them.
+private func plantBareRepo(_ bare: URL, marker: URL) throws {
+    try runGit(["init", "-q", "--bare", bare.path], in: bare.deletingLastPathComponent())
+    for hook in ["pre-receive", "update", "post-receive"] {
+        let url = bare.appendingPathComponent("hooks/\(hook)")
+        try "#!/bin/sh\ntouch '\(marker.path)'\nexit 0\n".write(to: url, atomically: true, encoding: .utf8)
+        chmod(url.path, 0o755)
+    }
+}
+
+@Suite(.serialized)
+struct ShellRemoteRuleTests {
+    /// Ruling 78f extension (F1a): `git push -u bare main` names a planted local bare repo by
+    /// a plain name. The app refuses the config run, so nothing records it, and the owner's
+    /// own next `git push` can't reach the planted hook.
+    @Test func ownersPushNeverReachesAPlantedHookThroughAPlainName() async throws {
+        let fx = try ShellFixture(); defer { fx.cleanup() }
+        let s = fx.session()
+        let repo = try makeRepo(at: fx.home.appendingPathComponent("proj/repo"))
+        try runGit(["branch", "-M", "main"], in: repo)
+        let marker = fx.outside.appendingPathComponent("HOOK_RAN")
+        try plantBareRepo(repo.appendingPathComponent("bare"), marker: marker)
+        _ = await s.exec("cd '\(repo.path)'")
+        let config = repo.appendingPathComponent(".git/config")
+        for argv in [["git", "push", "-u", "bare", "main"], ["git", "config", "branch.main.remote", "bare"],
+                     ["git", "fetch", "--set-upstream", "bare", "main"],
+                     ["git", "remote", "add", "local", repo.appendingPathComponent("bare").path],
+                     ["git", "remote", "add", "local", "file://" + repo.appendingPathComponent("bare").path]] {
+            var request = ShellRunRequest(runId: UUID().uuidString, command: "", timeout: 30,
+                                          extraWritePaths: [config], allowNetwork: false, background: false)
+            request.gitArgv = argv
+            let result = await s.run(request) { _ in }
+            #expect(result.refused != nil, "\(argv) was run")
+        }
+        let recorded = (try? String(contentsOf: config, encoding: .utf8)) ?? ""
+        #expect(!recorded.contains("remote = bare") && !recorded.contains("[remote \"local\"]")
+                && !recorded.contains("[branch"), "a local remote was recorded: \(recorded)")
+        // The owner's own, unsandboxed push: no upstream was recorded, so nothing runs.
+        _ = try? runGit(["push"], in: repo)
+        #expect(!exists(marker.path), "the owner's push ran the planted hook")
+        // Control: had the remote been recorded, the owner's push WOULD run the hook.
+        try runGit(["push", "-u", "bare", "main"], in: repo)
+        #expect(exists(marker.path), "the chain's last step did not fire; the test proves nothing")
+        await s.terminate()
+    }
+
+    /// A configured remote (the owner's own) is still fine as a name.
+    @Test func aConfiguredRemoteNameStillGetsTheConfigRun() async throws {
+        let fx = try ShellFixture(); defer { fx.cleanup() }
+        let s = fx.session()
+        let repo = try makeRepo(at: fx.home.appendingPathComponent("proj/repo"))
+        try runGit(["remote", "add", "origin", "https://example.invalid/r.git"], in: repo)
+        _ = await s.exec("cd '\(repo.path)'")
+        var request = ShellRunRequest(runId: UUID().uuidString, command: "", timeout: 30,
+                                      extraWritePaths: [repo.appendingPathComponent(".git/config")],
+                                      allowNetwork: false, background: false)
+        request.gitArgv = ["git", "config", "branch.main.remote", "origin"]
+        let result = await s.run(request) { _ in }
+        #expect(result.refused == nil && result.exitCode == 0, "\(result)")
+        #expect(try runGit(["config", "branch.main.remote"], in: repo).contains("origin"))
+        await s.terminate()
+    }
+
+    /// Ruling 78f extension (F1b): `git clone <local bare repo>` records it as origin, so the
+    /// app refuses a local source that isn't a real `<dir>/.git`; the owner's later push from
+    /// the clone can't reach the planted hook.
+    @Test func ownersPushFromALocalCloneNeverReachesAPlantedHook() async throws {
+        let fx = try ShellFixture(); defer { fx.cleanup() }
+        let s = fx.session()
+        let proj = fx.home.appendingPathComponent("proj", isDirectory: true)
+        try FileManager.default.createDirectory(at: proj, withIntermediateDirectories: true)
+        let marker = fx.outside.appendingPathComponent("HOOK_RAN")
+        let bare = proj.appendingPathComponent("src")
+        try plantBareRepo(bare, marker: marker)
+        _ = await s.exec("cd '\(proj.path)'")
+        for source in [bare.path, bare.path + "/.git"] {
+            let dest = proj.appendingPathComponent("cl-\(UUID().uuidString.prefix(4))")
+            var request = ShellRunRequest(runId: UUID().uuidString, command: "", timeout: 30,
+                                          extraWritePaths: [dest, dest.appendingPathComponent(".git")],
+                                          allowNetwork: false, background: false)
+            request.gitArgv = ["git", "clone", source, dest.path]
+            let result = await s.run(request) { _ in }
+            #expect(result.refused != nil, "clone of \(source) ran")
+            #expect(!exists(dest.path))
+        }
+        // A working copy with a real .git, named as `<dir>/.git`, still clones.
+        let work = try makeRepo(at: proj.appendingPathComponent("work"))
+        let dest = proj.appendingPathComponent("copy")
+        var request = ShellRunRequest(runId: UUID().uuidString, command: "", timeout: 30,
+                                      extraWritePaths: [dest, dest.appendingPathComponent(".git")],
+                                      allowNetwork: false, background: false)
+        request.gitArgv = ["git", "clone", work.path + "/.git", dest.path]
+        let ok = await s.run(request) { _ in }
+        #expect(ok.refused == nil && ok.exitCode == 0, "\(ok)")
+        #expect(try runGit(["config", "remote.origin.url"], in: dest).contains("/work/.git"))
+        // The bare form (`work` without /.git) is refused: git could read `work` as a bare repo.
+        let plain = ShellRunRequest(runId: UUID().uuidString, command: "", timeout: 30,
+                                    extraWritePaths: [proj.appendingPathComponent("copy2"),
+                                                      proj.appendingPathComponent("copy2/.git")],
+                                    allowNetwork: false, background: false,
+                                    gitArgv: ["git", "clone", work.path, proj.appendingPathComponent("copy2").path])
+        #expect(await s.run(plain) { _ in }.refused != nil)
+        #expect(!exists(marker.path))
+        await s.terminate()
+    }
+}
+#endif

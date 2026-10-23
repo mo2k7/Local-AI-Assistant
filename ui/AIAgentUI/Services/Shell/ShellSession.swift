@@ -819,7 +819,7 @@ actor ShellSession {
     static let backgroundGrantRefusal = "A command that writes outside the allowed folders or creates a "
         + "repository can't run in the background; nothing was run."
     static let gitCreationRefusal = "This repository-creating run was refused: only a plain `git init <dir>` or "
-        + "`git clone <https-url or local repository inside your folders> <dir>` into a new folder can run."
+        + "`git clone <https-url, or a working copy's .git inside your folders> <dir>` into a new folder can run."
 
     /// The options a repository-creating run may carry (flags, and those taking a value).
     static let gitCreationOptions: [String: (flags: Set<String>, valued: Set<String>)] = [
@@ -935,8 +935,9 @@ actor ShellSession {
         return .success(positionals)
     }
 
-    static let gitRemoteRefusal = "This git command was refused: it would record a remote other than https://, "
-        + "ssh://, user@host:path or a repository inside your allowed folders; nothing was run."
+    static let gitRemoteRefusal = "This git command was refused: it would record a remote that isn't a network "
+        + "URL (https://, ssh:// or user@host:path), or name a remote this repository doesn't configure; "
+        + "nothing was run."
 
     private static let remoteUser = "[A-Za-z0-9._~%+][A-Za-z0-9._~%+-]*"
     private static let remoteHost = "[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?"
@@ -947,34 +948,26 @@ actor ShellSession {
     ].compactMap { try? NSRegularExpression(pattern: $0) }
     private static let remoteNamePattern = try? NSRegularExpression(pattern: "^[A-Za-z0-9][A-Za-z0-9._-]*\\z")
 
-    /// Ruling 77j (M1): `word` is a remote a config run may record: https://, ssh://,
-    /// user@host:path, an absolute or file:// path inside `roots`, or (`nameOK`) a plain
-    /// remote name. Identical to the backend's `command_parts.git_remote_safe` (pinned by
-    /// tests/fixtures/shell/grant_rules.json "git_remote_argv").
-    static func gitRemoteSafe(_ word: String, roots: [String], nameOK: Bool = false) -> Bool {
+    /// Rulings 77j (M1) and 78f: `word` is a remote a config run may record: a network URL
+    /// (https://, ssh://, user@host:path), or (`nameOK`, a slot where git takes a
+    /// repository) a remote already configured in the repository (`remotes`). Local paths,
+    /// file://, other schemes and unknown names never are (git reads an unknown name as a
+    /// path, and a local repository's hooks run on the owner's push). Identical to the
+    /// backend's `command_parts.git_remote_safe` (pinned by grant_rules.json "git_remote_argv").
+    static func gitRemoteSafe(_ word: String, nameOK: Bool = false, remotes: Set<String> = []) -> Bool {
         guard !word.isEmpty, !word.contains("::"), word.unicodeScalars.allSatisfy({ (0x21...0x7e).contains($0.value) })
         else { return false }
         let range = NSRange(word.startIndex..., in: word)
-        if nameOK, remoteNamePattern?.firstMatch(in: word, range: range) != nil { return true }
-        if remotePatterns.contains(where: { $0.firstMatch(in: word, range: range) != nil }) { return true }
-        let local = word.hasPrefix("file://") ? String(word.dropFirst("file://".count)) : word
-        guard local.hasPrefix("/"), !local.split(separator: "/", omittingEmptySubsequences: false)
-            .contains(where: { $0 == "." || $0 == ".." }),
-              let real = SandboxProfile.canonicalPath(local)?.lowercased()
-        else { return false }
-        return roots.contains { root in
-            let base = (SandboxProfile.canonicalPath(root) ?? root).lowercased()
-            let trimmed = base.count > 1 && base.hasSuffix("/") ? String(base.dropLast()) : base
-            return !trimmed.isEmpty && (real == trimmed || real.hasPrefix(trimmed + "/"))
-        }
+        if nameOK, remotes.contains(word), remoteNamePattern?.firstMatch(in: word, range: range) != nil { return true }
+        return remotePatterns.contains(where: { $0.firstMatch(in: word, range: range) != nil })
     }
 
-    /// Ruling 77j (M1): why a config run's `argv` would record (or name) a remote outside
-    /// the allowlist, or isn't a table-allowed argv at all; nil when it is fine.
-    static func gitRemoteProblem(_ argv: [String], roots: [String]) -> String? {
+    /// Rulings 77j (M1) and 78f: why a config run's `argv` would record (or name) a remote
+    /// outside the rule, or isn't a table-allowed argv at all; nil when it is fine.
+    static func gitRemoteProblem(_ argv: [String], remotes: Set<String> = []) -> String? {
         if let problem = gitConfigArgvProblem(argv) { return problem }
         guard case .success(let pos) = gitConfigPositionals(argv) else { return gitConfigRefusal }
-        var slots: [(String, Bool)] = []                         // (word, a remote name is fine there)
+        var slots: [(String, Bool)] = []                         // (word, a configured remote name is fine there)
         switch argv[1] {
         case "remote" where pos.first == "add":
             slots = pos.dropFirst(2).prefix(1).map { ($0, false) }
@@ -997,11 +990,53 @@ actor ShellSession {
         default:
             break
         }
-        for (word, nameOK) in slots where !gitRemoteSafe(word, roots: roots, nameOK: nameOK) {
+        for (word, nameOK) in slots where !gitRemoteSafe(word, nameOK: nameOK, remotes: remotes) {
             return gitRemoteRefusal
         }
         return nil
     }
+
+    /// Ruling 78f extension: the most of a .git/config the remote-name check reads.
+    static let configParseLimit = 262_144
+    private static let remoteHeaderPattern = try? NSRegularExpression(
+        pattern: #"^[ \t]*\[[ \t]*[Rr][Ee][Mm][Oo][Tt][Ee][ \t]+"([A-Za-z0-9][A-Za-z0-9._-]*)"[ \t]*\][ \t]*\z"#)
+    private static let urlKeyPattern = try? NSRegularExpression(pattern: #"(?s)^[ \t]*[Uu][Rr][Ll][ \t]*=[ \t]*[^ \t;#].*\z"#)
+
+    /// Ruling 78f extension: the remotes a repository's config defines with a `url`, by a
+    /// bounded line parse identical to the backend's `command_parts.configured_remotes`
+    /// (pinned by grant_rules.json "git_config_remotes"). It only ever under-reports: a
+    /// continuation line, a NUL or an over-long text makes it empty (fail closed).
+    static func configuredRemotes(_ text: String) -> Set<String> {
+        guard text.utf8.count <= configParseLimit, !text.utf8.contains(0) else { return [] }
+        let lines = text.replacingOccurrences(of: "\r\n", with: "\n")
+            .split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        if lines.contains(where: { $0.hasSuffix("\\") }) { return [] }
+        var found = Set<String>()
+        var current: String?
+        for line in lines {
+            let range = NSRange(line.startIndex..., in: line)
+            if line.drop(while: { $0 == " " || $0 == "\t" }).hasPrefix("[") {
+                if let m = remoteHeaderPattern?.firstMatch(in: line, range: range), let r = Range(m.range(at: 1), in: line) {
+                    current = String(line[r])
+                } else {
+                    current = nil
+                }
+            } else if let current, urlKeyPattern?.firstMatch(in: line, range: range) != nil {
+                found.insert(current)
+            }
+        }
+        return found
+    }
+
+    /// `configuredRemotes` of the file at `path`, read bounded; empty when unreadable.
+    static func configuredRemotes(ofConfig path: String) -> Set<String> {
+        guard let handle = FileHandle(forReadingAtPath: path) else { return [] }
+        defer { try? handle.close() }
+        guard let data = try? handle.read(upToCount: configParseLimit + 1), data.count <= configParseLimit
+        else { return [] }
+        return configuredRemotes(String(decoding: data, as: UTF8.self))
+    }
+
     static let gitConfigRefusal = "This git configuration change was refused: only one plain git command with a "
         + "safe setting can write a repository's config here; nothing was run."
 
@@ -1024,7 +1059,7 @@ actor ShellSession {
     private func gitConfigPlan(_ r: ShellRunRequest) -> Outcome<GitConfigPlan> {
         let argv = r.gitArgv
         guard argv.count <= 32 else { return .failure(Self.gitConfigRefusal) }
-        if let problem = Self.gitRemoteProblem(argv, roots: allowedRoots.map(\.path)) { return .failure(problem) }
+        if let problem = Self.gitConfigArgvProblem(argv) { return .failure(problem) }
         // Only exact `<gitdir>/config` paths of a real repository.
         var configs: [URL] = []
         for path in r.extraWritePaths {
@@ -1037,6 +1072,10 @@ actor ShellSession {
             configs.append(url)
         }
         guard !configs.isEmpty else { return .failure(Self.gitConfigRefusal) }
+        // Ruling 78f extension: a remote name counts only when the repository configures it.
+        let sets = configs.map { Self.configuredRemotes(ofConfig: $0.path) }
+        let remotes = sets.dropFirst().reduce(sets.first ?? []) { $0.intersection($1) }
+        if let problem = Self.gitRemoteProblem(argv, remotes: remotes) { return .failure(problem) }
         guard let git = basePath.split(separator: ":").map({ String($0) + "/git" })
             .first(where: { FileManager.default.isExecutableFile(atPath: $0) })
         else { return .failure("git was not found on the shell's PATH; nothing was run.") }
@@ -1090,6 +1129,13 @@ actor ShellSession {
                           let p = Self.normalise(real)
                           return p == rr || p.hasPrefix(rr + "/")
                       })
+                else { return .failure(Self.gitCreationRefusal) }
+                // Ruling 78f extension: clone records its source as origin and the owner's
+                // push runs that repository's hooks, so only a working copy's real `.git`
+                // folder (whose hooks no run can write), named as `<dir>/.git`, is cloned.
+                var st = stat()
+                guard (source as NSString).lastPathComponent.lowercased() == ".git",
+                      lstat(source, &st) == 0, (st.st_mode & S_IFMT) == S_IFDIR
                 else { return .failure(Self.gitCreationRefusal) }
                 localSource = true
             }

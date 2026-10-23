@@ -20,6 +20,7 @@ from __future__ import annotations
 import os
 import re
 import shlex
+import stat
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -399,6 +400,22 @@ GIT_CREATION_HINT = (
 )
 
 
+#: Ruling 78f extension: a local clone source that isn't a `<dir>/.git`-backed repository.
+LOCAL_CLONE_TEXT = (
+    "clones a local repository that isn't a working copy with its own .git folder (a bare "
+    "repository's hooks would run when the owner pushes to it), so it can't get a "
+    "repository grant; clone from its https or ssh URL instead"
+)
+
+
+def _real_directory(path: str) -> bool:
+    """``path`` is a directory itself (lstat: never a symlink, file or gitfile)."""
+    try:
+        return stat.S_ISDIR(os.lstat(path).st_mode)
+    except OSError:
+        return False
+
+
 @dataclass(frozen=True)
 class GitCreation:
     """Ruling 77f: a single, simple ``git init <dir>`` / ``git clone <url> <dir>`` that may
@@ -493,7 +510,15 @@ def git_creation(command: str, *, cwd: str | Path, roots: Sequence[Path],
             if not any(_inside(source, os.path.realpath(r)) for r in roots):
                 return ("clones a local repository from outside the allowed folders, so it "
                         "can't get a repository grant")
-            argv.append(source)
+            # Ruling 78f extension: clone records its source as origin, and the owner's
+            # push runs that repository's hooks. Only a repository whose git folder is a
+            # real `.git` (whose hooks no command here can write) may be cloned, and it is
+            # named as `<dir>/.git`, so git never falls back to `<dir>` read as a bare repo.
+            git_dir = source if os.path.basename(source).lower() == ".git" else os.path.join(
+                source, ".git")
+            if not _real_directory(git_dir):
+                return LOCAL_CLONE_TEXT
+            argv.append(git_dir)
     argv.append(dest)
     return GitCreation(argv=tuple(argv), dest=dest, network=network, clone=sub == "clone")
 
@@ -524,11 +549,12 @@ GIT_SPARSE_TEXT = (
     ".git/config and .git/info/sparse-checkout) that no command here can write; the owner "
     "can run it in their own terminal"
 )
-#: Ruling 77j (M1): the remote URLs a config run may record.
+#: Rulings 77j (M1) and 78f: the remotes a config run may record.
 GIT_REMOTE_TEXT = (
-    "records a remote that can't get a grant: only https://, ssh://, user@host:path, or a "
-    "repository inside your allowed folders (an absolute path or file://) can be saved, "
-    "and a remote name where git takes a repository"
+    "records a remote that can't get a grant: only a network URL (https://, ssh:// or "
+    "user@host:path) can be saved as a remote, and a remote name only when it is already "
+    "configured in this repository. Local paths and file:// can't be saved; fetch or pull "
+    "from a local repository once instead (without --set-upstream)"
 )
 
 
@@ -672,39 +698,76 @@ _SCP_URL = re.compile(rf"{_REMOTE_USER}@{_REMOTE_HOST}:[!-~]+")
 _REMOTE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 
 
-def git_remote_safe(word: str, roots: Sequence[Path | str], *, name_ok: bool = False) -> bool:
-    """Ruling 77j (M1): ``word`` is a remote a config run may record: https://, ssh://,
-    user@host:path, an absolute or file:// path inside ``roots``, or (``name_ok``) a plain
-    remote name. Anything else (other schemes, ``transport::address``, relative paths)
-    is not. The app's ``ShellSession.gitRemoteSafe`` applies the same rule."""
+#: Ruling 78f extension: the most of a .git/config the remote-name check reads.
+CONFIG_PARSE_LIMIT = 262_144
+_REMOTE_HEADER = re.compile(r'[ \t]*\[[ \t]*[Rr][Ee][Mm][Oo][Tt][Ee][ \t]+"([A-Za-z0-9][A-Za-z0-9._-]*)"'
+                            r'[ \t]*\][ \t]*')
+_URL_KEY = re.compile(r"[ \t]*[Uu][Rr][Ll][ \t]*=[ \t]*[^ \t;#].*")
+
+
+def configured_remotes(text: str) -> frozenset[str]:
+    """Ruling 78f extension: the remotes a repository's config defines with a ``url``, by a
+    bounded line parse (the app's ``ShellSession.configuredRemotes`` is identical; pinned by
+    grant_rules.json "git_config_remotes"). It only ever under-reports: a header with a
+    key on the same line, a legacy ``[remote.x]`` header or an include adds nothing, and
+    a continuation line, a NUL or an over-long text makes it empty (fail closed)."""
+    if len(text.encode("utf-8", "surrogatepass")) > CONFIG_PARSE_LIMIT or "\x00" in text:
+        return frozenset()
+    lines = text.replace("\r\n", "\n").split("\n")
+    if any(line.endswith("\\") for line in lines):
+        return frozenset()
+    found: set[str] = set()
+    current: str | None = None
+    for line in lines:
+        if line.lstrip(" \t").startswith("["):
+            header = _REMOTE_HEADER.fullmatch(line)
+            current = header.group(1) if header else None
+        elif current is not None and _URL_KEY.fullmatch(line):
+            found.add(current)
+    return frozenset(found)
+
+
+def configured_remotes_of(config_path: str) -> frozenset[str]:
+    """``configured_remotes`` of the file at ``config_path`` (read bounded, never followed
+    past ``CONFIG_PARSE_LIMIT``); empty when it can't be read."""
+    try:
+        with open(config_path, "rb") as handle:
+            data = handle.read(CONFIG_PARSE_LIMIT + 1)
+    except OSError:
+        return frozenset()
+    if len(data) > CONFIG_PARSE_LIMIT:
+        return frozenset()
+    return configured_remotes(data.decode("utf-8", "replace"))
+
+
+def git_remote_safe(word: str, *, name_ok: bool = False,
+                    remotes: frozenset[str] = frozenset()) -> bool:
+    """Rulings 77j (M1) and 78f: ``word`` is a remote a config run may record: a network
+    URL (https://, ssh://, user@host:path), or (``name_ok``, a slot where git takes a
+    repository) a remote already configured in the repository (``remotes``). Local paths,
+    file://, other schemes, ``transport::address`` and unknown names are not: git reads an
+    unknown name as a path, and a local repository's hooks run on the owner's push. The
+    app's ``ShellSession.gitRemoteSafe`` applies the same rule."""
     if not word or "::" in word or any(c.isspace() or ord(c) < 0x21 or ord(c) > 0x7e
                                        for c in word):
         return False
-    if name_ok and _REMOTE_NAME.fullmatch(word):
+    if name_ok and word in remotes and _REMOTE_NAME.fullmatch(word):
         return True
-    if _HTTPS_URL.fullmatch(word) or _SSH_URL.fullmatch(word) or _SCP_URL.fullmatch(word):
-        return True
-    local = word.removeprefix("file://")
-    if not local.startswith("/") or any(part in (".", "..") for part in local.split("/")):
-        return False
-    real = os.path.realpath(local)
-    for root in roots:
-        base = os.path.realpath(str(root)).lower().rstrip("/")
-        if base and (real.lower() == base or real.lower().startswith(base + "/")):
-            return True
-    return False
+    return bool(_HTTPS_URL.fullmatch(word) or _SSH_URL.fullmatch(word)
+                or _SCP_URL.fullmatch(word))
 
 
-def git_remote_problem(argv: Sequence[str], roots: Sequence[Path | str]) -> str | None:
-    """Ruling 77j (M1): why a config run's ``argv`` would record a remote outside the URL
-    allowlist (or isn't a table-allowed argv at all); None when every remote it records or
-    names is safe. The app's ``ShellSession.gitRemoteProblem`` applies the same rule."""
+def git_remote_problem(argv: Sequence[str], *, remotes: frozenset[str] = frozenset()) -> str | None:
+    """Rulings 77j (M1) and 78f: why a config run's ``argv`` would record a remote that isn't
+    a network URL (or a configured remote, where git takes a repository), or isn't a
+    table-allowed argv at all; None when every remote it records or names is safe. The
+    app's ``ShellSession.gitRemoteProblem`` applies the same rule."""
     problem = git_config_argv_problem(argv)
     if problem is not None:
         return problem
     parsed = _git_config_positionals(argv)
     pos = parsed if isinstance(parsed, list) else []
-    slots: list[tuple[str, bool]] = []  # (word, a remote name is fine there)
+    slots: list[tuple[str, bool]] = []  # (word, a configured remote name is fine there)
     sub = argv[1]
     if sub == "remote" and pos:
         if pos[0] == "add":
@@ -724,7 +787,7 @@ def git_remote_problem(argv: Sequence[str], roots: Sequence[Path | str]) -> str 
     elif sub in ("fetch", "push", "pull") and pos:
         slots = [(pos[0], True)]
     for word, name_ok in slots:
-        if not git_remote_safe(word, roots, name_ok=name_ok):
+        if not git_remote_safe(word, name_ok=name_ok, remotes=remotes):
             return GIT_REMOTE_TEXT
     return None
 
@@ -733,8 +796,9 @@ def git_config_run(
     command: str, config_paths: Sequence[str], *, roots: Sequence[Path | str] = ()
 ) -> GitConfigRun | str:
     """The argv run for a command whose classification needs ``config_paths`` (exact
-    ``<gitdir>/config`` paths), or why it gets no grant (Rulings 77g, 77h, 77j).
-    ``roots``: the allowed folders a local remote path must be inside."""
+    ``<gitdir>/config`` paths), or why it gets no grant (Rulings 77g, 77h, 77j, 78f).
+    ``roots`` is unused since Ruling 78f (no local remote is ever recorded)."""
+    del roots
     commands = simple_commands(command)
     if commands is None or len(commands) != 1 or set(command) & _SHELL_SYNTAX:
         return GIT_CONFIG_FORM_TEXT
@@ -744,12 +808,14 @@ def git_config_run(
         return GIT_CONFIG_FORM_TEXT
     if words[:2] == ["git", "sparse-checkout"]:
         return GIT_SPARSE_TEXT
-    problem = git_remote_problem(words, roots)
-    if problem is not None:
-        return problem
     paths = tuple(p for p in config_paths if os.path.basename(p) == "config")
     if not paths:
         return GIT_CONFIG_FORM_TEXT
+    # Ruling 78f extension: a remote name counts only when the repository configures it.
+    remotes = frozenset.intersection(*(configured_remotes_of(p) for p in paths))
+    problem = git_remote_problem(words, remotes=remotes)
+    if problem is not None:
+        return problem
     return GitConfigRun(argv=tuple(words), paths=paths)
 
 

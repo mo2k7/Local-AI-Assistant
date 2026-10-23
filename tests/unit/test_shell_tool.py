@@ -817,8 +817,10 @@ async def test_card_lists_at_most_a_dozen_paths(h: Harness):
 
 @pytest.mark.asyncio
 async def test_push_set_upstream_cards_with_config_path_and_network(h: Harness):
-    """Ruling 60b: `git push -u` records the upstream in .git/config."""
+    """Ruling 60b: `git push -u` records the upstream in .git/config (Ruling 78f extension:
+    only for a remote the repository already configures)."""
     (h.proj / ".git").mkdir()
+    (h.proj / ".git" / "config").write_text('[remote "origin"]\n\turl = https://e.com/r.git\n')
     await h.run("git push -u origin topic")
     card = h.approver.requests[0]
     assert card.requires_owner_auth is True and card.offers_always is False
