@@ -20,6 +20,9 @@ struct ShellRunRequest: Sendable {
     /// Wire `env_overrides` (S4b hook): set for this one run, winning over the
     /// session environment. Not used by a privileged run.
     var envOverrides: [String: String] = [:]
+    /// Wire `git_argv` (Ruling 77f): the one kind of run that may create a `.git`,
+    /// a plain `git init`/`git clone` run as argv (no shell). Empty: a normal run.
+    var gitArgv: [String] = []
 }
 
 struct ShellRunResult: Sendable, Equatable {
@@ -219,6 +222,16 @@ actor ShellSession {
                                   stopped: true, refused: nil, truncatedBytes: 0)
         }
         guard activeRunId == nil else { return refuse("Another command is still running in this shell.") }
+        // Ruling 77f: a grant must not outlive its run (no background job holds one).
+        if r.background, !r.extraWritePaths.isEmpty || !r.gitArgv.isEmpty {
+            return refuse(Self.backgroundGrantRefusal)
+        }
+        if !r.gitArgv.isEmpty {
+            activeRunId = r.runId
+            stopRequested = false
+            defer { activeRunId = nil; active = nil }
+            return await runGitCreation(r, started: started, onOutput: onOutput)
+        }
 
         // A privileged run is an argv, not a command string, and bypasses the
         // persistent shell entirely — route it before the command-string guards.
@@ -255,8 +268,6 @@ actor ShellSession {
         // model's filtered exported vars and cwd (Ruling 56). Either way it is
         // a FRESH `bash -c` process, so functions/aliases/options never persist.
         let elevated = r.allowNetwork || !resolvedExtra.isEmpty || r.allowOpen
-        // Ruling 77d/e: the `.git` folders this run may create (absent at the start).
-        let newGitDirs = resolvedExtra.filter { SandboxProfile.isGitDirectory($0) && !Self.lexists($0.path) }
         // F3 / Ruling 62c: resolve the cwd before spawning; if the carried one
         // no longer exists, fall back to the session start dir then home and
         // tell the model.
@@ -347,19 +358,13 @@ actor ShellSession {
 
         let hint = Self.commandHint(output: collector.modelOutput, command: r.command, cwd: newCwd, home: home,
                                     exitCode: exitCode)
-        // Ruling 77e: a new `.git` the run created must be a real, clean repository.
-        let quarantine = Self.quarantineUnsafeGitDirs(newGitDirs)
-        let notices = [notice] + quarantine.map { Optional($0) }
-        let combinedNotice = notices.compactMap { $0 }.joined(separator: "\n")
         return ShellRunResult(exitCode: exitCode, durationMs: Self.ms(since: started), cwd: newCwd,
                               timedOut: end == .timeout, stopped: end == .stopped || stoppedAfterLaunch,
                               refused: end == .prompt ? Self.promptRefusal : nil,
                               truncatedBytes: collector.truncated, hint: hint,
                               resolvedExtraWritePaths: resolvedExtra.map(\.path), backgroundPid: backgroundPid,
-                              notice: combinedNotice.isEmpty ? nil : combinedNotice,
-                              modelOutput: collector.modelOutput,
-                              modelOutputTruncatedBytes: collector.modelOutputTruncatedBytes, signal: signal,
-                              gitQuarantined: quarantine.count)
+                              notice: notice, modelOutput: collector.modelOutput,
+                              modelOutputTruncatedBytes: collector.modelOutputTruncatedBytes, signal: signal)
     }
 
     /// S4b hook: `env_overrides` are for their one run. A variable the report
@@ -425,12 +430,13 @@ actor ShellSession {
 
     /// The sandbox profile builder for a run.
     private func profileMaker(extraWritePaths: [URL], allowNetwork: Bool,
-                              allowOpen: Bool) -> (String) -> String {
+                              allowOpen: Bool, gitCreation: URL? = nil) -> (String) -> String {
         let (roots, home, temp, control) = (allowedRoots, self.home, tempDir, controlDir)
         return { tty in
             SandboxProfile.make(writeRoots: roots, deniedWrites: SandboxProfile.defaultDeniedWrites(home: home),
                                 extraWritePaths: extraWritePaths, allowNetwork: allowNetwork, allowOpen: allowOpen,
-                                tempDirectory: temp, ttyPath: tty, hardDeniedWrites: [control])
+                                tempDirectory: temp, ttyPath: tty, hardDeniedWrites: [control],
+                                gitCreation: gitCreation)
         }
     }
 
@@ -731,98 +737,187 @@ actor ShellSession {
         try? FileManager.default.removeItem(at: sessionDir)
     }
 
-    // MARK: New repository check (Ruling 77e)
+    // MARK: Repository creation (Ruling 77f)
+
+    static let backgroundGrantRefusal = "A command that writes outside the allowed folders or creates a "
+        + "repository can't run in the background; nothing was run."
+    static let gitCreationRefusal = "This repository-creating run was refused: only a plain `git init <dir>` or "
+        + "`git clone <https-url or local repository inside your folders> <dir>` into a new folder can run."
+
+    /// The options a repository-creating run may carry (flags, and those taking a value).
+    static let gitCreationOptions: [String: (flags: Set<String>, valued: Set<String>)] = [
+        "init": (["-q", "--quiet"], ["-b", "--initial-branch"]),
+        "clone": (["-q", "--quiet", "--single-branch"], ["-b", "--branch", "--depth", "-o", "--origin"]),
+    ]
 
     private static func lexists(_ path: String) -> Bool {
         var st = stat()
         return lstat(path, &st) == 0
     }
 
-    /// Why a `.git` created under a grant is unsafe, or nil: it must be a real
-    /// directory (not a symlink, file or gitfile) whose real path is `<repo>/.git`,
-    /// with no hooks but git's `*.sample` files and no config key that runs a
-    /// program (core.hooksPath / fsmonitor / sshCommand, filter.*, diff.*.command,
-    /// *.textconv, include*).
-    static func gitDirProblem(_ git: URL) -> String? {
+    struct GitCreationPlan: Equatable {
+        let arguments: [String]
+        let destination: URL
+        let gitDir: URL
+    }
+
+    /// Validates `gitArgv` (the app's own check; the backend made the same one) and
+    /// builds the argv the app execs: git from the base PATH, forced hardening first.
+    private func gitCreationPlan(_ r: ShellRunRequest) -> Outcome<GitCreationPlan> {
+        let argv = r.gitArgv
+        guard (3...16).contains(argv.count), argv[0] == "git", let options = Self.gitCreationOptions[argv[1]],
+              argv.allSatisfy({ !$0.isEmpty && $0.utf8.count <= 4096 && ShellApprovalLatch.isAcceptableCommand($0)
+                  && !$0.contains("\n") && !$0.contains("\t") })
+        else { return .failure(Self.gitCreationRefusal) }
+        let clone = argv[1] == "clone"
+        var positionals: [String] = []
+        var i = 2
+        while i < argv.count {
+            let word = argv[i]
+            let name = word.split(separator: "=", maxSplits: 1).first.map(String.init) ?? word
+            if options.flags.contains(word) {
+            } else if word.hasPrefix("--"), word.contains("="), options.valued.contains(name) {
+            } else if options.valued.contains(word) {
+                guard i + 1 < argv.count, !argv[i + 1].hasPrefix("-") else { return .failure(Self.gitCreationRefusal) }
+                i += 1
+            } else if word.hasPrefix("-") {
+                return .failure(Self.gitCreationRefusal)
+            } else {
+                positionals.append(word)
+            }
+            i += 1
+        }
+        guard positionals.count == (clone ? 2 : 1), positionals.allSatisfy({ $0.hasPrefix("/") || $0.hasPrefix("https://") }),
+              let destPath = positionals.last, destPath.hasPrefix("/")
+        else { return .failure(Self.gitCreationRefusal) }
+        let destination = URL(fileURLWithPath: destPath).standardizedFileURL
+        let gitDir = destination.appendingPathComponent(".git")
+        var localSource = false
+        if clone {
+            let source = positionals[0]
+            if source.hasPrefix("https://") {
+                guard !source.contains("::"), r.allowNetwork else { return .failure(Self.gitCreationRefusal) }
+            } else {
+                guard let real = SandboxProfile.canonicalPath(source),
+                      allowedRoots.contains(where: { root in
+                          let rr = Self.normalise(SandboxProfile.canonicalPath(root.path) ?? root.path)
+                          let p = Self.normalise(real)
+                          return p == rr || p.hasPrefix(rr + "/")
+                      })
+                else { return .failure(Self.gitCreationRefusal) }
+                localSource = true
+            }
+            guard !Self.lexists(destination.path) else { return .failure(Self.gitCreationRefusal) }
+        } else {
+            guard !Self.lexists(gitDir.path) else { return .failure(Self.gitCreationRefusal) }
+        }
+        // The grant names exactly the destination's .git (and the destination itself).
+        let named = Set(r.extraWritePaths.map { Self.normalise($0.standardizedFileURL.path) })
+        let allowed = Set([destination.path, gitDir.path].map(Self.normalise))
+        guard named.contains(Self.normalise(gitDir.path)), named.isSubset(of: allowed) else {
+            return .failure(Self.gitCreationRefusal)
+        }
+        guard let git = basePath.split(separator: ":").map({ String($0) + "/git" })
+            .first(where: { FileManager.default.isExecutableFile(atPath: $0) })
+        else { return .failure("git was not found on the shell's PATH; nothing was run.") }
+        var arguments = [git, "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false",
+                         "-c", "protocol.allow=never", "-c", "protocol.https.allow=always"]
+        if localSource { arguments += ["-c", "protocol.file.allow=user"] }
+        arguments += [argv[1], "--template="]
+        if clone { arguments.append("--no-recurse-submodules") }
+        arguments += argv.dropFirst(2)
+        return .success(GitCreationPlan(arguments: arguments, destination: destination, gitDir: gitDir))
+    }
+
+    /// Ruling 77f: the one run that may create a `.git`, as argv under sandbox-exec.
+    private func runGitCreation(_ r: ShellRunRequest, started: Date,
+                                onOutput: @escaping @Sendable (String) -> Void) async -> ShellRunResult {
+        let cwd = lastCwd
+        func refuse(_ message: String) -> ShellRunResult {
+            ShellRunResult(exitCode: nil, durationMs: Self.ms(since: started), cwd: cwd, timedOut: false,
+                           stopped: false, refused: message, truncatedBytes: 0)
+        }
+        let plan: GitCreationPlan
+        switch gitCreationPlan(r) {
+        case .success(let p): plan = p
+        case .failure(let message): return refuse(message)
+        }
+        var resolvedExtra: [URL] = []
+        for extra in r.extraWritePaths {
+            switch validateExtraWritePath(extra) {
+            case .success(let resolved): resolvedExtra.append(resolved)
+            case .failure(let message): return refuse(message)
+            }
+        }
+        let (runCwd, _) = resolveWorkingDirectory()
+        let gitDir = URL(fileURLWithPath: SandboxProfile.canonicalPath(plan.gitDir.path) ?? plan.gitDir.path)
+        let profile = profileMaker(extraWritePaths: resolvedExtra, allowNetwork: r.allowNetwork, allowOpen: false,
+                                   gitCreation: gitDir)
+        let launched = ShellProcess.launchSandboxedArgv(arguments: plan.arguments,
+                                                         environment: commandEnvironment(elevated: true),
+                                                         workingDirectory: runCwd, disclaim: disclaim, profile: profile)
+        let process: ShellProcess
+        switch launched {
+        case .success(let p): process = p
+        case .failure(.disclaim): return refuse(ShellRunner.disclaimUnavailableError)
+        case .failure: return refuse("git could not start; nothing was run.")
+        }
+        if stopRequested || terminated {
+            await process.terminate(grace: 0, keepGroups: [])
+            return ShellRunResult(exitCode: nil, durationMs: Self.ms(since: started), cwd: cwd, timedOut: false,
+                                  stopped: true, refused: nil, truncatedBytes: 0)
+        }
+        let timeout = r.timeout.isFinite ? min(max(r.timeout, 0.1), Self.maxTimeout) : Self.maxTimeout
+        let (end, collector) = await perform(in: process, timeout: timeout, runId: r.runId, cap: outputCap,
+                                             forward: onOutput, capture: false, detectPrompts: true)
+        var exitCode: Int32?
+        var signal: Int32?
+        let status = await process.terminate(grace: end == .exited ? 0 : graceSeconds, keepGroups: [])
+        if end == .exited {
+            exitCode = status.flatMap(ShellProcess.exitCode(fromWaitStatus:))
+            signal = status.flatMap(ShellProcess.signal(fromWaitStatus:))
+        }
+        // A cheap post-run assertion (no config parsing): the entry is a real
+        // directory at <destination>/.git; otherwise it is moved aside.
+        var notice: String?
+        var quarantined = 0
+        if let problem = Self.gitEntryProblem(plan.gitDir, destination: plan.destination) {
+            quarantined = 1
+            notice = Self.moveAside(plan.gitDir, because: problem)
+        }
+        return ShellRunResult(exitCode: exitCode, durationMs: Self.ms(since: started), cwd: cwd,
+                              timedOut: end == .timeout, stopped: end == .stopped,
+                              refused: end == .prompt ? Self.promptRefusal : nil, truncatedBytes: collector.truncated,
+                              resolvedExtraWritePaths: resolvedExtra.map(\.path), notice: notice,
+                              modelOutput: collector.modelOutput,
+                              modelOutputTruncatedBytes: collector.modelOutputTruncatedBytes, signal: signal,
+                              gitQuarantined: quarantined)
+    }
+
+    /// Why a just-created `.git` is not a real directory at `<destination>/.git`, or nil.
+    static func gitEntryProblem(_ git: URL, destination: URL) -> String? {
         var st = stat()
         guard lstat(git.path, &st) == 0 else { return nil }                  // not created: fine
         guard (st.st_mode & S_IFMT) == S_IFDIR else { return "it is not a real folder" }
-        let repo = git.deletingLastPathComponent()
         guard let real = SandboxProfile.canonicalPath(git.path),
-              let repoReal = SandboxProfile.canonicalPath(repo.path),
-              normalise(real) == normalise(repoReal + "/.git") else { return "it resolves outside its repository" }
-        let hooks = git.appendingPathComponent("hooks")
-        if lstat(hooks.path, &st) == 0 {
-            guard (st.st_mode & S_IFMT) == S_IFDIR else { return "its hooks entry is not a folder" }
-            let entries = (try? FileManager.default.contentsOfDirectory(atPath: hooks.path)) ?? ["?"]
-            if let hook = entries.first(where: { !$0.hasSuffix(".sample") }) { return "it has a hook (\(hook))" }
-            for entry in entries {
-                guard lstat(hooks.appendingPathComponent(entry).path, &st) == 0,
-                      (st.st_mode & S_IFMT) == S_IFREG else { return "a hook sample is not a plain file" }
-            }
-        }
-        let config = git.appendingPathComponent("config")
-        if lstat(config.path, &st) == 0 {
-            guard (st.st_mode & S_IFMT) == S_IFREG, st.st_size <= 1_048_576,
-                  let text = try? String(contentsOf: config, encoding: .utf8) else { return "its config can't be read" }
-            if let key = dangerousGitConfigKey(text) { return "its config sets \(key)" }
-        }
+              let dest = SandboxProfile.canonicalPath(destination.path),
+              normalise(real) == normalise(dest + "/.git") else { return "it resolves outside its repository" }
         return nil
     }
 
-    /// The first config key that makes git run a program, or nil.
-    static func dangerousGitConfigKey(_ text: String) -> String? {
-        var section = "", subsection = ""
-        for raw in text.split(whereSeparator: \.isNewline) {
-            let line = raw.trimmingCharacters(in: .whitespaces)
-            if line.isEmpty || line.hasPrefix("#") || line.hasPrefix(";") { continue }
-            if line.hasPrefix("[") {
-                let inner = line.dropFirst().prefix { $0 != "]" }
-                let parts = inner.split(separator: " ", maxSplits: 1)
-                let head = parts.first.map(String.init) ?? ""
-                if parts.count > 1 {
-                    section = head.lowercased()
-                    subsection = String(parts[1]).trimmingCharacters(in: CharacterSet(charactersIn: "\""))
-                } else if let dot = head.firstIndex(of: ".") {
-                    section = String(head[..<dot]).lowercased()
-                    subsection = String(head[head.index(after: dot)...])
-                } else {
-                    section = head.lowercased()
-                    subsection = ""
-                }
-                if section.hasPrefix("include") { return section }
-                if section == "filter" { return "filter.\(subsection)" }
-                continue
-            }
-            let key = line.split(separator: "=", maxSplits: 1).first.map {
-                $0.trimmingCharacters(in: .whitespaces).lowercased() } ?? ""
-            let full = subsection.isEmpty ? "\(section).\(key)" : "\(section).\(subsection).\(key)"
-            if section == "core", ["hookspath", "fsmonitor", "sshcommand"].contains(key) { return full }
-            if section == "diff", key == "command" { return full }
-            if key == "textconv" { return full }
+    /// Moves an unsafe `.git` aside, app-side, inside its repository; the notice.
+    static func moveAside(_ git: URL, because problem: String, now: Date = Date()) -> String {
+        let target = git.deletingLastPathComponent()
+            .appendingPathComponent(".git.quarantined-\(Int(now.timeIntervalSince1970))")
+        do {
+            try FileManager.default.moveItem(at: git, to: target)
+            DebugLogger.log("shell_git_quarantined", fields: ["moved": "true"])
+            return "The new repository's .git was moved to \(target.lastPathComponent) because \(problem); "
+                + "nothing will run from it."
+        } catch {
+            DebugLogger.log("shell_git_quarantined", fields: ["moved": "false"])
+            return "The new repository's .git is unsafe (\(problem)) and could not be moved aside; do not use it."
         }
-        return nil
-    }
-
-    /// Moves every unsafe new `.git` aside (app-side, inside its repository) and
-    /// returns one notice per folder moved (or that could not be moved).
-    static func quarantineUnsafeGitDirs(_ gits: [URL], now: Date = Date()) -> [String] {
-        var notices: [String] = []
-        for git in gits {
-            guard let problem = gitDirProblem(git) else { continue }
-            let stamp = Int(now.timeIntervalSince1970)
-            let target = git.deletingLastPathComponent().appendingPathComponent(".git.quarantined-\(stamp)")
-            do {
-                try FileManager.default.moveItem(at: git, to: target)
-                notices.append("The new repository's .git was moved to \(target.lastPathComponent) because \(problem); "
-                               + "nothing will run from it.")
-            } catch {
-                notices.append("The new repository's .git is unsafe (\(problem)) and could not be moved aside; "
-                               + "do not use it.")
-            }
-            DebugLogger.log("shell_git_quarantined", fields: ["moved": String(notices.last?.hasPrefix("The new") ?? false)])
-        }
-        return notices
     }
 
     // MARK: Hints

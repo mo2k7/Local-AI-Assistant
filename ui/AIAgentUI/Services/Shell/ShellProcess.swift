@@ -68,6 +68,17 @@ final class ShellProcess: @unchecked Sendable {
                             childFd3: childFd3, disclaim: disclaim)
     }
 
+    /// Ruling 77f: a one-shot ARGV (no shell) under `sandbox-exec` on its own PTY.
+    static func launchSandboxedArgv(arguments: [String], environment: [String: String], workingDirectory: String?,
+                                    disclaim: @escaping DisclaimedSpawn.Disclaim,
+                                    profile: (String) -> String) -> Result<ShellProcess, ShellLaunchError> {
+        guard !arguments.isEmpty, let (master, slave, tty) = openTerminal() else { return .failure(.pty) }
+        let full = ["/usr/bin/sandbox-exec", "-p", profile(tty)] + arguments
+        return finishLaunch(path: "/usr/bin/sandbox-exec", arguments: full, environment: environment,
+                            workingDirectory: workingDirectory, master: master, slave: slave, tty: tty,
+                            disclaim: disclaim)
+    }
+
     /// A one-shot child on its own PTY, NOT under sandbox-exec and with no
     /// bootstrap loop — it runs `arguments` and exits (the privileged sudo
     /// path, Ruling 26).

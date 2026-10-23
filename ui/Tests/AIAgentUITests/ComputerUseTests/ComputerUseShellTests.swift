@@ -620,5 +620,32 @@ struct ComputerUseShellTests {
                                     refused: ShellSession.promptRefusal, truncatedBytes: 0)
         #expect(ShellRunReport(prompt).ran == true)
     }
+
+    /// Ruling 77f: a computer-use `git init <dir>` runs as the approved argv (no shell),
+    /// its argv is on the card one element per line, and the latch binds it.
+    @Test @MainActor func gitInitRunsAsTheApprovedArgv() async throws {
+        let shells = try FixtureShells()
+        let scene = FakeScene()
+        let dest = shells.fixture.outside.appendingPathComponent("cu-repo")
+        let argv = ["git", "init", "-q", dest.path]
+        let rights: [String: Any] = ["network": false, "extra_write_paths": [dest.path, dest.path + "/.git"],
+                                     "allow_open": false, "git_argv": argv]
+        let command = "git init -q \(dest.path)"
+        var lines: [String] = []
+        approveThroughOverlay(scene.latch, command, scope: .once, rights: rights) { lines = $0?.shellRightsLines ?? [] }
+        #expect(Array(lines.suffix(argv.count + 1)) == [ShellRunRights.gitArgvHeading] + argv)
+        // A different argv under the same command text finds no approval.
+        var other = rights
+        other["git_argv"] = ["git", "init", dest.path]
+        let refused = await executor(scene, shells.shell()).perform(
+            shellAct(command, sandbox: shells.sandboxPayload, rights: other), registry: scene.registry)
+        #expect(!ok(refused) && errorText(refused).contains("not approved"))
+        let r = await executor(scene, shells.shell()).perform(
+            shellAct(command, sandbox: shells.sandboxPayload, rights: rights), registry: scene.registry)
+        #expect(ok(r), "\(errorText(r)) \(output(r) ?? "")")
+        #expect(FileManager.default.fileExists(atPath: dest.path + "/.git/HEAD"))
+        #expect(!FileManager.default.fileExists(atPath: dest.path + "/.git/hooks"))
+        await shells.cleanup()
+    }
 }
 #endif

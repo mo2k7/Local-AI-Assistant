@@ -621,6 +621,13 @@ struct ShellRunPayload {
         case let value as [String]: argv = value
         default: return refuse("invalid privileged_argv")
         }
+        let gitArgv: [String]
+        switch payload["git_argv"] {
+        case nil, is NSNull: gitArgv = []
+        case let value as [String] where value.count <= 16: gitArgv = value
+        default: return refuse("invalid git_argv")
+        }
+        if !gitArgv.isEmpty, privileged || background { return refuse("a git_argv run can't be privileged or background") }
         let env: [String: String]
         switch payload["env_overrides"] {
         case nil, is NSNull: env = [:]
@@ -643,6 +650,7 @@ struct ShellRunPayload {
         run.allowOpen = allowOpen
         run.privilegedArgv = argv
         run.envOverrides = env
+        run.gitArgv = gitArgv
         return .success(ShellRunPayload(sessionId: sessionId, allowedRoots: roots, home: home, basePath: basePath,
                                         cwd: payload["cwd"] as? String, run: run))
     }

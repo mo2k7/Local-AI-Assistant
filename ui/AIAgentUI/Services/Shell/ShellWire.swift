@@ -43,7 +43,7 @@ enum ShellWire {
     static let runFields: Set<String> = [
         "run_id", "session_id", "command", "timeout_s", "background", "extra_write_paths", "allow_network",
         "allow_open", "privileged", "privileged_argv", "env_overrides", "base_path", "allowed_roots", "home",
-        "cwd",
+        "cwd", "git_argv",
     ]
 
     /// `shell.output {run_id, text, seq}`: one redacted drawer chunk.

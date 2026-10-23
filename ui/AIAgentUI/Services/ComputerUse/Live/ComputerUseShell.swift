@@ -162,6 +162,7 @@ final class ComputerUseShell: @unchecked Sendable {
                                       extraWritePaths: run.rights.extraWritePaths.map { URL(fileURLWithPath: $0) },
                                       allowNetwork: run.rights.network, background: false)
         request.allowOpen = run.rights.allowOpen
+        request.gitArgv = run.rights.gitArgv          // Ruling 77f
         let result = await engine.run(request) { _ in }   // no drawer stream: the model text is the result
         return Self.outcome(result, timeout: run.timeout)
     }

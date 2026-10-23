@@ -129,7 +129,7 @@ enum SandboxProfile {
 
     static func make(writeRoots: [URL], deniedWrites: [URL], extraWritePaths: [URL], allowNetwork: Bool,
                      allowOpen: Bool = false, tempDirectory: URL? = nil, ttyPath: String? = nil,
-                     hardDeniedWrites: [URL] = []) -> String {
+                     hardDeniedWrites: [URL] = [], gitCreation: URL? = nil) -> String {
         var lines = ["(version 1)", "(allow default)", "(deny file-write*)"]
 
         var allowed: [String] = []
@@ -157,7 +157,7 @@ enum SandboxProfile {
         // A `.git` is never granted here: only a NEW one, below (Ruling 77d).
         let extra = extraWritePaths.filter { !isGitDirectory($0) }
             .flatMap { allowFilters($0, directory: isGrantFolder($0)) }
-        if !extraWritePaths.isEmpty {
+        if !extraWritePaths.isEmpty || gitCreation != nil {
             if !extra.isEmpty { lines.append("(allow file-write* " + extra.joined(separator: " ") + ")") }
             // Ruling 77: a grant never re-opens anything protected beneath it …
             lines.append("(deny file-write* " + denied.joined(separator: " ") + ")")
@@ -167,15 +167,17 @@ enum SandboxProfile {
             // 48/57): its entry and children are re-allowed, then the auto-run
             // children (config, hooks, info, commondir, worktrees, modules, nested
             // modules) are denied again; `.git/config` itself only when named.
-            // Ruling 77d: only a `.git` that does NOT exist when the run starts gets
-            // that grant (an existing repository never needs one: only its exact
-            // `.git/config`, Rulings 60/67), and its ENTRY may only be created, never
-            // unlinked, renamed or replaced (the Ruling 57 `mv .git g2 … mv g2 .git`
-            // attack).
+            // Ruling 77f: ONLY the argv `git init`/`git clone` run (`gitCreation`) gets
+            // that grant, and only for a `.git` that does not exist when it starts (an
+            // existing repository only ever gets its exact `.git/config`, Rulings
+            // 60/67). Its ENTRY may only be created, as a directory (77e), never
+            // unlinked, renamed or replaced (77d); its config is git's own to write.
             let protectedExtras = extraWritePaths.filter { isProtected($0, deniedWrites: deniedWrites) }
-            let newGitDirs = protectedExtras.filter {
-                isGitDirectory($0) && !FileManager.default.fileExists(atPath: $0.path)
+            var lexists: Bool {
+                var st = stat()
+                return gitCreation.map { lstat($0.path, &st) == 0 } ?? true
             }
+            let newGitDirs = gitCreation.flatMap { isGitDirectory($0) && !lexists ? [$0] : nil } ?? []
             let gitDirs = newGitDirs.flatMap { allowFilters($0, directory: true) }
             if !gitDirs.isEmpty {
                 let entries = newGitDirs.flatMap { allowFilters($0, directory: false) }
@@ -187,6 +189,8 @@ enum SandboxProfile {
                     "(require-all \($0) (vnode-type DIRECTORY))"
                 }.joined(separator: " ") + ")")
                 lines.append("(deny file-write* " + gitChildDenyRegexes.joined(separator: " ") + ")")
+                let configs = newGitDirs.flatMap { allowFilters($0.appendingPathComponent("config"), directory: false) }
+                lines.append("(allow file-write* " + configs.joined(separator: " ") + ")")
             }
             let exact = protectedExtras.filter { !isGitDirectory($0) }.flatMap { allowFilters($0, directory: false) }
             if !exact.isEmpty { lines.append("(allow file-write* " + exact.joined(separator: " ") + ")") }

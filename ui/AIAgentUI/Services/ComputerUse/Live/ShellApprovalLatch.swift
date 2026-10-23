@@ -10,6 +10,8 @@ struct ShellRunRights: Sendable, Equatable {
     var network = false
     var extraWritePaths: [String] = []
     var allowOpen = false
+    /// Ruling 77f: a plain `git init`/`git clone` run as this argv (no shell).
+    var gitArgv: [String] = []
 
     static let none = ShellRunRights()
 
@@ -27,7 +29,9 @@ struct ShellRunRights: Sendable, Equatable {
     static let unsafePathRefusal = "a path in the command's rights has a control, format, invisible or "
         + "combining character; nothing was run"
 
-    var elevated: Bool { network || !extraWritePaths.isEmpty || allowOpen }
+    var elevated: Bool { network || !extraWritePaths.isEmpty || allowOpen || !gitArgv.isEmpty }
+
+    static let maxGitArgv = 16
 
     /// A missing / null object is `.none`.
     static func parse(_ raw: Any?) -> ShellRunRights? {
@@ -39,7 +43,7 @@ struct ShellRunRights: Sendable, Equatable {
     static func validated(_ raw: Any?) -> Result<ShellRunRights, Refusal> {
         guard let raw, !(raw is NSNull) else { return .success(.none) }
         guard let object = raw as? [String: Any],
-              Set(object.keys).isSubset(of: ["network", "extra_write_paths", "allow_open"])
+              Set(object.keys).isSubset(of: ["network", "extra_write_paths", "allow_open", "git_argv"])
         else { return .failure(Refusal(malformedRefusal)) }
         func flag(_ key: String) -> Bool? {
             guard let value = object[key], !(value is NSNull) else { return false }
@@ -59,7 +63,20 @@ struct ShellRunRights: Sendable, Equatable {
             guard list.allSatisfy(isAcceptablePath) else { return .failure(Refusal(unsafePathRefusal)) }
             paths = list
         }
-        return .success(ShellRunRights(network: network, extraWritePaths: paths, allowOpen: allowOpen))
+        var argv: [String] = []
+        if let value = object["git_argv"], !(value is NSNull) {
+            guard let list = value as? [String] else { return .failure(Refusal(malformedRefusal)) }
+            guard list.count <= maxGitArgv, list.allSatisfy({ $0.utf8.count <= maxPathBytes }) else {
+                return .failure(Refusal(tooLargeRefusal))
+            }
+            guard list.first == "git", list.allSatisfy({ element in
+                !element.isEmpty && ShellApprovalLatch.isAcceptableCommand(element)
+                    && !element.unicodeScalars.contains(where: { $0 == "\t" || $0 == "\n" })
+            }) else { return .failure(Refusal(unsafePathRefusal)) }
+            argv = list
+        }
+        return .success(ShellRunRights(network: network, extraWritePaths: paths, allowOpen: allowOpen,
+                                       gitArgv: argv))
     }
 
     struct Refusal: Error, Equatable {
@@ -95,10 +112,18 @@ struct ShellRunRights: Sendable, Equatable {
             key.append(0)
             key += Array(path.utf8)
         }
+        if !gitArgv.isEmpty {            // 0x01 never occurs in a path or argument
+            key.append(1)
+            for element in gitArgv {
+                key.append(0)
+                key += Array(element.utf8)
+            }
+        }
         return key
     }
 
     static let writesHeading = "Writes outside allowed folders (one path per line):"
+    static let gitArgvHeading = "Creates a repository, running git without a shell (one argument per line):"
 
     /// The lines a SHELL card shows (the backend's wording, Ruling 75): each
     /// path on its own line, verbatim, never joined.
@@ -110,6 +135,10 @@ struct ShellRunRights: Sendable, Equatable {
             lines += extraWritePaths
         }
         if allowOpen { lines.append("Opens apps or files (open)") }
+        if !gitArgv.isEmpty {
+            lines.append(Self.gitArgvHeading)
+            lines += gitArgv
+        }
         return lines
     }
 }

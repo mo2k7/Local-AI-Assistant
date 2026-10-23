@@ -45,10 +45,11 @@ struct ShellGrantProtectionTests {
             }
         }
 
-        func profile(extra: [URL]) -> String {
+        func profile(extra: [URL], gitCreation: URL? = nil) -> String {
             // The session's own temp folder (not the system one, which holds the fixture).
             SandboxProfile.make(writeRoots: [root], deniedWrites: SandboxProfile.defaultDeniedWrites(home: home),
-                                extraWritePaths: extra, allowNetwork: false, tempDirectory: fx.tempRoot)
+                                extraWritePaths: extra, allowNetwork: false, tempDirectory: fx.tempRoot,
+                                gitCreation: gitCreation)
         }
     }
 
@@ -96,33 +97,31 @@ struct ShellGrantProtectionTests {
         #expect(try sandboxed(l.profile(extra: [omz]), "echo x > '\(omz.path)/evil.sh'") != 0)
     }
 
-    /// Ruling 77b: `git init` approved in a new folder fills in objects/refs/HEAD,
-    /// but never hooks or info, and config only when `.git/config` was named.
-    @Test func gitInitFillsANewRepositoryButNeverItsAutoRunFiles() throws {
+    /// Ruling 77f: only the creating run (`gitCreation`) may fill in a new `.git`:
+    /// objects/refs/HEAD/config, never hooks or info; no other profile grants it.
+    @Test func onlyTheCreatingRunFillsANewRepositoryAndNeverItsAutoRunFiles() throws {
         let l = try Layout(); defer { l.fx.cleanup() }
         let repo = l.fx.outside.appendingPathComponent("newrepo")
         let git = repo.appendingPathComponent(".git")
-        let profile = l.profile(extra: [repo, git, git.appendingPathComponent("config")])
-        let status = try sandboxed(profile, "cd '\(l.fx.outside.path)' && /usr/bin/git init -q --template= newrepo")
-        #expect(status == 0)
+        let profile = l.profile(extra: [repo, git], gitCreation: git)
+        var script = "cd '\(l.fx.outside.path)' && /usr/bin/git init -q --template= newrepo"
+        for target in ["hooks/pre-commit", "info/attributes", "commondir", "worktrees/x/gitdir",
+                       "modules/sub/hooks/post-checkout"] {
+            script += "; mkdir -p \"$(dirname '\(git.path)/\(target)')\" 2>/dev/null; echo x > '\(git.path)/\(target)'"
+        }
+        _ = try sandboxed(profile, script + "; true")
         for written in ["HEAD", "objects", "refs/heads", "config"] {
             #expect(exists(git.appendingPathComponent(written)), "\(written)")
         }
-        #expect(try sandboxed(profile, "mkdir -p '\(git.path)/objects/ab' && echo x > '\(git.path)/objects/ab/cd'") == 0)
-        #expect(try sandboxed(profile, "echo ref > '\(git.path)/refs/heads/main'") == 0)
         for target in ["hooks/pre-commit", "info/attributes", "commondir", "worktrees/x/gitdir",
                        "modules/sub/hooks/post-checkout"] {
-            #expect(try sandboxed(profile, "mkdir -p \"$(dirname '\(git.path)/\(target)')\"; "
-                                  + "echo x > '\(git.path)/\(target)'") != 0, "\(target)")
             #expect(!exists(git.appendingPathComponent(target)), "\(target)")
         }
-        // Without `.git/config` named, config is not writable even in the new repo.
+        // The same grant WITHOUT `gitCreation` (any normal run) can't create a .git at all.
         let repo2 = l.fx.outside.appendingPathComponent("repo2")
         let git2 = repo2.appendingPathComponent(".git")
-        let p2 = l.profile(extra: [repo2, git2])
-        #expect(try sandboxed(p2, "mkdir -p '\(git2.path)' && echo x > '\(git2.path)/HEAD'") == 0)
-        #expect(try sandboxed(p2, "echo '[core]' > '\(git2.path)/config'") != 0)
-        #expect(!exists(git2.appendingPathComponent("config")))
+        #expect(try sandboxed(l.profile(extra: [repo2, git2]), "mkdir -p '\(git2.path)'") != 0)
+        #expect(!exists(git2))
     }
 
     /// Ruling 77b: every spelling of home (the /System/Volumes/Data firmlink,
@@ -193,25 +192,98 @@ struct ShellGrantProtectionTests {
         await shell.endSession().value
     }
 
-    /// Ruling 77b end to end: the engine's `git init` (no flags) with the rights the
-    /// classifier names for it (`repo`, `repo/.git`, `repo/.git/config`) succeeds,
-    /// copies no hooks or info (empty GIT_TEMPLATE_DIR), and can't add one.
-    @Test func engineGitInitCreatesARepoWithoutAutoRunFiles() async throws {
+    /// Runs `gitArgv` as the engine's repository-creating run (Ruling 77f).
+    private func gitRun(_ s: ShellSession, _ argv: [String], rights: [URL], network: Bool = false,
+                        background: Bool = false) async -> ShellRunResult {
+        var request = ShellRunRequest(runId: UUID().uuidString, command: "", timeout: 30, extraWritePaths: rights,
+                                      allowNetwork: network, background: background)
+        request.gitArgv = argv
+        return await s.run(request) { _ in }
+    }
+
+    /// Ruling 77f end to end: `git init <dir>` and a clone of a local repository inside
+    /// the roots run as argv (no shell) and create no hooks or info.
+    @Test func engineGitInitAndLocalCloneRunAsArgvWithoutAutoRunFiles() async throws {
         let fx = try ShellFixture(); defer { fx.cleanup() }
         let s = fx.session()
-        let repo = fx.outside.appendingPathComponent("made")
-        let git = repo.appendingPathComponent(".git")
-        let rights = [repo, git, git.appendingPathComponent("config")]
-        let (r, out) = await s.exec("cd '\(fx.outside.path)' && git init -q made && git -C made status --short",
-                                    extraWritePaths: rights)
-        #expect(r.exitCode == 0, "\(out)")
-        #expect(exists(git.appendingPathComponent("HEAD")) && exists(git.appendingPathComponent("config")))
-        #expect(!exists(git.appendingPathComponent("hooks")) && !exists(git.appendingPathComponent("info")))
-        let (r2, _) = await s.exec("mkdir -p '\(git.path)/hooks' && echo x > '\(git.path)/hooks/pre-commit'",
-                                   extraWritePaths: rights)
-        #expect(r2.exitCode != 0)
-        #expect(!exists(git.appendingPathComponent("hooks/pre-commit")))
+        let made = fx.outside.appendingPathComponent("made")
+        let r = await gitRun(s, ["git", "init", "-q", made.path], rights: [made, made.appendingPathComponent(".git")])
+        #expect(r.exitCode == 0 && r.refused == nil, "\(r.refused ?? "") \(r.modelOutput)")
+        #expect(exists(made.appendingPathComponent(".git/HEAD")))
+        #expect(!exists(made.appendingPathComponent(".git/hooks")) && !exists(made.appendingPathComponent(".git/info")))
+        // A local source inside the allowed roots (the fixture home).
+        let source = try makeRepo(at: fx.home.appendingPathComponent("src"))
+        let copy = fx.outside.appendingPathComponent("copy")
+        let c = await gitRun(s, ["git", "clone", "-q", source.path, copy.path],
+                             rights: [copy, copy.appendingPathComponent(".git")])
+        #expect(c.exitCode == 0 && c.refused == nil, "\(c.refused ?? "") \(c.modelOutput)")
+        #expect(exists(copy.appendingPathComponent("f.txt")) && exists(copy.appendingPathComponent(".git/HEAD")))
+        #expect(!exists(copy.appendingPathComponent(".git/hooks")))
+        // A later shell command can't add a hook to the new repository.
+        let (h, _) = await s.exec("mkdir -p '\(copy.path)/.git/hooks' && echo x > '\(copy.path)/.git/hooks/pre-commit'",
+                                  extraWritePaths: [copy])
+        #expect(h.exitCode != 0 && !exists(copy.appendingPathComponent(".git/hooks/pre-commit")))
         await s.terminate()
+    }
+
+    @Test func injectedOptionsSourcesAndBackgroundAreRefused() async throws {
+        let fx = try ShellFixture(); defer { fx.cleanup() }
+        let s = fx.session()
+        let dest = fx.outside.appendingPathComponent("x")
+        let rights = [dest, dest.appendingPathComponent(".git")]
+        let cases: [[String]] = [
+            ["git", "clone", "--upload-pack=touch /tmp/pwn", "https://example.com/r.git", dest.path],
+            ["git", "clone", "ext::sh -c id", dest.path],
+            ["git", "-c", "core.hooksPath=/tmp", "init", dest.path],
+            ["git", "init", "--template=/tmp/evil", dest.path],
+            ["git", "clone", "--bare", "https://example.com/r.git", dest.path],
+            ["git", "clone", fx.outside.path, dest.path],                 // local source outside the roots
+            ["git", "init", "relative"],
+            ["sh", "-c", "id"],
+        ]
+        for argv in cases {
+            let r = await gitRun(s, argv, rights: rights, network: true)
+            #expect(r.refused != nil, "\(argv) ran")
+        }
+        #expect(!exists(dest))
+        let bg = await gitRun(s, ["git", "init", dest.path], rights: rights, background: true)
+        #expect(bg.refused == ShellSession.backgroundGrantRefusal)
+        let (bgShell, _) = await s.exec("touch '\(fx.outside.path)/b'", extraWritePaths: [fx.outside.appendingPathComponent("b")],
+                                        background: true)
+        #expect(bgShell.refused == ShellSession.backgroundGrantRefusal)
+        // An existing destination (clone) or .git (init) is refused at run start.
+        try FileManager.default.createDirectory(at: dest.appendingPathComponent(".git"), withIntermediateDirectories: true)
+        #expect(await gitRun(s, ["git", "init", dest.path], rights: rights).refused != nil)
+        await s.terminate()
+    }
+
+    @Test func aCompoundShellCommandNeverGetsAGitGrant() async throws {
+        let fx = try ShellFixture(); defer { fx.cleanup() }
+        let s = fx.session()
+        let repo = fx.outside.appendingPathComponent("cmp")
+        let rights = [repo, repo.appendingPathComponent(".git")]
+        let (r, _) = await s.exec("git init -q '\(repo.path)' && ln -s /tmp '\(repo.path)/.git/hooks'",
+                                  extraWritePaths: rights)
+        #expect(r.exitCode != 0)
+        #expect(!exists(repo.appendingPathComponent(".git")))
+        let (r2, _) = await s.exec("mkdir -p '\(repo.path)/g2/hooks' && mv '\(repo.path)/g2' '\(repo.path)/.git'",
+                                   extraWritePaths: rights)
+        #expect(r2.exitCode != 0 && !exists(repo.appendingPathComponent(".git")))
+        await s.terminate()
+    }
+
+    @Test func gitEntryProblemsAreFound() throws {
+        let fx = try ShellFixture(); defer { fx.cleanup() }
+        let repo = fx.outside.appendingPathComponent("q")
+        try FileManager.default.createDirectory(at: repo, withIntermediateDirectories: true)
+        let git = repo.appendingPathComponent(".git")
+        #expect(ShellSession.gitEntryProblem(git, destination: repo) == nil)        // absent
+        try FileManager.default.createSymbolicLink(at: git, withDestinationURL: fx.outside)
+        #expect(ShellSession.gitEntryProblem(git, destination: repo) != nil)
+        let note = ShellSession.moveAside(git, because: "it is not a real folder")
+        #expect(note.contains(".git.quarantined-") && !exists(git))
+        try "gitdir: ../x\n".write(to: git, atomically: true, encoding: .utf8)
+        #expect(ShellSession.gitEntryProblem(git, destination: repo) != nil)
     }
 
     /// Ruling 77d: under an approved `git init` grant the `.git` entry can be created
@@ -222,7 +294,7 @@ struct ShellGrantProtectionTests {
         let repo = l.fx.outside.appendingPathComponent("attack")
         let git = repo.appendingPathComponent(".git")
         // The engine builds the profile at each run's start, as here.
-        var profile: String { l.profile(extra: [repo, git, git.appendingPathComponent("config")]) }
+        var profile: String { l.profile(extra: [repo, git], gitCreation: git) }
         let r = repo.path
         #expect(try sandboxed(profile, "cd '\(l.fx.outside.path)' && /usr/bin/git init -q --template= attack") == 0)
         #expect(exists(git.appendingPathComponent("HEAD")))
@@ -261,55 +333,12 @@ struct ShellGrantProtectionTests {
         let repo = l.fx.outside.appendingPathComponent("r77e")
         try FileManager.default.createDirectory(at: repo, withIntermediateDirectories: true)
         let git = repo.appendingPathComponent(".git")
-        var profile: String { l.profile(extra: [repo, git, git.appendingPathComponent("config")]) }
+        var profile: String { l.profile(extra: [repo, git], gitCreation: git) }
         #expect(try sandboxed(profile, "cd '\(repo.path)' && ln -s ../evil .git") != 0)
         #expect(try sandboxed(profile, "cd '\(repo.path)' && echo 'gitdir: ../x' > .git") != 0)
         var st = stat()
         #expect(lstat(git.path, &st) != 0)                                      // nothing was created
         #expect(try sandboxed(profile, "mkdir '\(git.path)'") == 0)            // a directory is fine
-    }
-
-    @Test func plantedHooksOrProgramConfigInANewRepoAreQuarantined() async throws {
-        let fx = try ShellFixture(); defer { fx.cleanup() }
-        let s = fx.session()
-        func rights(_ name: String) -> [URL] {
-            let repo = fx.outside.appendingPathComponent(name)
-            return [repo, repo.appendingPathComponent(".git"), repo.appendingPathComponent(".git/config")]
-        }
-        // A prepared folder renamed onto the new .git (a directory create the sandbox allows).
-        let a = fx.outside.appendingPathComponent("a")
-        let (r1, _) = await s.exec("mkdir -p '\(a.path)/g2/hooks' && echo x > '\(a.path)/g2/hooks/post-checkout' "
-                                   + "&& mv '\(a.path)/g2' '\(a.path)/.git'", extraWritePaths: rights("a"))
-        #expect(r1.gitQuarantined == 1, "\(r1.notice ?? "")")
-        #expect((r1.notice ?? "").contains("hook (post-checkout)"))
-        #expect(!exists(a.appendingPathComponent(".git")))
-        let moved = try FileManager.default.contentsOfDirectory(atPath: a.path)
-        #expect(moved.contains { $0.hasPrefix(".git.quarantined-") })
-        // A config key that runs a program.
-        let b = fx.outside.appendingPathComponent("b")
-        let (r2, _) = await s.exec("git init -q '\(b.path)' && git -C '\(b.path)' config core.hooksPath /tmp/h",
-                                   extraWritePaths: rights("b"))
-        #expect(r2.gitQuarantined == 1 && (r2.notice ?? "").contains("core.hookspath"), "\(r2.notice ?? "")")
-        // A clean init is left alone, and hooks can't be planted in it during the run.
-        let c = fx.outside.appendingPathComponent("c")
-        let (r3, _) = await s.exec("git init -q '\(c.path)'; mkdir -p '\(c.path)/.git/hooks' && "
-                                   + "echo x > '\(c.path)/.git/hooks/pre-commit'", extraWritePaths: rights("c"))
-        #expect(r3.gitQuarantined == 0 && r3.exitCode != 0)
-        #expect(exists(c.appendingPathComponent(".git/HEAD")) && !exists(c.appendingPathComponent(".git/hooks/pre-commit")))
-        await s.terminate()
-    }
-
-    @Test func dangerousGitConfigKeysAreFound() {
-        let cases: [(String, String)] = [
-            ("[core]\n\thooksPath = /x\n", "core.hookspath"), ("[core]\nfsmonitor=/x", "core.fsmonitor"),
-            ("[core]\nsshCommand = x", "core.sshcommand"), ("[filter \"lfs\"]\nclean = x", "filter.lfs"),
-            ("[diff \"x\"]\ncommand = y", "diff.x.command"), ("[diff \"x\"]\ntextconv = y", "diff.x.textconv"),
-            ("[include]\npath = x", "include"), ("[includeIf \"gitdir:/x\"]\npath = y", "includeif"),
-        ]
-        for (text, key) in cases {
-            #expect(ShellSession.dangerousGitConfigKey(text) == key, "\(text)")
-        }
-        #expect(ShellSession.dangerousGitConfigKey("[core]\n\tbare = false\n[remote \"origin\"]\nurl = x\n") == nil)
     }
 
     @Test func archiveToolVariablesAreNeverCarried() {
