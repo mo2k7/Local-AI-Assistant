@@ -146,7 +146,9 @@ def main() -> int:
                 "image_captures",
                 "perceives",
                 "acts",
-                "prompt_bytes_per_call",
+                "prompt_text_bytes_per_call",
+                "prompt_images",
+                "prompt_image_bytes_per_call_modelled",
                 "agent_s",
             )
         },
@@ -157,11 +159,17 @@ def main() -> int:
                 "image_captures",
                 "perceives",
                 "acts",
-                "prompt_bytes_per_call",
+                "prompt_text_bytes_per_call",
+                "prompt_images",
+                "prompt_image_bytes_per_call_modelled",
                 "agent_s",
             )
         },
-        "note": "Work counts are exact (the real session ran); seconds are the latency model's.",
+        "note": (
+            "Counts and prompt text bytes are exact (the real session ran); image bytes are "
+            "modelled from Latency.image_bytes (bytes per pixel), and seconds are the latency "
+            "model's."
+        ),
     }
     (args.out_dir / "cu-efficiency.json").write_text(json.dumps(efficiency, indent=2) + "\n")
     if not args.no_markdown:
@@ -181,7 +189,8 @@ def main() -> int:
         for label, key in (
             ("model calls", "model_calls_ratio"),
             ("screenshots", "image_captures_ratio"),
-            ("prompt bytes/call", "prompt_bytes_per_call_ratio"),
+            ("prompt text bytes", "prompt_text_bytes_ratio"),
+            ("prompts with a screenshot", "prompt_images_ratio"),
             ("agent time", "agent_s_ratio"),
             ("agent time at the same thinking level", "agent_s_same_thinking_ratio"),
         )

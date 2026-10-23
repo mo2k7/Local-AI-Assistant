@@ -220,30 +220,3 @@ async def test_screens_the_model_replans_on_after_a_refusal_or_observe_have_imag
     assert not h.reasoner.calls[1]["state"].image_omitted
     assert prompt_text(h, 1)[1]  # an image part: the full perceive after the refusal
 
-
-# --- A11: the same task before and after Lane A ------------------------------------------
-#
-# The replay benchmark (tests/scenarios/) runs real-world-shaped tasks through the real
-# session, reasoner, guard and parser. This pins the step cost of one of them, the 6-act
-# "fill in and send an email" task, against the numbers its baseline configuration
-# (8851a60 behaviour) produced when they were recorded.
-
-#: send_form in the baseline configuration: model calls and screenshots captured.
-SEND_FORM_MODEL_CALLS_BEFORE = 11
-SEND_FORM_IMAGE_CAPTURES_BEFORE = 16
-
-
-def test_step_cost_before_after():
-    from tests.scenarios.cu_bench.model import BASELINE, LANE_A
-    from tests.scenarios.cu_bench.runner import run_scenario
-    from tests.scenarios.cu_bench.scenarios import SEND
-
-    before = run_scenario(SEND, BASELINE).metrics()
-    after = run_scenario(SEND, LANE_A).metrics()
-    assert (before["model_calls"], before["image_captures"]) == (
-        SEND_FORM_MODEL_CALLS_BEFORE, SEND_FORM_IMAGE_CAPTURES_BEFORE)
-    assert after["success"] and before["success"]
-    assert after["model_calls"] <= SEND_FORM_MODEL_CALLS_BEFORE // 2
-    assert after["image_captures"] <= SEND_FORM_IMAGE_CAPTURES_BEFORE * 0.6
-    assert after["acts"] <= before["acts"]
-    assert after["prompt_bytes_per_call"] < before["prompt_bytes_per_call"] / 4

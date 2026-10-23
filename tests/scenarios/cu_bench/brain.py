@@ -42,6 +42,7 @@ _HEADER = re.compile(
     r'^Current screen: app (?P<app>"(?:[^"\\]|\\.)*") \((?P<bundle>"(?:[^"\\]|\\.)*")\), '
     r'window (?P<window>"(?:[^"\\]|\\.)*")(?:, url (?P<url>"(?:[^"\\]|\\.)*"))?$'
 )
+_GEOMETRY = re.compile(r"^Screenshot is (.+?)\. Give x/y in points\.$", re.MULTILINE)
 _CUT = re.compile(r"^\(element list truncated: (\d+) of (\d+) shown")
 
 
@@ -74,6 +75,9 @@ class View:
     elements: list[El] = field(default_factory=list)
     sent: int = 0  # elements the backend had (from the cut marker, else the listed count)
     has_image: bool = False
+    image_mime: str = ""
+    #: "<w> x <h> pixels for <W> x <H> points (pixels = points x r)", from the header.
+    image_geometry: str = ""
     image_bytes: int = 0
     image_size: tuple[int, int] = (0, 0)
     text_bytes: int = 0
@@ -124,6 +128,7 @@ def read_view(contents: list[dict[str, Any]]) -> View:
         if "inline_data" in part:
             data = part["inline_data"]["data"]
             view.has_image = True
+            view.image_mime = part["inline_data"]["mime_type"]
             view.image_bytes = len(data)
             continue
         text = part.get("text", "")
@@ -144,6 +149,8 @@ def read_view(contents: list[dict[str, Any]]) -> View:
                     json.loads(m[k]) for k in ("app", "bundle", "window")
                 )
                 view.url = json.loads(m["url"]) if m["url"] else ""
+            geometry = _GEOMETRY.search(text)
+            view.image_geometry = geometry[1] if geometry else ""
         elif text.startswith("Elements ("):
             for line in text.splitlines()[1:]:
                 m = _ELEMENT.match(line)

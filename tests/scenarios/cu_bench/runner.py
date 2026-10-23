@@ -192,12 +192,21 @@ class Run:
             "captured_image_bytes": sum(p.image_bytes for p in perceives if p.captured),
             "image_captures_per_act": round(sum(1 for p in perceives if p.captured) / acted, 3),
             "unread_image_captures": self.unread_image_captures(),
+            # Exact: the text the real reasoner built, and which prompts carried an image
+            # in which format and size (what the reasoner read from the image header).
             "prompt_text_bytes": sum(c.cost.text_bytes for c in calls),
-            "prompt_image_bytes": sum(c.cost.image_bytes for c in calls),
-            "prompt_bytes_per_call": round(
-                sum(c.cost.text_bytes + c.cost.image_bytes for c in calls) / max(1, len(calls))
+            "prompt_text_bytes_per_call": round(
+                sum(c.cost.text_bytes for c in calls) / max(1, len(calls))
             ),
-            "prompt_images": sum(1 for c in calls if c.cost.image_bytes),
+            "prompt_images": sum(1 for c in calls if c.view.has_image),
+            "prompt_image_formats": sorted(
+                {f"{c.view.image_mime} {c.view.image_geometry}" for c in calls if c.view.has_image}
+            ),
+            # Modelled: the image bodies are filler of the size Latency.image_bytes assumes.
+            "prompt_image_bytes_modelled": sum(c.cost.image_bytes for c in calls),
+            "prompt_image_bytes_per_call_modelled": round(
+                sum(c.cost.image_bytes for c in calls) / max(1, len(calls))
+            ),
             "tree_nodes_max": max((p.tree_nodes for p in perceives), default=0),
             "elements_sent_avg": round(sum(c.elements_sent for c in calls) / max(1, len(calls)), 1),
             "elements_listed_avg": round(

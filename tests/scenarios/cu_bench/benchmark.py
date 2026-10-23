@@ -27,7 +27,8 @@ SUMMED = (
     "unread_image_captures",
     "captured_image_bytes",
     "prompt_text_bytes",
-    "prompt_image_bytes",
+    "prompt_images",
+    "prompt_image_bytes_modelled",
     "settle_reads",
     "settle_late_effects",
     "judged_no_effect",
@@ -57,9 +58,10 @@ def compare(after: dict[str, Any], before: dict[str, Any]) -> dict[str, Any]:
     keys = (
         "model_calls",
         "image_captures",
-        "prompt_bytes_per_call",
         "prompt_text_bytes",
-        "prompt_image_bytes",
+        "prompt_text_bytes_per_call",
+        "prompt_images",
+        "prompt_image_bytes_modelled",
         "elements_listed_avg",
         "agent_s",
         "agent_s_same_thinking",
@@ -109,9 +111,8 @@ def run_all(
         total["successes"] = sum(1 for m in metrics if m["success"])
         total["false_completions"] = sum(1 for m in metrics if m["false_completion"])
         total["image_captures_per_act"] = round(total["image_captures"] / max(1, total["acts"]), 3)
-        total["prompt_bytes_per_call"] = round(
-            (total["prompt_text_bytes"] + total["prompt_image_bytes"])
-            / max(1, total["model_calls"])
+        total["prompt_text_bytes_per_call"] = round(
+            total["prompt_text_bytes"] / max(1, total["model_calls"])
         )
         total["agent_s_per_act"] = round(total["agent_s"] / max(1, total["acts"]), 2)
         overall[mode.name] = total
@@ -189,9 +190,10 @@ def markdown_tables(report: dict[str, Any]) -> str:
         ("Screenshots captured", "image_captures", _fmt),
         ("Screenshots per act", "image_captures_per_act", _fmt),
         ("Screenshots no model call read", "unread_image_captures", _fmt),
-        ("Prompt bytes per model call (text + image)", "prompt_bytes_per_call", _kb),
-        ("Prompt text bytes (all calls)", "prompt_text_bytes", _kb),
-        ("Prompt image bytes (all calls)", "prompt_image_bytes", _kb),
+        ("Prompt text bytes, all calls (exact)", "prompt_text_bytes", _kb),
+        ("Prompt text bytes per model call (exact)", "prompt_text_bytes_per_call", _kb),
+        ("Prompts carrying a screenshot (exact)", "prompt_images", _fmt),
+        ("Prompt image bytes, all calls (modelled)", "prompt_image_bytes_modelled", _kb),
         ('False "no visible effect" judgements', "false_no_effect", _fmt),
         ("Blind radio-tab retries", "blind_retries", _fmt),
         ("Guard cards shown", "guard_cards", _fmt),
@@ -227,7 +229,7 @@ def markdown_tables(report: dict[str, Any]) -> str:
         "",
         "### Per task",
         "",
-        "| Task | Model calls | Screenshots / perceives | Prompt KB / call "
+        "| Task | Model calls | Screenshots / perceives | Prompt text KB / call "
         "| Listed / sent / tree elements | False no-effect | Agent s | Agent s per act | Success |",
         "|---|---:|---:|---:|---:|---:|---:|---:|---:|",
     ]
@@ -238,8 +240,8 @@ def markdown_tables(report: dict[str, Any]) -> str:
             f"| {y['model_calls']} (was {x['model_calls']}) "
             f"| {y['image_captures']}/{y['perceives']} "
             f"(was {x['image_captures']}/{x['perceives']}) "
-            f"| {y['prompt_bytes_per_call'] / 1024:,.0f} "
-            f"(was {x['prompt_bytes_per_call'] / 1024:,.0f}) "
+            f"| {y['prompt_text_bytes_per_call'] / 1024:,.1f} "
+            f"(was {x['prompt_text_bytes_per_call'] / 1024:,.1f}) "
             f"| {y['elements_listed_avg']:g} / {y['elements_sent_avg']:g} / {y['tree_nodes_max']} "
             f"(was {x['elements_listed_avg']:g}) "
             f"| {y['false_no_effect']} (was {x['false_no_effect']}) "
@@ -267,7 +269,7 @@ ATTRIBUTED = (
     "acts",
     "image_captures",
     "prompt_text_bytes",
-    "prompt_image_bytes",
+    "prompt_image_bytes_modelled",
     "false_no_effect",
     "blind_retries",
     "agent_s",
@@ -306,7 +308,7 @@ def markdown_ablation(ablation: dict[str, Any]) -> str:
     lines = [
         "### What each change is worth (Lane A with that one change reverted, 7 tasks summed)",
         "",
-        "| Reverted | Model calls | Acts | Screenshots | Prompt text KB | Prompt image KB "
+        "| Reverted | Model calls | Acts | Screenshots | Prompt text KB | Image KB (modelled) "
         "| False no-effect | Blind retries | Agent s | Tasks ok |",
         "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
     ]
@@ -314,7 +316,8 @@ def markdown_ablation(ablation: dict[str, Any]) -> str:
     lines.append(
         f"| (none: Lane A) | {base['model_calls']:g} | {base['acts']:g} "
         f"| {base['image_captures']:g} "
-        f"| {base['prompt_text_bytes'] / 1024:,.0f} | {base['prompt_image_bytes'] / 1024:,.0f} "
+        f"| {base['prompt_text_bytes'] / 1024:,.0f} "
+        f"| {base['prompt_image_bytes_modelled'] / 1024:,.0f} "
         f"| {base['false_no_effect']:g} | {base['blind_retries']:g} | {base['agent_s']:g} "
         f"| {base['successes']} |"
     )
@@ -325,7 +328,8 @@ def markdown_ablation(ablation: dict[str, Any]) -> str:
             f"| {t['acts']:g} ({d['acts']:+g}) "
             f"| {t['image_captures']:g} ({d['image_captures']:+g}) "
             f"| {t['prompt_text_bytes'] / 1024:,.0f} ({d['prompt_text_bytes'] / 1024:+,.0f}) "
-            f"| {t['prompt_image_bytes'] / 1024:,.0f} ({d['prompt_image_bytes'] / 1024:+,.0f}) "
+            f"| {t['prompt_image_bytes_modelled'] / 1024:,.0f} "
+            f"({d['prompt_image_bytes_modelled'] / 1024:+,.0f}) "
             f"| {t['false_no_effect']:g} ({d['false_no_effect']:+g}) "
             f"| {t['blind_retries']:g} ({d['blind_retries']:+g}) "
             f"| {t['agent_s']:g} ({d['agent_s']:+g}) | {t['successes']} |"

@@ -2,9 +2,12 @@
 Lane A's configuration and in the baseline's (8851a60 behaviour), with the regression
 budgets Lane A must keep.
 
-Work counts (model calls, perceives, screenshots, prompt bytes, acts) are exact: they come
-from running the real session, reasoner, guard and parser. Times are the latency model's
-(``cu_bench.model.Latency``) priced on a virtual clock, at real scale.
+Exact (the real session, reasoner, guard and parser produced them): model calls, acts,
+perceives, screenshots captured, which prompts carried an image and in which format and pixel
+size, prompt TEXT bytes, elements listed, guard cards, history judgements. Modelled: image
+BYTES (the simulated app sends filler of the size ``Latency.image_bytes`` assumes; the JPEG
+encode itself is Swift and never runs here) and every time (``Latency``, priced on a virtual
+clock at real scale). No budget below rests on a modelled byte count.
 """
 
 from __future__ import annotations
@@ -100,17 +103,31 @@ def test_screenshots_drop_by_half_and_stay_near_one_per_act(bench: Any) -> None:
     assert overall["lane_a"]["image_captures_per_act"] <= 1.5
 
 
-def test_prompt_bytes_shrink(bench: Any) -> None:
+def test_prompt_text_shrinks_and_fewer_prompts_carry_a_screenshot(bench: Any) -> None:
+    """Exact quantities only. Image bytes are modelled (no budget can fail on them), so the
+    image side is pinned by how many prompts carry one and in what format and size."""
     report, _ = bench
     for row in rows(report):
-        assert (
-            row["lane_a"]["prompt_bytes_per_call"]
-            <= 0.25 * row["baseline"]["prompt_bytes_per_call"]
-        )
+        after, before = row["lane_a"], row["baseline"]
+        assert after["prompt_text_bytes"] < before["prompt_text_bytes"], row["name"]
+        assert after["prompt_images"] < before["prompt_images"], row["name"]
     compare = report["overall"]["compare"]
-    assert compare["prompt_bytes_per_call_ratio"] <= 0.25
-    assert compare["prompt_text_bytes_ratio"] <= 0.75  # fewer calls, not just smaller images
-    assert compare["prompt_image_bytes_ratio"] <= 0.15
+    assert compare["prompt_text_bytes_ratio"] <= 0.75
+    assert compare["prompt_images_ratio"] <= 0.70
+
+
+def test_screenshots_reach_the_model_as_jpeg_1440_with_the_true_scale(bench: Any) -> None:
+    """A3's Python side, exercised for real: the reasoner validates the image header for its
+    mime type, sends that mime type and states the image's own pixel ratio. (The capture
+    and JPEG encode are Swift; the simulated app sends what the app sends now.)"""
+    report, _ = bench
+    for row in rows(report):
+        assert row["lane_a"]["prompt_image_formats"] == [
+            "image/jpeg 1440 x 900 pixels for 1440 x 900 points (pixels = points x 1)"
+        ], row["name"]
+        assert row["baseline"]["prompt_image_formats"] == [
+            "image/png 1920 x 1200 pixels for 1440 x 900 points (pixels = points x 1.33)"
+        ], row["name"]
 
 
 def test_element_list_is_capped_at_200_only_where_the_screen_is_bigger(bench: Any) -> None:
@@ -214,10 +231,16 @@ def test_each_change_pays_for_itself_on_its_own_metric() -> None:
     assert all(entry["totals"]["successes"] == 3 for entry in result["reverted"].values())
     assert cost["A1 low thinking"]["agent_s"] > 0
     assert cost["A2 image-less pre-checks and polls"]["image_captures"] > 0
-    assert (
-        cost["A3 JPEG at 1440 px"]["prompt_image_bytes"]
-        > 5 * result["lane_a"]["prompt_image_bytes"]
+    # A3's byte saving is the size model's (see test_screenshots_reach_the_model_as_jpeg...);
+    # here it must change no work, and the prompt text only by the header's scale line.
+    a3 = cost["A3 JPEG at 1440 px"]
+    assert {
+        k: a3[k]
+        for k in ("model_calls", "acts", "image_captures", "false_no_effect", "blind_retries")
+    } == dict.fromkeys(
+        ("model_calls", "acts", "image_captures", "false_no_effect", "blind_retries"), 0
     )
+    assert 0 < a3["prompt_text_bytes"] < 10 * result["lane_a"]["model_calls"]
     assert cost["A4 notes and action in one reply"]["model_calls"] >= 5
     assert cost["A5 settle re-read"]["false_no_effect"] >= 2
     assert cost["A5 settle re-read"]["blind_retries"] == 1
@@ -225,3 +248,24 @@ def test_each_change_pays_for_itself_on_its_own_metric() -> None:
     for entry in cost.values():
         assert entry["model_calls"] >= 0 and entry["image_captures"] >= 0
     assert "| A5 settle re-read |" in markdown_ablation(result)
+
+
+# --- the same task before and after Lane A (Task A11's original check) ----------------------
+
+#: send_form (6 acts) in the baseline configuration: model calls and screenshots captured.
+SEND_FORM_MODEL_CALLS_BEFORE = 11
+SEND_FORM_IMAGE_CAPTURES_BEFORE = 16
+
+
+def test_step_cost_before_after() -> None:
+    before = run_scenario(SEND, BASELINE).metrics()
+    after = run_scenario(SEND, LANE_A).metrics()
+    assert (before["model_calls"], before["image_captures"]) == (
+        SEND_FORM_MODEL_CALLS_BEFORE,
+        SEND_FORM_IMAGE_CAPTURES_BEFORE,
+    )
+    assert after["success"] and before["success"]
+    assert after["model_calls"] <= SEND_FORM_MODEL_CALLS_BEFORE // 2
+    assert after["image_captures"] <= SEND_FORM_IMAGE_CAPTURES_BEFORE * 0.6
+    assert after["acts"] <= before["acts"]
+    assert after["prompt_text_bytes"] < before["prompt_text_bytes"]
