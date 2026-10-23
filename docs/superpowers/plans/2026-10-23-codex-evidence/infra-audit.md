@@ -360,7 +360,10 @@ re-export, late `sys` imports in browse_web DNS/handler modules, the unused hand
 `drawbridge` import, and the logger statement preceding canonical error re-exports in
 `tool_parser.py`. Required fix: make the re-export explicit, move imports before executable
 statements, and remove the redundant import while preserving the imported client/policy types.
-No lint suppression or runtime fallback is needed. Cleanup and full validation pending.
+Implemented with no added lint suppression or runtime fallback. Full-tree Ruff and mypy now
+pass. The strict full-suite check passes all import/behavior controls but exposes an
+independent 30s timeout in the R7 child-pytest regression; that timing failure is being
+investigated separately, with its original limit and resource assertions retained.
 
 **R9 — the headless workload harness does not bind its native home.** Its explicit launch
 environment includes a temporary `HOME` but omits the Foundation home/preference settings.
@@ -375,7 +378,8 @@ is the headless
 test driver, not a GUI application launch or a production shell-policy change.
 
 The isolated WebKit2370 binary is missing. This is a dependency prerequisite, not a reproduced
-application bug. The latest strict full run (R9) has23 WebKit-related failures and no resource warnings/errors.
+application bug. The latest strict full run (R8) has22 WebKit-related failures and one child-pytest timeout
+in the R7 regression, with no resource warnings/errors.
 SQLite, harness pipe and ambient event-loop leaks are repaired. OCR, proxy lifecycle and the unchanged replay timing checks remain green. Missing-browser timeout cases vary with process startup timing;
 a passing timeout case does not establish successful rendering.
 Read-only copying the installed dependency from the owner's Library was requested as a specific
@@ -499,10 +503,18 @@ external site, real user document or other worktree was modified by these probes
   successfully in the OS with a harmless worker (1 passed,0.36s). Ruff clean, mypy zero. Full
   strict5094passed22missing-WebKit-failed8skipped484.52s (wall486.341s), no warnings/errors.
 
-- R9 (commit ID recorded in the next report update): RED4 failures in0.51s (wall1.959s);
+- R9 `19293be`: RED4 failures in0.51s (wall1.959s);
   actual native-home mismatch and unsafe home values reaching process creation. Focused7 passed
   with strict resource/unraisable handling in0.91s (wall1.56s), including all existing stream
   cleanup regressions. Ruff clean. Full strict5097passed23missing-WebKit-failed8skipped500.77s
   (wall524.825s), no warnings/errors. All45 real shell workloads and the benchmark pass. This
   confirms the test launch boundary's native home; it does not retroactively prove which paths
   earlier harness executions accessed.
+
+- R8 (commit recorded in the next checkpoint): full-tree Ruff RED5 import failures
+  (wall1.177s), green zero (wall0.647s); mypy zero across187 source files (wall2.498s).
+  Full strict5097passed23failed8skipped629.73s (wall632.323s), no warnings/errors. XML
+  attributes22 failures to the missing browser and one to the R7 child-pytest subprocess
+  exceeding its30s guard. All other checks, including the replay benchmark and real shell
+  workloads, pass. The unrelated child-runner timeout remains a separate repair; no lint
+  ignore, test skip, assertion relaxation or runtime fallback was added.

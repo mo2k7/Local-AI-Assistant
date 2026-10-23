@@ -11,6 +11,7 @@ import concurrent.futures
 import ipaddress
 import logging
 import socket
+import sys as _sys
 import threading
 import time
 from typing import Any
@@ -210,7 +211,6 @@ def _getaddrinfo_with_fallback(
 
 # Monkey-patch Drawbridge's internal DNS resolver to use our fallback logic.
 # Drawbridge SSRF-safe HTTP client (graceful fallback).
-import sys as _sys
 if "/tmp/agent_libs" not in _sys.path:
     _sys.path.insert(0, "/tmp/agent_libs")
 
