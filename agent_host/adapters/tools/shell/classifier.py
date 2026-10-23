@@ -32,6 +32,7 @@ import os
 import re
 import shlex
 import stat
+import tempfile
 import time
 from collections import Counter
 from collections.abc import Callable, Iterator, Sequence
@@ -67,6 +68,12 @@ _SUDO_EDIT_REFUSAL = (
 SENSITIVE_READ_REASON = "reads sensitive file"
 _OUTSIDE_REASON = "writes outside the allowed folders"
 _PROTECTED_REASON = "writes a protected file"
+#: Ruling 77j: a write inside a repository's .git outside the allowlist below (or outside
+#: the allowed folders). The sandbox denies it; no grant can re-open it.
+GIT_PROTECTED_REASON = (
+    "writes a protected file inside a repository's .git folder (the sandbox allows only "
+    "git's ordinary data there: objects, refs, logs, index, HEAD and merge/rebase state)"
+)
 
 
 @dataclass(frozen=True)
@@ -944,7 +951,10 @@ class _Resolver:
 #: Ruling 77: folders a write grant may never cover as a whole (equal to or containing
 #: one of them): a subtree grant there would reach home, the system or every volume.
 _REFUSED_GRANT_ROOTS = ("/", "/Users", "/Volumes", "/private", "/Library", "/System",
-                        "/Applications", "/System/Volumes", "/System/Volumes/Data")
+                        "/Applications", "/System/Volumes", "/System/Volumes/Data",
+                        # Ruling 77g (M3): program and system areas the owner runs from.
+                        "/opt/homebrew", "/usr/local", "/usr", "/opt", "/var", "/etc", "/bin",
+                        "/sbin", "/cores", "/private/var", "/private/etc", "/private/tmp")
 _DATA_VOLUME = "/system/volumes/data"
 
 
@@ -962,6 +972,106 @@ def _short_form(path: Path | str) -> str:
     return text
 
 
+def is_broad_folder(
+    path: Path | str, home: Path | str, *, path_dirs: Sequence[str] = (),
+    user_temp: str | None = None,
+) -> bool:
+    """Ruling 77/77g: ``path`` is (in any spelling) home, a refused root, a denied home
+    subtree, or a folder containing one; Ruling 77j: or it lies in a refused subtree or a
+    base-PATH folder. Pure path logic (shared with the app through
+    ``tests/fixtures/shell/grant_rules.json``)."""
+    if refused_grant_root(path, home, path_dirs=path_dirs, user_temp=user_temp) is not None:
+        return True
+    return _broad_root_folder(path, home)
+
+
+def _broad_root_folder(path: Path | str, home: Path | str) -> bool:
+    """Ruling 77/77g: ``path`` is home, a refused root, a denied home subtree, or contains one."""
+    home_path = Path(home)
+    roots = [*(Path(r) for r in _REFUSED_GRANT_ROOTS), home_path, home_path / ".ssh",
+             home_path / ".config", home_path / "Library"]
+    resolved = [Path(os.path.realpath(r)) for r in roots]
+    if str(path).lower().rstrip("/") in ("/system/volumes", _DATA_VOLUME):
+        return True
+    return any(_short_under(root, path) for root in [*roots, *resolved])
+
+
+#: Ruling 77j (M2): no grant at all (an exact file included) at or under these, in any
+#: spelling; the per-user temporary folder (where the app keeps the session's own temp
+#: folder) is the one exception under /private/var.
+_REFUSED_GRANT_SUBTREES = ("/usr", "/bin", "/sbin", "/opt", "/Applications", "/Library",
+                           "/System", "/private/etc", "/private/var", "/etc", "/var")
+
+
+_CS_DARWIN_USER_TEMP_DIR = 65537  # <unistd.h>; os.confstr_names doesn't list it
+
+
+def user_temp_dir() -> str:
+    """The per-user temporary folder (``DARWIN_USER_TEMP_DIR``, as the app resolves it)."""
+    try:
+        folder = os.confstr(_CS_DARWIN_USER_TEMP_DIR) or ""
+    except (OSError, ValueError):
+        folder = ""
+    return os.path.realpath(folder or tempfile.gettempdir())
+
+
+def refused_grant_root(
+    path: Path | str, home: Path | str, *, path_dirs: Sequence[str] = (),
+    user_temp: str | None = None,
+) -> str | None:
+    """Ruling 77j (M2): the refused folder that ``path`` (a file or a folder) lies in: a
+    system or program folder, or a folder on the base PATH; None if a grant may name it.
+    Pure path logic (shared with the app through ``tests/fixtures/shell/grant_rules.json``)."""
+    del home  # the same parameters as the app's rule; home folders are judged elsewhere
+    text = str(path)
+    if not text.startswith("/"):
+        return None
+    for folder in path_dirs:
+        if folder.startswith("/") and folder.rstrip("/") and any(
+                _short_under(text, spelling)
+                for spelling in {folder, os.path.realpath(folder)}):
+            return folder
+    temp = user_temp if user_temp is not None else user_temp_dir()
+    if temp.startswith("/") and temp.rstrip("/") and _short_under(text, temp):
+        return None
+    for root in _REFUSED_GRANT_SUBTREES:
+        if any(_short_under(text, spelling) for spelling in {root, os.path.realpath(root)}):
+            return root
+    return None
+
+
+#: Ruling 77j: what ordinary git work writes inside a .git folder (relative to it). Every
+#: other path under any .git stays denied by the sandbox (the app's
+#: ``SandboxProfile.gitAllowRegexSource``; both pinned by grant_rules.json).
+GIT_WRITABLE_DIRS = ("objects", "refs", "logs", "rebase-merge", "rebase-apply", "sequencer",
+                     "rr-cache")
+GIT_WRITABLE_FILES = (
+    "index", "HEAD", "ORIG_HEAD", "FETCH_HEAD", "MERGE_HEAD", "MERGE_MSG", "MERGE_MODE",
+    "MERGE_RR", "MERGE_AUTOSTASH", "AUTO_MERGE", "REBASE_HEAD", "CHERRY_PICK_HEAD",
+    "REVERT_HEAD", "COMMIT_EDITMSG", "SQUASH_MSG", "TAG_EDITMSG", "packed-refs",
+    "packed-refs.new", "shallow", "gc.log", "gc.pid",
+)
+_GIT_ALLOW_RE = re.compile(
+    r"/\.git/(?:(?:" + "|".join(map(re.escape, GIT_WRITABLE_DIRS)) + r")(?:/|$)|(?:"
+    + "|".join(map(re.escape, GIT_WRITABLE_FILES))
+    + r"|BISECT_[A-Za-z_]+|index\.stash\.[0-9]+|next-index-[0-9]+)(?:\.lock)?$)",
+    re.IGNORECASE)
+#: Inside ``objects``: alternates files, and the objects / objects/info entries themselves
+#: (so a prepared folder can't be renamed into place with an alternates file inside).
+_GIT_INNER_DENY_RE = re.compile(
+    r"/\.git/objects(?:/info(?:/(?:alternates|http-alternates))?)?$", re.IGNORECASE)
+_GIT_INSIDE_RE = re.compile(r"/\.git(?:/|$)", re.IGNORECASE)
+
+
+def git_dir_write_allowed(path: Path | str) -> bool:
+    """Ruling 77j: False for a path inside any ``.git`` (or the entry itself) that ordinary
+    git work doesn't write; True for allowlisted ones and for paths outside any .git."""
+    text = str(path)
+    if not _GIT_INSIDE_RE.search(text):
+        return True
+    return bool(_GIT_ALLOW_RE.search(text)) and not _GIT_INNER_DENY_RE.search(text)
+
+
 def _short_under(path: Path | str, base: Path | str) -> bool:
     """``path`` is ``base`` or inside it, both in their short forms."""
     p, b = _short_form(path), _short_form(base).rstrip("/")
@@ -977,8 +1087,13 @@ BROAD_GRANT_REFUSAL = (
     "instead (for example `cp a.txt ~/a.txt`), or work inside your allowed folders."
 )
 PROTECTED_GRANT_REFUSAL = (
-    "it would extract or clone into {path}, a protected folder, so it can't be approved. "
-    "Use a new folder or one inside your allowed folders."
+    "it would write into all of {path}, a protected folder, so it can't be approved. Name "
+    "an exact file instead (such as ~/.zshrc), or use a new folder or one inside your "
+    "allowed folders."
+)
+PROGRAM_FOLDER_REFUSAL = (
+    "it would write {path}, inside a system or program folder (programs the owner runs live "
+    "there), so it can't be approved. Work inside your allowed folders instead."
 )
 
 
@@ -1004,11 +1119,15 @@ _TAR_FLAG_LETTERS = frozenset("xcrutvzjJZaypPkmOShLlqwonUBWiK")
 TAR_EXEC_REASON = "runs a program from tar options"
 RSYNC_EXEC_REASON = "runs a program from rsync options (-e/--rsh/--rsync-path)"
 ZIP_EXEC_REASON = "runs a program from zip options (-TT/--unzip-command)"
+RSYNC_UNKNOWN_REASON = (
+    "uses rsync options the classifier doesn't analyse (they may run a program)")
+SSH_EXEC_REASON = "uses ssh/scp/sftp options outside the safe set (they may run a program)"
 TAR_UNKNOWN_REASON = "uses tar options the classifier doesn't analyse (they may run a program)"
 ZIP_UNKNOWN_REASON = "uses zip options the classifier doesn't analyse (they may run a program)"
 #: Ruling 77d: reasons computer use refuses (a program run from archive/sync options).
 OPTION_PROGRAM_REASONS = frozenset({TAR_EXEC_REASON, RSYNC_EXEC_REASON, ZIP_EXEC_REASON,
-                                    TAR_UNKNOWN_REASON, ZIP_UNKNOWN_REASON})
+                                    TAR_UNKNOWN_REASON, ZIP_UNKNOWN_REASON,
+                                    RSYNC_UNKNOWN_REASON, SSH_EXEC_REASON})
 # ENV_INJECTION_REASON (defined with the safe env set) is refused by computer use too.
 
 
@@ -1022,7 +1141,136 @@ def _long_option_names(option: str, names: frozenset[str]) -> bool:
     return any(full == name or full.startswith(name) for full in names)
 
 
-_RSYNC_EXEC_LONG = frozenset({"--rsh", "--rsync-path"})
+_RSYNC_EXEC_LONG = frozenset({"--rsh", "--rsync-path", "--daemon", "--config",
+                              "--remote-option"})
+#: Ruling 77g (M2): rsync is an allowlist like tar and zip.
+_RSYNC_KNOWN_LONG = frozenset({
+    "--archive", "--recursive", "--verbose", "--quiet", "--compress", "--delete",
+    "--delete-after", "--delete-excluded", "--dry-run", "--progress", "--exclude", "--include",
+    "--checksum", "--times", "--perms", "--links", "--human-readable", "--stats", "--partial",
+    "--update", "--itemize-changes", "--no-perms", "--no-owner", "--no-group", "--size-only",
+    "--ignore-existing", "--existing", "--backup", "--suffix", "--max-size", "--min-size",
+    "--bwlimit", "--timeout", "--hard-links", "--copy-links", "--safe-links", "--one-file-system",
+    "--relative", "--prune-empty-dirs", "--whole-file", "--inplace", "--append", "--sparse",
+    "--numeric-ids", "--omit-dir-times", "--no-times", "--info", "--modify-window",
+    "--exclude-from", "--include-from", "--files-from", "--from0", "--help", "--version",
+})
+_RSYNC_FLAG_LETTERS = frozenset("avrzqnPhcutlpogDHxRbkLKOmiEWSCI0123456789")
+#: ssh/scp/sftp ``-o`` keys that run a program.
+#: Ruling 77h: the only ssh ``-o`` keys that keep confidence (none runs a program or names
+#: a file); every other key (ProxyCommand, LocalCommand, PermitLocalCommand,
+#: KnownHostsCommand, PKCS11Provider, SecurityKeyProvider, Include, Match, ProxyJump,
+#: IdentityAgent, ControlPath/Master, UserKnownHostsFile, ...) is dynamic code.
+_SSH_SAFE_KEYS = frozenset({
+    "port", "user", "connecttimeout", "batchmode", "stricthostkeychecking", "compression",
+    "serveraliveinterval", "serveralivecountmax", "loglevel", "connectionattempts",
+})
+#: Ruling 77i: per-program ALLOWLISTS of short options (boolean letters, value letters).
+#: Any other letter (scp/sftp -D, sftp -b/-s, -F, -S, -I, -J, -E, -O, ...), any long
+#: option, and an ``-o`` key outside ``_SSH_SAFE_KEYS`` is dynamic code.
+SSH_FAMILY_OPTIONS: dict[str, tuple[frozenset[str], frozenset[str]]] = {
+    "ssh": (frozenset("46aCgkKnNqsTtvVxy"), frozenset("bBcDilLmopQRW")),
+    "scp": (frozenset("346BCOpqrRTv"), frozenset("cilPo")),
+    "sftp": (frozenset("46ACNpqrv"), frozenset("BcilPRo")),
+}
+
+
+def _ssh_option_key(value: str) -> str:
+    """The ``-o`` key: split on any whitespace or ``=``."""
+    return re.split(r"[\s=]", value.strip(), maxsplit=1)[0].lower()
+
+
+def _ssh_family_dynamic(program: str, args: Sequence[str]) -> bool:
+    """Ruling 77i: ``args`` (up to the first positional) use an option outside
+    ``program``'s allowlist, or an ``-o`` key outside the safe set."""
+    flags, valued = SSH_FAMILY_OPTIONS[program]
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        if arg == "--" or not arg.startswith("-") or arg == "-":
+            return False  # options end at the first positional
+        if arg.startswith("--"):
+            return True
+        letters = arg[1:]
+        for j, ch in enumerate(letters):
+            if ch in flags:
+                continue
+            if ch in valued:
+                value = letters[j + 1:]
+                if not value:
+                    i += 1
+                    value = args[i] if i < len(args) else ""
+                if ch == "o" and _ssh_option_key(value) not in _SSH_SAFE_KEYS:
+                    return True
+                break
+            return True
+        i += 1
+    return False
+
+
+def _rsync_remote_shell_dynamic(args: Sequence[str]) -> bool:
+    """Ruling 77i: rsync's ``-e``/``--rsh`` string must be plain ``ssh`` with options from
+    the ssh allowlist; ``-M``/``--remote-option``, ``--rsync-path``, ``--daemon`` and
+    ``--config`` always run something."""
+    shells: list[str] = []
+    for i, arg in enumerate(args):
+        if arg.startswith("--"):
+            name, eq, value = arg.partition("=")
+            if _long_option_names(arg, frozenset({"--rsync-path", "--daemon", "--config",
+                                                  "--remote-option"})):
+                return True
+            if _long_option_names(arg, frozenset({"--rsh"})):
+                shells.append(value if eq else (args[i + 1] if i + 1 < len(args) else ""))
+        elif arg.startswith("-") and arg != "-":
+            letters = arg[1:]
+            if "M" in letters:
+                return True
+            if "e" in letters:
+                rest = letters[letters.index("e") + 1:]
+                shells.append(rest or (args[i + 1] if i + 1 < len(args) else ""))
+    for shell in shells:
+        # rsync splits the string itself (not like a shell): only plain words separated by
+        # single spaces are accepted, then split on those spaces (never shlex).
+        if not _RSYNC_SHELL_RE.fullmatch(shell):  # fullmatch: `$` would allow a trailing newline
+            return True
+        words = shell.split(" ")
+        # Only the literal words, never a path resolved at classification time (TOCTOU).
+        if words[0] not in ("ssh", "/usr/bin/ssh") or not _ssh_options_only(words[1:]):
+            return True
+    return False
+
+
+_RSYNC_SHELL_RE = re.compile(r"[A-Za-z0-9_./=:-]+( [A-Za-z0-9_./=:-]+)*")
+
+
+def _ssh_options_only(words: Sequence[str]) -> bool:
+    """Ruling 77i addendum: ``words`` are ONLY allowlisted ssh options and their values:
+    no ``--``, no host, no command, no positional word at all."""
+    flags, valued = SSH_FAMILY_OPTIONS["ssh"]
+    i = 0
+    while i < len(words):
+        word = words[i]
+        if not word.startswith("-") or word in ("-", "--") or word.startswith("--"):
+            return False
+        letters = word[1:]
+        for j, ch in enumerate(letters):
+            if ch in flags:
+                continue
+            if ch not in valued:
+                return False
+            value = letters[j + 1:]
+            if not value:
+                i += 1
+                if i >= len(words):
+                    return False
+                value = words[i]
+            if ch == "o" and _ssh_option_key(value) not in _SSH_SAFE_KEYS:
+                return False
+            break
+        i += 1
+    return True
+
+
 _ZIP_EXEC_LONG = frozenset({"--unzip-command"})
 _ZIP_KNOWN_LONG = frozenset({
     "--recurse-paths", "--quiet", "--verbose", "--junk-paths", "--exclude", "--include",
@@ -1082,6 +1330,7 @@ class _Analysis:
         self.reasons: list[str] = []
         self.outside: list[str] = []
         self.protected_write = False
+        self.git_protected_write = False
         # Argument write targets of the segment being analysed: each entry lets
         # check_reads skip one occurrence of that word in the same segment only.
         self.seg_written: Counter[str] = Counter()
@@ -1111,6 +1360,8 @@ class _Analysis:
     def result(self) -> CommandAssessment:
         if self.protected_write:
             self.risky(_PROTECTED_REASON)
+        if self.git_protected_write:
+            self.risky(GIT_PROTECTED_REASON)
         if any(not self._is_protected_home(Path(p)) for p in self.outside):
             self.risky(_OUTSIDE_REASON)
         read_only = self.read_only and self.refusal is None
@@ -1172,13 +1423,7 @@ class _Analysis:
         or a denied home subtree (``~/.ssh``, ``~/.config``, ``~/Library``)."""
         if path.exists() and not path.is_dir():
             return False  # an existing file is granted exactly; a new path is a subtree
-        if str(path).lower() in ("/system/volumes", _DATA_VOLUME):
-            return True
-        roots = [Path(r) for r in _REFUSED_GRANT_ROOTS] + [
-            self.home, self.home / ".ssh", self.home / ".config", self.home / "Library"]
-        resolved = [self.resolve(r) or r for r in roots]
-        return any(_short_under(root, path) or _under(root, path, fold_case=True)
-                   for root in [*roots, *resolved])
+        return _broad_root_folder(path, self.home)
 
     def write(self, token: str, *, argument: bool = True, folder_grant: bool = False) -> None:
         """Record a write. ``folder_grant``: the command writes unknown names inside
@@ -1192,14 +1437,27 @@ class _Analysis:
                            confident=False)
                 continue
             inside = any(_under(path, root, fold_case=False) for root in self.roots)
+            # Ruling 77j: inside a .git only git's ordinary data, and only inside the
+            # allowed folders; everything else there gets no grant (the sandbox denies it).
+            if _GIT_INSIDE_RE.search(str(path)) and not (inside and git_dir_write_allowed(path)):
+                self.git_protected_write = True
+                continue
             protected = self._is_protected_home(path)
             if protected:
                 self.protected_write = True
             if not inside or protected:
+                # Ruling 77j: sandbox grants only (a sudo run has none: the owner sees
+                # its writes on the Touch ID card).
+                if (not self.sudo and refused_grant_root(path, self.home) is not None
+                        and not self._broad_folder(path)):
+                    self.refuse(PROGRAM_FOLDER_REFUSAL.format(path=path))
+                    continue
                 if self._broad_folder(path):
                     self.refuse(BROAD_GRANT_REFUSAL.format(path=path))
                     continue
-                if folder_grant and protected and path.is_dir():
+                # Ruling 77j (M3): an existing protected home folder is never granted
+                # whole (the app refuses it too); only exact files can be named.
+                if not self.sudo and protected and path.is_dir():
                     self.refuse(PROTECTED_GRANT_REFUSAL.format(path=path))
                     continue
                 text = str(path)
@@ -1721,10 +1979,16 @@ class _Analysis:
             self.tar(args)
         elif name == "unzip":
             self.unzip(args)
+        elif name in ("declare", "typeset", "readonly", "local") and any(
+            a.startswith("-") and not a.startswith("--") and set(a[1:]) & set("xg") for a in args
+        ):
+            # Ruling 77g (M1): exporting through another builtin is an env prefix too.
+            self.risky(ENV_INJECTION_REASON, confident=False)
         elif name == "export":
             self.risky("exports environment variables")
             names = [a for a in args if not a.startswith("-")]
-            if any(not _env_assignment_safe(a) for a in names):
+            if any(a.startswith("-") for a in args) or any(
+                    not _env_assignment_safe(a) for a in names):
                 self.risky(ENV_INJECTION_REASON, confident=False)
         elif name == "zip":
             self.zip(args)
@@ -1808,6 +2072,9 @@ class _Analysis:
     def ssh(self, args: list[str]) -> None:
         self.network = True
         self.risky("uses the network (ssh)")
+        if _ssh_family_dynamic("ssh", args):
+            self.risky(SSH_EXEC_REASON, confident=False)  # Rulings 77g/77i
+            self.taint_cwd()
         positionals: list[str] = []
         flags: set[str] = set()
         i = 0
@@ -1837,7 +2104,10 @@ class _Analysis:
             arg = args[i]
             if arg in ("-S", "--split-string") or arg.startswith(("-S", "--split-string=")):
                 self.risky("runs a command string through env -S", confident=False)
+                self.risky(ENV_INJECTION_REASON, confident=False)  # Ruling 77g (M1)
                 return
+            if arg in ("-u", "--unset") or arg.startswith(("-u", "--unset=")) or arg == "-i":
+                self.risky(ENV_INJECTION_REASON, confident=False)  # Ruling 77g (M1)
             if arg in ("-u", "-P", "-C", "--unset", "--chdir"):
                 i += 2
                 continue
@@ -1988,6 +2258,9 @@ class _Analysis:
     def network_program(self, name: str, args: list[str]) -> None:
         self.network = True
         self.risky(f"uses the network ({name})")
+        if name == "sftp" and _ssh_family_dynamic("sftp", args):
+            self.risky(SSH_EXEC_REASON, confident=False)  # Ruling 77g (M2)
+            self.taint_cwd()
         if name == "curl":
             if any(a in ("-K", "--config") or a.startswith("--config=")
                    or (a.startswith("-") and not a.startswith("--") and "K" in a)
@@ -2008,14 +2281,23 @@ class _Analysis:
             for target in targets or ["."]:
                 self.write(target)
         elif name in ("scp", "rsync"):
-            if name == "rsync" and any(
-                _long_option_names(a, _RSYNC_EXEC_LONG)
-                or (a.startswith("-") and not a.startswith("--") and "e" in a[1:])
-                for a in args
-            ):
+            if name == "rsync" and _rsync_remote_shell_dynamic(args):
                 self.risky(RSYNC_EXEC_REASON, confident=False)
                 self.taint_cwd()
-            positionals, _ = _split_args(args, frozenset({"-i", "-P", "-o", "-F", "-e"}))
+            if name == "rsync" and any(
+                (a.startswith("--") and a.split("=", 1)[0] not in _RSYNC_KNOWN_LONG
+                 and not _long_option_names(a, _RSYNC_EXEC_LONG))
+                or (a.startswith("-") and not a.startswith("--") and len(a) > 1
+                    and not set(a[1:]) <= _RSYNC_FLAG_LETTERS | set("eM"))
+                for a in args
+            ):
+                self.risky(RSYNC_UNKNOWN_REASON, confident=False)  # Ruling 77g (M2)
+                self.taint_cwd()
+            if name == "scp" and _ssh_family_dynamic("scp", args):
+                self.risky(SSH_EXEC_REASON, confident=False)
+                self.taint_cwd()
+            positionals, _ = _split_args(args, frozenset({"-i", "-P", "-o", "-F", "-e", "-S", "-J",
+                                                          "-c", "-l", "-D", "-X"}))
             if len(positionals) >= 2 and ":" not in positionals[-1]:
                 sources = [p.split(":", 1)[-1] if ":" in p else p for p in positionals[:-1]]
                 self.write_into(positionals[-1], sources)

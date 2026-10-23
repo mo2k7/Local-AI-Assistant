@@ -25,6 +25,9 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from agent_host.adapters.tools.shell.classifier import (
+    PROGRAM_FOLDER_REFUSAL,
+    is_broad_folder,
+    refused_grant_root,
     _ASSIGN_RE,
     _ParseError,
     _scan,
@@ -71,6 +74,19 @@ def simple_commands(command: str) -> list[list[str]] | None:
         if words:
             out.append(words)
     return out
+
+
+def path_folder_grant(
+    paths: Sequence[str], *, home: Path | str, base_path: str
+) -> str | None:
+    """Ruling 77j (M2): the refusal when a write grant lies in a folder on the shell's base
+    PATH (a program the owner runs could be replaced), else None. The app refuses the same
+    grants (``ShellSession.refusedGrantRoot`` with its base PATH)."""
+    folders = [d for d in base_path.split(":") if d.startswith("/")]
+    for path in paths:
+        if refused_grant_root(path, home, path_dirs=folders) is not None:
+            return PROGRAM_FOLDER_REFUSAL.format(path=path)
+    return None
 
 
 def _base(word: str) -> str:
@@ -447,6 +463,20 @@ def git_creation(command: str, *, cwd: str | Path, roots: Sequence[Path],
         return os.path.normpath(word if os.path.isabs(word) else str(base / word))
 
     dest = absolute(positionals[-1])
+    # Ruling 77g (M4/M5): the app's own checks, so no card is shown for a run it refuses.
+    if is_broad_folder(dest, home_path):
+        return ("creates a repository in your home folder, a system folder or a folder that "
+                "contains them, so it can't get a repository grant")
+    low = dest.lower()
+    home_low = str(home_path).lower().rstrip("/")
+    if low.startswith(home_low + "/"):
+        first = low[len(home_low) + 1:].split("/", 1)[0]
+        if first.startswith(".") or first == "library":
+            return "creates a repository inside a protected folder, so it can't get a grant"
+    if sub == "clone" and os.path.lexists(dest):
+        return "clones into a folder that already exists, so it can't get a repository grant"
+    if sub == "init" and os.path.lexists(os.path.join(dest, ".git")):
+        return "initialises a folder that already has a .git, so it can't get a repository grant"
     network = False
     argv = ["git", sub, *options]
     if sub == "clone":
@@ -466,6 +496,261 @@ def git_creation(command: str, *, cwd: str | Path, roots: Sequence[Path],
             argv.append(source)
     argv.append(dest)
     return GitCreation(argv=tuple(argv), dest=dest, network=network, clone=sub == "clone")
+
+
+#: Ruling 77g (J1): `git config` keys a grant may set: none of them can make git run a
+#: program. Section/key lowercased; ``<name>`` is any subsection.
+GIT_CONFIG_SAFE_KEYS = frozenset({
+    "user.name", "user.email", "init.defaultbranch", "pull.rebase", "pull.ff", "push.default",
+    "push.autosetupremote", "fetch.prune", "core.autocrlf", "core.eol", "merge.conflictstyle",
+    "rerere.enabled", "rebase.autostash", "diff.renames", "log.date",
+})
+GIT_CONFIG_SAFE_SUBSECTION_KEYS = {
+    "branch": frozenset({"remote", "merge", "rebase", "description"}),
+    "remote": frozenset({"url", "pushurl", "fetch", "prune", "tagopt"}),
+}
+GIT_CONFIG_UNSAFE_TEXT = (
+    "changes a git setting that can't be applied safely from here (it could make git run a "
+    "program), so it gets no grant. The owner can run it themselves."
+)
+GIT_CONFIG_FORM_TEXT = (
+    "changes git configuration in a form that can't get a grant: run that single git "
+    "command on its own (no `&&`, `;`, pipes, redirects or variables)"
+)
+#: Ruling 77j: sparse-checkout turns on extensions.worktreeConfig and writes
+#: .git/info/sparse-checkout, which no sandboxed run may write.
+GIT_SPARSE_TEXT = (
+    "runs git sparse-checkout, which changes protected git settings (extensions in "
+    ".git/config and .git/info/sparse-checkout) that no command here can write; the owner "
+    "can run it in their own terminal"
+)
+#: Ruling 77j (M1): the remote URLs a config run may record.
+GIT_REMOTE_TEXT = (
+    "records a remote that can't get a grant: only https://, ssh://, user@host:path, or a "
+    "repository inside your allowed folders (an absolute path or file://) can be saved, "
+    "and a remote name where git takes a repository"
+)
+
+
+def git_config_key_safe(key: str) -> bool:
+    """A `git config` key a grant may write (Ruling 77g); also the app's rule."""
+    parts = key.split(".")
+    if len(parts) < 2 or not all(parts):
+        return False
+    section, name = parts[0].lower(), parts[-1].lower()
+    if len(parts) == 2:
+        return f"{section}.{name}" in GIT_CONFIG_SAFE_KEYS or section == "color"
+    return name in GIT_CONFIG_SAFE_SUBSECTION_KEYS.get(section, frozenset()) or section == "color"
+
+
+@dataclass(frozen=True)
+class GitConfigRun:
+    """Ruling 77g: a single simple git command that writes an existing repository's
+    config, run as ``argv`` without a shell; ``paths`` are its exact config paths."""
+
+    argv: tuple[str, ...]
+    paths: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class _GitArgvTable:
+    """Ruling 77h: the exact argv a config-writing git subcommand may take. ``verbs``
+    (when set) must be the first positional; ``valued`` options take the next word or
+    ``--opt=value``; ``eq_only`` options are allowed only as ``--opt=value``."""
+
+    flags: frozenset[str]
+    valued: frozenset[str] = frozenset()
+    eq_only: frozenset[str] = frozenset()
+    verbs: frozenset[str] | None = None
+    verb_optional: bool = False
+    max_positionals: int = 4
+
+
+#: Ruling 77h: identical in the app (ShellSession.gitConfigTables); a cross-language fixture
+#: (tests/fixtures/shell/grant_rules.json "git_config_argv") pins both. Deliberately absent:
+#: --receive-pack, --upload-pack, -u for fetch/pull, --exec, -c/--config, --template,
+#: submodule foreach/update/add, --recurse-submodules, --upload-archive, --file/--global.
+GIT_CONFIG_TABLES: dict[str, _GitArgvTable] = {
+    "config": _GitArgvTable(
+        flags=frozenset({"--local", "--add", "--replace-all", "--unset", "--unset-all", "--bool",
+                         "--int", "--bool-or-int", "--all", "--append"}),
+        valued=frozenset({"--type", "--comment", "--value"}),
+        verbs=frozenset({"set", "unset"}), verb_optional=True, max_positionals=4),
+    "remote": _GitArgvTable(
+        flags=frozenset({"--tags", "--no-tags", "--push", "--add", "--delete", "-a", "--auto",
+                         "-d"}),
+        valued=frozenset({"-t", "--track", "-m", "--master"}),
+        verbs=frozenset({"add", "set-url", "rename", "remove", "rm", "set-branches", "set-head"}),
+        max_positionals=5),
+    "branch": _GitArgvTable(
+        flags=frozenset({"-m", "-M", "-c", "-C", "-d", "-D", "--delete", "--move", "--copy",
+                         "--force", "-f", "--unset-upstream", "--edit-description", "-t",
+                         "--track", "--no-track", "-q", "--quiet"}),
+        valued=frozenset({"-u", "--set-upstream-to"}), eq_only=frozenset({"--track"}),
+        max_positionals=2),
+    "checkout": _GitArgvTable(
+        flags=frozenset({"-t", "--track", "--no-track", "-q", "--quiet"}),
+        valued=frozenset({"-b", "-B"}), eq_only=frozenset({"--track"}), max_positionals=1),
+    "switch": _GitArgvTable(
+        flags=frozenset({"-t", "--track", "--no-track", "-q", "--quiet", "--guess",
+                         "--no-guess"}),
+        valued=frozenset({"-c", "-C", "--create", "--force-create"}),
+        eq_only=frozenset({"--track"}), max_positionals=1),
+    "submodule": _GitArgvTable(
+        flags=frozenset({"-q", "--quiet", "-f", "--force", "--all"}),
+        verbs=frozenset({"init", "sync", "deinit", "set-url"}), max_positionals=8),
+    "fetch": _GitArgvTable(
+        flags=frozenset({"-q", "--quiet", "--prune", "-p", "--tags", "--no-tags",
+                         "--set-upstream"}),
+        valued=frozenset({"--filter", "--depth"}), max_positionals=4),
+    "push": _GitArgvTable(
+        flags=frozenset({"-u", "--set-upstream", "-q", "--quiet", "--tags", "--dry-run", "-n"}),
+        max_positionals=4),
+    "pull": _GitArgvTable(
+        flags=frozenset({"--set-upstream", "-q", "--quiet", "--rebase", "--no-rebase",
+                         "--ff-only", "--ff", "--no-ff"}),
+        max_positionals=3),
+}
+
+
+def _git_config_positionals(argv: Sequence[str]) -> list[str] | str:
+    """The positional words of a table-allowed config-writing git argv (verb included),
+    or why it isn't one (Ruling 77h)."""
+    if len(argv) < 2 or argv[0] != "git" or argv[1] not in GIT_CONFIG_TABLES:
+        return GIT_CONFIG_FORM_TEXT
+    if any(not a or "::" in a or "\n" in a or "\t" in a for a in argv):
+        return GIT_CONFIG_UNSAFE_TEXT
+    table = GIT_CONFIG_TABLES[argv[1]]
+    positionals: list[str] = []
+    i = 2
+    while i < len(argv):
+        word = argv[i]
+        name, eq, _ = word.partition("=")
+        if word in table.flags:
+            pass
+        elif eq and name.startswith("--") and (name in table.valued or name in table.eq_only):
+            pass
+        elif word in table.valued:
+            if i + 1 >= len(argv) or argv[i + 1].startswith("-"):
+                return GIT_CONFIG_FORM_TEXT
+            i += 1
+        elif word.startswith("-"):
+            return GIT_CONFIG_FORM_TEXT
+        else:
+            positionals.append(word)
+        i += 1
+    if len(positionals) > table.max_positionals:
+        return GIT_CONFIG_FORM_TEXT
+    return positionals
+
+
+def git_config_argv_problem(argv: Sequence[str]) -> str | None:
+    """Ruling 77h: why ``argv`` is not exactly a table-allowed config-writing git command
+    (the app's ``ShellSession.gitConfigArgvProblem`` applies the same rules)."""
+    parsed = _git_config_positionals(argv)
+    if isinstance(parsed, str):
+        return parsed
+    table = GIT_CONFIG_TABLES[argv[1]]
+    positionals = parsed
+    if table.verbs is not None:
+        if positionals and positionals[0] in table.verbs:
+            positionals = positionals[1:]
+        elif not table.verb_optional:
+            return GIT_CONFIG_FORM_TEXT
+    if argv[1] == "config" and (not positionals or not git_config_key_safe(positionals[0])):
+        return GIT_CONFIG_UNSAFE_TEXT
+    return None
+
+
+_REMOTE_USER = r"[A-Za-z0-9._~%+][A-Za-z0-9._~%+-]*"
+_REMOTE_HOST = r"[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?"
+_REMOTE_PORT = r"(?::[0-9]{1,5})?"
+_HTTPS_URL = re.compile(
+    rf"https://(?:{_REMOTE_USER}@)?{_REMOTE_HOST}{_REMOTE_PORT}(?:/[!-~]*)?")
+_SSH_URL = re.compile(rf"ssh://(?:{_REMOTE_USER}@)?{_REMOTE_HOST}{_REMOTE_PORT}/[!-~]*")
+_SCP_URL = re.compile(rf"{_REMOTE_USER}@{_REMOTE_HOST}:[!-~]+")
+_REMOTE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+
+
+def git_remote_safe(word: str, roots: Sequence[Path | str], *, name_ok: bool = False) -> bool:
+    """Ruling 77j (M1): ``word`` is a remote a config run may record: https://, ssh://,
+    user@host:path, an absolute or file:// path inside ``roots``, or (``name_ok``) a plain
+    remote name. Anything else (other schemes, ``transport::address``, relative paths)
+    is not. The app's ``ShellSession.gitRemoteSafe`` applies the same rule."""
+    if not word or "::" in word or any(c.isspace() or ord(c) < 0x21 or ord(c) > 0x7e
+                                       for c in word):
+        return False
+    if name_ok and _REMOTE_NAME.fullmatch(word):
+        return True
+    if _HTTPS_URL.fullmatch(word) or _SSH_URL.fullmatch(word) or _SCP_URL.fullmatch(word):
+        return True
+    local = word.removeprefix("file://")
+    if not local.startswith("/") or any(part in (".", "..") for part in local.split("/")):
+        return False
+    real = os.path.realpath(local)
+    for root in roots:
+        base = os.path.realpath(str(root)).lower().rstrip("/")
+        if base and (real.lower() == base or real.lower().startswith(base + "/")):
+            return True
+    return False
+
+
+def git_remote_problem(argv: Sequence[str], roots: Sequence[Path | str]) -> str | None:
+    """Ruling 77j (M1): why a config run's ``argv`` would record a remote outside the URL
+    allowlist (or isn't a table-allowed argv at all); None when every remote it records or
+    names is safe. The app's ``ShellSession.gitRemoteProblem`` applies the same rule."""
+    problem = git_config_argv_problem(argv)
+    if problem is not None:
+        return problem
+    parsed = _git_config_positionals(argv)
+    pos = parsed if isinstance(parsed, list) else []
+    slots: list[tuple[str, bool]] = []  # (word, a remote name is fine there)
+    sub = argv[1]
+    if sub == "remote" and pos:
+        if pos[0] == "add":
+            slots = [(w, False) for w in pos[2:3]]
+        elif pos[0] == "set-url":
+            slots = [(w, False) for w in pos[2:]]
+    elif sub == "config":
+        rest = pos[1:] if pos and pos[0] in ("set", "unset") else pos
+        if len(rest) >= 2:
+            parts = rest[0].lower().split(".")
+            if len(parts) >= 3 and parts[0] == "remote" and parts[-1] in ("url", "pushurl"):
+                slots = [(rest[1], False)]
+            elif len(parts) >= 3 and parts[0] == "branch" and parts[-1] == "remote":
+                slots = [(rest[1], True)]
+    elif sub == "submodule" and pos[:1] == ["set-url"]:
+        slots = [(w, False) for w in pos[2:3]]
+    elif sub in ("fetch", "push", "pull") and pos:
+        slots = [(pos[0], True)]
+    for word, name_ok in slots:
+        if not git_remote_safe(word, roots, name_ok=name_ok):
+            return GIT_REMOTE_TEXT
+    return None
+
+
+def git_config_run(
+    command: str, config_paths: Sequence[str], *, roots: Sequence[Path | str] = ()
+) -> GitConfigRun | str:
+    """The argv run for a command whose classification needs ``config_paths`` (exact
+    ``<gitdir>/config`` paths), or why it gets no grant (Rulings 77g, 77h, 77j).
+    ``roots``: the allowed folders a local remote path must be inside."""
+    commands = simple_commands(command)
+    if commands is None or len(commands) != 1 or set(command) & _SHELL_SYNTAX:
+        return GIT_CONFIG_FORM_TEXT
+    try:
+        words = shlex.split(command)
+    except ValueError:
+        return GIT_CONFIG_FORM_TEXT
+    if words[:2] == ["git", "sparse-checkout"]:
+        return GIT_SPARSE_TEXT
+    problem = git_remote_problem(words, roots)
+    if problem is not None:
+        return problem
+    paths = tuple(p for p in config_paths if os.path.basename(p) == "config")
+    if not paths:
+        return GIT_CONFIG_FORM_TEXT
+    return GitConfigRun(argv=tuple(words), paths=paths)
 
 
 def _inside(path: str, root: str) -> bool:

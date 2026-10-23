@@ -3599,3 +3599,18 @@ async def test_quarantined_new_repository_is_audited() -> None:
     shell = {"cwd": "/x", "exit_code": 0, "duration_ms": 1, "truncated_bytes": 0, "git_quarantined": 2}
     parsed = act_result_from_payload({**base, "shell": shell}).shell
     assert parsed is not None and parsed.git_quarantined == 2
+
+
+@pytest.mark.asyncio
+async def test_classifier_refused_run_shell_counts_toward_refused_in_a_row() -> None:
+    """Final review A M1: a run_shell the shell classifier refuses before any card (sudo,
+    an interactive program, …) counts like any other refusal, so three in a row end the
+    session with the usual receipt instead of running to the model-call budget."""
+    steps = [act("run_shell", command="sudo ls") for _ in range(12)] + [done("Listed")]
+    h = _rights_harness(lambda command, cwd: "sudo can't run in computer use", steps=steps)
+    outcome = await h.run()
+    assert not outcome.ok
+    assert outcome.error.startswith("Stopped: the agent kept proposing actions that were denied")
+    assert "(3 in a row)" in outcome.error
+    assert h.actuator.payloads == [] and h.prompt.asked == []
+    assert len([i for i in h.session._history if i.action.name == "run_shell"]) == 3

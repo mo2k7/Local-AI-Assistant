@@ -295,12 +295,15 @@ private func approvalCardViewSource() throws -> String {
     let approval: [String: ArgumentValue] = ["approval_id": .string("approval-7")]
 
     #expect(ApprovalRouting.route(for: call("shell", approval)) == .inlineCard)
+    #expect(ApprovalRouting.route(for: call("files", approval)) == .inlineCard)
     // Approval wins even when the tool name is one the alert also handles.
-    #expect(ApprovalRouting.route(for: call("apply_ops", approval)) == .inlineCard)
-    #expect(ApprovalRouting.route(for: call("apply_ops")) == .alert)
+    #expect(ApprovalRouting.route(for: call("request_permission", approval)) == .inlineCard)
     #expect(ApprovalRouting.route(for: call("request_permission")) == .alert)
     #expect(ApprovalRouting.route(for: call("shell")) == .none)
+    // Final review C M1: the retired apply_ops has no route left (files apply asks on
+    // its approval_id card).
+    #expect(ApprovalRouting.route(for: call("apply_ops")) == .none)
     // Only PENDING cards ask anything.
     #expect(ApprovalRouting.route(for: call("shell", approval, status: .executing)) == .none)
-    #expect(ApprovalRouting.route(for: call("apply_ops", status: .success)) == .none)
+    #expect(ApprovalRouting.route(for: call("request_permission", status: .success)) == .none)
 }

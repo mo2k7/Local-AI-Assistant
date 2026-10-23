@@ -16,6 +16,26 @@ from agent_host.adapters.tools.files.read.common import (
 )
 
 
+#: Ruling 81b (third addendum): set by the files tool (never by the model) once the
+#: owner approved reading a sensitive member on its card.
+SENSITIVE_MEMBER_OK = "_sensitive_member_ok"
+
+
+def _sensitive_gate(entry: str, arguments: dict[str, Any]) -> dict[str, Any] | None:
+    """The entry the reader resolved, classified by its normalized name: a sensitive one
+    is not read without the owner's approval (the files tool then asks on a card)."""
+    from agent_host.adapters.tools.files.sensitive import (
+        normalize_member_name,
+        sensitive_member_name,
+    )
+
+    if arguments.get(SENSITIVE_MEMBER_OK) is True or not sensitive_member_name(entry):
+        return None
+    shown = normalize_member_name(entry) or entry  # cleaned for display by the card
+    return {"kind": "archive", "text": "", "sensitive_member": shown,
+            "message": "This member may hold secrets; reading it needs the owner's approval."}
+
+
 def safe_name(name: str) -> bool:
     path = PurePosixPath(name.replace("\\", "/"))
     return bool(name) and not path.is_absolute() and ".." not in path.parts and "\0" not in name
@@ -58,6 +78,9 @@ def read_archive(stream: BinaryIO, arguments: dict[str, Any]) -> dict[str, Any]:
             info = archive.getinfo(member)
             if info.is_dir():
                 return unavailable("archive", "Member is a directory.")
+            gated = _sensitive_gate(info.filename, arguments)
+            if gated is not None:
+                return gated
             return member_text(archive.read(info), arguments)
     stream.seek(0)
     if not _is_tar(stream):
@@ -74,6 +97,9 @@ def read_archive(stream: BinaryIO, arguments: dict[str, Any]) -> dict[str, Any]:
             if not safe_name(item.name) or not (item.isfile() or item.isdir()):
                 return unavailable("archive", "Archive contains an unsafe member.")
             if item.name == member:
+                gated = _sensitive_gate(item.name, arguments)
+                if gated is not None:
+                    return gated
                 handle = archive.extractfile(item)
                 if handle is None:
                     return unavailable("archive", "Member is not a regular file.")

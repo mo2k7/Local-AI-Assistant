@@ -39,9 +39,39 @@ contracts (Ring 0, zero deps)  →  core (Ring 1)  →  adapters (Ring 2)  →  
 The LLM is treated as an **untrusted principal**. Do not weaken these without explicit user direction:
 - Path sandboxing via `allowed_roots` — never bypass `_path_security.py` checks.
 - Tool inputs validated against `schemas/*.json` — never route around `tools/executor.py`.
-- `browse_web` enforces SSRF prevention (DNS-over-HTTPS, private-IP block, redirect audit).
+- `browse_web` enforces SSRF prevention (DNS-over-HTTPS, private-IP block, redirect audit). JS rendering runs WebKit
+  behind a local SSRF proxy; WebRTC/sockets are removed in every realm and a startup canary refuses to render if
+  WebKit exposes an unreviewed network global. `sandbox-exec` does NOT cover WebKit's XPC networking process. The
+  per-domain rate limit counts top-level navigations and redirects, never a render's sub-resources (Ruling 81c).
 - Audit log is append-only, AES-256-GCM encrypted, HMAC-chained — do not rewrite history.
-- Secure defaults: `open_item=false`, `audit_include_prompt=false`, TLS verify on. Flipping these requires explicit env opt-in.
+- `files apply` (any change on disk) runs only after the owner approves that exact reviewed plan (T0 `ApprovalPort`);
+  a read grant never authorizes apply. `files` never writes the shell's protected paths without Touch ID (Ruling
+  81a): direct (card-less) changes refuse `.git` internals outside the 77j allowlist, hooks, `.envrc`/`.direnv`,
+  home dotfiles/dot-folders and `~/Library`; an apply touching one is high risk with owner_auth and covers exactly
+  the protected paths its card showed. A repo copied, moved or trashed whole is an ordinary folder; only its live
+  hooks (a hook name, not `*.sample`) need Touch ID, and the card counts them (Rulings 83c, 83g). Replacing an
+  existing `.git` or anything in one (overwrite) needs Touch ID and says "Replaces the git settings of <repo>"
+  (Ruling 83f). A plan touching more than 10 protected locations is refused before any card (Ruling 83i), so in
+  practice replacing a real repo's `.git` (about 22 entries) is refused, not carded (83j). A Touch ID approved op
+  keeps file modes (83g). iCloud Drive and `~/Library/CloudStorage` are
+  ordinary files, not `~/Library`, and `files find` searches them (Rulings 83e, 83h). The change engine re-checks every op at run time, and every entry
+  a tree copy or move writes (Ruling 83d), fd-relative and without following links; a move is staged under a
+  hidden name and judged before it lands (put back, else quarantined to the Trash, on a stop), and a
+  cross-volume move is a checked copy, then the original to the Trash. `files` never creates symlinks or plants
+  a live git hook. `files read` of a sensitive path (the shell's sensitive-read table, archive
+  members included) asks on a card first (Ruling 81b).
+- `shell`: every command is a fresh `bash -c` under `sandbox-exec` (writes only inside allowed roots; `.git`
+  config/hooks, `.envrc`, home dotfiles and `~/Library` denied; network off; signals confined). Risky commands get an
+  approval card; outside-root writes, protected `.git` paths and `sudo` need Touch ID; network needs an approval
+  card. The model's text comes from one redaction pass over the RAW output. Contract: `docs/shell-protocol.md`.
+- IPC rate limits are per connection: run replies (`shell.*` run messages, `computer.screen_state`/`act_result`)
+  share a 2,000-per-10 s bucket, the owner's `tool.confirm`/`computer.control`/`computer.stop` have their own,
+  every other RPC keeps 30 per 10 s (Rulings 76h/76i).
+- Secure defaults: `audit_include_prompt=false`, TLS verify on; opening apps/files is a carded shell `open`.
+  Flipping these requires explicit env opt-in.
+- Retired tools — never reintroduce them: `open_item`, `apply_ops`, `plan_ops`, `search_files`, `read_document`,
+  the planner (`unified-planning`) and `generate_image`. Files work goes through `files`
+  (find/read/info/propose/apply plus small direct changes), commands through `shell`.
 
 ## Code Style
 
@@ -69,8 +99,8 @@ The LLM is treated as an **untrusted principal**. Do not weaken these without ex
 
 ## Gotchas
 
-- The project root lives under an iCloud path with spaces — always quote paths in shell commands.
+- The project root path contains spaces — always quote paths in shell commands.
 - Three execution modes (`Direct` / `Plan` / `Teacher`) live in `adapters/modes/`; Plan Mode has a clarification → discovery → plan → approval → apply state machine — don't short-circuit it.
-- `apply_ops` uses trash-based deletion (never hard delete) — preserve this safety net.
+- `files apply` uses trash-based deletion (never hard delete) and keeps an expiring undo — preserve this safety net.
 - Poetry, not pip — don't add `requirements.txt`.
-- Computer-use (`agent_host/computer_use/`) is fully autonomous and sends screenshots to Google; it has no `run_shell` blocklist — the only brakes are the `SafetyGovernor` limits and the ⌘⌥Esc kill switch. See `docs/computer-use.md`.
+- Computer use is the live loop (`agent_host/computer_use/live_session.py` and the Swift `ComputerUse/Live/`). Every step goes through perceive, plan, `actions.validate_action`, `Guard.check`, a fresh-perceive pre-check, audit-before-act, act and post-check; the owner approves the task first (`tool.confirm`). Guard cards are approved only by a real click on the overlay, plus Touch ID for shell, credential, purchase, delete, permission and settings. `run_shell` is classified by the chat shell's classifier, runs in a sandboxed `ShellSession`, and needs the app's `ShellApprovalLatch` to hold the exact approved command and rights; refused commands never run and count toward the refused-in-a-row limit. Screenshots go to Google but cover the target app only, with secure fields redacted. ⌘⌥Esc halts locally. Never route an act around the guard or the pre-check. See `CLAUDE.md` and `docs/computer-use.md`.

@@ -258,15 +258,17 @@ def test_undo_expires_after_one_hour(files, tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_copy_preserves_external_symlink_without_reading(files, tmp_path):
+async def test_copy_never_places_a_link_pointing_outside_the_roots(files, tmp_path):
+    """Ruling 81a (fourth addendum): files never creates symlinks; a folder holding one
+    is refused (the shell copies it) and its links are never followed."""
     directory = tmp_path / "source"
     directory.mkdir()
     (directory / "external").symlink_to("/etc/passwd")
-    plan = call(files, "propose", ops=[
-        {"op": "copy", "from": str(directory), "to": str(tmp_path / "copy")}
-    ])
-    await apply(files, plan["plan_id"])
-    assert (tmp_path / "copy/external").is_symlink()
+    with pytest.raises(ToolExecutionError, match="symbolic links"):
+        call(files, "propose", ops=[
+            {"op": "copy", "from": str(directory), "to": str(tmp_path / "copy")}
+        ])
+    assert not (tmp_path / "copy").exists()
 
 
 @pytest.mark.asyncio

@@ -124,7 +124,8 @@ struct GuardCardView: View {
                             .font(.system(size: 10, weight: .bold))
                             .foregroundStyle(LiveOverlayPalette.deepRed)
                         ForEach(Array(card.shellRightsLines.enumerated()), id: \.offset) { _, line in
-                            Text(verbatim: line)
+                            // Ruling 77g (M6): isolated left-to-right like the command.
+                            Text(verbatim: GuardText.ltrIsolated(line))
                                 .font(.system(size: 11, weight: .semibold, design: .monospaced))
                                 .foregroundStyle(LiveOverlayPalette.deepRed)
                                 .fixedSize(horizontal: false, vertical: true)

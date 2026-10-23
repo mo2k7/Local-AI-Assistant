@@ -167,7 +167,7 @@ is authorized by this gate.
 Claude is finishing the terminal on `integ/main` (worktree `/Users/muhammadabdullah/Developer/ai-agent-integ`)
 and will merge it to `main`.
 
-- [ ] **Step 1:** `git -C /Users/muhammadabdullah/Developer/ai-agent-integ log --oneline -1` and
+- [x] **Step 1:** `git -C /Users/muhammadabdullah/Developer/ai-agent-integ log --oneline -1` and
   `git log --oneline -1 main`. Merge whichever is newer into your branch:
   `git merge --no-ff <that ref>`. Resolve conflicts keeping both sides' intent (their terminal changes
   win on terminal files; your Task 3 fixes win on yours).

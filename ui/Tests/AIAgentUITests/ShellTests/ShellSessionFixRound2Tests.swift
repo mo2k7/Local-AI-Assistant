@@ -38,9 +38,12 @@ struct ShellSessionFixRound2Tests {
         }
         #expect(try String(contentsOf: git.appendingPathComponent("config"), encoding: .utf8) == "x\n")
         #expect(fm.fileExists(atPath: git.path), ".git was moved away")
-        // Ordinary files (incl. non-protected .git internals git writes) still work.
-        let (ok, oout) = await s.exec("echo fine > repo/README.md && echo y > repo/.git/description")
+        // Ordinary files (incl. the .git internals git writes) still work; Ruling 77j:
+        // only the allowlist inside .git (description, say, is not on it).
+        let (ok, oout) = await s.exec("echo fine > repo/README.md && echo y > repo/.git/COMMIT_EDITMSG")
         #expect(ok.exitCode == 0, "\(oout)")
+        let (d, _) = await s.exec("echo y > repo/.git/description")
+        #expect(d.exitCode != 0)
         await s.terminate()
     }
 
@@ -73,11 +76,18 @@ struct ShellSessionFixRound2Tests {
         // Denied without the approval.
         let (denied, _) = await s.exec("cd '\(repo.path)' && git remote add origin https://example.com/x.git")
         #expect(denied.exitCode != 0)
-        // Allowed for the one approved run.
-        let (ok, oout) = await s.exec("cd '\(repo.path)' && git remote add origin https://example.com/x.git && git remote -v",
+        // Ruling 77g (J1): a shell command with the grant still can't write it …
+        let (shell, _) = await s.exec("cd '\(repo.path)' && git remote add origin https://example.com/x.git",
                                       extraWritePaths: [config])
-        #expect(ok.exitCode == 0, "\(oout)")
-        #expect(oout.contains("origin"))
+        #expect(shell.exitCode != 0)
+        // … only the one approved git argv run can.
+        var request = ShellRunRequest(runId: UUID().uuidString, command: "", timeout: 30, extraWritePaths: [config],
+                                      allowNetwork: false, background: false)
+        request.gitArgv = ["git", "remote", "add", "origin", "https://example.com/x.git"]
+        let ok = await s.run(request) { _ in }
+        #expect(ok.exitCode == 0, "\(ok.refused ?? "") \(ok.modelOutput)")
+        let (listed, oout) = await s.exec("git remote -v")
+        #expect(listed.exitCode == 0 && oout.contains("origin"))
         #expect(ok.resolvedExtraWritePaths.contains(SandboxProfile.canonicalPath(config.path) ?? config.path))
         await s.terminate()
     }

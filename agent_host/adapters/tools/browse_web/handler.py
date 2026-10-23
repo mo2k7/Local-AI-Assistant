@@ -3823,7 +3823,12 @@ def _process_single_url(
                     allowed, message = incident_monitor.check_domain(target_host)
                     if not allowed:
                         raise RenderError(message)
-                allowed, message = rate_limiter.check_and_record(target_host)
+                # Ruling 81c: a render's sub-resources (scripts, styles, images, XHR)
+                # never count against the domain's budget; only navigations do (the page
+                # and each hop of its redirect chain, render navigations included, are
+                # recorded once at the end). An
+                # exhausted domain still refuses them.
+                allowed, message = rate_limiter.check_only(target_host)
                 if not allowed:
                     raise RenderError(message)
                 policy_urls.add(target)
@@ -4141,5 +4146,12 @@ def _process_single_url(
         response_cache.put(url, output)
     circuit_breaker.record_success(hostname)
     rate_limiter.record(hostname)
+    # Ruling 81c: each redirect hop (the fetch's and the render's top-level
+    # navigations) is a request too; an in-page URL change is not.
+    for hop in fetch_result.get("redirect_chain") or []:
+        if isinstance(hop, dict) and hop.get("type") != "same_document_navigation":
+            hop_host = urlparse(str(hop.get("to", ""))).hostname
+            if hop_host:
+                rate_limiter.record(hop_host)
 
     return output

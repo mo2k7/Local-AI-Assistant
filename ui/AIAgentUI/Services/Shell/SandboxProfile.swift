@@ -11,16 +11,21 @@ import Foundation
 ///  2. `(deny file-write*)`: no writes at all ...
 ///  3. ... except `writeRoots`, the temporary folder, `/dev/null`, `/dev/tty`,
 ///     the shell's own PTY and its already-open descriptors;
-///  4. `deniedWrites` (sensitive home paths) AND the repo/dir files the owner's
-///     own tools auto-execute (`.git/hooks`, `.git/config`, `.envrc`, …; C2)
-///     are denied again, inside the roots too;
+///  4. `deniedWrites` (sensitive home paths), the `.git` entry, EVERYTHING under
+///     any `.git`, and `.envrc`/`.direnv` (C2) are denied again, inside the roots too;
+///  4b. Ruling 77j: inside a `.git`, only the ALLOWLIST of what ordinary git work
+///     writes (objects, refs, logs, index, HEAD, merge/rebase state, …) is
+///     re-allowed, and only inside the writable folders; then step 4's home and
+///     auto-run denies again, plus alternates, the `objects` entries and symlinks;
 ///  5. `extraWritePaths` (approved by the owner) are re-allowed: a folder (or
 ///     a path that doesn't exist yet) as a subtree, an existing file exactly;
-///  5b. Ruling 77: the step-4 denies are emitted AGAIN, so a subtree grant
-///     never re-opens a protected path beneath it (`D/.ssh`, `D/.zshrc`,
-///     `D/Library`, `D/repo/.git/hooks`, …); then an approved path that is
-///     ITSELF protected (named exactly, e.g. `<repo>/.git/config` for Ruling
-///     60, or the new `<dest>/.git` of a `git init`) is re-allowed, alone;
+///  5b. Ruling 77: steps 4–4b are emitted AGAIN (a folder grant counting as a
+///     writable folder), so a subtree grant never re-opens a protected path
+///     beneath it (`D/.ssh`, `D/.zshrc`, `D/Library`, `D/repo/.git/config`, …);
+///     then only the git argv runs re-open a repository file: the new `<dest>/.git`
+///     of a `git init`/`clone` (allowlist + its config) or an existing
+///     repository's exact `config`/`config.lock` (Rulings 77f, 77g); an exactly
+///     named protected home FILE is re-allowed alone, as a regular file;
 ///  6. `hardDeniedWrites` (the session's control folder) are denied last, so
 ///     nothing can re-allow them;
 ///  7. no other terminal is read/write-able, only the shell's own pty (I5);
@@ -75,37 +80,103 @@ enum SandboxProfile {
         }.joined()
     }
 
-    /// C2 (Rulings 48, 57): files the OWNER's own tools auto-execute from a repo
-    /// or directory. Denied as writes anywhere under the roots (case-insensitive,
+    /// C2 (Rulings 48, 57) and Ruling 77j: what the OWNER's own tools read or run from
+    /// a repo or directory. Denied as writes anywhere under the roots (case-insensitive,
     /// matching the kernel-resolved path):
     /// - the `.git` entry ITSELF (`/\.git$`) — so it can't be created, renamed
     ///   (source or dest), deleted, symlinked or replaced by a gitfile;
-    /// - `.git/{config,hooks,info,commondir,worktrees,modules}` at the top and
-    ///   `.git/modules/.../{…}` at any submodule depth (`.*` crosses `/`);
+    /// - EVERYTHING under any `.git` (`gitBlanketSource`), except the allowlist of
+    ///   what ordinary git work writes (`gitAllowSources`), re-allowed only inside
+    ///   writable folders; config, config.worktree, hooks, info, commondir, gitdir,
+    ///   worktrees, modules and every unknown name stay denied (Ruling 77j replaced
+    ///   the earlier name DENYLIST, which missed config.worktree);
     /// - `.envrc` / `.direnv` (direnv).
-    /// `extraWritePaths` (approved) may re-allow a specific one for one run.
     /// Residual (documented): a bare repo dir NOT named `.git` is writable, but
     /// the owner's git only runs it if something points at it — which is denied
     /// — or the owner runs git inside it directly.
-    static var autorunDenyRegexes: [String] { autorunRegexSources.map { "(regex \(quote($0)))" } }
-
-    static var autorunRegexSources: [String] {
-        [#"/\."# + ci("git") + "$"] + gitChildRegexSources
-            + [#"/\."# + ci("envrc") + "$", #"/\."# + ci("direnv") + "(/|$)"]
+    static var otherAutorunRegexSources: [String] {
+        [#"/\."# + ci("git") + "$", #"/\."# + ci("envrc") + "$", #"/\."# + ci("direnv") + "(/|$)"]
     }
 
-    /// The auto-run children of any `.git` (top level and nested submodules).
-    static var gitChildRegexSources: [String] {
-        let g = ci("git")
-        let sub = ["config", "hooks", "info", "commondir", "worktrees", "modules"].map(ci).joined(separator: "|")
-        let subNested = ["config", "hooks", "info", "commondir", "worktrees"].map(ci).joined(separator: "|")
-        return [
-            #"/\."# + g + "/(" + sub + ")(/|$)",
-            #"/\."# + g + "/" + ci("modules") + "/.*/(" + subNested + ")(/|$)",
-        ]
+    /// Anything under any `.git` (denied first; the allowlist is re-allowed after it).
+    static var gitBlanketSource: String { #"/\."# + ci("git") + "/" }
+
+    /// Ruling 77j: the folders (and everything in them) ordinary git work writes inside
+    /// a `.git`, and the files (each also with a `.lock` suffix). Identical to the
+    /// backend's `classifier.GIT_WRITABLE_DIRS` / `GIT_WRITABLE_FILES` (pinned by
+    /// tests/fixtures/shell/grant_rules.json "git_internal_paths").
+    static let gitWritableDirs = ["objects", "refs", "logs", "rebase-merge", "rebase-apply", "sequencer", "rr-cache"]
+    static let gitWritableFiles = [
+        "index", "HEAD", "ORIG_HEAD", "FETCH_HEAD", "MERGE_HEAD", "MERGE_MSG", "MERGE_MODE", "MERGE_RR",
+        "MERGE_AUTOSTASH", "AUTO_MERGE", "REBASE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "COMMIT_EDITMSG",
+        "SQUASH_MSG", "TAG_EDITMSG", "packed-refs", "packed-refs.new", "shallow", "gc.log", "gc.pid",
+    ]
+
+    /// The allowlist as regexes, one per entry (case-insensitive by character classes:
+    /// SBPL's `(?i)` fails open; one long string doesn't parse: "Error reading string").
+    /// Files numbered by git: `BISECT_*`, `index.stash.<pid>` (stash) and
+    /// `next-index-<pid>.lock` (a partial commit).
+    static var gitAllowSources: [String] {
+        let prefix = #"/\."# + ci("git") + "/"
+        let lock = #"(\."# + ci("lock") + ")?$"
+        let files = gitWritableFiles.map { ci(regexEscape($0)) }
+            + [ci("BISECT_") + "[A-Za-z_]+", ci("index") + #"\."# + ci("stash") + #"\.[0-9]+"#,
+               ci("next-index-") + "[0-9]+"]
+        return gitWritableDirs.map { prefix + ci(regexEscape($0)) + "(/|$)" } + files.map { prefix + $0 + lock }
     }
 
-    static var gitChildDenyRegexes: [String] { gitChildRegexSources.map { "(regex \(quote($0)))" } }
+    /// Denied again inside the allowlisted `objects`: alternates files, and the
+    /// `objects` and `objects/info` entries themselves (so a prepared folder holding an
+    /// alternates file can't be renamed into place).
+    static var gitInnerDenySources: [String] {
+        let objects = #"/\."# + ci("git") + "/" + ci("objects")
+        return [objects + "/" + ci("info") + "/(" + ci("alternates") + "|" + ci("http-alternates") + ")$",
+                objects + "(/" + ci("info") + ")?$"]
+    }
+
+    /// The deny filters that follow every allowlist allow: the inner denies, and no
+    /// symlink created anywhere under a `.git` (git never makes one there).
+    static var gitInnerDenyFilters: [String] {
+        gitInnerDenySources.map { "(regex \(quote($0)))" }
+            + ["(require-all (regex \(quote(gitBlanketSource))) (vnode-type SYMLINK))"]
+    }
+
+    /// The allowlist, re-allowed only inside `areas` (subpath filters of writable folders).
+    static func gitAllowRule(areas: [String]) -> String? {
+        guard !areas.isEmpty else { return nil }
+        return "(allow file-write* (require-all (require-any " + areas.joined(separator: " ")
+            + ") (require-any " + gitAllowSources.map { "(regex \(quote($0)))" }.joined(separator: " ") + ")))"
+    }
+
+    /// Ruling 77j: whether a run may write `path` (kernel-resolved) as far as `.git` goes:
+    /// true outside any `.git`, true for an allowlisted path inside one, false for
+    /// everything else there and for the `.git` entry itself. Pure path logic (the same
+    /// patterns as the profile; the backend's `classifier.git_dir_write_allowed` twin is
+    /// pinned by tests/fixtures/shell/grant_rules.json).
+    static func gitDirWriteAllowed(_ path: String) -> Bool {
+        let range = NSRange(path.startIndex..., in: path)
+        func matches(_ regex: NSRegularExpression?) -> Bool { regex?.firstMatch(in: path, range: range) != nil }
+        if matches(gitEntryPattern) { return false }
+        guard matches(gitBlanketPattern) else { return true }
+        return gitAllowPatterns.contains(where: matches) && !gitInnerDenyPatterns.contains(where: matches)
+    }
+
+    private static let gitEntryPattern = try? NSRegularExpression(pattern: #"/\."# + ci("git") + "$")
+    private static let gitBlanketPattern = try? NSRegularExpression(pattern: gitBlanketSource)
+    private static let gitAllowPatterns: [NSRegularExpression?] = gitAllowSources.map {
+        try? NSRegularExpression(pattern: $0)
+    }
+    private static let gitInnerDenyPatterns: [NSRegularExpression?] = gitInnerDenySources.map {
+        try? NSRegularExpression(pattern: $0)
+    }
+
+    /// A repository/dir auto-run path (C2, Ruling 77j): a `.git` entry, anything under a
+    /// `.git` outside the allowlist, `.envrc`, `.direnv`.
+    static func isAutorunProtected(_ url: URL) -> Bool {
+        guard let real = canonicalPath(url.path) else { return false }
+        return !gitDirWriteAllowed(real)
+            || otherAutorunPatterns.contains { $0.firstMatch(in: real, range: NSRange(real.startIndex..., in: real)) != nil }
+    }
 
     /// Every `.git` entry itself (any case).
     static var gitEntryDenyRegex: String { "(regex \(quote(#"/\."# + ci("git") + "$")))" }
@@ -129,13 +200,16 @@ enum SandboxProfile {
 
     static func make(writeRoots: [URL], deniedWrites: [URL], extraWritePaths: [URL], allowNetwork: Bool,
                      allowOpen: Bool = false, tempDirectory: URL? = nil, ttyPath: String? = nil,
-                     hardDeniedWrites: [URL] = [], gitCreation: URL? = nil) -> String {
+                     hardDeniedWrites: [URL] = [], gitCreation: URL? = nil,
+                     gitConfigWrites: [URL] = []) -> String {
         var lines = ["(version 1)", "(allow default)", "(deny file-write*)"]
 
         var allowed: [String] = []
-        for root in writeRoots { allowed += allowFilters(root, directory: true) }
+        var areas: [String] = []                        // writable folders (subpaths)
+        for root in writeRoots { areas += allowFilters(root, directory: true) }
         let temp = tempDirectory ?? FileManager.default.temporaryDirectory
-        allowed += allowFilters(temp, directory: true)
+        areas += allowFilters(temp, directory: true)
+        allowed += areas
         for device in ["/dev/null", "/dev/tty", "/dev/stdout", "/dev/stderr"] {
             allowed.append("(literal \(quote(device)))")
         }
@@ -145,33 +219,42 @@ enum SandboxProfile {
         }
         lines.append("(allow file-write* " + allowed.joined(separator: " ") + ")")
 
-        // Sensitive home paths plus (C2, Ruling 48) the repo/dir files the
-        // OWNER's unsandboxed tools auto-execute — git hooks and config, and
-        // direnv — anywhere under the roots. The regex matches the path the
-        // kernel checks (already resolved), so a symlink can't dodge it.
-        let denied = deniedWrites.flatMap(denyFilters) + Self.autorunDenyRegexes
-        lines.append("(deny file-write* " + denied.joined(separator: " ") + ")")
+        // Sensitive home paths plus (C2, Ruling 48) the repo/dir files the OWNER's
+        // unsandboxed tools read or run — EVERYTHING under any `.git` (Ruling 77j) and
+        // direnv — anywhere under the roots. The regex matches the path the kernel
+        // checks (already resolved), so a symlink can't dodge it.
+        let denied = deniedWrites.flatMap(denyFilters) + Self.otherAutorunRegexSources.map { "(regex \(quote($0)))" }
+        let gitBlanket = "(regex \(quote(Self.gitBlanketSource)))"
+        // Ruling 77j: then ONLY the allowlist inside a `.git` (objects, refs, logs, index,
+        // HEAD, merge/rebase state, …), and only inside writable folders; then the home
+        // and auto-run denies again (so the allowlist never reaches into `~/.ssh` …) and
+        // the inner denies (alternates, the objects entries, symlinks). Later rules win.
+        func gitWork(in areas: [String]) {
+            lines.append("(deny file-write* " + (denied + [gitBlanket]).joined(separator: " ") + ")")
+            if let allow = Self.gitAllowRule(areas: areas) { lines.append(allow) }
+            lines.append("(deny file-write* " + (denied + Self.gitInnerDenyFilters).joined(separator: " ") + ")")
+        }
+        gitWork(in: areas)
 
         // extraWritePaths (approved, per run) may re-allow a specific denied
-        // path — e.g. `<repo>/.git/config` for one `git remote add`.
+        // path, never anything inside a `.git` (Ruling 77j).
         // A `.git` is never granted here: only a NEW one, below (Ruling 77d).
-        let extra = extraWritePaths.filter { !isGitDirectory($0) }
-            .flatMap { allowFilters($0, directory: isGrantFolder($0)) }
-        if !extraWritePaths.isEmpty || gitCreation != nil {
+        let extraPaths = extraWritePaths.filter { !isGitDirectory($0) }
+        let extra = extraPaths.flatMap { allowFilters($0, directory: isGrantFolder($0)) }
+        if !extraWritePaths.isEmpty || gitCreation != nil || !gitConfigWrites.isEmpty {
             if !extra.isEmpty { lines.append("(allow file-write* " + extra.joined(separator: " ") + ")") }
-            // Ruling 77: a grant never re-opens anything protected beneath it …
-            lines.append("(deny file-write* " + denied.joined(separator: " ") + ")")
+            // Ruling 77: a grant never re-opens anything protected beneath it; a folder
+            // grant gets ordinary git work in its repositories, like the roots (77j).
+            gitWork(in: areas + extraPaths.filter(isGrantFolder).flatMap { allowFilters($0, directory: true) })
             // … unless that exact protected path is the one the owner approved
             // (Ruling 77b): re-allowed EXACTLY (literal), never as a subtree. The one
             // exception is a new repository's `.git` (git init / clone, Rulings
-            // 48/57): its entry and children are re-allowed, then the auto-run
-            // children (config, hooks, info, commondir, worktrees, modules, nested
-            // modules) are denied again; `.git/config` itself only when named.
-            // Ruling 77f: ONLY the argv `git init`/`git clone` run (`gitCreation`) gets
-            // that grant, and only for a `.git` that does not exist when it starts (an
+            // 48/57). Ruling 77f: ONLY the argv `git init`/`git clone` run (`gitCreation`)
+            // gets that grant, and only for a `.git` that does not exist when it starts (an
             // existing repository only ever gets its exact `.git/config`, Rulings
-            // 60/67). Its ENTRY may only be created, as a directory (77e), never
-            // unlinked, renamed or replaced (77d); its config is git's own to write.
+            // 60/67). Ruling 77j: it fills the new `.git` with the allowlist plus its own
+            // config (regular files), nothing else. Its ENTRY may only be created, as a
+            // directory (77e), never unlinked, renamed or replaced (77d).
             let protectedExtras = extraWritePaths.filter { isProtected($0, deniedWrites: deniedWrites) }
             var lexists: Bool {
                 var st = stat()
@@ -181,19 +264,59 @@ enum SandboxProfile {
             let gitDirs = newGitDirs.flatMap { allowFilters($0, directory: true) }
             if !gitDirs.isEmpty {
                 let entries = newGitDirs.flatMap { allowFilters($0, directory: false) }
-                lines.append("(allow file-write* " + gitDirs.joined(separator: " ") + ")")
+                if let allow = Self.gitAllowRule(areas: gitDirs) { lines.append(allow) }
+                let configs = newGitDirs.flatMap { git in
+                    ["config", "config.lock"].flatMap { allowFilters(git.appendingPathComponent($0), directory: false) }
+                }.map { "(require-all \($0) (vnode-type REGULAR-FILE))" }
+                lines.append("(allow file-write* " + configs.joined(separator: " ") + ")")
+                lines.append("(deny file-write* " + Self.gitInnerDenyFilters.joined(separator: " ") + ")")
+                // git init makes `objects` and `objects/info` (created as directories only).
+                let objectDirs = newGitDirs.flatMap { git in
+                    ["objects", "objects/info"].flatMap { allowFilters(git.appendingPathComponent($0), directory: false) }
+                }
+                lines.append("(allow file-write-create " + objectDirs.map {
+                    "(require-all \($0) (vnode-type DIRECTORY))" }.joined(separator: " ") + ")")
+                // git init's own probes, removed again before it ends: `tXXXXXX` (a file,
+                // then a symlink: core.symlinks) and `ä` (core.precomposeunicode).
+                let probes = newGitDirs.compactMap { canonicalPath($0.path) }.flatMap { git in
+                    // (SBPL regexes have no `{n}`: it silently never matches.)
+                    ["(regex \(quote("^" + regexEscape(git) + "/t" + String(repeating: "[A-Za-z0-9]", count: 6) + "$")))"]
+                        + ["\u{E4}", "a\u{308}"].map { "(literal \(quote(git + "/" + $0)))" }
+                }
+                lines.append("(allow file-write* " + probes.joined(separator: " ") + ")")
                 lines.append("(deny file-write* " + (entries + [gitEntryDenyRegex]).joined(separator: " ") + ")")
                 // Ruling 77e: the entry may only be created as a DIRECTORY (never a
                 // symlink, a file or a gitfile).
                 lines.append("(allow file-write-create " + entries.map {
                     "(require-all \($0) (vnode-type DIRECTORY))"
                 }.joined(separator: " ") + ")")
-                lines.append("(deny file-write* " + gitChildDenyRegexes.joined(separator: " ") + ")")
-                let configs = newGitDirs.flatMap { allowFilters($0.appendingPathComponent("config"), directory: false) }
-                lines.append("(allow file-write* " + configs.joined(separator: " ") + ")")
             }
-            let exact = protectedExtras.filter { !isGitDirectory($0) }.flatMap { allowFilters($0, directory: false) }
-            if !exact.isEmpty { lines.append("(allow file-write* " + exact.joined(separator: " ") + ")") }
+            // Ruling 77g (J1): a repository's config only through the git argv run, as
+            // REGULAR FILES (config and its lock; never a symlink). No other run writes
+            // either (Ruling 77j M4: config.lock is outside the allowlist).
+            let configFiles = gitConfigWrites.flatMap { config in
+                [config, config.deletingLastPathComponent().appendingPathComponent("config.lock")]
+                    .flatMap { allowFilters($0, directory: false) }
+                    .map { "(require-all \($0) (vnode-type REGULAR-FILE))" }
+            }
+            if !configFiles.isEmpty { lines.append("(allow file-write* " + configFiles.joined(separator: " ") + ")") }
+            // Exactly named protected home paths (Ruling 77b; 77g M8): a folder's
+            // contents are writable but never its entry (no rename, unlink or
+            // replace); a file only as a regular file. Repository auto-run files
+            // never get one here. (Ruling 77j M3: the engine refuses a protected
+            // FOLDER grant before it gets here; this stays as the profile's backstop.)
+            let exactPaths = protectedExtras.filter { !isGitDirectory($0) && !isAutorunProtected($0) }
+            for path in exactPaths {
+                let literal = allowFilters(path, directory: false)
+                guard !literal.isEmpty else { continue }
+                if isDirectory(path) {
+                    lines.append("(allow file-write* " + allowFilters(path, directory: true).joined(separator: " ") + ")")
+                    lines.append("(deny file-write* " + literal.joined(separator: " ") + ")")
+                } else {
+                    lines.append("(allow file-write* " + literal.map {
+                        "(require-all \($0) (vnode-type REGULAR-FILE))" }.joined(separator: " ") + ")")
+                }
+            }
         }
 
         let hard = hardDeniedWrites.flatMap(denyFilters)
@@ -304,13 +427,11 @@ enum SandboxProfile {
                 if path == r || path.hasPrefix(r + "/") { return true }
             }
         }
-        return autorunPatterns.contains { regex in
-            regex.firstMatch(in: real, range: NSRange(real.startIndex..., in: real)) != nil
-        }
+        return isAutorunProtected(URL(fileURLWithPath: real))
     }
 
-    /// The C2 auto-run patterns, compiled (the same text as `autorunDenyRegexes`).
-    private static let autorunPatterns: [NSRegularExpression] = autorunRegexSources.compactMap {
+    /// The non-`.git`-content auto-run patterns, compiled (as `otherAutorunRegexSources`).
+    private static let otherAutorunPatterns: [NSRegularExpression] = otherAutorunRegexSources.compactMap {
         try? NSRegularExpression(pattern: $0)
     }
 

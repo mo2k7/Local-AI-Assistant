@@ -47,12 +47,30 @@ The LLM is treated as an **untrusted principal**. Do not weaken these without ex
   `scripts/webkit_globals_allowlist.py --write`). `sandbox-exec` does NOT cover WebKit's XPC networking process.
 - Audit log is append-only, AES-256-GCM encrypted, HMAC-chained — do not rewrite history.
 - `files apply` (any change on disk) runs only after the owner approves that exact reviewed plan (T0 `ApprovalPort`);
-  a read grant never authorizes apply.
+  a read grant never authorizes apply. `files` never writes the shell's protected paths without Touch ID (Ruling
+  81a): direct (card-less) changes refuse `.git` internals outside the 77j allowlist, hooks, `.envrc`/`.direnv`,
+  home dotfiles/dot-folders and `~/Library`; an apply touching one is high risk with owner_auth and covers exactly
+  the protected paths its card showed. A repo copied, moved or trashed whole is an ordinary folder; only its live
+  hooks (a hook name, not `*.sample`) need Touch ID, and the card counts them (Rulings 83c, 83g). Replacing an
+  existing `.git` or anything in one (overwrite) needs Touch ID and says "Replaces the git settings of <repo>"
+  (Ruling 83f). A plan touching more than 10 protected locations is refused before any card (Ruling 83i), so in
+  practice replacing a real repo's `.git` (about 22 entries) is refused, not carded (83j). A Touch ID approved op
+  keeps file modes (83g). iCloud Drive and `~/Library/CloudStorage` are
+  ordinary files, not `~/Library`, and `files find` searches them (Rulings 83e, 83h). The change engine re-checks every op at run time, and every entry
+  a tree copy or move writes (Ruling 83d), fd-relative and without following links; a move is staged under a
+  hidden name and judged before it lands (put back, else quarantined to the Trash, on a stop), and a
+  cross-volume move is a checked copy, then the original to the Trash. `files` never creates symlinks or plants
+  a live git hook. `files read` of a sensitive path (the shell's sensitive-read table, archive
+  members included) asks on a card first (Ruling 81b).
 - `shell`: every command is a fresh `bash -c` under `sandbox-exec` (writes only inside allowed roots; `.git`
   config/hooks, `.envrc`, home dotfiles and `~/Library` denied; network off; signals confined). Risky commands get an
-  approval card, outside-root writes/network/`.git` config writes need Touch ID, `sudo` runs as `privileged_argv`
-  after Touch ID. The model's text comes from one redaction pass over the RAW output (`shell.done.output`), never
+  approval card; outside-root writes, protected `.git` paths and `sudo` need Touch ID (`sudo` runs as
+  `privileged_argv`); network needs an approval card (Touch ID only for computer use's elevated `run_shell`, Ruling
+  75; Ruling 76a). The model's text comes from one redaction pass over the RAW output (`shell.done.output`), never
   from the drawer stream. Contract: `docs/shell-protocol.md`.
+- IPC rate limits are per connection (Rulings 76h/76i): run replies (`shell.*` run messages,
+  `computer.screen_state`/`act_result`) share a 2,000-per-10 s bucket, the owner's `tool.confirm`/`computer.control`/
+  `computer.stop` have their own, every other RPC keeps 30 per 10 s.
 - Secure defaults: `audit_include_prompt=false`, TLS verify on; opening apps/files is a carded shell `open`.
   Flipping these requires explicit env opt-in.
 
@@ -104,7 +122,7 @@ The LLM is treated as an **untrusted principal**. Do not weaken these without ex
 - Poetry, not pip — don't add `requirements.txt`.
 - Computer use is the **live loop** (`agent_host/computer_use/live_session.py` and the Swift `ComputerUse/Live/`). Every step goes through perceive, plan on the owner's selected model only, `actions.validate_action`, `Guard.check`, a fresh-perceive pre-check (same app/host, targets and verdict), audit-before-act, act, and post-check. Tasks start from chat and the owner approves the task first (`tool.confirm`). `computer.start` is a backend-internal/test entry that the app's gate refuses.
   - **Guard cards** (8 categories) are approved only by a provably real click on the overlay. Touch ID or the login password is also required for shell, credential, purchase, delete, permission and settings (`owner_auth`). Denials are sticky; they are keyed on the target, the physical click point and the landing element. Never route an act around the guard or the pre-check.
-  - **Shell:** `run_shell` runs in the computer-use session's own sandboxed `ShellSession` (the chat shell's engine, `ComputerUseShell`), TCC-disclaimed, process group killed on timeout, Stop and session end; 60 s cap or the act's expiry. The backend classifies each command with the chat shell's classifier; any right beyond the default sandbox (network, exact outside-root write paths, `open`) is shown in full on the SHELL card (one path per line, at most 8; Allow arms only after the details are read to the end, Ruling 75b) and approved with Touch ID for that one elevated run (Ruling 28: fixed base env, never carried exports); sudo and refused commands never run; only a plain `git init <dir>`/`git clone <url> <dir>` may create a `.git`, run as argv without a shell (Ruling 77f), and no other run ever gets a `.git` grant. The app's `ShellApprovalLatch` must hold the exact command bytes plus exactly those rights. The model sees only `ShellRunResult.modelOutput`, redacted again by the backend and capped at 4000 chars; the audit gets the exit status/signal, duration and output size only (protocol C19).
+  - **Shell:** `run_shell` runs in the computer-use session's own sandboxed `ShellSession` (the chat shell's engine, `ComputerUseShell`), TCC-disclaimed, process group killed on timeout, Stop and session end; 60 s cap or the act's expiry. The backend classifies each command with the chat shell's classifier; any right beyond the default sandbox (network, exact outside-root write paths, `open`) is shown in full on the SHELL card (one path per line, at most 8; Allow arms only after the details are read to the end, Ruling 75b) and approved with Touch ID for that one elevated run (Ruling 28: fixed base env, never carried exports); sudo and refused commands never run; only a plain `git init <dir>`/`git clone <url> <dir>` may create a `.git`, and only one simple git command with a safe setting may write an existing repository's `.git/config` — both run as argv without a shell (Rulings 77f/77g); no other run gets a grant to any repository auto-run file. The app's `ShellApprovalLatch` must hold the exact command bytes plus exactly those rights. The model sees only `ShellRunResult.modelOutput`, redacted again by the backend and capped at 4000 chars; the audit gets the exit status/signal, duration and output size only (protocol C19).
   - **Screenshots** go to Google but cover the target app only. Secure fields are redacted on every perceive, and the image is dropped (`""`) if redaction can't complete.
   - **Owner input** (any untagged input) takes over; ⌘⌥Esc halts the app locally and denies pending cards.
   - Typed and credential text is never stored in the audit log. The wire contract is `docs/computer-use-live-protocol.md` (keep the fixtures and its doc tests in sync). See `docs/computer-use.md`.

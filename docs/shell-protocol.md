@@ -58,12 +58,12 @@ cancelled or finished.
 | `command` | string | What to run, exactly: the normalised command, or the classifier's hardened git form. For a privileged run it is `shlex.join(privileged_argv)` and is for display only. |
 | `timeout_s` | int 1–1800 | Stop the foreground command after this many seconds. For a background run it limits only the start, not the job. |
 | `background` | bool | Run as a background job (`command &`) and report `shell.done` as soon as it has started. |
-| `extra_write_paths` | [string] | Absolute, symlink-resolved paths the profile re-allows for this run only (least privilege, Ruling 77: a copy, move, link or install into an existing folder names `<dir>/<basename(src)>` per source, never the folder; an extract (`tar -x -C`, `unzip -d`) or `git clone` target is a folder grant only when it doesn't exist yet or is a plain unprotected folder; a grant that would cover home or the system is refused with a hint; `~` is expanded). These are owner-approved outside-folder writes, `<dest>/.git` for a new repository (Rulings 48/57), or `<gitdir>/config` for a command that writes the repository's git config (Rulings 60/60b/60c/67, checked against real git: `git config` writes, including `-f`/`--file` naming the repository's config; `git remote add/rename/remove/rm/set-url/set-branches`; `git branch` renaming, copying or deleting a branch (always rewrites the file) or changing its upstream or description; a new branch (`git branch`, `checkout -b/-B`, `switch -c/-C`, `--track`) only when tracking is configured: `--track`/`-t`/`--track=direct`, `--track=inherit` from a branch that has an upstream, or `branch.autoSetupMerge` (`-c`, repo, global) `always`, `inherit` (start has an upstream), `simple` (remote start of the same name) or the default `true` (remote-tracking start), never with `--no-track`; checkout/switch's remote-branch guess only when some `refs/remotes/<remote>/<name>` exists; `git push -u`; `git pull --set-upstream`; `git fetch --set-upstream` or `--filter`; `git maintenance register/start`; `git submodule init/sync/deinit/set-url/add/update --init`; `git worktree add`; `git sparse-checkout init/set` (config and `<gitdir>/info`) and `add` (`<gitdir>/info`)). When the repository can't be determined (unknown cwd, `--git-dir`), the command gets an ordinary card without these paths and a reason saying so; it is never refused for that. Plain branch creation writes refs only and gets an ordinary card. |
+| `extra_write_paths` | [string] | Absolute, symlink-resolved paths the profile re-allows for this run only (least privilege, Ruling 77: a copy, move, link or install into an existing folder names `<dir>/<basename(src)>` per source, never the folder; an extract (`tar -x -C`, `unzip -d`) or `git clone` target is a folder grant only when it doesn't exist yet or is a plain unprotected folder; a grant that would cover home or the system is refused with a hint; `~` is expanded). These are owner-approved outside-folder writes, `<dest>/.git` for a new repository (Rulings 48/57), or `<gitdir>/config` for a command that writes the repository's git config (Rulings 60/60b/60c/67, checked against real git: `git config` writes, including `-f`/`--file` naming the repository's config; `git remote add/rename/remove/rm/set-url/set-branches`; `git branch` renaming, copying or deleting a branch (always rewrites the file) or changing its upstream or description; a new branch (`git branch`, `checkout -b/-B`, `switch -c/-C`, `--track`) only when tracking is configured: `--track`/`-t`/`--track=direct`, `--track=inherit` from a branch that has an upstream, or `branch.autoSetupMerge` (`-c`, repo, global) `always`, `inherit` (start has an upstream), `simple` (remote start of the same name) or the default `true` (remote-tracking start), never with `--no-track`; checkout/switch's remote-branch guess only when some `refs/remotes/<remote>/<name>` exists; `git push -u`; `git pull --set-upstream`; `git fetch --set-upstream` or `--filter`; `git maintenance register/start`; `git submodule init/sync/deinit/set-url/add/update --init`; `git worktree add`; `git sparse-checkout init/set` (config and `<gitdir>/info`) and `add` (`<gitdir>/info`), which get no grant at all since Ruling 77j). When the repository can't be determined (unknown cwd, `--git-dir`), the command gets an ordinary card without these paths and a reason saying so; it is never refused for that. Plain branch creation writes refs only and gets an ordinary card. |
 | `allow_network` | bool | Network allowed for this run. True only when the approved assessment has `network=True`. |
 | `allow_open` | bool | LaunchServices allowed for this run (an approved `open`, Ruling 27). |
 | `privileged` | bool | A sudo run. True if and only if `privileged_argv` is non-empty. |
 | `privileged_argv` | [string] | `["sudo", "-k", program, …args]`, or empty (Ruling 47). |
-| `git_argv` | [string] | Ruling 77f: `["git", "init"\|"clone", safe options…, (absolute local source or https URL,) absolute destination]` for the one kind of run that may create a `.git`, or empty. The app runs it WITHOUT a shell, as argv, still under `sandbox-exec`, with git resolved from the base PATH and forced hardening prepended (`-c core.hooksPath=/dev/null -c core.fsmonitor=false -c protocol.allow=never -c protocol.https.allow=always`, `-c protocol.file.allow=user` only for a local source inside `allowed_roots`, `--template=`, and `--no-recurse-submodules` for a clone). It re-validates the argv (only `-q`/`--quiet`, `-b`/`--initial-branch`; for a clone `-q`, `-b`/`--branch`, `--depth`, `--single-branch`, `-o`/`--origin`), refuses a clone whose destination exists or an init whose `.git` exists, and refuses `background`. `extra_write_paths` must name exactly the destination's `.git` (and the destination for a clone or a new folder). |
+| `git_argv` | [string] | Ruling 77f: `["git", "init"\|"clone", safe options…, (absolute local source or https URL,) absolute destination]` for the one kind of run that may create a `.git`, or empty. The app runs it WITHOUT a shell, as argv, still under `sandbox-exec`, with git resolved from the base PATH and forced hardening prepended (`-c core.hooksPath=/dev/null -c core.fsmonitor=false -c protocol.allow=never -c protocol.https.allow=always`, `-c protocol.file.allow=user` only for a local source inside `allowed_roots`, `--template=`, and `--no-recurse-submodules` for a clone). It re-validates the argv (only `-q`/`--quiet`, `-b`/`--initial-branch`; for a clone `-q`, `-b`/`--branch`, `--depth`, `--single-branch`, `-o`/`--origin`), refuses a clone whose destination exists or an init whose `.git` exists, and refuses `background`. `extra_write_paths` must name exactly the destination's `.git` (and the destination for a clone or a new folder). Ruling 77g: an existing repository's protected `<gitdir>/config` is likewise written ONLY by one simple git command sent as `git_argv` (`config`, `remote`, `branch`, `checkout`, `switch`, `submodule`, `fetch`, `push`, `pull`; Ruling 77j removed `sparse-checkout`), run with `-c core.hooksPath=/dev/null -c core.fsmonitor=false -c protocol.ext.allow=never -c protocol.fd.allow=never`. Ruling 77h: each subcommand has an exact option table (flags, value-taking options as `--opt value` or `--opt=value`, allowed verbs, a positional limit), shared by the backend (`command_parts.GIT_CONFIG_TABLES`) and the app (`ShellSession.gitConfigTables`) and pinned by `grant_rules.json` `git_config_argv` plus a fuzz on both sides; anything outside it (`--upload-pack`, `--receive-pack`, `--exec`, `-u` for fetch/pull, `-c`, `--template`, `--recurse-submodules`, `submodule foreach/update/add`, `--file`/`--global`, `maintenance`, …) gets no grant. A `git config` write must use a key from the shared allowlist (`tests/fixtures/shell/grant_rules.json`: `user.*`, `init.defaultBranch`, `pull.rebase`/`ff`, `push.default`/`autoSetupRemote`, `fetch.prune`, `core.autocrlf`/`eol`, `merge.conflictStyle`, `rerere.enabled`, `rebase.autoStash`, `diff.renames`, `log.date`, `color.*`, `branch.<n>.{remote,merge,rebase,description}`, `remote.<n>.{url,pushurl,fetch,prune,tagOpt}`), and no argument may contain `::` (`ext::`/`fd::`). Ruling 77j (M1): a remote it records (`remote add`/`set-url`, `remote.<n>.url`/`pushurl`, `submodule set-url`) must be `https://`, `ssh://`, `user@host:path`, or an absolute or `file://` path inside `allowed_roots`; where git takes a repository (`fetch`/`push`/`pull`, `branch.<n>.remote`) a plain remote name is fine too (shared rule `grant_rules.json` `git_remote_argv`). Any other command needing that config gets no grant. |
 | `env_overrides` | {string: string} | Environment variables for this run only. Apply every key; they win over the session environment. Sent only with a hardened read-only git command, and only the classifier's git hardening keys (`GIT_NO_LAZY_FETCH`, `GIT_LITERAL_PATHSPECS`, `GIT_GLOB_PATHSPECS`, `GIT_NOGLOB_PATHSPECS`) with single-line values of at most 4 KB. The app refuses a run with any other key or value (fail closed). |
 | `base_path` | string | The session's base PATH (Ruling 46). See below. |
 | `allowed_roots` | [string] | The folders the sandbox lets commands write. These are the same roots the backend classified against. |
@@ -80,26 +80,57 @@ shell can't write (not inside `allowed_roots` or a shared temp folder, except sa
   `allowed_roots`, `home` and `base_path`;
 - run `command` with `/bin/bash` under the default sandbox profile, plus only what
   `extra_write_paths`, `allow_network` and `allow_open` re-allow for this one run;
+- inside any `.git` (any case), deny every write except the ALLOWLIST of what ordinary
+  git work writes, and allow that only inside a writable folder (an allowed root, the
+  session's temp folder, or a folder grant): the folders `objects`, `refs`, `logs`,
+  `rebase-merge`, `rebase-apply`, `sequencer`, `rr-cache`, and the files `index`, `HEAD`,
+  `ORIG_HEAD`, `FETCH_HEAD`, `MERGE_HEAD`, `MERGE_MSG`, `MERGE_MODE`, `MERGE_RR`,
+  `MERGE_AUTOSTASH`, `AUTO_MERGE`, `REBASE_HEAD`, `CHERRY_PICK_HEAD`, `REVERT_HEAD`,
+  `BISECT_*`, `COMMIT_EDITMSG`, `SQUASH_MSG`, `TAG_EDITMSG`, `packed-refs` (and
+  `packed-refs.new`), `shallow`, `gc.log`, `gc.pid`, `index.stash.<n>`,
+  `next-index-<n>`, each also with `.lock`. Everything else (`config`, `config.lock`,
+  `config.worktree`, `config.*`, `hooks/`, `info/`, `commondir`, `gitdir`, `worktrees/`,
+  `modules/`, `description`, any unknown name) stays denied, as do
+  `objects/info/alternates`, `objects/info/http-alternates`, the `objects` and
+  `objects/info` entries themselves, and any symlink created under a `.git`. The same
+  list is the backend's (`classifier.GIT_WRITABLE_DIRS`/`GIT_WRITABLE_FILES`), pinned by
+  `grant_rules.json` `git_internal_paths` on both sides (Ruling 77j, which replaced a
+  name denylist that missed `config.worktree`). `git sparse-checkout`, `git worktree add`
+  and work inside a linked worktree or a submodule's git folder therefore fail with EPERM;
+  the app's hint says why;
 - grant an `extra_write_paths` entry that is a folder, or doesn't exist yet, as a subtree
-  and an existing file exactly, then emit the protected-path denies again (home dotfiles
-  and dot-folders, `~/.ssh`, `~/.config`, `~/Library`, `.git` and its
-  config/hooks/info/commondir/worktrees/modules, `.envrc`/`.direnv`), so a grant never
-  re-opens anything protected beneath it; an entry that is itself protected and named
-  exactly (`<gitdir>/config`, `~/.zshrc`) is re-allowed alone and exactly (a literal,
-  never a subtree), except a new repository's `<dest>/.git` that does not exist when the
-  run starts (an existing `.git` gets no grant at all, only an exact `.git/config`): its
-  children are re-allowed, its entry may only be created (never unlinked, renamed or
-  replaced: Ruling 77d; created only as a directory, never a symlink, file or gitfile:
-  Ruling 77e), and its auto-run children (`config`, `hooks`, `info`, `commondir`,
-  `worktrees`, `modules`, nested modules) are then denied again, `config` writable only
-  when `<dest>/.git/config` is named too (git init / clone name both). The shell's
-  environment sets `GIT_TEMPLATE_DIR` to an empty folder the command can't write, so a
-  new repository gets no template hooks or info files (Rulings 77, 77b);
+  and an existing file exactly, then emit the protected-path denies and the `.git`
+  allowlist again (home dotfiles and dot-folders, `~/.ssh`, `~/.config`, `~/Library`,
+  the `.git` entry and everything in it but the allowlist, `.envrc`/`.direnv`), so a
+  grant never re-opens anything protected beneath it; refuse any entry inside a `.git`
+  (or a `.git` itself) except in a `git_argv` run; an exactly named protected FILE
+  (`~/.zshrc`) is re-allowed alone and exactly (a literal, never a subtree), and a
+  protected FOLDER grant is refused (Ruling 77j M3). A new repository's `<dest>/.git`
+  that does not exist when the `git_argv` init/clone run starts (an existing `.git` gets
+  no grant at all) is filled with the allowlist, its own `config`/`config.lock` (regular
+  files) and git init's transient probes (`tXXXXXX`, `ä`); its entry may only be created
+  (never unlinked, renamed or replaced: Ruling 77d; created only as a directory, never a
+  symlink, file or gitfile: Ruling 77e). The shell's environment sets `GIT_TEMPLATE_DIR`
+  to an empty folder the command can't write, so a new repository gets no template hooks
+  or info files (Rulings 77, 77b);
 - refuse a `background` run that has `extra_write_paths` or `git_argv`: a grant must not
   outlive the run it was approved for (Ruling 77f; a network-only run may be background);
+- for a `git_argv` config run, allow `<gitdir>/config` and `<gitdir>/config.lock` only as
+  REGULAR FILES (never a symlink); no other run's profile re-allows any repository
+  auto-run file, `config.lock` included (Rulings 77g, 77j M4);
+- refuse an exactly named protected home FOLDER (e.g. `~/.aws`) as a grant: only exact
+  files can be named (Ruling 77j M3; the profile keeps the 77g backstop: such a folder's
+  entry can never be renamed, unlinked or replaced); an exactly named protected file is
+  allowed only as a regular file;
+- refuse any grant, an exact file included, at or under `/usr`, `/bin`, `/sbin`, `/opt`,
+  `/Applications`, `/Library`, `/System`, `/private/etc` or `/private/var` (the per-user
+  temporary folder, which holds the session's own temp folder, excepted) or a folder on
+  the base PATH (Ruling 77j M2; shared list `grant_rules.json` `refused_grant_paths`);
 - refuse a run whose folder grant is or contains home, `/`, `/Users`, `/Volumes`,
   `/private`, `/Library`, `/System`, `/System/Volumes`, `/System/Volumes/Data`,
-  `/Applications` or a denied subtree root (`~/.ssh`, `~/.config`, `~/Library`), telling
+  `/Applications`, `/opt/homebrew`, `/usr/local`, `/usr`, `/opt`, `/var`, `/etc`, `/bin`,
+  `/sbin`, `/cores` or a denied subtree root (the shared list in
+  `tests/fixtures/shell/grant_rules.json`, Ruling 77g) (`~/.ssh`, `~/.config`, `~/Library`), telling
   the model to name the specific files (Ruling 77); paths are compared case-folded with the
   `/System/Volumes/Data` firmlink and the `/private` forms of `/tmp`, `/var` and `/etc`
   removed, on both sides (Ruling 77b);

@@ -329,9 +329,9 @@ def run_scenario(scenario: Scenario, mode: Mode, latency: Latency | None = None)
         outcome = await session.run(scenario.task)
         return outcome, desktop, app, model, prompt, ui, audits, session
 
-    started = time.perf_counter()
+    started = time.process_time()
     (outcome, desktop, app, model, prompt, ui, audits, session), virtual = run_virtual(go())
-    host = time.perf_counter() - started
+    host = time.process_time() - started
     return Run(
         scenario.name,
         mode,
@@ -411,9 +411,9 @@ def run_interrupted(
             split,
         )
 
-    started = time.perf_counter()
+    started = time.process_time()
     (one, two, split), virtual = run_virtual(go())
-    host = time.perf_counter() - started
+    host = time.process_time() - started
     return (
         _run_from(scenario, mode, one, split, host),
         _run_from(scenario, mode, two, virtual - split, host),
@@ -461,6 +461,6 @@ def run_with_takeover(
         outcome = await parts[0].run(scenario.task)
         return (outcome, desktop, *parts[1:], parts[0])
 
-    started = time.perf_counter()
+    started = time.process_time()
     parts, virtual = run_virtual(go())
-    return _run_from(scenario, mode, parts, virtual, time.perf_counter() - started), marks
+    return _run_from(scenario, mode, parts, virtual, time.process_time() - started), marks

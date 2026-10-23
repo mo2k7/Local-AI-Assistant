@@ -203,7 +203,8 @@ def register_shell(
     server.set_disconnect_handler(handlers.wrap_disconnect(disconnect_handler))
     if computer_shell is not None:
         def assess(command: str, cwd: str) -> Any:
-            return assess_for_computer_use(command, cwd=cwd, allowed_roots=roots, home=home)
+            return assess_for_computer_use(command, cwd=cwd, allowed_roots=roots, home=home,
+                                           base_path=base_path)
 
         computer_shell(ComputerShellContext(
             allowed_roots=tuple(client.allowed_roots), home=client.home,

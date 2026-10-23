@@ -8,9 +8,10 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from agent_host.adapters.tools._path_security import normalize_user_path
-from agent_host.adapters.tools.files.query import NameMatch, QueryMatcher
+from agent_host.adapters.tools.files.query import NO_MATCH, NameMatch, QueryMatcher
 from agent_host.adapters.tools.files.rank import rank_key
 from agent_host.adapters.tools.files.scan import FileScanner, ScanHit
+from agent_host.adapters.tools.files.sensitive import sensitive_read
 from agent_host.adapters.tools.files.spotlight import SpotlightAdapter
 from agent_host.contracts.ports.spotlight import SpotlightPort
 from agent_host.contracts.types.result import Success
@@ -28,11 +29,14 @@ class FileFinder:
         spotlight: SpotlightPort | None = None,
         scanner: Scanner | None = None,
         scan_limit: int = 20000,
+        home: Path | None = None,
     ):
         self.roots = tuple(root.expanduser().resolve() for root in roots)
+        self.home = (home if home is not None else Path.home()).expanduser().resolve()
         self.spotlight = spotlight if spotlight is not None else SpotlightAdapter()
         self.scanner = (
-            scanner if scanner is not None else FileScanner(self.roots, max_entries=scan_limit)
+            scanner if scanner is not None
+            else FileScanner(self.roots, max_entries=scan_limit, home=self.home)
         )
 
     async def find(self, arguments: Mapping[str, Any]) -> dict[str, Any]:
@@ -98,6 +102,13 @@ class FileFinder:
             if path not in matches:
                 parent = str(relative.parent) if str(relative.parent) != "." else ""
                 matches[path] = matcher.match(path.name, parent)
+            if sensitive_read(path, self.home):
+                # Ruling 81b: a file that may hold secrets is listed by its name only:
+                # no snippet, and no hit on its content (that would reveal it).
+                if matches[path] is NO_MATCH:
+                    continue
+                merged[path] = row, False
+                continue
             old = merged.get(path)
             if hit.snippet:
                 row["snippet"] = hit.snippet[:240]

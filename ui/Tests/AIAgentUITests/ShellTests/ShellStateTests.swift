@@ -97,19 +97,78 @@ private func makeState(_ recorder: StopRecorder, clock: FakeClock = FakeClock(),
         #expect(state.run(id: "r1")?.output == "a\n")
     }
 
-    // MARK: Output cap
+    // MARK: Output cap (a rolling window)
 
-    @Test func outputCappedPerRunInMemory() throws {
+    private static let marker = ShellRun.omittedMarker
+
+    /// `output` without its marker line.
+    private static func body(of run: ShellRun) -> String {
+        run.output.hasPrefix(marker) ? String(run.output.dropFirst(marker.count)) : run.output
+    }
+
+    private static func occurrences(of marker: String, in text: String) -> Int {
+        text.components(separatedBy: marker).count - 1
+    }
+
+    /// Numbered lines (12 bytes each), cut into chunks that do not line up with the lines.
+    private static func numberedChunks(lines: Int, chunkBytes: Int) -> (full: String, chunks: [String]) {
+        var full = ""
+        for n in 1...lines { full += "line \(String(format: "%06d", n))\n" }
+        var chunks: [String] = []
+        var rest = Substring(full)
+        while !rest.isEmpty {
+            let piece = rest.prefix(chunkBytes)
+            chunks.append(String(piece))
+            rest = rest.dropFirst(piece.count)
+        }
+        return (full, chunks)
+    }
+
+    @Test func outputPastTheCapKeepsTheNewestLinesUnderOneMarker() throws {
+        let cap = ShellState.defaultOutputCapBytes
         let state = makeState(StopRecorder())
-        state.runStarted(runId: "r1", sessionId: "s1", command: "yes")
-        let chunk = String(repeating: "a", count: 600_000)
-        for _ in 0..<3 { state.appendOutput(runId: "r1", text: chunk) }
+        state.runStarted(runId: "r1", sessionId: "s1", command: "seq 1 150000")
+        let (full, chunks) = Self.numberedChunks(lines: 150_000, chunkBytes: 4_099)   // 1.8 MB
+        #expect(full.utf8.count > cap)
 
-        let run = try #require(state.run(id: "r1"))
-        #expect(run.outputBytes == 1_048_576)
-        #expect(run.output.utf8.count == 1_048_576)
-        #expect(run.droppedBytes == 1_800_000 - 1_048_576)
-        #expect(run.displayOutput.hasSuffix("[… 751424 bytes not shown]"))
+        // Up to the cap nothing is dropped and there is no marker.
+        var fed = 0
+        var received = 0
+        while fed < chunks.count, received + chunks[fed].utf8.count <= cap {
+            state.appendOutput(runId: "r1", text: chunks[fed])
+            received += chunks[fed].utf8.count
+            fed += 1
+        }
+        var run = try #require(state.run(id: "r1"))
+        #expect(run.output == String(full.prefix(run.output.count)))
+        #expect(run.droppedBytes == 0 && !run.output.contains(Self.marker))
+
+        // Past it: the newest lines are kept, however many chunks follow.
+        var lastBytes = run.outputBytes
+        for chunk in chunks[fed...] {
+            state.appendOutput(runId: "r1", text: chunk)
+            run = try #require(state.run(id: "r1"))
+            #expect(run.outputBytes > lastBytes)                   // the drawer scrolls on this
+            lastBytes = run.outputBytes
+            #expect(run.output.utf8.count <= cap + Self.marker.utf8.count)
+        }
+        run = try #require(state.run(id: "r1"))
+        let body = Self.body(of: run)
+        #expect(run.output.hasPrefix(Self.marker))
+        #expect(Self.occurrences(of: Self.marker, in: run.output) == 1)   // one marker, not one per trim
+        #expect(body.utf8.count <= cap)
+        #expect(body.utf8.count > cap - 12)                        // at most one line more than needed is dropped
+        #expect(full.hasSuffix(body))                              // the newest text, unchanged
+        #expect(body.hasPrefix("line "))                           // cut on a line boundary
+        #expect(body.hasSuffix("line 150000\n"))
+        #expect(run.outputBytes == full.utf8.count)
+        #expect(run.droppedBytes == full.utf8.count - body.utf8.count)
+        #expect(run.notShownBytes == 0)                            // nothing after the end is missing
+
+        // The drawer kept following the stream the whole time.
+        #expect(run.displayTail.hasSuffix("line 150000\n"))
+        #expect(run.displayOutput.hasSuffix("line 150000\n"))
+        #expect(run.copyText.hasPrefix(Self.marker))               // Copy says it is not all there
 
         // The cap is per run: a second run starts with an empty budget.
         state.runStarted(runId: "r2", sessionId: "s1", command: "echo hi")
@@ -117,24 +176,76 @@ private func makeState(_ recorder: StopRecorder, clock: FakeClock = FakeClock(),
         #expect(state.run(id: "r2")?.output == "hi\n")
         #expect(state.run(id: "r2")?.droppedBytes == 0)
 
-        // Bytes the engine already dropped before they reached the drawer are counted too.
+        // Bytes the engine dropped past its own cap are the only ones missing at the end.
         state.runFinished(runId: "r1", exitCode: 0, durationMs: 10, truncatedBytes: 1_000)
-        #expect(state.run(id: "r1")?.notShownBytes == 751_424 + 1_000)
-        #expect(try #require(state.run(id: "r1")).displayOutput.hasSuffix("[… 752424 bytes not shown]"))
+        #expect(state.run(id: "r1")?.notShownBytes == 1_000)
+        #expect(try #require(state.run(id: "r1")).displayOutput.hasSuffix("line 150000\n[… 1000 bytes not shown]"))
         #expect(try #require(state.run(id: "r2")).displayOutput == "hi\n")   // no notice when nothing was dropped
+    }
+
+    @Test func exactlyTheCapKeepsEverythingWithoutAMarker() throws {
+        let state = makeState(StopRecorder(), outputCap: 22)
+        state.runStarted(runId: "r1", sessionId: "s1", command: "x")
+        state.appendOutput(runId: "r1", text: "0123456789\n0123456789\n")   // 22 bytes
+        var run = try #require(state.run(id: "r1"))
+        #expect(run.output == "0123456789\n0123456789\n")
+        #expect(run.droppedBytes == 0)
+        state.appendOutput(runId: "r1", text: "x\n")                       // 2 bytes over: the first line goes
+        run = try #require(state.run(id: "r1"))
+        #expect(run.output == Self.marker + "0123456789\nx\n")
+        #expect(run.droppedBytes == 11)
+    }
+
+    @Test func theCutIsOnALineAndNeverInsideACharacter() throws {
+        // Lines of multibyte text: wherever the byte-exact cut falls, the kept text starts at a line.
+        let line = "héllo wörld ✓ 日本語\n"
+        for cap in 60...(60 + line.utf8.count) {
+            let state = makeState(StopRecorder(), outputCap: cap)
+            state.runStarted(runId: "r1", sessionId: "s1", command: "x")
+            var full = ""
+            for n in 0..<12 {
+                let text = "\(n) " + line
+                full += text
+                state.appendOutput(runId: "r1", text: text)
+            }
+            let run = try #require(state.run(id: "r1"))
+            let body = Self.body(of: run)
+            #expect(body.utf8.count <= cap, "cap \(cap)")
+            #expect(full.hasSuffix(body), "cap \(cap)")
+            #expect(body.first.map { $0.isNumber } == true, "cap \(cap): starts at a line")
+            #expect(!run.output.contains("\u{FFFD}"), "cap \(cap)")
+            #expect(Self.occurrences(of: Self.marker, in: run.output) == 1, "cap \(cap)")
+        }
     }
 
     @Test func capNeverSplitsACharacter() throws {
         let state = makeState(StopRecorder(), outputCap: 10)
         state.runStarted(runId: "r1", sessionId: "s1", command: "x")
-        state.appendOutput(runId: "r1", text: "aaaaaaaaaé")      // 9 + 2 bytes, only 1 byte left
-        let run = try #require(state.run(id: "r1"))
-        #expect(run.output == "aaaaaaaaa")
-        #expect(run.outputBytes == 9)
+        state.appendOutput(runId: "r1", text: "aaaaaaaaaé")      // 9 + 2 bytes: the first byte goes
+        var run = try #require(state.run(id: "r1"))
+        #expect(Self.body(of: run) == "aaaaaaaaé")               // 8 + 2 bytes
+        #expect(run.droppedBytes == 1)
+
+        let accents = makeState(StopRecorder(), outputCap: 10)
+        accents.runStarted(runId: "r1", sessionId: "s1", command: "x")
+        accents.appendOutput(runId: "r1", text: "éééééa")          // 10 + 1 bytes: the byte-exact cut is inside the first é
+        run = try #require(accents.run(id: "r1"))
+        #expect(Self.body(of: run) == "ééééa")                   // 4 é + a: the cut moved on to the next character
         #expect(run.droppedBytes == 2)
-        state.appendOutput(runId: "r1", text: "bc")               // 1 byte of room left
-        #expect(state.run(id: "r1")?.output == "aaaaaaaaab")
-        #expect(state.run(id: "r1")?.droppedBytes == 3)
+    }
+
+    @Test func aSingleHugeLineIsCutInsideTheLineNotLost() throws {
+        let state = makeState(StopRecorder(), outputCap: 100)
+        state.runStarted(runId: "r1", sessionId: "s1", command: "x")
+        let long = String(repeating: "wörd ", count: 60) + "END\n"      // one line, longer than the cap
+        state.appendOutput(runId: "r1", text: long)
+        let run = try #require(state.run(id: "r1"))
+        let body = Self.body(of: run)
+        #expect(!body.isEmpty && body.utf8.count <= 100 && body.utf8.count > 90)
+        #expect(long.hasSuffix(body))                            // the newest text, not nothing
+        #expect(body.hasSuffix("END\n"))
+        #expect(!run.output.contains("\u{FFFD}"))
+        #expect(Self.occurrences(of: Self.marker, in: run.output) == 1)
     }
 
     @Test func displayWindowShowsTheTailWithoutSplittingCharacters() throws {
@@ -581,23 +692,28 @@ private func makeState(_ recorder: StopRecorder, clock: FakeClock = FakeClock(),
         #expect(notes.count == 1)
     }
 
-    @Test func changesPastTheCapDoNotNotifyAgain() {
+    @Test func streamingPastTheCapKeepsTheDrawerCurrentAndCoalesced() throws {
         let clock = FakeClock()
-        let state = makeState(StopRecorder(), clock: clock, outputCap: 10)
+        let state = makeState(StopRecorder(), clock: clock, outputCap: 40, displayWindow: 40)
         state.runStarted(runId: "r1", sessionId: "s1", command: "yes")
-        state.appendOutput(runId: "r1", text: "0123456789")
+        state.appendOutput(runId: "r1", text: "0123456789\n0123456789\n0123456789\n")   // 33 bytes
         clock.advance(1)
         let notes = NoteCounter(state)
 
-        state.appendOutput(runId: "r1", text: "more")                           // the "not shown" line appears
-        clock.advance(0.2)
-        #expect(notes.count == 1)
-        for _ in 0..<20 {
-            state.appendOutput(runId: "r1", text: "xxxx")                       // only the count grows
-            clock.advance(0.2)
+        // Every chunk past the cap still changes what is drawn, so it still notifies, at the
+        // usual rate (about 10 a second), not once per chunk.
+        for n in 0..<20 {
+            state.appendOutput(runId: "r1", text: "tick \(n)\n")
+            clock.advance(0.05)                                                  // 2 chunks per interval
+            let run = try #require(state.run(id: "r1"))
+            #expect(run.displayTail.hasSuffix("tick \(n)\n"))
+            #expect(run.output.hasSuffix("tick \(n)\n"))
         }
-        #expect(notes.count == 1)
-        #expect(state.run(id: "r1")?.droppedBytes == 4 + 80)
+        clock.advance(0.2)
+        #expect(notes.count >= 8 && notes.count <= 12, "\(notes.count) notifications")
+        let run = try #require(state.run(id: "r1"))
+        #expect(run.droppedBytes > 0)
+        #expect(Self.occurrences(of: Self.marker, in: run.output) == 1)
     }
 
     @Test func anEqualBackgroundJobListIsNotRepublished() {
@@ -686,26 +802,53 @@ private func makeState(_ recorder: StopRecorder, clock: FakeClock = FakeClock(),
         #expect(wall < .seconds(10), "took \(wall)")
 
         // (ii) At most ~10 re-renders per second of simulated time (plus the start and the end),
-        // while it keeps the view current. Past the output cap nothing changes, so nothing is sent.
+        // while it keeps the view current. The output runs past the cap (2.2 MB against 1 MiB)
+        // and the drawer keeps following it, so it keeps notifying at that rate to the end.
         let simulatedSeconds = Double(chunks.count) * 0.01
-        let streamingSeconds = Double(ShellState.defaultOutputCapBytes / 4_096) * 0.01
         #expect(Double(notes.count) <= simulatedSeconds * 11 + 2, "\(notes.count) notifications in \(simulatedSeconds) s")
-        #expect(Double(notes.count) >= streamingSeconds * 8, "\(notes.count) notifications in \(streamingSeconds) s of output")
+        #expect(Double(notes.count) >= simulatedSeconds * 8, "\(notes.count) notifications in \(simulatedSeconds) s of output")
 
-        // (iii) The incrementally kept text is exactly what a from-scratch pass gives.
+        // (iii) The incrementally kept text is exactly what a from-scratch pass over everything
+        // received gives (the stored output is only the newest part, but the display is not).
         let run = try #require(state.run(id: "r1"))
-        let scratch = ShellDisplayBuffer.render(run.output, windowBytes: ShellState.defaultDisplayWindowBytes)
+        let scratch = ShellDisplayBuffer.render(raw, windowBytes: ShellState.defaultDisplayWindowBytes)
         #expect(run.displayTail == scratch.text)
         #expect(run.hiddenLeadingBytes == scratch.hiddenBytes)
         #expect(run.displayTail.utf8.count <= ShellState.defaultDisplayWindowBytes)
         #expect(!run.displayTail.contains("\u{1B}"))
         #expect(!run.displayTail.contains("\r"))
-        #expect(run.outputBytes == ShellState.defaultOutputCapBytes)
+        #expect(run.outputBytes == raw.utf8.count)
+        #expect(run.output.utf8.count <= ShellState.defaultOutputCapBytes + ShellRun.omittedMarker.utf8.count)
+        #expect(raw.hasSuffix(String(run.output.dropFirst(ShellRun.omittedMarker.count))))
     }
 
-    /// Measured at 0.04 s of CPU (debug build) for the loop above; three times that. The old
-    /// path used about 16 s.
-    private static let perfBudgetCPUSeconds: Double = 0.12
+    /// Past the cap every chunk also trims the stored output. 8 MiB in 4 KB chunks (7 MiB of it
+    /// past the cap) must stay cheap, as main-thread CPU time.
+    @Test func trimmingOnEveryChunkPastTheCapStaysCheap() throws {
+        let state = makeState(StopRecorder())
+        state.runStarted(runId: "r1", sessionId: "s1", command: "yes | head -c 8000000")
+        var chunk = ""
+        while chunk.utf8.count < 4_096 { chunk += "some build output, line \(chunk.utf8.count)\n" }
+        let chunks = 8 * 1_048_576 / chunk.utf8.count
+
+        let cpuBefore = threadCPUSeconds()
+        for _ in 0..<chunks { state.appendOutput(runId: "r1", text: chunk) }
+        let cpu = threadCPUSeconds() - cpuBefore
+
+        #expect(cpu < Self.trimBudgetCPUSeconds, "used \(cpu) s of CPU, budget \(Self.trimBudgetCPUSeconds) s")
+        let run = try #require(state.run(id: "r1"))
+        #expect(run.outputBytes == chunks * chunk.utf8.count)
+        #expect(run.output.utf8.count <= ShellState.defaultOutputCapBytes + ShellRun.omittedMarker.utf8.count)
+        #expect(run.output.hasSuffix(chunk))
+    }
+
+    /// Measured at 0.11 s of CPU (debug build) for the ANSI loop; three times that. It was
+    /// 0.04 s while the display stopped at the 1 MiB cap: the loop is 2.2 MB, and the display
+    /// pass now follows all of it. The old path before the incremental display used about 16 s.
+    private static let perfBudgetCPUSeconds: Double = 0.33
+    /// Measured at 0.47 s of CPU (debug build) for the trimming loop, of which 0.42 s is the
+    /// display pass and 0.05 s the 1,750 trims; three times that.
+    private static let trimBudgetCPUSeconds: Double = 1.4
 }
 
 // threadCPUSeconds(): ShellStreamTestSupport.swift (the same thread CPU clock).

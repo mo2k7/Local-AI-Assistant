@@ -13,12 +13,19 @@ from pathlib import Path
 from typing import Any
 
 from agent_host.adapters.tools.files.find import FileFinder, Scanner
-from agent_host.adapters.tools.files.changes import FileChanges
+from agent_host.adapters.tools.files.changes import (
+    CardValueTooLong,
+    FileChanges,
+    _card_value,
+    _display,
+)
 from agent_host.adapters.tools._path_security import normalize_user_path
 from agent_host.adapters.tools.files.info import file_info
 from agent_host.adapters.tools.files.read import read_file
+from agent_host.adapters.tools.files.read.archive import SENSITIVE_MEMBER_OK
+from agent_host.adapters.tools.files.sensitive import sensitive_read
 from agent_host.contracts.ports.spotlight import SpotlightPort
-from agent_host.contracts.types.approval import PermissionClass
+from agent_host.contracts.types.approval import ApprovalRequest, PermissionClass
 from agent_host.contracts.types.errors import (
     AdapterError,
     AgentError,
@@ -99,10 +106,32 @@ def _describe(exc: BaseException) -> str:
     return str(exc)
 
 
+SENSITIVE_READ_REFUSAL = (
+    "{path} may hold secrets (keys, tokens or credentials), so reading it needs the "
+    "owner's approval on a card, which was not given. Don't retry unless the owner asks."
+)
+
+
+SENSITIVE_MEMBER_REFUSAL = (
+    "The archive member {member} in {path} may hold secrets (keys, tokens or credentials), "
+    "so reading it needs the owner's approval on a card, which was not given."
+)
+
+
+@dataclass
+class _SensitiveMember:
+    """Filled by ``execute`` (in the worker thread) when the archive reader refused a
+    sensitive entry: the card is built from these fields, never from error text."""
+    path: Path | None = None
+    member: str | None = None
+
+
 @dataclass(frozen=True)
 class _ApprovalPermit:
     plan_id: str
     digest: str
+    owner_auth: bool = False  # the card required (and so got) the owner's Touch ID
+    protected_paths: frozenset[str] = frozenset()  # exactly what that card showed
 
 
 class FilesPlugin:
@@ -118,10 +147,13 @@ class FilesPlugin:
         scanner: Scanner | None = None,
         search_scan_limit: int = 20000,
         operation_journal: Any = None,
+        home: Path | None = None,
     ):
         self.allowed_roots = tuple(root.expanduser().resolve() for root in allowed_roots)
+        self.home = (home if home is not None else Path.home()).expanduser().resolve()
         self.changes = FileChanges(
-            self.allowed_roots, plan_store=plan_store, operation_journal=operation_journal
+            self.allowed_roots, plan_store=plan_store, operation_journal=operation_journal,
+            home=self.home,
         )
         self.trash_directory = self.changes.engine._trash_directory()
         self.changes.engine._trash_override = lambda: self.trash_directory
@@ -133,8 +165,15 @@ class FilesPlugin:
         )
         self.changes.engine._check_active = self._check_active
         self._validator = Draft7Validator(self.input_schema)
+        self._read_permit: ContextVar[Path | None] = ContextVar(
+            "files_sensitive_read", default=None
+        )
+        self._member_hold: ContextVar[_SensitiveMember | None] = ContextVar(
+            "files_sensitive_member", default=None
+        )
         self.finder = FileFinder(
-            self.allowed_roots, spotlight=spotlight, scanner=scanner, scan_limit=search_scan_limit
+            self.allowed_roots, spotlight=spotlight, scanner=scanner, scan_limit=search_scan_limit,
+            home=self.home,
         )
 
     @property
@@ -196,30 +235,116 @@ class FilesPlugin:
         it outlives coroutine cancellation, including direct changes and undo.
         """
         validated = self.validate(arguments)
+        read_permit = None
+        if arguments.get("action") == "read":
+            read_permit = await self._approve_sensitive_read(arguments, ctx)
         permit = None
         if arguments.get("action") == "apply":
             plan_id = str(arguments["plan_id"])
             try:
-                digest, request = await asyncio.to_thread(self.changes.review, plan_id)
+                digest, request, shown = await asyncio.to_thread(
+                    self.changes.review_with_paths, plan_id)
             except ValueError as exc:
                 raise ToolExecutionError(str(exc), error_type="validation") from exc
             if ctx.request_approval is not None:
                 decision = await ctx.request_approval(request)
                 if decision == "once":
-                    permit = _ApprovalPermit(plan_id, digest)
+                    permit = _ApprovalPermit(plan_id, digest, request.requires_owner_auth, shown)
             if permit is None:
                 raise ToolExecutionError(
                     "File changes denied: owner approval required", error_type="permission"
                 )
         token = self._permit.set(permit)
+        read_token = self._read_permit.set(read_permit)
+        hold = _SensitiveMember()
+        hold_token = self._member_hold.set(hold)
         revoked = threading.Event()
         lifetime_token = self._revoked.set(revoked)
         try:
-            return await ctx.execute(validated)
+            try:
+                return await ctx.execute(validated)
+            except ToolExecutionError as exc:
+                # Ruling 81b (third addendum): the reader found that the archive entry
+                # it resolved is sensitive. Ask on the card, then read it once more.
+                if (arguments.get("action") != "read" or read_permit is not None
+                        or hold.path is None or hold.member is None):
+                    raise
+                await self._approve_sensitive_member(hold.path, hold.member, ctx, str(exc))
+                self._read_permit.set(hold.path)
+                return await ctx.execute(validated)
         finally:
+            self._member_hold.reset(hold_token)
             revoked.set()
             self._revoked.reset(lifetime_token)
+            self._read_permit.reset(read_token)
             self._permit.reset(token)
+
+    async def _approve_sensitive_member(
+        self, path: Path, member: str, ctx: FileToolContext, refusal: str
+    ) -> None:
+        """Ruling 81b (third and fourth addenda): the card for a sensitive archive member,
+        built from the structured fields the reader reported: the archive's resolved
+        path and the member's name, each in full as quoted, escaped data (Ruling 81b, sixth
+        addendum: never truncated; a value too long to show refuses before the card)."""
+        decision = None
+        if ctx.request_approval is not None:
+            try:
+                request = ApprovalRequest(
+                    tool="files",
+                    title="Read a sensitive file",
+                    detail=_card_value(str(path)),
+                    reasons=("reads sensitive file (keys, tokens or credentials)",
+                             f"Archive member: {_card_value(member)}"),
+                    risk="medium",
+                    offers_always=False,
+                    requires_owner_auth=False,
+                )
+            except CardValueTooLong as exc:
+                raise ToolExecutionError(str(exc), error_type="validation") from exc
+            decision = await ctx.request_approval(request)
+        if decision != "once":
+            raise ToolExecutionError(refusal, error_type="permission")
+
+    def _read_is_sensitive(self, path: Path, arguments: Mapping[str, Any]) -> bool:
+        """The file itself is in the sensitive-read table. (An archive member is judged
+        by the reader, on the entry it actually resolves: Ruling 81b, third addendum.)"""
+        del arguments
+        return sensitive_read(path, self.home)
+
+    async def _approve_sensitive_read(
+        self, arguments: Mapping[str, Any], ctx: FileToolContext
+    ) -> Path | None:
+        """Ruling 81b: the shell's sensitive-read card before ``read`` of such a path.
+        Returns the approved resolved path, None when no card is needed; raises when the
+        owner doesn't approve (nothing is read)."""
+        checked = normalize_user_path(
+            str(arguments.get("path", "")), allowed_roots=self.allowed_roots, must_exist=True
+        )
+        if isinstance(checked, Failure):
+            return None  # execute reports the path error itself
+        path = checked.value
+        if not await asyncio.to_thread(self._read_is_sensitive, path, arguments):
+            return None
+        decision = None
+        if ctx.request_approval is not None:
+            try:
+                request = ApprovalRequest(
+                    tool="files",
+                    title="Read a sensitive file",
+                    detail=_card_value(str(path)),
+                    reasons=("reads sensitive file (keys, tokens or credentials)",),
+                    risk="medium",
+                    offers_always=False,
+                    requires_owner_auth=False,
+                )
+            except CardValueTooLong as exc:
+                raise ToolExecutionError(str(exc), error_type="validation") from exc
+            decision = await ctx.request_approval(request)
+        if decision != "once":
+            raise ToolExecutionError(
+                SENSITIVE_READ_REFUSAL.format(path=_display(str(path))), error_type="permission"
+            )
+        return path
 
     def execute(self, arguments: Mapping[str, Any]) -> Result[dict[str, Any]]:
         try:
@@ -232,12 +357,14 @@ class FilesPlugin:
                         return Success(self.changes.propose(arguments))
                     if action == "apply":
                         permit = self._permit.get()
-                        digest = (
-                            permit.digest
-                            if permit is not None and permit.plan_id == arguments["plan_id"]
-                            else None
-                        )
-                        return Success(self.changes.apply(arguments, approved_digest=digest))
+                        matches = permit is not None and permit.plan_id == arguments["plan_id"]
+                        return Success(self.changes.apply(
+                            arguments,
+                            approved_digest=permit.digest if permit and matches else None,
+                            approved_owner_auth=bool(permit and matches and permit.owner_auth),
+                            approved_paths=(permit.protected_paths if permit and matches
+                                            else frozenset()),
+                        ))
                     return Success(self.changes.direct(arguments))
             if arguments.get("action") == "find":
                 if not str(arguments.get("query", "")).strip():
@@ -251,6 +378,17 @@ class FilesPlugin:
                 )
                 if isinstance(checked, Failure):
                     return checked
+                if (
+                    arguments["action"] == "read"
+                    and self._read_permit.get() != checked.value
+                    and self._read_is_sensitive(checked.value, arguments)
+                ):
+                    # Ruling 81b: only a read the owner approved on its card returns content.
+                    return Failure(AgentError(
+                        ErrorCode.PERMISSION,
+                        SENSITIVE_READ_REFUSAL.format(path=_display(str(checked.value))),
+                        source="files",
+                    ))
                 if arguments["action"] == "info":
                     return Success(file_info(checked.value))
                 maximum = arguments.get("max_chars", 40000)
@@ -274,8 +412,24 @@ class FilesPlugin:
                     if key
                     in {"page", "sheet", "byte_range", "max_chars", "member", "offset", "encoding"}
                 }
-                return Success({**read_file(checked.value, read_arguments),
-                                "path": str(checked.value)})
+                if arguments.get("member") is not None:
+                    read_arguments[SENSITIVE_MEMBER_OK] = self._read_permit.get() == checked.value
+                content = read_file(checked.value, read_arguments)
+                if isinstance(content.get("next"), dict):  # never echoed to the model
+                    content["next"].pop(SENSITIVE_MEMBER_OK, None)
+                if content.get("sensitive_member"):
+                    hold = self._member_hold.get()
+                    if hold is not None:
+                        hold.path = checked.value
+                        hold.member = str(content["sensitive_member"])
+                    return Failure(AgentError(
+                        ErrorCode.PERMISSION,
+                        SENSITIVE_MEMBER_REFUSAL.format(
+                            member=_display(str(content["sensitive_member"])),
+                            path=_display(str(checked.value))),
+                        source="files",
+                    ))
+                return Success({**content, "path": str(checked.value)})
             raise ValueError("Unsupported files action")
         except FileNotFoundError as exc:
             return Failure(AgentError(ErrorCode.NOT_FOUND, _describe(exc), source="files"))

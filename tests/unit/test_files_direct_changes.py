@@ -122,33 +122,31 @@ def test_default_direct_copy_cap_is_256_mib():
     assert changes_module.DIRECT_COPY_MAX_BYTES == 256 * 1024 * 1024
 
 
-def test_direct_rename_of_a_symlink_renames_the_link_not_its_target(files, tmp_path: Path):
+def test_direct_rename_or_copy_of_a_symlink_is_refused(files, tmp_path: Path):
+    """Ruling 81a (fourth addendum): files never creates symlinks. Renaming a link (which
+    re-creates it under another name) or copying one goes to the shell; the link and its
+    target stay as they were."""
     real = tmp_path / "real"
     real.mkdir()
     (real / "doc.txt").write_text("content")
     alias = tmp_path / "alias.txt"
     alias.symlink_to(real / "doc.txt")
-    renamed = call(files, "rename", path=str(alias), new_name="renamed.txt")
-    assert (real / "doc.txt").read_text() == "content"  # target untouched
-    assert not alias.exists() and not alias.is_symlink()
-    link = tmp_path / "renamed.txt"
-    assert link.is_symlink() and link.read_text() == "content"
-    assert call(files, "undo", undo_token=renamed["undo_token"])["ok"]
-    assert alias.is_symlink() and not link.is_symlink()
+    message = refused(files, "rename", path=str(alias), new_name="renamed.txt")
+    assert "symbolic links" in message and "shell" in message
+    assert refused(files, "copy", path=str(alias), to=str(tmp_path / "copy.txt"))
+    assert alias.is_symlink() and (real / "doc.txt").read_text() == "content"
+    assert not (tmp_path / "renamed.txt").exists() and not (tmp_path / "copy.txt").exists()
 
 
-def test_direct_rename_of_a_link_pointing_outside_keeps_the_link(files, tmp_path: Path):
+def test_a_link_pointing_outside_is_never_renamed_or_followed(files, tmp_path: Path):
     outside = tmp_path.parent / f"{tmp_path.name}-outside.txt"
     outside.write_text("secret")
     try:
         alias = tmp_path / "outside.txt"
         alias.symlink_to(outside)
-        # Renaming the link itself inside the root never reads or moves the target.
-        call(files, "rename", path=str(alias), new_name="still-outside.txt")
-        assert (tmp_path / "still-outside.txt").is_symlink()
-        assert outside.read_text() == "secret"
-        # Copy follows the link, so an outside target stays refused.
-        refused(files, "copy", path=str(tmp_path / "still-outside.txt"), to=str(tmp_path / "c"))
+        refused(files, "rename", path=str(alias), new_name="still-outside.txt")
+        refused(files, "copy", path=str(alias), to=str(tmp_path / "c"))
+        assert alias.is_symlink() and outside.read_text() == "secret"
         assert not (tmp_path / "c").exists()
     finally:
         outside.unlink()

@@ -94,8 +94,10 @@ class FileScanner:
         deadline_seconds: float = 2.0,
         lstat: Callable[[str], Any] = os.lstat,
         read_head: Callable[[Path, int], bytes] = _read_head,
+        home: Path | None = None,
     ):
         self._allowed_roots = tuple(root.resolve() for root in roots)
+        self._home = (home if home is not None else Path.home()).expanduser().resolve()
         self._max_entries = max_entries
         self._deadline = deadline_seconds
         self._lstat = lstat
@@ -316,10 +318,18 @@ class FileScanner:
                 return True
         return False
 
+    #: Ruling 83h: iCloud Drive and file-provider folders are searched; the rest of
+    #: ~/Library is not.
+    _CLOUD_FOLDERS: tuple[str, ...] = ("Mobile Documents", "CloudStorage")
+    _CLOUD_FOLDERS_LOWER: frozenset[str] = frozenset(name.lower() for name in _CLOUD_FOLDERS)
+
     def _is_excluded_relative_path(self, relative: Path) -> bool:
         if not relative.parts:
             return False
-        if relative.parts[0] in self._EXCLUDED_TOP_LEVEL_DIRS:
+        if relative.parts[0] in self._EXCLUDED_TOP_LEVEL_DIRS and not (
+            relative.parts[0] == "Library" and len(relative.parts) >= 2
+            and relative.parts[1].lower() in self._CLOUD_FOLDERS_LOWER
+        ):
             return True
         return self._path_has_noisy_components(relative)
 
@@ -335,7 +345,10 @@ class FileScanner:
     @classmethod
     def _path_has_noisy_components(cls, path: Path) -> bool:
         parts = [part.lower() for part in path.parts]
-        if any(part in cls._NOISY_COMPONENTS for part in parts):
+        if any(part in cls._NOISY_COMPONENTS and not (
+            part == "library" and index + 1 < len(parts)
+            and parts[index + 1] in cls._CLOUD_FOLDERS_LOWER
+        ) for index, part in enumerate(parts)):
             return True
         if any(
             any(part.endswith(suffix) for suffix in cls._NOISY_SUFFIXES)
@@ -352,7 +365,7 @@ class FileScanner:
 
     def _ordered_walk_targets(self, root: Path) -> list[tuple[Path, set[str]]]:
         """Return prioritised walk targets for a root path."""
-        home = Path.home().expanduser().resolve(strict=False)
+        home = self._home
         root_resolved = root.resolve(strict=False)
 
         if root_resolved == Path("/"):
@@ -379,7 +392,23 @@ class FileScanner:
             skipped_names.add(dir_name)
 
         prioritized_targets.append((root, skipped_names))
-        return prioritized_targets
+        return prioritized_targets + self._cloud_targets()
+
+    def _cloud_targets(self) -> list[tuple[Path, set[str]]]:
+        """Ruling 83h: ``~/Library/Mobile Documents`` and ``~/Library/CloudStorage``,
+        walked on their own (the walk of home never enters ``Library``), and only when
+        each resolves to exactly that place inside the allowed folders: a ``Library`` or
+        cloud folder that is (or sits under) a symlink adds nothing."""
+        targets: list[tuple[Path, set[str]]] = []
+        for name in self._CLOUD_FOLDERS:
+            expected = self._home / "Library" / name
+            resolved = Path(os.path.realpath(expected))
+            if resolved != expected or not resolved.is_dir():
+                continue
+            if self._path_within_allowed_roots(resolved) and not self._path_is_excluded(
+                    resolved):
+                targets.append((resolved, set()))
+        return targets
 
     @classmethod
     def _directory_sort_key(

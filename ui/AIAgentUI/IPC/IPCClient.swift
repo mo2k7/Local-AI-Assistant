@@ -875,7 +875,9 @@ final class IPCClient: ObservableObject {
         return try decodeJSONPayload(content, as: [IPCNoteVersion].self)
     }
 
-    func registerDevice(_ manifest: DeviceBridgeManifest) async throws -> IPCRegisteredDevice {
+    /// `capabilities`: the names to report (the manifest's, read fresh, when nil).
+    func registerDevice(_ manifest: DeviceBridgeManifest,
+                        capabilities: [String]? = nil) async throws -> IPCRegisteredDevice {
         let content = try await sendRPC(
             method: "device.register",
             params: [
@@ -883,7 +885,7 @@ final class IPCClient: ObservableObject {
                 "platform": AnyCodable(manifest.platform),
                 "device_name": AnyCodable(manifest.deviceName),
                 "app_version": AnyCodable(manifest.appVersion),
-                "capabilities": AnyCodable(manifest.capabilityNames),
+                "capabilities": AnyCodable(capabilities ?? manifest.capabilityNames),
                 "supported_tools": AnyCodable(manifest.supportedTools),
             ]
         )

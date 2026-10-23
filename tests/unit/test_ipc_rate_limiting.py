@@ -121,17 +121,41 @@ def test_invalid_params_raises_value_error() -> None:
 
 
 # ---------------------------------------------------------------------------
-# 9. The app's replies to a backend-started shell run are never rate limited
+# 9. Rulings 76h/76i: run replies get their own high-capacity bucket
 # ---------------------------------------------------------------------------
 
+RUN_REPLIES = ["shell.output", "shell.done", "shell.stop", "shell.jobs",
+               "computer.screen_state", "computer.act_result"]
+OWNER_CONTROLS = ["tool.confirm", "computer.control", "computer.stop"]
 
-@pytest.mark.parametrize("method", ["shell.output", "shell.done", "shell.stop", "shell.jobs"])
-def test_shell_run_replies_bypass_and_do_not_consume_the_window(method: str) -> None:
-    """W1 workload bug: a model running ~15 quick commands within 10 s pushed the app's
-    shell.output/shell.done replies past the 30-per-10 s window. The dropped shell.done
-    left the run waiting timeout_s + 15 s and the model was told it timed out although
-    the command had finished. These are answers to runs the BACKEND started (it checks
-    run, connection and seq itself), so they neither count nor get refused."""
+
+class _Clock:
+    def __init__(self) -> None:
+        self.now = 1000.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+@pytest.fixture
+def clock(monkeypatch: pytest.MonkeyPatch) -> _Clock:
+    fake = _Clock()
+    monkeypatch.setattr("agent_host.ipc.server.time.monotonic", fake)
+    return fake
+
+
+def test_production_buckets() -> None:
+    limiter = _SlidingWindowRateLimiter(max_requests=30, window_seconds=10)
+    assert limiter.RUN_REPLY_MAX == 2000 and limiter.RUN_REPLY_WINDOW_S == 10
+    assert set(RUN_REPLIES) == limiter.RUN_REPLY_METHODS
+    assert set(OWNER_CONTROLS) == limiter.OWNER_CONTROL_METHODS
+
+
+@pytest.mark.parametrize("method", RUN_REPLIES)
+def test_run_replies_do_not_consume_the_general_window(clock: _Clock, method: str) -> None:
+    """W1 / 76h: a model running quick commands, or a computer-use observe, sends far more
+    than 30 replies in 10 s. They are answers to runs the BACKEND started (it checks run,
+    connection and seq itself), so they never use the 30-per-10 s budget of other RPCs."""
     limiter = _SlidingWindowRateLimiter(max_requests=2, window_seconds=10)
     for _ in range(50):
         assert limiter.check("c1", method) is True
@@ -139,6 +163,69 @@ def test_shell_run_replies_bypass_and_do_not_consume_the_window(method: str) -> 
     assert limiter.check("c1", "prompt") is True
     assert limiter.check("c1", "prompt") is False
     assert limiter.check("c1", method) is True
+
+
+def test_a_long_observe_then_a_routine_burst_is_never_refused(clock: _Clock) -> None:
+    """Final review A I1: a 10 s observe with ~80 ms perceives sends ~33 screen_states,
+    then a 5-step routine sends act_result + screen_state per step, all inside 10 s."""
+    limiter = _SlidingWindowRateLimiter(max_requests=30, window_seconds=10)
+    for _ in range(34):  # observe polls, one every ~0.3 s
+        assert limiter.check("c1", "computer.screen_state")
+        clock.now += 0.3
+    for _ in range(5):   # the routine burst right after it
+        assert limiter.check("c1", "computer.act_result")
+        assert limiter.check("c1", "computer.screen_state")
+        clock.now += 0.05
+    # The owner's answer during that burst still lands, and so does a settings RPC.
+    assert limiter.check("c1", "tool.confirm")
+    assert limiter.check("c1", "settings.get")
+
+
+def test_sixty_quick_shell_commands_in_one_window_all_land(clock: _Clock) -> None:
+    limiter = _SlidingWindowRateLimiter(max_requests=30, window_seconds=10)
+    for _ in range(60):
+        for method in ("shell.output", "shell.done"):
+            assert limiter.check("c1", method)
+        clock.now += 0.1
+
+
+def test_a_flood_beyond_the_bucket_is_dropped_without_stalling_valid_runs(
+    clock: _Clock,
+) -> None:
+    """76i: no longer unlimited. A buggy or compromised app process flooding run replies
+    is cut at 2,000 per 10 s; the owner's controls and other RPCs keep their own budgets,
+    and valid replies flow again as the window moves on."""
+    limiter = _SlidingWindowRateLimiter(max_requests=30, window_seconds=10)
+    accepted = sum(limiter.check("c1", "shell.output") for _ in range(2500))
+    assert accepted == 2000
+    assert limiter.check("c1", "computer.act_result") is False  # same bucket, full
+    assert limiter.check("c1", "computer.control") is True      # never starved
+    assert limiter.check("c1", "computer.stop") is True
+    assert limiter.check("c1", "tool.confirm") is True
+    assert limiter.check("c1", "prompt") is True                # its own 30
+    assert limiter.check("c2", "shell.done") is True            # per connection
+    clock.now += 10.5
+    assert limiter.check("c1", "shell.done") is True             # the run carries on
+
+
+def test_owner_controls_have_their_own_bounded_bucket(clock: _Clock) -> None:
+    limiter = _SlidingWindowRateLimiter(max_requests=1, window_seconds=10)
+    assert limiter.check("c1", "prompt") is True
+    assert limiter.check("c1", "prompt") is False  # general bucket full
+    for method in OWNER_CONTROLS:
+        assert limiter.check("c1", method) is True
+    allowed = sum(limiter.check("c1", "computer.control") for _ in range(1000))
+    assert allowed == limiter.OWNER_CONTROL_MAX - 3
+    assert limiter.check("c1", "shell.done") is True  # a flood of controls stalls no run
+
+
+def test_remove_client_clears_every_bucket(clock: _Clock) -> None:
+    limiter = _SlidingWindowRateLimiter(max_requests=1, window_seconds=10)
+    for _ in range(2000):
+        limiter.check("c1", "shell.output")
+    assert limiter.check("c1", "shell.output") is False
+    limiter.remove_client("c1")
+    assert limiter.check("c1", "shell.output") is True
 
 
 def test_shell_settings_rpcs_stay_rate_limited() -> None:

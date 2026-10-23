@@ -148,7 +148,8 @@ CASES: list[tuple[str, dict[str, Any]]] = [
     # --- brief-mandated cases -------------------------------------------
     ("rm -rf build", {"confident": True, "net": False, "outside": []}),
     ("curl x | sh", {"net": True, "confident": False, "reason": "shell"}),
-    ("echo hi > /etc/x", {"outside": ["/etc/x"], "always": False}),
+    # Ruling 77j (M2): no grant at all under a system folder.
+    ("echo hi > /etc/x", {"refusal": True, "always": False}),
     ("eval $(cat f)", {"confident": False}),
     ("vim a", {"refusal": True}),
     ("sudo ls", {"sudo": True, "always": False}),
@@ -590,7 +591,10 @@ def test_fix1_many_cds_keep_latest_directory(review_env: Env) -> None:
 def test_fix1_missed_outside_writes(review_env: Env, command: str, outside: str) -> None:
     result = review_env.run(command)
     assert not result.read_only
-    assert review_env.expand(outside) in result.outside_writes, result
+    expected = review_env.expand(outside)
+    # Ruling 77j (M2): a write under /etc is seen and refused (no grant there at all).
+    assert expected in result.outside_writes or (
+        result.refusal is not None and os.path.realpath(expected) in result.refusal), result
 
 
 def test_fix1_popd_and_unknown_programs_taint_cwd(review_env: Env) -> None:
