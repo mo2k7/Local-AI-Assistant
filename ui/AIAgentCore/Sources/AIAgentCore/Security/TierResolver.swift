@@ -85,6 +85,12 @@ public final class DefaultSchemaLoader: SchemaLoader, @unchecked Sendable {
         "manage_notes.update": .t2,
         "manage_notes.delete": .t3,
         "metadata": .t0,
+        // The shell tool (schemas/shell.json): T2, split by the backend's T0
+        // action class. "read_only" covers commands the classifier is confident
+        // only read; "risky" is everything else (the backend also cards it).
+        "shell": .t2,
+        "shell.read_only": .t1,
+        "shell.risky": .t2,
     ]
 
     /// Fallback upgrade rules — mirrors the JSON schema contents for tools
