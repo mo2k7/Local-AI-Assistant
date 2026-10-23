@@ -52,10 +52,12 @@ enum ShellWire {
     }
 
     /// `shell.done`. `output` is the engine's model text (Ruling 62h), never the
-    /// drawer stream; `path` is the PATH the session's next command uses. A
+    /// drawer stream; `path` is the PATH the session's next command uses (left
+    /// out, never empty, when none is known: the backend then treats it as
+    /// unknown). A
     /// background run has no exit status of its own (the engine's is the
     /// launching shell's). A recovery `notice` rides on `hint`.
-    static func doneParams(runId: String, result: ShellRunResult, path: String, background: Bool,
+    static func doneParams(runId: String, result: ShellRunResult, path: String?, background: Bool,
                            logPath: String?) -> [String: Any] {
         var params: [String: Any] = [
             "run_id": runId,
@@ -68,8 +70,8 @@ enum ShellWire {
             "truncated_bytes": max(result.truncatedBytes, 0),
             "output": result.modelOutput,
             "output_truncated_bytes": max(result.modelOutputTruncatedBytes, 0),
-            "path": path,
         ]
+        if let path, !path.isEmpty { params["path"] = path }
         let hint = [result.hint, result.notice].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n")
         if !hint.isEmpty { params["hint"] = hint }
         if background, let pid = result.backgroundPid {

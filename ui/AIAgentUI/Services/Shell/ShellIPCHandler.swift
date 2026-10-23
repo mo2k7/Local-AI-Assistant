@@ -12,6 +12,9 @@ protocol ShellEngineSession: AnyObject, Sendable {
     func terminate() async
     /// The PATH the session's next command will use (`shell.done.path`).
     func nextCommandPath() async -> String
+    /// Start a fresh session in `directory` (an absolute, usable directory)
+    /// instead of home. False when it isn't one.
+    func adoptWorkingDirectory(_ directory: String) async -> Bool
 }
 
 extension ShellSession: ShellEngineSession {}
@@ -90,6 +93,10 @@ final class ShellIPCHandler {
         let sessionId: String
         let epoch: Int
         let engine: any ShellEngineSession
+        /// Set when this run's session was just recreated (M-5): the cwd the
+        /// backend classified the command against, which the fresh session
+        /// must start in.
+        let resetCwd: String?
         var stopRequested = false
     }
 
@@ -122,6 +129,7 @@ final class ShellIPCHandler {
         self.state = state
         self.makeSession = makeSession
         self.jobsPollInterval = max(jobsPollInterval, 0.05)
+        Self.registry = Self.registry.filter { $0.value.value != nil }
         Self.registry[ObjectIdentifier(state)] = WeakHandler(self)
         state.stop = { [weak self] runId in self?.ownerStop(runId: runId) }
     }
@@ -195,6 +203,11 @@ final class ShellIPCHandler {
             startRun(event.payload)
         case "stop":
             guard let runId = event.payload["run_id"] as? String, !runId.isEmpty else { return }
+            // M-2: act only on a run or job of the chat the stop names.
+            guard let sessionId = event.payload["session_id"] as? String, owner(of: runId) == sessionId else {
+                DebugLogger.log("shell_stop_ignored", fields: ["run_id": runId, "reason": "session"])
+                return
+            }
             state.stopRequestedByBackend(runId: runId)
             stop(runId: runId)
         case "end":
@@ -212,6 +225,12 @@ final class ShellIPCHandler {
         else { return }
         if !isRun || runs[runId]?.epoch == epoch { enqueue(.stop(runId: runId)) }
         stop(runId: runId)
+    }
+
+    /// The chat a live run or background job belongs to.
+    private func owner(of runId: String) -> String? {
+        if let run = runs[runId] { return run.sessionId }
+        return sessions.first { $0.value.engine.backgroundJobs.job(runId: runId) != nil }?.key
     }
 
     // MARK: Runs
@@ -240,11 +259,12 @@ final class ShellIPCHandler {
         case .success(let parsed):
             request = parsed
         }
-        let entry = sessionEntry(for: request)
+        let (entry, wasReset) = sessionEntry(for: request)
         if let cwd = request.cwd, let last = entry.lastCwd, cwd != last {
             DebugLogger.log("shell_cwd_mismatch", fields: ["run_id": runId])   // informational (§2.1)
         }
-        runs[runId] = RunState(sessionId: request.sessionId, epoch: epoch, engine: entry.engine)
+        runs[runId] = RunState(sessionId: request.sessionId, epoch: epoch, engine: entry.engine,
+                               resetCwd: wasReset ? request.cwd ?? "" : nil)
         DebugLogger.log("shell_run", fields: [
             "run_id": runId, "session_id": request.sessionId, "background": String(request.run.background),
             "privileged": String(request.run.privileged), "network": String(request.run.allowNetwork),
@@ -259,7 +279,11 @@ final class ShellIPCHandler {
         let runId = request.runId
         let engine = entry.engine
         let result: ShellRunResult
-        if runs[runId]?.stopRequested == true {
+        if let resetCwd = runs[runId]?.resetCwd,
+           let refusal = await startFreshSession(entry, in: resetCwd) {
+            result = ShellRunResult(exitCode: nil, durationMs: 0, cwd: entry.lastCwd ?? entry.config.home,
+                                    timedOut: false, stopped: false, refused: refusal, truncatedBytes: 0)
+        } else if runs[runId]?.stopRequested == true {
             // Stopped (or its session ended) before it reached the engine.
             result = ShellRunResult(exitCode: nil, durationMs: 0, cwd: entry.lastCwd ?? entry.config.home,
                                     timedOut: false, stopped: true, refused: nil, truncatedBytes: 0)
@@ -290,6 +314,31 @@ final class ShellIPCHandler {
         }
     }
 
+    static let resetRefusal = "The shell restarted because its allowed folders changed, and the folder this "
+        + "command was meant to run in isn't available in the new shell. Nothing was run; run it again."
+
+    /// M-5: a recreated session runs the command where the backend classified
+    /// it: its fresh start (home), or a directory inside the new allowed roots.
+    /// Anywhere else is refused, never silently run elsewhere. Nil = go ahead.
+    private func startFreshSession(_ entry: SessionEntry, in cwd: String) async -> String? {
+        let config = entry.config
+        if cwd == config.home { return nil }
+        guard Self.isInside(cwd, roots: config.allowedRoots), await entry.engine.adoptWorkingDirectory(cwd) else {
+            return Self.resetRefusal
+        }
+        entry.lastCwd = cwd
+        return nil
+    }
+
+    /// `path` equals or lies below one of `roots` (symlinks resolved, case-folded).
+    static func isInside(_ path: String, roots: [String]) -> Bool {
+        let resolved = ShellSession.normalise(SandboxProfile.canonicalPath(path) ?? path)
+        return roots.contains { root in
+            let r = ShellSession.normalise(SandboxProfile.canonicalPath(root) ?? root)
+            return resolved == r || resolved.hasPrefix(r == "/" ? "/" : r + "/")
+        }
+    }
+
     private func receiveChunk(runId: String, text: String) {
         guard let run = runs[runId] else { return }
         state.appendOutput(runId: runId, text: text)
@@ -305,11 +354,14 @@ final class ShellIPCHandler {
         let result = ShellRunResult(exitCode: nil, durationMs: 0, cwd: entry?.lastCwd ?? home ?? "", timedOut: false,
                                     stopped: false, refused: reason, truncatedBytes: 0)
         DebugLogger.log("shell_run_refused", fields: ["run_id": runId])
-        finish(runId: runId, result: result, path: entry?.lastPath ?? basePath ?? "", background: false,
-               logPath: nil, epoch: epoch)
+        // M-4: never an empty path. With no session and no usable base_path the
+        // backend's base PATH is any session's (it is one value); with none at
+        // all `path` is left out, so the backend treats the PATH as unknown.
+        let path = entry?.lastPath ?? basePath ?? sessions.values.first?.config.basePath
+        finish(runId: runId, result: result, path: path, background: false, logPath: nil, epoch: epoch)
     }
 
-    private func finish(runId: String, result: ShellRunResult, path: String, background: Bool, logPath: String?,
+    private func finish(runId: String, result: ShellRunResult, path: String?, background: Bool, logPath: String?,
                         epoch runEpoch: Int) {
         runs[runId] = nil
         state.runFinished(runId: runId, exitCode: result.exitCode, durationMs: result.durationMs, cwd: result.cwd,
@@ -333,15 +385,9 @@ final class ShellIPCHandler {
             run.stopRequested = true
             runs[runId] = run
             let engine = run.engine
-            Task { [weak self] in
-                // The engine ignores a stop for a run it hasn't started: repeat
-                // until the run has ended (bounded).
-                for _ in 0..<40 {
-                    await engine.stop(runId: runId)
-                    guard let self, self.runs[runId] != nil else { return }
-                    try? await Task.sleep(nanoseconds: 250_000_000)
-                }
-            }
+            // The engine remembers a stop for a run it hasn't started yet, and
+            // kills a background job whose launch the stop just missed (M-1).
+            Task { await engine.stop(runId: runId) }
             return
         }
         guard let entry = sessions.values.first(where: { $0.engine.backgroundJobs.job(runId: runId) != nil })
@@ -355,11 +401,14 @@ final class ShellIPCHandler {
 
     // MARK: Sessions
 
-    private func sessionEntry(for request: ShellRunPayload) -> SessionEntry {
+    /// The chat's session, created on its first run. `reset` is true when an
+    /// existing session was replaced because its roots, home or base PATH changed.
+    private func sessionEntry(for request: ShellRunPayload) -> (SessionEntry, reset: Bool) {
         let config = SessionConfig(sessionId: request.sessionId, allowedRoots: request.allowedRoots,
                                    home: request.home, basePath: request.basePath)
+        var reset = false
         if let existing = sessions[request.sessionId] {
-            if existing.config == config { return existing }
+            if existing.config == config { return (existing, false) }
             // The owner's folders (or home / base PATH) changed: the old sandbox
             // must not outlive them. Start the chat's shell fresh; the done's
             // cwd and path tell the backend.
@@ -371,10 +420,11 @@ final class ShellIPCHandler {
                 enqueue(.jobs(sessionId: request.sessionId, runIds: []))
             }
             updateDrawerJobs()
+            reset = true
         }
         let entry = SessionEntry(config: config, engine: makeSession(config))
         sessions[request.sessionId] = entry
-        return entry
+        return (entry, reset)
     }
 
     private func endSession(_ sessionId: String) {
@@ -574,9 +624,11 @@ struct ShellRunPayload {
         let env: [String: String]
         switch payload["env_overrides"] {
         case nil, is NSNull: env = [:]
-        case let value as [String: String]
-            where value.allSatisfy({ isEnvName($0.key) && !$0.value.contains("\0") }): env = value
-        default: return refuse("invalid env_overrides")
+        case let value as [String: String] where value.allSatisfy(isAllowedOverride): env = value
+        default:
+            return refuse("env_overrides may only set the git hardening variables ("
+                          + allowedEnvOverrides.sorted().joined(separator: ", ")
+                          + ") to short single-line values")
         }
         guard privileged == !argv.isEmpty else { return refuse("privileged and privileged_argv disagree") }
         if privileged {
@@ -593,6 +645,19 @@ struct ShellRunPayload {
         run.envOverrides = env
         return .success(ShellRunPayload(sessionId: sessionId, allowedRoots: roots, home: home, basePath: basePath,
                                         cwd: payload["cwd"] as? String, run: run))
+    }
+
+    /// M-3: the only `env_overrides` keys the backend sends: its git hardening
+    /// set (`classifier._GIT_HARDENING_ENV`). Anything else fails closed, so a
+    /// backend bug can never override the hardened base (`BASH_ENV`, `PATH`, …).
+    static let allowedEnvOverrides: Set<String> = [
+        "GIT_NO_LAZY_FETCH", "GIT_LITERAL_PATHSPECS", "GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS",
+    ]
+    static let maxEnvOverrideBytes = 4096
+
+    static func isAllowedOverride(_ entry: (key: String, value: String)) -> Bool {
+        allowedEnvOverrides.contains(entry.key) && entry.value.utf8.count <= maxEnvOverrideBytes
+            && !entry.value.contains(where: { $0 == "\0" || $0.isNewline })
     }
 
     /// Nil when `argv` is `["sudo", "-k", program, args…]` with a plain program

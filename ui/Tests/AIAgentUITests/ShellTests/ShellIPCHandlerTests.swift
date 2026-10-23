@@ -203,27 +203,61 @@ struct ShellIPCHandlerTests {
 
     @Test func everyEnvOverrideAppliesToThatRunOnly() async throws {
         try await withBridge { h in
-            h.run("e1", "printf '%s|%s|%s' \"$GIT_LITERAL_PATHSPECS\" \"$GIT_NO_LAZY_FETCH\" \"$AIA_TEST\"",
-                  env: ["GIT_LITERAL_PATHSPECS": "0", "GIT_NO_LAZY_FETCH": "1", "AIA_TEST": "yes"])
-            #expect(try await h.done("e1")["output"] as? String == "0|1|yes")
-            h.run("e2", "printf '%s|%s' \"$GIT_LITERAL_PATHSPECS\" \"$AIA_TEST\"")
-            #expect(try await h.done("e2")["output"] as? String == "|")
-            // An override never replaces what the session itself carries.
-            h.run("e3", "export AIA_TEST=mine")
-            _ = try await h.done("e3")
-            h.run("e4", "printf '%s' \"$AIA_TEST\"", env: ["AIA_TEST": "override"])
-            #expect(try await h.done("e4")["output"] as? String == "override")
-            h.run("e5", "printf '%s' \"$AIA_TEST\"")
-            #expect(try await h.done("e5")["output"] as? String == "mine")
-            // Malformed overrides are refused, never half-applied.
-            for (index, env) in [["A=B": "1"], ["OK": 5], ["": "x"], ["X": "a\u{0}b"]].enumerated() {
+            let hardening = ["GIT_NO_LAZY_FETCH": "1", "GIT_LITERAL_PATHSPECS": "0", "GIT_GLOB_PATHSPECS": "0",
+                             "GIT_NOGLOB_PATHSPECS": "0"]
+            h.run("e1", "printf '%s|%s|%s|%s' \"$GIT_LITERAL_PATHSPECS\" \"$GIT_GLOB_PATHSPECS\" "
+                  + "\"$GIT_NOGLOB_PATHSPECS\" \"$GIT_NO_LAZY_FETCH\"", env: hardening)
+            let e1 = try await h.done("e1")
+            #expect(e1["output"] as? String == "0|0|0|1")
+            h.run("e2", "printf '%s|%s|%s' \"$GIT_LITERAL_PATHSPECS\" \"$GIT_GLOB_PATHSPECS\" \"$GIT_NOGLOB_PATHSPECS\"")
+            let e2 = try await h.done("e2")
+            #expect(e2["output"] as? String == "||")
+        }
+    }
+
+    /// M-3: only the backend's git hardening keys, with short single-line values;
+    /// anything else refuses the run (fail closed) and nothing runs.
+    @Test func envOverridesOutsideTheHardeningSetAreRefused() async throws {
+        try await withBridge { h in
+            let cases: [[String: Any]] = [
+                ["AIA_TEST": "1"], ["PATH": "/tmp/evil"], ["BASH_ENV": "/tmp/x"], ["HOME": "/"],
+                ["DYLD_INSERT_LIBRARIES": "/tmp/x.dylib"], ["GIT_CONFIG_COUNT": "0"],
+                ["GIT_LITERAL_PATHSPECS": "0\nX=1"], ["GIT_LITERAL_PATHSPECS": "a\rb"],
+                ["GIT_LITERAL_PATHSPECS": "a\u{0}b"], ["GIT_LITERAL_PATHSPECS": String(repeating: "0", count: 4097)],
+                ["GIT_LITERAL_PATHSPECS": 0], ["A=B": "1"], ["": "x"],
+            ]
+            for (index, env) in cases.enumerated() {
                 let runId = "e-bad-\(index)"
                 h.run(runId, "touch ran-\(index).txt", env: env)
                 let done = try await h.done(runId)
-                #expect(done["refused"] as? String != nil, "\(env)")
-                #expect(!FileManager.default.fileExists(atPath: "\(h.home)/ran-\(index).txt"))
+                let refused = done["refused"] as? String ?? ""
+                #expect(refused.contains("git hardening"), "\(env.keys)")
+                #expect(done["exit_code"] is NSNull)
+                #expect(!FileManager.default.fileExists(atPath: "\(h.home)/ran-\(index).txt"), "\(env.keys)")
             }
+            // At the size limit is fine.
+            h.run("e-max", "printf '%s' \"${#GIT_LITERAL_PATHSPECS}\"",
+                  env: ["GIT_LITERAL_PATHSPECS": String(repeating: "0", count: 4096)])
+            #expect(try await h.done("e-max")["output"] as? String == "4096")
         }
+    }
+
+    /// The allowlist is exactly the backend's `_GIT_HARDENING_ENV` keys.
+    @Test func envOverrideAllowlistMatchesTheBackend() throws {
+        let classifier = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("agent_host/adapters/tools/shell/classifier.py")
+        let source = try String(contentsOf: classifier, encoding: .utf8)
+        let start = try #require(source.range(of: "_GIT_HARDENING_ENV = {"))
+        let body = try #require(source[start.upperBound...].split(separator: "}", maxSplits: 1).first)
+        let regex = try NSRegularExpression(pattern: "\"([A-Z_]+)\"\\s*:")
+        let text = String(body)
+        let keys = Set(regex.matches(in: text, range: NSRange(text.startIndex..., in: text)).compactMap {
+            Range($0.range(at: 1), in: text).map { String(text[$0]) }
+        })
+        #expect(!keys.isEmpty)
+        #expect(keys == ShellRunPayload.allowedEnvOverrides)
     }
 
     // MARK: Background jobs → shell.jobs; stop kills the job
@@ -499,7 +533,8 @@ struct ShellIPCHandlerTests {
                 let done = try await h.done(runId)
                 #expect(done["refused"] as? String != nil, "\(overrides)")
                 #expect(!FileManager.default.fileExists(atPath: "\(h.home)/made-\(index)"), "\(overrides)")
-                #expect(done["path"] is String, "\(overrides)")
+                // A refusal with no usable base_path and no session leaves `path` out (M-4).
+            #expect(done["path"] is String || overrides["base_path"] != nil, "\(overrides)")
             }
             // Without a run_id nothing can be answered, and nothing runs.
             h.backend.sendShell("run", ["session_id": "chat-1", "command": "touch nope", "home": h.home,
@@ -517,6 +552,7 @@ struct ShellIPCHandlerTests {
             h.run("c1", "cd sub")
             _ = try await h.done("c1")
             // The owner's allowed folders changed: the old sandbox must not live on.
+            // The backend classified this command at home, the fresh session's start.
             h.run("c2", "pwd; touch inside.txt", overrides: ["allowed_roots": [h.fx.outside.path]])
             let done = try await h.done("c2")
             #expect(done["output"] as? String == "\(h.home)\n" + "touch: inside.txt: Operation not permitted\n")
@@ -527,6 +563,198 @@ struct ShellIPCHandlerTests {
             #expect(await eventually { h.lastJobs()?.isEmpty == true })
             #expect(await eventually { h.shell.jobs.isEmpty })
         }
+    }
+
+    /// M-5: after a reset the command runs in the cwd the backend classified it
+    /// against when that is inside the new roots, and is refused otherwise.
+    @Test func aResetSessionRunsInTheBackendsCwdOrRefuses() async throws {
+        try await withBridge { h in
+            let sub = "\(h.home)/sub"
+            h.run("r1", "cd sub")
+            _ = try await h.done("r1")
+            // New roots still contain sub: the fresh shell starts there.
+            h.run("r2", "pwd", overrides: ["allowed_roots": [h.home, h.fx.outside.path], "cwd": sub])
+            let inside = try await h.done("r2")
+            #expect(inside["output"] as? String == "\(sub)\n")
+            #expect(inside["cwd"] as? String == sub)
+            // New roots no longer contain it: refused, nothing runs, never elsewhere.
+            h.run("r3", "touch \(h.fx.outside.path)/ran.txt",
+                  overrides: ["allowed_roots": [h.fx.outside.path], "cwd": sub])
+            let outside = try await h.done("r3")
+            #expect((outside["refused"] as? String ?? "").contains("run it again"))
+            #expect(!FileManager.default.fileExists(atPath: "\(h.fx.outside.path)/ran.txt"))
+            #expect(outside["path"] as? String == ShellFixture.path)
+            // A cwd that doesn't exist is refused too.
+            h.run("r4", "touch \(h.fx.outside.path)/ran2.txt",
+                  overrides: ["allowed_roots": [h.home], "cwd": "\(h.home)/gone"])
+            #expect(try await h.done("r4")["refused"] as? String != nil)
+            #expect(!FileManager.default.fileExists(atPath: "\(h.fx.outside.path)/ran2.txt"))
+            // Without a reset the same chat keeps working as usual.
+            h.run("r5", "pwd", overrides: ["allowed_roots": [h.home], "cwd": "\(h.home)/gone"])
+            #expect(try await h.done("r5")["output"] as? String == "\(h.home)\n")
+        }
+    }
+
+    // MARK: I-1: path lists every candidate, even one that doesn't exist yet
+
+    @Test func pathReportsACarriedDirectoryBeforeItExists() async throws {
+        try await withBridge { h in
+            let later = "\(h.home)/later/bin"
+            // A job started earlier will create the folder in a moment…
+            h.run("i0", "sleep 0.6; mkdir -p later/bin", background: true)
+            _ = try await h.done("i0")
+            // …while the model puts it on PATH before it exists.
+            h.run("i1", "export PATH=\"$HOME/later/bin:$PATH\"")
+            let first = try await h.done("i1")
+            #expect(!FileManager.default.fileExists(atPath: later))
+            #expect(first["path"] as? String == "\(later):\(ShellFixture.path)")    // missing, still reported
+            #expect(await eventually { FileManager.default.fileExists(atPath: later) })
+            // The next command really has it on PATH: the backend already knew.
+            h.run("i3", "printf '%s' \"$PATH\"")
+            let third = try await h.done("i3")
+            #expect(third["output"] as? String == "\(later):\(ShellFixture.path)")
+            #expect(third["path"] as? String == "\(later):\(ShellFixture.path)")
+        }
+    }
+
+    // MARK: M-1: stop vs launch races (bridge level)
+
+    @Test func aStopRightAfterABackgroundRunNeverLeavesAJob() async throws {
+        try await withBridge { h in
+            for index in 0..<8 {
+                let runId = "race-\(index)"
+                h.run(runId, "sleep 30", background: true)
+                if index % 2 == 1 { try await Task.sleep(nanoseconds: UInt64(index) * 15_000_000) }
+                h.backend.sendShell("stop", ["run_id": runId, "session_id": "chat-1"])
+                let done = try await h.done(runId)
+                if let pid = done["background_pid"] as? Int { #expect(await processGone(pid_t(pid)), "\(runId)") }
+                #expect(await eventually { h.handler.isIdle })
+                try await Task.sleep(nanoseconds: 300_000_000)
+                #expect(await eventually { h.shell.jobs.isEmpty }, "\(runId)")
+            }
+        }
+    }
+
+    // MARK: M-2: stop only within its own chat
+
+    @Test func aStopNamingAnotherChatIsIgnored() async throws {
+        try await withBridge { h in
+            h.run("g1", "sleep 30")
+            h.run("g2", "sleep 30", session: "chat-2", background: true)
+            let pid = try #require(try await h.done("g2")["background_pid"] as? Int)
+            #expect(await eventually { h.shell.run(id: "g1")?.isRunning == true })
+            h.backend.sendShell("stop", ["run_id": "g1", "session_id": "chat-2"])     // wrong chat
+            h.backend.sendShell("stop", ["run_id": "g1"])                             // no chat
+            h.backend.sendShell("stop", ["run_id": "g2", "session_id": "chat-1"])     // job, wrong chat
+            try await Task.sleep(nanoseconds: 600_000_000)
+            #expect(h.backend.dones(runId: "g1").isEmpty)
+            #expect(h.shell.run(id: "g1")?.isRunning == true)
+            #expect(!h.shell.isStopping("g1"))
+            #expect(kill(pid_t(pid), 0) == 0)
+            // The right chat stops them.
+            h.backend.sendShell("stop", ["run_id": "g1", "session_id": "chat-1"])
+            #expect(try await h.done("g1")["stopped"] as? Bool == true)
+            h.backend.sendShell("stop", ["run_id": "g2", "session_id": "chat-2"])
+            #expect(await processGone(pid_t(pid)))
+        }
+    }
+
+    // MARK: M-4: path is never empty
+
+    @Test func pathIsNeverEmpty() async throws {
+        try await withBridge { h in
+            // No session anywhere and no usable base_path: left out (unknown to the backend).
+            h.run("q1", "ls", overrides: ["base_path": ""])
+            let none = try await h.done("q1")
+            #expect(none["refused"] as? String != nil)
+            #expect(none["path"] == nil)
+            // Another chat's session knows the base PATH (one value for the backend).
+            h.run("q2", "true", session: "chat-2")
+            _ = try await h.done("q2")
+            h.run("q3", "ls", overrides: ["base_path": 7])
+            #expect(try await h.done("q3")["path"] as? String == ShellFixture.path)
+            for request in h.backend.requests("shell.done") {
+                if let path = request.params["path"] as? String { #expect(!path.isEmpty) }
+            }
+        }
+    }
+}
+
+// MARK: - Engine hooks (S4b, in ShellSession)
+
+@Suite(.serialized)
+struct ShellSessionStopHookTests {
+    /// M-1: a stop that arrives before its run is remembered; the run never starts.
+    @Test func aStopBeforeTheRunStartsIsRemembered() async throws {
+        let fx = try ShellFixture(); defer { fx.cleanup() }
+        let s = fx.session()
+        await s.stop(runId: "early")
+        let (r, out) = await s.exec("touch made.txt", runId: "early")
+        #expect(r.stopped)
+        #expect(r.exitCode == nil)
+        #expect(out == "")
+        #expect(!FileManager.default.fileExists(atPath: fx.home.appendingPathComponent("made.txt").path))
+        // Only that run: the next one runs.
+        let (next, _) = await s.exec("touch made.txt", runId: "later")
+        #expect(next.exitCode == 0)
+        #expect(FileManager.default.fileExists(atPath: fx.home.appendingPathComponent("made.txt").path))
+        await s.terminate()
+    }
+
+    /// M-1: a stop at any moment around a background launch (before it starts,
+    /// while the shell runs, just after it exited, after the job is registered)
+    /// never leaves the job running.
+    @Test func aStopAnywhereAroundABackgroundLaunchLeavesNoJob() async throws {
+        let fx = try ShellFixture(); defer { fx.cleanup() }
+        let s = fx.session(graceSeconds: 1)
+        for index in 0..<60 {
+            let runId = "bg-\(index)"
+            let delay = UInt64(index) * 1_000_000                           // 0–59 ms, 1 ms apart
+            if index % 6 == 0 { await s.stop(runId: runId) }                 // stop first
+            let run = Task { await s.exec("sleep 30", background: true, runId: runId) }
+            try await Task.sleep(nanoseconds: delay)
+            await s.stop(runId: runId)
+            let (result, _) = await run.value
+            if let pid = result.backgroundPid {
+                #expect(await processGone(pid), "\(runId)")
+            }
+            #expect(s.backgroundJobs.list().isEmpty, "\(runId) stopped=\(result.stopped)")
+        }
+        await s.terminate()
+    }
+
+    /// M-1: a stop that lands after a background run's shell exited (so it can
+    /// no longer end the run) but before the job is registered kills the job.
+    @Test func aStopBetweenShellExitAndJobRegistrationKillsTheJob() async throws {
+        let fx = try ShellFixture(); defer { fx.cleanup() }
+        let s = fx.session(graceSeconds: 1)
+        let pidFile = fx.home.appendingPathComponent("bg.pid")
+        // The stop lands once the job is provably running, still before it is registered.
+        await s.setBackgroundExitHookForTesting { [s] runId in
+            _ = await readPid(pidFile)
+            await s.stop(runId: runId)
+        }
+        let (r, _) = await s.exec("sh -c 'echo $$ > bg.pid; exec sleep 30'", background: true, runId: "late")
+        let pid = try #require(await readPid(pidFile))
+        #expect(r.stopped)
+        #expect(r.backgroundPid == nil)
+        #expect(await processGone(pid))
+        #expect(s.backgroundJobs.list().isEmpty)
+        await s.setBackgroundExitHookForTesting(nil)
+        await s.terminate()
+    }
+
+    /// I-1: the reported PATH lists carried entries whether or not they exist yet.
+    @Test func nextCommandPathListsMissingCarriedEntries() async throws {
+        let fx = try ShellFixture(); defer { fx.cleanup() }
+        let s = fx.session()
+        #expect(await s.nextCommandPath() == ShellFixture.path)
+        _ = await s.exec("export PATH=\"$HOME/a/bin:$HOME/b/bin:$PATH\"")
+        let expected = "\(fx.home.path)/a/bin:\(fx.home.path)/b/bin:\(ShellFixture.path)"
+        #expect(await s.nextCommandPath() == expected)
+        let (_, out) = await s.exec("printf '%s' \"$PATH\"")
+        #expect(out == ShellFixture.path)                                    // the launch still filters
+        await s.terminate()
     }
 }
 
@@ -599,5 +827,6 @@ final class LeakyStreamEngine: ShellEngineSession, @unchecked Sendable {
     func stop(runId: String) async {}
     func terminate() async {}
     func nextCommandPath() async -> String { "/engine/bin:/usr/bin" }
+    func adoptWorkingDirectory(_ directory: String) async -> Bool { false }
 }
 #endif
