@@ -2,6 +2,7 @@
 
 import asyncio
 import sqlite3
+from contextlib import closing
 from types import SimpleNamespace
 
 import pytest
@@ -43,7 +44,7 @@ def order(store, sid):
 
 
 def snapshot(store):
-    with sqlite3.connect(store.db_path) as conn:
+    with closing(sqlite3.connect(store.db_path)) as conn, conn:
         return (
             conn.execute("SELECT * FROM notes ORDER BY note_id").fetchall(),
             conn.execute("SELECT * FROM note_versions ORDER BY version_id").fetchall(),
@@ -113,7 +114,7 @@ def test_valid_reorder_preserves_pinning_content_metadata_and_history(notes):
 
 def test_database_failure_rolls_back_all_prior_order_updates(notes):
     store, sid, _pad, ids = notes
-    with sqlite3.connect(store.db_path) as conn:
+    with closing(sqlite3.connect(store.db_path)) as conn, conn:
         conn.execute("""CREATE TRIGGER fail_late_reorder BEFORE UPDATE OF tab_order ON notes
                         WHEN OLD.tab_order = 1 AND NEW.tab_order != OLD.tab_order
                         BEGIN SELECT RAISE(ABORT, 'fixture write failure'); END""")
@@ -169,7 +170,7 @@ def test_success_emits_one_session_revision_and_keeps_its_integrity(notes):
 
 def test_session_metadata_failure_rolls_back_order_and_revision(notes):
     store, sid, _pad, ids = notes
-    with sqlite3.connect(store.db_path) as conn:
+    with closing(sqlite3.connect(store.db_path)) as conn, conn:
         conn.execute("""CREATE TRIGGER fail_reorder_session BEFORE UPDATE ON sessions
                         BEGIN SELECT RAISE(ABORT, 'fixture session write failure'); END""")
     before = snapshot(store)

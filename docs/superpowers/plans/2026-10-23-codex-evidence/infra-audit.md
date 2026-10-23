@@ -314,13 +314,39 @@ warnings as errors produced29 passed/12 teardown errors, all in the new note-reo
 revision fixtures. A SQLite connection context commits/rolls back but does not close the handle.
 Expanding the same strict probe to the older cursor-sync and session-HMAC fixtures produced
 46 passed/20 teardown errors in2.52s. Thirteen transaction contexts across these four files own
-unclosed handles. Required fixture cleanup is explicit close ownership around those transaction
-contexts, followed by the same strict check; no warning suppression or production behavior change
-is planned.
+unclosed handles. Each now has explicit close ownership outside its transaction context,
+preserving commit/rollback behavior. The same strict check now passes all46 tests in2.36s without
+warnings. Full-suite validation with resource/unraisable warnings elevated to errors found no
+SQLite leak; it exposed two additional fixture ownership failures documented below. No warnings
+are suppressed, and production behavior is unchanged.
+
+**R5 — the browser launch environment drops native-home isolation.** Before enabling any real
+browser test, an intercepted launch and an actual Foundation subprocess using the exact filtered
+environment reproduce two failures: missing `CFFIXED_USER_HOME`, and `NSHomeDirectory()` resolving
+the real owner path despite a temporary `HOME`. The probe denies all owner-home access except
+worktree reads and ancestor metadata, all network and native preference/security services; it
+only observes the returned path string. No real browser or owner Library access occurs. Required
+fix: preserve both explicit native-home/preference settings, keep secrets excluded, and extend the
+test-only native file sandbox to browser workers. Repair pending.
+
+**R6 — the shell workload harness leaves its subprocess pipes open.** The stricter R4 run
+exposes unclosed stdin/stdout when the shared harness fixture is released. Three focused real
+temporary Python-worker tests fail: clean exit, already-exited child, and failed spawn leaking
+the separately opened stderr log. Required fix: explicit ownership of both pipes and the log;
+preserve process/reader cleanup and surface failures. No GUI app is used by these probes.
+
+**R7 — mixed async test runners lose an implicitly created event loop.** A minimal transition
+from one pytest-asyncio test to one AnyIO test reproduces an unclosed event loop and both of its
+Unix self-pipe sockets (2 tests pass, 1 teardown error). AnyIO-only controls pass. The installed
+pytest-asyncio1.3 policy context calls `get_event_loop()` before installing its runner, creating
+an otherwise unused Python3.13 default loop; AnyIO later replaces it. Required fix: ensure the
+test session begins with no implicit ambient loop and verify real plugin transition/cleanup.
+Repair pending; no warning suppression or application event-loop changes are proposed.
 
 The isolated WebKit2370 binary is missing. This is a dependency prerequisite, not a reproduced
-application bug. The latest completed full run (R3) has22 failures, all WebKit-related; OCR, proxy lifecycle and
-the unchanged replay timing checks are green. Missing-browser timeout cases vary with process startup timing;
+application bug. The last ordinary full run (R3) has22 WebKit-related failures. The stricter R4 full run has
+23 WebKit-related failures plus the two fixture cleanup errors above; the architecture assertion
+itself did not fail. OCR, proxy lifecycle and the unchanged replay timing checks remain green. Missing-browser timeout cases vary with process startup timing;
 a passing timeout case does not establish successful rendering.
 Read-only copying the installed dependency from the owner's Library was requested as a specific
 exception; no answer or permission is inferred, and no Library access/copy has occurred. The
@@ -408,8 +434,16 @@ external site, real user document or other worktree was modified by these probes
   the known replay timing failure (rename_files105.03ms/turn against80ms). No proxy regression or
   new failure category; changed-file ruff clean and mypy zero. Loopback fixtures only.
 
-- R3 (commit ID recorded in the next report update): RED2 configuration failures in2.94s
+- R3 `9e25f91`: RED2 configuration failures in2.94s
   (wall3.607s); focused22 passed in7.73s (wall29.381s), including all20 unchanged benchmark tests.
   Full5088passed22missing-WebKit-failed8skipped36warnings481.48s (wall490.198s). XML confirms no
   non-browser failure, and source line coverage remains82%. Changed-file ruff clean. No benchmark
   threshold, functional assertion, coverage scope or application source was changed.
+
+- R4 (commit ID recorded in the next report update): strict diagnostic RED46 passed/20 teardown
+  errors in2.52s; the same check after13 explicit connection closes passes46/46 in2.36s
+  (wall26.177s). Changed-file ruff clean. Full with resource/unraisable warnings as errors:
+  5085passed24failed8skipped1error480.44s (wall482.271s). The23 browser failures are the missing
+  dependency; the remaining failure/error are R6/R7 cleanup warnings, not functional or
+  architecture assertion failures. None of the36 prior SQLite warnings recurs. Those newly
+  exposed owners are scheduled for separate fixes; the full-green gate remains unmet.

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sqlite3
+from contextlib import closing
 
 
 from agent_host.memory.store import MemoryStore
@@ -122,7 +123,7 @@ def test_column_auto_created(tmp_path) -> None:
     _ = store.create_session(title="Schema Check", memory_mode=MemoryMode.ON)
 
     index_db = tmp_path / "memory-store" / "memory.db"
-    with sqlite3.connect(str(index_db)) as conn:
+    with closing(sqlite3.connect(str(index_db))) as conn, conn:
         columns = conn.execute("PRAGMA table_info(sessions)").fetchall()
     column_names = [col[1] for col in columns]
     assert "store_version" in column_names, "store_version column should exist in sessions table"

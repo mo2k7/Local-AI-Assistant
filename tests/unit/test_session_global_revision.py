@@ -2,6 +2,7 @@
 
 import concurrent.futures
 import sqlite3
+from contextlib import closing
 import threading
 
 import pytest
@@ -134,14 +135,14 @@ def test_failed_session_update_rolls_back_revision_allocation(store, monkeypatch
 @pytest.mark.parametrize("damage", ["missing-row", "wrong-type"])
 def test_invalid_revision_metadata_fails_without_replacing_the_database(store, damage):
     session = create(store, "Protected fixture")
-    with sqlite3.connect(store.db_path) as conn:
+    with closing(sqlite3.connect(store.db_path)) as conn, conn:
         conn.execute("DROP TABLE IF EXISTS session_change_clock")
         conn.execute("CREATE TABLE session_change_clock (id INTEGER PRIMARY KEY, value)")
         if damage == "wrong-type":
             conn.execute("INSERT INTO session_change_clock VALUES (1, 'broken')")
     with pytest.raises(MemoryStoreError, match="revision clock"):
         MemoryStore(store.root_dir, master_key=b"r" * 32)
-    with sqlite3.connect(store.db_path) as conn:
+    with closing(sqlite3.connect(store.db_path)) as conn, conn:
         assert (
             conn.execute(
                 "SELECT title FROM sessions WHERE session_id = ?", (session.session_id,)
@@ -153,7 +154,7 @@ def test_invalid_revision_metadata_fails_without_replacing_the_database(store, d
 
 def test_concurrent_initializers_migrate_legacy_rows_only_once(store):
     sessions = [create(store, str(n)) for n in range(4)]
-    with sqlite3.connect(store.db_path) as conn:
+    with closing(sqlite3.connect(store.db_path)) as conn, conn:
         conn.execute("DROP TABLE session_change_clock")
         conn.execute("UPDATE sessions SET store_version = 42")
     barrier = threading.Barrier(4)
@@ -170,12 +171,12 @@ def test_concurrent_initializers_migrate_legacy_rows_only_once(store):
 
 def test_migration_overflow_rolls_back_without_discarding_legacy_sessions(store):
     session = create(store, "Protected from failed migration")
-    with sqlite3.connect(store.db_path) as conn:
+    with closing(sqlite3.connect(store.db_path)) as conn, conn:
         conn.execute("DROP TABLE session_change_clock")
         conn.execute("UPDATE sessions SET store_version = ?", (2**63 - 1,))
     with pytest.raises(MemoryStoreError, match="revision clock"):
         MemoryStore(store.root_dir, master_key=b"r" * 32)
-    with sqlite3.connect(store.db_path) as conn:
+    with closing(sqlite3.connect(store.db_path)) as conn, conn:
         assert conn.execute(
             "SELECT title, store_version FROM sessions WHERE session_id = ?", (session.session_id,)
         ).fetchone() == ("Protected from failed migration", 2**63 - 1)
