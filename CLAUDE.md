@@ -51,8 +51,10 @@ The LLM is treated as an **untrusted principal**. Do not weaken these without ex
   81a): direct (card-less) changes refuse `.git` internals outside the 77j allowlist, hooks, `.envrc`/`.direnv`,
   home dotfiles/dot-folders and `~/Library`; an apply touching one is high risk with owner_auth and covers exactly
   the protected paths its card showed. A repo copied, moved or trashed whole is an ordinary folder; only its live
-  hooks (a hook name, not `*.sample`) need Touch ID (Ruling 83c). iCloud Drive and `~/Library/CloudStorage` are
-  ordinary files, not `~/Library` (Ruling 83e). The change engine re-checks every op at run time, and every entry
+  hooks (a hook name, not `*.sample`) need Touch ID, and the card counts them (Rulings 83c, 83g). Replacing an
+  existing `.git` or anything in one (overwrite) needs Touch ID and says "Replaces the git settings of <repo>"
+  (Ruling 83f). A Touch ID approved op keeps file modes (83g). iCloud Drive and `~/Library/CloudStorage` are
+  ordinary files, not `~/Library`, and `files find` searches them (Rulings 83e, 83h). The change engine re-checks every op at run time, and every entry
   a tree copy or move writes (Ruling 83d), fd-relative and without following links; a move is staged under a
   hidden name and judged before it lands (put back, else quarantined to the Trash, on a stop), and a
   cross-volume move is a checked copy, then the original to the Trash. `files` never creates symlinks or plants
