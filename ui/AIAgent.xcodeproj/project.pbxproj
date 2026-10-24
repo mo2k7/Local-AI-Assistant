@@ -7,6 +7,9 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		C134FE2948661B777D17CD41 /* ToolCallContinuityTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B0A86128A9D6CC77B325145D /* ToolCallContinuityTests.swift */; };
+		F0349F5D5C7B3C5B026A8C5A /* ToolCallContinuity.swift in Sources */ = {isa = PBXBuildFile; fileRef = A3B8508561C5D6B16EB1A049 /* ToolCallContinuity.swift */; };
+		0A82534CA7562CACF24F764B /* ToolCallContinuity.swift in Sources */ = {isa = PBXBuildFile; fileRef = A3B8508561C5D6B16EB1A049 /* ToolCallContinuity.swift */; };
 		5942D59D542FFEC4159055A2 /* UntrustedReference.swift in Sources */ = {isa = PBXBuildFile; fileRef = E76597D57D794E35FDBD34A2 /* UntrustedReference.swift */; };
 		EA4D51F4DBE8A1052C3343CF /* ShellFinalWaveTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 78D1B07132E1F1912016362E /* ShellFinalWaveTests.swift */; };
 		87DF9C8F8CC58779487AF362 /* ShellBareRepoPlantTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 130939C5728A598DC9CECCF9 /* ShellBareRepoPlantTests.swift */; };
@@ -599,6 +602,8 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
+		B0A86128A9D6CC77B325145D /* ToolCallContinuityTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ToolCallContinuityTests.swift; sourceTree = "<group>"; };
+		A3B8508561C5D6B16EB1A049 /* ToolCallContinuity.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ToolCallContinuity.swift; sourceTree = "<group>"; };
 		E76597D57D794E35FDBD34A2 /* UntrustedReference.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UntrustedReference.swift; sourceTree = "<group>"; };
 		78D1B07132E1F1912016362E /* ShellFinalWaveTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShellFinalWaveTests.swift; sourceTree = "<group>"; };
 		130939C5728A598DC9CECCF9 /* ShellBareRepoPlantTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShellBareRepoPlantTests.swift; sourceTree = "<group>"; };
@@ -1128,6 +1133,7 @@
 		14B291C1C2D4B7DF8649EE02 /* StateTests */ = {
 			isa = PBXGroup;
 			children = (
+				B0A86128A9D6CC77B325145D /* ToolCallContinuityTests.swift */,
 				991FA4FED06A3B7A1454A37A /* AgentStatusTests.swift */,
 				AB8200F560E09D8E843BE5D1 /* ExecutionModeAndDropPathsTests.swift */,
 				25395C2ACB7BE960A9613E1A /* ModelCatalogDecodingTests.swift */,
@@ -1183,6 +1189,7 @@
 		38AB9BD61862C55C2AE86930 /* State */ = {
 			isa = PBXGroup;
 			children = (
+				A3B8508561C5D6B16EB1A049 /* ToolCallContinuity.swift */,
 				E792A3E4D6360B49FCC2263F /* AgentStatus.swift */,
 				CE021A1B82C78410EC9C013F /* AppState.swift */,
 				9011C4AB0C35D6729C04E3F1 /* ChatState.swift */,
@@ -2290,6 +2297,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				0A82534CA7562CACF24F764B /* ToolCallContinuity.swift in Sources */,
 				FEB3A4F929E9C3456119963F /* DeviceRegistrationRefresher.swift in Sources */,
 				E0769BC725E0EE13C0B19BFA /* AIAgentUIApp.swift in Sources */,
 				092F7EEF52DE6FDBD13DAAC9 /* AgentActivityAttributes.swift in Sources */,
@@ -2425,6 +2433,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				F0349F5D5C7B3C5B026A8C5A /* ToolCallContinuity.swift in Sources */,
 				5942D59D542FFEC4159055A2 /* UntrustedReference.swift in Sources */,
 				FBE633A096A769FDAB43747E /* ShellCommandText.swift in Sources */,
 				0D0E3BE88EEA18D8839DC541 /* DeviceRegistrationRefresher.swift in Sources */,
@@ -2717,6 +2726,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				C134FE2948661B777D17CD41 /* ToolCallContinuityTests.swift in Sources */,
 				EA4D51F4DBE8A1052C3343CF /* ShellFinalWaveTests.swift in Sources */,
 				87DF9C8F8CC58779487AF362 /* ShellBareRepoPlantTests.swift in Sources */,
 				0FBEAFDB128940D6F233CE75 /* OnboardingQAFixTests.swift in Sources */,
