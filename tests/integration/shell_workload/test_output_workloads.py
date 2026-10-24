@@ -43,9 +43,10 @@ def test_ten_megabytes_of_mixed_ansi_output(world, outdir, chat) -> None:
     response = turn.response
     assert turn.cards == [] and response["exit_code"] == 0
     output = response["output"]
-    assert len(output) <= MODEL_LIMIT and "chars omitted]…" in output
-    assert response["truncated_bytes"] > 8_000_000  # past the engine's 1 MB capture cap
-    assert response["output_truncated_bytes"] > 8_000_000
+    assert len(output) <= MODEL_LIMIT and " omitted] …" in output
+    assert response["truncated_bytes"] > 8_000_000  # past the drawer's 1 MB cap
+    assert response.get("output_truncated_bytes", 0) == 0  # model capture is independent
+    assert response["output_omitted_bytes"] > 1_000_000
     assert "\x1b" not in output and "\x07" not in output  # control sequences stripped
     drawer = _drawer(world, turn)
     assert drawer["output_bytes"] <= ENGINE_CAP and "bytes not shown" in drawer["display"]
@@ -217,3 +218,24 @@ def test_password_prompt_after_capture_cap_refuses_without_timeout(world, outdir
     assert result.get("refused") == "Interactive prompt detected"
     assert result["timed_out"] is False
     assert result["duration_ms"] < 2_000
+
+
+def test_large_build_log_keeps_buried_errors(world, outdir, chat) -> None:
+    lines = [f"building object {i:06d} " + "x" * 80 + "\n" for i in range(200_000)]
+    for i in (25_000, 100_000, 170_000):
+        lines[i] = f"src/part{i}.c:17:3: error: missing declaration\n"
+    (outdir / "large-build.log").write_text("".join(lines))
+    turn = run_one(world.app, chat, "cat large-build.log", timeout=90)
+    output = turn.response["output"]
+    assert turn.response["exit_code"] == 0
+    for i in (25_000, 100_000, 170_000):
+        assert lines[i].strip() in output
+    assert output.startswith("".join(lines[:40]))
+    assert output.endswith("".join(lines[-120:]))
+    assert len(output) <= MODEL_LIMIT
+    assert turn.response.get("output_truncated_bytes", 0) == 0
+    assert turn.response["output_omitted_bytes"] > 15_000_000
+    assert turn.dones[-1]["output_has_gaps"] is True
+    assert len(turn.dones[-1]["output"].encode()) <= 4_000_000
+    world.record("large_output", "20MB_errors_round_trip_ms",
+                 round(turn.records[-1].round_trip_ms, 1))

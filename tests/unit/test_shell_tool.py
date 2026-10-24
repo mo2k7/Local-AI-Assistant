@@ -970,11 +970,44 @@ async def test_large_done_output_near_the_caps(h: Harness, size: int):
     assert out.endswith("last [REDACTED:openai_api_key]\n")
     assert _ANTHROPIC not in out and _OPENAI not in out and _ESC not in out
     if len(strip_controls(h.app.output)) > 30_000:  # the model cap counts stripped text
-        assert "chars omitted]…" in out
+        assert " omitted] …" in out
     if size > 1_000_000:
         assert result["output_truncated_bytes"] == 7_340
     else:
         assert "output_truncated_bytes" not in result
+
+
+@pytest.mark.asyncio
+async def test_model_keeps_diagnostics_after_the_old_backend_bound(h: Harness):
+    h.app.output = "building ordinary object\n" * 30_000
+    h.app.output += "src/critical.c:17:3: error: buried failure\n"
+    h.app.output += "building ordinary object\n" * 30_000
+    h.app.stream = "drawer is not the source\n"
+    result = await h.run("cat build.log")
+    assert "src/critical.c:17:3: error: buried failure" in result["output"]
+    assert len(result["output"]) <= 30_000
+    assert "drawer is not the source" not in result["output"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("gaps", [True, None, "false", 0, 1, []])
+async def test_git_section_filter_withholds_noncontiguous_wire_output(h: Harness, gaps):
+    # An omitted diff header must never make a sensitive body look like ordinary text.
+    h.app.output = "… [lines 41–900 omitted] …\n+private medical history\n"
+    h.app.done = {"output_has_gaps": gaps}
+    result = await h.run("git diff")
+    assert "private medical history" not in result["output"]
+    assert "withheld" in result["output"].lower()
+
+
+@pytest.mark.asyncio
+async def test_large_contiguous_git_output_is_filtered_before_selection(h: Harness):
+    h.app.output = ('diff --git a/ordinary.txt b/ordinary.txt\n' + '+ordinary\n' * 60_000
+                    + 'diff --git a/.env b/.env\n+PRIVATE_UNPATTERNED_VALUE\n')
+    h.app.done = {"output_has_gaps": False}
+    result = await h.run("git diff")
+    assert "PRIVATE_UNPATTERNED_VALUE" not in result["output"]
+    assert result["sensitive_sections_omitted"] == 1
 
 
 @pytest.mark.asyncio

@@ -1,0 +1,15 @@
+{
+  "run_id": "shell-selected",
+  "exit_code": 1,
+  "duration_ms": 900,
+  "cwd": "/Users/me/proj",
+  "timed_out": false,
+  "stopped": false,
+  "refused": null,
+  "truncated_bytes": 5000000,
+  "output": "start\n… [lines 41–900 omitted] …\nsrc/main.c:7: error: missing declaration\n",
+  "output_truncated_bytes": 0,
+  "output_has_gaps": true,
+  "output_omitted_bytes": 2500000,
+  "path": "/usr/bin:/bin:/usr/sbin:/sbin"
+}

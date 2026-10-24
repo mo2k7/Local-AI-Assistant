@@ -114,6 +114,17 @@ private func tableFields(_ heading: String) throws -> Set<String> {
         #expect(jsonEqual(sent, expected))
     }
 
+    @Test func selectedDoneMatchesTheFixture() throws {
+        let result = ShellRunResult(exitCode: 1, durationMs: 900, cwd: "/Users/me/proj", timedOut: false,
+                                    stopped: false, refused: nil, truncatedBytes: 5_000_000,
+                                    modelOutput: "start\n… [lines 41–900 omitted] …\nsrc/main.c:7: error: missing declaration\n",
+                                    modelOutputTruncatedBytes: 0, modelOutputHasGaps: true,
+                                    modelOutputOmittedBytes: 2_500_000)
+        let params = ShellWire.doneParams(runId: "shell-selected", result: result,
+                                          path: "/usr/bin:/bin:/usr/sbin:/sbin", background: false, logPath: nil)
+        #expect(jsonEqual(try wire(params), try fixture("shell_done_selected.json")))
+    }
+
     @Test func refusedDoneUsesNullsAndKeepsEveryRequiredField() throws {
         let result = ShellRunResult(exitCode: nil, durationMs: 0, cwd: "/Users/me", timedOut: false,
                                     stopped: false, refused: "Interactive prompt detected", truncatedBytes: 0,
@@ -153,7 +164,8 @@ private func tableFields(_ heading: String) throws -> Set<String> {
         let documented = try tableFields("### 3.2 `shell.done`").union(["run_id"])
         let result = ShellRunResult(exitCode: 1, durationMs: 1, cwd: "/", timedOut: true, stopped: true,
                                     refused: "x", truncatedBytes: 1, hint: "h", backgroundPid: 7, notice: "n",
-                                    modelOutput: "o", modelOutputTruncatedBytes: 1)
+                                    modelOutput: "o", modelOutputTruncatedBytes: 1,
+                                    modelOutputHasGaps: true, modelOutputOmittedBytes: 1)
         let sent = try wire(ShellWire.doneParams(runId: "r", result: result, path: "/p", background: true,
                                                  logPath: "/l"))
         let keys = Set(sent.allKeys.compactMap { $0 as? String })

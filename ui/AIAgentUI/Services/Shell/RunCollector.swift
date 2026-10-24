@@ -7,7 +7,7 @@ import Foundation
 /// the command prints is parsed).
 ///
 /// Two outputs, deliberately independent (Ruling 62h):
-/// - **Model text** (`modelOutput`): the RAW bytes (up to `cap`) are kept and,
+/// - **Model text** (`modelOutput`): the RAW bytes (up to `modelCaptureCap`) are kept and,
 ///   at the end of the run, turned into text by ONE redaction pass
 ///   (`ShellRedactor.modelText`). Nothing the drawer did — chunking, holding,
 ///   timeouts — can change what the model sees.
@@ -73,6 +73,8 @@ final class RunCollector: @unchecked Sendable {
     static let partialSecretName = "partial_secret"
 
     private let cap: Int
+    private let modelCaptureCap: Int
+    private let wireCap: Int?
     private let forward: (@Sendable (String) -> Void)?
     private let capture: Bool
     private let detectPrompts: Bool
@@ -88,6 +90,9 @@ final class RunCollector: @unchecked Sendable {
     private(set) var captured: [UInt8] = []
     private(set) var modelOutput = ""
     private(set) var modelOutputTruncatedBytes = 0
+    private(set) var modelOutputHasGaps = false
+    private(set) var modelOutputOmittedBytes = 0
+    private var rawTruncated = 0
     private(set) var displayTail = ""
 
     // Drawer pipeline (UTF-16 units, already stripped, not yet shown).
@@ -132,10 +137,13 @@ final class RunCollector: @unchecked Sendable {
         var scanned: Int                           // checked up to here (absolute)
     }
 
-    init(cap: Int, forward: (@Sendable (String) -> Void)?, capture: Bool = false, detectPrompts: Bool,
+    init(cap: Int, modelCaptureCap: Int? = nil, wireCap: Int? = nil,
+         forward: (@Sendable (String) -> Void)?, capture: Bool = false, detectPrompts: Bool,
          queue: DispatchQueue, redactor: ShellRedactor = .shared, clock: ShellStreamClock = DispatchStreamClock(),
          completion: @escaping (End) -> Void) {
         self.cap = cap
+        self.modelCaptureCap = max(0, modelCaptureCap ?? cap)
+        self.wireCap = wireCap
         self.forward = forward
         self.capture = capture
         self.detectPrompts = detectPrompts
@@ -162,11 +170,13 @@ final class RunCollector: @unchecked Sendable {
         if capture, captured.count < Self.captureLimit {
             captured.append(contentsOf: bytes.prefix(Self.captureLimit - captured.count))
         }
-        if capReached { truncated += bytes.count; return }      // nothing more is ever kept or shown
+        let modelAccept = min(max(0, modelCaptureCap - raw.count), bytes.count)
+        raw.append(contentsOf: bytes.prefix(modelAccept))
+        rawTruncated += bytes.count - modelAccept
+        if capReached { truncated += bytes.count; return }      // the drawer alone stops here
         let accept = max(0, min(cap - forwarded, bytes.count))
         if accept > 0 {
             let slice = bytes.prefix(accept)
-            raw.append(contentsOf: slice)
             forwarded += accept
             if forward != nil { feedDisplay(slice) }
         }
@@ -183,7 +193,14 @@ final class RunCollector: @unchecked Sendable {
         guard let completion else { return }
         self.completion = nil
         flush(.end)
-        (modelOutput, modelOutputTruncatedBytes) = redactor.modelText(raw: raw, truncatedBytes: truncated)
+        (modelOutput, modelOutputTruncatedBytes) = redactor.modelText(raw: raw, truncatedBytes: rawTruncated)
+        raw = []
+        if let wireCap {
+            let selected = ShellOutputSelector.select(modelOutput, byteCap: wireCap)
+            modelOutput = selected.text
+            modelOutputHasGaps = selected.hasGaps
+            modelOutputOmittedBytes = selected.omittedBytes
+        }
         completion(end)
     }
 

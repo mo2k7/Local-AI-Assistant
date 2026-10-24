@@ -72,6 +72,8 @@ enum ShellWire {
             "output_truncated_bytes": max(result.modelOutputTruncatedBytes, 0),
         ]
         if let path, !path.isEmpty { params["path"] = path }
+        if result.modelOutputHasGaps { params["output_has_gaps"] = true }
+        if result.modelOutputOmittedBytes > 0 { params["output_omitted_bytes"] = result.modelOutputOmittedBytes }
         let hint = [result.hint, result.notice].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n")
         if !hint.isEmpty { params["hint"] = hint }
         if result.gitQuarantined > 0 { params["git_quarantined"] = result.gitQuarantined }   // Ruling 77e

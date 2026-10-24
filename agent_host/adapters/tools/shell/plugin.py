@@ -56,7 +56,7 @@ from agent_host.adapters.tools.shell.command_parts import (
     simple_commands,
     sudo_argv,
 )
-from agent_host.adapters.tools.shell.output import DEFAULT_OUTPUT_LIMIT, cap_output
+from agent_host.adapters.tools.shell.output import DEFAULT_OUTPUT_LIMIT, cap_output, select_for_model
 from agent_host.adapters.tools.shell.program_paths import programs_from_writable_dirs
 from agent_host.adapters.tools.shell.redact import redact
 from agent_host.adapters.tools.shell.session_client import (
@@ -118,6 +118,10 @@ NO_OUTPUT_TEXT = "The app didn't return this command's output."
 OUTPUT_WITHHELD = (
     "[output withheld: the filter that hides sensitive files from this git command's "
     "output isn't available]"
+)
+OUTPUT_GAPPED_WITHHELD = (
+    "[output withheld: the app omitted parts of this output, so sensitive file sections "
+    "cannot be identified safely; request a narrower git diff or log]"
 )
 _SOURCE = "shell"
 
@@ -558,8 +562,8 @@ class ShellPlugin:
         self, output: CollectedOutput, filter_name: str | None
     ) -> tuple[str, int | None]:
         """``shell.done.output`` → filter (Ruling 59) → ``redact`` (which strips control
-        sequences first, Rulings 62h/62i) → cap, keeping head and tail when it overflowed
-        the per-run bound.
+        sequences first, Rulings 62h/62i) → error-preserving selection. Oversized
+        legacy payloads retain the safe prefix/independent-ends overflow behavior.
 
         The app already stripped and redacted this text once; both run again here so a
         miss on either side alone never reaches the model."""
@@ -582,12 +586,12 @@ class ShellPlugin:
                 return OUTPUT_WITHHELD, None
             count = omitted if isinstance(omitted, int) and not isinstance(omitted, bool) else 0
             if not overflowed:
-                return cap_output(redact(filtered), limit), count
+                return select_for_model(redact(filtered), limit).text, count
             note = (f"\n…[output cut here: {output.total_chars - len(output.head)} more "
                     "characters not shown]…")
             return cap_output(redact(filtered), limit - len(note)) + note, count
         if not overflowed:
-            return cap_output(redact(head), limit), None
+            return select_for_model(redact(head), limit).text, None
         # The middle was dropped as it arrived. Redact each kept end on its own; a secret
         # cut at a buffer edge lies far outside the part shown (the buffers are larger).
         marker_room = len(f"\n…[{output.total_chars} chars omitted]…\n")
@@ -603,6 +607,10 @@ class ShellPlugin:
     ) -> dict[str, Any]:
         if outcome.output is None:
             text, sections = self._no_output_text(outcome), None
+        elif filter_name is not None and outcome.output_has_gaps:
+            # A selected body may have lost the diff header that identifies it as
+            # sensitive. Never treat those fragments as a complete section stream.
+            text, sections = OUTPUT_GAPPED_WITHHELD, None
         else:
             text, sections = self._model_output(outcome.output, filter_name)
         if background:
@@ -628,6 +636,8 @@ class ShellPlugin:
             result["truncated_bytes"] = outcome.truncated_bytes
         if outcome.output_truncated_bytes:
             result["output_truncated_bytes"] = outcome.output_truncated_bytes
+        if outcome.output_omitted_bytes:
+            result["output_omitted_bytes"] = outcome.output_omitted_bytes
         if outcome.hint:
             result["hint"] = _app_text(outcome.hint)
         if sections is not None:

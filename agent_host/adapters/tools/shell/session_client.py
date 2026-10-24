@@ -49,7 +49,9 @@ DEFAULT_DONE_GRACE_S = 15.0  # app-side kill (2 s grace) + fresh shell + transpo
 DEFAULT_STOP_WAIT_S = 5.0
 DEFAULT_BACKGROUND_START_S = 30.0
 DEFAULT_MAX_SESSIONS = 32
-DEFAULT_OUTPUT_KEEP_CHARS = 200_000
+# The app bounds its selected wire output to 4 MB UTF-8. Keep that whole string
+# contiguous so section filters and diagnostic selection do not lose its middle.
+DEFAULT_OUTPUT_KEEP_CHARS = 2_000_000
 MAX_JOBS_PER_SESSION = 50
 _MAX_PATH_CHARS = 65_536
 _MAX_CWD_CHARS = 4_096
@@ -126,6 +128,8 @@ class RunOutcome:
     refused: str | None = None
     truncated_bytes: int = 0
     output_truncated_bytes: int = 0  # raw bytes the app left out of ``output``
+    output_has_gaps: bool = False  # selected fragments cannot undergo section filtering
+    output_omitted_bytes: int = 0  # redacted bytes omitted by app-side selection
     streamed_chars: int = 0  # characters of accepted shell.output chunks (count only)
     hint: str | None = None
     background_pid: int | None = None
@@ -414,6 +418,10 @@ class ShellSessionClient:
             refused=refused,
             truncated_bytes=max(0, _int(params.get("truncated_bytes"), 0) or 0),
             output_truncated_bytes=max(0, _int(params.get("output_truncated_bytes"), 0) or 0),
+            # Absent means a legacy contiguous capture. Any malformed present flag
+            # fails closed; only literal false declares contiguous output.
+            output_has_gaps=params.get("output_has_gaps", False) is not False,
+            output_omitted_bytes=max(0, _int(params.get("output_omitted_bytes"), 0) or 0),
             streamed_chars=run.streamed_chars,
             hint=_text(params.get("hint")),
             background_pid=_int(params.get("background_pid")),

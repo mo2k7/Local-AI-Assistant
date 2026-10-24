@@ -501,14 +501,16 @@ struct ShellIPCHandlerTests {
         }
     }
 
-    @Test func outputPastTheCapIsTruncatedForTheModel() async throws {
+    @Test func modelCaptureContinuesPastTheDrawerCap() async throws {
         try await withBridge { h in
             h.run("t1", "yes aaaaaaaa | head -c 3000000")
             let done = try await h.done("t1", within: 40)
             let truncated = try #require(done["output_truncated_bytes"] as? Int)
-            #expect(truncated > 1_000_000)
+            #expect(truncated == 0)
             #expect((done["truncated_bytes"] as? Int ?? 0) > 1_000_000)
-            #expect(((done["output"] as? String)?.utf8.count ?? 0) <= 1_100_000)
+            let output = try #require(done["output"] as? String)
+            #expect(output.utf8.count == 3_000_000)
+            #expect(done["output_has_gaps"] == nil)
         }
     }
 

@@ -52,6 +52,10 @@ struct ShellRunResult: Sendable, Equatable {
     /// Bytes not in `modelOutput`: past the cap, plus a dropped incomplete last
     /// line (`shell.done.output_truncated_bytes`).
     var modelOutputTruncatedBytes: Int = 0
+    /// Redacted wire selection removed non-contiguous source text. Section filters
+    /// must fail closed, since an identifying header might be among the gaps.
+    var modelOutputHasGaps: Bool = false
+    var modelOutputOmittedBytes: Int = 0
     /// The signal that ended the shell (B-M5); nil when it exited normally.
     var signal: Int32? = nil
     /// Ruling 77e: new `.git` folders this run created that failed the post-run
@@ -99,10 +103,11 @@ struct ShellRunResult: Sendable, Equatable {
 ///   the non-interactive / git hardening (PAGER, NO_COLOR, GIT_*), set fresh for
 ///   each `bash -c`; functions, aliases and shell options never carry (new
 ///   process each time), so nothing a prior command left can hijack the next.
-/// - Output is capped at `outputCap` bytes per run (the rest is counted). The
-///   model's text (`ShellRunResult.modelOutput`) is one redaction pass over the
-///   raw output (Ruling 62h); the drawer stream is a best-effort, fail-closed
-///   live view (`RunCollector`).
+/// - The drawer stops at `outputCap` bytes. Independent model capture keeps up
+///   to `modelCaptureCap`, redacts the contiguous raw input once (Ruling 62h),
+///   then selects diagnostics into the bounded wire payload. Raw capture loss
+///   and selection omissions are reported separately. The drawer is a
+///   best-effort, fail-closed live view (`RunCollector`).
 /// - A timeout or Stop sends SIGTERM to the shell's group and to descendants
 ///   that left it, SIGKILL after `graceSeconds`; the next command runs in the
 ///   carried cwd (or a fallback if it is gone).
@@ -139,6 +144,9 @@ actor ShellSession {
     private let basePath: String
     private let graceSeconds: TimeInterval
     private let outputCap: Int
+    private let modelCaptureCap: Int
+    static let defaultModelCaptureCap = 32 * 1_048_576
+    static let modelWireCap = 4_000_000
     private let disclaim: DisclaimedSpawn.Disclaim
     /// Test seam (Ruling 47): the program the privileged argv is exec'd as.
     /// Production is `/usr/bin/sudo`; a test substitutes a harmless stand-in
@@ -183,7 +191,8 @@ actor ShellSession {
 
     init(sessionId: String, allowedRoots: [URL], home: URL, path: String,
          tempRoot: URL = FileManager.default.temporaryDirectory, graceSeconds: TimeInterval = 2,
-         outputCap: Int = 1_048_576, disclaim: @escaping DisclaimedSpawn.Disclaim = DisclaimedSpawn.systemDisclaim,
+         outputCap: Int = 1_048_576, modelCaptureCap: Int? = nil,
+         disclaim: @escaping DisclaimedSpawn.Disclaim = DisclaimedSpawn.systemDisclaim,
          privilegedProgram: String = "/usr/bin/sudo") {
         self.privilegedProgram = privilegedProgram
         self.sessionId = sessionId
@@ -193,6 +202,7 @@ actor ShellSession {
         self.sdkRoot = Self.xcodeSDKRoot(path: path)
         self.graceSeconds = graceSeconds
         self.outputCap = outputCap
+        self.modelCaptureCap = modelCaptureCap ?? Self.defaultModelCaptureCap
         self.disclaim = disclaim
         let safeId = String(sessionId.unicodeScalars.map { CharacterSet.alphanumerics.contains($0) ? Character($0) : "-" }
             .prefix(40))
@@ -372,7 +382,9 @@ actor ShellSession {
                               truncatedBytes: collector.truncated, hint: hint,
                               resolvedExtraWritePaths: resolvedExtra.map(\.path), backgroundPid: backgroundPid,
                               notice: notice, modelOutput: collector.modelOutput,
-                              modelOutputTruncatedBytes: collector.modelOutputTruncatedBytes, signal: signal)
+                              modelOutputTruncatedBytes: collector.modelOutputTruncatedBytes,
+                              modelOutputHasGaps: collector.modelOutputHasGaps,
+                              modelOutputOmittedBytes: collector.modelOutputOmittedBytes, signal: signal)
     }
 
     /// S4b hook: `env_overrides` are for their one run. A variable the report
@@ -1197,7 +1209,9 @@ actor ShellSession {
                               refused: end == .prompt ? Self.promptRefusal : nil, truncatedBytes: collector.truncated,
                               resolvedExtraWritePaths: resolvedExtra.map(\.path), notice: notice,
                               modelOutput: collector.modelOutput,
-                              modelOutputTruncatedBytes: collector.modelOutputTruncatedBytes, signal: signal,
+                              modelOutputTruncatedBytes: collector.modelOutputTruncatedBytes,
+                              modelOutputHasGaps: collector.modelOutputHasGaps,
+                              modelOutputOmittedBytes: collector.modelOutputOmittedBytes, signal: signal,
                               gitQuarantined: quarantined)
     }
 
@@ -1433,7 +1447,10 @@ actor ShellSession {
         let box = CollectorBox()
         let end: RunCollector.End = await withTaskCancellationHandler {
             await withCheckedContinuation { (cont: CheckedContinuation<RunCollector.End, Never>) in
-                let collector = RunCollector(cap: cap, forward: forward, capture: capture,
+                let collector = RunCollector(cap: cap,
+                                             modelCaptureCap: runId == nil ? cap : modelCaptureCap,
+                                             wireCap: runId == nil ? nil : Self.modelWireCap,
+                                             forward: forward, capture: capture,
                                              detectPrompts: detectPrompts, queue: process.queue) { end in
                     cont.resume(returning: end)
                 }
@@ -1490,7 +1507,9 @@ actor ShellSession {
                            timedOut: end == .timeout, stopped: end == .stopped,
                            refused: end == .prompt ? Self.promptRefusal : nil, truncatedBytes: truncated,
                            modelOutput: collector?.modelOutput ?? "",
-                           modelOutputTruncatedBytes: collector?.modelOutputTruncatedBytes ?? 0, signal: signal)
+                           modelOutputTruncatedBytes: collector?.modelOutputTruncatedBytes ?? 0,
+                           modelOutputHasGaps: collector?.modelOutputHasGaps ?? false,
+                           modelOutputOmittedBytes: collector?.modelOutputOmittedBytes ?? 0, signal: signal)
         }
         let cwd = lastCwd
         func refuse(_ message: String) -> ShellRunResult {

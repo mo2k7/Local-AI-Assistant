@@ -56,8 +56,12 @@ work are copied into Global Constraints below.
 fallbacks; the Task 4 integration merge into this branch is authorized. After the explicit
 browser-cache request, the owner authorized checking/copying
 `~/Library/Caches/ms-playwright/webkit-2370` read-only into this worktree's isolated browser cache.
-That dependency copy is complete. The remaining real-home, Keychain, no-launch, offline and
-no-push constraints still apply.
+That dependency copy is complete. The owner subsequently authorized safe work without
+restrictions and specifically confirmed the missing-toolchain download request. Isolated
+downloads of the Task7 test toolchains are authorized; recorded checksums and isolated homes
+are required for this work. Test scenarios continue to use local origins and fixtures. No
+application launch, production Keychain use, owner-file modification, push or merge-back is
+needed to complete this plan.
 
 ## Review Focus
 
@@ -212,12 +216,16 @@ Rule: always keep the first 40 and last 120 lines; then add every line matching 
 `^\S+:\d+(:\d+)?:` file:line prefixes) plus 2 lines of context, in original order, until `cap`; mark gaps
 as `… [lines A–B omitted] …`. Applied after the §3.2.1 redaction, before the 30,000-char cap.
 
-- [ ] **Step 1:** Failing tests: a 50,000-line build log with 3 compiler errors in the middle → all 3
+- [x] **Step 1:** Failing tests: a 50,000-line build log with 3 compiler errors in the middle → all 3
   errors (with their file:line) present, output ≤ cap, omitted ranges correct; a short output passes
   through unchanged; an output with 10,000 error lines stays ≤ cap and keeps head/tail.
-- [ ] **Step 2–4:** Run (fail) → implement → run full shell tests (pass).
-- [ ] **Step 5:** e2e: add a workload printing a large log with buried errors; assert the model text
+- [x] **Step 2–4:** Run (fail) → implement → run full shell tests (pass).
+- [x] **Step 5:** e2e: add a workload printing a large log with buried errors; assert the model text
   contains them. Commit.
+
+Evidence: `2026-10-23-codex-evidence/terminal-upgrades.md`. Full shell Python
+2,004 passed; full Swift 1,004 passed; lint/type checks clean. Verification repairs
+are committed as `0496b41` and documented in `task6-gate-repairs.md`.
 
 ### Task 7: Structured summaries for test runners and compilers
 

@@ -240,7 +240,7 @@ default) neither counts nor refuses them. The Settings RPCs (§3.5) stay limited
 
 ### 3.2 `shell.done`
 
-`{run_id, exit_code, duration_ms, cwd, timed_out, stopped, refused, truncated_bytes, output, output_truncated_bytes, path?, hint?, background_pid?, log_path?}`
+`{run_id, exit_code, duration_ms, cwd, timed_out, stopped, refused, truncated_bytes, output, output_truncated_bytes, output_has_gaps?, output_omitted_bytes?, path?, hint?, background_pid?, log_path?}`
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -249,9 +249,11 @@ default) neither counts nor refuses them. The Settings RPCs (§3.5) stay limited
 | `cwd` | string | The session cwd after the command. Absolute; anything else is ignored. The backend classifies the next command against it. |
 | `timed_out` / `stopped` | bool | `true` only when the JSON value is `true`. |
 | `refused` | string or null | The app refused or ended the run, e.g. `"Interactive prompt detected"`. |
-| `truncated_bytes` | int ≥ 0 | Bytes the engine dropped past its own output cap. |
+| `truncated_bytes` | int ≥ 0 | Raw bytes past the drawer's 1 MiB cap; independent of model capture. |
 | `output` | string | **Required (Ruling 62h).** The model's text: the app's one redaction pass over the run's **raw** captured output, made at the end of the run (below). Never built from the drawer stream. `""` when the command printed nothing. |
-| `output_truncated_bytes` | int ≥ 0 | Raw bytes the app left out of `output` (past the output cap). |
+| `output_truncated_bytes` | int ≥ 0 | Raw bytes past the model's 32 MiB capture cap, plus any incomplete cut line discarded before redaction. |
+| `output_has_gaps` | bool, optional | True when selection omitted any source text, including partial lines. Absent means legacy contiguous capture; a present value other than literal false fails closed for section filtering. |
+| `output_omitted_bytes` | int ≥ 0, optional | Already-redacted UTF-8 bytes omitted by wire selection, excluding added markers. Distinct from the raw-byte counters. |
 | `path` | string | **Required from S4b.** Every entry the session's next command's PATH is built from: the carried entries, in order, including ones that don't exist yet (the launch skips those, but one may appear later), then the base PATH. Never empty: the app leaves it out only when it knows no PATH at all (a refused run with no shell session and no usable `base_path`). If it is missing after a command that could change the environment, the backend treats the PATH as unknown, and every read-only command then needs a card (Ruling 58). |
 | `hint` | string | E.g. the TCC hint for `Operation not permitted` under Desktop, Documents or Downloads. |
 | `git_quarantined` | int, optional | Ruling 77e: new `.git` folders the run created that failed the post-run check (not a real directory inside its repository, a hook other than git's `*.sample` files, or a config key that runs a program) and that the app moved aside to `.git.quarantined-<timestamp>`; the notice is in `hint`. Audited as a count. |
@@ -259,19 +261,23 @@ default) neither counts nor refuses them. The Settings RPCs (§3.5) stay limited
 | `log_path` | string | Background runs: where the job's output goes. |
 
 Only the first `shell.done` for a waiting run counts. Malformed fields are coerced
-safely: a wrong type becomes null, `0` or `false`.
+safely: a wrong type becomes null, `0` or `false`, except the fail-closed gap flag above.
 
 **How the app makes `output`** (Ruling 62h). It keeps the run's raw output, bounded by
-the engine's output cap, and at the end of the run:
+32 MiB (the drawer remains bounded to 1 MiB), and at the end of the run:
 1. decodes it once as UTF-8 (invalid bytes become U+FFFD);
 2. strips terminal control sequences and runs the full redactor once over the whole
    text (`secrets.json`, no streaming state), in the order of §3.2.1: a lone `\r`
    overwrite is collapsed only after masking (Ruling 62i);
-3. adds its truncation markers after redaction.
+3. adds raw-capture truncation markers after redaction;
+4. if necessary, selects error-bearing lines and head/tail into at most 4,000,000
+   UTF-8 bytes, marking omissions. Selection never runs on raw secret-bearing fragments.
+   The payload stays below the 16 MiB incoming JSON frame bound even when Unicode is escaped.
 
 **What the backend does with it.** It accepts `output` only when it is a JSON string.
-It keeps the first and the last 200,000 characters of it, plus a total count (the middle
-is dropped). It then strips control sequences and redacts again and caps it (§6). If
+Its two 2,000,000-character buffers keep a compliant wire payload whole. Oversized legacy
+payloads retain their two ends and a count; section filtering then uses only the true prefix.
+It applies the section filter, strips control sequences, redacts again, and selects model text (§6). If
 `shell.done` has no `output`, or `output` is not a string, the model gets exactly
 `The app didn't return this command's output. Exit status: <n|none>.` and no output.
 The backend never falls back to the stream.
@@ -330,6 +336,27 @@ A background run (`output` is what was printed before the job started, often emp
   "path": "/usr/bin:/bin:/usr/sbin:/sbin",
   "background_pid": 48211,
   "log_path": "/Users/me/Library/Caches/com.aiagent.AIAgentApp/shell/jobs/shell-9a1b2c3d.log"
+}
+```
+
+Selection after redaction (excerpted text; byte counts describe the full run):
+
+<!-- example: shell.done.selected -->
+```json
+{
+  "run_id": "shell-selected",
+  "exit_code": 1,
+  "duration_ms": 900,
+  "cwd": "/Users/me/proj",
+  "timed_out": false,
+  "stopped": false,
+  "refused": null,
+  "truncated_bytes": 5000000,
+  "output": "start\n… [lines 41–900 omitted] …\nsrc/main.c:7: error: missing declaration\n",
+  "output_truncated_bytes": 0,
+  "output_has_gaps": true,
+  "output_omitted_bytes": 2500000,
+  "path": "/usr/bin:/bin:/usr/sbin:/sbin"
 }
 ```
 
@@ -500,7 +527,7 @@ The model's call is:
 {"ok": bool, "exit_code": int|null, "duration_ms": int, "cwd": string, "output": string,
  "timed_out": bool, "stopped": bool,
  "refused"?: string, "error"?: string, "truncated_bytes"?: int,
- "output_truncated_bytes"?: int, "hint"?: string,
+ "output_truncated_bytes"?: int, "output_omitted_bytes"?: int, "hint"?: string,
  "sensitive_sections_omitted"?: int, "background"?: true, "job_id"?: string, "log_path"?: string}
 ```
 
@@ -510,10 +537,18 @@ How `output` is built (Ruling 62h):
    `The app didn't return this command's output. Exit status: <n|none>.`
 2. If the assessment has `output_filter == "git_sensitive"` (Ruling 59),
    `filter_git_output` runs (it reads past colour codes itself), and its omitted count
-   is reported. If the filter is unavailable, the output is withheld.
+   is reported. If the filter is unavailable, the output is withheld. If the wire
+   gap flag is set or malformed, output is withheld: a missing section header could
+   otherwise expose a sensitive file's body. The result requests a narrower diff/log.
 3. Then `redact()`: control sequences stripped and every secret masked (§3.2.1).
-4. Then `cap_output(30_000)`: head plus tail around an omitted-characters marker. If the
-   200,000-character bound cut the middle, the two kept ends are redacted on their own.
+4. Then `select_for_model(30_000)`: keep the first 40 and last 120 LF-delimited lines,
+   then errors/file:line diagnostics with two context lines, then warnings if budget
+   remains, all in source order. Gaps read `… [lines A–B omitted] …`; line numbers
+   refer to this already-redacted selection input. Oversized mandatory lines keep
+   their two ends around character-count markers. Tiny budgets which cannot fit the
+   mandatory lines and markers retain only a bounded prefix. The model text never
+   exceeds 30,000 characters. Oversized legacy payloads retain the previous safe
+   prefix-only section filter or independently redacted head/tail behavior.
 
 App-supplied text (`refused`, `hint`, `error`) is redacted and capped at 2,000 characters
 before it reaches the model or the card summary.

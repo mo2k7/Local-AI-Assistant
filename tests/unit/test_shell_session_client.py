@@ -389,6 +389,7 @@ _EXAMPLE_FIXTURES = {
     "shell.done": "shell_done.json",
     "shell.done.truncated": "shell_done_truncated.json",
     "shell.done.background": "shell_done_background.json",
+    "shell.done.selected": "shell_done_selected.json",
 }
 
 
@@ -412,7 +413,7 @@ def test_protocol_doc_examples_are_the_fixtures() -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("fixture", ["shell_done.json", "shell_done_truncated.json",
-                                     "shell_done_background.json"])
+                                     "shell_done_background.json", "shell_done_selected.json"])
 async def test_fixture_done_messages_are_read_as_documented(fixture: str) -> None:
     client, app = make_client(), FakeApp()
     session = client.session("chat-1", ADDR)
@@ -424,6 +425,8 @@ async def test_fixture_done_messages_are_read_as_documented(fixture: str) -> Non
     outcome = await task
     assert outcome.output is not None and outcome.output.text() == params["output"]
     assert outcome.output_truncated_bytes == params["output_truncated_bytes"]
+    assert outcome.output_has_gaps is params.get("output_has_gaps", False)
+    assert outcome.output_omitted_bytes == params.get("output_omitted_bytes", 0)
     assert outcome.truncated_bytes == params["truncated_bytes"]
     assert outcome.streamed_chars == len(stream["text"])
     assert outcome.exit_code == params["exit_code"] and outcome.cwd == params["cwd"]
