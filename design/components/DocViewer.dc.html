@@ -1,0 +1,271 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="colors_and_type.css">
+<style>
+@keyframes dvSpin{to{transform:rotate(360deg)}}
+@keyframes dvRise{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}
+@keyframes dvFlash{0%{box-shadow:0 0 0 4px rgba(0,122,255,.45)}100%{box-shadow:0 0 0 2px rgba(0,122,255,.35)}}
+input::placeholder{color:var(--fg-3)}
+</style>
+</helmet>
+<div ref="{{ rootRef }}" style="width:1100px;height:720px;border-radius:12px;background:linear-gradient(135deg,var(--glass-highlight),rgba(255,255,255,0) 50%),var(--panel-bg);backdrop-filter:blur(30px) saturate(180%);-webkit-backdrop-filter:blur(30px) saturate(180%);border:0.5px solid var(--glass-stroke);box-shadow:var(--depth-base-shadow);display:flex;flex-direction:column;overflow:hidden;position:relative;font-family:var(--font-system);color:var(--fg-1);text-align:left;box-sizing:border-box">
+
+  <div style="display:flex;align-items:center;gap:12px;height:52px;padding:0 12px 0 14px;flex:none;border-bottom:0.5px solid var(--glass-stroke)">
+    <div style="display:flex;gap:8px;flex:none"><span style="width:12px;height:12px;border-radius:50%;background:#FF5F57"></span><span style="width:12px;height:12px;border-radius:50%;background:#FEBC2E"></span><span style="width:12px;height:12px;border-radius:50%;background:#28C840"></span></div>
+    <span style="width:26px;height:30px;border-radius:4px;background:#E5484D;color:#fff;display:grid;place-items:center;font:700 8px/1 var(--font-system);flex:none;margin-left:6px">PDF</span>
+    <div style="display:flex;flex-direction:column;gap:2px;min-width:0;flex:1">
+      <div style="font:600 14px/1.2 var(--font-system);white-space:nowrap">{{ fileTitle }}</div>
+      <div style="font:500 11.5px/1.2 var(--font-system);color:var(--fg-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">{{ fileSub }}</div>
+    </div>
+    <button onClick="{{ noteDoc }}" style="height:28px;padding:0 10px;border-radius:7px;border:0.5px solid var(--glass-stroke);background:color-mix(in srgb,var(--fg-1) 7%,transparent);color:var(--fg-1);font:600 12px/1 var(--font-system);cursor:pointer;display:flex;align-items:center;gap:6px;white-space:nowrap">{{ i.note }}Make a Note</button>
+    <button onClick="{{ openPreview }}" style="height:28px;padding:0 10px;border-radius:7px;border:0.5px solid var(--glass-stroke);background:color-mix(in srgb,var(--fg-1) 7%,transparent);color:var(--fg-1);font:600 12px/1 var(--font-system);cursor:pointer;display:flex;align-items:center;gap:6px;white-space:nowrap">{{ i.open }}Open in Preview</button>
+  </div>
+
+  <div style="flex:1;min-height:0;display:flex">
+    <sc-if value="{{ isA }}">
+      <div style="width:92px;flex:none;border-right:0.5px solid var(--glass-stroke);overflow-y:auto;padding:12px 0;display:flex;flex-direction:column;align-items:center;gap:12px">
+        <sc-for list="{{ thumbs }}" as="t" hint-placeholder-count="6"><button onClick="{{ t.go }}" style="display:flex;flex-direction:column;align-items:center;gap:5px;border:none;background:transparent;cursor:pointer;padding:0"><span style="width:52px;height:67px;border-radius:3px;background:#fff;box-shadow:0 0 0 {{ t.ring }},0 1px 3px rgba(0,0,0,.15);display:flex;flex-direction:column;gap:3px;padding:7px 6px;box-sizing:border-box"><span style="height:3px;width:70%;background:#C9CCD3;border-radius:1px"></span><span style="height:2px;width:90%;background:#E2E4E8;border-radius:1px"></span><span style="height:2px;width:80%;background:#E2E4E8;border-radius:1px"></span><span style="height:2px;width:85%;background:{{ t.mark }};border-radius:1px"></span><span style="height:2px;width:60%;background:#E2E4E8;border-radius:1px"></span></span><span style="font:500 10.5px/1 var(--font-system);color:{{ t.fg }}">{{ t.n }}</span></button></sc-for>
+      </div>
+    </sc-if>
+
+    <div style="flex:1;min-width:0;display:flex;flex-direction:column;background:color-mix(in srgb,var(--fg-1) 4%,transparent)">
+      <sc-if value="{{ isB }}">
+        <div style="display:flex;align-items:center;gap:8px;height:36px;padding:0 12px;flex:none;border-bottom:0.5px solid var(--glass-stroke);font:500 12px/1 var(--font-system)">
+          <button onClick="{{ prevPage }}" style="width:24px;height:24px;border-radius:6px;border:none;background:transparent;color:var(--fg-2);display:grid;place-items:center;cursor:pointer;padding:0">{{ i.up }}</button>
+          <button onClick="{{ nextPage }}" style="width:24px;height:24px;border-radius:6px;border:none;background:transparent;color:var(--fg-2);display:grid;place-items:center;cursor:pointer;padding:0">{{ i.down }}</button>
+          <span>Page {{ curPage }} of 6</span><span style="flex:1"></span><span style="color:var(--fg-2)">Select text to ask about it</span>
+        </div>
+      </sc-if>
+      <sc-if value="{{ editBar.show }}">
+        <div style="display:flex;align-items:center;gap:10px;min-height:38px;padding:5px 12px;flex:none;border-bottom:0.5px solid var(--glass-stroke);background:{{ editBar.bg }};font:500 12px/1.3 var(--font-system);box-sizing:border-box;animation:{{ anim }}">
+          <span style="display:flex;color:{{ editBar.tone }}">{{ editBar.icon }}</span><span style="flex:1;min-width:0">{{ editBar.text }}</span>
+          <sc-if value="{{ editBar.toggle }}"><div style="display:flex;gap:2px;padding:2px;border-radius:7px;background:color-mix(in srgb,var(--fg-1) 7%,transparent)"><sc-for list="{{ ba }}" as="b"><button onClick="{{ b.on }}" style="height:22px;padding:0 9px;border-radius:5px;border:none;background:{{ b.bg }};box-shadow:{{ b.sh }};color:{{ b.fg }};font:600 11.5px/1 var(--font-system);cursor:pointer">{{ b.label }}</button></sc-for></div></sc-if>
+        </div>
+      </sc-if>
+      <div ref="{{ docRef }}" onScroll="{{ onDocScroll }}" onMouseUp="{{ onSelect }}" style="flex:1;min-height:0;overflow-y:auto;position:relative;padding:18px 0 30px">
+        <sc-for list="{{ pages }}" as="pg" hint-placeholder-count="2">
+          <div data-page="{{ pg.n }}" style="display:flex;flex-direction:column;align-items:center;gap:6px;margin-bottom:18px">
+            <div style="position:relative;width:{{ pageW }};min-height:600px;background:#fff;color:#1d1d1f;box-shadow:0 1px 2px rgba(0,0,0,.12),0 6px 18px rgba(0,0,0,.08);padding:44px 46px 40px;box-sizing:border-box;display:flex;flex-direction:column;gap:10px;font-family:'Charter','Iowan Old Style',Georgia,serif;user-select:text">
+              <sc-if value="{{ pg.sticky.show }}"><div style="position:absolute;right:18px;top:16px;width:150px;padding:8px 9px;background:{{ pg.sticky.bg }};border:{{ pg.sticky.bd }};box-shadow:0 2px 6px rgba(0,0,0,.12);transform:rotate(1.2deg);font:500 10px/1.4 var(--font-system);color:#3a3000;z-index:2">{{ pg.sticky.text }}</div></sc-if>
+              <sc-for list="{{ pg.blocks }}" as="b">
+                <div data-pid="{{ b.id }}" style="position:relative;border-radius:3px;padding:2px 4px;margin:0 -4px;background:{{ b.bg }};box-shadow:{{ b.sh }};outline:{{ b.ol }};outline-offset:1px;animation:{{ b.anim }};transition:background 250ms">
+                  <sc-if value="{{ b.hasMark }}"><span style="position:absolute;left:-36px;top:1px;width:20px;height:20px;border-radius:50%;background:var(--primary-blue);color:#fff;display:grid;place-items:center;font:700 10.5px/1 var(--font-system);cursor:pointer" onClick="{{ b.markClick }}">{{ b.mark }}</span></sc-if>
+                  <sc-if value="{{ b.isTitle }}"><div style="font:700 22px/1.2 inherit;letter-spacing:-0.3px">{{ b.text }}</div></sc-if>
+                  <sc-if value="{{ b.isSub }}"><div style="font:400 12px/1.4 inherit;color:#555">{{ b.text }}</div></sc-if>
+                  <sc-if value="{{ b.isH }}"><div style="font:700 13px/1.3 var(--font-system);letter-spacing:.2px;padding-top:6px">{{ b.text }}</div></sc-if>
+                  <sc-if value="{{ b.isP }}"><div style="font:400 12px/1.55 inherit;text-wrap:pretty">{{ b.text }}</div></sc-if>
+                  <sc-if value="{{ b.isUl }}"><div style="display:flex;flex-direction:column;gap:4px"><sc-for list="{{ b.items }}" as="li"><div style="display:grid;grid-template-columns:12px 1fr;font:400 12px/1.5 inherit"><span>•</span><span>{{ li }}</span></div></sc-for></div></sc-if>
+                  <sc-if value="{{ b.isKv }}"><div style="display:grid;grid-template-columns:92px 1fr;gap:4px 10px;font:400 11.5px/1.45 inherit;margin-top:6px"><sc-for list="{{ b.rows }}" as="r"><span style="font-weight:700">{{ r.k }}</span><span>{{ r.v }}</span></sc-for></div></sc-if>
+                  <sc-if value="{{ b.isTable }}"><div style="display:flex;flex-direction:column;font:400 11.5px/1.4 inherit;border-top:1px solid #1d1d1f;border-bottom:1px solid #1d1d1f"><sc-for list="{{ b.trs }}" as="tr"><div style="display:grid;grid-template-columns:1.2fr .6fr 1.6fr;gap:8px;padding:4px 0;border-top:{{ tr.bt }};font-weight:{{ tr.w }}"><sc-for list="{{ tr.cells }}" as="td"><span>{{ td }}</span></sc-for></div></sc-for></div></sc-if>
+                  <sc-if value="{{ b.isRow }}"><div style="display:grid;grid-template-columns:88px 1fr auto;gap:10px;align-items:baseline;font:400 11.5px/1.45 inherit;padding:1px 0"><span style="font-weight:700">{{ b.when }}</span><span>{{ b.what }}</span><sc-if value="{{ b.hasTag }}"><span style="font:600 9.5px/1 var(--font-system);padding:2px 5px;border-radius:999px;background:rgba(201,140,0,.16);color:#7A5200">{{ b.tag }}</span></sc-if></div></sc-if>
+                </div>
+              </sc-for>
+              <span style="flex:1"></span>
+              <div style="font:400 9.5px/1 var(--font-system);color:#8a8a8e;text-align:center">PHYS 210 · Fall 2026 · {{ pg.n }}</div>
+            </div>
+          </div>
+        </sc-for>
+      </div>
+    </div>
+
+    <div style="width:{{ chatW }};flex:none;border-left:0.5px solid var(--glass-stroke);display:flex;flex-direction:column;min-height:0">
+      <div style="display:flex;align-items:center;gap:8px;height:36px;padding:0 14px;flex:none;border-bottom:0.5px solid var(--glass-stroke)"><span style="display:flex;color:var(--primary-blue)">{{ i.brain }}</span><span style="font:600 12.5px/1 var(--font-system)">Ask about this PDF</span><span style="flex:1"></span><span style="font:500 11px/1 var(--font-system);color:var(--fg-2)">Reads this file only</span></div>
+      <div ref="{{ chatRef }}" style="flex:1;min-height:0;overflow-y:auto;padding:14px 14px 10px;display:flex;flex-direction:column;gap:14px">
+        <sc-if value="{{ isEmpty }}">
+          <div style="display:flex;flex-direction:column;gap:12px;padding-top:6px">
+            <div style="font:600 15px/1.3 var(--font-system)">What would you like to know?</div>
+            <div style="font:400 12.5px/1.45 var(--font-system);color:var(--fg-2);text-wrap:pretty">Answers point to the page and passage they come from. Select any text in the PDF to ask about it.</div>
+            <div style="display:flex;flex-direction:column;gap:2px;margin:0 -8px">
+              <sc-for list="{{ sugg }}" as="sg" hint-placeholder-count="4"><button onClick="{{ sg.on }}" style="display:flex;align-items:center;gap:9px;padding:8px 9px;border-radius:9px;border:none;background:transparent;color:var(--fg-1);font:400 13px/1.3 var(--font-system);cursor:pointer;text-align:left" style-hover="background:var(--hover-bg)"><span style="display:flex;color:var(--fg-2)">{{ sg.icon }}</span><span style="flex:1">{{ sg.q }}</span></button></sc-for>
+            </div>
+          </div>
+        </sc-if>
+        <sc-for list="{{ msgs }}" as="m" hint-placeholder-count="2">
+          <div style="display:flex;flex-direction:column;gap:6px;animation:{{ anim }}">
+            <sc-if value="{{ m.isUser }}">
+              <div style="align-self:flex-end;max-width:88%;display:flex;flex-direction:column;gap:6px;padding:8px 11px;border-radius:13px 13px 4px 13px;background:color-mix(in srgb,var(--primary-blue) 13%,var(--card-bg));border:0.5px solid color-mix(in srgb,var(--primary-blue) 18%,transparent)">
+                <sc-if value="{{ m.hasQuote }}"><div style="padding-left:8px;border-left:2px solid color-mix(in srgb,var(--primary-blue) 50%,transparent);font:400 12px/1.45 var(--font-system);color:var(--fg-2);font-style:italic">{{ m.quote }}</div></sc-if>
+                <div style="font:400 13.5px/1.45 var(--font-system)">{{ m.text }}</div>
+              </div>
+            </sc-if>
+            <sc-if value="{{ m.isAgent }}">
+              <div style="display:flex;align-items:center;gap:6px;font:400 11.5px/1.2 var(--font-system);color:var(--fg-2)"><span style="display:flex;color:{{ m.toolTone }}">{{ m.toolIcon }}</span>{{ m.tool }}</div>
+              <sc-if value="{{ m.hasText }}"><div style="font:400 13.5px/1.55 var(--font-system);text-wrap:pretty"><sc-for list="{{ m.segs }}" as="s"><sc-if value="{{ s.isText }}">{{ s.t }}</sc-if><sc-if value="{{ s.isCite }}"><button onClick="{{ s.on }}" title="{{ s.tip }}" style="display:inline-flex;align-items:center;gap:3px;height:18px;padding:0 6px;margin:0 2px;border-radius:999px;border:none;vertical-align:1px;background:{{ s.bg }};color:{{ s.fg }};font:600 10.5px/1 var(--font-system);cursor:pointer">{{ s.label }}</button></sc-if></sc-for>{{ m.caret }}</div></sc-if>
+              <sc-if value="{{ m.hasQuotes }}"><div style="display:flex;flex-direction:column;gap:6px"><sc-for list="{{ m.quotes }}" as="qt"><button onClick="{{ qt.on }}" style="display:flex;flex-direction:column;gap:4px;padding:8px 10px;border-radius:8px;border:0.5px solid var(--glass-stroke);background:var(--card-bg);text-align:left;cursor:pointer;color:var(--fg-1)" style-hover="background:var(--input-bg)"><span style="font:600 10.5px/1 var(--font-system);color:var(--fg-2)">Page {{ qt.p }} · exact text</span><span style="font:400 12px/1.45 Charter,Georgia,serif;text-wrap:pretty">“{{ qt.t }}”</span></button></sc-for></div></sc-if>
+              <sc-if value="{{ m.hasCard }}"><div style="margin-top:2px"><dc-import name="ApprovalCard" variant="b" bare="{{ true }}" example="mkdir" custom="{{ editCard }}" on-decide="{{ onEdit }}" reduce-motion="{{ rm }}" hint-size="100%,330px"></dc-import></div></sc-if>
+              <sc-if value="{{ m.hasResult }}"><div style="display:flex;align-items:center;gap:7px;font:500 12px/1.35 var(--font-system);color:{{ m.resFg }}"><span style="display:flex">{{ m.resIcon }}</span>{{ m.res }}</div></sc-if>
+            </sc-if>
+          </div>
+        </sc-for>
+      </div>
+      <div style="flex:none;padding:8px 12px 12px;display:flex;flex-direction:column;gap:7px;border-top:0.5px solid var(--glass-stroke)">
+        <sc-if value="{{ showMore }}"><div style="display:flex;gap:5px;flex-wrap:wrap"><sc-for list="{{ suggMore }}" as="sg"><button onClick="{{ sg.on }}" style="height:24px;padding:0 9px;border-radius:999px;border:0.5px solid var(--glass-stroke);background:var(--card-bg);color:var(--fg-1);font:500 11.5px/1 var(--font-system);cursor:pointer;white-space:nowrap">{{ sg.short }}</button></sc-for></div></sc-if>
+        <div style="border-radius:12px;background:var(--input-bg);border:1px solid {{ fieldBd }};display:flex;flex-direction:column;gap:6px;padding:6px 6px 6px 10px">
+          <sc-if value="{{ hasQuote }}"><div style="display:flex;align-items:flex-start;gap:6px;padding:5px 6px 5px 8px;border-radius:7px;background:color-mix(in srgb,var(--fg-1) 5%,transparent)"><span style="flex:1;min-width:0;font:400 11.5px/1.4 var(--font-system);color:var(--fg-2);font-style:italic;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden">p. {{ quotePage }} · “{{ quoteText }}”</span><button onClick="{{ clearQuote }}" style="width:16px;height:16px;border:none;background:transparent;color:var(--fg-2);display:grid;place-items:center;cursor:pointer;padding:0">{{ i.x }}</button></div></sc-if>
+          <div style="display:flex;align-items:center;gap:6px"><input ref="{{ inRef }}" value="{{ draft }}" onChange="{{ onDraft }}" onKeyDown="{{ onKey }}" onFocus="{{ fOn }}" onBlur="{{ fOff }}" placeholder="{{ ph }}" style="flex:1;min-width:0;border:none;outline:none;background:transparent;font:400 13.5px/1 var(--font-system);color:var(--fg-1);padding:6px 0"><button onClick="{{ send }}" style="width:28px;height:28px;border-radius:50%;border:none;background:{{ sendBg }};color:{{ sendFg }};display:grid;place-items:center;cursor:pointer;padding:0;flex:none">{{ i.arrow }}</button></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <sc-if value="{{ selBar.show }}">
+    <div style="position:absolute;left:{{ selBar.x }};top:{{ selBar.y }};z-index:10;display:flex;gap:2px;padding:3px;border-radius:9px;background:var(--input-bg);border:0.5px solid var(--depth-floating-stroke);box-shadow:var(--depth-floating-shadow);animation:{{ anim }}">
+      <button onMouseDown="{{ askSel }}" style="height:26px;padding:0 9px;border-radius:6px;border:none;background:transparent;color:var(--fg-1);font:600 12px/1 var(--font-system);cursor:pointer;display:flex;align-items:center;gap:5px;white-space:nowrap" style-hover="background:var(--hover-bg)">{{ i.brainSm }}Ask About This</button>
+      <button onMouseDown="{{ noteSel }}" style="height:26px;padding:0 9px;border-radius:6px;border:none;background:transparent;color:var(--fg-1);font:600 12px/1 var(--font-system);cursor:pointer;display:flex;align-items:center;gap:5px;white-space:nowrap" style-hover="background:var(--hover-bg)">{{ i.noteSm }}Make a Note</button>
+    </div>
+  </sc-if>
+  <sc-if value="{{ toast.show }}"><div style="position:absolute;left:50%;bottom:24px;transform:translateX(-50%);z-index:11;display:inline-flex;align-items:center;gap:7px;height:30px;padding:0 13px 0 10px;border-radius:999px;background:var(--input-bg);border:0.5px solid var(--depth-floating-stroke);box-shadow:var(--depth-floating-shadow);font:500 12.5px/1 var(--font-system);white-space:nowrap;animation:{{ anim }}"><span style="display:flex;color:var(--success)">{{ i.check }}</span>{{ toast.text }}</div></sc-if>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props="{&quot;$preview&quot;:{&quot;width&quot;:&quot;1100px&quot;,&quot;height&quot;:&quot;720px&quot;},&quot;variant&quot;:{&quot;editor&quot;:&quot;enum&quot;,&quot;options&quot;:[&quot;a&quot;,&quot;b&quot;,&quot;c&quot;],&quot;default&quot;:&quot;a&quot;,&quot;tsType&quot;:&quot;string&quot;},&quot;reduceMotion&quot;:{&quot;editor&quot;:&quot;boolean&quot;,&quot;default&quot;:false,&quot;tsType&quot;:&quot;boolean&quot;},&quot;demo&quot;:{&quot;editor&quot;:null,&quot;tsType&quot;:&quot;string&quot;},&quot;demoKey&quot;:{&quot;editor&quot;:null,&quot;tsType&quot;:&quot;number&quot;}}">
+class Component extends DCLogic {
+  static P = {
+    brain: [['path', { d: 'M9 4c-1.5 0-2.6 1-2.8 2.4A2.6 2.6 0 0 0 4 9c0 .7.3 1.4.7 1.9A2.6 2.6 0 0 0 4 13c0 .9.5 1.7 1.2 2.1A2.6 2.6 0 0 0 7.5 18c.6 0 1.2-.2 1.7-.5.5.6 1.3 1 2.3 1s1.8-.4 2.3-1c.5.3 1.1.5 1.7.5a2.6 2.6 0 0 0 2.3-2.9c.7-.4 1.2-1.2 1.2-2.1 0-.8-.3-1.5-.7-2.1.4-.5.7-1.2.7-1.9a2.6 2.6 0 0 0-2.2-2.6C17.6 5 16.5 4 15 4c-.8 0-1.6.3-2.1.8A2.8 2.8 0 0 0 12 4.5a2.8 2.8 0 0 0-.9.3C10.6 4.3 9.8 4 9 4z' }], ['path', { d: 'M12 5v14', opacity: 0.5 }]],
+    note: [['rect', { x: 4, y: 4, width: 16, height: 16, rx: 2.5 }], ['path', { d: 'M8 9h8M8 13h5' }]],
+    open: [['path', { d: 'M15 3h6v6M10 14 21 3M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6' }]],
+    up: [['path', { d: 'm18 15-6-6-6 6' }]], down: [['path', { d: 'm6 9 6 6 6-6' }]],
+    arrow: [['path', { d: 'M12 19V5M5 12l7-7 7 7' }]],
+    x: [['path', { d: 'M18 6 6 18M6 6l12 12' }]],
+    check: [['path', { d: 'M20 6 9 17l-5-5' }]],
+    search: [['circle', { cx: 11, cy: 11, r: 7.5 }], ['path', { d: 'm20.5 20.5-4.2-4.2' }]],
+    hl: [['path', { d: 'm9 11-6 6v3h9l3-3' }], ['path', { d: 'm22 12-4.6 4.6a2 2 0 0 1-2.8 0l-5.2-5.2a2 2 0 0 1 0-2.8L14 4' }]],
+    doc: [['path', { d: 'M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z' }], ['path', { d: 'M14 2v4a2 2 0 0 0 2 2h4' }]],
+  };
+  v = { msgs: [], active: null, fk: 0, edit: null, before: false, sel: null, quote: null, draft: '', focus: false, toast: null, page: 1 };
+  up(o) { Object.assign(this.v, o); this.forceUpdate(); }
+  rootRef = (el) => { this.root = el; };
+  docRef = (el) => { this.doc = el; };
+  chatRef = (el) => { this.chat = el; };
+  inRef = (el) => { this.inp = el; };
+  componentDidMount() { this.key = this.k(); import('./doc-data.js').then(m => { this.D = m; this.demo(this.props.demo); }); }
+  componentWillUnmount() { clearInterval(this.iv); clearTimeout(this.tt); clearTimeout(this.rt); }
+  k() { return String(this.props.demo) + '|' + String(this.props.demoKey); }
+  componentDidUpdate() {
+    const k = this.k(); if (k !== this.key && this.D) { this.key = k; this.demo(this.props.demo); return; }
+    if (this.pinChat && this.chat) { this.pinChat = false; this.chat.scrollTop = this.chat.scrollHeight; }
+  }
+  demo(n) {
+    clearInterval(this.iv); clearTimeout(this.rt);
+    Object.assign(this.v, { msgs: [], active: null, edit: null, before: false, sel: null, quote: null, draft: '', toast: null, page: 1 });
+    const full = (key) => { const qa = this.D.QA[key]; this.v.msgs.push({ role: 'user', text: qa.q }, { role: 'agent', key, segs: qa.a, n: 9999, phase: 'done', pages: qa.pages, edit: !!qa.edit }); };
+    if (n === 'answer') { full('mid'); this.v.active = 'p4-mt'; }
+    if (n === 'select') { full('grade'); this.v.sel = { pid: 'p5-late', text: 'Late assignments lose 10% of their mark for each day late, up to three days.', fake: true }; }
+    if (n === 'quote') { this.v.msgs.push({ role: 'user', text: 'What does this mean for me?', quote: 'If you miss Midterm 1 for an illness or emergency, tell the instructor within 48 hours. Its weight moves to the final exam.', qp: 5 }, { role: 'agent', segs: [[this.D.EXPLAIN['p5-miss']], ['p5-miss', 5]], n: 9999, phase: 'done', pages: [5] }); this.v.active = 'p5-miss'; }
+    if (n === 'edit' || n === 'saved') { full('annotate'); this.v.edit = n === 'edit' ? 'pending' : 'saved'; }
+    this.forceUpdate(); this.pinChat = true;
+    setTimeout(() => { if (this.v.active) this.scrollTo(this.v.active); else if (this.v.sel) this.scrollTo(this.v.sel.pid, true); else if (this.v.edit) this.scrollTo('p4-a1'); else if (this.doc) this.doc.scrollTop = 0; }, 60);
+  }
+  scrollTo(pid, placeSel) {
+    if (!this.doc) return; const el = this.doc.querySelector(`[data-pid="${pid}"]`); if (!el) return;
+    let top = 0, e = el; while (e && e !== this.doc) { top += e.offsetTop; e = e.offsetParent; }
+    this.doc.scrollTop = Math.max(0, top - 90);
+    const pg = el.closest('[data-page]'); if (pg) this.up({ page: +pg.getAttribute('data-page') });
+    if (placeSel && this.root) setTimeout(() => { const R = this.root.getBoundingClientRect(), sc = R.width / 1100, b = el.getBoundingClientRect(); this.up({ sel: { ...this.v.sel, x: (b.left - R.left) / sc + 20, y: (b.top - R.top) / sc - 40 } }); }, 30);
+  }
+  flash(t) { clearTimeout(this.tt); this.up({ toast: t }); this.tt = setTimeout(() => this.up({ toast: null }), 2200); }
+  ask(text, quote) {
+    const D = this.D, t = text.toLowerCase(); let key = null, segs, pages;
+    if (quote) { segs = D.EXPLAIN[quote.pid] ? [[D.EXPLAIN[quote.pid]], [quote.pid, quote.p]] : [[`That passage is on page ${quote.p}. In short, it’s part of the syllabus’s rules for this course; ask something more specific and I’ll answer from the rest of the document.`], [quote.pid, quote.p]]; pages = [quote.p]; }
+    else {
+      key = /highlight|annotat|deadline|mark/.test(t) ? 'annotate' : /midterm|exam/.test(t) ? 'mid' : /grade|weight|worth|calculat/.test(t) ? 'grade' : /late|extension/.test(t) ? 'late' : null;
+      if (key) { segs = D.QA[key].a; pages = D.QA[key].pages; } else { segs = [['I couldn’t find that in this syllabus. It covers the schedule, grading, course policies and resources; ask about one of those.']]; pages = [1, 2, 3, 4, 5, 6]; }
+    }
+    const m = { role: 'agent', key, segs, n: 0, phase: 'read', pages, edit: key === 'annotate' };
+    this.v.msgs.push({ role: 'user', text, quote: quote ? quote.text : null, qp: quote ? quote.p : null }, m);
+    this.up({ draft: '', quote: null, sel: null }); this.pinChat = true;
+    clearInterval(this.iv); clearTimeout(this.rt);
+    this.rt = setTimeout(() => {
+      m.phase = 'stream'; const total = segs.reduce((a, s) => a + (s.length === 1 ? s[0].length : 0), 0);
+      this.iv = setInterval(() => { m.n += 7; this.pinChat = true; if (m.n >= total) { m.n = 9999; m.phase = 'done'; clearInterval(this.iv); if (m.edit) this.v.edit = 'pending'; const c = segs.find(s => s.length === 2); if (c && !m.edit) this.cite(c[0]); } this.forceUpdate(); }, this.props.reduceMotion ? 1 : 28);
+    }, 650);
+  }
+  cite(pid) { this.up({ active: pid, fk: this.v.fk + 1 }); this.scrollTo(pid); }
+  ic(n, sz, sw) { const h = React.createElement; return h('svg', { width: sz, height: sz, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: sw, strokeLinecap: 'round', strokeLinejoin: 'round', style: { flex: 'none', display: 'block' } }, Component.P[n].map((e, k) => h(e[0], { key: k, ...e[1] }))); }
+
+  renderVals() {
+    const h = React.createElement, v = this.v, D = this.D, rm = !!this.props.reduceMotion;
+    const vr = this.props.variant || 'a', isA = vr === 'a', isB = vr === 'b', isC = vr === 'c';
+    const ic = (n, z, w) => this.ic(n, z || 12, w || 2), tint = (c, p) => `color-mix(in srgb, ${c} ${p}%, transparent)`, ink = c => `color-mix(in srgb, ${c} 75%, var(--fg-1))`;
+    const base = { rootRef: this.rootRef, docRef: this.docRef, chatRef: this.chatRef, inRef: this.inRef, isA, isB, isC, rm, anim: rm ? 'none' : 'dvRise 220ms var(--ease-smooth)',
+      i: { note: ic('note', 12, 2), open: ic('open', 12, 2), up: ic('up', 12, 2.4), down: ic('down', 12, 2.4), arrow: ic('arrow', 12, 2.4), x: ic('x', 9, 2.6), check: ic('check', 12, 2.6), brain: ic('brain', 14, 1.9), brainSm: ic('brain', 12, 2), noteSm: ic('note', 11, 2.2) } };
+    if (!D) return { ...base, fileTitle: 'Syllabus-PHYS210.pdf', fileSub: 'Opening…', pages: [], msgs: [], thumbs: [], sugg: [], suggMore: [], editBar: { show: false }, selBar: { show: false }, toast: { show: false } };
+    const last = [...v.msgs].reverse().find(m => m.role === 'agent');
+    const markN = {}; if (isC && last && last.phase === 'done') { let k = 0; last.segs.forEach(s => { if (s.length === 2 && !markN[s[0]]) markN[s[0]] = ++k; }); }
+    const showEdit = (v.edit === 'pending' && !v.before) || v.edit === 'saved';
+    const pages = D.PAGES.map((blocks, pi) => ({ n: pi + 1,
+      sticky: { show: pi === 0 && showEdit, text: D.STICKY, bg: v.edit === 'saved' ? '#FFE680' : 'rgba(255,230,128,.7)', bd: v.edit === 'saved' ? 'none' : '1.5px dashed #C98C00' },
+      blocks: blocks.map(b => {
+        const act = v.active === b.id, ed = showEdit && D.EDIT_PIDS.includes(b.id), selF = v.sel && v.sel.fake && v.sel.pid === b.id;
+        return { id: b.id, isTitle: b.k === 'title', isSub: b.k === 'sub', isH: b.k === 'h', isP: b.k === 'p', isUl: b.k === 'ul', isKv: b.k === 'kv', isTable: b.k === 'table', isRow: b.k === 'row',
+          text: b.text || '', items: b.items || [], rows: (b.rows || []).map(r => ({ k: r[0], v: r[1] })), when: b.when, what: b.what,
+          trs: b.k === 'table' ? [b.head, ...b.rows].map((r, k) => ({ cells: r, bt: k ? '0.5px solid #ccc' : 'none', w: k ? 400 : 700 })) : [],
+          hasTag: ed && v.edit === 'pending', tag: 'Proposed',
+          bg: act ? 'rgba(0,122,255,.13)' : selF ? 'rgba(0,122,255,.22)' : ed ? (v.edit === 'saved' ? 'rgba(255,214,10,.5)' : 'rgba(255,214,10,.25)') : 'transparent',
+          sh: act ? '0 0 0 2px rgba(0,122,255,.35)' : 'none', ol: ed && v.edit === 'pending' ? '1.5px dashed rgba(201,140,0,.85)' : 'none',
+          anim: act && !rm ? `dvFlash ${600 + (v.fk % 2)}ms ease-out` : 'none',
+          hasMark: !!markN[b.id], mark: String(markN[b.id] || ''), markClick: () => this.cite(b.id) };
+      }) }));
+    const msgs = v.msgs.map(m => {
+      if (m.role === 'user') return { isUser: true, isAgent: false, text: m.text, hasQuote: !!m.quote, quote: m.quote ? `p. ${m.qp} · “${m.quote.length > 160 ? m.quote.slice(0, 157) + '…' : m.quote}”` : '' };
+      let left = m.n, k = 0; const segs = [], seen = {};
+      for (const s of m.segs) {
+        if (s.length === 1) { if (left <= 0) break; const t = s[0].slice(0, left); left -= s[0].length; segs.push({ isText: true, isCite: false, t }); }
+        else if (left > 0 || m.phase === 'done') { const pid = s[0], p = s[1], num = seen[pid] || (seen[pid] = ++k), on = v.active === pid;
+          segs.push({ isText: false, isCite: true, label: isC && m === last ? `${num} · p. ${p}` : `p. ${p}`, tip: 'Show on page ' + p, bg: on ? 'var(--primary-blue)' : tint('var(--primary-blue)', 13), fg: on ? '#fff' : ink('var(--primary-blue)'), on: () => this.cite(pid) }); }
+      }
+      const reading = m.phase === 'read';
+      const quotes = isB && m.phase === 'done' ? [...new Set(m.segs.filter(s => s.length === 2).map(s => s[0]))].map(pid => { const pi = D.PAGES.findIndex(pg => pg.some(b => b.id === pid)), b = D.PAGES[pi].find(x => x.id === pid); const t = b.text || (b.when ? b.when + ' · ' + b.what : b.rows ? b.rows.map(r => r.join(' ')).slice(0, 3).join(' · ') : b.head ? b.rows.map(r => r[0] + ' ' + r[1]).join(' · ') : ''); return { p: pi + 1, t: t.length > 180 ? t.slice(0, 177) + '…' : t, on: () => this.cite(pid) }; }) : [];
+      const res = m.edit && m.phase === 'done' && v.edit && v.edit !== 'pending';
+      return { isUser: false, isAgent: true, tool: reading ? `Reading page${m.pages.length > 1 ? 's' : ''} ${m.pages.join(', ')}…` : `Read page${m.pages.length > 1 ? 's' : ''} ${m.pages.join(', ')}`,
+        toolIcon: reading ? h('span', { style: { width: 10, height: 10, borderRadius: '50%', border: '1.6px solid ' + tint('var(--status-tool-call)', 25), borderTopColor: 'var(--status-tool-call)', animation: rm ? 'none' : 'dvSpin .8s linear infinite', boxSizing: 'border-box', display: 'inline-block' } }) : ic('doc', 11, 2), toolTone: reading ? 'var(--status-tool-call)' : 'var(--fg-2)',
+        hasText: !reading, segs, caret: m.phase === 'stream' ? h('span', { style: { display: 'inline-block', width: 2, height: '1em', background: 'var(--primary-blue)', verticalAlign: '-2px', marginLeft: 2 } }) : null,
+        hasQuotes: quotes.length > 0, quotes, hasCard: m.edit && m.phase === 'done' && v.edit === 'pending',
+        hasResult: res, res: v.edit === 'saved' ? 'Saved “Syllabus-PHYS210 (annotated).pdf” next to the original' : 'Discarded. The PDF is unchanged.', resIcon: ic(v.edit === 'saved' ? 'check' : 'x', 11, 2.6), resFg: v.edit === 'saved' ? ink('var(--success)') : 'var(--fg-2)' };
+    });
+    const asked = new Set(v.msgs.filter(m => m.key).map(m => m.key));
+    const SUG = [['mid', 'search', 'Midterm'], ['grade', 'search', 'Grading'], ['late', 'search', 'Late policy'], ['annotate', 'hl', 'Highlight deadlines']];
+    const sugg = SUG.map(([k, icn, short]) => ({ q: D.QA[k].q, short, icon: ic(icn, 13, 1.9), on: () => this.ask(D.QA[k].q) }));
+    const busy = v.msgs.some(m => m.phase && m.phase !== 'done');
+    const editBar = v.edit === 'pending' ? { show: true, toggle: true, text: '7 proposed changes: 6 highlights on page 4 and a note on page 1. Nothing is saved until you allow it.', icon: ic('hl', 13, 2), tone: 'color-mix(in srgb, var(--warning) 62%, var(--fg-1))', bg: tint('var(--warning)', 9) }
+      : v.edit === 'saved' ? { show: true, toggle: false, text: 'Showing the annotated copy. The original PDF is unchanged.', icon: ic('check', 13, 2.6), tone: 'var(--success)', bg: tint('var(--success)', 8) } : { show: false };
+    const seg2 = (label, on, f) => ({ label, bg: on ? 'var(--input-bg)' : 'transparent', sh: on ? '0 1px 2px rgba(0,0,0,.1)' : 'none', fg: on ? 'var(--fg-1)' : 'var(--fg-2)', on: f });
+    const qp = v.quote ? v.quote.p : 0;
+    return { ...base,
+      fileTitle: D.FILE.name, fileSub: `${D.FILE.path} · ${D.FILE.pages} pages · ${D.FILE.size} · read only`,
+      thumbs: D.PAGES.map((_, k) => ({ n: String(k + 1), ring: v.page === k + 1 ? '2px var(--primary-blue)' : '0.5px rgba(0,0,0,.12)', fg: v.page === k + 1 ? 'var(--fg-1)' : 'var(--fg-2)', mark: showEdit && k === 3 ? '#FFD60A' : '#E2E4E8', go: () => { this.v.page = k + 1; this.scrollTo(D.PAGES[k][0].id); this.forceUpdate(); } })),
+      curPage: String(v.page), prevPage: () => { const p = Math.max(1, v.page - 1); this.v.page = p; this.scrollTo(D.PAGES[p - 1][0].id); this.forceUpdate(); }, nextPage: () => { const p = Math.min(6, v.page + 1); this.v.page = p; this.scrollTo(D.PAGES[p - 1][0].id); this.forceUpdate(); },
+      pageW: isB ? '540px' : isC ? '470px' : '490px', chatW: isB ? '390px' : '370px', pages,
+      onDocScroll: () => { const d = this.doc; if (!d) return; const ps = d.querySelectorAll('[data-page]'); let cur = 1; ps.forEach(p => { if (p.offsetTop - d.scrollTop < d.clientHeight * 0.45) cur = +p.getAttribute('data-page'); }); if (cur !== v.page) this.up({ page: cur }); if (v.sel && !v.sel.fake) this.up({ sel: null }); },
+      onSelect: () => { const s = window.getSelection(); const t = s ? String(s).trim() : ''; if (t.length < 4 || !this.root) { if (v.sel && !v.sel.fake) this.up({ sel: null }); return; }
+        const node = s.anchorNode && (s.anchorNode.nodeType === 1 ? s.anchorNode : s.anchorNode.parentElement), blk = node && node.closest('[data-pid]'); if (!blk) return;
+        const pid = blk.getAttribute('data-pid'), p = D.PAGES.findIndex(pg => pg.some(b => b.id === pid)) + 1, R = this.root.getBoundingClientRect(), sc = R.width / 1100, rr = s.getRangeAt(0).getBoundingClientRect();
+        this.up({ sel: { pid, p, text: t, x: Math.min(1100 - 250, (rr.left - R.left) / sc), y: Math.max(56, (rr.top - R.top) / sc - 40) } }); },
+      selBar: v.sel && v.sel.x !== undefined ? { show: true, x: v.sel.x + 'px', y: v.sel.y + 'px' } : { show: false },
+      askSel: (e) => { e.preventDefault(); const s = v.sel, p = s.p || (D.PAGES.findIndex(pg => pg.some(b => b.id === s.pid)) + 1); this.up({ quote: { pid: s.pid, p, text: s.text }, sel: null }); setTimeout(() => this.inp && this.inp.focus(), 20); },
+      noteSel: (e) => { e.preventDefault(); this.up({ sel: null }); this.flash('Saved the passage to Notes · PHYS 210'); },
+      noteDoc: () => this.flash('Saved a summary of this PDF to Notes · PHYS 210'), openPreview: () => this.flash('Opened in Preview'),
+      editBar, ba: [seg2('Before', v.before, () => this.up({ before: true })), seg2('After', !v.before, () => this.up({ before: false }))],
+      isEmpty: !v.msgs.length, sugg, msgs, showMore: v.msgs.length > 0 && !busy && SUG.some(s => !asked.has(s[0])), suggMore: sugg.filter((_, k) => !asked.has(SUG[k][0])),
+      editCard: { risk: 'low', tool: 'Files', icon: 'folderPlus', title: 'Save an annotated copy', sentence: 'Save a copy of the syllabus with 6 deadlines highlighted and a note on page 1.', blockLabel: 'Exact action', block: ['Highlight 6 lines on page 4', 'Add a note on page 1', 'Save as ~/Documents/School/PHYS 210/Syllabus-PHYS210 (annotated).pdf'], target: '~/Documents/School/PHYS 210', then: 'A new PDF appears next to the original. The original isn’t changed.', undo: 'Delete the copy to undo.', canUndo: true, perm: 'granted folder access to ~/Documents', why: 'You asked me to highlight the graded deadlines.', step: 'Document chat · Syllabus-PHYS210.pdf' },
+      onEdit: (dec) => { this.up({ edit: dec === 'once' || dec === 'always' ? 'saved' : 'discarded', before: false }); if (dec === 'once' || dec === 'always') this.flash('Saved Syllabus-PHYS210 (annotated).pdf'); },
+      hasQuote: !!v.quote, quotePage: String(qp), quoteText: v.quote ? (v.quote.text.length > 140 ? v.quote.text.slice(0, 137) + '…' : v.quote.text) : '', clearQuote: () => this.up({ quote: null }),
+      draft: v.draft, onDraft: (e) => this.up({ draft: e.target.value }), onKey: (e) => { if (e.key === 'Enter' && !busy) { e.preventDefault(); const t = v.draft.trim() || (v.quote ? 'What does this mean for me?' : ''); if (t) this.ask(t, v.quote); } },
+      send: () => { if (busy) return; const t = v.draft.trim() || (v.quote ? 'What does this mean for me?' : ''); if (t) this.ask(t, v.quote); },
+      fOn: () => this.up({ focus: true }), fOff: () => this.up({ focus: false }), fieldBd: v.focus ? tint('var(--primary-blue)', 52) : 'var(--glass-stroke)',
+      ph: v.quote ? 'Ask about the selected passage…' : 'Ask about Syllabus-PHYS210.pdf…',
+      sendBg: v.draft.trim() || v.quote ? 'var(--primary-blue)' : 'color-mix(in srgb, var(--fg-1) 8%, transparent)', sendFg: v.draft.trim() || v.quote ? '#fff' : 'var(--fg-3)',
+      toast: v.toast ? { show: true, text: v.toast } : { show: false, text: '' },
+    };
+  }
+}
+</script>
+</body>
+</html>

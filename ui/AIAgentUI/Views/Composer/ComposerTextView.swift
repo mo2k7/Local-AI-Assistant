@@ -1,0 +1,267 @@
+//
+//  ComposerTextView.swift
+//  AIAgentUI
+//
+//  Redesign T02: the composer's text field. On macOS an `NSTextView` (the
+//  SwiftUI `TextField` can't report ↑ / ↓ / Esc / ⌘. before the system handles
+//  them, and the old composer relied on NSTextView for IME and spell check).
+//  14 pt text on a 20 pt line, grows from one line to 180 pt, then scrolls.
+//
+
+import SwiftUI
+
+#if os(macOS)
+import AppKit
+#endif
+
+/// Keys the composer handles itself. The handler returns `true` to consume.
+enum ComposerKey: Equatable, Sendable {
+    case submit          // ⏎ (without ⇧)
+    case escape
+    case up
+    case down
+    case tab
+    case commandDigit(Int)
+    case commandShiftD
+    case commandPeriod
+}
+
+enum ComposerTextMetrics {
+    static let font: CGFloat = 14
+    static let lineHeight: CGFloat = 20
+    /// Text area without its 4/4/2/4 padding: 26 → 20, 180 → 174.
+    static let minTextHeight: CGFloat = 20
+    static let maxTextHeight: CGFloat = 174
+}
+
+#if os(macOS)
+
+struct ComposerTextView: NSViewRepresentable {
+    @Binding var text: String
+    var placeholder: String
+    var isEditable: Bool
+    @Binding var isFocused: Bool
+    @Binding var height: CGFloat
+    /// Bump to move focus into the field with the caret at the end.
+    var focusRequest: Int
+    /// Where a focus request puts the caret (UTF-16 offset). Nil = the end of the text. Set
+    /// only for a request from outside the composer, which also brings the window forward.
+    var caretUTF16Offset: Int? = nil
+    var onKey: (ComposerKey) -> Bool
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeNSView(context: Context) -> NSScrollView {
+        let textView = ComposerNSTextView()
+        textView.delegate = context.coordinator
+        textView.isRichText = false
+        textView.importsGraphics = false
+        textView.allowsUndo = true
+        textView.drawsBackground = false
+        textView.backgroundColor = .clear
+        textView.textContainerInset = .zero
+        textView.textContainer?.lineFragmentPadding = 0
+        textView.textContainer?.widthTracksTextView = true
+        textView.textContainer?.containerSize = NSSize(width: 0, height: CGFloat.greatestFiniteMagnitude)
+        textView.isHorizontallyResizable = false
+        textView.isVerticallyResizable = true
+        textView.autoresizingMask = [.width]
+        textView.isContinuousSpellCheckingEnabled = true
+        textView.isAutomaticQuoteSubstitutionEnabled = true
+        textView.isAutomaticDashSubstitutionEnabled = true
+        textView.isAutomaticTextReplacementEnabled = true
+        textView.isAutomaticLinkDetectionEnabled = false
+        textView.isAutomaticDataDetectionEnabled = false
+        textView.setAccessibilityLabel(placeholder)
+        Self.applyTypingAttributes(to: textView)
+
+        let scrollView = NSScrollView()
+        scrollView.documentView = textView
+        scrollView.hasVerticalScroller = true
+        scrollView.hasHorizontalScroller = false
+        scrollView.autohidesScrollers = true
+        scrollView.borderType = .noBorder
+        scrollView.drawsBackground = false
+        scrollView.scrollerStyle = .overlay
+
+        context.coordinator.textView = textView
+        update(textView, coordinator: context.coordinator)
+        return scrollView
+    }
+
+    func updateNSView(_ scrollView: NSScrollView, context: Context) {
+        guard let textView = scrollView.documentView as? ComposerNSTextView else { return }
+        context.coordinator.parent = self
+        update(textView, coordinator: context.coordinator)
+        if context.coordinator.lastFocusRequest != focusRequest {
+            context.coordinator.lastFocusRequest = focusRequest
+            let caret = caretUTF16Offset
+            DispatchQueue.main.async {
+                guard textView.isEditable else { return }
+                if caret != nil { textView.window?.makeKeyAndOrderFront(nil) }
+                textView.window?.makeFirstResponder(textView)
+                let length = (textView.string as NSString).length
+                let range = NSRange(location: min(max(0, caret ?? length), length), length: 0)
+                textView.setSelectedRange(range)
+                if caret != nil { textView.scrollRangeToVisible(range) }
+            }
+        }
+    }
+
+    private func update(_ textView: ComposerNSTextView, coordinator: Coordinator) {
+        if textView.string != text {
+            textView.string = text
+            // Not during the view update: the height is SwiftUI state.
+            DispatchQueue.main.async { coordinator.recalculateHeight() }
+        }
+        textView.isEditable = isEditable
+        textView.isSelectable = true
+        textView.placeholder = placeholder
+        textView.setAccessibilityPlaceholderValue(placeholder)
+        textView.keyHandler = onKey
+        textView.needsDisplay = true
+    }
+
+    static func applyTypingAttributes(to textView: NSTextView) {
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.minimumLineHeight = ComposerTextMetrics.lineHeight
+        paragraph.maximumLineHeight = ComposerTextMetrics.lineHeight
+        let font = NSFont.systemFont(ofSize: ComposerTextMetrics.font)
+        textView.font = font
+        textView.textColor = NSColor.labelColor
+        textView.insertionPointColor = NSColor.controlAccentColor
+        textView.defaultParagraphStyle = paragraph
+        textView.typingAttributes = [
+            .font: font,
+            .foregroundColor: NSColor.labelColor,
+            .paragraphStyle: paragraph,
+        ]
+    }
+
+    @MainActor
+    final class Coordinator: NSObject, NSTextViewDelegate {
+        var parent: ComposerTextView
+        weak var textView: ComposerNSTextView?
+        var lastFocusRequest: Int
+
+        init(_ parent: ComposerTextView) {
+            self.parent = parent
+            self.lastFocusRequest = parent.focusRequest
+        }
+
+        func textDidChange(_ notification: Notification) {
+            guard let textView = notification.object as? NSTextView else { return }
+            parent.text = textView.string
+            recalculateHeight()
+        }
+
+        func textDidBeginEditing(_ notification: Notification) { parent.isFocused = true }
+        func textDidEndEditing(_ notification: Notification) { parent.isFocused = false }
+
+        func recalculateHeight() {
+            guard let textView, let layout = textView.layoutManager, let container = textView.textContainer
+            else { return }
+            layout.ensureLayout(for: container)
+            let used = layout.usedRect(for: container).height
+            let clamped = min(max(used, ComposerTextMetrics.minTextHeight), ComposerTextMetrics.maxTextHeight)
+            if abs(parent.height - clamped) > 0.5 { parent.height = clamped }
+        }
+    }
+}
+
+final class ComposerNSTextView: NSTextView {
+    var keyHandler: ((ComposerKey) -> Bool)?
+    var placeholder = ""
+
+    override func keyDown(with event: NSEvent) {
+        // Input methods own keys while composing (marked text).
+        if !hasMarkedText(), let key = Self.key(for: event), keyHandler?(key) == true { return }
+        super.keyDown(with: event)
+    }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if window?.firstResponder === self, let key = Self.key(for: event),
+           Self.isCommandKey(key), keyHandler?(key) == true {
+            return true
+        }
+        return super.performKeyEquivalent(with: event)
+    }
+
+    private static func isCommandKey(_ key: ComposerKey) -> Bool {
+        switch key {
+        case .commandDigit, .commandShiftD, .commandPeriod: return true
+        default: return false
+        }
+    }
+
+    static func key(for event: NSEvent) -> ComposerKey? {
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        let command = flags.contains(.command)
+        let shift = flags.contains(.shift)
+        let chars = event.charactersIgnoringModifiers ?? ""
+        if command {
+            if chars == "." { return .commandPeriod }
+            if shift, chars.lowercased() == "d" { return .commandShiftD }
+            if !shift, let digit = Int(chars), (1...3).contains(digit) { return .commandDigit(digit) }
+            return nil
+        }
+        switch event.keyCode {
+        case 36, 76: return shift || flags.contains(.option) ? nil : .submit
+        case 53: return .escape
+        case 126: return flags.isEmpty || flags == .numericPad || flags == [.numericPad, .function] ? .up : nil
+        case 125: return flags.isEmpty || flags == .numericPad || flags == [.numericPad, .function] ? .down : nil
+        case 48: return shift ? nil : .tab
+        default: return nil
+        }
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        guard string.isEmpty, !placeholder.isEmpty else { return }
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.minimumLineHeight = ComposerTextMetrics.lineHeight
+        paragraph.maximumLineHeight = ComposerTextMetrics.lineHeight
+        paragraph.lineBreakMode = .byTruncatingTail
+        let attributes: [NSAttributedString.Key: Any] = [
+            .foregroundColor: NSColor.tertiaryLabelColor,
+            .font: font ?? NSFont.systemFont(ofSize: ComposerTextMetrics.font),
+            .paragraphStyle: paragraph,
+        ]
+        placeholder.draw(in: NSRect(x: 0, y: 0, width: bounds.width, height: ComposerTextMetrics.lineHeight),
+                         withAttributes: attributes)
+    }
+
+    override func didChangeText() {
+        super.didChangeText()
+        needsDisplay = true
+    }
+}
+
+#else
+
+struct ComposerTextView: View {
+    @Binding var text: String
+    var placeholder: String
+    var isEditable: Bool
+    @Binding var isFocused: Bool
+    @Binding var height: CGFloat
+    var focusRequest: Int
+    var caretUTF16Offset: Int? = nil
+    var onKey: (ComposerKey) -> Bool
+
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        TextField(placeholder, text: $text, axis: .vertical)
+            .textFieldStyle(.plain)
+            .font(.system(size: ComposerTextMetrics.font))
+            .lineLimit(1...8)
+            .focused($focused)
+            .disabled(!isEditable)
+            .onSubmit { _ = onKey(.submit) }
+            .onChange(of: focused) { _, value in isFocused = value }
+            .onChange(of: focusRequest) { _, _ in focused = true }
+    }
+}
+
+#endif

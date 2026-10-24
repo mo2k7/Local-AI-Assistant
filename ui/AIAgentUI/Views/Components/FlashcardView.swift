@@ -3,7 +3,7 @@
 //  AIAgentUI
 //
 //  Created for Personal macOS AI Agent
-//  Status: Active - Interactive flashcard study mode for quiz-type notes
+//  Status: Active - Flashcard parsing and the notes drawer deck (Flip and Quiz, T08)
 //
 
 import SwiftUI
@@ -87,383 +87,425 @@ enum FlashcardParser {
     }
 }
 
-// MARK: - FlashcardStudyView
+// MARK: - Deck state (Flip and Quiz)
 
-/// Interactive flashcard study view with card flip animation, progress tracking,
-/// and score-based review.
-struct FlashcardStudyView: View {
-    let noteTitle: String
-    let cards: [Flashcard]
-    var onClose: (() -> Void)? = nil
+/// Flip and Quiz for one flashcard note (reference/NotesPanel.logic.md `fc`,
+/// `fcFlip`, `fcStep`, `fcMark`). Pure; the view only renders it.
+struct FlashcardDeckState: Equatable, Sendable {
+    enum Mode: String, Sendable { case flip, quiz }
 
-    @State private var currentIndex: Int = 0
-    @State private var isFlipped: Bool = false
-    @State private var gotItCount: Int = 0
-    @State private var reviewAgainCount: Int = 0
-    @State private var reviewQueue: [Int] = []      // indices to review again
-    @State private var isComplete: Bool = false
-    @State private var isShuffled: Bool = false
-    @State private var displayOrder: [Int] = []
+    let count: Int
+    private(set) var mode: Mode = .flip
+    /// Card order (indices into the note's cards). Shuffle reorders it.
+    private(set) var order: [Int]
+    // Flip mode
+    private(set) var index = 0
+    private(set) var flipped = false
+    // Quiz mode
+    private(set) var queue: [Int]?
+    private(set) var quizIndex = 0
+    private(set) var shown = false
+    private(set) var right = 0
+    private(set) var missed: [Int] = []
+    private(set) var done = false
+
+    init(count: Int, mode: Mode = .flip) {
+        self.count = max(0, count)
+        self.order = Array(0..<max(0, count))
+        self.mode = mode
+    }
+
+    private init(count: Int, mode: Mode, order: [Int]) {
+        self.count = count
+        self.mode = mode
+        self.order = order
+    }
+
+    /// Positions (into `order`) the current quiz pass runs through.
+    var quizQueue: [Int] { queue ?? Array(order.indices) }
+
+    /// The card on screen, as an index into the note's cards; nil on the score screen.
+    var currentCard: Int? {
+        guard count > 0 else { return nil }
+        switch mode {
+        case .flip:
+            return order[index]
+        case .quiz:
+            guard !done, quizIndex < quizQueue.count else { return nil }
+            return order[quizQueue[quizIndex]]
+        }
+    }
+
+    /// Whether the answer side is up.
+    var showsAnswer: Bool { mode == .flip ? flipped : shown }
+
+    /// "3 of 8" · "Card 2 of 8 · 1 right" · "6 of 8 right".
+    var progress: String {
+        switch mode {
+        case .flip:
+            return "\(index + 1) of \(count)"
+        case .quiz:
+            let total = quizQueue.count
+            return done ? "\(right) of \(total) right" : "Card \(quizIndex + 1) of \(total) · \(right) right"
+        }
+    }
+
+    // MARK: Actions
+
+    /// Switching mode starts that mode over (logic `resetFc(k)`); a shuffle is kept.
+    mutating func setMode(_ mode: Mode) {
+        self = FlashcardDeckState(count: count, mode: mode, order: order)
+    }
+
+    /// Flip mode: turn the card. Quiz mode: reveal the answer (it can't be turned back).
+    mutating func flip() {
+        guard count > 0 else { return }
+        switch mode {
+        case .flip: flipped.toggle()
+        case .quiz: if !done && !shown { shown = true }
+        }
+    }
+
+    /// Flip mode: previous (−1) or next (+1), wrapping; the new card shows its question.
+    mutating func step(_ delta: Int) {
+        guard mode == .flip, count > 0 else { return }
+        index = ((index + delta) % count + count) % count
+        flipped = false
+    }
+
+    /// Flip mode: a new random order, back to the first card.
+    mutating func shuffle<G: RandomNumberGenerator>(using generator: inout G) {
+        guard mode == .flip, count > 1 else { return }
+        order.shuffle(using: &generator)
+        index = 0
+        flipped = false
+    }
+
+    /// Quiz mode, after the answer shows: Missed It (false) or Got It (true).
+    mutating func mark(gotIt: Bool) {
+        guard mode == .quiz, shown, !done else { return }
+        let q = quizQueue
+        queue = q
+        if gotIt { right += 1 } else { missed.append(q[quizIndex]) }
+        quizIndex += 1
+        shown = false
+        if quizIndex >= q.count { done = true }
+    }
+
+    /// Score screen: a second pass over the missed cards only.
+    mutating func reviewMissed() {
+        guard mode == .quiz, done, !missed.isEmpty else { return }
+        queue = missed
+        missed = []
+        quizIndex = 0
+        right = 0
+        done = false
+        shown = false
+    }
+
+    /// Score screen: the whole deck again.
+    mutating func startOver() {
+        setMode(.quiz)
+    }
+}
+
+// MARK: - Deck view
+
+/// The reader's flashcards block (anatomy `isCards`): Flip / Quiz pill and
+/// progress, the card (flips on Y in 300 ms; Reduce Motion cross-fades), and an
+/// equal-width button row. Space flips or reveals, ← → move, 1 / 2 mark.
+struct FlashcardDeckView: View {
+    let cards: [NoteFlashcard]
+    /// Nil until the owner acts; until then the deck is `preset` (Previews) or a fresh deck.
+    @State private var state: FlashcardDeckState?
+    @ReducedMotion private var reduceMotion
+    @FocusState private var focused: Bool
+    @Environment(\.staticSnapshotRendering) private var staticRendering
+    @Environment(\.flashcardDeckPreset) private var preset
+
+    init(cards: [NoteFlashcard]) {
+        self.cards = cards
+    }
+
+    private var deck: FlashcardDeckState {
+        if let state { return state }
+        if let preset, preset.count == cards.count { return preset }
+        return FlashcardDeckState(count: cards.count)
+    }
+
+    private func update(_ change: (inout FlashcardDeckState) -> Void) {
+        var next = deck
+        change(&next)
+        state = next
+    }
 
     var body: some View {
-        VStack(spacing: 0) {
-            headerView
-            Divider().background(Color.glassStroke)
-
-            if isComplete {
-                completionView
-            } else if !displayOrder.isEmpty {
-                cardView
-                Divider().background(Color.glassStroke)
-                controlsView
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                modePill
+                Spacer(minLength: 0)
+                Text(deck.progress)
+                    .font(.system(size: 11.5, weight: .medium).monospaced())
+                    .foregroundStyle(Theme.fg2)
+            }
+            if let card = deck.currentCard, card < cards.count {
+                cardView(cards[card], key: cardKey)
             } else {
-                emptyView
+                scoreCard
             }
+            buttonRow
         }
-        .frame(minWidth: 380, idealWidth: 460, maxWidth: 580,
-               minHeight: 340, idealHeight: 440, maxHeight: 600)
-        .background(Color.glassBg)
-        .onAppear {
-            displayOrder = Array(cards.indices)
+        .focusable(!staticRendering)
+        .focusEffectDisabled()
+        .focused($focused)
+        .onKeyPress(.space) { handle { $0.flip() } }
+        .onKeyPress(.leftArrow) { deck.mode == .flip ? handle { $0.step(-1) } : .ignored }
+        .onKeyPress(.rightArrow) { deck.mode == .flip ? handle { $0.step(1) } : .ignored }
+        .onKeyPress(characters: CharacterSet(charactersIn: "12")) { press in
+            guard deck.mode == .quiz, deck.shown, !deck.done else { return .ignored }
+            return handle { $0.mark(gotIt: press.characters == "2") }
+        }
+        .onAppear { if !staticRendering { focused = true } }
+    }
+
+    private var cardKey: String {
+        switch deck.mode {
+        case .flip: return "flip-\(deck.index)-\(deck.order)"
+        case .quiz: return "quiz-\(deck.quizIndex)-\(deck.quizQueue)"
         }
     }
 
-    // MARK: - Header
-
-    private var headerView: some View {
-        HStack {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(noteTitle)
-                    .font(.headline)
-                    .foregroundColor(.textPrimary)
-                    .lineLimit(1)
-                Text("\(cards.count) cards")
-                    .font(.caption)
-                    .foregroundColor(.textSecondary)
-            }
-            Spacer()
-
-            // Shuffle toggle
-            Button(action: toggleShuffle) {
-                Image(systemName: isShuffled ? "shuffle" : "arrow.right")
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundColor(isShuffled ? .primaryBlue : .textSecondary)
-            }
-            .buttonStyle(.plain)
-            .help(isShuffled ? "Sequential order" : "Shuffle")
-
-            Button(action: { onClose?() }) {
-                Image(systemName: "xmark.circle.fill")
-                    .font(.system(size: 16))
-                    .foregroundColor(.textSecondary.opacity(0.7))
-            }
-            .buttonStyle(.plain)
-        }
-        .padding(.horizontal, ThemeConstants.spacingM)
-        .padding(.vertical, ThemeConstants.spacingS)
+    private func handle(_ change: (inout FlashcardDeckState) -> Void) -> KeyPress.Result {
+        withAnimation(flipAnimation) { update(change) }
+        return .handled
     }
 
-    // MARK: - Progress Bar
+    private var flipAnimation: Animation {
+        reduceMotion ? Motion.reducedFade : .easeInOut(duration: 0.3)
+    }
 
-    private var progressView: some View {
-        let total = displayOrder.count
-        let answered = gotItCount + reviewAgainCount
-        let progress = total > 0 ? Double(answered) / Double(total) : 0
+    // MARK: Mode pill
 
-        return VStack(spacing: 4) {
-            GeometryReader { geo in
-                ZStack(alignment: .leading) {
-                    RoundedRectangle(cornerRadius: 3)
-                        .fill(Color.textPrimary.opacity(0.08))
-                        .frame(height: 6)
-                    RoundedRectangle(cornerRadius: 3)
-                        .fill(Color.primaryBlue)
-                        .frame(width: geo.size.width * progress, height: 6)
-                        .animation(.easeInOut(duration: 0.3), value: progress)
+    private var modePill: some View {
+        HStack(spacing: 2) {
+            modeButton(.flip, "Flip")
+            modeButton(.quiz, "Quiz")
+        }
+        .padding(2)
+        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Theme.neutralFillSmall))
+    }
+
+    private func modeButton(_ mode: FlashcardDeckState.Mode, _ label: String) -> some View {
+        let on = deck.mode == mode
+        let shape = RoundedRectangle(cornerRadius: 6, style: .continuous)
+        return Button {
+            update { $0.setMode(mode) }
+            focused = true
+        } label: {
+            Text(label)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(on ? Theme.fg1 : Theme.fg2)
+                .padding(.horizontal, 10)
+                .frame(height: 24)
+                .background {
+                    if on {
+                        // 0 1px 2px rgba(0,0,0,.1), 0 0 0 0.5px var(--glass-stroke)
+                        shape.fill(Theme.inputBackground)
+                            .overlay(shape.strokeBorder(Theme.glassStroke, lineWidth: Theme.Size.hairline))
+                            .themeShadow(ThemeShadow(y: 1, blur: 2, color: ThemeRGBA(0, 0, 0, 0.1)))
+                    }
                 }
-            }
-            .frame(height: 6)
-
-            HStack {
-                Text("Card \(min(currentIndex + 1, total)) of \(total)")
-                    .font(.caption2)
-                    .foregroundColor(.textSecondary)
-                Spacer()
-                HStack(spacing: 8) {
-                    Label("\(gotItCount)", systemImage: "checkmark.circle.fill")
-                        .font(.caption2)
-                        .foregroundColor(.green)
-                    Label("\(reviewAgainCount)", systemImage: "arrow.counterclockwise.circle.fill")
-                        .font(.caption2)
-                        .foregroundColor(.orange)
-                }
-            }
+                .contentShape(shape)
         }
-        .padding(.horizontal, ThemeConstants.spacingM)
-        .padding(.top, ThemeConstants.spacingS)
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(on ? .isSelected : [])
     }
 
-    // MARK: - Card
+    // MARK: Card
 
-    private var cardView: some View {
-        let cardIdx = displayOrder[currentIndex]
-        let card = cards[cardIdx]
+    private var hint: String {
+        switch deck.mode {
+        case .flip: return "Click or Space to flip"
+        case .quiz: return deck.shown ? "Did you get it?" : "Answer in your head, then reveal"
+        }
+    }
 
-        return VStack(spacing: 0) {
-            progressView
-
-            // The flippable card
+    private func cardView(_ card: NoteFlashcard, key: String) -> some View {
+        let back = deck.showsAnswer
+        return Button {
+            withAnimation(flipAnimation) { update { $0.flip() } }
+            focused = true
+        } label: {
             ZStack {
-                // Front (question)
-                cardFace(
-                    label: "QUESTION",
-                    labelColor: .primaryBlue,
-                    content: card.question,
-                    icon: "questionmark.circle"
-                )
-                .opacity(isFlipped ? 0 : 1)
-                .rotation3DEffect(
-                    .degrees(isFlipped ? 180 : 0),
-                    axis: (x: 0, y: 1, z: 0)
-                )
-
-                // Back (answer)
-                cardFace(
-                    label: "ANSWER",
-                    labelColor: .green,
-                    content: card.answer,
-                    icon: "lightbulb.fill"
-                )
-                .opacity(isFlipped ? 1 : 0)
-                .rotation3DEffect(
-                    .degrees(isFlipped ? 0 : -180),
-                    axis: (x: 0, y: 1, z: 0)
-                )
-            }
-            .animation(.easeInOut(duration: 0.4), value: isFlipped)
-            .onTapGesture { withAnimation { isFlipped.toggle() } }
-            .padding(ThemeConstants.spacingM)
-
-            if !isFlipped {
-                Text("Tap card to reveal answer")
-                    .font(.caption2)
-                    .foregroundColor(.textSecondary.opacity(0.6))
-                    .padding(.bottom, ThemeConstants.spacingS)
+                cardFace(card, answer: false)
+                    .opacity(back ? 0 : 1)
+                    .rotation3DEffect(.degrees(reduceMotion ? 0 : (back ? 180 : 0)), axis: (x: 0, y: 1, z: 0))
+                cardFace(card, answer: true)
+                    .opacity(back ? 1 : 0)
+                    .rotation3DEffect(.degrees(reduceMotion ? 0 : (back ? 0 : -180)), axis: (x: 0, y: 1, z: 0))
             }
         }
+        .buttonStyle(.plain)
+        .id(key)
+        .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.97)))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(back ? "Answer: \(card.back)" : "Question: \(card.front)")
+        .accessibilityHint(hint)
+        .accessibilityAddTraits(.isButton)
     }
 
-    private func cardFace(label: String, labelColor: Color, content: String, icon: String) -> some View {
-        VStack(alignment: .leading, spacing: ThemeConstants.spacingS) {
-            HStack(spacing: 6) {
-                Image(systemName: icon)
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundColor(labelColor)
-                Text(label)
-                    .font(.system(size: 10, weight: .bold, design: .rounded))
-                    .foregroundColor(labelColor)
-                    .tracking(1.2)
-            }
-
-            ScrollView {
-                Text(noteInlineMarkdown(content))
-                    .font(.callout)
-                    .foregroundColor(.textPrimary)
-                    .lineSpacing(3)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        }
-        .padding(ThemeConstants.spacingM)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(Color.textPrimary.opacity(0.03))
-        .clipShape(RoundedRectangle(cornerRadius: ThemeConstants.cornerRadiusSmall))
-        .overlay(
-            RoundedRectangle(cornerRadius: ThemeConstants.cornerRadiusSmall)
-                .stroke(labelColor.opacity(0.25), lineWidth: 1)
-        )
-    }
-
-    // MARK: - Controls
-
-    private var controlsView: some View {
-        HStack(spacing: ThemeConstants.spacingM) {
-            // Review Again
-            Button(action: markReviewAgain) {
-                Label("Review Again", systemImage: "arrow.counterclockwise")
-                    .font(.callout.weight(.medium))
-                    .foregroundColor(.orange)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 10)
-                    .background(Color.orange.opacity(0.1))
-                    .clipShape(RoundedRectangle(cornerRadius: ThemeConstants.cornerRadiusSmall))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: ThemeConstants.cornerRadiusSmall)
-                            .stroke(Color.orange.opacity(0.3), lineWidth: 1)
-                    )
-            }
-            .buttonStyle(.plain)
-            .disabled(!isFlipped)
-            .opacity(isFlipped ? 1 : 0.4)
-
-            // Got It
-            Button(action: markGotIt) {
-                Label("Got It", systemImage: "checkmark")
-                    .font(.callout.weight(.medium))
-                    .foregroundColor(.green)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 10)
-                    .background(Color.green.opacity(0.1))
-                    .clipShape(RoundedRectangle(cornerRadius: ThemeConstants.cornerRadiusSmall))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: ThemeConstants.cornerRadiusSmall)
-                            .stroke(Color.green.opacity(0.3), lineWidth: 1)
-                    )
-            }
-            .buttonStyle(.plain)
-            .disabled(!isFlipped)
-            .opacity(isFlipped ? 1 : 0.4)
-        }
-        .padding(ThemeConstants.spacingM)
-    }
-
-    // MARK: - Completion
-
-    private var completionView: some View {
-        VStack(spacing: ThemeConstants.spacingL) {
-            Spacer()
-
-            Image(systemName: "trophy.fill")
-                .font(.system(size: 40))
-                .foregroundColor(.yellow)
-
-            Text("Study Complete!")
-                .font(.title2.weight(.bold))
-                .foregroundColor(.textPrimary)
-
-            VStack(spacing: 6) {
-                HStack(spacing: 16) {
-                    VStack {
-                        Text("\(gotItCount)")
-                            .font(.title.weight(.bold))
-                            .foregroundColor(.green)
-                        Text("Got It")
-                            .font(.caption)
-                            .foregroundColor(.textSecondary)
-                    }
-                    VStack {
-                        Text("\(reviewAgainCount)")
-                            .font(.title.weight(.bold))
-                            .foregroundColor(.orange)
-                        Text("Review")
-                            .font(.caption)
-                            .foregroundColor(.textSecondary)
-                    }
-                }
-
-                let total = gotItCount + reviewAgainCount
-                let pct = total > 0 ? Int(Double(gotItCount) / Double(total) * 100) : 0
-                Text("\(pct)% mastery")
-                    .font(.callout.weight(.medium))
-                    .foregroundColor(.textSecondary)
-                    .padding(.top, 4)
-            }
-
-            if !reviewQueue.isEmpty {
-                Button(action: startReviewRound) {
-                    Label("Review \(reviewQueue.count) cards again", systemImage: "arrow.counterclockwise")
-                        .font(.callout.weight(.semibold))
-                        .foregroundColor(.primaryBlue)
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 8)
-                        .background(Color.primaryBlue.opacity(0.12))
-                        .clipShape(RoundedRectangle(cornerRadius: ThemeConstants.cornerRadiusSmall))
-                }
-                .buttonStyle(.plain)
-            }
-
-            Button(action: { onClose?() }) {
-                Text("Done")
-                    .font(.callout.weight(.medium))
-                    .foregroundColor(.textSecondary)
-            }
-            .buttonStyle(.plain)
-
-            Spacer()
-        }
-        .padding(ThemeConstants.spacingM)
-    }
-
-    // MARK: - Empty
-
-    private var emptyView: some View {
-        VStack(spacing: ThemeConstants.spacingM) {
-            Spacer()
-            Image(systemName: "rectangle.on.rectangle.slash")
-                .font(.system(size: 30))
-                .foregroundColor(.textSecondary.opacity(0.5))
-            Text("No flashcards found")
-                .font(.callout)
-                .foregroundColor(.textSecondary)
-            Text("Expected format: **Q:** question / **A:** answer, separated by ---")
-                .font(.caption)
-                .foregroundColor(.textSecondary.opacity(0.7))
-                .multilineTextAlignment(.center)
-            Spacer()
-        }
-        .padding(ThemeConstants.spacingM)
-    }
-
-    // MARK: - Actions
-
-    private func markGotIt() {
-        gotItCount += 1
-        advanceCard()
-    }
-
-    private func markReviewAgain() {
-        reviewAgainCount += 1
-        reviewQueue.append(displayOrder[currentIndex])
-        advanceCard()
-    }
-
-    private func advanceCard() {
-        withAnimation(.easeInOut(duration: 0.2)) {
-            isFlipped = false
-        }
-
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
-            if currentIndex + 1 < displayOrder.count {
-                currentIndex += 1
+    private func cardFace(_ card: NoteFlashcard, answer: Bool) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+        let green = Theme.statusStreaming
+        return VStack(alignment: .leading, spacing: 6) {
+            if answer {
+                Text(noteInlineMarkdown(card.front))
+                    .font(.system(size: 12, weight: .regular))
+                    .foregroundStyle(Theme.fg2)
+                    .notesLineHeight(1.35, size: 12)
+                Text(noteInlineMarkdown(card.back))
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(green.ink(share: 0.7))
+                    .notesLineHeight(1.4, size: 16)
             } else {
-                isComplete = true
+                Text(noteInlineMarkdown(card.front))
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(Theme.fg1)
+                    .notesLineHeight(1.4, size: 16)
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .multilineTextAlignment(.leading)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 18)
+        .padding(.vertical, 16)
+        .frame(minHeight: 156)
+        .overlay(alignment: .topLeading) {
+            Text(answer ? "ANSWER" : "QUESTION")
+                .font(.system(size: 10, weight: .semibold))
+                .tracking(0.5)
+                .foregroundStyle(answer ? green.ink : Theme.fg2)
+                .padding(.leading, 14)
+                .padding(.top, 12)
+        }
+        .overlay(alignment: .bottomTrailing) {
+            Text(hint)
+                .font(.system(size: 10.5, weight: .regular))
+                .foregroundStyle(Theme.fg3)
+                .padding(.trailing, 14)
+                .padding(.bottom, 10)
+        }
+        .background(shape.fill(Theme.cardBackground))
+        .overlay(shape.strokeBorder(answer ? green.tint(40) : Theme.depthSurfaceStroke, lineWidth: 1))
+        .themeShadow(.surface)
+        .contentShape(shape)
+    }
+
+    private var scoreCard: some View {
+        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+        let miss = deck.missed.count
+        return VStack(spacing: 6) {
+            Text("\(deck.right) of \(deck.quizQueue.count)")
+                .font(.system(size: 28, weight: .bold))
+                .tracking(-0.5)
+                .foregroundStyle(Theme.fg1)
+            Text(miss > 0
+                 ? "You missed \(miss). They’re queued for another pass."
+                 : "All right. These come back in 3 days for spaced review.")
+                .font(.system(size: 12.5, weight: .regular))
+                .foregroundStyle(Theme.fg2)
+                .notesLineHeight(1.4, size: 12.5)
+                .multilineTextAlignment(.center)
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, minHeight: 156)
+        .background(shape.fill(Theme.cardBackground))
+        .overlay(shape.strokeBorder(Theme.glassStroke, lineWidth: Theme.Size.hairline))
+        .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.97)))
+        .accessibilityElement(children: .combine)
+    }
+
+    // MARK: Buttons
+
+    private struct DeckButton: Identifiable {
+        let label: String
+        var icon: IconKey?
+        var kbd: String = ""
+        let run: @MainActor () -> Void
+        var id: String { label }
+    }
+
+    private var buttons: [DeckButton] {
+        switch deck.mode {
+        case .flip:
+            return [
+                DeckButton(label: "Previous", icon: .left, kbd: "←") { act { $0.step(-1) } },
+                DeckButton(label: "Shuffle", icon: .shuffle) {
+                    var generator = SystemRandomNumberGenerator()
+                    act { $0.shuffle(using: &generator) }
+                },
+                DeckButton(label: "Next", icon: .right, kbd: "→") { act { $0.step(1) } },
+            ]
+        case .quiz where deck.done:
+            var row = [DeckButton(label: "Start Over") { act { $0.startOver() } }]
+            if !deck.missed.isEmpty {
+                row.append(DeckButton(label: "Review \(deck.missed.count) Missed") { act { $0.reviewMissed() } })
+            }
+            return row
+        case .quiz where deck.shown:
+            return [
+                DeckButton(label: "Missed It", icon: .x, kbd: "1") { act { $0.mark(gotIt: false) } },
+                DeckButton(label: "Got It", icon: .check, kbd: "2") { act { $0.mark(gotIt: true) } },
+            ]
+        case .quiz:
+            return [DeckButton(label: "Show Answer", kbd: "Space") { act { $0.flip() } }]
+        }
+    }
+
+    private func act(_ change: (inout FlashcardDeckState) -> Void) {
+        withAnimation(flipAnimation) { update(change) }
+        focused = true
+    }
+
+    private var buttonRow: some View {
+        HStack(spacing: 6) {
+            ForEach(buttons) { button in
+                Button(action: button.run) {
+                    HStack(spacing: 6) {
+                        if let icon = button.icon {
+                            Icon(icon, size: 11, weight: .semibold)
+                        }
+                        Text(button.label)
+                            .font(.system(size: 12, weight: .semibold))
+                        if !button.kbd.isEmpty {
+                            Text(button.kbd)
+                                .font(.system(size: 10.5, weight: .medium).monospaced())
+                                .foregroundStyle(Theme.fg2)
+                        }
+                    }
+                    .lineLimit(1)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 30)
+                }
+                .buttonStyle(NotesHoverButtonStyle(radius: 8, fill: Theme.neutralFill, hoverFill: Theme.neutralFillHover,
+                                                   foreground: Theme.fg1, hoverForeground: Theme.fg1,
+                                                   stroke: Theme.glassStroke))
+                .accessibilityLabel(button.label)
             }
         }
     }
+}
 
-    private func toggleShuffle() {
-        isShuffled.toggle()
-        if isShuffled {
-            displayOrder = Array(cards.indices).shuffled()
-        } else {
-            displayOrder = Array(cards.indices)
-        }
-        // Reset study progress
-        currentIndex = 0
-        gotItCount = 0
-        reviewAgainCount = 0
-        reviewQueue = []
-        isComplete = false
-        isFlipped = false
-    }
+// MARK: - Preview preset
 
-    private func startReviewRound() {
-        displayOrder = reviewQueue
-        reviewQueue = []
-        currentIndex = 0
-        gotItCount = 0
-        reviewAgainCount = 0
-        isComplete = false
-        isFlipped = false
+private struct FlashcardDeckPresetKey: EnvironmentKey {
+    static let defaultValue: FlashcardDeckState? = nil
+}
+
+extension EnvironmentValues {
+    /// Starts a deck in a given state (Previews and snapshot tests show the quiz states).
+    var flashcardDeckPreset: FlashcardDeckState? {
+        get { self[FlashcardDeckPresetKey.self] }
+        set { self[FlashcardDeckPresetKey.self] = newValue }
     }
 }

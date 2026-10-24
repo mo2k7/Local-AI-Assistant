@@ -1,0 +1,196 @@
+/* =========================================================================
+   AI Agent Design System — Colors & Type
+   Source of truth: ui/AIAgentUI/Views/Styles/BlueTheme.swift
+   Product: Personal macOS AI Agent (Local-AI-Assistant)
+   ========================================================================= */
+
+:root {
+  /* --------------------------------------------------------------------
+     COLORS — PRIMARY BLUE FAMILY
+     Apple HIG-aligned with custom liquid-glass accents
+     -------------------------------------------------------------------- */
+  --primary-blue:   #007AFF;   /* Default accent / links / primary actions */
+  --secondary-blue: #5AC8FA;   /* Highlights, connecting state, ambient */
+  --dark-blue:      #0A84FF;   /* Pressed / active states */
+  --light-blue:     #E1F0FF;   /* Subtle washes, selected row fills */
+
+  /* --------------------------------------------------------------------
+     SEMANTIC — STATUS COLORS
+     Used by AmbientAppIcon ring, StatusIndicator, ToolCallCard border
+     -------------------------------------------------------------------- */
+  --status-idle:        #8E8E93;   /* gray */
+  --status-connecting:  #5AC8FA;   /* secondary blue */
+  --status-thinking:    #007AFF;   /* primary blue */
+  --status-tool-call:   #AF52DE;   /* purple — tool activity */
+  --status-streaming:   #34C759;   /* green — live tokens */
+  --status-error:       #FF3B30;   /* red */
+  --status-complete:    #34C759;   /* green */
+
+  --success: #34C759;
+  --warning: #FF9500;
+  --danger:  #FF3B30;
+  --info:    #5856D6;
+
+  /* --------------------------------------------------------------------
+     TEXT — macOS label hierarchy (light)
+     -------------------------------------------------------------------- */
+  --fg-1: rgba(0, 0, 0, 0.85);   /* textPrimary  — headlines, body */
+  --fg-2: rgba(0, 0, 0, 0.55);   /* textSecondary — captions, labels */
+  --fg-3: rgba(0, 0, 0, 0.30);   /* textTertiary — hints, placeholders */
+  --fg-inverted: #FFFFFF;
+
+  /* --------------------------------------------------------------------
+     SURFACES — the Liquid Glass stack
+     Real rendering uses SwiftUI .ultraThinMaterial / .thinMaterial / .regularMaterial
+     Web fallback uses blurred semi-transparent layers below.
+     -------------------------------------------------------------------- */
+  --panel-bg:       rgba(246, 246, 248, 0.78);  /* windowBackgroundColor @ 75% */
+  --card-bg:        rgba(255, 255, 255, 0.62);  /* controlBackgroundColor */
+  --input-bg:       rgba(255, 255, 255, 0.88);  /* textBackgroundColor */
+  --hover-bg:       rgba(0, 122, 255, 0.08);    /* hover wash */
+
+  --glass-stroke:   rgba(60, 60, 67, 0.22);     /* separatorColor @ 35% */
+  --glass-highlight: rgba(255, 255, 255, 0.20); /* top inner gradient */
+  --glass-shadow:   rgba(0, 0, 0, 0.20);
+
+  /* Ambient glow (brain-icon ring in header) */
+  --ambient-glow:        rgba(0, 122, 255, 0.25);
+  --ambient-glow-active: rgba(90, 200, 250, 0.40);
+
+  /* --------------------------------------------------------------------
+     DEPTH LAYERS — BlueTheme.swift DepthLevel
+     -------------------------------------------------------------------- */
+  --depth-base-stroke:    rgba(60, 60, 67, 0.10);
+  --depth-base-shadow:    0 12px 22px rgba(0, 0, 0, 0.26);
+  --depth-surface-stroke: rgba(60, 60, 67, 0.18);
+  --depth-surface-shadow: 0 5px 10px rgba(0, 0, 0, 0.16);
+  --depth-floating-stroke: rgba(60, 60, 67, 0.28);
+  --depth-floating-shadow: 0 9px 18px rgba(0, 0, 0, 0.32);
+
+  /* --------------------------------------------------------------------
+     RADII — ThemeConstants
+     -------------------------------------------------------------------- */
+  --radius-xs:     4px;
+  --radius-sm:     8px;   /* input fields, tags, small buttons */
+  --radius-md:    12px;   /* cards, message bubbles, buttons */
+  --radius-lg:    20px;   /* floating panel shell */
+  --radius-pill: 999px;
+
+  /* --------------------------------------------------------------------
+     SPACING — ThemeConstants
+     -------------------------------------------------------------------- */
+  --space-xs:  4px;
+  --space-s:   8px;
+  --space-m:  12px;
+  --space-l:  16px;
+  --space-xl: 24px;
+
+  /* --------------------------------------------------------------------
+     PANEL DIMENSIONS
+     -------------------------------------------------------------------- */
+  --panel-min-w: 300px;
+  --panel-w:     400px;
+  --panel-min-h: 400px;
+  --panel-h:     600px;
+
+  /* --------------------------------------------------------------------
+     MOTION — AnimationConstants
+     -------------------------------------------------------------------- */
+  --dur-fast:     150ms;
+  --dur-standard: 300ms;
+  --dur-slow:     500ms;
+  --ease-smooth:  cubic-bezier(0.33, 1, 0.68, 1);
+  --ease-snappy:  cubic-bezier(0.2, 0.8, 0.2, 1);
+
+  /* --------------------------------------------------------------------
+     TYPOGRAPHY — Apple system fallbacks
+     SF Pro Display/Text is the design source; -apple-system chain renders
+     it natively on Apple devices. Inter is the cross-platform substitute.
+     -------------------------------------------------------------------- */
+  --font-system: -apple-system, BlinkMacSystemFont, "SF Pro Text",
+                 "SF Pro Display", "Inter", "Helvetica Neue", Arial, sans-serif;
+  --font-mono:   ui-monospace, "SF Mono", "Menlo", "Cascadia Code",
+                 "JetBrains Mono", Consolas, monospace;
+  --font-rounded: "SF Pro Rounded", -apple-system, BlinkMacSystemFont,
+                  "Inter", sans-serif;
+
+  /* Type scale — mirrors SwiftUI system fonts at default Dynamic Type */
+  --type-large-title: 700 34px/1.15 var(--font-system);
+  --type-title-1:     600 28px/1.2  var(--font-system);
+  --type-title-2:     600 22px/1.25 var(--font-system);
+  --type-title-3:     600 20px/1.3  var(--font-system);
+  --type-headline:    600 17px/1.35 var(--font-system);   /* "AI Agent" */
+  --type-body:        400 15px/1.45 var(--font-system);
+  --type-subheadline: 500 13px/1.4  var(--font-system);
+  --type-footnote:    400 12px/1.4  var(--font-system);
+  --type-caption:     500 11px/1.35 var(--font-system);   /* "activeSessionTitle" */
+  --type-caption-2:   400 10px/1.3  var(--font-system);
+  --type-code:        400 12px/1.5  var(--font-mono);
+}
+
+/* =========================================================================
+   DARK MODE — macOS labelColor dark variant + material inversion
+   ========================================================================= */
+@media (prefers-color-scheme: dark) {
+  :root {
+    --fg-1: rgba(255, 255, 255, 0.92);
+    --fg-2: rgba(235, 235, 245, 0.60);
+    --fg-3: rgba(235, 235, 245, 0.30);
+
+    --panel-bg: rgba(28, 28, 30, 0.78);
+    --card-bg:  rgba(58, 58, 60, 0.55);
+    --input-bg: rgba(44, 44, 46, 0.85);
+    --hover-bg: rgba(10, 132, 255, 0.14);
+
+    --glass-stroke:    rgba(255, 255, 255, 0.12);
+    --glass-highlight: rgba(255, 255, 255, 0.06);
+    --glass-shadow:    rgba(0, 0, 0, 0.55);
+
+    --primary-blue: #0A84FF;  /* macOS uses brighter blue in dark mode */
+  }
+}
+
+/* =========================================================================
+   SEMANTIC SHORTHANDS
+   ========================================================================= */
+body, .ds-body       { font: var(--type-body);        color: var(--fg-1); }
+.ds-h1               { font: var(--type-title-1);     color: var(--fg-1); }
+.ds-h2               { font: var(--type-title-2);     color: var(--fg-1); }
+.ds-h3               { font: var(--type-title-3);     color: var(--fg-1); }
+.ds-headline         { font: var(--type-headline);    color: var(--fg-1); }
+.ds-subheadline      { font: var(--type-subheadline); color: var(--fg-1); }
+.ds-caption          { font: var(--type-caption);     color: var(--fg-2); }
+.ds-caption-2        { font: var(--type-caption-2);   color: var(--fg-3); }
+.ds-footnote         { font: var(--type-footnote);    color: var(--fg-2); }
+.ds-code             { font: var(--type-code);        color: var(--fg-1); }
+.ds-mono-digit       { font-variant-numeric: tabular-nums; font-feature-settings: "tnum"; }
+
+/* =========================================================================
+   GLASS UTILITIES — browser approximations of SwiftUI materials
+   ========================================================================= */
+.glass-base {
+  background:
+    linear-gradient(135deg, var(--glass-highlight), rgba(255,255,255,0) 60%),
+    var(--panel-bg);
+  backdrop-filter: blur(30px) saturate(180%);
+  -webkit-backdrop-filter: blur(30px) saturate(180%);
+  border: 1px solid var(--depth-base-stroke);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--depth-base-shadow);
+}
+.glass-surface {
+  background: var(--card-bg);
+  backdrop-filter: blur(18px) saturate(160%);
+  -webkit-backdrop-filter: blur(18px) saturate(160%);
+  border: 0.8px solid var(--depth-surface-stroke);
+  border-radius: var(--radius-md);
+  box-shadow: var(--depth-surface-shadow);
+}
+.glass-floating {
+  background: var(--card-bg);
+  backdrop-filter: blur(22px) saturate(180%);
+  -webkit-backdrop-filter: blur(22px) saturate(180%);
+  border: 1px solid var(--depth-floating-stroke);
+  border-radius: var(--radius-sm);
+  box-shadow: var(--depth-floating-shadow);
+}

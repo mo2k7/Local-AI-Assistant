@@ -43,9 +43,14 @@ struct AgentPointerMotion {
     func isComplete(at time: TimeInterval) -> Bool { time >= started + duration }
 }
 
+
+/// Follows the agent's latest target with one replaceable trajectory. The ring's
+/// centre lands on the point (1b: a ring, never an arrow, so it can't be taken for
+/// the owner's pointer).
 struct MovingAgentCursorView: View {
     let arrow: LiveArrow
-    let color: Color
+    let label: String
+    let tone: LiveTone
     let reduceMotion: Bool
     @State private var motion: AgentPointerMotion?
     @State private var animating = false
@@ -54,8 +59,8 @@ struct MovingAgentCursorView: View {
         TimelineView(.animation(minimumInterval: 1.0 / 60, paused: reduceMotion || !animating)) { context in
             let point = reduceMotion ? arrow.point :
                 (motion?.sample(at: context.date.timeIntervalSinceReferenceDate).point ?? arrow.point)
-            AgentCursorView(label: arrow.label, color: color)
-                .position(LiveOverlayGeometry.arrowCenter(forTip: point))
+            AgentCursorView(label: label, color: tone.color, pulsing: tone == .running && !reduceMotion)
+                .position(point)
                 .transaction { $0.animation = nil }
                 .onChange(of: context.date) { _, date in
                     if motion?.isComplete(at: date.timeIntervalSinceReferenceDate) == true { animating = false }
@@ -77,44 +82,70 @@ struct MovingAgentCursorView: View {
     }
 }
 
-/// The agent's own purple arrow (macOS pointer shape) labelled "AI Agent".
-/// Purely visual: it never moves the owner's real cursor (spec §6.3).
-/// Sized `LiveOverlayGeometry.arrowSize`; place it with
-/// `.position(LiveOverlayGeometry.arrowCenter(forTip:))` so the tip lands on
-/// the target centre.
+/// The agent's cursor (reference/ComputerUse.logic.md `cursorEl`): a 34 pt ring in the
+/// state colour (blue working, orange waiting for you, grey paused) with a centre dot,
+/// and the "AI Agent · …" label below right. Purely visual: it never moves the
+/// owner's real cursor (spec §6.3) and never takes a click.
 struct AgentCursorView: View {
     let label: String
     let color: Color
+    var pulsing: Bool = false
+
+    static let size: CGFloat = 34
+    /// The label sits at the ring's top-left plus (30, 30), 20 high, at most 260 wide.
+    static let labelOffset: CGFloat = 30
+    static let labelHeight: CGFloat = 20
+    static let labelMaxWidth: CGFloat = 260
+    /// ComputerUse.logic.md `cursorEl`: ring `0 2px 6px rgba(0,0,0,.25)`, label `0 2px 6px rgba(0,0,0,.2)`.
+    static let ringShadow = ThemeShadow(y: 2, blur: 6, color: ThemeRGBA(0, 0, 0, 0.25))
+    static let labelShadow = ThemeShadow(y: 2, blur: 6, color: ThemeRGBA(0, 0, 0, 0.2))
+    @State private var pulse = false
 
     var body: some View {
-        AgentArrowShape()
-            .fill(color)
-            .overlay(AgentArrowShape().stroke(Color.white, style: StrokeStyle(lineWidth: 1.8, lineJoin: .round)))
-            .frame(width: LiveOverlayGeometry.arrowSize.width, height: LiveOverlayGeometry.arrowSize.height)
-            .background(alignment: .topLeading) {
+        ZStack {
+            if pulsing {
                 Circle()
-                    .fill(color.opacity(0.18))
-                    .overlay(Circle().strokeBorder(.white.opacity(0.85), lineWidth: 1.5))
-                    .frame(width: 38, height: 38)
-                    .offset(x: LiveOverlayGeometry.arrowTip.x - 19, y: LiveOverlayGeometry.arrowTip.y - 19)
+                    .strokeBorder(color, lineWidth: 1.5)
+                    .padding(-6)
+                    .scaleEffect(pulse ? 1.25 : 1)
+                    .opacity(pulse ? 0.15 : 0.5)
+                    .onAppear {
+                        withAnimation(.easeInOut(duration: Motion.scanPeriod / 2).repeatForever(autoreverses: true)) {
+                            pulse = true
+                        }
+                    }
             }
-            .shadow(color: .black.opacity(0.65), radius: 3, y: 1)
-            .overlay(alignment: .topLeading) {
-                // Overlays don't change layout size, so the tip maths stays exact.
+            Circle()
+                .fill(color.tint(14))
+                .overlay(Circle().strokeBorder(color, lineWidth: 2))
+                .background(Circle().stroke(Theme.onFill.opacity(0.9), lineWidth: 1.5).padding(-0.75))
+                .themeShadow(Self.ringShadow)
+            Circle()
+                .fill(color)
+                .frame(width: 8, height: 8)
+                .background(Circle().stroke(Theme.onFill, lineWidth: 1.5).padding(-0.75))
+        }
+        .frame(width: Self.size, height: Self.size)
+        .overlay(alignment: .topLeading) {
+            // Overlays don't change layout size, so the centre stays on the target.
+            HStack(spacing: 5) {
+                Icon(.brain, size: 11)
                 Text(verbatim: label.isEmpty ? "AI Agent" : "AI Agent · \(label)")
                     .font(.system(size: 11, weight: .semibold))
                     .lineLimit(1)
                     .truncationMode(.tail)
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 2)
-                    .background(RoundedRectangle(cornerRadius: 4).fill(color))
-                    .frame(maxWidth: 260, alignment: .leading)
-                    .fixedSize(horizontal: true, vertical: false)
-                    .offset(x: 20, y: 32)
             }
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
+            .foregroundStyle(Theme.onFill)
+            .padding(.horizontal, 7)
+            .frame(height: Self.labelHeight)
+            .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(color))
+            .themeShadow(Self.labelShadow)
+            .frame(maxWidth: Self.labelMaxWidth, alignment: .leading)
+            .fixedSize(horizontal: true, vertical: false)
+            .offset(x: Self.labelOffset, y: Self.labelOffset)
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 }
 
@@ -122,36 +153,16 @@ struct AgentCursorView: View {
 /// immediately. It never delays input or intercepts a click.
 struct AgentPointerHighlightView: View {
     let color: Color
+    static let shadow = ThemeShadow(y: 0, blur: 6, color: ThemeRGBA(0, 0, 0, 0.3))
 
     var body: some View {
         Circle()
-            .strokeBorder(.white.opacity(0.9), lineWidth: 5)
+            .strokeBorder(Theme.onFill.opacity(0.9), lineWidth: 5)
             .overlay(Circle().strokeBorder(color, lineWidth: 3))
             .frame(width: 48, height: 48)
-            .shadow(color: .black.opacity(0.45), radius: 3)
+            .themeShadow(Self.shadow)
             .allowsHitTesting(false)
             .accessibilityHidden(true)
-    }
-}
-
-/// The mockup's pointer path (`viewBox 0 0 22 28`), scaled to the rect.
-struct AgentArrowShape: Shape {
-    private static let points: [CGPoint] = [
-        CGPoint(x: 1.5, y: 1.5), CGPoint(x: 1.5, y: 22), CGPoint(x: 7, y: 16.8),
-        CGPoint(x: 10.6, y: 25.5), CGPoint(x: 14, y: 24), CGPoint(x: 10.4, y: 15.6),
-        CGPoint(x: 18, y: 15.6),
-    ]
-
-    func path(in rect: CGRect) -> Path {
-        let sx = rect.width / 22
-        let sy = rect.height / 28
-        var path = Path()
-        for (i, p) in Self.points.enumerated() {
-            let q = CGPoint(x: rect.minX + p.x * sx, y: rect.minY + p.y * sy)
-            if i == 0 { path.move(to: q) } else { path.addLine(to: q) }
-        }
-        path.closeSubpath()
-        return path
     }
 }
 #endif

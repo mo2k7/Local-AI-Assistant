@@ -2,9 +2,12 @@
 import AppKit
 import SwiftUI
 
-/// Typed steering ("also cc Sam") plus the point-to-steer button.
+/// The 1b correction field (always visible in the control bar): typed steering
+/// ("also cc Sam"), the hold-to-talk mic and the point-to-steer button.
 /// Submitting sends `computer.steer {kind:"type"}`; the point button arms
 /// point mode, where the next click on screen sends `{kind:"point"}`.
+/// The field takes key focus only when clicked (the panel is
+/// `becomesKeyOnlyIfNeeded`), so keystrokes elsewhere still count as owner input.
 /// Ruling 63: the model sends only for the owner's real Return in this field
 /// or a real click on Send / Point; Esc here clears the field (never Deny).
 /// Ruling 102: the field is an AppKit `SteerTextView` with a shadow buffer —
@@ -18,27 +21,71 @@ struct SteerInputView: View {
 
     @State private var field = SteerFieldHandle()
 
+    /// One text line in the field (12.5 pt).
+    static let lineHeight: CGFloat = 16
+    static let minHeight: CGFloat = 32
+    /// Rough characters per line in the bar's field (12.5 pt, ~380 pt wide).
+    static let charactersPerLine = 55
+
+    /// One line (the 32 pt 1b field) until the text needs more, then up to
+    /// `steerFieldMaxLines`; past that the field scrolls.
+    static func fieldHeight(for text: String) -> CGFloat {
+        let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
+            .reduce(0) { $0 + max(1, ($1.count + charactersPerLine - 1) / charactersPerLine) }
+        return CGFloat(min(LiveOverlayModel.steerFieldMaxLines, max(1, lines))) * lineHeight
+    }
+
     var body: some View {
-        HStack(spacing: 6) {
-            Image(systemName: "keyboard")
-                .font(.system(size: 10))
-                .foregroundStyle(LiveOverlayPalette.lavender)
-                .accessibilityHidden(true)
+        let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
+        let hasText = model.steerFieldHasText
+        HStack(spacing: 8) {
+            Icon(.pencil, size: 12)
+                .foregroundStyle(Theme.fg2)
             SteerTextField(model: model, handle: field, onEditingEnded: onEditingEnded)
-                .frame(minHeight: 16, maxHeight: CGFloat(LiveOverlayModel.steerFieldMaxLines) * 15)
-                .overlay(alignment: .topLeading) {
-                    if !model.steerFieldHasText {
-                        Text("Tell the agent…")
-                            .font(.system(size: 11))
-                            .foregroundStyle(Color.white.opacity(0.4))
+                .frame(height: Self.fieldHeight(for: model.steerShadowBuffer))
+                .overlay(alignment: .leading) {
+                    if !hasText {
+                        Text(verbatim: model.correctionPlaceholder)
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(Theme.fg3)
+                            .lineLimit(1)
                             .allowsHitTesting(false)
                     }
                 }
+            Text(verbatim: model.voiceHint)
+                .font(.system(size: 10.5, weight: .medium).monospaced())
+                .foregroundStyle(model.listening ? Theme.success : Theme.fg2)
+                .lineLimit(1)
+                .fixedSize()
+            if !model.controlButtons.isEmpty { LiveTalkButton(model: model) }
+            Button {
+                field.view?.endEditing()
+                model.beginPointing()
+            } label: {
+                Icon(.pointer, size: 11)
+                    .foregroundStyle(model.pointing ? Theme.onFill : Theme.fg2)
+                    .frame(width: 24, height: 24)
+                    .background(Circle().fill(model.pointing ? Theme.accent : Theme.neutralFillSmall))
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .focusable(false)
+            .help("Point at something on screen (“this one”)")
+            .accessibilityLabel("Point at something on screen")
+            if model.feedbackCanCancel {
+                Button("Cancel") {
+                    model.cancelFeedbackEditing()
+                    if model.feedbackStatus == "cancelling" { field.view?.endEditing() }
+                }
+                .buttonStyle(SmallNeutralButtonStyle())
+                .focusable(false)
+                .help("Cancel this correction and return control")
+            }
             Button { field.view?.submit() } label: {
-                Image(systemName: "paperplane.fill")
-                    .font(.system(size: 10))
-                    .foregroundStyle(LiveOverlayPalette.lavender)
-                    .padding(4)
+                Icon(.up, size: 11, weight: .bold)
+                    .foregroundStyle(hasText ? Theme.onFill : Theme.fg3)
+                    .frame(width: 24, height: 24)
+                    .background(Circle().fill(hasText ? Theme.accent : Theme.fg1.opacity(0.08)))
                     .contentShape(Circle())
             }
             .buttonStyle(.plain)
@@ -46,35 +93,13 @@ struct SteerInputView: View {
             .disabled(model.feedbackSending || model.feedbackRetryingCancel)
             .help(model.feedbackStatus == "error" ? "Retry correction" : "Send to the agent")
             .accessibilityLabel("Send to the agent")
-            if model.feedbackCanCancel {
-                Button("Cancel") {
-                    model.cancelFeedbackEditing()
-                    if model.feedbackStatus == "cancelling" { field.view?.endEditing() }
-                }
-                .buttonStyle(.plain)
-                .font(.system(size: 10))
-                .focusable(false)
-                .help("Cancel this correction and return control")
-            }
-            Button {
-                field.view?.endEditing()
-                model.beginPointing()
-            } label: {
-                Image(systemName: "hand.point.up.left.fill")
-                    .font(.system(size: 11))
-                    .foregroundStyle(model.pointing ? Color.white : LiveOverlayPalette.lavender)
-                    .padding(4)
-                    .background(Circle().fill(model.pointing ? LiveOverlayPalette.purple : Color.clear))
-                    .contentShape(Circle())
-            }
-            .buttonStyle(.plain)
-            .focusable(false)
-            .help("Point at something on screen (“this one”)")
-            .accessibilityLabel("Point at something on screen")
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 5)
-        .background(RoundedRectangle(cornerRadius: 8).fill(Color.white.opacity(0.08)))
+        .padding(.leading, 10)
+        .padding(.trailing, 4)
+        .padding(.vertical, 4)
+        .frame(minHeight: Self.minHeight)
+        .background(shape.fill(Theme.insetFill))
+        .overlay(shape.strokeBorder(Theme.glassStroke, lineWidth: Theme.Size.hairline))
     }
 }
 
@@ -183,9 +208,10 @@ final class SteerTextView: NSTextView {
         if #available(macOS 15.0, *) { writingToolsBehavior = .none }   // no Writing Tools rewrites
         unregisterDraggedTypes()
         drawsBackground = false
-        textColor = .white
-        insertionPointColor = .white
-        font = .systemFont(ofSize: 11)
+        // Adaptive theme colours (light primary, dark supported).
+        textColor = NSColor(Theme.fg1)
+        insertionPointColor = NSColor(Theme.accent)
+        font = .systemFont(ofSize: 12.5)
     }
 
     // MARK: Edits only during a real keystroke

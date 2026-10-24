@@ -1,0 +1,42 @@
+# Notes drawer (variant b) — copy deck
+
+Every user-facing string literal in the component logic, in source order, verbatim. `${...}` marks interpolated values. Template-literal copy (labels typed directly in markup) is in NotesPanel.anatomy.md as quoted text.
+
+- Key Points
+- Study Guide
+- Formula Sheet
+- Cheat Sheet
+- ${n.cards.length} cards. ${n.cards[0][0]}
+- ${T[n.type][0]} · ${n.updated}${isC ? ' · ' + n.tags.join(', ') : ''}
+- Moved to 
+- auto auto auto
+- opacity 150ms
+- minmax(0,1.1fr) ${b.head.slice(1).map(() => 'minmax(0,1fr)').join(' ')}
+- Built in
+- Nov 4
+- In 8 days
+- In 13 days
+- Updated 
+- Pin to top
+- Pinned to the top
+- Ask about “
+- ” in the panel
+- Opens the receipt for “
+- ${F.i + 1} of ${C.length}
+- Click or Space to flip
+- 1fr 1fr 1fr
+- ${F.right} of ${total} right
+- ${F.right} of ${total}
+- You missed ${miss}. They’re queued for another pass.
+- All right. These come back in 3 days for spaced review.
+- 1fr 1fr
+- Start Over
+- Review ${miss} Missed
+- Card ${F.qi + 1} of ${total} · ${F.right} right
+- Did you get it?
+- Answer in your head, then reveal
+- Missed It
+- Got It
+- Show Answer
+- ${shown.length} of ${v.notes.length}
+- All Notes

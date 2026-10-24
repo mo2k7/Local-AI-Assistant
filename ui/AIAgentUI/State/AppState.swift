@@ -909,6 +909,7 @@ final class AppState: ObservableObject {
     private func setupIPCCallbacks() {
         ipcClient.onStatusChange = { [weak self] status, detail in
             guard let self else { return }
+            self.runEventStream?.ingest(.status(status))
             let resolvedDetail = self.effectiveStatusDetail(for: status, detail: detail)
             if self.status != status {
                 self.status = status
@@ -919,6 +920,7 @@ final class AppState: ObservableObject {
         }
         
         ipcClient.onStreamUpdate = { [weak self] delta, text, isDone in
+            self?.runEventStream?.ingest(.stream(delta: delta, done: isDone))
             Task { @MainActor [weak self] in
                 self?.streamingText = text
                 await self?.queueStreamingUpdate(delta: delta, fullText: text, isDone: isDone)
@@ -926,15 +928,19 @@ final class AppState: ObservableObject {
         }
         
         ipcClient.onToolCall = { [weak self] toolCall in
+            self?.runEventStream?.ingest(.toolCall(toolCall))
             self?.handleToolCallUpdate(toolCall)
+            self?.onToolCallObserved?(toolCall)
         }
         
         ipcClient.onComplete = { [weak self] content in
+            self?.runEventStream?.ingest(.result(content: content))
             self?.isCancellationInFlight = false
             self?.handleComplete(content: content)
         }
         
         ipcClient.onError = { [weak self] error in
+            self?.runEventStream?.ingest(.failure(message: error))
             if self?.isCancellationMessage(error) == true {
                 self?.handleCancellationCompletion()
                 return
@@ -1478,11 +1484,34 @@ final class AppState: ObservableObject {
     
     /// Sends the current input as a prompt to the agent
     func sendPrompt() async {
-        guard !isSendingPrompt else { return }
-        guard !isSessionHistoryLoading else { return }
-        guard status.canSubmit else { return }
-        let prompt = currentInput
-        guard !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        await submitPrompt(currentInput, inputPaths: droppedFilePaths, fromComposer: true)
+    }
+
+    /// Sends `text` as a prompt without touching the main composer's draft or attachments
+    /// (T09 Q1: the document viewer). It goes through exactly the checks and request
+    /// `sendPrompt()` uses; `input_paths` are the composer's attachments plus
+    /// `extraInputPaths` (normalised and de-duplicated the same way). The caller builds
+    /// the text: document text only ever travels inside T09's delimited reference block
+    /// (CONFLICTS C30). Returns true when the request reached the backend.
+    @discardableResult
+    func sendPrompt(text: String, extraInputPaths: [String]) async -> Bool {
+        let extra = Self.normalizeDroppedFilePaths(urls: extraInputPaths.map { URL(fileURLWithPath: $0) })
+        var paths = droppedFilePaths
+        for path in extra where !paths.contains(path) { paths.append(path) }
+        if paths.count > Self.maxDroppedFilePaths {
+            paths = Array(paths.suffix(Self.maxDroppedFilePaths))
+        }
+        return await submitPrompt(text, inputPaths: paths, fromComposer: false)
+    }
+
+    /// The one prompt path. `fromComposer` clears the main composer on send and puts the
+    /// prompt back if it could not be sent; other callers keep the composer as it was.
+    @discardableResult
+    private func submitPrompt(_ prompt: String, inputPaths: [String], fromComposer: Bool) async -> Bool {
+        guard !isSendingPrompt else { return false }
+        guard !isSessionHistoryLoading else { return false }
+        guard status.canSubmit else { return false }
+        guard !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
         // iOS standalone routes prompts through IOSPromptRouter + Gemini SDK directly,
         // so it never needs the Python IPC connection.  Only non-standalone paths
         // require a live backend socket.
@@ -1496,7 +1525,7 @@ final class AppState: ObservableObject {
                 let message = "Not connected to backend"
                 lastError = message
                 status = .error(message: message)
-                return
+                return false
             }
         }
         requestTimeoutNotice = nil
@@ -1504,11 +1533,11 @@ final class AppState: ObservableObject {
         defer { isSendingPrompt = false }
 
         guard await ensureActiveSession() else {
-            return
+            return false
         }
 
         guard await ensureModelSelectionReady() else {
-            return
+            return false
         }
 
         let modelForRequest = selectedModelId
@@ -1517,13 +1546,13 @@ final class AppState: ObservableObject {
                 let message = "Deep Think requires a Gemini 2.5+ or Gemini 3+ reasoning model. Change model or disable Deep Think."
                 lastError = message
                 status = .error(message: message)
-                return
+                return false
             }
         }
         let sessionForRequest = activeSessionId
         let memoryModeForRequest = memoryMode.rawValue
         let executionModeForRequest = executionMode.rawValue
-        let inputPathsForRequest = droppedFilePaths
+        let inputPathsForRequest = inputPaths
         let verbosityForRequest = responseVerbosity.rawValue
         let deepThinkForRequest = deepThinkEnabled
         let presentationStyleForRequest = UIThemeState.shared.responsePresentationStyle.rawValue
@@ -1534,7 +1563,7 @@ final class AppState: ObservableObject {
         toolCallCleanupTask?.cancel()
         toolCallCleanupTask = nil
         pendingHistoryLoadToken = UUID()
-        currentInput = ""
+        if fromComposer { currentInput = "" }
         
         // Add user message
         let userMessage = Message.user(prompt)
@@ -1588,7 +1617,7 @@ final class AppState: ObservableObject {
                 geminiService: geminiService,
                 appState: self
             )
-            return
+            return true
         }
         #endif
 
@@ -1609,7 +1638,7 @@ final class AppState: ObservableObject {
         )
         if requestId == nil {
             activePromptExecutionMode = nil
-            if currentInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            if fromComposer, currentInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 currentInput = prompt
             }
             finalizeStreamingMessage(removeIfEmpty: true)
@@ -1622,6 +1651,7 @@ final class AppState: ObservableObject {
             }
             statusDetail = ""
         }
+        return requestId != nil
     }
 
     /// Updates the selected model identifier and persists it immediately.
@@ -2687,10 +2717,28 @@ final class AppState: ObservableObject {
     }
 
     /// Where inline approval cards send the owner's answer (the card never sees the IPC client).
-    var approvalResponder: any ApprovalResponding { ipcClient }
+    /// The host sends nothing when a card is answered, so once `tool.confirm` went out the
+    /// owner's answer is reported to `runEventStream` (T01 Q1; never `.timedOut`).
+    var approvalResponder: any ApprovalResponding {
+        ReportingApprovalResponder(base: ipcClient) { [weak self] approvalId, decision in
+            self?.runEventStream?.approvalAnswered(id: approvalId, decision: decision)
+        }
+    }
+
+    // MARK: - Redesign wiring (T13)
+
+    /// Redesign run events (T01). Nil until the app's run-event router attaches one.
+    var runEventStream: RunEventStream?
+
+    /// Every tool-call update as the host sent it, after `AppState` handled it (plan review,
+    /// receipts). Display wiring only: it can't change or answer anything.
+    var onToolCallObserved: (@MainActor (ToolCall) -> Void)?
 
     /// Backing service for the settings list of always-allowed shell commands.
     var shellAllowListService: any ShellAllowListing { ipcClient }
+
+    /// Backing service for Settings › Privacy › Saved memories (`memory.list` / `memory.delete`).
+    var memoryService: any MemoryListing { ipcClient }
 
     /// Handles a screen capture request from the backend.
     /// Automatically captures the screen via ScreenCaptureService and sends the result back.

@@ -1,0 +1,67 @@
+# Input area — copy deck
+
+Every user-facing string literal in the component logic, in source order, verbatim. `${...}` marks interpolated values. Template-literal copy (labels typed directly in markup) is in Composer.anatomy.md as quoted text.
+
+- Ask me anything…
+- Just do it
+- Describe the outcome. You approve a plan first…
+- Clarify, propose a plan, then apply
+- Ask, and each step gets explained…
+- Explains as it goes
+- skip the installers and keep anything from this week
+- Folder · 214 items
+- Folder · 64 items
+- Folder · git repo
+- Week 6 – Thermodynamics.key
+- School/Physics · Oct 15
+- School/Physics · Sep 2
+- Documents/Taxes · Apr 9
+- Week 6 slides.key
+- Lab notes.md
+- Safari · front window
+- link · developer.apple.com
+- Voice input cancelled
+- Add File or Folder…
+- Choose in Finder
+- Attach Finder Selection
+- 3 items selected in Finder
+- Read My Screen
+- Safari · front window only
+- Use Clipboard
+- Link · developer.apple.com/documentation…
+- Repeat Last Task
+- Clean up Downloads · 2 h ago
+- Open Terminal Panel
+- Live commands and history
+- Terminal panel opened
+- New Note from Reply
+- Saves the last answer to Notes
+- Saved to Notes · "Downloads cleanup"
+- Direct: just do it
+- Plan: propose, then apply
+- Teacher: explains as it goes
+- Turn Deep Think off
+- Deep Think on until you turn it off
+-  · from your next message
+- See attached
+- Sent · the agent will revise before asking again
+- Correction sent · applies from the next step
+- Editing your last message · sends as a new run
+- Hold fn to talk · / Commands · @ Files
+- ⏎ Send · ⇧⏎ Newline
+- ⌘. Stop · ⏎ Sends a correction
+- ⇧⏎ Newline
+- Approve or deny above, or type what to change
+- ⏎ Send
+- ↑ Edit last message · / Commands · @ Files
+- ↑↓ Choose · ⏎ Insert · Esc Close
+- Listening · release to stop · Esc cancels
+- Files and Folders
+- Quick Actions
+- Mode · for your next message
+- ${mode.label} · ${mode.sub} · ⌘1 ⌘2 ⌘3
+- Add a correction…
+- Reply, or tell it what to change…
+- 0:${String(Math.floor(v.talkT)).padStart(2, '0')}
+- Send correction ⏎
+- Send ⏎

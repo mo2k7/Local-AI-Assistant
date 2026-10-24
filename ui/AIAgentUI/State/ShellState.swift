@@ -57,6 +57,9 @@ struct ShellRun: Identifiable, Equatable, Sendable {
     let command: String
     let background: Bool
     let startedAt: Date
+    /// The folder `shell.run` named, absolute, or "". Display only (the Terminal tab's meta
+    /// line while the command runs); the finished folder is `shell.done`'s `cwd`.
+    let startCwd: String
     /// `command` with invisible, direction-changing and control characters drawn visibly.
     /// Computed once.
     let displayCommand: String
@@ -81,12 +84,14 @@ struct ShellRun: Identifiable, Equatable, Sendable {
     private var display: ShellDisplayBuffer
 
     init(id: String, sessionId: String, command: String, background: Bool, startedAt: Date,
+         startCwd: String = "",
          displayWindowBytes: Int = ShellDisplayBuffer.defaultWindowBytes) {
         self.id = id
         self.sessionId = sessionId
         self.command = command
         self.background = background
         self.startedAt = startedAt
+        self.startCwd = startCwd.hasPrefix("/") ? startCwd : ""
         self.displayCommand = ApprovalDisplayText.visible(command)
         self.display = ShellDisplayBuffer(windowBytes: displayWindowBytes)
     }
@@ -263,6 +268,14 @@ final class ShellState: ObservableObject {
     @Published private(set) var stalledStopIds: Set<String> = []
     /// The drawer's body is showing. A new run opens it; the owner can collapse it.
     @Published var isDrawerOpen = false
+
+    /// Views other than the drawer that show streaming output (the Terminal tab, T06 request 5).
+    /// They add themselves while on screen (`addOutputObserver` / `removeOutputObserver`).
+    private(set) var outputObservers = 0
+
+    func addOutputObserver() { outputObservers += 1 }
+
+    func removeOutputObserver() { outputObservers = max(0, outputObservers - 1) }
     /// History is collapsed until the owner opens it.
     @Published var isHistoryExpanded = false
 
@@ -336,10 +349,11 @@ final class ShellState: ObservableObject {
     // MARK: Driven by the shell engine / IPC handler
 
     /// A run began. Opens the drawer. Announcing the same run again changes nothing.
-    func runStarted(runId: String, sessionId: String, command: String, background: Bool = false) {
+    func runStarted(runId: String, sessionId: String, command: String, background: Bool = false,
+                    cwd: String = "") {
         guard !runId.isEmpty, run(id: runId) == nil else { return }
         runs.append(ShellRun(id: runId, sessionId: sessionId, command: command, background: background,
-                             startedAt: Date(), displayWindowBytes: displayWindowBytes))
+                             startedAt: Date(), startCwd: cwd, displayWindowBytes: displayWindowBytes))
         isDrawerOpen = true
         flushNow()
     }
@@ -414,7 +428,8 @@ final class ShellState: ObservableObject {
                 runId: runId,
                 sessionId: (event.payload["session_id"] as? String) ?? "",
                 command: (event.payload["command"] as? String) ?? "",
-                background: (event.payload["background"] as? Bool) ?? false)
+                background: (event.payload["background"] as? Bool) ?? false,
+                cwd: (event.payload["cwd"] as? String) ?? "")
         case "stop":
             if let runId = event.payload["run_id"] as? String { stopRequestedByBackend(runId: runId) }
         case "end":
@@ -428,9 +443,10 @@ final class ShellState: ObservableObject {
 
     /// Streaming output changed what is shown. Re-renders at most `1 / notifyInterval` times a
     /// second: the first change after a quiet spell goes out at once, later ones wait for one
-    /// trailing flush. Nothing is sent while the drawer is collapsed (nothing shows the output).
+    /// trailing flush. Nothing is sent while nothing shows the output: the drawer is collapsed
+    /// and no other view (the full window's Terminal tab) has registered as an observer.
     private func noteStreamingChange() {
-        guard isDrawerOpen else { return }
+        guard isDrawerOpen || outputObservers > 0 else { return }
         notifyDirty = true
         let elapsed = now() - lastNotify
         if elapsed >= notifyInterval {

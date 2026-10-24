@@ -1,0 +1,264 @@
+# Command palette (variant b) — copy deck
+
+Every user-facing string literal in the component logic, in source order, verbatim. `${...}` marks interpolated values. Template-literal copy (labels typed directly in markup) is in Palette.anatomy.md as quoted text.
+
+- Current Task
+- For What's on Screen
+- Recent Tasks
+- Recent Files
+- Ask the Agent
+- Gemini 2.5 Pro
+- find my tax return from last year
+- ${title}: ${label}
+-  · from your next message
+- Just do it. Risky steps still ask you first.
+- Clarify, look around, propose a plan, then apply it after you approve.
+- Explains each step as it goes.
+- Mode: 
+- Thinking Level
+- Fastest replies. Fine for simple file tasks.
+- The default balance of speed and care.
+- Slower and more careful. Deep Think uses this level.
+- Best for multi-step tasks and planning.
+- Gemini 2.5 Flash
+- Faster and cheaper. Weaker at long plans.
+- Follows macOS.
+- Always light.
+- Always dark.
+- Stop Task
+- Cancels du -sh · nothing on disk has changed
+- cancel halt kill
+- Stop sent · the current step is cancelled
+- Clean up Downloads · running for 7.2s
+- $ du -sh ~/Downloads/* | sort -rh | head -5\n3.2G  Xcode_26.0.1.xip\n1.1G  Docker.dmg
+- Cancels the running command. It only reads sizes, so nothing on disk has changed. Finished steps stay on the timeline.
+- Running command
+- Changed so far
+- Pause After This Step
+- Lets du -sh finish, then waits for you
+- hold wait
+- Pauses after du -sh finishes
+- The current command finishes. The agent then waits before its next step. Resume from the timeline or from here.
+- Next step
+- Check which files are open
+- ⌘⇧P again
+- Send a Correction…
+- Type in the field · applies from the next step
+- steer change tell
+- Type your correction in the field below
+- Your words land on the timeline as a You step. The agent reads them before its next step and says what it changed.
+- Skip the installers and keep anything from this week.
+- Summarize This Page
+- Safari · Swift Concurrency | Apple Developer
+- Ask in Teacher
+- New task in Teacher: Summarize this page
+- safari web read tldr
+- Queued after the current task
+- New task: Summarize this page
+- Swift Concurrency | Apple Developer
+- Page text only, no screenshot
+-  · Deep Think 
+- Starts a new task. Reading a page never needs approval.
+- Attach Finder Selection
+- 3 files in ~/Documents/School/Physics
+- files selected add
+- Attached 3 files to your next message
+- Selected in Finder
+- 412 KB
+- Week 6 – Thermodynamics.key
+- 18.4 MB
+- Lab notes.md
+- 6 KB
+- Attached files are read only when the agent needs them.
+- Read My Screen
+- Front window only · Safari
+- screenshot ocr capture
+- Screen attached to your next message
+- Safari, front window
+- Screenshot and text recognition, on this Mac
+- Screen Recording · granted
+- The capture is attached to your next message. It is never sent on its own.
+- Switch Mode…
+-  now
+-  · applies to your next message
+- direct plan teacher
+- Deep Think
+- On · stays on until you turn it off
+- Turn Off
+- Turn On
+- reasoning slow careful think
+- Deep Think 
+- on until you turn it off
+- Thinks longer before acting. Every message uses the High thinking level until you turn it off.
+- Applies to
+- Every message
+- /deep in the field
+- New Note from Reply
+- Saves the last answer to Notes
+- save summary
+- Saved to Notes · "Downloads cleanup"
+- Done. All 38 files are in Archive/2026-10, and Downloads went from 9.4 GB to 3.3 GB.
+- Note title
+- Downloads cleanup
+- files, cleanup
+- Open Terminal Panel
+- 1 command running
+- 12 commands today · last exit 0
+- shell console commands history
+- Terminal panel opened
+- $ du -sh ~/Downloads/* | sort -rh | head -5\n3.2G  Xcode_26.0.1.xip
+- $ du -sh ~/Downloads/* | sort -rh | head -5\n…5 lines · exit 0 · 2.4s
+- Every command the agent runs, live, with exit status and duration. History is collapsed by default.
+- Clean up Downloads
+- Direct · Today 9:41
+- Run Again
+- New task: Clean up Downloads
+- archive files
+- Opened receipt · Clean up Downloads
+- 13.8s · 6 steps
+- 38 files moved to Archive/2026-10
+- Searched ~/Downloads
+- Ran du -sh … | head -5
+- Checked open files
+- Approved once
+- Moved 38 files
+- Not verified: Q3-Board-Deck.key was open in Keynote, so its checksum was not compared.
+- Study guide from Week 6 slides
+- Teacher · Yesterday
+- New task: Study guide from Week 6 slides
+- physics thermodynamics flashcards midterm
+- Opened receipt · Study guide
+- 1:12 · 9 steps
+- Note: Thermodynamics study guide, 2 pages and 24 flashcards
+- Found 3 decks in School/Physics
+- Read Week 6 – Thermodynamics.key
+- Wrote the study guide
+- Made 24 flashcards
+- Run tests in ~/Code/ledger
+- Direct · Monday
+- New task: Run tests in ~/Code/ledger
+- swift test code
+- Opened receipt · Run tests
+- 41.0s · 4 steps
+- 2 of 118 tests failed
+- $ swift test\n✗ testCurrencyRounding\n✗ testImportCSVWithBOM\nExecuted 118 tests, with 2 failures
+- Open in Viewer
+- Opened 
+-  in the viewer
+- Attached 
+- KEY · 24 slides
+- Keynote presentation
+- Oct 15, 2026
+- PDF · 6 pages
+- PDF document
+- Sep 2, 2026
+- PHYS 210 · Thermal Physics. Midterm on Nov 4 covers chapters 1 to 6.
+- PDF · 14 pages
+- 2.1 MB
+- Apr 9, 2026
+- New Session
+- Starts empty · this one is kept
+- chat start fresh
+- New session started
+- Opens an empty timeline. This session stays in your history with its receipts.
+- Switch Session…
+- 14 sessions
+- history open recent
+- Session list opened
+- Every session with its title, mode and last activity.
+- Open Notes Panel
+- 23 notes · 4 pinned
+- study flashcards guides
+- Notes panel opened
+- Summaries, study guides, tables, flashcards and cheat sheets the agent made.
+- Show Audit Log
+- Every action, approval and change
+- log history privacy record
+- Audit log opened
+- A local record of every tool call, approval, denial and file change, with timestamps.
+- Clear Messages
+- Clears this timeline · receipts are kept
+- reset delete chat
+- Messages cleared · receipts kept
+- Removes the conversation from this session. Receipts and the audit log are not affected.
+- Opens Settings › Tool Permissions › 
+- You don’t need to choose a tool. Describe the task and the agent picks one.
+- Find, read, inspect, propose changes, apply
+- Writes to
+- 4 granted folders
+- Asks before
+- Move, rename, copy, delete
+- To Trash only
+- find read move rename
+- Run terminal commands
+- Outside allowed folders
+- Asks first
+- Touch ID every time
+- terminal command bash zsh
+- Search and read pages
+- Never, for reading
+- browse internet search
+- Read Screen
+- Screenshot and text recognition
+- Front window by default
+- screenshot ocr
+- Summaries, guides, flashcards, tables
+- On this Mac
+- Computer Use
+- Operates other apps with its own cursor
+- Before each new app
+- You take over
+- Any key or mouse move
+- Accessibility · granted
+- click type automate cursor apps
+- Opens Settings › 
+- Opens in Settings.
+- gemini llm ai
+- reasoning effort
+- Granted Folders
+- 4 folders · Downloads, Documents, Desktop, Code
+- ~/Downloads, ~/Documents, ~/Desktop, ~/Code
+- Read only
+- access permission write
+- Tool Permissions
+- 6 Always Allow rules · revocable
+- 6 Always Allow
+- Move within ~/Downloads · Today
+- always allow rules revoke
+- Shell Rules
+- Allowed folders · network · sudo with Touch ID
+- Allowed folders
+- ~/Code, ~/Downloads
+- Touch ID
+- sudo terminal network
+- Privacy and Audit Log
+- Kept 90 days on this Mac
+- Audit log
+- Kept 90 days
+- On this Mac only
+- data log retention
+- dark light theme
+- Clean up Downloads · 7.2s
+- Safari · Finder
+- No commands match
+- Send as a correction to the current task
+- New task · 
+-  · Deep Think
+- Send Correction
+- Queue as New Task
+- Ask in Plan
+- New task in Plan: 
+- Correction sent · applies from the next step
+- New task: 
+- Sends as a correction to: Clean up Downloads
+- Starts a new task
+- From the next step
+- Shows as
+- A You step on the timeline
+- None attached
+- Anything risky still stops and asks you first.
+- plToast 2.3s ease forwards
+- Filter 
+- Search, or type a correction…
+- Search actions, tasks and files, or ask…
+- esc Back

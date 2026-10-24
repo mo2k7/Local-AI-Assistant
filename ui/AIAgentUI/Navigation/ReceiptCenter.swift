@@ -1,0 +1,217 @@
+//
+//  ReceiptCenter.swift
+//  AIAgentUI
+//
+//  Redesign T13 (integration) for T10's task receipt.
+//
+//  - `RunEvent.finished(receipt)` → the receipt is shown at the end of its run in the
+//    timeline (`TimelineReceiptSlot`) and, when the panel is hidden, posted once as a
+//    notification (`ReceiptNotifier`, which never requests permission).
+//  - The receipt's actions are wired to the app's existing paths (`actions(for:)`).
+//  - Undo goes through `Journal` → `UnavailableUndoBackend` until BACKEND.md R5 (C9):
+//    Swift never moves a file back.
+//  - Export writes only the file the owner picks in a save panel.
+//
+//  The live backend sends no receipt yet (BACKEND.md R5), so in production nothing here has
+//  data to show; every path is wired for when it does.
+//
+
+import Foundation
+import SwiftUI
+#if os(macOS)
+import AppKit
+import UniformTypeIdentifiers
+#endif
+
+@MainActor
+final class ReceiptCenter: ObservableObject {
+    static let shared = ReceiptCenter()
+
+    /// Receipts by id, newest last in `order`.
+    @Published private(set) var receipts: [UUID: TaskReceipt] = [:]
+    /// The run (its owner message row id) each receipt ends.
+    @Published private(set) var receiptForRun: [UUID: UUID] = [:]
+    private var order: [UUID] = []
+    private static let capacity = 32
+
+    /// The app's journal (read model; undo is the backend's, C9).
+    let journal = Journal(undoBackend: UnavailableUndoBackend())
+
+    #if os(macOS)
+    /// Posts when the panel is hidden. Never requests notification permission (T12 does).
+    lazy var notifier = ReceiptNotifier.live(isPanelHidden: { !FloatingPanelController.shared.isVisible })
+    #endif
+
+    /// The owner message row the next receipt belongs to (the run that just ended).
+    var currentRunRowID: @MainActor () -> UUID? = {
+        ChatState.shared.messageRows.last { $0.role == .user }?.id
+    }
+
+    init() {}
+
+    // MARK: Events
+
+    /// A task finished with a journal-built receipt (`RunEvent.finished`).
+    func taskFinished(_ receipt: TaskReceipt) {
+        store(receipt)
+        if let run = currentRunRowID() { receiptForRun[run] = receipt.id }
+        #if os(macOS)
+        let notifier = notifier
+        Task { @MainActor in await notifier.taskFinished(receipt) }
+        #endif
+    }
+
+    func receipt(forRun runRowID: UUID?) -> TaskReceipt? {
+        guard let runRowID, let id = receiptForRun[runRowID] else { return nil }
+        return receipts[id]
+    }
+
+    func receipt(id: UUID) -> TaskReceipt? { receipts[id] }
+
+    /// The receipt a notification identifier (`com.aiagent.receipt.<uuid>`) names.
+    func receipt(forNotificationIdentifier identifier: String) -> TaskReceipt? {
+        let prefix = ReceiptNotifier.notificationCategory + "."
+        guard identifier.hasPrefix(prefix), let id = UUID(uuidString: String(identifier.dropFirst(prefix.count)))
+        else { return nil }
+        return receipts[id]
+    }
+
+    // MARK: Actions
+
+    /// Every receipt action, wired to the app's existing paths. `placement` decides which
+    /// controls apply (the window has no "open window" button).
+    func actions(for receipt: TaskReceipt, placement: ReceiptPlacement) -> ReceiptActions {
+        let title = receipt.title
+        var actions = ReceiptActions()
+        // No re-run IPC exists: the prompt goes back into the composer and the owner sends it
+        // (as the timeline's Run Again does). Nothing starts on its own, so it returns false.
+        actions.wayForward = { _ in Self.refillComposer(with: title) }
+        actions.openInTerminal = { AppNavigation.shared.openFullWindow(tab: .terminal) }
+        actions.openCreated = { item in Self.openCreated(item) }
+        actions.shareExport = { kind, text in await Self.shareExport(kind, text) }
+        actions.undoCompleted = { [weak self] updated in self?.store(updated) }
+        if placement == .window {
+            actions.selectWindowTab = { tab in Self.selectWindowTab(tab) }
+        } else {
+            actions.openWindow = { AppNavigation.shared.openReceiptWindow(receipt) }
+        }
+        // `selectHistoryItem` needs BACKEND.md R5 `task.receipt`; `dismiss` is the notification
+        // card's, which the app doesn't show (the system notification covers a hidden panel).
+        return actions
+    }
+
+    private static func refillComposer(with prompt: String) -> Bool {
+        let chat = ChatState.shared
+        if chat.currentInput.isEmpty { chat.currentInput = prompt }
+        #if os(macOS)
+        FloatingPanelController.shared.show()
+        #endif
+        return false
+    }
+
+    private static func selectWindowTab(_ tab: ReceiptWindowTab) {
+        switch tab {
+        case .timeline: AppNavigation.shared.openFullWindow(tab: .timeline)
+        case .terminal: AppNavigation.shared.openFullWindow(tab: .terminal)
+        case .receipt: break
+        }
+    }
+
+    private func store(_ receipt: TaskReceipt) {
+        if receipts[receipt.id] == nil { order.append(receipt.id) }
+        receipts[receipt.id] = receipt
+        while order.count > Self.capacity {
+            let dropped = order.removeFirst()
+            receipts[dropped] = nil
+            receiptForRun = receiptForRun.filter { $0.value != dropped }
+        }
+    }
+
+    // MARK: Created › Open
+
+    static func openCreated(_ item: CreatedItem) {
+        #if os(macOS)
+        switch item.kind {
+        case .note:
+            NotesPanelController.shared.show()
+        case .file, .folder:
+            // Reveal only (read-only): nothing is opened, run or moved.
+            let path = (item.location as NSString).expandingTildeInPath
+            guard path.hasPrefix("/") else { return }
+            NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
+        }
+        #endif
+    }
+
+    // MARK: Share and Export
+
+    /// Markdown / PDF go to the file the owner picks in a save panel (never a fixed path);
+    /// Share hands the summary to the system share sheet. Returns the confirmation line, or
+    /// nil when cancelled.
+    static func shareExport(_ kind: ReceiptShareKind, _ text: ReceiptExportText) async -> String? {
+        #if os(macOS)
+        switch kind {
+        case .copySummary:
+            return nil                      // done in place by the receipt
+        case .exportMarkdown:
+            guard let url = savePanelURL(name: text.suggestedName, type: .init(filenameExtension: "md") ?? .plainText)
+            else { return nil }
+            do {
+                try Data(text.markdown.utf8).write(to: url, options: .atomic)
+                return "Saved \(url.lastPathComponent) to \(displayFolder(url))."
+            } catch {
+                return "Couldn’t save the receipt: \(error.localizedDescription)"
+            }
+        case .exportPDF:
+            guard let url = savePanelURL(name: text.suggestedName, type: .pdf) else { return nil }
+            do {
+                try pdfData(for: text.markdown).write(to: url, options: .atomic)
+                return "Saved \(url.lastPathComponent) to \(displayFolder(url))."
+            } catch {
+                return "Couldn’t save the receipt: \(error.localizedDescription)"
+            }
+        case .share:
+            guard let view = NSApp.keyWindow?.contentView else { return nil }
+            let picker = NSSharingServicePicker(items: [text.summary])
+            picker.show(relativeTo: CGRect(x: view.bounds.midX, y: view.bounds.midY, width: 1, height: 1),
+                        of: view, preferredEdge: .minY)
+            return nil
+        }
+        #else
+        return nil
+        #endif
+    }
+
+    #if os(macOS)
+    private static func savePanelURL(name: String, type: UTType) -> URL? {
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [type]
+        panel.canCreateDirectories = true
+        panel.nameFieldStringValue = name
+        return panel.runModal() == .OK ? panel.url : nil
+    }
+
+    private static func displayFolder(_ url: URL) -> String {
+        let folder = url.deletingLastPathComponent().path
+        let home = NSHomeDirectory()
+        return folder.hasPrefix(home) ? "~" + folder.dropFirst(home.count) : folder
+    }
+
+    /// A simple one-column PDF of the receipt's text.
+    static func pdfData(for text: String) -> Data {
+        let width: CGFloat = 540
+        let view = NSTextView(frame: CGRect(x: 0, y: 0, width: width, height: 10))
+        view.string = text
+        view.font = NSFont.systemFont(ofSize: 11)
+        view.textContainerInset = NSSize(width: 36, height: 36)
+        view.isVerticallyResizable = true
+        view.sizeToFit()
+        if let container = view.textContainer, let manager = view.layoutManager {
+            manager.ensureLayout(for: container)
+            let used = manager.usedRect(for: container)
+            view.setFrameSize(NSSize(width: width, height: used.height + 72))
+        }
+        return view.dataWithPDF(inside: view.bounds)
+    }
+    #endif
+}

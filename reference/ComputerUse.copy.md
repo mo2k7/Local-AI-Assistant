@@ -1,0 +1,81 @@
+# Computer use (variant b) — copy deck
+
+Every user-facing string literal in the component logic, in source order, verbatim. `${...}` marks interpolated values. Template-literal copy (labels typed directly in markup) is in ComputerUse.anatomy.md as quoted text.
+
+- Oct 2
+- Whole Foods
+- Oct 4
+- Oct 9
+- Oct 13
+- Apple Store
+- Oct 17
+- Blue Bottle
+- Oct 21
+- Read 6 receipts in ~/Documents/Receipts
+- Open the October sheet in Budget 2026
+- Enter the 6 receipts
+- Check the total: $412.63
+- Email the sheet to Sam
+- Write the receipt
+- Waiting for you
+- Uniqlo is a gift, put it under Gifts
+- linear-gradient(150deg,#1D2838 0%,#2A2440 55%,#151820 100%)
+- linear-gradient(150deg,#C9D6E8 0%,#D9D2E6 55%,#E9E2D6 100%)
+- Receipt-${r[1].replace(/\s+/g, '')}-${r[0].replace(' ', '')}.pdf
+- Paused · you’re in control
+- opacity 200ms
+- AI Agent · 
+- ${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}
+- Done · 6 steps · 18.2s
+- Sheet filled, total checked, sent to Sam
+- Stopped · you didn’t allow sending
+- The email is still a draft in Mail. Nothing was sent.
+- Stopped at step ${step + 1} of 6
+- Nothing after this point ran. Rows already typed stay in the sheet.
+- The agent stopped at step ${step + 1} and won’t touch anything until you hand back.
+- Waiting for your approval
+- Step 5 of 6 · Send the October budget to Sam
+- Step ${step + 1} of 6 · ${Component.STEPS[step]}
+- Reading receipt ${scanK + 1} of 6
+- Opening the October sheet
+- Typing ${R2[ai][1]} · $${R2[ai][3]} in row ${ai + 2}
+- Total matches the receipts: $412.63
+- Checking the total
+- Sending to Sam
+- Writing the email to Sam
+- Writing the receipt
+-  · Next: ${R2[ni][1]}
+- Open Receipt
+- Receipt opened in the panel
+- Overlay closed
+- Hand Back
+- The agent continues from where it stopped
+- Stop the task · ⌘⌥Esc
+- Pause after this action
+- Take Over
+- Correction sent · applies from the next action
+- Enter the 6 receipts · ${ai} of 6 done
+- AI Agent is waiting for your approval
+- AI Agent is using Numbers · ⌘⌥Esc stops it
+- Computer Use · Mail
+- Send “October budget” to Sam
+- Click Send in Mail. Sam gets the email with Budget 2026.numbers attached.
+- Exact action
+- Mail › New Message › Send
+- To: sam.kim@hey.com · Subject: October budget
+- Attachment: Budget 2026.numbers (284 KB)
+- Mail · sam.kim@hey.com
+- The email leaves your Mac and lands in Sam’s inbox.
+- Can’t unsend once it leaves Mail.
+- Accessibility, to click in Mail
+- You asked me to send the finished sheet to Sam.
+- Step 5 of 6 · Budget from receipts
+- The agent stopped at step ${step + 1} of 6 and won’t touch anything until you hand back.
+- Done · 6 of 6
+- Stopped · ${nDone} of 6 done
+- Paused · step ${step + 1} of 6
+- Waiting for you · step 5 of 6
+- Step ${step + 1} of 6 · ${(c).toFixed(1)}s
+- Tell it what to do differently when you hand back…
+- Tell it what to change before sending…
+- Tell the agent what to change…

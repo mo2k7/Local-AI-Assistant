@@ -34,7 +34,8 @@ struct MainPanelView: View {
     @ObservedObject var themeState: UIThemeState = .shared
     @ObservedObject var connectionState: ConnectionState = .shared
     @ObservedObject var permissionsManager = PermissionsManager.shared
-    @State private var showSettingsSheet = false
+    /// Where surfaces send the owner next: the palette, Settings at a pane / rule, the log (T13).
+    @ObservedObject var navigation: AppNavigation = .shared
     @State private var showRenameSessionSheet = false
     @State private var showSessionManagerSheet = false
     @State private var renameSessionDraft = ""
@@ -43,11 +44,21 @@ struct MainPanelView: View {
     @State private var pendingSessionDeleteTarget: SessionDeleteTarget?
     @State private var isSessionDeleteDialogPresented = false
     @State private var isDeletingSelectedSessions = false
-    @State private var isHeaderHovered = false
-    @State private var pendingHeaderHideTask: Task<Void, Never>?
+    @State private var isContextPopoverOpen = false
+    @State private var showFilePicker = false
+    /// What this session saw of each run (tool calls, timings, outcomes) for the live log.
+    /// Shared with the full window's Timeline tab (T13).
+    @ObservedObject private var recorder: TimelineRunRecorder = .shared
+
+    /// The Settings overlay (`InlineSettingsView`), opened from More, the startup overlay,
+    /// the palette and the approval card's "Edit in Settings".
+    private var showSettingsSheet: Binding<Bool> {
+        Binding(get: { navigation.isInlineSettingsPresented },
+                set: { navigation.isInlineSettingsPresented = $0 })
+    }
     
     // MARK: - Body
-    
+
     var body: some View {
         ZStack {
             // Main panel content
@@ -55,41 +66,71 @@ struct MainPanelView: View {
             // The drawingGroup modifier flattens views into a Metal texture which breaks
             // the macOS Input Method framework, causing the yellow "prohibited input" banner.
             VStack(spacing: 0) {
-                // Header — matches AmbientHeader.jsx (48pt row, ambient ring,
-                // session metadata, Notes/Clear/Menu 28pt circular buttons).
-                headerView
-                    .sectionFade(edge: .bottom, height: 6)
+                // Header (TimelinePanelv2 anatomy, 52 pt): ring, title, live status,
+                // context pill, More (every former header and menu action).
+                TimelineHeaderView(
+                    appState: appState,
+                    chatState: chatState,
+                    connectionState: connectionState,
+                    recorder: recorder,
+                    permissionsManager: permissionsManager,
+                    isContextPopoverOpen: $isContextPopoverOpen
+                ) {
+                    moreMenuItems
+                }
+                .zIndex(2)
 
-                // Content area — WelcomeView or MessageListView.
-                MainContentAreaView(appState: appState)
+                Rectangle()
+                    .fill(Theme.glassStroke)
+                    .frame(height: Theme.Size.hairline)
 
-                // Input area — Composer.jsx port.
-                MainInputAreaView(appState: appState, isFileDropTargeted: $isFileDropTargeted)
-                    .sectionFade(edge: .top, height: 8)
+                // The live log (or the welcome state) and the terminal drawer.
+                MainContentAreaView(appState: appState, recorder: recorder)
 
-                // Developer status bar (memory · verbosity · model) — matches
-                // StatusBar.jsx.
-                StatusBarView(
-                    isConnected: connectionState.isConnected,
-                    memoryLabel: appState.memoryMode.displayName,
-                    verbosityLabel: appState.responseVerbosity.displayName,
-                    modelLabel: appState.selectedModel.resolvedDisplayName
+                // Composer (Surface 02 · 1b).
+                MainInputAreaView(
+                    appState: appState,
+                    recorder: recorder,
+                    isFileDropTargeted: $isFileDropTargeted,
+                    showFilePicker: $showFilePicker,
+                    allowsEscapeToStop: allowsEscapeToStop
                 )
             }
+            .overlay(alignment: .topTrailing) {
+                if isContextPopoverOpen {
+                    ZStack(alignment: .topTrailing) {
+                        // Click anywhere else to close.
+                        Color.clear
+                            .contentShape(Rectangle())
+                            .onTapGesture { isContextPopoverOpen = false }
+                        TimelineContextPopover(appState: appState, connectionState: connectionState) {
+                            isContextPopoverOpen = false
+                            showFilePicker = true
+                        }
+                        .padding(.top, 48)
+                        .padding(.trailing, 10)
+                        .transition(.riseIn())
+                    }
+                    #if os(macOS)
+                    .onExitCommand { isContextPopoverOpen = false }
+                    #endif
+                }
+            }
+            .motionAnimation(Motion.rise, value: isContextPopoverOpen)
             #if os(macOS)
             .frame(
-                minWidth: ThemeConstants.panelMinWidth,
-                idealWidth: ThemeConstants.panelWidth,
+                minWidth: Theme.Size.panelMinWidth,
+                idealWidth: Theme.Size.panelIdealWidth,
                 maxWidth: .infinity,
-                minHeight: ThemeConstants.panelMinHeight,
-                idealHeight: ThemeConstants.panelHeight,
+                minHeight: Theme.Size.panelMinHeight,
+                idealHeight: Theme.Size.panelIdealHeight,
                 maxHeight: .infinity
             )
-            .glassBase()
+            .glassShell(radius: Theme.Radius.panel, depth: .base)
             .overlay(
-                RoundedRectangle(cornerRadius: ThemeConstants.cornerRadiusMedium)
+                RoundedRectangle(cornerRadius: Theme.Radius.panel, style: .continuous)
                     .stroke(
-                        isFileDropTargeted ? Color.primaryBlue.opacity(0.65) : Color.clear,
+                        isFileDropTargeted ? Theme.accent.tint(65) : Theme.clear,
                         lineWidth: 2
                     )
             )
@@ -97,6 +138,11 @@ struct MainPanelView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(Color.panelBackground)
             #endif
+            .background(
+                TimelineRecorderDriver(
+                    appState: appState, chatState: chatState,
+                    connectionState: connectionState, recorder: recorder)
+            )
             .onDrop(
                 of: [UTType.fileURL.identifier],
                 isTargeted: $isFileDropTargeted,
@@ -104,7 +150,21 @@ struct MainPanelView: View {
             )
             // REMOVED: .drawingGroup(opaque: false, colorMode: .nonLinear)
             // This was causing the yellow prohibition banner on text input
-            
+
+            #if os(macOS)
+            // Command palette (⌘K, Surface 03 · 1b): above the panel content, below the
+            // permissions, startup, timeout and settings overlays. Its preview card is a
+            // child window. ⌘K reaches it through `PanelHotkeyRouter` (the Carbon hotkey
+            // consumes the key before any window sees it).
+            PaletteLiveHost(
+                model: navigation.palette,
+                appState: appState,
+                recorder: recorder,
+                snappedEdge: PanelPositionManager.shared.currentEdge,
+                openSettings: { link in navigation.openInlineSettings(link) }
+            )
+            #endif
+
             // Permissions overlay (rendered in ZStack instead of .sheet() because
             // .sheet() on NSPanel with hidden titlebar is invisible but modal)
             if permissionsManager.showPermissionsModal {
@@ -113,7 +173,7 @@ struct MainPanelView: View {
 
             // Startup overlay (shown during initialization — on top of permissions)
             StartupOverlay(appState: appState, onOpenSettings: {
-                showSettingsSheet = true
+                navigation.openInlineSettings()
             })
 
             if let timeoutNotice = appState.requestTimeoutNotice {
@@ -121,9 +181,19 @@ struct MainPanelView: View {
             }
 
             // Settings overlay (ZStack instead of .sheet() — NSPanel .sheet() can be invisible)
-            if showSettingsSheet {
-                OverlayContainer(isPresented: $showSettingsSheet, showsCloseButton: false) {
-                    InlineSettingsView(appState: appState, isPresented: $showSettingsSheet)
+            if navigation.isInlineSettingsPresented {
+                OverlayContainer(isPresented: showSettingsSheet, showsCloseButton: false) {
+                    // T11 Q2: a deep link (Edit in Settings, palette rows) lands on its pane,
+                    // scrolls to the rule or tool and pulses a rule.
+                    InlineSettingsView(appState: appState, isPresented: showSettingsSheet,
+                                       deepLink: $navigation.inlineSettingsDeepLink)
+                }
+            }
+
+            // "Show Log" on a failed run: the app's backend log, read only.
+            if navigation.isLogPresented {
+                OverlayContainer(isPresented: $navigation.isLogPresented) {
+                    BackendLogView(appState: appState)
                 }
             }
 
@@ -157,6 +227,23 @@ struct MainPanelView: View {
                 OverlayContainer(isPresented: $showSessionManagerSheet) {
                     sessionManagerSheet
                 }
+            }
+        }
+        .fileImporter(
+            isPresented: $showFilePicker,
+            allowedContentTypes: [.item],
+            allowsMultipleSelection: true
+        ) { result in
+            switch result {
+            case .success(let urls):
+                appState.addDroppedFiles(urls: urls)
+            case .failure(let error):
+                let message = "Failed to select files: \(error.localizedDescription)"
+                appState.lastError = message
+                // The error banner is gated on `chatState.status.isError`,
+                // so also flip the status into an error state — otherwise
+                // setting `lastError` alone never surfaces the banner (M-9).
+                chatState.status = .error(message: message)
             }
         }
         .alert(
@@ -205,97 +292,32 @@ struct MainPanelView: View {
             }
         }
     }
-    
-    // MARK: - Header View
-    
-    private var headerView: some View {
-        VStack(spacing: 0) {
-            #if os(iOS)
-            // Extra top padding on iOS to clear the status bar / notch / Dynamic Island
-            Spacer()
-                .frame(height: 0)
-                .safeAreaInset(edge: .top) { Color.clear.frame(height: 0) }
-            #endif
 
-            // Primary bar — matches AmbientHeader.jsx: 48pt tall, 14pt side
-            // padding, hairline bottom border + subtle top→bottom white
-            // gradient.
-            HStack(alignment: .center, spacing: 10) {
-                // Status-reactive ambient brain icon (AmbientRing).
-                AmbientAppIcon(status: chatState.status, isConnected: connectionState.isConnected)
-
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(appState.activeSessionTitle.isEmpty ? "AI Agent" : appState.activeSessionTitle)
-                        .font(.headline)
-                        .foregroundColor(.textPrimary)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                    Text(chatState.status.shortText)
-                        .font(.caption2)
-                        .foregroundColor(.textSecondary)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-
-                // Permission indicator (if missing permissions)
-                if !permissionsManager.allPermissionsGranted {
-                    PermissionIndicator()
-                }
-
-                // Notes toggle — 28pt circular, transparent background, fg-2 icon.
-                HeaderIconButton(
-                    systemName: appState.isNotesPanelVisible ? "note.text" : "note.text.badge.plus",
-                    iconColor: appState.isNotesPanelVisible ? .primaryBlue : .textSecondary,
-                    help: "Toggle Notes (Cmd+Shift+N)",
-                    action: { appState.toggleNotesPanel() }
-                )
-
-                // Clear-messages — matches AmbientHeader.jsx trash button.
-                HeaderIconButton(
-                    systemName: "trash",
-                    iconColor: .textSecondary,
-                    help: "Clear messages",
-                    action: { appState.clearMessages() }
-                )
-
-                // Menu button — matches AmbientHeader.jsx ellipsis.circle.
-                menuButton
-            }
-            .padding(.horizontal, 14)
-            .frame(height: 48)
-            .background(
-                LinearGradient(
-                    colors: [
-                        Color.white.opacity(0.40),
-                        Color.white.opacity(0.15),
-                    ],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
-            )
-            .overlay(alignment: .bottom) {
-                Rectangle()
-                    .fill(Color.glassStroke.opacity(0.6))
-                    .frame(height: 0.5)
-            }
-
-            // Hover-reveal badge tray
-            HeaderContextTray(appState: appState, isVisible: isHeaderHovered)
-        }
-        .background(Color.clear)
-        #if os(macOS)
-        .onHover { hovering in
-            setHeaderHover(hovering)
-        }
-        #endif
+    /// Esc stops a running task only when nothing else on screen owns Esc.
+    private var allowsEscapeToStop: Bool {
+        !(navigation.isInlineSettingsPresented || showRenameSessionSheet || showSessionManagerSheet
+          || isContextPopoverOpen || navigation.isLogPresented
+          || permissionsManager.showPermissionsModal || chatState.isSudoSetupSheetPresented
+          || appState.pendingDestructiveToolCall != nil || appState.requestTimeoutNotice != nil
+          || navigation.palette.isOpen)
     }
-    
-    // Badge properties moved to HeaderContextTray.swift
-    // Connection indicator embedded in AmbientAppIcon.swift
 
-    private var menuButton: some View {
-        Menu {
+    // MARK: - More menu
+
+    /// Everything the old header and its menu offered, now behind More.
+    @ViewBuilder
+    private var moreMenuItems: some View {
+        Button(action: { appState.toggleNotesPanel() }) {
+            Label(appState.isNotesPanelVisible ? "Hide Notes" : "Show Notes", systemImage: "note.text")
+        }
+
+        Divider()
+
+        sessionAndSettingsItems
+    }
+
+    @ViewBuilder
+    private var sessionAndSettingsItems: some View {
             Button(action: { Task { await appState.createNewSession() } }) {
                 Label("New Session", systemImage: "plus.rectangle.on.rectangle")
             }
@@ -507,43 +529,11 @@ struct MainPanelView: View {
                 Label("Permissions...", systemImage: "lock.shield")
             }
             
-            Button(action: { showSettingsSheet = true }) {
+            Button(action: { navigation.openInlineSettings() }) {
                 Label("Settings...", systemImage: "gearshape")
             }
-        } label: {
-            Image(systemName: "ellipsis.circle")
-                .font(.system(size: 15, weight: .medium))
-                .foregroundColor(.textSecondary)
-                .frame(width: 28, height: 28)
-                .background(Circle().fill(Color.clear))
-                .contentShape(Circle())
-        }
-        #if os(macOS)
-        .menuStyle(.borderlessButton)
-        #endif
-        .menuIndicator(.hidden)
-        // Force Menu recreation when relevant state changes — fixes iOS UIContextMenuInteraction
-        // caching stale content (the _UIReparentingView issue)
-        .id(menuIdentityKey)
     }
 
-    /// Combined identity key for the 3-dots Menu so iOS recreates it on state changes.
-    private var menuIdentityKey: String {
-        [
-            appState.selectedModelId,
-            appState.memoryMode.rawValue,
-            appState.responseVerbosity.rawValue,
-            appState.executionMode.rawValue,
-            appState.deepThinkEnabled.description,
-            appState.browseRestrictionProfile.rawValue,
-            themeState.responsePresentationStyle.rawValue,
-            themeState.streamingAnimationStyle.rawValue,
-            themeState.readableProHighContrastEnabled.description,
-            appState.activeSessionId,
-            String(appState.sessions.count),
-        ].joined(separator: "|")
-    }
-    
     private var currentModelDisplayName: String {
         appState.selectedModel.resolvedDisplayName
     }
@@ -743,27 +733,6 @@ struct MainPanelView: View {
 
 
 
-    private func setHeaderHover(_ hovering: Bool) {
-        pendingHeaderHideTask?.cancel()
-        pendingHeaderHideTask = nil
-
-        if hovering {
-            withAnimation(AnimationConstants.snappy) {
-                isHeaderHovered = true
-            }
-            return
-        }
-
-        pendingHeaderHideTask = Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(300))
-            guard !Task.isCancelled else { return }
-            withAnimation(AnimationConstants.fast) {
-                isHeaderHovered = false
-            }
-            pendingHeaderHideTask = nil
-        }
-    }
-
     private var sessionDeleteDialogTitle: String {
         guard let target = pendingSessionDeleteTarget else {
             return "Delete session?"
@@ -870,7 +839,7 @@ struct MainPanelView: View {
 
     /// Opens the Settings window
     private func openSettings() {
-        showSettingsSheet = true
+        navigation.openInlineSettings()
     }
 }
 
@@ -952,42 +921,6 @@ private struct SessionManagerRow: View {
                 #endif
         )
         .contentShape(Rectangle())
-        #if os(macOS)
-        .onHover { hovering in
-            withAnimation(.easeOut(duration: 0.12)) {
-                isHovered = hovering
-            }
-        }
-        #endif
-    }
-}
-
-// MARK: - Header Icon Button
-
-/// 28pt circular header button — matches the three transparent icon buttons
-/// in AmbientHeader.jsx (Notes, Clear, Menu).
-private struct HeaderIconButton: View {
-    let systemName: String
-    let iconColor: Color
-    let help: String
-    let action: () -> Void
-
-    @State private var isHovered: Bool = false
-
-    var body: some View {
-        Button(action: action) {
-            Image(systemName: systemName)
-                .font(.system(size: 13, weight: .medium))
-                .foregroundColor(iconColor)
-                .frame(width: 28, height: 28)
-                .background(
-                    Circle()
-                        .fill(isHovered ? Color.glassStroke.opacity(0.25) : Color.clear)
-                )
-                .contentShape(Circle())
-        }
-        .buttonStyle(.plain)
-        .help(help)
         #if os(macOS)
         .onHover { hovering in
             withAnimation(.easeOut(duration: 0.12)) {

@@ -29,6 +29,17 @@ final class FloatingPanelController: NSObject {
     
     /// Whether the panel is currently visible
     private(set) var isVisible: Bool = false
+
+    /// The floating panel window (the notes drawer and the palette card attach to it as
+    /// child windows; T08 Q2). Read only.
+    var window: NSWindow? { panel }
+
+    /// The panel is on screen and the key window (the owner is working in it): ⌘K then
+    /// opens the command palette instead of hiding the panel (`PanelHotkeyRouter`).
+    var isKeyAndVisible: Bool {
+        guard let panel, isVisible else { return false }
+        return panel.isKeyWindow && NSApp.isActive
+    }
     
     /// Position manager for edge snapping
     private let positionManager = PanelPositionManager.shared
@@ -107,6 +118,13 @@ final class FloatingPanelController: NSObject {
         
         // Position the panel
         positionPanel()
+        layoutWindowButtons()
+    }
+
+    /// Centres the traffic lights in the 52 pt header (T02 Q2, `TrafficLightLayout`).
+    private func layoutWindowButtons() {
+        guard let panel else { return }
+        TrafficLightLayout.apply(to: panel)
     }
     
     /// Creates the floating panel
@@ -212,6 +230,7 @@ final class FloatingPanelController: NSObject {
         }
         
         isVisible = true
+        layoutWindowButtons()
     }
     
     /// Hides the panel with animation
@@ -306,7 +325,13 @@ extension FloatingPanelController: NSWindowDelegate {
     func windowDidEndLiveResize(_ notification: Notification) {
         guard let panel = panel else { return }
         positionManager.panelResizeEnded(panel)
+        layoutWindowButtons()
     }
+
+    // AppKit lays the title bar out again on these; keep the buttons in the header.
+    func windowDidResize(_ notification: Notification) { layoutWindowButtons() }
+    func windowDidBecomeKey(_ notification: Notification) { layoutWindowButtons() }
+    func windowDidResignKey(_ notification: Notification) { layoutWindowButtons() }
     
     func windowWillClose(_ notification: Notification) {
         isVisible = false

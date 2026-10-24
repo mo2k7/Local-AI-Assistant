@@ -1,0 +1,203 @@
+# Settings (variant a) — copy deck
+
+Every user-facing string literal in the component logic, in source order, verbatim. `${...}` marks interpolated values. Template-literal copy (labels typed directly in markup) is in Settings.anatomy.md as quoted text.
+
+- Finds, reads, moves, renames and deletes files
+- Read and search files
+- Only inside your allowed folders
+- read and search your files
+- reads or searches your files
+- Move, rename and copy
+- Every change can be undone from the receipt
+- move, rename or copy files
+- moves, renames or copies files
+- Move to Trash
+- Put Back from the receipt or the Trash
+- move files to the Trash
+- moves files to the Trash
+- Delete permanently
+- Skips the Trash and can’t be undone
+- delete files permanently
+- deletes files permanently
+- Runs terminal commands in zsh
+- Commands in allowed folders
+- Read-only commands like ls and git status included
+- run commands in your allowed folders
+- runs commands in your allowed folders
+- Commands outside allowed folders
+- Anywhere else on this Mac
+- run commands outside your allowed folders
+- runs commands outside your allowed folders
+- Commands that use the network
+- curl, git push, brew install and similar
+- run commands that use the network
+- runs commands that use the network
+- Commands with sudo
+- Runs as administrator
+- run commands with sudo
+- runs commands with sudo
+- Computer Use
+- Operates other apps with its own cursor
+- Start using an app
+- Asks once per app in each task
+- start using an app
+- starts using an app
+- Click and type in that app
+- Any key or mouse move from you pauses it
+- click and type in an app you’ve let it use
+- clicks or types in an app you’ve let it use
+- Purchases and payments
+- App Store, Apple Pay and checkout pages
+- buy things or make payments
+- buys anything or makes a payment
+- Summaries, guides, flashcards and tables
+- Create and edit notes
+- Stored on this Mac
+- create and edit notes
+- creates or edits notes
+- Delete notes
+- delete notes
+- deletes notes
+- Searches and reads web pages
+- Search the web
+- search the web
+- searches the web
+- Open web pages
+- Read only, no forms
+- open web pages
+- opens web pages
+- Download files
+- Saved to ~/Downloads
+- download files
+- downloads files
+- System and Keychain
+- System Settings and saved passwords
+- Change System Settings
+- Privacy, network and login items
+- change System Settings
+- changes System Settings
+- Read passwords and tokens
+- From your login keychain
+- read passwords or tokens from your keychain
+- reads passwords or tokens from your keychain
+- Move PDFs into
+- from ~/Downloads only
+- from ~/Downloads and ~/Desktop
+- Approved Oct 12 · Tidy Downloads
+- Used 31 times · last today 10:41
+- git status --short
+- in ~/Code/Local-AI-Assistant
+- in any folder under ~/Code
+- Approved Oct 19 · Push the settings fix
+- Used 14 times · last today 09:02
+- swift test
+- in ~/Code/ledger
+- Approved Sep 30 · Add CSV export
+- Used 22 times · last Sunday
+- Click and type in
+- on canvas.ubc.ca only
+- on canvas.ubc.ca and ubc.ca
+- Approved Oct 8 · Submit Lab 1
+- Used 6 times · last Tuesday
+- Download from
+- into ~/Downloads
+- into ~/Downloads/GitHub
+- Approved Sep 21 · Install SwiftLint
+- Not used in 31 days
+- Gemini 2.5 Pro
+- This Session
+- Touch ID Required
+- Change “${a.label}” in ${t.name} from Never to Ask First. AI Agent will still ask with Touch ID each time.
+- Rule removed. ${r.verb} ${r.target} will ask again.
+- High-risk actions always ask with Touch ID
+- HIGH RISK
+- TOUCH ID
+- Ask First
+- ${t.name} reset to defaults.
+- ${r.alted ? r.alt : r.where} · ${r.used}
+- ${r.verb} ${r.target}
+- After 30 Days
+- After 90 Days
+- Read Only
+- Read and Change
+- ${f.p} removed. Tasks there will ask first.
+- Add Folder…
+- Added ${next} as Read Only.
+- App data and caches
+- SSH keys
+- Only through Read passwords and tokens, with Touch ID
+- Open AI Agent
+- Shows the floating panel from anywhere
+- ⌥ Space
+- Snap to screen edges
+- Open at login
+- Hide task receipts after 8 seconds
+- Only when everything succeeded. Receipts with problems stay until you dismiss them.
+- Play a sound when a task needs you
+- Gemini 2.5 Flash
+- Thinking level
+- Higher is slower and uses more tokens
+- Turn on Deep Think for new tasks
+- API key
+- Stored in your login keychain
+- Opened Replace API Key.
+- Memory and History
+- What it remembers between tasks
+- Keep task receipts
+- Undo needs the receipt
+- 30 Days
+- 90 Days
+- Audit log
+- Every tool call, approval, denial and file change, kept on this Mac
+- Show Audit Log
+- Opened the audit log.
+- Delete all history
+- Sessions, receipts and the audit log. Notes are kept.
+- Delete All History?
+- This removes 214 sessions, their receipts and the audit log from this Mac. Undo stops working for past tasks. Notes are kept.
+- History deleted. Notes were kept.
+- Sent to Gemini
+- Only what a task needs. Nothing is sent while AI Agent is idle.
+- Your messages, and names and contents of files a task reads
+- Screenshots of the app it’s operating during Computer Use
+- Never: passwords, keychain items, or files outside the task
+- Saved when you choose Always Allow on an approval card. Each rule covers exactly that action in that place. Anything different asks again.
+- Tool Permissions
+- Allowed Without Asking
+- ${act.length} Active
+- No rules yet.
+- Not Used Recently
+- Consider removing rules you no longer need.
+- AI Agent reads and changes files only inside these folders. Anything outside asks first.
+- Allowed Folders
+- Always Blocked
+- Can’t be added, even with approval.
+- ${na.filter(v => v === 'allow').length} allowed · ${na.filter(v => v === 'ask').length} ask first · ${na.filter(v => v === 'never').length} never
+- No rules for ${t.name}. Choosing Always Allow on an approval card adds one here.
+- Files can only be read and changed inside these.
+- Shared with Files. Commands outside them ask first.
+- What It Can Do
+- asks before it
+- ${t.name} AI Agent ${PH[v]} ${ph} ${a.label}
+- AI Agent
+- AI Agent can ${a.p1}.
+- AI Agent asks before it ${a.p3}.
+- AI Agent can’t ${a.p1}.
+- High-risk actions always ask with Touch ID.
+- ${r.verb} ${r.target} ${r.alted ? r.alt : r.where} without asking ${tool(r.tool).name}
+- It can ${r.verb.toLowerCase()}
+- ${r.alted ? r.alt : r.where} without asking.
+- . You may not need this anymore.
+- Without Asking
+- ${f.p} read change files
+- It can
+- files in
+- read and change
+- only read
+- It can only read files in ${f.p}.
+- It can read and change files in ${f.p}.
+- Outside these it asks first. ~/Library, ~/.ssh and keychains are always blocked.
+- ${n} rule${n > 1 ? 's' : ''}
+- Use Touch ID
+- Delete History
+- Or press Touch ID on your keyboard

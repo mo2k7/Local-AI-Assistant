@@ -619,7 +619,7 @@ private func makeInvisibleTestPanel() -> LiveOverlayPanel {
     model.apply(kind: "guard", payload: guardPayload())
     let value44 = model.controlButtons.map(\.action)
     #expect(value44 == ["undo", "take_over", "stop"])
-    let value45 = model.barTitle.hasPrefix("Paused — needs your OK")
+    let value45 = model.barTitle.hasPrefix("Paused · needs your OK")
     #expect(value45)
 }
 

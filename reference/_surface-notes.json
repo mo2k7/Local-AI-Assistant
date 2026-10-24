@@ -1,0 +1,195 @@
+{
+  "01 Main Panel": {
+    "id": "2a",
+    "label": "Live log",
+    "sec": {
+      "IDEA": "The thread shows only what has happened. The running step opens its own live view: scan progress, streaming terminal output, or moving file by file. When it finishes it folds back to one line with its result and duration. Only the current node moves. Approval arrives as a node on the thread, and the run waits there.",
+      "MOTION": "A finished node swaps the spinner for the tool icon with a 0.6→1 pop (.snappy 220 ms). Live views open with a 260 ms fade and 4 pt rise. Progress is linear per event. The current node emits a slow halo (1.6 s). The thread follows the live step; scrolling up stops following and shows Jump to Live.Reduced Motion: no halo, pop or rise. The spinner is a static arc and the timer still counts.",
+      "SWIFTUI": "`ScrollViewReader` + `scrollTo(liveID, anchor: .bottom)` while following. A bottom sentinel’s `.onAppear`/`.onDisappear` toggles following (macOS 14 safe). The live view is a `@ViewBuilder` per tool kind, driven by a `ToolProgress` enum from the host’s streamed events. Terminal: `Text(verbatim:)` lines, monospaced, last 6 shown. Halo: `.phaseAnimator`, gated by `accessibilityReduceMotion`."
+    },
+    "intro": "The chat with the agent: header context, streaming replies, inline tool activity and the thinking indicator. Round 2 takes the step timeline from 1b and makes it live: one continuous run you can play, pause, speed up, interrupt and approve. Round 1 is kept below for reference.",
+    "tips": [
+      "Grounded in the repo. BlueTheme tokens, the 20/12/8 radii, glass depth levels, AmbientRing and the brain mark are unchanged. Lucide stands in for SF Symbols.",
+      "Contrast. Secondary text goes from 55% to 60% opacity and accent text is mixed from #007AFF toward the label color, so both pass AA on glass.",
+      "Placeholders. The input is today's composer (surface 02 redesigns it). The approval card is a medium-risk first pass (surface 05 covers all three levels).",
+      "Size. 420 × 680 pt floating panel. The full-window layout follows once a direction is picked."
+    ],
+    "found": true
+  },
+  "02 Input Area": {
+    "id": "1b",
+    "label": "Controls under the text",
+    "sec": {
+      "IDEA": "The text gets the full width on top. Every control sits on one row inside the field below it: +, a mode pill, a Deep Think pill, then mic and send on the right. The mode is still always visible, just in a capsule tinted by mode. One rounded container holds the whole composer, which keeps the panel calm.",
+      "MOTION": "The mode pill opens a small menu with ⌘1–3 shown, and its tint crossfades 150 ms on change. Deep Think toggles its fill with a 150 ms fade. The send button takes the mode color when there is something to send.Reduced Motion: fades only.",
+      "SWIFTUI": "`VStack { attachments; TextField; HStack { controls } }` inside one `RoundedRectangle(12)` on `.thinMaterial`. Mode pill: `Menu` with `.menuStyle(.button)` and `.buttonStyle(.borderless)`, which gives native keyboard handling. Deep Think: `Toggle(.button)` persisted with `@AppStorage`."
+    },
+    "intro": "Round 2 (top) is the pick, 1b, refined inside the live panel. Round 1 is kept below. The field below the 2a Live log panel. All three options have the same behaviour: the mode is always visible, Deep Think stays on until you turn it off, voice is hold-to-talk with live words in the field, and six quick actions plus / commands, @ files and ↑ to edit. They differ in where the controls sit.",
+    "tips": [
+      "Plain by default. You picked both the shortcuts and \"keep it plain\", so the shortcuts never take up space. / and @ menus appear only when typed, and hints live in the small line under the field.",
+      "Talking. Hold the mic button, or hold fn (⌥ stands in for fn here; hover the panel first). Words land in the field in blue and turn into normal text on release. Nothing is sent until you press ⏎. Esc cancels.",
+      "Mode colors come from the repo's ModePicker: Direct blue, Plan purple, Teacher green. Deep Think uses the system's indigo info color."
+    ],
+    "found": true
+  },
+  "03 Command Palette": {
+    "id": "1b",
+    "label": "Preview beside the panel",
+    "sec": {
+      "IDEA": "The list stays inside the panel at full width, with subtitles, shortcuts and status chips. The preview is its own floating card attached to the panel’s side. When the panel is snapped to the right edge of the screen the card flips to the left. The panel keeps its size and the list never gets cramped.",
+      "MOTION": "List and card open together; the card slides 6 pt from the panel’s edge over 180 ms. If the panel sits flush against the screen edge, the card appears on the other side with the same motion mirrored.Reduced Motion: both fade in.",
+      "SWIFTUI": "List: a SwiftUI overlay inside the panel’s root `ZStack`. Preview: a second child `NSPanel` positioned from the parent frame, using the existing `EdgeSnapping.swift` snapped-edge state to choose the side. The selection lives in one `@Observable PaletteModel` shared by both windows."
+    },
+    "intro": "⌘K opens over the live log panel. Before you type it shows what's on screen, pinned commands, recent tasks and recent files, plus Stop and Pause while a task runs. Typing searches every action, tool and setting, grouped by type. Typing a sentence puts Ask the Agent at the top. A preview on the right describes the selected item before you act. The three options differ in where that preview fits next to a 420 pt panel.",
+    "tips": [
+      "Keyboard. Hover a panel and press ⌘K (or Ctrl+K) to open or close it. ↑↓ moves, ⏎ runs, ⌘⏎ runs the second action, Esc goes back a level, then clears the search, then closes.",
+      "Depth. Mode, Model, Thinking Level and Appearance open a sub-list in place with a back chip. Everything else is one step away.",
+      "Honest previews. Tasks show their real steps and what wasn't verified. Stop says what has changed so far. Tools show what they ask for before acting."
+    ],
+    "found": true
+  },
+  "04 Plan Review": {
+    "id": "1b",
+    "label": "Folders, list and inspector",
+    "sec": {
+      "IDEA": "A Mail-style three-pane window. The sidebar lists destination folders with a checkbox and an included count; drag changes onto them. The middle is a dense two-line list (new name, then where it came from). The inspector shows the selected change in full: preview, name, folder, the exact before and after paths, and why the agent proposed it.",
+      "MOTION": "The inspector swaps instantly on selection, so arrowing feels immediate. A sidebar folder highlights with a 2 pt inset ring while a drag hovers it. Filter chips crossfade the list over 150 ms.Reduced Motion: no crossfade.",
+      "SWIFTUI": "`NavigationSplitView` (sidebar · content · detail) gives the native three-pane layout and resizing. Sidebar rows: `.dropDestination`. Content: `List(selection:)` with `.draggable` rows. Detail: a `Form` with `TextField`, a folder `Picker` and `QuickLookPreview`. The “why” string comes from the plan’s per-change rationale."
+    },
+    "intro": "In Plan mode, once the agent has a proposal, the panel opens the full window to review it. The example is a real-sized plan: tidying ~/Documents/School into Fall 2026 course folders, with 202 moves, renames, copies and items sent to Trash. Every option has a List and a Tree view, checkboxes per change and per folder, inline rename, a folder picker on each change, drag between folders, and a field to tell the agent what to change.",
+    "tips": [
+      "Risk follows your selection. With Trash items included the plan is high risk and Approve needs Touch ID. Exclude them, or ask the agent not to trash anything, and it drops to medium with a single click.",
+      "Equal weight. Cancel Plan and Approve are the same size and style. Return never approves; in the list ⏎ renames, like Finder. Space includes or excludes.",
+      "Revise in words. Click the field at the bottom for two suggestions the prototype understands. The agent marks what it changed, and you can undo the revision."
+    ],
+    "found": true
+  },
+  "05 Approval Cards": {
+    "id": "1b",
+    "label": "Header band and table",
+    "sec": {
+      "IDEA": "The risk level becomes a tinted band across the top: icon, label in caps, tool and a compact countdown. Below it, the facts sit in a ruled table, Why included, and the Can’t Undo row gets a faint tint. It reads like a form you check row by row, and the band identifies the level even at a glance from across the screen.",
+      "MOTION": "The band’s countdown ticks with numeric text transitions. In the last 20 s its text takes the risk color; the band itself never flashes or pulses.Reduced Motion: plain text updates.",
+      "SWIFTUI": "Band: an `HStack` on a tinted `Rectangle` clipped by the card’s `RoundedRectangle(12)`. Table: `Grid` with `Divider()` rows via `GridRow`. Countdown: `TimelineView(.periodic(from:by: 1))` reading the deadline sent by the host, which owns default-deny (display only, as the repo’s guard card does)."
+    },
+    "intro": "The safety moments, shown where they appear in the live log: as the node the run is waiting on. Each card states the exact action, its target and what follows, with Deny, Allow Once and Always Allow at equal weight. Risk shows as color, label and icon together: blue low, orange medium, red high. High risk adds the verbatim command with a line count, what can’t be undone, the permission it uses, the agent’s reason in its own words and the step that asked, and Allow needs Touch ID.",
+    "tips": [
+      "Rules on every card. No default button; Return does nothing. Esc is Deny (hover a card and try it). No styling can collapse or hide a pending card.",
+      "Two-minute limit. An unanswered card denies itself after 2:00 and says so. In the last 20 s the countdown turns the risk color. Use Fast Clock to watch it run out.",
+      "Always Allow saves a rule for exactly this action: same command, folder or amount. Anything different asks again. Rules are listed and revocable in Settings › Tool Permissions. On high risk it still needs Touch ID."
+    ],
+    "found": true
+  },
+  "06 Terminal Panel": {
+    "id": "1b",
+    "label": "Command list and output",
+    "sec": {
+      "IDEA": "Mail-style split. The left list shows this task’s commands in order, then Earlier collapsed, each with its result, duration and time. The right pane shows the selected command in full. It follows the live command automatically; pick an older one and a Follow Live Command button appears. Best for jumping between long outputs.",
+      "MOTION": "Selection swaps the right pane instantly. The live row’s spinner becomes its result icon when it finishes. The sidebar never reorders while you look at it; new commands append at the end of This Task.Reduced Motion: unchanged; there is little motion here.",
+      "SWIFTUI": "`NavigationSplitView` inside the Terminal tab, or an `HSplitView` if it sits inside the full window’s own split. `List(selection:)` with a `nil` selection meaning “follow live”. Detail: the same `CommandBlock` as 1a, so both layouts share one component."
+    },
+    "intro": "A Terminal tab next to the Timeline in the full window. It shows every command the agent runs, live: the command, streaming output, exit status and duration, with Stop. In the example the agent fixes two failing tests: it reproduces them, asks to delete a stale build folder (high risk, so the 1b approval card appears inline with Touch ID), rebuilds and runs the full suite. Earlier commands are collapsed by default.",
+    "tips": [
+      "History tools. Filter by result (Succeeded, Failed, Denied, Stopped), search commands and output with highlighted matches, Copy, Re-run and Open in Terminal on every finished command.",
+      "Re-run asks again. Even a read-only command gets a fresh approval card at its own risk level. Running and waiting commands are never hidden by a filter.",
+      "Matches the panel. Same materials and colors as the rest of the app in light and dark. Errors use the danger color; success lines use green; everything else is the label color."
+    ],
+    "found": true
+  },
+  "07 Computer Use": {
+    "id": "1b",
+    "label": "Bar with correction field",
+    "sec": {
+      "IDEA": "A two-row bar: a segmented progress strip along the top, the action and controls in the middle, and a correction field that is always there (“Tell the agent what to change…”, or hold fn to talk). Steering is one click away, never hidden. It’s the most direct version of “you can always step in”.",
+      "MOTION": "Progress segments fill as steps finish and turn orange while waiting. Sending a correction clears the field, shows a confirmation for 2 s, and adds a “You:” line under the step in the checklist.Reduced Motion: unchanged; the field doesn’t animate.",
+      "SWIFTUI": "The field is a `TextField` whose submit sends a `steer` message (SteerInputView today). Push-to-talk reuses the TalkButton gesture plus the fn key monitor. The bar must take key focus only when the field is clicked, so keystrokes elsewhere still count as owner input."
+    },
+    "intro": "The agent fills the October sheet in Numbers from six receipts, checks the total, then asks before emailing it to Sam. Its cursor is a blue ring with a label, never an arrow, so it can’t be confused with yours. A control bar at the bottom center shows the current action and holds Pause, Take Over and Stop. The task checklist is a small card at the top right. The approval card (1b, medium risk) floats beside it, joined to the exact Send button it would click.",
+    "tips": [
+      "You always win. Move the mouse over an app window, click the desktop or press a key while hovering, and the agent stops mid-action. A banner says you’re in control; nothing moves until you press Hand Back.",
+      "Corrections. Type into the bar (✎ in 1a and 1c, always open in 1b). Your words appear under the step they apply to in the checklist. Try “Uniqlo is a gift” while it types row 4.",
+      "Calm by default. Neutral glass, one blue accent, orange only while it waits for you, grey while paused. ⌘⌥Esc stops everything from anywhere."
+    ],
+    "found": true
+  },
+  "08 Notes Panel": {
+    "id": "1b",
+    "label": "List and reader side by side",
+    "sec": {
+      "IDEA": "A wider 600 pt drawer with the list on the left and the open note on the right, always both. Best for studying, when you jump between the guide, the formula sheet and the flashcards. More tags fit in the filter row. It takes more screen, so it suits the full window or a large display.",
+      "MOTION": "Same slide-out as 1a. Switching notes swaps the reader instantly and resets its scroll; the list selection moves with no animation, as in Mail.Reduced Motion: unchanged apart from the drawer fade.",
+      "SWIFTUI": "`NavigationSplitView(columnVisibility:)` with a fixed 228 pt sidebar inside the drawer window. Reorder via `.onMove` in the sidebar `List`; drop onto a `Section` header changes the group. Reader blocks are one `enum NoteBlock` rendered by a `switch`."
+    },
+    "intro": "Notes slide out of the floating panel’s side (⌘⌥N, or the tab on the panel’s edge). All eight types the agent makes are fully designed: summary, key points, study guide, comparison table, timeline, formula sheet, flashcards and cheat sheet. Notes are grouped by course or project with Pinned on top, filtered by tag, reordered by dragging, and every note links back to the task that made it.",
+    "tips": [
+      "Flashcards, both ways. Flip mode: click or Space flips, ← → move, Shuffle. Quiz mode: reveal, then Missed It (1) or Got It (2) at equal weight; the score screen offers a second pass on the ones you missed.",
+      "Organizing. Drag a note onto another to move it before it, into that group or into Pinned. Pin and Ask sit on every note. The From link opens the receipt of the task that wrote it.",
+      "Readable formats. Formulas and commands are set in SF Mono and selectable. Timelines mark what’s past, what’s next and the key dates. Tables keep a header row and a strong first column."
+    ],
+    "found": true
+  },
+  "09 Document Viewer": {
+    "id": "1a",
+    "label": "Page links",
+    "sec": {
+      "IDEA": "Closest to Preview: page thumbnails on the left, the pages in the middle, the chat on the right. Answers carry small page links inline (p. 4) right after the claim they support. Click one and the page scrolls there and the passage gets a blue outline. The thumbnails also show where the proposed highlights are.",
+      "MOTION": "Clicking a page link scrolls the PDF smoothly to the passage and flashes a 2 pt blue ring that settles over 600 ms. Answers stream in after a short Reading pages… line. Proposed highlights appear dashed and become solid once saved.Reduced Motion: instant scroll, no flash; answers appear whole.",
+      "SWIFTUI": "`PDFView` (PDFKit) in an `NSViewRepresentable` with `PDFThumbnailView` beside it. A link holds a `PDFSelection` from the host’s page and character range; tapping calls `go(to:)` and sets `highlightedSelections`. Proposed edits are `PDFAnnotation`s on an in-memory copy, written with `write(to:)` only after approval."
+    },
+    "intro": "A full window with the PDF on the left and a chat about it on the right. The example is the six-page PHYS 210 syllabus. Every answer says which pages it read and links each claim to its page; clicking a link scrolls there and highlights the passage. Select any text to ask about it or save it as a note. The agent can propose changes, here highlighting the graded deadlines, but they go into a copy and need your approval through the 1b card (low risk).",
+    "tips": [
+      "Try it. Click a suggested question, then a page link in the answer. Select a sentence on page 5 and choose Ask About This. Ask it to highlight the deadlines, compare Before and After, then allow or deny.",
+      "Scoped and honest. The chat reads only this file, says which pages it read, and says so when the answer isn’t in the document instead of guessing.",
+      "Edits never touch the original. Proposed changes show dashed and marked Proposed on the page. Allowing saves a copy next to the original; Deny discards them."
+    ],
+    "found": true
+  },
+  "10 Task Receipt": {
+    "id": "1b",
+    "label": "One sentence, details in tabs",
+    "sec": {
+      "IDEA": "Leads with one sentence that says what happened. It’s built from the journal’s counts, not written by the model, so it can’t overstate the result. Details sit behind tabs (Changes, Commands, Approvals, Created, Usage), which keeps the panel card short.",
+      "MOTION": "Tabs switch with a 150ms cross-fade and the selection moves with `.snappy`. When you undo, the sentence rewrites in place and the band tint cross-fades (300ms).",
+      "SWIFTUI": "`Picker(.segmented)` for tabs inside the card; in the window it moves into the toolbar. The sentence comes from a `ReceiptSummary` formatter that reads only journal counts and uses `ListFormatter` for the joins."
+    },
+    "intro": "What you get when a task ends. The same receipt shows up in three places: at the end of the timeline in the panel, as a notification when the panel is hidden, and in its own window with the Task History list beside it. It lists every change with Undo, the commands that ran, the approvals you gave or denied, problems and skipped steps, anything created, and the model, tokens and time. The example is “Tidy Downloads”, 48 files across 6 steps.",
+    "tips": [
+      "Try it. Switch the outcome and place below. Undo one file, a whole folder, or Undo All. In the panel, use Show Details or the window button. Share and Export copies or saves the receipt.",
+      "Undo has no time limit. It stays available while each file is still where the task left it. If you’ve moved a file since, its row says so and Undo All skips it.",
+      "Problems come first. Skipped files, denied approvals, failures and stops sit above the details with a way forward: Retry, Resume, or Run Again."
+    ],
+    "found": true
+  },
+  "11 Settings": {
+    "id": "1a",
+    "label": "By setting type",
+    "sec": {
+      "IDEA": "Like System Settings. Three panes: Tool Permissions (every tool on one page, an Allow / Ask First / Never control per action), Allowed Without Asking (all rules, unused ones split out), and Folders (allowed and always blocked).",
+      "MOTION": "Segments move with `.snappy` (150ms). A rule opens its editor inline with a 200ms rise. The Touch ID sheet scales in from 96% (250ms). An approval card’s “Edit in Settings” opens the Rules pane and pulses the rule’s outline twice.",
+      "SWIFTUI": "`Settings` scene with `NavigationSplitView`; each pane a `Form` with `.formStyle(.grouped)`. `Picker(.segmented)` per action, bound to a `PermissionStore`. Loosening a high-risk action calls `LAContext.evaluatePolicy(.deviceOwnerAuthentication)` before writing."
+    },
+    "intro": "The Settings window. Most of it is about what AI Agent may do: Allow, Ask First or Never for each action of each tool, the Always Allow rules saved from approval cards, and the folders it can touch. General, Model and Privacy are the same in all three options; they differ in how permissions are organized.",
+    "tips": [
+      "Try it. Set Shell › Commands with sudo to Never, then back to Ask First (Touch ID). Edit or remove a rule and use Undo. Change a folder to Read Only. Switch to From an Approval Card to see where “Edit in Settings” lands.",
+      "High risk can’t be Allow. Trash, permanent delete, outside-folder commands, sudo, payments, System Settings and keychain can be Ask First or Never. Loosening one needs Touch ID; tightening is instant.",
+      "Rules stay narrow. Each rule is one exact action in one place, shows where it came from and how often it’s used, and can remove itself after 30 or 90 days unused."
+    ],
+    "found": true
+  },
+  "12 First Run": {
+    "id": "1a",
+    "label": "Setup window, step by step",
+    "sec": {
+      "IDEA": "A setup window before the panel appears: Welcome, Connect Gemini, Folders, Mac Permissions, How It Asks, Shortcut, Ready. The rail shows where you are, and you can jump back to any done step. Steps past the key unlock once it works.",
+      "MOTION": "Each step rises 5pt and fades in (250ms smooth); completed rail dots fill green. Permission chips go from Waiting… with a spinner to Granted when macOS reports the change. Reduced motion uses fades only.",
+      "SWIFTUI": "A `Window` scene shown when `@AppStorage(\"didOnboard\")` is false, with `NavigationSplitView` and a step enum. Key check is one `models.list` call, then `SecItemAdd`. Permissions poll `AXIsProcessTrusted()` and `CGPreflightScreenCaptureAccess()` while the step is visible."
+    },
+    "intro": "What someone sees the first time they open AI Agent. Only the Gemini key is required. Folders, Mac permissions (Accessibility, Screen Recording, Notifications), how approvals work and the ⌥ Space shortcut are optional. Everything set here lands in Settings 1a. The options differ in when those steps happen.",
+    "tips": [
+      "Try it. Click Paste, then Check Key. A shortened key fails. Open System Settings flips a permission to Granted after a moment. Press ⌥ Space on the Shortcut step.",
+      "Nothing is pre-granted. No folders are readable until you pick them, and Computer Use stays off until macOS grants both permissions.",
+      "Equal buttons. Back and Continue, or Not Now and Allow, have the same weight here too, so it’s never one click to give access by reflex."
+    ],
+    "found": true
+  }
+}

@@ -526,7 +526,8 @@ final class PermissionsManager: ObservableObject {
         }
     }
 
-    private nonisolated static func probeScreenRecordingPermissionStatus() async -> PermissionStatus {
+    /// The sanctioned Screen Recording check (ScreenCaptureKit probe). Also used by first-run setup.
+    nonisolated static func probeScreenRecordingPermissionStatus() async -> PermissionStatus {
         do {
             _ = try await SCShareableContent.excludingDesktopWindows(
                 false,

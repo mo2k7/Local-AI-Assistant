@@ -1,0 +1,1038 @@
+//
+//  ComposerView.swift
+//  AIAgentUI
+//
+//  Redesign T02 (Surface 02 · 1b refined, reference/Composer.anatomy.md).
+//  Text on top at full width; one row of controls under it inside the same
+//  rounded field: +, mode pill, Deep Think, then mic and Send / Stop.
+//
+//  Wiring (all existing paths): Send → `AppState.sendPrompt`, Stop →
+//  `AppState.cancel`, mode → `setExecutionMode` (`session.set_mode` on send),
+//  Deep Think → `setDeepThinkEnabled` (persisted by AppState), files → the
+//  existing attach list, voice → `PushToTalk`.
+//
+
+import SwiftUI
+
+#if os(iOS)
+import UIKit
+#endif
+
+/// One attached path, as the composer shows it.
+struct ComposerAttachment: Identifiable, Equatable, Sendable {
+    let id: String          // the path
+    let label: String       // file name
+    let isFolder: Bool
+}
+
+/// What the composer asks the app to do. Every closure runs an existing path.
+struct ComposerActions {
+    var send: @MainActor (_ edited: Bool) -> Void = { _ in }
+    var stop: @MainActor () -> Void = {}
+    var setMode: @MainActor (ExecutionMode) -> Void = { _ in }
+    var toggleDeepThink: @MainActor () -> Void = {}
+    var removeAttachment: @MainActor (String) -> Void = { _ in }
+    var chooseFiles: @MainActor () -> Void = {}
+    var clipboardText: @MainActor () -> String? = { nil }
+    var openTerminal: @MainActor () -> Void = {}
+    /// Saves the last reply as a note; calls back with the note's title when saved.
+    var noteFromReply: @MainActor (_ done: @escaping @MainActor (String) -> Void) -> Void = { _ in }
+}
+
+enum ComposerPalette {
+    static func color(_ tone: ComposerTone) -> Color {
+        switch tone {
+        case .accent: return Theme.accent
+        case .toolCall: return Theme.statusToolCall
+        case .streaming: return Theme.statusStreaming
+        case .info: return Theme.info
+        case .neutral: return Theme.fg2
+        }
+    }
+}
+
+struct ComposerView: View {
+    @Binding var text: String
+    let state: ComposerAgentState
+    let mode: ExecutionMode
+    let deepThink: Bool
+    let attachments: [ComposerAttachment]
+    var context: ComposerContext
+    /// True while the field can't take input for another reason (history loading).
+    var isInputBlocked: Bool = false
+    /// Esc in the composer also stops a running task when nothing else on screen owns Esc.
+    var allowsEscapeToStop: Bool = false
+    /// A banner the host wants shown (drop target, error), or nil.
+    var hostBanner: ComposerBanner?
+    /// Dismisses `hostBanner` (its × button); nil hides the button.
+    var onDismissHostBanner: (() -> Void)?
+    var actions: ComposerActions
+    /// Focus asked for from outside (`ChatState.composerFocusRequest`, T08 Q5).
+    var externalFocusRequest: ComposerFocusRequest?
+    /// Previews only: a menu to open, and spoken words to show as if listening.
+    var previewMenu: ComposerMenuKind?
+    var previewListening: String?
+
+    @Environment(\.staticSnapshotRendering) private var staticText
+
+    @StateObject private var voice = ComposerVoice()
+    @ReducedMotion private var reduceMotion
+    @State private var explicitMenu: ComposerMenuKind?
+    @State private var menuIndex = 0
+    @State private var typedMenuDismissed = false
+    @State private var isFocused = false
+    @State private var isEditing = false
+    @State private var toast: ComposerBanner?
+    @State private var toastTask: Task<Void, Never>?
+    @State private var textHeight: CGFloat = ComposerTextMetrics.minTextHeight
+    @State private var focusRequest = 0
+    /// Where the next focus puts the caret (nil = end of the text).
+    @State private var focusCaret: Int?
+    @State private var isHovering = false
+    /// fn talks only while the pointer is over the composer and the field is usable.
+    @State private var voiceArmed = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            if let banner = activeBanner {
+                ComposerBannerView(
+                    banner: banner,
+                    onDismiss: banner == hostBanner && toast == nil && !isEditing ? onDismissHostBanner : nil)
+                    .transition(.riseIn())
+            }
+            field
+            hintLine
+        }
+        .padding(EdgeInsets(top: 8, leading: 12, bottom: 10, trailing: 12))
+        .overlay(alignment: .top) {
+            Rectangle().fill(Theme.glassStroke).frame(height: Theme.Size.hairline)
+        }
+        .overlay(alignment: .top) {
+            if let menu = currentMenu {
+                ComposerMenuView(
+                    title: ComposerMenus.title(for: menu, busy: state.isBusy),
+                    query: ComposerMenus.query(for: menu),
+                    items: menuItems(menu),
+                    selectedIndex: clampedIndex(menu),
+                    highlightsSelection: menu.isTyped,
+                    currentModeTitle: menu == .mode ? ComposerModeStyle.label(mode) : nil,
+                    onHover: { menuIndex = $0 },
+                    onPick: { pick($0, from: menu) }
+                )
+                .padding(.horizontal, 12)
+                .fixedSize(horizontal: false, vertical: true)
+                // bottom: calc(100% - 4px): the menu grows up from 4 pt below the composer's top.
+                .frame(height: 0, alignment: .bottom)
+                .offset(y: 4)
+                .transition(.riseIn())
+                .zIndex(6)
+            }
+        }
+        .motionAnimation(Motion.rise, value: currentMenu)
+        .motionAnimation(Motion.rise, value: activeBanner)
+        .onHover { isHovering = $0 }
+        .onAppear {
+            configureVoice()
+            #if DEBUG
+            if let previewMenu { explicitMenu = previewMenu }
+            if let previewListening { voice.simulateListening(previewListening) }
+            #endif
+        }
+        .onDisappear {
+            #if os(macOS)
+            voice.stopFnMonitor()
+            #endif
+            voice.cancel()
+            toastTask?.cancel()
+        }
+        .onChange(of: text) { _, _ in
+            menuIndex = 0
+            typedMenuDismissed = false
+            if explicitMenu == .plus || explicitMenu == .mode { explicitMenu = nil }
+        }
+        .onChange(of: state) { _, newState in
+            if newState.isBusy { isEditing = false }
+        }
+        .onChange(of: isHovering && isEditable) { _, armed in voiceArmed = armed }
+        .onChange(of: externalFocusRequest) { _, request in
+            guard let request else { return }
+            focusCaret = request.caretUTF16Offset
+            focusRequest += 1
+        }
+        .background(shortcutButtons)
+    }
+
+    // MARK: Field
+
+    private var field: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            if !attachments.isEmpty {
+                ComposerFlowLayout(spacing: 5) {
+                    ForEach(attachments) { attachment in
+                        ComposerAttachmentChip(attachment: attachment) {
+                            actions.removeAttachment(attachment.id)
+                        }
+                        .transition(.riseIn())
+                    }
+                }
+                .padding(EdgeInsets(top: 2, leading: 1, bottom: 2, trailing: 0))
+            }
+            textArea
+            controls
+        }
+        .padding(EdgeInsets(top: 6, leading: 7, bottom: 6, trailing: 6))
+        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Theme.inputBackground))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(fieldStroke, lineWidth: 1))
+        .overlay {
+            if ringWidth > 0 {
+                RoundedRectangle(cornerRadius: 12 + ringWidth, style: .continuous)
+                    .strokeBorder(ringColor, lineWidth: ringWidth)
+                    .padding(-ringWidth)
+                    .allowsHitTesting(false)
+            }
+        }
+        .animation(Motion.hover, value: isFocused)
+        .animation(Motion.hover, value: voice.isTalking)
+    }
+
+    @ViewBuilder
+    private var textArea: some View {
+        if voice.isTalking {
+            SwiftUI.TimelineView(.periodic(from: .now, by: 0.5)) { context in
+                // The caret blinks once a second (steady under Reduce Motion).
+                let caretOn = reduceMotion || Int(context.date.timeIntervalSinceReferenceDate * 2) % 2 == 0
+                (Text(verbatim: text + (text.isEmpty || voice.partial.isEmpty ? "" : " "))
+                    .foregroundColor(Theme.fg1)
+                 + Text(verbatim: voice.partial).foregroundColor(Theme.accent.ink(share: 0.75))
+                 + Text(verbatim: "▏").foregroundColor(caretOn ? Theme.accent : Theme.clear))
+                    .font(.system(size: ComposerTextMetrics.font))
+                    .lineSpacing(ComposerTextMetrics.lineHeight - 17)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, minHeight: ComposerTextMetrics.minTextHeight, alignment: .topLeading)
+            }
+            .padding(EdgeInsets(top: 4, leading: 4, bottom: 2, trailing: 4))
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(Text(verbatim: ComposerCopy.hintTalking))
+            .accessibilityValue(Text(verbatim: voice.partial))
+        } else if staticText {
+            // Snapshot rendering: AppKit text views don't draw in ImageRenderer.
+            Text(verbatim: text.isEmpty ? ComposerText.placeholder(state: state, mode: mode) : text)
+                .font(.system(size: ComposerTextMetrics.font))
+                .foregroundStyle(text.isEmpty ? Theme.fg3 : Theme.fg1)
+                .lineLimit(1...8)
+                .frame(maxWidth: .infinity, minHeight: ComposerTextMetrics.minTextHeight, alignment: .topLeading)
+                .padding(EdgeInsets(top: 4, leading: 4, bottom: 2, trailing: 4))
+        } else {
+            ComposerTextView(
+                text: $text,
+                placeholder: ComposerText.placeholder(state: state, mode: mode),
+                isEditable: isEditable,
+                isFocused: $isFocused,
+                height: $textHeight,
+                focusRequest: focusRequest,
+                caretUTF16Offset: focusCaret,
+                onKey: handleKey
+            )
+            .frame(height: textHeight)
+            .padding(EdgeInsets(top: 4, leading: 4, bottom: 2, trailing: 4))
+            // STUB(T02): corrections while it runs — BACKEND.md R7 (`prompt.steer`). The field
+            // is read-only while busy and says so; nothing typed is lost or faked as sent.
+        }
+    }
+
+    private var controls: some View {
+        HStack(spacing: 4) {
+            ComposerCircleButton(
+                icon: .plus, size: 26, isActive: explicitMenu == .plus,
+                help: ComposerCopy.quickActionsTip
+            ) { toggleMenu(.plus) }
+
+            ComposerModePill(mode: mode) { toggleMenu(.mode) }
+
+            // When the row has no room for both pill names (the 300 pt minimum panel, or the
+            // mic's timer while talking), Deep Think drops to its icon so the mode pill keeps
+            // its whole name: the mode is always visible (Composer 1b; Q-QA-2). Only this pill
+            // swaps, so the mic's press-and-hold gesture keeps its identity.
+            ViewThatFits(in: .horizontal) {
+                ComposerDeepThinkPill(isOn: deepThink) { actions.toggleDeepThink() }
+                ComposerDeepThinkPill(isOn: deepThink, compact: true) { actions.toggleDeepThink() }
+            }
+
+            Spacer(minLength: 0)
+
+            ComposerMicButton(voice: voice, isEnabled: isEditable)
+
+            if state.isBusy {
+                ComposerStopButton { actions.stop() }
+            } else {
+                ComposerSendButton(
+                    hasDraft: hasDraft, tint: sendTint, help: ComposerCopy.sendTip,
+                    isEnabled: hasDraft && isEditable
+                ) { send() }
+            }
+        }
+    }
+
+    private var hintLine: some View {
+        let hints = ComposerText.hints(
+            state: state, text: text, isFocused: isFocused, hasLastMessage: context.lastMessage != nil,
+            menu: currentMenu, isTalking: voice.isTalking)
+        return HStack(spacing: 8) {
+            Text(verbatim: hints.left)
+                .lineLimit(1)
+                .truncationMode(.tail)
+            Spacer(minLength: 0)
+            Text(verbatim: hints.right)
+                .lineLimit(1)
+        }
+        .font(.system(size: 10.5))
+        .foregroundStyle(Theme.fg2)
+        .padding(.horizontal, 4)
+        .accessibilityElement(children: .combine)
+    }
+
+    // MARK: Derived
+
+    private var isEditable: Bool { !state.isBusy && !isInputBlocked }
+
+    private var hasDraft: Bool {
+        !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty
+    }
+
+    private var sendTint: Color {
+        mode == .direct ? Theme.accent : ComposerPalette.color(ComposerModeStyle.tone(mode)).ink
+    }
+
+    private var currentMenu: ComposerMenuKind? {
+        if voice.isTalking { return nil }
+        if let explicitMenu { return explicitMenu }
+        #if DEBUG
+        if staticText, let previewMenu { return previewMenu }
+        #endif
+        if typedMenuDismissed || !isEditable { return nil }
+        return ComposerMenus.typedMenu(for: text)
+    }
+
+    private var activeBanner: ComposerBanner? {
+        if isEditing { return .editing }
+        if let toast { return toast }
+        return hostBanner
+    }
+
+    private var fieldStroke: Color {
+        if voice.isTalking { return Theme.accent.tint(60) }
+        if isFocused { return Theme.accent.tint(52) }
+        return Theme.glassStroke
+    }
+
+    private var ringWidth: CGFloat { voice.isTalking ? 3 : isFocused ? 1 : 0 }
+    private var ringColor: Color { voice.isTalking ? Theme.accent.tint(14) : Theme.accent.tint(52) }
+
+    private func menuItems(_ menu: ComposerMenuKind) -> [ComposerMenuItem] {
+        var current = context
+        current.mode = mode
+        current.deepThink = deepThink
+        current.agentState = state
+        // The clipboard is read only while a menu that offers it is open.
+        if current.clipboardPreview == nil, menu == .plus || menu.isSlash {
+            current.clipboardPreview = actions.clipboardText()
+                .map { $0.split(separator: "\n").first.map(String.init) ?? "" }
+                .flatMap { $0.trimmingCharacters(in: .whitespaces).isEmpty ? nil : TimelineFormat.display($0, limit: 48) }
+        }
+        return ComposerMenus.items(for: menu, context: current)
+    }
+
+    private func clampedIndex(_ menu: ComposerMenuKind) -> Int {
+        min(menuIndex, max(0, menuItems(menu).count - 1))
+    }
+
+    // MARK: Actions
+
+    private func toggleMenu(_ kind: ComposerMenuKind) {
+        menuIndex = 0
+        explicitMenu = explicitMenu == kind ? nil : kind
+    }
+
+    private func pick(_ item: ComposerMenuItem, from menu: ComposerMenuKind) {
+        guard item.isEnabled else { return }
+        text = ComposerMenus.textAfterPicking(from: menu, text: text)
+        explicitMenu = nil
+        typedMenuDismissed = false
+        menuIndex = 0
+        run(item.action)
+        focusCaret = nil
+        focusRequest += 1
+    }
+
+    private func run(_ action: ComposerAction) {
+        switch action {
+        case .setMode(let newMode): actions.setMode(newMode)
+        case .toggleDeepThink: actions.toggleDeepThink()
+        case .chooseFiles: actions.chooseFiles()
+        case .useClipboard:
+            if let clip = actions.clipboardText() { text = ComposerText.appendingSpeech(clip, to: text) }
+        case .repeatLastTask:
+            if let last = context.lastMessage { text = last }
+        case .openTerminal:
+            actions.openTerminal()
+            flash(.ok(ComposerCopy.terminalPanelOpened))
+        case .noteFromReply:
+            actions.noteFromReply { title in
+                flash(.ok(title.isEmpty ? ComposerCopy.savedToNotes : "\(ComposerCopy.savedToNotes) · “\(title)”"))
+            }
+        case .unavailable:
+            break
+        }
+    }
+
+    private func send() {
+        guard isEditable,
+              let prompt = ComposerText.outgoingPrompt(text: text, attachmentCount: attachments.count)
+        else { return }
+        if prompt != text { text = prompt }
+        let edited = isEditing
+        isEditing = false
+        explicitMenu = nil
+        typedMenuDismissed = false
+        actions.send(edited)
+    }
+
+    private func flash(_ banner: ComposerBanner) {
+        toastTask?.cancel()
+        toast = banner
+        // Presentation only: the banner hides after 2 s.
+        toastTask = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(2))
+            guard !Task.isCancelled else { return }
+            toast = nil
+        }
+    }
+
+    private func handleKey(_ key: ComposerKey) -> Bool {
+        switch key {
+        case .commandPeriod:
+            if state.isBusy { actions.stop() }
+            return true
+        case .commandDigit(let digit):
+            let modes: [ExecutionMode] = [.direct, .plan, .teacher]
+            actions.setMode(modes[digit - 1])
+            return true
+        case .commandShiftD:
+            actions.toggleDeepThink()
+            return true
+        default:
+            break
+        }
+        if let menu = currentMenu {
+            let items = menuItems(menu)
+            let count = max(1, items.count)
+            let current = clampedIndex(menu)
+            switch key {
+            case .down:
+                menuIndex = (current + 1) % count
+                return true
+            case .up:
+                menuIndex = (current - 1 + count) % count
+                return true
+            case .submit, .tab:
+                if items.indices.contains(current) { pick(items[current], from: menu) }
+                return true
+            case .escape:
+                if explicitMenu != nil { explicitMenu = nil } else { typedMenuDismissed = true }
+                return true
+            default:
+                break
+            }
+        }
+        switch key {
+        case .escape:
+            if voice.isTalking {
+                voice.cancel()
+                flash(.muted(ComposerCopy.voiceCancelled))
+                return true
+            }
+            if isEditing {
+                isEditing = false
+                text = ""
+                return true
+            }
+            // Esc in the composer also stops a run, unless an approval card is waiting
+            // (Esc = Deny there) or an overlay owns Esc.
+            if state == .running, allowsEscapeToStop {
+                actions.stop()
+                return true
+            }
+            return false
+        case .up:
+            guard text.isEmpty, !state.isBusy, let last = context.lastMessage else { return false }
+            isEditing = true
+            text = last
+            focusCaret = nil
+            focusRequest += 1
+            return true
+        case .submit:
+            send()
+            return true
+        default:
+            return false
+        }
+    }
+
+    private func configureVoice() {
+        voice.onFinal = { words in text = ComposerText.appendingSpeech(words, to: text) }
+        voice.onUnavailable = { reason in flash(.muted(reason)) }
+        voiceArmed = isHovering && isEditable
+        #if os(macOS)
+        voice.startFnMonitor { [armed = $voiceArmed] in armed.wrappedValue }
+        #endif
+    }
+
+    /// ⌘1–3 and ⌘⇧D work while the field isn't focused too.
+    private var shortcutButtons: some View {
+        ZStack {
+            ForEach(Array(ExecutionMode.allCases.enumerated()), id: \.element) { index, mode in
+                Button("") { actions.setMode(mode) }
+                    .keyboardShortcut(KeyEquivalent(Character(String(index + 1))), modifiers: .command)
+            }
+            Button("") { actions.toggleDeepThink() }
+                .keyboardShortcut("d", modifiers: [.command, .shift])
+        }
+        .buttonStyle(.plain)
+        .opacity(0)
+        .frame(width: 0, height: 0)
+        .accessibilityHidden(true)
+        .allowsHitTesting(false)
+    }
+}
+
+private extension ComposerMenuKind {
+    var isSlash: Bool {
+        if case .slash = self { return true }
+        return false
+    }
+
+    var isTyped: Bool {
+        switch self {
+        case .slash, .mention: return true
+        case .plus, .mode: return false
+        }
+    }
+}
+
+// MARK: - Snapshot rendering
+
+private struct ComposerStaticTextKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
+extension EnvironmentValues {
+    /// Draw AppKit-backed pieces (text view, menus) as plain SwiftUI, for `ImageRenderer` snapshots.
+    var staticSnapshotRendering: Bool {
+        get { self[ComposerStaticTextKey.self] }
+        set { self[ComposerStaticTextKey.self] = newValue }
+    }
+}
+
+// MARK: - Banner
+
+enum ComposerBanner: Equatable, Sendable {
+    case editing
+    case ok(String)
+    case muted(String)
+    case dropTarget(String)
+    case error(String)
+
+    var text: String {
+        switch self {
+        case .editing: return ComposerCopy.editingBanner
+        case .ok(let t), .muted(let t), .dropTarget(let t), .error(let t): return t
+        }
+    }
+
+    var icon: IconKey {
+        switch self {
+        case .editing: return .pencil
+        case .ok: return .check
+        case .muted: return .x
+        case .dropTarget: return .paperclip
+        case .error: return .alert
+        }
+    }
+
+    var kbd: String { self == .editing ? "Esc" : "" }
+}
+
+struct ComposerBannerView: View {
+    let banner: ComposerBanner
+    var onDismiss: (() -> Void)?
+
+    var body: some View {
+        HStack(spacing: 7) {
+            Icon(banner.icon, size: 11, weight: .semibold)
+                .foregroundStyle(tone)
+            Text(verbatim: banner.text)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(Theme.fg1)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            if !banner.kbd.isEmpty {
+                Text(verbatim: banner.kbd)
+                    .font(.system(size: 11, weight: .medium).monospaced())
+                    .foregroundStyle(Theme.fg2)
+            }
+            if let onDismiss {
+                Button(action: onDismiss) {
+                    Icon(.x, size: 10, weight: .semibold)
+                        .foregroundStyle(Theme.fg2)
+                        .frame(width: 16, height: 16)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(Text(verbatim: "Dismiss"))
+            }
+        }
+        .padding(EdgeInsets(top: 0, leading: 9, bottom: 0, trailing: 8))
+        .frame(height: 26)
+        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(background))
+        .accessibilityElement(children: .contain)
+    }
+
+    private var tone: Color {
+        switch banner {
+        case .ok: return Theme.success
+        case .error: return Theme.danger
+        case .dropTarget: return Theme.accent
+        case .editing, .muted: return Theme.fg2
+        }
+    }
+
+    private var background: Color {
+        switch banner {
+        case .error: return Theme.danger.tint(8)
+        case .dropTarget: return Theme.accent.tint(8)
+        default: return Theme.fg1.tint(5)
+        }
+    }
+}
+
+// MARK: - Menu
+
+struct ComposerMenuView: View {
+    @Environment(\.staticSnapshotRendering) private var staticRendering
+    let title: String
+    let query: String
+    let items: [ComposerMenuItem]
+    let selectedIndex: Int
+    let highlightsSelection: Bool
+    let currentModeTitle: String?
+    let onHover: (Int) -> Void
+    let onPick: (ComposerMenuItem) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 1) {
+            HStack {
+                Text(verbatim: title)
+                    .font(.system(size: 10, weight: .semibold))
+                    .tracking(0.5)
+                    .textCase(.uppercase)
+                Spacer(minLength: 8)
+                Text(verbatim: query)
+                    .font(.system(size: 10, weight: .medium).monospaced())
+            }
+            .foregroundStyle(Theme.fg2)
+            .padding(EdgeInsets(top: 7, leading: 8, bottom: 5, trailing: 8))
+
+            if items.count > Self.visibleRows, !staticRendering {
+                // Long lists scroll (the panel can be as short as 400 pt) and follow ↑ / ↓.
+                ScrollViewReader { proxy in
+                    ScrollView { rows }
+                        .frame(height: CGFloat(Self.visibleRows) * Self.rowHeight)
+                        .onChange(of: selectedIndex) { _, index in
+                            proxy.scrollTo(index, anchor: nil)
+                        }
+                }
+            } else {
+                rows
+            }
+
+            if items.isEmpty {
+                Text(verbatim: ComposerCopy.noMatches)
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(Theme.fg2)
+                    .padding(EdgeInsets(top: 8, leading: 8, bottom: 10, trailing: 8))
+            }
+        }
+        .padding(5)
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(.regularMaterial)
+                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Theme.inputBackground))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(Theme.depthFloatingStroke, lineWidth: Theme.Size.hairline)
+        )
+        .themeShadow(.floating)
+    }
+
+    private static let visibleRows = 6
+    private static let rowHeight: CGFloat = 45
+
+    private var rows: some View {
+        VStack(alignment: .leading, spacing: 1) {
+            ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
+                Button { onPick(item) } label: {
+                    ComposerMenuRow(item: item)
+                        .background(
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .fill(rowBackground(index: index, item: item))
+                        )
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(!item.isEnabled)
+                .onHover { if $0 { onHover(index) } }
+                .accessibilityLabel(Text(verbatim: "\(item.title), \(item.sub)"))
+                .id(index)
+            }
+        }
+    }
+
+    private func rowBackground(index: Int, item: ComposerMenuItem) -> Color {
+        if highlightsSelection, index == selectedIndex { return Theme.hoverBackground }
+        if let currentModeTitle, item.title == currentModeTitle { return Theme.fg1.tint(5) }
+        return Theme.clear
+    }
+}
+
+private struct ComposerMenuRow: View {
+    let item: ComposerMenuItem
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Icon(item.icon, size: 13, weight: .medium)
+                .foregroundStyle(item.tone.map { ComposerPalette.color($0).ink } ?? Theme.fg2)
+                .frame(width: 24, height: 24)
+                .background(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(item.tone.map { ComposerPalette.color($0).tint(13) } ?? Theme.fg1.tint(6))
+                )
+            VStack(alignment: .leading, spacing: 2) {
+                Text(verbatim: item.title)
+                    .font(item.isMonospaced
+                          ? .system(size: 13, weight: .medium).monospaced()
+                          : .system(size: 13, weight: .medium))
+                    .foregroundStyle(Theme.fg1)
+                    .lineLimit(1)
+                Text(verbatim: item.sub)
+                    .font(.system(size: 11))
+                    .foregroundStyle(Theme.fg2)
+                    .lineLimit(1)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            Text(verbatim: item.kbd)
+                .font(.system(size: 11, weight: .medium).monospaced())
+                .foregroundStyle(Theme.fg2)
+        }
+        .padding(EdgeInsets(top: 6, leading: 8, bottom: 6, trailing: 8))
+        .opacity(item.isEnabled ? 1 : 0.5)
+    }
+}
+
+// MARK: - Controls
+
+private struct ComposerCircleButton: View {
+    let icon: IconKey
+    let size: CGFloat
+    let isActive: Bool
+    let help: String
+    let action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            Icon(icon, size: 12, weight: .medium)
+                .foregroundStyle(hovering ? Theme.fg1 : Theme.fg2)
+                .frame(width: size, height: size)
+                .background(Circle().fill(hovering ? Theme.fg1.tint(8) : isActive ? Theme.fg1.tint(9) : Theme.clear))
+                .overlay(Circle().strokeBorder(Theme.glassStroke, lineWidth: Theme.Size.hairline))
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .help(help)
+        .accessibilityLabel(Text(verbatim: help))
+        .onHover { hovering = $0 }
+        .animation(Motion.hover, value: hovering)
+    }
+}
+
+struct ComposerModePill: View {
+    let mode: ExecutionMode
+    let action: () -> Void
+
+    var body: some View {
+        let tone = ComposerPalette.color(ComposerModeStyle.tone(mode))
+        Button(action: action) {
+            HStack(spacing: 5) {
+                Icon(ComposerModeStyle.icon(mode), size: 12, weight: .semibold)
+                Text(verbatim: ComposerModeStyle.label(mode))
+                    .font(.system(size: 12, weight: .semibold))
+                    .lineLimit(1)
+                    .fixedSize()
+                Icon(.chevDown, size: 10, weight: .semibold)
+                    .opacity(0.7)
+            }
+            .foregroundStyle(tone.ink)
+            .padding(EdgeInsets(top: 0, leading: 8, bottom: 0, trailing: 7))
+            .frame(height: 26)
+            .background(Capsule().fill(tone.tint(12)))
+            .overlay(Capsule().strokeBorder(tone.tint(22), lineWidth: Theme.Size.hairline))
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .help(ComposerCopy.modeTip(mode))
+        .accessibilityLabel(Text(verbatim: "Mode, \(ComposerModeStyle.label(mode))"))
+        .accessibilityHint(Text(verbatim: ComposerModeStyle.sub(mode)))
+        .motionAnimation(Motion.segment, value: mode)
+    }
+}
+
+struct ComposerDeepThinkPill: View {
+    let isOn: Bool
+    /// Icon only (26 × 26), for a row too narrow for the label. Same tint, help and
+    /// VoiceOver label.
+    var compact = false
+    let action: () -> Void
+
+    var body: some View {
+        let info = Theme.info
+        Button(action: action) {
+            HStack(spacing: 5) {
+                Icon(.brain, size: 12, weight: .medium)
+                if !compact {
+                    Text(verbatim: ComposerCopy.deepThink)
+                        .font(.system(size: 12, weight: .semibold))
+                        .lineLimit(1)
+                        .fixedSize()
+                }
+            }
+            .foregroundStyle(isOn ? info.ink : Theme.fg2)
+            .padding(compact ? EdgeInsets() : EdgeInsets(top: 0, leading: 8, bottom: 0, trailing: 9))
+            .frame(minWidth: compact ? 26 : nil)
+            .frame(height: 26)
+            .background(Capsule().fill(isOn ? info.tint(12) : Theme.clear))
+            .overlay(Capsule().strokeBorder(isOn ? info.tint(30) : Theme.glassStroke, lineWidth: Theme.Size.hairline))
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .help(ComposerCopy.deepThinkTip)
+        .accessibilityLabel(Text(verbatim: ComposerCopy.deepThink))
+        .accessibilityAddTraits(isOn ? .isSelected : [])
+        .motionAnimation(Motion.segment, value: isOn)
+    }
+}
+
+private struct ComposerMicButton: View {
+    @ObservedObject var voice: ComposerVoice
+    let isEnabled: Bool
+    @State private var pressed = false
+    @State private var hovering = false
+    @ReducedMotion private var reduceMotion
+
+    var body: some View {
+        Group {
+            if voice.isTalking {
+                // At the 300 pt minimum panel the bars give way first, so the timer stays
+                // whole on one line. Only the content swaps: the press-and-hold gesture below
+                // stays on the same view.
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 6) {
+                        Icon(.mic, size: 14, weight: .medium)
+                        ComposerVoiceBars(reduceMotion: reduceMotion)
+                        timer
+                    }
+                    HStack(spacing: 6) {
+                        Icon(.mic, size: 14, weight: .medium)
+                        timer
+                    }
+                }
+            } else {
+                Icon(.mic, size: 14, weight: .medium)
+            }
+        }
+        .foregroundStyle(voice.isTalking ? Theme.onFill : Theme.fg2)
+        .padding(.leading, voice.isTalking ? 8 : 0)
+        .padding(.trailing, voice.isTalking ? 10 : 0)
+        .frame(minWidth: 28, minHeight: 28, maxHeight: 28)
+        .background(Capsule().fill(voice.isTalking ? Theme.accent : hovering ? Theme.fg1.tint(8) : Theme.clear))
+        .contentShape(Capsule())
+        .opacity(isEnabled ? 1 : 0.5)
+        .onHover { hovering = $0 }
+        .gesture(
+            DragGesture(minimumDistance: 0)
+                .onChanged { _ in
+                    guard isEnabled, !pressed else { return }
+                    pressed = true
+                    voice.begin(fromKey: false)
+                }
+                .onEnded { _ in
+                    pressed = false
+                    voice.end()
+                }
+        )
+        .help(ComposerCopy.micTip)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(verbatim: ComposerCopy.micTip))
+        .accessibilityAddTraits(.isButton)
+        .animation(Motion.hover, value: voice.isTalking)
+    }
+
+    private var timer: some View {
+        SwiftUI.TimelineView(.periodic(from: .now, by: 0.25)) { context in
+            Text(verbatim: ComposerCopy.timer(context.date.timeIntervalSince(voice.startedAt ?? context.date)))
+                .font(.system(size: 11, weight: .medium).monospacedDigit().monospaced())
+                .lineLimit(1)
+                .fixedSize()
+        }
+    }
+}
+
+/// Ten 2 pt bars while listening (a listening cue, not a level meter).
+private struct ComposerVoiceBars: View {
+    let reduceMotion: Bool
+
+    var body: some View {
+        SwiftUI.TimelineView(.animation(minimumInterval: 1 / 15, paused: reduceMotion)) { context in
+            let t = context.date.timeIntervalSinceReferenceDate
+            HStack(spacing: 2) {
+                ForEach(0..<10, id: \.self) { k in
+                    RoundedRectangle(cornerRadius: 1)
+                        .frame(width: 2, height: height(k, t))
+                }
+            }
+            .frame(height: 14)
+        }
+    }
+
+    private func height(_ k: Int, _ t: TimeInterval) -> CGFloat {
+        if reduceMotion { return CGFloat(4 + (k % 3) * 3) }
+        let a = abs(sin(t * 7 + Double(k) * 0.85))
+        let b = 0.45 + 0.55 * abs(sin(t * 2.1 + Double(k)))
+        return CGFloat(3 + (10 * a * b).rounded())
+    }
+}
+
+private struct ComposerStopButton: View {
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Icon(.stop, size: 10, weight: .semibold)
+                .foregroundStyle(Theme.panelBackground)
+                .frame(width: 28, height: 28)
+                .background(Circle().fill(Theme.fg1))
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .keyboardShortcut(".", modifiers: .command)
+        .help(ComposerCopy.stopTip)
+        .accessibilityLabel(Text(verbatim: "Stop"))
+        .transition(.popIn())
+    }
+}
+
+private struct ComposerSendButton: View {
+    let hasDraft: Bool
+    let tint: Color
+    let help: String
+    let isEnabled: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Icon(.arrowUp, size: 12, weight: .semibold)
+                .foregroundStyle(hasDraft ? Theme.onFill : Theme.fg3)
+                .frame(width: 28, height: 28)
+                .background(Circle().fill(hasDraft ? tint : Theme.fg1.tint(8)))
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!isEnabled)
+        .help(help)
+        .accessibilityLabel(Text(verbatim: "Send"))
+        .animation(Motion.hover, value: hasDraft)
+    }
+}
+
+private struct ComposerAttachmentChip: View {
+    let attachment: ComposerAttachment
+    let onRemove: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        HStack(spacing: 5) {
+            Icon(attachment.isFolder ? .folder : .file, size: 11, weight: .medium)
+                .foregroundStyle(Theme.accent)
+            Text(verbatim: attachment.label)
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(Theme.fg1)
+                .lineLimit(1)
+                .truncationMode(.tail)
+            Button(action: onRemove) {
+                Icon(.x, size: 10, weight: .semibold)
+                    .foregroundStyle(Theme.fg2)
+                    .frame(width: 16, height: 16)
+                    .background(RoundedRectangle(cornerRadius: 4).fill(hovering ? Theme.fg1.tint(10) : Theme.clear))
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .onHover { hovering = $0 }
+            .help(ComposerCopy.remove)
+            .accessibilityLabel(Text(verbatim: "\(ComposerCopy.remove) \(attachment.label)"))
+        }
+        .padding(EdgeInsets(top: 0, leading: 7, bottom: 0, trailing: 4))
+        .frame(height: 24)
+        .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Theme.fg1.tint(5)))
+        .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous)
+            .strokeBorder(Theme.glassStroke, lineWidth: Theme.Size.hairline))
+        .help(attachment.id)
+    }
+}
+
+/// `flex-wrap` for the attachment chips.
+struct ComposerFlowLayout: Layout {
+    var spacing: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let width = proposal.width ?? .infinity
+        var x: CGFloat = 0, y: CGFloat = 0, rowHeight: CGFloat = 0, maxX: CGFloat = 0
+        for view in subviews {
+            let size = view.sizeThatFits(ProposedViewSize(width: width, height: nil))
+            if x > 0, x + size.width > width {
+                x = 0
+                y += rowHeight + spacing
+                rowHeight = 0
+            }
+            x += size.width + spacing
+            maxX = max(maxX, x - spacing)
+            rowHeight = max(rowHeight, size.height)
+        }
+        return CGSize(width: proposal.width ?? maxX, height: y + rowHeight)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var x = bounds.minX, y = bounds.minY, rowHeight: CGFloat = 0
+        for view in subviews {
+            let size = view.sizeThatFits(ProposedViewSize(width: bounds.width, height: nil))
+            if x > bounds.minX, x + size.width > bounds.maxX {
+                x = bounds.minX
+                y += rowHeight + spacing
+                rowHeight = 0
+            }
+            view.place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(width: min(size.width, bounds.width), height: size.height))
+            x += size.width + spacing
+            rowHeight = max(rowHeight, size.height)
+        }
+    }
+}

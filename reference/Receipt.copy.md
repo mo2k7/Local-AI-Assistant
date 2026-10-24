@@ -1,0 +1,167 @@
+# Task receipt (variant b) — copy deck
+
+Every user-facing string literal in the component logic, in source order, verbatim. `${...}` marks interpolated values. Template-literal copy (labels typed directly in markup) is in Receipt.anatomy.md as quoted text.
+
+- Invoice-09${p(10 + i)}.pdf
+- Screenshot 2026-10-${p(5 + i)} at ${p(9 + i % 8)}.${p((i * 7) % 60)}.02.png
+- PHYS 210
+- ~/Documents/PHYS 210
+- Photo Imports
+- Renamed in Place
+- Lease renewal 2026.pdf
+- 2026-10-19 Whiteboard.jpg
+- Packing list.txt
+- Flight confirmation SFO-JFK.pdf
+- Budget October.csv
+- Passport scan.pdf
+- was document(3).pdf
+- was IMG_0021.jpg
+- was Untitled.txt
+- was download.pdf
+- was file_example.csv
+- was scan0001.pdf
+- Moved to Trash
+- Recoverable until you empty the Trash
+- from ~/Downloads
+- Partly Succeeded
+- Stopped by You
+- Skipped: open in Preview
+- Skipped: file is locked
+- Kept: you denied Move to Trash
+- Can't undo: you moved it after this task
+- Put back in ~/Downloads
+- Name restored (${f.sub.replace('was ', '')})
+- Back in ~/Downloads
+- Put Back
+- ${dn} ${g.verb}
+- Kept in ~/Downloads
+-  · ${sk} skipped
+-  · ${un} undone
+- Undo ${grem}
+- Show Fewer
+- Show All ${rows.length}
+- at 10:51
+- just now
+- find ~/Downloads -maxdepth 1 -type f
+- exit 0 · 0.3s · 48 files
+- mdls -name kMDItemContentType -name kMDItemWhereFroms ~/Downloads/*
+- exit 0 · 1.1s
+- mv -n -- "$file" "$dest"   ×47, 5 destinations
+- exit 0 · 4.2s
+- exit 1 · 3 files failed · 4.6s
+- exit 1 · Operation not permitted · 1.9s
+- Stopped by you · 2.4s
+- osascript -e 'tell app "Finder" to delete POSIX file "~/Downloads/Zoom-installer.dmg"'
+- Denied by you · not run
+- exit 0 · 0.6s
+- mv -n -- "$dest/$file" ~/Downloads/   ×${rev}, undo
+- Undo · exit 0 · ${bU ? '3.8s · 10:51' : '3.6s · just now'}
+- Plan: 48 changes, includes Trash
+- Approved with Touch ID
+- Move to Trash: Zoom-installer.dmg
+- Allowed with Touch ID
+- Downloads sorting rules
+- Notes › Personal
+- Kept when you undid the task
+- Checklist · 6 rules
+- 3 files skipped
+- 2 screenshots are open in Preview and Invoice-0917.pdf is locked. Close or unlock them, then retry.
+- Zoom-installer.dmg kept
+- You denied Move to Trash, so it stayed in Downloads.
+- Lost access to ~/Pictures
+- You stopped at step 4 of 6
+- 29 files were moved before you stopped. The other 19 weren’t touched, and no file is half-moved.
+- ${cant} change can’t be undone
+- You moved Lab-report-draft.pdf after this task, so it stays where you put it.
+- You undid this task ${when}. ${rev} of ${done} changes are reversed${cant ? 
+-  : ''}. The note stays.
+- Moved 41 files into 4 folders, renamed 6 and moved 1 installer to the Trash. Saved the sorting rules as a note.
+- Moved 38 files into 4 folders and renamed 6. Skipped 3 files and kept 1 installer.
+- Moved 12 invoices, then lost access to ~/Pictures at step 4. The other 36 files weren’t touched.
+- Step ${k + 1}
+- 6 of 6 steps
+- 6 of 6 steps, changes undone
+- 6 of 6 steps, 2 with problems
+- Failed at step 4 of 6
+- Stopped at step 4 of 6
+- ${rev} changes undone
+- 47 changes · 4.2s
+- 44 changes · 3 skipped · 4.6s
+- Failed after 12 moves · 1.9s
+- Stopped after 29 moves · 2.4s
+- Allowed with Touch ID · 0.6s
+- Denied by you
+- Not run
+- Scan Downloads
+- 48 files · 0.3s
+- Read file types and sources
+- Plan approved by you
+- Touch ID · 10:41
+- Move and rename files
+- Move installer to Trash
+- Save sorting rules as a note
+- Not run because step 4 failed.
+- Not run because you stopped the task at step 4.
+- Gemini 2.5 Pro
+- ${tok[0]} (${tok[1]} in · ${tok[2]} out)
+- ${T} · 10:40–${endT}
+- ${stepsRun} of 6
+- Plan, Deep Think off
+- Today 10:40 from the panel
+- Gemini 2.5 Pro · ${tok[0]} tokens (${tok[1]} in · ${tok[2]} out) · ${T} · Plan mode
+- ${rev} of ${done}
+- Showing changes and created items
+- Showing commands
+- Showing approvals
+- Showing usage
+- ${rev} of ${done} undone
+- Undo All
+- Run Again
+- Started a new run in the panel. It will ask for approval again.
+- Retry 3 Skipped
+- Retrying the 3 skipped files in a new run.
+- Retry from Step 4
+- Retrying from step 4. Turn Full Disk Access back on first.
+- Resume from Step 4
+- Resuming from step 4 with the same approved plan.
+- Undo ${rem} change${rem === 1 ? '' : 's'}?
+- Files go back to where they were before this task${hasTrash ? ', and Zoom-installer.dmg is put back from the Trash' : ''}.${cant ? ' Lab-report-draft.pdf stays where you moved it.' : ''} The note stays.
+- Tidy Downloads · ${OM.label}\n${sentence}\n${usageLine}
+- Copy Summary
+- Summary copied.
+- Export as Markdown…
+- Saved “Tidy Downloads receipt.md” to ~/Documents.
+- Export as PDF…
+- Saved “Tidy Downloads receipt.pdf” to ~/Documents.
+- Opened the macOS share sheet.
+- You undid ${rev} changes
+- Saved note: Downloads sorting rules
+- Move and rename files: Operation not permitted
+- You stopped the task
+- Tidy Downloads
+- 10:40 · ${OM.label}
+- Summarize PHYS 210 syllabus
+- 09:12 · 1 note
+- Rename lab photos by date
+- 08:30 · 24 changes
+- Find duplicate photos
+- 16:05 · 112 changes, 4 skipped
+- Back up thesis drafts
+- 11:20 · Lost network drive
+- This Week
+- Clear Xcode caches
+- Tue · Stopped at step 2
+- Sort Desktop screenshots
+- Mon · 61 changes undone
+- ${done} changes · ${cmds.length} commands · ${T}
+- ${stripLine} · ${T}
+- By Kind
+- By Step
+- Undone just now · ${T}
+- ${bU ? 'Undone 10:51' : endT} · ${T}
+- Hide Details
+- Show Details
+- Undo ${rem}
+- Undoing ${rem} changes…
+- Stays until you dismiss it, because something needs your attention. Also saved to Task History.
+- Hides after 8 seconds unless you hover over it. Also saved to Task History.

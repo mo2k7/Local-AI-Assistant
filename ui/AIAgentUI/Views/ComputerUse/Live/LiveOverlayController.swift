@@ -7,7 +7,8 @@ import SwiftUI
 //
 // One borderless, non-activating panel covers the primary display at
 // `.screenSaver` level. It is click-through everywhere except the control bar,
-// the task panel and the guard card: SwiftUI reports those views' frames
+// the checklist (task panel), the "You're in control" banner and the guard card
+// (redesign T07, 1b): SwiftUI reports those views' frames
 // (`liveInteractiveRegion()`), and the controller flips `ignoresMouseEvents`
 // as the real cursor enters or leaves them.
 //
@@ -202,7 +203,9 @@ final class LiveOverlayController {
                 self.guardCardFrameChanged(named[LiveOverlayRegion.guardCard])
                 self.updatePassThrough()
             },
-            onSteerEditingEnded: { [weak self] in self?.relinquishKeyFocus() }
+            onSteerEditingEnded: { [weak self] in self?.relinquishKeyFocus() },
+            // 1b: the bar sits above the Dock when the Dock is at the bottom.
+            bottomInset: max(0, screen.visibleFrame.minY - screen.frame.minY)
         ))
         host.sizingOptions = []
         p.contentView = host
@@ -576,6 +579,8 @@ enum LiveOverlayRegion {
     static let bar = "bar"
     static let panel = "panel"
     static let guardCard = "guard"
+    /// 1b: the "You’re in control" banner (its Hand Back button).
+    static let banner = "banner"
 }
 
 /// Frames of clickable overlay views by name, in the overlay's coordinate space
@@ -613,11 +618,19 @@ struct LiveOverlayRootView: View {
     static let space = "liveOverlay"
 
     @ObservedObject var model: LiveOverlayModel
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @ReducedMotion private var reduceMotion
     /// Menu bar height on the primary display (0 when it auto-hides).
     let topInset: CGFloat
     let onRegions: @MainActor ([String: CGRect]) -> Void
     let onSteerEditingEnded: @MainActor () -> Void
+    /// Dock height when the Dock is at the bottom of the primary display (1b: the
+    /// control bar sits `barBottomGap` above it).
+    var bottomInset: CGFloat = 0
+
+    /// ComputerUse.anatomy.md: bar `bottom: 20px`; checklist and banner 14 pt below the menu bar.
+    static let barBottomGap: CGFloat = 20
+    static let topGap: CGFloat = 14
+    static let checklistTrailing: CGFloat = 20
 
     /// Bar and panel frames, which the guard card must not cover (I2).
     @State private var avoidRects: [String: CGRect] = [:]
@@ -630,22 +643,29 @@ struct LiveOverlayRootView: View {
     var body: some View {
         GeometryReader { geo in
             ZStack(alignment: .topLeading) {
-                screenFrame
                 outlineLayer
                 arrowLayer
                 if model.pointing { pointingCatcher }
 
-                ControlBarView(model: model)
+                ControlBarView(model: model, onSteerEditingEnded: onSteerEditingEnded)
                     .liveInteractiveRegion(LiveOverlayRegion.bar)
                     .offset(barOffset)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                    .padding(.top, topInset + 6)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                    .padding(.bottom, bottomInset + Self.barBottomGap)
 
                 TaskPanelView(model: model, onSteerEditingEnded: onSteerEditingEnded)
                     .liveInteractiveRegion(LiveOverlayRegion.panel)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
-                    .padding(.top, max(topInset + 56, geo.size.height * 0.12))
-                    .padding(.trailing, max(16, geo.size.width * 0.02))
+                    .padding(.top, topInset + Self.topGap)
+                    .padding(.trailing, Self.checklistTrailing)
+
+                if model.showsInControlBanner {
+                    LiveInControlBanner(model: model)
+                        .liveInteractiveRegion(LiveOverlayRegion.banner)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                        .padding(.top, topInset + Self.topGap)
+                        .transition(.riseIn())
+                }
 
                 if let card = model.guardCard {
                     guardCardLayer(card, screen: geo.size)
@@ -663,6 +683,7 @@ struct LiveOverlayRootView: View {
             }
         }
         .ignoresSafeArea()
+        .animation(Motion.resolved(Motion.rise, reduceMotion: reduceMotion), value: model.showsInControlBanner)
         .accessibilityHidden(true)  // Ruling 101
         .onPreferenceChange(LiveInteractiveRegionKey.self) { named in
             MainActor.assumeIsolated {
@@ -703,10 +724,10 @@ struct LiveOverlayRootView: View {
             ownerPointer: model.ownerPointerLocation)
         guard hypot(origin.x - current.minX, origin.y - current.minY) > 1 else { return }
         // Several pointer/target updates can arrive before the next layout.
-        // Derive the offset from the bar's unshifted anchor, not the last
-        // measured frame, so repeated updates cannot accumulate off-screen.
+        // Derive the offset from the bar's unshifted anchor (bottom centre), not
+        // the last measured frame, so repeated updates cannot accumulate off-screen.
         barOffset = CGSize(width: origin.x - (screenSize.width - current.width) / 2,
-                           height: origin.y - (topInset + 6))
+                           height: origin.y - (screenSize.height - bottomInset - Self.barBottomGap - current.height))
     }
 
     private struct CardPlacement: Equatable {
@@ -748,7 +769,13 @@ struct LiveOverlayRootView: View {
         else { return }
         let size = measured.size
         let bar = avoidRects[LiveOverlayRegion.bar]
-        let others = avoidRects.filter { $0.key != LiveOverlayRegion.bar }.map(\.value)
+        var others = avoidRects.filter { $0.key != LiveOverlayRegion.bar }.map(\.value)
+        // Keep the agent cursor's "AI Agent · Waiting for you" label readable beside the
+        // target (ComputerUse.logic.md:203, Q-07-4). Display only; the card stays frozen.
+        if model.showsAgentCursor, let point = model.agentCursor?.point {
+            others.append(LiveOverlayGeometry.agentCursorLabelRect(
+                at: point, label: model.agentCursorLabel))
+        }
         let placed = LiveOverlayGeometry.guardCardPlacement(
             target: card.frame, card: size, screen: screenSize, bar: bar, avoiding: others,
             whatHeight: GuardCardView.whatMaxHeight)
@@ -758,20 +785,8 @@ struct LiveOverlayRootView: View {
                                   whatMaxHeight: GuardCardView.whatMaxHeight - shrink)
     }
 
-    private var frameColor: Color { model.isFrameRed ? LiveOverlayPalette.red : LiveOverlayPalette.purple }
-
-    private var screenFrame: some View {
-        ZStack {
-            Rectangle()
-                .strokeBorder(frameColor.opacity(0.35), lineWidth: 14)
-                .blur(radius: 10)
-            Rectangle()
-                .strokeBorder(frameColor, lineWidth: 4)
-        }
-        .animation(.easeOut(duration: 0.08), value: model.isFrameRed)
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
-    }
+    // 1b (variant b) has no screen frame: the bar's edge, the ring and the cursor
+    // carry the state colour (blue working, orange waiting for you, grey paused).
 
     @ViewBuilder
     private var outlineLayer: some View {
@@ -782,7 +797,7 @@ struct LiveOverlayRootView: View {
                 .shadow(color: outline.color.opacity(emphasise ? 0.9 : 0.4), radius: emphasise ? 10 : 4)
                 .frame(width: outline.frame.width + 6, height: outline.frame.height + 6)
                 .position(x: outline.frame.midX, y: outline.frame.midY)
-                .animation(.easeOut(duration: 0.15), value: outline.frame)
+                .animation(Motion.resolved(.easeOut(duration: 0.15), reduceMotion: reduceMotion), value: outline.frame)
                 .allowsHitTesting(false)
         }
     }
@@ -790,39 +805,40 @@ struct LiveOverlayRootView: View {
     @ViewBuilder
     private var arrowLayer: some View {
         if model.showsAgentCursor, let arrow = model.agentCursor {
-            ForEach(model.agentPointerHighlights) { highlight in
-                AgentPointerHighlightView(color: LiveOverlayPalette.purple)
+            ForEach(model.visibleAgentPointerHighlights) { highlight in
+                AgentPointerHighlightView(color: model.tone.color)
                     .position(highlight.point)
             }
-            MovingAgentCursorView(arrow: arrow,
-                                  color: model.isFrameRed ? LiveOverlayPalette.red : LiveOverlayPalette.purple,
+            MovingAgentCursorView(arrow: arrow, label: model.agentCursorLabel, tone: model.tone,
                                   reduceMotion: reduceMotion)
         }
     }
 
     private var pointingCatcher: some View {
         ZStack(alignment: .top) {
-            Color.black.opacity(0.06)
+            Theme.scrim.opacity(0.33)
                 .contentShape(Rectangle())
                 .onTapGesture(coordinateSpace: .named(Self.space)) { location in
                     model.pick(point: location)
                 }
-            HStack(spacing: 8) {
+            HStack(spacing: 10) {
+                Icon(.pointer, size: 12)
+                    .foregroundStyle(Theme.accent)
                 Text("Click the thing you mean")
-                    .font(.system(size: 12, weight: .semibold))
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(Theme.fg1)
                 Button("Cancel") { model.cancelPointing() }
-                    .buttonStyle(.plain)
+                    .buttonStyle(SmallNeutralButtonStyle())
                     .focusable(false)
-                    .font(.system(size: 12, weight: .semibold))
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
-                    .background(Capsule().fill(Color.white.opacity(0.2)))
             }
-            .foregroundStyle(.white)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 6)
-            .background(Capsule().fill(LiveOverlayPalette.purple))
-            .padding(.top, topInset + 52)
+            .padding(.leading, 12)
+            .padding(.trailing, 6)
+            .frame(height: 36)
+            .background(Capsule().fill(Theme.inputBackground))
+            .overlay(Capsule().strokeBorder(Theme.accent.tint(40), lineWidth: 1))
+            .themeShadow(.floating)
+            // Below the banner when the owner holds the controls.
+            .padding(.top, topInset + Self.topGap + (model.showsInControlBanner ? 64 : 0))
         }
     }
 }

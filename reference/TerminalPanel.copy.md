@@ -1,0 +1,168 @@
+# Terminal (variant b) — copy deck
+
+Every user-facing string literal in the component logic, in source order, verbatim. `${...}` marks interpolated values. Template-literal copy (labels typed directly in markup) is in TerminalPanel.anatomy.md as quoted text.
+
+- swift test --filter LedgerTests
+- Step 1 · Reproduce the failures
+- Building for debugging...
+- [1/6] Compiling LedgerCore CSVImporter.swift
+- [6/6] Linking LedgerPackageTests
+- Build complete! (2.81s)
+- Test Suite 'LedgerTests' started at 2026-10-23 09:58:13.204
+- Test Case '-[LedgerTests testCurrencyRounding]' passed (0.003 seconds).
+- Test Case '-[LedgerTests testImportCSV]' passed (0.118 seconds).
+- !Test Case '-[LedgerTests testImportCSVWithBOM]' failed (0.021 seconds).
+- !LedgerTests.swift:212: error: XCTAssertEqual failed: ("Date") is not equal to ("\\u{FEFF}Date")
+- Test Case '-[LedgerTests testMonthlyTotals]' passed (0.009 seconds).
+- !Test Case '-[LedgerTests testRecurringRules]' failed (0.004 seconds).
+- !RecurringTests.swift:48: error: fixture build/fixtures/rules.json uses an older schema
+- !Executed 5 tests, with 2 failures (0 unexpected) in 0.155 (0.161) seconds
+- Build complete! (0.88s)
+- Test Suite 'LedgerTests' started at 2026-10-23 09:59:41.118
+- +Executed 5 tests, with 0 failures (0 unexpected) in 0.149 (0.154) seconds
+- git status --short
+- Step 2 · Check for local changes
+-  M Sources/LedgerCore/CSVImporter.swift
+- ?? Tests/LedgerTests/Fixtures/bom.csv
+- rm -rf build/
+- Step 3 · Clear stale build artifacts
+- swift build
+- Step 4 · Rebuild
+- [1/48] Write swift-version--58304C5D6DBC2206.txt
+- [6/48] Compiling LedgerCore Account.swift
+- [11/48] Compiling LedgerCore Budget.swift
+- [16/48] Compiling LedgerCore Category.swift
+- [21/48] Compiling LedgerCore Currency.swift
+- [26/48] Compiling LedgerCore CSVImporter.swift
+- [31/48] Compiling LedgerCore MonthlyTotals.swift
+- [36/48] Compiling LedgerCore Recurring.swift
+- [41/48] Compiling LedgerCore Transaction.swift
+- [46/48] Emitting module LedgerCore
+- [48/48] Linking ledger
+- +Build complete! (4.62s)
+- swift test
+- Step 5 · Run all tests
+- [3/3] Linking LedgerPackageTests
+- Build complete! (0.94s)
+- Test Suite 'All tests' started at 2026-10-23 09:58:24.551.
+- Test Suite 'ImportTests' passed at 2026-10-23 09:58:25.310.
+-      Executed 55 tests, with 0 failures (0 unexpected) in 0.759 (0.771) seconds
+- Test Suite 'LedgerTests' passed at 2026-10-23 09:58:26.102.
+-      Executed 41 tests, with 0 failures (0 unexpected) in 0.792 (0.801) seconds
+- Test Suite 'RecurringTests' passed at 2026-10-23 09:58:26.969.
+-      Executed 22 tests, with 0 failures (0 unexpected) in 0.867 (0.879) seconds
+- Test Suite 'All tests' passed at 2026-10-23 09:58:26.970.
+- +Executed 118 tests, with 0 failures (0 unexpected) in 2.418 (2.451) seconds
+- curl -fsSL https://get.tooling-cdn.io/install.sh | sh
+- Set up the lint tool
+- Today 09:52
+- Denied by you after 0:21. It didn’t run.
+- !curl: (6) Could not resolve host: get.tooling-cdn.io
+- du -sh ~/Downloads/* | sort -rh | head -5
+- Clean up Downloads
+- Today 09:41
+- 3.2G    /Users/mo/Downloads/Xcode_26.0.1.xip
+- 1.1G    /Users/mo/Downloads/Docker.dmg
+- 412M    /Users/mo/Downloads/Figma-125.2.dmg
+- 268M    /Users/mo/Downloads/Lecture-recordings
+- 190M    /Users/mo/Downloads/Q3-Board-Deck.key
+- lsof -F n +D ~/Downloads
+- find ~/Downloads -maxdepth 1 -type f -mtime +30 | wc -l
+- Today 09:40
+- ls -la ~/Documents/School/Physics
+- Study guide from Week 6 slides
+- Yesterday 16:12
+- total 38216
+- -rw-r--r--  1 mo  staff    421888 Sep  2 10:14 Syllabus-PHYS210.pdf
+- -rw-r--r--  1 mo  staff  19293184 Oct 15 18:02 Week 6 – Thermodynamics.key
+- -rw-r--r--  1 mo  staff      6144 Oct 16 21:40 Lab notes.md
+- Run tests in ~/Code/ledger
+- Mon 14:03
+- Build complete! (31.2s)
+- !Test Case '-[LedgerTests testImportCSVWithBOM]' failed (0.022 seconds).
+- !Executed 118 tests, with 2 failures (0 unexpected) in 2.611 (2.640) seconds
+- ffmpeg -version
+- Convert lecture recordings to MP3
+- Mon 13:21
+- !zsh: command not found: ffmpeg
+- brew install ffmpeg
+- Mon 13:20
+- ==> Fetching dependencies for ffmpeg: aom, dav1d, lame, x264
+- !Error: The following directories are not writable by your user:
+- !You should change the ownership of these directories to your user.
+- git push origin main
+- Push the settings fix
+- Sun 20:14
+- !fatal: could not read Username for 'https://github.com': terminal prompts disabled
+- Sun 20:13
+-  M ui/AIAgentUI/Views/InlineSettingsView.swift
+- swift test --filter ExportTests
+- Add CSV export
+- Sun 11:05
+- [12/31] Compiling LedgerCore Export.swift
+- Stopped by you after 12.4s.
+- [31/31] Linking LedgerPackageTests
+- Build complete! (6.12s)
+- +Executed 9 tests, with 0 failures (0 unexpected) in 0.311 (0.320) seconds
+- Approved once with Touch ID after 0:06
+- Denied by you after 0:09. It didn’t run.
+- ${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}
+- Approved once${high ? ' with Touch ID' : ''} after ${this.mmss(w || 0)}
+- Always allowed${high ? ' with Touch ID' : ''} · rule saved for exactly this command
+- Denied by you after ${this.mmss(w || 0)}. It didn’t run.
+- Denied after 2:00 with no answer. It didn’t run.
+- Stopped by you after ${(v.stop.c - L.s).toFixed(1)}s. Nothing after it ran.
+- Re-run by you
+- Run again: 
+- Run ${s.cmd} again in ${s.cwd}.
+- Command · runs in 
+- Runs the same command again. It can change things outside this Mac or in 
+- Runs the same command again, with the same effects as last time.
+- Nothing to undo.
+- Can’t be undone automatically.
+- Shell, inside 
+- You chose Re-run in the terminal.
+- You · Terminal tab
+- Stopped by you after ${x.rerun.at.toFixed(1)}s.
+- Needs approval
+- exit 0
+- exit 
+- exit 130 · stopped
+- Denied · didn’t run
+- ${x.cwd} · ${x.label} · ${x.when}
+- Copied: 
+- Opened Terminal.app in 
+- Not run
+- Waiting for output
+- No output
+- Earlier · ${histShow.length} of ${histD.length} match
+- Earlier · ${histD.length} commands
+- ${hFail} failed · ${hDen} denied · ${hStop} stopped
+- Stopped by you
+- Stopped · rm -rf build/ was denied
+- Waiting for your approval
+- Running 
+- Done · 5 commands · 20.4s
+- Thinking about the next step
+- Direct · started 09:58:10 · 
+- Hide Earlier Commands
+- No earlier commands match.
+- Fix failing tests in ledger
+- No commands yet. The agent is planning the first step.
+- No commands in this task match.
+- Needs approval · 
+- Running · ${S.dur}
+- ${S.pill} · ${S.dur} · ${x.when}
+- This Task
+- No commands yet
+- The first command shows here as soon as it starts.
+- Waiting for you
+- Running now
+- Last command
+- Waiting for the first command.
+- All Commands
+- Direct · ~/Code/ledger · 
+- ${nMatch} ${nMatch === 1 ? 'match' : 'matches'} in ${nCmdM} ${nCmdM === 1 ? 'command' : 'commands'}
+- Running and waiting commands always show
+- 1 command needs approval
+- Jump to Live

@@ -42,6 +42,15 @@ final class ChatState: ObservableObject {
     /// Whether the one-time "Touch ID for sudo" setup sheet is up.
     @Published var isSudoSetupSheetPresented: Bool = false
 
+    /// A request to focus the main composer (T08 Q5: notes' Ask). Read by `ComposerView`;
+    /// it moves focus and the caret only, never the text.
+    @Published private(set) var composerFocusRequest: ComposerFocusRequest?
+
+    /// Focus the composer with the caret at `caretUTF16Offset` (nil = end of the text).
+    func requestComposerFocus(caretUTF16Offset: Int? = nil) {
+        composerFocusRequest = ComposerFocusRequest(caretUTF16Offset: caretUTF16Offset)
+    }
+
     /// Whether a live cancel request is waiting for backend acknowledgement.
     @Published var isCancellationInFlight: Bool = false
 
@@ -55,4 +64,12 @@ final class ChatState: ObservableObject {
     @Published var isLoadingOlderMessages: Bool = false
 
     private init() {}
+}
+
+/// One composer focus request (`ChatState.requestComposerFocus`). Each request is new, so
+/// asking twice for the same caret still focuses twice.
+struct ComposerFocusRequest: Equatable, Sendable {
+    let id = UUID()
+    /// UTF-16 offset of the caret in the composer's text; nil = the end.
+    let caretUTF16Offset: Int?
 }

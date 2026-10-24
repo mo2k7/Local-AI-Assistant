@@ -1,0 +1,98 @@
+# Main panel (live log) + composer host — copy deck
+
+Every user-facing string literal in the component logic, in source order, verbatim. `${...}` marks interpolated values. Template-literal copy (labels typed directly in markup) is in TimelinePanelv2.anatomy.md as quoted text.
+
+- Clean up Downloads: archive anything older than 30 days and tell me what's using the most space.
+- Reconnected after ${secs}s · retrying from here
+- ${Math.floor(x / 60)}:${String(Math.floor(x % 60)).padStart(2, '0')}
+- 3.2G  Xcode_26.0.1.xip
+- 1.1G  Docker.dmg
+- 412M  Figma-125.2.dmg
+- 268M  Lecture-recordings
+- 190M  Q3-Board-Deck.key
+- Searched files
+- Searching files
+- 214 scanned · 38 older than 30 days
+- pdf, dmg, pkg, zip
+- Before Sep 23, 2026
+- ~/Downloads, top level only
+- 38 of 214 items · 6.1 GB
+- Show in Finder
+- du -sh ~/Downloads/* | sort -rh | head -5
+- exit 0 · 5 lines · read-only
+- exit 0 · cwd ~/Downloads
+- Open in Terminal
+- Checked open files
+- Checking open files
+- 38 files
+- 1 open in Keynote: Q3-Board-Deck.key
+- lsof on each file, read-only
+- Q3-Board-Deck.key (Keynote)
+- 37 files
+- Nothing changed
+- 38 files → Archive/2026-10
+- 38 moved · 0 failed · 1 not verified
+- 38 moved, 0 failed, 1 not verified
+- Recorded in the audit log
+- Undo Move
+- 38 files in Downloads are older than 30 days, 6.1 GB in total. Checking which ones take the most space.
+- The three largest are installers: Xcode_26.0.1.xip (3.2 GB), Docker.dmg (1.1 GB) and Figma-125.2.dmg (412 MB). I'd move all 38 into ~/Documents/Archive/2026-10 so nothing is lost. First, a quick check that none of them are open.
+- Done. All 38 files are in Archive/2026-10, and Downloads went from 9.4 GB to 3.3 GB.
+- Thinking deeply
+- Thinking interrupted
+- Thought deeply for 1.7s
+- Thought for 1.7s
+- Reading your request
+- Planning: find, measure, check, then ask before moving
+- Find files older than 30 days
+- Measure what uses the most space
+- Ask you before moving anything
+- Move them to ~/Documents/Archive
+- Scanned ${Math.round(214 * p)} of 214 · ${Math.round(38 * p)} matched
+- Streaming output
+- Checked ${Math.round(38 * p)} of 38
+- Moving ${n} of 38 · ${FILES[Math.floor(p * 40) % FILES.length]}
+- Agent host stopped responding
+- Stopped by you · cancelled
+- Always allowed
+- Approved once
+- after 
+- Okay, nothing was moved. Downloads is unchanged at 9.4 GB.
+- Stopped by you
+- The current step was cancelled before it finished, and nothing on disk changed.
+- The agent host stopped responding. Nothing on disk changed. Retrying picks up at the step that was interrupted.
+- Check none of them are open
+- Write a receipt
+- Needs you
+- Stopped · you denied 1 action
+- Waiting for you
+- Running command
+- Moving files
+-  · Paused
+- ${Math.min(stepNow, stepTotal)}/${stepTotal}
+- What's using the most space in Downloads?
+- Summarize the newest PDF on my Desktop
+- Run the tests in ~/Code/ledger and explain failures
+- Read this week's macOS release notes
+- Clean up Downloads
+- New Session
+- No context
+- Good morning
+- Good afternoon
+- Good evening
+- 1 action waiting for you
+- Jump to Live
+- You: “
+- the agent revises before asking again
+- applies from the next step
+-  12%, transparent)
+-  attachments
+-  attachment
+- Edited · just now
+- Just now
+- Today 9:41
+- Reply, or tell it what to change…
+- Add a correction…
+- Ask me anything…
+- ⌘. Stop
+- ⌘K All Actions
