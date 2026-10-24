@@ -444,7 +444,7 @@ struct ShellSessionTests {
         let fx = try ShellFixture(); defer { fx.cleanup() }
         let s = fx.session(graceSeconds: 0.5)
         let (r, _) = await s.exec("sleep 30", background: true, runId: "bg-1")
-        #expect(r.exitCode == 0)
+        #expect(r.exitCode == nil) // The real job has not exited yet.
         let jobs = s.backgroundJobs.list()
         #expect(jobs.count == 1)
         let job = try #require(jobs.first)

@@ -142,6 +142,8 @@ class RunOutcome:
     hint: str | None = None
     background_pid: int | None = None
     log_path: str | None = None
+    log_device: int | None = None
+    log_inode: int | None = None
     error: str | None = None  # the backend could not get a result from the app
     git_quarantined: int = 0  # Ruling 77e: unsafe new .git folders the app moved aside
     # Ruling 82f: a background run whose job had already exited when the app looked for
@@ -156,8 +158,13 @@ class ShellJob:
     started_at: float
     running: bool | None = True
     exit_code: int | None = None
+    signal: int | None = None
+    reported_end: bool = False
+    output_filter: str | None = None
     pid: int | None = None
     log_path: str | None = None
+    log_device: int | None = None
+    log_inode: int | None = None
 
 
 @dataclass
@@ -318,6 +325,7 @@ class ShellSessionClient:
         env_overrides: Mapping[str, str] | None = None,
         may_change_env: bool = True,
         run_id: str | None = None,
+        log_read_job_id: str | None = None,
     ) -> RunOutcome:
         """Send one ``shell.run`` and wait for its ``shell.done`` (see the module rules).
 
@@ -352,7 +360,13 @@ class ShellSessionClient:
             "home": self.home,
             "cwd": session.cwd,
         }
+        if log_read_job_id is not None:
+            payload["log_read_job_id"] = log_read_job_id
         self._runs[run_id] = run
+        if background:
+            # Register before sending: a very short job can report its final status
+            # immediately after done, before this coroutine resumes.
+            session.jobs[run_id] = ShellJob(command=command, started_at=time.time(), running=None)
         try:
             if not await send_event("run", payload):
                 return RunOutcome(run_id, error=(
@@ -377,6 +391,8 @@ class ShellSessionClient:
             return outcome
         finally:
             self._runs.pop(run_id, None)
+            if background and (job := session.jobs.get(run_id)) is not None and job.pid is None:
+                session.jobs.pop(run_id, None)
 
     async def _await_done(
         self, run: _Run, wait_s: float, client_connected: Callable[[], bool]
@@ -446,6 +462,8 @@ class ShellSessionClient:
             hint=_text(params.get("hint")),
             background_pid=_int(params.get("background_pid")),
             log_path=_text(params.get("log_path")),
+            log_device=_int(params.get("log_device")),
+            log_inode=_int(params.get("log_inode")),
             git_quarantined=max(0, _int(params.get("git_quarantined"), 0) or 0),
             background_exited=_flag(params.get("background_exited")),
             signal=_int(params.get("signal")),
@@ -467,25 +485,32 @@ class ShellSessionClient:
             session.path = reported_path
         elif may_change_env:
             session.path = None
-        # S4b / Ruling 82f: only a job the app actually found (it has a pid) is recorded;
-        # anything else would be listed as running forever.
+        # Only a job the app actually started (with a pid) is recorded.
         if background and outcome.refused is None and outcome.background_pid is not None:
-            session.jobs[outcome.run_id] = ShellJob(
-                command=command, started_at=time.time(), pid=outcome.background_pid,
-                log_path=outcome.log_path,
-            )
-            while len(session.jobs) > MAX_JOBS_PER_SESSION:
-                session.jobs.popitem(last=False)
+            job = session.jobs.get(outcome.run_id)
+            if job is not None:
+                job.pid, job.log_path = outcome.background_pid, outcome.log_path
+                job.log_device, job.log_inode = outcome.log_device, outcome.log_inode
+                if job.running is None:
+                    job.running = True
+            # Never evict a live job: Stop/chat end must retain ownership of it.
+            ended = [key for key, value in session.jobs.items() if value.running is False]
+            while len(session.jobs) > MAX_JOBS_PER_SESSION and ended:
+                session.jobs.pop(ended.pop(0), None)
 
     # ------------------------------------------------------------------ jobs
 
     def jobs(self, session: ShellSession) -> list[dict[str, Any]]:
-        return [
-            {"job_id": job_id, "command": job.command, "running": job.running,
-             "exit_code": job.exit_code, "started_at": round(job.started_at, 3),
-             "log_path": job.log_path}
-            for job_id, job in session.jobs.items()
-        ]
+        result = []
+        for job_id, job in session.jobs.items():
+            if job.reported_end:
+                continue
+            result.append({"job_id": job_id, "command": job.command, "running": job.running,
+                           "exit_code": job.exit_code, "signal": job.signal,
+                           "started_at": round(job.started_at, 3), "log_path": job.log_path})
+            if job.running is False:
+                job.reported_end = True
+        return result
 
     async def stop_job(self, session: ShellSession, job_id: str, send_control: SendFn) -> bool:
         """Ask the app to stop one of THIS session's background jobs."""
@@ -554,8 +579,12 @@ class ShellSessionClient:
                 continue
             job = session.jobs[run_id]
             seen.add(run_id)
-            job.running = item.get("running") is not False
-            job.exit_code = _int(item.get("exit_code"), job.exit_code)
+            # An ended job cannot be resurrected by a stale running snapshot.
+            if job.running is not False:
+                job.running = item.get("running") is not False
+            if job.running is False:
+                job.exit_code = _int(item.get("exit_code"), job.exit_code)
+                job.signal = _int(item.get("signal"), job.signal)
         for job_id, job in session.jobs.items():
             if job_id not in seen and job.running:
                 job.running = False

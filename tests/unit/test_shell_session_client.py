@@ -258,8 +258,10 @@ async def test_background_run_becomes_a_job_and_jobs_snapshot_updates_it():
     assert client.handle_jobs(ADDR, {"session_id": "chat-1",
                                      "jobs": [{"run_id": run_id, "running": False,
                                                "exit_code": 0}]})
-    assert client.jobs(session)[0]["running"] is False
-    assert client.jobs(session)[0]["exit_code"] == 0
+    ended = client.jobs(session)
+    assert ended[0]["running"] is False
+    assert ended[0]["exit_code"] == 0
+    assert client.jobs(session) == []
     assert not client.handle_jobs("someone-else", {"session_id": "chat-1", "jobs": []})
 
 
@@ -332,7 +334,8 @@ def _table_fields(heading: str) -> list[str]:
 async def test_protocol_doc_lists_exactly_the_shell_run_fields():
     client, app = make_client(), FakeApp()
     session = client.session("chat-1", ADDR)
-    task, run_id = await start_run(client, app, session)
+    # Exercise the full envelope, including the optional internal log binding.
+    task, run_id = await start_run(client, app, session, log_read_job_id="retained-job")
     client.handle_done(ADDR, done(run_id))
     await task
     assert sorted(_table_fields("### 2.1 `shell.run`")) == sorted(app.events[0][1])
@@ -392,6 +395,7 @@ _EXAMPLE_FIXTURES = {
     "shell.done.selected": "shell_done_selected.json",
     "shell.structured": "shell_structured.json",
     "shell.output.result": "shell_output_result.json",
+    "shell.jobs": "shell_jobs.json",
 }
 
 

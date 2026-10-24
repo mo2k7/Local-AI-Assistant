@@ -46,6 +46,7 @@ def test_other_tools_are_logged_as_before(tmp_path):
     [
         {"action": "run_many", "commands": ["cat PRIVATE_UNPATTERNED_TEXT", "pwd"]},
         {"action": "output", "run_id": "shell-example", "grep": "PRIVATE_UNPATTERNED_TEXT"},
+        {"action": "run", "ready_pattern": "PRIVATE_UNPATTERNED_TEXT"},
         {"action": "run_many", "commands": {"invalid": "PRIVATE_UNPATTERNED_TEXT"}},
         {"action": "run", "command": ["PRIVATE_UNPATTERNED_TEXT"]},
     ],

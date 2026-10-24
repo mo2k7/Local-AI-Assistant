@@ -38,7 +38,7 @@ protocol ShellIPCSending: AnyObject {
     func sendShellOutput(runId: String, text: String, seq: Int) async throws
     func sendShellDone(_ params: [String: Any]) async throws
     func sendShellStop(runId: String) async throws
-    func sendShellJobs(sessionId: String, runningRunIds: [String]) async throws
+    func sendShellJobs(sessionId: String, jobs: [BackgroundJobs.Job]) async throws
 }
 
 /// The app side of the `shell` tool (Task S4b; docs/shell-protocol.md).
@@ -92,7 +92,7 @@ final class ShellIPCHandler {
         var lastCwd: String?
         var lastPath: String
         var jobs: [BackgroundJobs.Job] = []
-        var reportedJobIds: [String]?
+        var reportedJobs: [BackgroundJobs.Job]?
 
         init(config: SessionConfig, engine: any ShellEngineSession) {
             self.config = config
@@ -116,7 +116,7 @@ final class ShellIPCHandler {
         case output(runId: String, text: String)
         case done(runId: String, params: [String: Any])
         case stop(runId: String)
-        case jobs(sessionId: String, runIds: [String])
+        case jobs(sessionId: String, jobs: [BackgroundJobs.Job])
     }
 
     private var sessions: [String: SessionEntry] = [:]
@@ -377,11 +377,13 @@ final class ShellIPCHandler {
     private func finish(runId: String, result: ShellRunResult, path: String?, background: Bool, logPath: String?,
                         epoch runEpoch: Int, carried: [String] = []) {
         runs[runId] = nil
-        state.runFinished(runId: runId, exitCode: result.exitCode, durationMs: result.durationMs, cwd: result.cwd,
+        if !background || result.backgroundPid == nil || result.stopped || result.refused != nil {
+            state.runFinished(runId: runId, exitCode: result.exitCode, durationMs: result.durationMs, cwd: result.cwd,
                           timedOut: result.timedOut, stopped: result.stopped, refused: result.refused,
                           // Ruling 85e: the drawer is streamed every byte (82c); `truncatedBytes` counts
                           // only what the model's head/tail capture left out, so it is not a drawer gap.
-                          truncatedBytes: 0)
+                          truncatedBytes: 0, signal: result.signal)
+        }
         DebugLogger.log("shell_done", fields: [
             "run_id": runId, "exit_code": result.exitCode.map { String($0) } ?? "none",
             "duration_ms": String(result.durationMs), "output_chars": String(result.modelOutput.count),
@@ -433,8 +435,8 @@ final class ShellIPCHandler {
             sessions[request.sessionId] = nil
             terminate(existing)
             // Its jobs die with it: tell the backend they ended.
-            if existing.reportedJobIds?.isEmpty == false {
-                enqueue(.jobs(sessionId: request.sessionId, runIds: []))
+            if existing.reportedJobs?.isEmpty == false {
+                enqueue(.jobs(sessionId: request.sessionId, jobs: []))
             }
             updateDrawerJobs()
             reset = true
@@ -469,19 +471,18 @@ final class ShellIPCHandler {
     private func refreshJobs(_ entry: SessionEntry) async {
         let engine = entry.engine
         await engine.rotateJobLogs()                // M4
-        let jobs = await Task.detached { engine.backgroundJobs.list() }.value
+        let jobs = await Task.detached { engine.backgroundJobs.snapshot() }.value
         guard sessions[entry.config.sessionId] === entry else { return }   // ended meanwhile
-        entry.jobs = jobs
-        let ids = jobs.map(\.runId)
-        // Ruling 82f: a job that ended since the last list goes out once more, with its
-        // exit code (ShellWire.jobsParams takes it from the ledger).
-        for gone in (entry.reportedJobIds ?? []) where !ids.contains(gone) {
-            ShellJobLedger.shared.record(sessionId: entry.config.sessionId, runId: gone,
-                                         exitCode: engine.jobExitCode(runId: gone))
+        entry.jobs = jobs.filter(\.running)
+        for job in jobs where !job.running {
+            guard state.run(id: job.runId)?.isRunning == true else { continue }
+            state.runFinished(runId: job.runId, exitCode: job.exitCode,
+                              durationMs: Int((job.endedAt ?? Date()).timeIntervalSince(job.startedAt) * 1_000),
+                              cwd: job.cwd, stopped: job.stopped, signal: job.signal)
         }
-        if entry.reportedJobIds != ids {
-            entry.reportedJobIds = ids
-            enqueue(.jobs(sessionId: entry.config.sessionId, runIds: ids))
+        if entry.reportedJobs != jobs {
+            entry.reportedJobs = jobs
+            enqueue(.jobs(sessionId: entry.config.sessionId, jobs: jobs))
         }
         updateDrawerJobs()
     }
@@ -561,8 +562,8 @@ final class ShellIPCHandler {
                 try await ipc.sendShellDone(params)
             case .stop(let runId):
                 try await ipc.sendShellStop(runId: runId)
-            case .jobs(let sessionId, let runIds):
-                try await ipc.sendShellJobs(sessionId: sessionId, runningRunIds: runIds)
+            case .jobs(let sessionId, let jobs):
+                try await ipc.sendShellJobs(sessionId: sessionId, jobs: jobs)
             }
         } catch {
             DebugLogger.log("shell_send_failed", fields: ["error": String(describing: type(of: error))])
@@ -667,6 +668,12 @@ struct ShellRunPayload {
         var run = ShellRunRequest(runId: runId, command: command, timeout: timeout,
                                   extraWritePaths: extraPaths.map { URL(fileURLWithPath: $0) },
                                   allowNetwork: allowNetwork, background: background)
+        switch payload["log_read_job_id"] {
+        case nil: break
+        case let id as String where !id.isEmpty && id.utf8.count <= 200:
+            run.logReadJobId = id
+        default: return refuse("invalid log_read_job_id")
+        }
         run.allowOpen = allowOpen
         run.privilegedArgv = argv
         run.envOverrides = env

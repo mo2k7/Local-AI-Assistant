@@ -102,9 +102,10 @@ private func tableFields(_ heading: String) throws -> Set<String> {
     }
 
     @Test func backgroundDoneMatchesTheFixture() throws {
-        // The engine reports the launching shell's own status (0); a background run has none.
+        // A running background job has no exit status yet; log identity is pinned.
         let result = ShellRunResult(exitCode: 0, durationMs: 18, cwd: "/Users/me/proj", timedOut: false,
-                                    stopped: false, refused: nil, truncatedBytes: 0, backgroundPid: 48211)
+                                    stopped: false, refused: nil, truncatedBytes: 0, backgroundPid: 48211,
+                                    logDevice: 17, logInode: 23)
         let params = ShellWire.doneParams(
             runId: "shell-9a1b2c3d-4e5f-4a6b-8c7d-0e1f2a3b4c5d", result: result,
             path: "/usr/bin:/bin:/usr/sbin:/sbin", background: true,
@@ -183,12 +184,13 @@ private func tableFields(_ heading: String) throws -> Set<String> {
     }
 
     @Test func jobsAndStopShapes() throws {
-        let jobs = try wire(ShellWire.jobsParams(sessionId: "chat-1", runningRunIds: ["a", "b"]))
-        #expect(jsonEqual(jobs, ["session_id": "chat-1",
-                                 "jobs": [["run_id": "a", "running": true], ["run_id": "b", "running": true]]] as NSDictionary))
-        #expect(!jsonEqual(jobs, ["session_id": "chat-1",
-                                  "jobs": [["run_id": "a", "running": 1], ["run_id": "b", "running": 1]]] as NSDictionary))
-        let empty = try wire(ShellWire.jobsParams(sessionId: "chat-1", runningRunIds: []))
+        let first = BackgroundJobs.Job(runId: "a", pid: 1, command: "", startedAt: Date(), logPath: "", identity: nil)
+        var ended = BackgroundJobs.Job(runId: "b", pid: 2, command: "", startedAt: Date(), logPath: "", identity: nil)
+        ended.running = false
+        ended.exitCode = 3
+        let jobs = try wire(ShellWire.jobsParams(sessionId: "chat-1", jobs: [first, ended]))
+        #expect(jsonEqual(jobs, try fixture("shell_jobs.json")))
+        let empty = try wire(ShellWire.jobsParams(sessionId: "chat-1", jobs: []))
         #expect(jsonEqual(empty, ["session_id": "chat-1", "jobs": []] as NSDictionary))
         let stop = try wire(ShellWire.stopParams(runId: "r9"))
         #expect(jsonEqual(stop, ["run_id": "r9"] as NSDictionary))

@@ -68,12 +68,14 @@ from agent_host.adapters.tools.shell.command_parts import (
     simple_commands,
     sudo_argv,
 )
+from agent_host.adapters.tools.shell import jobs as job_logs
 from agent_host.adapters.tools.shell.output import DEFAULT_OUTPUT_LIMIT, cap_output, select_for_model
 from agent_host.adapters.tools.shell.program_paths import programs_from_writable_dirs
 from agent_host.adapters.tools.shell.redact import redact
 from agent_host.adapters.tools.shell.result_parsers import parse_tool_output
 from agent_host.adapters.tools.shell.session_client import (
     DISCONNECTED_TEXT,
+    MAX_JOBS_PER_SESSION,
     CollectedOutput,
     RunOutcome,
     ShellSession,
@@ -258,10 +260,14 @@ class ShellPlugin:
         return {
             "type": "object",
             "properties": {
-                "action": {"type": "string", "enum": ["run", "run_many", "output", "jobs", "stop"]},
+                "action": {"type": "string", "enum": ["run", "run_many", "output", "jobs", "logs", "stop"]},
                 "command": {"type": "string"},
                 "timeout_s": {"type": "integer"},
                 "background": {"type": "boolean"},
+                "ready_pattern": {"type": "string", "minLength": 1, "maxLength": 200},
+                "ready_timeout_s": {"type": "integer", "minimum": 1, "maximum": 120},
+                "tail_lines": {"type": "integer", "minimum": 1, "maximum": 500},
+                "since_offset": {"type": "integer", "minimum": 0},
                 "job_id": {"type": "string"},
                 "commands": {"type": "array", "minItems": 1, "maxItems": 8,
                              "items": {"type": "string", "minLength": 1, "maxLength": 8000}},
@@ -322,11 +328,13 @@ class ShellPlugin:
                 return Success(await self._run_many(arguments, ctx))
             if action == "output":
                 return Success(await self._output(arguments, ctx))
+            if action == "logs":
+                return Success(await self._logs(arguments, ctx))
             if action == "jobs":
                 return Success(self._jobs(ctx))
             if action == "stop":
                 return Success(await self._stop(arguments, ctx))
-            return Success(_failure("action must be one of: run, run_many, output, jobs, stop."))
+            return Success(_failure("action must be one of: run, run_many, output, jobs, logs, stop."))
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -384,6 +392,98 @@ class ShellPlugin:
         if not await self._client.stop_job(session, job_id, ctx.send_control):
             return _failure(f"No background job {job_id!r} in this chat (see action=jobs).")
         return {"ok": True, "output": f"Stop sent for job {job_id}.", "summary": "Stop sent"}
+
+    async def _read_job_log(self, session: ShellSession, job_id: str, ctx: Any) -> tuple[str | None, str]:
+        assert self._client is not None
+        job = session.jobs.get(job_id)
+        if job is None or not job.log_path or not os.path.isabs(job.log_path):
+            return None, "No readable log for that job in this chat."
+        try:
+            command = job_logs.pinned_read_command(job.log_path, job.log_device, job.log_inode)
+        except ValueError as exc:
+            return None, str(exc)
+        run_id = new_run_id()
+        if not self._audit_decision(ctx, command, None, "job_log_read", None, run_id=run_id):
+            return None, AUDIT_FAILED_TEXT
+        outcome = await self._client.run(
+            session, command=command, timeout_s=5, background=False, run_id=run_id,
+            send_event=ctx.send_event, send_control=ctx.send_control,
+            client_connected=ctx.client_connected, may_change_env=False,
+            log_read_job_id=job_id,
+        )
+        self._audit_done(command, outcome)
+        if (outcome.error or outcome.refused or outcome.stopped or outcome.timed_out
+                or outcome.exit_code != 0 or outcome.output is None):
+            return None, "The job log could not be read safely through the shell."
+        if outcome.output_has_gaps or outcome.output_truncated_bytes or outcome.output.overflowed:
+            return None, "The log exceeds the complete capture limit; safe continuous paging is unavailable."
+        _, _, text = self._model_output(outcome.output, job.output_filter)
+        return text, "The job log could not be filtered safely." if text is None else ""
+
+    async def _logs(self, arguments: Mapping[str, Any], ctx: Any) -> dict[str, Any]:
+        job_id = arguments.get("job_id")
+        if not isinstance(job_id, str) or not 1 <= len(job_id) <= 200:
+            return _failure("logs needs a job_id from this chat.")
+        tail, offset = arguments.get("tail_lines", 100), arguments.get("since_offset")
+        try:
+            job_logs.page("", tail, offset)  # Validate before reading anything.
+        except ValueError as exc:
+            return _failure(str(exc))
+        session = self._session(ctx)
+        async with session.lock:
+            text, error = await self._read_job_log(session, job_id, ctx)
+        if text is None:
+            return _failure(error)
+        job = session.jobs.get(job_id)
+        return {"ok": True, "job_id": job_id, "summary": "Redacted job log",
+                **job_logs.page(text, tail, offset, live=job is not None and job.running is not False)}
+
+    async def _wait_ready(self, session: ShellSession, job_id: str, pattern: Any,
+                          timeout: int, result: dict[str, Any], ctx: Any) -> dict[str, Any]:
+        assert self._client is not None
+        deadline = asyncio.get_running_loop().time() + timeout
+        result["ready"] = False
+        try:
+            while True:
+                remaining = deadline - asyncio.get_running_loop().time()
+                if remaining <= 0:
+                    result["summary"] = "Background job not ready yet; readiness wait expired."
+                    return result
+                try:
+                    async with asyncio.timeout(remaining):
+                        text, error = await self._read_job_log(session, job_id, ctx)
+                except TimeoutError:
+                    result["summary"] = "Background job not ready yet; readiness wait expired."
+                    return result
+                if text is None:
+                    result.update(ok=False, summary=error, output=error)
+                    return result
+                result["output"] = select_for_model(job_logs.page(text, 100, None)["output"], MODEL_OUTPUT_LIMIT).text
+                job = session.jobs.get(job_id)
+                if job is None or self._client.existing_session(session.session_id) is not session:
+                    result.update(ok=False, stopped=True, summary="The chat shell was closed or replaced.")
+                    return result
+                if job.running is False:
+                    signal = self._signal_name(RunOutcome(
+                        job_id, signal=job.signal, background_exited=True))
+                    ending = signal or f"exit {job.exit_code}"
+                    result.update(ok=False, exit_code=job.exit_code,
+                                  summary=f"Background job exited before ready ({ending}).")
+                    if signal is not None:
+                        result["signal"] = signal
+                    return result
+                try:
+                    ready = await asyncio.to_thread(job_logs.matches, pattern, text)
+                except TimeoutError:
+                    result.update(ok=False, summary="Readiness pattern exceeded its CPU limit; job remains tracked.")
+                    return result
+                if ready:
+                    result.update(ready=True, summary="Background job is ready.")
+                    return result
+                await asyncio.sleep(min(0.1, max(0, deadline - asyncio.get_running_loop().time())))
+        except asyncio.CancelledError:
+            await self._client.stop_job(session, job_id, ctx.send_control)
+            raise
 
     async def _output(self, arguments: Mapping[str, Any], ctx: Any) -> dict[str, Any]:
         run_id = arguments.get("run_id")
@@ -498,6 +598,12 @@ class ShellPlugin:
                 or not 1 <= timeout_s <= MAX_TIMEOUT_S):
             return _failure(f"timeout_s must be a whole number from 1 to {MAX_TIMEOUT_S}.")
         background = arguments.get("background", False) is True
+        try:
+            ready_pattern, ready_timeout = job_logs.readiness(arguments)
+        except ValueError as exc:
+            return _failure(str(exc))
+        if background and sum(job.running is not False for job in session.jobs.values()) >= MAX_JOBS_PER_SESSION:
+            return _failure("This chat already has 50 live background jobs; stop one before starting another.")
         if CAP_SHELL not in ctx.client_capabilities:
             self._audit_decision(ctx, command, None, "no_engine", None, run_id=run_id)
             return _failure(NO_ENGINE_TEXT)
@@ -603,6 +709,14 @@ class ShellPlugin:
         if plan.elevated and outcome.error is None and outcome.refused is None:
             result["hint"] = (result["hint"] + "\n" + CLEAN_ENV_NOTE) if result.get("hint") \
                 else CLEAN_ENV_NOTE
+        job = session.jobs.get(run_id)
+        if background and job is not None:
+            job.output_filter = self._assessment_filter(assessment)
+        if background and ready_pattern is not None:
+            result["ready"] = False
+        if background and ready_pattern is not None and result["ok"]:
+            with ctx.timeout_exempt():
+                return await self._wait_ready(session, run_id, ready_pattern, ready_timeout, result, ctx)
         return result
 
     # ------------------------------------------------------------------ planning
@@ -850,7 +964,8 @@ class ShellPlugin:
             text = (BACKGROUND_EXITED_TEXT.format(code=code) + text
                     if outcome.background_exited else BACKGROUND_NO_JOB_TEXT)
         if background:
-            ok = outcome.error is None and outcome.refused is None and not no_job
+            ok = (outcome.error is None and outcome.refused is None and not no_job
+                  and not outcome.stopped and not outcome.timed_out)
         else:
             ok = (outcome.error is None and outcome.refused is None and not outcome.timed_out
                   and not outcome.stopped and outcome.exit_code == 0)
@@ -898,7 +1013,7 @@ class ShellPlugin:
     @staticmethod
     def _signal_name(outcome: RunOutcome) -> str | None:
         """Ruling 76g: the signal that ended a timed-out or stopped run, by name."""
-        if outcome.signal is None or not (outcome.timed_out or outcome.stopped):
+        if outcome.signal is None or not (outcome.timed_out or outcome.stopped or outcome.background_exited):
             return None
         try:
             return _signal.Signals(outcome.signal).name

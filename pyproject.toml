@@ -24,6 +24,7 @@ charset-normalizer = "^3.5.2"
 trafilatura = "^2.3.1"
 playwright = "^1.64.1"
 httpx = ">=0.28.1,<0.29"
+regex = "2026.9.29"
 
 [tool.poetry.group.dev.dependencies]
 pytest = "^9.0.2"

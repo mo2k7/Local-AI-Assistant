@@ -55,6 +55,7 @@ cancelled or finished.
 |---|---|---|
 | `run_id` | string | `shell-<uuid4>`, minted by the backend. It correlates every later message. |
 | `session_id` | string | The chat session. One shell session per chat (cwd and exported variables carry over). |
+| `log_read_job_id` | string, optional | Internal log read binding (1–200 UTF-8 bytes). The engine requires a currently held, intact log of this session and pins its descriptor until the read completes. Unknown, expired or replaced logs refuse before execution; no extra privilege is granted. |
 | `command` | string | What to run, exactly: the normalised command, or the classifier's hardened git form. For a privileged run it is `shlex.join(privileged_argv)` and is for display only. |
 | `timeout_s` | int 1–1800 | Stop the foreground command after this many seconds. For a background run it limits only the start, not the job. |
 | `background` | bool | Run as a background job (`command &`) and report `shell.done` as soon as it has started. |
@@ -308,7 +309,7 @@ starves them. The Settings RPCs (§3.5) and every other RPC stay at 30 per 10 s.
 
 ### 3.2 `shell.done`
 
-`{run_id, exit_code, duration_ms, cwd, timed_out, stopped, refused, truncated_bytes, output, output_truncated_bytes, output_has_gaps?, output_omitted_bytes?, path?, hint?, background_pid?, log_path?}`
+`{run_id, exit_code, duration_ms, cwd, timed_out, stopped, refused, truncated_bytes, output, output_truncated_bytes, output_has_gaps?, output_omitted_bytes?, path?, hint?, background_pid?, log_path?, log_device?, log_inode?}`
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -329,7 +330,8 @@ starves them. The Settings RPCs (§3.5) and every other RPC stay at 30 per 10 s.
 | `git_quarantined` | int, optional | Ruling 77e: new `.git` folders the run created that failed the post-run check (not a real directory inside its repository, a hook other than git's `*.sample` files, or a config key that runs a program) and that the app moved aside to `.git.quarantined-<timestamp>`; the notice is in `hint`. Audited as a count. |
 | `background_pid` | int | Background runs: the job's pid. Absent when no job was found (below). |
 | `log_path` | string | Background runs: where the job's output goes. Ruling 82f: sent for EVERY background run, also when the job is already gone. The app creates the log itself (`O_CREAT|O_EXCL|O_NOFOLLOW`, mode 0600) and hands it to the job as fd 4; it reads the log only through the descriptor it kept, and only while the path still names that file (same dev/inode, one link, the owner's uid, a regular file). Otherwise the model gets `[the job's log was replaced; not shown]` and nothing is read (82f addendum). M4: on each jobs poll (about once a second) a log past 8 MiB moves its last 8 MiB to `<log_path>.1` (a new file the app creates) and is truncated through the app's descriptor, so a job's logs stay near 16 MiB. |
-| `background_exited` | bool, optional | Ruling 82f: the background job had already exited when the app looked for it. `exit_code` is then the job's own (from its status file; null if it left none) and `output` ends with the redacted tail of its log. The backend reports `ok: false`, "The background command exited immediately with code N", and records no job (S4b: a background run without `background_pid` is never listed as running). |
+| `log_device`, `log_inode` | int, optional | Original pinned log identity for sandboxed `logs` reads. Absent identity refuses the read; no path-only compatibility fallback. |
+| `background_exited` | bool, optional | Ruling 82f: the background job had already exited when the app looked for it. `exit_code` is then the job's own (from the owned child's waitpid status; null for a signal) and `output` ends with the redacted tail of its log. The backend reports `ok: false`, "The background command exited immediately with code N", and records no job (S4b: a background run without `background_pid` is never listed as running). |
 
 Only the first `shell.done` for a waiting run counts. Malformed fields are coerced
 safely: a wrong type becomes null, `0` or `false`, except the fail-closed gap flag above.
@@ -394,7 +396,7 @@ After an output cap (the marker text is the app's own):
 }
 ```
 
-A background run (`output` is what was printed before the job started, often empty):
+A live background run (`output` is empty; `logs` reads its output):
 
 <!-- example: shell.done.background -->
 ```json
@@ -411,7 +413,9 @@ A background run (`output` is what was printed before the job started, often emp
   "output_truncated_bytes": 0,
   "path": "/usr/bin:/bin:/usr/sbin:/sbin",
   "background_pid": 48211,
-  "log_path": "/Users/me/Library/Caches/com.aiagent.AIAgentApp/shell/jobs/shell-9a1b2c3d.log"
+  "log_path": "/Users/me/Library/Caches/com.aiagent.AIAgentApp/shell/jobs/shell-9a1b2c3d.log",
+  "log_device": 17,
+  "log_inode": 23
 }
 ```
 
@@ -524,11 +528,34 @@ reported as stopped. The app stops the engine itself.
 
 ### 3.4 `shell.jobs`
 
-`{session_id, jobs: [{run_id, running, exit_code?}]}`. The app's complete list of that
-session's background jobs, sent whenever it changes. Ruling 82f: a job that ended since
-the last list is sent once more with `running: false` and its `exit_code` (from the job's
-status file; null when it was killed or left none). Jobs the backend started that are no
-longer listed are recorded as ended. This is what `action: "jobs"` reports to the model.
+`{session_id, jobs: [{run_id, running, exit_code, signal}]}`. The app sends live
+jobs and up to 50 recent completions whenever the snapshot changes. Each background
+command remains an owned child; exit_code/signal come from waitpid, never log text.
+Exactly one is non-null after an ordinary exit or signal; both remain null if the
+connection was lost before a status was observed. An ended job cannot be resurrected
+by a stale snapshot. `action: "jobs"` reports each completion once, then omits it on
+later calls. Its log remains readable while its bounded metadata is retained.
+
+<!-- example: shell.jobs -->
+```json
+{
+  "session_id": "chat-1",
+  "jobs": [
+    {
+      "run_id": "a",
+      "running": true,
+      "exit_code": null,
+      "signal": null
+    },
+    {
+      "run_id": "b",
+      "running": false,
+      "exit_code": 3,
+      "signal": null
+    }
+  ]
+}
+```
 
 ### 3.5 Settings: `shell.allow_list`, `shell.allow_remove` (Rulings 3/13)
 
@@ -732,6 +759,52 @@ executed command. Ordinary nonzero exits do not stop later read-only commands.
 Owner Stop, timeout, missing execution state, chat end, disconnect or session
 replacement prevent the remaining commands; their results explicitly say "Not run".
 The session client rejects an old session object before sending any new command.
+
+### 6.3 Background readiness and logs
+
+A background run may include `ready_pattern` (non-empty regex, at most 200
+characters) and `ready_timeout_s` (1–120, default 30). These options are rejected
+before launch unless `background` is true. Readiness checks the redacted log via
+ordinary sandboxed `shell.run` reads, with the original command's sensitive-section
+filter. Regex matching runs off the event loop with an enforced 25 ms engine CPU
+budget. A pattern that exhausts that budget returns a clear error; it never switches
+to an unbounded matcher. Patterns are hashed in audit records.
+
+The result has `ready: true` when matched, or `ready: false` with a truthful summary
+on exit, timeout, unreadable/oversized log or pattern timeout. If the job ended,
+`exit_code`/`signal` and its redacted tail accompany the result. Readiness timeout
+leaves the job tracked and running; prompt cancellation requests Stop for that job.
+The normal background approval remains mandatory. `python[3] -[u] -m http.server`
+is explicitly classified as network use, so the owner must approve its bind.
+
+`{"action":"logs","job_id":"…","tail_lines":100,"since_offset":0}` reads the
+job's log through a card-less, network-denied fixed `/usr/bin/perl` byte reader in
+ the existing sandbox. The app reports the original `log_device`/`log_inode` in
+`shell.done`; these are transport metadata, never model-selected. The reader opens
+with `O_NOFOLLOW|O_NONBLOCK` and checks the descriptor's device, inode, owner,
+regular-file type and single link before reading. Missing identity fails closed.
+The backend includes `log_read_job_id` on this normal `shell.run`. The app
+refuses an unknown/expired/replaced log and retains its original descriptor until
+that read finishes, preventing inode recycling even during retention eviction.
+This field grants no extra filesystem or network access and cannot accompany a
+background, privileged, network, open, extra-write or git-argv run.
+No backend file read, arbitrary model path or new privilege is introduced. Filtering
+and redaction happen on the complete capture before paging. `tail_lines` is 1–500
+(default 100). Without `since_offset`, return the tail; with it, return up to that
+many lines from the zero-based offset in the **redacted snapshot**, plus `offset`,
+`next_offset`, `total_lines` and `log_reset`. Offsets are not raw-file byte offsets. A live job's unfinished final line is
+returned but not advanced past, so a subsequent append is replayed without loss.
+If a snapshot shrank below the requested offset, `log_reset` is true. Capture gaps,
+raw truncation or unavailable filtering fail closed instead of returning misleading
+continuous offsets or partially filtered text. Call `logs` again with offset 0 after
+a reset. Logs must fit the 4 MB contiguous wire capture. Rotation can happen between reads;
+`log_reset` detects an observed shrink, not every rotation or rewrite. Offsets are
+best-effort snapshot cursors, not a lossless stream across rotation.
+
+Each chat is limited to 50 live background jobs; new launches are refused at the
+limit without discarding existing Stop authority. Chat end/disconnect terminates
+owned jobs and removes their temporary logs. No application launch is needed to
+test these paths.
 
 ## 7. Audit
 

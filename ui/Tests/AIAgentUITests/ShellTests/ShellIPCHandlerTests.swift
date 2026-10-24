@@ -292,6 +292,12 @@ struct ShellIPCHandlerTests {
             #expect(await processGone(pid_t(pid)))
             #expect(await eventually { h.noRunningJobs() })
             #expect(await eventually { h.shell.jobs.isEmpty })
+            if case .finished(let outcome) = h.shell.run(id: "bg1")?.phase {
+                #expect(outcome.stopped && (outcome.signal == SIGTERM || outcome.signal == SIGKILL))
+                let item = TerminalCommandItem(run: try #require(h.shell.run(id: "bg1")))
+                #expect(item.status == .stopped)
+                #expect(TerminalStatusText(item, now: Date()).pill.contains("signal"))
+            } else { Issue.record("Stopped service row still running") }
             #expect(h.backend.dones(runId: "bg1").count == 1)
         }
     }
@@ -313,6 +319,7 @@ struct ShellIPCHandlerTests {
         try await withBridge { h in
             h.run("bg2", "sleep 1; exit 4", background: true)
             _ = try await h.done("bg2")
+            #expect(h.shell.run(id: "bg2")?.isRunning == true)
             #expect(await eventually { (h.lastJobs()?.count ?? 0) == 1 })
             #expect(await eventually(10) { h.noRunningJobs() })
             // Ruling 82f: the ended job is reported once with its exit code.
@@ -320,6 +327,9 @@ struct ShellIPCHandlerTests {
                 .first { $0["running"] as? Bool == false }
             #expect(ended?["run_id"] as? String == "bg2" && ended?["exit_code"] as? Int == 4, "\(String(describing: ended))")
             #expect(await eventually { h.shell.jobs.isEmpty })
+            if case .finished(let outcome) = h.shell.run(id: "bg2")?.phase {
+                #expect(outcome.exitCode == 4)
+            } else { Issue.record("Background row never received its actual exit") }
         }
     }
 

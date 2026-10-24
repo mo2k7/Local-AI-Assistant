@@ -72,8 +72,8 @@ def _audit_arguments(tool_name: Any, arguments: Any) -> Any:
         return arguments
     if not isinstance(arguments, dict):
         return _audit_text(arguments, "arguments")
-    safe = {key: value for key, value in arguments.items() if key not in {"command", "commands", "grep"}}
-    for key in ("command", "grep"):
+    safe = {key: value for key, value in arguments.items() if key not in {"command", "commands", "grep", "ready_pattern"}}
+    for key in ("command", "grep", "ready_pattern"):
         if key in arguments:
             safe.update(_audit_text(arguments[key], key))
     if "commands" in arguments:

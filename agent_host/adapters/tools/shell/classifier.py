@@ -2261,6 +2261,14 @@ class _Analysis:
             self.program(args[i:], seg, depth + 1)
 
     def interpreter(self, name: str, args: list[str], seg: _Segment, *, shell: bool) -> None:
+        # A known local service still needs an explicit network approval to bind.
+        if (name in {"python", "python3"} or _PYTHON_RE.fullmatch(name)):
+            leading = list(args)
+            while leading and leading[0] in {"-u", "-B", "-E", "-I", "-s", "-S"}:
+                leading.pop(0)
+            if leading[:2] == ["-m", "http.server"]:
+                self.network = True
+                self.risky("uses the network (http.server)")
         if seg.piped:
             kind = "a shell interpreter" if shell else "an interpreter"
             self.risky(f"pipes into {kind} ({name})", confident=False)

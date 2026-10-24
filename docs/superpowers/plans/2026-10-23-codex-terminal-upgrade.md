@@ -302,10 +302,10 @@ status/log path isn't already reported); Tests `tests/unit/test_shell_jobs_upgra
 - `jobs` entries include `exit_code`/`signal` once the job has ended, and ended jobs drop out after the
   next `jobs` call (fixes the stale-"running" status).
 
-- [ ] **Step 1:** Failing tests: a job printing "Listening on 127.0.0.1" after 1 s → ready in ~1 s; a job
+- [x] **Step 1:** Failing tests: a job printing "Listening on 127.0.0.1" after 1 s → ready in ~1 s; a job
   that exits 3 → reported with exit 3 and log tail; `logs` paging; ended job status; chat end kills jobs.
-- [ ] **Step 2–4:** Run (fail) → implement → pass (Python + Swift).
-- [ ] **Step 5:** e2e: background server workload with readiness + logs + stop; assert no processes left.
+- [x] **Step 2–4:** Run (fail) → implement → pass (Python + Swift).
+- [x] **Step 5:** e2e: background server workload with readiness + logs + stop; assert no processes left.
   Commit.
 
 ### Task 10: Persistent tool caches inside the sandbox

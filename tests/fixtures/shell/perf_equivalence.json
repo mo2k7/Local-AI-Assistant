@@ -8430,13 +8430,14 @@
     "confident": false,
     "env_overrides": {},
     "hardened_command": null,
-    "network": false,
+    "network": true,
     "offers_always": true,
     "output_filter": null,
     "outside_writes": [],
     "read_only": false,
     "reasons": [
      "runs another command through nohup",
+     "uses the network (http.server)",
      "runs arbitrary code (python3)"
     ],
     "refusal": null,

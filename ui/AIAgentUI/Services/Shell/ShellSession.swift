@@ -28,6 +28,9 @@ struct ShellRunRequest: Sendable {
     /// selectors. Any other caller (computer use's latch-approved runs) keeps the
     /// latch's stricter rule (`ShellApprovalLatch.isAcceptableCommand`).
     var sharedTextRule = false
+    /// Internal log read: retain this session's pinned descriptor for the entire run.
+    /// This adds no filesystem/network privilege and fails if the log expired.
+    var logReadJobId: String? = nil
 }
 
 struct ShellRunResult: Sendable, Equatable {
@@ -71,6 +74,8 @@ struct ShellRunResult: Sendable, Equatable {
     var backgroundExited: Bool = false
     /// Ruling 82f: where a background run's output goes (set for every background run).
     var logPath: String? = nil
+    var logDevice: Int64? = nil
+    var logInode: UInt64? = nil
 }
 
 /// One chat's shell. Rulings 56 / 62a: NOT a persistent bash — each command
@@ -82,9 +87,9 @@ struct ShellRunResult: Sendable, Equatable {
 ///
 /// Ruling 62a: there is NO in-band end marker. The run ends when the bash
 /// process EXITS (its exit status comes from `waitpid`, which a command can't
-/// forge); background jobs are discovered from the OS (the live members of the
-/// run's process group after the shell exits), never from text the command
-/// printed; and the post-command cwd + exports are returned over an app-private
+/// forge); background jobs remain owned direct children, with status observed through
+/// waitpid, never from text the command printed; and the post-command cwd + exports
+/// are returned over an app-private
 /// pipe (fd 3) written by an EXIT trap. A command can tamper with that report,
 /// but it only steers the NEXT command's cwd/env, which are re-validated: a
 /// malformed, oversized or missing report, or one naming a directory that no
@@ -123,10 +128,9 @@ struct ShellRunResult: Sendable, Equatable {
 ///   that left it, SIGKILL after `graceSeconds`; the next command runs in the
 ///   carried cwd (or a fallback if it is gone).
 /// - A password or confirmation prompt left waiting stops the run.
-/// - Background runs leave their work in the shell's own process group; the app
-///   discovers it from the OS after the shell exits and tracks it in
-///   `backgroundJobs` (group verified against recorded identities before any
-///   signal — Ruling 62g); `terminate()` kills them all.
+/// - Background runs retain an owned child and its process group in
+///   `backgroundJobs`; waitpid supplies the exit/signal status. Stop and
+///   `terminate()` kill and reap them, retaining identity until the final signal.
 /// - A privileged (`sudo -k …`) run goes through `runPrivileged`: it is an
 ///   argv (not a shell string) exec'd OUTSIDE the sandbox on its own pty.
 ///
@@ -194,7 +198,7 @@ actor ShellSession {
     /// (bounded). Such a run never starts.
     private var pendingStops: [String] = []
     static let maxPendingStops = 256
-    /// S4b test seam: runs after a background run's shell has exited and before
+    /// S4b test seam: runs after a background child has spawned and before
     /// its job is registered (the window a late stop can land in). Nil in
     /// production.
     private var backgroundExitHook: (@Sendable (String) async -> Void)?
@@ -280,6 +284,19 @@ actor ShellSession {
         if r.background, !r.extraWritePaths.isEmpty || !r.gitArgv.isEmpty {
             return refuse(Self.backgroundGrantRefusal)
         }
+        var logReadPin: JobLog?
+        if let jobId = r.logReadJobId {
+            guard !r.background, !r.privileged, r.gitArgv.isEmpty, r.extraWritePaths.isEmpty,
+                  !r.allowNetwork, !r.allowOpen, r.envOverrides.isEmpty else {
+                return refuse("A job log read must be an ordinary sandboxed read-only run.")
+            }
+            guard let log = jobLogs[jobId], log.isIntact else {
+                return refuse("The job log has expired or was replaced; nothing was read.")
+            }
+            logReadPin = log
+        }
+        defer { withExtendedLifetime(logReadPin) {} }
+
         if !r.gitArgv.isEmpty {
             activeRunId = r.runId
             stopRequested = false
@@ -349,6 +366,9 @@ actor ShellSession {
         // it only through the fd it keeps, after checking the path is still that file.
         var jobLog: JobLog?
         if r.background {
+            guard backgroundJobs.list().count < 50 else {
+                return refuse("This chat already has 50 live background jobs; stop one before starting another.")
+            }
             guard let log = JobLog.create(at: logURL(for: r.runId).path) else {
                 return refuse("The background job's log file could not be created; nothing was run.")
             }
@@ -372,66 +392,52 @@ actor ShellSession {
         case .failure(.spawn(let e)): report.cancel(); return refuse("The shell could not start (error \(e)).")
         }
 
+        if r.background {
+            // Keep the actual command shell as an owned child. Its exit status is
+            // waitpid metadata, never an in-band marker or an orphan's guessed status.
+            report.cancel()
+            if let hook = backgroundExitHook { await hook(r.runId) }
+            var job = BackgroundJobs.Job(
+                runId: r.runId, pid: process.pid, command: r.command, startedAt: started,
+                logPath: logURL(for: r.runId).path, identity: process.leaderIdentity,
+                leader: process.leaderIdentity)
+            job.cwd = cwd
+            backgroundJobs.adopt(job, process: process)
+            // Preserve early-failure reporting, using the owned child's real status.
+            for _ in 0..<Self.backgroundSettleSteps {
+                if backgroundJobs.job(runId: r.runId)?.running == false || stopRequested || terminated { break }
+                try? await Task.sleep(nanoseconds: 50_000_000)
+            }
+            if stopRequested || terminated {
+                await backgroundJobs.stop(runId: r.runId, grace: graceSeconds)
+                return ShellRunResult(exitCode: nil, durationMs: Self.ms(since: started), cwd: cwd,
+                                      timedOut: false, stopped: true, refused: nil, truncatedBytes: 0)
+            }
+            let ended = backgroundJobs.job(runId: r.runId)
+            let exited = ended?.running == false
+            return ShellRunResult(exitCode: exited ? ended?.exitCode : nil,
+                                  durationMs: Self.ms(since: started), cwd: cwd,
+                                  timedOut: false, stopped: false, refused: nil, truncatedBytes: 0,
+                                  backgroundPid: exited ? nil : process.pid, notice: notice,
+                                  modelOutput: exited ? jobLog?.tail(limit: Self.logTailBytes) ?? JobLog.replacedText : "",
+                                  signal: exited ? ended?.signal : nil, backgroundExited: exited,
+                                  logPath: jobLog?.path, logDevice: jobLog.map { Int64($0.device) },
+                                  logInode: jobLog.map { UInt64($0.inode) })
+        }
+
         let timeout = r.timeout.isFinite ? min(max(r.timeout, 0.1), Self.maxTimeout) : Self.maxTimeout
         let (end, collector) = await perform(in: process, timeout: timeout, runId: r.runId,
                                              cap: outputCap, forward: onOutput, capture: false, detectPrompts: true)
-
         var exitCode: Int32?
         var signal: Int32?
-        var backgroundPid: Int32?
-        var backgroundExited = false
-        var stoppedAfterLaunch = false
         var newCwd = cwd
-        if r.background, end == .exited {
-            // F1 / Ruling 62a: the job is discovered from the OS, never from text
-            // the command printed. Reap the shell WITHOUT killing its group, then
-            // register the live group members that outlived it (its own process
-            // group — the backgrounded subshell shares it).
-            let status = await process.reapOnly()
+        if end != .exited { newCwd = ProcessTree.workingDirectory(of: process.pid) ?? cwd }
+        let status = await process.terminate(grace: end == .exited ? 0 : graceSeconds,
+                                             keepGroups: backgroundJobs.groupIds)
+        if end == .exited {
             exitCode = status.flatMap(ShellProcess.exitCode(fromWaitStatus:))
-            signal = status.flatMap(ShellProcess.signal(fromWaitStatus:))
-            if let hook = backgroundExitHook { await hook(r.runId) }
-            var members = ProcessTree.liveGroupMembers(pgid: process.pid, excluding: process.pid)
-            // Ruling 82f: give a job that fails at once (a typo, a missing program) a
-            // moment to end, so it is reported as exited rather than as started.
-            var settle = 0
-            while !members.isEmpty, settle < Self.backgroundSettleSteps {
-                try? await Task.sleep(nanoseconds: 50_000_000)
-                settle += 1
-                members = ProcessTree.liveGroupMembers(pgid: process.pid, excluding: process.pid)
-            }
-            if members.isEmpty, !stopRequested {
-                backgroundExited = true
-                exitCode = jobExitCode(runId: r.runId)
-                signal = nil
-            }
-            if let rep = members.first {
-                backgroundPid = rep.pid
-                // Ruling 62g: record the shell's identity (taken at launch,
-                // before the reap) and every member, so a later signal can
-                // prove the group is still this job's.
-                backgroundJobs.add(BackgroundJobs.Job(
-                    runId: r.runId, pid: rep.pid, pgid: process.pid, command: r.command, startedAt: started,
-                    logPath: logURL(for: r.runId).path, identity: rep, leader: process.leaderIdentity),
-                    members: members)
-                // S4b hook (M-1): a stop that came in once the shell had
-                // already exited (so it couldn't end the run) kills the job now.
-                if stopRequested {
-                    await backgroundJobs.stop(runId: r.runId, grace: graceSeconds)
-                    backgroundPid = nil
-                    stoppedAfterLaunch = true
-                }
-            }
-        } else {
-            if end != .exited { newCwd = ProcessTree.workingDirectory(of: process.pid) ?? cwd }
-            let status = await process.terminate(grace: end == .exited ? 0 : graceSeconds,
-                                                 keepGroups: backgroundJobs.groupIds)
-            if end == .exited {
-                exitCode = status.flatMap(ShellProcess.exitCode(fromWaitStatus:))
-            }
-            // Ruling 76g: a timed-out or stopped run reports the signal that ended it.
-            signal = status.flatMap(ShellProcess.signal(fromWaitStatus:))
         }
+        signal = status.flatMap(ShellProcess.signal(fromWaitStatus:))
 
         // Adopt the post-command cwd + exports only from a well-formed report
         // whose cwd still exists; otherwise keep the previous cwd/env (a forged,
@@ -443,7 +449,7 @@ actor ShellSession {
         }
         lastCwd = newCwd
 
-        var modelOutput = collector.modelOutput
+        let modelOutput = collector.modelOutput
         // Ruling 78h: pending rebase/cherry-pick exec lines: a fixed warning for the model,
         // the lines themselves in the drawer only.
         var execWarning: String?
@@ -451,26 +457,17 @@ actor ShellSession {
             execWarning = Self.rebaseExecWarning
             onOutput("\n[" + Self.rebaseExecWarning + "]\n" + pending)
         }
-        if backgroundExited {
-            modelOutput += jobLogs[r.runId]?.tail(limit: Self.logTailBytes) ?? JobLog.replacedText
-            dropJobLog(r.runId)
-        }
         let hint = [Self.commandHint(output: modelOutput, command: r.command, cwd: newCwd, home: home,
                                      exitCode: exitCode), execWarning].compactMap { $0 }.joined(separator: "\n")
-        var result = ShellRunResult(exitCode: exitCode, durationMs: Self.ms(since: started), cwd: newCwd,
-                                    timedOut: end == .timeout, stopped: end == .stopped || stoppedAfterLaunch,
+        return ShellRunResult(exitCode: exitCode, durationMs: Self.ms(since: started), cwd: newCwd,
+                                    timedOut: end == .timeout, stopped: end == .stopped,
                                     refused: end == .prompt ? Self.promptRefusal : nil,
                                     truncatedBytes: collector.truncated, hint: hint.isEmpty ? nil : hint,
-                                    resolvedExtraWritePaths: resolvedExtra.map(\.path), backgroundPid: backgroundPid,
+                                    resolvedExtraWritePaths: resolvedExtra.map(\.path),
                                     notice: notice, modelOutput: modelOutput,
                                     modelOutputTruncatedBytes: collector.modelOutputTruncatedBytes,
                                     modelOutputHasGaps: collector.modelOutputHasGaps,
                                     modelOutputOmittedBytes: collector.modelOutputOmittedBytes, signal: signal)
-        if r.background {
-            result.backgroundExited = backgroundExited
-            result.logPath = logURL(for: r.runId).path
-        }
-        return result
     }
 
     /// Ruling 78h: the fixed, model-visible warning.
@@ -529,11 +526,9 @@ actor ShellSession {
     /// Ruling 82f: how much of a job's log end is shown when it exited at once.
     static let logTailBytes = 16_384
 
-    /// Ruling 82f: the exit status a background job's subshell wrote when it ended (its
-    /// status file; a command can forge it, but it is informational only), or nil.
+    /// The owned background child's actual waitpid exit status, or nil.
     nonisolated func jobExitCode(runId: String) -> Int32? {
-        guard let data = Self.readRegularFile(statusURL(for: runId).path, limit: 16) else { return nil }
-        return Int32(String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines))
+        backgroundJobs.job(runId: runId)?.exitCode
     }
 
     /// Ruling 82f: the app-held logs of this session's background jobs (bounded).
@@ -544,7 +539,10 @@ actor ShellSession {
     private func keepJobLog(_ log: JobLog, runId: String) {
         jobLogs[runId] = log
         jobLogOrder.append(runId)
-        while jobLogOrder.count > Self.maxHeldJobLogs { dropJobLog(jobLogOrder[0]) }
+        while jobLogOrder.count > Self.maxHeldJobLogs,
+              let ended = jobLogOrder.first(where: { $0 != runId && backgroundJobs.job(runId: $0)?.running != true }) {
+            dropJobLog(ended)
+        }
     }
 
     /// M4: job logs are capped at `jobLogCap` with two-file rotation (`<log>.1` holds the
@@ -560,7 +558,8 @@ actor ShellSession {
     }
 
     private func dropJobLog(_ runId: String) {
-        jobLogs.removeValue(forKey: runId)?.close()
+        // A current read may still hold this descriptor. Last-owner deinit closes it.
+        jobLogs.removeValue(forKey: runId)
         jobLogOrder.removeAll { $0 == runId }
     }
 
@@ -577,10 +576,6 @@ actor ShellSession {
         var buffer = [UInt8](repeating: 0, count: max(0, min(limit, Int(st.st_size))))
         let n = buffer.withUnsafeMutableBytes { Darwin.read(fd, $0.baseAddress, $0.count) }
         return n >= 0 ? Array(buffer.prefix(n)) : nil
-    }
-
-    private static func readRegularFile(_ path: String, limit: Int) -> Data? {
-        readUntouchedFile(path, limit: limit).map { Data($0) }
     }
 
     /// S4b hook: `env_overrides` are for their one run. A variable the report
@@ -680,9 +675,8 @@ actor ShellSession {
     /// EXIT trap writes the post-command cwd + exports to the app-private fd 3,
     /// then the command runs. The run ends when this bash process EXITS; its
     /// exit status comes from `waitpid`, so the command can't forge it. A
-    /// background command is launched into THIS shell's process group (so the
-    /// app can find it from the OS after the shell exits — F1) with fd 3 closed
-    /// so it never holds the report pipe open.
+    /// background command runs in this owned child with stdout/stderr redirected
+    /// to its log and fd 3 closed; it never updates the chat's cwd or exports.
     private func framedScript(_ r: ShellRunRequest) -> String {
         // The report: a magic header, then `NAME=VALUE\0` for every exported
         // variable (the cwd is `PWD`) — all on fd 3. Written by the EXIT trap so
@@ -693,14 +687,8 @@ actor ShellSession {
         let report = "{ builtin printf '\(Self.reportMagic)\\0'; /usr/bin/env -0; } >&3 2>/dev/null"
         let trap = "trap \(Self.quoted(report)) EXIT\n"
         if r.background {
-            // Ruling 82f: the job's subshell writes its exit status to its status file
-            // when it ends (informational: the next `shell.jobs` carries it).
-            let status = Self.quoted(statusURL(for: r.runId).path)
-            return Self.startupScript + "\n" + trap
-                + "__aia_c=\(Self.quoted(r.command))\n"
-                + "( trap \"builtin printf %d \\$? > \(status)\" EXIT; trap '' HUP; eval \"$__aia_c\" ) </dev/null "
-                + ">&4 2>&1 3>&- 4>&- &\n"
-                + "unset __aia_c\n"
+            return "exec </dev/null >&4 2>&1 3>&- 4>&-\n"
+                + Self.startupScript + "\n" + r.command + "\n"
         }
         return Self.startupScript + "\n" + trap + r.command + "\n"
     }
@@ -1971,11 +1959,6 @@ actor ShellSession {
         tempDir.appendingPathComponent("job-\(Self.safeJobName(runId)).log")
     }
 
-    /// Ruling 82f: where a background job's subshell writes its exit status.
-    private nonisolated func statusURL(for runId: String) -> URL {
-        tempDir.appendingPathComponent("job-\(Self.safeJobName(runId)).status")
-    }
-
     private static func safeJobName(_ runId: String) -> String {
         String(runId.unicodeScalars.map { CharacterSet.alphanumerics.contains($0) ? Character($0) : "-" }.prefix(64))
     }
@@ -1998,38 +1981,46 @@ final class StateReportPipe: @unchecked Sendable {
 
     private let readEnd: Int32
     private var writeEnd: Int32
+    private let readerQueue: DispatchQueue
+    private let source: DispatchSourceRead
     private let lock = NSLock()
     private var buffer = [UInt8]()
-    /// More than `readCap` arrived: the report is discarded (B-M1).
     private var overflowed = false
     private let done = DispatchSemaphore(value: 0)
     private var finished = false
 
-    init?() {
+    init?(readerQueue: DispatchQueue = DispatchQueue(label: "aiagent.shell.state-report")) {
         var fds: [Int32] = [0, 0]
         guard pipe(&fds) == 0 else { return nil }
         readEnd = fds[0]
         writeEnd = fds[1]
+        self.readerQueue = readerQueue
         _ = fcntl(readEnd, F_SETFD, FD_CLOEXEC)
         _ = fcntl(writeEnd, F_SETFD, FD_CLOEXEC)
-        let (fd, cap) = (readEnd, Self.readCap)
-        DispatchQueue.global().async { [weak self] in
-            var chunk = [UInt8](repeating: 0, count: 16_384)
-            while true {
-                let n = chunk.withUnsafeMutableBytes { Darwin.read(fd, $0.baseAddress, $0.count) }
-                if n > 0 {
-                    self?.append(chunk[0..<n], cap: cap)
-                } else if n == 0 {
-                    break
-                } else if errno == EINTR {
-                    continue
-                } else {
-                    break
-                }
-            }
-            self?.done.signal()
+        _ = fcntl(readEnd, F_SETFL, fcntl(readEnd, F_GETFL) | O_NONBLOCK)
+        source = DispatchSource.makeReadSource(fileDescriptor: readEnd, queue: readerQueue)
+        let (fd, complete) = (readEnd, done)
+        // Only this cancellation handler closes the read fd, AFTER every queued
+        // reader has stopped. No cancelled reader can touch a reused descriptor.
+        source.setCancelHandler { close(fd); complete.signal() }
+        source.setEventHandler { [weak self] in self?.drain() }
+        source.resume()
+    }
+
+    private func drain() {
+        var chunk = [UInt8](repeating: 0, count: 16_384)
+        // Bounded work per dispatch turn even if a descendant keeps fd 3 open.
+        for _ in 0..<17 where !source.isCancelled {
+            let n = chunk.withUnsafeMutableBytes { Darwin.read(readEnd, $0.baseAddress, $0.count) }
+            if n > 0 { append(chunk[0..<n], cap: Self.readCap) }
+            else if n == 0 { source.cancel(); return }
+            else if errno == EINTR { continue }
+            else if errno == EAGAIN || errno == EWOULDBLOCK { return }
+            else { source.cancel(); return }
         }
     }
+
+    deinit { cancel() }
 
     /// The fd to hand the child as fd 3.
     var childFd: Int32 { writeEnd }
@@ -2056,6 +2047,8 @@ final class StateReportPipe: @unchecked Sendable {
         // Wait for EOF (the usual case); a lingering fd-3 holder (a double-forked
         // daemon) never closes it, so cap the wait and take what was buffered.
         _ = done.wait(timeout: .now() + 0.3)
+        // Drain already-written bytes even if a busy queue delayed its event.
+        readerQueue.sync { drain() }
         let (data, over) = lock.withLock { (buffer, overflowed) }
         cancel()
         return over ? nil : Self.parse(data)
@@ -2066,8 +2059,8 @@ final class StateReportPipe: @unchecked Sendable {
             if finished { return }
             finished = true
             if writeEnd >= 0 { close(writeEnd); writeEnd = -1 }
-            close(readEnd)
         }
+        source.cancel()
     }
 
     /// Parses `AIA1\0(<NAME>=<value>\0)*` (`/usr/bin/env -0` after the
@@ -2116,8 +2109,8 @@ final class JobLog: @unchecked Sendable {
 
     let path: String
     let fd: Int32
-    private let device: dev_t
-    private let inode: ino_t
+    let device: dev_t
+    let inode: ino_t
     private let lock = NSLock()
     private var closed = false
 
@@ -2127,6 +2120,8 @@ final class JobLog: @unchecked Sendable {
         self.device = device
         self.inode = inode
     }
+
+    deinit { close() }
 
     static func create(at path: String) -> JobLog? {
         let opened = open(path, O_RDWR | O_APPEND | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)

@@ -241,7 +241,7 @@ struct ShellBackgroundJobReportTests {
         let params = ShellWire.doneParams(runId: runId, result: r, path: "/usr/bin", background: true, logPath: nil)
         #expect(params["exit_code"] is NSNull && params["log_path"] is String)
         let deadline = Date().addingTimeInterval(8)
-        while s.backgroundJobs.job(runId: runId) != nil || s.jobExitCode(runId: runId) == nil, Date() < deadline {
+        while s.backgroundJobs.job(runId: runId)?.running == true || s.jobExitCode(runId: runId) == nil, Date() < deadline {
             try await Task.sleep(nanoseconds: 100_000_000)
             _ = s.backgroundJobs.list()
         }
@@ -274,14 +274,20 @@ struct ShellBackgroundJobReportTests {
         await s.terminate()
     }
 
-    @Test func jobsListCarriesEndedJobsWithExitCodesOnce() {
-        ShellJobLedger.shared.record(sessionId: "chat-ledger", runId: "job-1", exitCode: 2)
-        let first = ShellWire.jobsParams(sessionId: "chat-ledger", runningRunIds: ["job-2"])
+    @Test func jobsListCarriesActualEndedStatus() {
+        var ended = BackgroundJobs.Job(runId: "job-1", pid: 1234, command: "exit 2",
+                                       startedAt: Date(), logPath: "/tmp/log", identity: nil)
+        ended.running = false
+        ended.exitCode = 2
+        let live = BackgroundJobs.Job(runId: "job-2", pid: 1235, command: "sleep 30",
+                                      startedAt: Date(), logPath: "/tmp/log2", identity: nil)
+        let first = ShellWire.jobsParams(sessionId: "chat-ledger", jobs: [live, ended])
         let jobs = first["jobs"] as? [[String: Any]] ?? []
         #expect(jobs.count == 2)
         #expect(jobs.contains { $0["run_id"] as? String == "job-1" && $0["running"] as? Bool == false
             && $0["exit_code"] as? Int == 2 })
-        let second = ShellWire.jobsParams(sessionId: "chat-ledger", runningRunIds: [])
+        // Bounded completion snapshots survive IPC coalescing; the backend reports each once.
+        let second = ShellWire.jobsParams(sessionId: "chat-ledger", jobs: [])
         #expect((second["jobs"] as? [Any])?.isEmpty == true)
     }
 }

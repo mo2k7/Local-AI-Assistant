@@ -2,24 +2,12 @@
 import Darwin
 import Foundation
 
-/// The background jobs of one shell session. A job is the work a background
-/// run left in the run's own process group (the launching shell's group,
-/// pgid = the shell's pid) after that shell exited and was reaped.
-///
-/// Ruling 62g (pid reuse): the shell is reaped, so the group id is only a
-/// NUMBER. The app records the shell's identity (pid == pgid, start time) at
-/// launch and every member it discovers (pid, start time), and before any
-/// signal checks the group is still the job's:
-/// - a live process with pid == pgid whose start time differs from the
-///   recorded leader → the id was reused → `kill(-pgid)` is never sent;
-/// - otherwise `kill(-pgid)` is sent only while a recorded member still IN
-///   the group is alive (XNU never hands out a pid that is in use as a
-///   process-group id, so while one of ours is in the group no outsider can
-///   own it).
-/// Recorded identities are also signalled directly (start-time checked), so a
-/// member that left the group (`setsid`) is still stopped, and descendants are
-/// only ever walked from a recorded process that is still alive — never from
-/// the reaped shell's pid.
+/// Background jobs owned by one shell session. New jobs retain their direct
+/// ShellProcess child until waitpid supplies the real exit/signal status. Stop
+/// terminates and reaps that child and its descendants. Legacy/test registrations
+/// without an owned leader retain Ruling 62g's start-time checks before signalling:
+/// never send a group signal after pid/pgid reuse, and signal recorded descendants
+/// directly only while their recorded identity is still alive.
 final class BackgroundJobs: @unchecked Sendable {
     struct Job: Sendable, Equatable {
         let runId: String
@@ -31,6 +19,12 @@ final class BackgroundJobs: @unchecked Sendable {
         let identity: ProcessTree.Identity?
         /// The launching shell (pid == pgid) as observed at launch.
         let leader: ProcessTree.Identity?
+        var running = true
+        var exitCode: Int32?
+        var signal: Int32?
+        var stopped = false
+        var endedAt: Date?
+        var cwd = ""
 
         init(runId: String, pid: pid_t, pgid: pid_t? = nil, command: String, startedAt: Date,
              logPath: String, identity: ProcessTree.Identity?, leader: ProcessTree.Identity? = nil) {
@@ -49,6 +43,8 @@ final class BackgroundJobs: @unchecked Sendable {
     private var jobs: [Job] = []
     /// Recorded identities per job (members and their descendants).
     private var tracked: [String: Set<ProcessTree.Identity>] = [:]
+    /// Owned, unreaped leaders preserve real waitpid status and process identity.
+    private var owned: [String: ShellProcess] = [:]
 
     init() {}
 
@@ -64,18 +60,52 @@ final class BackgroundJobs: @unchecked Sendable {
         refresh(job)
     }
 
-    /// The jobs that still have a live process of their own.
-    func list() -> [Job] {
-        let all = lock.withLock { jobs }
-        for job in all { refresh(job) }
-        let alive = Set(all.filter { isAlive($0) }.map(\.runId))
-        return lock.withLock {
-            let dead = jobs.filter { !alive.contains($0.runId) }.map(\.runId)
-            jobs.removeAll { !alive.contains($0.runId) }
-            for key in dead { tracked[key] = nil }
-            return jobs
+    /// Own a direct child until it exits or Stop terminates it. Waiting for exit
+    /// does not claim ShellProcess's termination task: Stop can still signal it.
+    func adopt(_ job: Job, process: ShellProcess) {
+        lock.withLock { owned[job.runId] = process }
+        add(job)
+        Task {
+            _ = await DisclaimedSpawn.waitForExitWithoutReaping(process.pid)
+            let status = await process.terminate(grace: 0, keepGroups: [])
+            self.ended(job.runId, status: status)
         }
     }
+
+    private func ended(_ runId: String, status: Int32?) {
+        lock.withLock {
+            if let index = jobs.firstIndex(where: { $0.runId == runId }) {
+                jobs[index].running = false
+                jobs[index].exitCode = status.flatMap(ShellProcess.exitCode(fromWaitStatus:))
+                jobs[index].signal = status.flatMap(ShellProcess.signal(fromWaitStatus:))
+                if jobs[index].endedAt == nil { jobs[index].endedAt = Date() }
+            }
+            owned[runId] = nil
+            tracked[runId] = nil
+            // Retain final statuses for reliable/coalesced IPC snapshots, bounded.
+            while jobs.filter({ !$0.running }).count > 50,
+                  let index = jobs.firstIndex(where: { !$0.running }) {
+                jobs.remove(at: index)
+            }
+        }
+    }
+
+    /// All live jobs and the last 50 completed statuses. UI uses list(); the
+    /// backend reports each completion once on the next action=jobs call.
+    func snapshot(afterRead: (() -> Void)? = nil) -> [Job] {
+        // Capture legacy registrations and ownership atomically. An owned child
+        // may finish after this lock is released; liveness polling must never
+        // overwrite its actual waitpid status with an unknown legacy status.
+        let all = lock.withLock { jobs.filter { $0.running && owned[$0.runId] == nil } }
+        afterRead?()  // Deterministic test seam for a child exiting during the snapshot.
+        for job in all {
+            refresh(job)
+            if !isAlive(job) { ended(job.runId, status: nil) }
+        }
+        return lock.withLock { jobs }
+    }
+
+    func list() -> [Job] { snapshot().filter(\.running) }
 
     func job(runId: String) -> Job? {
         lock.withLock { jobs.first { $0.runId == runId } }
@@ -83,32 +113,35 @@ final class BackgroundJobs: @unchecked Sendable {
 
     /// Process group ids of every tracked job.
     var groupIds: Set<pid_t> {
-        lock.withLock { Set(jobs.map(\.pgid)) }
+        lock.withLock { Set(jobs.filter(\.running).map(\.pgid)) }
     }
 
     /// SIGTERM to the job (its verified group and every recorded identity),
     /// SIGKILL after `grace`. True when the job was tracked.
     @discardableResult
     func stop(runId: String, grace: TimeInterval) async -> Bool {
-        let job: Job? = lock.withLock {
-            guard let index = jobs.firstIndex(where: { $0.runId == runId }) else { return nil }
-            return jobs.remove(at: index)
+        guard let job = job(runId: runId), job.running else { return false }
+        let process = lock.withLock {
+            if let index = jobs.firstIndex(where: { $0.runId == runId }) { jobs[index].stopped = true }
+            return owned[runId]
         }
-        guard let job else { return false }
-        await kill(job, grace: grace)
-        lock.withLock { tracked[runId] = nil }
+        if let process {
+            let status = await process.terminate(grace: grace, keepGroups: [])
+            ended(runId, status: status)
+        } else {
+            await kill(job, grace: grace)
+            ended(runId, status: nil)
+        }
         return true
     }
 
     func stopAll(grace: TimeInterval) async {
-        let all: [Job] = lock.withLock {
-            defer { jobs.removeAll() }
-            return jobs
-        }
+        let all = lock.withLock { jobs.filter(\.running) }
         await withTaskGroup(of: Void.self) { group in
-            for job in all { group.addTask { await self.kill(job, grace: grace) } }
+            for job in all {
+                group.addTask { _ = await self.stop(runId: job.runId, grace: grace) }
+            }
         }
-        lock.withLock { for job in all { tracked[job.runId] = nil } }
     }
 
     // MARK: Verification (Ruling 62g)
@@ -146,6 +179,7 @@ final class BackgroundJobs: @unchecked Sendable {
 
     /// The job still has a live process of its own.
     func isAlive(_ job: Job) -> Bool {
+        if !job.running { return false }
         if identities(job).contains(where: { ProcessTree.isAlive($0) }) { return true }
         return groupIsVerified(job) && ProcessTree.groupHasLiveMembers(job.pgid)
     }
