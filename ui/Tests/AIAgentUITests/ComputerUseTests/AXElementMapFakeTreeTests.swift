@@ -95,6 +95,21 @@ private func json(_ map: ElementMap) throws -> String {
     String(decoding: try JSONEncoder().encode(map.elements), as: UTF8.self)
 }
 
+@Test func fakeTreeSingleReadPreservesFieldsWithoutInventingAncestry() throws {
+    let tree = FakeAXTree()
+    let button = tree.add(role: "AXButton", title: "Fixture", actions: ["AXPress"])
+    let group = tree.add(role: "AXGroup", frame: (100, 100, 300, 200), children: [button])
+    let window = tree.add(role: "AXWindow", frame: (100, 100, 400, 300), children: [group])
+    let map = AXElementMapBuilder.build(window: window, menuBar: nil, registry: ElementRegistry(),
+                                        reader: tree, screen: CGRect(x: 0, y: 0, width: 1440, height: 900))
+    var mapped = try #require(map.elements.first { $0.label == "Fixture" })
+    #expect(mapped.ancestry == ["AXWindow", "AXGroup"])
+    let current = try #require(AXElementMapBuilder.describe(button, id: mapped.id, reader: tree))
+    #expect(current.ancestry.isEmpty)
+    mapped.ancestry = []
+    #expect(current == mapped)
+}
+
 @Test func fakeTreeSecureFieldValueIsNeverRead() throws {
     let tree = FakeAXTree()
     let secure = tree.add(role: "AXTextField", subrole: "AXSecureTextField", title: "Password",

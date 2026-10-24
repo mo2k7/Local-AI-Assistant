@@ -85,6 +85,9 @@ final class ComputerUseAgent {
     private var inFlight: [String: (token: UUID, task: Task<Void, Never>)] = [:]
     /// op_ids of the perceives in `inFlight` (Ruling 110: answered on an owner hold).
     private var perceiveOps: Set<String> = []
+    /// A normal reply already committed to transport must not also receive an
+    /// owner-hold reply while the sending task awaits completion/cleanup.
+    private var committedReplies: Set<String> = []
     /// The one running act, identified by its track token (Q3), not its op_id.
     private var actInFlight: (token: UUID, opId: String, task: Task<Void, Never>)?
     /// Bumped by every stop / hold; results of an older generation are dropped.
@@ -323,17 +326,17 @@ final class ComputerUseAgent {
     private func holdLocally() {
         executor.halt.halt()
         // Ruling 110: what the hold interrupts is answered, never left silent.
-        let perceives = inFlight.keys.filter { perceiveOps.contains($0) }.sorted()
-        let act = actInFlight?.opId
-        cancelInFlight()
+        let perceives = inFlight.keys.filter { perceiveOps.contains($0) && !committedReplies.contains($0) }.sorted()
+        let act = (actInFlight?.opId).flatMap { committedReplies.contains($0) ? nil : $0 }
+        cancelInFlight(keepingCommittedReplies: true)
         let ipc = self.ipc
         for op in perceives {
-            track("reply-\(UUID().uuidString)") {
+            trackReply {
                 try? await ipc.sendScreenState(ScreenStateProvider.errorPayload(op, Self.pausedPerceive))
             }
         }
         if let act {
-            track("reply-\(UUID().uuidString)") {
+            trackReply {
                 try? await ipc.sendActResult(LiveActionExecutor.result(act, .failed(Self.interruptedAct, .neutral),
                                                                        used: "ax"))
             }
@@ -425,12 +428,16 @@ final class ComputerUseAgent {
         denyPendingApprovals()
     }
 
-    private func cancelInFlight() {
+    private func cancelInFlight(keepingCommittedReplies: Bool = false) {
         generation += 1
-        for entry in inFlight.values { entry.task.cancel() }
-        inFlight.removeAll()
+        let keep = keepingCommittedReplies ? committedReplies : []
+        for (key, entry) in inFlight where !keep.contains(key) { entry.task.cancel() }
+        inFlight = inFlight.filter { keep.contains($0.key) }
         perceiveOps.removeAll()
-        actInFlight?.task.cancel()      // even if its inFlight entry was replaced (Q3)
+        committedReplies.formIntersection(inFlight.keys)
+        // Preserve transport for an action that already finished. Stop/disconnect
+        // still cancel everything, including these tracked reply tasks.
+        if let act = actInFlight, !keep.contains(act.opId) { act.task.cancel() }
         actInFlight = nil
     }
 
@@ -445,7 +452,7 @@ final class ComputerUseAgent {
         let opId = payload["op_id"] as? String ?? ""
         let ipc = self.ipc
         func refuse(_ text: String) {
-            track("reply-\(UUID().uuidString)") { try? await ipc.sendScreenState(ScreenStateProvider.errorPayload(opId, text)) }
+            trackReply { try? await ipc.sendScreenState(ScreenStateProvider.errorPayload(opId, text)) }
         }
         if let refusal = gate() { refuse(refusal.perceive); return }
         // Q3: an op_id names one operation; never overwrite a running one.
@@ -480,7 +487,7 @@ final class ComputerUseAgent {
                     // Ruling 86: the state names the registry epoch it was adopted as.
                     var tagged = state
                     tagged["perceive_id"] = perceiveId
-                    try? await ipc.sendScreenState(tagged)
+                    await agent.sendScreenReply(tagged, opId: opId, generation: generation)
                     return
                 case .stale: return
                 case let .wait(running): await running.value
@@ -493,7 +500,7 @@ final class ComputerUseAgent {
         let opId = payload["op_id"] as? String ?? ""
         let ipc = self.ipc
         func refuse(_ text: String, notDispatched: Bool = false) {
-            track("reply-\(UUID().uuidString)") {
+            trackReply {
                 var result = LiveActionExecutor.result(opId, .refused(text, .neutral), used: "ax")
                 if notDispatched {
                     var check = result["precheck"] as? [String: Any] ?? [:]
@@ -536,8 +543,7 @@ final class ComputerUseAgent {
                 ?? ["op_id": opId]
             let result = await executor.perform(fresh, registry: registry)
             if let injection { await MainActor.run { live?.injectionEnded(injection) } }
-            guard !Task.isCancelled, await self?.isCurrent(generation) == true else { return }   // stopped: dropped
-            try? await ipc.sendActResult(result)
+            await self?.sendActReply(result, opId: opId, generation: generation)
         }
         actInFlight = (token, opId, task)
     }
@@ -553,6 +559,32 @@ final class ComputerUseAgent {
     }
 
     private func isCurrent(_ g: Int) -> Bool { g == generation && !halted }
+
+    /// Claim the one reply on the same actor that handles holds. The claim and
+    /// generation check are synchronous; the subsequent send may suspend or
+    /// re-enter the agent without making the operation eligible for a second reply.
+    private func commitReply(_ opId: String, generation: Int) -> Bool {
+        guard !Task.isCancelled, isCurrent(generation), inFlight[opId] != nil else { return false }
+        return committedReplies.insert(opId).inserted
+    }
+
+    private func sendScreenReply(_ payload: sending [String: Any], opId: String, generation: Int) async {
+        guard commitReply(opId, generation: generation) else { return }
+        try? await ipc.sendScreenState(payload)
+    }
+
+    private func sendActReply(_ payload: sending [String: Any], opId: String, generation: Int) async {
+        guard commitReply(opId, generation: generation) else { return }
+        try? await ipc.sendActResult(payload)
+    }
+
+    /// Refusals/interruption replies are already decided. A second hold must not
+    /// cancel their transport or forget them before the first reply is delivered.
+    private func trackReply(_ body: @escaping @Sendable () async -> Void) {
+        let id = "reply-\(UUID().uuidString)"
+        committedReplies.insert(id)
+        track(id, body)
+    }
 
     /// Runs `body` off the main actor and remembers it until it finishes.
     private func track(_ opId: String, _ body: @escaping @Sendable () async -> Void) {
@@ -576,6 +608,7 @@ final class ComputerUseAgent {
         if inFlight[key]?.token == token {
             inFlight.removeValue(forKey: key)
             perceiveOps.remove(key)
+            committedReplies.remove(key)
         }
         if actInFlight?.token == token { actInFlight = nil }
     }

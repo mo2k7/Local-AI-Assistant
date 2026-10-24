@@ -712,7 +712,8 @@ enum AXElementMapBuilder {
     /// Re-reads one element as the map lists it (same role, label, value and
     /// secure rules), whether or not it is on screen. For the executor's
     /// pre-check (Ruling 6 compares role/label) and its `after` (C4). Nil when
-    /// the element is gone or unreadable.
+    /// the element is gone or unreadable. Ancestry is empty: only a full traversal
+    /// observes that metadata; a single-element read must not reuse stale ancestry.
     static func describe(
         _ element: AXUIElement, id: Int,
         reader: any AXAttributeReading = LiveAXReader(perCallTimeout: 0.25)

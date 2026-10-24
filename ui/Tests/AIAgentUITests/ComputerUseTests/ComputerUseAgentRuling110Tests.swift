@@ -9,10 +9,29 @@ import Testing
 // perceive or act is an interruption the backend must hear about: it gets an
 // `owner_hold:` reply instead of silence. Fakes only.
 
-private func slowProvider() -> ScreenStateProvider {
+/// Suspension ends only on cancellation, never because a wall-clock sleep
+/// expired while another test occupied the main actor.
+private final class CancellationSuspension: @unchecked Sendable {
+    private let lock = NSLock()
+    private var started = false
+    var entered: Bool { lock.withLock { started } }
+
+    func wait() async throws {
+        let (stream, continuation) = AsyncStream<Void>.makeStream()
+        lock.withLock { started = true }
+        await withTaskCancellationHandler {
+            for await _ in stream {}
+        } onCancel: {
+            continuation.finish()
+        }
+        try Task.checkCancellation()
+    }
+}
+
+private func slowProvider(_ suspension: CancellationSuspension) -> ScreenStateProvider {
     var p = fakeAgentProvider()
     p.screenshot = { _ in
-        try await Task.sleep(nanoseconds: 5_000_000_000)        // cancelled by the hold
+        try await suspension.wait()
         return LiveScreenshot(image: blank(), widthPt: 20, heightPt: 20, scale: 1, windows: [incidentalWindow])
     }
     return p
@@ -35,9 +54,12 @@ private func waitUntil(_ condition: @MainActor () -> Bool) async {
 @Test @MainActor func perceiveCancelledByTakeOverReplies() async throws {
     for hold in ["take_over", "pause"] {
         let ipc = FakeLiveIPC()
-        let agent = openAgent(ipc, provider: slowProvider(), executor: FakeScene().executor())
+        let suspension = CancellationSuspension()
+        let agent = openAgent(ipc, provider: slowProvider(suspension), executor: FakeScene().executor())
+        defer { agent.backendDisconnected() }
         agent.handle(event("perceive", ["op_id": "p1", "max_elements": 400]))
-        try await Task.sleep(nanoseconds: 30_000_000)
+        await waitUntil { suspension.entered }
+        try #require(suspension.entered)
         agent.sendControl(hold)
         await waitUntil { !ipc.screenStates.isEmpty }
         let reply = try #require(ipc.screenStates.first)
@@ -53,11 +75,14 @@ private func waitUntil(_ condition: @MainActor () -> Bool) async {
         let ipc = FakeLiveIPC()
         let scene = FakeScene()
         var ex = scene.executor()
-        ex.sleep = { ms in try await Task.sleep(nanoseconds: UInt64(ms) * 1_000_000) }
+        let suspension = CancellationSuspension()
+        ex.sleep = { _ in try await suspension.wait() }
         let agent = openAgent(ipc, executor: ex)
+        defer { agent.backendDisconnected() }
         agent.handle(event("act", ["expires_at_ms": farFutureMs, "perceive_id": 0, "op_id": "a1",
                                    "action": ["type": "wait", "ms": 5_000]]))
-        try await Task.sleep(nanoseconds: 30_000_000)
+        await waitUntil { suspension.entered }
+        try #require(suspension.entered)
         agent.sendControl(hold)
         await waitUntil { !ipc.actResults.isEmpty }
         let reply = try #require(ipc.actResults.first)
@@ -69,5 +94,65 @@ private func waitUntil(_ condition: @MainActor () -> Bool) async {
         await settle(agent)
         #expect(ipc.actResults.count == 1, "\(hold)")
     }
+}
+
+@Test @MainActor func holdDuringPerceiveReplyDoesNotReplyTwice() async throws {
+    let ipc = FakeLiveIPC()
+    let agent = openAgent(ipc, executor: FakeScene().executor())
+    var held = false
+    var replyCancelled = false
+    ipc.onSend = { kind in
+        if kind == "screen_state:committed-perceive", !held {
+            held = true
+            agent.sendControl("take_over")
+            replyCancelled = Task.isCancelled
+        }
+    }
+    agent.handle(event("perceive", ["op_id": "committed-perceive", "max_elements": 400]))
+    await settle(agent)
+    #expect(held)
+    #expect(!replyCancelled)
+    #expect(ipc.screenStates.count == 1)
+    #expect(ipc.screenStates.first?["error"] == nil)
+}
+
+@Test @MainActor func holdDuringActReplyDoesNotReplyTwice() async throws {
+    let ipc = FakeLiveIPC()
+    let agent = openAgent(ipc, executor: FakeScene().executor())
+    var held = false
+    var replyCancelled = false
+    ipc.onSend = { kind in
+        if kind == "act_result:committed-act", !held {
+            held = true
+            agent.sendControl("pause")
+            replyCancelled = Task.isCancelled
+        }
+    }
+    agent.handle(event("act", ["expires_at_ms": farFutureMs, "perceive_id": 0,
+                                "op_id": "committed-act", "action": ["type": "wait", "ms": 1]]))
+    await settle(agent)
+    #expect(held)
+    #expect(!replyCancelled)
+    #expect(ipc.actResults.count == 1)
+    let reply = try #require(ipc.actResults.first)
+    #expect(reply["ok"] as? Bool == true)
+}
+
+@Test @MainActor func repeatedHoldsKeepTheCommittedInterruptionReply() async throws {
+    let ipc = FakeLiveIPC()
+    let suspension = CancellationSuspension()
+    let agent = openAgent(ipc, provider: slowProvider(suspension), executor: FakeScene().executor())
+    defer { agent.backendDisconnected() }
+    var cancellations: [Bool] = []
+    ipc.onSend = { _ in cancellations.append(Task.isCancelled) }
+    agent.handle(event("perceive", ["op_id": "held-twice", "max_elements": 400]))
+    await waitUntil { suspension.entered }
+    try #require(suspension.entered)
+    agent.sendControl("pause")
+    agent.sendControl("take_over")
+    await settle(agent)
+    #expect(ipc.screenStates.count == 1)
+    #expect(cancellations == [false])
+    #expect(ipc.screenStates.first?["error"] as? String == ComputerUseAgent.pausedPerceive)
 }
 #endif

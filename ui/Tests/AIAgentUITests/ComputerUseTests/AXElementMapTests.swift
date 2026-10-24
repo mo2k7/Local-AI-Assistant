@@ -289,9 +289,12 @@ struct AXElementMapTests {
         let beta = try #require(map.elements.first { $0.label == "Beta" })
         let betaAX = try #require(registry.resolve(beta.id))
         #expect(axString(betaAX, "AXTitle") == "Beta")
-        // The single-element read (for the executor's pre-check and `after`)
-        // describes an element exactly as the map did.
-        #expect(AXElementMapBuilder.describe(betaAX, id: beta.id) == beta)
+        // A single-element read has the same observed fields. Ancestry comes
+        // only from the full traversal; a fresh read must not invent or copy it.
+        #expect(!beta.ancestry.isEmpty)
+        var singleElement = beta
+        singleElement.ancestry = []
+        #expect(AXElementMapBuilder.describe(betaAX, id: beta.id) == singleElement)
         #expect(registry.resolve(0) == nil)
         #expect(registry.resolve(map.elements.count + 1) == nil)
 
