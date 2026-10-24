@@ -1493,7 +1493,11 @@ class PromptOrchestrator:
                         "Schema validation error for %s (request %s): %s",
                         tool_call.name,
                         request_id,
-                        e,
+                        # JSON Schema messages interpolate rejected values, including
+                        # shell command lists/search text. Keep repair feedback for the
+                        # model, but do not persist that text in backend logs.
+                        (f"{type(e).__name__}; shell arguments rejected"
+                         if tool_call.name == "shell" else e),
                     )
                     if show_tool_call_card:
                         await self._ipc_bridge.send_request_message(

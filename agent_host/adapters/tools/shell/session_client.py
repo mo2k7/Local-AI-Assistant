@@ -5,9 +5,9 @@ One run: the backend sends ``shell.run`` (a ``system`` lifecycle event, domain
 The backend can send ``shell.stop`` (a run or a background job) and ``shell.end`` (the
 chat ended: kill everything of that session).
 
-The backend keeps nothing shell-stateful but what classification needs (Ruling 56): per
-chat session its owning app connection, the cwd and PATH the app last reported, and the
-background jobs it started. The app is the shell; this client only correlates messages.
+The backend keeps the owning app connection, the cwd/PATH needed for classification
+(Ruling 56), background jobs, and a bounded per-chat cache of filtered/redacted recent
+output. The app owns shell execution; this client correlates messages and snapshots.
 
 Robustness rules:
 
@@ -40,6 +40,8 @@ from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
+
+from .output_store import OutputStore
 
 logger = logging.getLogger(__name__)
 
@@ -159,6 +161,7 @@ class ShellSession:
     path: str | None
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     jobs: OrderedDict[str, ShellJob] = field(default_factory=OrderedDict)
+    outputs: OutputStore = field(default_factory=OutputStore)
     send_control: SendFn | None = None
     last_used: float = field(default_factory=time.monotonic)
 
@@ -309,6 +312,11 @@ class ShellSessionClient:
         ``may_change_env``: the command could have changed the session's PATH, so an app
         that doesn't report ``path`` in ``shell.done`` makes the PATH unknown."""
         run_id = run_id or new_run_id()
+        if self._sessions.get(session.session_id) is not session:
+            # A batch/queued command may still hold the old object after chat end,
+            # disconnect or takeover. It must not recreate a shell on that authority.
+            return RunOutcome(run_id, cwd=session.cwd, stopped=True,
+                              error="The chat shell was closed or replaced; the command was not run.")
         session.send_control = send_control
         session.last_used = time.monotonic()
         run = _Run(run_id=run_id, session_id=session.session_id,

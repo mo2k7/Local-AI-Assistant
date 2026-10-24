@@ -124,3 +124,51 @@ exact failing test/file/line through backend → Swift sandbox → model respons
 Protocol documentation includes a structured-value fixture checked against both
 the Markdown example and the actual parser. Tests use only local fixtures; no app
 launch, Keychain access, owner-file modification, push or merge-back occurred.
+
+## Task 8 — saved output and ordered read-only batches
+
+Each chat now retains up to 20 redacted output snapshots, at most 4,000,000 UTF-8
+bytes each. `output` pages that safe text without executing a command; its literal,
+case-sensitive `grep` runs before line paging. Unknown, evicted or unavailable output
+produces a clear error. Storage cannot recover text omitted before it reached the
+backend. The initial result retains its 30,000-character selection limit.
+
+`run_many` accepts 1–8 commands. Every command and its preceding command prefix must
+pass the normal read-only/confidence/permission checks before any command runs. The
+whole batch holds the session lock, executes in order, and rechecks each command
+against the actual carried cwd/PATH. A changed risk is refused without an approval
+fallback. Ordinary nonzero exits remain individual results; cancellation, missing
+outcomes, refusal, timeout or Stop prevents the remaining commands. Each result has
+its run id and each executed command has the existing before/after audit pair.
+
+Security-relevant regression repairs in this task:
+
+- A batch could reuse its old session object after chat deletion, disconnect or
+  connection replacement. The IPC client now checks object identity before sending
+  any command; all three lifecycle cases have failing-then-passing tests.
+- The new command-array and grep arguments could appear verbatim in audit records,
+  including malformed arguments and validation errors. Shell values are now stored
+  as hashes/lengths; shell error messages and schema diagnostics are hashed too.
+  Encryption, HMAC chaining, append-only history and non-shell logging are unchanged.
+- The backend's schema-validation warning could echo a rejected batch's private
+  argument. A real backend/engine regression reproduced that leak. The warning now
+  records the exception class and a fixed shell rejection message; model repair
+  feedback is unchanged. This minimal fix touches `core/orchestrator.py` under the
+  owner's instruction to fix all reproduced failures, without an adapter import.
+
+Evidence under `.superpowers/sdd/2026-10-23-codex-terminal-upgrade/`:
+
+- RED: `task8-store-red`, `task8-batch-red`, `task8-retention-red`,
+  `task8-run-id-red`, `task8-session-closure-red`, `task8-audit-red`,
+  `task8-validation-log-red`.
+- `task8-reviewed-focused`: **241 passed, 7 deselected**, 8.07 s (8.940 s wrapper).
+  Includes all audit integrity/encryption/rotation tests, architecture rules, the
+  real six-command batch plus paging beyond the initial cap, log privacy and the
+  earlier structured-pytest workload. Only unrelated workload functions were
+  deselected in this focused invocation.
+- `task8-mypy-final`: zero issues in 191 source files. `task8-ruff-final`: entire
+  repository clean. No Swift production source changed in this task.
+
+Final frozen-source gate `task8-python-full`: **5,599 passed, 8 existing skips,
+zero failures/errors**, 476.11 s (477.665 s wrapper), strict resource/unraisable
+warnings, 83% coverage. `main.py` remains 1,395 lines. Diff whitespace checks pass.

@@ -7,6 +7,8 @@ import json
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from agent_host.audit_logger import AuditLogger
 
 
@@ -14,7 +16,8 @@ def _capture(tmp_path: Path) -> tuple[AuditLogger, list[dict[str, Any]]]:
     logger = AuditLogger(tmp_path / "audit.log")
     seen: list[dict[str, Any]] = []
     logger.log_event = lambda event, data, timestamp=None: seen.append(  # type: ignore[method-assign]
-        {"event": str(event), "data": data})
+        {"event": str(event), "data": data}
+    )
     return logger, seen
 
 
@@ -36,3 +39,33 @@ def test_other_tools_are_logged_as_before(tmp_path):
     logger, seen = _capture(tmp_path)
     logger.log_tool_call("browse_web", {"url": "https://example.com"})
     assert seen[0]["data"]["arguments"] == {"url": "https://example.com"}
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        {"action": "run_many", "commands": ["cat PRIVATE_UNPATTERNED_TEXT", "pwd"]},
+        {"action": "output", "run_id": "shell-example", "grep": "PRIVATE_UNPATTERNED_TEXT"},
+        {"action": "run_many", "commands": {"invalid": "PRIVATE_UNPATTERNED_TEXT"}},
+        {"action": "run", "command": ["PRIVATE_UNPATTERNED_TEXT"]},
+    ],
+)
+def test_new_and_malformed_shell_text_arguments_never_enter_audit(tmp_path, args):
+    logger, seen = _capture(tmp_path)
+    original = json.dumps(args)
+    logger.log_tool_call("shell", args)
+    logger.log_validation_fail("shell", args, ["bad input"])
+    logger.log_error("TOOL_EXECUTION_FAILED", "nope", {"tool": "shell", "arguments": args})
+    assert "PRIVATE_UNPATTERNED_TEXT" not in json.dumps(seen)
+    assert "sha256" in json.dumps(seen)
+    assert json.dumps(args) == original
+
+
+def test_shell_validation_and_exception_messages_cannot_echo_typed_text_to_audit(tmp_path):
+    logger, seen = _capture(tmp_path)
+    args = {"action": "run_many", "commands": ["pwd"] * 9}
+    message = "PRIVATE_UNPATTERNED_TEXT is not a valid command"
+    logger.log_validation_fail("shell", args, [message])
+    logger.log_error("TOOL_EXECUTION_FAILED", message, {"tool": "shell", "arguments": args})
+    assert "PRIVATE_UNPATTERNED_TEXT" not in json.dumps(seen)
+    assert json.dumps(seen).count(hashlib.sha256(message.encode()).hexdigest()) == 2

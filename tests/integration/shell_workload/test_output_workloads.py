@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.integration.shell_workload.workload import leaked, run_one
+from tests.integration.shell_workload.workload import call, leaked, run_one
 from tests.unit.shell_perf_workload import mixed_output
 
 pytestmark = pytest.mark.e2e_shell
@@ -262,3 +262,33 @@ def test_real_pytest_failure_has_structured_diagnostic(world) -> None:
         "file": "test_example.py", "line": 5, "column": None,
         "message": "test_wrong: assert (1 + 1) == 3",
     }]
+
+
+def test_batch_and_saved_output_paging_through_real_engine(world) -> None:
+    project = world.fresh_dir("batch-output")
+    lines = [f"saved line {i:05d} " + "x" * 45 + "\n" for i in range(6000)]
+    (project / "log.txt").write_text("".join(lines))
+    chat = world.app.new_chat()
+    assert run_one(world.app, chat, f"cd {shlex.quote(str(project))}").response["ok"]
+    commands = ["pwd", "ls", "wc -l log.txt", "head -n 2 log.txt", "tail -n 2 log.txt", "cat log.txt"]
+    batch = world.app.turn(chat, [call(action="run_many", commands=commands)])
+    assert batch.cards == [] and batch.response["ok"] is True
+    assert len(batch.runs) == 6
+    results = batch.response["results"]
+    assert [r["run_id"] for r in results] == [r["run_id"] for r in batch.runs]
+    assert all(r["exit_code"] == 0 for r in results)
+    assert lines[3000] not in results[-1]["output"]
+    page = world.app.turn(chat, [call(action="output", run_id=results[-1]["run_id"],
+                                     offset_line=3000, max_lines=3)])
+    assert page.cards == [] and page.runs == []
+    assert page.response["output"] == "".join(lines[3000:3003])
+    assert page.response["total_lines"] == 6000
+    world.record("batch_output", "six_commands_round_trip_ms", round(batch.records[-1].round_trip_ms, 1))
+
+
+def test_invalid_batch_does_not_echo_command_text_into_backend_log(world, caplog) -> None:
+    secret = "PRIVATE_UNPATTERNED_BATCH_ARGUMENT"
+    turn = world.app.turn(world.app.new_chat(), [call(
+        action="run_many", commands=[f"echo {secret}"] * 9)])
+    assert turn.response["ok"] is False and turn.runs == []
+    assert secret not in "\n".join(record.getMessage() for record in caplog.records)

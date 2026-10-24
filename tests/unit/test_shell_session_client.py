@@ -391,6 +391,7 @@ _EXAMPLE_FIXTURES = {
     "shell.done.background": "shell_done_background.json",
     "shell.done.selected": "shell_done_selected.json",
     "shell.structured": "shell_structured.json",
+    "shell.output.result": "shell_output_result.json",
 }
 
 

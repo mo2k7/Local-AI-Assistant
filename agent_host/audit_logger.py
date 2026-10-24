@@ -59,17 +59,29 @@ class EventType(str, Enum):
         return self.value
 
 
+def _audit_text(value: Any, label: str) -> dict[str, Any]:
+    text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=True, sort_keys=True)
+    return {f"{label}_sha256": hashlib.sha256(text.encode("utf-8", errors="surrogatepass")).hexdigest(),
+            f"{label}_chars": len(text)}
+
+
 def _audit_arguments(tool_name: Any, arguments: Any) -> Any:
-    """Tool arguments as audited. A ``shell`` command is never written in clear (the
-    shell tool's own audit records only its SHA-256): it becomes a hash and a length."""
-    if tool_name != "shell" or not isinstance(arguments, dict):
+    """Shell commands/batches/search text become hashes and lengths, including
+    malformed arguments rejected by the schema. Never change the caller's object."""
+    if tool_name != "shell":
         return arguments
-    command = arguments.get("command")
-    if not isinstance(command, str):
-        return arguments
-    safe = {key: value for key, value in arguments.items() if key != "command"}
-    safe["command_sha256"] = hashlib.sha256(command.encode("utf-8")).hexdigest()
-    safe["command_chars"] = len(command)
+    if not isinstance(arguments, dict):
+        return _audit_text(arguments, "arguments")
+    safe = {key: value for key, value in arguments.items() if key not in {"command", "commands", "grep"}}
+    for key in ("command", "grep"):
+        if key in arguments:
+            safe.update(_audit_text(arguments[key], key))
+    if "commands" in arguments:
+        commands = arguments["commands"]
+        if isinstance(commands, list):
+            safe["commands"] = [_audit_text(command, "command") for command in commands]
+        else:
+            safe.update(_audit_text(commands, "commands"))
     return safe
 
 
@@ -275,6 +287,10 @@ class AuditLogger:
             "error_type": error_type,
             "message": message,
         }
+        if details is not None and details.get("tool") == "shell":
+            # A validator/adapter exception can interpolate the command or its output.
+            data["message"] = "Shell tool error (message hashed)."
+            data.update(_audit_text(message, "message"))
         if details is not None:
             if "arguments" in details:
                 details = {**details, "arguments": _audit_arguments(
@@ -308,7 +324,8 @@ class AuditLogger:
         data = {
             "tool": tool_name,
             "arguments": _audit_arguments(tool_name, arguments),
-            "errors": errors,
+            "errors": ([_audit_text(error, "error") for error in errors]
+                       if tool_name == "shell" else errors),
         }
         self.log_event(EventType.VALIDATION_FAIL, data)
     

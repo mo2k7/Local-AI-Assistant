@@ -270,13 +270,13 @@ cost 1.574 ms/MB; repository lint and backend types clean.
   runs sequentially in the session, returns a list of per-command results.
 - Every result includes its `run_id`.
 
-- [ ] **Step 1:** Failing tests: `output` returns lines beyond the 30,000-char cap; `grep` filters; an
+- [x] **Step 1:** Failing tests: `output` returns lines beyond the 30,000-char cap; `grep` filters; an
   unknown/evicted run_id → clear error; store bounded (21st run evicts the oldest); `run_many` with one
   risky command runs nothing; a valid batch returns ordered results and one audit record per command.
-- [ ] **Step 2–4:** Run (fail) → implement → pass. `grep` is a literal substring or a regex compiled with a
+- [x] **Step 2–4:** Run (fail) → implement → pass. `grep` is a literal substring or a regex compiled with a
   2,000-char limit and a timeout guard (no catastrophic backtracking: use `re` with a pre-check or
   literal mode by default).
-- [ ] **Step 5:** e2e: a batch of 6 read-only commands in one tool call, then `output` paging. Commit.
+- [x] **Step 5:** e2e: a batch of 6 read-only commands in one tool call, then `output` paging. Commit.
 
 ### Task 9: Background services — readiness, logs, exit status
 

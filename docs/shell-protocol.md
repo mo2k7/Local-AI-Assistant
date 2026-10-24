@@ -518,13 +518,13 @@ setup sheet.
 The model's call is:
 
 ```json
-{"action": "run" | "jobs" | "stop", "command"?: string(1..8000), "timeout_s"?: int 1..1800 (default 120), "background"?: bool, "job_id"?: string}
+{"action": "run" | "run_many" | "output" | "jobs" | "stop", "command"?: string(1..8000), "timeout_s"?: int 1..1800 (default 120), "background"?: bool, "job_id"?: string, "commands"?: [string(1..8000)](1..8), "run_id"?: string, "offset_line"?: int >= 0, "max_lines"?: int 1..2000, "grep"?: string(0..2000)}
 ```
 
 `run` returns:
 
 ```json
-{"ok": bool, "exit_code": int|null, "duration_ms": int, "cwd": string, "output": string,
+{"ok": bool, "run_id": string, "exit_code": int|null, "duration_ms": int, "cwd": string, "output": string,
  "timed_out": bool, "stopped": bool,
  "refused"?: string, "error"?: string, "truncated_bytes"?: int,
  "output_truncated_bytes"?: int, "output_omitted_bytes"?: int, "hint"?: string,
@@ -544,6 +544,9 @@ How `output` is built (Ruling 62h):
    gap flag is set or malformed, output is withheld: a missing section header could
    otherwise expose a sensitive file's body. The result requests a narrower diff/log.
 3. Then `redact()`: control sequences stripped and every secret masked (§3.2.1).
+   This complete filtered/redacted text is also retained in the per-chat cache (§6.1).
+   Missing or withheld output is never cached. For legacy overflow, only the safe
+   displayed portions below are retained, not the cut buffer edges.
 4. Then `select_for_model(30_000)`: keep the first 40 and last 120 LF-delimited lines,
    then errors/file:line diagnostics with two context lines, then warnings if budget
    remains, all in source order. Gaps read `… [lines A–B omitted] …`; line numbers
@@ -578,7 +581,50 @@ App-supplied text (`refused`, `hint`, `error`) is redacted and capped at 2,000 c
 before it reaches the model or the card summary.
 
 Refusals, Plan Mode blocks, owner denials, missing capabilities and audit failures return
-`{"ok": false, "output": <message>}` and send nothing to the app.
+`{"ok": false, "run_id": <unique id>, "output": <message>}` and send nothing to the app.
+The run ID matches its audit decision even when nothing executes.
+
+### 6.1 Saved output
+
+`{"action":"output","run_id":"shell-…","offset_line":0,"max_lines":200,"grep":"literal"}`
+reads this chat's recent output without executing any command or requesting approval.
+The in-memory cache holds at most 20 runs and 4,000,000 UTF-8 bytes per run, evicting
+the oldest stored run; reads do not extend retention. A larger redacted input retains
+only a valid UTF-8 prefix. Chat end, disconnect and connection takeover discard access
+to the old cache. Unknown, evicted, missing-output and withheld-output runs return a
+clear `ok:false` response. A run ID from another chat cannot retrieve its output.
+
+Offsets are zero-based LF-delimited line indexes. `max_lines` defaults to 200 and
+is limited to 2,000. `grep`, when present, is a case-sensitive literal substring
+of at most 2,000 characters; it is never compiled as a regex. Filtering precedes
+paging, so `total_lines` and `next_offset_line` refer to matching lines. Without
+`grep` they refer to all retained lines. A final unterminated line counts as a line;
+a trailing LF does not add an extra empty line. The page can exceed the initial
+30,000-character run result, but remains bounded by the retained 4 MB. It cannot
+recover raw bytes or line ranges already omitted by the app's wire selection.
+
+<!-- example: shell.output.result -->
+```json
+{"ok":true,"run_id":"shell-example","output":"two\nthree\n","total_lines":4,"offset_line":1,"next_offset_line":3}
+```
+
+### 6.2 Read-only batches
+
+`{"action":"run_many","commands":["pwd","ls"]}` accepts 1–8 commands. Before any
+execution, every command and the prefixes that can change cwd must be confidently
+read-only and need no approval under the normal planner. Otherwise the whole batch
+is refused and names the first unsafe command. An exact always-allow entry never
+makes a risky command eligible for a batch.
+
+The batch holds the session lock through preflight and sequential execution. Each
+command is reclassified against the actual reported cwd/PATH before its own normal
+`shell.run`; prefixes are never executed. Changed conditions cause a refusal, never
+an approval fallback. The result is `{"ok":bool,"results":[<run result>,…],"output":string}`
+in input order, with a unique run ID and the normal decision/done audit pair per
+executed command. Ordinary nonzero exits do not stop later read-only commands.
+Owner Stop, timeout, missing execution state, chat end, disconnect or session
+replacement prevent the remaining commands; their results explicitly say "Not run".
+The session client rejects an old session object before sending any new command.
 
 ## 7. Audit
 
@@ -588,7 +634,8 @@ Event `shell`, never the command text and never output:
   - `request_id`, `session_id`, `run_id`;
   - `command_sha256`, `command_chars`;
   - `decision`: `auto_read_only`, `allow_store`, `once`, `always`, `deny`,
-    `refused`, `plan_mode_blocked`, `no_engine` or `classifier_error`;
+    `refused`, `plan_mode_blocked`, `no_engine`, `classifier_error`, `batch_refused`,
+    `batch_revalidation_refused` or `batch_stopped`;
   - `read_only`, `confident`, `network`, `sudo`;
   - `outside_writes` and `extra_write_paths` (counts);
   - `background`, `timeout_s`.
@@ -601,4 +648,9 @@ Event `shell`, never the command text and never output:
 
 Outside the tool, the audit logger's `log_tool_call`, `log_validation_fail` and
 `log_error` (the CLI one-shot path) replace a `shell` command argument with
-`command_sha256` and `command_chars`.
+`command_sha256` and `command_chars`. Batch `commands` contain these metadata
+objects, never command text; malformed command values and `grep` also become
+hashes/lengths. Shell validation/exception messages are hashed because they can echo
+rejected values or output. The backend's schema-warning log records only the error
+class for shell calls; repair feedback still reaches the requesting model. Audit
+history, encryption and chaining are unchanged.
