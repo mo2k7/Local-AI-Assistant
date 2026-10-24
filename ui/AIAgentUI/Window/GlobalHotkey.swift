@@ -35,6 +35,10 @@ final class GlobalHotkeyManager {
     
     /// Hotkey callback handler
     var onHotkeyPressed: (() -> Void)?
+
+    /// Which shortcut fired (T13: ⌘K toggles the palette while the panel is key; the
+    /// ⌘⇧K / ⌘⌥K fallbacks always toggle the panel). Takes precedence over `onHotkeyPressed`.
+    var onPanelHotkey: ((PanelHotkey) -> Void)?
     
     // MARK: - Initialization
     
@@ -242,8 +246,13 @@ final class GlobalHotkeyManager {
                     (hotKeyID.id == manager.primaryHotkeyID.id
                         || hotKeyID.id == manager.secondaryHotkeyID.id
                         || hotKeyID.id == manager.tertiaryHotkeyID.id) {
+                    let kind: PanelHotkey = hotKeyID.id == manager.primaryHotkeyID.id ? .primary : .fallback
                     DispatchQueue.main.async {
-                        manager.onHotkeyPressed?()
+                        if let onPanelHotkey = manager.onPanelHotkey {
+                            onPanelHotkey(kind)
+                        } else {
+                            manager.onHotkeyPressed?()
+                        }
                     }
                 }
                 
@@ -395,6 +404,9 @@ final class HotKeyMonitor {
     
     /// Handler for hotkey press
     var onHotkeyPressed: (() -> Void)?
+
+    /// Which shortcut fired; takes precedence over `onHotkeyPressed` (see `GlobalHotkeyManager`).
+    var onPanelHotkey: ((PanelHotkey) -> Void)?
     
     // MARK: - Initialization
     
@@ -441,10 +453,21 @@ final class HotKeyMonitor {
         let isCmdOptionK = modifiers == [.command, .option] && event.keyCode == KeyCode.k.rawValue
 
         if isCmdK || isCmdShiftK || isCmdOptionK {
+            let kind: PanelHotkey = isCmdK ? .primary : .fallback
             DispatchQueue.main.async { [weak self] in
-                self?.onHotkeyPressed?()
+                if let onPanelHotkey = self?.onPanelHotkey {
+                    onPanelHotkey(kind)
+                } else {
+                    self?.onHotkeyPressed?()
+                }
             }
         }
     }
+}
+
+/// The panel shortcuts: ⌘K (`primary`) and its fallbacks ⌘⇧K / ⌘⌥K (`fallback`).
+enum PanelHotkey: Equatable, Sendable {
+    case primary
+    case fallback
 }
 #endif

@@ -1,0 +1,106 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<meta name="design_doc_mode" content="canvas">
+<link rel="stylesheet" href="colors_and_type.css">
+<style>
+body{margin:0;background:#ECEAE6;font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","Inter","Helvetica Neue",sans-serif;color:#1a1a1a}
+a{color:#0062CC}a:hover{color:#004A9C}
+.dv-turn{padding:36px 44px 40px;border-bottom:1px solid rgba(0,0,0,.08);scroll-margin-top:16px}
+.dv-thd{display:flex;align-items:baseline;gap:10px;margin:0 0 22px}
+.dv-tid{font:600 10px ui-monospace,Menlo,monospace;padding:3px 7px;background:#1a1a1a;color:#fff;border-radius:4px;text-decoration:none}
+.dv-tname{font:600 13px/1.2 -apple-system,system-ui,sans-serif;color:#1a1a1a}
+.dv-opts{display:flex;flex-wrap:wrap;gap:56px;align-items:flex-start}
+.dv-opt{flex:none;display:flex;flex-direction:column;gap:12px;scroll-margin-top:16px}
+.dv-oid{font:600 10.5px ui-monospace,Menlo,monospace;padding:3px 7px;background:rgba(0,0,0,.08);color:#1a1a1a;border-radius:5px;text-decoration:none}
+.dv-olabel{display:flex;align-items:baseline;gap:8px;font:600 14px/1.3 -apple-system,system-ui,sans-serif;color:#1a1a1a}
+.dv-opt:target .dv-oid{background:#007AFF;color:#fff}
+.dv-next{margin:28px 0 0;font:12.5px/1.5 -apple-system,system-ui,sans-serif;color:rgba(0,0,0,.55)}
+</style>
+</helmet>
+
+<header style="padding:40px 44px 28px;border-bottom:1px solid rgba(0,0,0,.08);display:flex;flex-direction:column;gap:18px;max-width:1120px">
+  <div style="font:600 11px/1 ui-monospace,Menlo,monospace;color:rgba(0,0,0,.5);letter-spacing:.4px">AI AGENT · REDESIGN · SURFACE 06 OF 13</div>
+  <h1 style="margin:0;font:700 34px/1.1 -apple-system,system-ui,sans-serif;letter-spacing:-0.6px">Terminal panel</h1>
+  <p style="margin:0;font:400 15px/1.55 -apple-system,system-ui,sans-serif;color:rgba(0,0,0,.7);max-width:840px;text-wrap:pretty">A Terminal tab next to the Timeline in the full window. It shows every command the agent runs, live: the command, streaming output, exit status and duration, with Stop. In the example the agent fixes two failing tests: it reproduces them, asks to delete a stale build folder (high risk, so the <a href="05 Approval Cards.dc.html#1b">1b approval card</a> appears inline with Touch ID), rebuilds and runs the full suite. Earlier commands are collapsed by default.</p>
+  <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:10px 28px;font:400 12.5px/1.5 -apple-system,system-ui,sans-serif;color:rgba(0,0,0,.65);max-width:1080px">
+    <div><b style="color:#1a1a1a">History tools.</b> Filter by result (Succeeded, Failed, Denied, Stopped), search commands and output with highlighted matches, Copy, Re-run and Open in Terminal on every finished command.</div>
+    <div><b style="color:#1a1a1a">Re-run asks again.</b> Even a read-only command gets a fresh approval card at its own risk level. Running and waiting commands are never hidden by a filter.</div>
+    <div><b style="color:#1a1a1a">Matches the panel.</b> Same materials and colors as the rest of the app in light and dark. Errors use the danger color; success lines use green; everything else is the label color.</div>
+  </div>
+  <div style="display:flex;flex-wrap:wrap;align-items:center;gap:10px 14px;padding-top:4px">
+    <button onClick="{{ togglePlay }}" style="height:34px;min-width:84px;padding:0 14px;border-radius:9px;border:none;background:#1a1a1a;color:#fff;font:600 12.5px/1 -apple-system,system-ui,sans-serif;cursor:pointer;white-space:nowrap">{{ playLabel }}</button>
+    <span style="font:600 10.5px/1 ui-monospace,Menlo,monospace;color:rgba(0,0,0,.45);letter-spacing:.4px">SHOW</span><div style="display:flex;flex-wrap:wrap;gap:2px;padding:3px;border-radius:9px;background:rgba(0,0,0,.06)"><sc-for list="{{ demos }}" as="b" hint-placeholder-count="9"><button onClick="{{ b.on }}" style="height:28px;padding:0 11px;border-radius:7px;border:none;background:{{ b.bg }};color:{{ b.fg }};font:600 12.5px/1 -apple-system,system-ui,sans-serif;cursor:pointer;white-space:nowrap;box-shadow:{{ b.sh }}">{{ b.label }}</button></sc-for></div>
+  </div>
+  <div style="display:flex;flex-wrap:wrap;align-items:center;gap:10px 14px"><div style="display:flex;flex-wrap:wrap;gap:2px;padding:3px;border-radius:9px;background:rgba(0,0,0,.06)"><sc-for list="{{ themes }}" as="b" hint-placeholder-count="2"><button onClick="{{ b.on }}" style="height:28px;padding:0 11px;border-radius:7px;border:none;background:{{ b.bg }};color:{{ b.fg }};font:600 12.5px/1 -apple-system,system-ui,sans-serif;cursor:pointer;white-space:nowrap;box-shadow:{{ b.sh }}">{{ b.label }}</button></sc-for></div><div style="display:flex;flex-wrap:wrap;gap:2px;padding:3px;border-radius:9px;background:rgba(0,0,0,.06)"><sc-for list="{{ clock }}" as="b" hint-placeholder-count="2"><button onClick="{{ b.on }}" style="height:28px;padding:0 11px;border-radius:7px;border:none;background:{{ b.bg }};color:{{ b.fg }};font:600 12.5px/1 -apple-system,system-ui,sans-serif;cursor:pointer;white-space:nowrap;box-shadow:{{ b.sh }}">{{ b.label }}</button></sc-for></div><div style="display:flex;flex-wrap:wrap;gap:2px;padding:3px;border-radius:9px;background:rgba(0,0,0,.06)"><sc-for list="{{ motion }}" as="b" hint-placeholder-count="2"><button onClick="{{ b.on }}" style="height:28px;padding:0 11px;border-radius:7px;border:none;background:{{ b.bg }};color:{{ b.fg }};font:600 12.5px/1 -apple-system,system-ui,sans-serif;cursor:pointer;white-space:nowrap;box-shadow:{{ b.sh }}">{{ b.label }}</button></sc-for></div></div>
+</header>
+
+<section class="dv-turn" id="t1">
+  <div class="dv-thd"><a class="dv-tid" href="#t1">1</a><span class="dv-tname">Three layouts for the Terminal tab</span></div>
+  <div class="dv-opts" style="flex-direction:column;gap:56px">
+    <div class="dv-opt" id="1a">
+      <div class="dv-olabel"><a class="dv-oid" href="#1a">1a</a>Scrollback</div>
+      <div style="{{ themeVars }}position:relative;width:1180px;height:800px;border-radius:14px;background:{{ desk }};display:grid;place-items:center">
+        <dc-import name="TerminalPanel" variant="a" playing="{{ playing }}" fast="{{ fast }}" reduce-motion="{{ rm }}" demo="{{ demo }}" demo-key="{{ dk }}" hint-size="1100px,720px"></dc-import>
+      </div>
+      <div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:24px;width:1180px;font:400 12.5px/1.55 -apple-system,system-ui,sans-serif;color:rgba(0,0,0,.68)">
+        <div><div style="font:600 11px/1 ui-monospace,Menlo,monospace;color:#1a1a1a;margin-bottom:8px;letter-spacing:.3px">IDEA</div>Reads like Terminal: one continuous scrollback, oldest at the top. Each command is a block with a $ line, folder, task step and time, the full output, and its exit status and duration on the right. Earlier commands collapse into one row at the top and open as compact rows that expand in place. The view follows the live command until you scroll up.</div>
+        <div><div style="font:600 11px/1 ui-monospace,Menlo,monospace;color:#1a1a1a;margin-bottom:8px;letter-spacing:.3px">MOTION</div>New blocks rise 4 pt over 220 ms; output lines just append, no per-line animation. The live block has a blinking block cursor. Scrolling up stops following and shows Jump to Live, which turns orange when a command needs approval.<br><b style="color:#1a1a1a">Reduced Motion:</b> no rise, static cursor, instant jump.</div>
+        <div><div style="font:600 11px/1 ui-monospace,Menlo,monospace;color:#1a1a1a;margin-bottom:8px;letter-spacing:.3px">SWIFTUI</div><code>ScrollViewReader</code> + <code>LazyVStack</code> of <code>CommandBlock(record:)</code>. Output: a <code>Text(verbatim:)</code> per line, monospaced, <code>.textSelection(.enabled)</code>, fed by the host’s streamed stdout/stderr chunks (stderr tinted). Following uses a bottom sentinel’s <code>.onAppear</code>/<code>.onDisappear</code>. Stop sends SIGINT through the IPC socket and records exit 130.</div>
+      </div>
+    </div>
+    <div class="dv-opt" id="1b">
+      <div class="dv-olabel"><a class="dv-oid" href="#1b">1b</a>Command list and output</div>
+      <div style="{{ themeVars }}position:relative;width:1180px;height:800px;border-radius:14px;background:{{ desk }};display:grid;place-items:center">
+        <dc-import name="TerminalPanel" variant="b" playing="{{ playing }}" fast="{{ fast }}" reduce-motion="{{ rm }}" demo="{{ demo }}" demo-key="{{ dk }}" hint-size="1100px,720px"></dc-import>
+      </div>
+      <div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:24px;width:1180px;font:400 12.5px/1.55 -apple-system,system-ui,sans-serif;color:rgba(0,0,0,.68)">
+        <div><div style="font:600 11px/1 ui-monospace,Menlo,monospace;color:#1a1a1a;margin-bottom:8px;letter-spacing:.3px">IDEA</div>Mail-style split. The left list shows this task’s commands in order, then Earlier collapsed, each with its result, duration and time. The right pane shows the selected command in full. It follows the live command automatically; pick an older one and a Follow Live Command button appears. Best for jumping between long outputs.</div>
+        <div><div style="font:600 11px/1 ui-monospace,Menlo,monospace;color:#1a1a1a;margin-bottom:8px;letter-spacing:.3px">MOTION</div>Selection swaps the right pane instantly. The live row’s spinner becomes its result icon when it finishes. The sidebar never reorders while you look at it; new commands append at the end of This Task.<br><b style="color:#1a1a1a">Reduced Motion:</b> unchanged; there is little motion here.</div>
+        <div><div style="font:600 11px/1 ui-monospace,Menlo,monospace;color:#1a1a1a;margin-bottom:8px;letter-spacing:.3px">SWIFTUI</div><code>NavigationSplitView</code> inside the Terminal tab, or an <code>HSplitView</code> if it sits inside the full window’s own split. <code>List(selection:)</code> with a <code>nil</code> selection meaning “follow live”. Detail: the same <code>CommandBlock</code> as 1a, so both layouts share one component.</div>
+      </div>
+    </div>
+    <div class="dv-opt" id="1c">
+      <div class="dv-olabel"><a class="dv-oid" href="#1c">1c</a>Live on top, table below</div>
+      <div style="{{ themeVars }}position:relative;width:1180px;height:800px;border-radius:14px;background:{{ desk }};display:grid;place-items:center">
+        <dc-import name="TerminalPanel" variant="c" playing="{{ playing }}" fast="{{ fast }}" reduce-motion="{{ rm }}" demo="{{ demo }}" demo-key="{{ dk }}" hint-size="1100px,720px"></dc-import>
+      </div>
+      <div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:24px;width:1180px;font:400 12.5px/1.55 -apple-system,system-ui,sans-serif;color:rgba(0,0,0,.68)">
+        <div><div style="font:600 11px/1 ui-monospace,Menlo,monospace;color:#1a1a1a;margin-bottom:8px;letter-spacing:.3px">IDEA</div>The live or waiting command stays pinned at the top with its output in a fixed-height area, so it is always on screen. Below it, a table lists every command newest first, with columns for command, task, when, result and time. Rows expand in place to the full block. Earlier commands are one collapsed row at the end.</div>
+        <div><div style="font:600 11px/1 ui-monospace,Menlo,monospace;color:#1a1a1a;margin-bottom:8px;letter-spacing:.3px">MOTION</div>The pinned block swaps to the next command with a 220 ms crossfade; the finished one slides into the top of the table. Pinned output scrolls inside its own 190 pt area.<br><b style="color:#1a1a1a">Reduced Motion:</b> instant swap.</div>
+        <div><div style="font:600 11px/1 ui-monospace,Menlo,monospace;color:#1a1a1a;margin-bottom:8px;letter-spacing:.3px">SWIFTUI</div>Pinned block: <code>.safeAreaInset(edge: .top)</code> over a <code>Table</code> (macOS 14) with <code>TableColumn</code>s and a disclosure row for output. Sort is fixed newest-first; filters are a <code>Picker(.segmented)</code> bound to a predicate on the history model.</div>
+      </div>
+    </div>
+  </div>
+  <p class="dv-next">Try next: "go with <a class="dv-oid" href="#1a">1a</a> but pin the live command like <a class="dv-oid" href="#1c">1c</a>" · "<a class="dv-oid" href="#1b">1b</a> with line numbers" · "on to surface 07, computer use"</p>
+</section>
+</x-dc>
+<script type="text/x-dc" data-dc-script>
+class Component extends DCLogic {
+  state = { demo: 'start', dk: 0, playing: true, fast: false, rm: false, dark: false };
+  static L = "--fg-1:rgba(0,0,0,.85);--fg-2:rgba(0,0,0,.6);--fg-3:rgba(0,0,0,.3);--panel-bg:rgba(246,246,248,.8);--card-bg:rgba(255,255,255,.66);--input-bg:rgba(255,255,255,.9);--hover-bg:rgba(0,122,255,.08);--glass-stroke:rgba(60,60,67,.2);--glass-highlight:rgba(255,255,255,.4);--primary-blue:#007AFF;--success:#34C759;--warning:#FF9500;--danger:#FF3B30;--status-idle:#8E8E93;--status-thinking:#007AFF;--status-tool-call:#AF52DE;--status-streaming:#34C759;--status-complete:#34C759;--depth-base-shadow:0 12px 32px rgba(0,0,0,.22);--depth-surface-shadow:0 2px 8px rgba(0,0,0,.07);--depth-floating-shadow:0 9px 24px rgba(0,0,0,.16);--depth-surface-stroke:rgba(60,60,67,.14);--depth-floating-stroke:rgba(60,60,67,.22);color-scheme:light;";
+  static D = "--fg-1:rgba(255,255,255,.92);--fg-2:rgba(235,235,245,.66);--fg-3:rgba(235,235,245,.3);--panel-bg:rgba(34,34,37,.78);--card-bg:rgba(66,66,70,.5);--input-bg:rgba(44,44,47,.9);--hover-bg:rgba(10,132,255,.16);--glass-stroke:rgba(255,255,255,.13);--glass-highlight:rgba(255,255,255,.07);--primary-blue:#0A84FF;--success:#30D158;--warning:#FF9F0A;--danger:#FF453A;--status-idle:#98989D;--status-thinking:#0A84FF;--status-tool-call:#BF5AF2;--status-streaming:#30D158;--status-complete:#30D158;--depth-base-shadow:0 18px 44px rgba(0,0,0,.55);--depth-surface-shadow:0 3px 10px rgba(0,0,0,.3);--depth-floating-shadow:0 12px 28px rgba(0,0,0,.5);--depth-surface-stroke:rgba(255,255,255,.1);--depth-floating-stroke:rgba(255,255,255,.16);color-scheme:dark;";
+  renderVals() {
+    const S = this.state, seg = on => ({ bg: on ? '#fff' : 'transparent', fg: on ? '#1a1a1a' : 'rgba(0,0,0,.6)', sh: on ? '0 1px 2px rgba(0,0,0,.12)' : 'none' });
+    const D = [['start', 'Start'], ['stream', 'Streaming'], ['approval', 'Needs Approval'], ['build', 'Rebuilding'], ['done', 'Done'], ['stopped', 'Stopped'], ['denied', 'Denied'], ['failed', 'Failed Filter'], ['search', 'Search “failed”']];
+    return {
+      demo: S.demo, dk: S.dk, playing: S.playing, fast: S.fast, rm: S.rm, playLabel: S.playing ? 'Pause' : 'Play',
+      togglePlay: () => this.setState(p => ({ playing: !p.playing })),
+      themeVars: S.dark ? Component.D : Component.L, desk: S.dark ? 'linear-gradient(160deg,#2B2F37,#141519)' : 'linear-gradient(160deg,#E7EAF0,#C9D0DB)',
+      demos: D.map(([k, label]) => ({ label, ...seg(S.demo === k), on: () => this.setState(p => ({ demo: k, dk: p.dk + 1, playing: true })) })),
+      themes: [{ label: 'Light', ...seg(!S.dark), on: () => this.setState({ dark: false }) }, { label: 'Dark', ...seg(S.dark), on: () => this.setState({ dark: true }) }],
+      clock: [{ label: 'Real Clock', ...seg(!S.fast), on: () => this.setState({ fast: false }) }, { label: 'Fast Approval Clock', ...seg(S.fast), on: () => this.setState({ fast: true }) }],
+      motion: [{ label: 'Full Motion', ...seg(!S.rm), on: () => this.setState({ rm: false }) }, { label: 'Reduced Motion', ...seg(S.rm), on: () => this.setState({ rm: true }) }],
+    };
+  }
+}
+</script>
+</body>
+</html>

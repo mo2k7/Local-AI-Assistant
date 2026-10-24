@@ -319,12 +319,20 @@ private func expandNoteLinks(_ source: String) -> String {
 }
 
 /// Parses inline markdown (bold, italic, code) using AttributedString.
+///
+/// Note text can be model-written or copied from the web, so only in-app `notelink:` links stay
+/// clickable. Every other link (`file:`, `http:`, app URL schemes …) is rendered as plain text, so a
+/// note can't offer a click that opens a file, launches an app or visits a page.
 func noteInlineMarkdown(_ source: String) -> AttributedString {
     let expanded = expandNoteLinks(source)
     let options = AttributedString.MarkdownParsingOptions(
         interpretedSyntax: .inlineOnlyPreservingWhitespace
     )
-    return (try? AttributedString(markdown: expanded, options: options)) ?? AttributedString(expanded)
+    var attributed = (try? AttributedString(markdown: expanded, options: options)) ?? AttributedString(expanded)
+    for run in attributed.runs where run.link != nil && run.link?.scheme != "notelink" {
+        attributed[run.range].link = nil
+    }
+    return attributed
 }
 
 /// Study-type note types that get key-term pill treatment.
@@ -377,7 +385,8 @@ struct NoteMarkdownView: View {
                 onNoteTapped?(noteId)
                 return .handled
             }
-            return .systemAction
+            // Note text is untrusted: no other URL is ever handed to the system.
+            return .discarded
         })
     }
 

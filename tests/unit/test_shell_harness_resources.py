@@ -80,3 +80,21 @@ def test_failed_harness_launch_closes_its_log(tmp_path, monkeypatch):
     finally:
         for handle in opened:
             handle.close()
+
+
+def test_harness_compile_failure_cannot_turn_workloads_into_skips(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from tests.integration.shell_workload import harness_build
+
+    monkeypatch.setattr(harness_build.tempfile, 'gettempdir', lambda: str(tmp_path))
+    monkeypatch.setattr(harness_build, '_tool', lambda name: '/fixture/' + name)
+
+    def compiler(command, **_kwargs):
+        if '--version' in command:
+            return SimpleNamespace(stdout='Fixture Swift version\n', returncode=0)
+        return SimpleNamespace(stderr='fixture.swift: error: regression', returncode=1)
+
+    monkeypatch.setattr(harness_build.subprocess, 'run', compiler)
+    with pytest.raises(RuntimeError, match='harness build failed'):
+        harness_build.build_harness()

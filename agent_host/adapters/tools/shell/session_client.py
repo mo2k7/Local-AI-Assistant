@@ -34,6 +34,7 @@ import asyncio
 import dataclasses
 import logging
 import os
+import re
 import time
 import uuid
 from collections import OrderedDict
@@ -58,6 +59,11 @@ MAX_JOBS_PER_SESSION = 50
 _MAX_PATH_CHARS = 65_536
 _MAX_CWD_CHARS = 4_096
 _CONTROL_SEND_TIMEOUT_S = 2.0
+_ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,127}")
+
+
+#: Ruling 76f: what the model gets when the app disconnects while a run is waiting.
+DISCONNECTED_TEXT = "The app disconnected; the command's outcome is unknown"
 
 
 def new_run_id() -> str:
@@ -138,6 +144,10 @@ class RunOutcome:
     log_path: str | None = None
     error: str | None = None  # the backend could not get a result from the app
     git_quarantined: int = 0  # Ruling 77e: unsafe new .git folders the app moved aside
+    # Ruling 82f: a background run whose job had already exited when the app looked for
+    # it (``exit_code`` is then the job's own, ``output`` the end of its log).
+    background_exited: bool = False
+    signal: int | None = None  # Ruling 76g: the signal that ended a timed-out/stopped run
 
 
 @dataclass
@@ -164,6 +174,8 @@ class ShellSession:
     outputs: OutputStore = field(default_factory=OutputStore)
     send_control: SendFn | None = None
     last_used: float = field(default_factory=time.monotonic)
+    # Ruling 82e: names (never values) of the variables the app's session carries.
+    carried: frozenset[str] = frozenset()
 
 
 @dataclass
@@ -275,7 +287,7 @@ class ShellSessionClient:
         for sid in [s for s, v in self._sessions.items() if v.client_address == client_address]:
             self._sessions.pop(sid, None)
         self._abort_runs(lambda run: run.client_address == client_address,
-                         "The app disconnected while the command was running.")
+                         DISCONNECTED_TEXT + ".")
 
     def _abort_runs(self, match: Callable[[_Run], bool], message: str) -> None:
         for run in list(self._runs.values()):
@@ -379,7 +391,7 @@ class ShellSessionClient:
             if run.future.done():
                 return run.future.result()  # raises _RunAborted when aborted
             if not client_connected():
-                raise _RunAborted("The app disconnected while the command was running.")
+                raise _RunAborted(DISCONNECTED_TEXT + ".")
 
     async def _after_timeout(
         self, run: _Run, session: ShellSession, send_control: SendFn, timeout_s: float
@@ -435,6 +447,8 @@ class ShellSessionClient:
             background_pid=_int(params.get("background_pid")),
             log_path=_text(params.get("log_path")),
             git_quarantined=max(0, _int(params.get("git_quarantined"), 0) or 0),
+            background_exited=_flag(params.get("background_exited")),
+            signal=_int(params.get("signal")),
         )
 
     def _record(
@@ -443,12 +457,19 @@ class ShellSessionClient:
     ) -> None:
         if outcome.cwd and os.path.isabs(outcome.cwd):
             session.cwd = outcome.cwd
+        carried = params.get("carried")
+        if isinstance(carried, list):
+            session.carried = frozenset(
+                name for name in carried[:128]
+                if isinstance(name, str) and _ENV_NAME.fullmatch(name))
         reported_path = _text(params.get("path"), _MAX_PATH_CHARS)
         if reported_path is not None:
             session.path = reported_path
         elif may_change_env:
             session.path = None
-        if background and outcome.refused is None:
+        # S4b / Ruling 82f: only a job the app actually found (it has a pid) is recorded;
+        # anything else would be listed as running forever.
+        if background and outcome.refused is None and outcome.background_pid is not None:
             session.jobs[outcome.run_id] = ShellJob(
                 command=command, started_at=time.time(), pid=outcome.background_pid,
                 log_path=outcome.log_path,

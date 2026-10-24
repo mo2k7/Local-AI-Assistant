@@ -167,3 +167,12 @@ def test_schema_describes_and_bounds_both_actions() -> None:
     ):
         with pytest.raises(jsonschema.ValidationError):
             jsonschema.validate(call, schema)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('bad', ['cat safe\u202efile', 'ls\x01', 'pwd\r'])
+async def test_upstream_command_text_rule_preflights_the_entire_batch(h, bad) -> None:
+    result = await h.call({'action': 'run_many', 'commands': ['pwd', bad]})
+    assert result['ok'] is False
+    assert h.app.runs == []
+    assert h.approver.requests == []

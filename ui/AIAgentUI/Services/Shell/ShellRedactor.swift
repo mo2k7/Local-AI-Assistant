@@ -531,6 +531,53 @@ struct ShellRedactor: @unchecked Sendable {      // NSRegularExpression is immut
         return (out, truncated)
     }
 
+    /// Ruling 82c (+ both addenda): the model text of a head and a rolling tail with
+    /// `omittedBytes` between them. Redaction only ever sees whole lines, and nothing is
+    /// cut inside a line:
+    /// - the head's partial last line and the tail's partial first line are dropped whole
+    ///   before redaction, whatever their length (a line over 16 KiB loses its whole 16 KiB
+    ///   edge window and everything up to the line break, so the edge never trims by
+    ///   whitespace or punctuation);
+    /// - a private-key block whose BEGIN fell into the omitted middle is dropped through its
+    ///   END line, found with the redactor's own `keyBlockEnd` (PGP blocks included).
+    /// Every dropped byte is counted in `[… N bytes omitted …]`, added after redaction.
+    func modelText(head: [UInt8], tail: [UInt8], omittedBytes: Int) -> (text: String, truncatedBytes: Int) {
+        guard omittedBytes > 0 else { return modelText(raw: head + tail, truncatedBytes: 0) }
+        var omitted = omittedBytes
+        let headLineEnd = (head.lastIndex(where: Self.isBreak) ?? -1) + 1
+        omitted += head.count - headLineEnd
+        var tailRaw = tail
+        let tailLineStart = (tailRaw.firstIndex(where: Self.isBreak) ?? (tailRaw.count - 1)) + 1
+        omitted += tailLineStart
+        tailRaw.removeSubrange(..<tailLineStart)
+        omitted += Self.dropOrphanKeyBlock(&tailRaw)
+        var out = modelText(raw: Array(head[..<headLineEnd]), truncatedBytes: 0).text
+        if !out.isEmpty, !out.hasSuffix("\n") { out += "\n" }
+        out += "[… \(omitted) bytes omitted …]\n" + modelText(raw: tailRaw, truncatedBytes: 0).text
+        return (out, omitted)
+    }
+
+    private static func isBreak(_ b: UInt8) -> Bool { b == 0x0A || b == 0x0D }
+
+    /// A private-key block whose BEGIN is in the omitted middle: its body lines would carry
+    /// no anchor, so everything through its END line is dropped (the redactor's own
+    /// `keyBlockBegin`/`keyBlockEnd`, so the two can't drift). Returns the bytes dropped.
+    static func dropOrphanKeyBlock(_ bytes: inout [UInt8]) -> Int {
+        let text = String(decoding: bytes, as: UTF8.self)
+        let ns = text as NSString
+        let all = NSRange(location: 0, length: ns.length)
+        guard let end = keyBlockEnd.firstMatch(in: text, range: all) else { return 0 }
+        if let begin = keyBlockBegin.firstMatch(in: text, range: all), begin.range.location < end.range.location {
+            return 0
+        }
+        var stop = end.range.location + end.range.length
+        while stop < ns.length, ns.character(at: stop) != 0x0A, ns.character(at: stop) != 0x0D { stop += 1 }
+        if stop < ns.length { stop += 1 }
+        let dropped = ns.substring(to: stop).utf8.count
+        bytes.removeFirst(min(dropped, bytes.count))
+        return dropped
+    }
+
     /// Where the incomplete last line of a capped output starts (that line is
     /// dropped); a pathological >16 K-unit line loses only its last token.
     static func trailingCutStart(_ units: [UInt16]) -> Int {

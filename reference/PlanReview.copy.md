@@ -1,0 +1,195 @@
+# Plan review (variant b) — copy deck
+
+Every user-facing string literal in the component logic, in source order, verbatim. `${...}` marks interpolated values. Template-literal copy (labels typed directly in markup) is in PlanReview.anatomy.md as quoted text.
+
+- PHYS 210
+- Thermal Physics
+- Ideal Gases
+- First Law
+- Heat Engines
+- Free Energy
+- Phase Changes
+- Kinetic Theory
+- Boltzmann Factor
+- Heat Capacity
+- Second Law
+- Carnot Cycle
+- MATH 221
+- Linear Algebra
+- Row Reduction
+- Least Squares
+- Vector Spaces
+- Linear Maps
+- Inner Products
+- CPSC 110
+- Computation and Programming
+- Problem Sets
+- Data Definitions
+- Mutual Recursion
+- Local Definitions
+- Generative Recursion
+- ENGL 112
+- University Writing
+- Rhetorical Situation
+- Peer Review
+- Research Proposal
+- Annotated Bibliography
+- ECON 101
+- Supply and Demand
+- Consumer Choice
+- Perfect Competition
+- Public Goods
+- Labour Markets
+- Game Theory
+- old stuff
+- Untitled Folder
+- Canvas downloads
+- Fall 2026 maybe
+- Sep 4
+- Sep 9
+- Sep 16
+- Sep 23
+- Sep 30
+- Oct 7
+- Oct 14
+- Oct 21
+- PDF document
+- Lecture ${pad(n)} – ${t}.pdf
+- L${n} ${low(t)} slides FINAL.pdf
+- The title slide reads “${c.code} · Lecture ${n} · ${t}”. Renamed to match the other lectures.
+- Name and title slide match ${c.code} lecture ${n}.
+- New Recording ${n * 3 + 11}.m4a
+- Lecture ${pad(n)} – Recording.m4a
+- Recorded during the ${c.code} lecture slot. Matched to lecture ${n} by date and length.
+- Problem Set
+- ${label} ${pad(n)}.pdf
+- hw${n}_${kk}_v2 final.pdf
+- ${c.code.replace(' ', '')} HW${n} (submitted).pdf
+- The header reads “${c.code} · ${label} ${n}”.
+- Matches ${c.code} ${low(label)} ${n}.
+- ${label} ${pad(n)} – Solutions.pdf
+- ${low(label).replace(' ', '')}${n}_sol.pdf
+- Posted solutions for ${c.code} ${low(label)} ${n}.
+- Lab ${pad(n)} – Report.docx
+- Word document
+- Lab report ${n}. The first page names ${c.code}.
+- Midterm 1 – Practice.pdf
+- Midterm 1 – Solutions.pdf
+- Final – Practice 2025.pdf
+- Formula Sheet.pdf
+- midterm1 practice (2).pdf
+- Exam material for ${c.code}.
+- Reading ${pad(n)} – ${t}.pdf
+- Assigned reading on ${low(t)} from the ${c.code} syllabus.
+- Essay ${e} – Draft ${d}.docx
+- essay${e} draft${d} REAL.docx
+- Draft ${d} of essay ${e} for ${c.code}.
+- Essay ${n} – Feedback.pdf
+- Instructor feedback on essay ${n}.
+-  (1).pdf
+- Exact duplicate of ${src.name} (same SHA-256). The original is in the plan.
+- ~$say ${n} draft.docx
+- Word lock file
+- Lock file left behind when Word quit unexpectedly. Word recreates it when needed.
+- partial download
+- Partial download
+- Unfinished Chrome download, 0 KB. The complete file is already in the plan.
+- Untitled 2.rtf
+- Untitled 3.rtf
+- Rich text
+- Empty document, 0 KB, never edited.
+- Academic Calendar 2026–27.pdf
+- Each course folder gets its own copy of the calendar. The original stays where it is.
+- Zero KB
+-  KB
+-  MB
+- /Fall 2026
+- /Fall 2026/g:phys
+-  (annotated).pdf
+- Don't trash anything
+- Nothing to change: no items go to Trash in this plan.
+- Duplicates and Leftovers
+- Plan revised · ${tr.length} items now go to Fall 2026/Duplicates and Leftovers instead of Trash. Nothing is deleted, so Touch ID is no longer needed.
+- Plan revised · course folders now use short names, like PHYS 210. 5 folders renamed. No files changed.
+- The agent couldn’t map that to a change in this prototype. Try “Don’t trash anything” or “Use short folder names”.
+- Fall 2026
+- Move and rename
+- Move to Trash
+- Not included
+- Folder root
+- Not copied
+- Stays where it is
+- Trash · 
+- was 
+-  · in 
+- copy · the original stays in School
+- from 
+- New folder
+- Fall 2026 / 
+- ${its.length < all.length ? its.length + ' of ' : ''}${all.length} ${all.length === 1 ? 'change' : 'changes'} · ${n === all.length ? 'all included' : n + ' included'}
+- Empty · kept
+- To Trash
+- Copied ×${copiesOf[it.beforeName] || 0}
+- Show ${extra} more
+- ~/Documents/School · ${bE.length} files
+- ${S.filter(i => i.on).length} of ${S.length} changes included
+- Drag changes onto a folder to send them there. Double-click a folder to rename it.
+- All Changes
+- Needs Touch ID
+- All included
+- ${n} of ${all.length} included
+- Review by Folder
+- ${nRev} of ${groupsWith.length}
+- Approve or skip each folder. Nothing changes on disk until you press Apply. Drag a change onto another folder to move it there.
+- Approved · ${n} changes
+- ${all.length} changes
+- Fall 2026 /
+- ${c.move} moves
+- ${c.rename} renames
+- ${c.copy} copy
+- ${c.trash} to Trash · needs Touch ID
+- ${all.filter(i => i.on).length} included
+- Nothing approved
+- Approve folders one at a time. Nothing is applied until you press Apply.
+- High risk
+- Includes ${nTrash} ${nTrash === 1 ? 'item' : 'items'} to Trash, so approving needs Touch ID. Everything else stays inside ~/Documents/School.
+- Medium risk
+- Moves, renames and copies inside ~/Documents/School. Nothing is deleted, and every change can be undone.
+- ${nAppr} of ${groupsWith.length} folders approved · ${poolSel.length} changes
+- ${poolSel.length} of ${v.items.length} selected · ${fmt(kbSum)}
+- Apply ${nAppr} ${nAppr === 1 ? 'Folder' : 'Folders'} · ${nSel}
+- Approve ${nSel} Changes
+- Approve ${nSel} of ${v.items.length}
+- DOCX preview
+- Empty file
+- PDF preview
+- No change
+- Copy at 
+- …/Fall 2026/
+- Leave Where It Is
+- AI Agent wants to apply ${R.n} changes
+- This includes ${R.trashed} ${R.trashed === 1 ? 'item' : 'items'} moved to Trash. Use Touch ID or enter your password to allow it.
+- ${k} of ${R.n}
+- Moving 
+- Applied ${R.n - (R.skip ? 1 : 0)} of ${R.n} changes
+- ${R.skip} was open in Preview, so it stayed where it is. Close it and run the plan again to move it.
+- Every change finished. The receipt lists each one.
+- Undo All
+- Open Receipt
+- Stopped after ${k} of ${R.n} changes
+- The ${k} finished changes are in the receipt and can be undone. The other ${R.n - k} were not started.
+- Undo Finished
+- Plan cancelled
+- Nothing changed on disk. The plan stays in this session if you want it back.
+- Reopen Plan
+- Don't trash anything. Put duplicates in a folder.
+- Use short folder names, like PHYS 210.
+- Click a file to find it on both sides
+- Drag rows onto a folder · ⏎ renames · Space includes or excludes
+- Collapse All
+- Expand All
+- ${crows.length} shown
+- No changes match “${v.q}”.
+- No changes of this type here.
+- Revising the plan…
+- Tell the agent what to change in the plan…

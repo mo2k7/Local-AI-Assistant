@@ -10,6 +10,15 @@ import SwiftUI
 
 // Extracted to ResponseMarkdownRenderEngine.swift and PlanClarificationModels.swift
 
+/// Where a `ResponseBubble` is drawn.
+enum ResponseBubblePresentation: Sendable {
+    /// The chat bubble: role row, accent bar, bubble fill and border, timestamp (default).
+    case chat
+    /// The live log's reply text (TimelinePanelv2.anatomy.md `isText`): the timeline draws
+    /// the rail and node; the bubble draws only its content at 400 14 pt on a 1.5 line.
+    case timeline
+}
+
 /// Displays a message bubble with style-aware markdown rendering and streaming animations.
 struct ResponseBubble: View {
 
@@ -25,6 +34,8 @@ struct ResponseBubble: View {
     var activeToolCall: ToolCall? = nil
     var browseNotice: BrowsePolicyNotice? = nil
     var isCancellationInFlight: Bool = false
+    /// `.timeline`: the live log draws the rail; the bubble draws only its content.
+    var presentation: ResponseBubblePresentation = .chat
 
     @AppStorage("animationsEnabled") private var animationsEnabled = true
     @AppStorage("responsePresentationStyle") private var responsePresentationStyleRaw = ResponsePresentationStyle.readablePro.rawValue
@@ -75,6 +86,72 @@ struct ResponseBubble: View {
     // MARK: - Body
 
     var body: some View {
+        presentationLayout
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel("\(roleLabel): \(message.content)")
+            .accessibilityHint(message.isStreaming ? Text("Message is still loading") : Text(""))
+            .onAppear {
+                if animate && message.isStreaming {
+                    animateTyping()
+                } else {
+                    updateDisplayedText(message.content)
+                }
+            }
+            .onChange(of: row.content) { _, newValue in
+                if message.isStreaming {
+                    animateTyping(to: newValue)
+                } else {
+                    updateDisplayedText(newValue)
+                }
+            }
+            .onChange(of: row.isStreaming) { _, isStreaming in
+                if !isStreaming {
+                    // Reset clarification selections when streaming finishes with new content
+                    clarificationSelections.removeAll()
+                    clarificationCustomResponse = ""
+                    updateDisplayedText(message.content)
+                    // Wave-reveal: transition aurora to .done → fade out
+                    if effectiveStreamingStyle == .waveReveal && !guardedStreamingEffects {
+                        auroraPhase = .done
+                        withAnimation(.easeOut(duration: 0.8)) {
+                            auroraDoneOpacity = 0
+                        }
+                        // Reveal full text
+                        withAnimation(.easeOut(duration: 0.2)) {
+                            revealMaskHeight = fullTextHeight + 200
+                        }
+                        // Reset phase after fade completes
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.85) {
+                            auroraPhase = .idle
+                            auroraDoneOpacity = 0
+                        }
+                    }
+                }
+            }
+            .onChange(of: responsePresentationStyle) { _, _ in
+                scheduleMarkdownParse(for: displayedText)
+            }
+            .onDisappear {
+                parseTask?.cancel()
+                parseTask = nil
+            }
+    }
+
+    @ViewBuilder
+    private var presentationLayout: some View {
+        switch presentation {
+        case .chat:
+            chatLayout
+        case .timeline:
+            // TimelinePanelv2.anatomy.md `isText`: padding-top 2, the text only. The live
+            // log draws the rail, node and spacing; no role row, accent bar, bubble or time.
+            messageContent
+                .padding(.top, 2)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private var chatLayout: some View {
         // Chat-app style: user right-aligned, assistant left-aligned with accent bar
         HStack(alignment: .top, spacing: 0) {
             if message.role == .user {
@@ -99,54 +176,6 @@ struct ResponseBubble: View {
         .padding(.horizontal, ThemeConstants.spacingM)
         .padding(.vertical, ThemeConstants.spacingS)
         .frame(maxWidth: .infinity, alignment: message.role == .user ? .trailing : .leading)
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(roleLabel): \(message.content)")
-        .accessibilityHint(message.isStreaming ? Text("Message is still loading") : Text(""))
-        .onAppear {
-            if animate && message.isStreaming {
-                animateTyping()
-            } else {
-                updateDisplayedText(message.content)
-            }
-        }
-        .onChange(of: row.content) { _, newValue in
-            if message.isStreaming {
-                animateTyping(to: newValue)
-            } else {
-                updateDisplayedText(newValue)
-            }
-        }
-        .onChange(of: row.isStreaming) { _, isStreaming in
-            if !isStreaming {
-                // Reset clarification selections when streaming finishes with new content
-                clarificationSelections.removeAll()
-                clarificationCustomResponse = ""
-                updateDisplayedText(message.content)
-                // Wave-reveal: transition aurora to .done → fade out
-                if effectiveStreamingStyle == .waveReveal && !guardedStreamingEffects {
-                    auroraPhase = .done
-                    withAnimation(.easeOut(duration: 0.8)) {
-                        auroraDoneOpacity = 0
-                    }
-                    // Reveal full text
-                    withAnimation(.easeOut(duration: 0.2)) {
-                        revealMaskHeight = fullTextHeight + 200
-                    }
-                    // Reset phase after fade completes
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.85) {
-                        auroraPhase = .idle
-                        auroraDoneOpacity = 0
-                    }
-                }
-            }
-        }
-        .onChange(of: responsePresentationStyle) { _, _ in
-            scheduleMarkdownParse(for: displayedText)
-        }
-        .onDisappear {
-            parseTask?.cancel()
-            parseTask = nil
-        }
     }
 
     private var bubbleColumn: some View {
@@ -399,13 +428,13 @@ struct ResponseBubble: View {
                             HStack(spacing: ThemeConstants.spacingXS) {
                                 Text("\(option.key)) \(option.text)")
                                     .font(.system(.caption, design: .rounded))
-                                    .foregroundColor(isSelected ? .white : primaryTextColor)
+                                    .foregroundColor(isSelected ? Theme.onFill : primaryTextColor)
                                     .fixedSize(horizontal: false, vertical: true)
                                 Spacer(minLength: ThemeConstants.spacingXS)
                                 if isSelected {
                                     Image(systemName: "checkmark.circle.fill")
                                         .font(.caption)
-                                        .foregroundColor(.white)
+                                        .foregroundColor(Theme.onFill)
                                 }
                             }
                             .padding(.horizontal, ThemeConstants.spacingS)
@@ -485,6 +514,7 @@ struct ResponseBubble: View {
                     renderBlock(
                         block,
                         isLeadParagraph: message.role == .assistant
+                            && presentation == .chat
                             && index == 0
                             && isLeadParagraphBlock(block)
                     )
@@ -598,7 +628,7 @@ struct ResponseBubble: View {
                             Text("\(index + 1)")
                                 .font(numberBadgeFont)
                                 .fontWeight(.semibold)
-                                .foregroundColor(.white)
+                                .foregroundColor(Theme.onFill)
                                 .frame(width: 20, height: 20)
                                 .background(
                                     Circle()
@@ -992,6 +1022,10 @@ struct ResponseBubble: View {
     }
 
     private var paragraphLineSpacing: CGFloat {
+        if presentation == .timeline {
+            // 14 pt on a 21 pt line (`14px/1.5`): the system font's own line is ~16.7 pt.
+            return Self.timelineLineSpacing
+        }
         switch responsePresentationStyle {
         case .readablePro:
             return 6
@@ -1014,6 +1048,12 @@ struct ResponseBubble: View {
     }
 
     private var paragraphFont: Font {
+        if presentation == .timeline {
+            // `font: 400 14px/1.5`; Dense Technical keeps its monospaced face.
+            return responsePresentationStyle == .denseTechnical
+                ? .system(size: Self.timelineFontSize, weight: .regular, design: .monospaced)
+                : .system(size: Self.timelineFontSize, weight: .regular)
+        }
         switch responsePresentationStyle {
         case .readablePro:
             return .system(.body, design: .rounded)
@@ -1091,6 +1131,9 @@ struct ResponseBubble: View {
     }
 
     private var messageContentMaxWidth: CGFloat? {
+        if presentation == .timeline {
+            return nil  // the reply fills the rail's column
+        }
         if message.role == .user {
             return userBubbleContentMaxWidth
         }
@@ -1102,6 +1145,10 @@ struct ResponseBubble: View {
         }
     }
 
+    /// Timeline reply text: 400 14 pt on a 1.5 line (TimelinePanelv2.anatomy.md `isText`).
+    static let timelineFontSize: CGFloat = 14
+    static let timelineLineSpacing: CGFloat = 4.3
+
     private var userBubbleMaxWidth: CGFloat {
         540
     }
@@ -1111,6 +1158,9 @@ struct ResponseBubble: View {
     }
 
     private var primaryTextColor: Color {
+        if presentation == .timeline && !readableProHighContrastActive {
+            return Theme.fg1
+        }
         if readableProHighContrastActive {
             return colorScheme == .dark ? Color.white.opacity(0.98) : Color.black.opacity(0.92)
         }

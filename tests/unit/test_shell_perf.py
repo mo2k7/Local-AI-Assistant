@@ -72,8 +72,13 @@ def snapshot() -> dict:
 
 
 def test_optimisations_preserve_every_classification_and_redaction(
-    workload: Workload, snapshot: dict
+    workload: Workload, snapshot: dict, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    # Ruling 81d: a frozen walk clock, so machine load can never trip the time cap and
+    # change a result (test_a_tripped_walk_time_cap_fails_safe covers the cap itself).
+    from agent_host.adapters.tools.shell import classifier
+
+    monkeypatch.setattr(classifier, "_walk_clock", lambda: 0.0)
     corpus = load_corpus()
     expected = snapshot["classify"]
     assert [(e["section"], e["cwd"], e["command"]) for e in expected] == [
@@ -95,6 +100,24 @@ def test_optimisations_preserve_every_classification_and_redaction(
     assert sha("\x00".join(fuzz)) == snapshot["redact_fuzz_sha256"]
     for text, want_out in snapshot["redact_examples"].items():
         assert redact(text) == want_out, text
+
+
+def test_a_tripped_walk_time_cap_fails_safe(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # Ruling 81d: when the walk runs out of time the command gets the stricter class
+    # (a card), never a card-less read.
+    from agent_host.adapters.tools.shell import classifier
+
+    root = tmp_path.resolve()
+    for i in range(30):
+        (root / f"d{i}").mkdir()
+        (root / f"d{i}" / "f.txt").write_text("x")
+    home = root.parent / "elsewhere-home"
+    calm = classifier.classify("grep -rn needle .", cwd=root, allowed_roots=[root], home=home)
+    assert calm.read_only and calm.confident
+    ticks = iter(range(0, 10**9, 1000))
+    monkeypatch.setattr(classifier, "_walk_clock", lambda: float(next(ticks)))
+    tripped = classifier.classify("grep -rn needle .", cwd=root, allowed_roots=[root], home=home)
+    assert not (tripped.read_only and tripped.confident), tripped
 
 
 def test_redact_matches_the_sequential_reference_on_fuzz() -> None:

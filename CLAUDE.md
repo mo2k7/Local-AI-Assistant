@@ -55,8 +55,10 @@ The LLM is treated as an **untrusted principal**. Do not weaken these without ex
   existing `.git` or anything in one (overwrite) needs Touch ID and says "Replaces the git settings of <repo>"
   (Ruling 83f). A plan touching more than 10 protected locations is refused before any card (Ruling 83i), so in
   practice replacing a real repo's `.git` (about 22 entries) is refused, not carded (83j). A Touch ID approved op
-  keeps file modes (83g). iCloud Drive and `~/Library/CloudStorage` are
-  ordinary files, not `~/Library`, and `files find` searches them (Rulings 83e, 83h). The change engine re-checks every op at run time, and every entry
+  keeps file modes (83g). iCloud Drive (`com~apple~CloudDocs`) and CloudStorage provider folders are
+  ordinary files, not `~/Library`, and `files find` searches only those (Rulings 83e, 83h, 84c addendum); other
+  apps' iCloud containers (the rest of `~/Library/Mobile Documents`) and the bare `CloudStorage` level stay
+  `~/Library`. The change engine re-checks every op at run time, and every entry
   a tree copy or move writes (Ruling 83d), fd-relative and without following links; a move is staged under a
   hidden name and judged before it lands (put back, else quarantined to the Trash, on a stop), and a
   cross-volume move is a checked copy, then the original to the Trash. `files` never creates symlinks or plants
@@ -126,3 +128,52 @@ The LLM is treated as an **untrusted principal**. Do not weaken these without ex
   - **Screenshots** go to Google but cover the target app only. Secure fields are redacted on every perceive, and the image is dropped (`""`) if redaction can't complete.
   - **Owner input** (any untagged input) takes over; ⌘⌥Esc halts the app locally and denies pending cards.
   - Typed and credential text is never stored in the audit log. The wire contract is `docs/computer-use-live-protocol.md` (keep the fixtures and its doc tests in sync). See `docs/computer-use.md`.
+
+## Redesign
+
+> Appended from the redesign handoff package (2026-10-23). The sections above (Security
+> Invariants, computer-use rules, Gotchas) **win wherever this section conflicts with them**;
+> every such conflict is logged in `handoff/status/CONFLICTS.md`. The package README is
+> `REDESIGN-README.md`. Build/test the UI with `swift build --package-path ui` and
+> `swift test --package-path ui` (never `xcodebuild test`, which is broken here).
+
+### AI Agent redesign (multi-agent build)
+
+You are one agent in a team rebuilding the macOS SwiftUI app in **mo2k7/Local-AI-Assistant** (`ui/AIAgentUI`) to match an approved design. Read this file, then your task file in `tasks/`, before touching code.
+
+#### Ground rules
+1. **The HTML in `design/` is a reference, not code.** Recreate it natively in SwiftUI/AppKit. Never embed web views or port JS.
+2. **Exactness.** Sizes, spacing, radii, font sizes/weights, colors and copy come from `reference/<Component>.anatomy.md` and `.copy.md`. 1 CSS px = 1 pt. Tolerance ±0.5 pt. Copy is verbatim.
+3. **Only the chosen variant.** Component files contain all explored variants. In scope is the variant named in your task (e.g. `variant="b"`). Anatomy branches under `sc-if` flags for other variants (`isA`, `isC`, …) are out of scope.
+4. **Decisions beat exploration notes.** If text on an exploration page disagrees with the Decision quoted in your task (from the original CLAUDE.md), the Decision wins. Example: Always Allow rules live in Settings › **Without Asking**, not Tool Permissions.
+5. **Shared rules are law**: `foundations/shared-rules.md`.
+6. **Stay in your lane.** Edit only paths your task "Owns". Need a change elsewhere? Write `handoff/requests/<TaskID>.md` and continue with a local stub.
+7. **Contracts are frozen** after wave 0 (`contracts/models.md`). Don't redefine types locally.
+8. **Theme only.** No literal colors or fonts in views; use `Theme` / `Motion` / shared controls from T00.
+9. **SF Symbols only**, mapped in `foundations/icons.md`. No emoji, no custom SVG.
+10. **Light is primary; dark must work.** Every Preview ships in both, plus Reduce Motion.
+11. **Report.** On finish, write `handoff/status/<TaskID>.md` (shipped, deviations + reason, open questions).
+
+#### How to read a reference file
+- `*.anatomy.md`: indented element tree. `style:` lines are verbatim CSS. `display:flex` → `HStack`/`VStack` (by `flex-direction`), `gap` → stack spacing, `padding:a b c d` → `.padding(EdgeInsets(top:a, leading:d, bottom:c, trailing:b))`, `border-radius` → `RoundedRectangle(cornerRadius:)`, `font:600 12px/1` → `.font(.system(size:12, weight:.semibold))`, `var(--token)` → `Theme`. `{{ x }}` values are computed in logic.
+- `*.copy.md`: every string literal from the logic in source order.
+- `*.logic.md`: props contract, initial state, static data, full behaviour source (timings, transitions, derived copy). Treat as a behaviour spec.
+
+#### Approved decisions (original project record)
+- Surface 01 Main panel: **2a Live log** (TimelinePanel.dc.html, variant "live"), **light theme** primary. Dark still supported.
+- Surface 02 Input: **1b refined** = Composer.dc.html, wired into TimelinePanel v2.dc.html (state-aware: running → Stop + corrections as blue "You" nodes; waiting → "tell it what to change"). Mode always visible (pill), Deep Think persistent, hold mic or fn to talk (live words in field), + quick actions, / commands, @ files, ↑ edit.
+- Surface 03 Palette: **1b Preview beside the panel** (Palette.dc.html variant "b"): full-width list in panel, preview as a separate card on the panel's side (flips with snapped edge). Grouped results, sentence → Ask the Agent on top (correction while running), drill-in sub-lists with back chip.
+- Surface 04 Plan review: **1b Folders, list and inspector** (PlanReview.dc.html variant "b"): full window, NavigationSplitView-style; sidebar destinations (drop targets, tri checkbox), two-line change list, inspector (preview, name, folder, before/after, why). List/Tree toggle; Trash included → high risk + Touch ID; Cancel/Approve equal; revise in words with undo.
+- Surface 05 Approval cards: **1b Header band and table** (ApprovalCard.dc.html variant "b"): tinted risk band (icon, CAPS label, tool, countdown), verbatim block with line count, ruled table (Target, What happens, Undo/Can't undo tinted, Permission, Why, Asked by), 3 equal buttons. High → Touch ID inline. 2:00 auto-deny. Always Allow = exactly this action, editable in Settings.
+- Surface 06 Terminal: **1b Command list and output** (TerminalPanel.dc.html variant "b"): Terminal tab beside Timeline in full window; left list (This Task in order, Earlier collapsed), right pane = selected command block, follows live (Follow Live button when off). Filters Succeeded/Failed/Denied/Stopped, search with highlight, Copy / Re-run (asks again via ApprovalCard bare) / Open in Terminal. Gate shows ApprovalCard 1b inline.
+- Surface 07 Computer use: **1b Bar with correction field** (ComputerUse.dc.html variant "b"): bottom-center two-row bar (segmented progress strip, action + step, Pause/Take Over/Stop equal, always-visible correction field + hold fn). Agent cursor = blue ring + label (orange waiting, grey paused). Checklist card top-right with "You:" notes. Any owner input → instant pause + "You're in control" banner + Hand Back. Approval = ApprovalCard 1b floating beside target.
+- Surface 08 Notes: **1b List and reader side by side** (NotesPanel.dc.html variant "b", data in notes-data.js): 600pt drawer sliding out of the floating panel's side; 228pt list (Pinned + groups by course/project, tag chips, search, drag reorder/regroup) + reader (type chip, Pin, Ask, tags, From: task link, 8 block types incl. flashcards Flip + Quiz).
+- Surface 09 Document viewer: **1a Page links** (DocViewer.dc.html variant "a"): full window, page thumbnails left, PDF center, chat right; answers carry page links that scroll + highlight the passage. Chat reads only this file, says which pages it read, says when the answer isn't there. Select text → Ask About This. Proposed edits dashed + marked Proposed; Allow saves a copy next to the original, Deny discards.
+- Surface 10 Task receipt: **1b One sentence, details in tabs** (Receipt.dc.html variant "b"): same receipt in 3 places (end of timeline in panel with Show Details, notification card, window with Task History sidebar). Journal-built sentence (not model-written), problems first with way forward (Retry / Resume / Run Again), tabs Changes / Commands / Approvals / Created / Usage. Undo per file, per folder, Undo All (confirm); no expiry while file is where task left it, else "Can't undo". 5 outcomes: Succeeded, Partly Succeeded, Failed, Stopped by You, Undone. Share and Export menu. Notification hides after 8s if all OK, stays if problems.
+- Surface 11 Settings: **1a By setting type** (Settings.dc.html variant "a"): System Settings-style sidebar (General, Model | Permissions: Tool Permissions, Without Asking, Folders | Privacy). Tool Permissions = every tool on one page, Allow / Ask First / Never per action; high risk can't be Allow, loosening needs Touch ID sheet, tightening instant; Reset per tool when changed. Allowed Without Asking = Always Allow rules (exact action + place, came from, usage), inline edit (Where, remove if unused 30/90 days), Remove with Undo toast, unused split out; approval card "Edit in Settings" lands here and pulses the rule. Folders = Read Only / Read and Change, Add Folder, Always Blocked (~/Library, ~/.ssh, Keychains). Privacy: memory, keep receipts, audit log, delete history (confirm), what's sent to Gemini.
+- Surface 12 First run: **1a Setup window, step by step** (Onboarding.dc.html variant "a", rows in SetupRows.dc.html): window before panel; rail Welcome, Connect Gemini, Folders, Mac Permissions, How It Asks, Shortcut, Ready. Key required (Paste / Check Key, saved to keychain), later steps unlock after; folders none pre-granted (Read Only / Read and Change); Accessibility, Screen Recording, Notifications optional (Skip for Now); risk explainer low/med/high; ⌥ Space try-it. Back/Continue equal. Lands in Settings 1a.
+- Surface 13: **Design system handoff** (13 Handoff.dc.html): foundations (color light/dark, risk, type, shape/depth, motion), 10 shared rules, component inventory (file, SwiftUI view, props), one live entry per chosen surface with spec rows (what, size, states, motion, SwiftUI, a11y), substitutions.
+- Format: one surface at a time, clickable prototypes, 2–3 options each, light/dark.
+- Computer use: calm neutral + blue accent; risk = tinted edge + icon.
+- Approval risk: color + label + icon (blue low, orange medium, red high). Allow/Deny equal weight. Esc = Deny, Return does nothing.
+- Mac only. Evolve current UI. Real copy, motion specs, SwiftUI notes per component.

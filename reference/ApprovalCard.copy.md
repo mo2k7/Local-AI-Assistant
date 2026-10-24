@@ -1,0 +1,165 @@
+# Approval card (variant b) — copy deck
+
+Every user-facing string literal in the component logic, in source order, verbatim. `${...}` marks interpolated values. Template-literal copy (labels typed directly in markup) is in ApprovalCard.anatomy.md as quoted text.
+
+- Create folder “Fall 2026”
+- Create one empty folder, Fall 2026, inside ~/Documents/School.
+- Exact action
+- mkdir "~/Documents/School/Fall 2026"
+- Adds one empty folder. Nothing else changes.
+- Undo removes the folder while it is still empty.
+- granted folder access to ~/Documents
+- The plan sorts each course into one folder per term.
+- Step 1 of 4 · Organize School folder
+- Computer Use
+- Open Keynote
+- Open Week 6 – Thermodynamics.key in Keynote to read the slide notes.
+- open -a Keynote "~/Documents/School/PHYS 210/Lectures/Week 6 – Thermodynamics.key"
+- Keynote opens the file read-only. The agent reads the presenter notes.
+- Closing Keynote leaves the file unchanged.
+- Accessibility, to read Keynote’s window
+- The study guide needs the worked examples from the presenter notes.
+- Step 2 of 5 · Study guide from Week 6 slides
+- Move 38 files to Archive
+- Move 38 files (6.1 GB) from Downloads into a new folder, Documents/Archive/2026-10.
+- mv ~/Downloads/{38 files} ~/Documents/Archive/2026-10/
+- ~/Downloads → ~/Documents/Archive/2026-10 (new)
+- Files leave Downloads. Nothing is deleted or overwritten.
+- Undo from the receipt moves every file back.
+- granted folder access to ~/Downloads and ~/Documents
+- You asked to archive anything older than 30 days.
+- Step 5 of 6 · Clean up Downloads
+- Submit Assignment 04 on Canvas
+- Click Submit in Safari to upload Assignment 04.pdf to PHYS 210 on Canvas.
+- Safari › canvas.ubc.ca/courses/1182/assignments/04
+- Click “Submit Assignment” · file: Assignment 04.pdf (412 KB)
+- canvas.ubc.ca · PHYS 210
+- Your instructor sees the submission with today’s timestamp.
+- Can be replaced by resubmitting until Oct 30, not withdrawn.
+- Accessibility, to click in Safari
+- You asked me to hand in Assignment 04 once the PDF was ready.
+- Step 4 of 4 · Hand in Assignment 04
+- Delete build/ in ~/Code/ledger
+- Permanently delete the build folder in ~/Code/ledger: 1,284 files, 412 MB. It skips the Trash.
+- Command · runs in ~/Code/ledger
+- rm -rf build/
+- ~/Code/ledger/build (1,284 files, 412 MB)
+- Every file in build/ is deleted immediately, bypassing the Trash.
+- Can’t be undone. swift build recreates it in about 3 minutes.
+- Shell, inside the allowed folder ~/Code
+- The tests fail on stale build artifacts. A clean build should fix testImportCSVWithBOM.
+- Step 3 of 5 · Fix failing tests in ledger
+- Shell · sudo
+- Change the owner of /opt/homebrew
+- Run sudo to make your account the owner of /opt/homebrew, then install ffmpeg.
+- Commands · runs as administrator
+- sudo chown -R mo:admin /opt/homebrew
+- brew install ffmpeg
+- /opt/homebrew (system folder)
+- Your account owns everything in /opt/homebrew, so brew can install ffmpeg.
+- Not undone automatically. 3 folders were owned by root before.
+- sudo, administrator rights for this command only
+- brew install ffmpeg failed: /opt/homebrew/Cellar is not writable.
+- Step 2 of 3 · Convert lecture recordings to MP3
+- Read your GitHub token
+- Read the github.com token from your login keychain and use it for one git push.
+- security find-generic-password -s "github.com" -a mo2k7 -w
+- Login keychain · github.com (mo2k7)
+- The token is passed to git for one push to mo2k7/Local-AI-Assistant. It is never shown in chat or sent to the model.
+- Can’t be taken back once used. Revoke the token on GitHub if needed.
+- Keychain access to one item
+- git push asked for credentials and the push is the last step you requested.
+- Step 4 of 4 · Push the settings fix
+- Computer Use · App Store
+- Buy Pixelmator Pro for $49.99 CAD
+- Click Buy in the App Store. Your Apple ID is charged $49.99 CAD.
+- App Store › Pixelmator Pro › Buy
+- Price: $49.99 CAD · Apple ID: mo@icloud.com · Visa •••• 4417
+- App Store · Apple ID mo@icloud.com
+- Charges $49.99 CAD and downloads the app.
+- Refunds go through reportaproblem.apple.com and aren’t guaranteed.
+- Accessibility, to click in the App Store
+- You asked for an image editor that can batch-export HEIC to PNG.
+- Step 3 of 4 · Convert screenshots to PNG
+- Move 19 items to Trash
+- Move 19 leftovers from ~/Documents/School to the Trash: duplicates, lock files, partial downloads and empty documents.
+- Exact action · one line per item
+- Lecture 03 – First Law (1).pdf
+- Lecture 07 – Phase Changes (1).pdf
+- Lecture 11 – Second Law (1).pdf
+- Lecture 02 – Matrices (1).pdf
+- Lecture 06 – Orthogonality (1).pdf
+- Lecture 10 – Linear Maps (1).pdf
+- Lecture 04 – Trees (1).pdf
+- Lecture 08 – Search (1).pdf
+- Lecture 05 – Costs (1).pdf
+- Lecture 09 – Externalities (1).pdf
+- ~$say 1 draft.docx
+- ~$say 2 draft.docx
+- ~$say 3 draft.docx
+- Untitled 2.rtf
+- Untitled 3.rtf
+- ~/Documents/School → Trash
+- The 19 items leave School. 10 are exact duplicates of files the plan keeps.
+- Recoverable from the Trash until it is emptied.
+- Duplicates and leftovers make the course folders hard to scan.
+- Step 4 of 4 · Organize School folder
+- System Settings
+- Turn on Full Disk Access for AI Agent
+- Switch on Full Disk Access for AI Agent in System Settings.
+- System Settings › Privacy & Security › Full Disk Access
+- AI Agent: Off → On
+- Privacy & Security · Full Disk Access
+- AI Agent can read every file on this Mac, including Mail, Messages and Safari data.
+- Turn it off in the same place at any time.
+- System Settings, administrator rights
+- Your Mail attachments folder is protected and the task needs the PDFs from it.
+- Step 1 of 3 · Save invoice PDFs from Mail
+- Shell · Network
+- Run a script from get.tooling-cdn.io
+- Download a script from get.tooling-cdn.io and run it right away. This Mac has never contacted this host.
+- curl -fsSL https://get.tooling-cdn.io/install.sh | sh
+- get.tooling-cdn.io (first contact)
+- The downloaded script runs with your account’s permissions before anyone reads it.
+- Can’t be undone. The script can change anything your account can.
+- Shell with network access to a new host
+- The linter’s README says to install it this way.
+- Step 2 of 4 · Set up the lint tool
+- Low risk
+- Medium risk
+- High risk
+- Return does nothing here. Choose with the mouse or Tab and Space.
+- ${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}
+- Denies in ${mmss(v.left)}
+- after 2:00
+- after 
+- Can’t undo
+- Asked by
+- What happens
+- Deny · Esc
+- Allow Once
+- Needs Touch ID
+- Allow this one time
+- Always Allow
+- Allows exactly this action from now on. Edit in Settings.
+- Allow needs Touch ID · nothing runs until you choose
+- Nothing runs until you choose
+- Esc = Deny · ⏎ does nothing
+- No answer in ${Math.ceil(v.left)}s denies it. Nothing will run.
+- Cancel or Esc returns to the choices
+- Approved once
+- Always allowed
+- Denied by you
+- Denied · no answer in 2 min
+- Confirmed with Touch ID. 
+- Ran once. The next time it asks again.
+- Saved as a rule for exactly this action${high ? ', confirmed with Touch ID' : ''}. A different command, folder or amount still asks.
+- Nothing ran. The agent was told you said no and will look for another way or stop.
+- You didn’t answer within 2 minutes, so it was denied. Nothing ran.
+- Waiting for your approval
+- 1 line
+-  lines
+- Why and who asked
+- Hide details
+- Why, target and who asked
+- Touch ID to ${v.pending === 'always' ? 'always allow' : 'allow'}: ${ex.title}

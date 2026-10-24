@@ -2,22 +2,27 @@
 //  ApprovalCardModel.swift
 //  AIAgentUI
 //
-//  Decision logic behind the inline approval card (chat). `ApprovalCardView`
-//  only renders this model and forwards clicks.
+//  Decision logic behind the approval card (redesign T05, card 1b). `ApprovalCardView`
+//  and `ApprovalCard` only render this model and forward clicks.
 //
 //  Rules the model enforces:
 //  - The owner's answer is sent at most once per approval (a second click, or
 //    a click while Touch ID is up, is ignored; only Deny may interrupt the
 //    prompt).
-//  - "Always allow" exists only when the backend offered it.
-//  - With `requires_owner_auth`, Allow runs the owner authenticator first and
-//    `owner_authenticated: true` is sent only after it succeeds. A failed or
-//    cancelled prompt sends "deny".
+//  - "Always allow" exists only when the backend offered it (CONFLICTS C17).
+//  - Owner auth (Touch ID or login password, through `TouchIDGateModel`) runs before
+//    any Allow when the host says `requires_owner_auth` OR the risk is high (C1: the
+//    design's high tier can only add auth, never remove a host requirement).
+//    `owner_authenticated: true` is sent only after it succeeds. A failed prompt
+//    sends "deny"; cancelling it from the card returns to the choices.
 //  - The detail is shown exactly as the backend sent it: no trimming, no cap.
-//  - No key approves a card (no shortcut, no default button) and high-risk
-//    buttons can't take keyboard focus either, matching the computer-use guard card.
-//  - Title, detail and reasons are drawn with bidi/zero-width/control
-//    characters made visible (`ApprovalDisplayText`); the raw text is untouched.
+//  - No key approves a card (no default button, Return does nothing) and no
+//    decision button can take keyboard focus (C19). Esc = Deny only.
+//  - The host owns timeouts (C3, C16): the card never decides one. A host-reported
+//    resolution (`hostResolved`) closes the card and drops any prompt in flight.
+//  - Title, detail and every other agent-sourced string are drawn with
+//    bidi/zero-width/control characters made visible (`ApprovalDisplayText`);
+//    the raw text is untouched.
 //
 
 import Combine
@@ -162,10 +167,14 @@ final class ApprovalCardModel: ObservableObject {
         let risk: ApprovalRisk
         let offersAlways: Bool
         let requiresOwnerAuth: Bool
+        /// The full redesign request (tool, icon, table rows, deadline) when one is known.
+        /// Display only: every decision uses the fields above, which always match it.
+        let presentation: ApprovalRequest?
 
         init(
             approvalId: String, title: String, detail: String, reasons: [String],
-            risk: ApprovalRisk, offersAlways: Bool, requiresOwnerAuth: Bool
+            risk: ApprovalRisk, offersAlways: Bool, requiresOwnerAuth: Bool,
+            presentation: ApprovalRequest? = nil
         ) {
             self.approvalId = approvalId
             self.title = title
@@ -174,19 +183,38 @@ final class ApprovalCardModel: ObservableObject {
             self.risk = risk
             self.offersAlways = offersAlways
             self.requiresOwnerAuth = requiresOwnerAuth
+            self.presentation = presentation
         }
 
         /// Only a backend-minted approval (`approval-…`) becomes a card.
         init?(toolCall: ToolCall) {
-            guard let id = toolCall.approvalId else { return nil }
+            guard let id = toolCall.approvalId,
+                  let mapped = RunEventMapper.approvalRequest(from: toolCall) else { return nil }
+            let title = toolCall.approvalTitle.isEmpty ? "Approval needed" : toolCall.approvalTitle
             self.init(
                 approvalId: id,
-                title: toolCall.approvalTitle.isEmpty ? "Approval needed" : toolCall.approvalTitle,
+                title: title,
                 detail: toolCall.approvalDetail,
                 reasons: toolCall.approvalReasons,
                 risk: toolCall.approvalRisk,
                 offersAlways: toolCall.approvalOffersAlways,
-                requiresOwnerAuth: toolCall.approvalRequiresOwnerAuth
+                requiresOwnerAuth: toolCall.approvalRequiresOwnerAuth,
+                presentation: mapped.replacingTitle(title)
+            )
+        }
+
+        /// The redesign request (`RunEvent.needsApproval`, or preview fixtures).
+        /// The decision fields are copied, so the card answers exactly this request.
+        init(approval: ApprovalRequest) {
+            self.init(
+                approvalId: approval.id,
+                title: approval.title.isEmpty ? "Approval needed" : approval.title,
+                detail: approval.verbatim,
+                reasons: approval.permission.isEmpty ? [] : [approval.permission],
+                risk: ApprovalRisk(rawValue: approval.risk.rawValue) ?? .high,
+                offersAlways: approval.offersAlways,
+                requiresOwnerAuth: approval.requiresOwnerAuth,
+                presentation: approval
             )
         }
     }
@@ -196,6 +224,9 @@ final class ApprovalCardModel: ObservableObject {
         case authenticating
         case sending
         case answered(ApprovalChoice)
+        /// The host closed the card (timeout, ⌘⌥Esc, another surface). Never set by the UI's
+        /// own clock: only `hostResolved` reaches it.
+        case resolvedByHost(ApprovalDecision)
     }
 
     static let alwaysNote = "Remembers this exact command only"
@@ -205,22 +236,34 @@ final class ApprovalCardModel: ObservableObject {
     let request: Request
     @Published private(set) var phase: Phase = .awaitingDecision
     @Published private(set) var errorMessage: String?
-    /// The owner's confirmation failed or was cancelled, so Allow became Deny.
+    /// The owner's confirmation failed, so Allow became Deny.
     @Published private(set) var deniedByAuthFailure = false
+    /// Owner auth succeeded for the answer that was sent.
+    @Published private(set) var answeredWithOwnerAuth = false
+    /// Which Allow the Touch ID prompt in flight is for.
+    @Published private(set) var pendingAuthChoice: ApprovalChoice?
 
-    private let authenticator: ApprovalOwnerAuthenticating
+    /// When the card appeared and when it was answered ("after 0:14").
+    let presentedAt: Date
+    @Published private(set) var answeredAt: Date?
+
+    private let gate: TouchIDGateModel
     private let responder: ApprovalResponding
+    private let now: () -> Date
     private var authAttempt = UUID()
     private var sendTask: Task<Void, Never>?
 
     init(
         request: Request,
         authenticator: ApprovalOwnerAuthenticating,
-        responder: ApprovalResponding
+        responder: ApprovalResponding,
+        now: @escaping () -> Date = Date.init
     ) {
         self.request = request
-        self.authenticator = authenticator
+        self.gate = TouchIDGateModel(authenticator: authenticator)
         self.responder = responder
+        self.now = now
+        self.presentedAt = now()
     }
 
     // MARK: Presentation
@@ -235,16 +278,31 @@ final class ApprovalCardModel: ObservableObject {
     var displayReasons: [String] { request.reasons.map(ApprovalDisplayText.visible) }
     var risk: ApprovalRisk { request.risk }
 
+    /// The redesign request the card draws (raw text; the view escapes it).
+    var approvalRequest: ApprovalRequest {
+        if let presentation = request.presentation { return presentation }
+        return ApprovalRequest(
+            id: request.approvalId,
+            risk: Risk(rawValue: request.risk.rawValue) ?? .high,
+            tool: "", icon: "shield", title: request.title, sentence: "",
+            verbatim: request.detail, target: "", whatHappens: "", undo: .cantUndo(""),
+            permission: request.reasons.joined(separator: " · "), why: "", askedBy: "",
+            deadline: nil, offersAlways: request.offersAlways,
+            requiresOwnerAuth: request.requiresOwnerAuth)
+    }
+
     var showsAlways: Bool { request.offersAlways }
     var alwaysNote: String? { showsAlways ? Self.alwaysNote : nil }
+    /// Allow asks for Touch ID / password first: the host said so, or the risk is high (C1).
+    var needsOwnerAuth: Bool { request.requiresOwnerAuth || request.risk == .high }
     var ownerAuthNote: String? {
-        request.requiresOwnerAuth ? "Allow asks for Touch ID or your password first." : nil
+        needsOwnerAuth ? "Allow asks for Touch ID or your password first." : nil
     }
 
     var buttonsEnabled: Bool { phase == .awaitingDecision }
-    /// High-risk buttons can't be focused, so Space can't press them either.
-    /// (No card button declares a keyboard shortcut at any risk; a source test pins that.)
-    var buttonsFocusable: Bool { request.risk != .high }
+    /// No decision button can take keyboard focus at any risk (C19), so Tab + Space can't
+    /// press one. Esc = Deny is the only key, bound by `EqualButtonRow`.
+    var buttonsFocusable: Bool { false }
 
     var statusText: String? {
         switch phase {
@@ -257,6 +315,19 @@ final class ApprovalCardModel: ObservableObject {
             return deniedByAuthFailure
                 ? "Denied: owner confirmation did not succeed."
                 : "Denied. Waiting for the agent…"
+        case .resolvedByHost(.timedOut): return "Denied: no answer in time. Nothing ran."
+        case .resolvedByHost: return nil
+        }
+    }
+
+    /// The decision the card shows once it is closed.
+    var resolvedDecision: ApprovalDecision? {
+        switch phase {
+        case .answered(.once): return .allowOnce
+        case .answered(.always): return .alwaysAllow
+        case .answered(.deny): return .deny
+        case .resolvedByHost(let decision): return decision
+        case .awaitingDecision, .authenticating, .sending: return nil
         }
     }
 
@@ -269,9 +340,8 @@ final class ApprovalCardModel: ObservableObject {
         case .authenticating:
             // The prompt is up: only Deny may interrupt it.
             guard choice == .deny else { return }
-            authAttempt = UUID()        // the dismissed prompt can no longer approve
-            authenticator.cancel()
-        case .sending, .answered:
+            abandonOwnerAuth()      // the dismissed prompt can no longer approve
+        case .sending, .answered, .resolvedByHost:
             return
         }
         if choice == .always && !request.offersAlways { return }
@@ -279,25 +349,45 @@ final class ApprovalCardModel: ObservableObject {
             send(.deny, ownerAuthenticated: false)
             return
         }
-        guard request.requiresOwnerAuth else {
+        guard needsOwnerAuth else {
             send(choice, ownerAuthenticated: false)
             return
         }
         phase = .authenticating
+        pendingAuthChoice = choice
         errorMessage = nil
         let attempt = UUID()
         authAttempt = attempt
-        authenticator.authenticate(reason: Self.authReason) { [weak self] ok in
-            self?.authenticationFinished(attempt: attempt, choice: choice, ok: ok)
+        gate.perform(requiresOwnerAuth: true, reason: Self.authReason, action: {}) { [weak self] outcome in
+            self?.authenticationFinished(attempt: attempt, choice: choice, outcome: outcome)
         }
+    }
+
+    /// Cancel on the inline Touch ID row (or Esc): back to the choices, nothing sent.
+    func cancelOwnerAuth() {
+        guard phase == .authenticating else { return }
+        abandonOwnerAuth()
+        phase = .awaitingDecision
     }
 
     /// The card left the screen (or the call moved on): drop a pending prompt.
     func cardClosed() {
-        guard phase == .authenticating else { return }
-        authAttempt = UUID()
-        authenticator.cancel()
-        phase = .awaitingDecision
+        cancelOwnerAuth()
+    }
+
+    /// The host reports how the approval ended (`RunEvent.approvalResolved`). Only the
+    /// host can time a card out; this never sends anything.
+    func hostResolved(_ decision: ApprovalDecision) {
+        switch phase {
+        case .answered, .resolvedByHost:
+            return
+        case .authenticating:
+            abandonOwnerAuth()
+        case .awaitingDecision, .sending:
+            break
+        }
+        answeredAt = now()
+        phase = .resolvedByHost(decision)
     }
 
     /// Waits for the answer in flight (tests, shutdown).
@@ -307,13 +397,26 @@ final class ApprovalCardModel: ObservableObject {
 
     // MARK: Private
 
-    private func authenticationFinished(attempt: UUID, choice: ApprovalChoice, ok: Bool) {
+    private func abandonOwnerAuth() {
+        authAttempt = UUID()        // its report, if any, is now stale
+        pendingAuthChoice = nil
+        gate.cancel()
+        gate.reset()
+    }
+
+    private func authenticationFinished(attempt: UUID, choice: ApprovalChoice, outcome: TouchIDGateModel.Outcome) {
         guard phase == .authenticating, attempt == authAttempt else { return }   // stale reply
-        if ok {
+        pendingAuthChoice = nil
+        switch outcome {
+        case .authenticated:
             send(choice, ownerAuthenticated: true)
-        } else {
+        case .failed:
             deniedByAuthFailure = true
             send(.deny, ownerAuthenticated: false)
+        case .cancelled, .ignoredBusy, .ranWithoutAuth:
+            // Cancelled from the card: handled by `abandonOwnerAuth`. The others can't
+            // happen for a required prompt; fail closed without approving.
+            phase = .awaitingDecision
         }
     }
 
@@ -327,15 +430,17 @@ final class ApprovalCardModel: ObservableObject {
                 try await responder.confirmApproval(
                     approvalId: approvalId, decision: choice.rawValue,
                     ownerAuthenticated: ownerAuthenticated)
-                self?.sendFinished(.answered(choice))
+                self?.sendFinished(.answered(choice), ownerAuthenticated: ownerAuthenticated)
             } catch {
                 self?.sendFailed(error)
             }
         }
     }
 
-    private func sendFinished(_ phase: Phase) {
+    private func sendFinished(_ phase: Phase, ownerAuthenticated: Bool) {
         guard self.phase == .sending else { return }
+        answeredWithOwnerAuth = ownerAuthenticated
+        answeredAt = now()
         self.phase = phase
     }
 
@@ -345,5 +450,39 @@ final class ApprovalCardModel: ObservableObject {
         deniedByAuthFailure = false
         errorMessage = "Could not send your answer: \(error.localizedDescription)"
         phase = .awaitingDecision
+    }
+}
+
+// MARK: - Closure responder
+
+/// Answers through a closure (`ApprovalCard(request:style:onDecide:)`): the caller routes
+/// the decision (to `IPCClient.confirmApproval`, a re-run request, …).
+@MainActor
+final class ClosureApprovalResponder: ApprovalResponding {
+    private let onDecide: @MainActor (ApprovalDecision, Bool) -> Void
+
+    init(_ onDecide: @escaping @MainActor (ApprovalDecision, Bool) -> Void) {
+        self.onDecide = onDecide
+    }
+
+    func confirmApproval(approvalId: String, decision: String, ownerAuthenticated: Bool) async throws {
+        let mapped: ApprovalDecision
+        switch decision {
+        case "once": mapped = .allowOnce
+        case "always": mapped = .alwaysAllow
+        default: mapped = .deny
+        }
+        onDecide(mapped, ownerAuthenticated)
+    }
+}
+
+extension ApprovalRequest {
+    /// Same request with another title (the card's "Approval needed" fallback).
+    func replacingTitle(_ title: String) -> ApprovalRequest {
+        ApprovalRequest(
+            id: id, risk: risk, tool: tool, icon: icon, title: title, sentence: sentence,
+            verbatim: verbatim, target: target, whatHappens: whatHappens, undo: undo,
+            permission: permission, why: why, askedBy: askedBy, deadline: deadline,
+            offersAlways: offersAlways, requiresOwnerAuth: requiresOwnerAuth)
     }
 }

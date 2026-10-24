@@ -1,0 +1,235 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<meta name="design_doc_mode" content="canvas">
+<link rel="stylesheet" href="colors_and_type.css">
+<style>
+body{margin:0;background:#ECEAE6;font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","Inter","Helvetica Neue",sans-serif;color:#1a1a1a}
+a{color:#0062CC}a:hover{color:#004A9C}
+.dv-turn{padding:36px 44px 40px;border-bottom:1px solid rgba(0,0,0,.08);scroll-margin-top:16px}
+.dv-thd{display:flex;align-items:baseline;gap:10px;margin:0 0 22px}
+.dv-tid{font:600 10px ui-monospace,Menlo,monospace;padding:3px 7px;background:#1a1a1a;color:#fff;border-radius:4px;text-decoration:none}
+.dv-tname{font:600 13px/1.2 -apple-system,system-ui,sans-serif;color:#1a1a1a}
+.dv-opts{display:flex;flex-wrap:wrap;gap:56px;align-items:flex-start}
+.dv-opt{flex:none;display:flex;flex-direction:column;gap:12px;scroll-margin-top:16px}
+.dv-oid{font:600 10.5px ui-monospace,Menlo,monospace;padding:3px 7px;background:rgba(0,0,0,.08);color:#1a1a1a;border-radius:5px;text-decoration:none}
+.dv-olabel{display:flex;align-items:baseline;gap:8px;font:600 14px/1.3 -apple-system,system-ui,sans-serif;color:#1a1a1a}
+.dv-opt:target .dv-oid{background:#007AFF;color:#fff}
+.dv-next{margin:28px 0 0;font:12.5px/1.5 -apple-system,system-ui,sans-serif;color:rgba(0,0,0,.55)}
+</style>
+</helmet>
+
+<header style="padding:40px 44px 28px;border-bottom:1px solid rgba(0,0,0,.08);display:flex;flex-direction:column;gap:18px;max-width:1100px">
+  <div style="display:flex;align-items:center;gap:10px;font:600 11px/1 ui-monospace,Menlo,monospace;color:rgba(0,0,0,.5);letter-spacing:.4px">AI AGENT · REDESIGN · SURFACE 01 OF 13</div>
+  <h1 style="margin:0;font:700 34px/1.1 -apple-system,system-ui,sans-serif;letter-spacing:-0.6px">Main panel</h1>
+  <p style="margin:0;font:400 15px/1.55 -apple-system,system-ui,sans-serif;color:rgba(0,0,0,.7);max-width:760px;text-wrap:pretty">The chat with the agent: header context, streaming replies, inline tool activity and the thinking indicator. Round 2 takes the step timeline from 1b and makes it live: one continuous run you can play, pause, speed up, interrupt and approve. Round 1 is kept below for reference.</p>
+  <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:10px 28px;font:400 12.5px/1.5 -apple-system,system-ui,sans-serif;color:rgba(0,0,0,.65);max-width:1000px">
+    <div><b style="color:#1a1a1a">Grounded in the repo.</b> BlueTheme tokens, the 20/12/8 radii, glass depth levels, AmbientRing and the brain mark are unchanged. Lucide stands in for SF Symbols.</div>
+    <div><b style="color:#1a1a1a">Contrast.</b> Secondary text goes from 55% to 60% opacity and accent text is mixed from #007AFF toward the label color, so both pass AA on glass.</div>
+    <div><b style="color:#1a1a1a">Placeholders.</b> The input is today's composer (surface 02 redesigns it). The approval card is a medium-risk first pass (surface 05 covers all three levels).</div>
+    <div><b style="color:#1a1a1a">Size.</b> 420 × 680 pt floating panel. The full-window layout follows once a direction is picked.</div>
+  </div>
+</header>
+
+<section class="dv-turn" id="t2">
+  <div class="dv-thd"><a class="dv-tid" href="#t2">2</a><span class="dv-tname">Live step timeline, from <a class="dv-oid" href="#1b">1b</a></span></div>
+  <div style="display:flex;flex-wrap:wrap;align-items:center;gap:10px 14px;margin:-6px 0 10px">
+    <button onClick="{{ togglePlay }}" style="height:34px;min-width:84px;padding:0 14px;border-radius:9px;border:none;background:#1a1a1a;color:#fff;font:600 12.5px/1 -apple-system,system-ui,sans-serif;cursor:pointer;white-space:nowrap">{{ playLabel }}</button>
+    <button onClick="{{ restart }}" style="height:34px;padding:0 14px;border-radius:9px;border:1px solid rgba(0,0,0,.14);background:#fff;color:#1a1a1a;font:600 12.5px/1 -apple-system,system-ui,sans-serif;cursor:pointer;white-space:nowrap">Restart</button>
+    <span style="font:600 10.5px/1 ui-monospace,Menlo,monospace;color:rgba(0,0,0,.45);letter-spacing:.4px">SPEED</span><div style="display:flex;gap:2px;padding:3px;border-radius:9px;background:rgba(0,0,0,.06)"><sc-for list="{{ speeds }}" as="b" hint-placeholder-count="3"><button onClick="{{ b.on }}" style="height:28px;padding:0 12px;border-radius:7px;border:none;background:{{ b.bg }};color:{{ b.fg }};font:600 12.5px/1 -apple-system,system-ui,sans-serif;cursor:pointer;white-space:nowrap;box-shadow:{{ b.sh }}">{{ b.label }}</button></sc-for></div>
+    <span style="font:600 10.5px/1 ui-monospace,Menlo,monospace;color:rgba(0,0,0,.45);letter-spacing:.4px">JUMP TO</span><div style="display:flex;gap:2px;padding:3px;border-radius:9px;background:rgba(0,0,0,.06)"><sc-for list="{{ jumps }}" as="b" hint-placeholder-count="4"><button onClick="{{ b.on }}" style="height:28px;padding:0 12px;border-radius:7px;border:none;background:{{ b.bg }};color:{{ b.fg }};font:600 12.5px/1 -apple-system,system-ui,sans-serif;cursor:pointer;white-space:nowrap;box-shadow:{{ b.sh }}">{{ b.label }}</button></sc-for></div>
+    <button onClick="{{ fault }}" style="height:34px;padding:0 14px;border-radius:9px;border:1px solid rgba(0,0,0,.14);background:#fff;color:#1a1a1a;font:600 12.5px/1 -apple-system,system-ui,sans-serif;cursor:pointer;white-space:nowrap">Simulate Disconnect</button>
+    <div style="display:flex;gap:2px;padding:3px;border-radius:9px;background:rgba(0,0,0,.06)"><sc-for list="{{ motion }}" as="b" hint-placeholder-count="2"><button onClick="{{ b.on }}" style="height:28px;padding:0 12px;border-radius:7px;border:none;background:{{ b.bg }};color:{{ b.fg }};font:600 12.5px/1 -apple-system,system-ui,sans-serif;cursor:pointer;white-space:nowrap;box-shadow:{{ b.sh }}">{{ b.label }}</button></sc-for></div>
+  </div>
+  <p style="margin:0 0 26px;font:400 12.5px/1.5 -apple-system,system-ui,sans-serif;color:rgba(0,0,0,.6);max-width:900px">Each panel runs on its own: it stops at the approval until you click Allow or Deny in that panel. Scroll up during a run to see Jump to Live. Stop, Reconnect and Retry, step expansion, the context capsule and typing a new request all work. Simulate Disconnect works while a step is running.</p>
+  <div class="dv-opts">
+    <div class="dv-opt" id="2a">
+      <div class="dv-olabel"><a class="dv-oid" href="#2a">2a</a>Live log</div>
+      <div style="display:flex;gap:20px">
+        <div style="display:flex;flex-direction:column;gap:8px">
+          <div style="font:600 10.5px/1 ui-monospace,Menlo,monospace;color:rgba(0,0,0,.45);letter-spacing:.4px">LIGHT</div>
+          <div style="--fg-1:rgba(0,0,0,.85);--fg-2:rgba(0,0,0,.6);--fg-3:rgba(0,0,0,.3);--panel-bg:rgba(246,246,248,.8);--card-bg:rgba(255,255,255,.66);--input-bg:rgba(255,255,255,.9);--hover-bg:rgba(0,122,255,.08);--glass-stroke:rgba(60,60,67,.2);--glass-highlight:rgba(255,255,255,.4);--primary-blue:#007AFF;--success:#34C759;--warning:#FF9500;--danger:#FF3B30;--status-idle:#8E8E93;--status-thinking:#007AFF;--status-tool-call:#AF52DE;--status-streaming:#34C759;--status-complete:#34C759;--depth-base-shadow:0 12px 32px rgba(0,0,0,.22);--depth-surface-shadow:0 2px 8px rgba(0,0,0,.07);--depth-floating-shadow:0 9px 24px rgba(0,0,0,.16);--depth-surface-stroke:rgba(60,60,67,.14);--depth-floating-stroke:rgba(60,60,67,.22);color-scheme:light;position:relative;width:480px;height:740px;border-radius:14px;overflow:hidden;background:linear-gradient(160deg,#E7EAF0,#C9D0DB);display:grid;place-items:center">
+            <div style="position:absolute;left:-30px;top:60px;width:240px;height:330px;border-radius:12px;background:rgba(255,255,255,.75);box-shadow:0 10px 30px rgba(0,0,0,.1);display:flex;flex-direction:column;gap:10px;padding:40px 18px 0;box-sizing:border-box"><div style="height:8px;width:70%;border-radius:4px;background:#C7CDD8"></div><div style="height:8px;width:90%;border-radius:4px;background:#D6DBE3"></div><div style="height:8px;width:55%;border-radius:4px;background:#D6DBE3"></div><div style="height:90px;border-radius:8px;background:#B9C6DA;margin-top:10px"></div></div><div style="position:absolute;right:-50px;bottom:50px;width:230px;height:220px;border-radius:12px;background:#AFBFD6"></div>
+            <dc-import name="TimelinePanel" variant="live" playing="{{ playing }}" speed="{{ speed }}" reduce-motion="{{ rm }}" restart-key="{{ rk }}" fault-key="{{ fk }}" jump-key="{{ jk }}" jump-to="{{ jt }}" hint-size="420px,680px" style="position:relative"></dc-import>
+          </div>
+        </div>
+        <div style="display:flex;flex-direction:column;gap:8px">
+          <div style="font:600 10.5px/1 ui-monospace,Menlo,monospace;color:rgba(0,0,0,.45);letter-spacing:.4px">DARK</div>
+          <div style="--fg-1:rgba(255,255,255,.92);--fg-2:rgba(235,235,245,.66);--fg-3:rgba(235,235,245,.3);--panel-bg:rgba(34,34,37,.78);--card-bg:rgba(66,66,70,.5);--input-bg:rgba(44,44,47,.9);--hover-bg:rgba(10,132,255,.16);--glass-stroke:rgba(255,255,255,.13);--glass-highlight:rgba(255,255,255,.07);--primary-blue:#0A84FF;--success:#30D158;--warning:#FF9F0A;--danger:#FF453A;--status-idle:#98989D;--status-thinking:#0A84FF;--status-tool-call:#BF5AF2;--status-streaming:#30D158;--status-complete:#30D158;--depth-base-shadow:0 18px 44px rgba(0,0,0,.55);--depth-surface-shadow:0 3px 10px rgba(0,0,0,.3);--depth-floating-shadow:0 12px 28px rgba(0,0,0,.5);--depth-surface-stroke:rgba(255,255,255,.1);--depth-floating-stroke:rgba(255,255,255,.16);color-scheme:dark;position:relative;width:480px;height:740px;border-radius:14px;overflow:hidden;background:linear-gradient(160deg,#2B2F37,#141519);display:grid;place-items:center">
+            <div style="position:absolute;left:-30px;top:60px;width:240px;height:330px;border-radius:12px;background:rgba(58,60,68,.9);box-shadow:0 10px 30px rgba(0,0,0,.4);display:flex;flex-direction:column;gap:10px;padding:40px 18px 0;box-sizing:border-box"><div style="height:8px;width:70%;border-radius:4px;background:#5A5E69"></div><div style="height:8px;width:90%;border-radius:4px;background:#4A4E58"></div><div style="height:8px;width:55%;border-radius:4px;background:#4A4E58"></div><div style="height:90px;border-radius:8px;background:#34425A;margin-top:10px"></div></div><div style="position:absolute;right:-50px;bottom:50px;width:230px;height:220px;border-radius:12px;background:#2E3B52"></div>
+            <dc-import name="TimelinePanel" variant="live" playing="{{ playing }}" speed="{{ speed }}" reduce-motion="{{ rm }}" restart-key="{{ rk }}" fault-key="{{ fk }}" jump-key="{{ jk }}" jump-to="{{ jt }}" hint-size="420px,680px" style="position:relative"></dc-import>
+          </div>
+        </div>
+      </div>
+      <div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:20px;width:980px;font:400 12.5px/1.55 -apple-system,system-ui,sans-serif;color:rgba(0,0,0,.68)">
+        <div><div style="font:600 11px/1 ui-monospace,Menlo,monospace;color:#1a1a1a;margin-bottom:8px;letter-spacing:.3px">IDEA</div>The thread shows only what has happened. The running step opens its own live view: scan progress, streaming terminal output, or moving file by file. When it finishes it folds back to one line with its result and duration. Only the current node moves. Approval arrives as a node on the thread, and the run waits there.</div>
+        <div><div style="font:600 11px/1 ui-monospace,Menlo,monospace;color:#1a1a1a;margin-bottom:8px;letter-spacing:.3px">MOTION</div>A finished node swaps the spinner for the tool icon with a 0.6→1 pop (.snappy 220 ms). Live views open with a 260 ms fade and 4 pt rise. Progress is linear per event. The current node emits a slow halo (1.6 s). The thread follows the live step; scrolling up stops following and shows Jump to Live.<br><b style="color:#1a1a1a">Reduced Motion:</b> no halo, pop or rise. The spinner is a static arc and the timer still counts.</div>
+        <div><div style="font:600 11px/1 ui-monospace,Menlo,monospace;color:#1a1a1a;margin-bottom:8px;letter-spacing:.3px">SWIFTUI</div><code>ScrollViewReader</code> + <code>scrollTo(liveID, anchor: .bottom)</code> while following. A bottom sentinel’s <code>.onAppear</code>/<code>.onDisappear</code> toggles following (macOS 14 safe). The live view is a <code>@ViewBuilder</code> per tool kind, driven by a <code>ToolProgress</code> enum from the host’s streamed events. Terminal: <code>Text(verbatim:)</code> lines, monospaced, last 6 shown. Halo: <code>.phaseAnimator</code>, gated by <code>accessibilityReduceMotion</code>.</div>
+      </div>
+    </div>
+    <div class="dv-opt" id="2b">
+      <div class="dv-olabel"><a class="dv-oid" href="#2b">2b</a>Plan ahead</div>
+      <div style="display:flex;gap:20px">
+        <div style="display:flex;flex-direction:column;gap:8px">
+          <div style="font:600 10.5px/1 ui-monospace,Menlo,monospace;color:rgba(0,0,0,.45);letter-spacing:.4px">LIGHT</div>
+          <div style="--fg-1:rgba(0,0,0,.85);--fg-2:rgba(0,0,0,.6);--fg-3:rgba(0,0,0,.3);--panel-bg:rgba(246,246,248,.8);--card-bg:rgba(255,255,255,.66);--input-bg:rgba(255,255,255,.9);--hover-bg:rgba(0,122,255,.08);--glass-stroke:rgba(60,60,67,.2);--glass-highlight:rgba(255,255,255,.4);--primary-blue:#007AFF;--success:#34C759;--warning:#FF9500;--danger:#FF3B30;--status-idle:#8E8E93;--status-thinking:#007AFF;--status-tool-call:#AF52DE;--status-streaming:#34C759;--status-complete:#34C759;--depth-base-shadow:0 12px 32px rgba(0,0,0,.22);--depth-surface-shadow:0 2px 8px rgba(0,0,0,.07);--depth-floating-shadow:0 9px 24px rgba(0,0,0,.16);--depth-surface-stroke:rgba(60,60,67,.14);--depth-floating-stroke:rgba(60,60,67,.22);color-scheme:light;position:relative;width:480px;height:740px;border-radius:14px;overflow:hidden;background:linear-gradient(160deg,#E7EAF0,#C9D0DB);display:grid;place-items:center">
+            <div style="position:absolute;left:-30px;top:60px;width:240px;height:330px;border-radius:12px;background:rgba(255,255,255,.75);box-shadow:0 10px 30px rgba(0,0,0,.1);display:flex;flex-direction:column;gap:10px;padding:40px 18px 0;box-sizing:border-box"><div style="height:8px;width:70%;border-radius:4px;background:#C7CDD8"></div><div style="height:8px;width:90%;border-radius:4px;background:#D6DBE3"></div><div style="height:8px;width:55%;border-radius:4px;background:#D6DBE3"></div><div style="height:90px;border-radius:8px;background:#B9C6DA;margin-top:10px"></div></div><div style="position:absolute;right:-50px;bottom:50px;width:230px;height:220px;border-radius:12px;background:#AFBFD6"></div>
+            <dc-import name="TimelinePanel" variant="plan" playing="{{ playing }}" speed="{{ speed }}" reduce-motion="{{ rm }}" restart-key="{{ rk }}" fault-key="{{ fk }}" jump-key="{{ jk }}" jump-to="{{ jt }}" hint-size="420px,680px" style="position:relative"></dc-import>
+          </div>
+        </div>
+        <div style="display:flex;flex-direction:column;gap:8px">
+          <div style="font:600 10.5px/1 ui-monospace,Menlo,monospace;color:rgba(0,0,0,.45);letter-spacing:.4px">DARK</div>
+          <div style="--fg-1:rgba(255,255,255,.92);--fg-2:rgba(235,235,245,.66);--fg-3:rgba(235,235,245,.3);--panel-bg:rgba(34,34,37,.78);--card-bg:rgba(66,66,70,.5);--input-bg:rgba(44,44,47,.9);--hover-bg:rgba(10,132,255,.16);--glass-stroke:rgba(255,255,255,.13);--glass-highlight:rgba(255,255,255,.07);--primary-blue:#0A84FF;--success:#30D158;--warning:#FF9F0A;--danger:#FF453A;--status-idle:#98989D;--status-thinking:#0A84FF;--status-tool-call:#BF5AF2;--status-streaming:#30D158;--status-complete:#30D158;--depth-base-shadow:0 18px 44px rgba(0,0,0,.55);--depth-surface-shadow:0 3px 10px rgba(0,0,0,.3);--depth-floating-shadow:0 12px 28px rgba(0,0,0,.5);--depth-surface-stroke:rgba(255,255,255,.1);--depth-floating-stroke:rgba(255,255,255,.16);color-scheme:dark;position:relative;width:480px;height:740px;border-radius:14px;overflow:hidden;background:linear-gradient(160deg,#2B2F37,#141519);display:grid;place-items:center">
+            <div style="position:absolute;left:-30px;top:60px;width:240px;height:330px;border-radius:12px;background:rgba(58,60,68,.9);box-shadow:0 10px 30px rgba(0,0,0,.4);display:flex;flex-direction:column;gap:10px;padding:40px 18px 0;box-sizing:border-box"><div style="height:8px;width:70%;border-radius:4px;background:#5A5E69"></div><div style="height:8px;width:90%;border-radius:4px;background:#4A4E58"></div><div style="height:8px;width:55%;border-radius:4px;background:#4A4E58"></div><div style="height:90px;border-radius:8px;background:#34425A;margin-top:10px"></div></div><div style="position:absolute;right:-50px;bottom:50px;width:230px;height:220px;border-radius:12px;background:#2E3B52"></div>
+            <dc-import name="TimelinePanel" variant="plan" playing="{{ playing }}" speed="{{ speed }}" reduce-motion="{{ rm }}" restart-key="{{ rk }}" fault-key="{{ fk }}" jump-key="{{ jk }}" jump-to="{{ jt }}" hint-size="420px,680px" style="position:relative"></dc-import>
+          </div>
+        </div>
+      </div>
+      <div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:20px;width:980px;font:400 12.5px/1.55 -apple-system,system-ui,sans-serif;color:rgba(0,0,0,.68)">
+        <div><div style="font:600 11px/1 ui-monospace,Menlo,monospace;color:#1a1a1a;margin-bottom:8px;letter-spacing:.3px">IDEA</div>The same live thread, plus what comes next. After thinking, the plan appears below the live step as numbered, dashed steps, and each one becomes real when it runs. The header counts Step 3 of 6. The approval is visible as an upcoming step marked Needs You before it arrives. When the plan changes, the new step is marked Added. If you deny or stop, the remaining steps are struck through as Skipped.</div>
+        <div><div style="font:600 11px/1 ui-monospace,Menlo,monospace;color:#1a1a1a;margin-bottom:8px;letter-spacing:.3px">MOTION</div>A planned step turns real in place: the dashed stroke resolves to solid and the number becomes the tool icon (.smooth 250 ms). An added step fades in with a blue tint that settles over 2.6 s. The step counter uses a numeric text transition.<br><b style="color:#1a1a1a">Reduced Motion:</b> the tag stays without the tint fade, and strokes switch instantly.</div>
+        <div><div style="font:600 11px/1 ui-monospace,Menlo,monospace;color:#1a1a1a;margin-bottom:8px;letter-spacing:.3px">SWIFTUI</div>Needs the host to send its plan as structured steps: <code>[PlanStep(id, title, status: .planned/.running/.done/.skipped, addedAt)]</code>. Render one <code>ForEach</code> over the merged list so a planned row and its real row share an id; <code>matchedGeometryEffect</code> covers the hand-off. Dashed rail: <code>StrokeStyle(lineWidth: 1, dash: [3, 3])</code>. Counter: <code>.contentTransition(.numericText())</code>.</div>
+      </div>
+    </div>
+  </div>
+  <p class="dv-next">Try next: "go with <a class="dv-oid" href="#2b">2b</a> but fold finished steps into one line" · "show <a class="dv-oid" href="#2a">2a</a> at full-window size" · "on to surface 02, the input area"</p>
+</section>
+
+<section class="dv-turn" id="t1">
+  <div class="dv-thd"><a class="dv-tid" href="#t1">1</a><span class="dv-tname">Three directions for the main panel</span></div>
+  <div style="margin:-6px 0 24px">
+  <div style="display:flex;flex-wrap:wrap;align-items:center;gap:14px;">
+    <div style="display:flex;gap:2px;padding:3px;border-radius:9px;background:rgba(0,0,0,.06)">
+      <sc-for list="{{ states }}" as="b" hint-placeholder-count="5">
+        <button onClick="{{ b.on }}" style="height:28px;padding:0 13px;border-radius:7px;border:none;background:{{ b.bg }};color:{{ b.fg }};font:600 12.5px/1 -apple-system,system-ui,sans-serif;cursor:pointer;box-shadow:{{ b.sh }}">{{ b.label }}</button>
+      </sc-for>
+    </div>
+    <div style="display:flex;gap:2px;padding:3px;border-radius:9px;background:rgba(0,0,0,.06)">
+      <sc-for list="{{ motion }}" as="b" hint-placeholder-count="2">
+        <button onClick="{{ b.on }}" style="height:28px;padding:0 13px;border-radius:7px;border:none;background:{{ b.bg }};color:{{ b.fg }};font:600 12.5px/1 -apple-system,system-ui,sans-serif;cursor:pointer;box-shadow:{{ b.sh }}">{{ b.label }}</button>
+      </sc-for>
+    </div>
+    <button onClick="{{ replayNow }}" style="height:34px;padding:0 14px;border-radius:9px;border:1px solid rgba(0,0,0,.14);background:#fff;color:#1a1a1a;font:600 12.5px/1 -apple-system,system-ui,sans-serif;cursor:pointer">Replay</button>
+  </div>
+  </div>
+  <div class="dv-opts">
+
+    <div class="dv-opt" id="1a">
+      <div class="dv-olabel"><a class="dv-oid" href="#1a">1a</a>Context strip</div>
+      <div style="display:flex;gap:20px">
+        <div style="display:flex;flex-direction:column;gap:8px">
+          <div style="font:600 10.5px/1 ui-monospace,Menlo,monospace;color:rgba(0,0,0,.45);letter-spacing:.4px">LIGHT</div>
+          <div style="--fg-1:rgba(0,0,0,.85);--fg-2:rgba(0,0,0,.6);--fg-3:rgba(0,0,0,.3);--panel-bg:rgba(246,246,248,.8);--card-bg:rgba(255,255,255,.66);--input-bg:rgba(255,255,255,.9);--hover-bg:rgba(0,122,255,.08);--glass-stroke:rgba(60,60,67,.2);--glass-highlight:rgba(255,255,255,.4);--primary-blue:#007AFF;--success:#34C759;--warning:#FF9500;--danger:#FF3B30;--status-idle:#8E8E93;--status-thinking:#007AFF;--status-tool-call:#AF52DE;--status-streaming:#34C759;--status-complete:#34C759;--depth-base-shadow:0 12px 32px rgba(0,0,0,.22);--depth-surface-shadow:0 2px 8px rgba(0,0,0,.07);--depth-floating-shadow:0 9px 24px rgba(0,0,0,.16);--depth-surface-stroke:rgba(60,60,67,.14);--depth-floating-stroke:rgba(60,60,67,.22);color-scheme:light;position:relative;width:480px;height:740px;border-radius:14px;overflow:hidden;background:linear-gradient(160deg,#E7EAF0,#C9D0DB);display:grid;place-items:center">
+            <div style="position:absolute;left:-30px;top:60px;width:240px;height:330px;border-radius:12px;background:rgba(255,255,255,.75);box-shadow:0 10px 30px rgba(0,0,0,.1);display:flex;flex-direction:column;gap:10px;padding:40px 18px 0;box-sizing:border-box"><div style="height:8px;width:70%;border-radius:4px;background:#C7CDD8"></div><div style="height:8px;width:90%;border-radius:4px;background:#D6DBE3"></div><div style="height:8px;width:55%;border-radius:4px;background:#D6DBE3"></div><div style="height:90px;border-radius:8px;background:#B9C6DA;margin-top:10px"></div></div>
+            <div style="position:absolute;right:-50px;bottom:50px;width:230px;height:220px;border-radius:12px;background:#AFBFD6"></div>
+            <dc-import name="AgentPanel" variant="a" state="{{ state }}" replay="{{ replay }}" reduce-motion="{{ rm }}" hint-size="420px,680px" style="position:relative"></dc-import>
+          </div>
+        </div>
+        <div style="display:flex;flex-direction:column;gap:8px">
+          <div style="font:600 10.5px/1 ui-monospace,Menlo,monospace;color:rgba(0,0,0,.45);letter-spacing:.4px">DARK</div>
+          <div style="--fg-1:rgba(255,255,255,.92);--fg-2:rgba(235,235,245,.66);--fg-3:rgba(235,235,245,.3);--panel-bg:rgba(34,34,37,.78);--card-bg:rgba(66,66,70,.5);--input-bg:rgba(44,44,47,.9);--hover-bg:rgba(10,132,255,.16);--glass-stroke:rgba(255,255,255,.13);--glass-highlight:rgba(255,255,255,.07);--primary-blue:#0A84FF;--success:#30D158;--warning:#FF9F0A;--danger:#FF453A;--status-idle:#98989D;--status-thinking:#0A84FF;--status-tool-call:#BF5AF2;--status-streaming:#30D158;--status-complete:#30D158;--depth-base-shadow:0 18px 44px rgba(0,0,0,.55);--depth-surface-shadow:0 3px 10px rgba(0,0,0,.3);--depth-floating-shadow:0 12px 28px rgba(0,0,0,.5);--depth-surface-stroke:rgba(255,255,255,.1);--depth-floating-stroke:rgba(255,255,255,.16);color-scheme:dark;position:relative;width:480px;height:740px;border-radius:14px;overflow:hidden;background:linear-gradient(160deg,#2B2F37,#141519);display:grid;place-items:center">
+            <div style="position:absolute;left:-30px;top:60px;width:240px;height:330px;border-radius:12px;background:rgba(58,60,68,.9);box-shadow:0 10px 30px rgba(0,0,0,.4);display:flex;flex-direction:column;gap:10px;padding:40px 18px 0;box-sizing:border-box"><div style="height:8px;width:70%;border-radius:4px;background:#5A5E69"></div><div style="height:8px;width:90%;border-radius:4px;background:#4A4E58"></div><div style="height:8px;width:55%;border-radius:4px;background:#4A4E58"></div><div style="height:90px;border-radius:8px;background:#34425A;margin-top:10px"></div></div>
+            <div style="position:absolute;right:-50px;bottom:50px;width:230px;height:220px;border-radius:12px;background:#2E3B52"></div>
+            <dc-import name="AgentPanel" variant="a" state="{{ state }}" replay="{{ replay }}" reduce-motion="{{ rm }}" hint-size="420px,680px" style="position:relative"></dc-import>
+          </div>
+        </div>
+      </div>
+      <div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:20px;width:980px;font:400 12.5px/1.55 -apple-system,system-ui,sans-serif;color:rgba(0,0,0,.68)">
+        <div><div style="font:600 11px/1 ui-monospace,Menlo,monospace;color:#1a1a1a;margin-bottom:8px;letter-spacing:.3px">IDEA</div>The closest evolution of today's panel. The status line sits under the title, and a context strip below it always shows the mode, what's attached and the connection. Tool calls are inline capsules that expand into detail cards in place. The approval card sits in the transcript; if you scroll away from it, a pill above the input brings you back.</div>
+        <div><div style="font:600 11px/1 ui-monospace,Menlo,monospace;color:#1a1a1a;margin-bottom:8px;letter-spacing:.3px">MOTION</div>Chip expand: .snappy 250 ms, card fades and rises 4 pt. Status label crossfade 150 ms. Ring pulses (1.0→1.15, 1.6 s) only while working or waiting. Caret blinks 1 s. New items rise 4 pt over 220 ms.<br><b style="color:#1a1a1a">Reduced Motion:</b> no pulse, no blink, static spinner arc, expand is a 150 ms opacity fade.</div>
+        <div><div style="font:600 11px/1 ui-monospace,Menlo,monospace;color:#1a1a1a;margin-bottom:8px;letter-spacing:.3px">SWIFTUI</div>Header and strip in <code>.safeAreaInset(edge: .top)</code> over a <code>ScrollView</code> + <code>LazyVStack</code>. Strip is a horizontal <code>ScrollView</code> of <code>Capsule</code> chips. Chip: <code>Button</code> + <code>@State expanded</code>, <code>.transition(.opacity.combined(with: .move(edge: .top)))</code>. Jump pill: the approval row's <code>.onAppear</code>/<code>.onDisappear</code> inside the lazy stack toggles it (macOS 14 safe).</div>
+      </div>
+    </div>
+
+    <div class="dv-opt" id="1b">
+      <div class="dv-olabel"><a class="dv-oid" href="#1b">1b</a>Step timeline</div>
+      <div style="display:flex;gap:20px">
+        <div style="display:flex;flex-direction:column;gap:8px">
+          <div style="font:600 10.5px/1 ui-monospace,Menlo,monospace;color:rgba(0,0,0,.45);letter-spacing:.4px">LIGHT</div>
+          <div style="--fg-1:rgba(0,0,0,.85);--fg-2:rgba(0,0,0,.6);--fg-3:rgba(0,0,0,.3);--panel-bg:rgba(246,246,248,.8);--card-bg:rgba(255,255,255,.66);--input-bg:rgba(255,255,255,.9);--hover-bg:rgba(0,122,255,.08);--glass-stroke:rgba(60,60,67,.2);--glass-highlight:rgba(255,255,255,.4);--primary-blue:#007AFF;--success:#34C759;--warning:#FF9500;--danger:#FF3B30;--status-idle:#8E8E93;--status-thinking:#007AFF;--status-tool-call:#AF52DE;--status-streaming:#34C759;--status-complete:#34C759;--depth-base-shadow:0 12px 32px rgba(0,0,0,.22);--depth-surface-shadow:0 2px 8px rgba(0,0,0,.07);--depth-floating-shadow:0 9px 24px rgba(0,0,0,.16);--depth-surface-stroke:rgba(60,60,67,.14);--depth-floating-stroke:rgba(60,60,67,.22);color-scheme:light;position:relative;width:480px;height:740px;border-radius:14px;overflow:hidden;background:linear-gradient(160deg,#E7EAF0,#C9D0DB);display:grid;place-items:center">
+            <div style="position:absolute;left:-30px;top:60px;width:240px;height:330px;border-radius:12px;background:rgba(255,255,255,.75);box-shadow:0 10px 30px rgba(0,0,0,.1);display:flex;flex-direction:column;gap:10px;padding:40px 18px 0;box-sizing:border-box"><div style="height:8px;width:70%;border-radius:4px;background:#C7CDD8"></div><div style="height:8px;width:90%;border-radius:4px;background:#D6DBE3"></div><div style="height:8px;width:55%;border-radius:4px;background:#D6DBE3"></div><div style="height:90px;border-radius:8px;background:#B9C6DA;margin-top:10px"></div></div>
+            <div style="position:absolute;right:-50px;bottom:50px;width:230px;height:220px;border-radius:12px;background:#AFBFD6"></div>
+            <dc-import name="AgentPanel" variant="b" state="{{ state }}" replay="{{ replay }}" reduce-motion="{{ rm }}" hint-size="420px,680px" style="position:relative"></dc-import>
+          </div>
+        </div>
+        <div style="display:flex;flex-direction:column;gap:8px">
+          <div style="font:600 10.5px/1 ui-monospace,Menlo,monospace;color:rgba(0,0,0,.45);letter-spacing:.4px">DARK</div>
+          <div style="--fg-1:rgba(255,255,255,.92);--fg-2:rgba(235,235,245,.66);--fg-3:rgba(235,235,245,.3);--panel-bg:rgba(34,34,37,.78);--card-bg:rgba(66,66,70,.5);--input-bg:rgba(44,44,47,.9);--hover-bg:rgba(10,132,255,.16);--glass-stroke:rgba(255,255,255,.13);--glass-highlight:rgba(255,255,255,.07);--primary-blue:#0A84FF;--success:#30D158;--warning:#FF9F0A;--danger:#FF453A;--status-idle:#98989D;--status-thinking:#0A84FF;--status-tool-call:#BF5AF2;--status-streaming:#30D158;--status-complete:#30D158;--depth-base-shadow:0 18px 44px rgba(0,0,0,.55);--depth-surface-shadow:0 3px 10px rgba(0,0,0,.3);--depth-floating-shadow:0 12px 28px rgba(0,0,0,.5);--depth-surface-stroke:rgba(255,255,255,.1);--depth-floating-stroke:rgba(255,255,255,.16);color-scheme:dark;position:relative;width:480px;height:740px;border-radius:14px;overflow:hidden;background:linear-gradient(160deg,#2B2F37,#141519);display:grid;place-items:center">
+            <div style="position:absolute;left:-30px;top:60px;width:240px;height:330px;border-radius:12px;background:rgba(58,60,68,.9);box-shadow:0 10px 30px rgba(0,0,0,.4);display:flex;flex-direction:column;gap:10px;padding:40px 18px 0;box-sizing:border-box"><div style="height:8px;width:70%;border-radius:4px;background:#5A5E69"></div><div style="height:8px;width:90%;border-radius:4px;background:#4A4E58"></div><div style="height:8px;width:55%;border-radius:4px;background:#4A4E58"></div><div style="height:90px;border-radius:8px;background:#34425A;margin-top:10px"></div></div>
+            <div style="position:absolute;right:-50px;bottom:50px;width:230px;height:220px;border-radius:12px;background:#2E3B52"></div>
+            <dc-import name="AgentPanel" variant="b" state="{{ state }}" replay="{{ replay }}" reduce-motion="{{ rm }}" hint-size="420px,680px" style="position:relative"></dc-import>
+          </div>
+        </div>
+      </div>
+      <div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:20px;width:980px;font:400 12.5px/1.55 -apple-system,system-ui,sans-serif;color:rgba(0,0,0,.68)">
+        <div><div style="font:600 11px/1 ui-monospace,Menlo,monospace;color:#1a1a1a;margin-bottom:8px;letter-spacing:.3px">IDEA</div>Each agent turn reads as a log on one thread: thinking, every tool call and the reply text, each with its duration. Nothing the agent does is summarized away, which suits a power user auditing work. Context moves into one header capsule that opens a popover with mode, attachments, connection and model.</div>
+        <div><div style="font:600 11px/1 ui-monospace,Menlo,monospace;color:#1a1a1a;margin-bottom:8px;letter-spacing:.3px">MOTION</div>New node fades and rises 4 pt over 220 ms; the rail just grows with content. A running node shows a spinner that becomes the tool icon on completion (150 ms crossfade). Popover: .smooth 250 ms, scale 0.98→1 and fade.<br><b style="color:#1a1a1a">Reduced Motion:</b> fades only; spinner is a static arc plus the live timer.</div>
+        <div><div style="font:600 11px/1 ui-monospace,Menlo,monospace;color:#1a1a1a;margin-bottom:8px;letter-spacing:.3px">SWIFTUI</div>Row = <code>HStack(alignment: .top)</code> with a 22 pt rail column; the line is a <code>Rectangle().frame(width: 1)</code> overlay, trimmed on first and last rows. Node: <code>Circle()</code> on <code>.regularMaterial</code>. Context capsule uses <code>.popover(isPresented:, arrowEdge: .bottom)</code>, a native NSPopover with vibrancy for free.</div>
+      </div>
+    </div>
+
+    <div class="dv-opt" id="1c">
+      <div class="dv-olabel"><a class="dv-oid" href="#1c">1c</a>Now bar</div>
+      <div style="display:flex;gap:20px">
+        <div style="display:flex;flex-direction:column;gap:8px">
+          <div style="font:600 10.5px/1 ui-monospace,Menlo,monospace;color:rgba(0,0,0,.45);letter-spacing:.4px">LIGHT</div>
+          <div style="--fg-1:rgba(0,0,0,.85);--fg-2:rgba(0,0,0,.6);--fg-3:rgba(0,0,0,.3);--panel-bg:rgba(246,246,248,.8);--card-bg:rgba(255,255,255,.66);--input-bg:rgba(255,255,255,.9);--hover-bg:rgba(0,122,255,.08);--glass-stroke:rgba(60,60,67,.2);--glass-highlight:rgba(255,255,255,.4);--primary-blue:#007AFF;--success:#34C759;--warning:#FF9500;--danger:#FF3B30;--status-idle:#8E8E93;--status-thinking:#007AFF;--status-tool-call:#AF52DE;--status-streaming:#34C759;--status-complete:#34C759;--depth-base-shadow:0 12px 32px rgba(0,0,0,.22);--depth-surface-shadow:0 2px 8px rgba(0,0,0,.07);--depth-floating-shadow:0 9px 24px rgba(0,0,0,.16);--depth-surface-stroke:rgba(60,60,67,.14);--depth-floating-stroke:rgba(60,60,67,.22);color-scheme:light;position:relative;width:480px;height:740px;border-radius:14px;overflow:hidden;background:linear-gradient(160deg,#E7EAF0,#C9D0DB);display:grid;place-items:center">
+            <div style="position:absolute;left:-30px;top:60px;width:240px;height:330px;border-radius:12px;background:rgba(255,255,255,.75);box-shadow:0 10px 30px rgba(0,0,0,.1);display:flex;flex-direction:column;gap:10px;padding:40px 18px 0;box-sizing:border-box"><div style="height:8px;width:70%;border-radius:4px;background:#C7CDD8"></div><div style="height:8px;width:90%;border-radius:4px;background:#D6DBE3"></div><div style="height:8px;width:55%;border-radius:4px;background:#D6DBE3"></div><div style="height:90px;border-radius:8px;background:#B9C6DA;margin-top:10px"></div></div>
+            <div style="position:absolute;right:-50px;bottom:50px;width:230px;height:220px;border-radius:12px;background:#AFBFD6"></div>
+            <dc-import name="AgentPanel" variant="c" state="{{ state }}" replay="{{ replay }}" reduce-motion="{{ rm }}" hint-size="420px,680px" style="position:relative"></dc-import>
+          </div>
+        </div>
+        <div style="display:flex;flex-direction:column;gap:8px">
+          <div style="font:600 10.5px/1 ui-monospace,Menlo,monospace;color:rgba(0,0,0,.45);letter-spacing:.4px">DARK</div>
+          <div style="--fg-1:rgba(255,255,255,.92);--fg-2:rgba(235,235,245,.66);--fg-3:rgba(235,235,245,.3);--panel-bg:rgba(34,34,37,.78);--card-bg:rgba(66,66,70,.5);--input-bg:rgba(44,44,47,.9);--hover-bg:rgba(10,132,255,.16);--glass-stroke:rgba(255,255,255,.13);--glass-highlight:rgba(255,255,255,.07);--primary-blue:#0A84FF;--success:#30D158;--warning:#FF9F0A;--danger:#FF453A;--status-idle:#98989D;--status-thinking:#0A84FF;--status-tool-call:#BF5AF2;--status-streaming:#30D158;--status-complete:#30D158;--depth-base-shadow:0 18px 44px rgba(0,0,0,.55);--depth-surface-shadow:0 3px 10px rgba(0,0,0,.3);--depth-floating-shadow:0 12px 28px rgba(0,0,0,.5);--depth-surface-stroke:rgba(255,255,255,.1);--depth-floating-stroke:rgba(255,255,255,.16);color-scheme:dark;position:relative;width:480px;height:740px;border-radius:14px;overflow:hidden;background:linear-gradient(160deg,#2B2F37,#141519);display:grid;place-items:center">
+            <div style="position:absolute;left:-30px;top:60px;width:240px;height:330px;border-radius:12px;background:rgba(58,60,68,.9);box-shadow:0 10px 30px rgba(0,0,0,.4);display:flex;flex-direction:column;gap:10px;padding:40px 18px 0;box-sizing:border-box"><div style="height:8px;width:70%;border-radius:4px;background:#5A5E69"></div><div style="height:8px;width:90%;border-radius:4px;background:#4A4E58"></div><div style="height:8px;width:55%;border-radius:4px;background:#4A4E58"></div><div style="height:90px;border-radius:8px;background:#34425A;margin-top:10px"></div></div>
+            <div style="position:absolute;right:-50px;bottom:50px;width:230px;height:220px;border-radius:12px;background:#2E3B52"></div>
+            <dc-import name="AgentPanel" variant="c" state="{{ state }}" replay="{{ replay }}" reduce-motion="{{ rm }}" hint-size="420px,680px" style="position:relative"></dc-import>
+          </div>
+        </div>
+      </div>
+      <div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:20px;width:980px;font:400 12.5px/1.55 -apple-system,system-ui,sans-serif;color:rgba(0,0,0,.68)">
+        <div><div style="font:600 11px/1 ui-monospace,Menlo,monospace;color:#1a1a1a;margin-bottom:8px;letter-spacing:.3px">IDEA</div>The transcript carries only answers; each turn's tool activity folds into one Steps group you can open. A docked Now bar above the input always says what is happening and holds Stop. Approvals dock in the same spot, so they can never scroll out of view. Mode and attachments sit in the input, attached to what you're about to send.</div>
+        <div><div style="font:600 11px/1 ui-monospace,Menlo,monospace;color:#1a1a1a;margin-bottom:8px;letter-spacing:.3px">MOTION</div>Now-bar text crossfades 150 ms on each phase change; the timer ticks with numeric text transitions. Approval docks with a 300 ms .smooth rise from the bottom edge and pushes the transcript up, never covering it.<br><b style="color:#1a1a1a">Reduced Motion:</b> opacity only, no numeric roll, no rise.</div>
+        <div><div style="font:600 11px/1 ui-monospace,Menlo,monospace;color:#1a1a1a;margin-bottom:8px;letter-spacing:.3px">SWIFTUI</div><code>.safeAreaInset(edge: .bottom)</code> holds <code>VStack { NowBar; ApprovalDock?; InputField }</code>, so the ScrollView insets itself and nothing overlaps. Steps group is a <code>DisclosureGroup</code> with a custom style. Now text: <code>.contentTransition(.opacity)</code>; timer: <code>.contentTransition(.numericText())</code> with <code>.monospacedDigit()</code>.</div>
+      </div>
+    </div>
+
+  </div>
+  <p class="dv-next">Try next: "go with <a class="dv-oid" href="#1c">1c</a> but keep the timeline from <a class="dv-oid" href="#1b">1b</a> inside the Steps group" · "<a class="dv-oid" href="#1a">1a</a> with the docked approval from <a class="dv-oid" href="#1c">1c</a>" · "on to surface 02, the input area"</p>
+</section>
+</x-dc>
+<script type="text/x-dc" data-dc-script>
+class Component extends DCLogic {
+  state = { s: 'working', replay: 0, rm: false, playing: true, speed: 1, rk: 0, fk: 0, jk: 0, jt: 'start' };
+  renderVals() {
+    const S = [['empty', 'Empty'], ['working', 'Working'], ['approval', 'Approval'], ['done', 'Done'], ['error', 'Error']];
+    const seg = on => ({ bg: on ? '#fff' : 'transparent', fg: on ? '#1a1a1a' : 'rgba(0,0,0,.6)', sh: on ? '0 1px 2px rgba(0,0,0,.12)' : 'none' });
+    return {
+      state: this.state.s, replay: this.state.replay, rm: this.state.rm,
+      states: S.map(([k, label]) => ({ label, ...seg(this.state.s === k), on: () => this.setState(p => ({ s: k, replay: p.replay + 1 })) })),
+      motion: [
+        { label: 'Full Motion', ...seg(!this.state.rm), on: () => this.setState({ rm: false }) },
+        { label: 'Reduced Motion', ...seg(this.state.rm), on: () => this.setState({ rm: true }) },
+      ],
+      replayNow: () => this.setState(p => ({ replay: p.replay + 1 })),
+      playing: this.state.playing, speed: this.state.speed, rk: this.state.rk, fk: this.state.fk, jk: this.state.jk, jt: this.state.jt,
+      playLabel: this.state.playing ? 'Pause' : 'Play',
+      togglePlay: () => this.setState(p => ({ playing: !p.playing })),
+      restart: () => this.setState(p => ({ rk: p.rk + 1, playing: true, jt: 'start' })),
+      fault: () => this.setState(p => ({ fk: p.fk + 1 })),
+      speeds: [0.5, 1, 2].map(v => ({ label: v + '×', ...seg(this.state.speed === v), on: () => this.setState({ speed: v }) })),
+      jumps: [['start', 'Start'], ['command', 'Command'], ['approval', 'Approval'], ['done', 'Done']].map(([k, label]) => ({ label, ...seg(false), on: () => this.setState(p => k === 'start' ? { rk: p.rk + 1, jt: 'start', playing: true } : { jk: p.jk + 1, jt: k, playing: true }) })),
+    };
+  }
+}
+</script>
+</body>
+</html>

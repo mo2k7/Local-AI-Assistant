@@ -40,7 +40,7 @@ import Foundation
 ///   - a line whose control sequence hit the strip bound, or where a secret
 ///     pattern on the raw (pre-strip) line overlaps a removed sequence, is
 ///     masked from the point it is detected (Ruling 62i);
-///   - at `cap` the held tail is dropped and nothing more is ever shown.
+///   - the drawer keeps rolling; its UI retains a bounded display window.
 /// - optionally detects an interactive prompt left waiting on the last line;
 /// - optionally captures the raw bytes (internal commands).
 final class RunCollector: @unchecked Sendable {
@@ -72,7 +72,6 @@ final class RunCollector: @unchecked Sendable {
         pattern: #"(?i)password[^\n]*:\s*$|\[y/n\]|\(yes/no(/\[fingerprint\])?\)\?\s*$"#)
     static let partialSecretName = "partial_secret"
 
-    private let cap: Int
     private let modelCaptureCap: Int
     private let wireCap: Int?
     private let forward: (@Sendable (String) -> Void)?
@@ -83,16 +82,19 @@ final class RunCollector: @unchecked Sendable {
     private let clock: ShellStreamClock
     private var completion: ((End) -> Void)?
 
-    // Raw output (the model text's only source).
-    private var raw: [UInt8] = []
-    private(set) var forwarded = 0                 // raw bytes accepted (<= cap)
-    private(set) var truncated = 0                 // raw bytes past the cap
+    // Raw output (the model text's only source). Ruling 82c: the first `headLimit`
+    // bytes and a rolling tail of the last `tailLimit` across the whole stream.
+    private var headRaw: [UInt8] = []
+    private var tailRaw: [UInt8] = []
+    private let headLimit: Int
+    private let tailLimit: Int
+    private(set) var forwarded = 0                 // raw bytes received
+    private(set) var truncated = 0                 // raw bytes in neither the head nor the tail
     private(set) var captured: [UInt8] = []
     private(set) var modelOutput = ""
     private(set) var modelOutputTruncatedBytes = 0
     private(set) var modelOutputHasGaps = false
     private(set) var modelOutputOmittedBytes = 0
-    private var rawTruncated = 0
     private(set) var displayTail = ""
 
     // Drawer pipeline (UTF-16 units, already stripped, not yet shown).
@@ -109,7 +111,6 @@ final class RunCollector: @unchecked Sendable {
     private var pendingSince: TimeInterval?
     private var unflushed = 0
     private var timers: [TimeInterval] = []
-    private var capReached = false
     // Ruling 62i in the drawer: raw lines checked for controls overlapping a secret.
     private var rawLine: [UInt8] = []
     private var rawLineHasControl = false
@@ -141,9 +142,10 @@ final class RunCollector: @unchecked Sendable {
          forward: (@Sendable (String) -> Void)?, capture: Bool = false, detectPrompts: Bool,
          queue: DispatchQueue, redactor: ShellRedactor = .shared, clock: ShellStreamClock = DispatchStreamClock(),
          completion: @escaping (End) -> Void) {
-        self.cap = cap
         self.modelCaptureCap = max(0, modelCaptureCap ?? cap)
         self.wireCap = wireCap
+        headLimit = min(65_536, self.modelCaptureCap / 4)
+        tailLimit = self.modelCaptureCap - headLimit
         self.forward = forward
         self.capture = capture
         self.detectPrompts = detectPrompts
@@ -170,22 +172,10 @@ final class RunCollector: @unchecked Sendable {
         if capture, captured.count < Self.captureLimit {
             captured.append(contentsOf: bytes.prefix(Self.captureLimit - captured.count))
         }
-        let modelAccept = min(max(0, modelCaptureCap - raw.count), bytes.count)
-        raw.append(contentsOf: bytes.prefix(modelAccept))
-        rawTruncated += bytes.count - modelAccept
-        if capReached { truncated += bytes.count; return }      // the drawer alone stops here
-        let accept = max(0, min(cap - forwarded, bytes.count))
-        if accept > 0 {
-            let slice = bytes.prefix(accept)
-            forwarded += accept
-            if forward != nil { feedDisplay(slice) }
-        }
-        truncated += bytes.count - accept
-        if accept < bytes.count {
-            capReached = true
-            flush(.cap)
-            return
-        }
+        keepForModel(bytes)
+        // Ruling 82c: the drawer keeps rolling (no freeze at the model budget). The PTY is
+        // read on this queue, so a flood is paced by how fast it is shown.
+        if forward != nil { feedDisplay(bytes) }
         if unflushed >= Self.flushBatchUnits { flush(.partial) } else { armTimer() }
     }
 
@@ -193,15 +183,38 @@ final class RunCollector: @unchecked Sendable {
         guard let completion else { return }
         self.completion = nil
         flush(.end)
-        (modelOutput, modelOutputTruncatedBytes) = redactor.modelText(raw: raw, truncatedBytes: rawTruncated)
-        raw = []
+        if tailRaw.count > tailLimit {
+            truncated += tailRaw.count - tailLimit
+            tailRaw.removeFirst(tailRaw.count - tailLimit)
+        }
+        (modelOutput, modelOutputTruncatedBytes) = redactor.modelText(head: headRaw, tail: tailRaw,
+                                                                      omittedBytes: truncated)
+        modelOutputHasGaps = truncated > 0
         if let wireCap {
             let selected = ShellOutputSelector.select(modelOutput, byteCap: wireCap)
             modelOutput = selected.text
-            modelOutputHasGaps = selected.hasGaps
+            modelOutputHasGaps = modelOutputHasGaps || selected.hasGaps
             modelOutputOmittedBytes = selected.omittedBytes
         }
         completion(end)
+    }
+
+    /// Ruling 82c: the head, then a rolling tail (trimmed in batches, amortised).
+    private func keepForModel(_ bytes: ArraySlice<UInt8>) {
+        forwarded += bytes.count
+        var rest = bytes
+        let room = headLimit - headRaw.count
+        if room > 0, tailRaw.isEmpty {
+            headRaw.append(contentsOf: rest.prefix(room))
+            rest = rest.dropFirst(room)
+        }
+        guard !rest.isEmpty else { return }
+        tailRaw.append(contentsOf: rest)
+        if tailRaw.count > 2 * max(tailLimit, 1) {
+            let drop = tailRaw.count - tailLimit
+            truncated += drop
+            tailRaw.removeFirst(drop)
+        }
     }
 
     // MARK: Decoding and stripping
@@ -296,7 +309,6 @@ final class RunCollector: @unchecked Sendable {
 
     private func flush(_ reason: FlushReason) {
         guard forward != nil else { return }
-        if capReached, reason != .cap { return }                // nothing is shown after the cap
         if reason == .end {
             if !pendingUTF8.isEmpty {                            // F8: an incomplete trailing char → U+FFFD
                 appendStripped(Array(String(decoding: pendingUTF8, as: UTF8.self).utf16))

@@ -2,99 +2,103 @@
 //  WelcomeView.swift
 //  AIAgentUI
 //
-//  Pixel-close port of `ui_kits/macos-panel/WelcomeView.jsx`.
+//  Redesign T02: the live log's empty state (TimelinePanelv2.anatomy.md,
+//  `isEmpty` branch): the 48 pt brain ring, a time-aware greeting, one line on
+//  how it works, the current mode's suggestions, and the ⌘K hint.
 //
-//  Layout:
-//    - 96pt radiating brain glow (radial gradient + 2 concentric inner rings
-//      + centered brain.head.profile at 36pt).
-//    - Greeting (title-2) + sub (subheadline) — time-aware.
-//    - ModePicker (Direct/Plan/Teacher) from the shared DesignSystem.
-//    - 2×2 grid of tinted suggestion chips.
+//  Suggestions are the app's existing mode-aware ones (`ModeConfig`), not the
+//  prototype's demo list; picking one fills the composer (nothing is sent until ⏎).
 //
 
 import SwiftUI
 
 // MARK: - Welcome View
 
-/// Mode-aware welcome screen shown when the conversation is empty.
 struct WelcomeView: View {
 
     let executionMode: ExecutionMode
     var onSuggestionTapped: (String) -> Void
+    /// Opens the ⌘K command palette (T03 Q3). Nil draws the hint as plain text.
+    var onOpenPalette: (() -> Void)? = nil
 
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.staticSnapshotRendering) private var staticRendering
 
     var body: some View {
-        VStack(spacing: 16) {
-            Spacer(minLength: 0)
-
-            // Radiating brain glow — the JSX `glow` element.
-            WelcomeGlow(accentColor: modeTint)
-                .frame(width: 96, height: 96)
-
-            // Greeting + subheadline
-            VStack(spacing: 2) {
-                Text(greeting)
-                    .font(.title2.weight(.semibold))
-                    .foregroundColor(.textPrimary)
-                    .multilineTextAlignment(.center)
-
-                Text("How can I help with your files?")
-                    .font(.subheadline)
-                    .foregroundColor(.textSecondary)
-                    .multilineTextAlignment(.center)
+        if staticRendering {
+            // Snapshot path (ImageRenderer can't draw scroll views): centred when it fits,
+            // otherwise pinned to the top and clipped, never taller than the space it gets,
+            // so the composer under it stays whole at the 300 × 400 minimum (Q-QA-3).
+            ViewThatFits(in: .vertical) {
+                content.frame(maxHeight: .infinity)
+                Color.clear
+                    .overlay(alignment: .top) { content.fixedSize(horizontal: false, vertical: true) }
+                    .clipped()
             }
+        } else {
+            // Centred when it fits; scrolls when the panel is shorter than the welcome
+            // block (Q-QA-3). `minHeight` (not an exact container height) keeps the whole
+            // block reachable, so the composer below is never pushed or clipped.
+            GeometryReader { proxy in
+                ScrollView {
+                    content
+                        .frame(minHeight: proxy.size.height, alignment: .center)
+                }
+                .scrollBounceBehavior(.basedOnSize)
+            }
+        }
+    }
 
-            // Direct/Plan/Teacher mode picker — shared DesignSystem component.
-            ModePicker(
-                options: ModePickerOption.defaults,
-                selectedId: Binding(
-                    get: { executionMode.rawValue },
-                    set: { newId in
-                        if let mode = ExecutionMode(rawValue: newId) {
-                            AppState.shared.setExecutionMode(mode)
+    private var content: some View {
+            VStack(alignment: .leading, spacing: 20) {
+                TimelineRing(size: 48, color: Theme.accent, isActive: false)
+
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(verbatim: TimelineCopy.greeting(hour: Calendar.current.component(.hour, from: Date())))
+                        .font(.system(size: 22, weight: .semibold))
+                        .tracking(-0.3)
+                        .foregroundStyle(Theme.fg1)
+                    Text(verbatim: TimelineCopy.welcomeSubtitle)
+                        .font(.system(size: 13.5))
+                        .lineSpacing(13.5 * 0.45 - 3)
+                        .foregroundStyle(Theme.fg2)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                VStack(alignment: .leading, spacing: 2) {
+                    ForEach(suggestionEntries, id: \.text) { entry in
+                        WelcomeSuggestionRow(text: entry.text, systemIcon: entry.icon) {
+                            onSuggestionTapped(entry.text)
                         }
                     }
-                )
-            )
-
-            // 2×2 suggestion chip grid.
-            LazyVGrid(
-                columns: [GridItem(.flexible()), GridItem(.flexible())],
-                spacing: 6
-            ) {
-                ForEach(suggestionEntries, id: \.text) { entry in
-                    DesignSystemSuggestionChip(
-                        text: entry.text,
-                        systemIcon: entry.icon,
-                        accentColor: modeTint
-                    ) {
-                        onSuggestionTapped(entry.text)
-                    }
                 }
+                .padding(.horizontal, -8)
+
+                Button { onOpenPalette?() } label: { paletteHint }
+                    .buttonStyle(.plain)
+                    .disabled(onOpenPalette == nil)
+                    .accessibilityIdentifier("welcome.openPalette")
             }
-            .frame(maxWidth: 360)
-
-            Spacer(minLength: 0)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .padding(.horizontal, 20)
-        .padding(.vertical, 18)
+            .padding(EdgeInsets(top: 24, leading: 22, bottom: 12, trailing: 22))
+            .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    // MARK: - Derived content
-
-    private var greeting: String {
-        let hour = Calendar.current.component(.hour, from: Date())
-        switch hour {
-        case 0..<12: return "Good morning"
-        case 12..<18: return "Good afternoon"
-        default: return "Good evening"
-        }
-    }
-
-    private var modeTint: Color {
-        executionMode.config.themeColor
+    /// "⌘K Every action, tool and setting": opens the command palette.
+    private var paletteHint: some View {
+                HStack(spacing: 8) {
+                    Text(verbatim: TimelineCopy.paletteKey)
+                        .font(.system(size: 11, weight: .medium).monospaced())
+                        .foregroundStyle(Theme.fg2)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 4)
+                        .background(RoundedRectangle(cornerRadius: 5).fill(Theme.fg1.tint(6)))
+                        .overlay(RoundedRectangle(cornerRadius: 5)
+                            .strokeBorder(Theme.glassStroke, lineWidth: Theme.Size.hairline))
+                    Text(verbatim: TimelineCopy.everyAction)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(Theme.fg2)
+                }
+                .accessibilityElement(children: .combine)
+                .contentShape(Rectangle())
     }
 
     private var suggestionEntries: [(text: String, icon: String)] {
@@ -102,16 +106,49 @@ struct WelcomeView: View {
     }
 }
 
+private struct WelcomeSuggestionRow: View {
+    let text: String
+    let systemIcon: String
+    let action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 10) {
+                Image(systemName: systemIcon)
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(Theme.fg2)
+                    .frame(width: 16)
+                    .accessibilityHidden(true)
+                Text(verbatim: text)
+                    .font(.system(size: 13.5))
+                    .foregroundStyle(Theme.fg1)
+                    .multilineTextAlignment(.leading)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Icon(.chevRight, size: 12, weight: .medium)
+                    .foregroundStyle(Theme.fg3)
+            }
+            .padding(EdgeInsets(top: 9, leading: 10, bottom: 9, trailing: 10))
+            .background(RoundedRectangle(cornerRadius: 10).fill(hovering ? Theme.hoverBackground : Theme.clear))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .animation(Motion.hover, value: hovering)
+        .accessibilityLabel(Text(verbatim: text))
+    }
+}
+
 // MARK: - Welcome Glow
 
-/// 96pt radiating-brain glow — 3 concentric elements + SF Symbol center.
+/// 96pt radiating-brain glow (the pre-redesign welcome mark). Kept for callers
+/// outside the panel; the panel's empty state uses `TimelineRing`.
 struct WelcomeGlow: View {
 
     let accentColor: Color
 
     var body: some View {
         ZStack {
-            // Radial gradient (inset 0): `circle, ${color}33 → transparent 70%`.
             Circle()
                 .fill(
                     RadialGradient(
@@ -124,18 +161,12 @@ struct WelcomeGlow: View {
                         endRadius: 48
                     )
                 )
-
-            // Inner ring 1: inset 14pt, 1.5pt stroke, opacity 0.3.
             Circle()
                 .stroke(accentColor.opacity(0.30), lineWidth: 1.5)
                 .padding(14)
-
-            // Inner ring 2: inset 26pt, 1.5pt stroke, opacity 0.5.
             Circle()
                 .stroke(accentColor.opacity(0.50), lineWidth: 1.5)
                 .padding(26)
-
-            // Center brain glyph: 36pt, .thin weight (JSX strokeWidth 1.4).
             Image(systemName: "brain.head.profile")
                 .font(.system(size: 36, weight: .thin))
                 .foregroundColor(accentColor)
@@ -147,13 +178,30 @@ struct WelcomeGlow: View {
 // MARK: - Preview
 
 #if DEBUG
-struct WelcomeView_Previews: PreviewProvider {
-    static var previews: some View {
-        VStack {
-            WelcomeView(executionMode: .direct, onSuggestionTapped: { _ in })
-        }
-        .frame(width: 400, height: 560)
-        .background(Color.panelBackground)
-    }
+#Preview("Welcome · Light") {
+    WelcomeView(executionMode: .direct, onSuggestionTapped: { _ in })
+        .frame(width: 400, height: 460)
+        .glassShell()
+        .padding(24)
+        .redesignPreviewCanvas()
+        .preferredColorScheme(.light)
+}
+
+#Preview("Welcome · Dark") {
+    WelcomeView(executionMode: .plan, onSuggestionTapped: { _ in })
+        .frame(width: 400, height: 460)
+        .glassShell()
+        .padding(24)
+        .redesignPreviewCanvas()
+        .preferredColorScheme(.dark)
+}
+
+#Preview("Welcome · Reduce Motion") {
+    WelcomeView(executionMode: .teacher, onSuggestionTapped: { _ in })
+        .frame(width: 400, height: 460)
+        .glassShell()
+        .padding(24)
+        .redesignPreviewCanvas()
+        .forceReducedMotion()
 }
 #endif

@@ -1,0 +1,279 @@
+import Foundation
+import Testing
+@testable import AIAgentApp
+
+/// The live log is built only from what the app saw (BACKEND.md R7: no step events,
+/// no totals, no corrections). These tests pin that down.
+@Suite("T02 timeline model")
+struct TimelineModelTests {
+    let t0 = Date(timeIntervalSince1970: 1_000_000)
+    let rowID = UUID()
+    let userID = UUID()
+
+    func live(_ status: AgentStatus, streaming: Bool = true, tool: ToolCall? = nil, approval: String? = nil,
+              cancelling: Bool = false, connected: Bool = true) -> TimelineLiveSnapshot {
+        TimelineLiveSnapshot(
+            streamingRowID: streaming ? rowID : nil, status: status, toolCall: tool, pendingApprovalID: approval,
+            isCancellationInFlight: cancelling, isConnected: connected, mode: .plan, deepThink: true,
+            attachmentCount: 2)
+    }
+
+    func rows(streaming: Bool, reply: String = "Done.", toolCall: ToolCall? = nil) -> [TimelineRowSnapshot] {
+        [TimelineRowSnapshot(id: userID, role: .user, content: "Tidy Downloads", timestamp: t0,
+                             isStreaming: false, toolCall: nil),
+         TimelineRowSnapshot(id: rowID, role: .assistant, content: reply, timestamp: t0,
+                             isStreaming: streaming, toolCall: toolCall)]
+    }
+
+    // MARK: Ledger
+
+    @Test func aNewStreamingRowStartsARunWithItsSettings() {
+        var ledger = TimelineRunLedger()
+        ledger.observe(live(.thinking), now: t0)
+        let record = ledger.record(for: rowID)
+        #expect(record?.startedAt == t0)
+        #expect(record?.mode == .plan)
+        #expect(record?.deepThink == true)
+        #expect(record?.attachmentCount == 2)
+        #expect(ledger.liveRowID == rowID)
+    }
+
+    @Test func thinkingIsMeasuredFromWhatTheAppSaw() {
+        var ledger = TimelineRunLedger()
+        ledger.observe(live(.thinking), now: t0)
+        ledger.observe(live(.streaming), now: t0.addingTimeInterval(1.7))
+        let record = ledger.record(for: rowID)
+        #expect(record?.thinkingStartedAt == t0)
+        #expect(record?.thinkingEndedAt == t0.addingTimeInterval(1.7))
+    }
+
+    @Test func eachToolCallIsRecordedOnceAndTimedToCompletion() {
+        var ledger = TimelineRunLedger()
+        var call = ToolCall(name: "shell", arguments: ["action": "run", "command": "ls"], status: .executing)
+        ledger.observe(live(.callingTool(toolName: "shell"), tool: call), now: t0)
+        call.status = .success
+        ledger.observe(live(.callingTool(toolName: "shell"), tool: call), now: t0.addingTimeInterval(2.4))
+        ledger.observe(live(.streaming, tool: nil), now: t0.addingTimeInterval(3))
+        let tools = ledger.record(for: rowID)?.tools ?? []
+        #expect(tools.count == 1)
+        #expect(tools.first?.call.status == .success)
+        #expect(tools.first?.endedAt == t0.addingTimeInterval(2.4))
+    }
+
+    @Test func approvalCardsAreNotSteps() {
+        var ledger = TimelineRunLedger()
+        let card = ToolCall(name: "files", arguments: ["approval_id": "approval-1", "title": "Move"], status: .pending)
+        ledger.observe(live(.awaitingApproval(detail: ""), tool: card, approval: "approval-1"), now: t0)
+        let record = ledger.record(for: rowID)
+        #expect(record?.tools.isEmpty == true)
+        #expect(record?.approvalSeenAt == t0)
+    }
+
+    @Test func runOutcomes() {
+        var finished = TimelineRunLedger()
+        finished.observe(live(.streaming), now: t0)
+        finished.observe(live(.complete, streaming: false), now: t0.addingTimeInterval(5))
+        #expect(finished.record(for: rowID)?.outcome == .finished)
+        #expect(finished.record(for: rowID)?.endedAt == t0.addingTimeInterval(5))
+        #expect(finished.liveRowID == nil)
+
+        var stopped = TimelineRunLedger()
+        stopped.observe(live(.thinking), now: t0)
+        stopped.noteStopRequested()
+        stopped.observe(live(.idle, streaming: false), now: t0.addingTimeInterval(1))
+        #expect(stopped.record(for: rowID)?.outcome == .stoppedByYou)
+
+        var cancelled = TimelineRunLedger()
+        cancelled.observe(live(.thinking, cancelling: true), now: t0)
+        cancelled.observe(live(.idle, streaming: false), now: t0.addingTimeInterval(1))
+        #expect(cancelled.record(for: rowID)?.outcome == .stoppedByYou)
+
+        var lost = TimelineRunLedger()
+        lost.observe(live(.streaming), now: t0)
+        lost.observe(live(.error(message: "Socket closed"), streaming: false, connected: false), now: t0.addingTimeInterval(1))
+        #expect(lost.record(for: rowID)?.outcome == .failed(message: "Socket closed", connectionLost: true))
+    }
+
+    // MARK: Builder
+
+    @Test func aRunFromHistoryShowsOnlyWhatWasKept() {
+        let runs = TimelineBuilder.build(rows: rows(streaming: false), ledger: TimelineRunLedger(),
+                                         live: TimelineLiveContext(), now: t0)
+        #expect(runs.count == 1)
+        #expect(runs[0].user?.text == "Tidy Downloads")
+        // No thinking, no steps, no end node: none of that was seen in this session.
+        #expect(runs[0].items.map(\.kind) == [.text(rowID: rowID, isStreaming: false)])
+        #expect(runs[0].user?.mode == nil)
+    }
+
+    @Test func aLiveRunShowsThinkingStepsReplyAndEnd() {
+        var ledger = TimelineRunLedger()
+        let call = ToolCall(name: "files", arguments: ["action": "find", "query": "pdf"], status: .success)
+        ledger.observe(live(.thinking), now: t0)
+        ledger.observe(live(.callingTool(toolName: "files"), tool: call), now: t0.addingTimeInterval(1))
+        ledger.observe(live(.complete, streaming: false), now: t0.addingTimeInterval(4))
+
+        let runs = TimelineBuilder.build(rows: rows(streaming: false), ledger: ledger,
+                                         live: TimelineLiveContext(), now: t0)
+        let kinds = runs[0].items.map(\.kind)
+        guard kinds.count == 4 else { Issue.record("expected 4 items, got \(kinds)"); return }
+        if case .thinking(let node) = kinds[0] {
+            #expect(node.duration == 1)
+            #expect(!node.isRunning)
+        } else { Issue.record("thinking first") }
+        if case .tool(let node) = kinds[1] {
+            #expect(node.status == .done)
+            #expect(node.presentation.verb == "Searched files")
+        } else { Issue.record("tool second") }
+        #expect(kinds[2] == .text(rowID: rowID, isStreaming: false))
+        #expect(kinds[3] == .endDone(duration: 4))
+        #expect(runs[0].user?.mode == .plan)
+        #expect(runs[0].user?.deepThink == true)
+    }
+
+    @Test func nothingFakeIsEverBuilt() {
+        var ledger = TimelineRunLedger()
+        ledger.observe(live(.thinking), now: t0)
+        let runs = TimelineBuilder.build(rows: rows(streaming: true), ledger: ledger,
+                                         live: TimelineLiveContext(status: .thinking), now: t0)
+        for item in runs.flatMap(\.items) {
+            // STUB(T02) R7: corrections are never sent, so never shown.
+            if case .correction = item.kind { Issue.record("a correction node was built from live state") }
+        }
+        // No "Step x of y": no total exists anywhere in the header.
+        let header = TimelineHeaderStatus.derive(
+            status: .callingTool(toolName: "shell"), isConnected: true, isCancelling: false,
+            hasPendingApproval: false, currentTool: nil, liveRecord: ledger.record(for: rowID), lastRecord: nil)
+        #expect(!header.label.contains(" of "))
+        #expect(header.fixedTimer == nil)
+    }
+
+    @Test func anEmptyReplyIsNotANodeAndTheCardComesLast() {
+        var ledger = TimelineRunLedger()
+        ledger.observe(live(.thinking), now: t0)
+        let quiet = TimelineBuilder.build(rows: rows(streaming: true, reply: ""), ledger: ledger,
+                                          live: TimelineLiveContext(status: .thinking), now: t0)
+        #expect(quiet[0].items.count == 1)   // thinking only, no empty reply bubble
+
+        let request = ApprovalCardModel.Request(
+            approvalId: "approval-3", title: "Run", detail: "", reasons: [], risk: .high,
+            offersAlways: false, requiresOwnerAuth: true)
+        let waiting = TimelineBuilder.build(rows: rows(streaming: true, reply: "I'd move them."), ledger: ledger,
+                                            live: TimelineLiveContext(pendingApproval: request), now: t0)
+        #expect(waiting[0].items.last?.id == "approval-approval-3")
+    }
+
+    @Test func thePendingApprovalSitsOnTheLastRunOnly() {
+        let request = ApprovalCardModel.Request(
+            approvalId: "approval-9", title: "Move", detail: "", reasons: [], risk: .medium,
+            offersAlways: false, requiresOwnerAuth: true)
+        let olderUser = UUID(), olderReply = UUID()
+        let all = [TimelineRowSnapshot(id: olderUser, role: .user, content: "a", timestamp: t0, isStreaming: false, toolCall: nil),
+                   TimelineRowSnapshot(id: olderReply, role: .assistant, content: "b", timestamp: t0, isStreaming: false, toolCall: nil)]
+            + rows(streaming: true)
+        let runs = TimelineBuilder.build(rows: all, ledger: TimelineRunLedger(),
+                                         live: TimelineLiveContext(pendingApproval: request), now: t0)
+        #expect(runs.count == 2)
+        let approvals = runs.map { $0.items.filter { if case .approvalPending = $0.kind { return true }; return false }.count }
+        #expect(approvals == [0, 1])
+    }
+
+    @MainActor @Test func aCancelledResponseNoLongerShowsItsCard() {
+        let card = ToolCall(name: "shell", arguments: ["approval_id": "approval-2", "title": "Run"], status: .pending)
+        #expect(TimelineLive.pendingApproval(toolCall: card, isCancellationInFlight: false)?.approvalId == "approval-2")
+        #expect(TimelineLive.pendingApproval(toolCall: card, isCancellationInFlight: true) == nil)
+        // The legacy alert route is not an inline card.
+        let alert = ToolCall(name: "apply_ops", arguments: [:], status: .pending)
+        #expect(TimelineLive.pendingApproval(toolCall: alert, isCancellationInFlight: false) == nil)
+    }
+
+    @Test func stoppedRunsClaimNothingChangedOnlyWhenNoStepFinished() {
+        var none = TimelineRunLedger()
+        none.observe(live(.thinking), now: t0)
+        none.noteStopRequested()
+        none.observe(live(.idle, streaming: false), now: t0.addingTimeInterval(1))
+        let quiet = TimelineBuilder.build(rows: rows(streaming: false), ledger: none, live: .init(), now: t0)
+        #expect(quiet[0].items.last?.kind == .endStopped(nothingChanged: true))
+
+        var some = TimelineRunLedger()
+        let call = ToolCall(name: "files", arguments: ["action": "apply"], status: .success)
+        some.observe(live(.callingTool(toolName: "files"), tool: call), now: t0)
+        some.noteStopRequested()
+        some.observe(live(.idle, streaming: false), now: t0.addingTimeInterval(1))
+        let busy = TimelineBuilder.build(rows: rows(streaming: false), ledger: some, live: .init(), now: t0)
+        #expect(busy[0].items.last?.kind == .endStopped(nothingChanged: false))
+    }
+
+    @Test func aStepCutShortReadsStopped() {
+        var ledger = TimelineRunLedger()
+        let call = ToolCall(name: "shell", arguments: ["action": "run", "command": "sleep 9"], status: .executing)
+        ledger.observe(live(.callingTool(toolName: "shell"), tool: call), now: t0)
+        ledger.noteStopRequested()
+        ledger.observe(live(.idle, streaming: false), now: t0.addingTimeInterval(1))
+        let runs = TimelineBuilder.build(rows: rows(streaming: false), ledger: ledger, live: .init(), now: t0)
+        guard case .tool(let node)? = runs[0].items.first?.kind else { Issue.record("tool"); return }
+        #expect(node.status == .stopped)
+    }
+
+    // MARK: Header
+
+    @Test func headerStatus() {
+        func derive(_ status: AgentStatus, connected: Bool = true, approval: Bool = false,
+                    last: TimelineRunRecord? = nil) -> TimelineHeaderStatus {
+            TimelineHeaderStatus.derive(status: status, isConnected: connected, isCancelling: false,
+                                        hasPendingApproval: approval, currentTool: nil, liveRecord: nil,
+                                        lastRecord: last)
+        }
+        #expect(derive(.idle).label == "Ready")
+        #expect(derive(.idle, connected: false).label == "Disconnected")
+        #expect(derive(.thinking).label == "Thinking")
+        #expect(derive(.thinking).isActive)
+        #expect(derive(.streaming).label == "Writing")
+        #expect(derive(.callingTool(toolName: "x"), approval: true).label == "Waiting for you")
+        #expect(derive(.awaitingApproval(detail: "")).tone == .waiting)
+
+        var done = TimelineRunRecord(startedAt: t0, mode: .direct, deepThink: false, attachmentCount: 0)
+        done.endedAt = t0.addingTimeInterval(13.8)
+        done.outcome = .finished
+        #expect(derive(.idle, last: done).label == "Done")
+        #expect(derive(.idle, last: done).fixedTimer == "13.8s")
+        done.outcome = .stoppedByYou
+        #expect(derive(.idle, last: done).label == "Stopped by you")
+    }
+
+    // MARK: Presentation
+
+    @Test func toolPresentation() {
+        let run = ToolStepPresentation.describe(
+            ToolCall(name: "shell", arguments: ["action": "run", "command": "du -sh ~/Downloads/*"]))
+        #expect(run.verb == "Ran")
+        #expect(run.runningVerb == "Running")
+        #expect(run.isMonospacedTarget)
+        #expect(run.target == "du -sh ~/Downloads/*")
+
+        let unknown = ToolStepPresentation.describe(ToolCall(name: "do_thing", arguments: [:]))
+        #expect(unknown.target == "do thing")
+    }
+
+    @Test func modelTextCannotSpoofTheTimeline() {
+        // A right-to-left override or a newline in an argument is drawn visibly, not obeyed.
+        let call = ToolCall(name: "shell", arguments: ["action": "run", "command": "rm -rf x\u{202E}txt.exe\nok"])
+        let target = ToolStepPresentation.describe(call).target
+        #expect(!target.contains("\u{202E}"))
+        #expect(!target.contains("\n"))
+        #expect(target.contains("U+202E"))
+    }
+
+    @Test func formatting() {
+        #expect(TimelineFormat.seconds(1.66) == "1.7s")
+        #expect(TimelineFormat.minutes(66) == "1:06")
+        #expect(TimelineFormat.display(String(repeating: "a", count: 100), limit: 10).count == 10)
+        #expect(TimelineCopy.thoughtFor(1.7, deep: true) == "Thought deeply for 1.7s")
+        #expect(TimelineCopy.finishedIn(13.8) == "Finished in 13.8s")
+        #expect(TimelineCopy.greeting(hour: 9) == "Good morning")
+        #expect(TimelineCopy.greeting(hour: 13) == "Good afternoon")
+        #expect(TimelineCopy.greeting(hour: 20) == "Good evening")
+        #expect(TimelineContextSummary.shortLabel(paths: []) == "No context")
+        #expect(TimelineContextSummary.shortLabel(paths: ["/a/Downloads", "/b/x.pdf", "/c"]) == "Downloads +2")
+    }
+}

@@ -57,7 +57,7 @@ private func fixturePathDirs() throws -> [String] {
 /// Ruling 77j: the .git allowlist, judged by the profile's own patterns.
 @Test func appAppliesTheSharedGitInternalRules() throws {
     let cases = try #require(try rules()["git_internal_paths"] as? [String: Any])
-    for base in ["/Users/x/proj/.git/", "/Users/x/proj/.GIT/", "/tmp/r/sub/.Git/"] {
+    for base in try #require(cases["bases"] as? [String]) {        // Ruling 78b: *.git too
         for rel in try #require(cases["writable"] as? [String]) {
             #expect(SandboxProfile.gitDirWriteAllowed(base + rel), "\(base + rel)")
         }
@@ -65,18 +65,101 @@ private func fixturePathDirs() throws -> [String] {
             #expect(!SandboxProfile.gitDirWriteAllowed(base + rel), "\(base + rel)")
         }
     }
-    #expect(SandboxProfile.gitDirWriteAllowed("/Users/x/proj/src/objects/info/alternates"))
-    #expect(!SandboxProfile.gitDirWriteAllowed("/Users/x/proj/.git"))
+    for path in try #require(cases["outside"] as? [String]) { #expect(SandboxProfile.gitDirWriteAllowed(path), "\(path)") }
+    for path in try #require(cases["entries"] as? [String]) { #expect(!SandboxProfile.gitDirWriteAllowed(path), "\(path)") }
 }
 
-/// Ruling 77j (M1): remote URLs a config run may record.
+/// Ruling 84a: no HEAD outside a git folder (backend twin: test_shell_final_wave_fix1.py).
+@Test func appAppliesTheSharedHeadNameRule() throws {
+    let cases = try #require(try rules()["head_name_paths"] as? [String: Any])
+    for path in try #require(cases["denied"] as? [String]) { #expect(SandboxProfile.headWriteDenied(path), "\(path)") }
+    for path in try #require(cases["allowed"] as? [String]) { #expect(!SandboxProfile.headWriteDenied(path), "\(path)") }
+}
+
+/// Rulings 83e/84c: the protected home paths, with iCloud Drive and CloudStorage carved out
+/// of ~/Library (backend twin: test_shell_final_wave.py, the classifier's _is_protected_home).
+@Test func appAppliesTheSharedHomeProtectedRule() throws {
+    let cases = try #require(try rules()["home_protected"] as? [String: Any])
+    let denied = SandboxProfile.defaultDeniedWrites(home: URL(fileURLWithPath: fixtureHome, isDirectory: true))
+    for path in try #require(cases["protected"] as? [String]) {
+        #expect(SandboxProfile.isProtected(URL(fileURLWithPath: fill(path)), deniedWrites: denied), "\(path)")
+    }
+    for path in try #require(cases["allowed"] as? [String]) {
+        #expect(!SandboxProfile.isProtected(URL(fileURLWithPath: fill(path)), deniedWrites: denied), "\(path)")
+    }
+}
+
+/// Rulings 77j (M1) and 78f (+ extension): recorded remotes are network URLs; a remote-name
+/// slot takes only a configured remote.
 @Test func appAppliesTheSharedRemoteURLRules() throws {
     let cases = try #require(try rules()["git_remote_argv"] as? [String: Any])
+    let remotes = Set(try #require(cases["configured_remotes"] as? [String]))
     for argv in try #require(cases["accepted"] as? [[String]]) {
-        #expect(ShellSession.gitRemoteProblem(argv.map(fill), roots: [fixtureRoot]) == nil, "\(argv)")
+        #expect(ShellSession.gitRemoteProblem(argv.map(fill), remotes: remotes) == nil, "\(argv)")
     }
     for argv in try #require(cases["refused"] as? [[String]]) {
-        #expect(ShellSession.gitRemoteProblem(argv.map(fill), roots: [fixtureRoot]) != nil, "\(argv)")
+        #expect(ShellSession.gitRemoteProblem(argv.map(fill), remotes: remotes) != nil, "\(argv)")
+    }
+}
+
+/// Rulings 81f/82a: the backend-generated differential corpus (paths with ASCII case and
+/// APFS-folding letters; command texts with every refused and allowed invisible class).
+@Test func appAgreesWithTheDifferentialCorpus() throws {
+    let url = URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent().deletingLastPathComponent()
+        .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        .appendingPathComponent("tests/fixtures/shell/differential_corpus.json")
+    let corpus = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+    var disagreements: [String] = []
+    for case let pair as [Any] in try #require(corpus["git_dir_write_allowed"] as? [Any]) {
+        guard let path = pair[0] as? String, let expected = pair[1] as? Bool else { continue }
+        if SandboxProfile.gitDirWriteAllowed(path) != expected { disagreements.append(path) }
+    }
+    for case let pair as [Any] in try #require(corpus["command_text_ok"] as? [Any]) {
+        guard let text = pair[0] as? String, let expected = pair[1] as? Bool else { continue }
+        if (ShellCommandText.problem(text) == nil) != expected { disagreements.append(text.debugDescription) }
+    }
+    #expect(disagreements.isEmpty, "\(disagreements.count): \(disagreements.prefix(10))")
+}
+
+/// Ruling 78g: the shared .gitmodules rule (backend twin: test_shell_final_wave.py).
+@Test func appAppliesTheSharedGitmodulesRule() throws {
+    let section = try #require(try rules()["gitmodules"] as? [String: Any])
+    for case let item as [String: Any] in try #require(section["cases"] as? [Any]) {
+        let text = try #require(item["text"] as? String)
+        let ok = try #require(item["ok"] as? Bool)
+        #expect((ShellSession.gitmodulesProblem(text) == nil) == ok, "\(text.debugDescription)")
+    }
+}
+
+/// Ruling 82a: the shared command-text rule (backend twin: test_shell_final_wave.py).
+@Test func appAppliesTheSharedCommandTextRule() throws {
+    let cases = try #require(try rules()["command_text"] as? [String: Any])
+    for text in try #require(cases["accepted"] as? [String]) {
+        #expect(ShellCommandText.problem(ShellCommandText.normaliseNewlines(text)) == nil, "\(text.debugDescription)")
+    }
+    for text in try #require(cases["refused"] as? [String]) {
+        #expect(ShellCommandText.problem(ShellCommandText.normaliseNewlines(text)) != nil, "\(text.debugDescription)")
+    }
+    for pair in try #require(cases["normalised"] as? [[String]]) {
+        #expect(ShellCommandText.normaliseNewlines(pair[0]) == pair[1])
+    }
+    let sudo = try #require(cases["sudo_elements"] as? [String: [String]])
+    for element in sudo["accepted"] ?? [] {
+        #expect(ShellRunPayload.privilegedProblem(["sudo", "-k", "/bin/echo", element]) == nil, "\(element.debugDescription)")
+    }
+    for element in sudo["refused"] ?? [] {
+        #expect(ShellRunPayload.privilegedProblem(["sudo", "-k", "/bin/echo", element]) != nil, "\(element.debugDescription)")
+    }
+}
+
+/// Ruling 78f extension: the bounded .git/config parse that finds configured remotes.
+@Test func appParsesConfiguredRemotesLikeTheBackend() throws {
+    let section = try #require(try rules()["git_config_remotes"] as? [String: Any])
+    for case let item as [String: Any] in try #require(section["cases"] as? [Any]) {
+        let config = try #require(item["config"] as? String)
+        let remotes = Set(try #require(item["remotes"] as? [String]))
+        #expect(ShellSession.configuredRemotes(config) == remotes, "\(config)")
     }
 }
 

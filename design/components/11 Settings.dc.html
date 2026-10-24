@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<meta name="design_doc_mode" content="canvas">
+<link rel="stylesheet" href="colors_and_type.css">
+<style>
+body{margin:0;background:#ECEAE6;font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","Inter","Helvetica Neue",sans-serif;color:#1a1a1a}
+a{color:#0062CC}a:hover{color:#004A9C}
+</style>
+</helmet>
+
+<header style="padding:40px 44px 28px;border-bottom:1px solid rgba(0,0,0,.08);display:flex;flex-direction:column;gap:18px;max-width:1120px">
+  <div style="font:600 11px/1 ui-monospace,Menlo,monospace;color:rgba(0,0,0,.5);letter-spacing:.4px">AI AGENT · REDESIGN · SURFACE 11 OF 13</div>
+  <h1 style="margin:0;font:700 34px/1.1 -apple-system,system-ui,sans-serif;letter-spacing:-0.6px">Settings and permissions</h1>
+  <p style="margin:0;font:400 15px/1.55 -apple-system,system-ui,sans-serif;color:rgba(0,0,0,.7);max-width:840px;text-wrap:pretty">The Settings window. Most of it is about what AI Agent may do: Allow, Ask First or Never for each action of each tool, the Always Allow rules saved from <a href="05 Approval Cards.dc.html#1b">approval cards</a>, and the folders it can touch. General, Model and Privacy are the same in all three options; they differ in how permissions are organized.</p>
+  <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:10px 28px;font:400 12.5px/1.5 -apple-system,system-ui,sans-serif;color:rgba(0,0,0,.65);max-width:1080px">
+    <div><b style="color:#1a1a1a">Try it.</b> Set Shell › Commands with sudo to Never, then back to Ask First (Touch ID). Edit or remove a rule and use Undo. Change a folder to Read Only. Switch to From an Approval Card to see where “Edit in Settings” lands.</div>
+    <div><b style="color:#1a1a1a">High risk can’t be Allow.</b> Trash, permanent delete, outside-folder commands, sudo, payments, System Settings and keychain can be Ask First or Never. Loosening one needs Touch ID; tightening is instant.</div>
+    <div><b style="color:#1a1a1a">Rules stay narrow.</b> Each rule is one exact action in one place, shows where it came from and how often it’s used, and can remove itself after 30 or 90 days unused.</div>
+  </div>
+  <div style="display:flex;flex-wrap:wrap;align-items:center;gap:10px 14px;padding-top:4px"><span style="font:600 10.5px/1 ui-monospace,Menlo,monospace;color:rgba(0,0,0,.45);letter-spacing:.4px">OPEN</span><div style="display:flex;flex-wrap:wrap;gap:2px;padding:3px;border-radius:9px;background:rgba(0,0,0,.06)"><sc-for list="{{ entries }}" as="b" hint-placeholder-count="2"><button onClick="{{ b.on }}" style="height:28px;padding:0 11px;border-radius:7px;border:none;background:{{ b.bg }};color:{{ b.fg }};font:600 12.5px/1 -apple-system,system-ui,sans-serif;cursor:pointer;white-space:nowrap;box-shadow:{{ b.sh }}">{{ b.label }}</button></sc-for></div><div style="display:flex;flex-wrap:wrap;gap:2px;padding:3px;border-radius:9px;background:rgba(0,0,0,.06)"><sc-for list="{{ themes }}" as="b" hint-placeholder-count="2"><button onClick="{{ b.on }}" style="height:28px;padding:0 11px;border-radius:7px;border:none;background:{{ b.bg }};color:{{ b.fg }};font:600 12.5px/1 -apple-system,system-ui,sans-serif;cursor:pointer;white-space:nowrap;box-shadow:{{ b.sh }}">{{ b.label }}</button></sc-for></div><div style="display:flex;flex-wrap:wrap;gap:2px;padding:3px;border-radius:9px;background:rgba(0,0,0,.06)"><sc-for list="{{ motion }}" as="b" hint-placeholder-count="2"><button onClick="{{ b.on }}" style="height:28px;padding:0 11px;border-radius:7px;border:none;background:{{ b.bg }};color:{{ b.fg }};font:600 12.5px/1 -apple-system,system-ui,sans-serif;cursor:pointer;white-space:nowrap;box-shadow:{{ b.sh }}">{{ b.label }}</button></sc-for></div></div>
+</header>
+
+<section id="t1" style="padding:36px 44px 40px;border-bottom:1px solid rgba(0,0,0,.08)">
+  <div style="display:flex;align-items:baseline;gap:10px;margin:0 0 22px"><a href="#t1" style="font:600 10px ui-monospace,Menlo,monospace;padding:3px 7px;background:#1a1a1a;color:#fff;border-radius:4px;text-decoration:none">1</a><span style="font:600 13px/1.2 -apple-system,system-ui,sans-serif">Three ways to organize permissions</span></div>
+  <div style="display:flex;flex-direction:column;gap:56px">
+    <div id="1a" style="display:flex;flex-direction:column;gap:12px">
+      <div style="display:flex;align-items:baseline;gap:8px;font:600 14px/1.3 -apple-system,system-ui,sans-serif"><a href="#1a" style="font:600 10.5px ui-monospace,Menlo,monospace;padding:3px 7px;background:rgba(0,0,0,.08);color:#1a1a1a;border-radius:5px;text-decoration:none">1a</a>By setting type</div>
+      <div style="{{ themeVars }}position:relative;width:1060px;height:740px;border-radius:14px;background:{{ desk }};display:grid;place-items:center">
+        <dc-import name="Settings" variant="a" pane="{{ paneA }}" focus-rule="{{ fr }}" reduce-motion="{{ rm }}" demo-key="{{ dk }}" hint-size="980px,660px"></dc-import>
+      </div>
+      <div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:24px;width:1060px;font:400 12.5px/1.55 -apple-system,system-ui,sans-serif;color:rgba(0,0,0,.68)">
+        <div><div style="font:600 11px/1 ui-monospace,Menlo,monospace;color:#1a1a1a;margin-bottom:8px;letter-spacing:.3px">IDEA</div>Like System Settings. Three panes: Tool Permissions (every tool on one page, an Allow / Ask First / Never control per action), Allowed Without Asking (all rules, unused ones split out), and Folders (allowed and always blocked).</div>
+        <div><div style="font:600 11px/1 ui-monospace,Menlo,monospace;color:#1a1a1a;margin-bottom:8px;letter-spacing:.3px">MOTION</div>Segments move with <code>.snappy</code> (150ms). A rule opens its editor inline with a 200ms rise. The Touch ID sheet scales in from 96% (250ms). An approval card’s “Edit in Settings” opens the Rules pane and pulses the rule’s outline twice.</div>
+        <div><div style="font:600 11px/1 ui-monospace,Menlo,monospace;color:#1a1a1a;margin-bottom:8px;letter-spacing:.3px">SWIFTUI</div><code>Settings</code> scene with <code>NavigationSplitView</code>; each pane a <code>Form</code> with <code>.formStyle(.grouped)</code>. <code>Picker(.segmented)</code> per action, bound to a <code>PermissionStore</code>. Loosening a high-risk action calls <code>LAContext.evaluatePolicy(.deviceOwnerAuthentication)</code> before writing.</div>
+      </div>
+    </div>
+    <div id="1b" style="display:flex;flex-direction:column;gap:12px">
+      <div style="display:flex;align-items:baseline;gap:8px;font:600 14px/1.3 -apple-system,system-ui,sans-serif"><a href="#1b" style="font:600 10.5px ui-monospace,Menlo,monospace;padding:3px 7px;background:rgba(0,0,0,.08);color:#1a1a1a;border-radius:5px;text-decoration:none">1b</a>One page per tool</div>
+      <div style="{{ themeVars }}position:relative;width:1060px;height:740px;border-radius:14px;background:{{ desk }};display:grid;place-items:center">
+        <dc-import name="Settings" variant="b" pane="{{ paneB }}" focus-rule="{{ fr }}" reduce-motion="{{ rm }}" demo-key="{{ dk }}" hint-size="980px,660px"></dc-import>
+      </div>
+      <div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:24px;width:1060px;font:400 12.5px/1.55 -apple-system,system-ui,sans-serif;color:rgba(0,0,0,.68)">
+        <div><div style="font:600 11px/1 ui-monospace,Menlo,monospace;color:#1a1a1a;margin-bottom:8px;letter-spacing:.3px">IDEA</div>Every tool is in the sidebar with its rule count. A tool’s page holds everything about it: a summary, its permissions, its rules, and for Files and Shell the folders. It matches how approval cards name the tool (“Shell · sudo”), so “Edit in Settings” lands on one page.</div>
+        <div><div style="font:600 11px/1 ui-monospace,Menlo,monospace;color:#1a1a1a;margin-bottom:8px;letter-spacing:.3px">MOTION</div>Panes cross-fade at 150ms when you switch tools; the header summary counts update in place. Reset only shows once a tool differs from its defaults.</div>
+        <div><div style="font:600 11px/1 ui-monospace,Menlo,monospace;color:#1a1a1a;margin-bottom:8px;letter-spacing:.3px">SWIFTUI</div><code>List(selection:)</code> sidebar over <code>Tool.allCases</code>; detail is <code>ToolSettingsView(tool:)</code> with three <code>Section</code>s. Rules filter by <code>rule.tool</code>. Folders are one shared <code>FolderAccess</code> list used by both Files and Shell.</div>
+      </div>
+    </div>
+    <div id="1c" style="display:flex;flex-direction:column;gap:12px">
+      <div style="display:flex;align-items:baseline;gap:8px;font:600 14px/1.3 -apple-system,system-ui,sans-serif"><a href="#1c" style="font:600 10.5px ui-monospace,Menlo,monospace;padding:3px 7px;background:rgba(0,0,0,.08);color:#1a1a1a;border-radius:5px;text-decoration:none">1c</a>Plain sentences on one page</div>
+      <div style="{{ themeVars }}position:relative;width:1060px;height:740px;border-radius:14px;background:{{ desk }};display:grid;place-items:center">
+        <dc-import name="Settings" variant="c" pane="{{ paneC }}" focus-rule="{{ fr }}" reduce-motion="{{ rm }}" demo-key="{{ dk }}" hint-size="980px,660px"></dc-import>
+      </div>
+      <div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:24px;width:1060px;font:400 12.5px/1.55 -apple-system,system-ui,sans-serif;color:rgba(0,0,0,.68)">
+        <div><div style="font:600 11px/1 ui-monospace,Menlo,monospace;color:#1a1a1a;margin-bottom:8px;letter-spacing:.3px">IDEA</div>One page, What It Can Do, written as sentences: “AI Agent <u>asks before it</u> runs commands with sudo.” The underlined part is a menu, and each choice shows the sentence it would make. Rules read the same way, with a usage bar. Search filters the whole page; chips jump to a tool.</div>
+        <div><div style="font:600 11px/1 ui-monospace,Menlo,monospace;color:#1a1a1a;margin-bottom:8px;letter-spacing:.3px">MOTION</div>Menus drop in at 200ms. When a choice changes, the sentence re-flows in place without moving the rows below. Search filters live, with no animation.</div>
+        <div><div style="font:600 11px/1 ui-monospace,Menlo,monospace;color:#1a1a1a;margin-bottom:8px;letter-spacing:.3px">SWIFTUI</div>Sentences are <code>Text</code> concatenation with an inline <code>Menu</code> styled <code>.menuStyle(.button)</code> in a <code>HStack</code> wrapped by a flow layout. Each <code>PermissionLevel</code> has <code>verbPhrase(for:)</code> so copy stays grammatical. <code>.searchable</code> on the scroll view.</div>
+      </div>
+    </div>
+  </div>
+  <p style="margin:28px 0 0;font:12.5px/1.5 -apple-system,system-ui,sans-serif;color:rgba(0,0,0,.55)">Try next: "go with <a href="#1b">1b</a>" · "<a href="#1b">1b</a> with the sentences from <a href="#1c">1c</a>" · "<a href="#1a">1a</a> but add usage bars to rules"</p>
+</section>
+</x-dc>
+<script type="text/x-dc" data-dc-script>
+class Component extends DCLogic {
+  state = { entry: 'default', dk: 0, rm: false, dark: false };
+  static L = "--fg-1:rgba(0,0,0,.85);--fg-2:rgba(0,0,0,.6);--fg-3:rgba(0,0,0,.3);--panel-bg:rgba(246,246,248,.8);--card-bg:rgba(255,255,255,.66);--input-bg:rgba(255,255,255,.9);--hover-bg:rgba(0,122,255,.08);--glass-stroke:rgba(60,60,67,.2);--glass-highlight:rgba(255,255,255,.4);--primary-blue:#007AFF;--success:#34C759;--warning:#FF9500;--danger:#FF3B30;--status-idle:#8E8E93;--status-thinking:#007AFF;--status-tool-call:#AF52DE;--status-streaming:#34C759;--status-complete:#34C759;--depth-base-shadow:0 12px 32px rgba(0,0,0,.22);--depth-surface-shadow:0 2px 8px rgba(0,0,0,.07);--depth-floating-shadow:0 9px 24px rgba(0,0,0,.16);--depth-surface-stroke:rgba(60,60,67,.14);--depth-floating-stroke:rgba(60,60,67,.22);color-scheme:light;";
+  static D = "--fg-1:rgba(255,255,255,.92);--fg-2:rgba(235,235,245,.66);--fg-3:rgba(235,235,245,.3);--panel-bg:rgba(34,34,37,.78);--card-bg:rgba(66,66,70,.5);--input-bg:rgba(44,44,47,.9);--hover-bg:rgba(10,132,255,.16);--glass-stroke:rgba(255,255,255,.13);--glass-highlight:rgba(255,255,255,.07);--primary-blue:#0A84FF;--success:#30D158;--warning:#FF9F0A;--danger:#FF453A;--status-idle:#98989D;--status-thinking:#0A84FF;--status-tool-call:#BF5AF2;--status-streaming:#30D158;--status-complete:#30D158;--depth-base-shadow:0 18px 44px rgba(0,0,0,.55);--depth-surface-shadow:0 3px 10px rgba(0,0,0,.3);--depth-floating-shadow:0 12px 28px rgba(0,0,0,.5);--depth-surface-stroke:rgba(255,255,255,.1);--depth-floating-stroke:rgba(255,255,255,.16);color-scheme:dark;";
+  renderVals() {
+    const S = this.state, seg = on => ({ bg: on ? '#fff' : 'transparent', fg: on ? '#1a1a1a' : 'rgba(0,0,0,.6)', sh: on ? '0 1px 2px rgba(0,0,0,.12)' : 'none' });
+    const fromCard = S.entry === 'card';
+    return {
+      dk: S.dk, rm: S.rm, fr: fromCard ? 'r2' : '',
+      paneA: fromCard ? 'rules' : '', paneB: fromCard ? 'tool:shell' : '', paneC: fromCard ? 'can' : '',
+      themeVars: S.dark ? Component.D : Component.L, desk: S.dark ? 'linear-gradient(160deg,#2B2F37,#141519)' : 'linear-gradient(160deg,#E7EAF0,#C9D0DB)',
+      entries: [['default', 'Default'], ['card', 'From an Approval Card']].map(([k, label]) => ({ label, ...seg(S.entry === k), on: () => this.setState(p => ({ entry: k, dk: p.dk + 1 })) })),
+      themes: [{ label: 'Light', ...seg(!S.dark), on: () => this.setState({ dark: false }) }, { label: 'Dark', ...seg(S.dark), on: () => this.setState({ dark: true }) }],
+      motion: [{ label: 'Full Motion', ...seg(!S.rm), on: () => this.setState({ rm: false }) }, { label: 'Reduced Motion', ...seg(S.rm), on: () => this.setState({ rm: true }) }],
+    };
+  }
+}
+</script>
+</body>
+</html>

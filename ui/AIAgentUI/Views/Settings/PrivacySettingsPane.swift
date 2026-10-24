@@ -1,0 +1,353 @@
+//
+//  PrivacySettingsPane.swift
+//  AIAgentUI
+//
+//  Redesign (T11) Settings › Privacy: memory (mode and this chat's saved memories), keep
+//  task receipts, the audit log, delete history, chats, web browsing and what's sent to
+//  Gemini.
+//
+//  Security (CLAUDE.md, CONFLICTS C11):
+//  - The audit log row is read-only status. There is no toggle and no delete: the log is
+//    append-only, encrypted and HMAC-chained, and it is never rewritten from the app.
+//  - "Delete all history" deletes chats (`session.delete_many`) and never audit entries.
+//    Its confirm says so.
+//  - "Sent to Gemini" is static and matches this repo: computer-use screenshots cover the
+//    target app only with secure fields blacked out (docs/computer-use.md §2.5), and prompts
+//    stay out of the audit log unless AI_AGENT_AUDIT_INCLUDE_PROMPT is set (default false).
+//
+
+import SwiftUI
+
+// MARK: - Memory items (memory.list / memory.delete)
+
+@MainActor
+protocol MemoryListing: AnyObject {
+    func listMemories(sessionId: String, limit: Int) async throws -> [IPCMemoryEntry]
+    func deleteMemory(sessionId: String, memoryId: String) async throws -> Bool
+}
+
+extension IPCClient: MemoryListing {}
+
+/// One chat's saved memories, read from and removed through the backend.
+@MainActor
+@Observable
+final class MemoryItemsModel {
+    struct Item: Identifiable, Equatable, Sendable {
+        let id: String
+        let text: String
+        let kind: String
+    }
+
+    enum State: Equatable, Sendable {
+        case idle, loading, loaded, unavailable(String), failed(String)
+    }
+
+    private(set) var items: [Item] = []
+    private(set) var state: State = .idle
+    private let service: (any MemoryListing)?
+
+    init(service: (any MemoryListing)?) {
+        self.service = service
+    }
+
+    func load(sessionId: String) async {
+        guard let service else {
+            state = .unavailable("Saved memories can’t be listed here yet.")
+            return
+        }
+        guard !sessionId.isEmpty else {
+            items = []
+            state = .loaded
+            return
+        }
+        state = .loading
+        do {
+            items = try await service.listMemories(sessionId: sessionId, limit: 100).map {
+                Item(id: $0.memoryId, text: $0.content, kind: $0.kind)
+            }
+            state = .loaded
+        } catch {
+            items = []
+            state = .failed(error.localizedDescription)
+        }
+    }
+
+    /// Removes one memory, then re-reads the list from the backend.
+    func remove(_ item: Item, sessionId: String) async -> Bool {
+        guard let service else { return false }
+        do {
+            let deleted = try await service.deleteMemory(sessionId: sessionId, memoryId: item.id)
+            await load(sessionId: sessionId)
+            return deleted
+        } catch {
+            state = .failed(error.localizedDescription)
+            return false
+        }
+    }
+}
+
+// MARK: - Pane
+
+struct PrivacySettingsPane: View {
+    @ObservedObject var appState: AppState
+    let actions: SettingsActions
+
+    @State private var memories: MemoryItemsModel
+    @State private var showMemories = false
+    @State private var sessionTitleDraft = ""
+    #if os(iOS)
+    @State private var showGrantedFoldersSheet = false
+    @State private var showGrantAutoTuneSheet = false
+    #endif
+
+    init(appState: AppState, actions: SettingsActions) {
+        self.appState = appState
+        self.actions = actions
+        _memories = State(initialValue: MemoryItemsModel(service: appState.memoryService))
+    }
+
+    // MARK: Copy
+
+    static let auditSub = "Every tool call, approval and denial, kept on this Mac and never rewritten. Your prompts are left out unless the backend is started with AI_AGENT_AUDIT_INCLUDE_PROMPT."
+    static let deleteSub = "Chats, with their messages, notes and memories. The audit log is kept."
+    static let sentToGeminiNote = "Only what a task needs, sent to the Gemini model you chose."
+    static let sentToGemini: [(icon: IconKey, sent: Bool, text: String)] = [
+        (.check, true, "Your messages, and the files, web pages and command output a task reads"),
+        (.check, true, "Screenshots of the app it’s operating during Computer Use: that app only, with password fields blacked out"),
+        (.check, true, "Saved memories, to find related ones, when Memory is on"),
+        (.x, false, "Never: other apps’ windows, the contents of password fields, or your audit log"),
+    ]
+
+    static func deleteMessage(chats: Int) -> String {
+        let noun = chats == 1 ? "1 chat" : "\(chats) chats"
+        return "This removes \(noun) from this Mac, with their messages, notes and memories. The audit log is kept: it can’t be deleted from the app."
+    }
+
+    private var memoryModeBinding: Binding<SessionMemoryMode> {
+        Binding(get: { appState.memoryMode }, set: { appState.setMemoryMode($0) })
+    }
+
+    private var browseRestrictionProfileBinding: Binding<BrowseRestrictionProfile> {
+        Binding(get: { appState.browseRestrictionProfile }, set: { appState.setBrowseRestrictionProfile($0) })
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            memorySection
+            chatsSection
+            webSection
+            #if os(iOS)
+            folderAccessSection
+            #endif
+            sentSection
+        }
+        .onAppear { sessionTitleDraft = appState.activeSessionTitle }
+        .onChange(of: appState.activeSessionTitle) { _, newValue in sessionTitleDraft = newValue }
+        .onChange(of: appState.activeSessionId) { _, newValue in
+            guard showMemories else { return }
+            Task { await memories.load(sessionId: newValue) }
+        }
+        #if os(iOS)
+        .sheet(isPresented: $showGrantedFoldersSheet) {
+            if #available(iOS 17.0, *) {
+                NavigationStack {
+                    GrantedFoldersSettingsView()
+                        .navigationBarTitleDisplayMode(.inline)
+                        .toolbar {
+                            ToolbarItem(placement: .cancellationAction) {
+                                Button("Done") { showGrantedFoldersSheet = false }
+                            }
+                        }
+                }
+            }
+        }
+        .sheet(isPresented: $showGrantAutoTuneSheet) {
+            if #available(iOS 17.0, *) {
+                NavigationStack {
+                    GrantAutoTuneAdminView()
+                        .navigationBarTitleDisplayMode(.inline)
+                        .toolbar {
+                            ToolbarItem(placement: .cancellationAction) {
+                                Button("Done") { showGrantAutoTuneSheet = false }
+                            }
+                        }
+                }
+            }
+        }
+        #endif
+    }
+
+    // MARK: Memory and History
+
+    private var memorySection: some View {
+        SettingsGroup(title: "Memory and History") {
+            SettingsFormRow(label: "Memory", sub: appState.memoryMode.description) {
+                SegmentedPill(selection: memoryModeBinding, segments: [
+                    .init(SessionMemoryMode.off, title: "Off"),
+                    .init(SessionMemoryMode.ephemeral, title: "This Session"),
+                    .init(SessionMemoryMode.on, title: "Always"),
+                ])
+                .fixedSize()
+                .accessibilityLabel("Memory")
+            }
+            SettingsRowDivider()
+            SettingsFormRow(label: "Saved memories", sub: "What it remembers in this chat") {
+                Button(showMemories ? "Hide" : "Show") {
+                    showMemories.toggle()
+                    if showMemories { Task { await memories.load(sessionId: appState.activeSessionId) } }
+                }
+                .buttonStyle(SettingsRowButtonStyle())
+                .accessibilityIdentifier("settings.memories.toggle")
+            }
+            if showMemories {
+                memoryList
+                    .transition(.riseIn())
+            }
+            SettingsRowDivider()
+            // STUB(T11): receipts and their retention don't exist in the backend — BACKEND.md R5, R12.
+            SettingsFormRow(label: "Keep task receipts", sub: "Undo needs the receipt") {
+                SettingsUnavailableCaption()
+            }
+            SettingsRowDivider()
+            // Read-only status (C11): no toggle, no delete. STUB(T11): live status — BACKEND.md R12 `audit.status`.
+            SettingsFormRow(label: "Audit log", sub: Self.auditSub) {
+                CapsuleBadge("READ ONLY", color: Theme.statusIdle, icon: .lock, size: .small)
+                    .accessibilityLabel("Read only")
+            }
+            .accessibilityIdentifier("settings.auditLog")
+            SettingsRowDivider()
+            SettingsFormRow(label: "Delete all history", sub: Self.deleteSub) {
+                Button("Delete…") { confirmDeleteHistory() }
+                    .buttonStyle(SettingsRowButtonStyle())
+                    .disabled(appState.sessions.isEmpty)
+                    .accessibilityIdentifier("settings.deleteHistory")
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var memoryList: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            switch memories.state {
+            case .loaded where memories.items.isEmpty:
+                SettingsNoticeRow(text: "Nothing saved in this chat.")
+            case .loaded:
+                ForEach(memories.items) { item in
+                    SettingsRowDivider()
+                    SettingsFormRow(label: item.text, sub: item.kind) {
+                        SettingsRemoveButton(accessibilityLabel: "Forget this memory") {
+                            Task {
+                                if await memories.remove(item, sessionId: appState.activeSessionId) {
+                                    actions.toast("Memory removed.")
+                                }
+                            }
+                        }
+                    }
+                    .padding(.leading, 12)
+                }
+            case .unavailable(let message), .failed(let message):
+                SettingsNoticeRow(text: message, icon: .info)
+            case .idle, .loading:
+                SettingsNoticeRow(text: "Loading memories…")
+            }
+        }
+    }
+
+    private func confirmDeleteHistory() {
+        let all = appState.sessions
+        guard !all.isEmpty else { return }
+        actions.confirm(SettingsSheetRequest(
+            icon: .trash,
+            tone: Theme.warning,
+            title: "Delete All History?",
+            message: Self.deleteMessage(chats: all.count),
+            confirmTitle: "Delete History",
+            onConfirm: {
+                Task { @MainActor in
+                    // Chats only (session.delete_many). The audit log is never touched (C11).
+                    await appState.deleteSessions(all)
+                    actions.toast("History deleted. The audit log was kept.")
+                }
+            }
+        ))
+    }
+
+    // MARK: Chats
+
+    private var chatsSection: some View {
+        SettingsGroup(title: "Chats", note: "Known sessions: \(appState.sessions.count)") {
+            SettingsFormRow(label: "Active Session", sub: appState.activeSessionTitle)
+            SettingsRowDivider()
+            HStack(spacing: 8) {
+                TextField("Session name", text: $sessionTitleDraft)
+                    .textFieldStyle(.roundedBorder)
+                    .accessibilityLabel("Session name")
+                Button("Rename") {
+                    let title = sessionTitleDraft
+                    Task {
+                        await appState.renameActiveSession(to: title)
+                        sessionTitleDraft = appState.activeSessionTitle
+                    }
+                }
+                .buttonStyle(SettingsRowButtonStyle())
+                .disabled(sessionTitleDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+            .padding(.vertical, 9)
+            .padding(.horizontal, 12)
+            SettingsRowDivider()
+            SettingsFormRow(label: "Sessions") {
+                Button("New Session") { Task { await appState.createNewSession() } }
+                    .buttonStyle(SettingsRowButtonStyle())
+                Button("Refresh") { Task { await appState.refreshSessions() } }
+                    .buttonStyle(SettingsRowButtonStyle())
+            }
+        }
+    }
+
+    // MARK: Web
+
+    private var webSection: some View {
+        SettingsGroup(title: "Web Browsing") {
+            SettingsFormRow(label: "Web browsing", sub: appState.browseRestrictionProfile.description) {
+                SettingsMenuPicker(
+                    title: "Web browsing",
+                    selection: browseRestrictionProfileBinding,
+                    options: BrowseRestrictionProfile.allCases,
+                    tag: { $0 },
+                    label: { $0.displayName }
+                )
+            }
+        }
+    }
+
+    // MARK: iOS folder grants
+
+    #if os(iOS)
+    private var folderAccessSection: some View {
+        SettingsGroup(title: "Folder Access") {
+            SettingsFormRow(icon: .folder, iconColor: Theme.accent, label: "Granted Folders") {
+                Button("Open") { showGrantedFoldersSheet = true }
+                    .buttonStyle(SettingsRowButtonStyle())
+                    .accessibilityIdentifier("settings.privacy.grantedFolders")
+            }
+            SettingsRowDivider()
+            SettingsFormRow(icon: .sliders, iconColor: Theme.accent, label: "Grant Cache Tuning") {
+                Button("Open") { showGrantAutoTuneSheet = true }
+                    .buttonStyle(SettingsRowButtonStyle())
+                    .accessibilityIdentifier("settings.privacy.grantAutoTune")
+            }
+        }
+    }
+    #endif
+
+    // MARK: Sent to Gemini
+
+    private var sentSection: some View {
+        SettingsGroup(title: "Sent to Gemini", note: Self.sentToGeminiNote) {
+            ForEach(Array(Self.sentToGemini.enumerated()), id: \.offset) { index, row in
+                if index > 0 { SettingsRowDivider() }
+                SettingsFormRow(icon: row.icon, iconColor: row.sent ? Theme.success : Theme.danger, label: row.text)
+            }
+        }
+    }
+}

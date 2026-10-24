@@ -239,34 +239,42 @@ private func makeModel(
 
 // MARK: - Keyboard policy
 
-/// The view's source with comment lines dropped (the guarantee is "no shortcut is declared").
-private func approvalCardViewSource() throws -> String {
+/// A card view source with comment lines dropped (the guarantee is "no shortcut is declared").
+private func approvalSource(_ file: String = "ApprovalCardView.swift") throws -> String {
     var url = URL(fileURLWithPath: #filePath)
     for _ in 0..<4 { url.deleteLastPathComponent() }   // .../ui
-    url.appendPathComponent("AIAgentUI/Views/Approval/ApprovalCardView.swift")
+    url.appendPathComponent("AIAgentUI/Views/Approval/\(file)")
     let source = try String(contentsOf: url, encoding: .utf8)
     return source.split(separator: "\n", omittingEmptySubsequences: false)
         .filter { !$0.trimmingCharacters(in: .whitespaces).hasPrefix("//") }
         .joined(separator: "\n")
 }
 
+// T05 (redesign): the card's buttons are an `EqualButtonRow`, whose only key binding is
+// Esc → Deny (T00, tested in Redesign/T00). The card files themselves still declare no
+// shortcut, and the buttons now can't take focus at ANY risk (C19, tighter than before).
+
 @Test @MainActor func highRiskHasNoKeyboardDefault() throws {
     let (high, _, _) = makeModel(risk: .high)
     #expect(high.buttonsFocusable == false)   // Space can't press them either
-    // No key approves or denies: the card declares no keyboard shortcut at all.
-    let source = try approvalCardViewSource()
-    #expect(!source.contains("keyboardShortcut"))
-    #expect(!source.contains("defaultAction"))
-    #expect(source.contains(".focusable(model.buttonsFocusable)"))
+    // No key approves: the card files declare no keyboard shortcut and no default action.
+    for file in ["ApprovalCardView.swift", "ApprovalCard.swift"] {
+        let source = try approvalSource(file)
+        #expect(!source.contains("keyboardShortcut"), "\(file)")
+        #expect(!source.contains("defaultAction"), "\(file)")
+        #expect(!source.contains("allowsKeyboardActivation: true"), "\(file)")
+    }
+    #expect(try approvalSource().contains("allowsKeyboardActivation: model.buttonsFocusable"))
 }
 
 @Test @MainActor func noRiskLevelLetsTheKeyboardApprove() throws {
-    let source = try approvalCardViewSource()
+    let source = try approvalSource()
     #expect(!source.contains("keyboardShortcut"))
-    // Medium and low still take a click (and may be focused for VoiceOver).
-    let (medium, _, _) = makeModel(risk: .medium)
-    let (low, _, _) = makeModel(risk: .low)
-    #expect(medium.buttonsFocusable && low.buttonsFocusable)
+    // No risk level makes a decision button focusable (C19).
+    for risk in [ApprovalRisk.low, .medium, .high] {
+        let (model, _, _) = makeModel(risk: risk)
+        #expect(model.buttonsFocusable == false)
+    }
 }
 
 @Test func unknownOrMissingRiskIsTreatedAsHigh() {

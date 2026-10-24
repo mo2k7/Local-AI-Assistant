@@ -1,0 +1,105 @@
+# First run (variant a) — copy deck
+
+Every user-facing string literal in the component logic, in source order, verbatim. `${...}` marks interpolated values. Template-literal copy (labels typed directly in markup) is in Onboarding.anatomy.md as quoted text.
+
+- Checking with Google…
+- That key wasn’t accepted. Check that it was copied in full.
+- Key works. Saved to your login keychain.
+- Get a free key at aistudio.google.com › Get API key.
+- Not included. Tasks here will ask first.
+- Can read, move, rename and copy. Trash always asks.
+- Can read and search, never change
+- Read Only
+- Read and Change
+- Lets Computer Use click and type in other apps. Any key or mouse move from you pauses it.
+- Screen Recording
+- Lets it see the window it’s operating. Only during Computer Use, never stored.
+- Shows task receipts and approval requests while the panel is hidden.
+- Open System Settings
+- That works. The panel opens wherever you are.
+- Press ⌥ Space now to try it
+- Shows each step as it works
+- You see the plan, every command and every file it touches, and can correct it mid-task.
+- Asks before anything risky
+- Moving files, running commands and using other apps wait for you. High-risk steps need Touch ID.
+- Every task ends with a receipt
+- Undo any change, any time, while the file is still where the task left it.
+- Moving or renaming files, installing packages, using another app.
+- Trash, sudo, payments, System Settings. Always asks, with Touch ID.
+- Good afternoon
+- AI Agent does things with the files and apps on this Mac when you ask in plain words. Setup takes about two minutes.
+- Connect Gemini
+- STEP 1 OF 5
+- AI Agent uses Google Gemini to understand requests and plan the steps. Files are only sent when a task reads them.
+- STEP 2 OF 5
+- Choose the folders it can use
+- It reads and changes files only inside these. Anything else asks first. ~/Library, ~/.ssh and keychains are always off limits.
+- Mac Permissions
+- STEP 3 OF 5 · OPTIONAL
+- Mac permissions
+- Only needed for Computer Use and notifications. Skip them and it asks the first time a task needs one.
+- How It Asks
+- STEP 4 OF 5
+- How it asks
+- STEP 5 OF 5
+- Open it from anywhere
+- The panel floats over every app and snaps to the edge of the screen you drag it to.
+- You’re set up
+- Gemini is connected, ${nF} folder${nF === 1 ? '' : 's'} ${nF === 1 ? 'is' : 'are'} allowed and ${nP} of 3 Mac permissions are granted. Try one of these, or ask in your own words.
+- Tidy my Downloads folder
+- Summarize PHYS210-Syllabus.pdf
+- Find screenshots older than a month
+- Open AI Agent
+- Get Started
+- Skip for Now
+- Check your key first
+- Needed to start
+- ${nF} folder${nF === 1 ? '' : 's'}
+- ${nF} suggested
+- ${nP} of 3 granted
+- Optional, for Computer Use
+- About 30 seconds
+- ⌥ Space works
+- ⌥ Space
+- Choose folders
+- Got It
+- Setup · ${nd} of 5
+- Ask me anything…
+- Connect Gemini to start
+- ONE THING FIRST
+- AI Agent uses Google Gemini to understand what you ask. That’s the only setup. Folders and Mac permissions are asked for the first time a task needs them.
+- Start Using AI Agent
+- Nothing else is set up yet. When a task needs a folder or permission, it asks right there.
+- Submit my lab report on Canvas
+- Understood: sort Downloads into folders
+- NEEDS A FOLDER
+- Allow access to ~/Downloads?
+- This task needs to read the files in Downloads and move them. AI Agent can’t see any of your folders yet.
+- Moving files still shows you the plan first. Change folders anytime in Settings › Folders.
+- Not Now
+- Allow Folder
+- Paused. It needs ~/Downloads to continue.
+- Nothing was read.
+- Allowed ~/Downloads (${dl.a === 'rw' ? 'Read and Change' : 'Read Only'})
+- Saved to Settings › Folders. It won’t ask again for this folder.
+- Scanned 48 files
+- Plan ready: 48 changes into 5 folders
+- Nothing has moved yet.
+- Review Plan
+- Try Computer Use next
+- Submit Lab Report
+- Understood: upload Lab-report-final.pdf to PHYS 210 on Canvas in Safari
+- NEEDS MAC PERMISSIONS
+- Computer Use needs 2 permissions
+- To use Safari for you, macOS has to let AI Agent see the window and control the pointer. You grant these once, in System Settings.
+- You can take over at any time: moving the mouse or pressing a key pauses it.
+- Grant both first
+- Paused. Computer Use needs Accessibility and Screen Recording.
+- You can upload it yourself, or grant them when ready.
+- Grant Now
+- Permissions granted
+- It won’t ask for these again. Turn them off in System Settings › Privacy & Security.
+- Opening Safari at canvas.ubc.ca
+- Step 1 of 6 · Computer Use
+- Start Over
+- Not connected

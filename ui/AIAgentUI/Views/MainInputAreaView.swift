@@ -2,166 +2,128 @@
 //  MainInputAreaView.swift
 //  AIAgentUI
 //
+//  Redesign T02: hosts the composer (Surface 02 · 1b) and wires it to the
+//  existing app paths. Isolated from `MainPanelView` so typing and streaming
+//  don't re-render the panel root.
+//
 
 import SwiftUI
-import UniformTypeIdentifiers
 
-/// Isolated input area extracted from MainPanelView.
-/// Prevents text input typing and ChatState mutations from re-rendering the root app window.
+#if os(macOS)
+import AppKit
+#elseif os(iOS)
+import UIKit
+#endif
+
 struct MainInputAreaView: View {
     @ObservedObject var appState: AppState
     @ObservedObject var chatState: ChatState = .shared
+    @ObservedObject var recorder: TimelineRunRecorder
     @Binding var isFileDropTargeted: Bool
-
-    @State private var showFilePicker: Bool = false
+    @Binding var showFilePicker: Bool
+    /// Esc may also stop a run (false while an overlay, alert or popover owns Esc).
+    var allowsEscapeToStop: Bool = false
 
     var body: some View {
-        VStack(spacing: ThemeConstants.spacingXS) {
-            // Error message if present
-            if let error = appState.lastError, chatState.status.isError {
-                errorBanner(error)
-            }
-
-            if isFileDropTargeted {
-                HStack(spacing: ThemeConstants.spacingS) {
-                    Image(systemName: "square.and.arrow.down")
-                        .foregroundColor(.primaryBlue)
-                    Text("Drop files to attach them to this request")
-                        .font(.caption)
-                        .foregroundColor(.textSecondary)
-                    Spacer()
-                }
-                .padding(ThemeConstants.spacingS)
-                .background(Color.primaryBlue.opacity(0.08))
-                .clipShape(RoundedRectangle(cornerRadius: ThemeConstants.cornerRadiusSmall))
-            }
-
-            if !appState.droppedFilePaths.isEmpty {
-                droppedFilesSection
-            }
-
-            InputContextBar(
-                executionMode: appState.executionMode,
-                status: chatState.status,
-                browseProfile: appState.browseRestrictionProfile,
-                accentColor: inputAccentColor
-            )
-            
-            // Input field with mode-aware accent color and busy pulse
-            InputField(
-                text: $chatState.currentInput,
-                placeholder: inputPlaceholderText,
-                isDisabled: chatState.status.isBusy || appState.isSendingPrompt || appState.isSessionHistoryLoading,
-                accentColor: inputAccentColor,
-                isBusy: chatState.status.isBusy,
-                onAttach: {
-                    showFilePicker = true
-                },
-                onSubmit: {
-                    Task {
-                        await appState.sendPrompt()
-                    }
-                }
-            )
-        }
-        .padding(ThemeConstants.spacingM)
+        ComposerView(
+            text: $chatState.currentInput,
+            state: agentState,
+            mode: appState.executionMode,
+            deepThink: appState.deepThinkEnabled,
+            attachments: attachments,
+            context: context,
+            isInputBlocked: appState.isSessionHistoryLoading,
+            allowsEscapeToStop: allowsEscapeToStop,
+            hostBanner: hostBanner,
+            onDismissHostBanner: isFileDropTargeted ? nil : { appState.lastError = nil },
+            actions: actions,
+            externalFocusRequest: chatState.composerFocusRequest
+        )
         #if os(iOS)
         .padding(.bottom, ThemeConstants.spacingXS) // Extra clearance above the home indicator
         #endif
-        .transaction { $0.animation = nil }
-        .fileImporter(
-            isPresented: $showFilePicker,
-            allowedContentTypes: [.item],
-            allowsMultipleSelection: true
-        ) { result in
-            switch result {
-            case .success(let urls):
-                appState.addDroppedFiles(urls: urls)
-            case .failure(let error):
-                let message = "Failed to select files: \(error.localizedDescription)"
-                appState.lastError = message
-                // The error banner is gated on `chatState.status.isError`,
-                // so also flip the status into an error state — otherwise
-                // setting `lastError` alone never surfaces the banner (M-9).
-                chatState.status = .error(message: message)
-            }
+    }
+
+    // MARK: State
+
+    private var agentState: ComposerAgentState {
+        let pendingCard = TimelineLive.pendingApproval(
+            toolCall: chatState.currentToolCall, isCancellationInFlight: chatState.isCancellationInFlight)
+        return ComposerAgentState.derive(
+            status: chatState.status,
+            hasPendingApproval: pendingCard != nil || appState.pendingDestructiveToolCall != nil,
+            isSending: appState.isSendingPrompt)
+    }
+
+    private var attachments: [ComposerAttachment] {
+        appState.droppedFilePaths.map { path in
+            var isDirectory: ObjCBool = false
+            let exists = FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory)
+            return ComposerAttachment(
+                id: path, label: URL(fileURLWithPath: path).lastPathComponent,
+                isFolder: exists && isDirectory.boolValue)
         }
     }
 
-    /// Mode-aware accent color for the input border
-    private var inputAccentColor: Color {
-        appState.executionMode.config.themeColor
+    private var lastUserRow: MessageRowModel? {
+        chatState.messageRows.last { $0.role == .user }
     }
 
-    private var inputPlaceholderText: String {
-        appState.executionMode.config.placeholderText
+    private var lastReply: String? {
+        guard let row = chatState.messageRows.last(where: { $0.role == .assistant }), !row.isStreaming
+        else { return nil }
+        let text = row.content.trimmingCharacters(in: .whitespacesAndNewlines)
+        return text.isEmpty ? nil : text
     }
-    
-    private var droppedFilesSection: some View {
-        VStack(alignment: .leading, spacing: ThemeConstants.spacingXS) {
-            HStack {
-                Text("Attached Paths (\(appState.droppedFilePaths.count))")
-                    .font(.caption)
-                    .foregroundColor(.textSecondary)
-                Spacer()
-                Button("Clear") {
-                    appState.clearDroppedFiles()
+
+    private var context: ComposerContext {
+        let last = lastUserRow
+        return ComposerContext(
+            mode: appState.executionMode,
+            deepThink: appState.deepThinkEnabled,
+            agentState: agentState,
+            lastMessage: last?.content,
+            lastMessageAge: last.map { ComposerCopy.age(of: $0.timestamp) },
+            clipboardPreview: nil,
+            hasReplyToSave: lastReply != nil)
+    }
+
+    private var hostBanner: ComposerBanner? {
+        if isFileDropTargeted { return .dropTarget("Drop files to attach them to this request") }
+        if let error = appState.lastError, chatState.status.isError { return .error(error) }
+        return nil
+    }
+
+    // MARK: Actions (existing app paths only)
+
+    private var actions: ComposerActions {
+        ComposerActions(
+            send: { edited in
+                if edited { recorder.noteNextRunIsEdit() }
+                Task { await appState.sendPrompt() }
+            },
+            stop: {
+                recorder.noteStopRequested()
+                Task { await appState.cancel() }
+            },
+            setMode: { appState.setExecutionMode($0) },
+            toggleDeepThink: { appState.setDeepThinkEnabled(!appState.deepThinkEnabled) },
+            removeAttachment: { appState.removeDroppedFile(path: $0) },
+            chooseFiles: { showFilePicker = true },
+            clipboardText: {
+                #if os(macOS)
+                NSPasteboard.general.string(forType: .string)
+                #else
+                UIPasteboard.general.string
+                #endif
+            },
+            openTerminal: { ShellState.shared.isDrawerOpen = true },
+            noteFromReply: { done in
+                guard let reply = lastReply else { return }
+                appState.createNote(content: reply) { note in
+                    MainActor.assumeIsolated { done(note.title) }
                 }
-                .font(.caption2)
-                .buttonStyle(.plain)
-                .foregroundColor(.statusError)
             }
-
-            ForEach(appState.droppedFilePaths, id: \.self) { path in
-                HStack(spacing: ThemeConstants.spacingXS) {
-                    Image(systemName: "doc")
-                        .foregroundColor(.primaryBlue)
-                    Text(URL(fileURLWithPath: path).lastPathComponent)
-                        .font(.caption2)
-                        .lineLimit(1)
-                        .foregroundColor(.textPrimary)
-                    Spacer(minLength: ThemeConstants.spacingXS)
-                    Text(path)
-                        .font(.caption2)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                        .foregroundColor(.textTertiary)
-                    Button(action: { appState.removeDroppedFile(path: path) }) {
-                        Image(systemName: "xmark.circle.fill")
-                            .foregroundColor(.textTertiary)
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-        }
-        .padding(ThemeConstants.spacingS)
-        .glassSurface(cornerRadius: ThemeConstants.cornerRadiusSmall)
-    }
-    
-    private func errorBanner(_ message: String) -> some View {
-        HStack(spacing: ThemeConstants.spacingS) {
-            Image(systemName: "exclamationmark.triangle.fill")
-                .foregroundColor(.statusError)
-            
-            Text(message)
-                .font(.caption)
-                .foregroundColor(.statusError)
-            
-            Spacer()
-            
-            Button(action: { appState.lastError = nil }) {
-                Image(systemName: "xmark")
-                    .font(.caption)
-                    .foregroundColor(.statusError)
-            }
-            .buttonStyle(.plain)
-        }
-        .padding(ThemeConstants.spacingS)
-        .background(Color.statusError.opacity(0.08))
-        .clipShape(RoundedRectangle(cornerRadius: ThemeConstants.cornerRadiusSmall))
-        .overlay(
-            RoundedRectangle(cornerRadius: ThemeConstants.cornerRadiusSmall)
-                .stroke(Color.statusError.opacity(0.18), lineWidth: 0.8)
         )
     }
 }

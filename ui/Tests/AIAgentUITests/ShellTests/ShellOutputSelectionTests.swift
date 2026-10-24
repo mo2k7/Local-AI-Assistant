@@ -35,7 +35,7 @@ import Testing
         }
         #expect(collector.modelOutput.contains("src/main.c:7: error: token [REDACTED:"))
         #expect(!collector.modelOutput.contains(token))
-        #expect(collector.truncated > 1_000_000)
+        #expect(collector.truncated == 0) // rolling drawer no longer drops at 1 MiB
         #expect(collector.modelOutputTruncatedBytes == 0)
         #expect(collector.modelOutputHasGaps)
         #expect(collector.modelOutputOmittedBytes > 1_000_000)

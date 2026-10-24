@@ -26,6 +26,8 @@ import UIKit
 struct TerminalDrawerView: View {
     @ObservedObject var state: ShellState
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// Set by the window that hosts the Terminal tab (T13); the drawer then offers to open it.
+    @Environment(\.openTerminalPanel) private var openTerminalPanel
 
     /// Tallest the open drawer's scrolling body gets.
     static let maxBodyHeight: CGFloat = 220
@@ -69,6 +71,26 @@ struct TerminalDrawerView: View {
     // MARK: Header
 
     private var header: some View {
+        HStack(spacing: 0) {
+            headerToggle
+            if let openTerminalPanel {
+                // The full Terminal tab (T06 `TerminalPanelView`), placed by T13's window.
+                Button { openTerminalPanel() } label: {
+                    Icon(.open, size: 11, weight: .semibold)
+                        .foregroundStyle(Theme.fg2)
+                        .frame(width: 24, height: 24)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("Open Terminal Panel")
+                .accessibilityLabel("Open Terminal Panel")
+                .accessibilityIdentifier("terminal.openPanel")
+                .padding(.trailing, ThemeConstants.spacingS)
+            }
+        }
+    }
+
+    private var headerToggle: some View {
         Button {
             state.isDrawerOpen.toggle()
         } label: {
@@ -180,6 +202,20 @@ struct TerminalDrawerView: View {
                 .foregroundColor(.textSecondary)
         }
         .accessibilityIdentifier("terminal.history")
+    }
+}
+
+// MARK: - Opening the Terminal tab
+
+private struct OpenTerminalPanelKey: EnvironmentKey {
+    static let defaultValue: (@MainActor @Sendable () -> Void)? = nil
+}
+
+extension EnvironmentValues {
+    /// Opens the full window's Terminal tab. Nil (the default) hides the drawer's button.
+    var openTerminalPanel: (@MainActor @Sendable () -> Void)? {
+        get { self[OpenTerminalPanelKey.self] }
+        set { self[OpenTerminalPanelKey.self] = newValue }
     }
 }
 

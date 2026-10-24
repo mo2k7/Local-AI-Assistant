@@ -58,14 +58,14 @@ final class ShellProcess: @unchecked Sendable {
     /// (Ruling 56: a FRESH process per command, so functions / aliases / shell
     /// options never persist; the app carries cwd + filtered env between runs).
     static func launch(script: String, environment: [String: String], workingDirectory: String?,
-                       childFd3: Int32? = nil, disclaim: @escaping DisclaimedSpawn.Disclaim,
+                       childFd3: Int32? = nil, childFd4: Int32? = nil, disclaim: @escaping DisclaimedSpawn.Disclaim,
                        profile: (String) -> String) -> Result<ShellProcess, ShellLaunchError> {
         guard let (master, slave, tty) = openTerminal() else { return .failure(.pty) }
         let arguments = ["/usr/bin/sandbox-exec", "-p", profile(tty),
                          "/bin/bash", "--noprofile", "--norc", "-c", script]
         return finishLaunch(path: "/usr/bin/sandbox-exec", arguments: arguments, environment: environment,
                             workingDirectory: workingDirectory, master: master, slave: slave, tty: tty,
-                            childFd3: childFd3, disclaim: disclaim)
+                            childFd3: childFd3, childFd4: childFd4, disclaim: disclaim)
     }
 
     /// Ruling 77f: a one-shot ARGV (no shell) under `sandbox-exec` on its own PTY.
@@ -127,13 +127,14 @@ final class ShellProcess: @unchecked Sendable {
 
     private static func finishLaunch(path: String, arguments: [String], environment: [String: String],
                                      workingDirectory: String?, master: Int32, slave: Int32, tty: String,
-                                     childFd3: Int32? = nil, disclaim: @escaping DisclaimedSpawn.Disclaim)
+                                     childFd3: Int32? = nil, childFd4: Int32? = nil,
+                                     disclaim: @escaping DisclaimedSpawn.Disclaim)
         -> Result<ShellProcess, ShellLaunchError> {
         defer { close(slave) }          // after the spawn: the child holds its own copy by then
         let env = environment.map { "\($0.key)=\($0.value)" }.sorted()
         let spawned = DisclaimedSpawn.spawn(path: path, arguments: arguments, environment: env,
                                             stdio: .terminal(path: tty), workingDirectory: workingDirectory,
-                                            childFd3: childFd3, disclaim: disclaim)
+                                            childFd3: childFd3, childFd4: childFd4, disclaim: disclaim)
         switch spawned {
         case .success(let pid):
             let process = ShellProcess(pid: pid, master: master, ttyPath: tty)

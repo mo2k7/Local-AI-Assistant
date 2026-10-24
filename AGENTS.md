@@ -7,7 +7,9 @@ for deep context.
 ## Commands
 
 ```bash
-poetry install                           # deps (Python 3.13+)
+poetry install                           # deps into in-project .venv (Python 3.13 required)
+poetry run playwright install webkit      # browser for browse_web JS rendering
+poetry env use python3.13 && poetry install   # recreate .venv if it breaks (see Environment)
 poetry run pytest                        # run tests (coverage auto-enabled)
 poetry run pytest tests/unit/test_X.py   # single file
 poetry run ruff check .                  # lint
@@ -16,7 +18,7 @@ poetry run mypy agent_host               # type-check (tests/ and ui/ excluded)
 ./scripts/run_backend.sh                 # start Python WebSocket backend
 ./scripts/run_frontend.sh                # build + launch SwiftUI app
 ./scripts/run_all.sh                     # stress harness (both sides)
-./scripts/manage-daemon.sh {start|stop}  # launchd daemon control
+./scripts/manage-daemon.sh {install|start|stop|status}  # launchd daemon (install renders the plist for this checkout)
 ```
 
 ## Architecture — Hexagonal Rings (STRICT)
@@ -41,8 +43,8 @@ The LLM is treated as an **untrusted principal**. Do not weaken these without ex
 - Tool inputs validated against `schemas/*.json` — never route around `tools/executor.py`.
 - `browse_web` enforces SSRF prevention (DNS-over-HTTPS, private-IP block, redirect audit). JS rendering runs WebKit
   behind a local SSRF proxy; WebRTC/sockets are removed in every realm and a startup canary refuses to render if
-  WebKit exposes an unreviewed network global. `sandbox-exec` does NOT cover WebKit's XPC networking process. The
-  per-domain rate limit counts top-level navigations and redirects, never a render's sub-resources (Ruling 81c).
+  WebKit exposes an unreviewed network global (after a Playwright upgrade, review and regenerate with
+  `scripts/webkit_globals_allowlist.py --write`). `sandbox-exec` does NOT cover WebKit's XPC networking process.
 - Audit log is append-only, AES-256-GCM encrypted, HMAC-chained — do not rewrite history.
 - `files apply` (any change on disk) runs only after the owner approves that exact reviewed plan (T0 `ApprovalPort`);
   a read grant never authorizes apply. `files` never writes the shell's protected paths without Touch ID (Ruling
@@ -53,8 +55,10 @@ The LLM is treated as an **untrusted principal**. Do not weaken these without ex
   existing `.git` or anything in one (overwrite) needs Touch ID and says "Replaces the git settings of <repo>"
   (Ruling 83f). A plan touching more than 10 protected locations is refused before any card (Ruling 83i), so in
   practice replacing a real repo's `.git` (about 22 entries) is refused, not carded (83j). A Touch ID approved op
-  keeps file modes (83g). iCloud Drive and `~/Library/CloudStorage` are
-  ordinary files, not `~/Library`, and `files find` searches them (Rulings 83e, 83h). The change engine re-checks every op at run time, and every entry
+  keeps file modes (83g). iCloud Drive (`com~apple~CloudDocs`) and CloudStorage provider folders are
+  ordinary files, not `~/Library`, and `files find` searches only those (Rulings 83e, 83h, 84c addendum); other
+  apps' iCloud containers (the rest of `~/Library/Mobile Documents`) and the bare `CloudStorage` level stay
+  `~/Library`. The change engine re-checks every op at run time, and every entry
   a tree copy or move writes (Ruling 83d), fd-relative and without following links; a move is staged under a
   hidden name and judged before it lands (put back, else quarantined to the Trash, on a stop), and a
   cross-volume move is a checked copy, then the original to the Trash. `files` never creates symlinks or plants
@@ -62,16 +66,15 @@ The LLM is treated as an **untrusted principal**. Do not weaken these without ex
   members included) asks on a card first (Ruling 81b).
 - `shell`: every command is a fresh `bash -c` under `sandbox-exec` (writes only inside allowed roots; `.git`
   config/hooks, `.envrc`, home dotfiles and `~/Library` denied; network off; signals confined). Risky commands get an
-  approval card; outside-root writes, protected `.git` paths and `sudo` need Touch ID; network needs an approval
-  card. The model's text comes from one redaction pass over the RAW output. Contract: `docs/shell-protocol.md`.
-- IPC rate limits are per connection: run replies (`shell.*` run messages, `computer.screen_state`/`act_result`)
-  share a 2,000-per-10 s bucket, the owner's `tool.confirm`/`computer.control`/`computer.stop` have their own,
-  every other RPC keeps 30 per 10 s (Rulings 76h/76i).
+  approval card; outside-root writes, protected `.git` paths and `sudo` need Touch ID (`sudo` runs as
+  `privileged_argv`); network needs an approval card (Touch ID only for computer use's elevated `run_shell`, Ruling
+  75; Ruling 76a). The model's text comes from one redaction pass over the RAW output (`shell.done.output`), never
+  from the drawer stream. Contract: `docs/shell-protocol.md`.
+- IPC rate limits are per connection (Rulings 76h/76i): run replies (`shell.*` run messages,
+  `computer.screen_state`/`act_result`) share a 2,000-per-10 s bucket, the owner's `tool.confirm`/`computer.control`/
+  `computer.stop` have their own, every other RPC keeps 30 per 10 s.
 - Secure defaults: `audit_include_prompt=false`, TLS verify on; opening apps/files is a carded shell `open`.
   Flipping these requires explicit env opt-in.
-- Retired tools — never reintroduce them: `open_item`, `apply_ops`, `plan_ops`, `search_files`, `read_document`,
-  the planner (`unified-planning`) and `generate_image`. Files work goes through `files`
-  (find/read/info/propose/apply plus small direct changes), commands through `shell`.
 
 ## Code Style
 
@@ -88,7 +91,23 @@ The LLM is treated as an **untrusted principal**. Do not weaken these without ex
 
 ## Environment
 
+- Python **3.13** venv, in-project at `.venv/` (`poetry.toml` sets `in-project = true`).
+  On the iCloud checkout `.venv` is a symlink to `.venv.nosync/`. iCloud never syncs
+  `*.nosync` names, so it can't offload the env's files, which would make imports hang.
+  `start_latest_app.sh` sets this up, and moves a real `.venv` there once.
+  If the env breaks (e.g. Homebrew Python upgrade, or console-script shims pointing at an
+  old project path after the folder moved), recreate it:
+  `rm -rf .venv .venv.nosync && python3.13 -m venv .venv.nosync && ln -s .venv.nosync .venv && poetry install`
+  (or delete both and let `start_latest_app.sh` rebuild it).
+- The app build (`start_latest_app.sh`/`run_frontend.sh`) writes to
+  `~/Library/Caches/com.aiagent.AIAgentApp/swift-build`, not `ui/.build`. It is incremental;
+  `--clean` wipes it, and a failed incremental build is retried once from clean.
 - `.env` required (`GOOGLE_API_KEY`); see `.env.example` for all `AI_AGENT_*` flags.
+  The backend validates the key at startup by listing models live, so it needs network
+  and a valid key to start.
+- Tests never load `.env`: `tests/conftest.py` sets `PYTHON_DOTENV_DISABLED=1`, scrubs
+  inherited `AI_AGENT_*` vars, points writable stores at temp dirs, and fails the session
+  if a tracked security file (`.ai-agent-security/`, `browse_web/data/*.json`) changed.
 - macOS Keychain backs master keys — tests must not touch production Keychain entries.
 
 ## Frontend (`ui/`)
@@ -103,4 +122,21 @@ The LLM is treated as an **untrusted principal**. Do not weaken these without ex
 - Three execution modes (`Direct` / `Plan` / `Teacher`) live in `adapters/modes/`; Plan Mode has a clarification → discovery → plan → approval → apply state machine — don't short-circuit it.
 - `files apply` uses trash-based deletion (never hard delete) and keeps an expiring undo — preserve this safety net.
 - Poetry, not pip — don't add `requirements.txt`.
-- Computer use is the live loop (`agent_host/computer_use/live_session.py` and the Swift `ComputerUse/Live/`). Every step goes through perceive, plan, `actions.validate_action`, `Guard.check`, a fresh-perceive pre-check, audit-before-act, act and post-check; the owner approves the task first (`tool.confirm`). Guard cards are approved only by a real click on the overlay, plus Touch ID for shell, credential, purchase, delete, permission and settings. `run_shell` is classified by the chat shell's classifier, runs in a sandboxed `ShellSession`, and needs the app's `ShellApprovalLatch` to hold the exact approved command and rights; refused commands never run and count toward the refused-in-a-row limit. Screenshots go to Google but cover the target app only, with secure fields redacted. ⌘⌥Esc halts locally. Never route an act around the guard or the pre-check. See `CLAUDE.md` and `docs/computer-use.md`.
+- Computer use is the **live loop** (`agent_host/computer_use/live_session.py` and the Swift `ComputerUse/Live/`). Every step goes through perceive, plan on the owner's selected model only, `actions.validate_action`, `Guard.check`, a fresh-perceive pre-check (same app/host, targets and verdict), audit-before-act, act, and post-check. Tasks start from chat and the owner approves the task first (`tool.confirm`). `computer.start` is a backend-internal/test entry that the app's gate refuses.
+  - **Guard cards** (8 categories) are approved only by a provably real click on the overlay. Touch ID or the login password is also required for shell, credential, purchase, delete, permission and settings (`owner_auth`). Denials are sticky; they are keyed on the target, the physical click point and the landing element. Never route an act around the guard or the pre-check.
+  - **Shell:** `run_shell` runs in the computer-use session's own sandboxed `ShellSession` (the chat shell's engine, `ComputerUseShell`), TCC-disclaimed, process group killed on timeout, Stop and session end; 60 s cap or the act's expiry. The backend classifies each command with the chat shell's classifier; any right beyond the default sandbox (network, exact outside-root write paths, `open`) is shown in full on the SHELL card (one path per line, at most 8; Allow arms only after the details are read to the end, Ruling 75b) and approved with Touch ID for that one elevated run (Ruling 28: fixed base env, never carried exports); sudo and refused commands never run; only a plain `git init <dir>`/`git clone <url> <dir>` may create a `.git`, and only one simple git command with a safe setting may write an existing repository's `.git/config` — both run as argv without a shell (Rulings 77f/77g); no other run gets a grant to any repository auto-run file. The app's `ShellApprovalLatch` must hold the exact command bytes plus exactly those rights. The model sees only `ShellRunResult.modelOutput`, redacted again by the backend and capped at 4000 chars; the audit gets the exit status/signal, duration and output size only (protocol C19).
+  - **Screenshots** go to Google but cover the target app only. Secure fields are redacted on every perceive, and the image is dropped (`""`) if redaction can't complete.
+  - **Owner input** (any untagged input) takes over; ⌘⌥Esc halts the app locally and denies pending cards.
+  - Typed and credential text is never stored in the audit log. The wire contract is `docs/computer-use-live-protocol.md` (keep the fixtures and its doc tests in sync). See `docs/computer-use.md`.
+
+## Redesign and backend plan
+
+- The SwiftUI redesign is merged. Its UI rules are appended to `CLAUDE.md` under "## Redesign";
+  design↔repo security rulings are in `handoff/status/CONFLICTS.md` (never weaken them).
+- **Backend work to finish the app is planned in `docs/backend-plan/`.** Start at
+  `docs/backend-plan/README.md`; `docs/backend-plan/00-architecture.md` is binding.
+- Every remaining UI stub is listed in `handoff/status/STUBS.md`; remove a stub only in the work
+  package that makes its feature live.
+
+> `AGENTS.md` mirrors `CLAUDE.md` (the repository rules) for agents that read this file. When the
+> two differ, `CLAUDE.md` is the source of truth; update both together.

@@ -33,6 +33,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Prevents duplicate toggles when multiple hotkey paths fire for one keypress
     private var lastToggleUptime: TimeInterval = 0
     private let toggleDebounceInterval: TimeInterval = 0.25
+
+    /// ⌘K → palette while the panel is key, else the panel; fallbacks → the panel (T13).
+    private lazy var hotkeyRouter = PanelHotkeyRouter(
+        isPanelKey: { FloatingPanelController.shared.isKeyAndVisible },
+        isSetupOpen: { OnboardingWindowController.shared.isOpen },
+        togglePanel: { [weak self] in self?.togglePanel() },
+        togglePalette: { AppNavigation.shared.palette.toggle() }
+    )
+
+    /// ⌘⌥N opens and closes the notes drawer while the app is active (T08 Q1).
+    private var notesShortcutMonitor: Any?
     
     /// Reference to the app state
     private var appState: AppState {
@@ -58,10 +69,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         // Configure app to be an agent (no dock icon by default)
         configureAppBehavior()
-        
-        // Check and request permissions
-        checkPermissions()
-        
+
         // Re-register global hotkey when Accessibility is granted mid-session
         permissionsManager.onPermissionChange = { [weak self] permissionType, newStatus in
             guard self != nil, permissionType == .accessibility, newStatus == .authorized else { return }
@@ -77,14 +85,78 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         // Register global hotkey (Cmd+K)
         setupGlobalHotkey()
-        
+
+        // Redesign wiring: run events, windows, notifications, ⌘⌥N (T13)
+        setupRedesignWiring()
+
         // Start the app (auto-start backend and connect)
         Task {
             await appState.startup()
         }
-        
-        // Show panel on launch
-        panelController.show()
+
+        // First run (T12): the setup window instead of the panel, and no startup permission
+        // prompts (setup asks on its own step, only when the owner presses the button).
+        // Existing installs with a saved key count as set up (`OnboardingGate`).
+        Task { @MainActor [weak self] in
+            await self?.showLaunchSurface()
+        }
+    }
+
+    private func showLaunchSurface() async {
+        switch await OnboardingGate.resolve() {
+        case .showSetup:
+            showOnboarding()
+        case .showPanel, .markOnboardedAndShowPanel:
+            // Check and request permissions
+            checkPermissions()
+            // Show panel on launch
+            panelController.show()
+        }
+    }
+
+    /// The first-run setup window (T12 Q1). Ready › Open AI Agent records `didOnboard` and
+    /// shows the panel. Closing it early shows the panel without the flag, so setup returns
+    /// next launch.
+    private func showOnboarding() {
+        OnboardingWindowController.shared.show(
+            model: .live(appState: appState, folders: AppSettingsStores.shared.permissions),
+            onFinish: { [weak self] in
+                OnboardingGate.markOnboarded()
+                self?.panelController.show()
+            },
+            onClosedEarly: { [weak self] in
+                self?.panelController.show()
+            },
+            onOpenSettings: { link in
+                AppNavigation.shared.openSettingsWindow(link)
+            }
+        )
+    }
+
+    /// Connects the redesign surfaces (T13): the run event stream, the windows the views ask
+    /// for, the notification delegate and the notes shortcut.
+    private func setupRedesignWiring() {
+        RunEventRouter.shared.attach(to: appState)
+
+        let navigation = AppNavigation.shared
+        navigation.openFullWindowHandler = { tab in AgentWindowController.shared.show(tab: tab) }
+        navigation.openReceiptWindowHandler = { receipt in ReceiptWindowController.shared.show(receipt) }
+        PlanReviewCoordinator.shared.present = { model in PlanReviewWindowController.shared.show(model) }
+        PlanReviewCoordinator.shared.dismiss = { PlanReviewWindowController.shared.close() }
+
+        AppNotificationRouter.shared.install()
+
+        notesShortcutMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard Self.isNotesShortcut(keyCode: event.keyCode, modifiers: event.modifierFlags) else { return event }
+            self?.toggleNotes()
+            return nil
+        }
+    }
+
+    /// ⌘⌥N exactly (no other modifier).
+    nonisolated static func isNotesShortcut(keyCode: UInt16, modifiers: NSEvent.ModifierFlags) -> Bool {
+        modifiers.intersection(.deviceIndependentFlagsMask) == [.command, .option]
+            && UInt32(keyCode) == KeyCode.n.rawValue
     }
 
     private func relaunchViaLatestBuildBootstrapIfNeeded() -> Bool {
@@ -214,7 +286,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Unregister hotkey
         hotkeyManager.unregisterHotkey()
         HotKeyMonitor.shared.stopMonitoring()
-        
+        if let notesShortcutMonitor {
+            NSEvent.removeMonitor(notesShortcutMonitor)
+            self.notesShortcutMonitor = nil
+        }
+
         // Shutdown backend and disconnect
         appState.shutdown()
     }
@@ -275,9 +351,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Sets up the global Cmd+K hotkey
     private func setupGlobalHotkey() {
-        // Set up the primary Carbon callback
-        hotkeyManager.onHotkeyPressed = { [weak self] in
-            self?.togglePanelDebounced()
+        // Set up the primary Carbon callback (⌘K vs its ⌘⇧K / ⌘⌥K fallbacks)
+        hotkeyManager.onPanelHotkey = { [weak self] key in
+            self?.togglePanelDebounced(key)
         }
         
         // Register Carbon hotkeys first (works globally without Accessibility permission)
@@ -288,8 +364,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         // Always keep local monitor active (works when app is focused).
         // Enable global monitor only when Accessibility permission is granted.
-        HotKeyMonitor.shared.onHotkeyPressed = { [weak self] in
-            self?.togglePanelDebounced()
+        HotKeyMonitor.shared.onPanelHotkey = { [weak self] key in
+            self?.togglePanelDebounced(key)
         }
 
         let accessibilityTrusted = AXIsProcessTrusted()
@@ -304,13 +380,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    private func togglePanelDebounced() {
+    private func togglePanelDebounced(_ key: PanelHotkey) {
         let now = ProcessInfo.processInfo.systemUptime
         guard now - lastToggleUptime >= toggleDebounceInterval else {
             return
         }
         lastToggleUptime = now
-        togglePanel()
+        // Posts `.panelHotkeyPressed` (T12 setup's try-it), then panel or palette.
+        hotkeyRouter.handle(key)
     }
     
     // MARK: - Actions
@@ -421,7 +498,7 @@ extension AppDelegate {
             action: #selector(toggleNotes),
             keyEquivalent: "n"
         )
-        notesItem.keyEquivalentModifierMask = [.command, .shift]
+        notesItem.keyEquivalentModifierMask = [.command, .option]
         menu.addItem(notesItem)
 
         // Clear messages
@@ -469,18 +546,10 @@ extension AppDelegate {
         // First activate the app to ensure windows can open properly
         // This is especially important when running as a background agent (.accessory)
         NSApp.activate(ignoringOtherApps: true)
-        
-        // Open settings scene using the appropriate selector
-        // Try showSettingsWindow: first (macOS 13+), fall back to showPreferencesWindow:
+
+        // Open the settings scene (Settings 1a) on the next run-loop turn.
         DispatchQueue.main.async {
-            if #available(macOS 13.0, *) {
-                if !NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil) {
-                    // If that fails, try the standard preferences action
-                    NSApp.sendAction(Selector(("showPreferencesWindow:")), to: nil, from: nil)
-                }
-            } else {
-                NSApp.sendAction(Selector(("showPreferencesWindow:")), to: nil, from: nil)
-            }
+            AppNavigation.shared.openSettingsWindow()
         }
     }
     

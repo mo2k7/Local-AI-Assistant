@@ -173,11 +173,14 @@ def test_new_repositories_name_their_config_exactly(roots) -> None:
                     f"git -c core.hooksPath=/x init {outside}/c", f"git init --template=evil {outside}/d"):
         refusal = narrow(command, home, project)
         assert isinstance(refusal, str), command
-    # A local clone source must be inside the allowed folders.
+    # A local clone source must be inside the allowed folders, and (Ruling 78f extension)
+    # a working copy with a real .git, named as `<dir>/.git`.
     (project / "src").mkdir()
+    assert isinstance(narrow(f"git clone src {outside}/e", home, project), str)
+    (project / "src" / ".git").mkdir()
     rights = narrow(f"git clone src {outside}/e", home, project)
     assert isinstance(rights, ComputerShellRights) and not rights.network
-    assert rights.git_argv == ("git", "clone", str(project / "src"), str(outside / "e"))
+    assert rights.git_argv == ("git", "clone", str(project / "src" / ".git"), str(outside / "e"))
     assert isinstance(narrow(f"git clone {outside} {outside}/f", home, project), str)
 
 
@@ -555,14 +558,16 @@ def test_backend_applies_the_shared_git_internal_rules() -> None:
     from agent_host.adapters.tools.shell.classifier import git_dir_write_allowed
 
     cases = _rules()["git_internal_paths"]
-    for base in ("/Users/x/proj/.git/", "/Users/x/proj/.GIT/", "/tmp/r/sub/.Git/"):
+    for base in cases["bases"]:  # Ruling 78b: bare repositories named *.git too
         for rel in cases["writable"]:
             assert git_dir_write_allowed(base + rel), base + rel
         for rel in cases["protected"]:
             assert not git_dir_write_allowed(base + rel), base + rel
-    # Only paths inside a .git are judged; the .git entry itself is never writable.
-    assert git_dir_write_allowed("/Users/x/proj/src/objects/info/alternates")
-    assert not git_dir_write_allowed("/Users/x/proj/.git")
+    # Only paths inside a git folder are judged; its entry itself is never writable.
+    for path in cases["outside"]:
+        assert git_dir_write_allowed(path), path
+    for path in cases["entries"]:
+        assert not git_dir_write_allowed(path), path
 
 
 def test_backend_applies_the_shared_refused_grant_paths() -> None:
@@ -591,10 +596,12 @@ def test_backend_applies_the_shared_remote_url_rules() -> None:
 
     root = "/Users/fixture-home/proj"
     cases = _rules()["git_remote_argv"]
+    remotes = frozenset(cases["configured_remotes"])  # Ruling 78f extension
     for argv in cases["accepted"]:
-        assert git_remote_problem([_fill(a, root) for a in argv], [root]) is None, argv
+        assert git_remote_problem([_fill(a, root) for a in argv], remotes=remotes) is None, argv
     for argv in cases["refused"]:
-        assert git_remote_problem([_fill(a, root) for a in argv], [root]) is not None, argv
+        assert git_remote_problem([_fill(a, root) for a in argv],
+                                  remotes=remotes) is not None, argv
 
 
 def test_review_chain_sparse_checkout_and_config_worktree_get_nothing(repo_roots) -> None:
@@ -650,12 +657,15 @@ def test_remote_urls_outside_the_allowlist_get_no_config_grant(repo_roots) -> No
 
     for command in ("git remote add o foo://x", "git remote add o git://example.com/r.git",
                     "git remote set-url origin /opt/x.git", "git config remote.o.url foo://x",
-                    "git push -u foo://x main", "git config branch.main.remote foo://x"):
+                    "git push -u foo://x main", "git config branch.main.remote foo://x",
+                    f"git remote add o {home}/other.git", "git push -u origin main"):
         refusal = cu(command)
         assert isinstance(refusal, str), command
+    # Ruling 78f extension: a remote name only once the repository configures it.
+    (repo / ".git" / "config").write_text(
+        '[core]\n\tbare = false\n[remote "origin"]\n\turl = https://example.com/r.git\n')
     for command in ("git remote add o https://example.com/r.git",
-                    "git remote add o git@github.com:o/r.git",
-                    f"git remote add o {home}/other.git", "git push -u origin main"):
+                    "git remote add o git@github.com:o/r.git", "git push -u origin main"):
         rights = cu(command)
         assert isinstance(rights, ComputerShellRights) and rights.git_argv, command
 

@@ -1,0 +1,355 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="colors_and_type.css">
+<style>
+@keyframes cuSpin{to{transform:rotate(360deg)}}
+@keyframes cuPulse{0%,100%{transform:scale(1);opacity:.5}50%{transform:scale(1.25);opacity:.15}}
+@keyframes cuRise{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
+@keyframes cuDrop{from{opacity:0;transform:translate(-50%,-6px)}to{opacity:1;transform:translate(-50%,0)}}
+@keyframes cuBlink{0%,49%{opacity:1}50%,100%{opacity:0}}
+input::placeholder{color:var(--fg-3)}
+</style>
+</helmet>
+<div ref="{{ rootRef }}" onMouseDown="{{ deskDown }}" onMouseEnter="{{ enter }}" onMouseLeave="{{ leave }}" style="position:relative;width:1280px;height:800px;overflow:hidden;border-radius:12px;background:{{ app.wall }};font-family:var(--font-system);color:var(--fg-1);text-align:left;user-select:none">
+
+  <div style="position:absolute;left:0;top:0;right:0;height:26px;display:flex;align-items:center;gap:18px;padding:0 14px;background:{{ app.menu }};backdrop-filter:blur(20px);-webkit-backdrop-filter:blur(20px);font:500 13px/1 var(--font-system);color:{{ app.menuFg }};z-index:3">
+    <span style="font-weight:700">Numbers</span><span>File</span><span>Edit</span><span>Insert</span><span>Table</span><span>Format</span><span>Window</span>
+    <span style="flex:1"></span>
+    <span title="AI Agent" style="position:relative;display:flex;color:{{ app.menuFg }}">{{ i.brain }}<span style="position:absolute;right:-3px;bottom:-2px;width:7px;height:7px;border-radius:50%;background:{{ menuDot }};border:1.5px solid {{ app.menuSolid }}"></span></span>
+    <span>Thu Oct 22  10:14</span>
+  </div>
+
+  <div onMouseMove="{{ appMove }}" style="position:absolute;left:36px;top:64px;width:300px;height:400px;border-radius:10px;background:{{ app.win }};box-shadow:0 18px 40px rgba(0,0,0,.22),0 0 0 0.5px {{ app.line }};overflow:hidden;display:flex;flex-direction:column">
+    <div style="height:36px;display:flex;align-items:center;gap:8px;padding:0 12px;background:{{ app.bar }};border-bottom:0.5px solid {{ app.line }};flex:none">
+      <span style="width:11px;height:11px;border-radius:50%;background:#FF5F57"></span><span style="width:11px;height:11px;border-radius:50%;background:#FEBC2E"></span><span style="width:11px;height:11px;border-radius:50%;background:#28C840"></span>
+      <span style="flex:1;text-align:center;font:600 12.5px/1 var(--font-system);margin-right:46px">Receipts</span>
+    </div>
+    <div style="padding:8px;display:flex;flex-direction:column">
+      <sc-for list="{{ receipts }}" as="rc" hint-placeholder-count="6">
+        <div style="display:flex;align-items:center;gap:10px;height:52px;padding:0 8px;border-radius:7px;background:{{ rc.bg }};box-sizing:border-box">
+          <span style="width:30px;height:40px;border-radius:3px;border:0.5px solid {{ app.line }};background:repeating-linear-gradient(180deg,{{ app.paper }} 0 5px,{{ app.win }} 5px 8px);flex:none"></span>
+          <span style="display:flex;flex-direction:column;gap:3px;min-width:0"><span style="font:500 12.5px/1.2 var(--font-system);white-space:nowrap">{{ rc.file }}</span><span style="font:400 11px/1.2 var(--font-system);color:var(--fg-2)">{{ rc.meta }}</span></span>
+        </div>
+      </sc-for>
+    </div>
+  </div>
+
+  <div onMouseMove="{{ appMove }}" style="position:absolute;left:360px;top:52px;width:690px;height:470px;border-radius:10px;background:{{ app.win }};box-shadow:0 22px 48px rgba(0,0,0,.25),0 0 0 0.5px {{ app.line }};overflow:hidden">
+    <div style="height:36px;display:flex;align-items:center;gap:8px;padding:0 12px;background:{{ app.bar }};border-bottom:0.5px solid {{ app.line }}">
+      <span style="width:11px;height:11px;border-radius:50%;background:#FF5F57"></span><span style="width:11px;height:11px;border-radius:50%;background:#FEBC2E"></span><span style="width:11px;height:11px;border-radius:50%;background:#28C840"></span>
+      <span style="flex:1;text-align:center;font:600 12.5px/1 var(--font-system);margin-right:46px">Budget 2026</span>
+    </div>
+    <div style="height:28px;display:flex;align-items:flex-end;gap:0;padding:0 16px;border-bottom:0.5px solid {{ app.line }}">
+      <sc-for list="{{ sheetTabs }}" as="t" hint-placeholder-count="3"><span style="width:96px;height:24px;display:grid;place-items:center;font:500 12px/1 var(--font-system);border-radius:6px 6px 0 0;background:{{ t.bg }};color:{{ t.fg }}">{{ t.label }}</span></sc-for>
+    </div>
+    <div style="position:absolute;left:20px;top:76px;font:600 16px/1 var(--font-system)">{{ sheetTitle }}</div>
+    <div style="position:absolute;left:20px;top:76px;width:566px">
+      <div style="display:grid;grid-template-columns:96px 200px 150px 120px;height:28px;margin-top:0;align-items:center;font:600 11.5px/1 var(--font-system);color:var(--fg-2);border-bottom:1px solid {{ app.line }}">
+        <span style="padding-left:8px">Date</span><span style="padding-left:8px">Merchant</span><span style="padding-left:8px">Category</span><span style="padding-right:10px;text-align:right">Amount</span>
+      </div>
+      <sc-for list="{{ rows }}" as="r" hint-placeholder-count="6">
+        <div style="display:grid;grid-template-columns:96px 200px 150px 120px;height:30px;align-items:stretch;border-bottom:0.5px solid {{ app.line }};font:400 12.5px/1 var(--font-system)">
+          <sc-for list="{{ r.cells }}" as="cl"><span style="display:flex;align-items:center;justify-content:{{ cl.jc }};padding:0 {{ cl.pr }} 0 8px;box-shadow:{{ cl.ring }};background:{{ cl.bg }};font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden">{{ cl.text }}{{ cl.caret }}</span></sc-for>
+        </div>
+      </sc-for>
+      <div style="display:grid;grid-template-columns:96px 200px 150px 120px;height:32px;align-items:stretch;font:600 12.5px/1 var(--font-system);border-top:1px solid {{ app.line }}">
+        <span style="display:flex;align-items:center;padding-left:8px">Total</span><span></span><span style="display:flex;align-items:center;padding-left:8px;font:400 11px/1 var(--font-mono);color:var(--fg-2)">=SUM(D2:D7)</span>
+        <span style="display:flex;align-items:center;justify-content:flex-end;padding-right:10px;font-variant-numeric:tabular-nums;background:{{ total.bg }};box-shadow:{{ total.ring }};color:{{ total.fg }}">{{ total.text }}</span>
+      </div>
+    </div>
+  </div>
+
+  <sc-if value="{{ mail.show }}">
+    <div onMouseMove="{{ appMove }}" style="position:absolute;left:400px;top:150px;width:440px;height:300px;border-radius:10px;background:{{ app.win }};box-shadow:0 26px 56px rgba(0,0,0,.3),0 0 0 0.5px {{ app.line }};overflow:hidden;animation:{{ riseAnim }}">
+      <div style="height:36px;display:flex;align-items:center;gap:8px;padding:0 10px 0 12px;background:{{ app.bar }};border-bottom:0.5px solid {{ app.line }}">
+        <span style="width:11px;height:11px;border-radius:50%;background:#FF5F57"></span><span style="width:11px;height:11px;border-radius:50%;background:#FEBC2E"></span><span style="width:11px;height:11px;border-radius:50%;background:#28C840"></span>
+        <span style="flex:1;text-align:center;font:600 12.5px/1 var(--font-system)">October budget</span>
+        <span style="height:22px;padding:0 10px;border-radius:6px;display:flex;align-items:center;gap:5px;font:600 12px/1 var(--font-system);color:{{ app.menuFg }};background:{{ app.chip }};box-shadow:{{ mail.sendRing }}">{{ i.send }}Send</span>
+      </div>
+      <div style="display:flex;flex-direction:column;font:400 12.5px/1 var(--font-system)">
+        <div style="display:flex;align-items:center;gap:10px;height:30px;padding:0 14px;border-bottom:0.5px solid {{ app.line }}"><span style="color:var(--fg-2);width:52px">To:</span><span>{{ mail.to }}{{ mail.caret }}</span></div>
+        <div style="display:flex;align-items:center;gap:10px;height:30px;padding:0 14px;border-bottom:0.5px solid {{ app.line }}"><span style="color:var(--fg-2);width:52px">Subject:</span><span>October budget</span></div>
+        <div style="padding:14px;display:flex;flex-direction:column;gap:12px;font:400 13px/1.5 var(--font-system)">
+          <span>Hi Sam, here’s October. Six receipts, $412.63 in total. The Apple Store one is the new keyboard.</span>
+          <span style="align-self:flex-start;display:inline-flex;align-items:center;gap:8px;height:34px;padding:0 12px 0 8px;border-radius:8px;border:0.5px solid {{ app.line }};background:{{ app.bar }}"><span style="width:22px;height:26px;border-radius:3px;background:#2BB24C;opacity:.85"></span><span style="display:flex;flex-direction:column;gap:2px"><span style="font:500 12px/1 var(--font-system)">Budget 2026.numbers</span><span style="font:400 10.5px/1 var(--font-system);color:var(--fg-2)">284 KB</span></span></span>
+        </div>
+      </div>
+    </div>
+  </sc-if>
+
+  <sc-if value="{{ isC }}">
+    <div style="position:absolute;inset:0;border-radius:12px;box-shadow:inset 0 0 0 3px {{ frame.c }};pointer-events:none;z-index:4;transition:box-shadow 300ms"></div>
+    <div style="position:absolute;left:50%;top:32px;transform:translateX(-50%);z-index:5;display:inline-flex;align-items:center;gap:6px;height:22px;padding:0 10px;border-radius:999px;background:{{ frame.c }};color:#fff;font:600 11px/1 var(--font-system);white-space:nowrap">{{ frame.icon }}{{ frame.text }}</div>
+  </sc-if>
+
+  {{ cursorEl }}
+
+  <sc-if value="{{ banner.show }}">
+    <div onMouseDown="{{ stop }}" style="position:absolute;left:50%;top:{{ banner.top }};transform:translateX(-50%);z-index:8;display:flex;align-items:center;gap:12px;padding:10px 10px 10px 14px;border-radius:12px;background:var(--input-bg);backdrop-filter:blur(24px) saturate(180%);-webkit-backdrop-filter:blur(24px) saturate(180%);border:0.5px solid var(--depth-floating-stroke);box-shadow:var(--depth-floating-shadow);animation:{{ dropAnim }};white-space:nowrap">
+      <span style="width:28px;height:28px;border-radius:50%;display:grid;place-items:center;background:color-mix(in srgb,var(--primary-blue) 14%,transparent);color:color-mix(in srgb,var(--primary-blue) 80%,var(--fg-1))">{{ i.hand }}</span>
+      <div style="display:flex;flex-direction:column;gap:3px"><span style="font:600 13px/1.2 var(--font-system)">You’re in control</span><span style="font:400 12px/1.2 var(--font-system);color:var(--fg-2)">{{ banner.text }}</span></div>
+      <button onClick="{{ resume }}" style="height:28px;padding:0 12px;border-radius:7px;border:0.5px solid var(--glass-stroke);background:color-mix(in srgb,var(--fg-1) 7%,transparent);color:var(--fg-1);font:600 12px/1 var(--font-system);cursor:pointer">Hand Back</button>
+    </div>
+  </sc-if>
+
+  <div onMouseDown="{{ stop }}" style="position:absolute;left:1060px;top:40px;width:200px;z-index:6;border-radius:12px;background:var(--input-bg);backdrop-filter:blur(24px) saturate(180%);-webkit-backdrop-filter:blur(24px) saturate(180%);border:0.5px solid var(--depth-floating-stroke);box-shadow:var(--depth-floating-shadow);overflow:hidden">
+    <button onClick="{{ toggleList }}" style="width:100%;display:flex;align-items:center;gap:8px;height:36px;padding:0 10px 0 12px;border:none;background:transparent;color:var(--fg-1);cursor:pointer;text-align:left">
+      <span style="flex:1;min-width:0;display:flex;flex-direction:column;gap:2px"><span style="font:600 12px/1.1 var(--font-system);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">Budget from receipts</span><span style="font:500 10.5px/1 var(--font-system);color:var(--fg-2)">{{ listSub }}</span></span>
+      <span style="display:flex;color:var(--fg-2)">{{ listChev }}</span>
+    </button>
+    <div style="height:3px;margin:0 12px;border-radius:2px;background:color-mix(in srgb,var(--fg-1) 8%,transparent);overflow:hidden"><div style="height:100%;width:{{ pct }};background:{{ progC }};border-radius:2px;transition:width 200ms"></div></div>
+    <sc-if value="{{ listOpen }}">
+      <div style="padding:6px 6px 4px;display:flex;flex-direction:column;gap:1px">
+        <sc-for list="{{ steps }}" as="st" hint-placeholder-count="6">
+          <div style="display:flex;flex-direction:column">
+            <div style="display:flex;align-items:flex-start;gap:8px;padding:5px 6px;border-radius:6px;background:{{ st.bg }}">
+              <span style="width:14px;height:14px;display:grid;place-items:center;flex:none;margin-top:1px;color:{{ st.tone }}">{{ st.icon }}</span>
+              <span style="font:{{ st.w }} 11.5px/1.3 var(--font-system);color:{{ st.fg }};text-decoration:{{ st.deco }};text-wrap:pretty">{{ st.text }}</span>
+            </div>
+            <sc-for list="{{ st.notes }}" as="n"><div style="display:flex;gap:6px;padding:2px 6px 4px 28px;font:500 11px/1.3 var(--font-system);color:color-mix(in srgb,var(--primary-blue) 80%,var(--fg-1))"><span>You:</span><span style="color:var(--fg-1);font-weight:400">{{ n }}</span></div></sc-for>
+          </div>
+        </sc-for>
+      </div>
+    </sc-if>
+    <div style="padding:7px 12px 9px;border-top:0.5px solid var(--glass-stroke);font:400 10.5px/1.35 var(--font-system);color:var(--fg-2)">Move your mouse or type and the agent stops at once.</div>
+  </div>
+
+  <sc-if value="{{ gate.show }}">
+    <div onMouseDown="{{ stop }}" style="position:absolute;left:852px;top:{{ gate.top }};width:408px;z-index:7;border-radius:14px;background:var(--input-bg);backdrop-filter:blur(24px) saturate(180%);-webkit-backdrop-filter:blur(24px) saturate(180%);box-shadow:0 20px 44px rgba(0,0,0,.24);padding:4px;box-sizing:border-box;animation:{{ riseAnim }}">
+      <dc-import name="ApprovalCard" variant="b" bare="{{ true }}" example="move" custom="{{ gateCard }}" on-decide="{{ onGate }}" fast="{{ fast }}" reduce-motion="{{ rm }}" hint-size="100%,340px"></dc-import>
+    </div>
+    <div style="position:absolute;left:836px;top:{{ gate.lineTop }};width:16px;height:1.5px;background:color-mix(in srgb,var(--warning) 70%,transparent);z-index:6"></div>
+  </sc-if>
+
+  <sc-if value="{{ toast.show }}">
+    <div style="position:absolute;left:50%;bottom:{{ toast.bottom }};transform:translateX(-50%);z-index:9;display:inline-flex;align-items:center;gap:7px;height:30px;padding:0 13px 0 10px;border-radius:999px;background:var(--input-bg);border:0.5px solid var(--depth-floating-stroke);box-shadow:var(--depth-floating-shadow);font:500 12.5px/1 var(--font-system);white-space:nowrap"><span style="display:flex;color:var(--success)">{{ i.check }}</span>{{ toast.text }}</div>
+  </sc-if>
+
+  <div onMouseDown="{{ stop }}" style="position:absolute;left:50%;bottom:20px;transform:translateX(-50%);z-index:8;width:{{ bar.w }};border-radius:{{ bar.r }};background:var(--input-bg);backdrop-filter:blur(26px) saturate(180%);-webkit-backdrop-filter:blur(26px) saturate(180%);border:1px solid {{ bar.edge }};box-shadow:0 14px 34px rgba(0,0,0,.26);box-sizing:border-box;overflow:hidden">
+    <sc-if value="{{ isB }}"><div style="display:flex;gap:3px;padding:0 14px;margin-top:8px"><sc-for list="{{ segs }}" as="sg"><span style="flex:1;height:3px;border-radius:2px;background:{{ sg.bg }}"></span></sc-for></div></sc-if>
+    <div style="display:flex;align-items:center;gap:10px;height:{{ bar.h }};padding:0 8px 0 10px">
+      {{ barRing }}
+      <div style="flex:1;min-width:0;display:flex;flex-direction:column;gap:3px">
+        <div style="font:600 13px/1.2 var(--font-system);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">{{ now.title }}</div>
+        <div style="font:500 11px/1.2 var(--font-system);color:var(--fg-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">{{ now.sub }}</div>
+      </div>
+      <sc-if value="{{ isA }}"><div style="display:flex;gap:3px;flex:none"><sc-for list="{{ segs }}" as="sg"><span style="width:12px;height:4px;border-radius:2px;background:{{ sg.bg }}"></span></sc-for></div></sc-if>
+      <sc-if value="{{ showFixBtn }}"><button onClick="{{ toggleFix }}" title="Correct the agent" style="width:30px;height:30px;border-radius:8px;border:none;background:{{ fixBg }};color:var(--fg-2);display:grid;place-items:center;cursor:pointer;padding:0;flex:none" style-hover="background:color-mix(in srgb,var(--fg-1) 8%,transparent);color:var(--fg-1)">{{ i.pencil }}</button></sc-if>
+      <sc-for list="{{ ctrls }}" as="b"><button onClick="{{ b.run }}" title="{{ b.tip }}" style="height:30px;padding:0 11px;border-radius:8px;border:0.5px solid var(--glass-stroke);background:color-mix(in srgb,var(--fg-1) 7%,transparent);color:var(--fg-1);font:600 12px/1 var(--font-system);cursor:pointer;white-space:nowrap;display:flex;align-items:center;gap:6px;flex:none" style-hover="background:color-mix(in srgb,var(--fg-1) 12%,transparent)">{{ b.icon }}{{ b.label }}</button></sc-for>
+    </div>
+    <sc-if value="{{ showFix }}">
+      <div style="display:flex;align-items:center;gap:8px;margin:0 8px 8px;height:32px;padding:0 4px 0 10px;border-radius:8px;background:color-mix(in srgb,var(--fg-1) 5%,transparent);border:0.5px solid var(--glass-stroke)">
+        <span style="display:flex;color:var(--fg-2)">{{ i.pencil }}</span>
+        <input ref="{{ fixRef }}" value="{{ fix }}" onChange="{{ onFix }}" onKeyDown="{{ onFixKey }}" placeholder="{{ fixPh }}" style="flex:1;min-width:0;border:none;outline:none;background:transparent;font:400 12.5px/1 var(--font-system);color:var(--fg-1);padding:0">
+        <span style="font:500 10.5px/1 var(--font-mono);color:var(--fg-2);white-space:nowrap">hold fn to talk</span>
+        <button onClick="{{ sendFix }}" style="width:24px;height:24px;border-radius:50%;border:none;background:{{ fixSendBg }};color:{{ fixSendFg }};display:grid;place-items:center;cursor:pointer;padding:0">{{ i.up }}</button>
+      </div>
+    </sc-if>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props="{&quot;$preview&quot;:{&quot;width&quot;:&quot;1280px&quot;,&quot;height&quot;:&quot;800px&quot;},&quot;variant&quot;:{&quot;editor&quot;:&quot;enum&quot;,&quot;options&quot;:[&quot;a&quot;,&quot;b&quot;,&quot;c&quot;],&quot;default&quot;:&quot;a&quot;,&quot;tsType&quot;:&quot;string&quot;},&quot;dark&quot;:{&quot;editor&quot;:&quot;boolean&quot;,&quot;default&quot;:false,&quot;tsType&quot;:&quot;boolean&quot;},&quot;playing&quot;:{&quot;editor&quot;:&quot;boolean&quot;,&quot;default&quot;:true,&quot;tsType&quot;:&quot;boolean&quot;},&quot;fast&quot;:{&quot;editor&quot;:&quot;boolean&quot;,&quot;default&quot;:false,&quot;tsType&quot;:&quot;boolean&quot;},&quot;reduceMotion&quot;:{&quot;editor&quot;:&quot;boolean&quot;,&quot;default&quot;:false,&quot;tsType&quot;:&quot;boolean&quot;},&quot;demo&quot;:{&quot;editor&quot;:null,&quot;tsType&quot;:&quot;string&quot;},&quot;demoKey&quot;:{&quot;editor&quot;:null,&quot;tsType&quot;:&quot;number&quot;}}">
+class Component extends DCLogic {
+  static P = {
+    brain: [['path', { d: 'M9 4c-1.5 0-2.6 1-2.8 2.4A2.6 2.6 0 0 0 4 9c0 .7.3 1.4.7 1.9A2.6 2.6 0 0 0 4 13c0 .9.5 1.7 1.2 2.1A2.6 2.6 0 0 0 7.5 18c.6 0 1.2-.2 1.7-.5.5.6 1.3 1 2.3 1s1.8-.4 2.3-1c.5.3 1.1.5 1.7.5a2.6 2.6 0 0 0 2.3-2.9c.7-.4 1.2-1.2 1.2-2.1 0-.8-.3-1.5-.7-2.1.4-.5.7-1.2.7-1.9a2.6 2.6 0 0 0-2.2-2.6C17.6 5 16.5 4 15 4c-.8 0-1.6.3-2.1.8A2.8 2.8 0 0 0 12 4.5a2.8 2.8 0 0 0-.9.3C10.6 4.3 9.8 4 9 4z' }], ['path', { d: 'M12 5v14', opacity: 0.5 }]],
+    check: [['path', { d: 'M20 6 9 17l-5-5' }]],
+    x: [['path', { d: 'M18 6 6 18M6 6l12 12' }]],
+    pause: [['rect', { x: 6, y: 5, width: 4, height: 14, rx: 1 }], ['rect', { x: 14, y: 5, width: 4, height: 14, rx: 1 }]],
+    play: [['path', { d: 'M7 4v16l13-8z' }]],
+    stop: [['rect', { x: 6, y: 6, width: 12, height: 12, rx: 2, fill: 'currentColor', stroke: 'none' }]],
+    hand: [['path', { d: 'M18 11V6a2 2 0 0 0-4 0M14 10V4a2 2 0 0 0-4 0v2M10 10.5V6a2 2 0 0 0-4 0v8' }], ['path', { d: 'M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.86-5.99-2.34l-3.6-3.6a2 2 0 0 1 2.83-2.82L7 15' }]],
+    pencil: [['path', { d: 'M17 3a2.8 2.8 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z' }]],
+    send: [['path', { d: 'm22 2-7 20-4-9-9-4z' }], ['path', { d: 'M22 2 11 13' }]],
+    up: [['path', { d: 'M12 19V5M5 12l7-7 7 7' }]],
+    chevUp: [['path', { d: 'm18 15-6-6-6 6' }]],
+    chevDown: [['path', { d: 'm6 9 6 6 6-6' }]],
+    circle: [['circle', { cx: 12, cy: 12, r: 8 }]],
+    dot: [['circle', { cx: 12, cy: 12, r: 4, fill: 'currentColor', stroke: 'none' }]],
+    minus: [['path', { d: 'M5 12h14' }]],
+    receipt: [['path', { d: 'M4 2v20l2-1 2 1 2-1 2 1 2-1 2 1 2-1 2 1V2l-2 1-2-1-2 1-2-1-2 1-2-1-2 1Z' }], ['path', { d: 'M8 8h8M8 12h8M8 16h5' }]],
+    pointer: [['path', { d: 'M4.04 4.65a.5.5 0 0 1 .61-.61l15.5 5.5a.5.5 0 0 1 .06.92l-6.4 2.94a1 1 0 0 0-.48.48l-2.94 6.4a.5.5 0 0 1-.92-.06z' }]],
+  };
+  static R = [['Oct 2', 'Whole Foods', 'Groceries', '86.41'], ['Oct 4', 'Shell', 'Transport', '62.10'], ['Oct 9', 'Uniqlo', 'Clothing', '49.90'], ['Oct 13', 'Apple Store', 'Electronics', '129.00'], ['Oct 17', 'Blue Bottle', 'Dining', '18.40'], ['Oct 21', 'Costco', 'Groceries', '66.82']];
+  static STEPS = ['Read 6 receipts in ~/Documents/Receipts', 'Open the October sheet in Budget 2026', 'Enter the 6 receipts', 'Check the total: $412.63', 'Email the sheet to Sam', 'Write the receipt'];
+  static SR = [[0, 1.6], [1.6, 2.4], [2.4, 14.4], [14.4, 15.6], [15.6, 17.4], [17.4, 18.2]];
+  static G = 16.6;
+  static E = 18.2;
+  static COLX = [20, 116, 316, 466];
+  static COLW = [96, 200, 150, 120];
+  static kfs() {
+    const K = [{ t: -1, x: 640, y: 560, d: 0.01, l: 'Starting' }];
+    for (let k = 0; k < 6; k++) K.push({ t: k * 0.26, x: 186, y: 134 + 52 * k, d: k ? 0.18 : 0.35, l: 'Reading' });
+    K.push({ t: 1.6, x: 360 + 16 + 96 + 48, y: 52 + 36 + 16, d: 0.35, l: 'Clicking' });
+    const cx = j => 360 + 20 + Component.COLX[j] + Component.COLW[j] / 2;
+    for (let i = 0; i < 6; i++) for (let j = 0; j < 4; j++) K.push({ t: 2.4 + 2 * i + 0.45 * j, x: cx(j), y: 52 + 76 + 28 + 15 + 30 * i, d: j ? 0.2 : 0.3, l: 'Typing' });
+    K.push({ t: 14.4, x: cx(3), y: 52 + 76 + 28 + 180 + 16, d: 0.35, l: 'Checking' });
+    K.push({ t: 15.6, x: 470, y: 150 + 36 + 15, d: 0.35, l: 'Typing' });
+    K.push({ t: 16.1, x: 806, y: 169, d: 0.35, l: 'Waiting for you' });
+    K.push({ t: 16.6, x: 806, y: 169, d: 0.01, l: 'Clicking' });
+    K.push({ t: 17.4, x: 1160, y: 230, d: 0.45, l: 'Writing' });
+    return K;
+  }
+  static ts(i, j) { return 2.4 + 2 * i + 0.45 * j + (j ? 0.2 : 0.3); }
+
+  init() { return { c: 0, dec: null, paused: false, stopped: false, list: true, fixOpen: false, fix: '', notes: {}, toast: null, moveAcc: 0 }; }
+  v = this.init();
+  up(o) { Object.assign(this.v, o); this.forceUpdate(); }
+  rootRef = (el) => { this.root = el; };
+  fixRef = (el) => { if (el && el !== this._fx) { this._fx = el; setTimeout(() => el.focus(), 0); } };
+  componentDidMount() { this.K = Component.kfs(); this.key = this.k(); this.last = performance.now(); if (this.props.demo && this.props.demo !== 'start') this.demo(this.props.demo); this.iv = setInterval(this.tick, 50); window.addEventListener('keydown', this.onKey); }
+  componentWillUnmount() { clearInterval(this.iv); clearTimeout(this.tt); window.removeEventListener('keydown', this.onKey); }
+  k() { return String(this.props.demo) + '|' + String(this.props.demoKey); }
+  componentDidUpdate() { const k = this.k(); if (k !== this.key) { this.key = k; this.demo(this.props.demo); } }
+  demo(n) {
+    const b = this.init(), G = Component.G, E = Component.E;
+    if (n === 'typing') b.c = 7.35;
+    if (n === 'approval') b.c = G;
+    if (n === 'takeover') { b.c = 7.35; b.paused = true; }
+    if (n === 'done') { b.c = E; b.dec = 'once'; }
+    if (n === 'stopped') { b.c = 9.1; b.stopped = true; }
+    if (n === 'denied') { b.c = G; b.dec = 'deny'; }
+    if (n === 'fix') { b.c = 7.35; b.fixOpen = true; b.fix = 'Uniqlo is a gift, put it under Gifts'; }
+    this.v = b; this.forceUpdate();
+  }
+  running() { const v = this.v; return !v.paused && !v.stopped && v.dec !== 'deny' && v.dec !== 'timeout' && v.c < Component.E && !(!v.dec && v.c >= Component.G); }
+  tick = () => {
+    const now = performance.now(), dt = Math.min(0.2, (now - this.last) / 1000); this.last = now;
+    if (this.props.playing === false) return;
+    const v = this.v; if (!this.running()) { if (!v.dec && v.c >= Component.G && !v.paused) this.forceUpdate(); return; }
+    v.c = Math.min(Component.E, v.c + dt); if (!v.dec && v.c > Component.G) v.c = Component.G; this.forceUpdate();
+  };
+  takeOver() { if (this.running() || (!this.v.dec && this.v.c >= Component.G && !this.v.stopped)) { if (!this.v.paused) this.up({ paused: true, fixOpen: false }); } }
+  appMove = (e) => { if (this.v.paused || !this.running()) return; this.v.moveAcc += Math.abs(e.movementX || 0) + Math.abs(e.movementY || 0); if (this.v.moveAcc > 24) { this.v.moveAcc = 0; this.takeOver(); } };
+  deskDown = () => { this.takeOver(); };
+  onKey = (e) => {
+    if (!this.inside) return;
+    const tag = (e.target && e.target.tagName) || ''; if (tag === 'INPUT' || tag === 'TEXTAREA' || e.metaKey) return;
+    this.takeOver();
+  };
+  flash(t) { clearTimeout(this.tt); this.up({ toast: t }); this.tt = setTimeout(() => this.up({ toast: null }), 2200); }
+  stepAt(c) { const SR = Component.SR; for (let s = 0; s < SR.length; s++) if (c < SR[s][1]) return s; return SR.length; }
+  cursorAt(c) {
+    const K = this.K || (this.K = Component.kfs()); let k = 0; for (let i = 0; i < K.length; i++) if (K[i].t <= c) k = i;
+    const cur = K[k], prev = K[Math.max(0, k - 1)], p = this.props.reduceMotion ? 1 : Math.min(1, Math.max(0, (c - cur.t) / cur.d)), s = p * p * (3 - 2 * p);
+    return { x: prev.x + (cur.x - prev.x) * s, y: prev.y + (cur.y - prev.y) * s, l: cur.l };
+  }
+  ic(n, sz, sw) {
+    const h = React.createElement;
+    return h('svg', { width: sz, height: sz, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: sw, strokeLinecap: 'round', strokeLinejoin: 'round', style: { flex: 'none', display: 'block' } }, Component.P[n].map((e, k) => h(e[0], { key: k, ...e[1] })));
+  }
+
+  renderVals() {
+    const h = React.createElement, v = this.v, c = v.c, G = Component.G, E = Component.E, R = Component.R, rm = !!this.props.reduceMotion, dark = !!this.props.dark;
+    const vr = this.props.variant || 'a', isA = vr === 'a', isB = vr === 'b', isC = vr === 'c';
+    const ic = (n, z, w) => this.ic(n, z || 12, w || 2);
+    const tint = (col, p) => `color-mix(in srgb, ${col} ${p}%, transparent)`, ink = col => `color-mix(in srgb, ${col} 75%, var(--fg-1))`;
+    const BLUE = 'var(--primary-blue)', ORG = 'var(--warning)';
+    const waiting = !v.dec && c >= G && !v.stopped, done = v.dec && v.dec !== 'deny' && v.dec !== 'timeout' && c >= E, denied = v.dec === 'deny' || v.dec === 'timeout';
+    const ended = done || denied || v.stopped, running = this.running(), paused = v.paused && !ended;
+    const step = Math.min(this.stepAt(c), 5);
+    const app = dark ? { wall: 'linear-gradient(150deg,#1D2838 0%,#2A2440 55%,#151820 100%)', menu: 'rgba(30,30,34,.55)', menuSolid: '#2A2A2E', menuFg: '#F2F2F4', win: '#1F1F22', bar: '#2A2A2E', line: 'rgba(255,255,255,.1)', paper: 'rgba(255,255,255,.16)', chip: 'rgba(255,255,255,.1)', sel: 'rgba(10,132,255,.22)', tabOn: '#1F1F22' }
+      : { wall: 'linear-gradient(150deg,#C9D6E8 0%,#D9D2E6 55%,#E9E2D6 100%)', menu: 'rgba(255,255,255,.55)', menuSolid: '#F2F2F4', menuFg: '#1D1D1F', win: '#FFFFFF', bar: '#F4F4F6', line: 'rgba(0,0,0,.1)', paper: 'rgba(0,0,0,.12)', chip: 'rgba(0,0,0,.06)', sel: 'rgba(0,122,255,.12)', tabOn: '#FFFFFF' };
+
+    const typed = (i, j) => { const t = R[i][j], s = Component.ts(i, j); if (c < s) return ''; return t.slice(0, Math.min(t.length, Math.floor((c - s) / 0.02) + 1)); };
+    const caretEl = h('span', { style: { display: 'inline-block', width: 1.5, height: 15, marginLeft: 1, background: BLUE, animation: rm ? 'none' : 'cuBlink 1s steps(1) infinite' } });
+    let ai = -1, aj = -1;
+    if (step === 2 && !ended) { const tt = c - 2.4; ai = Math.min(5, Math.floor(tt / 2)); aj = Math.min(3, Math.floor((tt - 2 * ai) / 0.45)); }
+    const rows = R.map((r, i) => ({ cells: r.map((_, j) => {
+      const txt = typed(i, j), on = i === ai && j === aj, full = txt.length === r[j].length;
+      const show = j === 3 && txt ? '$' + txt : txt;
+      const fixed = j === 2 && i === 2 && v.notes[2] && txt ? 'Gifts' : null;
+      return { text: fixed || show, caret: on && !full && running ? caretEl : null, jc: j === 3 ? 'flex-end' : 'flex-start', pr: j === 3 ? '10px' : '0', ring: on ? `inset 0 0 0 2px ${BLUE}` : 'none', bg: on ? app.sel : 'transparent' };
+    }) }));
+    let sum = 0, nFull = 0; R.forEach((r, i) => { if (typed(i, 3) === r[3]) { sum += parseFloat(r[3]); nFull++; } });
+    const chk = step === 3 && !ended, verified = c >= 15.0;
+    const total = { text: nFull ? '$' + sum.toFixed(2) : '$0.00', bg: chk && verified ? tint('var(--success)', 14) : 'transparent', ring: chk ? `inset 0 0 0 2px ${verified ? 'var(--success)' : BLUE}` : 'none', fg: verified && nFull === 6 ? ink('var(--success)') : 'var(--fg-1)' };
+    const scanK = step === 0 ? Math.min(5, Math.floor(c / 0.26)) : -1;
+    const receipts = R.map((r, i) => ({ file: `Receipt-${r[1].replace(/\s+/g, '')}-${r[0].replace(' ', '')}.pdf`.replace('Oct', 'Oct'), meta: `${r[0]} · $${r[3]}`, bg: i === scanK || i === ai ? app.sel : 'transparent' }));
+    const sheetTabs = ['September', 'October', 'Summary'].map((t, k) => { const on = k === (c >= 1.9 ? 1 : 0); return { label: t, bg: on ? app.bar : 'transparent', fg: on ? 'var(--fg-1)' : 'var(--fg-2)' }; });
+    const toT = 'sam.kim@hey.com', toN = c < 15.7 ? 0 : Math.min(toT.length, Math.floor((c - 15.7) / 0.02));
+    const mailShow = c >= 15.6 && !(done || (v.dec && v.dec !== 'deny' && v.dec !== 'timeout' && c >= 17.2));
+    const mail = { show: mailShow, to: toT.slice(0, toN), caret: toN < toT.length && running ? caretEl : null, sendRing: waiting ? `0 0 0 2px ${ORG}` : 'none' };
+
+    const cur = this.cursorAt(c), cl = paused ? 'Paused · you’re in control' : waiting ? 'Waiting for you' : cur.l;
+    const cCol = paused ? 'var(--status-idle)' : waiting ? ORG : BLUE;
+    const cursorEl = ended && done ? null : h('div', { style: { position: 'absolute', left: cur.x - 17, top: cur.y - 17, width: 34, height: 34, zIndex: 5, pointerEvents: 'none', transition: 'opacity 200ms', opacity: v.stopped ? 0.45 : 1 } },
+      h('div', { style: { position: 'absolute', inset: 0, borderRadius: '50%', border: `2px solid ${cCol}`, background: tint(cCol, 14), boxShadow: '0 0 0 1.5px rgba(255,255,255,.9), 0 2px 6px rgba(0,0,0,.25)' } }),
+      running && !rm ? h('div', { style: { position: 'absolute', inset: -6, borderRadius: '50%', border: `1.5px solid ${cCol}`, animation: 'cuPulse 1.6s ease-in-out infinite' } }) : null,
+      h('div', { style: { position: 'absolute', left: 13, top: 13, width: 8, height: 8, borderRadius: '50%', background: cCol, boxShadow: '0 0 0 1.5px #fff' } }),
+      h('div', { style: { position: 'absolute', left: 30, top: 30, display: 'inline-flex', alignItems: 'center', gap: 5, height: 20, padding: '0 7px', borderRadius: 6, background: cCol, color: '#fff', font: '600 11px/1 var(--font-system)', whiteSpace: 'nowrap', boxShadow: '0 2px 6px rgba(0,0,0,.2)' } }, this.ic('brain', 11, 2), 'AI Agent · ' + cl));
+
+    const mm = s => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
+    const R2 = Component.R;
+    let title, sub;
+    if (done) { title = 'Done · 6 steps · 18.2s'; sub = 'Sheet filled, total checked, sent to Sam'; }
+    else if (denied) { title = 'Stopped · you didn’t allow sending'; sub = 'The email is still a draft in Mail. Nothing was sent.'; }
+    else if (v.stopped) { title = `Stopped at step ${step + 1} of 6`; sub = 'Nothing after this point ran. Rows already typed stay in the sheet.'; }
+    else if (paused) { title = 'Paused · you’re in control'; sub = `The agent stopped at step ${step + 1} and won’t touch anything until you hand back.`; }
+    else if (waiting) { title = 'Waiting for your approval'; sub = 'Step 5 of 6 · Send the October budget to Sam'; }
+    else {
+      sub = `Step ${step + 1} of 6 · ${Component.STEPS[step]}`;
+      title = step === 0 ? `Reading receipt ${scanK + 1} of 6` : step === 1 ? 'Opening the October sheet' : step === 2 ? `Typing ${R2[ai][1]} · $${R2[ai][3]} in row ${ai + 2}` : step === 3 ? (verified ? 'Total matches the receipts: $412.63' : 'Checking the total') : step === 4 ? (c >= G ? 'Sending to Sam' : 'Writing the email to Sam') : 'Writing the receipt';
+      if (isC && step === 2) { const ni = aj === 3 ? ai + 1 : ai; title += ni < 6 && ni !== ai ? ` · Next: ${R2[ni][1]}` : ''; }
+    }
+    const segs = Component.STEPS.map((_, k) => ({ bg: (done || k < step) ? (v.stopped || denied ? 'var(--fg-3)' : 'var(--success)') : k === step && !ended ? (paused ? 'var(--status-idle)' : waiting ? ORG : BLUE) : 'color-mix(in srgb, var(--fg-1) 12%, transparent)' }));
+    const ringC = done ? 'var(--success)' : ended ? 'var(--status-idle)' : paused ? 'var(--status-idle)' : waiting ? ORG : BLUE;
+    const barRing = h('span', { style: { position: 'relative', width: 30, height: 30, display: 'grid', placeItems: 'center', flex: 'none', color: ringC } },
+      h('span', { style: { position: 'absolute', inset: 0, borderRadius: '50%', border: `1.5px solid ${ringC}`, opacity: 0.4, animation: running && !rm ? 'cuPulse 1.6s ease-in-out infinite' : 'none' } }),
+      done ? this.ic('check', 14, 2.6) : paused ? this.ic('hand', 14, 2) : ended ? this.ic('stop', 11, 2) : this.ic('brain', 15, 1.7));
+    const btn = (label, icon, run, tip) => ({ label, icon: icon ? this.ic(icon, 11, 2.2) : null, run, tip });
+    let ctrls;
+    if (done) ctrls = [btn('Open Receipt', 'receipt', () => this.flash('Receipt opened in the panel')), btn('Dismiss', null, () => this.flash('Overlay closed'))];
+    else if (ended) ctrls = [btn('Open Receipt', 'receipt', () => this.flash('Receipt opened in the panel')), btn('Dismiss', null, () => this.flash('Overlay closed'))];
+    else if (paused) ctrls = [btn('Hand Back', 'play', () => this.up({ paused: false }), 'The agent continues from where it stopped'), btn('Stop', 'stop', () => this.up({ stopped: true, paused: false }), 'Stop the task · ⌘⌥Esc')];
+    else ctrls = [btn('Pause', 'pause', () => this.up({ paused: true }), 'Pause after this action'), btn('Take Over', 'hand', () => this.up({ paused: true }), 'You drive; the agent watches'), btn('Stop', 'stop', () => this.up({ stopped: true }), 'Stop the task · ⌘⌥Esc')];
+    const showFix = !ended && (isB || v.fixOpen);
+    const sendFix = () => { const t = v.fix.trim(); if (!t) return; const s = Math.min(step + (step === 2 ? 0 : 1), 5); const notes = { ...v.notes, [s]: [...(v.notes[s] || []), t] }; this.up({ notes, fix: '', fixOpen: isB ? v.fixOpen : false }); this.flash('Correction sent · applies from the next action'); };
+
+    const steps = Component.STEPS.map((t, k) => {
+      const isDone = done || k < step, isNow = k === step && !ended, skip = (v.stopped || denied) && k >= step + (denied ? 0 : 1);
+      const tone = skip ? 'var(--fg-3)' : isDone ? 'var(--success)' : isNow ? (paused ? 'var(--status-idle)' : waiting ? ORG : BLUE) : 'var(--fg-3)';
+      const icon = skip ? ic('minus', 11, 2.4) : isDone ? ic('check', 11, 2.8) : isNow ? (running ? h('span', { style: { width: 10, height: 10, borderRadius: '50%', border: `1.6px solid ${tint(BLUE, 25)}`, borderTopColor: 'var(--primary-blue)', animation: rm ? 'none' : 'cuSpin .8s linear infinite', boxSizing: 'border-box' } }) : ic(paused ? 'hand' : 'dot', 11, 2)) : ic('circle', 11, 2);
+      let text = t; if (k === 2 && isNow && ai >= 0) text = `Enter the 6 receipts · ${ai} of 6 done`;
+      return { text, icon, tone, fg: skip || (!isDone && !isNow) ? 'var(--fg-2)' : 'var(--fg-1)', w: isNow ? 600 : 400, deco: skip ? 'line-through' : 'none', bg: isNow ? tint(tone, 10) : 'transparent', notes: v.notes[k] || [] };
+    });
+    const nDone = done ? 6 : Math.min(step, 6);
+    const frame = paused ? { c: 'var(--status-idle)', text: 'Paused · you’re in control', icon: this.ic('hand', 11, 2.2) } : waiting ? { c: ORG, text: 'AI Agent is waiting for your approval', icon: this.ic('hand', 11, 2.2) } : ended ? { c: 'transparent', text: '', icon: null } : { c: BLUE, text: 'AI Agent is using Numbers · ⌘⌥Esc stops it', icon: this.ic('brain', 11, 2) };
+    const gateCard = { risk: 'medium', tool: 'Computer Use · Mail', icon: 'move', title: 'Send “October budget” to Sam', sentence: 'Click Send in Mail. Sam gets the email with Budget 2026.numbers attached.', blockLabel: 'Exact action', block: ['Mail › New Message › Send', 'To: sam.kim@hey.com · Subject: October budget', 'Attachment: Budget 2026.numbers (284 KB)'], target: 'Mail · sam.kim@hey.com', then: 'The email leaves your Mac and lands in Sam’s inbox.', undo: 'Can’t unsend once it leaves Mail.', canUndo: false, perm: 'Accessibility, to click in Mail', why: 'You asked me to send the finished sheet to Sam.', step: 'Step 5 of 6 · Budget from receipts' };
+    const barH = isB ? 92 : showFix ? 92 : 52;
+
+    return {
+      rootRef: this.rootRef, fixRef: this.fixRef, isA, isB, isC, rm, fast: !!this.props.fast, app,
+      i: { brain: ic('brain', 13, 1.8), check: ic('check', 12, 2.6), hand: ic('hand', 14, 2), pencil: ic('pencil', 12, 2), send: ic('send', 11, 2.2), up: ic('up', 11, 2.6) },
+      menuDot: paused ? 'var(--status-idle)' : waiting ? ORG : ended ? (done ? 'var(--success)' : 'var(--status-idle)') : BLUE,
+      receipts, sheetTabs, sheetTitle: '', rows, total, mail, cursorEl, frame,
+      riseAnim: rm ? 'none' : 'cuRise 260ms var(--ease-smooth)', dropAnim: rm ? 'none' : 'cuDrop 200ms var(--ease-smooth)',
+      banner: { show: paused, top: isC ? '62px' : '40px', text: `The agent stopped at step ${step + 1} of 6 and won’t touch anything until you hand back.` },
+      resume: () => this.up({ paused: false }), stop: (e) => e.stopPropagation(),
+      appMove: this.appMove, deskDown: this.deskDown, enter: () => { this.inside = true; }, leave: () => { this.inside = false; },
+      toggleList: () => this.up({ list: !v.list }), listOpen: v.list, listChev: ic(v.list ? 'chevUp' : 'chevDown', 10, 2.4),
+      listSub: done ? 'Done · 6 of 6' : ended ? `Stopped · ${nDone} of 6 done` : paused ? `Paused · step ${step + 1} of 6` : waiting ? 'Waiting for you · step 5 of 6' : `Step ${step + 1} of 6 · ${(c).toFixed(1)}s`,
+      pct: Math.round((done ? 1 : step / 6 + (step === 2 && ai >= 0 ? ai / 36 : 0)) * 100) + '%', progC: done ? 'var(--success)' : ended ? 'var(--fg-3)' : paused ? 'var(--status-idle)' : waiting ? ORG : BLUE,
+      steps,
+      gate: { show: waiting && !paused, top: v.list ? '316px' : '96px', lineTop: '169px' }, gateCard,
+      onGate: (dec) => { this.up({ dec }); if (dec === 'once' || dec === 'always') this.flash('Sending to Sam'); },
+      toast: v.toast ? { show: true, text: v.toast, bottom: (barH + 34) + 'px' } : { show: false, text: '', bottom: '0' },
+      bar: { w: isB ? '640px' : isC ? '600px' : '620px', r: '16px', h: '52px', edge: paused ? 'var(--glass-stroke)' : waiting ? tint(ORG, 55) : ended ? 'var(--glass-stroke)' : tint(BLUE, 40) },
+      segs, barRing, now: { title, sub }, ctrls,
+      showFixBtn: !isB && !ended, toggleFix: () => this.up({ fixOpen: !v.fixOpen }), fixBg: v.fixOpen ? 'color-mix(in srgb, var(--fg-1) 9%, transparent)' : 'transparent',
+      showFix, fix: v.fix, onFix: (e) => this.up({ fix: e.target.value }), onFixKey: (e) => { e.stopPropagation(); if (e.key === 'Enter') { e.preventDefault(); sendFix(); } if (e.key === 'Escape') this.up({ fixOpen: false }); },
+      fixPh: paused ? 'Tell it what to do differently when you hand back…' : waiting ? 'Tell it what to change before sending…' : 'Tell the agent what to change…',
+      sendFix, fixSendBg: v.fix.trim() ? BLUE : 'color-mix(in srgb, var(--fg-1) 8%, transparent)', fixSendFg: v.fix.trim() ? '#fff' : 'var(--fg-3)',
+    };
+  }
+}
+</script>
+</body>
+</html>

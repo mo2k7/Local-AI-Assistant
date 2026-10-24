@@ -1,0 +1,106 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<meta name="design_doc_mode" content="canvas">
+<link rel="stylesheet" href="colors_and_type.css">
+<style>
+body{margin:0;background:#ECEAE6;font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","Inter","Helvetica Neue",sans-serif;color:#1a1a1a}
+a{color:#0062CC}a:hover{color:#004A9C}
+.dv-turn{padding:36px 44px 40px;border-bottom:1px solid rgba(0,0,0,.08);scroll-margin-top:16px}
+.dv-thd{display:flex;align-items:baseline;gap:10px;margin:0 0 22px}
+.dv-tid{font:600 10px ui-monospace,Menlo,monospace;padding:3px 7px;background:#1a1a1a;color:#fff;border-radius:4px;text-decoration:none}
+.dv-tname{font:600 13px/1.2 -apple-system,system-ui,sans-serif;color:#1a1a1a}
+.dv-opts{display:flex;flex-wrap:wrap;gap:56px;align-items:flex-start}
+.dv-opt{flex:none;display:flex;flex-direction:column;gap:12px;scroll-margin-top:16px}
+.dv-oid{font:600 10.5px ui-monospace,Menlo,monospace;padding:3px 7px;background:rgba(0,0,0,.08);color:#1a1a1a;border-radius:5px;text-decoration:none}
+.dv-olabel{display:flex;align-items:baseline;gap:8px;font:600 14px/1.3 -apple-system,system-ui,sans-serif;color:#1a1a1a}
+.dv-opt:target .dv-oid{background:#007AFF;color:#fff}
+.dv-next{margin:28px 0 0;font:12.5px/1.5 -apple-system,system-ui,sans-serif;color:rgba(0,0,0,.55)}
+</style>
+</helmet>
+
+<header style="padding:40px 44px 28px;border-bottom:1px solid rgba(0,0,0,.08);display:flex;flex-direction:column;gap:18px;max-width:1120px">
+  <div style="font:600 11px/1 ui-monospace,Menlo,monospace;color:rgba(0,0,0,.5);letter-spacing:.4px">AI AGENT · REDESIGN · SURFACE 07 OF 13</div>
+  <h1 style="margin:0;font:700 34px/1.1 -apple-system,system-ui,sans-serif;letter-spacing:-0.6px">Computer-use live mode</h1>
+  <p style="margin:0;font:400 15px/1.55 -apple-system,system-ui,sans-serif;color:rgba(0,0,0,.7);max-width:860px;text-wrap:pretty">The agent fills the October sheet in Numbers from six receipts, checks the total, then asks before emailing it to Sam. Its cursor is a blue ring with a label, never an arrow, so it can’t be confused with yours. A control bar at the bottom center shows the current action and holds Pause, Take Over and Stop. The task checklist is a small card at the top right. The approval card (<a href="05 Approval Cards.dc.html#1b">1b</a>, medium risk) floats beside it, joined to the exact Send button it would click.</p>
+  <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:10px 28px;font:400 12.5px/1.5 -apple-system,system-ui,sans-serif;color:rgba(0,0,0,.65);max-width:1080px">
+    <div><b style="color:#1a1a1a">You always win.</b> Move the mouse over an app window, click the desktop or press a key while hovering, and the agent stops mid-action. A banner says you’re in control; nothing moves until you press Hand Back.</div>
+    <div><b style="color:#1a1a1a">Corrections.</b> Type into the bar (✎ in 1a and 1c, always open in 1b). Your words appear under the step they apply to in the checklist. Try “Uniqlo is a gift” while it types row 4.</div>
+    <div><b style="color:#1a1a1a">Calm by default.</b> Neutral glass, one blue accent, orange only while it waits for you, grey while paused. ⌘⌥Esc stops everything from anywhere.</div>
+  </div>
+  <div style="display:flex;flex-wrap:wrap;align-items:center;gap:10px 14px;padding-top:4px">
+    <button onClick="{{ togglePlay }}" style="height:34px;min-width:84px;padding:0 14px;border-radius:9px;border:none;background:#1a1a1a;color:#fff;font:600 12.5px/1 -apple-system,system-ui,sans-serif;cursor:pointer;white-space:nowrap">{{ playLabel }}</button>
+    <span style="font:600 10.5px/1 ui-monospace,Menlo,monospace;color:rgba(0,0,0,.45);letter-spacing:.4px">SHOW</span><div style="display:flex;flex-wrap:wrap;gap:2px;padding:3px;border-radius:9px;background:rgba(0,0,0,.06)"><sc-for list="{{ demos }}" as="b" hint-placeholder-count="8"><button onClick="{{ b.on }}" style="height:28px;padding:0 11px;border-radius:7px;border:none;background:{{ b.bg }};color:{{ b.fg }};font:600 12.5px/1 -apple-system,system-ui,sans-serif;cursor:pointer;white-space:nowrap;box-shadow:{{ b.sh }}">{{ b.label }}</button></sc-for></div>
+  </div>
+  <div style="display:flex;flex-wrap:wrap;align-items:center;gap:10px 14px"><div style="display:flex;flex-wrap:wrap;gap:2px;padding:3px;border-radius:9px;background:rgba(0,0,0,.06)"><sc-for list="{{ themes }}" as="b" hint-placeholder-count="2"><button onClick="{{ b.on }}" style="height:28px;padding:0 11px;border-radius:7px;border:none;background:{{ b.bg }};color:{{ b.fg }};font:600 12.5px/1 -apple-system,system-ui,sans-serif;cursor:pointer;white-space:nowrap;box-shadow:{{ b.sh }}">{{ b.label }}</button></sc-for></div><div style="display:flex;flex-wrap:wrap;gap:2px;padding:3px;border-radius:9px;background:rgba(0,0,0,.06)"><sc-for list="{{ clock }}" as="b" hint-placeholder-count="2"><button onClick="{{ b.on }}" style="height:28px;padding:0 11px;border-radius:7px;border:none;background:{{ b.bg }};color:{{ b.fg }};font:600 12.5px/1 -apple-system,system-ui,sans-serif;cursor:pointer;white-space:nowrap;box-shadow:{{ b.sh }}">{{ b.label }}</button></sc-for></div><div style="display:flex;flex-wrap:wrap;gap:2px;padding:3px;border-radius:9px;background:rgba(0,0,0,.06)"><sc-for list="{{ motion }}" as="b" hint-placeholder-count="2"><button onClick="{{ b.on }}" style="height:28px;padding:0 11px;border-radius:7px;border:none;background:{{ b.bg }};color:{{ b.fg }};font:600 12.5px/1 -apple-system,system-ui,sans-serif;cursor:pointer;white-space:nowrap;box-shadow:{{ b.sh }}">{{ b.label }}</button></sc-for></div></div>
+</header>
+
+<section class="dv-turn" id="t1">
+  <div class="dv-thd"><a class="dv-tid" href="#t1">1</a><span class="dv-tname">Three control bars over the same live session</span></div>
+  <div class="dv-opts" style="flex-direction:column;gap:56px">
+    <div class="dv-opt" id="1a">
+      <div class="dv-olabel"><a class="dv-oid" href="#1a">1a</a>Capsule bar</div>
+      <div style="{{ themeVars }}position:relative;width:1280px;height:800px;border-radius:12px;box-shadow:0 2px 10px rgba(0,0,0,.12)">
+        <dc-import name="ComputerUse" variant="a" dark="{{ dark }}" playing="{{ playing }}" fast="{{ fast }}" reduce-motion="{{ rm }}" demo="{{ demo }}" demo-key="{{ dk }}" hint-size="1280px,800px"></dc-import>
+      </div>
+      <div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:24px;width:1280px;font:400 12.5px/1.55 -apple-system,system-ui,sans-serif;color:rgba(0,0,0,.68)">
+        <div><div style="font:600 11px/1 ui-monospace,Menlo,monospace;color:#1a1a1a;margin-bottom:8px;letter-spacing:.3px">IDEA</div>One slim row: status ring, the current action in plain words with the step underneath, six progress ticks, a ✎ button that opens the correction field, then Pause, Take Over and Stop at equal weight. It stays out of the way of the app you’re watching. The checklist card carries the detail.</div>
+        <div><div style="font:600 11px/1 ui-monospace,Menlo,monospace;color:#1a1a1a;margin-bottom:8px;letter-spacing:.3px">MOTION</div>The agent cursor glides between targets with a cubic ease (120–400 ms by distance, as AgentPointerMotion does today) and pulses slowly while acting. The bar’s ring pulses only while working. The correction field grows the bar upward over 200 ms. Take-over is instant: the cursor greys and parks, and the banner drops in over 200 ms.<br><b style="color:#1a1a1a">Reduced Motion:</b> the cursor jumps, no pulse, banner fades.</div>
+        <div><div style="font:600 11px/1 ui-monospace,Menlo,monospace;color:#1a1a1a;margin-bottom:8px;letter-spacing:.3px">SWIFTUI</div>Overlay: a borderless, click-through <code>NSPanel</code> at <code>.screenSaver</code> level per display; only the bar, checklist and card take hits (<code>ignoresMouseEvents</code> toggled by hit-testing). Owner input: the existing <code>UserInputMonitor</code> CGEvent tap fires <code>takeOver()</code> on the first owner event. Bar: <code>HStack</code> on <code>.regularMaterial</code> in a <code>Capsule</code>.</div>
+      </div>
+    </div>
+    <div class="dv-opt" id="1b">
+      <div class="dv-olabel"><a class="dv-oid" href="#1b">1b</a>Bar with correction field</div>
+      <div style="{{ themeVars }}position:relative;width:1280px;height:800px;border-radius:12px;box-shadow:0 2px 10px rgba(0,0,0,.12)">
+        <dc-import name="ComputerUse" variant="b" dark="{{ dark }}" playing="{{ playing }}" fast="{{ fast }}" reduce-motion="{{ rm }}" demo="{{ demo }}" demo-key="{{ dk }}" hint-size="1280px,800px"></dc-import>
+      </div>
+      <div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:24px;width:1280px;font:400 12.5px/1.55 -apple-system,system-ui,sans-serif;color:rgba(0,0,0,.68)">
+        <div><div style="font:600 11px/1 ui-monospace,Menlo,monospace;color:#1a1a1a;margin-bottom:8px;letter-spacing:.3px">IDEA</div>A two-row bar: a segmented progress strip along the top, the action and controls in the middle, and a correction field that is always there (“Tell the agent what to change…”, or hold fn to talk). Steering is one click away, never hidden. It’s the most direct version of “you can always step in”.</div>
+        <div><div style="font:600 11px/1 ui-monospace,Menlo,monospace;color:#1a1a1a;margin-bottom:8px;letter-spacing:.3px">MOTION</div>Progress segments fill as steps finish and turn orange while waiting. Sending a correction clears the field, shows a confirmation for 2 s, and adds a “You:” line under the step in the checklist.<br><b style="color:#1a1a1a">Reduced Motion:</b> unchanged; the field doesn’t animate.</div>
+        <div><div style="font:600 11px/1 ui-monospace,Menlo,monospace;color:#1a1a1a;margin-bottom:8px;letter-spacing:.3px">SWIFTUI</div>The field is a <code>TextField</code> whose submit sends a <code>steer</code> message (SteerInputView today). Push-to-talk reuses the TalkButton gesture plus the fn key monitor. The bar must take key focus only when the field is clicked, so keystrokes elsewhere still count as owner input.</div>
+      </div>
+    </div>
+    <div class="dv-opt" id="1c">
+      <div class="dv-olabel"><a class="dv-oid" href="#1c">1c</a>Tinted screen edge</div>
+      <div style="{{ themeVars }}position:relative;width:1280px;height:800px;border-radius:12px;box-shadow:0 2px 10px rgba(0,0,0,.12)">
+        <dc-import name="ComputerUse" variant="c" dark="{{ dark }}" playing="{{ playing }}" fast="{{ fast }}" reduce-motion="{{ rm }}" demo="{{ demo }}" demo-key="{{ dk }}" hint-size="1280px,800px"></dc-import>
+      </div>
+      <div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:24px;width:1280px;font:400 12.5px/1.55 -apple-system,system-ui,sans-serif;color:rgba(0,0,0,.68)">
+        <div><div style="font:600 11px/1 ui-monospace,Menlo,monospace;color:#1a1a1a;margin-bottom:8px;letter-spacing:.3px">IDEA</div>Adds a thin tinted frame around the whole display while the agent has control, plus a small label at the top: blue while acting, orange while waiting for you, grey while paused. You can tell from the corner of your eye that the agent is in charge. The bar also previews the next target (“Next: Apple Store”), so nothing it does is a surprise.</div>
+        <div><div style="font:600 11px/1 ui-monospace,Menlo,monospace;color:#1a1a1a;margin-bottom:8px;letter-spacing:.3px">MOTION</div>The frame color crossfades over 300 ms between states and disappears when the task ends. The frame never pulses or glows.<br><b style="color:#1a1a1a">Reduced Motion:</b> instant color change.</div>
+        <div><div style="font:600 11px/1 ui-monospace,Menlo,monospace;color:#1a1a1a;margin-bottom:8px;letter-spacing:.3px">SWIFTUI</div>Frame: one click-through window per screen drawing a 3 pt inset <code>RoundedRectangle</code> stroke that follows the display’s corner radius. The top label is part of the same window. With Increase Contrast on, the stroke goes to 4 pt and the label gets a solid fill.</div>
+      </div>
+    </div>
+  </div>
+  <p class="dv-next">Try next: "go with <a class="dv-oid" href="#1b">1b</a> plus the tinted edge from <a class="dv-oid" href="#1c">1c</a>" · "<a class="dv-oid" href="#1a">1a</a> with a bigger cursor label" · "on to surface 08, notes"</p>
+</section>
+</x-dc>
+<script type="text/x-dc" data-dc-script>
+class Component extends DCLogic {
+  state = { demo: 'start', dk: 0, playing: true, fast: false, rm: false, dark: false };
+  static L = "--fg-1:rgba(0,0,0,.85);--fg-2:rgba(0,0,0,.6);--fg-3:rgba(0,0,0,.3);--panel-bg:rgba(246,246,248,.8);--card-bg:rgba(255,255,255,.66);--input-bg:rgba(255,255,255,.9);--hover-bg:rgba(0,122,255,.08);--glass-stroke:rgba(60,60,67,.2);--glass-highlight:rgba(255,255,255,.4);--primary-blue:#007AFF;--success:#34C759;--warning:#FF9500;--danger:#FF3B30;--status-idle:#8E8E93;--status-thinking:#007AFF;--status-tool-call:#AF52DE;--status-streaming:#34C759;--status-complete:#34C759;--depth-base-shadow:0 12px 32px rgba(0,0,0,.22);--depth-surface-shadow:0 2px 8px rgba(0,0,0,.07);--depth-floating-shadow:0 9px 24px rgba(0,0,0,.16);--depth-surface-stroke:rgba(60,60,67,.14);--depth-floating-stroke:rgba(60,60,67,.22);color-scheme:light;";
+  static D = "--fg-1:rgba(255,255,255,.92);--fg-2:rgba(235,235,245,.66);--fg-3:rgba(235,235,245,.3);--panel-bg:rgba(34,34,37,.78);--card-bg:rgba(66,66,70,.5);--input-bg:rgba(44,44,47,.9);--hover-bg:rgba(10,132,255,.16);--glass-stroke:rgba(255,255,255,.13);--glass-highlight:rgba(255,255,255,.07);--primary-blue:#0A84FF;--success:#30D158;--warning:#FF9F0A;--danger:#FF453A;--status-idle:#98989D;--status-thinking:#0A84FF;--status-tool-call:#BF5AF2;--status-streaming:#30D158;--status-complete:#30D158;--depth-base-shadow:0 18px 44px rgba(0,0,0,.55);--depth-surface-shadow:0 3px 10px rgba(0,0,0,.3);--depth-floating-shadow:0 12px 28px rgba(0,0,0,.5);--depth-surface-stroke:rgba(255,255,255,.1);--depth-floating-stroke:rgba(255,255,255,.16);color-scheme:dark;";
+  renderVals() {
+    const S = this.state, seg = on => ({ bg: on ? '#fff' : 'transparent', fg: on ? '#1a1a1a' : 'rgba(0,0,0,.6)', sh: on ? '0 1px 2px rgba(0,0,0,.12)' : 'none' });
+    const D = [['start', 'Start'], ['typing', 'Typing'], ['fix', 'Correcting'], ['takeover', 'You Took Over'], ['approval', 'Approval'], ['done', 'Done'], ['stopped', 'Stopped'], ['denied', 'Denied']];
+    return {
+      demo: S.demo, dk: S.dk, playing: S.playing, fast: S.fast, rm: S.rm, dark: S.dark, playLabel: S.playing ? 'Pause' : 'Play',
+      togglePlay: () => this.setState(p => ({ playing: !p.playing })),
+      themeVars: S.dark ? Component.D : Component.L,
+      demos: D.map(([k, label]) => ({ label, ...seg(S.demo === k), on: () => this.setState(p => ({ demo: k, dk: p.dk + 1, playing: true })) })),
+      themes: [{ label: 'Light', ...seg(!S.dark), on: () => this.setState({ dark: false }) }, { label: 'Dark', ...seg(S.dark), on: () => this.setState({ dark: true }) }],
+      clock: [{ label: 'Real Clock', ...seg(!S.fast), on: () => this.setState({ fast: false }) }, { label: 'Fast Approval Clock', ...seg(S.fast), on: () => this.setState({ fast: true }) }],
+      motion: [{ label: 'Full Motion', ...seg(!S.rm), on: () => this.setState({ rm: false }) }, { label: 'Reduced Motion', ...seg(S.rm), on: () => this.setState({ rm: true }) }],
+    };
+  }
+}
+</script>
+</body>
+</html>

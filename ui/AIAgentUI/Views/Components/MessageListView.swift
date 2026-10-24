@@ -2,15 +2,20 @@
 //  MessageListView.swift
 //  AIAgentUI
 //
-//  Extracted from ResponseBubble.swift
-//  Status: Active - Scrollable message list with auto-scroll and pagination
+//  Redesign T02: the live log (Surface 01 · 2a). The scroll machinery is the
+//  chat list's (pinned-to-bottom following, older-page loading with a top anchor,
+//  newer-window restore); the content is now the timeline: each run is the
+//  owner's bubble followed by a thread of nodes (`TimelineRunView`).
+//
+//  The inline T0 approval card is still hosted by `ApprovalCardHost`, inside the
+//  run's "Waiting for your approval" node, and is scrolled into view when it appears.
 //
 
 import SwiftUI
 
 // MARK: - Message List View
 
-/// A scrollable list of message bubbles
+/// The scrolling live log.
 struct MessageListView: View {
     private struct MessageListSignature: Equatable {
         let count: Int
@@ -26,6 +31,7 @@ struct MessageListView: View {
         let toolStatus: String?
         let browseMessage: String?
         let isCancellationInFlight: Bool
+        let ledger: TimelineRunLedger
     }
 
     let rows: [MessageRowModel]
@@ -40,10 +46,19 @@ struct MessageListView: View {
     let approvalResponder: any ApprovalResponding
     let browseNotice: BrowsePolicyNotice?
     let isCancellationInFlight: Bool
+    /// What this session saw of each run (tool calls, timings, outcomes).
+    let ledger: TimelineRunLedger
+    var reconnectAndRetry: @MainActor (String) -> Void = { _ in }
+    var runAgain: @MainActor (String) -> Void = { _ in }
+    /// T13 wiring (all optional; nil hides the control).
+    var editInSettings: (@MainActor (String) -> Void)? = nil
+    var showLog: (@MainActor () -> Void)? = nil
+    var reviewPlan: (@MainActor (ToolCall) -> Void)? = nil
+    var receiptForRun: @MainActor (UUID?) -> TaskReceipt? = { _ in nil }
     let onLoadOlderMessages: () async -> Void
     let onRestoreLatestMessages: () async -> Void
 
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @ReducedMotion private var reduceMotion
     @State private var scrollProxy: ScrollViewProxy?
     @State private var pendingScrollTask: Task<Void, Never>?
     @State private var isPinnedToBottom = true
@@ -90,37 +105,19 @@ struct MessageListView: View {
                             .padding(.vertical, ThemeConstants.spacingXS)
                         }
 
-                        ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
-                            let isLast = row.id == rows.last?.id
-                            ResponseBubble(
-                                row: row,
-                                animate: row.isStreaming,
-                                isLatestStreamingRow: isLast && row.isStreaming,
-                                liveStatus: isLast && row.isStreaming ? status : nil,
-                                liveStatusDetail: isLast && row.isStreaming ? statusDetail : nil,
-                                activeToolCall: isLast && row.isStreaming ? activeToolCall : nil,
-                                browseNotice: isLast && row.isStreaming ? browseNotice : nil,
-                                isCancellationInFlight: isLast && row.isStreaming
-                                    ? isCancellationInFlight
-                                    : false
-                            )
-                            .padding(.top, messageSpacing(at: index))
-                            .transition(
-                                reduceMotion
-                                    ? .opacity
-                                    : .asymmetric(
-                                        insertion: .opacity.combined(with: .scale(scale: 0.98)),
-                                        removal: .opacity
-                                    )
-                            )
+                        LazyVStack(alignment: .leading, spacing: 14) {
+                            ForEach(runs) { run in
+                                TimelineRunView(
+                                    run: run,
+                                    contentWidth: max(0, outerProxy.size.width - 32),
+                                    environment: environment
+                                )
+                                // Rows keep their ids so an older page can anchor on them.
+                                .id(run.anchorID)
+                            }
                         }
-                        // Owner approval: answered here, in the conversation.
-                        if let request = pendingApprovalRequest {
-                            ApprovalCardHost(request: request, responder: approvalResponder)
-                                .id(request.approvalId)
-                                .padding(.top, 12)
-                                .transition(.opacity)
-                        }
+                        .padding(EdgeInsets(top: 16, leading: 16, bottom: 20, trailing: 16))
+
                         Color.clear
                             .frame(height: 1)
                             .background(
@@ -137,9 +134,19 @@ struct MessageListView: View {
                             .frame(height: 1)
                             .id(bottomAnchorID)
                     }
-                    .padding(ThemeConstants.spacingM)
                 }
                 .coordinateSpace(name: "message-list-scroll")
+                .overlay(alignment: .bottom) {
+                    if showJumpPill {
+                        TimelineJumpPill(waiting: pendingApprovalRequest != nil) {
+                            isPinnedToBottom = true
+                            scrollToBottom(animated: true)
+                        }
+                        .padding(.bottom, 14)
+                        .transition(.riseIn())
+                    }
+                }
+                .motionAnimation(Motion.rise, value: showJumpPill)
                 .onAppear {
                     scrollProxy = proxy
                     hasPerformedInitialLayoutScroll = false
@@ -183,6 +190,7 @@ struct MessageListView: View {
                 .onChange(of: pendingApprovalRequest?.approvalId) { _, newValue in
                     // A card that needs the owner must be on screen.
                     guard newValue != nil else { return }
+                    isPinnedToBottom = true
                     scheduleScrollToBottom(animated: true)
                 }
                 .onChange(of: liveResponseSignature) { _, _ in
@@ -198,6 +206,39 @@ struct MessageListView: View {
             }
         }
     }
+
+    // MARK: Timeline
+
+    private var runs: [TimelineRun] {
+        TimelineBuilder.build(
+            rows: TimelineLive.snapshot(rows: rows),
+            ledger: ledger,
+            live: TimelineLiveContext(status: status, statusDetail: statusDetail,
+                                      pendingApproval: pendingApprovalRequest),
+            now: Date()
+        )
+    }
+
+    private var environment: TimelineEnvironment {
+        let byID = Dictionary(rows.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        return TimelineEnvironment(
+            rowLookup: { byID[$0] },
+            approvalResponder: approvalResponder,
+            reconnectAndRetry: reconnectAndRetry,
+            runAgain: runAgain,
+            editInSettings: editInSettings,
+            showLog: showLog,
+            reviewPlan: reviewPlan,
+            receiptForRun: receiptForRun
+        )
+    }
+
+    /// The thread follows the live step; scrolled up, "Jump to Live" brings it back.
+    private var showJumpPill: Bool {
+        !isPinnedToBottom && !isNearBottom && (status.isBusy || pendingApprovalRequest != nil)
+    }
+
+    // MARK: Scrolling
 
     private func scrollToBottom(animated: Bool = true) {
         guard scrollProxy != nil else { return }
@@ -217,14 +258,11 @@ struct MessageListView: View {
     /// The PENDING owner approval, if the live tool call is one. A response being
     /// cancelled no longer waits for an answer, so its card goes away at once.
     private var pendingApprovalRequest: ApprovalCardModel.Request? {
-        guard !isCancellationInFlight,
-              let call = activeToolCall, ApprovalRouting.route(for: call) == .inlineCard
-        else { return nil }
-        return ApprovalCardModel.Request(toolCall: call)
+        TimelineLive.pendingApproval(toolCall: activeToolCall, isCancellationInFlight: isCancellationInFlight)
     }
 
     private var shouldStickToBottomForLiveUpdates: Bool {
-        isStreaming && (isPinnedToBottom || isNearBottom)
+        (isStreaming || status.isBusy) && (isPinnedToBottom || isNearBottom)
     }
 
     private var messageListSignature: MessageListSignature {
@@ -243,7 +281,8 @@ struct MessageListView: View {
             toolName: activeToolCall?.name,
             toolStatus: activeToolCall.map { String(describing: $0.status) },
             browseMessage: browseNotice?.message,
-            isCancellationInFlight: isCancellationInFlight
+            isCancellationInFlight: isCancellationInFlight,
+            ledger: ledger
         )
     }
 
@@ -295,20 +334,6 @@ struct MessageListView: View {
         }
     }
 
-    /// Variable spacing between messages for visual rhythm:
-    /// - user → assistant: 16px (tight connection between question and answer)
-    /// - assistant → user: 24px (breathing room after long answers)
-    /// - same role consecutive: 6px (grouped together)
-    /// - first message: 0px
-    private func messageSpacing(at index: Int) -> CGFloat {
-        guard index > 0 else { return 0 }
-        let currentRole = rows[index].role
-        let previousRole = rows[index - 1].role
-        if currentRole == previousRole { return 6 }
-        if previousRole == .user && currentRole == .assistant { return 16 }
-        return 24  // assistant → user
-    }
-
     private func scheduleScrollToTopAnchor(_ rowID: UUID) {
         pendingScrollTask?.cancel()
         pendingScrollTask = Task { @MainActor in
@@ -346,6 +371,38 @@ struct MessageListView: View {
             }
             pendingTopProbeTask = nil
         }
+    }
+}
+
+// MARK: - Jump to Live
+
+/// "Jump to Live" (or "1 action waiting for you") above the composer while the
+/// owner has scrolled away from a live run.
+struct TimelineJumpPill: View {
+    let waiting: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 7) {
+                Circle()
+                    .fill(waiting ? Theme.warning : Theme.statusToolCall)
+                    .frame(width: 7, height: 7)
+                Text(verbatim: waiting ? TimelineCopy.oneActionWaiting : TimelineCopy.jumpToLive)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(Theme.fg1)
+                Icon(.arrowDown, size: 12, weight: .medium)
+                    .foregroundStyle(Theme.fg2)
+            }
+            .padding(.horizontal, 12)
+            .frame(height: 28)
+            .background(Capsule().fill(Theme.inputBackground))
+            .overlay(Capsule().strokeBorder(waiting ? Theme.warning.tint(50) : Theme.glassStroke, lineWidth: 1))
+            .themeShadow(.floating)
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text(verbatim: waiting ? TimelineCopy.oneActionWaiting : TimelineCopy.jumpToLive))
     }
 }
 

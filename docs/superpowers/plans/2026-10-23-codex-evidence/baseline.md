@@ -258,3 +258,80 @@ against Task0; small differences against Task3 are observations, not causal clai
 The report still records the known sticky-denial and loopback-server gaps, to be made
 assertions and repaired by the planned mission tests. Full raw logs/JSON/XML use the
 `task4-` prefix in the scratch evidence directory. Task4 is complete.
+
+
+## Owner-requested local main refresh during Task 9
+
+Incoming commit: `7f15ef0`; branch remains `codex/infra-audit`. Tasks 7 (`bc23ac1`)
+and 8 (`01b4cba`) were already committed. Unfinished Task 9 was preserved separately
+before this one inbound merge. The redesigned terminal and `CONFLICTS.md` C23/C24 are
+unchanged relative to incoming main; `docs/backend-plan/` was imported without edits or
+implementation. No other worktree was edited, and nothing was pushed or merged back.
+
+The merge keeps upstream sticky denials, distinct approval timeout/undelivered results,
+cancellation/disconnection audit, clean-environment notices, job-control parsing, git
+protection and post-run validation, pinned job logs/rotation, status/signal reporting,
+and the rolling drawer. Task 6's 32 MiB model capture, 4 MB selection and fail-closed
+Git gap filtering remain; overflow now retains the raw head and rolling tail. Within
+the raw budget, capture stays contiguous. The drawer's independent UI window rolls;
+`truncated_bytes` now counts raw capture omissions, not a stopped drawer stream.
+
+A merge regression test caught a batch running its first command before rejecting a
+later command with forbidden bidi text. Another caught trailing CR being normalized
+away before validation. All commands now pass the shared text and foreground-job rules
+before any batch command executes; normal runs validate before trimming too. RED:
+2 failures/1 pass. GREEN: all 21 batch tests. No approval or classifier bypass was added.
+
+The workload harness now fails on a compile/extraction/version error; those errors can
+no longer turn a macOS workload gate into skips. Only absent platform tools retain the
+unavailable-platform skip. The new regression fails with the old exception; the resource
+and output workloads then pass all 14 cases, with no skips. The long-line/counter tests
+now assert the intended expanded capture and continuously rolling drawer.
+
+The own-process AX fixture waits for its actual accessibility window, pumping its runloop
+for at most 15 seconds. It does not substitute elements or skip assertions. Four Task
+5/6 Swift test files and `ShellOutputSelector.swift` were added to the Xcode project.
+
+Verification uses the same isolated environment as earlier tasks. The full Python run
+is not wrapped in a second OS sandbox because its real-engine tests install their own
+profiles. The Xcode build is wrapped: outbound network, the owner's real Library reads,
+home writes outside this worktree and securityd lookup are denied. Its local package
+manifest and compiler macro subprocesses cannot install nested sandboxes, so the installed
+Xcode/Swift options `-IDEPackageSupportDisableManifestSandbox=YES` and
+`OTHER_SWIFT_FLAGS='$(inherited) -disable-sandbox'` disable those inner build-only sandboxes.
+The outer sandbox stays active. These are verification command options, not changes to
+the app's shell sandbox or shipping compiler configuration. DerivedData and package caches
+are inside this worktree; automatic package resolution/updates and code signing are off.
+
+| Check | Result | Wall seconds |
+|---|---|---:|
+| Full pytest, strict ResourceWarning and unraisable warnings | 5,828 passed, 8 existing skips; 84% coverage; 556.30 s test time | 558.499 |
+| Full-tree Ruff | Clean | 0.500 |
+| Mypy | Zero issues, 192 source files | 1.361 |
+| Swift build | Passed | 39.013 |
+| Guarded macOS `xcodebuild build` | Passed, no app launch | 38.986 |
+| Full Swift test, explicit `--no-parallel` | 1,668 tests reported passed, zero issues; 248.916 s test time | 266.798 |
+
+The full Swift run has seven existing opt-in test skips and three skipped suite notices:
+`disclaimedChildIsNotAXTrusted`, `renderLiveLogStates`, `renderMinimumPanel`,
+`renderComposerStates`, `renderPaletteStates`, `renderLiveCatalog`, and `renderDrawerStates`;
+the suite notices are T02, T03 and T08 snapshot rendering. The ordinary AX window tests
+pass. This remains headless verification, not a launched-app/live desktop validation.
+The workload report is [main-sync-workload.md](main-sync-workload.md): all 55 workloads
+passed without skips in 75.24 s (77.383 s wrapper). Read-only round trip p50/p95 is
+70.1/86.6 ms, engine 56.5/71.0 ms, overhead 12.1/20.6 ms; classifier CPU 0.202/0.547 ms;
+1 MB output p50/max 0.897/0.941 s; 40-command burst 2.43 s, with every reply delivered.
+The six-command batch took 411.4 ms. All explicit workload performance budgets pass.
+These measured timings are slower than the original Task 0 35.0/37.2 ms round trip and
+0.534/0.536 s 1 MB output; both the incoming security/rolling-output behavior and machine
+load differ (report-start load average 8.4/5.9/8.2), so this is not a controlled attribution
+of that difference. Final task verification will record the final same-host numbers.
+The pre-Task-9 HTTP-server workload still records the expected network-denied launch;
+Task 9's classifier/readiness tests address it next. All integration gates are complete.
+The first concurrently loaded Swift run reported 10 issues across output-budget expectations
+and timing/process tests. The output expectations and privileged test-helper budget were
+corrected; all seven affected Swift tests passed in isolation with `--no-parallel` (7.842 s).
+The initial 40k-tree wall-clock test failed during concurrent compilation/rendering; it
+passed in the full Python gate above, without changing its safety limit. Initial failures
+and unsuccessful Xcode isolation probes remain in `main-sync-*.log` under the evidence scratch
+folder. No failed or skipped initial probe is counted as a successful gate.

@@ -11,24 +11,28 @@ struct DocumentURLWrapper: Identifiable {
     let url: URL
 }
 
-/// Isolated content area extracted from MainPanelView.
-/// Prevents text streaming (ChatState mutations) from re-rendering the root app window.
+/// The panel's middle: the live log (or the welcome state), the terminal drawer
+/// under it, and the document viewer that opens from links in replies.
+/// Isolated from `MainPanelView` so streaming doesn't re-render the header.
 struct MainContentAreaView: View {
     @ObservedObject var appState: AppState
     @ObservedObject var chatState: ChatState = .shared
-    
+    @ObservedObject var recorder: TimelineRunRecorder
+
     // State for the Document Viewer
     @State private var documentWrapper: DocumentURLWrapper?
-    
+
     var body: some View {
         GeometryReader { proxy in
             VStack(spacing: 0) {
                 mainContent
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 // Bottom drawer for the shell tool. It observes only ShellState, so a
-                // command streaming output never re-renders the chat above it. Its body
+                // command streaming output never re-renders the log above it. Its body
                 // takes at most 40% of this area.
                 TerminalDrawerView(state: .shared, availableHeight: proxy.size.height)
+                    // "Open Terminal Panel" in the drawer opens the full window's Terminal tab (T06).
+                    .environment(\.openTerminalPanel, { AppNavigation.shared.openFullWindow(tab: .terminal) })
             }
         }
     }
@@ -42,7 +46,8 @@ struct MainContentAreaView: View {
                     executionMode: appState.executionMode,
                     onSuggestionTapped: { text in
                         chatState.currentInput = text
-                    }
+                    },
+                    onOpenPalette: { AppNavigation.shared.palette.open() }
                 )
                 .transition(.opacity)
             } else {
@@ -58,6 +63,24 @@ struct MainContentAreaView: View {
                     approvalResponder: appState.approvalResponder,
                     browseNotice: chatState.activeBrowsePolicyNotice,
                     isCancellationInFlight: chatState.isCancellationInFlight,
+                    ledger: recorder.ledger,
+                    reconnectAndRetry: { prompt in
+                        // Reconnect, then put the prompt back in the composer: the owner
+                        // sends it again (nothing re-runs on its own).
+                        Task { @MainActor in
+                            await appState.reconnect()
+                            if chatState.currentInput.isEmpty { chatState.currentInput = prompt }
+                        }
+                    },
+                    runAgain: { prompt in
+                        if chatState.currentInput.isEmpty { chatState.currentInput = prompt }
+                    },
+                    editInSettings: { ruleID in AppNavigation.shared.editInSettings(ruleID: ruleID) },
+                    showLog: { AppNavigation.shared.showLog() },
+                    reviewPlan: { call in
+                        PlanReviewCoordinator.shared.reviewPlan(call, taskTitle: Self.taskTitle(chatState))
+                    },
+                    receiptForRun: { ReceiptCenter.shared.receipt(forRun: $0) },
                     onLoadOlderMessages: {
                         await appState.loadOlderMessages()
                     },
@@ -97,14 +120,14 @@ struct MainContentAreaView: View {
                 if let wrapper = documentWrapper {
                     GeometryReader { geo in
                         ZStack {
-                            Color.black.opacity(0.4)
+                            Theme.scrim
                                 .edgesIgnoringSafeArea(.all)
                                 .onTapGesture {
                                     withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {
                                         documentWrapper = nil
                                     }
                                 }
-                            
+
                             DocumentViewerModal(url: wrapper.url) {
                                 withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {
                                     documentWrapper = nil
@@ -114,15 +137,11 @@ struct MainContentAreaView: View {
                                 width: min(geo.size.width * 0.85, 1200),
                                 height: min(geo.size.height * 0.85, 900)
                             )
-                            .background(Color(NSColor.windowBackgroundColor))
-                            .clipShape(RoundedRectangle(cornerRadius: ThemeConstants.cornerRadiusLarge, style: .continuous))
-                            .overlay(
-                                SiriMeshAnimationView(cornerRadius: ThemeConstants.cornerRadiusLarge, lineWidth: 2.0)
-                                    .clipShape(RoundedRectangle(cornerRadius: ThemeConstants.cornerRadiusLarge + 2, style: .continuous))
-                                    .padding(-2)
-                                    .allowsHitTesting(false)
-                            )
-                            .shadow(color: Color.black.opacity(0.3), radius: 30, x: 0, y: 15)
+                            // The viewer draws its own 1a window chrome and glass (T09 Q3):
+                            // clipped at its window radius, no fill or mesh border here.
+                            .clipShape(RoundedRectangle(cornerRadius: DocViewerMetrics.windowRadius, style: .continuous))
+                            // Window depth (`--depth-base-shadow`), not an ad-hoc shadow.
+                            .themeShadow(.base)
                         }
                         .frame(width: geo.size.width, height: geo.size.height)
                     }
@@ -133,5 +152,16 @@ struct MainContentAreaView: View {
             }
         )
         #endif
+    }
+}
+
+extension MainContentAreaView {
+    /// The plan window's title: the first line of the owner's last prompt, if any.
+    static func taskTitle(_ chat: ChatState) -> String? {
+        guard let prompt = chat.messageRows.last(where: { $0.role == .user })?.content else { return nil }
+        let line = prompt.split(whereSeparator: \.isNewline).first.map(String.init) ?? prompt
+        let trimmed = line.trimmingCharacters(in: .whitespaces)
+        guard !trimmed.isEmpty else { return nil }
+        return trimmed.count > 80 ? String(trimmed.prefix(80)) + "…" : trimmed
     }
 }

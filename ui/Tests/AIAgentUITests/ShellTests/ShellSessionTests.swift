@@ -400,21 +400,20 @@ struct ShellSessionTests {
     @Test func infiniteOutputCapped() async throws {
         let fx = try ShellFixture(); defer { fx.cleanup() }
         let s = fx.session(graceSeconds: 0.5)
-        let cap = 1_048_576
-        // At the cap the held overlap tail is dropped (I3), so display is within
-        // `holdBytes` of the cap, never over it, and the rest is counted.
-        let floor = cap - 20_000   // at the cap the held overlap tail is dropped
-        let (r, out) = await s.exec("yes", timeout: 2)
+        // Ruling 82c: the drawer keeps rolling; the model text keeps 64 KiB of head and
+        // 192 KiB of tail around a marker, and everything else is counted.
+        let budget = ShellSession.modelOutputBudget
+        let (r, _) = await s.exec("yes", timeout: 2)
         #expect(r.timedOut)
-        #expect(out.utf8.count <= cap && out.utf8.count >= floor)
-        #expect(r.truncatedBytes > 0)
-        // A finite flood: everything past 1 MB is counted, and the end frame is
-        // still found behind it.
-        let (f, fout) = await s.exec("head -c 3000000 /dev/zero | tr '\\0' a; (exit 2)", timeout: 30)
+        #expect(r.truncatedBytes > 0 && r.modelOutput.utf8.count <= budget + 64)
+        // A finite flood: everything past the budget is counted, the exit status is found
+        // behind it, and the end reaches the model.
+        let (f, fout) = await s.exec("head -c 3000000 /dev/zero | tr '\\0' a; echo; echo END-OF-FLOOD; (exit 2)",
+                                     timeout: 60)
         #expect(f.exitCode == 2)
         #expect(!f.timedOut)
-        #expect(fout.utf8.count <= cap && fout.utf8.count >= floor)
-        #expect(f.truncatedBytes >= 3_000_000 - cap)
+        #expect(fout.hasSuffix("END-OF-FLOOD\n") && f.modelOutput.hasSuffix("END-OF-FLOOD\n"))
+        #expect(f.truncatedBytes >= 3_000_000 - budget)
         #expect(await s.exec("echo ok").1 == "ok\n")
         await s.terminate()
     }

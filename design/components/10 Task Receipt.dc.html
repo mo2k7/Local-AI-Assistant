@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<meta name="design_doc_mode" content="canvas">
+<link rel="stylesheet" href="colors_and_type.css">
+<style>
+body{margin:0;background:#ECEAE6;font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","Inter","Helvetica Neue",sans-serif;color:#1a1a1a}
+a{color:#0062CC}a:hover{color:#004A9C}
+</style>
+</helmet>
+
+<header style="padding:40px 44px 28px;border-bottom:1px solid rgba(0,0,0,.08);display:flex;flex-direction:column;gap:18px;max-width:1120px">
+  <div style="font:600 11px/1 ui-monospace,Menlo,monospace;color:rgba(0,0,0,.5);letter-spacing:.4px">AI AGENT · REDESIGN · SURFACE 10 OF 13</div>
+  <h1 style="margin:0;font:700 34px/1.1 -apple-system,system-ui,sans-serif;letter-spacing:-0.6px">Task receipt</h1>
+  <p style="margin:0;font:400 15px/1.55 -apple-system,system-ui,sans-serif;color:rgba(0,0,0,.7);max-width:840px;text-wrap:pretty">What you get when a task ends. The same receipt shows up in three places: at the end of the timeline in the panel, as a notification when the panel is hidden, and in its own window with the Task History list beside it. It lists every change with Undo, the commands that ran, the approvals you gave or denied, problems and skipped steps, anything created, and the model, tokens and time. The example is “Tidy Downloads”, 48 files across 6 steps.</p>
+  <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:10px 28px;font:400 12.5px/1.5 -apple-system,system-ui,sans-serif;color:rgba(0,0,0,.65);max-width:1080px">
+    <div><b style="color:#1a1a1a">Try it.</b> Switch the outcome and place below. Undo one file, a whole folder, or Undo All. In the panel, use Show Details or the window button. Share and Export copies or saves the receipt.</div>
+    <div><b style="color:#1a1a1a">Undo has no time limit.</b> It stays available while each file is still where the task left it. If you’ve moved a file since, its row says so and Undo All skips it.</div>
+    <div><b style="color:#1a1a1a">Problems come first.</b> Skipped files, denied approvals, failures and stops sit above the details with a way forward: Retry, Resume, or Run Again.</div>
+  </div>
+  <div style="display:flex;flex-wrap:wrap;align-items:center;gap:10px 14px;padding-top:4px"><span style="font:600 10.5px/1 ui-monospace,Menlo,monospace;color:rgba(0,0,0,.45);letter-spacing:.4px">OUTCOME</span><div style="display:flex;flex-wrap:wrap;gap:2px;padding:3px;border-radius:9px;background:rgba(0,0,0,.06)"><sc-for list="{{ outcomes }}" as="b" hint-placeholder-count="5"><button onClick="{{ b.on }}" style="height:28px;padding:0 11px;border-radius:7px;border:none;background:{{ b.bg }};color:{{ b.fg }};font:600 12.5px/1 -apple-system,system-ui,sans-serif;cursor:pointer;white-space:nowrap;box-shadow:{{ b.sh }}">{{ b.label }}</button></sc-for></div></div>
+  <div style="display:flex;flex-wrap:wrap;align-items:center;gap:10px 14px"><span style="font:600 10.5px/1 ui-monospace,Menlo,monospace;color:rgba(0,0,0,.45);letter-spacing:.4px">PLACE</span><div style="display:flex;flex-wrap:wrap;gap:2px;padding:3px;border-radius:9px;background:rgba(0,0,0,.06)"><sc-for list="{{ places }}" as="b" hint-placeholder-count="3"><button onClick="{{ b.on }}" style="height:28px;padding:0 11px;border-radius:7px;border:none;background:{{ b.bg }};color:{{ b.fg }};font:600 12.5px/1 -apple-system,system-ui,sans-serif;cursor:pointer;white-space:nowrap;box-shadow:{{ b.sh }}">{{ b.label }}</button></sc-for></div><div style="display:flex;flex-wrap:wrap;gap:2px;padding:3px;border-radius:9px;background:rgba(0,0,0,.06)"><sc-for list="{{ themes }}" as="b" hint-placeholder-count="2"><button onClick="{{ b.on }}" style="height:28px;padding:0 11px;border-radius:7px;border:none;background:{{ b.bg }};color:{{ b.fg }};font:600 12.5px/1 -apple-system,system-ui,sans-serif;cursor:pointer;white-space:nowrap;box-shadow:{{ b.sh }}">{{ b.label }}</button></sc-for></div><div style="display:flex;flex-wrap:wrap;gap:2px;padding:3px;border-radius:9px;background:rgba(0,0,0,.06)"><sc-for list="{{ motion }}" as="b" hint-placeholder-count="2"><button onClick="{{ b.on }}" style="height:28px;padding:0 11px;border-radius:7px;border:none;background:{{ b.bg }};color:{{ b.fg }};font:600 12.5px/1 -apple-system,system-ui,sans-serif;cursor:pointer;white-space:nowrap;box-shadow:{{ b.sh }}">{{ b.label }}</button></sc-for></div></div>
+</header>
+
+<section id="t2" style="padding:36px 44px 40px;border-bottom:1px solid rgba(0,0,0,.08)">
+  <div style="display:flex;align-items:baseline;gap:10px;margin:0 0 22px"><a href="#t2" style="font:600 10px ui-monospace,Menlo,monospace;padding:3px 7px;background:#1a1a1a;color:#fff;border-radius:4px;text-decoration:none">2</a><span style="font:600 13px/1.2 -apple-system,system-ui,sans-serif">Combined: <a href="#1a">1a</a> + <a href="#1b">1b</a> + <a href="#1c">1c</a></span></div>
+  <div id="2a" style="display:flex;flex-direction:column;gap:12px">
+    <div style="display:flex;align-items:baseline;gap:8px;font:600 14px/1.3 -apple-system,system-ui,sans-serif"><a href="#2a" style="font:600 10.5px ui-monospace,Menlo,monospace;padding:3px 7px;background:rgba(0,0,0,.08);color:#1a1a1a;border-radius:5px;text-decoration:none">2a</a>Sentence, figures and strip, then By Kind or By Step</div>
+    <div style="{{ themeVars }}position:relative;width:1180px;height:780px;border-radius:14px;background:{{ desk }};display:grid;place-items:center">
+      <dc-import name="Receipt" variant="d" outcome="{{ outcome }}" place="{{ place }}" reduce-motion="{{ rm }}" demo-key="{{ dk }}" hint-size="1100px,700px"></dc-import>
+    </div>
+    <div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:24px;width:1180px;font:400 12.5px/1.55 -apple-system,system-ui,sans-serif;color:rgba(0,0,0,.68)">
+      <div><div style="font:600 11px/1 ui-monospace,Menlo,monospace;color:#1a1a1a;margin-bottom:8px;letter-spacing:.3px">IDEA</div>The header stacks all three: the journal-built sentence from 1b, the four figures from 1a, and the step strip from 1c, with problems right under them. The figures work as tabs: click Changes, Commands, Approvals or Time to show only that section, and click again or Show All to clear the filter. Clicking a strip segment switches to By Step with that step open. Details switch between By Kind (1a sections) and By Step (1c rows), and Undo works the same in both.</div>
+      <div><div style="font:600 11px/1 ui-monospace,Menlo,monospace;color:#1a1a1a;margin-bottom:8px;letter-spacing:.3px">MOTION</div>In the panel, clicking a figure or strip segment opens the details too (250ms smooth spring). Filtering cross-fades sections at 150ms; the selected figure gets a blue tint and stroke. Switching between By Kind and By Step keeps your open step and filter. Undo All cross-fades the band, sentence and figures to Undone (300ms).</div>
+      <div><div style="font:600 11px/1 ui-monospace,Menlo,monospace;color:#1a1a1a;margin-bottom:8px;letter-spacing:.3px">SWIFTUI</div><code>ReceiptView</code> with <code>@State var focus: ReceiptSection?</code> and <code>var grouping: .kind | .step</code>. Figures are <code>Button</code>s in a <code>Grid</code> that set <code>focus</code>; the strip is an <code>HStack</code> of tappable <code>Capsule</code>s that set <code>grouping = .step</code> and <code>openStep</code>. Both groupings read the same <code>FileOperation</code> journal, so counts never disagree.</div>
+    </div>
+  </div>
+</section>
+
+<section id="t1" style="padding:36px 44px 40px;border-bottom:1px solid rgba(0,0,0,.08)">
+  <div style="display:flex;align-items:baseline;gap:10px;margin:0 0 22px"><a href="#t1" style="font:600 10px ui-monospace,Menlo,monospace;padding:3px 7px;background:#1a1a1a;color:#fff;border-radius:4px;text-decoration:none">1</a><span style="font:600 13px/1.2 -apple-system,system-ui,sans-serif">Three ways to organize the receipt</span></div>
+  <div style="display:flex;flex-direction:column;gap:56px">
+    <div id="1a" style="display:flex;flex-direction:column;gap:12px">
+      <div style="display:flex;align-items:baseline;gap:8px;font:600 14px/1.3 -apple-system,system-ui,sans-serif"><a href="#1a" style="font:600 10.5px ui-monospace,Menlo,monospace;padding:3px 7px;background:rgba(0,0,0,.08);color:#1a1a1a;border-radius:5px;text-decoration:none">1a</a>Statement, sections by kind</div>
+      <div style="{{ themeVars }}position:relative;width:1180px;height:780px;border-radius:14px;background:{{ desk }};display:grid;place-items:center">
+        <dc-import name="Receipt" variant="a" outcome="{{ outcome }}" place="{{ place }}" reduce-motion="{{ rm }}" demo-key="{{ dk }}" hint-size="1100px,700px"></dc-import>
+      </div>
+      <div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:24px;width:1180px;font:400 12.5px/1.55 -apple-system,system-ui,sans-serif;color:rgba(0,0,0,.68)">
+        <div><div style="font:600 11px/1 ui-monospace,Menlo,monospace;color:#1a1a1a;margin-bottom:8px;letter-spacing:.3px">IDEA</div>Reads like a statement. Four figures at the top (changes, commands, approvals, time), then one collapsible section per kind of record: Changes, Commands, Approvals, Created, Usage. Changes are grouped by destination folder with Undo per file and per folder; rows with problems sort to the top.</div>
+        <div><div style="font:600 11px/1 ui-monospace,Menlo,monospace;color:#1a1a1a;margin-bottom:8px;letter-spacing:.3px">MOTION</div>Show Details expands with a 250ms smooth spring; sections collapse in 150ms. Undo All shows a progress row, then the band cross-fades to Undone in 300ms. The notification slides in from the right edge (300ms). Reduced motion swaps all of these for fades.</div>
+        <div><div style="font:600 11px/1 ui-monospace,Menlo,monospace;color:#1a1a1a;margin-bottom:8px;letter-spacing:.3px">SWIFTUI</div><code>ReceiptView(task:)</code> with a <code>DisclosureGroup</code> per section and a <code>Grid</code> for the figures. Undo reads a journal of <code>FileOperation</code> records (source, destination, inode, mtime). Before undoing, it checks the file is still at the destination with the same inode, so there’s no expiry. Notification via <code>UNUserNotificationCenter</code> when the panel is hidden.</div>
+      </div>
+    </div>
+    <div id="1b" style="display:flex;flex-direction:column;gap:12px">
+      <div style="display:flex;align-items:baseline;gap:8px;font:600 14px/1.3 -apple-system,system-ui,sans-serif"><a href="#1b" style="font:600 10.5px ui-monospace,Menlo,monospace;padding:3px 7px;background:rgba(0,0,0,.08);color:#1a1a1a;border-radius:5px;text-decoration:none">1b</a>One sentence, details in tabs</div>
+      <div style="{{ themeVars }}position:relative;width:1180px;height:780px;border-radius:14px;background:{{ desk }};display:grid;place-items:center">
+        <dc-import name="Receipt" variant="b" outcome="{{ outcome }}" place="{{ place }}" reduce-motion="{{ rm }}" demo-key="{{ dk }}" hint-size="1100px,700px"></dc-import>
+      </div>
+      <div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:24px;width:1180px;font:400 12.5px/1.55 -apple-system,system-ui,sans-serif;color:rgba(0,0,0,.68)">
+        <div><div style="font:600 11px/1 ui-monospace,Menlo,monospace;color:#1a1a1a;margin-bottom:8px;letter-spacing:.3px">IDEA</div>Leads with one sentence that says what happened. It’s built from the journal’s counts, not written by the model, so it can’t overstate the result. Details sit behind tabs (Changes, Commands, Approvals, Created, Usage), which keeps the panel card short.</div>
+        <div><div style="font:600 11px/1 ui-monospace,Menlo,monospace;color:#1a1a1a;margin-bottom:8px;letter-spacing:.3px">MOTION</div>Tabs switch with a 150ms cross-fade and the selection moves with <code>.snappy</code>. When you undo, the sentence rewrites in place and the band tint cross-fades (300ms).</div>
+        <div><div style="font:600 11px/1 ui-monospace,Menlo,monospace;color:#1a1a1a;margin-bottom:8px;letter-spacing:.3px">SWIFTUI</div><code>Picker(.segmented)</code> for tabs inside the card; in the window it moves into the toolbar. The sentence comes from a <code>ReceiptSummary</code> formatter that reads only journal counts and uses <code>ListFormatter</code> for the joins.</div>
+      </div>
+    </div>
+    <div id="1c" style="display:flex;flex-direction:column;gap:12px">
+      <div style="display:flex;align-items:baseline;gap:8px;font:600 14px/1.3 -apple-system,system-ui,sans-serif"><a href="#1c" style="font:600 10.5px ui-monospace,Menlo,monospace;padding:3px 7px;background:rgba(0,0,0,.08);color:#1a1a1a;border-radius:5px;text-decoration:none">1c</a>Step by step</div>
+      <div style="{{ themeVars }}position:relative;width:1180px;height:780px;border-radius:14px;background:{{ desk }};display:grid;place-items:center">
+        <dc-import name="Receipt" variant="c" outcome="{{ outcome }}" place="{{ place }}" reduce-motion="{{ rm }}" demo-key="{{ dk }}" hint-size="1100px,700px"></dc-import>
+      </div>
+      <div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:24px;width:1180px;font:400 12.5px/1.55 -apple-system,system-ui,sans-serif;color:rgba(0,0,0,.68)">
+        <div><div style="font:600 11px/1 ui-monospace,Menlo,monospace;color:#1a1a1a;margin-bottom:8px;letter-spacing:.3px">IDEA</div>Follows the plan: one row per step, with that step’s changes, commands and approvals inside it. Failures and stops sit on the step where they happened. The strip at the top, also in the notification, shows how far the task got.</div>
+        <div><div style="font:600 11px/1 ui-monospace,Menlo,monospace;color:#1a1a1a;margin-bottom:8px;letter-spacing:.3px">MOTION</div>One row open at a time; rows expand with a 250ms smooth spring. When the receipt appears, the strip fills segment by segment with a 60ms stagger. Reduced motion shows it filled.</div>
+        <div><div style="font:600 11px/1 ui-monospace,Menlo,monospace;color:#1a1a1a;margin-bottom:8px;letter-spacing:.3px">SWIFTUI</div><code>List</code> of <code>DisclosureGroup</code> rows bound to an <code>openStep</code> id. The strip is an <code>HStack</code> of <code>Capsule</code>s colored by <code>StepStatus</code>. The same step model drives the timeline in <a href="01 Main Panel.dc.html">01</a>, so the receipt matches what you watched.</div>
+      </div>
+    </div>
+  </div>
+  <p style="margin:28px 0 0;font:12.5px/1.5 -apple-system,system-ui,sans-serif;color:rgba(0,0,0,.55)">Try next: "go with <a href="#1a">1a</a>" · "<a href="#1a">1a</a> with the sentence from <a href="#1b">1b</a>" · "<a href="#1c">1c</a> but grouped by folder in the window"</p>
+</section>
+</x-dc>
+<script type="text/x-dc" data-dc-script>
+class Component extends DCLogic {
+  state = { outcome: 'ok', place: 'panel', dk: 0, rm: false, dark: false };
+  static L = "--fg-1:rgba(0,0,0,.85);--fg-2:rgba(0,0,0,.6);--fg-3:rgba(0,0,0,.3);--panel-bg:rgba(246,246,248,.8);--card-bg:rgba(255,255,255,.66);--input-bg:rgba(255,255,255,.9);--hover-bg:rgba(0,122,255,.08);--glass-stroke:rgba(60,60,67,.2);--glass-highlight:rgba(255,255,255,.4);--primary-blue:#007AFF;--success:#34C759;--warning:#FF9500;--danger:#FF3B30;--status-idle:#8E8E93;--status-thinking:#007AFF;--status-tool-call:#AF52DE;--status-streaming:#34C759;--status-complete:#34C759;--depth-base-shadow:0 12px 32px rgba(0,0,0,.22);--depth-surface-shadow:0 2px 8px rgba(0,0,0,.07);--depth-floating-shadow:0 9px 24px rgba(0,0,0,.16);--depth-surface-stroke:rgba(60,60,67,.14);--depth-floating-stroke:rgba(60,60,67,.22);color-scheme:light;";
+  static D = "--fg-1:rgba(255,255,255,.92);--fg-2:rgba(235,235,245,.66);--fg-3:rgba(235,235,245,.3);--panel-bg:rgba(34,34,37,.78);--card-bg:rgba(66,66,70,.5);--input-bg:rgba(44,44,47,.9);--hover-bg:rgba(10,132,255,.16);--glass-stroke:rgba(255,255,255,.13);--glass-highlight:rgba(255,255,255,.07);--primary-blue:#0A84FF;--success:#30D158;--warning:#FF9F0A;--danger:#FF453A;--status-idle:#98989D;--status-thinking:#0A84FF;--status-tool-call:#BF5AF2;--status-streaming:#30D158;--status-complete:#30D158;--depth-base-shadow:0 18px 44px rgba(0,0,0,.55);--depth-surface-shadow:0 3px 10px rgba(0,0,0,.3);--depth-floating-shadow:0 12px 28px rgba(0,0,0,.5);--depth-surface-stroke:rgba(255,255,255,.1);--depth-floating-stroke:rgba(255,255,255,.16);color-scheme:dark;";
+  renderVals() {
+    const S = this.state, seg = on => ({ bg: on ? '#fff' : 'transparent', fg: on ? '#1a1a1a' : 'rgba(0,0,0,.6)', sh: on ? '0 1px 2px rgba(0,0,0,.12)' : 'none' });
+    const O = [['ok', 'Succeeded'], ['partial', 'Partly Succeeded'], ['failed', 'Failed'], ['stopped', 'Stopped by You'], ['undone', 'Undone']];
+    const PL = [['panel', 'End of Timeline'], ['card', 'Notification'], ['window', 'Window and History']];
+    return {
+      outcome: S.outcome, place: S.place, dk: S.dk, rm: S.rm,
+      themeVars: S.dark ? Component.D : Component.L, desk: S.dark ? 'linear-gradient(160deg,#2B2F37,#141519)' : 'linear-gradient(160deg,#E7EAF0,#C9D0DB)',
+      outcomes: O.map(([k, label]) => ({ label, ...seg(S.outcome === k), on: () => this.setState(p => ({ outcome: k, dk: p.dk + 1 })) })),
+      places: PL.map(([k, label]) => ({ label, ...seg(S.place === k), on: () => this.setState(p => ({ place: k, dk: p.dk + 1 })) })),
+      themes: [{ label: 'Light', ...seg(!S.dark), on: () => this.setState({ dark: false }) }, { label: 'Dark', ...seg(S.dark), on: () => this.setState({ dark: true }) }],
+      motion: [{ label: 'Full Motion', ...seg(!S.rm), on: () => this.setState({ rm: false }) }, { label: 'Reduced Motion', ...seg(S.rm), on: () => this.setState({ rm: true }) }],
+    };
+  }
+}
+</script>
+</body>
+</html>

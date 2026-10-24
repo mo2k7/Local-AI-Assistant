@@ -23,6 +23,11 @@ struct ShellRunRequest: Sendable {
     /// Wire `git_argv` (Ruling 77f): the one kind of run that may create a `.git`,
     /// a plain `git init`/`git clone` run as argv (no shell). Empty: a normal run.
     var gitArgv: [String] = []
+    /// Ruling 82a: a chat run (`shell.run`) is checked with the backend's shared
+    /// character rule (`ShellCommandText`), which allows emoji joiners and variation
+    /// selectors. Any other caller (computer use's latch-approved runs) keeps the
+    /// latch's stricter rule (`ShellApprovalLatch.isAcceptableCommand`).
+    var sharedTextRule = false
 }
 
 struct ShellRunResult: Sendable, Equatable {
@@ -61,6 +66,11 @@ struct ShellRunResult: Sendable, Equatable {
     /// Ruling 77e: new `.git` folders this run created that failed the post-run
     /// check and were moved aside (`.git.quarantined-<timestamp>`).
     var gitQuarantined: Int = 0
+    /// Ruling 82f: a background run whose job had already exited when the app looked
+    /// for it (`exitCode` is then the job's own; `modelOutput` ends with its log tail).
+    var backgroundExited: Bool = false
+    /// Ruling 82f: where a background run's output goes (set for every background run).
+    var logPath: String? = nil
 }
 
 /// One chat's shell. Rulings 56 / 62a: NOT a persistent bash — each command
@@ -103,8 +113,9 @@ struct ShellRunResult: Sendable, Equatable {
 ///   the non-interactive / git hardening (PAGER, NO_COLOR, GIT_*), set fresh for
 ///   each `bash -c`; functions, aliases and shell options never carry (new
 ///   process each time), so nothing a prior command left can hijack the next.
-/// - The drawer stops at `outputCap` bytes. Independent model capture keeps up
-///   to `modelCaptureCap`, redacts the contiguous raw input once (Ruling 62h),
+/// - The drawer streams into a bounded UI window. Independent model capture keeps up
+///   to `modelCaptureCap` (head and rolling tail), redacting contiguous text once and
+///   overflow fragments independently (Rulings 62h/82c),
 ///   then selects diagnostics into the bounded wire payload. Raw capture loss
 ///   and selection omissions are reported separately. The drawer is a
 ///   best-effort, fail-closed live view (`RunCollector`).
@@ -138,6 +149,8 @@ actor ShellSession {
         + "Downloads or iCloud Drive. The shell runs without this app's permissions; allow access for bash "
         + "in System Settings > Privacy & Security, or work in another folder."
     static let maxTimeout: TimeInterval = 30 * 60
+    /// Ruling 82c: the model text keeps 64 KiB of head plus a 192 KiB rolling tail.
+    static let modelOutputBudget = 65_536 + 196_608
 
     private let allowedRoots: [URL]
     private let home: URL
@@ -187,6 +200,10 @@ actor ShellSession {
     private var backgroundExitHook: (@Sendable (String) async -> Void)?
 
     func setBackgroundExitHookForTesting(_ hook: (@Sendable (String) async -> Void)?) { backgroundExitHook = hook }
+    /// Ruling 78g test seam: runs after a git argv run's checks and before git starts (the
+    /// window a racing change to .gitmodules lands in). Nil in production.
+    private var gitArgvPreLaunchHook: (@Sendable (String) async -> Void)?
+    func setGitArgvPreLaunchHookForTesting(_ hook: (@Sendable (String) async -> Void)?) { gitArgvPreLaunchHook = hook }
     private var terminated = false
 
     init(sessionId: String, allowedRoots: [URL], home: URL, path: String,
@@ -239,7 +256,26 @@ actor ShellSession {
             return ShellRunResult(exitCode: nil, durationMs: Self.ms(since: started), cwd: lastCwd, timedOut: false,
                                   stopped: true, refused: nil, truncatedBytes: 0)
         }
-        guard activeRunId == nil else { return refuse("Another command is still running in this shell.") }
+        // M2: a run that was just stopped may still be in its SIGTERM→SIGKILL grace; wait
+        // for it to be reaped (up to the grace plus a little) before refusing.
+        // The wait is a suspension point: a stop for this run lands in `pendingStops` (it is
+        // not the active run) and a terminate sets `terminated`, so every pre-spawn check is
+        // made again, in the same order, before anything starts (M2 addendum).
+        if activeRunId != nil {
+            let deadline = Date().addingTimeInterval(graceSeconds + 0.5)
+            while activeRunId != nil, !terminated, !pendingStops.contains(r.runId), Date() < deadline {
+                try? await Task.sleep(nanoseconds: 50_000_000)
+            }
+            if terminated { return refuse("The shell session has ended.") }
+            if let index = pendingStops.firstIndex(of: r.runId) {
+                pendingStops.remove(at: index)
+                return ShellRunResult(exitCode: nil, durationMs: Self.ms(since: started), cwd: lastCwd, timedOut: false,
+                                      stopped: true, refused: nil, truncatedBytes: 0)
+            }
+        }
+        guard activeRunId == nil else {
+            return refuse("Another command is still running in this shell; try again in a few seconds.")
+        }
         // Ruling 77f: a grant must not outlive its run (no background job holds one).
         if r.background, !r.extraWritePaths.isEmpty || !r.gitArgv.isEmpty {
             return refuse(Self.backgroundGrantRefusal)
@@ -260,7 +296,11 @@ actor ShellSession {
             return await runPrivileged(r, started: started, onOutput: onOutput)
         }
 
-        guard ShellApprovalLatch.isAcceptableCommand(r.command) else {
+        // Ruling 82a: a chat run gets the backend's own character rule (emoji joiners and
+        // variation selectors are fine), so an approved command is never refused here.
+        if r.sharedTextRule {
+            if let problem = ShellCommandText.problem(r.command) { return refuse(problem) }
+        } else if !ShellApprovalLatch.isAcceptableCommand(r.command) {
             return refuse("The command contains control characters; nothing was run.")
         }
         guard !r.command.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
@@ -304,12 +344,26 @@ actor ShellSession {
         // on fd 3. The command can tamper with it — that only steers the NEXT
         // command's cwd/env, which are re-validated — but it can't forge the end
         // of the run or a job pid (no in-band marker).
-        guard let report = StateReportPipe() else { return refuse("The shell could not start (pipe).") }
+        // Ruling 82f addendum: a background job's log is created and opened by the app
+        // (never followed, never pre-existing) and handed to the job as fd 4; the app reads
+        // it only through the fd it keeps, after checking the path is still that file.
+        var jobLog: JobLog?
+        if r.background {
+            guard let log = JobLog.create(at: logURL(for: r.runId).path) else {
+                return refuse("The background job's log file could not be created; nothing was run.")
+            }
+            jobLog = log
+        }
+        guard let report = StateReportPipe() else { jobLog?.close(); return refuse("The shell could not start (pipe).") }
         let profile = profileMaker(extraWritePaths: resolvedExtra, allowNetwork: r.allowNetwork,
                                    allowOpen: r.allowOpen)
         let launched = ShellProcess.launch(script: script, environment: env, workingDirectory: cwd,
-                                           childFd3: report.childFd, disclaim: disclaim, profile: profile)
+                                           childFd3: report.childFd, childFd4: jobLog?.fd, disclaim: disclaim,
+                                           profile: profile)
         report.closeChildEnd()
+        if let jobLog {
+            if case .success = launched { keepJobLog(jobLog, runId: r.runId) } else { jobLog.close() }
+        }
         let process: ShellProcess
         switch launched {
         case .success(let p): process = p
@@ -325,6 +379,7 @@ actor ShellSession {
         var exitCode: Int32?
         var signal: Int32?
         var backgroundPid: Int32?
+        var backgroundExited = false
         var stoppedAfterLaunch = false
         var newCwd = cwd
         if r.background, end == .exited {
@@ -336,7 +391,20 @@ actor ShellSession {
             exitCode = status.flatMap(ShellProcess.exitCode(fromWaitStatus:))
             signal = status.flatMap(ShellProcess.signal(fromWaitStatus:))
             if let hook = backgroundExitHook { await hook(r.runId) }
-            let members = ProcessTree.liveGroupMembers(pgid: process.pid, excluding: process.pid)
+            var members = ProcessTree.liveGroupMembers(pgid: process.pid, excluding: process.pid)
+            // Ruling 82f: give a job that fails at once (a typo, a missing program) a
+            // moment to end, so it is reported as exited rather than as started.
+            var settle = 0
+            while !members.isEmpty, settle < Self.backgroundSettleSteps {
+                try? await Task.sleep(nanoseconds: 50_000_000)
+                settle += 1
+                members = ProcessTree.liveGroupMembers(pgid: process.pid, excluding: process.pid)
+            }
+            if members.isEmpty, !stopRequested {
+                backgroundExited = true
+                exitCode = jobExitCode(runId: r.runId)
+                signal = nil
+            }
             if let rep = members.first {
                 backgroundPid = rep.pid
                 // Ruling 62g: record the shell's identity (taken at launch,
@@ -360,8 +428,9 @@ actor ShellSession {
                                                  keepGroups: backgroundJobs.groupIds)
             if end == .exited {
                 exitCode = status.flatMap(ShellProcess.exitCode(fromWaitStatus:))
-                signal = status.flatMap(ShellProcess.signal(fromWaitStatus:))
             }
+            // Ruling 76g: a timed-out or stopped run reports the signal that ended it.
+            signal = status.flatMap(ShellProcess.signal(fromWaitStatus:))
         }
 
         // Adopt the post-command cwd + exports only from a well-formed report
@@ -374,17 +443,144 @@ actor ShellSession {
         }
         lastCwd = newCwd
 
-        let hint = Self.commandHint(output: collector.modelOutput, command: r.command, cwd: newCwd, home: home,
-                                    exitCode: exitCode)
-        return ShellRunResult(exitCode: exitCode, durationMs: Self.ms(since: started), cwd: newCwd,
-                              timedOut: end == .timeout, stopped: end == .stopped || stoppedAfterLaunch,
-                              refused: end == .prompt ? Self.promptRefusal : nil,
-                              truncatedBytes: collector.truncated, hint: hint,
-                              resolvedExtraWritePaths: resolvedExtra.map(\.path), backgroundPid: backgroundPid,
-                              notice: notice, modelOutput: collector.modelOutput,
-                              modelOutputTruncatedBytes: collector.modelOutputTruncatedBytes,
-                              modelOutputHasGaps: collector.modelOutputHasGaps,
-                              modelOutputOmittedBytes: collector.modelOutputOmittedBytes, signal: signal)
+        var modelOutput = collector.modelOutput
+        // Ruling 78h: pending rebase/cherry-pick exec lines: a fixed warning for the model,
+        // the lines themselves in the drawer only.
+        var execWarning: String?
+        if let pending = Self.pendingExecLines(cwd: newCwd) {
+            execWarning = Self.rebaseExecWarning
+            onOutput("\n[" + Self.rebaseExecWarning + "]\n" + pending)
+        }
+        if backgroundExited {
+            modelOutput += jobLogs[r.runId]?.tail(limit: Self.logTailBytes) ?? JobLog.replacedText
+            dropJobLog(r.runId)
+        }
+        let hint = [Self.commandHint(output: modelOutput, command: r.command, cwd: newCwd, home: home,
+                                     exitCode: exitCode), execWarning].compactMap { $0 }.joined(separator: "\n")
+        var result = ShellRunResult(exitCode: exitCode, durationMs: Self.ms(since: started), cwd: newCwd,
+                                    timedOut: end == .timeout, stopped: end == .stopped || stoppedAfterLaunch,
+                                    refused: end == .prompt ? Self.promptRefusal : nil,
+                                    truncatedBytes: collector.truncated, hint: hint.isEmpty ? nil : hint,
+                                    resolvedExtraWritePaths: resolvedExtra.map(\.path), backgroundPid: backgroundPid,
+                                    notice: notice, modelOutput: modelOutput,
+                                    modelOutputTruncatedBytes: collector.modelOutputTruncatedBytes,
+                                    modelOutputHasGaps: collector.modelOutputHasGaps,
+                                    modelOutputOmittedBytes: collector.modelOutputOmittedBytes, signal: signal)
+        if r.background {
+            result.backgroundExited = backgroundExited
+            result.logPath = logURL(for: r.runId).path
+        }
+        return result
+    }
+
+    /// Ruling 78h: the fixed, model-visible warning.
+    static let rebaseExecWarning = "A rebase or cherry-pick is in progress with commands that will run when you continue."
+
+    /// Ruling 78h: the exec lines (redacted, at most 20) of a rebase or cherry-pick in
+    /// progress in the repository `cwd` is in, for the drawer; nil when there are none. A
+    /// todo or opts file that can't be read safely (a symlink, a hard link) counts as one.
+    static func pendingExecLines(cwd: String) -> String? {
+        guard let gitDir = repositoryGitDir(from: cwd) else { return nil }
+        var lines: [String] = []
+        var unreadable = false
+        for name in ["rebase-merge/git-rebase-todo", "sequencer/todo", "rebase-merge/opts", "sequencer/opts"] {
+            let path = gitDir + "/" + name
+            guard lexists(path) else { continue }
+            guard let bytes = readUntouchedFile(path, limit: 262_144) else { unreadable = true; continue }
+            for raw in String(decoding: bytes, as: UTF8.self).split(whereSeparator: \.isNewline) {
+                let line = raw.trimmingCharacters(in: .whitespaces)
+                let isExec = line == "exec" || line == "x" || line.hasPrefix("exec ") || line.hasPrefix("x ")
+                    || line.hasPrefix("exec\t") || line.hasPrefix("x\t")
+                    || (name.hasSuffix("opts") && line.lowercased().contains("exec"))
+                if isExec { lines.append(line) }
+            }
+        }
+        guard !lines.isEmpty || unreadable else { return nil }
+        var shown = lines.prefix(20).joined(separator: "\n")
+        if lines.count > 20 { shown += "\n… \(lines.count - 20) more" }
+        if unreadable { shown += (shown.isEmpty ? "" : "\n") + "(a todo file couldn't be read safely; check it in Terminal)" }
+        return ShellRedactor.shared.modelText(raw: Array((shown + "\n").utf8), truncatedBytes: 0).text
+    }
+
+    /// The git folder of the repository `cwd` is in: the nearest `.git` folder, or the one
+    /// a gitfile names (read as an untouched file); nil when there is none.
+    static func repositoryGitDir(from cwd: String) -> String? {
+        var dir = URL(fileURLWithPath: cwd, isDirectory: true).standardizedFileURL
+        for _ in 0..<64 {
+            let dotGit = dir.appendingPathComponent(".git").path
+            var st = stat()
+            if lstat(dotGit, &st) == 0 {
+                if (st.st_mode & S_IFMT) == S_IFDIR { return dotGit }
+                guard (st.st_mode & S_IFMT) == S_IFREG, let bytes = readUntouchedFile(dotGit, limit: 4096) else { return nil }
+                let text = String(decoding: bytes, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+                guard text.hasPrefix("gitdir: ") else { return nil }
+                let target = String(text.dropFirst("gitdir: ".count))
+                return target.hasPrefix("/") ? target : dir.appendingPathComponent(target).standardizedFileURL.path
+            }
+            let parent = dir.deletingLastPathComponent()
+            if parent.path == dir.path { return nil }
+            dir = parent
+        }
+        return nil
+    }
+
+    /// Ruling 82f: 50 ms steps a just-started background job gets to show it failed at once.
+    static let backgroundSettleSteps = 4
+    /// Ruling 82f: how much of a job's log end is shown when it exited at once.
+    static let logTailBytes = 16_384
+
+    /// Ruling 82f: the exit status a background job's subshell wrote when it ended (its
+    /// status file; a command can forge it, but it is informational only), or nil.
+    nonisolated func jobExitCode(runId: String) -> Int32? {
+        guard let data = Self.readRegularFile(statusURL(for: runId).path, limit: 16) else { return nil }
+        return Int32(String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
+    /// Ruling 82f: the app-held logs of this session's background jobs (bounded).
+    private var jobLogs: [String: JobLog] = [:]
+    private var jobLogOrder: [String] = []
+    static let maxHeldJobLogs = 64
+
+    private func keepJobLog(_ log: JobLog, runId: String) {
+        jobLogs[runId] = log
+        jobLogOrder.append(runId)
+        while jobLogOrder.count > Self.maxHeldJobLogs { dropJobLog(jobLogOrder[0]) }
+    }
+
+    /// M4: job logs are capped at `jobLogCap` with two-file rotation (`<log>.1` holds the
+    /// previous part), keeping the tail. Called on every jobs poll (about once a second),
+    /// so a log can briefly exceed the cap by what a job writes between polls.
+    static let jobLogCap = 8 * 1_048_576
+
+    func rotateJobLogs() async {
+        for (runId, log) in jobLogs {
+            if backgroundJobs.job(runId: runId) == nil, log.isEnded { continue }
+            log.rotateIfNeeded(cap: Self.jobLogCap)
+        }
+    }
+
+    private func dropJobLog(_ runId: String) {
+        jobLogs.removeValue(forKey: runId)?.close()
+        jobLogOrder.removeAll { $0 == runId }
+    }
+
+    /// Ruling 82f addendum: a file a sandboxed run could have touched is read only when it
+    /// is, without following a symlink, a regular file of this user with one link (never a
+    /// hard link to someone else's file); nil otherwise.
+    static func readUntouchedFile(_ path: String, limit: Int) -> [UInt8]? {
+        let fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard fd >= 0 else { return nil }
+        defer { close(fd) }
+        var st = stat()
+        guard fstat(fd, &st) == 0, (st.st_mode & S_IFMT) == S_IFREG, st.st_nlink == 1, st.st_uid == getuid()
+        else { return nil }
+        var buffer = [UInt8](repeating: 0, count: max(0, min(limit, Int(st.st_size))))
+        let n = buffer.withUnsafeMutableBytes { Darwin.read(fd, $0.baseAddress, $0.count) }
+        return n >= 0 ? Array(buffer.prefix(n)) : nil
+    }
+
+    private static func readRegularFile(_ path: String, limit: Int) -> Data? {
+        readUntouchedFile(path, limit: limit).map { Data($0) }
     }
 
     /// S4b hook: `env_overrides` are for their one run. A variable the report
@@ -403,6 +599,11 @@ actor ShellSession {
     /// and in order, then the base PATH. The launch drops extras that don't
     /// exist yet, but the backend must see them all: one may appear later
     /// (Ruling 58 cards programs from writable folders).
+    /// Ruling 82e: the names (never values) of the variables the next default run carries.
+    func carriedVariableNames() async -> [String] {
+        Array(carriedEnv.keys.sorted().prefix(128))
+    }
+
     func nextCommandPath() -> String {
         carriedPathExtras.isEmpty ? basePath : (carriedPathExtras + [basePath]).joined(separator: ":")
     }
@@ -492,10 +693,13 @@ actor ShellSession {
         let report = "{ builtin printf '\(Self.reportMagic)\\0'; /usr/bin/env -0; } >&3 2>/dev/null"
         let trap = "trap \(Self.quoted(report)) EXIT\n"
         if r.background {
+            // Ruling 82f: the job's subshell writes its exit status to its status file
+            // when it ends (informational: the next `shell.jobs` carries it).
+            let status = Self.quoted(statusURL(for: r.runId).path)
             return Self.startupScript + "\n" + trap
                 + "__aia_c=\(Self.quoted(r.command))\n"
-                + "( trap - EXIT; trap '' HUP; eval \"$__aia_c\" ) </dev/null "
-                + "> \(Self.quoted(logURL(for: r.runId).path)) 2>&1 3>&- &\n"
+                + "( trap \"builtin printf %d \\$? > \(status)\" EXIT; trap '' HUP; eval \"$__aia_c\" ) </dev/null "
+                + ">&4 2>&1 3>&- 4>&- &\n"
                 + "unset __aia_c\n"
         }
         return Self.startupScript + "\n" + trap + r.command + "\n"
@@ -618,7 +822,9 @@ actor ShellSession {
     ///   checked on the normalised path so a case variant or `/private` spelling
     ///   can't skip the walk (APFS is case-insensitive);
     /// - the resolved path lands under a denied subtree (home dotfiles, `~/.ssh`,
-    ///   `~/Library`, `.git/…`, …) without naming exactly that denied path.
+    ///   `~/Library`, `.git/…`, …) without naming exactly that denied path
+    ///   (inside `~/Library/Mobile Documents` or `~/Library/CloudStorage` is not a denied
+    ///   subtree: Ruling 84c).
     private func validateExtraWritePath(_ url: URL, gitArgvRun: Bool = false) -> Outcome<URL> {
         guard url.isFileURL else { return .failure("approved path is not a file path") }
         let lexical = url.standardizedFileURL.path
@@ -654,9 +860,13 @@ actor ShellSession {
             if rest.contains("/") { return .failure("approved path resolves into a protected folder") }
         }
         // Never re-open a concrete denied subtree (~/.ssh, ~/.config, ~/Library)
-        // from inside it.
+        // from inside it. Ruling 84c (83e): inside `~/Library/Mobile Documents` and
+        // `~/Library/CloudStorage` (iCloud Drive, file providers) a grant is an ordinary one,
+        // after the same resolved-path and symlink checks above; the profile still denies the
+        // `.git`, auto-run and `HEAD` paths there.
         for denied in deniedResolvedPaths() {
             let d = Self.normalise(denied)
+            if SandboxProfile.isInsideLibraryCarveOut(r, deniedRoot: d) { continue }
             if r.hasPrefix(d + "/") { return .failure("approved path resolves into a protected folder") }
         }
         // Ruling 77: a folder grant is a subtree grant: never one that is or
@@ -678,7 +888,7 @@ actor ShellSession {
             return .failure("approved path is a protected folder; name the specific files instead")
         }
         // Ruling 77j: inside a `.git` only git itself writes (the argv runs, Rulings 77f/77g).
-        if !gitArgvRun, SandboxProfile.isGitDirectory(resolved) || resolvedPath.lowercased().contains("/.git/") {
+        if !gitArgvRun, SandboxProfile.isGitDirectory(resolved) || SandboxProfile.isInsideGitDir(resolvedPath) {
             return .failure("approved path is inside a repository's .git folder, which only git itself writes")
         }
         return .success(resolved)
@@ -831,6 +1041,7 @@ actor ShellSession {
         if let running { running.process.queue.async { running.collector.finish(.stopped) } }
         await backgroundJobs.stopAll(grace: graceSeconds)
         if let running { await running.process.terminate(grace: graceSeconds, keepGroups: []) }
+        for runId in Array(jobLogs.keys) { dropJobLog(runId) }
         try? FileManager.default.removeItem(at: sessionDir)
     }
 
@@ -839,7 +1050,7 @@ actor ShellSession {
     static let backgroundGrantRefusal = "A command that writes outside the allowed folders or creates a "
         + "repository can't run in the background; nothing was run."
     static let gitCreationRefusal = "This repository-creating run was refused: only a plain `git init <dir>` or "
-        + "`git clone <https-url or local repository inside your folders> <dir>` into a new folder can run."
+        + "`git clone <https-url, or a working copy's .git inside your folders> <dir>` into a new folder can run."
 
     /// The options a repository-creating run may carry (flags, and those taking a value).
     static let gitCreationOptions: [String: (flags: Set<String>, valued: Set<String>)] = [
@@ -955,8 +1166,9 @@ actor ShellSession {
         return .success(positionals)
     }
 
-    static let gitRemoteRefusal = "This git command was refused: it would record a remote other than https://, "
-        + "ssh://, user@host:path or a repository inside your allowed folders; nothing was run."
+    static let gitRemoteRefusal = "This git command was refused: it would record a remote that isn't a network "
+        + "URL (https://, ssh:// or user@host:path), or name a remote this repository doesn't configure; "
+        + "nothing was run."
 
     private static let remoteUser = "[A-Za-z0-9._~%+][A-Za-z0-9._~%+-]*"
     private static let remoteHost = "[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?"
@@ -967,34 +1179,26 @@ actor ShellSession {
     ].compactMap { try? NSRegularExpression(pattern: $0) }
     private static let remoteNamePattern = try? NSRegularExpression(pattern: "^[A-Za-z0-9][A-Za-z0-9._-]*\\z")
 
-    /// Ruling 77j (M1): `word` is a remote a config run may record: https://, ssh://,
-    /// user@host:path, an absolute or file:// path inside `roots`, or (`nameOK`) a plain
-    /// remote name. Identical to the backend's `command_parts.git_remote_safe` (pinned by
-    /// tests/fixtures/shell/grant_rules.json "git_remote_argv").
-    static func gitRemoteSafe(_ word: String, roots: [String], nameOK: Bool = false) -> Bool {
+    /// Rulings 77j (M1) and 78f: `word` is a remote a config run may record: a network URL
+    /// (https://, ssh://, user@host:path), or (`nameOK`, a slot where git takes a
+    /// repository) a remote already configured in the repository (`remotes`). Local paths,
+    /// file://, other schemes and unknown names never are (git reads an unknown name as a
+    /// path, and a local repository's hooks run on the owner's push). Identical to the
+    /// backend's `command_parts.git_remote_safe` (pinned by grant_rules.json "git_remote_argv").
+    static func gitRemoteSafe(_ word: String, nameOK: Bool = false, remotes: Set<String> = []) -> Bool {
         guard !word.isEmpty, !word.contains("::"), word.unicodeScalars.allSatisfy({ (0x21...0x7e).contains($0.value) })
         else { return false }
         let range = NSRange(word.startIndex..., in: word)
-        if nameOK, remoteNamePattern?.firstMatch(in: word, range: range) != nil { return true }
-        if remotePatterns.contains(where: { $0.firstMatch(in: word, range: range) != nil }) { return true }
-        let local = word.hasPrefix("file://") ? String(word.dropFirst("file://".count)) : word
-        guard local.hasPrefix("/"), !local.split(separator: "/", omittingEmptySubsequences: false)
-            .contains(where: { $0 == "." || $0 == ".." }),
-              let real = SandboxProfile.canonicalPath(local)?.lowercased()
-        else { return false }
-        return roots.contains { root in
-            let base = (SandboxProfile.canonicalPath(root) ?? root).lowercased()
-            let trimmed = base.count > 1 && base.hasSuffix("/") ? String(base.dropLast()) : base
-            return !trimmed.isEmpty && (real == trimmed || real.hasPrefix(trimmed + "/"))
-        }
+        if nameOK, remotes.contains(word), remoteNamePattern?.firstMatch(in: word, range: range) != nil { return true }
+        return remotePatterns.contains(where: { $0.firstMatch(in: word, range: range) != nil })
     }
 
-    /// Ruling 77j (M1): why a config run's `argv` would record (or name) a remote outside
-    /// the allowlist, or isn't a table-allowed argv at all; nil when it is fine.
-    static func gitRemoteProblem(_ argv: [String], roots: [String]) -> String? {
+    /// Rulings 77j (M1) and 78f: why a config run's `argv` would record (or name) a remote
+    /// outside the rule, or isn't a table-allowed argv at all; nil when it is fine.
+    static func gitRemoteProblem(_ argv: [String], remotes: Set<String> = []) -> String? {
         if let problem = gitConfigArgvProblem(argv) { return problem }
         guard case .success(let pos) = gitConfigPositionals(argv) else { return gitConfigRefusal }
-        var slots: [(String, Bool)] = []                         // (word, a remote name is fine there)
+        var slots: [(String, Bool)] = []                         // (word, a configured remote name is fine there)
         switch argv[1] {
         case "remote" where pos.first == "add":
             slots = pos.dropFirst(2).prefix(1).map { ($0, false) }
@@ -1017,11 +1221,168 @@ actor ShellSession {
         default:
             break
         }
-        for (word, nameOK) in slots where !gitRemoteSafe(word, roots: roots, nameOK: nameOK) {
+        for (word, nameOK) in slots where !gitRemoteSafe(word, nameOK: nameOK, remotes: remotes) {
             return gitRemoteRefusal
         }
         return nil
     }
+
+    /// Ruling 78g: the most of a .gitmodules either side reads.
+    static let gitmodulesLimit = 65_536
+    static let gitmodulesRefusal = "This git submodule command was refused: .gitmodules has a URL that isn't a "
+        + "network URL (https://, ssh:// or user@host:path) or can't be read safely; nothing was run."
+    private static let gitmodulesKeyPattern = try? NSRegularExpression(pattern: "^[A-Za-z][A-Za-z0-9-]*\\z")
+
+    /// Ruling 78g: why a .gitmodules can't be copied into config; nil when every URL is a
+    /// network URL. Identical to the backend's `command_parts.gitmodules_problem` (pinned by
+    /// grant_rules.json "gitmodules").
+    static func gitmodulesProblem(_ text: String) -> String? {
+        guard text.utf8.count <= gitmodulesLimit, !text.utf8.contains(0) else { return gitmodulesRefusal }
+        let blank: (Character) -> Bool = { $0 == " " || $0 == "\t" }
+        for raw in text.replacingOccurrences(of: "\r\n", with: "\n")
+            .split(separator: "\n", omittingEmptySubsequences: false).map(String.init) {
+            let line = String(raw.drop(while: blank).reversed().drop(while: blank).reversed())
+            if line.isEmpty || line.hasPrefix("#") || line.hasPrefix(";") { continue }
+            if raw.hasSuffix("\\") { return gitmodulesRefusal }
+            if line.hasPrefix("[") {
+                let inner = line.dropFirst().drop(while: blank).lowercased()
+                if !line.hasSuffix("]") || line.filter({ $0 == "]" }).count != 1 || inner.hasPrefix("include") {
+                    return gitmodulesRefusal
+                }
+                continue
+            }
+            let parts = line.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
+            let key = String(parts[0].drop(while: blank).reversed().drop(while: blank).reversed())
+            guard gitmodulesKeyPattern?.firstMatch(in: key, range: NSRange(key.startIndex..., in: key)) != nil
+            else { return gitmodulesRefusal }
+            guard key.lowercased() == "url" else { continue }
+            guard parts.count == 2 else { return gitmodulesRefusal }
+            var value = String(parts[1].drop(while: blank).reversed().drop(while: blank).reversed())
+            guard !value.isEmpty else { return gitmodulesRefusal }
+            if value.contains("\"") {
+                guard value.count >= 2, value.hasPrefix("\""), value.hasSuffix("\""),
+                      !value.dropFirst().dropLast().contains("\""), !value.contains("\\")
+                else { return gitmodulesRefusal }
+                value = String(value.dropFirst().dropLast())
+            } else if value.contains("#") || value.contains(";") {
+                return gitmodulesRefusal
+            }
+            if !gitRemoteSafe(value) { return gitmodulesRefusal }
+        }
+        return nil
+    }
+
+    /// Ruling 78g: for `git submodule init`/`sync`, every .gitmodules URL must be safe (read
+    /// only as an untouched regular file: no symlink, one link, the owner's).
+    static func gitmodulesCheck(_ argv: [String], configs: [URL]) -> String? {
+        guard argv.count >= 2, argv[1] == "submodule", case .success(let pos) = gitConfigPositionals(argv),
+              let verb = pos.first, verb == "init" || verb == "sync" else { return nil }
+        for config in configs {
+            let gitDir = config.deletingLastPathComponent()
+            guard gitDir.lastPathComponent == ".git" else { return gitmodulesRefusal }
+            let path = gitDir.deletingLastPathComponent().appendingPathComponent(".gitmodules").path
+            guard lexists(path) else { continue }
+            guard let bytes = readUntouchedFile(path, limit: gitmodulesLimit + 1), bytes.count <= gitmodulesLimit,
+                  gitmodulesProblem(String(decoding: bytes, as: UTF8.self)) == nil
+            else { return gitmodulesRefusal }
+        }
+        return nil
+    }
+
+    static let submoduleURLRefusal = "the submodule URLs aren't allowed; the git config was restored."
+    /// Ruling 78g addendum 2: a new config entry that isn't an allowed key with a safe value.
+    static let configResultRefusal = "the run left a git setting or remote URL that isn't allowed; "
+        + "the git config was restored."
+
+    /// Ruling 78f extension: the most of a .git/config the remote-name check reads.
+    static let configParseLimit = 262_144
+    /// Ruling 78f addendum 4: git's own config parser, run as argv on a private copy.
+    static let gitProgram = "/usr/bin/git"
+
+    /// Ruling 78f addendum 4: the `(key, value)` pairs git itself reads from `data` (a config
+    /// file's bytes), or nil when git can't parse them. The bytes go to a private temp copy
+    /// read with `git config --file <copy> --no-includes --null --list` (argv, no shell;
+    /// env: GIT_CONFIG_NOSYSTEM=1, GIT_CONFIG_GLOBAL=/dev/null, a private HOME, a fixed
+    /// PATH), which reads that one file and runs no hook or fsmonitor. A bare boolean key has
+    /// the value nil. Identical to the backend's `command_parts.git_config_pairs`.
+    static func gitConfigPairs(_ data: [UInt8]) -> [(key: String, value: String?)]? {
+        guard data.count <= configParseLimit, !data.contains(0) else { return nil }
+        let folder = FileManager.default.temporaryDirectory
+            .appendingPathComponent("aia-gitconfig-\(UUID().uuidString)", isDirectory: true)
+        guard (try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false,
+                                                       attributes: [.posixPermissions: 0o700])) != nil
+        else { return nil }
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let copy = folder.appendingPathComponent("config").path
+        let fd = open(copy, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        guard fd >= 0 else { return nil }
+        let written = data.withUnsafeBytes { Darwin.write(fd, $0.baseAddress, $0.count) }
+        close(fd)
+        guard written == data.count else { return nil }
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: gitProgram)
+        process.arguments = ["config", "--file", copy, "--no-includes", "--null", "--list"]
+        process.environment = ["GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null", "HOME": folder.path,
+                               "PATH": "/usr/bin:/bin"]
+        process.currentDirectoryURL = folder
+        let out = Pipe()
+        process.standardOutput = out
+        process.standardError = FileHandle.nullDevice
+        process.standardInput = FileHandle.nullDevice
+        guard (try? process.run()) != nil else { return nil }
+        let raw = [UInt8](out.fileHandleForReading.readDataToEndOfFile())
+        process.waitUntilExit()
+        guard process.terminationStatus == 0, raw.isEmpty || raw.last == 0 else { return nil }
+        var pairs: [(key: String, value: String?)] = []
+        for item in raw.split(separator: 0, omittingEmptySubsequences: false).dropLast() {
+            guard let text = String(validatingUTF8: item.map { CChar(bitPattern: $0) } + [0]) else { return nil }
+            if let newline = text.firstIndex(of: "\n") {
+                pairs.append((String(text[..<newline]), String(text[text.index(after: newline)...])))
+            } else {
+                pairs.append((text, nil))
+            }
+            if pairs.last?.key.isEmpty == true { return nil }
+        }
+        return pairs
+    }
+
+    /// Rulings 78f addenda 2-4: the valid remotes of a parsed config (a url; every url and
+    /// pushurl a network URL). Any include, includeIf or url (insteadOf) key, or a config
+    /// git can't parse, counts none (the backend's `command_parts.remotes_from_pairs`).
+    static func remotes(fromPairs pairs: [(key: String, value: String?)]?) -> Set<String> {
+        guard let pairs, !pairs.contains(where: { pair in
+            let k = pair.key.lowercased()
+            return k.hasPrefix("include.") || k.hasPrefix("includeif.") || k.hasPrefix("url.")
+        }) else { return [] }
+        var urls: [String: [(key: String, value: String?)]] = [:]
+        for (key, value) in pairs {
+            guard let firstDot = key.firstIndex(of: "."), let lastDot = key.lastIndex(of: "."), firstDot < lastDot,
+                  key[..<firstDot].lowercased() == "remote" else { continue }
+            let leaf = key[key.index(after: lastDot)...].lowercased()
+            guard leaf == "url" || leaf == "pushurl" else { continue }
+            urls[String(key[key.index(after: firstDot)..<lastDot]), default: []].append((leaf, value))
+        }
+        return Set(urls.filter { name, entries in
+            remoteNamePattern?.firstMatch(in: name, range: NSRange(name.startIndex..., in: name)) != nil
+                && entries.contains { $0.key == "url" }
+                && entries.allSatisfy { $0.value.map { gitRemoteSafe($0) } ?? false }
+        }.keys)
+    }
+
+    /// The valid remotes a config text defines, judged by git's own parser (pinned by
+    /// grant_rules.json "git_config_remotes").
+    static func configuredRemotes(_ text: String) -> Set<String> {
+        remotes(fromPairs: gitConfigPairs(Array(text.utf8)))
+    }
+
+    /// `configuredRemotes` of the file at `path`, read as an untouched file (no symlink, one
+    /// link, the owner's, bounded); empty when it can't be read so.
+    static func configuredRemotes(ofConfig path: String) -> Set<String> {
+        guard let bytes = readUntouchedFile(path, limit: configParseLimit + 1), bytes.count <= configParseLimit
+        else { return [] }
+        return remotes(fromPairs: gitConfigPairs(bytes))
+    }
+
     static let gitConfigRefusal = "This git configuration change was refused: only one plain git command with a "
         + "safe setting can write a repository's config here; nothing was run."
 
@@ -1044,7 +1405,7 @@ actor ShellSession {
     private func gitConfigPlan(_ r: ShellRunRequest) -> Outcome<GitConfigPlan> {
         let argv = r.gitArgv
         guard argv.count <= 32 else { return .failure(Self.gitConfigRefusal) }
-        if let problem = Self.gitRemoteProblem(argv, roots: allowedRoots.map(\.path)) { return .failure(problem) }
+        if let problem = Self.gitConfigArgvProblem(argv) { return .failure(problem) }
         // Only exact `<gitdir>/config` paths of a real repository.
         var configs: [URL] = []
         for path in r.extraWritePaths {
@@ -1057,6 +1418,11 @@ actor ShellSession {
             configs.append(url)
         }
         guard !configs.isEmpty else { return .failure(Self.gitConfigRefusal) }
+        // Ruling 78f extension: a remote name counts only when the repository configures it.
+        let sets = configs.map { Self.configuredRemotes(ofConfig: $0.path) }
+        let remotes = sets.dropFirst().reduce(sets.first ?? []) { $0.intersection($1) }
+        if let problem = Self.gitRemoteProblem(argv, remotes: remotes) { return .failure(problem) }
+        if let problem = Self.gitmodulesCheck(argv, configs: configs) { return .failure(problem) }
         guard let git = basePath.split(separator: ":").map({ String($0) + "/git" })
             .first(where: { FileManager.default.isExecutableFile(atPath: $0) })
         else { return .failure("git was not found on the shell's PATH; nothing was run.") }
@@ -1110,6 +1476,13 @@ actor ShellSession {
                           let p = Self.normalise(real)
                           return p == rr || p.hasPrefix(rr + "/")
                       })
+                else { return .failure(Self.gitCreationRefusal) }
+                // Ruling 78f extension: clone records its source as origin and the owner's
+                // push runs that repository's hooks, so only a working copy's real `.git`
+                // folder (whose hooks no run can write), named as `<dir>/.git`, is cloned.
+                var st = stat()
+                guard (source as NSString).lastPathComponent.lowercased() == ".git",
+                      lstat(source, &st) == 0, (st.st_mode & S_IFMT) == S_IFDIR
                 else { return .failure(Self.gitCreationRefusal) }
                 localSource = true
             }
@@ -1166,6 +1539,19 @@ actor ShellSession {
             case .failure(let message): return refuse(message)
             }
         }
+        // Ruling 78g addenda: every granted config run is judged by its RESULT. Snapshot each
+        // config before; after the run parse it ourselves; restore the snapshot when a new
+        // entry isn't an allowed key with a safe value.
+        var snapshots: [ConfigSnapshot] = []
+        if !creating {
+            for config in configWrites {
+                guard let snapshot = ConfigSnapshot.take(config.path) else {
+                    return refuse("The repository's git config can't be read safely; nothing was run.")
+                }
+                snapshots.append(snapshot)
+            }
+        }
+        if let hook = gitArgvPreLaunchHook { await hook(r.runId) }
         let (runCwd, _) = resolveWorkingDirectory()
         let gitDir = creation.map { URL(fileURLWithPath: SandboxProfile.canonicalPath($0.gitDir.path) ?? $0.gitDir.path) }
         let profile = profileMaker(extraWritePaths: resolvedExtra, allowNetwork: r.allowNetwork, allowOpen: false,
@@ -1194,7 +1580,16 @@ actor ShellSession {
         let status = await process.terminate(grace: end == .exited ? 0 : graceSeconds, keepGroups: [])
         if end == .exited {
             exitCode = status.flatMap(ShellProcess.exitCode(fromWaitStatus:))
-            signal = status.flatMap(ShellProcess.signal(fromWaitStatus:))
+        }
+        signal = status.flatMap(ShellProcess.signal(fromWaitStatus:))           // Ruling 76g
+        var refusedAfter: String?
+        for snapshot in snapshots {
+            guard let problem = snapshot.resultProblem() else { continue }
+            refusedAfter = problem
+            if !snapshot.restore() {
+                refusedAfter = "the submodule URLs aren't allowed, and the git config could not be restored; "
+                    + "check .git/config before using this repository."
+            }
         }
         // A cheap post-run assertion (no config parsing): the entry is a real
         // directory at <destination>/.git; otherwise it is moved aside.
@@ -1206,7 +1601,8 @@ actor ShellSession {
         }
         return ShellRunResult(exitCode: exitCode, durationMs: Self.ms(since: started), cwd: cwd,
                               timedOut: end == .timeout, stopped: end == .stopped,
-                              refused: end == .prompt ? Self.promptRefusal : nil, truncatedBytes: collector.truncated,
+                              refused: refusedAfter ?? (end == .prompt ? Self.promptRefusal : nil),
+                              truncatedBytes: collector.truncated,
                               resolvedExtraWritePaths: resolvedExtra.map(\.path), notice: notice,
                               modelOutput: collector.modelOutput,
                               modelOutputTruncatedBytes: collector.modelOutputTruncatedBytes,
@@ -1486,6 +1882,10 @@ actor ShellSession {
     // MARK: Privileged (sudo) — Rulings 26, 47
 
     static let privilegedRefusal = "privileged run requires sudo -k"
+    /// M5: a sudo that fell back to a password prompt (Touch ID for sudo unavailable).
+    static let sudoPasswordRefusal = "sudo asked for a password: Touch ID for sudo wasn't available (set up "
+        + "Touch ID for sudo, or it can't be used right now, e.g. with the lid closed). The shell can't type "
+        + "passwords; try again with Touch ID available, or run this in Terminal."
     /// PATH for a privileged (sudo) child: fixed, never the session's PATH, so
     /// neither sudo nor its target is found through a model-planted directory.
     static let privilegedPath = "/usr/bin:/bin:/usr/sbin:/sbin"
@@ -1505,7 +1905,7 @@ actor ShellSession {
                     collector: RunCollector? = nil, signal: Int32? = nil) -> ShellRunResult {
             ShellRunResult(exitCode: exitCode, durationMs: Self.ms(since: started), cwd: cwd,
                            timedOut: end == .timeout, stopped: end == .stopped,
-                           refused: end == .prompt ? Self.promptRefusal : nil, truncatedBytes: truncated,
+                           refused: end == .prompt ? Self.sudoPasswordRefusal : nil, truncatedBytes: truncated,
                            modelOutput: collector?.modelOutput ?? "",
                            modelOutputTruncatedBytes: collector?.modelOutputTruncatedBytes ?? 0,
                            modelOutputHasGaps: collector?.modelOutputHasGaps ?? false,
@@ -1522,7 +1922,8 @@ actor ShellSession {
         guard argv.count >= 3, argv[0] == "sudo", argv[1] == "-k" else {
             return refuse(Self.privilegedRefusal)
         }
-        guard argv.allSatisfy({ !$0.utf8.contains(0) && !$0.contains("\n") && !$0.contains("\r") }) else {
+        guard argv.allSatisfy({ !$0.utf8.contains(0) && !$0.unicodeScalars.contains("\n")
+                                && !$0.unicodeScalars.contains("\r") }) else {
             return refuse("privileged argv contains a control character; nothing was run.")
         }
         var env = environment
@@ -1557,7 +1958,8 @@ actor ShellSession {
             exitCode = status.flatMap(ShellProcess.exitCode(fromWaitStatus:))
             signal = status.flatMap(ShellProcess.signal(fromWaitStatus:))
         } else {
-            await process.terminate(grace: graceSeconds, keepGroups: [])
+            let status = await process.terminate(grace: graceSeconds, keepGroups: [])
+            signal = status.flatMap(ShellProcess.signal(fromWaitStatus:))      // Ruling 76g
         }
         return result(exitCode: exitCode, end: end, cwd: cwd, truncated: collector.truncated,
                       collector: collector, signal: signal)
@@ -1565,10 +1967,17 @@ actor ShellSession {
 
     // MARK: Helpers
 
-    private func logURL(for runId: String) -> URL {
-        let safe = String(runId.unicodeScalars.map { CharacterSet.alphanumerics.contains($0) ? Character($0) : "-" }
-            .prefix(64))
-        return tempDir.appendingPathComponent("job-\(safe).log")
+    private nonisolated func logURL(for runId: String) -> URL {
+        tempDir.appendingPathComponent("job-\(Self.safeJobName(runId)).log")
+    }
+
+    /// Ruling 82f: where a background job's subshell writes its exit status.
+    private nonisolated func statusURL(for runId: String) -> URL {
+        tempDir.appendingPathComponent("job-\(Self.safeJobName(runId)).status")
+    }
+
+    private static func safeJobName(_ runId: String) -> String {
+        String(runId.unicodeScalars.map { CharacterSet.alphanumerics.contains($0) ? Character($0) : "-" }.prefix(64))
     }
 
     static func quoted(_ s: String) -> String { "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'" }
@@ -1695,6 +2104,262 @@ private final class CollectorBox: @unchecked Sendable {
     var collector: RunCollector? {
         get { lock.withLock { stored } }
         set { lock.withLock { stored = newValue } }
+    }
+}
+/// Ruling 82f addendum: a background job's log, created by the app (O_CREAT|O_EXCL|
+/// O_NOFOLLOW, mode 0600, appended to) and handed to the job as fd 4. The app keeps the
+/// fd and the file's (dev, inode); it reads the log only through that fd, and only while
+/// the path is still that same file with one link, owned by this user and regular. A
+/// sandboxed run that replaced it (e.g. with a hard link to a secret) gets nothing read.
+final class JobLog: @unchecked Sendable {
+    static let replacedText = "[the job's log was replaced; not shown]\n"
+
+    let path: String
+    let fd: Int32
+    private let device: dev_t
+    private let inode: ino_t
+    private let lock = NSLock()
+    private var closed = false
+
+    private init(path: String, fd: Int32, device: dev_t, inode: ino_t) {
+        self.path = path
+        self.fd = fd
+        self.device = device
+        self.inode = inode
+    }
+
+    static func create(at path: String) -> JobLog? {
+        let opened = open(path, O_RDWR | O_APPEND | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        guard opened >= 0 else { return nil }
+        // Kept above the child's fixed descriptors (0-4), so the spawn's dup of the
+        // state-report pipe onto fd 3 can never overwrite it before it is dup'd onto fd 4.
+        let fd = fcntl(opened, F_DUPFD_CLOEXEC, 10)
+        Darwin.close(opened)
+        guard fd >= 0 else { unlink(path); return nil }
+        var st = stat()
+        guard fstat(fd, &st) == 0 else { Darwin.close(fd); return nil }
+        return JobLog(path: path, fd: fd, device: st.st_dev, inode: st.st_ino)
+    }
+
+    /// The path still names the file this log was created as (and nothing else links it).
+    var isIntact: Bool {
+        var st = stat()
+        guard lstat(path, &st) == 0 else { return false }
+        return st.st_dev == device && st.st_ino == inode && st.st_nlink == 1 && st.st_uid == getuid()
+            && (st.st_mode & S_IFMT) == S_IFREG
+    }
+
+    /// The redacted end of the log (its last `limit` bytes, a cut first line dropped), or
+    /// the fixed "replaced" text when the path no longer names this file.
+    func tail(limit: Int) -> String {
+        lock.lock(); defer { lock.unlock() }
+        guard !closed, isIntact else { return Self.replacedText }
+        var st = stat()
+        guard fstat(fd, &st) == 0 else { return Self.replacedText }
+        let size = Int(st.st_size)
+        let start = max(0, size - limit)
+        var buffer = [UInt8](repeating: 0, count: size - start)
+        let n = buffer.withUnsafeMutableBytes { pread(fd, $0.baseAddress, $0.count, off_t(start)) }
+        guard n > 0 else { return "" }
+        var bytes = Array(buffer.prefix(n))
+        if start > 0, let newline = bytes.firstIndex(of: 0x0A) { bytes.removeSubrange(...newline) }
+        let (text, _) = ShellRedactor.shared.modelText(raw: bytes, truncatedBytes: 0)
+        return (start > 0 ? "…\n" : "") + text
+    }
+
+    func close() {
+        lock.lock(); defer { lock.unlock() }
+        guard !closed else { return }
+        closed = true
+        Darwin.close(fd)
+    }
+
+    var isEnded: Bool { lock.withLock { closed } }
+
+    /// M4: past `cap`, the log's last `cap` bytes move to `<path>.1` (a new file the app
+    /// creates: never followed, never pre-existing) and the log is truncated through the
+    /// app's own descriptor (the job appends, so it goes on writing at the start). Nothing
+    /// is read through the path. Returns whether it rotated.
+    @discardableResult
+    func rotateIfNeeded(cap: Int) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        var st = stat()
+        guard !closed, fstat(fd, &st) == 0, Int(st.st_size) > cap else { return false }
+        let size = Int(st.st_size)
+        let start = max(0, size - cap)
+        var buffer = [UInt8](repeating: 0, count: size - start)
+        let n = buffer.withUnsafeMutableBytes { pread(fd, $0.baseAddress, $0.count, off_t(start)) }
+        let previous = path + ".1"
+        unlink(previous)
+        let out = open(previous, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        if out >= 0 {
+            if n > 0 { _ = buffer.withUnsafeBytes { Darwin.write(out, $0.baseAddress, n) } }
+            Darwin.close(out)
+        }
+        return ftruncate(fd, 0) == 0
+    }
+}
+/// Ruling 78g addendum: the exact bytes of a repository's config before a run that copies
+/// submodule URLs into it (read pinned: no symlink, one link, the owner's; its dev/inode
+/// recorded). After the run the app parses the
+/// result itself (no shell, no git): every `submodule.*.url` and every remote url/pushurl
+/// the run added must be a network URL; otherwise (or when the file can't be parsed or was
+/// replaced) the snapshot is written back atomically (temp file in the same folder + rename).
+final class ConfigSnapshot: @unchecked Sendable {
+    let path: String
+    let bytes: [UInt8]
+    private let device: dev_t
+    private let inode: ino_t
+    private let mode: mode_t
+
+    private init(path: String, bytes: [UInt8], device: dev_t, inode: ino_t, mode: mode_t) {
+        self.path = path
+        self.bytes = bytes
+        self.device = device
+        self.inode = inode
+        self.mode = mode
+    }
+
+    static let limit = 1_048_576
+
+    /// Reads `path` without following a symlink: a regular, one-link file of this user.
+    private static func read(_ path: String) -> (bytes: [UInt8], st: stat)? {
+        let fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard fd >= 0 else { return nil }
+        defer { close(fd) }
+        var st = stat()
+        guard fstat(fd, &st) == 0, (st.st_mode & S_IFMT) == S_IFREG, st.st_nlink == 1, st.st_uid == getuid(),
+              Int(st.st_size) <= limit else { return nil }
+        var buffer = [UInt8](repeating: 0, count: Int(st.st_size))
+        let n = buffer.withUnsafeMutableBytes { Darwin.read(fd, $0.baseAddress, $0.count) }
+        return n == buffer.count ? (buffer, st) : nil
+    }
+
+    static func take(_ path: String) -> ConfigSnapshot? {
+        guard let (bytes, st) = read(path) else { return nil }
+        return ConfigSnapshot(path: path, bytes: bytes, device: st.st_dev, inode: st.st_ino, mode: st.st_mode & 0o777)
+    }
+
+    /// One `section[.subsection].key = value` of a config file.
+    struct Entry: Hashable {
+        let section: String            // lowercased
+        let subsection: String?        // case kept (the legacy `[a.b]` form is lowercased)
+        let key: String                // lowercased
+        let value: String?             // nil: a bare boolean key
+    }
+
+    /// Ruling 78f addendum 4: every entry of a config, as git itself parses it (a private
+    /// copy, `git config --file … --no-includes --null --list`); nil when git can't.
+    static func entries(_ bytes: [UInt8]) -> [Entry]? {
+        guard let pairs = ShellSession.gitConfigPairs(bytes) else { return nil }
+        var out: [Entry] = []
+        for (key, value) in pairs {
+            guard let firstDot = key.firstIndex(of: "."), let lastDot = key.lastIndex(of: ".") else { return nil }
+            let section = key[..<firstDot].lowercased()
+            let leaf = key[key.index(after: lastDot)...].lowercased()
+            let sub = firstDot < lastDot ? String(key[key.index(after: firstDot)..<lastDot]) : nil
+            out.append(Entry(section: section, subsection: sub, key: leaf, value: value))
+        }
+        return out
+    }
+
+    /// A new config entry a granted config run may leave: an allowlisted key (the 77g safe
+    /// keys, plus what git itself writes for submodules, partial clones and the repository
+    /// format) with a safe value (remote and submodule URLs network-only; a branch's remote
+    /// a configured remote, `.` or a network URL; no `!` submodule update command).
+    static func entryAllowed(_ e: Entry, remotes: Set<String>) -> Bool {
+        let value = e.value ?? "true"
+        if (e.section == "remote" || e.section == "submodule"), e.subsection != nil, e.key == "url" || e.key == "pushurl" {
+            return ShellSession.gitRemoteSafe(value)
+        }
+        if e.section == "branch", e.subsection != nil, e.key == "remote" {
+            return value == "." || remotes.contains(value) || ShellSession.gitRemoteSafe(value)
+        }
+        if let sub = e.subsection {
+            if ShellSession.gitConfigKeySafe(e.section + "." + sub + "." + e.key) { return true }
+            switch (e.section, e.key) {
+            case ("submodule", "active"), ("submodule", "branch"), ("submodule", "fetchrecursesubmodules"),
+                 ("submodule", "ignore"), ("submodule", "shallow"), ("remote", "promisor"),
+                 ("remote", "partialclonefilter"):
+                return true
+            case ("submodule", "update"):
+                return !value.hasPrefix("!")
+            default:
+                return false
+            }
+        }
+        if ShellSession.gitConfigKeySafe(e.section + "." + e.key) { return true }
+        switch (e.section, e.key) {
+        case ("core", "repositoryformatversion"), ("core", "filemode"), ("core", "bare"),
+             ("core", "logallrefupdates"), ("core", "ignorecase"), ("core", "precomposeunicode"),
+             ("core", "symlinks"):
+            return true
+        case ("extensions", "partialclone"):
+            return remotes.contains(value) || ShellSession.gitRemoteSafe(value)
+        default:
+            return false
+        }
+    }
+
+    /// Why the config after the run must be restored, or nil when it may stay: it must be a
+    /// regular one-link file of this user that parses, and every entry the run added (one
+    /// not present, identically, before) must be allowed (`entryAllowed`).
+    func resultProblem() -> String? {
+        // git itself replaces the file (config.lock + rename), so the inode may change.
+        guard let (after, _) = Self.read(path), let entries = Self.entries(after)
+        else { return ShellSession.configResultRefusal }
+        let before = Set(Self.entries(bytes) ?? [])
+        // Ruling 78f addendum 2: a remote is valid only with a url, and every url and pushurl
+        // of it a network URL (git reads any other name as a path).
+        var byRemote: [String: [Entry]] = [:]
+        for entry in entries where entry.section == "remote" {
+            if let name = entry.subsection { byRemote[name, default: []].append(entry) }
+        }
+        let valid = Set(byRemote.filter { _, list in
+            list.contains { $0.key == "url" }
+                && list.filter { $0.key == "url" || $0.key == "pushurl" }.allSatisfy { ShellSession.gitRemoteSafe($0.value ?? "") }
+        }.keys)
+        // Ruling 78f addendum 3: no `[url "…"]` (insteadOf / pushInsteadOf) in the result at all.
+        // (addendum 4: also include / includeIf, which pull in other files)
+        if entries.contains(where: { ["url", "include", "includeif"].contains($0.section) }) {
+            return ShellSession.configResultRefusal
+        }
+        let touched = Set(entries.filter { !before.contains($0) && $0.section == "remote" }.compactMap(\.subsection))
+        if !touched.subtracting(valid).isEmpty { return ShellSession.configResultRefusal }
+        for entry in entries {
+            let isNew = !before.contains(entry)
+            if isNew, !Self.entryAllowed(entry, remotes: valid) {
+                let isSubmoduleURL = entry.section == "submodule" && entry.key == "url"
+                return isSubmoduleURL ? ShellSession.submoduleURLRefusal : ShellSession.configResultRefusal
+            }
+            // A branch's remote or the partial-clone remote must name `.`, a valid remote or a
+            // network URL, also when the run changed the remote it names.
+            let namesRemote = (entry.section == "branch" && entry.subsection != nil && entry.key == "remote")
+                || (entry.section == "extensions" && entry.subsection == nil && entry.key == "partialclone")
+            if namesRemote, isNew || touched.contains(entry.value ?? "") {
+                let value = entry.value ?? ""
+                if !(value == "." || valid.contains(value) || ShellSession.gitRemoteSafe(value)) {
+                    return ShellSession.configResultRefusal
+                }
+            }
+        }
+        return nil
+    }
+
+    /// Writes the snapshot back atomically: a new file in the same folder, then rename over
+    /// the config (the rename replaces whatever entry is there; it never writes through it).
+    func restore() -> Bool {
+        let dir = (path as NSString).deletingLastPathComponent
+        let temp = dir + "/.config.aia-restore-" + UUID().uuidString
+        let fd = open(temp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, mode == 0 ? 0o644 : mode)
+        guard fd >= 0 else { return false }
+        let written = bytes.withUnsafeBytes { Darwin.write(fd, $0.baseAddress, $0.count) }
+        var st = stat()
+        let pinned = fstat(fd, &st) == 0 ? (st.st_dev, st.st_ino) : (0, 0)
+        close(fd)
+        guard written == bytes.count, rename(temp, path) == 0 else { unlink(temp); return false }
+        var now = stat()
+        return lstat(path, &now) == 0 && (now.st_dev, now.st_ino) == pinned
     }
 }
 #endif

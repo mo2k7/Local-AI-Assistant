@@ -1,0 +1,545 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="colors_and_type.css">
+<style>
+@keyframes dcSpin{to{transform:rotate(360deg)}}
+@keyframes dcBreathe{0%,100%{opacity:.35;transform:scale(.85)}50%{opacity:1;transform:scale(1)}}
+@keyframes dcBlink{0%,49%{opacity:1}50%,100%{opacity:0}}
+@keyframes dcPulse{0%,100%{transform:scale(1);opacity:.35}50%{transform:scale(1.15);opacity:.7}}
+@keyframes dcHalo{0%{transform:scale(1);opacity:.55}100%{transform:scale(1.9);opacity:0}}
+@keyframes dcRise{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}
+@keyframes dcPop{0%{transform:scale(.6);opacity:0}100%{transform:scale(1);opacity:1}}
+@keyframes dcTint{0%{background:color-mix(in srgb,var(--primary-blue) 18%,transparent)}100%{background:color-mix(in srgb,var(--primary-blue) 7%,transparent)}}
+</style>
+</helmet>
+<div style="width:420px;height:680px;border-radius:20px;background:linear-gradient(135deg,var(--glass-highlight),rgba(255,255,255,0) 55%),var(--panel-bg);backdrop-filter:blur(30px) saturate(180%);-webkit-backdrop-filter:blur(30px) saturate(180%);border:0.5px solid var(--glass-stroke);box-shadow:var(--depth-base-shadow);display:flex;flex-direction:column;overflow:hidden;position:relative;font-family:var(--font-system);color:var(--fg-1);text-align:left;box-sizing:border-box">
+
+  <div style="display:flex;align-items:center;gap:10px;height:52px;padding:0 10px 0 14px;flex:none;position:relative">
+    <div style="display:flex;gap:8px;margin-right:4px">
+      <span style="width:12px;height:12px;border-radius:50%;background:#FF5F57;box-shadow:inset 0 0 0 0.5px rgba(0,0,0,.15)"></span>
+      <span style="width:12px;height:12px;border-radius:50%;background:#FEBC2E;box-shadow:inset 0 0 0 0.5px rgba(0,0,0,.15)"></span>
+      <span style="width:12px;height:12px;border-radius:50%;background:#28C840;box-shadow:inset 0 0 0 0.5px rgba(0,0,0,.15)"></span>
+    </div>
+    {{ ringHeader }}
+    <div style="flex:1;min-width:0;display:flex;flex-direction:column;gap:2px">
+      <div style="font:600 14px/1.2 var(--font-system);letter-spacing:-0.1px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">{{ title }}</div>
+      <div style="display:flex;align-items:center;gap:6px;font:500 11.5px/1.2 var(--font-system);color:var(--fg-2);white-space:nowrap;overflow:hidden">
+        <span style="width:6px;height:6px;border-radius:50%;flex:none;background:{{ st.color }}"></span>
+        <span style="overflow:hidden;text-overflow:ellipsis">{{ st.label }}</span>
+        <span style="font-family:var(--font-mono);font-size:11px;font-variant-numeric:tabular-nums;flex:none">{{ st.timer }}</span>
+      </div>
+    </div>
+    <button onClick="{{ togglePop }}" style="display:inline-flex;align-items:center;gap:5px;height:26px;padding:0 7px 0 8px;border-radius:999px;border:0.5px solid var(--glass-stroke);background:color-mix(in srgb,var(--fg-1) 5%,transparent);color:var(--fg-1);font:500 12px/1 var(--font-system);cursor:pointer;white-space:nowrap;flex:none" style-hover="background:color-mix(in srgb,var(--fg-1) 10%,transparent)">
+      <span style="color:var(--primary-blue);display:flex">{{ s.folder }}</span><span style="max-width:84px;overflow:hidden;text-overflow:ellipsis">{{ ctxShort }}</span><span style="color:var(--fg-2);display:flex">{{ xs.chevDown }}</span>
+    </button>
+    <button title="More (⌘K)" style="width:28px;height:28px;border-radius:8px;border:none;background:transparent;color:var(--fg-2);display:grid;place-items:center;cursor:pointer;padding:0;flex:none" style-hover="background:color-mix(in srgb,var(--fg-1) 8%,transparent);color:var(--fg-1)">{{ l.more }}</button>
+
+    <sc-if value="{{ popOpen }}">
+      <div style="position:absolute;top:48px;right:10px;width:292px;z-index:5;border-radius:12px;background:var(--input-bg);backdrop-filter:blur(22px) saturate(180%);-webkit-backdrop-filter:blur(22px) saturate(180%);border:0.5px solid var(--depth-floating-stroke);box-shadow:var(--depth-floating-shadow);padding:6px;display:flex;flex-direction:column;gap:2px;animation:dcRise 200ms var(--ease-smooth)">
+        <div style="font:600 10px/1 var(--font-system);letter-spacing:.5px;text-transform:uppercase;color:var(--fg-2);padding:8px 8px 4px">Mode</div>
+        <div style="display:flex;align-items:center;gap:8px;padding:6px 8px;font:500 13px/1.2 var(--font-system)"><span style="color:var(--primary-blue);display:flex">{{ i.bolt }}</span>Direct<span style="flex:1"></span><span style="font:500 11px/1 var(--font-mono);color:var(--fg-2)">⌘1 ⌘2 ⌘3</span></div>
+        <div style="height:0.5px;background:var(--glass-stroke);margin:4px 6px"></div>
+        <div style="font:600 10px/1 var(--font-system);letter-spacing:.5px;text-transform:uppercase;color:var(--fg-2);padding:8px 8px 4px">Context</div>
+        <sc-if value="{{ hasCtx }}">
+          <div style="display:flex;align-items:center;gap:8px;padding:6px 8px;border-radius:7px" style-hover="background:var(--hover-bg)"><span style="color:var(--primary-blue);display:flex">{{ i.folder }}</span><div style="display:flex;flex-direction:column;gap:2px;flex:1;min-width:0"><span style="font:500 13px/1.2 var(--font-system)">Downloads</span><span style="font:400 11px/1.2 var(--font-mono);color:var(--fg-2)">~/Downloads · 214 items · read and move</span></div><span style="color:var(--fg-2);display:flex">{{ s.x }}</span></div>
+        </sc-if>
+        <sc-if value="{{ noCtx }}"><div style="padding:6px 8px;font:400 12.5px/1.3 var(--font-system);color:var(--fg-2)">Nothing attached. The agent can only see what you add or grant.</div></sc-if>
+        <div style="display:flex;align-items:center;gap:8px;padding:6px 8px;border-radius:7px;color:color-mix(in srgb,var(--primary-blue) 80%,var(--fg-1));font:500 13px/1.2 var(--font-system);cursor:pointer" style-hover="background:var(--hover-bg)">{{ i.plus }}Add File or Folder…</div>
+        <div style="height:0.5px;background:var(--glass-stroke);margin:4px 6px"></div>
+        <div style="font:600 10px/1 var(--font-system);letter-spacing:.5px;text-transform:uppercase;color:var(--fg-2);padding:8px 8px 4px">Connection</div>
+        <div style="display:grid;grid-template-columns:76px 1fr;row-gap:6px;padding:4px 8px 8px;font:400 12px/1.3 var(--font-system)">
+          <span style="color:var(--fg-2)">Agent host</span><span style="display:flex;align-items:center;gap:6px"><span style="width:6px;height:6px;border-radius:50%;background:{{ conn.color }}"></span>{{ conn.label }} · local socket</span>
+          <span style="color:var(--fg-2)">Model</span><span>Gemini 2.5 Pro</span>
+          <span style="color:var(--fg-2)">Thinking</span><span>Standard</span>
+        </div>
+      </div>
+    </sc-if>
+  </div>
+  <div style="height:0.5px;background:var(--glass-stroke);flex:none"></div>
+
+  <div ref="{{ scrollRef }}" onScroll="{{ onScroll }}" style="flex:1;min-height:0;overflow-y:auto;position:relative">
+    <sc-if value="{{ isEmpty }}">
+      <div style="min-height:100%;display:flex;flex-direction:column;justify-content:center;padding:24px 22px 12px;gap:20px;box-sizing:border-box">
+        {{ ringBig }}
+        <div style="display:flex;flex-direction:column;gap:6px">
+          <div style="font:600 22px/1.2 var(--font-system);letter-spacing:-0.3px">{{ greeting }}</div>
+          <div style="font:400 13.5px/1.45 var(--font-system);color:var(--fg-2);text-wrap:pretty">Ask in plain words. Anything risky stops and asks you first.</div>
+        </div>
+        <div style="display:flex;flex-direction:column;gap:2px;margin:0 -8px">
+          <sc-for list="{{ suggestions }}" as="sg" hint-placeholder-count="4">
+            <button onClick="{{ sg.on }}" style="display:flex;align-items:center;gap:10px;padding:9px 10px;border-radius:10px;border:none;background:transparent;color:var(--fg-1);font:400 13.5px/1.3 var(--font-system);text-align:left;cursor:pointer" style-hover="background:var(--hover-bg)">
+              <span style="color:var(--fg-2);display:flex">{{ sg.iconEl }}</span><span style="flex:1">{{ sg.text }}</span><span style="color:var(--fg-3);display:flex">{{ s.chevRight }}</span>
+            </button>
+          </sc-for>
+        </div>
+        <div style="display:flex;align-items:center;gap:8px;font:400 11.5px/1 var(--font-system);color:var(--fg-2)">
+          <span style="font:500 11px/1 var(--font-mono);padding:4px 6px;border-radius:5px;background:color-mix(in srgb,var(--fg-1) 6%,transparent);border:0.5px solid var(--glass-stroke)">⌘K</span>Every action, tool and setting
+        </div>
+      </div>
+    </sc-if>
+
+    <sc-if value="{{ notEmpty }}">
+      <div style="display:flex;flex-direction:column;gap:14px;padding:16px 16px 20px">
+        <div style="display:flex;justify-content:flex-end;animation:{{ anim }}">
+          <div style="max-width:84%;padding:9px 12px;border-radius:14px 14px 4px 14px;background:color-mix(in srgb,var(--primary-blue) 13%,var(--card-bg));border:0.5px solid color-mix(in srgb,var(--primary-blue) 18%,transparent);font:400 14px/1.45 var(--font-system);text-wrap:pretty">{{ userText }}</div>
+        </div>
+
+        <div style="display:flex;flex-direction:column">
+          <sc-for list="{{ items }}" as="it" hint-placeholder-count="4">
+            <div style="display:grid;grid-template-columns:22px minmax(0,1fr);column-gap:8px;animation:{{ anim }}">
+              <div style="position:relative">
+                <div style="position:absolute;left:10.5px;width:0;top:{{ it.lt }};bottom:{{ it.lb }};border-left:1px {{ it.ls }} var(--glass-stroke)"></div>
+                <div style="position:relative;margin:4px auto 0;width:22px;height:22px">
+                  {{ it.halo }}
+                  <div style="position:absolute;inset:0;border-radius:50%;background:{{ it.nodeBg }};border:1px {{ it.ns }} {{ it.nodeStroke }};display:grid;place-items:center;color:{{ it.tone }};box-sizing:border-box">{{ it.nodeEl }}</div>
+                </div>
+              </div>
+              <div style="padding:5px 0 {{ it.pb }};min-width:0;display:flex;flex-direction:column;gap:4px">
+
+                <sc-if value="{{ it.isTool }}">
+                  <button onClick="{{ it.toggle }}" style="display:flex;align-items:baseline;gap:6px;border:none;background:transparent;padding:3px 6px;margin:0 -6px;border-radius:6px;cursor:pointer;text-align:left;color:var(--fg-1);font:400 13px/1.35 var(--font-system);min-width:0" style-hover="background:var(--hover-bg)" style-focus="outline:2px solid color-mix(in srgb,var(--primary-blue) 52%,transparent);outline-offset:0">
+                    <span style="font-weight:600;white-space:nowrap">{{ it.verb }}</span>
+                    <span style="flex:1;min-width:0;color:var(--fg-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-family:{{ it.tFont }};font-size:{{ it.tSize }}">{{ it.target }}</span>
+                    <span style="font:400 11px/1 var(--font-mono);color:var(--fg-2);font-variant-numeric:tabular-nums;flex:none">{{ it.dur }}</span>
+                  </button>
+                  <div style="font:400 11.5px/1.35 var(--font-system);color:{{ it.metaColor }}">{{ it.meta }}</div>
+                  <sc-if value="{{ it.hasLive }}">
+                    <div style="display:flex;flex-direction:column;gap:6px;margin-top:2px">
+                      <sc-if value="{{ it.hasProg }}">
+                        <div style="height:4px;border-radius:2px;background:color-mix(in srgb,var(--fg-1) 8%,transparent);overflow:hidden"><div style="height:100%;width:{{ it.pct }};border-radius:2px;background:var(--status-tool-call);transition:width 100ms linear"></div></div>
+                      </sc-if>
+                      <sc-if value="{{ it.hasTerm }}">
+                        <div style="font:400 11.5px/1.6 var(--font-mono);white-space:pre;overflow:hidden;padding:8px 10px;border-radius:8px;background:color-mix(in srgb,var(--fg-1) 6%,transparent);border:0.5px solid var(--glass-stroke)"><span style="color:var(--fg-2)">{{ it.termCmd }}</span>{{ it.termText }}{{ it.cursor }}</div>
+                      </sc-if>
+                    </div>
+                  </sc-if>
+                  <sc-if value="{{ it.expanded }}">
+                    <div style="margin-top:2px;border-radius:10px;background:var(--card-bg);border:0.5px solid var(--depth-surface-stroke);box-shadow:var(--depth-surface-shadow);padding:10px 12px;display:flex;flex-direction:column;gap:8px;animation:{{ anim }}">
+                      <sc-for list="{{ it.rows }}" as="r"><div style="display:grid;grid-template-columns:64px minmax(0,1fr);gap:8px;font:400 12px/1.4 var(--font-system)"><span style="color:var(--fg-2)">{{ r.k }}</span><span style="overflow-wrap:anywhere">{{ r.v }}</span></div></sc-for>
+                      <sc-if value="{{ it.hasOut }}"><div style="font:400 11.5px/1.55 var(--font-mono);white-space:pre;overflow-x:auto;padding:8px 10px;border-radius:7px;background:color-mix(in srgb,var(--fg-1) 6%,transparent)">{{ it.out }}</div></sc-if>
+                      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;font:400 11px/1.3 var(--font-system);color:var(--fg-2)"><span>{{ it.foot }}</span><span style="color:color-mix(in srgb,var(--primary-blue) 80%,var(--fg-1));font-weight:500;cursor:pointer">{{ it.action }}</span></div>
+                    </div>
+                  </sc-if>
+                </sc-if>
+
+                <sc-if value="{{ it.isThink }}">
+                  <button onClick="{{ it.toggle }}" style="display:flex;align-items:baseline;gap:6px;border:none;background:transparent;padding:3px 6px;margin:0 -6px;border-radius:6px;cursor:pointer;text-align:left;color:var(--fg-2);font:400 13px/1.35 var(--font-system)" style-hover="background:var(--hover-bg)">
+                    <span>{{ it.label }}</span><span style="font:400 11px/1 var(--font-mono);font-variant-numeric:tabular-nums">{{ it.timer }}</span><span style="display:flex;align-self:center">{{ it.chev }}</span>
+                  </button>
+                  <sc-if value="{{ it.hasLive }}"><div style="font:400 12px/1.4 var(--font-system);color:var(--fg-2)">{{ it.liveText }}</div></sc-if>
+                  <sc-if value="{{ it.expanded }}">
+                    <div style="display:flex;flex-direction:column;gap:4px;padding:8px 10px;border-radius:9px;background:color-mix(in srgb,var(--fg-1) 4%,transparent);border:0.5px solid var(--glass-stroke)">
+                      <div style="font:600 10px/1 var(--font-system);letter-spacing:.5px;text-transform:uppercase;color:var(--fg-2);padding-bottom:2px">Plan</div>
+                      <sc-for list="{{ it.rows }}" as="r"><div style="display:grid;grid-template-columns:16px 1fr;gap:6px;font:400 12px/1.4 var(--font-system)"><span style="font-family:var(--font-mono);color:var(--fg-2)">{{ r.k }}</span><span>{{ r.v }}</span></div></sc-for>
+                    </div>
+                  </sc-if>
+                </sc-if>
+
+                <sc-if value="{{ it.isText }}">
+                  <div style="padding-top:2px;font:400 14px/1.5 var(--font-system);text-wrap:pretty">{{ it.text }}{{ it.caret }}</div>
+                </sc-if>
+
+                <sc-if value="{{ it.isEvent }}">
+                  <div style="padding:3px 0;font:500 12px/1.35 var(--font-system);color:var(--fg-2)">{{ it.text }}</div>
+                </sc-if>
+
+                <sc-if value="{{ it.isGhost }}">
+                  <div style="display:flex;align-items:center;gap:8px;padding:3px 6px;margin:0 -6px;border-radius:6px;font:400 13px/1.35 var(--font-system);color:{{ it.gColor }};text-decoration:{{ it.deco }};animation:{{ it.gAnim }}">
+                    <span style="flex:1;min-width:0">{{ it.text }}</span>
+                    <sc-if value="{{ it.hasTag }}"><span style="font:600 10.5px/1 var(--font-system);padding:3px 6px;border-radius:999px;background:{{ it.tagBg }};color:{{ it.tagFg }};text-decoration:none;flex:none">{{ it.tag }}</span></sc-if>
+                  </div>
+                </sc-if>
+
+                <sc-if value="{{ it.isApprovalPending }}">
+                  <div style="display:flex;align-items:baseline;gap:6px;padding:3px 0;font:600 13px/1.35 var(--font-system)">Waiting for your approval<span style="flex:1"></span><span style="font:400 11px/1 var(--font-mono);color:var(--fg-2);font-variant-numeric:tabular-nums">{{ waitText }}</span></div>
+                  <div ref="{{ cardRef }}" style="border-radius:12px;border:1px solid color-mix(in srgb,var(--warning) 55%,transparent);background:linear-gradient(color-mix(in srgb,var(--warning) 7%,transparent),color-mix(in srgb,var(--warning) 7%,transparent)),var(--card-bg);box-shadow:var(--depth-floating-shadow);padding:12px;display:flex;flex-direction:column;gap:9px;margin-top:2px">
+                    <div style="display:flex;align-items:center;gap:8px">
+                      <span style="font:600 15px/1.25 var(--font-system);letter-spacing:-0.1px">Move 38 files to Archive</span>
+                      <span style="flex:1"></span>
+                      <span style="font:600 10.5px/1 var(--font-system);padding:4px 7px;border-radius:999px;background:color-mix(in srgb,var(--warning) 16%,transparent);color:color-mix(in srgb,var(--warning) 62%,var(--fg-1));white-space:nowrap">Medium risk</span>
+                    </div>
+                    <div style="border-radius:8px;background:color-mix(in srgb,var(--fg-1) 5%,transparent);padding:7px 10px;font:400 11.5px/1.6 var(--font-mono);display:grid;grid-template-columns:38px minmax(0,1fr);column-gap:8px">
+                      <span style="color:var(--fg-2)">from</span><span>~/Downloads</span>
+                      <span style="color:var(--fg-2)">to</span><span>~/Documents/Archive/2026-10 <span style="color:var(--fg-2)">(new)</span></span>
+                      <span style="color:var(--fg-2)">files</span><span>38 · 6.1 GB · 1 open in Keynote</span>
+                    </div>
+                    <div style="font:400 12px/1.45 var(--font-system);color:var(--fg-2);text-wrap:pretty">Files leave Downloads. Nothing is deleted or overwritten, and the move can be undone from the receipt.</div>
+                    <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px">
+                      <button onClick="{{ deny }}" style="height:30px;border-radius:8px;border:0.5px solid var(--glass-stroke);background:color-mix(in srgb,var(--fg-1) 7%,transparent);color:var(--fg-1);font:600 12.5px/1 var(--font-system);cursor:pointer;white-space:nowrap;display:flex;align-items:center;justify-content:center;gap:5px" style-hover="background:color-mix(in srgb,var(--fg-1) 12%,transparent)" style-focus="outline:2px solid color-mix(in srgb,var(--primary-blue) 52%,transparent);outline-offset:1px">{{ s.x }}Deny</button>
+                      <button onClick="{{ allow }}" style="height:30px;border-radius:8px;border:0.5px solid var(--glass-stroke);background:color-mix(in srgb,var(--fg-1) 7%,transparent);color:var(--fg-1);font:600 12.5px/1 var(--font-system);cursor:pointer;white-space:nowrap;display:flex;align-items:center;justify-content:center;gap:5px" style-hover="background:color-mix(in srgb,var(--fg-1) 12%,transparent)" style-focus="outline:2px solid color-mix(in srgb,var(--primary-blue) 52%,transparent);outline-offset:1px">{{ s.check }}Allow Once</button>
+                      <button onClick="{{ allowAlways }}" style="height:30px;border-radius:8px;border:0.5px solid var(--glass-stroke);background:color-mix(in srgb,var(--fg-1) 7%,transparent);color:var(--fg-1);font:600 12.5px/1 var(--font-system);cursor:pointer;white-space:nowrap" style-hover="background:color-mix(in srgb,var(--fg-1) 12%,transparent)" style-focus="outline:2px solid color-mix(in srgb,var(--primary-blue) 52%,transparent);outline-offset:1px">Always Allow…</button>
+                    </div>
+                    <div style="font:500 10.5px/1 var(--font-mono);color:var(--fg-2);text-align:center">Esc = Deny · Return does nothing here</div>
+                  </div>
+                </sc-if>
+
+                <sc-if value="{{ it.isApprovalDone }}">
+                  <div style="display:flex;align-items:baseline;gap:6px;padding:3px 0;font:400 13px/1.35 var(--font-system)"><span style="font-weight:600">{{ it.label }}</span><span style="color:var(--fg-2);flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">Move 38 files to Archive</span><span style="font:400 11px/1 var(--font-mono);color:var(--fg-2)">{{ it.timer }}</span></div>
+                </sc-if>
+
+                <sc-if value="{{ it.isEndDone }}">
+                  <div style="padding:3px 0;font:600 13px/1.35 var(--font-system)">Finished in 13.8s</div>
+                  <div style="border-radius:12px;border:0.5px solid var(--depth-surface-stroke);background:var(--card-bg);box-shadow:var(--depth-surface-shadow);padding:11px 12px 10px;display:flex;flex-direction:column;gap:9px">
+                    <div style="display:grid;grid-template-columns:84px minmax(0,1fr);row-gap:5px;column-gap:8px;font:400 12.5px/1.4 var(--font-system)">
+                      <span style="color:var(--fg-2)">Done</span><span>38 files moved, 0 failed</span>
+                      <span style="color:var(--fg-2)">Evidence</span><span>Downloads 9.4 GB → 3.3 GB</span>
+                      <span style="color:var(--fg-2)">Not verified</span><span style="color:color-mix(in srgb,var(--warning) 62%,var(--fg-1))">Q3-Board-Deck.key was open in Keynote, so its checksum wasn't compared.</span>
+                      <span style="color:var(--fg-2)">Your time</span><span>{{ it.timer }} to approve</span>
+                    </div>
+                    <div style="display:flex;gap:6px">
+                      <button style="height:28px;padding:0 12px;border-radius:7px;border:0.5px solid var(--glass-stroke);background:color-mix(in srgb,var(--fg-1) 7%,transparent);color:var(--fg-1);font:600 12px/1 var(--font-system);cursor:pointer;white-space:nowrap;display:flex;align-items:center;gap:6px" style-hover="background:color-mix(in srgb,var(--fg-1) 12%,transparent)">{{ s.receipt }}Open Receipt</button>
+                      <button style="height:28px;padding:0 12px;border-radius:7px;border:none;background:transparent;color:color-mix(in srgb,var(--primary-blue) 80%,var(--fg-1));font:600 12px/1 var(--font-system);cursor:pointer;white-space:nowrap" style-hover="background:var(--hover-bg)">Undo Move</button>
+                    </div>
+                  </div>
+                </sc-if>
+
+                <sc-if value="{{ it.isEndNote }}">
+                  <div style="padding:3px 0;font:600 13px/1.35 var(--font-system)">{{ it.label }}</div>
+                  <div style="font:400 14px/1.5 var(--font-system);text-wrap:pretty">{{ it.text }}</div>
+                </sc-if>
+
+                <sc-if value="{{ it.isEndErr }}">
+                  <div style="padding:3px 0;font:600 13px/1.35 var(--font-system)">Connection lost</div>
+                  <div style="border-radius:12px;border:1px solid color-mix(in srgb,var(--danger) 45%,transparent);background:linear-gradient(color-mix(in srgb,var(--danger) 6%,transparent),color-mix(in srgb,var(--danger) 6%,transparent)),var(--card-bg);padding:11px 12px;display:flex;flex-direction:column;gap:9px">
+                    <div style="font:400 12.5px/1.45 var(--font-system);color:var(--fg-2);text-wrap:pretty">{{ it.text }}</div>
+                    <div style="display:flex;gap:6px">
+                      <button onClick="{{ reconnect }}" style="height:28px;padding:0 12px;border-radius:7px;border:none;background:var(--primary-blue);color:#fff;font:600 12px/1 var(--font-system);cursor:pointer;white-space:nowrap;display:flex;align-items:center;gap:6px" style-hover="filter:brightness(1.08)">{{ s.refresh }}Reconnect and Retry</button>
+                      <button style="height:28px;padding:0 12px;border-radius:7px;border:0.5px solid var(--glass-stroke);background:color-mix(in srgb,var(--fg-1) 7%,transparent);color:var(--fg-1);font:600 12px/1 var(--font-system);cursor:pointer;white-space:nowrap" style-hover="background:color-mix(in srgb,var(--fg-1) 12%,transparent)">Show Log</button>
+                    </div>
+                  </div>
+                </sc-if>
+
+              </div>
+            </div>
+          </sc-for>
+        </div>
+      </div>
+    </sc-if>
+  </div>
+
+  <div style="flex:none;padding:8px 12px 12px;display:flex;flex-direction:column;gap:8px;border-top:0.5px solid var(--glass-stroke);position:relative">
+    <sc-if value="{{ showPill }}">
+      <div style="position:absolute;left:0;right:0;top:-42px;display:flex;justify-content:center;pointer-events:none">
+        <button onClick="{{ jumpLive }}" style="pointer-events:auto;display:inline-flex;align-items:center;gap:7px;height:28px;padding:0 12px;border-radius:999px;border:1px solid {{ pill.stroke }};background:var(--input-bg);color:var(--fg-1);font:600 12px/1 var(--font-system);cursor:pointer;white-space:nowrap;box-shadow:var(--depth-floating-shadow)"><span style="width:7px;height:7px;border-radius:50%;background:{{ pill.dot }}"></span>{{ pill.text }}<span style="color:var(--fg-2);display:flex">{{ s.arrowDown }}</span></button>
+      </div>
+    </sc-if>
+    <div style="border-radius:12px;background:var(--input-bg);border:1px solid var(--glass-stroke);display:flex;align-items:flex-end;gap:6px;padding:7px 7px 7px 8px">
+      <button title="Attach" style="width:28px;height:28px;border-radius:7px;border:none;background:transparent;color:var(--fg-2);display:grid;place-items:center;cursor:pointer;padding:0;flex:none" style-hover="background:color-mix(in srgb,var(--fg-1) 7%,transparent)">{{ i.paperclip }}</button>
+      <textarea rows="1" value="{{ draftVal }}" onChange="{{ onDraft }}" onKeyDown="{{ onKey }}" placeholder="{{ placeholder }}" style="flex:1;border:none;outline:none;background:transparent;resize:none;font:400 14px/1.4 var(--font-system);color:var(--fg-1);padding:5px 0;margin:0;min-height:28px;box-sizing:border-box"></textarea>
+      <sc-if value="{{ isRunning }}">
+        <button onClick="{{ stop }}" title="Stop (⌘.)" style="width:28px;height:28px;border-radius:50%;border:none;background:var(--fg-1);color:var(--panel-bg);display:grid;place-items:center;cursor:pointer;padding:0;flex:none">{{ xs.stop }}</button>
+      </sc-if>
+      <sc-if value="{{ notRunning }}">
+        <button onClick="{{ send }}" title="Send" style="width:28px;height:28px;border-radius:50%;border:none;background:{{ sendBg }};color:{{ sendFg }};display:grid;place-items:center;padding:0;flex:none;cursor:pointer">{{ s.arrowUp }}</button>
+      </sc-if>
+    </div>
+    <div style="display:flex;justify-content:space-between;padding:0 4px;font:400 10.5px/1 var(--font-system);color:var(--fg-2)"><span>{{ hintLeft }}</span><span>⏎ Send · ⇧⏎ Newline</span></div>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props="{&quot;$preview&quot;:{&quot;width&quot;:&quot;420px&quot;,&quot;height&quot;:&quot;680px&quot;},&quot;variant&quot;:{&quot;editor&quot;:&quot;enum&quot;,&quot;options&quot;:[&quot;live&quot;,&quot;plan&quot;],&quot;default&quot;:&quot;live&quot;,&quot;tsType&quot;:&quot;string&quot;},&quot;playing&quot;:{&quot;editor&quot;:&quot;boolean&quot;,&quot;default&quot;:true,&quot;tsType&quot;:&quot;boolean&quot;},&quot;speed&quot;:{&quot;editor&quot;:&quot;float&quot;,&quot;default&quot;:1,&quot;min&quot;:0.5,&quot;max&quot;:2,&quot;step&quot;:0.5,&quot;tsType&quot;:&quot;number&quot;},&quot;reduceMotion&quot;:{&quot;editor&quot;:&quot;boolean&quot;,&quot;default&quot;:false,&quot;tsType&quot;:&quot;boolean&quot;},&quot;restartKey&quot;:{&quot;editor&quot;:null,&quot;tsType&quot;:&quot;number&quot;},&quot;faultKey&quot;:{&quot;editor&quot;:null,&quot;tsType&quot;:&quot;number&quot;},&quot;jumpKey&quot;:{&quot;editor&quot;:null,&quot;tsType&quot;:&quot;number&quot;},&quot;jumpTo&quot;:{&quot;editor&quot;:null,&quot;tsType&quot;:&quot;string&quot;}}">
+class Component extends DCLogic {
+  static P = {
+    brain: [['path', { d: 'M9 4c-1.5 0-2.6 1-2.8 2.4A2.6 2.6 0 0 0 4 9c0 .7.3 1.4.7 1.9A2.6 2.6 0 0 0 4 13c0 .9.5 1.7 1.2 2.1A2.6 2.6 0 0 0 7.5 18c.6 0 1.2-.2 1.7-.5.5.6 1.3 1 2.3 1s1.8-.4 2.3-1c.5.3 1.1.5 1.7.5a2.6 2.6 0 0 0 2.3-2.9c.7-.4 1.2-1.2 1.2-2.1 0-.8-.3-1.5-.7-2.1.4-.5.7-1.2.7-1.9a2.6 2.6 0 0 0-2.2-2.6C17.6 5 16.5 4 15 4c-.8 0-1.6.3-2.1.8A2.8 2.8 0 0 0 12 4.5a2.8 2.8 0 0 0-.9.3C10.6 4.3 9.8 4 9 4z' }], ['path', { d: 'M12 5v14', opacity: 0.5 }]],
+    more: [['circle', { cx: 5, cy: 12, r: 1.4, fill: 'currentColor', stroke: 'none' }], ['circle', { cx: 12, cy: 12, r: 1.4, fill: 'currentColor', stroke: 'none' }], ['circle', { cx: 19, cy: 12, r: 1.4, fill: 'currentColor', stroke: 'none' }]],
+    folder: [['path', { d: 'M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z' }]],
+    file: [['path', { d: 'M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z' }], ['path', { d: 'M14 2v4a2 2 0 0 0 2 2h4' }]],
+    bolt: [['path', { d: 'M13 2 3 14h9l-1 8 10-12h-9l1-8z' }]],
+    search: [['circle', { cx: 11, cy: 11, r: 7 }], ['path', { d: 'm20 20-3.5-3.5' }]],
+    terminal: [['path', { d: 'm4 17 6-6-6-6' }], ['path', { d: 'M12 19h8' }]],
+    globe: [['circle', { cx: 12, cy: 12, r: 10 }], ['path', { d: 'M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20M2 12h20' }]],
+    check: [['path', { d: 'M20 6 9 17l-5-5' }]],
+    checkCircle: [['circle', { cx: 12, cy: 12, r: 10 }], ['path', { d: 'm8.5 12 2.5 2.5 4.5-5' }]],
+    x: [['path', { d: 'M18 6 6 18M6 6l12 12' }]],
+    chevDown: [['path', { d: 'm6 9 6 6 6-6' }]],
+    chevUp: [['path', { d: 'm18 15-6-6-6 6' }]],
+    chevRight: [['path', { d: 'm9 18 6-6-6-6' }]],
+    paperclip: [['path', { d: 'm21 11-9.5 9.5a5 5 0 0 1-7-7L14 4a3.5 3.5 0 0 1 5 5L9.5 18.5a2 2 0 0 1-3-3L15 7' }]],
+    arrowUp: [['path', { d: 'M12 19V5M5 12l7-7 7 7' }]],
+    arrowDown: [['path', { d: 'M12 5v14M19 12l-7 7-7-7' }]],
+    stop: [['rect', { x: 6, y: 6, width: 12, height: 12, rx: 2, fill: 'currentColor', stroke: 'none' }]],
+    alert: [['path', { d: 'm21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3' }], ['path', { d: 'M12 9v4M12 17h.01' }]],
+    move: [['path', { d: 'M2 9V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H20a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2v-1' }], ['path', { d: 'M2 13h10M9 16l3-3-3-3' }]],
+    plus: [['path', { d: 'M5 12h14M12 5v14' }]],
+    receipt: [['path', { d: 'M4 2v20l2-1 2 1 2-1 2 1 2-1 2 1 2-1 2 1V2l-2 1-2-1-2 1-2-1-2 1-2-1-2 1Z' }], ['path', { d: 'M8 8h8M8 12h8M8 16h5' }]],
+    refresh: [['path', { d: 'M3 12a9 9 0 0 1 15.5-6.2L21 8M21 3v5h-5M21 12a9 9 0 0 1-15.5 6.2L3 16M8 16H3v5' }]],
+    lock: [['rect', { x: 4, y: 11, width: 16, height: 10, rx: 2 }], ['path', { d: 'M8 11V7a4 4 0 0 1 8 0v4' }]],
+  };
+  static PH = { think: [1.9, 3.6], s1: [3.6, 5.2], t1: [5.2, 6.6], s2: [6.6, 9.0], t2: [9.0, 11.0], s2b: [11.0, 12.0], s3: [12.0, 14.4], t3: [14.4, 15.6] };
+  static G = 12.0;
+  static E = 15.6;
+  static PROMPT = "Clean up Downloads: archive anything older than 30 days and tell me what's using the most space.";
+
+  init() { return { c: 0, dec: null, err: null, stopped: null, events: [], waitT: 0, exp: {}, follow: true, draft: '', pop: false, prompt: null }; }
+  state = this.init();
+  scrollRef = (el) => { this.sc = el; };
+  cardRef = (el) => { this.card = el; };
+
+  componentDidMount() {
+    this.keys = this.k(); this.last = performance.now();
+    this.iv = setInterval(this.tick, 50);
+    if (this.props.jumpTo && this.props.jumpTo !== 'start') this.jump(this.props.jumpTo);
+  }
+  componentWillUnmount() { clearInterval(this.iv); }
+  k() { const p = this.props; return { r: p.restartKey, f: p.faultKey, j: p.jumpKey }; }
+  componentDidUpdate() {
+    const n = this.k(), o = this.keys; this.keys = n;
+    if (o && n.r !== o.r) { this.set(this.init()); return; }
+    if (o && n.f !== o.f) this.fault();
+    if (o && n.j !== o.j) this.jump(this.props.jumpTo);
+    const el = this.sc;
+    if (this.S.follow && el && el.scrollHeight - el.scrollTop - el.clientHeight > 2) el.scrollTop = el.scrollHeight;
+  }
+
+  tick = () => {
+    const now = performance.now(), dt = Math.min(0.2, (now - this.last) / 1000); this.last = now;
+    if (this.props.playing === false) return;
+    const s = this.S, G = Component.G, E = Component.E;
+    if (s.err || s.stopped !== null || s.dec === 'deny' || s.c >= E) return;
+    let c = s.c + dt * (this.props.speed || 1), waitT = s.waitT;
+    if (!s.dec && c >= G) { c = G; waitT += dt; }
+    if (c > E) c = E;
+    if (c !== s.c || waitT !== s.waitT) { this.m = { c, waitT }; this.forceUpdate(); this.pin(); }
+  };
+  get S() { return { ...this.state, ...(this.m || {}) }; }
+  pin() { requestAnimationFrame(() => { const el = this.sc; if (this.S.follow && el && el.scrollHeight - el.scrollTop - el.clientHeight > 2) el.scrollTop = el.scrollHeight; }); }
+  set(o) { if ('c' in o || 'waitT' in o) this.m = { c: 'c' in o ? o.c : this.S.c, waitT: 'waitT' in o ? o.waitT : this.S.waitT }; this.setState(o); this.forceUpdate(); if (o.follow !== false) this.pin(); }
+  running() { const s = this.S; return s.c >= 1.8 && !s.err && s.stopped === null && s.dec !== 'deny' && s.c < Component.E && !(!s.dec && s.c >= Component.G); }
+  fault() {
+    if (!this.running()) return;
+    this.set({ err: { at: this.S.c, real: performance.now() } });
+  }
+  reconnect = () => {
+    const s = this.S; if (!s.err) return;
+    const at = s.err.at, PH = Component.PH;
+    let start = at;
+    for (const k in PH) { const [a, b] = PH[k]; if (at >= a && at < b) start = a; }
+    const secs = ((performance.now() - s.err.real) / 1000).toFixed(1);
+    this.set({ c: start, err: null, follow: true, events: [...s.events, { at: start - 0.0005, text: `Reconnected after ${secs}s · retrying from here` }] });
+  };
+  jump(to) {
+    const b = { ...this.init(), prompt: this.S.prompt };
+    if (to === 'command') b.c = 6.75;
+    else if (to === 'approval') b.c = Component.G;
+    else if (to === 'done') { b.c = Component.E; b.dec = 'allow'; b.waitT = 6.4; }
+    this.set(b);
+  }
+  startRun = (text) => { this.set({ ...this.init(), c: 1.8, prompt: text || Component.PROMPT }); };
+  onScroll = () => {
+    const el = this.sc; if (!el) return;
+    const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
+    if (atBottom !== this.S.follow) this.set({ follow: atBottom });
+  };
+
+  ic(n, sz, sw) {
+    const h = React.createElement;
+    return h('svg', { width: sz, height: sz, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: sw, strokeLinecap: 'round', strokeLinejoin: 'round', style: { flex: 'none', display: 'block' } },
+      Component.P[n].map((e, k) => h(e[0], { key: k, ...e[1] })));
+  }
+
+  renderVals() {
+    const h = React.createElement, s = this.S, PH = Component.PH, G = Component.G, E = Component.E;
+    const plan = this.props.variant === 'plan';
+    const rm = !!this.props.reduceMotion;
+    const mk = (sz, sw) => Object.fromEntries(Object.keys(Component.P).map(k => [k, this.ic(k, sz, sw)]));
+    const i = mk(14, 1.8), sm = mk(12, 2), xs = mk(10, 2.4), l = mk(16, 1.7);
+    const fmt = x => Math.max(0, x).toFixed(1) + 's';
+    const fmtW = x => `${Math.floor(x / 60)}:${String(Math.floor(x % 60)).padStart(2, '0')}`;
+    const c = s.c, allow = s.dec === 'allow' || s.dec === 'always', denied = s.dec === 'deny';
+    const sent = c >= 1.8, waiting = !s.dec && c >= G && !s.err && s.stopped === null;
+    const done = allow && c >= E, ended = done || denied || s.stopped !== null;
+    const isRun = this.running();
+    const paused = this.props.playing === false;
+
+    const spin = (col, z = 11) => h('span', { key: 'spin', style: { width: z, height: z, borderRadius: '50%', border: `1.6px solid color-mix(in srgb, ${col} 25%, transparent)`, borderTopColor: col, animation: rm || paused ? 'none' : 'dcSpin .8s linear infinite', display: 'inline-block', boxSizing: 'border-box', flex: 'none' } });
+    const dots = (col) => h('span', { key: 'dots', style: { display: 'inline-flex', gap: 2, alignItems: 'center' } }, [0, 1, 2].map(k => h('span', { key: k, style: { width: 3.5, height: 3.5, borderRadius: '50%', background: col, opacity: rm ? 0.7 : undefined, animation: rm ? 'none' : `dcBreathe 1.2s ${k * 0.18}s ease-in-out infinite` } })));
+    const caret = h('span', { style: { display: 'inline-block', width: 2, height: '1.05em', background: 'var(--primary-blue)', verticalAlign: '-3px', marginLeft: 2, borderRadius: 1, animation: rm ? 'none' : 'dcBlink 1s steps(1) infinite' } });
+    const cursor = h('span', { style: { display: 'inline-block', width: 7, height: 13, background: 'var(--fg-2)', verticalAlign: '-2px', animation: rm ? 'none' : 'dcBlink 1s steps(1) infinite' } });
+    const pop = (key, el, col) => h('span', { key, style: { display: 'flex', color: col, animation: rm ? 'none' : 'dcPop 220ms var(--ease-snappy)' } }, el);
+    const halo = (col) => rm ? null : h('span', { style: { position: 'absolute', inset: 0, borderRadius: '50%', border: `1.5px solid ${col}`, animation: paused ? 'none' : 'dcHalo 1.6s ease-out infinite', opacity: paused ? 0.4 : undefined } });
+    const ring = (size, color, active) => h('div', { style: { position: 'relative', width: size, height: size, display: 'grid', placeItems: 'center', flex: 'none', color } },
+      h('div', { style: { position: 'absolute', inset: 0, borderRadius: '50%', border: `1.5px solid ${color}`, opacity: 0.35, animation: active && !rm && !paused ? 'dcPulse 1.6s ease-in-out infinite' : 'none' } }),
+      h('div', { style: { position: 'absolute', inset: Math.round(size * 0.14), borderRadius: '50%', border: `1.2px solid ${color}`, opacity: 0.55 } }),
+      this.ic('brain', Math.round(size * 0.55), 1.5));
+
+    const phase = (id) => {
+      const [a, b] = PH[id];
+      if (c < a) return 'future';
+      if (c < b) return s.err ? 'fail' : s.stopped !== null ? 'stop' : 'run';
+      return 'done';
+    };
+    const prog = (id) => { const [a, b] = PH[id]; return Math.min(1, Math.max(0, (c - a) / (b - a))); };
+
+    const OUT = ['3.2G  Xcode_26.0.1.xip', '1.1G  Docker.dmg', '412M  Figma-125.2.dmg', '268M  Lecture-recordings', '190M  Q3-Board-Deck.key'];
+    const FILES = ['Xcode_26.0.1.xip', 'Docker.dmg', 'Figma-125.2.dmg', 'tax-2025-final.pdf', 'Zoom-6.4.pkg', 'lecture-09.zip', 'Q3-Board-Deck.key', 'invoice-0417.pdf'];
+    const D = {
+      s1: { icon: 'search', verb: 'Searched files', run: 'Searching files', target: '~/Downloads', meta: '214 scanned · 38 older than 30 days', dur: '1.6s',
+        rows: [{ k: 'Kinds', v: 'pdf, dmg, pkg, zip' }, { k: 'Modified', v: 'Before Sep 23, 2026' }, { k: 'Scope', v: '~/Downloads, top level only' }], foot: '38 of 214 items · 6.1 GB', action: 'Show in Finder' },
+      s2: { icon: 'terminal', verb: 'Ran', run: 'Running', target: 'du -sh ~/Downloads/* | sort -rh | head -5', mono: true, meta: 'exit 0 · 5 lines · read-only', dur: '2.4s',
+        out: OUT.join('\n'), foot: 'exit 0 · cwd ~/Downloads', action: 'Open in Terminal' },
+      s2b: { icon: 'lock', verb: 'Checked open files', run: 'Checking open files', target: '38 files', meta: '1 open in Keynote: Q3-Board-Deck.key', dur: '1.0s',
+        rows: [{ k: 'Method', v: 'lsof on each file, read-only' }, { k: 'Open', v: 'Q3-Board-Deck.key (Keynote)' }, { k: 'Closed', v: '37 files' }], foot: 'Nothing changed', action: '' },
+      s3: { icon: 'move', verb: 'Moved', run: 'Moving', target: '38 files → Archive/2026-10', meta: '38 moved · 0 failed · 1 not verified', dur: '2.4s',
+        rows: [{ k: 'From', v: '~/Downloads' }, { k: 'To', v: '~/Documents/Archive/2026-10' }, { k: 'Result', v: '38 moved, 0 failed, 1 not verified' }], foot: 'Recorded in the audit log', action: 'Undo Move' },
+    };
+    const T = {
+      t1: '38 files in Downloads are older than 30 days, 6.1 GB in total. Checking which ones take the most space.',
+      t2: "The three largest are installers: Xcode_26.0.1.xip (3.2 GB), Docker.dmg (1.1 GB) and Figma-125.2.dmg (412 MB). I'd move all 38 into ~/Documents/Archive/2026-10 so nothing is lost. First, a quick check that none of them are open.",
+      t3: 'Done. All 38 files are in Archive/2026-10, and Downloads went from 9.4 GB to 3.3 GB.',
+    };
+
+    const base = { lt: '0px', lb: '0px', ls: 'solid', ns: 'solid', nodeBg: 'var(--input-bg)', nodeStroke: 'var(--glass-stroke)', tone: 'var(--fg-2)', halo: null, pb: '14px',
+      isTool: false, isThink: false, isText: false, isEvent: false, isGhost: false, isApprovalPending: false, isApprovalDone: false, isEndDone: false, isEndNote: false, isEndErr: false, expanded: false };
+    const out = [];
+
+    if (c >= PH.think[0]) {
+      const st = phase('think'), run = st === 'run', e = !!s.exp.think && !run;
+      out.push({ ...base, t0: PH.think[0], isThink: true, label: run ? 'Thinking' : st === 'fail' || st === 'stop' ? 'Thinking interrupted' : 'Thought for 1.7s',
+        timer: run ? fmt(c - PH.think[0]) : '', hasLive: run, liveText: prog('think') < 0.45 ? 'Reading your request' : 'Planning: find, measure, check, then ask before moving',
+        nodeEl: run ? dots('var(--status-thinking)') : pop('b', this.ic('brain', 12, 1.6)), tone: run ? 'var(--status-thinking)' : 'var(--fg-2)',
+        nodeStroke: run ? 'color-mix(in srgb, var(--status-thinking) 50%, transparent)' : 'var(--glass-stroke)', halo: run ? halo('var(--status-thinking)') : null,
+        chev: run ? null : this.ic(e ? 'chevUp' : 'chevDown', 10, 2.2), expanded: e, toggle: () => this.setState(p => ({ exp: { ...p.exp, think: !p.exp.think } })),
+        rows: [{ k: '1', v: 'Find files older than 30 days' }, { k: '2', v: 'Measure what uses the most space' }, { k: '3', v: 'Ask you before moving anything' }, { k: '4', v: 'Move them to ~/Documents/Archive' }] });
+    }
+    const tool = (id) => {
+      const d = D[id], st = phase(id), [a] = PH[id], p = prog(id), run = st === 'run', fail = st === 'fail', stop = st === 'stop';
+      const e = !!s.exp[id] && !run;
+      const col = run ? 'var(--status-tool-call)' : fail ? 'var(--danger)' : 'var(--fg-2)';
+      let liveText = '', hasProg = false, hasTerm = false, termText = '';
+      if (run) {
+        if (id === 's1') { liveText = `Scanned ${Math.round(214 * p)} of 214 · ${Math.round(38 * p)} matched`; hasProg = true; }
+        if (id === 's2') { hasTerm = true; const th = [0.17, 0.33, 0.5, 0.67, 0.8]; termText = OUT.filter((_, k) => p >= th[k]).map(x => '\n' + x).join(''); liveText = 'Streaming output'; }
+        if (id === 's2b') { liveText = `Checked ${Math.round(38 * p)} of 38`; hasProg = true; }
+        if (id === 's3') { const n = Math.min(38, Math.floor(38 * p) + 1); liveText = `Moving ${n} of 38 · ${FILES[Math.floor(p * 40) % FILES.length]}`; hasProg = true; }
+      }
+      return { ...base, t0: id === 's3' ? a + 0.001 : a, isTool: true, id, verb: run ? d.run : d.verb, target: d.target,
+        tFont: d.mono ? 'var(--font-mono)' : 'inherit', tSize: d.mono ? '11.5px' : 'inherit',
+        dur: run ? fmt(c - a) : fail ? 'failed' : stop ? 'stopped' : d.dur,
+        meta: run ? liveText : fail ? 'Agent host stopped responding' : stop ? 'Stopped by you · cancelled' : d.meta,
+        metaColor: fail ? 'color-mix(in srgb, var(--danger) 75%, var(--fg-1))' : 'var(--fg-2)',
+        hasLive: run && (hasProg || hasTerm), hasProg, pct: Math.round(p * 100) + '%', hasTerm, termCmd: '$ ' + d.target, termText, cursor,
+        nodeEl: run ? spin(col) : fail ? pop('f', this.ic('x', 11, 2.4)) : stop ? pop('st', this.ic('x', 11, 2.4)) : pop('d', this.ic(d.icon, 11, 2)),
+        tone: col, nodeStroke: run ? 'color-mix(in srgb, var(--status-tool-call) 55%, transparent)' : fail ? 'color-mix(in srgb, var(--danger) 50%, transparent)' : 'var(--glass-stroke)',
+        halo: run ? halo('var(--status-tool-call)') : null,
+        expanded: e, toggle: () => this.setState(q => ({ exp: { ...q.exp, [id]: !q.exp[id] } })),
+        rows: d.rows || [], hasOut: !!d.out, out: d.out, foot: d.foot, action: d.action };
+    };
+    const text = (id) => {
+      const st = phase(id), [a] = PH[id], full = T[id], streaming = st === 'run';
+      return { ...base, t0: a, isText: true, text: streaming || st === 'fail' || st === 'stop' ? full.slice(0, Math.floor(full.length * prog(id))) : full, caret: streaming ? caret : null,
+        nodeEl: h('span', { style: { width: 5, height: 5, borderRadius: '50%', background: streaming ? 'var(--status-streaming)' : 'var(--fg-3)' } }), nodeStroke: 'transparent', nodeBg: 'transparent' };
+    };
+    if (c >= PH.s1[0]) out.push(tool('s1'));
+    if (c >= PH.t1[0]) out.push(text('t1'));
+    if (c >= PH.s2[0]) out.push(tool('s2'));
+    if (c >= PH.t2[0]) out.push(text('t2'));
+    if (c >= PH.s2b[0]) out.push(tool('s2b'));
+    if (c >= G && (s.dec || waiting)) {
+      if (waiting) out.push({ ...base, t0: G, isApprovalPending: true, nodeEl: this.ic('move', 11, 2), tone: 'color-mix(in srgb, var(--warning) 72%, var(--fg-1))',
+        nodeStroke: 'color-mix(in srgb, var(--warning) 60%, transparent)', nodeBg: 'color-mix(in srgb, var(--warning) 14%, var(--input-bg))', halo: halo('var(--warning)') });
+      else out.push({ ...base, t0: G, isApprovalDone: true, label: denied ? 'Denied' : s.dec === 'always' ? 'Always allowed' : 'Approved once', timer: 'after ' + fmtW(s.waitT),
+        nodeEl: denied ? pop('dn', this.ic('x', 11, 2.4)) : pop('ok', this.ic('check', 11, 2.6)), tone: denied ? 'var(--fg-2)' : 'var(--success)' });
+    }
+    if (allow && c >= PH.s3[0]) out.push(tool('s3'));
+    if (allow && c >= PH.t3[0]) out.push(text('t3'));
+    if (done) out.push({ ...base, t0: 99, isEndDone: true, timer: fmtW(s.waitT), nodeEl: pop('e', this.ic('checkCircle', 13, 2)), tone: 'var(--success)', nodeStroke: 'color-mix(in srgb, var(--success) 50%, transparent)', nodeBg: 'color-mix(in srgb, var(--success) 12%, var(--input-bg))' });
+    if (denied) out.push({ ...base, t0: 99, isEndNote: true, label: 'Stopped', text: 'Okay, nothing was moved. Downloads is unchanged at 9.4 GB.', nodeEl: this.ic('x', 11, 2.4) });
+    if (s.stopped !== null) out.push({ ...base, t0: 99, isEndNote: true, label: 'Stopped by you', text: 'The current step was cancelled before it finished, and nothing on disk changed.', nodeEl: this.ic('x', 11, 2.4) });
+    if (s.err) out.push({ ...base, t0: 99, isEndErr: true, text: 'The agent host stopped responding. Nothing on disk changed. Retrying picks up at the step that was interrupted.', nodeEl: pop('er', this.ic('alert', 12, 2)), tone: 'var(--danger)', nodeStroke: 'color-mix(in srgb, var(--danger) 50%, transparent)', nodeBg: 'color-mix(in srgb, var(--danger) 10%, var(--input-bg))' });
+    s.events.forEach(ev => out.push({ ...base, t0: ev.at, isEvent: true, text: ev.text, nodeEl: this.ic('refresh', 10, 2.2), pb: '8px' }));
+    out.sort((a, b) => a.t0 - b.t0);
+
+    let stepNow = 0, stepTotal = c >= 9.0 ? 6 : 5;
+    if (plan && c >= PH.think[1]) {
+      const P = [
+        { id: 's1', text: 'Find files older than 30 days', started: c >= PH.s1[0] },
+        { id: 's2', text: 'Measure what uses the most space', started: c >= PH.s2[0] },
+        { id: 's2b', text: 'Check none of them are open', started: c >= PH.s2b[0], added: 9.0 },
+        { id: 'gate', text: 'Ask you before moving anything', started: c >= G },
+        { id: 's3', text: 'Move them to ~/Documents/Archive', started: allow && c >= PH.s3[0] },
+        { id: 'end', text: 'Write a receipt', started: done },
+      ].filter(x => !x.added || c >= x.added);
+      stepNow = P.filter(x => x.started).length;
+      const skipped = denied || s.stopped !== null;
+      P.forEach((g, k) => {
+        if (g.started) return;
+        const fresh = g.added && c - g.added < 2.6;
+        out.push({ ...base, t0: 200 + k, isGhost: true, text: g.text, ls: 'dashed', ns: 'dashed', pb: '6px', nodeBg: 'transparent',
+          nodeStroke: fresh ? 'color-mix(in srgb, var(--primary-blue) 60%, transparent)' : 'var(--glass-stroke)',
+          nodeEl: h('span', { style: { font: '600 9.5px/1 var(--font-mono)', color: fresh ? 'var(--primary-blue)' : 'var(--fg-2)' } }, String(k + 1)),
+          gColor: skipped ? 'var(--fg-3)' : fresh ? 'var(--fg-1)' : 'var(--fg-2)', deco: skipped ? 'line-through' : 'none',
+          gAnim: fresh && !rm ? 'dcTint 2.6s ease-out forwards' : 'none',
+          hasTag: fresh || skipped || (g.id === 'gate' && !skipped), tag: skipped ? 'Skipped' : fresh ? 'Added' : 'Needs you',
+          tagBg: skipped ? 'color-mix(in srgb, var(--fg-1) 6%, transparent)' : fresh ? 'color-mix(in srgb, var(--primary-blue) 14%, transparent)' : 'color-mix(in srgb, var(--warning) 14%, transparent)',
+          tagFg: skipped ? 'var(--fg-2)' : fresh ? 'color-mix(in srgb, var(--primary-blue) 80%, var(--fg-1))' : 'color-mix(in srgb, var(--warning) 62%, var(--fg-1))' });
+      });
+    }
+    if (out.length) { out[0].lt = '15px'; const last = out[out.length - 1]; last.lb = 'calc(100% - 15px)'; last.pb = last.isGhost ? '2px' : '4px'; }
+    out.forEach((it, k) => { const nx = out[k + 1]; if (nx && nx.isGhost) it.ls = 'dashed'; });
+
+    const tone = { idle: 'var(--status-idle)', think: 'var(--status-thinking)', tool: 'var(--status-tool-call)', stream: 'var(--status-streaming)', wait: 'var(--warning)', ok: 'var(--status-complete)', err: 'var(--danger)' };
+    let st = { label: 'Ready', color: tone.idle, timer: '' };
+    if (sent) {
+      if (s.err) st = { label: 'Disconnected', color: tone.err, timer: '' };
+      else if (s.stopped !== null) st = { label: 'Stopped by you', color: tone.idle, timer: '' };
+      else if (denied) st = { label: 'Stopped · you denied 1 action', color: tone.idle, timer: '' };
+      else if (done) st = { label: 'Done', color: tone.ok, timer: '13.8s' };
+      else if (waiting) st = { label: 'Waiting for you', color: tone.wait, timer: fmtW(s.waitT) };
+      else {
+        const cur = Object.keys(PH).find(k => c >= PH[k][0] && c < PH[k][1]) || 'think';
+        const L = { think: ['Thinking', tone.think], s1: ['Searching files', tone.tool], t1: ['Writing', tone.stream], s2: ['Running command', tone.tool], t2: ['Writing', tone.stream], s2b: ['Checking open files', tone.tool], s3: ['Moving files', tone.tool], t3: ['Writing', tone.stream] }[cur];
+        st = { label: L[0], color: L[1], timer: fmt(c - 1.8 - (c > G ? 0 : 0)) };
+        if (paused) st.label += ' · Paused';
+      }
+      if (plan && stepNow > 0 && !ended && !s.err) st.timer = `${Math.min(stepNow, stepTotal)}/${stepTotal}` + (st.timer ? ' · ' + st.timer : '');
+    }
+    const ringColor = st.color;
+    const conn = s.err ? { color: 'var(--danger)', label: 'Disconnected' } : { color: 'var(--success)', label: 'Connected' };
+
+    const typing = !sent && !s.prompt && c > 0.2;
+    const draftVal = typing ? Component.PROMPT.slice(0, Math.floor(Component.PROMPT.length * Math.min(1, (c - 0.2) / 1.4))) : s.draft;
+    const hr = new Date().getHours();
+    const sugg = [['search', "What's using the most space in Downloads?"], ['file', 'Summarize the newest PDF on my Desktop'], ['terminal', 'Run the tests in ~/Code/ledger and explain failures'], ['globe', "Read this week's macOS release notes"]];
+    const hasDraft = !!(draftVal && draftVal.trim());
+    const showPill = sent && !s.follow && (isRun || waiting);
+
+    return {
+      i, s: sm, xs, l, anim: rm ? 'none' : 'dcRise 260ms var(--ease-smooth)',
+      ringHeader: ring(28, ringColor, isRun || waiting),
+      ringBig: ring(48, 'var(--primary-blue)', false),
+      title: sent ? 'Clean up Downloads' : 'New Session',
+      st, conn,
+      hasCtx: sent, noCtx: !sent, ctxShort: sent ? 'Downloads' : 'No context',
+      popOpen: s.pop, togglePop: () => this.setState(p => ({ pop: !p.pop })),
+      isEmpty: !sent, notEmpty: sent,
+      greeting: hr < 12 ? 'Good morning' : hr < 18 ? 'Good afternoon' : 'Good evening',
+      suggestions: sugg.map(([n, t]) => ({ iconEl: this.ic(n, 14, 1.8), text: t, on: () => this.startRun(t) })),
+      userText: s.prompt || Component.PROMPT,
+      items: out, waitText: fmtW(s.waitT),
+      cardRef: this.cardRef, scrollRef: this.scrollRef, onScroll: this.onScroll,
+      allow: () => this.set({ dec: 'allow', follow: true }), allowAlways: () => this.set({ dec: 'always', follow: true }),
+      deny: () => this.set({ dec: 'deny', follow: true }),
+      stop: () => this.set({ stopped: c, follow: true }), reconnect: this.reconnect,
+      showPill, pill: waiting ? { text: '1 action waiting for you', dot: 'var(--warning)', stroke: 'color-mix(in srgb, var(--warning) 50%, transparent)' } : { text: 'Jump to Live', dot: 'var(--status-tool-call)', stroke: 'var(--glass-stroke)' },
+      jumpLive: () => { this.set({ follow: true }); const el = this.sc; if (el) el.scrollTo({ top: el.scrollHeight, behavior: rm ? 'auto' : 'smooth' }); },
+      isRunning: isRun, notRunning: !isRun,
+      draftVal, onDraft: (e) => this.setState({ draft: e.target.value }),
+      onKey: (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); if (!isRun && hasDraft) this.startRun(draftVal.trim()); } },
+      send: () => { if (hasDraft) this.startRun(draftVal.trim()); },
+      sendBg: hasDraft ? 'var(--primary-blue)' : 'color-mix(in srgb, var(--fg-1) 8%, transparent)', sendFg: hasDraft ? '#fff' : 'var(--fg-3)',
+      placeholder: waiting ? 'Reply, or tell it what to change…' : isRun ? 'Add a correction…' : 'Ask me anything…',
+      hintLeft: isRun ? '⌘. Stop' : '⌘K All Actions',
+    };
+  }
+}
+</script>
+</body>
+</html>

@@ -189,7 +189,7 @@ private struct SendButton: View {
 
                 Image(systemName: isDisabled ? "hourglass" : "arrow.up")
                     .font(.system(size: 13, weight: .bold))
-                    .foregroundColor(hasText ? .white : .textTertiary)
+                    .foregroundColor(hasText ? Theme.onFill : .textTertiary)
             }
             .contentTransition(.symbolEffect(.replace))
             .scaleEffect(hasText ? 1.0 : 0.88)

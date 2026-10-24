@@ -38,7 +38,7 @@ SWIFT_FLAGS = ("-O", "-parse-as-library", "-module-name", "ShellWorkloadHarness"
 
 
 class HarnessUnavailable(Exception):
-    """swiftc or sandbox-exec is missing, or the harness doesn't build."""
+    """The platform lacks swiftc or sandbox-exec."""
 
 
 def _extract(path: Path, heads: tuple[str, ...]) -> str:
@@ -47,7 +47,7 @@ def _extract(path: Path, heads: tuple[str, ...]) -> str:
     for head in heads:
         start = next((i for i, line in enumerate(lines) if line.startswith(head)), None)
         if start is None:
-            raise HarnessUnavailable(f"{path.name}: declaration {head!r} not found")
+            raise RuntimeError(f"{path.name}: declaration {head!r} not found")
         if lines[start].rstrip().endswith("{"):
             end = next(i for i in range(start + 1, len(lines)) if lines[i] == "}")
         else:
@@ -75,7 +75,7 @@ def build_harness() -> Path:
         version = subprocess.run([swiftc, "--version"], capture_output=True, text=True,
                                  timeout=60, check=True).stdout
     except (OSError, subprocess.SubprocessError) as exc:
-        raise HarnessUnavailable(f"swiftc --version failed: {exc}") from exc
+        raise RuntimeError(f"swiftc --version failed: {exc}") from exc
 
     extracted = {f"Extracted_{Path(rel).stem}.swift": _extract(UI / rel, heads)
                  for rel, heads in _EXTRACTS}
@@ -106,7 +106,7 @@ def build_harness() -> Path:
     proc = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
     if proc.returncode != 0:
         errors = "\n".join(line for line in proc.stderr.splitlines() if "error:" in line)
-        raise HarnessUnavailable(f"harness build failed:\n{errors[:4000]}")
+        raise RuntimeError(f"harness build failed:\n{errors[:4000]}")
     shutil.copyfile(SECRETS_JSON, out_dir / "secrets.json")
     os.replace(tmp_binary, binary)
     return binary

@@ -1,0 +1,408 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="colors_and_type.css">
+<style>
+body{margin:0;background:#ECEAE6;font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","Inter","Helvetica Neue",sans-serif;color:#1a1a1a}
+a{color:#0062CC;text-decoration:none}a:hover{color:#004A9C;text-decoration:underline}
+code{font:500 11.5px/1.4 ui-monospace,Menlo,monospace;background:rgba(0,0,0,.06);padding:1px 4px;border-radius:4px}
+</style>
+</helmet>
+
+<div style="display:flex;align-items:flex-start;min-width:1560px">
+  <nav style="position:sticky;top:0;width:220px;flex:none;height:100vh;overflow-y:auto;padding:32px 18px 32px 28px;box-sizing:border-box;border-right:1px solid rgba(0,0,0,.08);display:flex;flex-direction:column;gap:3px;font:500 12.5px/1.3 -apple-system,system-ui,sans-serif">
+    <div style="font:600 10.5px/1 ui-monospace,Menlo,monospace;color:rgba(0,0,0,.45);letter-spacing:.4px;padding:0 0 10px">HANDOFF</div>
+    <sc-for list="{{ toc }}" as="t" hint-placeholder-count="16"><a href="{{ t.href }}" style="display:flex;gap:8px;padding:5px 8px;border-radius:6px;color:#1a1a1a" style-hover="background:rgba(0,0,0,.05);text-decoration:none"><span style="font:600 10.5px/1.3 ui-monospace,Menlo,monospace;color:rgba(0,0,0,.4);width:18px;flex:none">{{ t.n }}</span>{{ t.label }}</a></sc-for>
+  </nav>
+
+  <main style="flex:1;min-width:0;padding:40px 44px 80px;display:flex;flex-direction:column;gap:0">
+    <header style="display:flex;flex-direction:column;gap:16px;max-width:1000px;padding-bottom:30px;border-bottom:1px solid rgba(0,0,0,.08)">
+      <div style="font:600 11px/1 ui-monospace,Menlo,monospace;color:rgba(0,0,0,.5);letter-spacing:.4px">AI AGENT · REDESIGN · SURFACE 13 OF 13</div>
+      <h1 style="margin:0;font:700 34px/1.1 -apple-system,system-ui,sans-serif;letter-spacing:-0.6px">Design system handoff</h1>
+      <p style="margin:0;font:400 15px/1.55 -apple-system,system-ui,sans-serif;color:rgba(0,0,0,.7);max-width:840px;text-wrap:pretty">Every chosen direction from surfaces 01–12 on one page, live, with the specs needed to build it in SwiftUI. Foundations come first (color, type, depth, motion, risk), then the shared rules every surface follows, then one entry per component: what it is, its file and props, states, motion and SwiftUI notes. All previews are the real prototypes and can be clicked.</p>
+      <div style="display:flex;flex-wrap:wrap;align-items:center;gap:10px 14px"><div style="display:flex;gap:2px;padding:3px;border-radius:9px;background:rgba(0,0,0,.06)"><sc-for list="{{ themes }}" as="b" hint-placeholder-count="2"><button onClick="{{ b.on }}" style="height:28px;padding:0 11px;border-radius:7px;border:none;background:{{ b.bg }};color:{{ b.fg }};font:600 12.5px/1 -apple-system,system-ui,sans-serif;cursor:pointer;white-space:nowrap;box-shadow:{{ b.sh }}">{{ b.label }}</button></sc-for></div><div style="display:flex;gap:2px;padding:3px;border-radius:9px;background:rgba(0,0,0,.06)"><sc-for list="{{ motion }}" as="b" hint-placeholder-count="2"><button onClick="{{ b.on }}" style="height:28px;padding:0 11px;border-radius:7px;border:none;background:{{ b.bg }};color:{{ b.fg }};font:600 12.5px/1 -apple-system,system-ui,sans-serif;cursor:pointer;white-space:nowrap;box-shadow:{{ b.sh }}">{{ b.label }}</button></sc-for></div><span style="font:500 12px/1.4 -apple-system,system-ui,sans-serif;color:rgba(0,0,0,.55)">Applies to every preview below.</span></div>
+    </header>
+
+    <section id="foundations" style="padding:36px 0;border-bottom:1px solid rgba(0,0,0,.08);display:flex;flex-direction:column;gap:28px">
+      <h2 style="margin:0;font:700 22px/1.2 -apple-system,system-ui,sans-serif">Foundations</h2>
+
+      <div id="color" style="display:flex;flex-direction:column;gap:12px">
+        <h3 style="margin:0;font:600 15px/1.3 -apple-system,system-ui,sans-serif">Color</h3>
+        <p style="margin:0;font:400 13px/1.5 -apple-system,system-ui,sans-serif;color:rgba(0,0,0,.65);max-width:780px">One accent and the system status colors. Light is primary; dark uses the system dark variants. Tints are the color at 8–16% over the material, with text in the same color mixed 72% toward the label color so it stays legible.</p>
+        <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(168px,1fr));gap:10px;max-width:1240px">
+          <sc-for list="{{ swatches }}" as="c" hint-placeholder-count="12">
+            <div style="display:flex;flex-direction:column;border-radius:10px;overflow:hidden;background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.08)">
+              <div style="display:flex;height:46px"><span style="flex:1;background:{{ c.light }}"></span><span style="flex:1;background:{{ c.dark }}"></span></div>
+              <div style="display:flex;flex-direction:column;gap:3px;padding:8px 10px"><span style="font:600 12px/1.2 -apple-system,system-ui,sans-serif">{{ c.name }}</span><span style="font:500 10.5px/1.3 ui-monospace,Menlo,monospace;color:rgba(0,0,0,.55)">{{ c.token }}</span><span style="font:500 10.5px/1.3 ui-monospace,Menlo,monospace;color:rgba(0,0,0,.55)">{{ c.light }} · {{ c.dark }}</span><span style="font:400 11px/1.35 -apple-system,system-ui,sans-serif;color:rgba(0,0,0,.6)">{{ c.use }}</span></div>
+            </div>
+          </sc-for>
+        </div>
+      </div>
+
+      <div id="risk" style="display:flex;flex-direction:column;gap:12px">
+        <h3 style="margin:0;font:600 15px/1.3 -apple-system,system-ui,sans-serif">Risk</h3>
+        <p style="margin:0;font:400 13px/1.5 -apple-system,system-ui,sans-serif;color:rgba(0,0,0,.65);max-width:780px">Always three cues together: color, a CAPS label and an icon. Never color alone. Used by approval cards, plan review, settings and setup.</p>
+        <div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;max-width:1240px">
+          <sc-for list="{{ risks }}" as="r" hint-placeholder-count="3">
+            <div style="display:flex;flex-direction:column;border-radius:10px;overflow:hidden;background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.08)">
+              <div style="display:flex;align-items:center;gap:8px;padding:10px 12px;background:{{ r.band }}"><span style="display:flex;color:{{ r.c }}">{{ r.icon }}</span><span style="font:700 10.5px/1 -apple-system,system-ui,sans-serif;letter-spacing:.5px;color:{{ r.ink }}">{{ r.label }}</span><span style="flex:1"></span><span style="font:500 10.5px/1 ui-monospace,Menlo,monospace;color:rgba(0,0,0,.5)">{{ r.c }}</span></div>
+              <div style="padding:10px 12px;font:400 12px/1.5 -apple-system,system-ui,sans-serif;color:rgba(0,0,0,.7);text-wrap:pretty">{{ r.text }}</div>
+            </div>
+          </sc-for>
+        </div>
+      </div>
+
+      <div style="display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,1fr);gap:28px;max-width:1240px">
+        <div id="type" style="display:flex;flex-direction:column;gap:12px">
+          <h3 style="margin:0;font:600 15px/1.3 -apple-system,system-ui,sans-serif">Type</h3>
+          <p style="margin:0;font:400 13px/1.5 -apple-system,system-ui,sans-serif;color:rgba(0,0,0,.65)">SF Pro through the system font; SF Mono for commands, paths, timers and keys. Sizes are in pt and follow Dynamic Type roles.</p>
+          <div style="display:flex;flex-direction:column;border-radius:10px;background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.08)">
+            <sc-for list="{{ typeScale }}" as="t" hint-placeholder-count="8">
+              <div style="display:flex;align-items:baseline;gap:14px;padding:10px 14px;border-top:{{ t.bt }}">
+                <span style="width:110px;flex:none;font:500 11px/1.3 ui-monospace,Menlo,monospace;color:rgba(0,0,0,.5)">{{ t.role }}</span>
+                <span style="flex:1;min-width:0;font:{{ t.font }};white-space:nowrap;overflow:hidden;text-overflow:ellipsis">{{ t.sample }}</span>
+                <span style="font:500 11px/1.3 ui-monospace,Menlo,monospace;color:rgba(0,0,0,.5);white-space:nowrap">{{ t.spec }}</span>
+              </div>
+            </sc-for>
+          </div>
+        </div>
+        <div id="shape" style="display:flex;flex-direction:column;gap:12px">
+          <h3 style="margin:0;font:600 15px/1.3 -apple-system,system-ui,sans-serif">Shape and depth</h3>
+          <p style="margin:0;font:400 13px/1.5 -apple-system,system-ui,sans-serif;color:rgba(0,0,0,.65)">Every container is a material with a hairline stroke and a downward shadow. The deepest blur is on the outside; never invert the order.</p>
+          <div style="display:flex;flex-direction:column;border-radius:10px;background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.08)">
+            <sc-for list="{{ shapes }}" as="t" hint-placeholder-count="8">
+              <div style="display:flex;align-items:center;gap:12px;padding:9px 14px;border-top:{{ t.bt }}">
+                <span style="width:34px;height:24px;flex:none;border-radius:{{ t.r }};background:rgba(246,246,248,1);border:0.5px solid rgba(60,60,67,.22);box-shadow:{{ t.sh }}"></span>
+                <span style="flex:1;min-width:0;font:500 12.5px/1.3 -apple-system,system-ui,sans-serif">{{ t.name }}</span>
+                <span style="font:500 11px/1.3 ui-monospace,Menlo,monospace;color:rgba(0,0,0,.55);text-align:right">{{ t.spec }}</span>
+              </div>
+            </sc-for>
+          </div>
+        </div>
+      </div>
+
+      <div id="motion" style="display:flex;flex-direction:column;gap:12px">
+        <h3 style="margin:0;font:600 15px/1.3 -apple-system,system-ui,sans-serif">Motion</h3>
+        <p style="margin:0;font:400 13px/1.5 -apple-system,system-ui,sans-serif;color:rgba(0,0,0,.65);max-width:780px">Springs only, four durations. Hover changes fill or stroke opacity, never position or scale. With Reduce Motion on, every move becomes a 150ms fade and every loop stops.</p>
+        <div style="display:flex;flex-direction:column;border-radius:10px;background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.08);max-width:1240px">
+          <sc-for list="{{ motions }}" as="m" hint-placeholder-count="8">
+            <div style="display:grid;grid-template-columns:200px 170px minmax(0,1fr) 190px;gap:14px;align-items:baseline;padding:9px 14px;border-top:{{ m.bt }};font:400 12.5px/1.45 -apple-system,system-ui,sans-serif">
+              <span style="font-weight:600">{{ m.name }}</span><span style="font:500 11.5px/1.4 ui-monospace,Menlo,monospace;color:rgba(0,0,0,.6)">{{ m.spec }}</span><span style="color:rgba(0,0,0,.7)">{{ m.where }}</span><span style="font:500 11.5px/1.4 ui-monospace,Menlo,monospace;color:rgba(0,0,0,.6)">{{ m.swift }}</span>
+            </div>
+          </sc-for>
+        </div>
+      </div>
+    </section>
+
+    <section id="rules" style="padding:36px 0;border-bottom:1px solid rgba(0,0,0,.08);display:flex;flex-direction:column;gap:14px">
+      <h2 style="margin:0;font:700 22px/1.2 -apple-system,system-ui,sans-serif">Shared rules</h2>
+      <p style="margin:0;font:400 13px/1.5 -apple-system,system-ui,sans-serif;color:rgba(0,0,0,.65);max-width:780px">These hold on every surface. If a component spec below seems to break one, the rule wins.</p>
+      <div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px 28px;max-width:1240px">
+        <sc-for list="{{ rules }}" as="r" hint-placeholder-count="10">
+          <div style="display:flex;gap:12px;padding:12px 14px;border-radius:10px;background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.08)">
+            <span style="font:600 11px/1.5 ui-monospace,Menlo,monospace;color:rgba(0,0,0,.4);flex:none;width:20px">{{ r.n }}</span>
+            <div style="display:flex;flex-direction:column;gap:4px"><span style="font:600 13px/1.35 -apple-system,system-ui,sans-serif">{{ r.title }}</span><span style="font:400 12.5px/1.5 -apple-system,system-ui,sans-serif;color:rgba(0,0,0,.68);text-wrap:pretty">{{ r.text }}</span></div>
+          </div>
+        </sc-for>
+      </div>
+    </section>
+
+    <section id="inventory" style="padding:36px 0;border-bottom:1px solid rgba(0,0,0,.08);display:flex;flex-direction:column;gap:14px">
+      <h2 style="margin:0;font:700 22px/1.2 -apple-system,system-ui,sans-serif">Component inventory</h2>
+      <div style="display:flex;flex-direction:column;border-radius:10px;background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.08);max-width:1240px">
+        <div style="display:grid;grid-template-columns:36px 170px 190px 160px minmax(0,1fr);gap:14px;padding:9px 14px;font:600 10.5px/1.3 ui-monospace,Menlo,monospace;color:rgba(0,0,0,.45);letter-spacing:.3px"><span>#</span><span>COMPONENT</span><span>PROTOTYPE FILE</span><span>SWIFTUI VIEW</span><span>PROPS</span></div>
+        <sc-for list="{{ inventory }}" as="c" hint-placeholder-count="12">
+          <a href="{{ c.href }}" style="display:grid;grid-template-columns:36px 170px 190px 160px minmax(0,1fr);gap:14px;align-items:baseline;padding:9px 14px;border-top:1px solid rgba(0,0,0,.07);color:#1a1a1a;font:400 12.5px/1.45 -apple-system,system-ui,sans-serif" style-hover="background:rgba(0,122,255,.05);text-decoration:none">
+            <span style="font:600 11px/1.4 ui-monospace,Menlo,monospace;color:rgba(0,0,0,.45)">{{ c.n }}</span><span style="font-weight:600">{{ c.name }}</span><span style="font:500 11.5px/1.4 ui-monospace,Menlo,monospace;color:rgba(0,0,0,.65)">{{ c.file }}</span><span style="font:500 11.5px/1.4 ui-monospace,Menlo,monospace;color:rgba(0,0,0,.65)">{{ c.view }}</span><span style="font:500 11.5px/1.4 ui-monospace,Menlo,monospace;color:rgba(0,0,0,.55)">{{ c.props }}</span>
+          </a>
+        </sc-for>
+      </div>
+    </section>
+
+    <section id="s01" style="padding:40px 0;border-bottom:1px solid rgba(0,0,0,.08);display:flex;flex-direction:column;gap:16px">
+      <div style="display:flex;align-items:baseline;gap:10px"><span style="font:600 11px ui-monospace,Menlo,monospace;padding:3px 7px;background:#1a1a1a;color:#fff;border-radius:4px">01 + 02</span><h2 style="margin:0;font:700 22px/1.2 -apple-system,system-ui,sans-serif">Main panel and input</h2><a href="01 Main Panel.dc.html" style="font:500 12px/1 -apple-system,system-ui,sans-serif">Explorations</a></div>
+      <div style="display:flex;gap:28px;align-items:flex-start">
+        <div style="{{ themeVars }}width:500px;height:760px;flex:none;border-radius:14px;background:{{ desk }};display:grid;place-items:center"><dc-import name="TimelinePanel v2" variant="live" playing="{{ true }}" reduce-motion="{{ rm }}" hint-size="420px,680px" style="position:relative"></dc-import></div>
+        <div style="flex:1;min-width:0;max-width:720px;display:flex;flex-direction:column;gap:0;border-radius:10px;background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.08)"><sc-for list="{{ sp.s01 }}" as="r" hint-placeholder-count="7"><div style="display:grid;grid-template-columns:120px minmax(0,1fr);gap:14px;padding:10px 14px;border-top:{{ r.bt }};font:400 12.5px/1.5 -apple-system,system-ui,sans-serif"><span style="font:600 10.5px/1.6 ui-monospace,Menlo,monospace;color:rgba(0,0,0,.45);letter-spacing:.3px">{{ r.k }}</span><span style="color:rgba(0,0,0,.78);text-wrap:pretty">{{ r.v }}</span></div></sc-for></div>
+      </div>
+    </section>
+
+    <section id="s03" style="padding:40px 0;border-bottom:1px solid rgba(0,0,0,.08);display:flex;flex-direction:column;gap:16px">
+      <div style="display:flex;align-items:baseline;gap:10px"><span style="font:600 11px ui-monospace,Menlo,monospace;padding:3px 7px;background:#1a1a1a;color:#fff;border-radius:4px">03</span><h2 style="margin:0;font:700 22px/1.2 -apple-system,system-ui,sans-serif">Command palette</h2><a href="03 Command Palette.dc.html#1b" style="font:500 12px/1 -apple-system,system-ui,sans-serif">Explorations</a></div>
+      <div style="{{ themeVars }}position:relative;width:900px;height:760px;border-radius:14px;background:{{ desk }};overflow:hidden"><dc-import name="TimelinePanel v2" variant="live" playing="{{ false }}" hold="{{ true }}" reduce-motion="{{ rm }}" hint-size="420px,680px" style="position:absolute;left:40px;top:40px"></dc-import><dc-import name="Palette" variant="b" agent-state="idle" reduce-motion="{{ rm }}" demo="default" demo-key="{{ 0 }}" hint-size="420px,680px" style="position:absolute;left:40px;top:40px"></dc-import></div>
+      <div style="max-width:1240px;display:flex;flex-direction:column;border-radius:10px;background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.08)"><sc-for list="{{ sp.s03 }}" as="r" hint-placeholder-count="6"><div style="display:grid;grid-template-columns:120px minmax(0,1fr);gap:14px;padding:10px 14px;border-top:{{ r.bt }};font:400 12.5px/1.5 -apple-system,system-ui,sans-serif"><span style="font:600 10.5px/1.6 ui-monospace,Menlo,monospace;color:rgba(0,0,0,.45);letter-spacing:.3px">{{ r.k }}</span><span style="color:rgba(0,0,0,.78);text-wrap:pretty">{{ r.v }}</span></div></sc-for></div>
+    </section>
+
+    <section id="s04" style="padding:40px 0;border-bottom:1px solid rgba(0,0,0,.08);display:flex;flex-direction:column;gap:16px">
+      <div style="display:flex;align-items:baseline;gap:10px"><span style="font:600 11px ui-monospace,Menlo,monospace;padding:3px 7px;background:#1a1a1a;color:#fff;border-radius:4px">04</span><h2 style="margin:0;font:700 22px/1.2 -apple-system,system-ui,sans-serif">Plan review</h2><a href="04 Plan Review.dc.html#1b" style="font:500 12px/1 -apple-system,system-ui,sans-serif">Explorations</a></div>
+      <div style="{{ themeVars }}width:1180px;height:800px;border-radius:14px;background:{{ desk }};display:grid;place-items:center"><dc-import name="PlanReview" variant="b" reduce-motion="{{ rm }}" demo="default" demo-key="{{ 0 }}" hint-size="1100px,720px"></dc-import></div>
+      <div style="max-width:1240px;display:flex;flex-direction:column;border-radius:10px;background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.08)"><sc-for list="{{ sp.s04 }}" as="r" hint-placeholder-count="6"><div style="display:grid;grid-template-columns:120px minmax(0,1fr);gap:14px;padding:10px 14px;border-top:{{ r.bt }};font:400 12.5px/1.5 -apple-system,system-ui,sans-serif"><span style="font:600 10.5px/1.6 ui-monospace,Menlo,monospace;color:rgba(0,0,0,.45);letter-spacing:.3px">{{ r.k }}</span><span style="color:rgba(0,0,0,.78);text-wrap:pretty">{{ r.v }}</span></div></sc-for></div>
+    </section>
+
+    <section id="s05" style="padding:40px 0;border-bottom:1px solid rgba(0,0,0,.08);display:flex;flex-direction:column;gap:16px">
+      <div style="display:flex;align-items:baseline;gap:10px"><span style="font:600 11px ui-monospace,Menlo,monospace;padding:3px 7px;background:#1a1a1a;color:#fff;border-radius:4px">05</span><h2 style="margin:0;font:700 22px/1.2 -apple-system,system-ui,sans-serif">Approval cards</h2><a href="05 Approval Cards.dc.html#1b" style="font:500 12px/1 -apple-system,system-ui,sans-serif">Explorations</a></div>
+      <div style="{{ themeVars }}display:flex;gap:16px;align-items:flex-start;padding:24px;border-radius:14px;background:{{ desk }};width:1292px;box-sizing:border-box">
+        <dc-import name="ApprovalCard" variant="b" example="mkdir" reduce-motion="{{ rm }}" demo="pending" demo-key="{{ 0 }}" hint-size="396px,420px"></dc-import>
+        <dc-import name="ApprovalCard" variant="b" example="move" reduce-motion="{{ rm }}" demo="pending" demo-key="{{ 0 }}" hint-size="396px,420px"></dc-import>
+        <dc-import name="ApprovalCard" variant="b" example="rm" reduce-motion="{{ rm }}" demo="pending" demo-key="{{ 0 }}" hint-size="396px,420px"></dc-import>
+      </div>
+      <div style="max-width:1240px;display:flex;flex-direction:column;border-radius:10px;background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.08)"><sc-for list="{{ sp.s05 }}" as="r" hint-placeholder-count="6"><div style="display:grid;grid-template-columns:120px minmax(0,1fr);gap:14px;padding:10px 14px;border-top:{{ r.bt }};font:400 12.5px/1.5 -apple-system,system-ui,sans-serif"><span style="font:600 10.5px/1.6 ui-monospace,Menlo,monospace;color:rgba(0,0,0,.45);letter-spacing:.3px">{{ r.k }}</span><span style="color:rgba(0,0,0,.78);text-wrap:pretty">{{ r.v }}</span></div></sc-for></div>
+    </section>
+
+    <section id="s06" style="padding:40px 0;border-bottom:1px solid rgba(0,0,0,.08);display:flex;flex-direction:column;gap:16px">
+      <div style="display:flex;align-items:baseline;gap:10px"><span style="font:600 11px ui-monospace,Menlo,monospace;padding:3px 7px;background:#1a1a1a;color:#fff;border-radius:4px">06</span><h2 style="margin:0;font:700 22px/1.2 -apple-system,system-ui,sans-serif">Terminal</h2><a href="06 Terminal Panel.dc.html#1b" style="font:500 12px/1 -apple-system,system-ui,sans-serif">Explorations</a></div>
+      <div style="{{ themeVars }}width:1180px;height:800px;border-radius:14px;background:{{ desk }};display:grid;place-items:center"><dc-import name="TerminalPanel" variant="b" playing="{{ true }}" reduce-motion="{{ rm }}" demo-key="{{ 0 }}" hint-size="1100px,720px"></dc-import></div>
+      <div style="max-width:1240px;display:flex;flex-direction:column;border-radius:10px;background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.08)"><sc-for list="{{ sp.s06 }}" as="r" hint-placeholder-count="6"><div style="display:grid;grid-template-columns:120px minmax(0,1fr);gap:14px;padding:10px 14px;border-top:{{ r.bt }};font:400 12.5px/1.5 -apple-system,system-ui,sans-serif"><span style="font:600 10.5px/1.6 ui-monospace,Menlo,monospace;color:rgba(0,0,0,.45);letter-spacing:.3px">{{ r.k }}</span><span style="color:rgba(0,0,0,.78);text-wrap:pretty">{{ r.v }}</span></div></sc-for></div>
+    </section>
+
+    <section id="s07" style="padding:40px 0;border-bottom:1px solid rgba(0,0,0,.08);display:flex;flex-direction:column;gap:16px">
+      <div style="display:flex;align-items:baseline;gap:10px"><span style="font:600 11px ui-monospace,Menlo,monospace;padding:3px 7px;background:#1a1a1a;color:#fff;border-radius:4px">07</span><h2 style="margin:0;font:700 22px/1.2 -apple-system,system-ui,sans-serif">Computer use</h2><a href="07 Computer Use.dc.html#1b" style="font:500 12px/1 -apple-system,system-ui,sans-serif">Explorations</a></div>
+      <div style="{{ themeVars }}position:relative;width:1280px;height:800px;border-radius:12px;box-shadow:0 2px 10px rgba(0,0,0,.12)"><dc-import name="ComputerUse" variant="b" dark="{{ dark }}" playing="{{ true }}" reduce-motion="{{ rm }}" demo-key="{{ 0 }}" hint-size="1280px,800px"></dc-import></div>
+      <div style="max-width:1240px;display:flex;flex-direction:column;border-radius:10px;background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.08)"><sc-for list="{{ sp.s07 }}" as="r" hint-placeholder-count="6"><div style="display:grid;grid-template-columns:120px minmax(0,1fr);gap:14px;padding:10px 14px;border-top:{{ r.bt }};font:400 12.5px/1.5 -apple-system,system-ui,sans-serif"><span style="font:600 10.5px/1.6 ui-monospace,Menlo,monospace;color:rgba(0,0,0,.45);letter-spacing:.3px">{{ r.k }}</span><span style="color:rgba(0,0,0,.78);text-wrap:pretty">{{ r.v }}</span></div></sc-for></div>
+    </section>
+
+    <section id="s08" style="padding:40px 0;border-bottom:1px solid rgba(0,0,0,.08);display:flex;flex-direction:column;gap:16px">
+      <div style="display:flex;align-items:baseline;gap:10px"><span style="font:600 11px ui-monospace,Menlo,monospace;padding:3px 7px;background:#1a1a1a;color:#fff;border-radius:4px">08</span><h2 style="margin:0;font:700 22px/1.2 -apple-system,system-ui,sans-serif">Notes</h2><a href="08 Notes Panel.dc.html#1b" style="font:500 12px/1 -apple-system,system-ui,sans-serif">Explorations</a></div>
+      <div style="{{ themeVars }}position:relative;width:1080px;height:700px;border-radius:14px;background:{{ desk }};overflow:hidden"><dc-import name="NotesPanel" variant="b" reduce-motion="{{ rm }}" demo="default" demo-key="{{ 0 }}" hint-size="1080px,700px" style="position:absolute;left:0;top:0"></dc-import></div>
+      <div style="max-width:1240px;display:flex;flex-direction:column;border-radius:10px;background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.08)"><sc-for list="{{ sp.s08 }}" as="r" hint-placeholder-count="6"><div style="display:grid;grid-template-columns:120px minmax(0,1fr);gap:14px;padding:10px 14px;border-top:{{ r.bt }};font:400 12.5px/1.5 -apple-system,system-ui,sans-serif"><span style="font:600 10.5px/1.6 ui-monospace,Menlo,monospace;color:rgba(0,0,0,.45);letter-spacing:.3px">{{ r.k }}</span><span style="color:rgba(0,0,0,.78);text-wrap:pretty">{{ r.v }}</span></div></sc-for></div>
+    </section>
+
+    <section id="s09" style="padding:40px 0;border-bottom:1px solid rgba(0,0,0,.08);display:flex;flex-direction:column;gap:16px">
+      <div style="display:flex;align-items:baseline;gap:10px"><span style="font:600 11px ui-monospace,Menlo,monospace;padding:3px 7px;background:#1a1a1a;color:#fff;border-radius:4px">09</span><h2 style="margin:0;font:700 22px/1.2 -apple-system,system-ui,sans-serif">Document viewer</h2><a href="09 Document Viewer.dc.html#1a" style="font:500 12px/1 -apple-system,system-ui,sans-serif">Explorations</a></div>
+      <div style="{{ themeVars }}width:1180px;height:800px;border-radius:14px;background:{{ desk }};display:grid;place-items:center"><dc-import name="DocViewer" variant="a" reduce-motion="{{ rm }}" demo="answer" demo-key="{{ 0 }}" hint-size="1100px,720px"></dc-import></div>
+      <div style="max-width:1240px;display:flex;flex-direction:column;border-radius:10px;background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.08)"><sc-for list="{{ sp.s09 }}" as="r" hint-placeholder-count="6"><div style="display:grid;grid-template-columns:120px minmax(0,1fr);gap:14px;padding:10px 14px;border-top:{{ r.bt }};font:400 12.5px/1.5 -apple-system,system-ui,sans-serif"><span style="font:600 10.5px/1.6 ui-monospace,Menlo,monospace;color:rgba(0,0,0,.45);letter-spacing:.3px">{{ r.k }}</span><span style="color:rgba(0,0,0,.78);text-wrap:pretty">{{ r.v }}</span></div></sc-for></div>
+    </section>
+
+    <section id="s10" style="padding:40px 0;border-bottom:1px solid rgba(0,0,0,.08);display:flex;flex-direction:column;gap:16px">
+      <div style="display:flex;align-items:baseline;gap:10px"><span style="font:600 11px ui-monospace,Menlo,monospace;padding:3px 7px;background:#1a1a1a;color:#fff;border-radius:4px">10</span><h2 style="margin:0;font:700 22px/1.2 -apple-system,system-ui,sans-serif">Task receipt</h2><a href="10 Task Receipt.dc.html#1b" style="font:500 12px/1 -apple-system,system-ui,sans-serif">Explorations</a></div>
+      <div style="display:flex;flex-wrap:wrap;gap:2px;padding:3px;border-radius:9px;background:rgba(0,0,0,.06);align-self:flex-start"><sc-for list="{{ rcPlaces }}" as="b" hint-placeholder-count="3"><button onClick="{{ b.on }}" style="height:28px;padding:0 11px;border-radius:7px;border:none;background:{{ b.bg }};color:{{ b.fg }};font:600 12.5px/1 -apple-system,system-ui,sans-serif;cursor:pointer;white-space:nowrap;box-shadow:{{ b.sh }}">{{ b.label }}</button></sc-for></div>
+      <div style="{{ themeVars }}width:1180px;height:780px;border-radius:14px;background:{{ desk }};display:grid;place-items:center"><dc-import name="Receipt" variant="b" outcome="partial" place="{{ rcPlace }}" reduce-motion="{{ rm }}" demo-key="{{ rcKey }}" hint-size="1100px,700px"></dc-import></div>
+      <div style="max-width:1240px;display:flex;flex-direction:column;border-radius:10px;background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.08)"><sc-for list="{{ sp.s10 }}" as="r" hint-placeholder-count="6"><div style="display:grid;grid-template-columns:120px minmax(0,1fr);gap:14px;padding:10px 14px;border-top:{{ r.bt }};font:400 12.5px/1.5 -apple-system,system-ui,sans-serif"><span style="font:600 10.5px/1.6 ui-monospace,Menlo,monospace;color:rgba(0,0,0,.45);letter-spacing:.3px">{{ r.k }}</span><span style="color:rgba(0,0,0,.78);text-wrap:pretty">{{ r.v }}</span></div></sc-for></div>
+    </section>
+
+    <section id="s11" style="padding:40px 0;border-bottom:1px solid rgba(0,0,0,.08);display:flex;flex-direction:column;gap:16px">
+      <div style="display:flex;align-items:baseline;gap:10px"><span style="font:600 11px ui-monospace,Menlo,monospace;padding:3px 7px;background:#1a1a1a;color:#fff;border-radius:4px">11</span><h2 style="margin:0;font:700 22px/1.2 -apple-system,system-ui,sans-serif">Settings</h2><a href="11 Settings.dc.html#1a" style="font:500 12px/1 -apple-system,system-ui,sans-serif">Explorations</a></div>
+      <div style="{{ themeVars }}width:1060px;height:740px;border-radius:14px;background:{{ desk }};display:grid;place-items:center"><dc-import name="Settings" variant="a" reduce-motion="{{ rm }}" demo-key="{{ 0 }}" hint-size="980px,660px"></dc-import></div>
+      <div style="max-width:1240px;display:flex;flex-direction:column;border-radius:10px;background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.08)"><sc-for list="{{ sp.s11 }}" as="r" hint-placeholder-count="6"><div style="display:grid;grid-template-columns:120px minmax(0,1fr);gap:14px;padding:10px 14px;border-top:{{ r.bt }};font:400 12.5px/1.5 -apple-system,system-ui,sans-serif"><span style="font:600 10.5px/1.6 ui-monospace,Menlo,monospace;color:rgba(0,0,0,.45);letter-spacing:.3px">{{ r.k }}</span><span style="color:rgba(0,0,0,.78);text-wrap:pretty">{{ r.v }}</span></div></sc-for></div>
+    </section>
+
+    <section id="s12" style="padding:40px 0;border-bottom:1px solid rgba(0,0,0,.08);display:flex;flex-direction:column;gap:16px">
+      <div style="display:flex;align-items:baseline;gap:10px"><span style="font:600 11px ui-monospace,Menlo,monospace;padding:3px 7px;background:#1a1a1a;color:#fff;border-radius:4px">12</span><h2 style="margin:0;font:700 22px/1.2 -apple-system,system-ui,sans-serif">First run</h2><a href="12 First Run.dc.html#1a" style="font:500 12px/1 -apple-system,system-ui,sans-serif">Explorations</a></div>
+      <div style="{{ themeVars }}width:1180px;height:780px;border-radius:14px;background:{{ desk }};display:grid;place-items:center"><dc-import name="Onboarding" variant="a" reduce-motion="{{ rm }}" demo-key="{{ 0 }}" hint-size="1100px,700px"></dc-import></div>
+      <div style="max-width:1240px;display:flex;flex-direction:column;border-radius:10px;background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.08)"><sc-for list="{{ sp.s12 }}" as="r" hint-placeholder-count="6"><div style="display:grid;grid-template-columns:120px minmax(0,1fr);gap:14px;padding:10px 14px;border-top:{{ r.bt }};font:400 12.5px/1.5 -apple-system,system-ui,sans-serif"><span style="font:600 10.5px/1.6 ui-monospace,Menlo,monospace;color:rgba(0,0,0,.45);letter-spacing:.3px">{{ r.k }}</span><span style="color:rgba(0,0,0,.78);text-wrap:pretty">{{ r.v }}</span></div></sc-for></div>
+    </section>
+
+    <section id="caveats" style="padding:36px 0;display:flex;flex-direction:column;gap:12px;max-width:900px">
+      <h2 style="margin:0;font:700 22px/1.2 -apple-system,system-ui,sans-serif">Substitutions in the prototypes</h2>
+      <sc-for list="{{ caveats }}" as="c" hint-placeholder-count="4"><div style="display:flex;gap:10px;font:400 13px/1.5 -apple-system,system-ui,sans-serif;color:rgba(0,0,0,.72)"><span style="color:rgba(0,0,0,.35)">–</span><span style="text-wrap:pretty">{{ c }}</span></div></sc-for>
+    </section>
+  </main>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script>
+class Component extends DCLogic {
+  state = { rm: false, dark: false, rcPlace: 'panel', rcKey: 0 };
+  static L = "--fg-1:rgba(0,0,0,.85);--fg-2:rgba(0,0,0,.6);--fg-3:rgba(0,0,0,.3);--panel-bg:rgba(246,246,248,.8);--card-bg:rgba(255,255,255,.66);--input-bg:rgba(255,255,255,.9);--hover-bg:rgba(0,122,255,.08);--glass-stroke:rgba(60,60,67,.2);--glass-highlight:rgba(255,255,255,.4);--primary-blue:#007AFF;--success:#34C759;--warning:#FF9500;--danger:#FF3B30;--status-idle:#8E8E93;--status-thinking:#007AFF;--status-tool-call:#AF52DE;--status-streaming:#34C759;--status-complete:#34C759;--depth-base-shadow:0 12px 32px rgba(0,0,0,.22);--depth-surface-shadow:0 2px 8px rgba(0,0,0,.07);--depth-floating-shadow:0 9px 24px rgba(0,0,0,.16);--depth-surface-stroke:rgba(60,60,67,.14);--depth-floating-stroke:rgba(60,60,67,.22);color-scheme:light;";
+  static D = "--fg-1:rgba(255,255,255,.92);--fg-2:rgba(235,235,245,.66);--fg-3:rgba(235,235,245,.3);--panel-bg:rgba(34,34,37,.78);--card-bg:rgba(66,66,70,.5);--input-bg:rgba(44,44,47,.9);--hover-bg:rgba(10,132,255,.16);--glass-stroke:rgba(255,255,255,.13);--glass-highlight:rgba(255,255,255,.07);--primary-blue:#0A84FF;--success:#30D158;--warning:#FF9F0A;--danger:#FF453A;--status-idle:#98989D;--status-thinking:#0A84FF;--status-tool-call:#BF5AF2;--status-streaming:#30D158;--status-complete:#30D158;--depth-base-shadow:0 18px 44px rgba(0,0,0,.55);--depth-surface-shadow:0 3px 10px rgba(0,0,0,.3);--depth-floating-shadow:0 12px 28px rgba(0,0,0,.5);--depth-surface-stroke:rgba(255,255,255,.1);--depth-floating-stroke:rgba(255,255,255,.16);color-scheme:dark;";
+  static ICO = {
+    shield: [['path', { d: 'M20 13c0 5-3.5 7.5-7.7 9a1 1 0 0 1-.7 0C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.2-2.7a1.2 1.2 0 0 1 1.6 0C14.5 3.8 17 5 19 5a1 1 0 0 1 1 1z' }]],
+    warn: [['path', { d: 'M10.3 4.2 2.6 18a2 2 0 0 0 1.7 3h15.4a2 2 0 0 0 1.7-3L13.7 4.2a2 2 0 0 0-3.4 0Z' }], ['path', { d: 'M12 9v4M12 17h.01' }]],
+    fp: [['path', { d: 'M12 10a2 2 0 0 0-2 2c0 1-.1 2.5-.26 4M14 13.12c0 2.38 0 6.38-1 8.88M17.29 21c.12-.6.43-2.3.5-3M2 12a10 10 0 0 1 18-6M21.8 16c.2-2 .13-5.35 0-6M5 19.5C5.5 18 6 15 6 12a6 6 0 0 1 .34-2M8.65 22c.21-.66.45-1.32.57-2M9 6.8a6 6 0 0 1 9 5.2v2' }]],
+  };
+  ic(n) { const h = React.createElement; return h('svg', { width: 14, height: 14, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 2.2, strokeLinecap: 'round', strokeLinejoin: 'round', style: { display: 'block' } }, Component.ICO[n].map((e, k) => h(e[0], { key: k, ...e[1] }))); }
+  renderVals() {
+    const S = this.state, seg = on => ({ bg: on ? '#fff' : 'transparent', fg: on ? '#1a1a1a' : 'rgba(0,0,0,.6)', sh: on ? '0 1px 2px rgba(0,0,0,.12)' : 'none' });
+    const bt = (a) => a.map((r, k) => ({ ...r, bt: k ? '1px solid rgba(0,0,0,.07)' : 'none' }));
+    const sp = (rows) => bt(rows.map(([k, v]) => ({ k, v })));
+    const tint = (c, p) => `color-mix(in srgb, ${c} ${p}%, white)`, ink = c => `color-mix(in srgb, ${c} 72%, #1a1a1a)`;
+    return {
+      rm: S.rm, dark: S.dark,
+      themeVars: S.dark ? Component.D : Component.L, desk: S.dark ? 'linear-gradient(160deg,#2B2F37,#141519)' : 'linear-gradient(160deg,#E7EAF0,#C9D0DB)',
+      themes: [{ label: 'Light', ...seg(!S.dark), on: () => this.setState({ dark: false }) }, { label: 'Dark', ...seg(S.dark), on: () => this.setState({ dark: true }) }],
+      motion: [{ label: 'Full Motion', ...seg(!S.rm), on: () => this.setState({ rm: false }) }, { label: 'Reduced Motion', ...seg(S.rm), on: () => this.setState({ rm: true }) }],
+      rcPlace: S.rcPlace, rcKey: S.rcKey,
+      rcPlaces: [['panel', 'End of Timeline'], ['card', 'Notification'], ['window', 'Window and History']].map(([k, label]) => ({ label, ...seg(S.rcPlace === k), on: () => this.setState(p => ({ rcPlace: k, rcKey: p.rcKey + 1 })) })),
+      toc: [['', 'Foundations', '#foundations'], ['', 'Color', '#color'], ['', 'Risk', '#risk'], ['', 'Type', '#type'], ['', 'Shape and depth', '#shape'], ['', 'Motion', '#motion'], ['', 'Shared rules', '#rules'], ['', 'Inventory', '#inventory'], ['01', 'Main panel + input', '#s01'], ['03', 'Command palette', '#s03'], ['04', 'Plan review', '#s04'], ['05', 'Approval cards', '#s05'], ['06', 'Terminal', '#s06'], ['07', 'Computer use', '#s07'], ['08', 'Notes', '#s08'], ['09', 'Document viewer', '#s09'], ['10', 'Task receipt', '#s10'], ['11', 'Settings', '#s11'], ['12', 'First run', '#s12'], ['', 'Substitutions', '#caveats']].map(([n, label, href]) => ({ n, label, href })),
+      swatches: [
+        ['Accent', '--primary-blue', '#007AFF', '#0A84FF', 'Links, focus ring, selection, low risk, thinking'],
+        ['Secondary blue', '--secondary-blue', '#5AC8FA', '#64D2FF', 'Connecting state, ambient ring'],
+        ['Light blue', '--light-blue', '#E1F0FF', '#0A2A4A', 'Selected rows, “You” bubbles'],
+        ['Success', '--success', '#34C759', '#30D158', 'Done steps, Granted, streaming'],
+        ['Warning', '--warning', '#FF9500', '#FF9F0A', 'Medium risk, skipped, waiting cursor'],
+        ['Danger', '--danger', '#FF3B30', '#FF453A', 'High risk, failed, can’t undo'],
+        ['Tool call', '--status-tool-call', '#AF52DE', '#BF5AF2', 'Tool activity, Computer Use tile'],
+        ['Idle', '--status-idle', '#8E8E93', '#98989D', 'Idle, paused, stopped by you'],
+        ['Label', '--fg-1', 'rgba(0,0,0,.85)', 'rgba(255,255,255,.92)', 'Primary text'],
+        ['Secondary label', '--fg-2', 'rgba(0,0,0,.6)', 'rgba(235,235,245,.66)', 'Captions, meta, descriptions'],
+        ['Panel material', '--panel-bg', 'rgba(246,246,248,.8)', 'rgba(34,34,37,.78)', '.ultraThinMaterial shell'],
+        ['Card material', '--card-bg', 'rgba(255,255,255,.66)', 'rgba(66,66,70,.5)', '.thinMaterial cards'],
+      ].map(([name, token, light, dark, use]) => ({ name, token, light, dark, use })),
+      risks: [['LOW', '#007AFF', 'shield', 'Reads, ls, git status, new folders. One click to Allow; Always Allow offered.'], ['MEDIUM', '#FF9500', 'warn', 'Moves and renames, installs, using another app. Always Allow offered for the exact action.'], ['HIGH', '#FF3B30', 'fp', 'Trash, permanent delete, sudo, payments, System Settings, keychain. Allow needs Touch ID every time; can’t be set to Allow in Settings.']].map(([label, c, i, text]) => ({ label, c, text, icon: this.ic(i), band: tint(c, 10), ink: ink(c) })),
+      typeScale: bt([
+        ['largeTitle', '700 34px/1.15 var(--font-system)', 'Good afternoon', '34 / Bold'],
+        ['title2', '700 22px/1.25 var(--font-system)', 'Choose the folders it can use', '22 / Bold'],
+        ['headline', '600 17px/1.3 var(--font-system)', 'Tidy Downloads', '17 / Semibold'],
+        ['body', '400 15px/1.45 var(--font-system)', 'Moved 38 files into 4 folders and renamed 6.', '15 / Regular'],
+        ['callout', '500 13px/1.45 var(--font-system)', 'Panel body, rows, list titles', '13 / Medium'],
+        ['caption', '500 11.5px/1.35 var(--font-system)', 'Meta lines, sub-labels, timestamps', '11–12 / Medium'],
+        ['CAPS label', '700 10.5px/1 var(--font-system)', 'HIGH RISK · STEP 3 OF 5', '10.5 / Bold / +0.5'],
+        ['mono', '500 12px/1.4 var(--font-mono)', 'mv -n -- "$file" ~/Documents/Invoices', 'SF Mono 11.5–12'],
+      ].map(([role, font, sample, spec]) => ({ role, font, sample, spec }))),
+      shapes: bt([
+        ['Panel shell', '20px', 'var(--depth-base-shadow)', 'r20 · base shadow'],
+        ['Window', '12px', 'var(--depth-base-shadow)', 'r12 · base shadow'],
+        ['Card', '12px', 'var(--depth-surface-shadow)', 'r12 · surface shadow'],
+        ['Row group', '10px', 'none', 'r10 · stroke only'],
+        ['Popover / menu', '10px', 'var(--depth-floating-shadow)', 'r10 · floating shadow'],
+        ['Button / input', '7px', 'none', 'r7–8 · 28–32pt tall'],
+        ['Capsule badge', '10px', 'none', 'pill · tint 14%'],
+        ['Hairline', '0px', 'none', '0.5pt · separator 14–22%'],
+      ].map(([name, r, sh, spec]) => ({ name, r, sh, spec }))),
+      motions: bt([
+        ['Hover', '150ms ease', 'Fill/stroke opacity only (0.06 → 0.12)', '.animation(.easeOut(0.15))'],
+        ['Press', '150ms', 'Scale 0.98 + stronger fill', '.scaleEffect(0.98)'],
+        ['Segment / toggle', '150ms snappy', 'Selection slides; thumb moves', '.snappy'],
+        ['Row expand / rise in', '250ms smooth', 'New nodes, cards, inline editors: 4–5pt rise + fade', '.smooth(duration: 0.25)'],
+        ['Sheet / popover', '250ms', 'Scale 0.96 → 1 + fade', '.spring(response: 0.25)'],
+        ['Notification', '300ms', 'Slide 28pt in from the screen edge', '.move(edge: .trailing)'],
+        ['State cross-fade', '300ms', 'Risk band, outcome band, Undone', '.contentTransition(.opacity)'],
+        ['Busy loops', '0.8–1.2s', 'Spinner, breathing dot (scale 1 → 1.15). Stop under Reduce Motion', '.repeatForever'],
+      ].map(([name, spec, where, swift]) => ({ name, spec, where, swift }))),
+      rules: [
+        ['Allow and Deny weigh the same', 'Equal-width, equal-style buttons on every approval, access request and setup step. No default button. Return does nothing; Esc is Deny.'],
+        ['Risk is never color alone', 'Color, CAPS label and icon together. High risk always adds Touch ID inline.'],
+        ['Nothing runs while you decide', 'Pending cards can’t be collapsed or hidden. Unanswered approvals deny themselves after 2:00 and say so.'],
+        ['Always Allow is exact', 'Same action, same place. Anything different asks again. Every rule is listed and editable in Settings › Without Asking.'],
+        ['You can always take over', 'Stop is visible while running. In Computer Use any key or mouse move pauses instantly.'],
+        ['Corrections are first-class', 'Typing while it runs adds a blue “You” node to the timeline and changes the plan without stopping.'],
+        ['Everything can be undone or says why not', 'Receipts undo per file, per folder or all, with no time limit while the file is where the task left it. Otherwise the row reads “Can’t undo” and why.'],
+        ['Honest summaries', 'Receipt sentences are built from the journal’s counts, never written by the model. Document answers say which pages they read.'],
+        ['Material, not fills', 'Every container is a blurred material with a hairline stroke. Depth order: shell deepest, cards middle, popovers lightest.'],
+        ['No emoji, no illustration', 'SF Symbols only, medium or semibold, 10–20pt. Unicode only for key hints (⌥ ⌘ ⏎ ⇧).'],
+      ].map(([title, text], k) => ({ n: String(k + 1).padStart(2, '0'), title, text })),
+      inventory: [
+        ['01', 'Timeline panel', 'TimelinePanel v2.dc.html', 'MainPanelView', 'variant="live" playing speed reduceMotion', '#s01'],
+        ['02', 'Composer', 'Composer.dc.html', 'ComposerView', 'agentState mode deepThink', '#s01'],
+        ['03', 'Command palette', 'Palette.dc.html', 'PaletteView', 'variant="b" agentState demo', '#s03'],
+        ['04', 'Plan review', 'PlanReview.dc.html', 'PlanReviewWindow', 'variant="b" demo', '#s04'],
+        ['05', 'Approval card', 'ApprovalCard.dc.html', 'ApprovalCard', 'variant="b" example bare custom onDecide', '#s05'],
+        ['06', 'Terminal', 'TerminalPanel.dc.html', 'TerminalTabView', 'variant="b" playing demo', '#s06'],
+        ['07', 'Computer use', 'ComputerUse.dc.html', 'ComputerUseOverlay', 'variant="b" dark playing demo', '#s07'],
+        ['08', 'Notes drawer', 'NotesPanel.dc.html', 'NotesDrawer', 'variant="b" demo · notes-data.js', '#s08'],
+        ['09', 'Document viewer', 'DocViewer.dc.html', 'DocumentWindow', 'variant="a" demo · doc-data.js', '#s09'],
+        ['10', 'Task receipt', 'Receipt.dc.html', 'ReceiptView', 'variant="b" outcome place', '#s10'],
+        ['11', 'Settings', 'Settings.dc.html', 'SettingsScene', 'variant="a" pane focusRule', '#s11'],
+        ['12', 'Setup window', 'Onboarding.dc.html + SetupRows', 'SetupWindow', 'variant="a"', '#s12'],
+      ].map(([n, name, file, view, props, href]) => ({ n, name, file, view, props, href })),
+      sp: {
+        s01: sp([
+          ['WHAT', 'The floating panel. A live step log: each step is a node with a status dot, title, meta and timer; tool calls expand to show arguments. Corrections you type while it runs appear as blue “You” nodes. Composer sits at the bottom.'],
+          ['SIZE', '400 × 600 ideal, 300 × 400 minimum, no max. Header 48, composer grows 34 → 260. Radius 20.'],
+          ['STATES', 'Idle (welcome + suggestions) · Thinking · Running a tool · Waiting on you (approval inline) · Done (receipt at the end) · Failed · Stopped.'],
+          ['COMPOSER', 'Mode pill always visible (Direct / Plan / Teacher), Deep Think toggle persists. Hold mic or fn to talk, live words in the field. + quick actions, / commands, @ files, ↑ edits the last message. Running: Send becomes Stop.'],
+          ['MOTION', 'New nodes rise 4pt and fade (250ms). The running dot breathes. Status ring rotates while streaming. Reduced motion: fades only, static dot.'],
+          ['SWIFTUI', 'ScrollViewReader + LazyVStack of StepNode keyed by step id; auto-scroll unless the user scrolled up. NSPanel(.nonactivatingPanel, .hudWindow) with edge snapping.'],
+          ['A11Y', 'Each node is one accessibility element: “Step 3, Move files, running, 12 seconds”. Stop is ⌘. as well as Esc.'],
+        ]),
+        s03: sp([
+          ['WHAT', '⌘K inside the panel. The full-width list stays in the panel; the preview of the selected item opens as a separate card beside it, on whichever side has room (it flips with the snapped edge).'],
+          ['GROUPS', 'Current Task, Actions, Pinned, For What’s on Screen, Settings, Tools, Recent Tasks, Recent Files. Typing a sentence puts “Ask the Agent” on top; while a task runs that becomes a correction.'],
+          ['DRILL-IN', 'Items like Model or Thinking Level open a sub-list with a back chip. ⌫ on empty query goes back.'],
+          ['KEYS', '↑↓ select · ⏎ run · ⌘⏎ run in background · → drill in · Esc close.'],
+          ['MOTION', 'Palette fades and drops 6pt (200ms). The preview card slides 8pt from the panel edge (250ms). Selection moves instantly; no animation on arrow keys.'],
+          ['SWIFTUI', 'Overlay in MainPanelView; preview is a child NSPanel positioned from the panel frame and NSScreen.visibleFrame.'],
+        ]),
+        s04: sp([
+          ['WHAT', 'Full window for plans with many changes. Sidebar of destination folders (drop targets, tri-state checkbox), two-line change list in the middle, inspector on the right with preview, name, folder, before/after and why.'],
+          ['SCALE', 'Built for 200+ changes: List / Tree toggle, filter, select range, drag rows between destinations.'],
+          ['RISK', 'If the plan includes Trash it’s high risk: band turns red and Approve needs Touch ID.'],
+          ['REVISE', 'Type a change in words (“keep the PDFs in Downloads”); the agent revises the plan in place, with Undo for the revision.'],
+          ['BUTTONS', 'Cancel and Approve equal weight, bottom right.'],
+          ['SWIFTUI', 'NavigationSplitView(sidebar:content:detail:); rows are Transferable for drag; checkboxes use Toggle(.checkbox) with mixed state.'],
+        ]),
+        s05: sp([
+          ['WHAT', 'Inline in the timeline whenever an action needs you. Tinted header band (icon, CAPS risk, tool, countdown), the exact command or action verbatim with a line count, then a ruled table: Target, What happens, Undo / Can’t undo, Permission, Why, Asked by.'],
+          ['BUTTONS', 'Deny · Allow Once · Always Allow. Equal width. High risk: Allow Once shows Touch ID inline.'],
+          ['TIMING', 'Auto-denies after 2:00 and says so. In the last 20s the countdown turns the risk color.'],
+          ['KEYS', 'Esc = Deny. Return does nothing.'],
+          ['REUSE', 'bare mode is used inside Terminal re-run, Document viewer edits and Computer Use (floating beside the target).'],
+          ['SWIFTUI', 'ApprovalCard(request:) with Grid for the table; LAContext for Touch ID; Timer.publish for the countdown.'],
+        ]),
+        s06: sp([
+          ['WHAT', 'Terminal tab beside Timeline in the full window. Left: commands for This Task in order, Earlier collapsed. Right: the selected command block with live output.'],
+          ['FOLLOW', 'Follows the running command by default. Scrolling up turns it off and shows Follow Live.'],
+          ['FILTERS', 'Succeeded · Failed · Denied · Stopped; search with highlights.'],
+          ['ACTIONS', 'Copy · Re-run (asks again through the bare approval card) · Open in Terminal.'],
+          ['MOTION', 'Output streams without animation; the running row’s dot breathes; Follow Live slides up 150ms.'],
+          ['SWIFTUI', 'HSplitView; output is a TextEditor-backed NSTextView with ANSI styling, monospaced 11.5.'],
+        ]),
+        s07: sp([
+          ['WHAT', 'Overlay while the agent uses another app. Bottom-center two-row bar: segmented progress strip, current action + step, Pause · Take Over · Stop, and an always-visible correction field (hold fn to talk).'],
+          ['CURSOR', 'The agent’s cursor is a blue ring with a label. Orange while waiting on you, grey when paused.'],
+          ['CHECKLIST', 'Card top-right lists steps; your corrections appear as “You:” notes.'],
+          ['TAKEOVER', 'Any key or mouse move from you pauses instantly, shows “You’re in control” and a Hand Back button.'],
+          ['APPROVAL', 'Approval card 1b floats beside the target element.'],
+          ['SWIFTUI', 'Borderless NSPanel at .screenSaver level, ignoresMouseEvents except the bar; CGEventTap watches for user input.'],
+        ]),
+        s08: sp([
+          ['WHAT', '600pt drawer that slides out of the floating panel’s side. 228pt list (Pinned, then groups by course or project, tag chips, search, drag to reorder or regroup) beside a reader.'],
+          ['READER', 'Type chip, Pin, Ask, tags, “From:” link back to the task. 8 block types including flashcards with Flip and Quiz.'],
+          ['DATA', 'Sample content in notes-data.js.'],
+          ['MOTION', 'Drawer slides from the panel edge (300ms smooth). Flashcards flip on Y (300ms); reduced motion cross-fades.'],
+          ['SWIFTUI', 'Child NSPanel attached to the main panel; NavigationSplitView(.balanced) inside; notes stored in SwiftData.'],
+        ]),
+        s09: sp([
+          ['WHAT', 'Full window: page thumbnails left, PDF center, chat right. Answers carry page links; clicking one scrolls to the passage and highlights it.'],
+          ['SCOPE', 'Chat reads only this file, says which pages it read, and says when the answer isn’t in the document.'],
+          ['SELECT', 'Select text → Ask About This, or Make a Note.'],
+          ['EDITS', 'Proposed edits show dashed and marked Proposed. Allow saves a copy next to the original; Deny discards. Original is never changed.'],
+          ['MOTION', 'Link click: smooth scroll, then the passage flashes a blue ring (300ms) and keeps a soft highlight.'],
+          ['SWIFTUI', 'PDFView (PDFKit) in NSViewRepresentable; PDFSelection for passages; highlights as PDFAnnotation(.highlight).'],
+        ]),
+        s10: sp([
+          ['WHAT', 'Shown when a task ends, in three places: at the end of the timeline (with Show Details), as a notification when the panel is hidden, and in a window with Task History beside it.'],
+          ['SENTENCE', 'One sentence built from the journal’s counts, not written by the model. Problems come right after it, each with a way forward: Retry, Resume, Run Again.'],
+          ['TABS', 'Changes · Commands · Approvals · Created · Usage (model, tokens, time, steps, mode).'],
+          ['UNDO', 'Per file, per folder, Undo All with confirm. No expiry while the file is still where the task left it; otherwise “Can’t undo” and why.'],
+          ['OUTCOMES', 'Succeeded · Partly Succeeded · Failed · Stopped by You · Undone. Band tint and icon follow the outcome.'],
+          ['NOTIFY', 'Hides after 8s if everything succeeded; stays until dismissed if there are problems.'],
+          ['SWIFTUI', 'ReceiptView(task:) with Picker(.segmented); journal of FileOperation(source, dest, inode, mtime); UNUserNotificationCenter for the card.'],
+        ]),
+        s11: sp([
+          ['WHAT', 'Settings window, System Settings style. Sidebar: General, Model | Permissions: Tool Permissions, Without Asking, Folders | Privacy.'],
+          ['TOOLS', 'Every tool on one page, Allow / Ask First / Never per action. High risk can’t be Allow. Loosening needs a Touch ID sheet; tightening is instant. Reset appears per tool when changed.'],
+          ['RULES', 'Always Allow rules: exact action + place, where it came from, usage. Inline edit (Where, remove if unused 30/90 days). Remove with an Undo toast. Unused rules split out. “Edit in Settings” on an approval card lands here and pulses the rule.'],
+          ['FOLDERS', 'Read Only / Read and Change, Add Folder. Always Blocked: ~/Library, ~/.ssh, Keychains.'],
+          ['PRIVACY', 'Memory, keep receipts, audit log, delete history (confirm), what’s sent to Gemini.'],
+          ['SWIFTUI', 'Settings scene, NavigationSplitView, Form(.grouped); LAContext.evaluatePolicy before loosening.'],
+        ]),
+        s12: sp([
+          ['WHAT', 'Setup window shown before the panel on first launch. Rail: Welcome, Connect Gemini, Folders, Mac Permissions, How It Asks, Shortcut, Ready.'],
+          ['KEY', 'Required. Paste / Check Key, saved to the login keychain. Later steps unlock only after it works.'],
+          ['FOLDERS', 'None pre-granted. Each row: checkbox + Read Only / Read and Change.'],
+          ['MAC PERMS', 'Accessibility, Screen Recording, Notifications, all optional. Open System Settings → chip goes Waiting… → Granted. Skip for Now.'],
+          ['ASKS', 'Low / medium / high explained with the same risk rows used everywhere.'],
+          ['SHORTCUT', '⌥ Space, try it live; Change Shortcut….'],
+          ['BUTTONS', 'Back and Continue equal weight. Ready → opens the panel. Everything set here appears in Settings.'],
+          ['SWIFTUI', 'Window scene gated by @AppStorage("didOnboard"); AXIsProcessTrusted / CGPreflightScreenCaptureAccess polled while visible.'],
+        ]),
+      },
+      caveats: [
+        'SF Symbols are drawn with Lucide-style stand-ins. Use the SF Symbol names from the original codebase in the build.',
+        'Liquid Glass is approximated with CSS blur and saturation. Use the system materials (.ultraThinMaterial, .thinMaterial, .regularMaterial).',
+        'Touch ID, System Settings, macOS notifications and Finder actions are simulated with short delays.',
+        'Previews are fixed at design size; the real panel resizes from 300 × 400 upward.',
+      ],
+    };
+  }
+}
+</script>
+</body>
+</html>

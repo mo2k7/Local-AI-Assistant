@@ -1,0 +1,112 @@
+# Icons
+
+The prototypes draw Lucide-style stand-ins keyed by short names. In the app use **SF Symbols only** via `Image(systemName:)`, weight `.medium` (body) or `.semibold` (≤12pt, CAPS bands), at the pt size the prototype passes to `ic(name, size, strokeWidth)` in each logic file. Stroke width 2.2–2.6 in the prototype → `.semibold`; 1.8–2 → `.medium`.
+
+If a symbol below is missing on the deployment target, pick the closest SF Symbol and record it here; never ship a custom SVG.
+
+| Prototype key | SF Symbol |
+|---|---|
+| `alert` | `exclamationmark.triangle` |
+| `app` | `app` |
+| `arrow` | `arrow.right` |
+| `arrowDown` | `arrow.down` |
+| `arrowRight` | `arrow.right` |
+| `arrowUp` | `arrow.up` |
+| `ban` | `nosign` |
+| `bell` | `bell` |
+| `bolt` | `bolt` |
+| `book` | `book` |
+| `brain` | `brain` |
+| `cart` | `cart` |
+| `cheat` | `doc.text.magnifyingglass` |
+| `check` | `checkmark` |
+| `checkCircle` | `checkmark.circle` |
+| `chevD` | `chevron.down` |
+| `chevDown` | `chevron.down` |
+| `chevL` | `chevron.left` |
+| `chevLeft` | `chevron.left` |
+| `chevR` | `chevron.right` |
+| `chevRight` | `chevron.right` |
+| `chevUp` | `chevron.up` |
+| `circle` | `circle` |
+| `clipboard` | `list.bullet.clipboard` |
+| `clock` | `clock` |
+| `copy` | `doc.on.doc` |
+| `cpu` | `cpu` |
+| `doc` | `doc.text` |
+| `dot` | `circle.fill` |
+| `down` | `chevron.down` |
+| `ext` | `arrow.up.right` |
+| `eye` | `eye` |
+| `fail` | `xmark.octagon` |
+| `file` | `doc` |
+| `finder` | `macwindow` |
+| `finger` | `touchid` |
+| `flash` | `bolt.fill` |
+| `folder` | `folder` |
+| `folderPlus` | `folder.badge.plus` |
+| `formula` | `function` |
+| `fp` | `touchid` |
+| `gear` | `gearshape` |
+| `globe` | `globe` |
+| `hand` | `hand.raised` |
+| `history` | `clock.arrow.circlepath` |
+| `hl` | `highlighter` |
+| `info` | `info.circle` |
+| `key` | `key` |
+| `left` | `arrow.left` |
+| `link` | `link` |
+| `list` | `list.bullet` |
+| `lock` | `lock` |
+| `mic` | `mic` |
+| `minus` | `minus.circle` |
+| `more` | `ellipsis` |
+| `move` | `arrow.right.doc.on.clipboard` |
+| `music` | `music.note` |
+| `noUndo` | `arrow.uturn.backward.circle.badge.ellipsis` |
+| `note` | `note.text` |
+| `octagon` | `xmark.octagon.fill` |
+| `ok` | `checkmark.circle` |
+| `open` | `arrow.up.forward.app` |
+| `paperclip` | `paperclip` |
+| `pause` | `pause` |
+| `pencil` | `pencil` |
+| `pin` | `pin` |
+| `play` | `play` |
+| `plus` | `plus` |
+| `pointer` | `cursorarrow` |
+| `points` | `list.number` |
+| `receipt` | `doc.plaintext` |
+| `refresh` | `arrow.clockwise` |
+| `repeat` | `repeat` |
+| `rerun` | `arrow.clockwise` |
+| `reset` | `arrow.counterclockwise` |
+| `retry` | `arrow.triangle.2.circlepath` |
+| `right` | `arrow.right` |
+| `ring` | `circle.dashed` |
+| `screen` | `display` |
+| `search` | `magnifyingglass` |
+| `send` | `arrow.up` |
+| `share` | `square.and.arrow.up` |
+| `shield` | `lock.shield` |
+| `shuffle` | `shuffle` |
+| `side` | `sidebar.right` |
+| `sliders` | `slider.horizontal.3` |
+| `spark` | `sparkles` |
+| `stop` | `stop.fill` |
+| `study` | `graduationcap` |
+| `summary` | `text.alignleft` |
+| `sun` | `sun.max` |
+| `table` | `tablecells` |
+| `term` | `terminal` |
+| `terminal` | `terminal` |
+| `timeline` | `list.bullet.below.rectangle` |
+| `trash` | `trash` |
+| `tree` | `list.bullet.indent` |
+| `undo` | `arrow.uturn.backward` |
+| `up` | `arrow.up` |
+| `warn` | `exclamationmark.triangle` |
+| `win` | `macwindow` |
+| `x` | `xmark` |
+
+Filled variants are used only for: status dots (`circle.fill`), Stop (`stop.fill`), the Computer Use red stop (`xmark.octagon.fill`). Everything else is outline.

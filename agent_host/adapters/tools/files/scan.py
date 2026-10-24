@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from agent_host.adapters.tools._path_security import normalize_user_path
+from agent_host.adapters.tools.files.protected import cloud_relative
 from agent_host.adapters.tools.files.query import NO_MATCH, QueryMatcher, content_snippet
 from agent_host.contracts.types.result import Success
 
@@ -318,17 +319,18 @@ class FileScanner:
                 return True
         return False
 
-    #: Ruling 83h: iCloud Drive and file-provider folders are searched; the rest of
-    #: ~/Library is not.
-    _CLOUD_FOLDERS: tuple[str, ...] = ("Mobile Documents", "CloudStorage")
-    _CLOUD_FOLDERS_LOWER: frozenset[str] = frozenset(name.lower() for name in _CLOUD_FOLDERS)
+    #: Rulings 83h and 84c addendum: iCloud Drive and the inside of each CloudStorage
+    #: provider folder are searched (``protected.cloud_relative``); the rest of
+    #: ~/Library (other apps' iCloud containers, the bare CloudStorage level) is not.
+    _ICLOUD_DRIVE: tuple[str, ...] = ("Mobile Documents", "com~apple~CloudDocs")
+    _CLOUD_STORAGE: str = "CloudStorage"
 
     def _is_excluded_relative_path(self, relative: Path) -> bool:
         if not relative.parts:
             return False
         if relative.parts[0] in self._EXCLUDED_TOP_LEVEL_DIRS and not (
-            relative.parts[0] == "Library" and len(relative.parts) >= 2
-            and relative.parts[1].lower() in self._CLOUD_FOLDERS_LOWER
+            relative.parts[0] == "Library"
+            and cloud_relative([part.lower() for part in relative.parts])
         ):
             return True
         return self._path_has_noisy_components(relative)
@@ -346,8 +348,7 @@ class FileScanner:
     def _path_has_noisy_components(cls, path: Path) -> bool:
         parts = [part.lower() for part in path.parts]
         if any(part in cls._NOISY_COMPONENTS and not (
-            part == "library" and index + 1 < len(parts)
-            and parts[index + 1] in cls._CLOUD_FOLDERS_LOWER
+            part == "library" and cloud_relative(parts[index:])
         ) for index, part in enumerate(parts)):
             return True
         if any(
@@ -395,18 +396,31 @@ class FileScanner:
         return prioritized_targets + self._cloud_targets()
 
     def _cloud_targets(self) -> list[tuple[Path, set[str]]]:
-        """Ruling 83h: ``~/Library/Mobile Documents`` and ``~/Library/CloudStorage``,
-        walked on their own (the walk of home never enters ``Library``), and only when
-        each resolves to exactly that place inside the allowed folders: a ``Library`` or
-        cloud folder that is (or sits under) a symlink adds nothing."""
+        """Rulings 83h and 84c addendum: the iCloud Drive folder
+        (``~/Library/Mobile Documents/com~apple~CloudDocs``) and each provider folder of
+        ``~/Library/CloudStorage``, walked on their own (the walk of home never enters
+        ``Library``), and only when each resolves to exactly that place inside the
+        allowed folders: a ``Library``, ``CloudStorage`` or provider folder that is (or
+        sits under) a symlink adds nothing. Other apps' iCloud containers and files
+        loose in ``CloudStorage`` are never walked."""
+        library = self._home / "Library"
+        candidates = [library.joinpath(*self._ICLOUD_DRIVE)]
+        storage = library / self._CLOUD_STORAGE
+        if Path(os.path.realpath(storage)) == storage:
+            try:
+                providers = sorted(os.listdir(storage))
+            except OSError:
+                providers = []
+            candidates += [storage / name for name in providers if not name.startswith(".")]
         targets: list[tuple[Path, set[str]]] = []
-        for name in self._CLOUD_FOLDERS:
-            expected = self._home / "Library" / name
+        for expected in candidates:
             resolved = Path(os.path.realpath(expected))
             if resolved != expected or not resolved.is_dir():
                 continue
+            # A provider folder itself is not "inside" one (``cloud_relative``), so judge the
+            # target by an entry directly inside it; the walk checks everything below.
             if self._path_within_allowed_roots(resolved) and not self._path_is_excluded(
-                    resolved):
+                    resolved / "entry"):
                 targets.append((resolved, set()))
         return targets
 

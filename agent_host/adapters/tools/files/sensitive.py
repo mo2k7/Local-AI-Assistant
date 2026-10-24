@@ -7,11 +7,14 @@ sensitive unless it holds only certificates). On top of that, the tier upgrade t
 ``schemas/files.json`` declares (``security.upgrade_when.path_patterns.sensitive``),
 which only the iOS TierResolver applied until now.
 
-Ruling 83e: on the Mac, iCloud Drive and file-provider storage
-(``~/Library/Mobile Documents/**``, ``~/Library/CloudStorage/**``) are the owner's own
+Rulings 83e and 84c addendum: on the Mac, iCloud Drive
+(``~/Library/Mobile Documents/com~apple~CloudDocs``) and the inside of each CloudStorage
+provider folder (``~/Library/CloudStorage/<provider>/...``) are the owner's own
 documents, not ``~/Library``: the schema's patterns see them by their full path, so its
 ``^~/Library/`` tier doesn't apply there while the name patterns (``.env``, ``id_rsa``,
-``.keychain``) and the shell's sensitive names still do.
+``.keychain``) and the shell's sensitive names still do. The rest of Mobile Documents
+(other apps' iCloud containers) and the bare CloudStorage level keep the ``^~/Library/``
+tier. ``schemas/files.json`` itself is unchanged (iOS has no such carve-out).
 """
 
 from __future__ import annotations
@@ -43,14 +46,14 @@ def _schema_patterns() -> tuple[re.Pattern[str], ...]:
 
 
 def _cloud_tilde(text: str) -> bool:
-    """``text`` (a ``~/…`` spelling) is inside iCloud Drive or a file-provider folder."""
+    """``text`` (a ``~/…`` spelling) is in iCloud Drive or inside a provider folder."""
     folded = fold(text)
     return folded.startswith("~/") and cloud_relative(Path(folded[2:]).parts)
 
 
 def _tilde_form(path: Path, home: Path) -> str:
     """``~/rest`` for a path in home (the schema's spelling), else the path itself. A
-    path in a cloud folder (Ruling 83e) keeps its full spelling."""
+    path in iCloud Drive or a provider folder (Rulings 83e, 84c) keeps its full spelling."""
     text, base = str(path), str(home).rstrip("/")
     if text.casefold().startswith(base.casefold() + "/"):
         tilde = "~" + text[len(base):]

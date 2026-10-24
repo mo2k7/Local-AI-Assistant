@@ -62,6 +62,13 @@ downloads of the Task7 test toolchains are authorized; recorded checksums and is
 are required for this work. Test scenarios continue to use local origins and fixtures. No
 application launch, production Keychain use, owner-file modification, push or merge-back is
 needed to complete this plan.
+The later owner reminder reinstates the Global Constraints in full for the remaining
+work and authorizes one additional inbound merge of local `main` at `7f15ef0`, followed
+by the full baseline and a macOS Xcode build. The redesigned terminal must preserve
+`handoff/status/CONFLICTS.md` C23/C24. `docs/backend-plan/` belongs to the separate backend
+session; do not implement it or its P0 app-private-data read fix. Task 14 must include
+file-by-file compatibility notes for this branch's shell, SandboxProfile and ShellSession
+changes. New Swift files must also appear in `ui/AIAgent.xcodeproj`.
 
 ## Review Focus
 

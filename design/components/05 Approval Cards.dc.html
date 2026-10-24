@@ -1,0 +1,175 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<meta name="design_doc_mode" content="canvas">
+<link rel="stylesheet" href="colors_and_type.css">
+<style>
+body{margin:0;background:#ECEAE6;font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","Inter","Helvetica Neue",sans-serif;color:#1a1a1a}
+a{color:#0062CC}a:hover{color:#004A9C}
+.dv-turn{padding:36px 44px 40px;border-bottom:1px solid rgba(0,0,0,.08);scroll-margin-top:16px}
+.dv-thd{display:flex;align-items:baseline;gap:10px;margin:0 0 22px}
+.dv-tid{font:600 10px ui-monospace,Menlo,monospace;padding:3px 7px;background:#1a1a1a;color:#fff;border-radius:4px;text-decoration:none}
+.dv-tname{font:600 13px/1.2 -apple-system,system-ui,sans-serif;color:#1a1a1a}
+.dv-opts{display:flex;flex-wrap:wrap;gap:56px;align-items:flex-start}
+.dv-opt{flex:none;display:flex;flex-direction:column;gap:12px;scroll-margin-top:16px}
+.dv-oid{font:600 10.5px ui-monospace,Menlo,monospace;padding:3px 7px;background:rgba(0,0,0,.08);color:#1a1a1a;border-radius:5px;text-decoration:none}
+.dv-olabel{display:flex;align-items:baseline;gap:8px;font:600 14px/1.3 -apple-system,system-ui,sans-serif;color:#1a1a1a}
+.dv-opt:target .dv-oid{background:#007AFF;color:#fff}
+.dv-next{margin:28px 0 0;font:12.5px/1.5 -apple-system,system-ui,sans-serif;color:rgba(0,0,0,.55)}
+</style>
+</helmet>
+
+<header style="padding:40px 44px 28px;border-bottom:1px solid rgba(0,0,0,.08);display:flex;flex-direction:column;gap:18px;max-width:1120px">
+  <div style="font:600 11px/1 ui-monospace,Menlo,monospace;color:rgba(0,0,0,.5);letter-spacing:.4px">AI AGENT · REDESIGN · SURFACE 05 OF 13</div>
+  <h1 style="margin:0;font:700 34px/1.1 -apple-system,system-ui,sans-serif;letter-spacing:-0.6px">Approval cards</h1>
+  <p style="margin:0;font:400 15px/1.55 -apple-system,system-ui,sans-serif;color:rgba(0,0,0,.7);max-width:840px;text-wrap:pretty">The safety moments, shown where they appear in the <a href="01 Main Panel.dc.html#2a">live log</a>: as the node the run is waiting on. Each card states the exact action, its target and what follows, with Deny, Allow Once and Always Allow at equal weight. Risk shows as color, label and icon together: blue low, orange medium, red high. High risk adds the verbatim command with a line count, what can’t be undone, the permission it uses, the agent’s reason in its own words and the step that asked, and Allow needs Touch ID.</p>
+  <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:10px 28px;font:400 12.5px/1.5 -apple-system,system-ui,sans-serif;color:rgba(0,0,0,.65);max-width:1080px">
+    <div><b style="color:#1a1a1a">Rules on every card.</b> No default button; Return does nothing. Esc is Deny (hover a card and try it). No styling can collapse or hide a pending card.</div>
+    <div><b style="color:#1a1a1a">Two-minute limit.</b> An unanswered card denies itself after 2:00 and says so. In the last 20 s the countdown turns the risk color. Use Fast Clock to watch it run out.</div>
+    <div><b style="color:#1a1a1a">Always Allow</b> saves a rule for exactly this action: same command, folder or amount. Anything different asks again. Rules are listed and revocable in Settings › Tool Permissions. On high risk it still needs Touch ID.</div>
+  </div>
+  <div style="display:flex;flex-wrap:wrap;align-items:center;gap:10px 14px;padding-top:4px"><span style="font:600 10.5px/1 ui-monospace,Menlo,monospace;color:rgba(0,0,0,.45);letter-spacing:.4px">HIGH</span><div style="display:flex;flex-wrap:wrap;gap:2px;padding:3px;border-radius:9px;background:rgba(0,0,0,.06)"><sc-for list="{{ highs }}" as="b" hint-placeholder-count="7"><button onClick="{{ b.on }}" style="height:28px;padding:0 11px;border-radius:7px;border:none;background:{{ b.bg }};color:{{ b.fg }};font:600 12.5px/1 -apple-system,system-ui,sans-serif;cursor:pointer;white-space:nowrap;box-shadow:{{ b.sh }}">{{ b.label }}</button></sc-for></div></div>
+  <div style="display:flex;flex-wrap:wrap;align-items:center;gap:10px 14px"><span style="font:600 10.5px/1 ui-monospace,Menlo,monospace;color:rgba(0,0,0,.45);letter-spacing:.4px">MEDIUM</span><div style="display:flex;flex-wrap:wrap;gap:2px;padding:3px;border-radius:9px;background:rgba(0,0,0,.06)"><sc-for list="{{ meds }}" as="b" hint-placeholder-count="2"><button onClick="{{ b.on }}" style="height:28px;padding:0 11px;border-radius:7px;border:none;background:{{ b.bg }};color:{{ b.fg }};font:600 12.5px/1 -apple-system,system-ui,sans-serif;cursor:pointer;white-space:nowrap;box-shadow:{{ b.sh }}">{{ b.label }}</button></sc-for></div><span style="font:600 10.5px/1 ui-monospace,Menlo,monospace;color:rgba(0,0,0,.45);letter-spacing:.4px">LOW</span><div style="display:flex;flex-wrap:wrap;gap:2px;padding:3px;border-radius:9px;background:rgba(0,0,0,.06)"><sc-for list="{{ lows }}" as="b" hint-placeholder-count="2"><button onClick="{{ b.on }}" style="height:28px;padding:0 11px;border-radius:7px;border:none;background:{{ b.bg }};color:{{ b.fg }};font:600 12.5px/1 -apple-system,system-ui,sans-serif;cursor:pointer;white-space:nowrap;box-shadow:{{ b.sh }}">{{ b.label }}</button></sc-for></div></div>
+  <div style="display:flex;flex-wrap:wrap;align-items:center;gap:10px 14px"><span style="font:600 10.5px/1 ui-monospace,Menlo,monospace;color:rgba(0,0,0,.45);letter-spacing:.4px">STATE</span><div style="display:flex;flex-wrap:wrap;gap:2px;padding:3px;border-radius:9px;background:rgba(0,0,0,.06)"><sc-for list="{{ states }}" as="b" hint-placeholder-count="7"><button onClick="{{ b.on }}" style="height:28px;padding:0 11px;border-radius:7px;border:none;background:{{ b.bg }};color:{{ b.fg }};font:600 12.5px/1 -apple-system,system-ui,sans-serif;cursor:pointer;white-space:nowrap;box-shadow:{{ b.sh }}">{{ b.label }}</button></sc-for></div><div style="display:flex;flex-wrap:wrap;gap:2px;padding:3px;border-radius:9px;background:rgba(0,0,0,.06)"><sc-for list="{{ clock }}" as="b" hint-placeholder-count="2"><button onClick="{{ b.on }}" style="height:28px;padding:0 11px;border-radius:7px;border:none;background:{{ b.bg }};color:{{ b.fg }};font:600 12.5px/1 -apple-system,system-ui,sans-serif;cursor:pointer;white-space:nowrap;box-shadow:{{ b.sh }}">{{ b.label }}</button></sc-for></div><div style="display:flex;flex-wrap:wrap;gap:2px;padding:3px;border-radius:9px;background:rgba(0,0,0,.06)"><sc-for list="{{ themes }}" as="b" hint-placeholder-count="2"><button onClick="{{ b.on }}" style="height:28px;padding:0 11px;border-radius:7px;border:none;background:{{ b.bg }};color:{{ b.fg }};font:600 12.5px/1 -apple-system,system-ui,sans-serif;cursor:pointer;white-space:nowrap;box-shadow:{{ b.sh }}">{{ b.label }}</button></sc-for></div><div style="display:flex;flex-wrap:wrap;gap:2px;padding:3px;border-radius:9px;background:rgba(0,0,0,.06)"><sc-for list="{{ motion }}" as="b" hint-placeholder-count="2"><button onClick="{{ b.on }}" style="height:28px;padding:0 11px;border-radius:7px;border:none;background:{{ b.bg }};color:{{ b.fg }};font:600 12.5px/1 -apple-system,system-ui,sans-serif;cursor:pointer;white-space:nowrap;box-shadow:{{ b.sh }}">{{ b.label }}</button></sc-for></div></div>
+</header>
+
+<section class="dv-turn" id="t1">
+  <div class="dv-thd"><a class="dv-tid" href="#t1">1</a><span class="dv-tname">Three card designs, each at all three risk levels</span></div>
+  <div class="dv-opts" style="flex-direction:column;gap:56px">
+    <div class="dv-opt" id="1a">
+      <div class="dv-olabel"><a class="dv-oid" href="#1a">1a</a>Facts list</div>
+      <div style="display:flex;gap:20px;align-items:flex-start">
+          <div style="display:flex;flex-direction:column;gap:8px">
+            <div style="font:600 10.5px/1 ui-monospace,Menlo,monospace;color:rgba(0,0,0,.45);letter-spacing:.4px">LOW</div>
+            <div style="{{ themeVars }}position:relative;width:440px;border-radius:14px;background:{{ desk }};padding:20px 12px;box-sizing:border-box">
+              <div style="border-radius:16px;background:var(--panel-bg);border:0.5px solid var(--glass-stroke);padding:12px 12px 4px;box-sizing:border-box;box-shadow:var(--depth-base-shadow)">
+                <dc-import name="ApprovalCard" variant="a" example="{{ exLow }}" fast="{{ fast }}" reduce-motion="{{ rm }}" demo="{{ demo }}" demo-key="{{ dk }}" hint-size="396px,420px"></dc-import>
+              </div>
+            </div>
+          </div>
+          <div style="display:flex;flex-direction:column;gap:8px">
+            <div style="font:600 10.5px/1 ui-monospace,Menlo,monospace;color:rgba(0,0,0,.45);letter-spacing:.4px">MEDIUM</div>
+            <div style="{{ themeVars }}position:relative;width:440px;border-radius:14px;background:{{ desk }};padding:20px 12px;box-sizing:border-box">
+              <div style="border-radius:16px;background:var(--panel-bg);border:0.5px solid var(--glass-stroke);padding:12px 12px 4px;box-sizing:border-box;box-shadow:var(--depth-base-shadow)">
+                <dc-import name="ApprovalCard" variant="a" example="{{ exMedium }}" fast="{{ fast }}" reduce-motion="{{ rm }}" demo="{{ demo }}" demo-key="{{ dk }}" hint-size="396px,420px"></dc-import>
+              </div>
+            </div>
+          </div>
+          <div style="display:flex;flex-direction:column;gap:8px">
+            <div style="font:600 10.5px/1 ui-monospace,Menlo,monospace;color:rgba(0,0,0,.45);letter-spacing:.4px">HIGH</div>
+            <div style="{{ themeVars }}position:relative;width:440px;border-radius:14px;background:{{ desk }};padding:20px 12px;box-sizing:border-box">
+              <div style="border-radius:16px;background:var(--panel-bg);border:0.5px solid var(--glass-stroke);padding:12px 12px 4px;box-sizing:border-box;box-shadow:var(--depth-base-shadow)">
+                <dc-import name="ApprovalCard" variant="a" example="{{ exHigh }}" fast="{{ fast }}" reduce-motion="{{ rm }}" demo="{{ demo }}" demo-key="{{ dk }}" hint-size="396px,420px"></dc-import>
+              </div>
+            </div>
+          </div>
+      </div>
+      <div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:24px;width:1360px;font:400 12.5px/1.55 -apple-system,system-ui,sans-serif;color:rgba(0,0,0,.68)">
+        <div><div style="font:600 11px/1 ui-monospace,Menlo,monospace;color:#1a1a1a;margin-bottom:8px;letter-spacing:.3px">IDEA</div>Continues the card from the 2a live log. The header holds the tool icon, the risk label and the tool; then the title; then the exact action in a mono block; then five short labeled lines (Target, Then, Undo or Can’t Undo, Uses, Asked By); then the agent’s reason in quotes. Can’t Undo is the only line set in the risk color. Same layout at every level, so you learn where to look.</div>
+        <div><div style="font:600 11px/1 ui-monospace,Menlo,monospace;color:#1a1a1a;margin-bottom:8px;letter-spacing:.3px">MOTION</div>Arrives with a 240 ms .smooth rise of 4 pt. The node on the thread emits a slow halo (1.6 s) only while waiting. Touch ID replaces the buttons in place without changing the card’s height much, and the card then collapses to its one-line result on the thread.<br><b style="color:#1a1a1a">Reduced Motion:</b> no rise or halo; the countdown text still ticks.</div>
+        <div><div style="font:600 11px/1 ui-monospace,Menlo,monospace;color:#1a1a1a;margin-bottom:8px;letter-spacing:.3px">SWIFTUI</div><code>ApprovalCard(request:)</code> with <code>Grid</code> for the facts. Command block: <code>Text(verbatim:)</code> in a <code>ScrollView</code>, <code>.textSelection(.enabled)</code>, one line per <code>Text</code> to keep bidi isolated (as GuardCardView does). Buttons: three equal <code>Button</code>s in an <code>HStack</code> with <code>.frame(maxWidth: .infinity)</code>; only Deny gets <code>.keyboardShortcut(.cancelAction)</code>, nothing gets <code>.defaultAction</code>. Touch ID: <code>LAContext.evaluatePolicy(.deviceOwnerAuthentication)</code>.</div>
+      </div>
+    </div>
+    <div class="dv-opt" id="1b">
+      <div class="dv-olabel"><a class="dv-oid" href="#1b">1b</a>Header band and table</div>
+      <div style="display:flex;gap:20px;align-items:flex-start">
+          <div style="display:flex;flex-direction:column;gap:8px">
+            <div style="font:600 10.5px/1 ui-monospace,Menlo,monospace;color:rgba(0,0,0,.45);letter-spacing:.4px">LOW</div>
+            <div style="{{ themeVars }}position:relative;width:440px;border-radius:14px;background:{{ desk }};padding:20px 12px;box-sizing:border-box">
+              <div style="border-radius:16px;background:var(--panel-bg);border:0.5px solid var(--glass-stroke);padding:12px 12px 4px;box-sizing:border-box;box-shadow:var(--depth-base-shadow)">
+                <dc-import name="ApprovalCard" variant="b" example="{{ exLow }}" fast="{{ fast }}" reduce-motion="{{ rm }}" demo="{{ demo }}" demo-key="{{ dk }}" hint-size="396px,420px"></dc-import>
+              </div>
+            </div>
+          </div>
+          <div style="display:flex;flex-direction:column;gap:8px">
+            <div style="font:600 10.5px/1 ui-monospace,Menlo,monospace;color:rgba(0,0,0,.45);letter-spacing:.4px">MEDIUM</div>
+            <div style="{{ themeVars }}position:relative;width:440px;border-radius:14px;background:{{ desk }};padding:20px 12px;box-sizing:border-box">
+              <div style="border-radius:16px;background:var(--panel-bg);border:0.5px solid var(--glass-stroke);padding:12px 12px 4px;box-sizing:border-box;box-shadow:var(--depth-base-shadow)">
+                <dc-import name="ApprovalCard" variant="b" example="{{ exMedium }}" fast="{{ fast }}" reduce-motion="{{ rm }}" demo="{{ demo }}" demo-key="{{ dk }}" hint-size="396px,420px"></dc-import>
+              </div>
+            </div>
+          </div>
+          <div style="display:flex;flex-direction:column;gap:8px">
+            <div style="font:600 10.5px/1 ui-monospace,Menlo,monospace;color:rgba(0,0,0,.45);letter-spacing:.4px">HIGH</div>
+            <div style="{{ themeVars }}position:relative;width:440px;border-radius:14px;background:{{ desk }};padding:20px 12px;box-sizing:border-box">
+              <div style="border-radius:16px;background:var(--panel-bg);border:0.5px solid var(--glass-stroke);padding:12px 12px 4px;box-sizing:border-box;box-shadow:var(--depth-base-shadow)">
+                <dc-import name="ApprovalCard" variant="b" example="{{ exHigh }}" fast="{{ fast }}" reduce-motion="{{ rm }}" demo="{{ demo }}" demo-key="{{ dk }}" hint-size="396px,420px"></dc-import>
+              </div>
+            </div>
+          </div>
+      </div>
+      <div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:24px;width:1360px;font:400 12.5px/1.55 -apple-system,system-ui,sans-serif;color:rgba(0,0,0,.68)">
+        <div><div style="font:600 11px/1 ui-monospace,Menlo,monospace;color:#1a1a1a;margin-bottom:8px;letter-spacing:.3px">IDEA</div>The risk level becomes a tinted band across the top: icon, label in caps, tool and a compact countdown. Below it, the facts sit in a ruled table, Why included, and the Can’t Undo row gets a faint tint. It reads like a form you check row by row, and the band identifies the level even at a glance from across the screen.</div>
+        <div><div style="font:600 11px/1 ui-monospace,Menlo,monospace;color:#1a1a1a;margin-bottom:8px;letter-spacing:.3px">MOTION</div>The band’s countdown ticks with numeric text transitions. In the last 20 s its text takes the risk color; the band itself never flashes or pulses.<br><b style="color:#1a1a1a">Reduced Motion:</b> plain text updates.</div>
+        <div><div style="font:600 11px/1 ui-monospace,Menlo,monospace;color:#1a1a1a;margin-bottom:8px;letter-spacing:.3px">SWIFTUI</div>Band: an <code>HStack</code> on a tinted <code>Rectangle</code> clipped by the card’s <code>RoundedRectangle(12)</code>. Table: <code>Grid</code> with <code>Divider()</code> rows via <code>GridRow</code>. Countdown: <code>TimelineView(.periodic(from:by: 1))</code> reading the deadline sent by the host, which owns default-deny (display only, as the repo’s guard card does).</div>
+      </div>
+    </div>
+    <div class="dv-opt" id="1c">
+      <div class="dv-olabel"><a class="dv-oid" href="#1c">1c</a>Plain sentence first</div>
+      <div style="display:flex;gap:20px;align-items:flex-start">
+          <div style="display:flex;flex-direction:column;gap:8px">
+            <div style="font:600 10.5px/1 ui-monospace,Menlo,monospace;color:rgba(0,0,0,.45);letter-spacing:.4px">LOW</div>
+            <div style="{{ themeVars }}position:relative;width:440px;border-radius:14px;background:{{ desk }};padding:20px 12px;box-sizing:border-box">
+              <div style="border-radius:16px;background:var(--panel-bg);border:0.5px solid var(--glass-stroke);padding:12px 12px 4px;box-sizing:border-box;box-shadow:var(--depth-base-shadow)">
+                <dc-import name="ApprovalCard" variant="c" example="{{ exLow }}" fast="{{ fast }}" reduce-motion="{{ rm }}" demo="{{ demo }}" demo-key="{{ dk }}" hint-size="396px,420px"></dc-import>
+              </div>
+            </div>
+          </div>
+          <div style="display:flex;flex-direction:column;gap:8px">
+            <div style="font:600 10.5px/1 ui-monospace,Menlo,monospace;color:rgba(0,0,0,.45);letter-spacing:.4px">MEDIUM</div>
+            <div style="{{ themeVars }}position:relative;width:440px;border-radius:14px;background:{{ desk }};padding:20px 12px;box-sizing:border-box">
+              <div style="border-radius:16px;background:var(--panel-bg);border:0.5px solid var(--glass-stroke);padding:12px 12px 4px;box-sizing:border-box;box-shadow:var(--depth-base-shadow)">
+                <dc-import name="ApprovalCard" variant="c" example="{{ exMedium }}" fast="{{ fast }}" reduce-motion="{{ rm }}" demo="{{ demo }}" demo-key="{{ dk }}" hint-size="396px,420px"></dc-import>
+              </div>
+            </div>
+          </div>
+          <div style="display:flex;flex-direction:column;gap:8px">
+            <div style="font:600 10.5px/1 ui-monospace,Menlo,monospace;color:rgba(0,0,0,.45);letter-spacing:.4px">HIGH</div>
+            <div style="{{ themeVars }}position:relative;width:440px;border-radius:14px;background:{{ desk }};padding:20px 12px;box-sizing:border-box">
+              <div style="border-radius:16px;background:var(--panel-bg);border:0.5px solid var(--glass-stroke);padding:12px 12px 4px;box-sizing:border-box;box-shadow:var(--depth-base-shadow)">
+                <dc-import name="ApprovalCard" variant="c" example="{{ exHigh }}" fast="{{ fast }}" reduce-motion="{{ rm }}" demo="{{ demo }}" demo-key="{{ dk }}" hint-size="396px,420px"></dc-import>
+              </div>
+            </div>
+          </div>
+      </div>
+      <div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:24px;width:1360px;font:400 12.5px/1.55 -apple-system,system-ui,sans-serif;color:rgba(0,0,0,.68)">
+        <div><div style="font:600 11px/1 ui-monospace,Menlo,monospace;color:#1a1a1a;margin-bottom:8px;letter-spacing:.3px">IDEA</div>Leads with one plain sentence that says what happens to what. The exact action follows, then two lines: what can’t be undone and which permission it uses. Why, target and who asked sit behind a disclosure for low and medium, and are always open for high. Deny and Allow Once are two large equal buttons; Always Allow is a quieter text button below them. A thin bar along the bottom edge shows the time left.</div>
+        <div><div style="font:600 11px/1 ui-monospace,Menlo,monospace;color:#1a1a1a;margin-bottom:8px;letter-spacing:.3px">MOTION</div>The time bar shrinks linearly over 2:00. The disclosure opens with .snappy 250 ms. Touch ID swaps in for the buttons.<br><b style="color:#1a1a1a">Reduced Motion:</b> the bar steps once per second instead of gliding.</div>
+        <div><div style="font:600 11px/1 ui-monospace,Menlo,monospace;color:#1a1a1a;margin-bottom:8px;letter-spacing:.3px">SWIFTUI</div>Sentence: an <code>AttributedString</code> from the host’s structured fields, never free model text, so it can’t mislead. <code>DisclosureGroup</code> for details, forced open with <code>.disabled(true)</code> on high. Time bar: <code>ProgressView(timerInterval:countsDown: true)</code> styled linear. Always Allow: <code>.buttonStyle(.borderless)</code>.</div>
+      </div>
+    </div>
+  </div>
+  <p class="dv-next">Try next: "go with <a class="dv-oid" href="#1a">1a</a> but add the time bar from <a class="dv-oid" href="#1c">1c</a>" · "<a class="dv-oid" href="#1b">1b</a> without the table rules" · "on to surface 06, the terminal panel"</p>
+</section>
+</x-dc>
+<script type="text/x-dc" data-dc-script>
+class Component extends DCLogic {
+  state = { hi: 'rm', md: 'move', lo: 'mkdir', demo: 'pending', dk: 0, fast: false, rm: false, dark: false };
+  static L = "--fg-1:rgba(0,0,0,.85);--fg-2:rgba(0,0,0,.6);--fg-3:rgba(0,0,0,.3);--panel-bg:rgba(246,246,248,.8);--card-bg:rgba(255,255,255,.66);--input-bg:rgba(255,255,255,.9);--hover-bg:rgba(0,122,255,.08);--glass-stroke:rgba(60,60,67,.2);--glass-highlight:rgba(255,255,255,.4);--primary-blue:#007AFF;--success:#34C759;--warning:#FF9500;--danger:#FF3B30;--status-idle:#8E8E93;--status-thinking:#007AFF;--status-tool-call:#AF52DE;--status-streaming:#34C759;--status-complete:#34C759;--depth-base-shadow:0 12px 32px rgba(0,0,0,.22);--depth-surface-shadow:0 2px 8px rgba(0,0,0,.07);--depth-floating-shadow:0 9px 24px rgba(0,0,0,.16);--depth-surface-stroke:rgba(60,60,67,.14);--depth-floating-stroke:rgba(60,60,67,.22);color-scheme:light;";
+  static D = "--fg-1:rgba(255,255,255,.92);--fg-2:rgba(235,235,245,.66);--fg-3:rgba(235,235,245,.3);--panel-bg:rgba(34,34,37,.78);--card-bg:rgba(66,66,70,.5);--input-bg:rgba(44,44,47,.9);--hover-bg:rgba(10,132,255,.16);--glass-stroke:rgba(255,255,255,.13);--glass-highlight:rgba(255,255,255,.07);--primary-blue:#0A84FF;--success:#30D158;--warning:#FF9F0A;--danger:#FF453A;--status-idle:#98989D;--status-thinking:#0A84FF;--status-tool-call:#BF5AF2;--status-streaming:#30D158;--status-complete:#30D158;--depth-base-shadow:0 18px 44px rgba(0,0,0,.55);--depth-surface-shadow:0 3px 10px rgba(0,0,0,.3);--depth-floating-shadow:0 12px 28px rgba(0,0,0,.5);--depth-surface-stroke:rgba(255,255,255,.1);--depth-floating-stroke:rgba(255,255,255,.16);color-scheme:dark;";
+  renderVals() {
+    const S = this.state, seg = on => ({ bg: on ? '#fff' : 'transparent', fg: on ? '#1a1a1a' : 'rgba(0,0,0,.6)', sh: on ? '0 1px 2px rgba(0,0,0,.12)' : 'none' });
+    const pick = (key, list) => list.map(([k, label]) => ({ label, ...seg(S[key] === k), on: () => this.setState(p => ({ [key]: k, dk: p.dk + 1 })) }));
+    return {
+      exHigh: S.hi, exMedium: S.md, exLow: S.lo, demo: S.demo, dk: S.dk, fast: S.fast, rm: S.rm,
+      themeVars: S.dark ? Component.D : Component.L, desk: S.dark ? 'linear-gradient(160deg,#2B2F37,#141519)' : 'linear-gradient(160deg,#E7EAF0,#C9D0DB)',
+      highs: pick('hi', [['rm', 'rm -rf build/'], ['sudo', 'sudo'], ['keychain', 'Keychain'], ['buy', 'Purchase'], ['trash', '19 to Trash'], ['fda', 'Full Disk Access'], ['curl', 'curl | sh']]),
+      meds: pick('md', [['move', 'Move 38 files'], ['form', 'Submit on Canvas']]),
+      lows: pick('lo', [['mkdir', 'Create folder'], ['open', 'Open Keynote']]),
+      states: pick('demo', [['pending', 'Waiting'], ['auth', 'Touch ID'], ['expiring', 'Last 20 s'], ['once', 'Allowed Once'], ['always', 'Always Allowed'], ['denied', 'Denied'], ['expired', 'Timed Out']]),
+      clock: [{ label: 'Real Clock', ...seg(!S.fast), on: () => this.setState({ fast: false }) }, { label: 'Fast Clock', ...seg(S.fast), on: () => this.setState({ fast: true }) }],
+      themes: [{ label: 'Light', ...seg(!S.dark), on: () => this.setState({ dark: false }) }, { label: 'Dark', ...seg(S.dark), on: () => this.setState({ dark: true }) }],
+      motion: [{ label: 'Full Motion', ...seg(!S.rm), on: () => this.setState({ rm: false }) }, { label: 'Reduced Motion', ...seg(S.rm), on: () => this.setState({ rm: true }) }],
+    };
+  }
+}
+</script>
+</body>
+</html>

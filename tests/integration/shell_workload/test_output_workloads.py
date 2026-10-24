@@ -1,6 +1,10 @@
 """Workloads 3 and 5: large outputs and secrets in output, through the real pipeline:
 PTY → engine cap → app redaction (shell.done.output) → backend filter/redact/cap → model.
-The drawer (ShellState) is checked too: bounded, and redacted for natural output."""
+The drawer (ShellState) is checked too: bounded, and redacted for natural output.
+
+Ruling 82c / integration fix-up 84d (05d5f42): the drawer keeps rolling rather than freezing
+at 1 MiB. ``output_bytes`` is the total received; ``output`` holds the newest 1 MiB after one
+"[… earlier output omitted …]" line; ``display`` is the rendered tail of that."""
 
 from __future__ import annotations
 
@@ -20,6 +24,10 @@ pytestmark = pytest.mark.e2e_shell
 
 MODEL_LIMIT = 30_000
 ENGINE_CAP = 1_048_576
+#: ShellState.omittedMarker: the one line the drawer's held output starts with once it rolls.
+OMITTED_MARKER = "[… earlier output omitted …]\n"
+#: The last line of the 10 MB log: plain text, so redaction and ANSI stripping keep it as is.
+END_LINE = "END-OF-BUILD-LOG 7f3a\n"
 
 
 @pytest.fixture(scope="module")
@@ -39,24 +47,41 @@ def _drawer(world, turn) -> dict:
 
 
 def test_ten_megabytes_of_mixed_ansi_output(world, outdir, chat) -> None:
-    text = mixed_output(10 * 1024 * 1024)
+    text = mixed_output(10 * 1024 * 1024) + "\n" + END_LINE
     (outdir / "build.log").write_text(text)
     turn = run_one(world.app, chat, "cat build.log")
     response = turn.response
     assert turn.cards == [] and response["exit_code"] == 0
     output = response["output"]
     assert len(output) <= MODEL_LIMIT and " omitted] …" in output
-    assert response["truncated_bytes"] > 8_000_000  # past the drawer's 1 MB cap
+    assert response.get("truncated_bytes", 0) == 0  # raw model capture fits; drawer rolls
     assert response.get("output_truncated_bytes", 0) == 0  # model capture is independent
     assert response["output_omitted_bytes"] > 1_000_000
     assert "\x1b" not in output and "\x07" not in output  # control sequences stripped
+    # The drawer rolls (84d): every byte is counted, the newest 1 MiB is held after one
+    # marker line, and both the held text and what is drawn end at the real end.
     drawer = _drawer(world, turn)
-    assert drawer["output_bytes"] <= ENGINE_CAP and "bytes not shown" in drawer["display"]
+    held = drawer["output"]
+    held_bytes = len(held.encode())
+    assert drawer["output_bytes"] > 8_000_000  # the total received (redacted), not the cap
+    assert held_bytes <= ENGINE_CAP + len(OMITTED_MARKER.encode())
+    assert held.startswith(OMITTED_MARKER) and held.count(OMITTED_MARKER) == 1
+    assert held.endswith(END_LINE)
+    assert drawer["dropped_bytes"] + held_bytes - len(OMITTED_MARKER.encode()) == \
+        drawer["output_bytes"]
+    display = drawer["display"]
+    assert display.startswith("[… ") and "earlier bytes not shown here]" in display.split("\n")[0]
+    assert len(display.encode()) <= held_bytes
+    # A trailing "[… N bytes not shown]" notice (the engine's capture count) may follow it.
+    drawn = display.rsplit("\n[… ", 1)[0] + "\n" if display.endswith(" bytes not shown]") \
+        else display
+    assert drawn.endswith(END_LINE), display[-300:]
     rt = turn.records[-1].round_trip_ms
     world.record("large_output", "10MB_mixed_round_trip_ms", round(rt, 1))
     world.record("large_output", "10MB_engine_duration_ms", response["duration_ms"])
     world.record("large_output", "10MB_model_chars", len(output))
-    world.record("large_output", "10MB_drawer_bytes", drawer["output_bytes"])
+    world.record("large_output", "10MB_drawer_received_bytes", drawer["output_bytes"])
+    world.record("large_output", "10MB_drawer_held_bytes", held_bytes)
     assert rt < 10_000
 
 
@@ -67,10 +92,14 @@ def test_one_300_kb_line(world, outdir, chat) -> None:
     turn = run_one(world.app, chat, "cat bundle.min.js")
     output = turn.response["output"]
     assert turn.response["exit_code"] == 0
-    assert len(output) <= MODEL_LIMIT and "chars omitted]…" in output
-    assert output.startswith(line[:1000]) and output.rstrip("\n").endswith(line[-1000:])
+    # Task 6 retains this whole raw line within the 32 MiB budget, redacts it before
+    # selection, then bounds the model's view. Both ends remain available.
+    assert len(output) <= MODEL_LIMIT
+    assert output.startswith(line[:1000]) and output.rstrip().endswith(line[-1000:])
+    assert turn.response.get("output_truncated_bytes", 0) == 0
     drawer = _drawer(world, turn)
-    assert drawer["output_bytes"] <= 300_002
+    # output_bytes is the total received (84d); under 1 MiB nothing rolls away
+    assert drawer["output_bytes"] <= 300_002 and drawer["dropped_bytes"] == 0
     world.record("large_output", "300KB_line_round_trip_ms",
                  round(turn.records[-1].round_trip_ms, 1))
 

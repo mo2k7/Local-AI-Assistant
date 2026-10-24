@@ -1,0 +1,232 @@
+[
+  {
+    "id": "T00",
+    "file": "tasks/00-foundations.md",
+    "agent": "foundations",
+    "wave": 0,
+    "deps": [],
+    "owns": [
+      "ui/AIAgentUI/Views/Styles/Theme+Redesign.swift",
+      "ui/AIAgentUI/Views/Styles/Motion.swift",
+      "ui/AIAgentUI/Views/Components/Redesign/*",
+      "ui/Tests/AIAgentUITests/Redesign/T00/*"
+    ]
+  },
+  {
+    "id": "T01",
+    "file": "tasks/01-core-models.md",
+    "agent": "core-models",
+    "wave": 0,
+    "deps": [],
+    "owns": [
+      "ui/AIAgentUI/Models/Redesign/*",
+      "ui/AIAgentUI/Services/Journal/*",
+      "ui/AIAgentUI/Services/Permissions/*",
+      "ui/Tests/AIAgentUITests/Redesign/T01/*"
+    ]
+  },
+  {
+    "id": "T05",
+    "file": "tasks/05-approval-card.md",
+    "agent": "approval",
+    "wave": 1,
+    "deps": [
+      "T00",
+      "T01"
+    ],
+    "owns": [
+      "ui/AIAgentUI/Views/Approval/*",
+      "ui/Tests/AIAgentUITests/Redesign/T05/*",
+      "ui/Tests/AIAgentUITests/ApprovalTests/*"
+    ]
+  },
+  {
+    "id": "T02",
+    "file": "tasks/02-timeline-composer.md",
+    "agent": "timeline",
+    "wave": 1,
+    "deps": [
+      "T00",
+      "T01"
+    ],
+    "owns": [
+      "ui/AIAgentUI/Views/MainPanelView.swift",
+      "ui/AIAgentUI/Views/MainContentAreaView.swift",
+      "ui/AIAgentUI/Views/MainInputAreaView.swift",
+      "ui/AIAgentUI/Views/Timeline/*",
+      "ui/AIAgentUI/Views/Composer/*",
+      "ui/AIAgentUI/Views/Components/InputField.swift",
+      "ui/AIAgentUI/Views/Components/MessageListView.swift",
+      "ui/AIAgentUI/Views/Components/WelcomeView.swift",
+      "ui/Tests/AIAgentUITests/Redesign/T02/*"
+    ]
+  },
+  {
+    "id": "T10",
+    "file": "tasks/10-receipt.md",
+    "agent": "receipt",
+    "wave": 1,
+    "deps": [
+      "T00",
+      "T01"
+    ],
+    "owns": [
+      "ui/AIAgentUI/Views/Receipt/*",
+      "ui/AIAgentUI/Views/History/*",
+      "ui/Tests/AIAgentUITests/Redesign/T10/*"
+    ]
+  },
+  {
+    "id": "T11",
+    "file": "tasks/11-settings.md",
+    "agent": "settings",
+    "wave": 1,
+    "deps": [
+      "T00",
+      "T01"
+    ],
+    "owns": [
+      "ui/AIAgentUI/Views/Settings/*",
+      "ui/AIAgentUI/Views/InlineSettingsView.swift",
+      "ui/Tests/AIAgentUITests/Redesign/T11/*",
+      "ui/Tests/AIAgentUITests/SettingsSnapshotTests.swift"
+    ]
+  },
+  {
+    "id": "T03",
+    "file": "tasks/03-palette.md",
+    "agent": "palette",
+    "wave": 2,
+    "deps": [
+      "T00",
+      "T01",
+      "T02"
+    ],
+    "owns": [
+      "ui/AIAgentUI/Views/Palette/*",
+      "ui/Tests/AIAgentUITests/Redesign/T03/*"
+    ]
+  },
+  {
+    "id": "T04",
+    "file": "tasks/04-plan-review.md",
+    "agent": "plan-review",
+    "wave": 2,
+    "deps": [
+      "T00",
+      "T01",
+      "T05"
+    ],
+    "owns": [
+      "ui/AIAgentUI/Views/PlanReview/*",
+      "ui/Tests/AIAgentUITests/Redesign/T04/*"
+    ]
+  },
+  {
+    "id": "T06",
+    "file": "tasks/06-terminal.md",
+    "agent": "terminal",
+    "wave": 2,
+    "deps": [
+      "T00",
+      "T01",
+      "T05"
+    ],
+    "owns": [
+      "ui/AIAgentUI/Views/Shell/*",
+      "ui/Tests/AIAgentUITests/Redesign/T06/*",
+      "ui/Tests/AIAgentUITests/ShellTests/* (view-level tests only)"
+    ]
+  },
+  {
+    "id": "T07",
+    "file": "tasks/07-computer-use.md",
+    "agent": "computer-use",
+    "wave": 2,
+    "deps": [
+      "T00",
+      "T01",
+      "T05"
+    ],
+    "owns": [
+      "ui/AIAgentUI/Views/ComputerUse/Live/*",
+      "ui/Tests/AIAgentUITests/Redesign/T07/*",
+      "ui/Tests/AIAgentUITests/ComputerUseTests/* (view-level tests only)"
+    ]
+  },
+  {
+    "id": "T08",
+    "file": "tasks/08-notes.md",
+    "agent": "notes",
+    "wave": 2,
+    "deps": [
+      "T00",
+      "T01",
+      "T02"
+    ],
+    "owns": [
+      "ui/AIAgentUI/Views/Notes/*",
+      "ui/AIAgentUI/Views/NotesPanelView.swift",
+      "ui/AIAgentUI/Views/Components/FlashcardView.swift",
+      "ui/AIAgentUI/Views/Components/NoteMarkdownRenderer.swift",
+      "ui/AIAgentUI/Window/NotesPanelController.swift",
+      "ui/AIAgentUI/Window/NotesPanelController+Stub.swift",
+      "ui/Tests/AIAgentUITests/Redesign/T08/*"
+    ]
+  },
+  {
+    "id": "T09",
+    "file": "tasks/09-document-viewer.md",
+    "agent": "documents",
+    "wave": 2,
+    "deps": [
+      "T00",
+      "T01",
+      "T05"
+    ],
+    "owns": [
+      "ui/AIAgentUI/Views/DocumentViewer/*",
+      "ui/Tests/AIAgentUITests/Redesign/T09/*"
+    ]
+  },
+  {
+    "id": "T12",
+    "file": "tasks/12-onboarding.md",
+    "agent": "onboarding",
+    "wave": 2,
+    "deps": [
+      "T00",
+      "T01",
+      "T11"
+    ],
+    "owns": [
+      "ui/AIAgentUI/Views/Onboarding/*",
+      "ui/Tests/AIAgentUITests/Redesign/T12/*"
+    ]
+  },
+  {
+    "id": "T13",
+    "file": "tasks/13-integration-qa.md",
+    "agent": "integrator",
+    "wave": 3,
+    "deps": [
+      "T02",
+      "T03",
+      "T04",
+      "T05",
+      "T06",
+      "T07",
+      "T08",
+      "T09",
+      "T10",
+      "T11",
+      "T12"
+    ],
+    "owns": [
+      "ui/AIAgentUI/App/*",
+      "ui/AIAgentUI/Navigation/*",
+      "ui/AIAgentUI/Window/* (except NotesPanelController*)",
+      "ui/Tests/AIAgentUITests/Redesign/Integration/*"
+    ]
+  }
+]

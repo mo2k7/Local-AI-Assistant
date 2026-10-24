@@ -95,6 +95,9 @@ struct AgentPointerHighlight: Equatable, Identifiable {
     let id = UUID()
     let point: CGPoint
     let expiresAt: Date
+    /// A click landed here (tagged mouse event). Otherwise it is a target the agent
+    /// pointed at (`arrow_to`), drawn only once the cursor has moved on (Q-07-8).
+    var isClick = false
 }
 
 struct LiveOutline: Equatable {
@@ -102,7 +105,9 @@ struct LiveOutline: Equatable {
     /// The wire value (`purple` / `red`, or an unknown value kept verbatim).
     let colorName: String
 
-    var color: Color { colorName == "red" ? LiveOverlayPalette.red : LiveOverlayPalette.purple }
+    /// 1b (T07): the agent's own work is the blue accent; a target waiting for the
+    /// owner's answer (`red` on the wire) is orange.
+    var color: Color { colorName == "red" ? Theme.warning : Theme.accent }
 }
 
 struct GuardCard: Equatable {
@@ -204,6 +209,31 @@ struct GuardCard: Equatable {
         !lowRiskCategories.contains(normalizedCategory(category))
     }
 
+    /// 1b (T07): the card's risk tier. Every category that needs owner auth is
+    /// high (fail closed, like `requiresOwnerAuth`); send/submit and discard are
+    /// medium. No guard category is low: each one stops a consequential act.
+    static func risk(forCategory category: String) -> Risk {
+        requiresOwnerAuth(category: category) ? .high : .medium
+    }
+
+    /// The tier drawn on the card: the backend's `owner_auth` flag can only raise it.
+    var risk: Risk { ownerAuthRequired ? .high : GuardCard.risk(forCategory: category) }
+
+    /// The 1b card's band icon key (foundations/icons.md), by category.
+    var iconKey: String {
+        switch category {
+        case "shell": return "term"
+        case "delete": return "trash"
+        case "purchase": return "cart"
+        case "credential": return "key"
+        case "permission": return "shield"
+        case "settings": return "gear"
+        case "send_submit": return "send"
+        case "discard_unsaved": return "x"
+        default: return "pointer"
+        }
+    }
+
     /// The short reason shown by Touch ID / the password prompt: category verb
     /// only, never agent text.
     static func authReason(forCategory category: String) -> String {
@@ -287,6 +317,23 @@ struct GuardCard: Equatable {
         }
     }
 
+    /// The denied state's object: "you didn’t allow sending" (ComputerUse.copy.md). Category
+    /// words only, never agent text.
+    static func deniedPhrase(forCategory category: String) -> String {
+        switch category {
+        case "delete": return "deleting"
+        case "send_submit": return "sending"
+        case "purchase": return "the purchase"
+        case "unknown": return "the uncertain action"
+        case "shell": return "the shell command"
+        case "settings": return "the setting change"
+        case "discard_unsaved": return "discarding unsaved work"
+        case "permission": return "the permission"
+        case "credential": return "entering the secret"
+        default: return "this action"
+        }
+    }
+
     static func title(forCategory category: String) -> String {
         switch category {
         case "delete": return "Delete this?"
@@ -320,7 +367,7 @@ struct WhatGeometry: Equatable {
     func moreBelow(lineHeight: CGFloat = 14) -> String? {
         guard isMeasured, !endVisible else { return nil }
         let hidden = max(1, Int(((endMaxY - viewport) / lineHeight).rounded(.up)))
-        return "+\(hidden) more line\(hidden == 1 ? "" : "s") below — scroll to read it all"
+        return "+\(hidden) more line\(hidden == 1 ? "" : "s") below · scroll to read it all"
     }
 }
 
@@ -328,8 +375,156 @@ struct LiveControlButton: Equatable, Identifiable {
     let action: String
     let title: String
     var id: String { action }
-    /// Rendered with the white "Stop" style from the mockup.
     var isStop: Bool { action == "stop" }
+
+    /// 1b (T07) icon, from reference/ComputerUse.logic.md `btn(...)`.
+    var icon: IconKey? {
+        switch action {
+        case "pause": return .pause
+        case "resume", "hand_back", "step_go": return .play
+        case "step_skip": return .chevRight
+        case "take_over": return .hand
+        case "stop": return .stop
+        case "undo": return .undo
+        default: return nil
+        }
+    }
+
+    /// Tooltip (ComputerUse.copy.md where the prototype has one).
+    var help: String {
+        switch action {
+        case "pause": return "Pause after this action"
+        case "resume": return "The agent continues from where it stopped"
+        case "hand_back": return "The agent continues from where it stopped"
+        case "take_over": return "You drive; the agent watches"
+        case "stop": return "Stop the task · ⌘⌥Esc"
+        case "undo": return "Undo the last step, if it can be undone"
+        case "step_go": return "Do the proposed step"
+        case "step_skip": return "Skip the proposed step"
+        default: return ""
+        }
+    }
+}
+
+// MARK: - 1b presentation (T07)
+
+/// The overlay's one state colour: blue while the agent works, orange while it
+/// waits for the owner, grey while paused or stopped, green when done.
+enum LiveTone: Equatable, Sendable {
+    case running, waiting, paused, done, ended
+
+    var color: Color {
+        switch self {
+        case .running: return Theme.accent
+        case .waiting: return Theme.warning
+        case .paused, .ended: return Theme.statusIdle
+        case .done: return Theme.success
+        }
+    }
+}
+
+/// The bar's two text lines. `title` and `subtitle` are the overlay's own copy only;
+/// `agentText` is the agent's words (step text, summary), drawn marked as such (C33).
+struct LiveBarHeadline: Equatable {
+    let title: String
+    let subtitle: String
+    var agentText: LiveAgentText? = nil
+}
+
+/// Text the agent (or the host on its behalf) wrote, cleaned for the bar (C33).
+/// - Control, format, bidi and other invisible characters are removed; line breaks and
+///   tabs become spaces; whitespace runs collapse; capped at `maxLength` with "…".
+/// - Always drawn after an agent glyph, in quotes, in the secondary style; never as a
+///   title. Text that reads like the overlay's own status ("Paused", "You’re in
+///   control"…) is also prefixed "Agent says", so it can't pass for status.
+struct LiveAgentText: Equatable, Sendable {
+    let text: String
+    /// Matches or starts with one of the overlay's own status lines.
+    let imitatesStatus: Bool
+
+    static let maxLength = 120
+
+    /// Folded (lower-case, ’ → '), so "YOU'RE IN CONTROL" matches "You’re in control".
+    static let overlayStatusPrefixes: [String] = [
+        "paused", "you're in control", "you're driving", "stopped", "done",
+        "waiting for your approval", "waiting for you", "working", "planning next step",
+        "checking the next step", "waiting for the model", "agent working", "performing the next step",
+        "next step ready", "applying your correction", "closing correction", "editing correction",
+        "correction", "cancellation not confirmed", "denied", "you didn't allow", "time ran out",
+        "nothing runs", "nothing ran", "hand back", "take over", "ai agent", "move off the controls",
+        "sent · waiting", "starting", "step ",
+    ]
+
+    init?(_ raw: String) {
+        let cleaned = Self.clean(raw)
+        guard !cleaned.isEmpty else { return nil }
+        text = cleaned
+        let folded = Self.fold(cleaned).trimmingCharacters(in: CharacterSet(charactersIn: "\"“”'‘’«»`* "))
+        imitatesStatus = Self.overlayStatusPrefixes.contains { folded.hasPrefix($0) }
+    }
+
+    /// As drawn after the agent glyph.
+    var display: String { imitatesStatus ? "Agent says “\(text)”" : "“\(text)”" }
+
+    static func fold(_ s: String) -> String {
+        s.lowercased().replacingOccurrences(of: "’", with: "'").replacingOccurrences(of: "‘", with: "'")
+    }
+
+    static func clean(_ raw: String) -> String {
+        var out = String.UnicodeScalarView()
+        var lastWasSpace = true
+        for scalar in GuardText.removingInvisible(raw).unicodeScalars {
+            if CharacterSet.whitespacesAndNewlines.contains(scalar) {
+                if !lastWasSpace { out.append(" ") }
+                lastWasSpace = true
+            } else if scalar.value == 0xFFFD || GuardText.isInvisibleOrReordering(scalar) {
+                continue
+            } else {
+                out.append(scalar)
+                lastWasSpace = false
+            }
+        }
+        let trimmed = String(out).trimmingCharacters(in: .whitespaces)
+        guard trimmed.count > maxLength else { return trimmed }
+        return String(trimmed.prefix(maxLength - 1)).trimmingCharacters(in: .whitespaces) + "…"
+    }
+}
+
+/// One segment of the bar's progress strip / one checklist row's marker.
+enum LiveStepMark: Equatable {
+    case done, failed, skipped, pending
+    case current(LiveTone)
+}
+
+/// A guard the backend reports as denied (`guard_resolved` `deny` / `timeout`), shown as
+/// the denied state (C7). Display only: it offers nothing to click, and the backend never
+/// asks for the same target again this session (sticky denials).
+struct LiveDenial: Equatable, Identifiable {
+    let id: Int
+    let guardId: String
+    let category: String
+    /// No answer before the host's deadline (the host denied it).
+    let timedOut: Bool
+    /// The step it was asked during (`LiveStep.index`); nil before any step.
+    let stepIndex: Int?
+
+    /// "you didn’t allow sending" (ComputerUse.copy.md: "Stopped · you didn’t allow sending").
+    var reason: String {
+        timedOut ? "no answer in time" : "you didn’t allow \(GuardCard.deniedPhrase(forCategory: category))"
+    }
+    /// The checklist / notice line.
+    var title: String {
+        timedOut ? "Denied · no answer in time" : "You didn’t allow \(GuardCard.deniedPhrase(forCategory: category))"
+    }
+    static let detail = "Nothing ran. The agent won’t ask for this again."
+}
+
+/// One correction the owner sent, shown as a "You:" line under its step.
+struct LiveOwnerNote: Equatable, Identifiable {
+    let id: Int
+    /// The step it was sent during (`LiveStep.index`); nil before any step.
+    let stepIndex: Int?
+    let text: String
 }
 
 struct LiveModeChip: Equatable, Identifiable {
@@ -338,25 +533,6 @@ struct LiveModeChip: Equatable, Identifiable {
     let isOn: Bool
     /// The Guard chip is display-only (one guard level, spec §8a).
     let isSelectable: Bool
-}
-
-enum LiveOverlayPalette {
-    /// `#8b5cf6`
-    static let purple = Color(red: 0x8B / 255.0, green: 0x5C / 255.0, blue: 0xF6 / 255.0)
-    /// `#f43f5e`
-    static let red = Color(red: 0xF4 / 255.0, green: 0x3F / 255.0, blue: 0x5E / 255.0)
-    /// `#e11d48` — control bar while a guard is up.
-    static let barRed = Color(red: 0xE1 / 255.0, green: 0x1D / 255.0, blue: 0x48 / 255.0)
-    /// `#be123c`
-    static let deepRed = Color(red: 0xBE / 255.0, green: 0x12 / 255.0, blue: 0x3C / 255.0)
-    /// `#6d28d9`
-    static let deepPurple = Color(red: 0x6D / 255.0, green: 0x28 / 255.0, blue: 0xD9 / 255.0)
-    /// `#22c55e`
-    static let green = Color(red: 0x22 / 255.0, green: 0xC5 / 255.0, blue: 0x5E / 255.0)
-    /// `#c4b5fd`
-    static let lavender = Color(red: 0xC4 / 255.0, green: 0xB5 / 255.0, blue: 0xFD / 255.0)
-    /// `rgba(22,24,34,.92)`
-    static let panel = Color(red: 22 / 255.0, green: 24 / 255.0, blue: 34 / 255.0).opacity(0.92)
 }
 
 // MARK: - Model
@@ -406,6 +582,18 @@ final class LiveOverlayModel: ObservableObject {
     @Published private(set) var ask: LiveAsk?
     /// Bumped to ask the steer field to take keyboard focus (an `ask` arrived).
     @Published private(set) var steerFocusRequests = 0
+    /// 1b (T07): the owner's sent corrections, shown as "You:" lines in the checklist.
+    /// Display only; the text is the provenance-checked shadow buffer that was sent.
+    @Published private(set) var ownerNotes: [LiveOwnerNote] = []
+    /// Guards the backend reported denied this session (C7), oldest first. Display only.
+    @Published private(set) var denials: [LiveDenial] = []
+    /// The latest denial, until the agent moves on (a new guard or a new step). It
+    /// drives the denied state of the bar; there is no control to retry it (C7).
+    @Published private(set) var recentDenial: LiveDenial?
+    /// Bumped when a correction is sent ("Correction sent" toast, 2 s, display only).
+    @Published private(set) var correctionSentRevision = 0
+    static let maxOwnerNotes = 50
+    static let ownerNoteMaxCharacters = 300
 
     // Callbacks to the glue layer.
     /// `computer.control {action, mode?}`.
@@ -535,20 +723,20 @@ final class LiveOverlayModel: ObservableObject {
     /// Event number of the last click already used for an action (single use).
     private var consumedClick: Int?
 
-    static let clickRejectedNote = "Click not accepted — click the button with your mouse or trackpad."
+    static let clickRejectedNote = "Click not accepted · click the button with your mouse or trackpad."
     static let clickBeforeArmedNote = "The request changed during the click. Click Allow again."
-    static let pointerMovedNote = "Pointer moved unexpectedly — move onto the card and click again"
-    static let pointerMovedControlNote = "Pointer moved unexpectedly — move onto the control and click again"
+    static let pointerMovedNote = "Pointer moved unexpectedly · move onto the card and click again"
+    static let pointerMovedControlNote = "Pointer moved unexpectedly · move onto the control and click again"
     static let invisibleRemovedNote = "Invisible characters removed"
-    static let steerRejectedNote = "Not sent — press Return in the box, or click Send, yourself."
-    static let steerTaintedNote = "The text changed without your typing — please type it again"
+    static let steerRejectedNote = "Not sent · press Return in the box, or click Send, yourself."
+    static let steerTaintedNote = "The text changed without your typing · please type it again"
     static let scrollHint = "Scroll with the trackpad or mouse wheel to read to the end"
     static let steerFieldMaxLines = 4
     static let steerMaxCharacters = 2_000
     static let steerShortenedNote = "Message shortened to 2000 characters"
     enum SteerResult: Equatable { case sent, refused, taintedCleared }
-    static let truncatedNote = "Command shortened by the agent backend — Allow is disabled."
-    static let offDisplayNote = "Target is on another display — Allow is disabled."
+    static let truncatedNote = "Command shortened by the agent backend · Allow is disabled."
+    static let offDisplayNote = "Target is on another display · Allow is disabled."
 
     static let maxSteps = 200
 
@@ -599,29 +787,30 @@ final class LiveOverlayModel: ObservableObject {
     var barTitle: String {
         if isFinished { return "Done" }
         if state == "paused" { return "Paused" }
-        if state == "taken_over" { return "You're driving — agent is watching" }
+        if state == "taken_over" { return "You’re driving · agent is watching" }
         if feedbackStatus == "sending" { return "Applying your correction…" }
         if feedbackStatus == "cancelling" { return "Closing correction…" }
-        if feedbackRetryingCancel { return "Cancellation not confirmed — Cancel to retry, or Stop" }
-        if feedbackStatus == "error" { return "Correction not delivered — Send to retry, or Stop" }
-        if feedbackStatus == "editing" { return "Editing correction — agent is paused" }
+        if feedbackRetryingCancel { return "Cancellation not confirmed · Cancel to retry, or Stop" }
+        if feedbackStatus == "error" { return "Correction not delivered · Send to retry, or Stop" }
+        if feedbackStatus == "editing" { return "Editing correction · agent is paused" }
         if handoffPending { return "Move off the controls, then hold still to continue" }
         let base: String
         if guardCard != nil {
-            base = "Paused — needs your OK"
+            base = "Paused · needs your OK"
         } else {
             switch state {
             case "running":
                 switch currentPhase {
                 case "planning": base = phaseElapsed >= 15 ? "Waiting for the model · \(phaseElapsed)s" : "Planning next step"
                 case "checking": base = "Checking the next step"
-                case "acting": base = "Performing the next step"
-                default: base = "Agent working"
+                // C33: the title is always the overlay's own status. The agent's words for
+                // the action go in the subtitle, marked as agent text (`barHeadline`).
+                default: base = "Working"
                 }
             case "paused": base = "Paused"
-            case "awaiting_step": base = "Next step ready — Go or Skip"
-            case "awaiting_guard": base = "Paused — needs your OK"
-            case "taken_over": base = "You're driving — agent is watching"
+            case "awaiting_step": base = "Next step ready · Go or Skip"
+            case "awaiting_guard": base = "Paused · needs your OK"
+            case "taken_over": base = "You’re driving · agent is watching"
             case "stopped": base = "Stopped"
             default: base = state
             }
@@ -629,25 +818,34 @@ final class LiveOverlayModel: ObservableObject {
         return listening ? base + " · listening" : base
     }
 
+    /// The current step's text: the agent's own words for what it is doing. Cleaned and
+    /// capped (`LiveAgentText`); shown only in the bar's subtitle, marked as agent text,
+    /// never as the title (C33). nil when the host sent none.
+    var stepAgentText: LiveAgentText? {
+        guard let step = currentStep ?? steps.last else { return nil }
+        return LiveAgentText(step.text)
+    }
+
     var controlButtons: [LiveControlButton] {
         if isFinished { return [] }
-        let undo = LiveControlButton(action: "undo", title: "↶ Undo")
-        let takeOver = LiveControlButton(action: "take_over", title: "✋ Take over")
-        let stop = LiveControlButton(action: "stop", title: "■ Stop")
+        let undo = LiveControlButton(action: "undo", title: "Undo")
+        let takeOver = LiveControlButton(action: "take_over", title: "Take Over")
+        let stop = LiveControlButton(action: "stop", title: "Stop")
         if handoffPending { return [takeOver, stop] }
         if guardCard != nil { return [undo, takeOver, stop] }
         switch state {
         case "running":
-            return [LiveControlButton(action: "pause", title: "⏸ Pause"), undo, takeOver, stop]
+            return [LiveControlButton(action: "pause", title: "Pause"), undo, takeOver, stop]
         case "paused":
-            return [LiveControlButton(action: "resume", title: "▶ Resume"), undo, takeOver, stop]
+            // 1b: the owner hands control back ("Hand Back"); the backend action is `resume`.
+            return [LiveControlButton(action: "resume", title: "Hand Back"), undo, takeOver, stop]
         case "awaiting_step":
-            return [LiveControlButton(action: "step_go", title: "▶ Go"),
-                    LiveControlButton(action: "step_skip", title: "⏭ Skip"), undo, takeOver, stop]
+            return [LiveControlButton(action: "step_go", title: "Go"),
+                    LiveControlButton(action: "step_skip", title: "Skip"), undo, takeOver, stop]
         case "awaiting_guard":
             return [undo, takeOver, stop]
         case "taken_over":
-            return [LiveControlButton(action: "hand_back", title: "↩ Hand back"), stop]
+            return [LiveControlButton(action: "hand_back", title: "Hand Back"), stop]
         case "stopped":
             return []
         default:
@@ -680,6 +878,188 @@ final class LiveOverlayModel: ObservableObject {
         !isFinished && ["running", "awaiting_step", "awaiting_guard"].contains(state)
     }
 
+    // MARK: 1b presentation (T07) — display only, derived from the `ui` events
+
+    /// Waiting on the owner: a guard card, or a proposed step (Go / Skip).
+    var isWaitingForOwner: Bool {
+        guardCard != nil || state == "awaiting_guard" || state == "awaiting_step"
+    }
+
+    /// The overlay's state colour (bar ring and edge, cursor, current step).
+    var tone: LiveTone {
+        if isFinished { return .done }
+        if state == "stopped" { return .ended }
+        if isWaitingForOwner { return .waiting }
+        if state == "paused" || state == "taken_over" || handoffPending { return .paused }
+        if ["editing", "sending", "cancelling", "error"].contains(feedbackStatus ?? "") { return .paused }
+        return .running
+    }
+
+    /// The bar's ring pulses only while the agent is working.
+    var isActivelyRunning: Bool { tone == .running }
+
+    /// The owner holds the controls: the "You’re in control" banner with Hand Back.
+    var showsInControlBanner: Bool { !isFinished && (state == "taken_over" || state == "paused") }
+
+    /// The banner's Hand Back: `hand_back` after a take-over, `resume` after Pause.
+    var handBackControlButton: LiveControlButton? {
+        controlButtons.first { $0.action == "hand_back" || $0.action == "resume" }
+    }
+
+    /// 1-based position of the current step (or of the last step once nothing is open).
+    var currentStepNumber: Int? {
+        if let current = currentStep, let at = steps.firstIndex(of: current) { return at + 1 }
+        return steps.isEmpty ? nil : steps.count
+    }
+
+    var doneStepCount: Int { steps.filter { $0.status == "done" }.count }
+
+    /// "Step N": the overlay's own position line. The agent plans as it goes, so there is
+    /// no honest total ("of M") to show. The step's text is agent text (`stepAgentText`).
+    var stepLine: String {
+        currentStepNumber.map { "Step \($0)" } ?? "Starting"
+    }
+
+    /// The bar's two lines. C33: `title` and `subtitle` are only ever the overlay's own
+    /// copy; anything the agent or host wrote (step text, summary) is `agentText`, drawn
+    /// after an agent glyph, in quotes, in the secondary style.
+    var barHeadline: LiveBarHeadline {
+        let number = currentStepNumber
+        if isFinished {
+            let title = steps.isEmpty ? "Done" : "Done · \(steps.count) step\(steps.count == 1 ? "" : "s")"
+            return LiveBarHeadline(title: title, subtitle: "", agentText: summary.flatMap(LiveAgentText.init))
+        }
+        if state == "stopped" {
+            // Denied state (C7, ComputerUse.copy.md "Stopped · you didn’t allow sending").
+            if let denial = recentDenial {
+                return LiveBarHeadline(title: "Stopped · \(denial.reason)",
+                                       subtitle: "It didn’t run, and nothing after this point ran.")
+            }
+            return LiveBarHeadline(title: number.map { "Stopped at step \($0)" } ?? "Stopped",
+                                   subtitle: "Nothing after this point ran.")
+        }
+        // Pause and Take Over both hand the owner the controls (ComputerUse.logic.md:211).
+        if state == "taken_over" || (state == "paused" && feedbackStatus == nil && !handoffPending) {
+            return LiveBarHeadline(title: "Paused · you’re in control", subtitle: inControlText)
+        }
+        if guardCard != nil || state == "awaiting_guard" {
+            return LiveBarHeadline(title: "Waiting for your approval", subtitle: stepLine, agentText: stepAgentText)
+        }
+        return LiveBarHeadline(title: barTitle, subtitle: stepLine, agentText: stepAgentText)
+    }
+
+    /// The banner's (and the paused bar's) explanation.
+    var inControlText: String {
+        currentStepNumber.map {
+            "The agent stopped at step \($0) and won’t touch anything until you hand back."
+        } ?? "The agent stopped and won’t touch anything until you hand back."
+    }
+
+    /// The bar's equal-width row: every control except Undo, which lives in the checklist.
+    var barControlButtons: [LiveControlButton] { controlButtons.filter { $0.action != "undo" } }
+
+    /// Undo (when the current state offers it), shown in the checklist card.
+    var undoControlButton: LiveControlButton? { controlButtons.first { $0.action == "undo" } }
+
+    /// Checklist / progress marker for one step.
+    func stepMark(_ step: LiveStep) -> LiveStepMark {
+        switch step.status {
+        case "done": return .done
+        case "failed": return .failed
+        case "skipped": return .skipped
+        default:
+            if state == "stopped" {
+                // The step that was running stays open (unstruck); only the steps after
+                // it are struck. After a denial the denied step is struck too
+                // (ComputerUse.logic.md:218, 233-235).
+                guard let stoppedAt = steps.first(where: \.isOpen)?.index else { return .skipped }
+                if step.index < stoppedAt { return .pending }
+                if step.index == stoppedAt { return recentDenial == nil ? .pending : .skipped }
+                return .skipped
+            }
+            if step.index == currentStep?.index {
+                return .current(step.status == "proposed" ? .waiting : tone)
+            }
+            return .pending
+        }
+    }
+
+    /// The bar's progress strip: one segment per step (the latest 24).
+    var progressSegments: [LiveStepMark] {
+        if steps.isEmpty { return [isFinished ? .done : .current(tone)] }
+        return steps.suffix(24).map(stepMark)
+    }
+
+    /// The checklist's 3 pt progress bar, 0…1.
+    var checklistProgress: Double {
+        if isFinished { return 1 }
+        guard !steps.isEmpty else { return 0 }
+        return Double(doneStepCount) / Double(steps.count)
+    }
+
+    var checklistTitle: String { taskText.isEmpty ? "Computer use" : taskText }
+
+    var checklistSubtitle: String {
+        let number = currentStepNumber
+        if isFinished { return "Done · \(doneStepCount) of \(steps.count)" }
+        if state == "stopped" { return "Stopped · \(doneStepCount) of \(steps.count) done" }
+        if state == "taken_over" || state == "paused" {
+            return number.map { "Paused · step \($0)" } ?? "Paused"
+        }
+        if isWaitingForOwner { return number.map { "Waiting for you · step \($0)" } ?? "Waiting for you" }
+        return number.map { "Step \($0)" } ?? "Starting"
+    }
+
+    /// The agent cursor's label after "AI Agent · ".
+    var agentCursorLabel: String {
+        switch tone {
+        case .paused: return "Paused · you’re in control"
+        case .waiting: return "Waiting for you"
+        default: return agentCursor?.label ?? ""
+        }
+    }
+
+    /// The correction field's placeholder (ComputerUse.copy.md).
+    var correctionPlaceholder: String {
+        if state == "taken_over" || state == "paused" { return "Tell it what to do differently when you hand back…" }
+        if guardCard?.category == "send_submit" { return "Tell it what to change before sending…" }
+        return "Tell the agent what to change…"
+    }
+
+    /// The field's push-to-talk hint (voice status when voice is unavailable).
+    var voiceHint: String {
+        if listening { return "listening…" }
+        return voiceStatus == "Hold fn to talk" ? "hold fn to talk" : voiceStatus
+    }
+
+    /// The correction field and its controls show until the session ends.
+    var showsCorrectionField: Bool { !isFinished && state != "stopped" }
+
+    static let correctionSentNote = "Correction sent · applies from the next action"
+
+    /// A correction left the field: show it under its step (display only).
+    private func recordOwnerNote(_ text: String) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        let shown = trimmed.count > Self.ownerNoteMaxCharacters
+            ? String(trimmed.prefix(Self.ownerNoteMaxCharacters)) + "…" : trimmed
+        let note = LiveOwnerNote(id: (ownerNotes.last?.id ?? 0) + 1,
+                                 stepIndex: (currentStep ?? steps.last)?.index, text: shown)
+        ownerNotes = Array((ownerNotes + [note]).suffix(Self.maxOwnerNotes))
+        correctionSentRevision += 1
+    }
+
+    /// Notes sent during `stepIndex` (nil = before the first step).
+    func ownerNotes(forStep stepIndex: Int?) -> [LiveOwnerNote] {
+        ownerNotes.filter { $0.stepIndex == stepIndex }
+    }
+
+    #if DEBUG
+    /// Previews only: show a "You:" note without sending anything. Notes are display
+    /// state; the send path (`submitSteer`) keeps its real-input provenance.
+    func debugPreviewAddOwnerNote(_ text: String) { recordOwnerNote(text) }
+    #endif
+
     func agentPointerMoved(to point: CGPoint) {
         guard point.x.isFinite, point.y.isFinite else { return }
         if let last = agentPointer, hypot(last.x - point.x, last.y - point.y) < 4 { return }
@@ -689,16 +1069,26 @@ final class LiveOverlayModel: ObservableObject {
     func agentPointerClicked(at point: CGPoint) {
         guard point.x.isFinite, point.y.isFinite else { return }
         agentCursor = LiveArrow(point: point, label: "")
-        highlightAgentPoint(point)
+        highlightAgentPoint(point, isClick: true)
     }
 
-    private func highlightAgentPoint(_ point: CGPoint) {
+    private func highlightAgentPoint(_ point: CGPoint, isClick: Bool = false) {
         let instant = now()
         var recent = agentPointerHighlights.filter {
             $0.expiresAt > instant && hypot($0.point.x - point.x, $0.point.y - point.y) >= 4
         }
-        recent.append(AgentPointerHighlight(point: point, expiresAt: instant.addingTimeInterval(1.4)))
+        recent.append(AgentPointerHighlight(point: point, expiresAt: instant.addingTimeInterval(1.4), isClick: isClick))
         agentPointerHighlights = Array(recent.suffix(4))
+    }
+
+    /// The target rings to draw (display only): every click marker, and a pointed-at
+    /// target only once the cursor has left it. The 1b cursor already rings the point it
+    /// is on, so a second 48 pt ring there would double it (Q-07-8).
+    var visibleAgentPointerHighlights: [AgentPointerHighlight] {
+        let at = agentCursor?.point
+        return agentPointerHighlights.filter { highlight in
+            highlight.isClick || at.map { hypot($0.x - highlight.point.x, $0.y - highlight.point.y) >= 4 } ?? true
+        }
     }
 
     var countdownText: String {
@@ -744,6 +1134,8 @@ final class LiveOverlayModel: ObservableObject {
         submittedAskID = nil; pendingFeedbackPhase = nil
         steerClearRequested()
         ask = nil; ownerInputNote = nil; ownerInputLimitation = nil
+        ownerNotes = []
+        denials = []; recentDenial = nil
     }
 
     private func applyAsk(_ p: [String: Any]) {
@@ -800,6 +1192,8 @@ final class LiveOverlayModel: ObservableObject {
             return
         }
         let step = LiveStep(index: index, text: text ?? "", status: status ?? "planning")
+        // A new step: the agent has moved on from the denied action.
+        if state != "stopped" { recentDenial = nil }
         let insertAt = steps.firstIndex(where: { $0.index > index }) ?? steps.endIndex
         steps.insert(step, at: insertAt)
         if steps.count > Self.maxSteps { steps.removeFirst(steps.count - Self.maxSteps) }
@@ -863,6 +1257,7 @@ final class LiveOverlayModel: ObservableObject {
         // reset `answered`, arming or the countdown).
         if guardCard?.guardId == id { return }
         cancelOwnerAuth()      // a replaced card's prompt is void
+        recentDenial = nil     // the agent moved on to a new question
         var listed: Set<String> = ["deny"]  // Deny is always offered (I3)
         if let raw = p["buttons"] as? [Any] {
             for case let b as String in raw where GuardCard.knownButtons.contains(b) { listed.insert(b) }
@@ -943,7 +1338,33 @@ final class LiveOverlayModel: ObservableObject {
     private func applyGuardResolved(_ p: [String: Any]) {
         guard let id = LivePayload.text(p["guard_id"], max: 128), let card = guardCard, card.guardId == id
         else { return }
+        // C7: a denial (the owner's Deny, or the host's default-deny at the deadline) gets a
+        // denied state. Display only: nothing here can re-ask; the backend refuses a
+        // re-proposal of the same target for the session (sticky denials). `cancelled`
+        // (stop, take-over, pause, undo) and approvals show nothing.
+        let decision = LivePayload.text(p["decision"], max: 32)
+        if decision == "deny" || decision == "timeout" {
+            let denial = LiveDenial(id: (denials.last?.id ?? 0) + 1, guardId: id, category: card.category,
+                                    timedOut: decision == "timeout",
+                                    stepIndex: (currentStep ?? steps.last)?.index)
+            denials = Array((denials + [denial]).suffix(Self.maxDenials))
+            recentDenial = denial
+        }
         clearGuard()
+    }
+
+    static let maxDenials = 20
+
+    /// The bar's denied note while the session goes on (when it stops, the bar's
+    /// headline carries it). nil while a new card is up or once the agent moved on.
+    var deniedNotice: String? {
+        guard let denial = recentDenial, guardCard == nil, !isFinished, state != "stopped" else { return nil }
+        return "\(denial.title) · \(LiveDenial.detail)"
+    }
+
+    /// Denials asked during `stepIndex` (nil = before the first step).
+    func denials(forStep stepIndex: Int?) -> [LiveDenial] {
+        denials.filter { $0.stepIndex == stepIndex }
     }
 
     private func clearGuard() {
@@ -1472,10 +1893,10 @@ final class LiveOverlayModel: ObservableObject {
         onGuard?(card.guardId, true, scope)
     }
 
-    static let commandMissingNote = "Command missing — can't approve"
+    static let commandMissingNote = "Command missing · can't approve"
     static let rightsUnreadNote = "Scroll to the end of the details to read every right this command gets"
 
-    static let shellNotApprovedNote = "Not approved — this command can't be allowed. Deny it, or ask for a different one."
+    static let shellNotApprovedNote = "Not approved · this command can't be allowed. Deny it, or ask for a different one."
 
     static let authNotAppliedNote = "Approval not applied: this request is no longer valid."
 
@@ -1494,7 +1915,7 @@ final class LiveOverlayModel: ObservableObject {
         }
     }
 
-    static let ownerAuthFailedNote = "Not approved — Touch ID or password didn't succeed. Allow again or Deny."
+    static let ownerAuthFailedNote = "Not approved · Touch ID or password didn't succeed. Allow again or Deny."
 
     static func notArmedNote(_ card: GuardCard) -> String {
         if card.isRunShell, card.rawShellCommand == nil { return commandMissingNote }
@@ -1536,7 +1957,8 @@ final class LiveOverlayModel: ObservableObject {
                 steerNotice = "Shorten the correction to \(Self.steerMaxCharacters) characters."
                 return .refused
             }
-            if submittedFeedback == nil {
+            let firstSubmit = submittedFeedback == nil
+            if firstSubmit {
                 submittedFeedback = raw
                 submittedAskID = ask?.id
             }
@@ -1544,10 +1966,14 @@ final class LiveOverlayModel: ObservableObject {
             pendingFeedbackPhase = "submit"
             feedbackStatus = "sending"
             onFeedback?("submit", id, sent, submittedAskID)
+            // A retry of the same transaction is not a second correction.
+            if firstSubmit { recordOwnerNote(sent) }
         } else {
             steerClearRequested()
             if raw.count > Self.steerMaxCharacters { steerNotice = Self.steerShortenedNote }
-            onSteer?("type", String(raw.prefix(Self.steerMaxCharacters)), nil)
+            let sent = String(raw.prefix(Self.steerMaxCharacters))
+            onSteer?("type", sent, nil)
+            recordOwnerNote(sent)
         }
         return .sent
     }
@@ -1990,12 +2416,14 @@ enum LiveOverlayGeometry {
         let ownerZone = ownerPointer.map { CGRect(x: $0.x - 24, y: $0.y - 24, width: 48, height: 48) }
         let blocked = avoiding.map { $0.insetBy(dx: -8, dy: -8) }
             + pointZones + (ownerZone.map { [$0] } ?? [])
+        // 1b: the bar lives at the bottom centre; it first tries the bottom corners,
+        // then the top of the screen.
         let candidates = [
-            CGPoint(x: bounds.minX, y: bounds.minY),
-            CGPoint(x: bounds.maxX - current.width, y: bounds.minY),
-            CGPoint(x: bounds.midX - current.width / 2, y: bounds.maxY - current.height),
             CGPoint(x: bounds.minX, y: bounds.maxY - current.height),
             CGPoint(x: bounds.maxX - current.width, y: bounds.maxY - current.height),
+            CGPoint(x: bounds.midX - current.width / 2, y: bounds.minY),
+            CGPoint(x: bounds.minX, y: bounds.minY),
+            CGPoint(x: bounds.maxX - current.width, y: bounds.minY),
         ]
         func overlap(_ frame: CGRect) -> CGFloat {
             work.reduce(0) { sum, area in
@@ -2018,6 +2446,17 @@ enum LiveOverlayGeometry {
     /// above, then beside it), always fully on screen, never over the
     /// `avoiding` rects (control bar, task panel) and, if at all possible,
     /// never over the target itself (fix I2).
+    /// Where `AgentCursorView` draws its label for a cursor centred on `point`: the 34 pt
+    /// ring's top-left plus (30, 30), 20 high, as wide as the text (capped at 260). The
+    /// width is a generous estimate (600 11 pt, plus icon and padding), never too small.
+    static func agentCursorLabelRect(at point: CGPoint, label: String) -> CGRect {
+        let text = label.isEmpty ? "AI Agent" : "AI Agent · \(label)"
+        let width = min(AgentCursorView.labelMaxWidth, CGFloat(text.count) * 7 + 11 + 5 + 14)
+        let origin = CGPoint(x: point.x - AgentCursorView.size / 2 + AgentCursorView.labelOffset,
+                             y: point.y - AgentCursorView.size / 2 + AgentCursorView.labelOffset)
+        return CGRect(origin: origin, size: CGSize(width: width, height: AgentCursorView.labelHeight))
+    }
+
     static func guardCardOrigin(
         target: CGRect?, card: CGSize, screen: CGSize, avoiding: [CGRect] = []
     ) -> CGPoint {

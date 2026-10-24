@@ -152,19 +152,30 @@ def test_git_writes_get_the_right_card(world, history, chat) -> None:
     track = run_one(app, chat, "git checkout -b trk --track origin/main", owner=[("once", True)])
     assert [c["requires_owner_auth"] for c in track.cards] == [True]
     assert track.runs[0]["extra_write_paths"] == [config]
-    assert "set up to track 'origin/main'" in track.response["output"]
-    assert git(history.path, "config", "branch.trk.remote", home=world.home).strip() == "origin"
+    # Ruling 78f addendum 2: this fixture's origin is a LOCAL bare repository, so a branch
+    # may not record it as its remote; the app restores the config after the run.
+    assert "the git config was restored" in track.response.get("refused", ""), track.response
+    with pytest.raises(RuntimeError):
+        git(history.path, "config", "branch.trk.remote", home=world.home)
     no_auth = run_one(app, chat, "git branch --track trk2 origin/release/1.x",
                       owner=[("once", False)])
     assert [c["requires_owner_auth"] for c in no_auth.cards] == [True] and no_auth.runs == []
 
 
-def test_git_blame_is_carded(world, history, chat) -> None:
-    """Observed: `git blame` is not on the hardened read list (it prints file contents
-    the Ruling 59 filter can't section), so it gets an ordinary card."""
-    turn = run_one(world.app, chat, "git blame README.md", owner=[("once", False)])
-    assert [c["reasons"] for c in turn.cards] == [["runs git blame"]]
+def test_git_blame_of_a_path_is_card_less(world, history, chat) -> None:
+    """Ruling 76b (+ addendum): `git blame <path>` inside the allowed folders, with no
+    repository base change, runs card-less in the hardened form; a sensitive path or a
+    changed base still gets a card."""
+    turn = run_one(world.app, chat, "git blame README.md")
+    assert turn.cards == [], turn.cards
     assert turn.response["ok"] is True and "# history" in turn.response["output"]
+    (run,) = turn.runs
+    assert run["command"].startswith("git -c core.fsmonitor= -c core.hooksPath=/dev/null")
+    assert run["command"].endswith("blame -- README.md")
+    carded = run_one(world.app, chat, "git blame config/.env", owner=[("deny", False)])
+    assert [c["reasons"] for c in carded.cards] == [["reads sensitive file"]]
+    based = run_one(world.app, chat, "git -C . blame README.md", owner=[("deny", False)])
+    assert len(based.cards) == 1
 
 
 # ----------------------------------------------------------------- workload 2: hostile repo
