@@ -95,6 +95,27 @@ struct SurfaceWiringTests {
         #expect(content.contains(".environment(\\.openTerminalPanel, { AppNavigation.shared.openFullWindow(tab: .terminal) })"))
     }
 
+    // The composer's quick action and /terminal, and the palette's row, promise "Live commands
+    // and history". Setting the drawer flag shows nothing until the shell has activity (the
+    // drawer renders only then), so every one of them must open the full window's Terminal tab.
+    @Test func everyOpenTerminalPanelActionOpensTheTerminalTab() throws {
+        for file in ["Views/MainInputAreaView.swift", "Views/Palette/PaletteLiveHost.swift"] {
+            let source = try IntegrationSource.read(file)
+            #expect(source.contains("openTerminal: { AppNavigation.shared.openFullWindow(tab: .terminal) }"), "\(file)")
+            #expect(!source.contains("isDrawerOpen = true"), "\(file)")
+        }
+    }
+
+    // The menus show ⌘J for Open Terminal Panel, so ⌘J must really be bound (exactly ⌘J).
+    @Test func commandJIsTheTerminalShortcut() {
+        let j = UInt16(KeyCode.j.rawValue)
+        #expect(AppDelegate.isTerminalShortcut(keyCode: j, modifiers: [.command]))
+        #expect(!AppDelegate.isTerminalShortcut(keyCode: j, modifiers: [.command, .shift]))
+        #expect(!AppDelegate.isTerminalShortcut(keyCode: j, modifiers: [.command, .option]))
+        #expect(!AppDelegate.isTerminalShortcut(keyCode: j, modifiers: []))
+        #expect(!AppDelegate.isTerminalShortcut(keyCode: UInt16(KeyCode.k.rawValue), modifiers: [.command]))
+    }
+
     // MARK: Document viewer prompt (T09 Q1)
 
     @Test func theViewerSendsThroughTheSamePromptPath() throws {

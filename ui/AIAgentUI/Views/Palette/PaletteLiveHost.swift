@@ -159,7 +159,7 @@ enum PaletteLiveSource {
                     MainActor.assumeIsolated { done(note.title) }
                 }
             },
-            openTerminal: { shellState.isDrawerOpen = true },
+            openTerminal: { AppNavigation.shared.openFullWindow(tab: .terminal) },
             clearMessages: { appState.clearMessages() },
             openSettings: openSettings)
     }
