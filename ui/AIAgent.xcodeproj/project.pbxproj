@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		89A6B357971458D9E7C3F3E0 /* LiveActionExecutorFinderTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 909A27EDC2DC14CEE9E950E1 /* LiveActionExecutorFinderTests.swift */; };
 		C134FE2948661B777D17CD41 /* ToolCallContinuityTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B0A86128A9D6CC77B325145D /* ToolCallContinuityTests.swift */; };
 		F0349F5D5C7B3C5B026A8C5A /* ToolCallContinuity.swift in Sources */ = {isa = PBXBuildFile; fileRef = A3B8508561C5D6B16EB1A049 /* ToolCallContinuity.swift */; };
 		0A82534CA7562CACF24F764B /* ToolCallContinuity.swift in Sources */ = {isa = PBXBuildFile; fileRef = A3B8508561C5D6B16EB1A049 /* ToolCallContinuity.swift */; };
@@ -602,6 +603,7 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
+		909A27EDC2DC14CEE9E950E1 /* LiveActionExecutorFinderTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveActionExecutorFinderTests.swift; sourceTree = "<group>"; };
 		B0A86128A9D6CC77B325145D /* ToolCallContinuityTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ToolCallContinuityTests.swift; sourceTree = "<group>"; };
 		A3B8508561C5D6B16EB1A049 /* ToolCallContinuity.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ToolCallContinuity.swift; sourceTree = "<group>"; };
 		E76597D57D794E35FDBD34A2 /* UntrustedReference.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UntrustedReference.swift; sourceTree = "<group>"; };
@@ -1893,6 +1895,7 @@
 		EE1D390A02FF74BBAB746903 /* ComputerUseTests */ = {
 			isa = PBXGroup;
 			children = (
+				909A27EDC2DC14CEE9E950E1 /* LiveActionExecutorFinderTests.swift */,
 				D43142C08C850DD2A50E331A /* AXElementMapFakeTreeTests.swift */,
 				C91F4EC247A5A8D95672AE2D /* AXElementMapTests.swift */,
 				9DBC911343E10B2320D20961 /* AgentPointerMotionTests.swift */,
@@ -2726,6 +2729,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				89A6B357971458D9E7C3F3E0 /* LiveActionExecutorFinderTests.swift in Sources */,
 				C134FE2948661B777D17CD41 /* ToolCallContinuityTests.swift in Sources */,
 				EA4D51F4DBE8A1052C3343CF /* ShellFinalWaveTests.swift in Sources */,
 				87DF9C8F8CC58779487AF362 /* ShellBareRepoPlantTests.swift in Sources */,

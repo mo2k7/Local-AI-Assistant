@@ -1422,6 +1422,13 @@ struct LiveActionExecutor: Sendable {
             .map { URL(fileURLWithPath: $0, isDirectory: true) }
     }
 
+    /// System apps outside the app folders that open_app may still open, each by its exact
+    /// bundle path. Only Finder: it lives in /System/Library/CoreServices next to things the
+    /// agent must never launch (System Events, Installer, …), so that folder is never searched.
+    static var explicitSystemApps: [URL] {
+        [URL(fileURLWithPath: "/System/Library/CoreServices/Finder.app", isDirectory: true)]
+    }
+
     /// Ruling 55c: roots whose direct subfolders may also hold apps (one level,
     /// e.g. `/Applications/Adobe Photoshop 2026/Adobe Photoshop 2026.app`).
     static var nestedAppRoots: [URL] {
@@ -1453,9 +1460,10 @@ struct LiveActionExecutor: Sendable {
     /// (a) as a bundle identifier through LaunchServices, or (b) by enumerating
     /// the `.app` bundles in `dirs` and matching their file name,
     /// `CFBundleName` or `CFBundleDisplayName` exactly (case-insensitive).
-    /// Either way the bundle must resolve directly inside one of `dirs`.
+    /// Either way the bundle must resolve directly inside one of `dirs`, or be exactly one of
+    /// `explicitApps` (matched by its own names; its folder is never searched).
     static func resolveApp(
-        named name: String, in dirs: [URL], nestedIn nestedRoots: [URL] = [],
+        named name: String, in dirs: [URL], nestedIn nestedRoots: [URL] = [], explicitApps: [URL] = [],
         bundleLookup: (String) -> URL? = { NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) }
     ) -> URL? {
         guard isSafeAppName(name) else { return nil }
@@ -1463,9 +1471,11 @@ struct LiveActionExecutor: Sendable {
         func real(_ u: URL) -> String { u.standardizedFileURL.resolvingSymlinksInPath().path }
         let allowed = Set(dirs.map(real))
         let roots = Set(nestedRoots.map(real))
+        let explicit = Set(explicitApps.map(real))
         func inside(_ url: URL) -> URL? {
             let resolved = url.standardizedFileURL.resolvingSymlinksInPath()
             guard resolved.pathExtension == "app" else { return nil }
+            if explicit.contains(resolved.path) { return resolved }
             let parent = resolved.deletingLastPathComponent()
             if allowed.contains(parent.path) { return resolved }
             // One subfolder level below a nested root (Ruling 55c).
@@ -1479,16 +1489,23 @@ struct LiveActionExecutor: Sendable {
             let subs = (try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: [.isDirectoryKey])) ?? []
             folders += subs.filter { $0.pathExtension != "app" && (try? $0.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true }
         }
+        func matches(_ app: URL) -> Bool {
+            let info = Bundle(url: app)?.infoDictionary
+                ?? NSDictionary(contentsOf: app.appendingPathComponent("Contents/Info.plist")) as? [String: Any]
+            let names = [app.deletingPathExtension().lastPathComponent,
+                         info?["CFBundleName"] as? String, info?["CFBundleDisplayName"] as? String]
+            return names.contains(where: { $0?.caseInsensitiveCompare(wanted) == .orderedSame })
+        }
         for dir in folders {
             guard let items = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else { continue }
             for app in items where app.pathExtension == "app" {
-                let info = Bundle(url: app)?.infoDictionary
-                    ?? NSDictionary(contentsOf: app.appendingPathComponent("Contents/Info.plist")) as? [String: Any]
-                let names = [app.deletingPathExtension().lastPathComponent,
-                             info?["CFBundleName"] as? String, info?["CFBundleDisplayName"] as? String]
-                guard names.contains(where: { $0?.caseInsensitiveCompare(wanted) == .orderedSame }) else { continue }
+                guard matches(app) else { continue }
                 if let ok = inside(app) { return ok }
             }
+        }
+        // Explicitly allowed apps: only those exact bundles (never their folders).
+        for app in explicitApps where fm.fileExists(atPath: app.path) && matches(app) {
+            if let ok = inside(app) { return ok }
         }
         return nil
     }
@@ -1497,13 +1514,15 @@ struct LiveActionExecutor: Sendable {
     static func launchApp(
         named name: String, isHalted: @Sendable () -> Bool,
         directories: [URL] = appDirectories, nestedRoots: [URL] = nestedAppRoots,
+        explicitApps: [URL] = explicitSystemApps,
         open: @Sendable (URL) async throws -> Void = { url in
             _ = try await NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration())
         }
     ) async -> String? {
         if isHalted() || Task.isCancelled { return stoppedOpenError }
         guard isSafeAppName(name) else { return "That is not a valid app name; nothing was opened." }
-        guard let url = resolveApp(named: name, in: directories, nestedIn: nestedRoots) else {
+        guard let url = resolveApp(named: name, in: directories, nestedIn: nestedRoots,
+                                   explicitApps: explicitApps) else {
             return "No app named \"\(name.trimmingCharacters(in: .whitespaces))\" was found in the Applications folders."
         }
         guard isAllowedAppURL(url, ownBundleURL: Bundle.main.bundleURL, ownBundleID: Bundle.main.bundleIdentifier,
