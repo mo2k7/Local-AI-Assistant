@@ -10,7 +10,9 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from agent_host.adapters.tools._path_security import normalize_user_path, path_within_roots
+from agent_host.adapters.tools._path_security import (
+    PathRefused, default_blocked_set, normalize_user_path, path_within_roots,
+)
 from agent_host.adapters.tools.files.operation_engine import FileOperationEngine, _GuardStop
 from agent_host.adapters.tools.files.plan import FilePlanBuilder
 from agent_host.adapters.tools.files import protected as _protected
@@ -18,6 +20,7 @@ from agent_host.adapters.tools.files.protected import live_git_hook
 from agent_host.adapters.tools.files.sensitive import sensitive_read
 from agent_host.adapters.tools.files.undo import UndoStore, fingerprint
 from agent_host.contracts.types.approval import ApprovalRequest
+from agent_host.contracts.ports.roots import BlockedSet
 from agent_host.contracts.types.result import Failure
 
 
@@ -154,13 +157,17 @@ class FileChanges:
     def __init__(
         self, roots: Sequence[Path], *, plan_store: Any, operation_journal: Any = None,
         home: Path | None = None,
+        blocked: BlockedSet | None = None,
     ):
+        self._blocked = blocked if blocked is not None else default_blocked_set()
         self.roots = tuple(roots)
         self.home = (home if home is not None else Path.home()).expanduser().resolve()
         self.store = plan_store
-        self.builder = FilePlanBuilder(plan_store=self.store, allowed_roots=roots)
+        self.builder = FilePlanBuilder(plan_store=self.store, allowed_roots=roots,
+                                       blocked=self._blocked)
         self.engine = FileOperationEngine(
-            plan_store=self.store, allowed_roots=roots, operation_journal=operation_journal
+            plan_store=self.store, allowed_roots=roots, operation_journal=operation_journal,
+            blocked=self._blocked,
         )
         self.undo = UndoStore()
         # Ruling 81a (third addendum): the engine asks before every single mutation.
@@ -172,9 +179,10 @@ class FileChanges:
         self.completed: dict[str, dict[str, Any]] = {}
 
     def path(self, raw: str, *, exists: bool = True) -> Path:
-        result = normalize_user_path(raw, allowed_roots=self.roots, must_exist=exists)
+        result = normalize_user_path(raw, allowed_roots=self.roots, must_exist=exists,
+                                     blocked=self._blocked)
         if isinstance(result, Failure):
-            raise ValueError(result.error.message)
+            raise PathRefused(result.error)
         if result.value in self.roots:
             raise ValueError("The allowed root itself cannot be changed")
         return result.value
@@ -201,9 +209,11 @@ class FileChanges:
             snapshot: dict[Path, tuple | None] = {}
             for op in proposed["ops"]:
                 source = self.path(op["src"], exists=False)
+                self.engine._check_blocked_tree(source)
                 snapshot[source] = fingerprint(source)
                 if op.get("dest"):
                     destination = self.path(op["dest"], exists=False)
+                    self.engine._check_blocked_tree(destination)
                     if destination == source or destination.is_relative_to(source):
                         raise ValueError("Destination cannot be the source or inside it")
                     if live_git_hook(destination, directory=_is_dir(source)):
@@ -387,8 +397,12 @@ class FileChanges:
                 except ValueError:
                     written = requested  # a fail-policy conflict: the op won't run
                 for root in dict.fromkeys((requested, written)):
+                    self.engine._check_blocked(root)
                     for relative, _link in entries:
                         target = _under(root, relative)
+                        # Both roots are normalized above. This card pre-check must
+                        # cover future child names; the engine re-resolves before I/O.
+                        self.engine._check_blocked_key(target)
                         if self._planted_hook(root, relative, directory=folders[relative]):
                             refusals.append(LIVE_HOOK_REFUSAL.format(path=_display(str(target))))
                         elif self._entry_protected(root, relative, directory=folders[relative]):
@@ -428,6 +442,7 @@ class FileChanges:
         the allowed folders, a planted live hook, or a protected path the approved card
         did not show (Ruling 81a, fourth addendum; Ruling 83c for repos)."""
         path = _under(root, relative)
+        self.engine._check_blocked(path)
         if not path_within_roots(path, self.roots):
             raise _GuardStop(f"{_display(str(path))} resolves outside the allowed folders")
         if created and self._planted_hook(root, relative, directory=directory, target=path):
@@ -591,9 +606,10 @@ class FileChanges:
             result = normalize_user_path(
                 raw, allowed_roots=self.roots, must_exist=False,
                 operate_on_symlink_path=True, check_target_root=False,
+                blocked=self._blocked,
             )
             if isinstance(result, Failure):
-                raise ValueError(result.error.message)
+                raise PathRefused(result.error)
             if result.value in self.roots:
                 raise ValueError("The allowed root itself cannot be changed")
             return result.value
@@ -626,7 +642,7 @@ class FileChanges:
             if source.exists() or not source.parent.is_dir():
                 raise ValueError("Folder already exists or its parent is missing")
             self.engine._journal({"phase": "before_mutation", "op": action, "path": str(source)})
-            source.mkdir()
+            self.engine.create_folder(source)
             token = self.undo.add(action, source)
             self.engine._journal({"phase": "after_mutation", "op": action, "path": str(source)})
             return {"ok": True, "path": str(source), "undo_token": token}
@@ -684,6 +700,11 @@ class FileChanges:
             raise ValueError(PROTECTED_DIRECT_REFUSAL.format(path=_display(str(destination))))
 
     def reverse(self, token: str) -> dict[str, Any]:
+        pending = self.undo.records.get(token)
+        if pending is not None:
+            self.engine._check_blocked_tree(pending.path)
+            if pending.original is not None:
+                self.engine._check_blocked(pending.original)
         record = self.undo.get(token)
         current = self.item_path(str(record.path))
         if record.original is not None:

@@ -65,6 +65,7 @@ final class ShellIPCHandler {
         let allowedRoots: [String]
         let home: String
         let basePath: String
+        let hardDeniedWrites: [String]
     }
 
     typealias SessionFactory = (SessionConfig) -> any ShellEngineSession
@@ -73,7 +74,8 @@ final class ShellIPCHandler {
     static let productionSession: SessionFactory = { config in
         ShellSession(sessionId: config.sessionId,
                      allowedRoots: config.allowedRoots.map { URL(fileURLWithPath: $0, isDirectory: true) },
-                     home: URL(fileURLWithPath: config.home, isDirectory: true), path: config.basePath)
+                     home: URL(fileURLWithPath: config.home, isDirectory: true), path: config.basePath,
+                     hardDeniedWrites: config.hardDeniedWrites.map { URL(fileURLWithPath: $0) })
     }
 
     /// Output chunks waiting behind an unanswered send are merged up to this size.
@@ -422,7 +424,8 @@ final class ShellIPCHandler {
     /// existing session was replaced because its roots, home or base PATH changed.
     private func sessionEntry(for request: ShellRunPayload) -> (SessionEntry, reset: Bool) {
         let config = SessionConfig(sessionId: request.sessionId, allowedRoots: request.allowedRoots,
-                                   home: request.home, basePath: request.basePath)
+                                   home: request.home, basePath: request.basePath,
+                                   hardDeniedWrites: request.hardDeniedWrites)
         var reset = false
         if let existing = sessions[request.sessionId] {
             if existing.config == config { return (existing, false) }
@@ -591,6 +594,7 @@ struct ShellRunPayload {
     let allowedRoots: [String]
     let home: String
     let basePath: String
+    let hardDeniedWrites: [String]
     /// Informational: the cwd the backend classified against.
     let cwd: String?
     let run: ShellRunRequest
@@ -616,6 +620,8 @@ struct ShellRunPayload {
         guard let command = payload["command"] as? String else { return refuse("invalid command") }
         guard let roots = payload["allowed_roots"] as? [String], roots.allSatisfy(isAbsolute)
         else { return refuse("invalid allowed_roots") }
+        guard let hardDenied = ShellWire.hardDeniedWrites(payload["hard_denied_writes"])
+        else { return refuse("missing or invalid backend install protection; update the backend") }
         guard let home = payload["home"] as? String, isAbsolute(home) else { return refuse("invalid home") }
         guard let basePath = payload["base_path"] as? String, !basePath.isEmpty, !basePath.contains("\0")
         else { return refuse("invalid base_path") }
@@ -673,6 +679,7 @@ struct ShellRunPayload {
         run.gitArgv = gitArgv
         run.sharedTextRule = true      // Ruling 82a: the backend carded it under the same rule
         return .success(ShellRunPayload(sessionId: sessionId, allowedRoots: roots, home: home, basePath: basePath,
+                                        hardDeniedWrites: hardDenied,
                                         cwd: payload["cwd"] as? String, run: run))
     }
 

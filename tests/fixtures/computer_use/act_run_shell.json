@@ -18,6 +18,7 @@
       "/Users/me/proj"
     ],
     "home": "/Users/me",
-    "base_path": "/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+    "base_path": "/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin",
+    "hard_denied_writes": ["/Users/me/Developer/ai-agent", "/Users/me/Developer/ai-agent/.venv"]
   }
 }

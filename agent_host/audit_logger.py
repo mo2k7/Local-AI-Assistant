@@ -21,11 +21,10 @@ from typing import Any, Dict, Optional
 
 from agent_host.redaction import redact_value
 
-logger = logging.getLogger(__name__)
-
-
 # Canonical definition in contracts/types/errors.py; re-exported for backward compat.
 from agent_host.contracts.types.errors import AuditLogError  # noqa: F401
+
+logger = logging.getLogger(__name__)
 
 
 class EventType(str, Enum):

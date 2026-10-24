@@ -132,7 +132,7 @@ def harness(monkeypatch, tmp_path: Path):
     return SimpleNamespace(config=config, home=home, tmp=tmp_path)
 
 
-async def _start(h, *, capabilities=("shell",)):
+async def _start(h, *, capabilities=("shell", "shell.install_protection.v1")):
     run_task = asyncio.create_task(
         main_module.run_server(config=h.config, host="127.0.0.1", port=8765, verbose=False)
     )
@@ -497,7 +497,10 @@ async def test_computer_use_run_shell_gets_the_chat_shells_sandbox_and_redactor(
         assert context.sandbox_payload() == {
             "allowed_roots": shell_client.allowed_roots, "home": shell_client.home,
             "base_path": shell_client.base_path,
+            "hard_denied_writes": list(shell_client.hard_denied_writes),
         }
+        assert shell_client.hard_denied_writes
+        assert context.hard_denied_writes == shell_client.hard_denied_writes
         key = "sk-proj-FaKe0123456789abcdefXYZFaKe0123456789abcdefXYZFa"
         assert context.redact(f"\x1b[1mok\x1b[0m\nKEY={key}\n") == (
             "ok\nKEY=[REDACTED:openai_api_key]\n")

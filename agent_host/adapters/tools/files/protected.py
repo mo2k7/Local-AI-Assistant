@@ -31,11 +31,11 @@ from __future__ import annotations
 
 import os
 import stat
-from collections.abc import Sequence
 from functools import lru_cache
 from pathlib import Path
 
 from agent_host.adapters.tools.shell.classifier import git_dir_write_allowed
+from agent_host.contracts.ports.roots import cloud_relative as cloud_relative
 
 PROTECTED_REASON = (
     "writes a protected location (git internals or hooks, ~/Library, home dotfiles or "
@@ -77,20 +77,6 @@ def _is_git_dir_name(name: str) -> bool:
 MOBILE_DOCUMENTS = "mobile documents"
 ICLOUD_DRIVE = "com~apple~clouddocs"
 CLOUD_STORAGE = "cloudstorage"
-
-
-def cloud_relative(relative_to_home: Sequence[str]) -> bool:
-    """``~/<relative_to_home>`` (folded components; any slice that starts at ``library``
-    works) is in one of the two cloud places (Ruling 84c addendum): the iCloud Drive
-    folder ``~/Library/Mobile Documents/com~apple~CloudDocs`` (itself and all inside it),
-    or the inside of a provider folder, ``~/Library/CloudStorage/<provider>/...``. A
-    provider folder itself, the bare ``CloudStorage`` folder, ``Mobile Documents`` and
-    every other container in it are not."""
-    if len(relative_to_home) < 3 or relative_to_home[0] != "library":
-        return False
-    if relative_to_home[1] == MOBILE_DOCUMENTS:
-        return relative_to_home[2] == ICLOUD_DRIVE
-    return relative_to_home[1] == CLOUD_STORAGE and len(relative_to_home) >= 4
 
 
 def protected_destination(path: Path | str, home: Path | str, *,

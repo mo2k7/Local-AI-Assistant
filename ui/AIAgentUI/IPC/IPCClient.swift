@@ -323,6 +323,10 @@ final class IPCClient: ObservableObject {
     
     /// Whether currently streaming a response
     @Published private(set) var isStreaming: Bool = false
+    /// Optional features of this authenticated backend; empty while disconnected.
+    @Published private(set) var backendFeatures: Set<String> = []
+
+    func supports(_ feature: String) -> Bool { backendFeatures.contains(feature) }
 
     /// Whether a live cancellation request is waiting for backend acknowledgement.
     @Published private(set) var isCancellationPending: Bool = false
@@ -537,6 +541,7 @@ final class IPCClient: ObservableObject {
     /// Disconnects from the Python backend
     func disconnect() {
         isAuthenticatedTransport = false
+        backendFeatures = []
         negotiatedProtocolVersion = nil
         isConnected = false
         isCancellationPending = false
@@ -878,6 +883,9 @@ final class IPCClient: ObservableObject {
     /// `capabilities`: the names to report (the manifest's, read fresh, when nil).
     func registerDevice(_ manifest: DeviceBridgeManifest,
                         capabilities: [String]? = nil) async throws -> IPCRegisteredDevice {
+        let names = (capabilities ?? manifest.capabilityNames).filter { name in
+            supports(ShellCapabilities.installProtection) || !(name == "shell" || name.hasPrefix("shell."))
+        }
         let content = try await sendRPC(
             method: "device.register",
             params: [
@@ -885,7 +893,7 @@ final class IPCClient: ObservableObject {
                 "platform": AnyCodable(manifest.platform),
                 "device_name": AnyCodable(manifest.deviceName),
                 "app_version": AnyCodable(manifest.appVersion),
-                "capabilities": AnyCodable(capabilities ?? manifest.capabilityNames),
+                "capabilities": AnyCodable(names),
                 "supported_tools": AnyCodable(manifest.supportedTools),
             ]
         )
@@ -1104,6 +1112,7 @@ final class IPCClient: ObservableObject {
         rotationToken = auth.rotationToken
 
         isAuthenticatedTransport = true
+        backendFeatures = featureSet
         negotiatedProtocolVersion = auth.protocolVersion
         isConnected = true
         lastError = nil
@@ -1127,6 +1136,7 @@ final class IPCClient: ObservableObject {
             
         case .disconnected:
             isAuthenticatedTransport = false
+            backendFeatures = []
             negotiatedProtocolVersion = nil
             isConnected = false
             isStreaming = false
@@ -1144,6 +1154,7 @@ final class IPCClient: ObservableObject {
             
         case .failed(let error):
             isAuthenticatedTransport = false
+            backendFeatures = []
             negotiatedProtocolVersion = nil
             isConnected = false
             isStreaming = false

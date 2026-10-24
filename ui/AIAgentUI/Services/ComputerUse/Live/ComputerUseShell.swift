@@ -89,6 +89,7 @@ final class ComputerUseShell: @unchecked Sendable {
         let allowedRoots: [String]
         let home: String
         let basePath: String
+        let hardDeniedWrites: [String]
 
         /// nil unless `raw` is `{allowed_roots: [absolute path], home: absolute
         /// path, base_path: non-empty string}` with no NUL anywhere (the same
@@ -97,10 +98,11 @@ final class ComputerUseShell: @unchecked Sendable {
             guard let object = raw as? [String: Any] else { return nil }
             func isAbsolute(_ path: String) -> Bool { path.hasPrefix("/") && !path.contains("\0") }
             guard let roots = object["allowed_roots"] as? [String], roots.allSatisfy(isAbsolute),
+                  let hardDenied = ShellWire.hardDeniedWrites(object["hard_denied_writes"]),
                   let home = object["home"] as? String, isAbsolute(home),
                   let basePath = object["base_path"] as? String, !basePath.isEmpty, !basePath.contains("\0")
             else { return nil }
-            return Sandbox(allowedRoots: roots, home: home, basePath: basePath)
+            return Sandbox(allowedRoots: roots, home: home, basePath: basePath, hardDeniedWrites: hardDenied)
         }
     }
 
@@ -110,7 +112,8 @@ final class ComputerUseShell: @unchecked Sendable {
     static let production: Factory = { sessionId, sandbox in
         ShellSession(sessionId: sessionId,
                      allowedRoots: sandbox.allowedRoots.map { URL(fileURLWithPath: $0, isDirectory: true) },
-                     home: URL(fileURLWithPath: sandbox.home, isDirectory: true), path: sandbox.basePath)
+                     home: URL(fileURLWithPath: sandbox.home, isDirectory: true), path: sandbox.basePath,
+                     hardDeniedWrites: sandbox.hardDeniedWrites.map { URL(fileURLWithPath: $0) })
     }
 
     static let noSandboxError = "shell commands are unavailable: the backend sent no sandbox for this command; "

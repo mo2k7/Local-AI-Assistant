@@ -53,7 +53,7 @@ class World:
     app: HarnessApp
     owner: Owner
     metrics: dict[str, Any] = field(default_factory=dict)
-    capabilities: list[str] = field(default_factory=lambda: ["shell"])
+    capabilities: list[str] = field(default_factory=lambda: ["shell", "shell.install_protection.v1"])
 
     def record(self, section: str, key: str, value: Any) -> None:
         """A measured number or observation for the evidence report."""

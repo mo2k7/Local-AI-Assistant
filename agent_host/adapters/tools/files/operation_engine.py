@@ -23,8 +23,10 @@ from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
 from agent_host.adapters.tools._path_security import (
-    normalize_user_path,
+    PathRefused, blocked_failure, default_blocked_set, normalize_user_path,
 )
+from agent_host.contracts.ports.roots import BlockedSet
+from agent_host.adapters.tools.files.io import open_directory, open_regular
 from agent_host.contracts.types.errors import AgentError, ErrorCode
 from agent_host.contracts.types.result import Failure, Result, Success
 
@@ -57,7 +59,9 @@ class FileOperationEngine:
         plan_store: Any,
         allowed_roots: Sequence[Path],
         operation_journal: Any | None = None,
+        blocked: BlockedSet | None = None,
     ) -> None:
+        self._blocked = blocked if blocked is not None else default_blocked_set()
         self._plan_store = plan_store
         self._allowed_roots: list[Path] = [
             r.expanduser().resolve(strict=False) for r in allowed_roots
@@ -133,6 +137,8 @@ class FileOperationEngine:
         """Execute the files tool, returning Success or Failure."""
         try:
             return self._execute_inner(arguments)
+        except PathRefused as exc:
+            return Failure(exc.error)
         except Exception as exc:
             return Failure(
                 AgentError(
@@ -198,27 +204,50 @@ class FileOperationEngine:
         Returns the final trash path on success.
         Raises ``OSError`` if all candidates fail.
         """
-        src_resolved = src_path.resolve(strict=False)
+        self._check_blocked_tree(src_path)
         move_errors: list[OSError] = []
 
         for trash_dir in self._trash_directory_candidates(src_path=src_path):
+            parent = trash = source = -1
             try:
-                trash_dir.mkdir(parents=True, exist_ok=True)
-                trash_resolved = trash_dir.resolve(strict=False)
-            except OSError as exc:
+                # H3: create just the private Trash entry under a held safe parent.
+                # A symlinked Trash is never resolved or used, even as a fallback.
+                self._check_blocked(trash_dir)
+                parent = _open_dir(trash_dir.parent)
+                try:
+                    os.mkdir(trash_dir.name, 0o700, dir_fd=parent)
+                except FileExistsError:
+                    pass
+                status = os.stat(trash_dir.name, dir_fd=parent, follow_symlinks=False)
+                if not stat.S_ISDIR(status.st_mode) or status.st_uid != os.getuid():
+                    raise PermissionError("Trash must be a real directory owned by this user")
+                trash = _open_dir(trash_dir.name, parent)
+                source = _open_dir(src_path.parent)
+                kernel_source = _fd_path(source) / src_path.name
+                self._check_blocked_tree(kernel_source)
+                if _fd_path(source) == _fd_path(trash):
+                    return kernel_source
+                # Exclusive rename is atomic and never overwrites a collision or
+                # copies then unlinks owner data. EXDEV tries the root-local Trash.
+                for attempt in range(_TRASH_COLLISION_ATTEMPTS + 1):
+                    name = src_path.name if attempt == 0 else f"{src_path.name}-{uuid.uuid4().hex}"
+                    destination = _fd_path(trash) / name
+                    self._check_blocked(destination)
+                    try:
+                        _rename_excl(source, src_path.name, trash, name)
+                        return destination
+                    except FileExistsError:
+                        continue
+                raise FileExistsError("Trash has too many filename collisions")
+            except (OSError, _GuardStop) as exc:
+                if isinstance(exc, _GuardStop):
+                    exc = OSError(str(exc))
                 move_errors.append(exc)
                 continue
-
-            if src_resolved.parent == trash_resolved:
-                return src_resolved
-
-            destination = self._next_available_trash_path(src_path.name, trash_dir=trash_dir)
-            try:
-                shutil.move(str(src_path), str(destination))
-                return destination
-            except OSError as exc:
-                move_errors.append(exc)
-                continue
+            finally:
+                for descriptor in (source, trash, parent):
+                    if descriptor >= 0:
+                        os.close(descriptor)
 
         if move_errors:
             raise move_errors[-1]
@@ -505,6 +534,7 @@ class FileOperationEngine:
                 must_exist=False,
                 operate_on_symlink_path=is_link_op,
                 check_target_root=not is_link_op,
+                blocked=self._blocked,
             )
             if isinstance(src_path_result, Failure):
                 failures += 1
@@ -528,6 +558,7 @@ class FileOperationEngine:
                     dest_raw,
                     allowed_roots=self._allowed_roots,
                     must_exist=False,
+                    blocked=self._blocked,
                 )
                 if isinstance(dest_path_result, Failure):
                     failures += 1
@@ -596,7 +627,7 @@ class FileOperationEngine:
                 else:
                     raise _OpError(f"Unsupported operation kind: {op_kind}")
 
-            except _GuardStop as stop_exc:
+            except (_GuardStop, PathRefused) as stop_exc:
                 failures += 1
                 results.append(
                     {
@@ -680,8 +711,84 @@ class FileOperationEngine:
     # ------------------------------------------------------------------
 
     def _guard(self, op_kind: str, src: Path, dest: Path | None, overwrite: bool) -> None:
+        self._check_blocked_tree(src)
+        if dest is not None:
+            self._check_blocked(dest)
+            if overwrite:
+                self._check_blocked_tree(dest)
         if self._write_guard is not None:
             self._write_guard(op_kind, src, dest, overwrite)
+
+    def _check_blocked(self, path: Path) -> None:
+        lexical = Path(os.path.normpath(path))
+        hit = self._blocked.match(str(lexical))
+        if hit is None:
+            hit = self._blocked.match(str(path.resolve(strict=False)))
+        if hit is not None:
+            raise PathRefused(blocked_failure(lexical, hit).error)
+
+    def _check_blocked_key(self, path: Path) -> None:
+        """Deny-side probe of a canonical entry; full resolution stays at I/O boundaries."""
+        if hit := self._blocked.match(str(path)):
+            raise PathRefused(blocked_failure(path, hit).error)
+
+    def _check_blocked_tree(self, path: Path) -> None:
+        """Refuse an ancestor operation before inspecting any denied descendant."""
+        self._check_blocked(path)
+        try:
+            status = path.lstat()
+        except FileNotFoundError:
+            return
+        if not stat.S_ISDIR(status.st_mode):
+            return
+        top = _open_dir(path)
+        try:
+            count = 0
+            for _current, directories, names, directory in os.fwalk(".", dir_fd=top):
+                current = _fd_path(directory)
+                self._check_blocked(current)
+                # The directory fd already proves every parent. Resolve only links;
+                # resolving every ordinary child repeats a full parent walk per entry.
+                with os.scandir(directory) as listing:
+                    for entry in listing:
+                        count += 1
+                        if count > _MOVED_TREE_MAX_ENTRIES:
+                            raise _GuardStop("Too many items to check every blocked path")
+                        child = current / entry.name
+                        self._check_blocked_key(child)
+                        if entry.is_symlink():
+                            self._check_blocked(child)
+        finally:
+            os.close(top)
+
+    def create_folder(self, path: Path) -> None:
+        """Create one folder relative to its held parent; no string-based mkdir."""
+        parent = _open_dir(path.parent)
+        try:
+            actual = _fd_path(parent) / path.name
+            self._guard("create_folder", actual, actual, False)
+            os.mkdir(path.name, dir_fd=parent)
+        finally:
+            os.close(parent)
+
+    def _prepare_parents(self, kind: str, source: Path, destination: Path) -> None:
+        """Create missing parents without following a replaced intermediate link."""
+        directory = os.open("/", _DIR_FLAGS)
+        try:
+            for name in destination.parent.parts[1:]:
+                try:
+                    child = os.open(name, _DIR_FLAGS, dir_fd=directory)
+                except FileNotFoundError:
+                    actual = _fd_path(directory) / name
+                    self._guard(kind, source, actual, False)
+                    if os.fstat(directory).st_uid != os.getuid():
+                        raise _GuardStop("Cannot create folders in a directory owned by another user")
+                    os.mkdir(name, dir_fd=directory)
+                    child = os.open(name, _DIR_FLAGS, dir_fd=directory)
+                os.close(directory)
+                directory = child
+        finally:
+            os.close(directory)
 
     def _apply_move_rename(
         self,
@@ -769,7 +876,7 @@ class FileOperationEngine:
                 "dest": str(resolved_dest),
             }
         )
-        resolved_dest.parent.mkdir(parents=True, exist_ok=True)
+        self._prepare_parents(op_kind, src_path, resolved_dest)
 
         def verify(kernel_src: Path, kernel_dest: Path) -> None:
             self._guard(op_kind, kernel_src, kernel_dest, False)
@@ -778,6 +885,9 @@ class FileOperationEngine:
 
         def check_entry(written: Path, removed: Path | None, relative: Path,
                         directory: bool) -> None:
+            self._check_blocked(written)
+            if removed is not None:
+                self._check_blocked(removed)
             if entry_guard is not None:
                 entry_guard(op_kind, written, removed, relative, directory)
 
@@ -904,7 +1014,7 @@ class FileOperationEngine:
                 "dest": str(resolved_dest),
             }
         )
-        resolved_dest.parent.mkdir(parents=True, exist_ok=True)
+        self._prepare_parents("copy", src_path, resolved_dest)
         def verify(kernel_dest: Path) -> None:
             self._guard("copy", src_path, kernel_dest, False)
 
@@ -912,13 +1022,16 @@ class FileOperationEngine:
 
         def check_entry(written: Path, removed: Path | None, relative: Path,
                         directory: bool) -> None:
+            self._check_blocked(written)
+            if removed is not None:
+                self._check_blocked(removed)
             if entry_guard is not None:
                 entry_guard("copy", written, removed, relative, directory)
 
         if src_path.is_dir():
             _copy_tree_nofollow(src_path, resolved_dest, verify, check_entry)
         else:
-            _copy_file_nofollow(src_path, resolved_dest, verify)
+            _copy_file_nofollow(src_path, resolved_dest, verify, self._check_blocked)
         self._journal(
             {
                 "phase": "after_mutation",
@@ -1077,10 +1190,15 @@ def _fd_path(fd: int) -> Path:
 
 
 def _open_dir(name: str | Path, dir_fd: int | None = None) -> int:
-    """Open a folder without following a final symlink, and check it is a folder this
+    """Open a folder without following any symlink, and check it is a folder this
     user owns; anything else stops the operation."""
     try:
-        fd = os.open(name, _DIR_FLAGS, dir_fd=dir_fd)
+        if dir_fd is None:
+            fd = open_directory(Path(name))
+        else:
+            if str(name) in {"", ".", ".."} or "/" in str(name):
+                raise ValueError("Expected one directory entry name")
+            fd = os.open(name, _DIR_FLAGS, dir_fd=dir_fd)
     except OSError as exc:
         raise _GuardStop(f"{name} is not a plain folder (a symlink or missing): {exc}") from exc
     status = os.fstat(fd)
@@ -1098,6 +1216,8 @@ def _copy_times(source_status: os.stat_result, fd: int) -> None:
 
 def _copy_file_at(source_fd: int, dest_name: str, dest_dir_fd: int) -> None:
     """Copy an open regular file into a new name of an open folder (O_EXCL|O_NOFOLLOW)."""
+    if not stat.S_ISREG(os.fstat(source_fd).st_mode):
+        raise _GuardStop("Source changed; not a regular file")
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | _CLOEXEC
     fd = os.open(dest_name, flags, 0o600, dir_fd=dest_dir_fd)
     try:
@@ -1155,8 +1275,11 @@ def _copy_dir_at(src_fd: int, dst_fd: int, depth: int,
             finally:
                 os.close(child_src)
         else:
-            source_fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | _CLOEXEC, dir_fd=src_fd)
+            source_fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | _CLOEXEC,
+                                dir_fd=src_fd)
             try:
+                if check is not None:
+                    check(written, _fd_path(source_fd), child, False)
                 _copy_file_at(source_fd, name, dst_fd)
             finally:
                 os.close(source_fd)
@@ -1221,19 +1344,19 @@ def _open_parent(dest: Path, verify: Callable[[Path], None] | None) -> int:
 
 
 def _copy_file_nofollow(src: Path, dest: Path,
-                        verify: Callable[[Path], None] | None = None) -> None:
+                        verify: Callable[[Path], None] | None = None,
+                        verify_source: Callable[[Path], None] | None = None) -> None:
     """``shutil.copy2`` for one file, without following a link at either end: the source
     opens with O_NOFOLLOW, the destination is created with O_EXCL | O_NOFOLLOW relative
     to its verified folder."""
-    source_fd = os.open(src, os.O_RDONLY | os.O_NOFOLLOW | _CLOEXEC)
-    try:
+    with open_regular(src) as source:
         parent_fd = _open_parent(dest, verify)
         try:
-            _copy_file_at(source_fd, dest.name, parent_fd)
+            if verify_source is not None:
+                verify_source(_fd_path(source.fileno()))
+            _copy_file_at(source.fileno(), dest.name, parent_fd)
         finally:
             os.close(parent_fd)
-    finally:
-        os.close(source_fd)
 
 
 def _copy_tree_nofollow(src: Path, dest: Path,
@@ -1254,7 +1377,7 @@ def _copy_tree_nofollow(src: Path, dest: Path,
         finally:
             os.close(parent_fd)
         try:
-            _copy_dir_at(src_fd, dst_fd, 0, check)
+            _copy_dir_at(src_fd, dst_fd, 0, check, origin=_fd_path(src_fd))
             _copy_times(os.fstat(src_fd), dst_fd)
         finally:
             os.close(dst_fd)
@@ -1432,9 +1555,11 @@ def _move_across_volumes(src_parent: int, src_name: str, dst_parent: int, dest_n
             finally:
                 os.close(src_fd)
         else:
-            source_fd = os.open(src_name, os.O_RDONLY | os.O_NOFOLLOW | _CLOEXEC,
+            source_fd = os.open(src_name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | _CLOEXEC,
                                 dir_fd=src_parent)
             try:
+                if check is not None:
+                    check(kernel_dest, _fd_path(source_fd), Path("."), False)
                 _copy_file_at(source_fd, staged, dst_parent)
             finally:
                 os.close(source_fd)
