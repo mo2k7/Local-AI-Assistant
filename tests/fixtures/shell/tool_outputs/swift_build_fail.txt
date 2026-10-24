@@ -1,0 +1,16 @@
+Building for debugging...
+[0/6] Write sources
+[1/6] Write Fixture-entitlement.plist
+[2/6] Write swift-version-39B54973F684ADAB.txt
+error: emit-module command failed with exit code 1 (use -v to see invocation)
+[4/8] Emitting module Fixture
+/fixture/swift_build_fail/Sources/Fixture/main.swift:1:18: error: cannot convert value of type 'String' to specified type 'Int'
+1 | let value: Int = "wrong"
+  |                  `- error: cannot convert value of type 'String' to specified type 'Int'
+2 |
+[5/8] Compiling Fixture main.swift
+/fixture/swift_build_fail/Sources/Fixture/main.swift:1:18: error: cannot convert value of type 'String' to specified type 'Int'
+1 | let value: Int = "wrong"
+  |                  `- error: cannot convert value of type 'String' to specified type 'Int'
+2 |
+warning: '--build-system native' has been deprecated and will be removed in a future release; please report an issue at https://github.com/swiftlang/swift-package-manager/issues if you are unable to adopt the default build system.

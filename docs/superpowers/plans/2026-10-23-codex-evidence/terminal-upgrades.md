@@ -70,3 +70,57 @@ versions, URLs, hashes and npm package integrity metadata; `toolchain-preparatio
 and `node-toolchain-preparation` logs record success. Captured fixture generation
 and Task7 implementation begin after Task6 commits. Tests continue to use local
 projects/origins and isolated homes.
+
+## Task 7 — structured test and compiler diagnostics
+
+The shell result now optionally includes `structured`, parsed only from the exact
+final, filtered/redacted/selected `output` seen by the model. The parser neither
+executes tools nor reads files. Approval decisions and card summaries remain
+independent of output. Unknown or incomplete counts stay null. At most 50 unique
+diagnostics are returned; missing locations use line 0/column null. Background
+startup, missing output, refusals and withheld section-filter output do not gain
+invented diagnostics.
+
+Forty-five real captures cover passing and failing pytest (verbose, quiet, xdist,
+two failures, setup and collection errors), unittest, Jest, Vitest, Go, Cargo
+test/build, Swift build/XCTest/Testing, TypeScript, both ESLint formats, mypy,
+both Ruff formats, Apple GCC/Clang and make. Their source projects, exact commands,
+exit codes, hashes and versions are committed under `tests/fixtures/shell/tool_outputs/`.
+The capture README records normalization and environment limitations: Apple's GCC
+driver is Clang, the launcher can print a denied temporary-cache write, and beta
+XCTest discovery can print a nested-sandbox denial. Positive commands nevertheless
+exit 0 and execute both tests; intended negative commands fail with the captured
+source diagnostics. No GNU GCC or default SwiftBuild success is claimed.
+
+Review fixed concrete new-parser defects before commit: unbounded integer counts,
+XCTest assertion totals mistaken for failed-test counts, an empty unittest traceback
+crash, repeated unfinished Swift/Rust tokens causing excessive CPU, an orphan Rust
+error reusing an unrelated location, and missing pytest collection/class locations.
+All have RED/GREEN regression evidence. Rust doc-test summaries are aggregated;
+Swift's additional empty test engine does not erase the real test counts. Redaction
+is unchanged, including its masking of Go PASS test names.
+
+Evidence under `.superpowers/sdd/2026-10-23-codex-terminal-upgrade/`:
+
+- RED: `task7-parsers-red`, `task7-pipeline-red` (including the real pytest engine
+  workload), `task7-malformed-red`, `task7-xctest-count-red`,
+  `task7-incomplete-red`, `task7-collection-red`.
+- `task7-robustness-green`: **121 parser tests passed**, with coverage enabled,
+  including exact fixture results, command/signature recognition, count/location
+  edge cases, bounded diagnostics and CPU assertions for every parser.
+- `task7-parser-cpu`: nine process-CPU samples per case, 16 command detections ×
+  two 1 MB shapes. Largest median **1.574 ms** (limit 5 ms). The repeated unfinished
+  Swift token regression previously took 277.13 ms for just 28 KB; it now passes
+  its unchanged 5 ms assertion.
+- `task7-shell-python-reviewed`: **2,129 passed, zero failures/errors/skips**,
+  164.83 s; strict resource/unraisable warnings, all shell tests, complete real-engine
+  workloads and architecture rules. The earlier 2,123-test gate also passed before
+  the six final robustness regressions were added.
+- `task7-mypy-final`: zero issues in 190 source files; `task7-ruff-final`: entire
+  repository clean. `git diff --check` clean. No Swift production code changed.
+
+The real-engine pytest workload receives exit 1, one pass, one failure and the
+exact failing test/file/line through backend → Swift sandbox → model response.
+Protocol documentation includes a structured-value fixture checked against both
+the Markdown example and the actual parser. Tests use only local fixtures; no app
+launch, Keychain access, owner-file modification, push or merge-back occurred.

@@ -1,0 +1,20 @@
+FF                                                                       [100%]
+=================================== FAILURES ===================================
+__________________________________ test_first __________________________________
+
+    def test_first():
+>       assert 1 == 2
+E       assert 1 == 2
+
+test_example.py:2: AssertionError
+_________________________________ test_second __________________________________
+
+    def test_second():
+>       assert 3 == 4
+E       assert 3 == 4
+
+test_example.py:5: AssertionError
+=========================== short test summary info ============================
+FAILED test_example.py::test_first - assert 1 == 2
+FAILED test_example.py::test_second - assert 3 == 4
+2 failed in 0.02s

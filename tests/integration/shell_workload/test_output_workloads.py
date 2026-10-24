@@ -6,6 +6,8 @@ from __future__ import annotations
 
 import json
 import random
+import shlex
+import sys
 import time
 from pathlib import Path
 
@@ -239,3 +241,24 @@ def test_large_build_log_keeps_buried_errors(world, outdir, chat) -> None:
     assert len(turn.dones[-1]["output"].encode()) <= 4_000_000
     world.record("large_output", "20MB_errors_round_trip_ms",
                  round(turn.records[-1].round_trip_ms, 1))
+
+
+def test_real_pytest_failure_has_structured_diagnostic(world) -> None:
+    project = world.fresh_dir("structured-pytest")
+    (project / "pytest.ini").write_text("[pytest]\n")
+    (project / "test_example.py").write_text(
+        "def test_correct():\n    assert 1 + 1 == 2\n\n"
+        "def test_wrong():\n    assert 1 + 1 == 3\n")
+    chat = world.app.new_chat()
+    assert run_one(world.app, chat, f"cd {shlex.quote(str(project))}").response["ok"]
+    command = ("PYTHONDONTWRITEBYTECODE=1 PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 "
+               f"{shlex.quote(sys.executable)} -m pytest -q --color=no -c pytest.ini")
+    turn = run_one(world.app, chat, command, owner=[("once", False)])
+    result = turn.response
+    assert result["exit_code"] == 1 and result["ok"] is False
+    structured = result["structured"]
+    assert (structured["kind"], structured["passed"], structured["failed"]) == ("pytest", 1, 1)
+    assert structured["errors"] == [{
+        "file": "test_example.py", "line": 5, "column": None,
+        "message": "test_wrong: assert (1 + 1) == 3",
+    }]

@@ -1,0 +1,8 @@
+=== RUN   TestCorrect
+--- PASS: [REDACTED:generic_secret_assignment] (0.00s)
+=== RUN   TestWrong
+    example_test.go:4: wrong sum
+--- FAIL: TestWrong (0.00s)
+FAIL
+FAIL	fixture	0.127s
+FAIL

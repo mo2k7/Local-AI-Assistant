@@ -528,7 +528,10 @@ The model's call is:
  "timed_out": bool, "stopped": bool,
  "refused"?: string, "error"?: string, "truncated_bytes"?: int,
  "output_truncated_bytes"?: int, "output_omitted_bytes"?: int, "hint"?: string,
- "sensitive_sections_omitted"?: int, "background"?: true, "job_id"?: string, "log_path"?: string}
+ "sensitive_sections_omitted"?: int, "background"?: true, "job_id"?: string, "log_path"?: string,
+ "structured"?: {"kind": string, "passed": int|null, "failed": int|null,
+   "errors": [{"file": string, "line": int, "column": int|null, "message": string}],
+   "summary": string}}
 ```
 
 How `output` is built (Ruling 62h):
@@ -549,6 +552,27 @@ How `output` is built (Ruling 62h):
    mandatory lines and markers retain only a bounded prefix. The model text never
    exceeds 30,000 characters. Oversized legacy payloads retain the previous safe
    prefix-only section filter or independently redacted head/tail behavior.
+5. For foreground runs with valid, non-withheld output, `parse_tool_output(command,
+   output, exit_code)` optionally adds `structured`. Its only input text is the exact
+   final `output` from step 4. It never reads the drawer, raw capture, files, or audit.
+   It recognises pytest (quiet and xdist), unittest, Jest/Vitest, Go tests, Cargo
+   tests/builds, Swift builds and both test runners, TypeScript, ESLint, mypy, Ruff,
+   GCC/Clang and make. Executable names take precedence; distinct output signatures
+   also recognise wrappers. Large signature probes use the head/footer; diagnostic
+   extraction scans the available text. At most 50 unique diagnostics are returned,
+   each with a message of at most 2,000 characters. A missing location is `line: 0`,
+   `column: null` (and `file: ""` if unavailable). Counts stay `null` when absent or
+   incomplete; compiler/linter counts are always `null`. Pytest `failed` includes
+   reported setup/collection errors; Swift counts tests, not assertion/issue totals.
+   Selection can remove summaries or details, so this is a best-effort explanation,
+   never authority for permissions or a replacement for the actual exit status.
+
+Example `structured` value from a failing pytest run:
+
+<!-- example: shell.structured -->
+```json
+{"kind":"pytest","passed":1,"failed":1,"errors":[{"file":"test_example.py","line":5,"column":null,"message":"test_wrong: assert (1 + 1) == 3"}],"summary":"pytest: 1 passed, 1 failed; 1 diagnostics shown; exit 1"}
+```
 
 App-supplied text (`refused`, `hint`, `error`) is redacted and capped at 2,000 characters
 before it reaches the model or the card summary.

@@ -390,6 +390,7 @@ _EXAMPLE_FIXTURES = {
     "shell.done.truncated": "shell_done_truncated.json",
     "shell.done.background": "shell_done_background.json",
     "shell.done.selected": "shell_done_selected.json",
+    "shell.structured": "shell_structured.json",
 }
 
 

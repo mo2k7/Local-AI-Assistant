@@ -1,0 +1,33 @@
+Building for debugging...
+[0/7] /fixture/swift_xctest_pass/.build/arm64-apple-macosx/debug/FixturePackageTests.derived/runner.swift
+[1/7] Write sources
+[4/7] Write swift-version-39B54973F684ADAB.txt
+[6/9] Compiling Fixture add.swift
+[7/9] Emitting module Fixture
+[8/11] Compiling FixtureTests ExampleTests.swift
+[9/11] Emitting module FixtureTests
+sandbox-exec: sandbox_apply: Operation not permitted
+sandbox-exec: sandbox_apply: Operation not permitted
+[10/13] Emitting module FixturePackageTests
+[11/13] Compiling FixturePackageTests runner.swift
+[11/13] Write Objects.LinkFileList
+[12/13] Linking FixturePackageTests
+Build complete! (16.04s)
+warning: '--build-system native' has been deprecated and will be removed in a future release; please report an issue at https://github.com/swiftlang/swift-package-manager/issues if you are unable to adopt the default build system.
+Test Suite 'All tests' started at 2026-10-23 20:37:30.889.
+Test Suite 'FixturePackageTests.xctest' started at 2026-10-23 20:37:30.890.
+Test Suite 'ExampleTests' started at 2026-10-23 20:37:30.890.
+Test Case '-[FixtureTests.ExampleTests testCorrect]' started.
+Test Case '-[FixtureTests.ExampleTests testCorrect]' passed (0.001 seconds).
+Test Case '-[FixtureTests.ExampleTests testWrong]' started.
+Test Case '-[FixtureTests.ExampleTests testWrong]' passed (0.000 seconds).
+Test Suite 'ExampleTests' passed at 2026-10-23 20:37:30.892.
+	 Executed 2 tests, with 0 failures (0 unexpected) in 0.001 (0.002) seconds
+Test Suite 'FixturePackageTests.xctest' passed at 2026-10-23 20:37:30.892.
+	 Executed 2 tests, with 0 failures (0 unexpected) in 0.001 (0.002) seconds
+Test Suite 'All tests' passed at 2026-10-23 20:37:30.892.
+	 Executed 2 tests, with 0 failures (0 unexpected) in 0.001 (0.004) seconds
+◇ Test run started.
+↳ Testing Library Version: 2084
+↳ Target Platform: arm64e-apple-macos14.0
+✔ Test run with 0 tests in 0 suites passed after 0.001 seconds.

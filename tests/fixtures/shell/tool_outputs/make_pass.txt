@@ -1,0 +1,1 @@
+clang -c example.c -o example.o

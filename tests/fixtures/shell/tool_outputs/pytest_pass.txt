@@ -1,0 +1,11 @@
+============================= test session starts ==============================
+platform darwin -- Python 3.13.16, pytest-9.0.2, pluggy-1.7.0 -- /tools/python/.venv/bin/python
+cachedir: .pytest_cache
+rootdir: /fixture/pytest_pass
+configfile: pytest.ini
+collecting ... collected 2 items
+
+test_example.py::test_correct PASSED                                     [ 50%]
+test_example.py::test_wrong PASSED                                       [100%]
+
+============================== 2 passed in 0.01s ===============================

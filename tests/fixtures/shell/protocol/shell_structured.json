@@ -1,0 +1,9 @@
+{
+  "kind": "pytest",
+  "passed": 1,
+  "failed": 1,
+  "errors": [
+    {"file": "test_example.py", "line": 5, "column": null, "message": "test_wrong: assert (1 + 1) == 3"}
+  ],
+  "summary": "pytest: 1 passed, 1 failed; 1 diagnostics shown; exit 1"
+}

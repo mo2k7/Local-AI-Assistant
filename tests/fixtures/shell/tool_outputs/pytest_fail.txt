@@ -1,0 +1,21 @@
+============================= test session starts ==============================
+platform darwin -- Python 3.13.16, pytest-9.0.2, pluggy-1.7.0 -- /tools/python/.venv/bin/python
+cachedir: .pytest_cache
+rootdir: /fixture/pytest_fail
+configfile: pytest.ini
+collecting ... collected 2 items
+
+test_example.py::test_correct PASSED                                     [ 50%]
+test_example.py::test_wrong FAILED                                       [100%]
+
+=================================== FAILURES ===================================
+__________________________________ test_wrong __________________________________
+
+    def test_wrong():
+>       assert 1 + 1 == 3
+E       assert (1 + 1) == 3
+
+test_example.py:5: AssertionError
+=========================== short test summary info ============================
+FAILED test_example.py::test_wrong - assert (1 + 1) == 3
+========================= 1 failed, 1 passed in 0.02s ==========================

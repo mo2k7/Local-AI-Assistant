@@ -243,11 +243,15 @@ jest/vitest, `go test`, `cargo test` + `cargo build` errors, `swift build`/`swif
 (stylish + unix), `mypy`, `ruff`, `gcc`/`clang`, `make` failure lines. Detection by command name first,
 then by output signature. Parsing runs on the already-redacted model text only.
 
-- [ ] **Step 1:** Fixtures + failing tests asserting exact counts/errors for each tool (≥ 2 fixtures per
+- [x] **Step 1:** Fixtures + failing tests asserting exact counts/errors for each tool (≥ 2 fixtures per
   tool: pass and fail).
-- [ ] **Step 2–4:** Run (fail) → implement → pass; parser cost ≤ 5 ms per 1 MB (assert with CPU time).
-- [ ] **Step 5:** e2e: run a local failing pytest project through the harness; assert `structured`.
+- [x] **Step 2–4:** Run (fail) → implement → pass; parser cost ≤ 5 ms per 1 MB (assert with CPU time).
+- [x] **Step 5:** e2e: run a local failing pytest project through the harness; assert `structured`.
   Commit.
+
+Evidence: `2026-10-23-codex-evidence/terminal-upgrades.md`. Forty-five real tool
+captures; 121 parser tests; full shell suite 2,129 passed; maximum median parser
+cost 1.574 ms/MB; repository lint and backend types clean.
 
 ### Task 8: Retrieve more output and batch read-only commands
 

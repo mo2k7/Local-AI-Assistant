@@ -59,6 +59,7 @@ from agent_host.adapters.tools.shell.command_parts import (
 from agent_host.adapters.tools.shell.output import DEFAULT_OUTPUT_LIMIT, cap_output, select_for_model
 from agent_host.adapters.tools.shell.program_paths import programs_from_writable_dirs
 from agent_host.adapters.tools.shell.redact import redact
+from agent_host.adapters.tools.shell.result_parsers import parse_tool_output
 from agent_host.adapters.tools.shell.session_client import (
     CollectedOutput,
     RunOutcome,
@@ -407,7 +408,7 @@ class ShellPlugin:
                 )
             self._audit_done(command, outcome)
             return self._result(outcome, self._assessment_filter(assessment),
-                                background=background)
+                                background=background, command=command)
 
     # ------------------------------------------------------------------ planning
 
@@ -603,7 +604,8 @@ class ShellPlugin:
         return head + f"\n…[{omitted_chars} chars omitted]…\n" + tail, None
 
     def _result(
-        self, outcome: RunOutcome, filter_name: str | None, *, background: bool
+        self, outcome: RunOutcome, filter_name: str | None, *, background: bool,
+        command: str = "",
     ) -> dict[str, Any]:
         if outcome.output is None:
             text, sections = self._no_output_text(outcome), None
@@ -628,6 +630,11 @@ class ShellPlugin:
             "stopped": outcome.stopped,
             "summary": self._summary(outcome, background=background),
         }
+        if (not background and outcome.output is not None and outcome.refused is None
+                and text not in {OUTPUT_WITHHELD, OUTPUT_GAPPED_WITHHELD}):
+            structured = parse_tool_output(command, text, outcome.exit_code)
+            if structured is not None:
+                result["structured"] = structured
         if outcome.refused is not None:
             result["refused"] = _app_text(outcome.refused)
         if outcome.error is not None:

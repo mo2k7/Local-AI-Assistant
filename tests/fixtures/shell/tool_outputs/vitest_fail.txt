@@ -1,0 +1,32 @@
+
+ RUN  v5.0.5 /fixture/vitest_fail
+
+ ✓ example.test.js > correct 1ms
+ × example.test.js > wrong 3ms
+   → expected 2 to be 3 // Object.is equality
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  example.test.js > wrong
+AssertionError: expected 2 to be 3 // Object.is equality
+
+- Expected
++ Received
+
+- 3
++ 2
+
+ ❯ example.test.js:3:35
+      1| import { test, expect } from 'vitest';
+      2| test('correct', () => expect(1 + 1).toBe(2));
+      3| test('wrong', () => expect(1 + 1).toBe(3));
+       |                                   ^
+      4|
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯
+
+
+ Test Files  1 failed (1)
+      Tests  1 failed | 1 passed (2)
+   Start at  20:37:42
+   Duration  79ms (transform 49%, import 23%, tests 18%, worker 10%)

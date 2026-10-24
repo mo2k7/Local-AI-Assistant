@@ -181,6 +181,42 @@ async def test_read_only_runs_without_card(h: Harness):
 
 
 @pytest.mark.asyncio
+async def test_structured_diagnostics_are_redacted_and_never_from_drawer(h: Harness):
+    secret = "ghp_" + "aB0123456789" * 4
+    h.app.output = f"example.py:2:3: error: rejected {secret}\n"
+    h.app.stream = "drawer.py:99:1: error: drawer-only-secret\n"
+    h.app.done = {"exit_code": 1}
+    result = await h.run("mypy example.py")
+    structured = result["structured"]
+    assert structured["kind"] == "mypy"
+    assert structured["errors"][0]["file"] == "example.py"
+    assert "[REDACTED:" in structured["errors"][0]["message"]
+    assert secret not in json.dumps(result)
+    assert "drawer-only-secret" not in json.dumps(result)
+
+
+@pytest.mark.asyncio
+async def test_parser_receives_exact_final_model_text(h: Harness, monkeypatch):
+    from agent_host.adapters.tools.shell import plugin
+
+    seen = []
+    monkeypatch.setattr(plugin, "parse_tool_output", lambda *args: seen.append(args))
+    h.app.output = "boring line\n" * 10_000 + "x.c:1:1: error: missing symbol\n"
+    h.app.done = {"exit_code": 1}
+    result = await h.run("clang x.c")
+    assert seen == [("clang x.c", result["output"], 1)]
+    assert len(result["output"]) <= 30_000
+
+
+@pytest.mark.asyncio
+async def test_no_structured_result_for_missing_done_output(h: Harness):
+    h.app.output = "test_example.py:1: error: not trustworthy\n"
+    h.app.done = {"output": None, "exit_code": 1}
+    result = await h.run("pytest")
+    assert "structured" not in result
+
+
+@pytest.mark.asyncio
 async def test_risky_asks_once(h: Harness):
     await h.run("rm notes.txt")
     assert len(h.approver.requests) == 1

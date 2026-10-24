@@ -1,0 +1,4 @@
+/fixture/eslint_unix_fail/example.js:1:7: 'unused' is assigned a value but never used. [Error/no-unused-vars]
+/fixture/eslint_unix_fail/example.js:2:1: 'missing' is not defined. [Error/no-undef]
+
+2 problems
