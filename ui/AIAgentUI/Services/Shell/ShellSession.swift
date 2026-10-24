@@ -280,6 +280,10 @@ actor ShellSession {
         guard activeRunId == nil else {
             return refuse("Another command is still running in this shell; try again in a few seconds.")
         }
+        do { try ShellToolCaches.prepare(home: home) }
+        catch {
+            return refuse("The shell tool cache is unsafe or unavailable. Its home/Library/Caches path must contain only owned directories without group/other writes, and com.aiagent.shell must have mode 0700; nothing was run.")
+        }
         // Ruling 77f: a grant must not outlive its run (no background job holds one).
         if r.background, !r.extraWritePaths.isEmpty || !r.gitArgv.isEmpty {
             return refuse(Self.backgroundGrantRefusal)
@@ -653,7 +657,8 @@ actor ShellSession {
             SandboxProfile.make(writeRoots: roots, deniedWrites: SandboxProfile.defaultDeniedWrites(home: home),
                                 extraWritePaths: extraWritePaths, allowNetwork: allowNetwork, allowOpen: allowOpen,
                                 tempDirectory: temp, ttyPath: tty, hardDeniedWrites: [control],
-                                gitCreation: gitCreation, gitConfigWrites: gitConfigWrites)
+                                gitCreation: gitCreation, gitConfigWrites: gitConfigWrites,
+                                toolCacheRoot: ShellToolCaches.root(home: home))
         }
     }
 
@@ -771,9 +776,9 @@ actor ShellSession {
                        // Ruling 77e: names an archive / sync tool reads as options or a program.
                        "RSH", "OPT"]
         where u.hasSuffix(suffix) { return false }
-        if u.contains("_CONFIG") || u.contains("CONFIG_") { return false }
+        if u.contains("_CONFIG") || u.contains("CONFIG_") || u.contains("CACHE") { return false }
         for prefix in ["LD_", "DYLD_", "BASH", "ENV", "GIT_", "PYTHON", "PERL", "RUBY", "GEM_", "BUNDLE_",
-                       "NODE_", "NPM_", "YARN_", "PNPM_", "PIP_", "CARGO_", "RUSTUP_", "GO", "JAVA_", "JDK_",
+                       "NODE_", "NPM_", "YARN_", "PNPM_", "PIP_", "POETRY_", "HOMEBREW_", "CARGO_", "RUSTUP_", "GO", "JAVA_", "JDK_",
                        "MAVEN", "GRADLE", "CLASSPATH", "LESS", "PAGER", "MANPAGER", "EDITOR", "VISUAL", "XDG_",
                        "ZDOTDIR", "INPUTRC", "TERMINFO", "TERMCAP", "MAN", "MAKE", "CC", "CXX", "CPP", "CFLAGS",
                        "LDFLAGS", "SSL_", "CURL", "REQUESTS_", "HTTP", "HTTPS", "FTP", "ALL_PROXY", "NO_PROXY",
@@ -855,6 +860,7 @@ actor ShellSession {
         for denied in deniedResolvedPaths() {
             let d = Self.normalise(denied)
             if SandboxProfile.isInsideLibraryCarveOut(r, deniedRoot: d) { continue }
+            if SandboxProfile.isInsideToolCache(r, deniedRoot: d) { continue }
             if r.hasPrefix(d + "/") { return .failure("approved path resolves into a protected folder") }
         }
         // Ruling 77: a folder grant is a subtree grant: never one that is or
@@ -1757,6 +1763,7 @@ actor ShellSession {
                    "TERM": "dumb"]
         env["DIRHELPER_USER_DIR_SUFFIX"] = nativeTempSuffix
         env["SDKROOT"] = sdkRoot
+        env.merge(ShellToolCaches.environment(home: home)) { _, fixed in fixed }
         env.merge(Self.nonInteractiveEnvironment(externalDiff: externalDiffScript.path)) { _, new in new }
         env["GIT_TEMPLATE_DIR"] = gitTemplateDir.path          // wins over init.templateDir config
         return env

@@ -39,6 +39,8 @@ from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from agent_host.adapters.tools.shell.program_paths import is_tool_cache_path
+
 APP_CONTROL_REFUSAL = "Use computer use to control apps."
 
 _INTERACTIVE_REFUSAL = (
@@ -1510,6 +1512,8 @@ class _Analysis:
         # Ruling 77b: compared in the short form, so a firmlink, /private or case
         # spelling of home can't step around the check.
         p, h = _short_form(path), _short_form(self.home).rstrip("/")
+        if is_tool_cache_path(Path(p), Path(h)):
+            return False
         if not p.startswith(h + "/"):
             return False
         parts = p[len(h) + 1:].split("/")
@@ -1542,7 +1546,8 @@ class _Analysis:
                 self.risky("writes to a path whose location can't be determined",
                            confident=False)
                 continue
-            inside = any(_under(path, root, fold_case=False) for root in self.roots)
+            inside = (any(_under(path, root, fold_case=False) for root in self.roots)
+                      or is_tool_cache_path(Path(_short_form(path)), Path(_short_form(self.home))))
             # Ruling 77j: inside a .git only git's ordinary data, and only inside the
             # allowed folders; everything else there gets no grant (the sandbox denies it).
             if inside_git_dir(path) and not (inside and git_dir_write_allowed(path)):

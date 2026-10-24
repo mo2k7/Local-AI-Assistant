@@ -322,13 +322,22 @@ Tests in both languages.
 - The profile allows file writes under exactly that root (after the `~/Library` deny; it is not a
   protected path) and nothing else under `~/Library`.
 
-- [ ] **Step 1:** Failing tests: profile allows a write to `<root>/pip/x` and still denies
+- [x] **Step 1:** Failing tests: profile allows a write to `<root>/pip/x` and still denies
   `~/Library/Preferences/x`, `~/Library/LaunchAgents/x`; base env contains the cache variables; carried
   exports cannot override them (the carried-env family filter already drops `*_HOME`/`*_CACHE*`? — verify
   and add a test).
-- [ ] **Step 2–4:** Run (fail) → implement → pass. Real `sandbox-exec` test for the allow/deny pair.
-- [ ] **Step 5:** e2e: two pip installs of a local wheel (no network, `--no-index --find-links`) — the
+- [x] **Step 2–4:** Run (fail) → implement → pass. Real `sandbox-exec` test for the allow/deny pair.
+- [x] **Step 5:** e2e: two pip installs of a local wheel (no network, `--no-index --find-links`) — the
   second hits the cache (assert faster or cache dir populated). Commit.
+
+Task 10 evidence: `codex-evidence/tool-caches.md`. The fixed cache and its leaves are
+validated by descriptor before every run; planted executables remain carded. The actual
+SwiftPM variable is `SWIFTPM_MODULECACHE_OVERRIDE` (plus `CLANG_MODULE_CACHE_PATH`), not
+`SWIFTPM_CACHE`. A companion local source distribution proves pip's built-wheel cache
+hit across two fresh environments; local `--find-links` wheels alone do not populate it.
+2431 shell/architecture/audit/workload tests and 12 focused native tests pass; mypy/Ruff
+are clean. The full native run's eight AX baseline issues coincided with a confirmed
+locked screen; two stale cache expectations found there were corrected and rerun green.
 
 ### Task 11: Network approvals scoped to hosts (egress proxy)
 

@@ -12,7 +12,8 @@ Two rulings meet here:
 
 "Writable" mirrors the S3 sandbox profile: inside ``allowed_roots`` (case-insensitively, as
 APFS is), or a shared temporary folder; minus the home paths the sandbox always denies
-(``~/.*`` and ``~/Library``), which the shell can't write either.
+(``~/.*`` and ``~/Library``), plus the app's fixed, always-writable tool cache.
+Programs planted in that cache need the same approval as any other writable program.
 
 Residual (documented): resolution happens when the command is classified. A background
 job could plant a program in a writable PATH entry in the moment between that check and
@@ -30,6 +31,7 @@ from pathlib import Path
 from typing import Any
 
 ESSENTIAL_PATH: tuple[str, ...] = ("/usr/bin", "/bin", "/usr/sbin", "/sbin")
+TOOL_CACHE_RELATIVE = Path("Library/Caches/com.aiagent.shell")
 
 # Shared temporary folders the sandbox lets every command write (its own TMPDIR lives
 # under /var/folders). Resolved forms are compared, so /tmp and /private/tmp both match.
@@ -71,6 +73,11 @@ def _protected_home(path: Path, home: Path) -> bool:
     return first.startswith(".") or first.casefold() == "library"
 
 
+def is_tool_cache_path(path: Path, home: Path) -> bool:
+    """Exact fixed cache subtree; callers pass resolved paths (never follow a cache link)."""
+    return _under(path, home / TOOL_CACHE_RELATIVE)
+
+
 def is_writable(
     path: str | Path,
     roots: Sequence[str | Path],
@@ -80,6 +87,8 @@ def is_writable(
     """Whether a sandboxed shell command could create or change ``path``."""
     resolved = _resolve(path)
     home_path = _resolve(home)
+    if is_tool_cache_path(resolved, home_path):
+        return True
     if _protected_home(resolved, home_path):
         return False
     if any(_under(resolved, _resolve(root)) for root in roots):

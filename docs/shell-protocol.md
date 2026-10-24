@@ -225,6 +225,52 @@ PATH check as every other entry. `SDKROOT` is fixed to that Xcode's installed ma
 SDK, so direct `swiftc`/`clang` invocations retain the SDK that xcrun normally supplies.
 This avoids xcrun's attempt to write its shared cache; it does not allow that cache.
 
+### 2.1.2 Persistent tool caches
+
+The app creates `~/Library/Caches/com.aiagent.shell` with mode `0700`. Before every run,
+it walks `HOME/Library/Caches/com.aiagent.shell` using directory descriptors and
+`O_NOFOLLOW`, checking ownership, directory type, entry identity, and permissions.
+Existing directories are never chmodded: a symlink, an unowned or group/other-writable
+parent, or a cache root with permissions other than `0700` refuses the run explicitly.
+The fixed tool subdirectories are also created and validated without following links,
+so tools such as pip can probe their writable cache on the very first run.
+The sandbox permits cache contents after its Library deny, while retaining the git,
+direnv and HEAD rules. The cache root itself cannot be chmodded, renamed or replaced
+by a command. Preferences, LaunchAgents, other caches, Keychain and app data receive
+no additional access. Existing iCloud/file-provider document exceptions are unchanged.
+
+Each run starts with these fixed variables, pointing under that root:
+
+| Variable | Subdirectory |
+| --- | --- |
+| `PIP_CACHE_DIR` | `pip` |
+| `UV_CACHE_DIR` | `uv` |
+| `POETRY_CACHE_DIR` | `poetry` |
+| `npm_config_cache` | `npm` |
+| `YARN_CACHE_FOLDER` | `yarn` |
+| `PNPM_STORE_DIR` | `pnpm` |
+| `CARGO_HOME` | `cargo` |
+| `GOMODCACHE` | `go-mod` |
+| `GOCACHE` | `go-build` |
+| `HOMEBREW_CACHE` | `homebrew` |
+| `XDG_CACHE_HOME` | `xdg` |
+| `SWIFTPM_MODULECACHE_OVERRIDE` | `swift-modules` |
+| `CLANG_MODULE_CACHE_PATH` | `clang-modules` |
+
+There is no `SWIFTPM_CACHE` variable. SwiftPM's package, configuration and security
+locations still require its explicit CLI flags below. Cache-related exports and
+Poetry/Homebrew environment families cannot carry into the next command; the fixed
+base wins every name conflict. An approved command can still set its own environment
+for that command, subject to the same sandbox.
+
+Caches survive chat/session termination and are shared between chats. Their contents
+remain untrusted: cache directories are excluded from the base PATH, and programs
+resolved there through a carried PATH require approval even if HOME is not an allowed
+write root. Package installs/builds still require their ordinary command approval.
+No credentials are installed in these caches by the app.
+
+### 2.1.3 Explicit Swift package configuration
+
 For an offline, dependency-free Swift package, the verified explicit configuration is:
 
 ```sh

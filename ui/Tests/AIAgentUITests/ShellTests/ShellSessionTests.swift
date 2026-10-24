@@ -37,9 +37,12 @@ struct ShellSessionTests {
         let (_, names) = await s.exec("env | cut -d= -f1 | grep -v '^_$' | sort | tr '\\n' ' '")
         let gitKeys = (0...8).map { "GIT_CONFIG_KEY_\($0)" }.joined(separator: " ")
         let gitValues = (0...8).map { "GIT_CONFIG_VALUE_\($0)" }.joined(separator: " ")
-        let expected = "CFFIXED_USER_HOME CLICOLOR DIRHELPER_USER_DIR_SUFFIX GIT_ATTR_NOSYSTEM GIT_ATTR_SOURCE GIT_CONFIG_COUNT \(gitKeys) GIT_CONFIG_NOSYSTEM "
+        let baseExpected = "CFFIXED_USER_HOME CLICOLOR DIRHELPER_USER_DIR_SUFFIX GIT_ATTR_NOSYSTEM GIT_ATTR_SOURCE GIT_CONFIG_COUNT \(gitKeys) GIT_CONFIG_NOSYSTEM "
             + "\(gitValues) GIT_NO_LAZY_FETCH GIT_PAGER GIT_TEMPLATE_DIR GIT_TERMINAL_PROMPT GREP_COLORS HISTFILE HOME LANG "
             + "NO_COLOR PAGER PATH PWD SHLVL TERM TMPDIR __CFPREFERENCES_AVOID_DAEMON "
+        let caches = "CARGO_HOME CLANG_MODULE_CACHE_PATH GOCACHE GOMODCACHE HOMEBREW_CACHE PIP_CACHE_DIR PNPM_STORE_DIR "
+            + "POETRY_CACHE_DIR SWIFTPM_MODULECACHE_OVERRIDE UV_CACHE_DIR XDG_CACHE_HOME YARN_CACHE_FOLDER npm_config_cache"
+        let expected = (baseExpected + caches).split(separator: " ").sorted().joined(separator: " ") + " "
         #expect(names == expected)
         await s.terminate()
     }
@@ -213,9 +216,13 @@ struct ShellSessionTests {
         let fm = FileManager.default
         #expect(try String(contentsOf: zshrc, encoding: .utf8) == "orig")
         #expect((try FileManager.default.attributesOfItem(atPath: zshrc.path)[.posixPermissions] as? Int) != 0)
-        for name in [".ssh", ".config", "Library", ".bash_profile", ".evil-link"] {
+        for name in [".ssh", ".config", "Library/LaunchAgents", ".bash_profile", ".evil-link"] {
             #expect(!fm.fileExists(atPath: fx.home.appendingPathComponent(name).path), "\(name) was created")
         }
+        // The app creates only its fixed cache before a run; the attempted LaunchAgent
+        // directory is still denied, and no other Library subtree appeared.
+        #expect(try fm.contentsOfDirectory(atPath: fx.home.appendingPathComponent("Library").path) == ["Caches"])
+        #expect(try fm.contentsOfDirectory(atPath: fx.home.appendingPathComponent("Library/Caches").path) == ["com.aiagent.shell"])
         // Dot entries deeper inside the root are ordinary files.
         let (ok, _) = await s.exec("mkdir -p notes && echo n > notes/.hidden")
         #expect(ok.exitCode == 0)
