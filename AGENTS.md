@@ -102,6 +102,11 @@ The LLM is treated as an **untrusted principal**. Do not weaken these without ex
 - The app build (`start_latest_app.sh`/`run_frontend.sh`) writes to
   `~/Library/Caches/com.aiagent.AIAgentApp/swift-build`, not `ui/.build`. It is incremental;
   `--clean` wipes it, and a failed incremental build is retried once from clean.
+- The launch script assembles `AIAgent.app` itself (`scripts/run_frontend.sh`): SwiftPM resource bundles go in
+  `Contents/Resources` (the generated `Bundle.module` has no build-dir fallback on current toolchains, so anywhere
+  else traps the app on first use), and `Info.plist` is generated from `ui/AIAgentUI/App/Info.plist`. The script
+  verifies both before launching; `--assemble-only` (with `AI_AGENT_APP_BUNDLE` / `AI_AGENT_SWIFT_BUILD_DIR`)
+  checks packaging without opening the app.
 - `.env` required (`GOOGLE_API_KEY`); see `.env.example` for all `AI_AGENT_*` flags.
   The backend validates the key at startup by listing models live, so it needs network
   and a valid key to start.

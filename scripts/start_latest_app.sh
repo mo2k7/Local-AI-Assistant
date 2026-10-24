@@ -675,6 +675,28 @@ _swift_build() {
   ) | tee -a "${BUILD_LOG}"
 }
 
+# A wedged asset-catalog daemon (ibtoold) left over from an earlier build makes every
+# build fail on the asset catalog ("Each TDDistiller instance can be distilled only one
+# time" / no permission to write assetcatalog_dependencies_thinned) — a clean rebuild
+# alone doesn't help. It is an Xcode helper that relaunches on demand, so restart it.
+ASSET_DAEMON_RESTARTED=0
+_recover_asset_compiler() {
+  if tail -n 400 "${BUILD_LOG}" 2>/dev/null | grep -qE "TDDistiller|assetcatalog_dependencies_thinned"; then
+    echo "[build] The asset-catalog compiler (ibtoold) is wedged; restarting it…"
+    pkill -x ibtoold 2>/dev/null || true
+    sleep 1
+    ASSET_DAEMON_RESTARTED=1
+  fi
+}
+
+# Products directory, asked from SwiftPM (layouts differ between toolchains).
+_swift_products_dir() {
+  local dir
+  dir="$(cd "${PROJECT_ROOT}" && swift build --package-path ui -c debug \
+    --scratch-path "${SWIFT_BUILD_DIR}" --show-bin-path 2>/dev/null || true)"
+  if [[ -n "${dir}" ]] && [[ -d "${dir}" ]]; then printf '%s' "${dir}"; else printf '%s' "${SWIFT_BUILD_DIR}/debug"; fi
+}
+
 # ──────────────────────────────────────────────────────────────
 # Phase 1: Build (parallel where possible)
 # ──────────────────────────────────────────────────────────────
@@ -726,11 +748,15 @@ fi
 echo "[build] Compiling Swift frontend…"
 BUILD_START_TS=$(date +%s)
 if [[ "${BUILD_FAILED}" -eq 0 ]] && ! _swift_build; then
+  _recover_asset_compiler
   if [[ "${CLEAN_BUILD}" -eq 0 ]]; then
     echo "[build] Incremental build failed; retrying from clean…"
     if ! { _wipe_swift_build && _swift_build; }; then
       BUILD_FAILED=1
     fi
+  elif [[ "${ASSET_DAEMON_RESTARTED}" -eq 1 ]]; then
+    echo "[build] Retrying after restarting the asset-catalog compiler…"
+    _swift_build || BUILD_FAILED=1
   else
     BUILD_FAILED=1
   fi
@@ -785,7 +811,7 @@ fi
 # Must equal the app's CFBundleIdentifier — TCC keys Screen Recording /
 # Accessibility on the bundle id, and the codesign identifier should match it.
 SIGN_BUNDLE_ID="${AI_AGENT_SIGN_BUNDLE_ID:-com.aiagent.AIAgentApp}"
-SIGN_BINARY="${SWIFT_BUILD_DIR}/debug/AIAgentApp"
+SIGN_BINARY="$(_swift_products_dir)/AIAgentApp"
 _resolve_sign_identity() {
   # Explicit override.
   if [[ -n "${AI_AGENT_SIGN_IDENTITY:-}" ]]; then
