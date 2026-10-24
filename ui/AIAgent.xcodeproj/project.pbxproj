@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		5942D59D542FFEC4159055A2 /* UntrustedReference.swift in Sources */ = {isa = PBXBuildFile; fileRef = E76597D57D794E35FDBD34A2 /* UntrustedReference.swift */; };
 		EA4D51F4DBE8A1052C3343CF /* ShellFinalWaveTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 78D1B07132E1F1912016362E /* ShellFinalWaveTests.swift */; };
 		87DF9C8F8CC58779487AF362 /* ShellBareRepoPlantTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 130939C5728A598DC9CECCF9 /* ShellBareRepoPlantTests.swift */; };
 		0FBEAFDB128940D6F233CE75 /* OnboardingQAFixTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B81A4E2377E871ABC2EE19EF /* OnboardingQAFixTests.swift */; };
@@ -598,6 +599,7 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
+		E76597D57D794E35FDBD34A2 /* UntrustedReference.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UntrustedReference.swift; sourceTree = "<group>"; };
 		78D1B07132E1F1912016362E /* ShellFinalWaveTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShellFinalWaveTests.swift; sourceTree = "<group>"; };
 		130939C5728A598DC9CECCF9 /* ShellBareRepoPlantTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShellBareRepoPlantTests.swift; sourceTree = "<group>"; };
 		B81A4E2377E871ABC2EE19EF /* OnboardingQAFixTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OnboardingQAFixTests.swift; sourceTree = "<group>"; };
@@ -1603,6 +1605,7 @@
 		370B5657251E4981901BDBF4 /* Redesign */ = {
 			isa = PBXGroup;
 			children = (
+				E76597D57D794E35FDBD34A2 /* UntrustedReference.swift */,
 				39D8C0CD866B358E11E727B9 /* NoteModels.swift */,
 				591194F6980BE8430947AE84 /* PermissionModels.swift */,
 				262BF88144F56C70B8B98DBE /* ReceiptModels.swift */,
@@ -2422,6 +2425,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				5942D59D542FFEC4159055A2 /* UntrustedReference.swift in Sources */,
 				FBE633A096A769FDAB43747E /* ShellCommandText.swift in Sources */,
 				0D0E3BE88EEA18D8839DC541 /* DeviceRegistrationRefresher.swift in Sources */,
 				93EA364052307FBB507E9FE1 /* AIAgentUIApp.swift in Sources */,

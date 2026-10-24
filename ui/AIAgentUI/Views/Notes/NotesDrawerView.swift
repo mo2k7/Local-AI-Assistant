@@ -102,11 +102,14 @@ struct NotesDrawerView<Editor: View>: View {
         .glassShell(radius: NotesDrawerStyle.radius, depth: .base)
         .overlay(alignment: .bottom) { toastLayer }
         .environment(\.openURL, OpenURLAction { url in
+            // Only in-app note links open. Note text is untrusted, so any other URL a note
+            // manages to present is discarded, never handed to the system (noteInlineMarkdown
+            // already renders those as plain text).
             if url.scheme == "notelink", let id = url.host {
                 actions.openNoteLink(id)
                 return .handled
             }
-            return .systemAction
+            return .discarded
         })
     }
 
